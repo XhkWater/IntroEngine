@@ -1,0 +1,75 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "common.h"
+
+namespace intro {
+
+class FontAtlas;
+
+enum class PrimitiveKind : uint8_t {
+    Solid,
+    Text,
+};
+
+struct UiVertex {
+    float x = 0.0f;
+    float y = 0.0f;
+    uint32_t color = 0;
+    float u = 0.0f;
+    float v = 0.0f;
+};
+
+struct DrawCommand {
+    PrimitiveKind kind = PrimitiveKind::Solid;
+    Rect scissor{0.0f, 0.0f, 1.0e9f, 1.0e9f};
+    bool clip = false;
+    uint32_t first = 0;
+    uint32_t count = 0;
+};
+
+class DrawList {
+public:
+    void Clear();
+    void SetScissor(const Rect& rect);
+    void ResetScissor();
+
+    void AddRect(const Rect& rect, Color color);
+    void AddRoundedRect(const Rect& rect, float radius, Color color);
+    void AddRoundedRectOutline(const Rect& rect, float radius, float thickness, Color color);
+    void AddCircle(Vec2 center, float radius, Color color, int segments = 48);
+    void AddRing(Vec2 center, float outerRadius, float innerRadius, Color color, int segments = 64);
+    void AddLine(Vec2 a, Vec2 b, float thickness, Color color);
+    void AddPolyline(const Vec2* points, int count, float thickness, Color color, bool closed = false);
+    void AddArc(Vec2 center, float radius, float startRadians, float endRadians, float thickness,
+                Color color, int segments = 32);
+    void AddPolygonFan(const Vec2* points, int count, Color color);
+
+    void AddText(FontAtlas& fonts, float x, float baseline, const std::string& text, int face,
+                 int pixelSize, Color color);
+    void AddTextEllipsized(FontAtlas& fonts, float x, float baseline, const std::string& text,
+                           int face, int pixelSize, Color color, float maxWidth);
+    std::string Ellipsize(FontAtlas& fonts, const std::string& text, int face, int pixelSize,
+                          float maxWidth) const;
+
+    const std::vector<UiVertex>& Vertices() const { return vertices_; }
+    const std::vector<DrawCommand>& Commands() const { return commands_; }
+
+private:
+    void Ensure(PrimitiveKind kind);
+    void AddTriangle(Vec2 a, Vec2 b, Vec2 c, Color color);
+    void AddQuad(Vec2 a, Vec2 b, Vec2 c, Vec2 d, Color color);
+    void AddTriangleRaw(const UiVertex& a, const UiVertex& b, const UiVertex& c);
+    static bool SameRect(const Rect& a, const Rect& b);
+    static bool SameScissor(const DrawCommand& cmd, bool clip, const Rect& rect);
+
+    std::vector<UiVertex> vertices_;
+    std::vector<DrawCommand> commands_;
+    Rect scissor_{0.0f, 0.0f, 1.0e9f, 1.0e9f};
+    bool clip_ = false;
+};
+
+} // namespace intro

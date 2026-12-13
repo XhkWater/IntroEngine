@@ -1,0 +1,28 @@
+#pragma once
+
+#include "common.h"
+
+namespace intro {
+
+class DrawList;
+
+namespace icons {
+
+// All icons are drawn by Intro Engine's own 2D primitives (no icon fonts/images).
+void Star(DrawList& draw, Vec2 center, float radius, bool filled, Color color);
+void Folder(DrawList& draw, const Rect& box, Color color);
+void Person(DrawList& draw, const Rect& box, Color color);
+void Help(DrawList& draw, const Rect& box, Color color);
+void Gear(DrawList& draw, const Rect& box, Color color);
+void Search(DrawList& draw, const Rect& box, Color color);
+void Plus(DrawList& draw, const Rect& box, Color color);
+void Chevron(DrawList& draw, const Rect& box, bool up, Color color);
+void Close(DrawList& draw, const Rect& box, Color color);
+void Refresh(DrawList& draw, const Rect& box, Color color);
+void Check(DrawList& draw, const Rect& box, Color color);
+void More(DrawList& draw, const Rect& box, Color color);
+void MinusCircle(DrawList& draw, const Rect& box, Color color);
+void Trash(DrawList& draw, const Rect& box, Color color);
+
+} // namespace icons
+} // namespace intro

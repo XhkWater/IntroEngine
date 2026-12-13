@@ -1,0 +1,145 @@
+#include "app.h"
+#include "common.h"
+#include "log.h"
+#include "platform.h"
+#include "preview.h"
+#include "vk_context.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include <windows.h>
+#include <objbase.h>
+#include <shellapi.h>
+
+namespace {
+
+void AttachParentConsole() {
+    if (!AttachConsole(ATTACH_PARENT_PROCESS)) {
+        return;
+    }
+    FILE* stream = nullptr;
+    freopen_s(&stream, "CONOUT$", "w", stdout);
+    freopen_s(&stream, "CONOUT$", "w", stderr);
+    freopen_s(&stream, "CONIN$", "r", stdin);
+}
+
+std::filesystem::path LogDirectory() {
+    wchar_t buffer[32768]{};
+    const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", buffer, 32768);
+    std::filesystem::path directory;
+    if (length > 0) {
+        directory = std::filesystem::path(buffer);
+    } else {
+        directory = std::filesystem::temp_directory_path();
+    }
+    return directory / L"IntroEngine";
+}
+
+std::string ToUtf8(const wchar_t* text) {
+    return intro::platform::WideToUtf8(std::wstring(text));
+}
+
+} // namespace
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    std::vector<std::string> arguments;
+    if (argv) {
+        for (int i = 1; i < argc; ++i) {
+            arguments.push_back(ToUtf8(argv[i]));
+        }
+    }
+
+    const bool hasArguments = !arguments.empty();
+    if (hasArguments) {
+        AttachParentConsole();
+    }
+
+    intro::LogInit(LogDirectory() / L"introengine.log", hasArguments);
+    intro::LogInfo("Intro Engine starting");
+
+    HRESULT comResult =
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const bool comInitialized = SUCCEEDED(comResult);
+
+    bool validation = false;
+    bool smokeWindow = false;
+    bool smokeEditor = false;
+    bool previewMode = false;
+    bool selfTestMode = false;
+    std::filesystem::path previewDir = L"previews";
+    std::filesystem::path selfTestDir =
+        std::filesystem::temp_directory_path() / L"IntroEngineSelfTest";
+
+    for (size_t i = 0; i < arguments.size(); ++i) {
+        const std::string& argument = arguments[i];
+        if (argument == "--validation") {
+            validation = true;
+        } else if (argument == "--smoke-window") {
+            smokeWindow = true;
+        } else if (argument == "--smoke-editor") {
+            smokeEditor = true;
+        } else if (argument == "--preview") {
+            previewMode = true;
+            if (i + 1 < arguments.size() && arguments[i + 1].rfind("--", 0) != 0) {
+                previewDir = intro::platform::PathFromUtf8(arguments[i + 1]);
+                ++i;
+            }
+        } else if (argument == "--self-test") {
+            selfTestMode = true;
+            if (i + 1 < arguments.size() && arguments[i + 1].rfind("--", 0) != 0) {
+                selfTestDir = intro::platform::PathFromUtf8(arguments[i + 1]);
+                ++i;
+            }
+        }
+    }
+
+    int exitCode = 0;
+    try {
+        if (selfTestMode) {
+            exitCode = intro::RunSelfTest(selfTestDir);
+        } else if (smokeEditor) {
+            exitCode = intro::RunEditorWindowSmokeTest();
+        } else if (previewMode) {
+            exitCode = intro::RunPreview(previewDir, validation);
+        } else {
+            intro::Application application;
+            if (!application.Initialize(validation, smokeWindow)) {
+                exitCode = 2;
+            } else {
+                exitCode = application.Run();
+            }
+            if (validation) {
+                const int validationErrors = intro::ValidationErrorCount();
+                if (validationErrors > 0) {
+                    intro::LogError("%d Vulkan validation error(s) were reported",
+                                    validationErrors);
+                    if (exitCode == 0) {
+                        exitCode = 3;
+                    }
+                }
+            }
+        }
+    } catch (const std::exception& ex) {
+        intro::LogError("Unhandled exception: %s", ex.what());
+        exitCode = 4;
+    } catch (...) {
+        intro::LogError("Unhandled unknown exception");
+        exitCode = 4;
+    }
+
+    intro::LogInfo("Intro Engine exiting with code %d", exitCode);
+    intro::LogFlush();
+    if (comInitialized) {
+        CoUninitialize();
+    }
+    if (argv) {
+        LocalFree(argv);
+    }
+    return exitCode;
+}

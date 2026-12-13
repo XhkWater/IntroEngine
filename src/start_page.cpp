@@ -1,0 +1,1884 @@
+#include "start_page.h"
+
+#include "draw.h"
+#include "font.h"
+#include "icons.h"
+#include "log.h"
+#include "platform.h"
+
+#include <GLFW/glfw3.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <set>
+
+namespace intro {
+namespace {
+
+constexpr int kFaceRegular = 0;
+constexpr int kFaceBold = 1;
+
+bool ContainsKey(const UiInput& input, int key) {
+    return std::find(input.keys.begin(), input.keys.end(), key) != input.keys.end();
+}
+
+const char* SectionTitle(Section section) {
+    switch (section) {
+    case Section::Projects:
+        return "项目";
+    case Section::Account:
+        return "账户";
+    case Section::Help:
+        return "帮助";
+    case Section::Settings:
+        return "设置";
+    }
+    return "项目";
+}
+
+std::string SanitizeText(const std::string& text, bool singleLine) {
+    std::string out;
+    out.reserve(text.size());
+    for (char c : text) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte == 0 || byte == '\r' || byte == '\n') {
+            continue;
+        }
+        if (singleLine && byte == '\t') {
+            out.push_back(' ');
+            continue;
+        }
+        if (byte < 32 || byte == 127) {
+            continue;
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
+void TruncateToBytes(std::string& text, size_t maxBytes, size_t& caret) {
+    if (text.size() <= maxBytes) {
+        return;
+    }
+    size_t index = 0;
+    size_t last = 0;
+    while (index < text.size() && last < maxBytes) {
+        last = index;
+        (void)Utf8Decode(text, index);
+        if (index > maxBytes) {
+            break;
+        }
+    }
+    text.resize(last);
+    caret = std::min(caret, text.size());
+    if (caret != text.size()) {
+        caret = Utf8PrevIndex(text, caret);
+    }
+}
+
+} // namespace
+
+StartPage::StartPage(ProjectStore& store, FontAtlas& fonts)
+    : store_(store), fonts_(fonts) {
+    navWidth_ = store_.NavWidth();
+    path_.text = platform::PathToUtf8(store_.DefaultParent());
+    path_.caret = path_.text.size();
+    search_.caret = 0;
+    name_.caret = 0;
+    RebuildVisible();
+}
+
+void StartPage::SetViewport(float width, float height, float scale) {
+    width_ = std::max(1.0f, width);
+    height_ = std::max(1.0f, height);
+    scale_ = std::max(0.5f, scale);
+}
+
+void StartPage::SetTheme(const Theme& theme) { theme_ = theme; }
+
+float StartPage::S(float value) const { return std::round(value * scale_); }
+
+int StartPage::Px(float dip) const {
+    return std::max(1, static_cast<int>(std::lround(dip * scale_)));
+}
+
+float StartPage::BaselineInRect(const Rect& rect, int face, int pixelSize) const {
+    const float ascent = fonts_.Ascent(face, pixelSize);
+    const float descent = fonts_.Descent(face, pixelSize);
+    return rect.y + (rect.h - (ascent - descent)) * 0.5f + ascent;
+}
+
+float StartPage::TopBaseline(float top, int face, int pixelSize) const {
+    return top + fonts_.Ascent(face, pixelSize);
+}
+
+bool StartPage::MainHover(const Rect& rect) const {
+    return !dialogOpen_ && !gearMenuOpen_ && !rowMenuOpen_ && !deleteDialogOpen_ &&
+           rect.contains(mouseX_, mouseY_);
+}
+
+bool StartPage::DialogHover(const Rect& rect) const {
+    return dialogOpen_ && rect.contains(mouseX_, mouseY_);
+}
+
+float StartPage::MaxNavWidth() const {
+    return std::min(420.0f, std::max(190.0f, (width_ / scale_) * 0.45f));
+}
+
+float StartPage::EffectiveNavWidth() const {
+    return std::clamp(navWidth_, 190.0f, MaxNavWidth());
+}
+
+void StartPage::PreloadFonts() {
+    std::set<int> sizes;
+    const float dips[] = {12.0f, 13.0f, 14.0f, 15.0f, 16.0f, 17.0f,
+                          20.0f, 27.0f, 31.0f};
+    for (float dip : dips) {
+        sizes.insert(Px(dip));
+    }
+    for (int size : sizes) {
+        fonts_.PrebakeAscii(kFaceRegular, size);
+        fonts_.PrebakeAscii(kFaceBold, size);
+    }
+}
+
+void StartPage::RebuildVisible() {
+    visible_.clear();
+    const std::string query = search_.text;
+    for (const Project& project : store_.Projects()) {
+        const bool match = query.empty() ||
+                           ContainsCaseInsensitive(project.name, query) ||
+                           ContainsCaseInsensitive(platform::PathToUtf8(project.path), query);
+        if (match) {
+            visible_.push_back(&project);
+        }
+    }
+    std::sort(visible_.begin(), visible_.end(), [&](const Project* a, const Project* b) {
+        if (a->modified == b->modified) {
+            return a->name < b->name;
+        }
+        return sortDescending_ ? a->modified > b->modified : a->modified < b->modified;
+    });
+}
+
+void StartPage::SetSection(Section section) {
+    section_ = section;
+    gearMenuOpen_ = false;
+    rowMenuOpen_ = false;
+    rowMenuProjectId_.clear();
+    focus_ = Focus::None;
+    scroll_ = 0.0f;
+    ClearPress();
+}
+
+void StartPage::SetGearMenuOpen(bool open) {
+    gearMenuOpen_ = open;
+    if (open) {
+        rowMenuOpen_ = false;
+        rowMenuProjectId_.clear();
+        focus_ = Focus::None;
+    }
+    ClearPress();
+}
+
+void StartPage::SetSearch(const std::string& text) {
+    search_.text = text;
+    search_.caret = text.size();
+    search_.scrollX = 0.0f;
+    scroll_ = 0.0f;
+    RebuildVisible();
+}
+
+void StartPage::ShowToast(const std::string& message) {
+    toastText_ = message;
+    toastUntil_ = time_ + 2.6;
+}
+
+void StartPage::OpenNewProjectDialog() {
+    if (dialogOpen_) {
+        return;
+    }
+    dialogOpen_ = true;
+    gearMenuOpen_ = false;
+    rowMenuOpen_ = false;
+    rowMenuProjectId_.clear();
+    deleteDialogOpen_ = false;
+    deleteProjectId_.clear();
+    deleteError_.clear();
+    navDragging_ = false;
+    focus_ = Focus::Name;
+    ClearPress();
+    dialogError_.clear();
+    name_.text.clear();
+    name_.caret = 0;
+    name_.scrollX = 0.0f;
+    name_.blinkStart = time_;
+    path_.text = platform::PathToUtf8(store_.DefaultParent());
+    path_.caret = path_.text.size();
+    path_.scrollX = 0.0f;
+    path_.blinkStart = time_;
+    ComputeLayout();
+}
+
+void StartPage::CloseNewProjectDialog() {
+    dialogOpen_ = false;
+    focus_ = Focus::None;
+    dialogError_.clear();
+    ClearPress();
+}
+
+void StartPage::BeginNavResize(const UiInput& input) {
+    navDragging_ = true;
+    navDragStartMouseX_ = input.mouseX;
+    navDragStartWidth_ = EffectiveNavWidth();
+    cursor_ = CursorType::ResizeHorizontal;
+    ClearPress();
+}
+
+void StartPage::EndNavResize() {
+    if (!navDragging_) {
+        return;
+    }
+    navDragging_ = false;
+    navWidth_ = std::clamp(navWidth_, 190.0f, MaxNavWidth());
+    store_.SetNavWidth(navWidth_);
+}
+
+void StartPage::SetPress(ClickTarget target, int index, const std::string& projectId) {
+    press_.target = target;
+    press_.index = index;
+    press_.projectId = projectId;
+}
+
+void StartPage::ClearPress() {
+    press_.target = ClickTarget::None;
+    press_.index = -1;
+    press_.projectId.clear();
+}
+
+bool StartPage::IsPressed(ClickTarget target, int index, const std::string& projectId) const {
+    if (press_.target != target) {
+        return false;
+    }
+    if (index >= 0 && press_.index != index) {
+        return false;
+    }
+    if (!projectId.empty() && press_.projectId != projectId) {
+        return false;
+    }
+    return true;
+}
+
+const Project* StartPage::FindVisibleProject(const std::string& projectId) const {
+    for (const Project* project : visible_) {
+        if (project->id == projectId) {
+            return project;
+        }
+    }
+    return nullptr;
+}
+
+int StartPage::FindVisibleRowIndex(const std::string& projectId) const {
+    for (size_t i = 0; i < visible_.size(); ++i) {
+        if (visible_[i]->id == projectId) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+void StartPage::OpenProjectMenu(const std::string& projectId) {
+    if (!FindVisibleProject(projectId)) {
+        return;
+    }
+    rowMenuOpen_ = true;
+    rowMenuProjectId_ = projectId;
+    gearMenuOpen_ = false;
+    dialogOpen_ = false;
+    deleteDialogOpen_ = false;
+    focus_ = Focus::None;
+    ClearPress();
+}
+
+void StartPage::CloseProjectMenu() {
+    rowMenuOpen_ = false;
+    rowMenuProjectId_.clear();
+    ClearPress();
+}
+
+void StartPage::OpenDeleteDialog(const std::string& projectId) {
+    const Project* project = store_.FindById(projectId);
+    if (!project) {
+        return;
+    }
+    deleteDialogOpen_ = true;
+    deleteProjectId_ = projectId;
+    deleteError_.clear();
+    rowMenuOpen_ = false;
+    rowMenuProjectId_.clear();
+    gearMenuOpen_ = false;
+    focus_ = Focus::None;
+    ClearPress();
+}
+
+void StartPage::CloseDeleteDialog() {
+    deleteDialogOpen_ = false;
+    deleteProjectId_.clear();
+    deleteError_.clear();
+    ClearPress();
+}
+
+void StartPage::ConfirmDeleteProject() {
+    const Project* project = store_.FindById(deleteProjectId_);
+    if (!project) {
+        CloseDeleteDialog();
+        return;
+    }
+    const std::string name = project->name;
+    std::string error;
+    if (!store_.DeleteFromDisk(deleteProjectId_, error)) {
+        deleteError_ = error.empty() ? "删除项目失败" : error;
+        return;
+    }
+    CloseDeleteDialog();
+    RebuildVisible();
+    scroll_ = std::clamp(scroll_, 0.0f, layout_.maxScroll);
+    ShowToast("已删除项目“" + name + "”");
+}
+
+void StartPage::OpenProjectMenuForPreview(const std::string& projectId) {
+    OpenProjectMenu(projectId);
+}
+
+void StartPage::OpenDeleteDialogForPreview(const std::string& projectId) {
+    OpenDeleteDialog(projectId);
+}
+
+void StartPage::ResetTransientUiForPreview() {
+    CloseNewProjectDialog();
+    CloseProjectMenu();
+    CloseDeleteDialog();
+    gearMenuOpen_ = false;
+    focus_ = Focus::None;
+    ClearPress();
+}
+
+void StartPage::HandleNavResize(const UiInput& input) {
+    const float delta = (input.mouseX - navDragStartMouseX_) / scale_;
+    navWidth_ = std::clamp(navDragStartWidth_ + delta, 190.0f, MaxNavWidth());
+    cursor_ = CursorType::ResizeHorizontal;
+    if (!input.mouseDown) {
+        EndNavResize();
+    }
+}
+
+void StartPage::SetFocus(Focus focus) {
+    if (focus_ == focus) {
+        return;
+    }
+    focus_ = focus;
+    if (focus == Focus::Search) {
+        search_.blinkStart = time_;
+    } else if (focus == Focus::Name) {
+        name_.blinkStart = time_;
+    } else if (focus == Focus::Path) {
+        path_.blinkStart = time_;
+    }
+}
+
+void StartPage::RefreshFieldScroll(TextField& field, const Rect& inner, int pixelSize,
+                                   bool focused) {
+    const float textWidth = fonts_.MeasurePrefix(field.text, field.text.size(), kFaceRegular,
+                                                 pixelSize);
+    const float caretX =
+        fonts_.MeasurePrefix(field.text, field.caret, kFaceRegular, pixelSize);
+    const float maxScroll = std::max(0.0f, textWidth - inner.w + 2.0f);
+    if (focused) {
+        if (caretX - field.scrollX > inner.w - 2.0f) {
+            field.scrollX = caretX - inner.w + 2.0f;
+        } else if (caretX - field.scrollX < 0.0f) {
+            field.scrollX = caretX;
+        }
+    }
+    field.scrollX = std::clamp(field.scrollX, 0.0f, maxScroll);
+}
+
+void StartPage::InsertText(TextField& field, const std::string& rawText, bool pathField) {
+    const std::string text = SanitizeText(rawText, true);
+    if (text.empty()) {
+        return;
+    }
+    field.text.insert(field.caret, text);
+    field.caret += text.size();
+    TruncateToBytes(field.text, pathField ? 1024 : 512, field.caret);
+    field.blinkStart = time_;
+}
+
+bool StartPage::HandleTextFieldKeys(TextField& field, const UiInput& input, bool pathField) {
+    bool changed = false;
+    for (int key : input.keys) {
+        switch (key) {
+        case GLFW_KEY_BACKSPACE:
+            if (field.caret > 0) {
+                const size_t previous = Utf8PrevIndex(field.text, field.caret);
+                field.text.erase(previous, field.caret - previous);
+                field.caret = previous;
+                changed = true;
+            }
+            break;
+        case GLFW_KEY_DELETE:
+            if (field.caret < field.text.size()) {
+                const size_t next = Utf8NextIndex(field.text, field.caret);
+                field.text.erase(field.caret, next - field.caret);
+                changed = true;
+            }
+            break;
+        case GLFW_KEY_LEFT:
+            field.caret = Utf8PrevIndex(field.text, field.caret);
+            field.blinkStart = time_;
+            break;
+        case GLFW_KEY_RIGHT:
+            field.caret = Utf8NextIndex(field.text, field.caret);
+            field.blinkStart = time_;
+            break;
+        case GLFW_KEY_HOME:
+            field.caret = 0;
+            field.blinkStart = time_;
+            break;
+        case GLFW_KEY_END:
+            field.caret = field.text.size();
+            field.blinkStart = time_;
+            break;
+        case GLFW_KEY_V:
+            if (input.ctrl) {
+                const std::string paste = platform::GetClipboardUtf8();
+                if (!paste.empty()) {
+                    InsertText(field, paste, pathField);
+                    changed = true;
+                }
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    return changed;
+}
+
+bool StartPage::HandleTextFieldChars(TextField& field, const UiInput& input) {
+    if (input.ctrl || input.alt) {
+        return false;
+    }
+    bool changed = false;
+    for (uint32_t cp : input.chars) {
+        if (cp < 32 || cp == 127) {
+            continue;
+        }
+        const std::string text = Utf8Encode(cp);
+        field.text.insert(field.caret, text);
+        field.caret += text.size();
+        changed = true;
+    }
+    if (changed) {
+        field.blinkStart = time_;
+    }
+    return changed;
+}
+
+size_t StartPage::CaretFromMouse(const TextField& field, float mouseX, const Rect& inner,
+                                 int pixelSize) const {
+    const float local = mouseX - inner.x + field.scrollX;
+    if (local <= 0.0f) {
+        return 0;
+    }
+    size_t index = 0;
+    float previous = 0.0f;
+    float bestDistance = std::fabs(local - previous);
+    size_t best = 0;
+    while (index < field.text.size()) {
+        const size_t next = Utf8NextIndex(field.text, index);
+        const float width = fonts_.MeasurePrefix(field.text, next, kFaceRegular, pixelSize);
+        const float distance = std::fabs(local - width);
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            best = next;
+        }
+        previous = width;
+        index = next;
+    }
+    (void)previous;
+    return best;
+}
+
+void StartPage::HandleSearchInput(const UiInput& input) {
+    if (focus_ != Focus::Search) {
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        search_.text.clear();
+        search_.caret = 0;
+        search_.scrollX = 0.0f;
+        focus_ = Focus::None;
+        scroll_ = 0.0f;
+        RebuildVisible();
+        return;
+    }
+    bool changed = HandleTextFieldKeys(search_, input, false);
+    changed = HandleTextFieldChars(search_, input) || changed;
+    if (changed) {
+        TruncateToBytes(search_.text, 256, search_.caret);
+        search_.scrollX = 0.0f;
+        scroll_ = 0.0f;
+        RebuildVisible();
+    }
+}
+
+void StartPage::BrowseForFolder() {
+    if (!onBrowseFolder) {
+        return;
+    }
+    std::filesystem::path initial = platform::PathFromUtf8(TrimAscii(path_.text));
+    if (initial.empty()) {
+        initial = store_.DefaultParent();
+    }
+    std::filesystem::path picked;
+    if (onBrowseFolder(initial, picked)) {
+        path_.text = platform::PathToUtf8(picked);
+        path_.caret = path_.text.size();
+        path_.scrollX = 0.0f;
+        path_.blinkStart = time_;
+        focus_ = Focus::Path;
+        dialogError_.clear();
+    }
+}
+
+void StartPage::TryCreateProject() {
+    const std::string name = TrimAscii(name_.text);
+    const std::string pathText = TrimAscii(path_.text);
+    if (name.empty()) {
+        dialogError_ = "请输入项目名称";
+        SetFocus(Focus::Name);
+        return;
+    }
+    if (pathText.empty()) {
+        dialogError_ = "请选择项目路径";
+        SetFocus(Focus::Path);
+        return;
+    }
+    if (!onCreateProject) {
+        dialogError_ = "当前无法创建项目";
+        return;
+    }
+
+    const std::filesystem::path parent = platform::PathFromUtf8(pathText);
+    std::string error;
+    if (!onCreateProject(name, parent, error)) {
+        dialogError_ = error.empty() ? "创建项目失败" : error;
+        return;
+    }
+    store_.SetDefaultParent(parent);
+    CloseNewProjectDialog();
+}
+
+void StartPage::HandleDialogInput(const UiInput& input) {
+    if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        CloseNewProjectDialog();
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ENTER) || ContainsKey(input, GLFW_KEY_KP_ENTER)) {
+        TryCreateProject();
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_TAB)) {
+        if (focus_ == Focus::Name) {
+            SetFocus(Focus::Path);
+            path_.caret = path_.text.size();
+        } else {
+            SetFocus(Focus::Name);
+            name_.caret = name_.text.size();
+        }
+        return;
+    }
+
+    TextField* field = nullptr;
+    bool pathField = false;
+    int pixelSize = Px(14);
+    if (focus_ == Focus::Name) {
+        field = &name_;
+    } else if (focus_ == Focus::Path) {
+        field = &path_;
+        pathField = true;
+        pixelSize = Px(13);
+    }
+
+    if (field) {
+        bool changed = HandleTextFieldKeys(*field, input, pathField);
+        changed = HandleTextFieldChars(*field, input) || changed;
+        if (changed) {
+            TruncateToBytes(field->text, pathField ? 1024 : 512, field->caret);
+            dialogError_.clear();
+        }
+    }
+
+    // Text fields react on press (caret/focus), but every button and menu
+    // action is committed only after the button is released.
+    if (input.mousePressed) {
+        ClearPress();
+        if (layout_.dialogClose.contains(input.mouseX, input.mouseY)) {
+            SetPress(ClickTarget::DialogClose);
+        } else if (layout_.cancelButton.contains(input.mouseX, input.mouseY)) {
+            SetPress(ClickTarget::DialogCancel);
+        } else if (layout_.createButton.contains(input.mouseX, input.mouseY)) {
+            SetPress(ClickTarget::DialogCreate);
+        } else if (layout_.browseButton.contains(input.mouseX, input.mouseY)) {
+            SetPress(ClickTarget::DialogBrowse);
+        } else if (layout_.nameField.contains(input.mouseX, input.mouseY)) {
+            SetFocus(Focus::Name);
+            const Rect inner = layout_.nameField.inset(S(12), 0.0f, S(12), 0.0f);
+            name_.caret = CaretFromMouse(name_, input.mouseX, inner, Px(14));
+            name_.blinkStart = time_;
+            RefreshFieldScroll(name_, inner, Px(14), true);
+        } else if (layout_.pathField.contains(input.mouseX, input.mouseY)) {
+            SetFocus(Focus::Path);
+            const Rect inner = layout_.pathField.inset(S(12), 0.0f, S(12), 0.0f);
+            path_.caret = CaretFromMouse(path_, input.mouseX, inner, Px(13));
+            path_.blinkStart = time_;
+            RefreshFieldScroll(path_, inner, Px(13), true);
+        }
+    }
+
+    if (input.mouseReleased) {
+        if (IsPressed(ClickTarget::DialogClose) &&
+            layout_.dialogClose.contains(input.mouseX, input.mouseY)) {
+            CloseNewProjectDialog();
+        } else if (IsPressed(ClickTarget::DialogCancel) &&
+                   layout_.cancelButton.contains(input.mouseX, input.mouseY)) {
+            CloseNewProjectDialog();
+        } else if (IsPressed(ClickTarget::DialogCreate) &&
+                   layout_.createButton.contains(input.mouseX, input.mouseY)) {
+            TryCreateProject();
+        } else if (IsPressed(ClickTarget::DialogBrowse) &&
+                   layout_.browseButton.contains(input.mouseX, input.mouseY)) {
+            BrowseForFolder();
+        }
+        ClearPress();
+    }
+}
+
+void StartPage::HandleGearMenuInput(const UiInput& input) {
+    if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        gearMenuOpen_ = false;
+        ClearPress();
+        return;
+    }
+    if (input.mousePressed) {
+        ClearPress();
+        if (layout_.gearItems[0].contains(input.mouseX, input.mouseY)) {
+            SetPress(ClickTarget::GearMenuItem, 0);
+        } else if (layout_.gearItems[1].contains(input.mouseX, input.mouseY)) {
+            SetPress(ClickTarget::GearMenuItem, 1);
+        } else {
+            SetPress(ClickTarget::PopupDismiss);
+        }
+    }
+
+    if (!input.mouseReleased) {
+        return;
+    }
+    if (IsPressed(ClickTarget::GearMenuItem, 0) &&
+        layout_.gearItems[0].contains(input.mouseX, input.mouseY)) {
+        RefreshProjects();
+        gearMenuOpen_ = false;
+    } else if (IsPressed(ClickTarget::GearMenuItem, 1) &&
+               layout_.gearItems[1].contains(input.mouseX, input.mouseY)) {
+        gearMenuOpen_ = false;
+        if (onOpenStorage) {
+            onOpenStorage();
+        }
+    } else if (IsPressed(ClickTarget::PopupDismiss)) {
+        gearMenuOpen_ = false;
+    }
+    ClearPress();
+}
+
+void StartPage::HandleRowMenuInput(const UiInput& input) {
+    if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        CloseProjectMenu();
+        return;
+    }
+    if (input.mousePressed) {
+        ClearPress();
+        if (layout_.rowMenuItems[0].contains(input.mouseX, input.mouseY)) {
+            SetPress(ClickTarget::RowMenuItem, 0, rowMenuProjectId_);
+        } else if (layout_.rowMenuItems[1].contains(input.mouseX, input.mouseY)) {
+            SetPress(ClickTarget::RowMenuItem, 1, rowMenuProjectId_);
+        } else if (layout_.rowMenuItems[2].contains(input.mouseX, input.mouseY)) {
+            SetPress(ClickTarget::RowMenuItem, 2, rowMenuProjectId_);
+        } else {
+            SetPress(ClickTarget::PopupDismiss);
+        }
+    }
+
+    if (!input.mouseReleased) {
+        return;
+    }
+    const std::string projectId = rowMenuProjectId_;
+    if (IsPressed(ClickTarget::RowMenuItem, 0, projectId) &&
+        layout_.rowMenuItems[0].contains(input.mouseX, input.mouseY)) {
+        const Project* project = store_.FindById(projectId);
+        CloseProjectMenu();
+        if (project && onRevealProject) {
+            onRevealProject(*project);
+        }
+    } else if (IsPressed(ClickTarget::RowMenuItem, 1, projectId) &&
+               layout_.rowMenuItems[1].contains(input.mouseX, input.mouseY)) {
+        const Project* project = store_.FindById(projectId);
+        const std::string name = project ? project->name : std::string();
+        CloseProjectMenu();
+        if (store_.RemoveFromList(projectId)) {
+            RebuildVisible();
+            scroll_ = std::clamp(scroll_, 0.0f, layout_.maxScroll);
+            ShowToast(name.empty() ? "已从列表中移除项目" : "已从列表中移除“" + name + "”");
+        }
+    } else if (IsPressed(ClickTarget::RowMenuItem, 2, projectId) &&
+               layout_.rowMenuItems[2].contains(input.mouseX, input.mouseY)) {
+        OpenDeleteDialog(projectId);
+    } else if (IsPressed(ClickTarget::PopupDismiss)) {
+        CloseProjectMenu();
+    }
+    ClearPress();
+}
+
+void StartPage::HandleDeleteDialogInput(const UiInput& input) {
+    if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        CloseDeleteDialog();
+        return;
+    }
+    if (input.mousePressed) {
+        ClearPress();
+        if (layout_.deleteCancel.contains(input.mouseX, input.mouseY)) {
+            SetPress(ClickTarget::DeleteCancel);
+        } else if (layout_.deleteConfirm.contains(input.mouseX, input.mouseY)) {
+            SetPress(ClickTarget::DeleteConfirm);
+        }
+    }
+    if (!input.mouseReleased) {
+        return;
+    }
+    if (IsPressed(ClickTarget::DeleteCancel) &&
+        layout_.deleteCancel.contains(input.mouseX, input.mouseY)) {
+        CloseDeleteDialog();
+    } else if (IsPressed(ClickTarget::DeleteConfirm) &&
+               layout_.deleteConfirm.contains(input.mouseX, input.mouseY)) {
+        ConfirmDeleteProject();
+    }
+    ClearPress();
+}
+
+void StartPage::RefreshProjects() {
+    store_.Reload();
+    RebuildVisible();
+    scroll_ = 0.0f;
+    ShowToast("项目列表已刷新");
+}
+
+void StartPage::HandleMainMouse(const UiInput& input) {
+    if (input.mousePressed) {
+        ClearPress();
+        if (MainHover(layout_.search)) {
+            // Text input is the one intentional press-time exception.
+            SetFocus(Focus::Search);
+            const Rect inner = layout_.searchInner;
+            search_.caret = CaretFromMouse(search_, input.mouseX, inner, Px(14));
+            search_.blinkStart = time_;
+            RefreshFieldScroll(search_, inner, Px(14), true);
+        } else if (MainHover(layout_.newButton)) {
+            SetPress(ClickTarget::NewProject);
+        } else if (MainHover(layout_.headerTime)) {
+            SetPress(ClickTarget::HeaderTime);
+        } else if (MainHover(layout_.headerGear)) {
+            SetPress(ClickTarget::HeaderGear);
+        } else {
+            bool navPressed = false;
+            for (int i = 0; i < 4; ++i) {
+                if (MainHover(layout_.navItems[i])) {
+                    SetPress(ClickTarget::Nav, i);
+                    navPressed = true;
+                    break;
+                }
+            }
+            if (!navPressed && layout_.listViewport.contains(input.mouseX, input.mouseY)) {
+                for (size_t i = 0; i < layout_.rows.size() && i < visible_.size(); ++i) {
+                    const RowLayout& row = layout_.rows[i];
+                    const Project* project = visible_[i];
+                    if (row.star.contains(input.mouseX, input.mouseY)) {
+                        SetPress(ClickTarget::RowStar, -1, project->id);
+                        break;
+                    }
+                    if (row.more.contains(input.mouseX, input.mouseY)) {
+                        SetPress(ClickTarget::RowMore, -1, project->id);
+                        break;
+                    }
+                    if (row.name.contains(input.mouseX, input.mouseY)) {
+                        SetPress(ClickTarget::RowName, -1, project->id);
+                        break;
+                    }
+                }
+            }
+        }
+        if (focus_ == Focus::Search && !MainHover(layout_.search)) {
+            SetFocus(Focus::None);
+        }
+    }
+
+    if (input.mouseReleased) {
+        if (IsPressed(ClickTarget::NewProject) &&
+            layout_.newButton.contains(input.mouseX, input.mouseY)) {
+            OpenNewProjectDialog();
+        } else if (IsPressed(ClickTarget::HeaderTime) &&
+                   layout_.headerTime.contains(input.mouseX, input.mouseY)) {
+            sortDescending_ = !sortDescending_;
+            scroll_ = 0.0f;
+            RebuildVisible();
+        } else if (IsPressed(ClickTarget::HeaderGear) &&
+                   layout_.headerGear.contains(input.mouseX, input.mouseY)) {
+            gearMenuOpen_ = true;
+            focus_ = Focus::None;
+        } else if (IsPressed(ClickTarget::Nav, press_.index) &&
+                   press_.index >= 0 && press_.index < 4 &&
+                   layout_.navItems[press_.index].contains(input.mouseX, input.mouseY)) {
+            SetSection(static_cast<Section>(press_.index));
+        } else if (IsPressed(ClickTarget::RowStar) ||
+                   IsPressed(ClickTarget::RowName) ||
+                   IsPressed(ClickTarget::RowMore)) {
+            const std::string projectId = press_.projectId;
+            const Project* project = FindVisibleProject(projectId);
+            const int rowIndex = FindVisibleRowIndex(projectId);
+            if (project && rowIndex >= 0 &&
+                rowIndex < static_cast<int>(layout_.rows.size()) &&
+                layout_.listViewport.contains(input.mouseX, input.mouseY)) {
+                const RowLayout& row = layout_.rows[static_cast<size_t>(rowIndex)];
+                if (IsPressed(ClickTarget::RowStar) &&
+                    row.star.contains(input.mouseX, input.mouseY)) {
+                    store_.SetFavorite(project->id, !project->favorite);
+                } else if (IsPressed(ClickTarget::RowMore) &&
+                           row.more.contains(input.mouseX, input.mouseY)) {
+                    OpenProjectMenu(project->id);
+                } else if (IsPressed(ClickTarget::RowName) &&
+                           row.name.contains(input.mouseX, input.mouseY)) {
+                    if (onOpenProject) {
+                        onOpenProject(*project);
+                    }
+                }
+            }
+        }
+        ClearPress();
+    }
+
+    if (input.scrollY != 0.0f && layout_.listViewport.contains(mouseX_, mouseY_) &&
+        !dialogOpen_ && !gearMenuOpen_ && !rowMenuOpen_ && !deleteDialogOpen_) {
+        scroll_ = std::clamp(scroll_ - input.scrollY * S(64.0f), 0.0f, layout_.maxScroll);
+    }
+}
+
+void StartPage::UpdateCursor() {
+    cursor_ = CursorType::Arrow;
+    if (navDragging_) {
+        cursor_ = CursorType::ResizeHorizontal;
+        return;
+    }
+    if (deleteDialogOpen_) {
+        if (layout_.deleteCancel.contains(mouseX_, mouseY_) ||
+            layout_.deleteConfirm.contains(mouseX_, mouseY_)) {
+            cursor_ = CursorType::Hand;
+        }
+        return;
+    }
+    if (dialogOpen_) {
+        if (layout_.nameField.contains(mouseX_, mouseY_) ||
+            layout_.pathField.contains(mouseX_, mouseY_)) {
+            cursor_ = CursorType::IBeam;
+        } else if (layout_.dialogClose.contains(mouseX_, mouseY_) ||
+                   layout_.browseButton.contains(mouseX_, mouseY_) ||
+                   layout_.cancelButton.contains(mouseX_, mouseY_) ||
+                   layout_.createButton.contains(mouseX_, mouseY_)) {
+            cursor_ = CursorType::Hand;
+        }
+        return;
+    }
+    if (rowMenuOpen_) {
+        if (layout_.rowMenuItems[0].contains(mouseX_, mouseY_) ||
+            layout_.rowMenuItems[1].contains(mouseX_, mouseY_) ||
+            layout_.rowMenuItems[2].contains(mouseX_, mouseY_)) {
+            cursor_ = CursorType::Hand;
+        }
+        return;
+    }
+    if (gearMenuOpen_) {
+        if (layout_.gearItems[0].contains(mouseX_, mouseY_) ||
+            layout_.gearItems[1].contains(mouseX_, mouseY_)) {
+            cursor_ = CursorType::Hand;
+        }
+        return;
+    }
+    if (layout_.navResizeHandle.contains(mouseX_, mouseY_)) {
+        cursor_ = CursorType::ResizeHorizontal;
+        return;
+    }
+    if (layout_.search.contains(mouseX_, mouseY_)) {
+        cursor_ = CursorType::IBeam;
+        return;
+    }
+    if (layout_.newButton.contains(mouseX_, mouseY_) ||
+        layout_.headerTime.contains(mouseX_, mouseY_) ||
+        layout_.headerGear.contains(mouseX_, mouseY_)) {
+        cursor_ = CursorType::Hand;
+        return;
+    }
+    for (const Rect& navItem : layout_.navItems) {
+        if (navItem.contains(mouseX_, mouseY_)) {
+            cursor_ = CursorType::Hand;
+            return;
+        }
+    }
+    if (layout_.listViewport.contains(mouseX_, mouseY_)) {
+        for (size_t i = 0; i < layout_.rows.size() && i < visible_.size(); ++i) {
+            const RowLayout& row = layout_.rows[i];
+            if (row.star.contains(mouseX_, mouseY_) ||
+                row.more.contains(mouseX_, mouseY_) ||
+                row.name.contains(mouseX_, mouseY_)) {
+                cursor_ = CursorType::Hand;
+                return;
+            }
+        }
+    }
+}
+
+CursorType StartPage::Update(const UiInput& input) {
+    time_ = input.time;
+    mouseX_ = input.mouseX;
+    mouseY_ = input.mouseY;
+    mouseDown_ = input.mouseDown;
+
+    RebuildVisible();
+    ComputeLayout();
+
+    if (navDragging_) {
+        HandleNavResize(input);
+        RebuildVisible();
+        ComputeLayout();
+        UpdateCursor();
+        return cursor_;
+    }
+
+    if (deleteDialogOpen_) {
+        HandleDeleteDialogInput(input);
+        RebuildVisible();
+        ComputeLayout();
+        UpdateCursor();
+        return cursor_;
+    }
+
+    if (dialogOpen_) {
+        HandleDialogInput(input);
+        RebuildVisible();
+        ComputeLayout();
+        UpdateCursor();
+        return cursor_;
+    }
+
+    if (rowMenuOpen_) {
+        HandleRowMenuInput(input);
+        RebuildVisible();
+        ComputeLayout();
+        UpdateCursor();
+        if (input.mousePressed || input.mouseReleased ||
+            ContainsKey(input, GLFW_KEY_ESCAPE)) {
+            return cursor_;
+        }
+    }
+
+    if (gearMenuOpen_) {
+        HandleGearMenuInput(input);
+        RebuildVisible();
+        ComputeLayout();
+        UpdateCursor();
+        if (input.mousePressed || input.mouseReleased ||
+            ContainsKey(input, GLFW_KEY_ESCAPE)) {
+            return cursor_;
+        }
+    }
+
+    if (input.mousePressed &&
+        layout_.navResizeHandle.contains(input.mouseX, input.mouseY) && !dialogOpen_ &&
+        !gearMenuOpen_) {
+        BeginNavResize(input);
+        RebuildVisible();
+        ComputeLayout();
+        UpdateCursor();
+        return cursor_;
+    }
+
+    if (focus_ == Focus::Search) {
+        HandleSearchInput(input);
+    }
+
+    HandleMainMouse(input);
+
+    RebuildVisible();
+    ComputeLayout();
+    UpdateCursor();
+    return cursor_;
+}
+
+void StartPage::ComputeLayout() {
+    Layout layout;
+    layout.scale = scale_;
+    layout.width = width_;
+    layout.height = height_;
+
+    const float navWidth = EffectiveNavWidth() * scale_;
+    layout.nav = {0.0f, 0.0f, navWidth, height_};
+    layout.navResizeHandle = {navWidth - S(4.0f), 0.0f, S(8.0f), height_};
+    layout.intro = {S(26.0f), S(25.0f), std::max(0.0f, navWidth - S(52.0f)), S(40.0f)};
+
+    const float navItemX = S(12.0f);
+    const float navItemWidth = std::max(0.0f, navWidth - S(24.0f));
+    const float navItemHeight = S(44.0f);
+    const float navItemGap = S(6.0f);
+    for (int i = 0; i < 3; ++i) {
+        layout.navItems[i] = {navItemX, S(106.0f) + (navItemHeight + navItemGap) * i,
+                              navItemWidth, navItemHeight};
+    }
+    layout.navItems[3] = {navItemX, height_ - S(18.0f) - navItemHeight, navItemWidth,
+                          navItemHeight};
+
+    layout.content = {navWidth, 0.0f, std::max(0.0f, width_ - navWidth), height_};
+    const float margin = S(36.0f);
+    layout.titleRow = {layout.content.x + margin, S(26.0f),
+                       std::max(0.0f, layout.content.w - margin * 2.0f), S(48.0f)};
+
+    const int titlePx = Px(31.0f);
+    const float titleWidth =
+        fonts_.Measure(SectionTitle(section_), kFaceBold, titlePx);
+    layout.title = {layout.titleRow.x, layout.titleRow.y, titleWidth, layout.titleRow.h};
+
+    const float buttonWidth = S(138.0f);
+    const float buttonHeight = S(40.0f);
+    layout.newButton = {layout.titleRow.right() - buttonWidth,
+                        layout.titleRow.y + (layout.titleRow.h - buttonHeight) * 0.5f,
+                        buttonWidth, buttonHeight};
+
+    const float gap = S(12.0f);
+    float searchWidth = layout.titleRow.w - titleWidth - S(24.0f) - buttonWidth - gap;
+    searchWidth = std::clamp(searchWidth, S(150.0f), S(290.0f));
+    const float searchHeight = S(38.0f);
+    layout.search = {layout.newButton.x - gap - searchWidth,
+                     layout.titleRow.y + (layout.titleRow.h - searchHeight) * 0.5f,
+                     searchWidth, searchHeight};
+    layout.searchInner = {layout.search.x + S(37.0f), layout.search.y,
+                          std::max(0.0f, layout.search.w - S(49.0f)), layout.search.h};
+
+    const float headerY = layout.titleRow.bottom() + S(22.0f);
+    layout.header = {layout.content.x + margin, headerY,
+                     std::max(0.0f, layout.content.w - margin * 2.0f), S(42.0f)};
+    if (layout.header.bottom() > height_) {
+        layout.header.h = std::max(0.0f, height_ - headerY);
+    }
+
+    const float gearSize = S(34.0f);
+    const float gearX = layout.header.right() - S(10.0f) - gearSize;
+    const float gearY = layout.header.y + (layout.header.h - gearSize) * 0.5f;
+    layout.headerGear = {gearX, gearY, gearSize, gearSize};
+    layout.headerStar = {layout.header.x + S(9.0f),
+                         layout.header.y + (layout.header.h - S(34.0f)) * 0.5f, S(34.0f),
+                         S(34.0f)};
+
+    const float timeWidth = S(170.0f);
+    const float timeX = gearX - S(18.0f) - timeWidth;
+    layout.headerName = {layout.header.x + S(52.0f), layout.header.y,
+                         std::max(0.0f, timeX - (layout.header.x + S(52.0f)) - S(12.0f)),
+                         layout.header.h};
+    layout.headerTime = {timeX, layout.header.y, timeWidth, layout.header.h};
+
+    const int headerPx = Px(13.0f);
+    const float timeLabelWidth = fonts_.Measure("修改时间", kFaceRegular, headerPx);
+    layout.headerTimeChevron = {timeX + timeLabelWidth + S(7.0f),
+                                layout.header.y + (layout.header.h - S(14.0f)) * 0.5f,
+                                S(14.0f), S(14.0f)};
+
+    layout.listViewport = {layout.header.x, layout.header.bottom() + S(6.0f),
+                           layout.header.w,
+                           std::max(0.0f, height_ - S(22.0f) - (layout.header.bottom() + S(6.0f)))};
+    layout.rowHeight = S(66.0f);
+    layout.maxScroll = std::max(
+        0.0f, static_cast<float>(visible_.size()) * layout.rowHeight - layout.listViewport.h);
+    scroll_ = std::clamp(scroll_, 0.0f, layout.maxScroll);
+    layout.rows.reserve(visible_.size());
+    for (size_t i = 0; i < visible_.size(); ++i) {
+        RowLayout row;
+        row.row = {layout.header.x,
+                   layout.listViewport.y - scroll_ + static_cast<float>(i) * layout.rowHeight,
+                   layout.header.w, layout.rowHeight};
+        row.star = {row.row.x + S(9.0f), row.row.y + (row.row.h - S(34.0f)) * 0.5f,
+                    S(34.0f), S(34.0f)};
+        row.name = {row.row.x + S(52.0f), row.row.y,
+                    std::max(0.0f, timeX - (row.row.x + S(52.0f)) - S(16.0f)), row.row.h};
+        row.time = {timeX, row.row.y, timeWidth, row.row.h};
+        row.more = {gearX, row.row.y + (row.row.h - S(34.0f)) * 0.5f, gearSize, S(34.0f)};
+        layout.rows.push_back(row);
+    }
+
+    layout.rowMenu = {0.0f, 0.0f, 0.0f, 0.0f};
+    if (rowMenuOpen_ && !rowMenuProjectId_.empty()) {
+        const int rowIndex = FindVisibleRowIndex(rowMenuProjectId_);
+        if (rowIndex >= 0 && rowIndex < static_cast<int>(layout.rows.size())) {
+            const Rect anchor = layout.rows[static_cast<size_t>(rowIndex)].more;
+            const float rowMenuWidth = S(252.0f);
+            const float rowMenuItemHeight = S(38.0f);
+            const float rowMenuPadding = S(6.0f);
+            float rowMenuX = anchor.right() - rowMenuWidth;
+            rowMenuX = std::clamp(rowMenuX, S(8.0f),
+                                  std::max(S(8.0f), width_ - rowMenuWidth - S(8.0f)));
+            float rowMenuY = anchor.bottom() + S(6.0f);
+            const float rowMenuHeight = rowMenuItemHeight * 3.0f + rowMenuPadding * 2.0f;
+            if (rowMenuY + rowMenuHeight > height_ - S(8.0f)) {
+                rowMenuY = anchor.y - S(6.0f) - rowMenuHeight;
+            }
+            rowMenuY = std::clamp(rowMenuY, S(8.0f),
+                                  std::max(S(8.0f), height_ - rowMenuHeight - S(8.0f)));
+            layout.rowMenu = {rowMenuX, rowMenuY, rowMenuWidth, rowMenuHeight};
+            for (int i = 0; i < 3; ++i) {
+                layout.rowMenuItems[i] = {rowMenuX + rowMenuPadding,
+                                          rowMenuY + rowMenuPadding +
+                                              rowMenuItemHeight * static_cast<float>(i),
+                                          rowMenuWidth - rowMenuPadding * 2.0f,
+                                          rowMenuItemHeight};
+            }
+        }
+    }
+
+    const float menuWidth = S(218.0f);
+    const float menuItemHeight = S(38.0f);
+    const float menuPadding = S(6.0f);
+    float menuX = layout.headerGear.right() - menuWidth;
+    menuX = std::clamp(menuX, S(8.0f), std::max(S(8.0f), width_ - menuWidth - S(8.0f)));
+    const float menuY = layout.headerGear.bottom() + S(6.0f);
+    layout.gearMenu = {menuX, menuY, menuWidth, menuItemHeight * 2.0f + menuPadding * 2.0f};
+    layout.gearItems[0] = {menuX + menuPadding, menuY + menuPadding,
+                           menuWidth - menuPadding * 2.0f, menuItemHeight};
+    layout.gearItems[1] = {menuX + menuPadding, menuY + menuPadding + menuItemHeight,
+                           menuWidth - menuPadding * 2.0f, menuItemHeight};
+
+    const float dialogWidth = std::min(S(560.0f), width_ - S(64.0f));
+    const float dialogHeight = std::min(S(316.0f), height_ - S(48.0f));
+    layout.dialog = {(width_ - dialogWidth) * 0.5f, (height_ - dialogHeight) * 0.5f,
+                     dialogWidth, dialogHeight};
+    layout.dialogClose = {layout.dialog.right() - S(18.0f) - S(32.0f),
+                          layout.dialog.y + S(14.0f), S(32.0f), S(32.0f)};
+    layout.dialogTitle = {layout.dialog.x + S(28.0f), layout.dialog.y + S(20.0f),
+                          layout.dialog.w - S(90.0f), S(28.0f)};
+
+    const float dialogInnerX = layout.dialog.x + S(28.0f);
+    const float dialogInnerRight = layout.dialog.right() - S(28.0f);
+    layout.nameLabel = {dialogInnerX, layout.dialog.y + S(58.0f),
+                        dialogInnerRight - dialogInnerX, S(18.0f)};
+    layout.nameField = {dialogInnerX, layout.dialog.y + S(78.0f),
+                        dialogInnerRight - dialogInnerX, S(42.0f)};
+    layout.pathLabel = {dialogInnerX, layout.dialog.y + S(134.0f),
+                        dialogInnerRight - dialogInnerX, S(18.0f)};
+
+    const float browseWidth = S(76.0f);
+    const float pathFieldTop = layout.dialog.y + S(154.0f);
+    layout.browseButton = {dialogInnerRight - browseWidth,
+                           pathFieldTop + (S(42.0f) - S(38.0f)) * 0.5f, browseWidth, S(38.0f)};
+    layout.pathField = {dialogInnerX, pathFieldTop,
+                        std::max(S(120.0f), layout.browseButton.x - S(8.0f) - dialogInnerX),
+                        S(42.0f)};
+    layout.hint = {dialogInnerX, layout.dialog.y + S(206.0f),
+                   dialogInnerRight - dialogInnerX, S(18.0f)};
+    layout.error = {dialogInnerX, layout.dialog.y + S(228.0f),
+                    dialogInnerRight - dialogInnerX, S(20.0f)};
+
+    const float dialogButtonHeight = S(40.0f);
+    const float dialogButtonY = layout.dialog.bottom() - S(24.0f) - dialogButtonHeight;
+    const float createWidth = S(104.0f);
+    const float cancelWidth = S(84.0f);
+    layout.createButton = {dialogInnerRight - createWidth, dialogButtonY, createWidth,
+                           dialogButtonHeight};
+    layout.cancelButton = {layout.createButton.x - S(10.0f) - cancelWidth, dialogButtonY,
+                           cancelWidth, dialogButtonHeight};
+
+    const float deleteWidth = std::min(S(540.0f), width_ - S(64.0f));
+    const float deleteHeight = std::min(S(252.0f), height_ - S(48.0f));
+    layout.deleteDialog = {(width_ - deleteWidth) * 0.5f, (height_ - deleteHeight) * 0.5f,
+                           deleteWidth, deleteHeight};
+    const float deleteInnerX = layout.deleteDialog.x + S(28.0f);
+    const float deleteInnerRight = layout.deleteDialog.right() - S(28.0f);
+    layout.deleteTitle = {deleteInnerX, layout.deleteDialog.y + S(22.0f),
+                          deleteInnerRight - deleteInnerX, S(30.0f)};
+    layout.deleteMessage = {deleteInnerX, layout.deleteDialog.y + S(62.0f),
+                            deleteInnerRight - deleteInnerX, S(20.0f)};
+    layout.deleteMessage2 = {deleteInnerX, layout.deleteDialog.y + S(84.0f),
+                             deleteInnerRight - deleteInnerX, S(20.0f)};
+    layout.deletePath = {deleteInnerX, layout.deleteDialog.y + S(112.0f),
+                         deleteInnerRight - deleteInnerX, S(18.0f)};
+    layout.deleteError = {deleteInnerX, layout.deleteDialog.y + S(136.0f),
+                          deleteInnerRight - deleteInnerX, S(20.0f)};
+    const float deleteButtonY = layout.deleteDialog.bottom() - S(24.0f) - dialogButtonHeight;
+    const float deleteButtonWidth = S(104.0f);
+    const float deleteCancelWidth = S(84.0f);
+    layout.deleteConfirm = {deleteInnerRight - deleteButtonWidth, deleteButtonY,
+                            deleteButtonWidth, dialogButtonHeight};
+    layout.deleteCancel = {layout.deleteConfirm.x - S(10.0f) - deleteCancelWidth,
+                           deleteButtonY, deleteCancelWidth, dialogButtonHeight};
+
+    layout_ = std::move(layout);
+}
+
+void StartPage::DrawNav(DrawList& drawList) {
+    drawList.AddRect(layout_.nav, theme_.navBg);
+    drawList.AddRect({layout_.nav.right() - S(1.0f), 0.0f, std::max(1.0f, S(1.0f)),
+                      height_}, theme_.divider);
+
+    const int introPx = Px(27.0f);
+    const float introBaseline =
+        TopBaseline(layout_.intro.y + S(1.0f), kFaceBold, introPx);
+    drawList.AddText(fonts_, layout_.intro.x, introBaseline, "Intro", kFaceBold, introPx,
+                     theme_.text);
+
+    const char* labels[4] = {"项目", "账户", "帮助", "设置"};
+    for (int i = 0; i < 4; ++i) {
+        const Rect& item = layout_.navItems[i];
+        const bool selected = static_cast<int>(section_) == i;
+        const bool hover = MainHover(item);
+        const bool pressed = IsPressed(ClickTarget::Nav, i);
+        Color background = selected ? theme_.navSelectedBg
+                                    : (pressed ? Mix(theme_.navHover, theme_.accent, 0.16f)
+                                               : (hover ? theme_.navHover
+                                                        : Hex(0x000000, 0)));
+        if (background.a != 0) {
+            drawList.AddRoundedRect(item, S(9.0f), background);
+        }
+
+        if (i == 3) {
+            drawList.AddRect({item.x + S(8.0f), item.y - S(11.0f),
+                              std::max(0.0f, item.w - S(16.0f)), std::max(1.0f, S(1.0f))},
+                             WithAlpha(theme_.divider, 190));
+        }
+
+        const Color iconColor =
+            selected ? theme_.navSelectedIcon : (hover ? theme_.text : theme_.textDim);
+        const Color textColor =
+            selected ? theme_.navSelectedText : (hover ? theme_.text : theme_.textDim);
+        const Rect iconBox{item.x + S(16.0f), item.y + (item.h - S(20.0f)) * 0.5f, S(20.0f),
+                           S(20.0f)};
+        switch (i) {
+        case 0:
+            icons::Folder(drawList, iconBox, iconColor);
+            break;
+        case 1:
+            icons::Person(drawList, iconBox, iconColor);
+            break;
+        case 2:
+            icons::Help(drawList, iconBox, iconColor);
+            break;
+        default:
+            icons::Gear(drawList, iconBox, iconColor);
+            break;
+        }
+
+        const int navPx = Px(15.0f);
+        const float baseline = BaselineInRect(item, kFaceRegular, navPx);
+        drawList.AddText(fonts_, item.x + S(48.0f), baseline, labels[i], kFaceRegular, navPx,
+                         textColor);
+    }
+
+    const bool resizing = navDragging_ || layout_.navResizeHandle.contains(mouseX_, mouseY_);
+    if (resizing) {
+        drawList.AddRect({layout_.nav.right() - S(2.0f), S(8.0f),
+                          std::max(1.0f, S(2.0f)), height_ - S(16.0f)},
+                         WithAlpha(theme_.accent, navDragging_ ? 220 : 130));
+    }
+}
+
+void StartPage::DrawProjectsPage(DrawList& drawList) {
+    const int titlePx = Px(31.0f);
+    drawList.AddText(fonts_, layout_.titleRow.x,
+                     BaselineInRect(layout_.titleRow, kFaceBold, titlePx), "项目",
+                     kFaceBold, titlePx, theme_.text);
+
+    const bool searchFocused = focus_ == Focus::Search;
+    drawList.AddRoundedRect(layout_.search, S(9.0f), theme_.fieldBg);
+    drawList.AddRoundedRectOutline(layout_.search, S(9.0f),
+                                   searchFocused ? std::max(1.5f, S(1.6f))
+                                                 : std::max(1.0f, S(1.0f)),
+                                   searchFocused ? theme_.fieldBorderFocus : theme_.fieldBorder);
+    icons::Search(drawList,
+                  {layout_.search.x + S(12.0f),
+                   layout_.search.y + (layout_.search.h - S(16.0f)) * 0.5f, S(16.0f),
+                   S(16.0f)},
+                  theme_.textDim);
+    DrawFieldContents(drawList, layout_.searchInner, search_, "搜索项目", searchFocused,
+                      Px(14.0f), theme_.text, theme_.textFaint);
+
+    DrawPrimaryButton(drawList, layout_.newButton, "新建项目",
+                      MainHover(layout_.newButton), IsPressed(ClickTarget::NewProject), true);
+
+    DrawProjectHeader(drawList);
+    DrawProjectRows(drawList);
+}
+
+void StartPage::DrawProjectHeader(DrawList& drawList) {
+    drawList.AddRoundedRect(layout_.header, S(10.0f), theme_.headerBg);
+    icons::Star(drawList, layout_.headerStar.center(), S(8.5f), false, theme_.headerText);
+
+    const int headerPx = Px(13.0f);
+    const float baseline = BaselineInRect(layout_.header, kFaceRegular, headerPx);
+    drawList.AddText(fonts_, layout_.headerName.x, baseline, "名称", kFaceRegular, headerPx,
+                     theme_.headerText);
+
+    const bool timeActive =
+        MainHover(layout_.headerTime) || IsPressed(ClickTarget::HeaderTime);
+    const Color timeColor = timeActive ? theme_.text : theme_.headerText;
+    drawList.AddText(fonts_, layout_.headerTime.x, baseline, "修改时间", kFaceRegular, headerPx,
+                     timeColor);
+    icons::Chevron(drawList, layout_.headerTimeChevron, sortDescending_, timeColor);
+
+    // The gear sits directly on the header background; no chip or outline.
+    const bool gearActive =
+        MainHover(layout_.headerGear) || IsPressed(ClickTarget::HeaderGear);
+    const float gearInset = S(8.0f);
+    icons::Gear(drawList, layout_.headerGear.inset(gearInset),
+                gearActive ? theme_.text : theme_.headerText);
+}
+
+void StartPage::DrawProjectRows(DrawList& drawList) {
+    if (visible_.empty()) {
+        DrawEmptyState(drawList, layout_.listViewport.y, layout_.listViewport.bottom());
+        return;
+    }
+
+    drawList.SetScissor(layout_.listViewport);
+    const int namePx = Px(15.0f);
+    const int pathPx = Px(12.0f);
+    const int timePx = Px(13.0f);
+
+    for (size_t i = 0; i < layout_.rows.size() && i < visible_.size(); ++i) {
+        const RowLayout& row = layout_.rows[i];
+        if (row.row.bottom() < layout_.listViewport.y ||
+            row.row.y > layout_.listViewport.bottom()) {
+            continue;
+        }
+        const Project& project = *visible_[i];
+        const bool hover = layout_.listViewport.contains(mouseX_, mouseY_) &&
+                           MainHover(row.row);
+
+        if (hover) {
+            drawList.AddRoundedRect(row.row.inset(S(3.0f), S(2.0f), S(3.0f), S(2.0f)),
+                                    S(8.0f), theme_.rowHover);
+        }
+
+        const bool starHover = layout_.listViewport.contains(mouseX_, mouseY_) &&
+                               MainHover(row.star);
+        Color starColor = project.favorite ? theme_.starActive : theme_.starIdle;
+        if (!project.favorite && starHover) {
+            starColor = Mix(theme_.starIdle, theme_.text, 0.55f);
+        }
+        icons::Star(drawList, row.star.center(), S(8.5f), project.favorite, starColor);
+
+        const float nameBaseline = row.row.y + S(28.0f);
+        drawList.AddTextEllipsized(fonts_, row.name.x, nameBaseline, project.name,
+                                   kFaceRegular, namePx, theme_.text, row.name.w);
+
+        const std::string pathText = platform::PathToUtf8(project.path);
+        drawList.AddTextEllipsized(fonts_, row.name.x, row.row.y + S(47.0f), pathText,
+                                   kFaceRegular, pathPx, theme_.textDim, row.name.w);
+
+        const std::string modified = platform::FormatLocalTime(project.modified);
+        drawList.AddText(fonts_, row.time.x,
+                         BaselineInRect(row.time, kFaceRegular, timePx), modified,
+                         kFaceRegular, timePx, theme_.textDim);
+
+        const bool moreHover = layout_.listViewport.contains(mouseX_, mouseY_) &&
+                               MainHover(row.more);
+        const bool morePressed =
+            IsPressed(ClickTarget::RowMore, -1, project.id);
+        const bool moreMenuOpen = rowMenuOpen_ && rowMenuProjectId_ == project.id;
+        if (moreHover || morePressed || moreMenuOpen) {
+            drawList.AddRoundedRect(row.more.inset(S(2.0f)), S(8.0f),
+                                    morePressed ? theme_.menuHover : theme_.rowHover);
+        }
+        icons::More(drawList, row.more.inset(S(7.0f)),
+                    moreHover || morePressed || moreMenuOpen ? theme_.text : theme_.textDim);
+
+        if (!hover) {
+            drawList.AddRect({row.row.x + S(16.0f), row.row.bottom() - S(1.0f),
+                              std::max(0.0f, row.row.w - S(32.0f)), std::max(1.0f, S(1.0f))},
+                             theme_.rowSeparator);
+        }
+    }
+    drawList.ResetScissor();
+
+    if (layout_.maxScroll > 0.0f) {
+        const float trackX = layout_.header.right() - S(6.0f);
+        const float trackY = layout_.listViewport.y + S(4.0f);
+        const float trackHeight = std::max(0.0f, layout_.listViewport.h - S(8.0f));
+        drawList.AddRoundedRect({trackX, trackY, S(4.0f), trackHeight}, S(2.0f),
+                                WithAlpha(theme_.textFaint, 35));
+        const float contentHeight =
+            static_cast<float>(visible_.size()) * layout_.rowHeight;
+        const float thumbHeight =
+            std::max(S(28.0f), trackHeight * (layout_.listViewport.h / contentHeight));
+        const float ratio = layout_.maxScroll > 0.0f ? scroll_ / layout_.maxScroll : 0.0f;
+        const float thumbY = trackY + (trackHeight - thumbHeight) * ratio;
+        drawList.AddRoundedRect({trackX, thumbY, S(4.0f), thumbHeight}, S(2.0f),
+                                theme_.scrollThumb);
+    }
+}
+
+void StartPage::DrawEmptyState(DrawList& drawList, float top, float bottom) {
+    const float centerY = (top + bottom) * 0.5f;
+    const bool searching = !search_.text.empty();
+    const std::string title = searching ? "未找到匹配的项目" : "还没有项目";
+    const std::string body = searching ? "尝试使用其他关键词搜索"
+                                       : "点击右上角的“+ 新建项目”开始创作";
+    const int titlePx = Px(17.0f);
+    const int bodyPx = Px(13.0f);
+    const float titleWidth = fonts_.Measure(title, kFaceBold, titlePx);
+    const float bodyWidth = fonts_.Measure(body, kFaceRegular, bodyPx);
+    const float iconSize = S(38.0f);
+    const float centerX = layout_.header.x + layout_.header.w * 0.5f;
+
+    drawList.AddCircle({centerX, centerY - S(48.0f)}, S(28.0f),
+                       WithAlpha(theme_.fieldBorder, 100));
+    if (searching) {
+        icons::Search(drawList,
+                      {centerX - iconSize * 0.5f, centerY - S(48.0f) - iconSize * 0.5f,
+                       iconSize, iconSize},
+                      theme_.textDim);
+    } else {
+        icons::Folder(drawList,
+                      {centerX - iconSize * 0.5f, centerY - S(48.0f) - iconSize * 0.5f,
+                       iconSize, iconSize},
+                      theme_.textDim);
+    }
+
+    drawList.AddText(fonts_, centerX - titleWidth * 0.5f,
+                     TopBaseline(centerY - S(4.0f), kFaceBold, titlePx), title, kFaceBold,
+                     titlePx, theme_.text);
+    drawList.AddText(fonts_, centerX - bodyWidth * 0.5f,
+                     TopBaseline(centerY + S(24.0f), kFaceRegular, bodyPx), body,
+                     kFaceRegular, bodyPx, theme_.textDim);
+}
+
+void StartPage::DrawPlaceholderPage(DrawList& drawList) {
+    const int titlePx = Px(31.0f);
+    drawList.AddText(fonts_, layout_.titleRow.x,
+                     BaselineInRect(layout_.titleRow, kFaceBold, titlePx),
+                     SectionTitle(section_), kFaceBold, titlePx, theme_.text);
+
+    const float top = layout_.titleRow.bottom();
+    const float centerY = (top + height_) * 0.5f;
+    const float centerX = layout_.content.x + layout_.content.w * 0.5f;
+    Rect iconBox{centerX - S(27.0f), centerY - S(78.0f), S(54.0f), S(54.0f)};
+    switch (section_) {
+    case Section::Account:
+        icons::Person(drawList, iconBox, theme_.textFaint);
+        break;
+    case Section::Help:
+        icons::Help(drawList, iconBox, theme_.textFaint);
+        break;
+    default:
+        icons::Gear(drawList, iconBox, theme_.textFaint);
+        break;
+    }
+
+    const int emptyPx = Px(18.0f);
+    const int subPx = Px(13.0f);
+    const std::string title = "暂无内容";
+    const std::string subtitle = "该页面正在建设中";
+    const float titleWidth = fonts_.Measure(title, kFaceBold, emptyPx);
+    const float subWidth = fonts_.Measure(subtitle, kFaceRegular, subPx);
+    drawList.AddText(fonts_, centerX - titleWidth * 0.5f,
+                     TopBaseline(centerY + S(4.0f), kFaceBold, emptyPx), title, kFaceBold,
+                     emptyPx, theme_.textDim);
+    drawList.AddText(fonts_, centerX - subWidth * 0.5f,
+                     TopBaseline(centerY + S(34.0f), kFaceRegular, subPx), subtitle,
+                     kFaceRegular, subPx, theme_.textFaint);
+}
+
+void StartPage::DrawGearMenu(DrawList& drawList) {
+    drawList.AddRoundedRect({layout_.gearMenu.x + S(2.0f), layout_.gearMenu.y + S(7.0f),
+                             layout_.gearMenu.w, layout_.gearMenu.h},
+                            S(10.0f), WithAlpha(theme_.shadow, 75));
+    drawList.AddRoundedRect(layout_.gearMenu, S(10.0f), theme_.menuBg);
+    drawList.AddRoundedRectOutline(layout_.gearMenu, S(10.0f), std::max(1.0f, S(1.0f)),
+                                   theme_.menuBorder);
+
+    const char* labels[] = {"刷新列表", "打开项目存储目录"};
+    for (int i = 0; i < 2; ++i) {
+        const Rect& item = layout_.gearItems[i];
+        const bool hover = gearMenuOpen_ && item.contains(mouseX_, mouseY_);
+        const bool pressed = IsPressed(ClickTarget::GearMenuItem, i);
+        if (hover || pressed) {
+            drawList.AddRoundedRect(item, S(7.0f), theme_.menuHover);
+        }
+        Rect iconBox{item.x + S(12.0f), item.y + (item.h - S(16.0f)) * 0.5f, S(16.0f),
+                     S(16.0f)};
+        if (i == 0) {
+            icons::Refresh(drawList, iconBox, theme_.textDim);
+        } else {
+            icons::Folder(drawList, iconBox, theme_.textDim);
+        }
+        const int itemPx = Px(13.5f);
+        drawList.AddText(fonts_, item.x + S(40.0f), BaselineInRect(item, kFaceRegular, itemPx),
+                         labels[i], kFaceRegular, itemPx, theme_.text);
+        if (i == 0) {
+            drawList.AddRect({item.x + S(40.0f), item.bottom() + S(0.5f),
+                              std::max(0.0f, item.w - S(48.0f)), std::max(1.0f, S(1.0f))},
+                             WithAlpha(theme_.divider, 150));
+        }
+    }
+}
+
+void StartPage::DrawRowMenu(DrawList& drawList) {
+    if (!rowMenuOpen_ || layout_.rowMenu.w <= 0.0f) {
+        return;
+    }
+    drawList.AddRoundedRect({layout_.rowMenu.x + S(2.0f), layout_.rowMenu.y + S(7.0f),
+                             layout_.rowMenu.w, layout_.rowMenu.h},
+                            S(10.0f), WithAlpha(theme_.shadow, 75));
+    drawList.AddRoundedRect(layout_.rowMenu, S(10.0f), theme_.menuBg);
+    drawList.AddRoundedRectOutline(layout_.rowMenu, S(10.0f), std::max(1.0f, S(1.0f)),
+                                   theme_.menuBorder);
+
+    const char* labels[] = {"在文件资源管理器中显示", "从列表中移除项目",
+                            "从磁盘中删除项目"};
+    for (int i = 0; i < 3; ++i) {
+        const Rect& item = layout_.rowMenuItems[i];
+        const bool hover = rowMenuOpen_ && item.contains(mouseX_, mouseY_);
+        const bool pressed =
+            IsPressed(ClickTarget::RowMenuItem, i, rowMenuProjectId_);
+        if (hover || pressed) {
+            drawList.AddRoundedRect(item, S(7.0f), theme_.menuHover);
+        }
+        const Color color = (i == 2) ? theme_.danger : theme_.text;
+        Rect iconBox{item.x + S(12.0f), item.y + (item.h - S(16.0f)) * 0.5f, S(16.0f),
+                     S(16.0f)};
+        if (i == 0) {
+            icons::Folder(drawList, iconBox, i == 2 ? theme_.danger : theme_.textDim);
+        } else if (i == 1) {
+            icons::MinusCircle(drawList, iconBox, theme_.textDim);
+        } else {
+            icons::Trash(drawList, iconBox, theme_.danger);
+        }
+        const int itemPx = Px(13.5f);
+        drawList.AddText(fonts_, item.x + S(40.0f), BaselineInRect(item, kFaceRegular, itemPx),
+                         labels[i], kFaceRegular, itemPx, color);
+        if (i == 1) {
+            drawList.AddRect({item.x + S(40.0f), item.bottom() + S(0.5f),
+                              std::max(0.0f, item.w - S(48.0f)), std::max(1.0f, S(1.0f))},
+                             WithAlpha(theme_.divider, 150));
+        }
+    }
+}
+
+void StartPage::DrawDeleteDialog(DrawList& drawList) {
+    drawList.AddRect({0.0f, 0.0f, width_, height_}, theme_.overlay);
+    drawList.AddRoundedRect({layout_.deleteDialog.x + S(2.0f),
+                             layout_.deleteDialog.y + S(12.0f), layout_.deleteDialog.w,
+                             layout_.deleteDialog.h},
+                            S(14.0f), WithAlpha(theme_.shadow, 80));
+    drawList.AddRoundedRect(layout_.deleteDialog, S(14.0f), theme_.dialogBg);
+    drawList.AddRoundedRectOutline(layout_.deleteDialog, S(14.0f),
+                                   std::max(1.0f, S(1.0f)), theme_.dialogBorder);
+
+    const Project* project = store_.FindById(deleteProjectId_);
+    const std::string projectName = project ? project->name : "";
+    const std::string projectPath =
+        project ? platform::PathToUtf8(project->path) : std::string();
+
+    const int titlePx = Px(19.0f);
+    drawList.AddText(fonts_, layout_.deleteTitle.x,
+                     BaselineInRect(layout_.deleteTitle, kFaceBold, titlePx),
+                     "从磁盘中删除项目？", kFaceBold, titlePx, theme_.text);
+
+    const int messagePx = Px(13.0f);
+    const std::string message =
+        "“" + projectName + "”及其全部文件将被永久删除。";
+    drawList.AddTextEllipsized(fonts_, layout_.deleteMessage.x,
+                               BaselineInRect(layout_.deleteMessage, kFaceRegular, messagePx),
+                               message, kFaceRegular, messagePx, theme_.text,
+                               layout_.deleteMessage.w);
+    drawList.AddText(fonts_, layout_.deleteMessage2.x,
+                     BaselineInRect(layout_.deleteMessage2, kFaceRegular, messagePx),
+                     "此操作不可撤销。", kFaceRegular, messagePx, theme_.textDim);
+    drawList.AddTextEllipsized(fonts_, layout_.deletePath.x,
+                               BaselineInRect(layout_.deletePath, kFaceRegular, Px(12.0f)),
+                               projectPath, kFaceRegular, Px(12.0f), theme_.textFaint,
+                               layout_.deletePath.w);
+    if (!deleteError_.empty()) {
+        drawList.AddTextEllipsized(fonts_, layout_.deleteError.x,
+                                   BaselineInRect(layout_.deleteError, kFaceRegular, Px(12.0f)),
+                                   deleteError_, kFaceRegular, Px(12.0f), theme_.danger,
+                                   layout_.deleteError.w);
+    }
+
+    const bool cancelHover = deleteDialogOpen_ &&
+                             layout_.deleteCancel.contains(mouseX_, mouseY_);
+    const bool confirmHover = deleteDialogOpen_ &&
+                              layout_.deleteConfirm.contains(mouseX_, mouseY_);
+    DrawSecondaryButton(drawList, layout_.deleteCancel, "取消", cancelHover,
+                        IsPressed(ClickTarget::DeleteCancel));
+
+    const Color dangerBase = theme_.dark ? Hex(0xE5484D) : Hex(0xDC2626);
+    Color dangerBackground = dangerBase;
+    if (IsPressed(ClickTarget::DeleteConfirm)) {
+        dangerBackground = Mix(dangerBase, Hex(0x000000), 0.18f);
+    } else if (confirmHover) {
+        dangerBackground = Mix(dangerBase, Hex(0xFFFFFF), 0.12f);
+    }
+    drawList.AddRoundedRect(layout_.deleteConfirm, S(9.0f), dangerBackground);
+    const int buttonPx = Px(14.0f);
+    const float textWidth = fonts_.Measure("删除", kFaceRegular, buttonPx);
+    drawList.AddText(fonts_, layout_.deleteConfirm.center().x - textWidth * 0.5f,
+                     BaselineInRect(layout_.deleteConfirm, kFaceRegular, buttonPx), "删除",
+                     kFaceRegular, buttonPx, Hex(0xFFFFFF));
+}
+
+void StartPage::DrawTextField(DrawList& drawList, const Rect& box, TextField& field,
+                              const std::string& placeholder, bool focused, int pixelSize,
+                              float leftPadding, float rightPadding, bool drawBackground) {
+    (void)drawBackground;
+    drawList.AddRoundedRect(box, S(9.0f), theme_.fieldBg);
+    drawList.AddRoundedRectOutline(
+        box, S(9.0f), focused ? std::max(1.5f, S(1.6f)) : std::max(1.0f, S(1.0f)),
+        focused ? theme_.fieldBorderFocus : theme_.fieldBorder);
+    const Rect inner{box.x + leftPadding, box.y, std::max(0.0f, box.w - leftPadding - rightPadding),
+                     box.h};
+    DrawFieldContents(drawList, inner, field, placeholder, focused, pixelSize, theme_.text,
+                      theme_.textFaint);
+}
+
+void StartPage::DrawFieldContents(DrawList& drawList, const Rect& inner, TextField& field,
+                                  const std::string& placeholder, bool focused,
+                                  int pixelSize, Color textColor,
+                                  Color placeholderColor) {
+    RefreshFieldScroll(field, inner, pixelSize, focused);
+    if (inner.w <= 0.0f || inner.h <= 0.0f) {
+        return;
+    }
+    drawList.SetScissor(inner);
+    const float baseline = BaselineInRect(inner, kFaceRegular, pixelSize);
+    if (field.text.empty()) {
+        drawList.AddText(fonts_, inner.x, baseline, placeholder, kFaceRegular, pixelSize,
+                         placeholderColor);
+    } else {
+        drawList.AddText(fonts_, inner.x - field.scrollX, baseline, field.text, kFaceRegular,
+                         pixelSize, textColor);
+    }
+
+    if (focused) {
+        const double elapsed = time_ - field.blinkStart;
+        const bool caretVisible =
+            elapsed < 0.45 || std::fmod(elapsed, 1.05) < 0.58;
+        if (caretVisible) {
+            const float caretX =
+                inner.x +
+                fonts_.MeasurePrefix(field.text, field.caret, kFaceRegular, pixelSize) -
+                field.scrollX;
+            drawList.AddRect({caretX, inner.y + S(9.0f), std::max(1.5f, S(1.4f)),
+                              std::max(0.0f, inner.h - S(18.0f))},
+                             theme_.accent);
+        }
+    }
+    drawList.ResetScissor();
+}
+
+void StartPage::DrawPrimaryButton(DrawList& drawList, const Rect& rect,
+                                  const std::string& label, bool hover, bool pressed,
+                                  bool withPlus) {
+    Color background = theme_.accent;
+    if (pressed) {
+        background = theme_.accentPressed;
+    } else if (hover) {
+        background = theme_.accentHover;
+    }
+    drawList.AddRoundedRect(rect, S(9.0f), background);
+
+    const int buttonPx = Px(14.0f);
+    const float textWidth = fonts_.Measure(label, kFaceRegular, buttonPx);
+    const float plusSize = withPlus ? S(14.0f) : 0.0f;
+    const float plusGap = withPlus ? S(8.0f) : 0.0f;
+    const float groupWidth = textWidth + plusSize + plusGap;
+    float x = rect.center().x - groupWidth * 0.5f;
+    if (withPlus) {
+        icons::Plus(drawList, {x, rect.y + (rect.h - plusSize) * 0.5f, plusSize, plusSize},
+                    theme_.accentText);
+        x += plusSize + plusGap;
+    }
+    drawList.AddText(fonts_, x, BaselineInRect(rect, kFaceRegular, buttonPx), label,
+                     kFaceRegular, buttonPx, theme_.accentText);
+}
+
+void StartPage::DrawSecondaryButton(DrawList& drawList, const Rect& rect,
+                                    const std::string& label, bool hover, bool pressed) {
+    Color background = hover ? theme_.menuHover : theme_.fieldBg;
+    if (pressed) {
+        background = theme_.fieldBorder;
+    }
+    drawList.AddRoundedRect(rect, S(9.0f), background);
+    drawList.AddRoundedRectOutline(rect, S(9.0f), std::max(1.0f, S(1.0f)),
+                                   theme_.fieldBorder);
+    const int px = Px(14.0f);
+    const float textWidth = fonts_.Measure(label, kFaceRegular, px);
+    drawList.AddText(fonts_, rect.center().x - textWidth * 0.5f,
+                     BaselineInRect(rect, kFaceRegular, px), label, kFaceRegular, px,
+                     theme_.text);
+}
+
+void StartPage::DrawIconButton(DrawList& drawList, const Rect& rect, bool hover) {
+    if (hover) {
+        drawList.AddRoundedRect(rect, S(7.0f), theme_.menuHover);
+    }
+    icons::Close(drawList, rect.inset(S(8.0f)),
+                 hover ? theme_.text : theme_.textDim);
+}
+
+void StartPage::DrawNewProjectDialog(DrawList& drawList) {
+    drawList.AddRect({0.0f, 0.0f, width_, height_}, theme_.overlay);
+
+    drawList.AddRoundedRect({layout_.dialog.x + S(2.0f), layout_.dialog.y + S(12.0f),
+                             layout_.dialog.w, layout_.dialog.h},
+                            S(14.0f), WithAlpha(theme_.shadow, 80));
+    drawList.AddRoundedRect(layout_.dialog, S(14.0f), theme_.dialogBg);
+    drawList.AddRoundedRectOutline(layout_.dialog, S(14.0f), std::max(1.0f, S(1.0f)),
+                                   theme_.dialogBorder);
+
+    const int dialogTitlePx = Px(20.0f);
+    drawList.AddText(fonts_, layout_.dialogTitle.x,
+                     BaselineInRect(layout_.dialogTitle, kFaceBold, dialogTitlePx),
+                     "新建项目", kFaceBold, dialogTitlePx, theme_.text);
+    DrawIconButton(drawList, layout_.dialogClose, DialogHover(layout_.dialogClose));
+
+    const int labelPx = Px(13.0f);
+    drawList.AddText(fonts_, layout_.nameLabel.x,
+                     BaselineInRect(layout_.nameLabel, kFaceRegular, labelPx), "项目名称",
+                     kFaceRegular, labelPx, theme_.textDim);
+    drawList.AddText(fonts_, layout_.pathLabel.x,
+                     BaselineInRect(layout_.pathLabel, kFaceRegular, labelPx), "项目路径",
+                     kFaceRegular, labelPx, theme_.textDim);
+
+    DrawTextField(drawList, layout_.nameField, name_, "例如：My First World", focus_ == Focus::Name,
+                  Px(14.0f), S(12.0f), S(12.0f));
+    DrawTextField(drawList, layout_.pathField, path_, "选择项目保存位置", focus_ == Focus::Path,
+                  Px(13.0f), S(12.0f), S(12.0f));
+
+    const bool browseHover = DialogHover(layout_.browseButton);
+    DrawSecondaryButton(drawList, layout_.browseButton, "", browseHover,
+                        IsPressed(ClickTarget::DialogBrowse));
+    {
+        const int browsePx = Px(13.0f);
+        const float folderSize = S(15.0f);
+        const float textWidth = fonts_.Measure("浏览", kFaceRegular, browsePx);
+        const float gap = S(6.0f);
+        const float groupWidth = folderSize + gap + textWidth;
+        const float startX = layout_.browseButton.center().x - groupWidth * 0.5f;
+        icons::Folder(drawList,
+                      {startX, layout_.browseButton.y +
+                                   (layout_.browseButton.h - folderSize) * 0.5f,
+                       folderSize, folderSize},
+                      theme_.textDim);
+        drawList.AddText(fonts_, startX + folderSize + gap,
+                         BaselineInRect(layout_.browseButton, kFaceRegular, browsePx), "浏览",
+                         kFaceRegular, browsePx, theme_.text);
+    }
+
+    std::string targetName = TrimAscii(name_.text);
+    if (targetName.empty()) {
+        targetName = "项目名称";
+    }
+    const std::string trimmedPath = TrimAscii(path_.text);
+    std::string target;
+    if (!trimmedPath.empty()) {
+        const std::filesystem::path parent = platform::PathFromUtf8(trimmedPath);
+        target = platform::PathToUtf8(parent / platform::Utf8ToWide(targetName));
+    }
+    const std::string hint = target.empty() ? "创建位置：—" : "创建位置：" + target;
+    drawList.AddTextEllipsized(fonts_, layout_.hint.x,
+                               BaselineInRect(layout_.hint, kFaceRegular, Px(12.0f)), hint,
+                               kFaceRegular, Px(12.0f), theme_.textFaint, layout_.hint.w);
+
+    if (!dialogError_.empty()) {
+        drawList.AddTextEllipsized(fonts_, layout_.error.x,
+                                   BaselineInRect(layout_.error, kFaceRegular, Px(12.0f)),
+                                   dialogError_, kFaceRegular, Px(12.0f), theme_.danger,
+                                   layout_.error.w);
+    }
+
+    const bool createHover = DialogHover(layout_.createButton);
+    const bool cancelHover = DialogHover(layout_.cancelButton);
+    DrawSecondaryButton(drawList, layout_.cancelButton, "取消", cancelHover,
+                        IsPressed(ClickTarget::DialogCancel));
+    DrawPrimaryButton(drawList, layout_.createButton, "创建", createHover,
+                      IsPressed(ClickTarget::DialogCreate), false);
+}
+
+void StartPage::DrawToast(DrawList& drawList) {
+    if (toastText_.empty() || time_ >= toastUntil_) {
+        return;
+    }
+    const int px = Px(13.0f);
+    const float textWidth = fonts_.Measure(toastText_, kFaceRegular, px);
+    const float maxWidth = std::max(S(120.0f), layout_.content.w - S(80.0f));
+    const float width = std::min(maxWidth, textWidth + S(30.0f));
+    const float height = S(36.0f);
+    const float x = layout_.content.x + (layout_.content.w - width) * 0.5f;
+    const float y = height_ - S(44.0f) - height;
+    float alpha = 1.0f;
+    const double remaining = toastUntil_ - time_;
+    if (remaining < 0.4) {
+        alpha = static_cast<float>(std::max(0.0, remaining / 0.4));
+    }
+    const Color background = WithAlpha(theme_.menuBg, static_cast<uint8_t>(235 * alpha));
+    const Color border = WithAlpha(theme_.menuBorder, static_cast<uint8_t>(220 * alpha));
+    const Color textColor = WithAlpha(theme_.text, static_cast<uint8_t>(255 * alpha));
+    drawList.AddRoundedRect({x, y, width, height}, S(9.0f), background);
+    drawList.AddRoundedRectOutline({x, y, width, height}, S(9.0f), std::max(1.0f, S(1.0f)),
+                                   border);
+    drawList.AddTextEllipsized(fonts_, x + S(15.0f),
+                               BaselineInRect({x, y, width, height}, kFaceRegular, px),
+                               toastText_, kFaceRegular, px, textColor, width - S(30.0f));
+}
+
+void StartPage::Draw(DrawList& drawList) {
+    RebuildVisible();
+    ComputeLayout();
+
+    drawList.AddRect({0.0f, 0.0f, width_, height_}, theme_.contentBg);
+    drawList.AddRect(layout_.content, theme_.contentBg);
+    DrawNav(drawList);
+
+    if (section_ == Section::Projects) {
+        DrawProjectsPage(drawList);
+    } else {
+        DrawPlaceholderPage(drawList);
+    }
+
+    if (gearMenuOpen_) {
+        DrawGearMenu(drawList);
+    }
+    if (rowMenuOpen_) {
+        DrawRowMenu(drawList);
+    }
+    DrawToast(drawList);
+    if (deleteDialogOpen_) {
+        DrawDeleteDialog(drawList);
+    } else if (dialogOpen_) {
+        DrawNewProjectDialog(drawList);
+    }
+}
+
+} // namespace intro
