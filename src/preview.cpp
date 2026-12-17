@@ -2212,6 +2212,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             writeFile(interactionProject / L"alpine.txt", "alpine\n");
             writeFile(interactionProject / L"Banana.txt", "banana\n");
             writeFile(interactionProject / L"文档.txt", "doc\n");
+            writeFile(interactionProject / L"apple-folder" / L"seed.txt", "seed\n");
+            writeFile(interactionProject / L"apricot-folder" / L"taste.txt", "taste\n");
 
             EditorPage interactEditor(fonts);
             interactEditor.SetViewport(1280.0f, 800.0f, 1.0f);
@@ -2459,6 +2461,107 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             (void)interactEditor.Update(blankUp);
             check(interact.ExplorerSelectedCount(interactPanel) == 0,
                   "clicking the empty explorer area clears every selection");
+
+            auto pressInteractKey = [&](int key, double time) {
+                UiInput input;
+                input.time = time;
+                input.mouseX = 640.0f;
+                input.mouseY = 400.0f;
+                input.keys = {key};
+                (void)interactEditor.Update(input);
+            };
+            check(clickInteractRow("interaction-project", 60.0, false, false) &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("interaction-project")),
+                  "root row can be selected for editing");
+            pressInteractKey(GLFW_KEY_F2, 60.1);
+            check(interact.InlineEditActive() && interact.InlineEditText() == ".",
+                  "F2 on the root row edits the relative root path");
+            typeInteractText("apple-folder", 60.2);
+            pressInteractKey(GLFW_KEY_ENTER, 60.3);
+            check(!interact.InlineEditActive() &&
+                      interact.ExplorerRowName(interactPanel, 0) == "apple-folder" &&
+                      interact.ExplorerRowCount(interactPanel) == 2 &&
+                      interact.ExplorerRowName(interactPanel, 1) == "seed.txt",
+                  "confirming a relative path switches the explorer root");
+
+            check(clickInteractRow("apple-folder", 61.0, false, false) &&
+                      interact.ExplorerRowSelected(interactPanel, 0),
+                  "changed root row can be selected again");
+            pressInteractKey(GLFW_KEY_F2, 61.1);
+            check(interact.InlineEditActive() &&
+                      interact.InlineEditText() == "apple-folder",
+                  "editing starts from the current relative root");
+            typeInteractText("..", 61.2);
+            pressInteractKey(GLFW_KEY_ENTER, 61.3);
+            check(interact.InlineEditActive() &&
+                      interact.ExplorerRowName(interactPanel, 0) == "apple-folder",
+                  "a directory outside the project root is rejected");
+            pressInteractKey(GLFW_KEY_ESCAPE, 61.4);
+            check(!interact.InlineEditActive(),
+                  "Esc cancels root directory editing");
+
+            const std::filesystem::path apricotDir = interactionProject / L"apricot-folder";
+            check(clickInteractRow("apple-folder", 62.0, false, false),
+                  "root row can be selected before entering an absolute path");
+            pressInteractKey(GLFW_KEY_F2, 62.1);
+            typeInteractText(platform::PathToUtf8(apricotDir), 62.2);
+            pressInteractKey(GLFW_KEY_ENTER, 62.3);
+            check(!interact.InlineEditActive() &&
+                      interact.ExplorerRowName(interactPanel, 0) == "apricot-folder" &&
+                      findInteractRow("taste.txt") >= 0,
+                  "an absolute directory inside the project root can become the root");
+
+            check(clickInteractRow("apricot-folder", 63.0, false, false) &&
+                      clickInteractRow("apricot-folder", 63.15, false, false),
+                  "double-clicking the root row starts editing");
+            check(interact.InlineEditActive() &&
+                      interact.InlineEditText() == "apricot-folder",
+                  "double-click edits the root path");
+            pressInteractKey(GLFW_KEY_ESCAPE, 63.3);
+            check(!interact.InlineEditActive(),
+                  "Esc closes root editing after a double-click");
+
+            {
+                const Rect titleRect = interact.ExplorerRowRect(interactPanel, 0);
+                const float rx = titleRect.x + 120.0f;
+                const float ry = titleRect.center().y;
+                UiInput rcDown;
+                rcDown.time = 64.0;
+                rcDown.mouseX = rx;
+                rcDown.mouseY = ry;
+                rcDown.mousePressedRight = true;
+                (void)interactEditor.Update(rcDown);
+                UiInput rcUp = rcDown;
+                rcUp.time = 64.05;
+                rcUp.mousePressedRight = false;
+                rcUp.mouseReleasedRight = true;
+                (void)interactEditor.Update(rcUp);
+                check(interact.ActionMenuOpen(),
+                      "right-clicking the root row opens its context menu");
+                check(interact.ActionMenuItemEnabled(
+                          static_cast<int>(ExplorerAction::EditRoot)),
+                      "the edit-root action is enabled for the root row");
+                const Rect editItem =
+                    interact.ActionMenuItemRect(static_cast<int>(ExplorerAction::EditRoot));
+                UiInput itemDown;
+                itemDown.time = 64.1;
+                itemDown.mouseX = editItem.center().x;
+                itemDown.mouseY = editItem.center().y;
+                itemDown.mouseDown = true;
+                itemDown.mousePressed = true;
+                (void)interactEditor.Update(itemDown);
+                UiInput itemUp = itemDown;
+                itemUp.time = 64.15;
+                itemUp.mouseDown = false;
+                itemUp.mousePressed = false;
+                itemUp.mouseReleased = true;
+                (void)interactEditor.Update(itemUp);
+                check(!interact.ActionMenuOpen() && interact.InlineEditActive() &&
+                          interact.InlineEditText() == "apricot-folder",
+                      "choosing edit root from the menu edits the root path");
+                pressInteractKey(GLFW_KEY_ESCAPE, 64.2);
+            }
         }
     }
 

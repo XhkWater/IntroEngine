@@ -40,7 +40,8 @@ enum class ExplorerAction {
     Rename = 5,
     Delete = 6,
     Refresh = 7,
-    Count = 8,
+    EditRoot = 8,
+    Count = 9,
 };
 
 // The dockable panel area below the editor menu bar.
@@ -132,6 +133,7 @@ private:
         NewFile,
         NewFolder,
         Rename,
+        EditRoot,
     };
 
     enum class ModalKind {
@@ -339,6 +341,8 @@ private:
     bool StartExplorerAction(Panel& panel, ExplorerAction action);
     bool StartInlineNewEntry(Panel& panel, InlineEditKind kind);
     bool StartInlineRename(Panel& panel);
+    bool StartInlineRootEdit(Panel& panel);
+    void SetExplorerRoot(Panel& panel, const std::filesystem::path& root);
     void ClearInlineEdit();
     void CancelInlineEdit();
     void UpdateInlineEditInput(const UiInput& input);

@@ -40,6 +40,7 @@ constexpr float kMenuOpenSeconds = 0.16f;
 constexpr float kMenuCloseSeconds = 0.13f;
 constexpr float kMenuHoverSeconds = 0.08f;
 constexpr size_t kMaxEntryNameCodepoints = 120;
+constexpr size_t kMaxRootPathCodepoints = 512;
 constexpr const wchar_t* kPendingEntryKey = L"\x0001inline-new-entry";
 
 bool ContainsKey(const UiInput& input, int key) {
@@ -91,6 +92,8 @@ const char* ExplorerActionLabel(ExplorerAction action) {
         return "删除";
     case ExplorerAction::Refresh:
         return "刷新";
+    case ExplorerAction::EditRoot:
+        return "编辑根目录";
     case ExplorerAction::Count:
         break;
     }
@@ -1532,7 +1535,13 @@ void EditorWorkspace::CompletePress(const UiInput& input) {
             input.time >= state.lastClickTime &&
             input.time - state.lastClickTime <= kDoubleClickSeconds;
         if (doubleClick) {
-            ToggleExplorerRow(*panel, row);
+            state.lastClickKey.clear();
+            state.lastClickTime = -10000.0;
+            if (info.root) {
+                StartInlineRootEdit(*panel);
+            } else {
+                ToggleExplorerRow(*panel, row);
+            }
         } else {
             state.lastClickKey = info.key;
             state.lastClickTime = input.time;
@@ -2481,6 +2490,8 @@ void EditorWorkspace::LayoutActionMenu() {
     actionMenu_.enabled[static_cast<int>(ExplorerAction::Rename)] = canRename;
     actionMenu_.enabled[static_cast<int>(ExplorerAction::Delete)] = canEdit;
     actionMenu_.enabled[static_cast<int>(ExplorerAction::Refresh)] = true;
+    actionMenu_.enabled[static_cast<int>(ExplorerAction::EditRoot)] =
+        panel->explorer.rootValid && selected && selected->root;
 }
 
 void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
@@ -2562,6 +2573,9 @@ bool EditorWorkspace::StartExplorerAction(Panel& panel, ExplorerAction action) {
     case ExplorerAction::Cut:
     case ExplorerAction::Paste:
     case ExplorerAction::Refresh:
+        break;
+    case ExplorerAction::EditRoot:
+        return StartInlineRootEdit(panel);
     case ExplorerAction::Count:
         break;
     }
@@ -2574,6 +2588,9 @@ int EditorWorkspace::InlineEditRowIndex(const Panel& panel) const {
         return -1;
     }
     const auto& rows = panel.explorer.rows;
+    if (inlineEdit_.kind == InlineEditKind::EditRoot) {
+        return panel.explorer.rootValid && !rows.empty() ? 0 : -1;
+    }
     if (inlineEdit_.kind == InlineEditKind::NewFile ||
         inlineEdit_.kind == InlineEditKind::NewFolder) {
         for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
@@ -2603,7 +2620,11 @@ Rect EditorWorkspace::ExplorerInlineEditRect(const Panel& panel, int rowIndex) c
     const float iconX = indentX + S(18.0f);
     const float textX = iconX + S(16.0f) + S(7.0f);
     const float fieldX = textX - S(4.0f);
-    const float fieldWidth = std::max(0.0f, rowRect.right() - S(8.0f) - fieldX);
+    float fieldRight = rowRect.right() - S(8.0f);
+    if (row.root && panel.closeRect.w > 0.0f) {
+        fieldRight = std::min(fieldRight, panel.closeRect.x - S(8.0f));
+    }
+    const float fieldWidth = std::max(0.0f, fieldRight - fieldX);
     return {fieldX, rowRect.y + S(2.0f), fieldWidth, std::max(0.0f, rowRect.h - S(4.0f))};
 }
 
@@ -2681,6 +2702,55 @@ bool EditorWorkspace::StartInlineRename(Panel& panel) {
     inlineEdit_.selectAll = !selected->name.empty();
     EnsureExplorerRowVisible(panel, selected->key);
     return true;
+}
+
+bool EditorWorkspace::StartInlineRootEdit(Panel& panel) {
+    ExplorerState& state = panel.explorer;
+    if (!state.rootValid || state.root.empty()) {
+        return false;
+    }
+    ClearInlineEdit();
+    inlineEdit_.kind = InlineEditKind::EditRoot;
+    inlineEdit_.panelId = panel.id;
+    inlineEdit_.targetPath = state.root;
+    std::string text;
+    const std::wstring rootKey = state.root.lexically_normal().wstring();
+    const std::wstring baseKey = projectRoot_.lexically_normal().wstring();
+    if (SamePathIgnoringCase(state.root, projectRoot_)) {
+        text = ".";
+    } else if (rootKey.size() > baseKey.size() &&
+               WideHasPrefix(rootKey, baseKey + std::filesystem::path::preferred_separator)) {
+        const std::filesystem::path relative(
+            rootKey.substr(baseKey.size() + 1));
+        text = platform::PathToUtf8(relative);
+    }
+    if (text.empty()) {
+        text = platform::PathToUtf8(state.root);
+    }
+    inlineEdit_.text = std::move(text);
+    inlineEdit_.selectAll = !inlineEdit_.text.empty();
+    return true;
+}
+
+void EditorWorkspace::SetExplorerRoot(Panel& panel, const std::filesystem::path& root) {
+    const std::filesystem::path normalized = NormalizeRoot(root);
+    ExplorerState& state = panel.explorer;
+    state = ExplorerState{};
+    state.root = normalized;
+    state.rootKey = state.root.wstring();
+    const std::filesystem::path namePath =
+        state.root.filename().empty() ? state.root : state.root.filename();
+    state.rootName = platform::PathToUtf8(namePath);
+    std::error_code ec;
+    state.hasRoot = !state.root.empty() && std::filesystem::exists(state.root, ec);
+    state.rootValid = state.hasRoot && std::filesystem::is_directory(state.root, ec);
+    if (state.rootValid) {
+        state.expanded.insert(state.rootKey);
+        EnsureDirectoryLoaded(state, state.root);
+    }
+    state.rowsDirty = true;
+    RebuildExplorerRows(panel);
+    ClampExplorerScroll(panel);
 }
 
 void EditorWorkspace::StartDeleteModal(Panel& panel) {
@@ -2809,6 +2879,9 @@ void EditorWorkspace::UpdateInlineEditInput(const UiInput& input) {
     if (inlineEdit_.kind == InlineEditKind::None) {
         return;
     }
+    const size_t maxCodepoints = inlineEdit_.kind == InlineEditKind::EditRoot
+                                     ? kMaxRootPathCodepoints
+                                     : kMaxEntryNameCodepoints;
 
     if (input.mousePressed || input.mousePressedRight) {
         const Rect field = InlineEditRect();
@@ -2855,7 +2928,7 @@ void EditorWorkspace::UpdateInlineEditInput(const UiInput& input) {
                 inlineEdit_.selectAll = false;
             }
             inlineEdit_.text =
-                ClampUtf8Codepoints(inlineEdit_.text + clean, kMaxEntryNameCodepoints);
+                ClampUtf8Codepoints(inlineEdit_.text + clean, maxCodepoints);
             changed = true;
         }
     }
@@ -2883,7 +2956,7 @@ void EditorWorkspace::UpdateInlineEditInput(const UiInput& input) {
                 inlineEdit_.text.clear();
                 inlineEdit_.selectAll = false;
             }
-            if (Utf8CodepointCount(inlineEdit_.text) >= kMaxEntryNameCodepoints) {
+            if (Utf8CodepointCount(inlineEdit_.text) >= maxCodepoints) {
                 continue;
             }
             inlineEdit_.text += Utf8Encode(cp);
@@ -3063,13 +3136,41 @@ void EditorWorkspace::ConfirmInlineEdit(bool blur) {
         }
     };
 
+    const InlineEditKind kind = inlineEdit_.kind;
+    if (kind == InlineEditKind::EditRoot) {
+        const std::string trimmed = TrimAscii(inlineEdit_.text);
+        if (trimmed.empty()) {
+            fail("根目录路径不能为空");
+            return;
+        }
+        const std::filesystem::path typed = platform::PathFromUtf8(trimmed);
+        if (typed.empty()) {
+            fail("根目录路径无效");
+            return;
+        }
+        const std::filesystem::path candidate =
+            NormalizeRoot(typed.is_absolute() ? typed : (projectRoot_ / typed));
+        if (projectRoot_.empty() ||
+            !PathIsInsideOrEqualIgnoringCase(candidate, projectRoot_)) {
+            fail("根目录必须位于项目根目录内");
+            return;
+        }
+        std::error_code ec;
+        if (!std::filesystem::is_directory(candidate, ec)) {
+            fail("目标目录不存在");
+            return;
+        }
+        ClearInlineEdit();
+        SetExplorerRoot(*panel, candidate);
+        return;
+    }
+
     std::string error;
     if (!ValidateEntryName(inlineEdit_.text, error)) {
         fail(std::move(error));
         return;
     }
 
-    const InlineEditKind kind = inlineEdit_.kind;
     const std::filesystem::path namePath = platform::PathFromUtf8(inlineEdit_.text);
     if (kind == InlineEditKind::NewFile || kind == InlineEditKind::NewFolder) {
         const std::filesystem::path directory = inlineEdit_.targetPath;
@@ -3279,8 +3380,12 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             bool handled = false;
             if (ContainsKey(input, GLFW_KEY_F2)) {
                 const VisibleRow* selected = SelectedExplorerRow(*panel);
-                if (selected && !selected->root) {
-                    StartInlineRename(*panel);
+                if (selected) {
+                    if (selected->root) {
+                        StartInlineRootEdit(*panel);
+                    } else {
+                        StartInlineRename(*panel);
+                    }
                     handled = inlineEdit_.kind != InlineEditKind::None;
                 }
             } else {
@@ -3362,13 +3467,26 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                 headerDragStartY_ = mouseY_;
             } else if (panel->type == PanelType::FileExplorer &&
                        ExplorerTitleRect(*panel).contains(mouseX_, mouseY_)) {
-                press_.kind = PressKind::ExplorerTitle;
-                press_.panelId = panel->id;
-                press_.rowKey = panel->explorer.rows.empty()
-                                    ? std::wstring{}
-                                    : panel->explorer.rows[0].key;
-                headerDragStartX_ = mouseX_;
-                headerDragStartY_ = mouseY_;
+                bool chevronPressed = false;
+                if (!panel->explorer.rows.empty() &&
+                    panel->explorer.rows[0].isDirectory) {
+                    const Rect chevron = ExplorerChevronRect(panel->id, 0);
+                    if (!chevron.empty() && chevron.contains(mouseX_, mouseY_)) {
+                        press_.kind = PressKind::Chevron;
+                        press_.panelId = panel->id;
+                        press_.rowKey = panel->explorer.rows[0].key;
+                        chevronPressed = true;
+                    }
+                }
+                if (!chevronPressed) {
+                    press_.kind = PressKind::ExplorerTitle;
+                    press_.panelId = panel->id;
+                    press_.rowKey = panel->explorer.rows.empty()
+                                        ? std::wstring{}
+                                        : panel->explorer.rows[0].key;
+                    headerDragStartX_ = mouseX_;
+                    headerDragStartY_ = mouseY_;
+                }
             } else if (panel->type == PanelType::FileExplorer) {
                 HandleExplorerPress(*panel, input);
             }
