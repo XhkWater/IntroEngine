@@ -9,6 +9,7 @@
 #include "common.h"
 #include "project_store.h"
 #include "theme.h"
+#include "ui_types.h"
 
 namespace intro {
 
@@ -20,28 +21,6 @@ enum class Section {
     Account = 1,
     Help = 2,
     Settings = 3,
-};
-
-enum class CursorType {
-    Arrow,
-    Hand,
-    IBeam,
-    ResizeHorizontal,
-};
-
-struct UiInput {
-    float mouseX = 0.0f;
-    float mouseY = 0.0f;
-    bool mouseDown = false;
-    bool mousePressed = false;
-    bool mouseReleased = false;
-    float scrollY = 0.0f;
-    bool ctrl = false;
-    bool shift = false;
-    bool alt = false;
-    std::vector<int> keys;
-    std::vector<uint32_t> chars;
-    double time = 0.0;
 };
 
 class StartPage {
@@ -187,6 +166,7 @@ private:
     void RebuildVisible();
     void ComputeLayout();
     void UpdateCursor();
+    void AdvanceMenuAnimations(float dt);
 
     float S(float value) const;
     int Px(float dip) const;
@@ -290,6 +270,12 @@ private:
     float mouseY_ = 0.0f;
     bool mouseDown_ = false;
     double time_ = 0.0;
+    double lastAnimTime_ = 0.0;
+    bool hasAnimTime_ = false;
+    float gearMenuAnim_ = 0.0f;
+    float rowMenuAnim_ = 0.0f;
+    float gearItemHover_[2] = {0.0f, 0.0f};
+    float rowItemHover_[3] = {0.0f, 0.0f, 0.0f};
 
     std::string toastText_;
     double toastUntil_ = 0.0;

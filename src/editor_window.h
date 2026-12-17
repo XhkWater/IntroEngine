@@ -1,24 +1,42 @@
 #pragma once
 
+#include <cstdint>
+#include <filesystem>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include <windows.h>
 
+#include "font.h"
+#include "theme.h"
+#include "ui_types.h"
+
 struct GLFWwindow;
+struct GLFWcursor;
 
 namespace intro {
 
+class DrawList;
+class EditorPage;
+class SettingsWindow;
+class UiRenderer;
+class VulkanContext;
+
 class EditorWindow {
 public:
-    EditorWindow() = default;
+    EditorWindow();
     ~EditorWindow();
 
     EditorWindow(const EditorWindow&) = delete;
     EditorWindow& operator=(const EditorWindow&) = delete;
 
-    bool Create(const std::string& projectName, bool darkTheme, bool showWindow = true);
+    bool Create(const std::string& projectName, bool darkTheme, bool showWindow = true,
+                bool enableValidation = false,
+                const std::filesystem::path& projectRoot = {});
     void Destroy();
     void ApplyTheme(bool darkTheme);
+    bool RenderFrame();
 
     bool ShouldClose() const;
     bool Exists() const { return window_ != nullptr; }
@@ -29,11 +47,52 @@ private:
     LRESULT HandleMessage(UINT message, WPARAM wParam, LPARAM lParam);
     static HBRUSH MakeBackgroundBrush(bool dark);
 
+    static void KeyCallback(GLFWwindow* window, int key, int scancode, int action, int mods);
+    static void CharCallback(GLFWwindow* window, unsigned int codepoint);
+    static void MouseButtonCallback(GLFWwindow* window, int button, int action, int mods);
+    static void ScrollCallback(GLFWwindow* window, double xoffset, double yoffset);
+    static void ContentScaleCallback(GLFWwindow* window, float xscale, float yscale);
+
+    UiInput BuildInput(int framebufferWidth, int framebufferHeight, int windowWidth,
+                       int windowHeight) const;
+    void ResetInputEdges();
+    void ApplyCursor(CursorType cursor);
+    void OpenSettings();
+    void RestoreLayoutFromStore();
+    void SaveLayoutToStore();
+
     GLFWwindow* window_ = nullptr;
     HWND hwnd_ = nullptr;
     WNDPROC originalProc_ = nullptr;
     HBRUSH brush_ = nullptr;
     bool dark_ = true;
+    bool validationEnabled_ = false;
+    Theme theme_ = MakeTheme(true);
+
+    FontAtlas fonts_;
+    std::unique_ptr<VulkanContext> vulkan_;
+    std::unique_ptr<UiRenderer> renderer_;
+    std::unique_ptr<DrawList> drawList_;
+    std::unique_ptr<EditorPage> page_;
+    std::unique_ptr<SettingsWindow> settingsWindow_;
+    std::filesystem::path projectRoot_;
+
+    GLFWcursor* handCursor_ = nullptr;
+    GLFWcursor* ibeamCursor_ = nullptr;
+    GLFWcursor* resizeCursor_ = nullptr;
+    GLFWcursor* resizeVerticalCursor_ = nullptr;
+    CursorType currentCursor_ = CursorType::Arrow;
+    float scale_ = 1.0f;
+
+    bool mouseDown_ = false;
+    bool mousePressed_ = false;
+    bool mouseReleased_ = false;
+    bool mousePressedRight_ = false;
+    bool mouseReleasedRight_ = false;
+    bool settingsRequested_ = false;
+    float pendingScroll_ = 0.0f;
+    std::vector<int> pendingKeys_;
+    std::vector<uint32_t> pendingChars_;
 };
 
 } // namespace intro

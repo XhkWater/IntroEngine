@@ -70,6 +70,7 @@ private:
     GLFWcursor* handCursor_ = nullptr;
     GLFWcursor* ibeamCursor_ = nullptr;
     GLFWcursor* resizeCursor_ = nullptr;
+    GLFWcursor* resizeVerticalCursor_ = nullptr;
     CursorType currentCursor_ = CursorType::Arrow;
 
     std::vector<uint8_t> iconPixels_;
@@ -82,6 +83,7 @@ private:
     bool startInTray_ = false;
     bool windowShown_ = false;
     bool hiddenTest_ = false;
+    bool validationEnabled_ = false;
     bool running_ = true;
     bool shuttingDown_ = false;
     bool storeLoaded_ = false;

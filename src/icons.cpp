@@ -173,4 +173,41 @@ void Trash(DrawList& draw, const Rect& box, Color color) {
     draw.AddLine(PointAt(box, 0.56f, 0.44f), PointAt(box, 0.55f, 0.70f), t * 0.8f, color);
 }
 
+void File(DrawList& draw, const Rect& box, Color color) {
+    const float t = StrokeWidth(box, 0.085f);
+    const Vec2 points[6] = {
+        PointAt(box, 0.25f, 0.10f), PointAt(box, 0.62f, 0.10f),
+        PointAt(box, 0.80f, 0.29f), PointAt(box, 0.80f, 0.90f),
+        PointAt(box, 0.25f, 0.90f), PointAt(box, 0.25f, 0.10f),
+    };
+    draw.AddPolyline(points, 6, t, color);
+    draw.AddPolyline(points + 1, 3, t, color);
+    draw.AddLine(PointAt(box, 0.40f, 0.54f), PointAt(box, 0.66f, 0.54f), t * 0.85f, color);
+    draw.AddLine(PointAt(box, 0.40f, 0.70f), PointAt(box, 0.66f, 0.70f), t * 0.85f, color);
+}
+
+void Code(DrawList& draw, const Rect& box, Color color) {
+    const float t = StrokeWidth(box, 0.095f);
+    const Vec2 left[3] = {PointAt(box, 0.33f, 0.25f), PointAt(box, 0.11f, 0.50f),
+                          PointAt(box, 0.33f, 0.75f)};
+    const Vec2 right[3] = {PointAt(box, 0.67f, 0.25f), PointAt(box, 0.89f, 0.50f),
+                           PointAt(box, 0.67f, 0.75f)};
+    draw.AddPolyline(left, 3, t, color);
+    draw.AddPolyline(right, 3, t, color);
+    draw.AddLine(PointAt(box, 0.56f, 0.20f), PointAt(box, 0.44f, 0.80f), t, color);
+}
+
+void Cube(DrawList& draw, const Rect& box, Color color) {
+    const float t = StrokeWidth(box, 0.085f);
+    const Vec2 hexagon[6] = {
+        PointAt(box, 0.50f, 0.08f), PointAt(box, 0.87f, 0.29f),
+        PointAt(box, 0.87f, 0.71f), PointAt(box, 0.50f, 0.92f),
+        PointAt(box, 0.13f, 0.71f), PointAt(box, 0.13f, 0.29f),
+    };
+    draw.AddPolyline(hexagon, 6, t, color, true);
+    draw.AddLine(PointAt(box, 0.50f, 0.08f), PointAt(box, 0.50f, 0.50f), t, color);
+    draw.AddLine(PointAt(box, 0.13f, 0.29f), PointAt(box, 0.50f, 0.50f), t, color);
+    draw.AddLine(PointAt(box, 0.87f, 0.29f), PointAt(box, 0.50f, 0.50f), t, color);
+}
+
 } // namespace intro::icons

@@ -80,6 +80,33 @@ inline Color WithAlpha(Color c, uint8_t alpha) {
 
 inline float Clamp01(float v) { return std::clamp(v, 0.0f, 1.0f); }
 
+// Small animation helpers shared by the menus and popups.
+inline float EaseOutCubic(float t) {
+    t = Clamp01(t);
+    const float inv = 1.0f - t;
+    return 1.0f - inv * inv * inv;
+}
+
+// Moves a 0..1 progress value toward target, taking `seconds` to cross the
+// whole range regardless of the frame time.
+inline float Approach(float current, float target, float dt, float seconds) {
+    if (seconds <= 0.0f || dt <= 0.0f) {
+        return current;
+    }
+    const float step = dt / seconds;
+    if (current < target) {
+        return std::min(target, current + step);
+    }
+    return std::max(target, current - step);
+}
+
+// Multiplies an existing color's alpha by an animation opacity in 0..1.
+inline Color WithOpacity(Color c, float opacity) {
+    c.a = static_cast<uint8_t>(
+        std::lround(static_cast<float>(c.a) * Clamp01(opacity)));
+    return c;
+}
+
 // ---------------------------------------------------------------------------
 // UTF-8 helpers. The whole UI uses UTF-8 strings; Win32 boundaries convert.
 // ---------------------------------------------------------------------------

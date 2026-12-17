@@ -1,0 +1,422 @@
+#pragma once
+
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "common.h"
+#include "theme.h"
+#include "ui_types.h"
+
+namespace intro {
+
+class DrawList;
+class FontAtlas;
+
+enum class PanelType {
+    FileExplorer,
+    CodeEditor,
+    SceneEditor,
+};
+
+enum class DropZone {
+    None,
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Center,
+};
+
+enum class ExplorerAction {
+    NewFile = 0,
+    NewFolder = 1,
+    Copy = 2,
+    Cut = 3,
+    Paste = 4,
+    Rename = 5,
+    Delete = 6,
+    Refresh = 7,
+    Count = 8,
+};
+
+// The dockable panel area below the editor menu bar.
+//
+// Layout is a binary split tree. Every leaf owns exactly one panel, so the
+// same editor window can host any number of file explorers (and the code /
+// scene placeholders). Panels can be dragged onto a panel edge to split it or
+// onto its center to swap places, and every split boundary is a draggable
+// splitter.
+class EditorWorkspace {
+public:
+    explicit EditorWorkspace(FontAtlas& fonts,
+                             std::filesystem::path projectRoot = {});
+
+    void SetViewport(float width, float height, float scale);
+    void SetTheme(const Theme& theme);
+    void SetProjectRoot(const std::filesystem::path& root);
+    void PreloadFonts();
+
+    CursorType Update(const UiInput& input);
+    void Draw(DrawList& drawList);
+
+    // Opens another panel. With no existing panels it covers the whole
+    // workspace; otherwise it splits the active panel along its longer side.
+    int OpenPanel(PanelType type);
+    int PanelCount() const { return static_cast<int>(panels_.size()); }
+    int ExplorerCount() const;
+    int SplitterCount() const { return static_cast<int>(splitters_.size()); }
+    Rect WorkArea() const;
+    void ResetPanelsForPreview();
+    bool ExpandExplorerPathForPreview(int panelId, const std::filesystem::path& directory);
+    // Dock layout persistence (panel tree, split ratios, active panel).
+    std::string SerializeLayout() const;
+    bool RestoreLayout(const std::string& layoutJson);
+
+    // Introspection helpers used by previews and the self-test.
+    int PanelIdAt(int index) const;
+    PanelType PanelTypeAt(int index) const;
+    std::string PanelTitleAt(int index) const;
+    Rect PanelRect(int panelId) const;
+    Rect PanelHeaderRect(int panelId) const;
+    // Drag/title row of a panel. File explorers no longer draw a separate
+    // header: their title row is the pinned project-root row.
+    Rect PanelTitleRect(int panelId) const;
+    Rect PanelCloseRect(int panelId) const;
+    int ActivePanelId() const { return activePanelId_; }
+    std::vector<Rect> SplitterRects() const;
+    bool SplitterHorizontalAt(int index) const;
+    bool IsDraggingPanel() const { return draggingPanelId_ >= 0; }
+    int DraggingPanelId() const { return draggingPanelId_; }
+    DropZone CurrentDropZone() const { return dropZone_; }
+    bool IsDraggingSplitter() const { return activeSplitter_.node != nullptr; }
+    bool IsDraggingFiles() const { return draggingFilesPanelId_ >= 0; }
+    int ExplorerRowCount(int panelId) const;
+    std::string ExplorerRowName(int panelId, int row) const;
+    bool ExplorerRowIsDirectory(int panelId, int row) const;
+    bool ExplorerRowExpanded(int panelId, int row) const;
+    bool ExplorerRowSelected(int panelId, int row) const;
+    int ExplorerSelectedCount(int panelId) const;
+    int ExplorerClipboardCount() const { return static_cast<int>(clipboardPaths_.size()); }
+    bool ExplorerClipboardCut() const { return clipboardCut_; }
+    Rect ExplorerRowRect(int panelId, int row) const;
+    Rect ExplorerChevronRect(int panelId, int row) const;
+    bool ActionMenuOpen() const { return actionMenu_.open; }
+    bool ActionMenuVisible() const { return actionMenu_.open || actionMenu_.anim > 0.0f; }
+    float ActionMenuAnimation() const { return actionMenu_.anim; }
+    Rect ActionMenuItemRect(int index) const;
+    bool ActionMenuItemEnabled(int index) const;
+    void DismissActionMenu();
+    bool InlineEditActive() const { return inlineEdit_.kind != InlineEditKind::None; }
+    std::string InlineEditText() const { return inlineEdit_.text; }
+    Rect InlineEditRect() const;
+    bool ModalOpen() const { return modal_.kind != ModalKind::None; }
+    Rect ModalConfirmRect() const { return modal_.confirmRect; }
+    Rect ModalCancelRect() const { return modal_.cancelRect; }
+
+private:
+    enum class PressKind {
+        None,
+        Header,
+        ExplorerTitle,
+        Close,
+        Row,
+        Chevron,
+    };
+
+    enum class InlineEditKind {
+        None,
+        NewFile,
+        NewFolder,
+        Rename,
+    };
+
+    enum class ModalKind {
+        None,
+        DeleteConfirm,
+    };
+
+    enum class ModalButton {
+        None,
+        Confirm,
+        Cancel,
+        Outside,
+    };
+
+    struct PressState {
+        PressKind kind = PressKind::None;
+        int panelId = -1;
+        std::wstring rowKey;
+        bool shift = false;
+        bool ctrl = false;
+    };
+
+    struct FileEntry {
+        std::filesystem::path path;
+        std::string name;
+        bool isDirectory = false;
+    };
+
+    struct VisibleRow {
+        std::wstring key;
+        std::string name;
+        bool isDirectory = false;
+        bool expanded = false;
+        int depth = 0;
+        bool root = false;
+        bool pendingCreate = false;
+    };
+
+    struct ExplorerState {
+        std::filesystem::path root;
+        std::wstring rootKey;
+        std::string rootName;
+        bool hasRoot = false;
+        bool rootValid = false;
+        std::map<std::wstring, std::vector<FileEntry>> cache;
+        std::set<std::wstring> expanded;
+        std::vector<VisibleRow> rows;
+        std::wstring selectedKey;
+        std::set<std::wstring> selectedKeys;
+        std::wstring selectionAnchorKey;
+        std::wstring lastClickKey;
+        double lastClickTime = -10000.0;
+        float scroll = 0.0f;
+        bool rowsDirty = true;
+    };
+
+    struct Panel {
+        int id = 0;
+        PanelType type = PanelType::FileExplorer;
+        std::string title;
+        Rect rect{};
+        Rect headerRect{};
+        Rect closeRect{};
+        ExplorerState explorer;
+    };
+
+    struct ActionMenuState {
+        bool open = false;
+        int panelId = -1;
+        Rect rect{};
+        Rect items[static_cast<int>(ExplorerAction::Count)]{};
+        bool enabled[static_cast<int>(ExplorerAction::Count)]{};
+        float anchorX = 0.0f;
+        float anchorY = 0.0f;
+        bool dismissPressed = false;
+        int pressedItem = -1;
+        float anim = 0.0f;
+        float itemHover[static_cast<int>(ExplorerAction::Count)]{};
+    };
+
+    struct InlineEditState {
+        InlineEditKind kind = InlineEditKind::None;
+        int panelId = -1;
+        std::filesystem::path targetPath; // Rename: old path. New entry: target directory.
+        std::string text;
+        std::string error;
+        bool selectAll = false;
+    };
+
+    struct ModalState {
+        ModalKind kind = ModalKind::None;
+        int panelId = -1;
+        std::filesystem::path targetPath;
+        std::vector<std::filesystem::path> targetPaths;
+        std::string title;
+        std::string description;
+        std::string detail;
+        std::string confirmLabel;
+        std::string error;
+        bool danger = false;
+        Rect dialogRect{};
+        Rect titleRect{};
+        Rect descRect{};
+        Rect errorRect{};
+        Rect confirmRect{};
+        Rect cancelRect{};
+    };
+
+    struct LayoutNode {
+        bool leaf = true;
+        int panelId = -1;
+        bool horizontal = true;
+        float ratio = 0.5f;
+        Rect bounds{};
+        LayoutNode* parent = nullptr;
+        std::unique_ptr<LayoutNode> first;
+        std::unique_ptr<LayoutNode> second;
+    };
+
+    struct SplitterHit {
+        LayoutNode* node = nullptr;
+        bool horizontal = true;
+        Rect parent{};
+        Rect hit{};
+        float grabOffset = 0.0f;
+    };
+
+    static std::filesystem::path NormalizeRoot(const std::filesystem::path& root);
+
+    float S(float value) const;
+    int Px(float dip) const;
+    float BaselineInRect(const Rect& rect, int face, int pixelSize) const;
+
+    Panel* FindPanel(int panelId);
+    const Panel* FindPanel(int panelId) const;
+    Panel* PanelAt(float x, float y);
+    const Panel* PanelAt(float x, float y) const;
+    int PanelIndex(int panelId) const;
+
+    LayoutNode* FindLeafNode(int panelId);
+    void ComputeLayout();
+    void ComputeRects(LayoutNode* node, const Rect& bounds);
+    void CollectSplitters(LayoutNode* node);
+    float MinNodeWidth(const LayoutNode* node) const;
+    float MinNodeHeight(const LayoutNode* node) const;
+    float ClampSplitRatio(const LayoutNode* node, float ratio, const Rect& bounds) const;
+    std::unique_ptr<LayoutNode> DetachLeaf(int panelId);
+    void SurroundLeaf(LayoutNode* leaf, std::unique_ptr<LayoutNode> sibling, bool siblingBefore,
+                      bool horizontal);
+
+    void RenumberTitles();
+    void ClosePanelInternal(int panelId);
+    void CancelDragState();
+    void AdvanceAnimations(double time);
+
+    void InitExplorer(Panel& panel);
+    void EnsureDirectoryLoaded(ExplorerState& state, const std::filesystem::path& directory);
+    void RebuildExplorerRows(Panel& panel);
+    void AppendExplorerRows(Panel& panel, const std::filesystem::path& directory, int depth);
+    void ClampExplorerScroll(Panel& panel);
+    Rect ExplorerListRect(const Panel& panel) const;
+    Rect ExplorerTitleRect(const Panel& panel) const;
+    void ScrollExplorer(Panel& panel, float delta);
+    void ToggleExplorerRow(Panel& panel, int row);
+    int FindExplorerRow(const Panel& panel, const std::wstring& key) const;
+    int ExplorerRowAt(const Panel& panel, float x, float y) const;
+    void HandleExplorerPress(Panel& panel, const UiInput& input);
+    void CompletePress(const UiInput& input);
+    const VisibleRow* SelectedExplorerRow(const Panel& panel) const;
+    bool IsExplorerRowSelected(const Panel& panel, const std::wstring& key) const;
+    std::vector<const VisibleRow*> SelectedExplorerRows(const Panel& panel) const;
+    std::vector<std::filesystem::path> SelectedExplorerPaths(const Panel& panel) const;
+    void SelectSingleExplorerRow(Panel& panel, int row);
+    void SelectExplorerRange(Panel& panel, int anchorRow, int row);
+    void ToggleExplorerRowSelection(Panel& panel, int row);
+    void SelectAllExplorerRows(Panel& panel);
+    void PruneExplorerSelection(Panel& panel);
+    void SetExplorerSelectionPaths(Panel& panel,
+                                   const std::vector<std::filesystem::path>& paths);
+    void RenameExplorerSelectionPaths(const std::filesystem::path& oldPath,
+                                      const std::filesystem::path& newPath);
+    void EraseExplorerSelectionPaths(const std::filesystem::path& path);
+    bool ExplorerClipboardHas(const std::wstring& key) const;
+    bool CanPastePathInto(const std::filesystem::path& source,
+                          const std::filesystem::path& targetDirectory, bool cut) const;
+    void CopyOrCutExplorerSelection(Panel& panel, bool cut);
+    std::filesystem::path ExplorerTargetDirectory(const Panel& panel) const;
+    std::filesystem::path ExplorerRowPath(const Panel& panel, const VisibleRow& row) const;
+    void RefreshExplorer(Panel& panel);
+    void RefreshOtherExplorers(int exceptPanelId);
+    void EnsureExplorerRowVisible(Panel& panel, const std::wstring& key);
+
+    void OpenContextMenu(Panel& panel, float x, float y);
+    bool TryOpenContextMenu(float x, float y);
+    void LayoutActionMenu();
+    void UpdateActionMenuInput(const UiInput& input);
+    void ExecuteExplorerAction(Panel& panel, ExplorerAction action);
+    bool StartExplorerAction(Panel& panel, ExplorerAction action);
+    bool StartInlineNewEntry(Panel& panel, InlineEditKind kind);
+    bool StartInlineRename(Panel& panel);
+    void ClearInlineEdit();
+    void CancelInlineEdit();
+    void UpdateInlineEditInput(const UiInput& input);
+    void ConfirmInlineEdit(bool blur);
+    int InlineEditRowIndex(const Panel& panel) const;
+    Rect ExplorerInlineEditRect(const Panel& panel, int rowIndex) const;
+    void AppendPendingInlineRow(Panel& panel);
+    void CloseModal();
+    void LayoutModal();
+    void UpdateModalInput(const UiInput& input);
+    void ConfirmModal();
+    void StartDeleteModal(Panel& panel);
+    void FinishNewEntry(Panel& panel, const std::filesystem::path& target,
+                        const std::filesystem::path& directory);
+    void FinishRename(Panel& panel, const std::filesystem::path& oldPath,
+                      const std::filesystem::path& newPath);
+    void FinishDelete(Panel& panel, const std::filesystem::path& target);
+    void PasteExplorerClipboard(Panel& panel);
+    void FinishPaste(Panel& panel, const std::filesystem::path& targetDirectory,
+                     const std::vector<std::filesystem::path>& destinations);
+
+    int FindSplitterAt(float x, float y) const;
+    void UpdateSplitterDrag(const UiInput& input);
+    void UpdateDropTarget();
+    void PerformDrop(int draggedId, int targetId, DropZone zone);
+    bool UpdateFileDropTarget();
+    void PerformFileDrop(Panel& targetPanel, const std::filesystem::path& targetDirectory);
+    void UpdateHoverSplitter();
+    void UpdateCursor();
+
+    void DrawPanel(DrawList& drawList, Panel& panel);
+    void DrawPanelHeader(DrawList& drawList, Panel& panel);
+    void DrawPanelCloseButton(DrawList& drawList, const Panel& panel);
+    void DrawFileExplorer(DrawList& drawList, Panel& panel);
+    void DrawExplorerRow(DrawList& drawList, const Panel& panel, int rowIndex, const Rect& listRect);
+    void DrawPlaceholder(DrawList& drawList, const Panel& panel);
+    void DrawSplitters(DrawList& drawList);
+    void DrawDragOverlay(DrawList& drawList);
+    void DrawFileDragOverlay(DrawList& drawList);
+    void DrawActionOverlay(DrawList& drawList);
+    void DrawModal(DrawList& drawList);
+
+    FontAtlas& fonts_;
+    Theme theme_ = MakeTheme(true);
+    std::filesystem::path projectRoot_;
+
+    float width_ = 1280.0f;
+    float height_ = 800.0f;
+    float scale_ = 1.0f;
+    float mouseX_ = 0.0f;
+    float mouseY_ = 0.0f;
+
+    std::vector<std::unique_ptr<Panel>> panels_;
+    std::unique_ptr<LayoutNode> root_;
+    std::vector<SplitterHit> splitters_;
+    int nextPanelId_ = 1;
+    int activePanelId_ = -1;
+
+    PressState press_;
+    int draggingPanelId_ = -1;
+    float headerDragStartX_ = 0.0f;
+    float headerDragStartY_ = 0.0f;
+    int dropTargetId_ = -1;
+    DropZone dropZone_ = DropZone::None;
+    int draggingFilesPanelId_ = -1;
+    std::vector<std::filesystem::path> draggingFiles_;
+    int fileDropPanelId_ = -1;
+    std::wstring fileDropKey_;
+    std::filesystem::path fileDropDir_;
+    float rowDragStartX_ = 0.0f;
+    float rowDragStartY_ = 0.0f;
+
+    SplitterHit activeSplitter_;
+    int hoverSplitterIndex_ = -1;
+    CursorType cursor_ = CursorType::Arrow;
+
+    ActionMenuState actionMenu_;
+    InlineEditState inlineEdit_;
+    ModalState modal_;
+    ModalButton modalPressed_ = ModalButton::None;
+    double time_ = 0.0;
+    double lastAnimTime_ = 0.0;
+    bool hasAnimTime_ = false;
+    std::vector<std::filesystem::path> clipboardPaths_;
+    bool clipboardCut_ = false;
+};
+
+} // namespace intro

@@ -18,6 +18,9 @@ namespace {
 
 constexpr int kFaceRegular = 0;
 constexpr int kFaceBold = 1;
+constexpr float kMenuOpenSeconds = 0.16f;
+constexpr float kMenuCloseSeconds = 0.12f;
+constexpr float kMenuHoverSeconds = 0.08f;
 
 bool ContainsKey(const UiInput& input, int key) {
     return std::find(input.keys.begin(), input.keys.end(), key) != input.keys.end();
@@ -303,7 +306,6 @@ void StartPage::OpenProjectMenu(const std::string& projectId) {
 
 void StartPage::CloseProjectMenu() {
     rowMenuOpen_ = false;
-    rowMenuProjectId_.clear();
     ClearPress();
 }
 
@@ -358,8 +360,14 @@ void StartPage::OpenDeleteDialogForPreview(const std::string& projectId) {
 void StartPage::ResetTransientUiForPreview() {
     CloseNewProjectDialog();
     CloseProjectMenu();
+    rowMenuProjectId_.clear();
     CloseDeleteDialog();
     gearMenuOpen_ = false;
+    gearMenuAnim_ = 0.0f;
+    rowMenuAnim_ = 0.0f;
+    gearItemHover_[0] = gearItemHover_[1] = 0.0f;
+    rowItemHover_[0] = rowItemHover_[1] = rowItemHover_[2] = 0.0f;
+    hasAnimTime_ = false;
     focus_ = Focus::None;
     ClearPress();
 }
@@ -956,6 +964,14 @@ void StartPage::UpdateCursor() {
 }
 
 CursorType StartPage::Update(const UiInput& input) {
+    float dt = 0.0f;
+    if (!hasAnimTime_) {
+        dt = 0.25f;
+        hasAnimTime_ = true;
+    } else {
+        dt = static_cast<float>(std::clamp(input.time - lastAnimTime_, 0.0, 0.25));
+    }
+    lastAnimTime_ = input.time;
     time_ = input.time;
     mouseX_ = input.mouseX;
     mouseY_ = input.mouseY;
@@ -963,6 +979,7 @@ CursorType StartPage::Update(const UiInput& input) {
 
     RebuildVisible();
     ComputeLayout();
+    AdvanceMenuAnimations(dt);
 
     if (navDragging_) {
         HandleNavResize(input);
@@ -1030,6 +1047,25 @@ CursorType StartPage::Update(const UiInput& input) {
     ComputeLayout();
     UpdateCursor();
     return cursor_;
+}
+
+void StartPage::AdvanceMenuAnimations(float dt) {
+    gearMenuAnim_ = Approach(gearMenuAnim_, gearMenuOpen_ ? 1.0f : 0.0f, dt,
+                             gearMenuOpen_ ? kMenuOpenSeconds : kMenuCloseSeconds);
+    rowMenuAnim_ = Approach(rowMenuAnim_, rowMenuOpen_ ? 1.0f : 0.0f, dt,
+                            rowMenuOpen_ ? kMenuOpenSeconds : kMenuCloseSeconds);
+    for (int i = 0; i < 2; ++i) {
+        const bool hovered = gearMenuOpen_ && layout_.gearItems[i].contains(mouseX_, mouseY_);
+        gearItemHover_[i] =
+            Approach(gearItemHover_[i], hovered ? 1.0f : 0.0f, dt, kMenuHoverSeconds);
+    }
+    const bool rowMenuValid = layout_.rowMenu.w > 0.0f && layout_.rowMenu.h > 0.0f;
+    for (int i = 0; i < 3; ++i) {
+        const bool hovered =
+            rowMenuOpen_ && rowMenuValid && layout_.rowMenuItems[i].contains(mouseX_, mouseY_);
+        rowItemHover_[i] =
+            Approach(rowItemHover_[i], hovered ? 1.0f : 0.0f, dt, kMenuHoverSeconds);
+    }
 }
 
 void StartPage::ComputeLayout() {
@@ -1131,7 +1167,7 @@ void StartPage::ComputeLayout() {
     }
 
     layout.rowMenu = {0.0f, 0.0f, 0.0f, 0.0f};
-    if (rowMenuOpen_ && !rowMenuProjectId_.empty()) {
+    if (!rowMenuProjectId_.empty()) {
         const int rowIndex = FindVisibleRowIndex(rowMenuProjectId_);
         if (rowIndex >= 0 && rowIndex < static_cast<int>(layout.rows.size())) {
             const Rect anchor = layout.rows[static_cast<size_t>(rowIndex)].more;
@@ -1510,69 +1546,88 @@ void StartPage::DrawPlaceholderPage(DrawList& drawList) {
 }
 
 void StartPage::DrawGearMenu(DrawList& drawList) {
-    drawList.AddRoundedRect({layout_.gearMenu.x + S(2.0f), layout_.gearMenu.y + S(7.0f),
-                             layout_.gearMenu.w, layout_.gearMenu.h},
-                            S(10.0f), WithAlpha(theme_.shadow, 75));
-    drawList.AddRoundedRect(layout_.gearMenu, S(10.0f), theme_.menuBg);
-    drawList.AddRoundedRectOutline(layout_.gearMenu, S(10.0f), std::max(1.0f, S(1.0f)),
-                                   theme_.menuBorder);
+    const float alpha = EaseOutCubic(gearMenuAnim_);
+    if (alpha <= 0.001f) {
+        return;
+    }
+    const float slide = (1.0f - alpha) * S(7.0f);
+    const float radius = S(10.0f);
+    const float border = std::max(1.0f, S(1.0f));
+    Rect menu = layout_.gearMenu;
+    menu.y -= slide;
+    drawList.AddRoundedRect({menu.x + S(2.0f), menu.y + S(7.0f), menu.w, menu.h}, radius,
+                            WithOpacity(WithAlpha(theme_.shadow, 75), alpha));
+    drawList.AddRoundedRect(menu, radius, WithOpacity(theme_.menuBg, alpha));
+    drawList.AddRoundedRectOutline(menu, radius, border, WithOpacity(theme_.menuBorder, alpha));
 
     const char* labels[] = {"刷新列表", "打开项目存储目录"};
     for (int i = 0; i < 2; ++i) {
-        const Rect& item = layout_.gearItems[i];
-        const bool hover = gearMenuOpen_ && item.contains(mouseX_, mouseY_);
+        Rect item = layout_.gearItems[i];
+        if (item.w <= 0.0f || item.h <= 0.0f) {
+            continue;
+        }
+        item.y -= slide;
         const bool pressed = IsPressed(ClickTarget::GearMenuItem, i);
-        if (hover || pressed) {
-            drawList.AddRoundedRect(item, S(7.0f), theme_.menuHover);
+        const float hover = pressed ? 1.0f : EaseOutCubic(gearItemHover_[i]);
+        if (hover > 0.001f) {
+            drawList.AddRoundedRect(item, S(7.0f), WithOpacity(theme_.menuHover, hover * alpha));
         }
         Rect iconBox{item.x + S(12.0f), item.y + (item.h - S(16.0f)) * 0.5f, S(16.0f),
                      S(16.0f)};
         if (i == 0) {
-            icons::Refresh(drawList, iconBox, theme_.textDim);
+            icons::Refresh(drawList, iconBox, WithOpacity(theme_.textDim, alpha));
         } else {
-            icons::Folder(drawList, iconBox, theme_.textDim);
+            icons::Folder(drawList, iconBox, WithOpacity(theme_.textDim, alpha));
         }
         const int itemPx = Px(13.5f);
         drawList.AddText(fonts_, item.x + S(40.0f), BaselineInRect(item, kFaceRegular, itemPx),
-                         labels[i], kFaceRegular, itemPx, theme_.text);
+                         labels[i], kFaceRegular, itemPx, WithOpacity(theme_.text, alpha));
         if (i == 0) {
             drawList.AddRect({item.x + S(40.0f), item.bottom() + S(0.5f),
                               std::max(0.0f, item.w - S(48.0f)), std::max(1.0f, S(1.0f))},
-                             WithAlpha(theme_.divider, 150));
+                             WithOpacity(WithAlpha(theme_.divider, 150), alpha));
         }
     }
 }
 
 void StartPage::DrawRowMenu(DrawList& drawList) {
-    if (!rowMenuOpen_ || layout_.rowMenu.w <= 0.0f) {
+    const float alpha = EaseOutCubic(rowMenuAnim_);
+    if (alpha <= 0.001f || layout_.rowMenu.w <= 0.0f || layout_.rowMenu.h <= 0.0f) {
         return;
     }
-    drawList.AddRoundedRect({layout_.rowMenu.x + S(2.0f), layout_.rowMenu.y + S(7.0f),
-                             layout_.rowMenu.w, layout_.rowMenu.h},
-                            S(10.0f), WithAlpha(theme_.shadow, 75));
-    drawList.AddRoundedRect(layout_.rowMenu, S(10.0f), theme_.menuBg);
-    drawList.AddRoundedRectOutline(layout_.rowMenu, S(10.0f), std::max(1.0f, S(1.0f)),
-                                   theme_.menuBorder);
+    const float slide = (1.0f - alpha) * S(7.0f);
+    const float radius = S(10.0f);
+    const float border = std::max(1.0f, S(1.0f));
+    Rect menu = layout_.rowMenu;
+    menu.y -= slide;
+    drawList.AddRoundedRect({menu.x + S(2.0f), menu.y + S(7.0f), menu.w, menu.h}, radius,
+                            WithOpacity(WithAlpha(theme_.shadow, 75), alpha));
+    drawList.AddRoundedRect(menu, radius, WithOpacity(theme_.menuBg, alpha));
+    drawList.AddRoundedRectOutline(menu, radius, border, WithOpacity(theme_.menuBorder, alpha));
 
     const char* labels[] = {"在文件资源管理器中显示", "从列表中移除项目",
                             "从磁盘中删除项目"};
     for (int i = 0; i < 3; ++i) {
-        const Rect& item = layout_.rowMenuItems[i];
-        const bool hover = rowMenuOpen_ && item.contains(mouseX_, mouseY_);
+        Rect item = layout_.rowMenuItems[i];
+        if (item.w <= 0.0f || item.h <= 0.0f) {
+            continue;
+        }
+        item.y -= slide;
         const bool pressed =
             IsPressed(ClickTarget::RowMenuItem, i, rowMenuProjectId_);
-        if (hover || pressed) {
-            drawList.AddRoundedRect(item, S(7.0f), theme_.menuHover);
+        const float hover = pressed ? 1.0f : EaseOutCubic(rowItemHover_[i]);
+        if (hover > 0.001f) {
+            drawList.AddRoundedRect(item, S(7.0f), WithOpacity(theme_.menuHover, hover * alpha));
         }
-        const Color color = (i == 2) ? theme_.danger : theme_.text;
+        const Color color = WithOpacity((i == 2) ? theme_.danger : theme_.text, alpha);
         Rect iconBox{item.x + S(12.0f), item.y + (item.h - S(16.0f)) * 0.5f, S(16.0f),
                      S(16.0f)};
         if (i == 0) {
-            icons::Folder(drawList, iconBox, i == 2 ? theme_.danger : theme_.textDim);
+            icons::Folder(drawList, iconBox, WithOpacity(theme_.textDim, alpha));
         } else if (i == 1) {
-            icons::MinusCircle(drawList, iconBox, theme_.textDim);
+            icons::MinusCircle(drawList, iconBox, WithOpacity(theme_.textDim, alpha));
         } else {
-            icons::Trash(drawList, iconBox, theme_.danger);
+            icons::Trash(drawList, iconBox, WithOpacity(theme_.danger, alpha));
         }
         const int itemPx = Px(13.5f);
         drawList.AddText(fonts_, item.x + S(40.0f), BaselineInRect(item, kFaceRegular, itemPx),
@@ -1580,7 +1635,7 @@ void StartPage::DrawRowMenu(DrawList& drawList) {
         if (i == 1) {
             drawList.AddRect({item.x + S(40.0f), item.bottom() + S(0.5f),
                               std::max(0.0f, item.w - S(48.0f)), std::max(1.0f, S(1.0f))},
-                             WithAlpha(theme_.divider, 150));
+                             WithOpacity(WithAlpha(theme_.divider, 150), alpha));
         }
     }
 }
@@ -1867,10 +1922,10 @@ void StartPage::Draw(DrawList& drawList) {
         DrawPlaceholderPage(drawList);
     }
 
-    if (gearMenuOpen_) {
+    if (gearMenuAnim_ > 0.001f) {
         DrawGearMenu(drawList);
     }
-    if (rowMenuOpen_) {
+    if (rowMenuAnim_ > 0.001f) {
         DrawRowMenu(drawList);
     }
     DrawToast(drawList);

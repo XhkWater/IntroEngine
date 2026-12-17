@@ -104,7 +104,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (selfTestMode) {
             exitCode = intro::RunSelfTest(selfTestDir);
         } else if (smokeEditor) {
-            exitCode = intro::RunEditorWindowSmokeTest();
+            exitCode = intro::RunEditorWindowSmokeTest(validation);
         } else if (previewMode) {
             exitCode = intro::RunPreview(previewDir, validation);
         } else {

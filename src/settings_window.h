@@ -1,0 +1,85 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <windows.h>
+
+#include "font.h"
+#include "theme.h"
+#include "ui_types.h"
+
+struct GLFWwindow;
+struct GLFWcursor;
+
+namespace intro {
+
+class DrawList;
+class SettingsPage;
+class ShortcutManager;
+class UiRenderer;
+class VulkanContext;
+
+class SettingsWindow {
+public:
+    SettingsWindow();
+    ~SettingsWindow();
+
+    SettingsWindow(const SettingsWindow&) = delete;
+    SettingsWindow& operator=(const SettingsWindow&) = delete;
+
+    bool Create(ShortcutManager& shortcuts, const std::filesystem::path& settingsPath,
+                bool darkTheme, bool showWindow = true, bool enableValidation = false,
+                GLFWwindow* anchor = nullptr);
+    void Destroy();
+    void ApplyTheme(bool darkTheme);
+    bool RenderFrame();
+
+    bool ShouldClose() const;
+    bool Exists() const { return window_ != nullptr; }
+    GLFWwindow* Window() const { return window_; }
+
+private:
+    static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+    LRESULT HandleMessage(UINT message, WPARAM wParam, LPARAM lParam);
+    static HBRUSH MakeBackgroundBrush(bool dark);
+
+    static void KeyCallback(GLFWwindow* window, int key, int scancode, int action, int mods);
+    static void MouseButtonCallback(GLFWwindow* window, int button, int action, int mods);
+    static void ScrollCallback(GLFWwindow* window, double xoffset, double yoffset);
+    static void ContentScaleCallback(GLFWwindow* window, float xscale, float yscale);
+
+    UiInput BuildInput(int framebufferWidth, int framebufferHeight, int windowWidth,
+                       int windowHeight) const;
+    void ResetInputEdges();
+    void ApplyCursor(CursorType cursor);
+
+    GLFWwindow* window_ = nullptr;
+    HWND hwnd_ = nullptr;
+    WNDPROC originalProc_ = nullptr;
+    HBRUSH brush_ = nullptr;
+    bool dark_ = true;
+    bool validationEnabled_ = false;
+    Theme theme_ = MakeTheme(true);
+
+    FontAtlas fonts_;
+    std::unique_ptr<VulkanContext> vulkan_;
+    std::unique_ptr<UiRenderer> renderer_;
+    std::unique_ptr<DrawList> drawList_;
+    std::unique_ptr<SettingsPage> page_;
+
+    GLFWcursor* handCursor_ = nullptr;
+    CursorType currentCursor_ = CursorType::Arrow;
+    float scale_ = 1.0f;
+
+    bool mouseDown_ = false;
+    bool mousePressed_ = false;
+    bool mouseReleased_ = false;
+    float pendingScroll_ = 0.0f;
+    std::vector<int> pendingKeys_;
+};
+
+} // namespace intro

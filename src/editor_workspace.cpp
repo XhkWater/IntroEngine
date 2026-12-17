@@ -1,0 +1,4007 @@
+#include "editor_workspace.h"
+
+#include "draw.h"
+#include "font.h"
+#include "icons.h"
+#include "log.h"
+#include "platform.h"
+
+#include <GLFW/glfw3.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cwchar>
+#include <cwctype>
+#include <fstream>
+#include <functional>
+#include <utility>
+
+#include <nlohmann/json.hpp>
+
+namespace intro {
+namespace {
+
+using json = nlohmann::json;
+
+constexpr int kFaceRegular = 0;
+constexpr int kFaceBold = 1;
+
+constexpr float kPanelHeaderHeight = 34.0f;
+constexpr float kExplorerRowHeight = 26.0f;
+constexpr float kExplorerBaseIndent = 10.0f;
+constexpr float kExplorerIndent = 14.0f;
+constexpr float kMinPanelWidth = 160.0f;
+constexpr float kMinPanelHeight = 110.0f;
+constexpr float kPanelDragThreshold = 5.0f;
+constexpr double kDoubleClickSeconds = 0.45;
+constexpr float kMenuOpenSeconds = 0.16f;
+constexpr float kMenuCloseSeconds = 0.13f;
+constexpr float kMenuHoverSeconds = 0.08f;
+constexpr size_t kMaxEntryNameCodepoints = 120;
+constexpr const wchar_t* kPendingEntryKey = L"\x0001inline-new-entry";
+
+bool ContainsKey(const UiInput& input, int key) {
+    return std::find(input.keys.begin(), input.keys.end(), key) != input.keys.end();
+}
+
+const char* PanelBaseLabel(PanelType type) {
+    switch (type) {
+    case PanelType::FileExplorer:
+        return "文件资源管理器";
+    case PanelType::CodeEditor:
+        return "代码编辑器";
+    case PanelType::SceneEditor:
+        return "场景编辑器";
+    }
+    return "";
+}
+
+const char* ExplorerActionLabel(ExplorerAction action) {
+    switch (action) {
+    case ExplorerAction::NewFile:
+        return "新建文件";
+    case ExplorerAction::NewFolder:
+        return "新建文件夹";
+    case ExplorerAction::Copy:
+        return "复制";
+    case ExplorerAction::Cut:
+        return "剪切";
+    case ExplorerAction::Paste:
+        return "粘贴";
+    case ExplorerAction::Rename:
+        return "重命名";
+    case ExplorerAction::Delete:
+        return "删除";
+    case ExplorerAction::Refresh:
+        return "刷新";
+    case ExplorerAction::Count:
+        break;
+    }
+    return "";
+}
+
+bool ActionHasSeparatorAfter(int index) {
+    return index == static_cast<int>(ExplorerAction::NewFolder) ||
+           index == static_cast<int>(ExplorerAction::Paste) ||
+           index == static_cast<int>(ExplorerAction::Delete);
+}
+
+size_t Utf8CodepointCount(const std::string& text) {
+    size_t count = 0;
+    size_t index = 0;
+    while (index < text.size()) {
+        (void)Utf8Decode(text, index);
+        ++count;
+    }
+    return count;
+}
+
+std::string ClampUtf8Codepoints(const std::string& text, size_t maxCodepoints) {
+    std::string out;
+    size_t count = 0;
+    size_t index = 0;
+    while (index < text.size() && count < maxCodepoints) {
+        const size_t start = index;
+        (void)Utf8Decode(text, index);
+        out.append(text, start, index - start);
+        ++count;
+    }
+    return out;
+}
+
+bool ValidateEntryName(const std::string& name, std::string& error) {
+    if (name.empty()) {
+        error = "名称不能为空";
+        return false;
+    }
+    if (name == "." || name == "..") {
+        error = "名称无效";
+        return false;
+    }
+    for (unsigned char c : name) {
+        if (c < 0x20 || c == 0x7F || c == '<' || c == '>' || c == ':' || c == '"' ||
+            c == '/' || c == '\\' || c == '|' || c == '?' || c == '*') {
+            error = "名称包含无效字符";
+            return false;
+        }
+    }
+    if (name.back() == ' ' || name.back() == '.') {
+        error = "名称不能以空格或点结尾";
+        return false;
+    }
+    const std::wstring wide = platform::Utf8ToWide(name);
+    if (wide.empty()) {
+        error = "名称无效";
+        return false;
+    }
+    if (wide.size() > 255) {
+        error = "名称过长";
+        return false;
+    }
+    const size_t dot = name.find('.');
+    const std::string base = ToLowerAscii(name.substr(0, dot));
+    static const char* kReservedNames[] = {"con",  "prn",  "aux",  "nul",  "com1", "com2",
+                                           "com3", "com4", "com5", "com6", "com7", "com8",
+                                           "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5",
+                                           "lpt6", "lpt7", "lpt8", "lpt9"};
+    for (const char* reserved : kReservedNames) {
+        if (base == reserved) {
+            error = "该名称为系统保留名称";
+            return false;
+        }
+    }
+    error.clear();
+    return true;
+}
+
+bool SamePathIgnoringCase(const std::filesystem::path& a, const std::filesystem::path& b) {
+    return _wcsicmp(a.wstring().c_str(), b.wstring().c_str()) == 0;
+}
+
+void EraseExpandedPrefix(std::set<std::wstring>& expanded,
+                         const std::filesystem::path& path) {
+    const std::wstring key = path.wstring();
+    std::wstring prefix = key;
+    prefix.push_back(std::filesystem::path::preferred_separator);
+    for (auto it = expanded.begin(); it != expanded.end();) {
+        if (*it == key || (it->size() > prefix.size() &&
+                           it->compare(0, prefix.size(), prefix) == 0)) {
+            it = expanded.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+std::filesystem::path UniqueCopyTarget(const std::filesystem::path& source,
+                                       const std::filesystem::path& directory) {
+    std::error_code ec;
+    const std::filesystem::path direct = directory / source.filename();
+    if (!std::filesystem::exists(direct, ec)) {
+        return direct;
+    }
+    const bool isDirectory = std::filesystem::is_directory(source, ec);
+    const std::filesystem::path stem = source.stem();
+    const std::filesystem::path extension = source.extension();
+    for (int index = 2; index < 1000; ++index) {
+        std::filesystem::path name;
+        if (isDirectory) {
+            name = source.filename().wstring() + L" (" + std::to_wstring(index) + L")";
+        } else {
+            name = stem.wstring() + L" (" + std::to_wstring(index) + L")" +
+                   extension.wstring();
+        }
+        const std::filesystem::path candidate = directory / name;
+        if (!std::filesystem::exists(candidate, ec)) {
+            return candidate;
+        }
+    }
+    return {};
+}
+
+bool PathIsInsideOrEqual(const std::filesystem::path& candidate,
+                         const std::filesystem::path& directory) {
+    const std::wstring candidateKey = candidate.lexically_normal().wstring();
+    const std::wstring directoryKey = directory.lexically_normal().wstring();
+    if (candidateKey == directoryKey) {
+        return true;
+    }
+    std::wstring prefix = directoryKey;
+    prefix.push_back(std::filesystem::path::preferred_separator);
+    return candidateKey.size() > prefix.size() &&
+           candidateKey.compare(0, prefix.size(), prefix) == 0;
+}
+
+bool WideHasPrefix(const std::wstring& value, const std::wstring& prefix) {
+    if (value.size() < prefix.size()) {
+        return false;
+    }
+    return _wcsnicmp(value.c_str(), prefix.c_str(), prefix.size()) == 0;
+}
+
+std::filesystem::path TranslatePathPrefix(const std::filesystem::path& path,
+                                          const std::filesystem::path& oldPrefix,
+                                          const std::filesystem::path& newPrefix) {
+    const std::wstring key = path.lexically_normal().wstring();
+    const std::wstring oldKey = oldPrefix.lexically_normal().wstring();
+    if (SamePathIgnoringCase(path, oldPrefix)) {
+        return newPrefix;
+    }
+    std::wstring prefix = oldKey;
+    prefix.push_back(std::filesystem::path::preferred_separator);
+    if (key.size() > prefix.size() && WideHasPrefix(key, prefix)) {
+        return std::filesystem::path(newPrefix.wstring() + key.substr(oldKey.size()));
+    }
+    return path;
+}
+
+bool PathIsSame(const std::filesystem::path& a, const std::filesystem::path& b) {
+    return SamePathIgnoringCase(a.lexically_normal(), b.lexically_normal());
+}
+
+bool PathIsInsideOrEqualIgnoringCase(const std::filesystem::path& candidate,
+                                     const std::filesystem::path& directory) {
+    const std::wstring candidateKey = candidate.lexically_normal().wstring();
+    const std::wstring directoryKey = directory.lexically_normal().wstring();
+    if (SamePathIgnoringCase(candidate, directory)) {
+        return true;
+    }
+    std::wstring prefix = directoryKey;
+    prefix.push_back(std::filesystem::path::preferred_separator);
+    return candidateKey.size() > prefix.size() && WideHasPrefix(candidateKey, prefix);
+}
+
+std::vector<std::filesystem::path> TopLevelPaths(
+    const std::vector<std::filesystem::path>& paths) {
+    std::vector<std::filesystem::path> result;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        const std::filesystem::path& candidate = paths[i];
+        if (candidate.empty()) {
+            continue;
+        }
+        bool covered = false;
+        for (size_t j = 0; j < paths.size() && !covered; ++j) {
+            if (i == j) {
+                continue;
+            }
+            const std::filesystem::path& other = paths[j];
+            if (other.empty()) {
+                continue;
+            }
+            if (SamePathIgnoringCase(candidate, other)) {
+                covered = j < i;
+            } else if (PathIsInsideOrEqualIgnoringCase(candidate, other)) {
+                covered = true;
+            }
+        }
+        if (!covered) {
+            result.push_back(candidate);
+        }
+    }
+    return result;
+}
+
+} // namespace
+
+EditorWorkspace::EditorWorkspace(FontAtlas& fonts, std::filesystem::path projectRoot)
+    : fonts_(fonts), projectRoot_(NormalizeRoot(projectRoot)) {}
+
+std::filesystem::path EditorWorkspace::NormalizeRoot(const std::filesystem::path& root) {
+    if (root.empty()) {
+        return {};
+    }
+    std::filesystem::path normalized = root.lexically_normal();
+    while (!normalized.has_filename() && normalized.has_parent_path() &&
+           normalized != normalized.root_path()) {
+        normalized = normalized.parent_path();
+    }
+    return normalized;
+}
+
+float EditorWorkspace::S(float value) const { return std::round(value * scale_); }
+
+int EditorWorkspace::Px(float dip) const {
+    return std::max(1, static_cast<int>(std::lround(dip * scale_)));
+}
+
+float EditorWorkspace::BaselineInRect(const Rect& rect, int face, int pixelSize) const {
+    const float ascent = fonts_.Ascent(face, pixelSize);
+    const float descent = fonts_.Descent(face, pixelSize);
+    return rect.y + (rect.h - (ascent - descent)) * 0.5f + ascent;
+}
+
+void EditorWorkspace::SetViewport(float width, float height, float scale) {
+    width_ = std::max(1.0f, width);
+    height_ = std::max(1.0f, height);
+    scale_ = std::max(0.5f, scale);
+    ComputeLayout();
+    for (auto& panel : panels_) {
+        if (panel->type == PanelType::FileExplorer) {
+            ClampExplorerScroll(*panel);
+        }
+    }
+}
+
+void EditorWorkspace::SetTheme(const Theme& theme) { theme_ = theme; }
+
+void EditorWorkspace::SetProjectRoot(const std::filesystem::path& root) {
+    const std::filesystem::path normalized = NormalizeRoot(root);
+    if (normalized == projectRoot_) {
+        return;
+    }
+    projectRoot_ = normalized;
+    ClearInlineEdit();
+    clipboardPaths_.clear();
+    clipboardCut_ = false;
+    ComputeLayout();
+    for (auto& panel : panels_) {
+        if (panel->type == PanelType::FileExplorer) {
+            InitExplorer(*panel);
+        }
+    }
+}
+
+void EditorWorkspace::PreloadFonts() {
+    const float dips[] = {11.0f, 12.0f, 13.0f, 14.0f, 15.0f, 16.0f};
+    for (float dip : dips) {
+        const int px = Px(dip);
+        fonts_.PrebakeAscii(kFaceRegular, px);
+        fonts_.PrebakeAscii(kFaceBold, px);
+    }
+}
+
+Rect EditorWorkspace::WorkArea() const {
+    const float top = S(kEditorMenuBarHeight);
+    return {0.0f, top, width_, std::max(0.0f, height_ - top)};
+}
+
+EditorWorkspace::Panel* EditorWorkspace::FindPanel(int panelId) {
+    for (auto& panel : panels_) {
+        if (panel->id == panelId) {
+            return panel.get();
+        }
+    }
+    return nullptr;
+}
+
+const EditorWorkspace::Panel* EditorWorkspace::FindPanel(int panelId) const {
+    for (const auto& panel : panels_) {
+        if (panel->id == panelId) {
+            return panel.get();
+        }
+    }
+    return nullptr;
+}
+
+EditorWorkspace::Panel* EditorWorkspace::PanelAt(float x, float y) {
+    for (auto it = panels_.rbegin(); it != panels_.rend(); ++it) {
+        if ((*it)->rect.contains(x, y)) {
+            return it->get();
+        }
+    }
+    return nullptr;
+}
+
+const EditorWorkspace::Panel* EditorWorkspace::PanelAt(float x, float y) const {
+    for (auto it = panels_.rbegin(); it != panels_.rend(); ++it) {
+        if ((*it)->rect.contains(x, y)) {
+            return it->get();
+        }
+    }
+    return nullptr;
+}
+
+int EditorWorkspace::PanelIndex(int panelId) const {
+    for (int i = 0; i < static_cast<int>(panels_.size()); ++i) {
+        if (panels_[i]->id == panelId) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+EditorWorkspace::LayoutNode* EditorWorkspace::FindLeafNode(int panelId) {
+    if (!root_) {
+        return nullptr;
+    }
+    std::vector<LayoutNode*> stack;
+    stack.push_back(root_.get());
+    while (!stack.empty()) {
+        LayoutNode* node = stack.back();
+        stack.pop_back();
+        if (!node) {
+            continue;
+        }
+        if (node->leaf) {
+            if (node->panelId == panelId) {
+                return node;
+            }
+            continue;
+        }
+        if (node->first) {
+            stack.push_back(node->first.get());
+        }
+        if (node->second) {
+            stack.push_back(node->second.get());
+        }
+    }
+    return nullptr;
+}
+
+void EditorWorkspace::ComputeLayout() {
+    splitters_.clear();
+    for (auto& panel : panels_) {
+        panel->rect = {};
+        panel->headerRect = {};
+        panel->closeRect = {};
+    }
+    if (root_) {
+        ComputeRects(root_.get(), WorkArea());
+        CollectSplitters(root_.get());
+    }
+    for (auto& panel : panels_) {
+        const Rect& rect = panel->rect;
+        if (rect.w <= 0.0f || rect.h <= 0.0f) {
+            continue;
+        }
+        if (panel->type == PanelType::FileExplorer) {
+            // File explorers have no separate header: the pinned project-root
+            // row doubles as the title bar, so the close button lives there.
+            panel->headerRect = {};
+            const float titleHeight = std::min(S(kExplorerRowHeight), rect.h);
+            const float closeSize =
+                std::min(S(26.0f), std::max(0.0f, titleHeight - S(2.0f)));
+            if (closeSize > 0.0f) {
+                panel->closeRect = {rect.right() - S(5.0f) - closeSize,
+                                    rect.y + (titleHeight - closeSize) * 0.5f, closeSize,
+                                    closeSize};
+            }
+            continue;
+        }
+        const float headerHeight = std::min(S(kPanelHeaderHeight), rect.h);
+        panel->headerRect = {rect.x, rect.y, rect.w, headerHeight};
+        const float closeSize = std::min(S(26.0f), std::max(0.0f, headerHeight - S(2.0f)));
+        if (closeSize > 0.0f) {
+            panel->closeRect = {rect.right() - S(5.0f) - closeSize,
+                                rect.y + (headerHeight - closeSize) * 0.5f, closeSize,
+                                closeSize};
+        }
+    }
+}
+
+void EditorWorkspace::ComputeRects(LayoutNode* node, const Rect& bounds) {
+    if (!node) {
+        return;
+    }
+    node->bounds = bounds;
+    if (node->leaf) {
+        if (Panel* panel = FindPanel(node->panelId)) {
+            panel->rect = bounds;
+        }
+        return;
+    }
+    const float ratio = ClampSplitRatio(node, node->ratio, bounds);
+    if (node->horizontal) {
+        const float firstWidth = bounds.w * ratio;
+        const Rect firstRect{bounds.x, bounds.y, firstWidth, bounds.h};
+        const Rect secondRect{bounds.x + firstWidth, bounds.y,
+                              std::max(0.0f, bounds.w - firstWidth), bounds.h};
+        ComputeRects(node->first.get(), firstRect);
+        ComputeRects(node->second.get(), secondRect);
+    } else {
+        const float firstHeight = bounds.h * ratio;
+        const Rect firstRect{bounds.x, bounds.y, bounds.w, firstHeight};
+        const Rect secondRect{bounds.x, bounds.y + firstHeight, bounds.w,
+                              std::max(0.0f, bounds.h - firstHeight)};
+        ComputeRects(node->first.get(), firstRect);
+        ComputeRects(node->second.get(), secondRect);
+    }
+}
+
+float EditorWorkspace::MinNodeWidth(const LayoutNode* node) const {
+    if (!node) {
+        return 0.0f;
+    }
+    if (node->leaf) {
+        return S(kMinPanelWidth);
+    }
+    if (node->horizontal) {
+        return MinNodeWidth(node->first.get()) + MinNodeWidth(node->second.get());
+    }
+    return std::max(MinNodeWidth(node->first.get()), MinNodeWidth(node->second.get()));
+}
+
+float EditorWorkspace::MinNodeHeight(const LayoutNode* node) const {
+    if (!node) {
+        return 0.0f;
+    }
+    if (node->leaf) {
+        return S(kMinPanelHeight);
+    }
+    if (node->horizontal) {
+        return std::max(MinNodeHeight(node->first.get()), MinNodeHeight(node->second.get()));
+    }
+    return MinNodeHeight(node->first.get()) + MinNodeHeight(node->second.get());
+}
+
+float EditorWorkspace::ClampSplitRatio(const LayoutNode* node, float ratio,
+                                       const Rect& bounds) const {
+    if (!node || node->leaf) {
+        return 0.5f;
+    }
+    const float total = node->horizontal ? bounds.w : bounds.h;
+    if (total <= 0.0f) {
+        return 0.5f;
+    }
+    float clamped = std::clamp(ratio, 0.05f, 0.95f);
+    const float firstMin =
+        (node->horizontal ? MinNodeWidth(node->first.get()) : MinNodeHeight(node->first.get())) /
+        total;
+    const float secondMin =
+        (node->horizontal ? MinNodeWidth(node->second.get()) : MinNodeHeight(node->second.get())) /
+        total;
+    if (firstMin + secondMin <= 1.0f) {
+        return std::clamp(clamped, firstMin, 1.0f - secondMin);
+    }
+    const float sum = firstMin + secondMin;
+    if (sum > 0.0f) {
+        return firstMin / sum;
+    }
+    return 0.5f;
+}
+
+void EditorWorkspace::CollectSplitters(LayoutNode* node) {
+    if (!node || node->leaf) {
+        return;
+    }
+    const Rect& bounds = node->bounds;
+    if (bounds.w > 0.0f && bounds.h > 0.0f) {
+        const float ratio = ClampSplitRatio(node, node->ratio, bounds);
+        const float hitSize = S(8.0f);
+        if (node->horizontal) {
+            const float dividerX = bounds.x + bounds.w * ratio;
+            const float width = std::min(hitSize, bounds.w);
+            splitters_.push_back({node, true, bounds,
+                                  {dividerX - width * 0.5f, bounds.y, width, bounds.h},
+                                  0.0f});
+        } else {
+            const float dividerY = bounds.y + bounds.h * ratio;
+            const float height = std::min(hitSize, bounds.h);
+            splitters_.push_back({node, false, bounds,
+                                  {bounds.x, dividerY - height * 0.5f, bounds.w, height},
+                                  0.0f});
+        }
+    }
+    CollectSplitters(node->first.get());
+    CollectSplitters(node->second.get());
+}
+
+std::unique_ptr<EditorWorkspace::LayoutNode> EditorWorkspace::DetachLeaf(int panelId) {
+    LayoutNode* leaf = FindLeafNode(panelId);
+    if (!leaf) {
+        return nullptr;
+    }
+    LayoutNode* parent = leaf->parent;
+    if (!parent) {
+        leaf->parent = nullptr;
+        return std::move(root_);
+    }
+    LayoutNode* grand = parent->parent;
+    const bool parentWasFirst = grand && grand->first.get() == parent;
+    const bool leafWasFirst = parent->first.get() == leaf;
+
+    std::unique_ptr<LayoutNode> leafHolder;
+    std::unique_ptr<LayoutNode> sibling;
+    if (leafWasFirst) {
+        leafHolder = std::move(parent->first);
+        sibling = std::move(parent->second);
+    } else {
+        leafHolder = std::move(parent->second);
+        sibling = std::move(parent->first);
+    }
+    leafHolder->parent = nullptr;
+    sibling->parent = grand;
+    if (!grand) {
+        root_ = std::move(sibling);
+    } else if (parentWasFirst) {
+        grand->first = std::move(sibling);
+    } else {
+        grand->second = std::move(sibling);
+    }
+    return leafHolder;
+}
+
+void EditorWorkspace::SurroundLeaf(LayoutNode* leaf, std::unique_ptr<LayoutNode> sibling,
+                                   bool siblingBefore, bool horizontal) {
+    if (!leaf || !sibling) {
+        return;
+    }
+    LayoutNode* parent = leaf->parent;
+    const bool leafWasFirst = parent && parent->first.get() == leaf;
+
+    std::unique_ptr<LayoutNode> leafHolder;
+    if (!parent) {
+        leafHolder = std::move(root_);
+    } else if (leafWasFirst) {
+        leafHolder = std::move(parent->first);
+    } else {
+        leafHolder = std::move(parent->second);
+    }
+
+    auto split = std::make_unique<LayoutNode>();
+    split->leaf = false;
+    split->horizontal = horizontal;
+    split->ratio = 0.5f;
+    split->parent = parent;
+    leafHolder->parent = split.get();
+    sibling->parent = split.get();
+    if (siblingBefore) {
+        split->first = std::move(sibling);
+        split->second = std::move(leafHolder);
+    } else {
+        split->first = std::move(leafHolder);
+        split->second = std::move(sibling);
+    }
+
+    if (!parent) {
+        root_ = std::move(split);
+    } else if (leafWasFirst) {
+        parent->first = std::move(split);
+    } else {
+        parent->second = std::move(split);
+    }
+}
+
+void EditorWorkspace::RenumberTitles() {
+    int counts[3] = {0, 0, 0};
+    for (auto& panel : panels_) {
+        const int typeIndex = static_cast<int>(panel->type);
+        ++counts[typeIndex];
+        std::string title = PanelBaseLabel(panel->type);
+        if (counts[typeIndex] > 1) {
+            title += " " + std::to_string(counts[typeIndex]);
+        }
+        panel->title = std::move(title);
+    }
+}
+
+int EditorWorkspace::OpenPanel(PanelType type) {
+    ComputeLayout();
+
+    auto panel = std::make_unique<Panel>();
+    panel->id = nextPanelId_++;
+    panel->type = type;
+    const int newId = panel->id;
+    panels_.push_back(std::move(panel));
+    RenumberTitles();
+
+    if (!root_) {
+        auto leaf = std::make_unique<LayoutNode>();
+        leaf->leaf = true;
+        leaf->panelId = newId;
+        root_ = std::move(leaf);
+    } else {
+        LayoutNode* targetLeaf = FindLeafNode(activePanelId_);
+        if (!targetLeaf) {
+            for (auto it = panels_.rbegin(); it != panels_.rend(); ++it) {
+                if ((*it)->id == newId) {
+                    continue;
+                }
+                targetLeaf = FindLeafNode((*it)->id);
+                if (targetLeaf) {
+                    break;
+                }
+            }
+        }
+        if (targetLeaf) {
+            const Rect bounds = targetLeaf->bounds;
+            const bool horizontal = bounds.w >= bounds.h * 1.15f;
+            auto newLeaf = std::make_unique<LayoutNode>();
+            newLeaf->leaf = true;
+            newLeaf->panelId = newId;
+            SurroundLeaf(targetLeaf, std::move(newLeaf), false, horizontal);
+        }
+    }
+
+    activePanelId_ = newId;
+    ComputeLayout();
+    if (Panel* created = FindPanel(newId)) {
+        if (created->type == PanelType::FileExplorer) {
+            InitExplorer(*created);
+        }
+    }
+    return newId;
+}
+
+void EditorWorkspace::ClosePanelInternal(int panelId) {
+    if (!FindPanel(panelId)) {
+        return;
+    }
+    if (draggingPanelId_ == panelId) {
+        draggingPanelId_ = -1;
+        dropTargetId_ = -1;
+        dropZone_ = DropZone::None;
+    }
+    if (press_.panelId == panelId) {
+        press_ = PressState{};
+    }
+    if (actionMenu_.panelId == panelId) {
+        DismissActionMenu();
+    }
+    if (inlineEdit_.panelId == panelId) {
+        ClearInlineEdit();
+    }
+    if (modal_.panelId == panelId) {
+        CloseModal();
+    }
+    activeSplitter_ = SplitterHit{};
+    hoverSplitterIndex_ = -1;
+
+    std::unique_ptr<LayoutNode> detached = DetachLeaf(panelId);
+    detached.reset();
+
+    const int index = PanelIndex(panelId);
+    if (index >= 0) {
+        panels_.erase(panels_.begin() + index);
+    }
+    if (activePanelId_ == panelId) {
+        activePanelId_ = panels_.empty() ? -1 : panels_.back()->id;
+    }
+    if (activePanelId_ < 0 && !panels_.empty()) {
+        activePanelId_ = panels_.back()->id;
+    }
+    RenumberTitles();
+    ComputeLayout();
+    for (auto& panel : panels_) {
+        if (panel->type == PanelType::FileExplorer) {
+            ClampExplorerScroll(*panel);
+        }
+    }
+}
+
+void EditorWorkspace::ResetPanelsForPreview() {
+    panels_.clear();
+    root_.reset();
+    splitters_.clear();
+    nextPanelId_ = 1;
+    activePanelId_ = -1;
+    press_ = PressState{};
+    draggingPanelId_ = -1;
+    dropTargetId_ = -1;
+    dropZone_ = DropZone::None;
+    draggingFilesPanelId_ = -1;
+    draggingFiles_.clear();
+    fileDropPanelId_ = -1;
+    fileDropKey_.clear();
+    fileDropDir_.clear();
+    rowDragStartX_ = 0.0f;
+    rowDragStartY_ = 0.0f;
+    activeSplitter_ = SplitterHit{};
+    hoverSplitterIndex_ = -1;
+    cursor_ = CursorType::Arrow;
+    actionMenu_ = ActionMenuState{};
+    inlineEdit_ = InlineEditState{};
+    modal_ = ModalState{};
+    modalPressed_ = ModalButton::None;
+    time_ = 0.0;
+    lastAnimTime_ = 0.0;
+    hasAnimTime_ = false;
+    clipboardPaths_.clear();
+    clipboardCut_ = false;
+    ComputeLayout();
+}
+
+void EditorWorkspace::CancelDragState() {
+    press_ = PressState{};
+    draggingPanelId_ = -1;
+    dropTargetId_ = -1;
+    dropZone_ = DropZone::None;
+    draggingFilesPanelId_ = -1;
+    draggingFiles_.clear();
+    fileDropPanelId_ = -1;
+    fileDropKey_.clear();
+    fileDropDir_.clear();
+    activeSplitter_ = SplitterHit{};
+}
+
+std::string EditorWorkspace::SerializeLayout() const {
+    int activeLeaf = -1;
+    int leafIndex = 0;
+    std::function<json(const LayoutNode*)> encode = [&](const LayoutNode* node) -> json {
+        if (!node) {
+            return nullptr;
+        }
+        if (node->leaf) {
+            const Panel* panel = FindPanel(node->panelId);
+            if (!panel) {
+                return nullptr;
+            }
+            json leaf;
+            switch (panel->type) {
+            case PanelType::FileExplorer:
+                leaf["panel"] = "explorer";
+                break;
+            case PanelType::CodeEditor:
+                leaf["panel"] = "code";
+                break;
+            case PanelType::SceneEditor:
+                leaf["panel"] = "scene";
+                break;
+            }
+            if (node->panelId == activePanelId_) {
+                activeLeaf = leafIndex;
+            }
+            ++leafIndex;
+            return leaf;
+        }
+        json split;
+        split["split"] = node->horizontal ? "h" : "v";
+        split["ratio"] = node->ratio;
+        split["first"] = encode(node->first.get());
+        split["second"] = encode(node->second.get());
+        return split;
+    };
+
+    json document;
+    document["version"] = 1;
+    document["root"] = root_ ? encode(root_.get()) : json(nullptr);
+    document["active"] = activeLeaf;
+    return document.dump();
+}
+
+bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
+    json document;
+    try {
+        document = json::parse(layoutJson);
+    } catch (...) {
+        return false;
+    }
+    if (!document.is_object()) {
+        return false;
+    }
+    if (!document.contains("root")) {
+        return false;
+    }
+    if (document["root"].is_null()) {
+        ResetPanelsForPreview();
+        return true;
+    }
+
+    struct ParsedNode {
+        bool leaf = false;
+        PanelType type = PanelType::FileExplorer;
+        bool horizontal = true;
+        float ratio = 0.5f;
+        std::unique_ptr<ParsedNode> first;
+        std::unique_ptr<ParsedNode> second;
+    };
+
+    bool valid = true;
+    int leafCount = 0;
+    std::function<std::unique_ptr<ParsedNode>(const json&, int)> parse =
+        [&](const json& nodeJson, int depth) -> std::unique_ptr<ParsedNode> {
+        if (!valid || depth > 32 || !nodeJson.is_object()) {
+            valid = false;
+            return nullptr;
+        }
+        auto node = std::make_unique<ParsedNode>();
+        if (nodeJson.contains("panel")) {
+            if (!nodeJson["panel"].is_string()) {
+                valid = false;
+                return nullptr;
+            }
+            const std::string type = nodeJson["panel"].get<std::string>();
+            node->leaf = true;
+            if (type == "explorer") {
+                node->type = PanelType::FileExplorer;
+            } else if (type == "code") {
+                node->type = PanelType::CodeEditor;
+            } else if (type == "scene") {
+                node->type = PanelType::SceneEditor;
+            } else {
+                valid = false;
+                return nullptr;
+            }
+            if (++leafCount > 64) {
+                valid = false;
+                return nullptr;
+            }
+            return node;
+        }
+        if (!nodeJson.contains("split") || !nodeJson["split"].is_string() ||
+            !nodeJson.contains("ratio") || !nodeJson["ratio"].is_number() ||
+            !nodeJson.contains("first") || !nodeJson.contains("second")) {
+            valid = false;
+            return nullptr;
+        }
+        const std::string split = nodeJson["split"].get<std::string>();
+        if (split != "h" && split != "v") {
+            valid = false;
+            return nullptr;
+        }
+        node->leaf = false;
+        node->horizontal = split == "h";
+        node->ratio = std::clamp(nodeJson["ratio"].get<float>(), 0.05f, 0.95f);
+        node->first = parse(nodeJson["first"], depth + 1);
+        node->second = parse(nodeJson["second"], depth + 1);
+        if (!valid || !node->first || !node->second) {
+            valid = false;
+            return nullptr;
+        }
+        return node;
+    };
+
+    std::unique_ptr<ParsedNode> parsed = parse(document["root"], 0);
+    if (!valid || !parsed) {
+        return false;
+    }
+    int activeIndex = -1;
+    if (document.contains("active") && document["active"].is_number_integer()) {
+        activeIndex = document["active"].get<int>();
+    }
+
+    ResetPanelsForPreview();
+    int leafOrdinal = 0;
+    int activePanelId = -1;
+    std::function<std::unique_ptr<LayoutNode>(ParsedNode*)> build =
+        [&](ParsedNode* parsedNode) -> std::unique_ptr<LayoutNode> {
+        auto node = std::make_unique<LayoutNode>();
+        if (parsedNode->leaf) {
+            auto panel = std::make_unique<Panel>();
+            panel->id = nextPanelId_++;
+            panel->type = parsedNode->type;
+            const int id = panel->id;
+            panels_.push_back(std::move(panel));
+            node->leaf = true;
+            node->panelId = id;
+            if (leafOrdinal == activeIndex) {
+                activePanelId = id;
+            }
+            ++leafOrdinal;
+            return node;
+        }
+        node->leaf = false;
+        node->horizontal = parsedNode->horizontal;
+        node->ratio = parsedNode->ratio;
+        node->first = build(parsedNode->first.get());
+        node->second = build(parsedNode->second.get());
+        if (node->first) {
+            node->first->parent = node.get();
+        }
+        if (node->second) {
+            node->second->parent = node.get();
+        }
+        return node;
+    };
+    root_ = build(parsed.get());
+    RenumberTitles();
+    activePanelId_ = activePanelId >= 0 ? activePanelId
+                                        : (panels_.empty() ? -1 : panels_.front()->id);
+    ComputeLayout();
+    for (auto& panel : panels_) {
+        if (panel->type == PanelType::FileExplorer) {
+            InitExplorer(*panel);
+        }
+    }
+    return true;
+}
+
+void EditorWorkspace::AdvanceAnimations(double time) {
+    float dt = 0.0f;
+    if (!hasAnimTime_) {
+        dt = 0.25f;
+        hasAnimTime_ = true;
+    } else {
+        dt = static_cast<float>(std::clamp(time - lastAnimTime_, 0.0, 0.25));
+    }
+    lastAnimTime_ = time;
+
+    const int count = static_cast<int>(ExplorerAction::Count);
+    actionMenu_.anim = Approach(actionMenu_.anim, actionMenu_.open ? 1.0f : 0.0f, dt,
+                                actionMenu_.open ? kMenuOpenSeconds : kMenuCloseSeconds);
+    for (int i = 0; i < count; ++i) {
+        const bool hovered = actionMenu_.open && actionMenu_.enabled[i] &&
+                             actionMenu_.items[i].contains(mouseX_, mouseY_) &&
+                             modal_.kind == ModalKind::None;
+        actionMenu_.itemHover[i] =
+            Approach(actionMenu_.itemHover[i], hovered ? 1.0f : 0.0f, dt, kMenuHoverSeconds);
+    }
+    if (!actionMenu_.open && actionMenu_.anim <= 0.001f) {
+        actionMenu_ = ActionMenuState{};
+    }
+}
+
+int EditorWorkspace::ExplorerCount() const {
+    int count = 0;
+    for (const auto& panel : panels_) {
+        if (panel->type == PanelType::FileExplorer) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+int EditorWorkspace::PanelIdAt(int index) const {
+    if (index < 0 || index >= static_cast<int>(panels_.size())) {
+        return -1;
+    }
+    return panels_[index]->id;
+}
+
+PanelType EditorWorkspace::PanelTypeAt(int index) const {
+    if (index < 0 || index >= static_cast<int>(panels_.size())) {
+        return PanelType::FileExplorer;
+    }
+    return panels_[index]->type;
+}
+
+std::string EditorWorkspace::PanelTitleAt(int index) const {
+    if (index < 0 || index >= static_cast<int>(panels_.size())) {
+        return {};
+    }
+    return panels_[index]->title;
+}
+
+Rect EditorWorkspace::PanelRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel ? panel->rect : Rect{};
+}
+
+Rect EditorWorkspace::PanelHeaderRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel ? panel->headerRect : Rect{};
+}
+
+Rect EditorWorkspace::PanelTitleRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel) {
+        return {};
+    }
+    if (panel->type == PanelType::FileExplorer) {
+        return ExplorerTitleRect(*panel);
+    }
+    return panel->headerRect;
+}
+
+Rect EditorWorkspace::PanelCloseRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel ? panel->closeRect : Rect{};
+}
+
+Rect EditorWorkspace::ActionMenuItemRect(int index) const {
+    if (index < 0 || index >= static_cast<int>(ExplorerAction::Count)) {
+        return {};
+    }
+    return actionMenu_.items[index];
+}
+
+bool EditorWorkspace::ActionMenuItemEnabled(int index) const {
+    if (index < 0 || index >= static_cast<int>(ExplorerAction::Count)) {
+        return false;
+    }
+    return actionMenu_.enabled[index];
+}
+
+void EditorWorkspace::DismissActionMenu() {
+    if (!actionMenu_.open) {
+        if (actionMenu_.anim <= 0.001f) {
+            actionMenu_ = ActionMenuState{};
+        }
+        return;
+    }
+    // Keep the menu geometry around while it fades out.
+    actionMenu_.open = false;
+    actionMenu_.pressedItem = -1;
+    actionMenu_.dismissPressed = false;
+    if (actionMenu_.anim <= 0.001f) {
+        actionMenu_ = ActionMenuState{};
+    }
+}
+
+std::vector<Rect> EditorWorkspace::SplitterRects() const {
+    std::vector<Rect> rects;
+    rects.reserve(splitters_.size());
+    for (const SplitterHit& splitter : splitters_) {
+        rects.push_back(splitter.hit);
+    }
+    return rects;
+}
+
+bool EditorWorkspace::SplitterHorizontalAt(int index) const {
+    if (index < 0 || index >= static_cast<int>(splitters_.size())) {
+        return false;
+    }
+    return splitters_[index].horizontal;
+}
+
+int EditorWorkspace::ExplorerRowCount(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::FileExplorer) {
+        return 0;
+    }
+    return static_cast<int>(panel->explorer.rows.size());
+}
+
+std::string EditorWorkspace::ExplorerRowName(int panelId, int row) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::FileExplorer) {
+        return {};
+    }
+    const auto& rows = panel->explorer.rows;
+    if (row < 0 || row >= static_cast<int>(rows.size())) {
+        return {};
+    }
+    return rows[row].name;
+}
+
+bool EditorWorkspace::ExplorerRowIsDirectory(int panelId, int row) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::FileExplorer) {
+        return false;
+    }
+    const auto& rows = panel->explorer.rows;
+    if (row < 0 || row >= static_cast<int>(rows.size())) {
+        return false;
+    }
+    return rows[row].isDirectory;
+}
+
+bool EditorWorkspace::ExplorerRowExpanded(int panelId, int row) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::FileExplorer) {
+        return false;
+    }
+    const auto& rows = panel->explorer.rows;
+    if (row < 0 || row >= static_cast<int>(rows.size())) {
+        return false;
+    }
+    return rows[row].expanded;
+}
+
+bool EditorWorkspace::ExplorerRowSelected(int panelId, int row) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::FileExplorer) {
+        return false;
+    }
+    const auto& rows = panel->explorer.rows;
+    if (row < 0 || row >= static_cast<int>(rows.size())) {
+        return false;
+    }
+    return panel->explorer.selectedKeys.count(rows[row].key) > 0;
+}
+
+int EditorWorkspace::ExplorerSelectedCount(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::FileExplorer) {
+        return 0;
+    }
+    int count = 0;
+    for (const VisibleRow& row : panel->explorer.rows) {
+        if (!row.root && !row.pendingCreate && !row.key.empty() &&
+            panel->explorer.selectedKeys.count(row.key) > 0) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+Rect EditorWorkspace::ExplorerRowRect(int panelId, int row) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::FileExplorer) {
+        return {};
+    }
+    const auto& state = panel->explorer;
+    if (row < 0 || row >= static_cast<int>(state.rows.size())) {
+        return {};
+    }
+    if (row == 0) {
+        return ExplorerTitleRect(*panel);
+    }
+    const Rect list = ExplorerListRect(*panel);
+    const float rowHeight = S(kExplorerRowHeight);
+    return {panel->rect.x, list.y + static_cast<float>(row - 1) * rowHeight - state.scroll,
+            panel->rect.w, rowHeight};
+}
+
+Rect EditorWorkspace::ExplorerChevronRect(int panelId, int row) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::FileExplorer) {
+        return {};
+    }
+    const auto& state = panel->explorer;
+    if (row < 0 || row >= static_cast<int>(state.rows.size()) ||
+        !state.rows[row].isDirectory) {
+        return {};
+    }
+    const Rect rowRect = ExplorerRowRect(panelId, row);
+    const float size = S(18.0f);
+    const float x = panel->rect.x + S(kExplorerBaseIndent) +
+                    static_cast<float>(state.rows[row].depth) * S(kExplorerIndent) - S(2.0f);
+    return {x, rowRect.y + (rowRect.h - size) * 0.5f, size, size};
+}
+
+void EditorWorkspace::InitExplorer(Panel& panel) {
+    ExplorerState& state = panel.explorer;
+    state = ExplorerState{};
+    state.root = projectRoot_;
+    if (state.root.empty()) {
+        state.rowsDirty = true;
+        RebuildExplorerRows(panel);
+        return;
+    }
+    state.rootKey = state.root.wstring();
+    std::error_code ec;
+    state.hasRoot = std::filesystem::exists(state.root, ec);
+    state.rootValid = state.hasRoot && std::filesystem::is_directory(state.root, ec);
+    const std::filesystem::path namePath =
+        state.root.filename().empty() ? state.root : state.root.filename();
+    state.rootName = platform::PathToUtf8(namePath);
+    if (state.rootValid) {
+        state.expanded.insert(state.rootKey);
+        EnsureDirectoryLoaded(state, state.root);
+    }
+    state.rowsDirty = true;
+    RebuildExplorerRows(panel);
+}
+
+void EditorWorkspace::EnsureDirectoryLoaded(ExplorerState& state,
+                                            const std::filesystem::path& directory) {
+    const std::wstring key = directory.wstring();
+    if (state.cache.find(key) != state.cache.end()) {
+        return;
+    }
+    std::vector<FileEntry> entries;
+    std::error_code ec;
+    std::filesystem::directory_iterator iterator(
+        directory, std::filesystem::directory_options::skip_permission_denied, ec);
+    const std::filesystem::directory_iterator end;
+    if (!ec) {
+        while (iterator != end) {
+            const std::filesystem::directory_entry& entry = *iterator;
+            std::error_code typeError;
+            const bool isDirectory = entry.is_directory(typeError);
+            if (!typeError) {
+                FileEntry file;
+                file.path = entry.path();
+                file.name = platform::PathToUtf8(entry.path().filename());
+                file.isDirectory = isDirectory;
+                entries.push_back(std::move(file));
+            }
+            iterator.increment(ec);
+            if (ec) {
+                break;
+            }
+        }
+    }
+    std::sort(entries.begin(), entries.end(), [](const FileEntry& a, const FileEntry& b) {
+        if (a.isDirectory != b.isDirectory) {
+            return a.isDirectory > b.isDirectory;
+        }
+        const std::string lowerA = ToLowerAscii(a.name);
+        const std::string lowerB = ToLowerAscii(b.name);
+        if (lowerA != lowerB) {
+            return lowerA < lowerB;
+        }
+        return a.name < b.name;
+    });
+    state.cache.emplace(key, std::move(entries));
+}
+
+void EditorWorkspace::AppendExplorerRows(Panel& panel, const std::filesystem::path& directory,
+                                         int depth) {
+    ExplorerState& state = panel.explorer;
+    EnsureDirectoryLoaded(state, directory);
+    const auto found = state.cache.find(directory.wstring());
+    if (found == state.cache.end()) {
+        return;
+    }
+    const std::vector<FileEntry>& entries = found->second;
+    for (const FileEntry& entry : entries) {
+        const std::wstring key = entry.path.wstring();
+        const bool expanded = entry.isDirectory && state.expanded.count(key) > 0;
+        state.rows.push_back(
+            {key, entry.name, entry.isDirectory, expanded, depth, false, false});
+        if (expanded) {
+            AppendExplorerRows(panel, entry.path, depth + 1);
+        }
+    }
+}
+
+void EditorWorkspace::RebuildExplorerRows(Panel& panel) {
+    ExplorerState& state = panel.explorer;
+    state.rows.clear();
+    state.rowsDirty = false;
+    if (!state.rootValid) {
+        ClampExplorerScroll(panel);
+        return;
+    }
+    const bool rootExpanded = state.expanded.count(state.rootKey) > 0;
+    state.rows.push_back(
+        {state.rootKey, state.rootName, true, rootExpanded, 0, true, false});
+    if (rootExpanded) {
+        AppendExplorerRows(panel, state.root, 1);
+    }
+    AppendPendingInlineRow(panel);
+    PruneExplorerSelection(panel);
+    ClampExplorerScroll(panel);
+}
+
+void EditorWorkspace::AppendPendingInlineRow(Panel& panel) {
+    if (inlineEdit_.kind != InlineEditKind::NewFile &&
+        inlineEdit_.kind != InlineEditKind::NewFolder) {
+        return;
+    }
+    if (inlineEdit_.panelId != panel.id) {
+        return;
+    }
+    ExplorerState& state = panel.explorer;
+    if (!state.rootValid) {
+        return;
+    }
+
+    const std::filesystem::path& directory = inlineEdit_.targetPath;
+    int depth = 1;
+    size_t insertAt = state.rows.size();
+    if (directory.lexically_normal() != state.root.lexically_normal()) {
+        const std::wstring key = directory.wstring();
+        int directoryRow = -1;
+        for (int i = 0; i < static_cast<int>(state.rows.size()); ++i) {
+            if (!state.rows[i].pendingCreate && state.rows[i].key == key) {
+                directoryRow = i;
+                break;
+            }
+        }
+        if (directoryRow >= 0) {
+            depth = state.rows[directoryRow].depth + 1;
+            insertAt = static_cast<size_t>(directoryRow + 1);
+            while (insertAt < state.rows.size() &&
+                   state.rows[insertAt].depth > state.rows[directoryRow].depth) {
+                ++insertAt;
+            }
+        }
+    }
+    VisibleRow pending;
+    pending.key = kPendingEntryKey;
+    pending.name = inlineEdit_.text;
+    pending.isDirectory = inlineEdit_.kind == InlineEditKind::NewFolder;
+    pending.depth = depth;
+    pending.pendingCreate = true;
+    state.rows.insert(state.rows.begin() + static_cast<std::ptrdiff_t>(insertAt),
+                      std::move(pending));
+}
+
+Rect EditorWorkspace::ExplorerListRect(const Panel& panel) const {
+    const float titleHeight = std::min(S(kExplorerRowHeight), panel.rect.h);
+    const float top = panel.rect.y + titleHeight;
+    return {panel.rect.x, top, panel.rect.w, std::max(0.0f, panel.rect.bottom() - top)};
+}
+
+Rect EditorWorkspace::ExplorerTitleRect(const Panel& panel) const {
+    const float titleHeight = std::min(S(kExplorerRowHeight), panel.rect.h);
+    return {panel.rect.x, panel.rect.y, panel.rect.w, std::max(0.0f, titleHeight)};
+}
+
+void EditorWorkspace::ClampExplorerScroll(Panel& panel) {
+    ExplorerState& state = panel.explorer;
+    const Rect list = ExplorerListRect(panel);
+    const float rowHeight = S(kExplorerRowHeight);
+    const float content =
+        rowHeight * static_cast<float>(state.rows.empty() ? 0 : state.rows.size() - 1);
+    const float maxScroll = std::max(0.0f, content - std::max(0.0f, list.h));
+    state.scroll = std::clamp(state.scroll, 0.0f, maxScroll);
+}
+
+void EditorWorkspace::ScrollExplorer(Panel& panel, float delta) {
+    panel.explorer.scroll += delta;
+    ClampExplorerScroll(panel);
+}
+
+int EditorWorkspace::FindExplorerRow(const Panel& panel, const std::wstring& key) const {
+    const auto& rows = panel.explorer.rows;
+    for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+        if (rows[i].key == key) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int EditorWorkspace::ExplorerRowAt(const Panel& panel, float x, float y) const {
+    if (panel.explorer.rows.empty()) {
+        return -1;
+    }
+    const Rect title = ExplorerTitleRect(panel);
+    if (title.contains(x, y)) {
+        if (panel.closeRect.w > 0.0f && panel.closeRect.contains(x, y)) {
+            return -1;
+        }
+        return 0;
+    }
+    const Rect list = ExplorerListRect(panel);
+    if (!list.contains(x, y)) {
+        return -1;
+    }
+    const float rowHeight = S(kExplorerRowHeight);
+    if (rowHeight <= 0.0f) {
+        return -1;
+    }
+    const float localY = y - list.y + panel.explorer.scroll;
+    const int row = static_cast<int>(std::floor(localY / rowHeight)) + 1;
+    if (row < 0 || row >= static_cast<int>(panel.explorer.rows.size())) {
+        return -1;
+    }
+    return row;
+}
+
+void EditorWorkspace::ToggleExplorerRow(Panel& panel, int row) {
+    ExplorerState& state = panel.explorer;
+    if (row < 0 || row >= static_cast<int>(state.rows.size())) {
+        return;
+    }
+    const VisibleRow info = state.rows[row];
+    if (!info.isDirectory) {
+        return;
+    }
+    if (state.expanded.count(info.key) > 0) {
+        state.expanded.erase(info.key);
+    } else {
+        state.expanded.insert(info.key);
+        const std::filesystem::path directory =
+            info.root ? state.root : std::filesystem::path(info.key);
+        EnsureDirectoryLoaded(state, directory);
+    }
+    state.lastClickKey.clear();
+    state.lastClickTime = -10000.0;
+    RebuildExplorerRows(panel);
+}
+
+void EditorWorkspace::HandleExplorerPress(Panel& panel, const UiInput& input) {
+    const int row = ExplorerRowAt(panel, input.mouseX, input.mouseY);
+    if (row < 0) {
+        return;
+    }
+    if (panel.explorer.rows[row].isDirectory) {
+        const Rect chevron = ExplorerChevronRect(panel.id, row);
+        if (!chevron.empty() && chevron.contains(input.mouseX, input.mouseY)) {
+            press_.kind = PressKind::Chevron;
+            press_.panelId = panel.id;
+            press_.rowKey = panel.explorer.rows[row].key;
+            return;
+        }
+    }
+    press_.kind = PressKind::Row;
+    press_.panelId = panel.id;
+    press_.rowKey = panel.explorer.rows[row].key;
+    press_.shift = input.shift;
+    press_.ctrl = input.ctrl;
+    rowDragStartX_ = input.mouseX;
+    rowDragStartY_ = input.mouseY;
+}
+
+void EditorWorkspace::CompletePress(const UiInput& input) {
+    if (press_.kind == PressKind::Header) {
+        return;
+    }
+    Panel* panel = FindPanel(press_.panelId);
+    if (!panel) {
+        return;
+    }
+    switch (press_.kind) {
+    case PressKind::Close:
+        if (panel->closeRect.contains(input.mouseX, input.mouseY)) {
+            ClosePanelInternal(panel->id);
+        }
+        break;
+    case PressKind::ExplorerTitle: {
+        if (panel->type != PanelType::FileExplorer) {
+            break;
+        }
+        if (!ExplorerTitleRect(*panel).contains(input.mouseX, input.mouseY) ||
+            panel->closeRect.contains(input.mouseX, input.mouseY)) {
+            break;
+        }
+        const int row = FindExplorerRow(*panel, press_.rowKey);
+        if (row != 0) {
+            break;
+        }
+        ExplorerState& state = panel->explorer;
+        const VisibleRow info = state.rows[row];
+        SelectSingleExplorerRow(*panel, row);
+        const bool doubleClick =
+            info.isDirectory && state.lastClickKey == info.key &&
+            input.time >= state.lastClickTime &&
+            input.time - state.lastClickTime <= kDoubleClickSeconds;
+        if (doubleClick) {
+            ToggleExplorerRow(*panel, row);
+        } else {
+            state.lastClickKey = info.key;
+            state.lastClickTime = input.time;
+        }
+        break;
+    }
+    case PressKind::Chevron: {
+        if (panel->type != PanelType::FileExplorer) {
+            break;
+        }
+        const int row = FindExplorerRow(*panel, press_.rowKey);
+        if (row >= 0) {
+            const Rect chevron = ExplorerChevronRect(panel->id, row);
+            if (!chevron.empty() && chevron.contains(input.mouseX, input.mouseY)) {
+                ToggleExplorerRow(*panel, row);
+            }
+        }
+        break;
+    }
+    case PressKind::Row: {
+        if (panel->type != PanelType::FileExplorer) {
+            break;
+        }
+        const int row = FindExplorerRow(*panel, press_.rowKey);
+        if (row >= 0 && ExplorerListRect(*panel).contains(input.mouseX, input.mouseY) &&
+            ExplorerRowRect(panel->id, row).contains(input.mouseX, input.mouseY)) {
+            ExplorerState& state = panel->explorer;
+            const VisibleRow info = state.rows[row];
+            if (press_.shift) {
+                int anchorRow = FindExplorerRow(*panel, state.selectionAnchorKey);
+                if (anchorRow < 0) {
+                    anchorRow = FindExplorerRow(*panel, state.selectedKey);
+                }
+                if (anchorRow < 0) {
+                    anchorRow = row;
+                }
+                SelectExplorerRange(*panel, anchorRow, row);
+                state.lastClickKey.clear();
+                state.lastClickTime = -10000.0;
+                break;
+            }
+            if (press_.ctrl) {
+                ToggleExplorerRowSelection(*panel, row);
+                state.lastClickKey.clear();
+                state.lastClickTime = -10000.0;
+                break;
+            }
+            SelectSingleExplorerRow(*panel, row);
+            const bool doubleClick =
+                info.isDirectory && state.lastClickKey == info.key &&
+                input.time >= state.lastClickTime &&
+                input.time - state.lastClickTime <= kDoubleClickSeconds;
+            if (doubleClick) {
+                ToggleExplorerRow(*panel, row);
+            } else {
+                state.lastClickKey = info.key;
+                state.lastClickTime = input.time;
+            }
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+int EditorWorkspace::FindSplitterAt(float x, float y) const {
+    for (int i = 0; i < static_cast<int>(splitters_.size()); ++i) {
+        if (splitters_[i].hit.contains(x, y)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void EditorWorkspace::UpdateSplitterDrag(const UiInput& input) {
+    LayoutNode* node = activeSplitter_.node;
+    if (!node || node->leaf) {
+        activeSplitter_ = SplitterHit{};
+        return;
+    }
+    const Rect bounds = activeSplitter_.parent;
+    float ratio = node->ratio;
+    if (activeSplitter_.horizontal) {
+        if (bounds.w <= 0.0f) {
+            return;
+        }
+        const float position = input.mouseX - activeSplitter_.grabOffset;
+        ratio = (position - bounds.x) / bounds.w;
+    } else {
+        if (bounds.h <= 0.0f) {
+            return;
+        }
+        const float position = input.mouseY - activeSplitter_.grabOffset;
+        ratio = (position - bounds.y) / bounds.h;
+    }
+    node->ratio = ClampSplitRatio(node, ratio, bounds);
+}
+
+void EditorWorkspace::UpdateDropTarget() {
+    dropTargetId_ = -1;
+    dropZone_ = DropZone::None;
+    if (draggingPanelId_ < 0) {
+        return;
+    }
+    Panel* target = nullptr;
+    for (auto it = panels_.rbegin(); it != panels_.rend(); ++it) {
+        if ((*it)->id == draggingPanelId_) {
+            continue;
+        }
+        if ((*it)->rect.contains(mouseX_, mouseY_)) {
+            target = it->get();
+            break;
+        }
+    }
+    if (!target) {
+        return;
+    }
+    const Rect& rect = target->rect;
+    if (rect.w <= 0.0f || rect.h <= 0.0f) {
+        return;
+    }
+    const float left = (mouseX_ - rect.x) / rect.w;
+    const float right = (rect.right() - mouseX_) / rect.w;
+    const float top = (mouseY_ - rect.y) / rect.h;
+    const float bottom = (rect.bottom() - mouseY_) / rect.h;
+    const float nearest = std::min(std::min(left, right), std::min(top, bottom));
+    DropZone zone = DropZone::Center;
+    if (nearest < 0.25f) {
+        if (nearest == left) {
+            zone = DropZone::Left;
+        } else if (nearest == right) {
+            zone = DropZone::Right;
+        } else if (nearest == top) {
+            zone = DropZone::Top;
+        } else {
+            zone = DropZone::Bottom;
+        }
+    }
+    dropTargetId_ = target->id;
+    dropZone_ = zone;
+}
+
+void EditorWorkspace::PerformDrop(int draggedId, int targetId, DropZone zone) {
+    if (draggedId == targetId || targetId < 0 || zone == DropZone::None) {
+        return;
+    }
+    LayoutNode* draggedLeaf = FindLeafNode(draggedId);
+    LayoutNode* targetLeaf = FindLeafNode(targetId);
+    if (!draggedLeaf || !targetLeaf) {
+        return;
+    }
+    if (zone == DropZone::Center) {
+        std::swap(draggedLeaf->panelId, targetLeaf->panelId);
+        activePanelId_ = draggedId;
+        ComputeLayout();
+        return;
+    }
+    if (!FindLeafNode(targetId)) {
+        return;
+    }
+    std::unique_ptr<LayoutNode> draggedHolder = DetachLeaf(draggedId);
+    if (!draggedHolder) {
+        return;
+    }
+    const bool horizontal = zone == DropZone::Left || zone == DropZone::Right;
+    const bool before = zone == DropZone::Left || zone == DropZone::Top;
+    SurroundLeaf(targetLeaf, std::move(draggedHolder), before, horizontal);
+    activePanelId_ = draggedId;
+    ComputeLayout();
+}
+
+bool EditorWorkspace::UpdateFileDropTarget() {
+    fileDropPanelId_ = -1;
+    fileDropKey_.clear();
+    fileDropDir_.clear();
+    if (draggingFilesPanelId_ < 0 || draggingFiles_.empty()) {
+        return false;
+    }
+    Panel* panel = PanelAt(mouseX_, mouseY_);
+    if (!panel || panel->type != PanelType::FileExplorer || !panel->explorer.rootValid) {
+        return false;
+    }
+    const int row = ExplorerRowAt(*panel, mouseX_, mouseY_);
+    if (row < 0) {
+        return false;
+    }
+    const VisibleRow& info = panel->explorer.rows[row];
+    if (!info.isDirectory || info.pendingCreate) {
+        return false;
+    }
+    const std::filesystem::path directory =
+        info.root ? panel->explorer.root : std::filesystem::path(info.key);
+    std::error_code ec;
+    if (!std::filesystem::is_directory(directory, ec)) {
+        return false;
+    }
+    bool anyValid = false;
+    for (const std::filesystem::path& source : draggingFiles_) {
+        std::error_code sourceEc;
+        if (!std::filesystem::exists(source, sourceEc)) {
+            continue;
+        }
+        if (PathIsSame(directory, source.parent_path()) ||
+            PathIsInsideOrEqualIgnoringCase(directory, source)) {
+            continue;
+        }
+        anyValid = true;
+        break;
+    }
+    if (!anyValid) {
+        return false;
+    }
+    fileDropPanelId_ = panel->id;
+    fileDropKey_ = info.key;
+    fileDropDir_ = directory;
+    return true;
+}
+
+void EditorWorkspace::PerformFileDrop(Panel& targetPanel,
+                                      const std::filesystem::path& targetDirectory) {
+    if (draggingFiles_.empty() || targetPanel.type != PanelType::FileExplorer ||
+        !targetPanel.explorer.rootValid) {
+        return;
+    }
+    std::error_code ec;
+    if (targetDirectory.empty() || !std::filesystem::is_directory(targetDirectory, ec)) {
+        return;
+    }
+    const std::vector<std::filesystem::path> sources = TopLevelPaths(draggingFiles_);
+    std::vector<std::filesystem::path> destinations;
+    for (const std::filesystem::path& source : sources) {
+        std::error_code sourceEc;
+        if (!std::filesystem::exists(source, sourceEc)) {
+            continue;
+        }
+        if (PathIsSame(targetDirectory, source.parent_path()) ||
+            PathIsInsideOrEqualIgnoringCase(targetDirectory, source)) {
+            continue;
+        }
+        const std::filesystem::path destination = UniqueCopyTarget(source, targetDirectory);
+        if (destination.empty()) {
+            continue;
+        }
+        std::error_code moveEc;
+        std::filesystem::rename(source, destination, moveEc);
+        if (moveEc) {
+            LogWarn("Failed to move '%s' to '%s': %s", platform::PathToUtf8(source).c_str(),
+                    platform::PathToUtf8(destination).c_str(), moveEc.message().c_str());
+            continue;
+        }
+        for (auto& other : panels_) {
+            if (other->type == PanelType::FileExplorer) {
+                EraseExpandedPrefix(other->explorer.expanded, source);
+            }
+        }
+        EraseExplorerSelectionPaths(source);
+        destinations.push_back(destination);
+    }
+    if (!destinations.empty()) {
+        FinishPaste(targetPanel, targetDirectory, destinations);
+    }
+}
+
+void EditorWorkspace::UpdateHoverSplitter() {
+    hoverSplitterIndex_ = (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0)
+                              ? -1
+                              : FindSplitterAt(mouseX_, mouseY_);
+}
+
+void EditorWorkspace::UpdateCursor() {
+    if (inlineEdit_.kind != InlineEditKind::None) {
+        const Rect field = InlineEditRect();
+        cursor_ = (field.w > 0.0f && field.h > 0.0f &&
+                   field.contains(mouseX_, mouseY_))
+                      ? CursorType::IBeam
+                      : CursorType::Arrow;
+        return;
+    }
+    if (modal_.kind != ModalKind::None) {
+        if (modal_.confirmRect.contains(mouseX_, mouseY_) ||
+            modal_.cancelRect.contains(mouseX_, mouseY_)) {
+            cursor_ = CursorType::Hand;
+        } else {
+            cursor_ = CursorType::Arrow;
+        }
+        return;
+    }
+    if (actionMenu_.open) {
+        for (int i = 0; i < static_cast<int>(ExplorerAction::Count); ++i) {
+            if (actionMenu_.enabled[i] &&
+                actionMenu_.items[i].contains(mouseX_, mouseY_)) {
+                cursor_ = CursorType::Hand;
+                return;
+            }
+        }
+        cursor_ = CursorType::Arrow;
+        return;
+    }
+    if (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0) {
+        cursor_ = CursorType::Hand;
+        return;
+    }
+    if (activeSplitter_.node) {
+        cursor_ = activeSplitter_.horizontal ? CursorType::ResizeHorizontal
+                                             : CursorType::ResizeVertical;
+        return;
+    }
+    if (hoverSplitterIndex_ >= 0 && hoverSplitterIndex_ < static_cast<int>(splitters_.size())) {
+        cursor_ = splitters_[hoverSplitterIndex_].horizontal ? CursorType::ResizeHorizontal
+                                                             : CursorType::ResizeVertical;
+        return;
+    }
+    Panel* panel = PanelAt(mouseX_, mouseY_);
+    if (!panel) {
+        cursor_ = CursorType::Arrow;
+        return;
+    }
+    if (panel->closeRect.contains(mouseX_, mouseY_)) {
+        cursor_ = CursorType::Hand;
+        return;
+    }
+    if (panel->type == PanelType::FileExplorer) {
+        if (ExplorerTitleRect(*panel).contains(mouseX_, mouseY_)) {
+            cursor_ = CursorType::Arrow;
+            return;
+        }
+        const int row = ExplorerRowAt(*panel, mouseX_, mouseY_);
+        if (row >= 0) {
+            cursor_ = CursorType::Hand;
+            return;
+        }
+    } else if (panel->headerRect.contains(mouseX_, mouseY_)) {
+        cursor_ = CursorType::Arrow;
+        return;
+    }
+    cursor_ = CursorType::Arrow;
+}
+
+const EditorWorkspace::VisibleRow* EditorWorkspace::SelectedExplorerRow(
+    const Panel& panel) const {
+    if (panel.type != PanelType::FileExplorer) {
+        return nullptr;
+    }
+    const ExplorerState& state = panel.explorer;
+    if (state.selectedKey.empty()) {
+        return nullptr;
+    }
+    for (const VisibleRow& row : state.rows) {
+        if (!row.key.empty() && row.key == state.selectedKey) {
+            return &row;
+        }
+    }
+    return nullptr;
+}
+
+std::filesystem::path EditorWorkspace::ExplorerRowPath(const Panel& panel,
+                                                       const VisibleRow& row) const {
+    return row.root ? panel.explorer.root : std::filesystem::path(row.key);
+}
+
+bool EditorWorkspace::IsExplorerRowSelected(const Panel& panel,
+                                            const std::wstring& key) const {
+    return !key.empty() && panel.explorer.selectedKeys.count(key) > 0;
+}
+
+std::vector<const EditorWorkspace::VisibleRow*> EditorWorkspace::SelectedExplorerRows(
+    const Panel& panel) const {
+    std::vector<const VisibleRow*> rows;
+    if (panel.type != PanelType::FileExplorer) {
+        return rows;
+    }
+    for (const VisibleRow& row : panel.explorer.rows) {
+        if (row.root || row.pendingCreate || row.key.empty()) {
+            continue;
+        }
+        if (panel.explorer.selectedKeys.count(row.key) > 0) {
+            rows.push_back(&row);
+        }
+    }
+    return rows;
+}
+
+std::vector<std::filesystem::path> EditorWorkspace::SelectedExplorerPaths(
+    const Panel& panel) const {
+    std::vector<std::filesystem::path> paths;
+    if (panel.type != PanelType::FileExplorer) {
+        return paths;
+    }
+    for (const VisibleRow& row : panel.explorer.rows) {
+        if (row.root || row.pendingCreate || row.key.empty()) {
+            continue;
+        }
+        if (panel.explorer.selectedKeys.count(row.key) > 0) {
+            paths.push_back(ExplorerRowPath(panel, row));
+        }
+    }
+    return TopLevelPaths(paths);
+}
+
+void EditorWorkspace::SelectSingleExplorerRow(Panel& panel, int row) {
+    ExplorerState& state = panel.explorer;
+    if (row < 0 || row >= static_cast<int>(state.rows.size())) {
+        return;
+    }
+    const std::wstring key = state.rows[row].key;
+    if (key.empty()) {
+        return;
+    }
+    state.selectedKeys.clear();
+    state.selectedKeys.insert(key);
+    state.selectedKey = key;
+    state.selectionAnchorKey = key;
+}
+
+void EditorWorkspace::SelectExplorerRange(Panel& panel, int anchorRow, int row) {
+    ExplorerState& state = panel.explorer;
+    if (state.rows.empty()) {
+        return;
+    }
+    const int lastRow = static_cast<int>(state.rows.size()) - 1;
+    if (lastRow < 1) {
+        return;
+    }
+    row = std::clamp(row, 1, lastRow);
+    anchorRow = std::clamp(anchorRow <= 0 ? 1 : anchorRow, 1, lastRow);
+    const int first = std::min(anchorRow, row);
+    const int last = std::max(anchorRow, row);
+    state.selectedKeys.clear();
+    for (int i = first; i <= last && i <= lastRow; ++i) {
+        if (state.rows[i].pendingCreate || state.rows[i].key.empty()) {
+            continue;
+        }
+        state.selectedKeys.insert(state.rows[i].key);
+    }
+    if (!state.rows[row].key.empty()) {
+        state.selectedKey = state.rows[row].key;
+    }
+    if (row < 1 || row > lastRow) {
+        state.selectedKey.clear();
+    }
+}
+
+void EditorWorkspace::ToggleExplorerRowSelection(Panel& panel, int row) {
+    ExplorerState& state = panel.explorer;
+    if (row < 1 || row >= static_cast<int>(state.rows.size())) {
+        return;
+    }
+    const std::wstring key = state.rows[row].key;
+    if (key.empty()) {
+        return;
+    }
+    const bool wasSelected = state.selectedKeys.count(key) > 0;
+    if (wasSelected) {
+        state.selectedKeys.erase(key);
+        if (state.selectedKey == key) {
+            state.selectedKey = state.selectedKeys.empty()
+                                    ? std::wstring{}
+                                    : *state.selectedKeys.begin();
+        }
+        if (state.selectionAnchorKey == key) {
+            state.selectionAnchorKey = state.selectedKey;
+        }
+    } else {
+        state.selectedKeys.insert(key);
+        state.selectedKey = key;
+        state.selectionAnchorKey = key;
+    }
+}
+
+void EditorWorkspace::SelectAllExplorerRows(Panel& panel) {
+    ExplorerState& state = panel.explorer;
+    const bool keepFocus =
+        !state.selectedKey.empty() && FindExplorerRow(panel, state.selectedKey) > 0;
+    state.selectedKeys.clear();
+    state.selectionAnchorKey.clear();
+    for (int i = 1; i < static_cast<int>(state.rows.size()); ++i) {
+        const VisibleRow& row = state.rows[i];
+        if (row.pendingCreate || row.key.empty()) {
+            continue;
+        }
+        state.selectedKeys.insert(row.key);
+        if (state.selectionAnchorKey.empty()) {
+            state.selectionAnchorKey = row.key;
+        }
+    }
+    if (!keepFocus) {
+        state.selectedKey = state.selectedKeys.empty()
+                                ? std::wstring{}
+                                : *state.selectedKeys.begin();
+    }
+    state.lastClickKey.clear();
+    state.lastClickTime = -10000.0;
+}
+
+void EditorWorkspace::PruneExplorerSelection(Panel& panel) {
+    ExplorerState& state = panel.explorer;
+    std::set<std::wstring> valid;
+    for (const VisibleRow& row : state.rows) {
+        if (!row.pendingCreate && !row.key.empty()) {
+            valid.insert(row.key);
+        }
+    }
+    for (auto it = state.selectedKeys.begin(); it != state.selectedKeys.end();) {
+        if (valid.count(*it) == 0) {
+            it = state.selectedKeys.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (!state.selectedKey.empty() && state.selectedKeys.count(state.selectedKey) == 0) {
+        state.selectedKey =
+            state.selectedKeys.empty() ? std::wstring{} : *state.selectedKeys.begin();
+    }
+    if (!state.selectionAnchorKey.empty() && valid.count(state.selectionAnchorKey) == 0) {
+        state.selectionAnchorKey.clear();
+    }
+}
+
+void EditorWorkspace::SetExplorerSelectionPaths(
+    Panel& panel, const std::vector<std::filesystem::path>& paths) {
+    ExplorerState& state = panel.explorer;
+    state.selectedKeys.clear();
+    state.selectedKey.clear();
+    state.selectionAnchorKey.clear();
+    state.lastClickKey.clear();
+    state.lastClickTime = -10000.0;
+    for (const std::filesystem::path& path : paths) {
+        const std::wstring key = path.wstring();
+        if (FindExplorerRow(panel, key) < 0) {
+            continue;
+        }
+        state.selectedKeys.insert(key);
+        state.selectedKey = key;
+        if (state.selectionAnchorKey.empty()) {
+            state.selectionAnchorKey = key;
+        }
+    }
+}
+
+void EditorWorkspace::RenameExplorerSelectionPaths(const std::filesystem::path& oldPath,
+                                                   const std::filesystem::path& newPath) {
+    for (auto& panel : panels_) {
+        if (panel->type != PanelType::FileExplorer) {
+            continue;
+        }
+        ExplorerState& state = panel->explorer;
+        std::set<std::wstring> updated;
+        for (const std::wstring& key : state.selectedKeys) {
+            updated.insert(TranslatePathPrefix(std::filesystem::path(key), oldPath, newPath)
+                               .wstring());
+        }
+        state.selectedKeys = std::move(updated);
+        if (!state.selectedKey.empty()) {
+            state.selectedKey =
+                TranslatePathPrefix(std::filesystem::path(state.selectedKey), oldPath, newPath)
+                    .wstring();
+        }
+        if (!state.selectionAnchorKey.empty()) {
+            state.selectionAnchorKey =
+                TranslatePathPrefix(std::filesystem::path(state.selectionAnchorKey), oldPath,
+                                    newPath)
+                    .wstring();
+        }
+    }
+}
+
+void EditorWorkspace::EraseExplorerSelectionPaths(const std::filesystem::path& path) {
+    for (auto& panel : panels_) {
+        if (panel->type != PanelType::FileExplorer) {
+            continue;
+        }
+        ExplorerState& state = panel->explorer;
+        for (auto it = state.selectedKeys.begin(); it != state.selectedKeys.end();) {
+            if (PathIsInsideOrEqualIgnoringCase(std::filesystem::path(*it), path)) {
+                it = state.selectedKeys.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (!state.selectedKey.empty() &&
+            PathIsInsideOrEqualIgnoringCase(std::filesystem::path(state.selectedKey), path)) {
+            state.selectedKey.clear();
+        }
+        if (!state.selectionAnchorKey.empty() &&
+            PathIsInsideOrEqualIgnoringCase(std::filesystem::path(state.selectionAnchorKey),
+                                            path)) {
+            state.selectionAnchorKey.clear();
+        }
+        if (state.selectedKey.empty() && !state.selectedKeys.empty()) {
+            state.selectedKey =
+                state.selectedKeys.empty() ? std::wstring{} : *state.selectedKeys.begin();
+        }
+    }
+}
+
+bool EditorWorkspace::ExplorerClipboardHas(const std::wstring& key) const {
+    if (key.empty()) {
+        return false;
+    }
+    const std::filesystem::path rowPath(key);
+    for (const std::filesystem::path& clip : clipboardPaths_) {
+        if (SamePathIgnoringCase(rowPath, clip)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool EditorWorkspace::CanPastePathInto(const std::filesystem::path& source,
+                                       const std::filesystem::path& targetDirectory,
+                                       bool cut) const {
+    if (source.empty() || targetDirectory.empty()) {
+        return false;
+    }
+    std::error_code ec;
+    if (!std::filesystem::exists(source, ec) ||
+        !std::filesystem::is_directory(targetDirectory, ec)) {
+        return false;
+    }
+    std::error_code typeEc;
+    if (std::filesystem::is_directory(source, typeEc) &&
+        PathIsInsideOrEqualIgnoringCase(targetDirectory, source)) {
+        return false;
+    }
+    if (cut && PathIsSame(targetDirectory, source.parent_path())) {
+        return false;
+    }
+    return true;
+}
+
+void EditorWorkspace::CopyOrCutExplorerSelection(Panel& panel, bool cut) {
+    const std::vector<std::filesystem::path> paths = SelectedExplorerPaths(panel);
+    if (paths.empty()) {
+        return;
+    }
+    clipboardPaths_ = paths;
+    clipboardCut_ = cut;
+}
+
+std::filesystem::path EditorWorkspace::ExplorerTargetDirectory(const Panel& panel) const {
+    const ExplorerState& state = panel.explorer;
+    const VisibleRow* selected = SelectedExplorerRow(panel);
+    if (!selected) {
+        return state.root;
+    }
+    const std::filesystem::path selectedPath = ExplorerRowPath(panel, *selected);
+    if (selected->isDirectory) {
+        return selectedPath;
+    }
+    return selectedPath.parent_path();
+}
+
+void EditorWorkspace::RefreshExplorer(Panel& panel) {
+    ExplorerState& state = panel.explorer;
+    state.cache.clear();
+    state.lastClickKey.clear();
+    state.lastClickTime = -10000.0;
+    if (state.root.empty()) {
+        state.hasRoot = false;
+        state.rootValid = false;
+        state.rowsDirty = true;
+        RebuildExplorerRows(panel);
+        return;
+    }
+    std::error_code ec;
+    state.hasRoot = std::filesystem::exists(state.root, ec);
+    state.rootValid = state.hasRoot && std::filesystem::is_directory(state.root, ec);
+    state.rowsDirty = true;
+    RebuildExplorerRows(panel);
+    if (!state.selectedKey.empty() && FindExplorerRow(panel, state.selectedKey) < 0) {
+        state.selectedKey.clear();
+    }
+    ClampExplorerScroll(panel);
+}
+
+void EditorWorkspace::RefreshOtherExplorers(int exceptPanelId) {
+    for (auto& panel : panels_) {
+        if (panel->id != exceptPanelId && panel->type == PanelType::FileExplorer) {
+            RefreshExplorer(*panel);
+        }
+    }
+}
+
+void EditorWorkspace::EnsureExplorerRowVisible(Panel& panel, const std::wstring& key) {
+    const int row = FindExplorerRow(panel, key);
+    if (row <= 0) {
+        return;
+    }
+    ExplorerState& state = panel.explorer;
+    const Rect list = ExplorerListRect(panel);
+    const float rowHeight = S(kExplorerRowHeight);
+    const float top = static_cast<float>(row - 1) * rowHeight;
+    const float bottom = top + rowHeight;
+    if (top < state.scroll) {
+        state.scroll = top;
+    } else if (bottom > state.scroll + list.h) {
+        state.scroll = bottom - list.h;
+    }
+    ClampExplorerScroll(panel);
+}
+
+void EditorWorkspace::OpenContextMenu(Panel& panel, float x, float y) {
+    DismissActionMenu();
+    if (panel.type != PanelType::FileExplorer) {
+        return;
+    }
+    actionMenu_ = ActionMenuState{};
+    actionMenu_.open = true;
+    actionMenu_.panelId = panel.id;
+    actionMenu_.anchorX = x;
+    actionMenu_.anchorY = y;
+    LayoutActionMenu();
+}
+
+bool EditorWorkspace::TryOpenContextMenu(float x, float y) {
+    Panel* panel = PanelAt(x, y);
+    if (!panel || panel->type != PanelType::FileExplorer) {
+        return false;
+    }
+    const int row = ExplorerRowAt(*panel, x, y);
+    if (row < 0) {
+        return false;
+    }
+    ExplorerState& state = panel->explorer;
+    const std::wstring clickedKey = state.rows[row].key;
+    if (row == 0 || state.selectedKeys.count(clickedKey) == 0) {
+        SelectSingleExplorerRow(*panel, row);
+    } else {
+        state.selectedKey = clickedKey;
+    }
+    state.lastClickKey.clear();
+    state.lastClickTime = -10000.0;
+    activePanelId_ = panel->id;
+    press_ = PressState{};
+    OpenContextMenu(*panel, x, y);
+    return actionMenu_.open;
+}
+
+void EditorWorkspace::LayoutActionMenu() {
+    if (!actionMenu_.open) {
+        return;
+    }
+    Panel* panel = FindPanel(actionMenu_.panelId);
+    if (!panel || panel->type != PanelType::FileExplorer) {
+        DismissActionMenu();
+        return;
+    }
+    const int count = static_cast<int>(ExplorerAction::Count);
+    const float itemHeight = S(32.0f);
+    const float padding = S(6.0f);
+    const float separator = S(9.0f);
+    const float menuWidth =
+        std::min(S(196.0f), std::max(S(120.0f), width_ - S(12.0f)));
+    float menuHeight = padding * 2.0f + itemHeight * static_cast<float>(count);
+    for (int i = 0; i < count; ++i) {
+        if (ActionHasSeparatorAfter(i)) {
+            menuHeight += separator;
+        }
+    }
+    const Rect area = WorkArea();
+    float x = actionMenu_.anchorX + S(2.0f);
+    if (x + menuWidth > area.right() - S(6.0f)) {
+        x = actionMenu_.anchorX - menuWidth - S(2.0f);
+    }
+    float y = actionMenu_.anchorY + S(2.0f);
+    if (y + menuHeight > area.bottom() - S(6.0f)) {
+        y = actionMenu_.anchorY - menuHeight - S(2.0f);
+    }
+    const float minX = area.x + S(6.0f);
+    const float maxX = std::max(minX, area.right() - menuWidth - S(6.0f));
+    const float minY = area.y + S(4.0f);
+    const float maxY = std::max(minY, area.bottom() - menuHeight - S(6.0f));
+    x = std::clamp(x, minX, maxX);
+    y = std::clamp(y, minY, maxY);
+    actionMenu_.rect = {x, y, menuWidth, menuHeight};
+    float itemY = y + padding;
+    for (int i = 0; i < count; ++i) {
+        actionMenu_.items[i] = {x + padding, itemY, menuWidth - padding * 2.0f, itemHeight};
+        itemY += itemHeight;
+        if (ActionHasSeparatorAfter(i)) {
+            itemY += separator;
+        }
+    }
+    const VisibleRow* selected = SelectedExplorerRow(*panel);
+    const std::vector<std::filesystem::path> selectedPaths = SelectedExplorerPaths(*panel);
+    const bool canEdit = !selectedPaths.empty();
+    const bool canRename = SelectedExplorerRows(*panel).size() == 1 && selected &&
+                           !selected->root;
+    actionMenu_.enabled[static_cast<int>(ExplorerAction::NewFile)] = panel->explorer.rootValid;
+    actionMenu_.enabled[static_cast<int>(ExplorerAction::NewFolder)] = panel->explorer.rootValid;
+    actionMenu_.enabled[static_cast<int>(ExplorerAction::Copy)] = canEdit;
+    actionMenu_.enabled[static_cast<int>(ExplorerAction::Cut)] = canEdit;
+    bool canPaste = false;
+    if (!clipboardPaths_.empty() && panel->explorer.rootValid) {
+        const std::filesystem::path targetDirectory = ExplorerTargetDirectory(*panel);
+        for (const std::filesystem::path& source : clipboardPaths_) {
+            if (CanPastePathInto(source, targetDirectory, clipboardCut_)) {
+                canPaste = true;
+                break;
+            }
+        }
+    }
+    actionMenu_.enabled[static_cast<int>(ExplorerAction::Paste)] = canPaste;
+    actionMenu_.enabled[static_cast<int>(ExplorerAction::Rename)] = canRename;
+    actionMenu_.enabled[static_cast<int>(ExplorerAction::Delete)] = canEdit;
+    actionMenu_.enabled[static_cast<int>(ExplorerAction::Refresh)] = true;
+}
+
+void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
+    Panel* panel = FindPanel(actionMenu_.panelId);
+    if (!panel) {
+        DismissActionMenu();
+        return;
+    }
+    LayoutActionMenu();
+    if (!actionMenu_.open) {
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        DismissActionMenu();
+        return;
+    }
+    if (input.mousePressed) {
+        actionMenu_.dismissPressed = !actionMenu_.rect.contains(input.mouseX, input.mouseY);
+        actionMenu_.pressedItem = -1;
+        if (actionMenu_.rect.contains(input.mouseX, input.mouseY)) {
+            for (int i = 0; i < static_cast<int>(ExplorerAction::Count); ++i) {
+                if (actionMenu_.items[i].contains(input.mouseX, input.mouseY)) {
+                    actionMenu_.pressedItem = i;
+                    break;
+                }
+            }
+        }
+    }
+    if (input.mouseReleased) {
+        const bool dismissPressed = actionMenu_.dismissPressed;
+        const int pressedItem = actionMenu_.pressedItem;
+        actionMenu_.dismissPressed = false;
+        actionMenu_.pressedItem = -1;
+        if (dismissPressed && !actionMenu_.rect.contains(input.mouseX, input.mouseY)) {
+            DismissActionMenu();
+            return;
+        }
+        if (pressedItem >= 0 && pressedItem < static_cast<int>(ExplorerAction::Count) &&
+            actionMenu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
+            actionMenu_.enabled[pressedItem]) {
+            const ExplorerAction action = static_cast<ExplorerAction>(pressedItem);
+            DismissActionMenu();
+            ExecuteExplorerAction(*panel, action);
+        }
+    }
+}
+
+void EditorWorkspace::ExecuteExplorerAction(Panel& panel, ExplorerAction action) {
+    if (panel.type != PanelType::FileExplorer) {
+        return;
+    }
+    if (action == ExplorerAction::Refresh) {
+        RefreshExplorer(panel);
+        return;
+    }
+    if (action == ExplorerAction::Copy || action == ExplorerAction::Cut) {
+        CopyOrCutExplorerSelection(panel, action == ExplorerAction::Cut);
+        return;
+    }
+    if (action == ExplorerAction::Paste) {
+        PasteExplorerClipboard(panel);
+        return;
+    }
+    StartExplorerAction(panel, action);
+}
+
+bool EditorWorkspace::StartExplorerAction(Panel& panel, ExplorerAction action) {
+    switch (action) {
+    case ExplorerAction::NewFile:
+        return StartInlineNewEntry(panel, InlineEditKind::NewFile);
+    case ExplorerAction::NewFolder:
+        return StartInlineNewEntry(panel, InlineEditKind::NewFolder);
+    case ExplorerAction::Rename:
+        return StartInlineRename(panel);
+    case ExplorerAction::Delete:
+        StartDeleteModal(panel);
+        return true;
+    case ExplorerAction::Copy:
+    case ExplorerAction::Cut:
+    case ExplorerAction::Paste:
+    case ExplorerAction::Refresh:
+    case ExplorerAction::Count:
+        break;
+    }
+    return false;
+}
+
+int EditorWorkspace::InlineEditRowIndex(const Panel& panel) const {
+    if (inlineEdit_.kind == InlineEditKind::None || inlineEdit_.panelId != panel.id ||
+        panel.type != PanelType::FileExplorer) {
+        return -1;
+    }
+    const auto& rows = panel.explorer.rows;
+    if (inlineEdit_.kind == InlineEditKind::NewFile ||
+        inlineEdit_.kind == InlineEditKind::NewFolder) {
+        for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+            if (rows[i].pendingCreate) {
+                return i;
+            }
+        }
+        return -1;
+    }
+    const std::wstring key = inlineEdit_.targetPath.wstring();
+    for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+        if (!rows[i].pendingCreate && rows[i].key == key) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+Rect EditorWorkspace::ExplorerInlineEditRect(const Panel& panel, int rowIndex) const {
+    if (rowIndex < 0 || rowIndex >= static_cast<int>(panel.explorer.rows.size())) {
+        return {};
+    }
+    const VisibleRow& row = panel.explorer.rows[rowIndex];
+    const Rect rowRect = ExplorerRowRect(panel.id, rowIndex);
+    const float indentX = rowRect.x + S(kExplorerBaseIndent) +
+                          static_cast<float>(row.depth) * S(kExplorerIndent);
+    const float iconX = indentX + S(18.0f);
+    const float textX = iconX + S(16.0f) + S(7.0f);
+    const float fieldX = textX - S(4.0f);
+    const float fieldWidth = std::max(0.0f, rowRect.right() - S(8.0f) - fieldX);
+    return {fieldX, rowRect.y + S(2.0f), fieldWidth, std::max(0.0f, rowRect.h - S(4.0f))};
+}
+
+Rect EditorWorkspace::InlineEditRect() const {
+    const Panel* panel = FindPanel(inlineEdit_.panelId);
+    if (!panel || panel->type != PanelType::FileExplorer) {
+        return {};
+    }
+    const int row = InlineEditRowIndex(*panel);
+    if (row < 0) {
+        return {};
+    }
+    return ExplorerInlineEditRect(*panel, row);
+}
+
+void EditorWorkspace::ClearInlineEdit() { inlineEdit_ = InlineEditState{}; }
+
+void EditorWorkspace::CancelInlineEdit() {
+    const int panelId = inlineEdit_.panelId;
+    const bool hadPendingRow = inlineEdit_.kind == InlineEditKind::NewFile ||
+                               inlineEdit_.kind == InlineEditKind::NewFolder;
+    ClearInlineEdit();
+    if (hadPendingRow) {
+        Panel* panel = FindPanel(panelId);
+        if (panel && panel->type == PanelType::FileExplorer) {
+            panel->explorer.rowsDirty = true;
+            RebuildExplorerRows(*panel);
+            ClampExplorerScroll(*panel);
+        }
+    }
+}
+
+bool EditorWorkspace::StartInlineNewEntry(Panel& panel, InlineEditKind kind) {
+    ExplorerState& state = panel.explorer;
+    if (!state.rootValid) {
+        return false;
+    }
+    const std::filesystem::path targetDirectory = ExplorerTargetDirectory(panel);
+    std::error_code ec;
+    if (targetDirectory.empty() || !std::filesystem::is_directory(targetDirectory, ec)) {
+        return false;
+    }
+    ClearInlineEdit();
+    inlineEdit_.kind = kind;
+    inlineEdit_.panelId = panel.id;
+    inlineEdit_.targetPath = targetDirectory;
+    inlineEdit_.text.clear();
+    inlineEdit_.selectAll = false;
+
+    state.expanded.insert(targetDirectory.wstring());
+    EnsureDirectoryLoaded(state, targetDirectory);
+    state.rowsDirty = true;
+    RebuildExplorerRows(panel);
+    const int row = InlineEditRowIndex(panel);
+    if (row < 0) {
+        ClearInlineEdit();
+        return false;
+    }
+    EnsureExplorerRowVisible(panel, state.rows[row].key);
+    state.lastClickKey.clear();
+    state.lastClickTime = -10000.0;
+    return true;
+}
+
+bool EditorWorkspace::StartInlineRename(Panel& panel) {
+    const VisibleRow* selected = SelectedExplorerRow(panel);
+    if (!selected || selected->root) {
+        return false;
+    }
+    ClearInlineEdit();
+    inlineEdit_.kind = InlineEditKind::Rename;
+    inlineEdit_.panelId = panel.id;
+    inlineEdit_.targetPath = ExplorerRowPath(panel, *selected);
+    inlineEdit_.text = selected->name;
+    inlineEdit_.selectAll = !selected->name.empty();
+    EnsureExplorerRowVisible(panel, selected->key);
+    return true;
+}
+
+void EditorWorkspace::StartDeleteModal(Panel& panel) {
+    const std::vector<std::filesystem::path> targets = SelectedExplorerPaths(panel);
+    if (targets.empty()) {
+        return;
+    }
+    if (targets.front().empty() || targets.front() == panel.explorer.root) {
+        return;
+    }
+    ModalState modal;
+    modal.kind = ModalKind::DeleteConfirm;
+    modal.panelId = panel.id;
+    modal.targetPath = targets.front();
+    modal.targetPaths = targets;
+    modal.title = "删除";
+    if (targets.size() == 1) {
+        const VisibleRow* selected = SelectedExplorerRow(panel);
+        if (selected && !selected->root) {
+            modal.description = selected->isDirectory
+                                    ? "确定删除文件夹 “" + selected->name + "” 及其中的所有内容吗？"
+                                    : "确定删除文件 “" + selected->name + "” 吗？";
+        } else {
+            const std::string name =
+                platform::PathToUtf8(targets.front().filename());
+            std::error_code ec;
+            const bool isDirectory = std::filesystem::is_directory(targets.front(), ec);
+            modal.description = isDirectory
+                                    ? "确定删除文件夹 “" + name + "” 及其中的所有内容吗？"
+                                    : "确定删除文件 “" + name + "” 吗？";
+        }
+    } else {
+        modal.description =
+            "确定删除选中的 " + std::to_string(targets.size()) + " 个项目吗？";
+    }
+    modal.detail = "此操作无法撤销。";
+    modal.confirmLabel = "删除";
+    modal.danger = true;
+    modal_ = std::move(modal);
+    modalPressed_ = ModalButton::None;
+    LayoutModal();
+}
+
+void EditorWorkspace::CloseModal() {
+    modal_ = ModalState{};
+    modalPressed_ = ModalButton::None;
+}
+
+void EditorWorkspace::LayoutModal() {
+    if (modal_.kind == ModalKind::None) {
+        return;
+    }
+    const Rect area = WorkArea();
+    const float dialogWidth =
+        std::min(S(420.0f), std::max(S(220.0f), area.w - S(24.0f)));
+    const float dialogHeight =
+        std::min(S(176.0f), std::max(S(140.0f), area.h - S(16.0f)));
+    modal_.dialogRect = {area.x + (area.w - dialogWidth) * 0.5f,
+                         area.y + std::max(S(8.0f), (area.h - dialogHeight) * 0.5f),
+                         dialogWidth, dialogHeight};
+    const Rect& dialog = modal_.dialogRect;
+    const float padding = S(20.0f);
+    modal_.titleRect = {dialog.x + padding, dialog.y + S(16.0f), dialog.w - padding * 2.0f,
+                        S(26.0f)};
+    modal_.descRect = {dialog.x + padding, modal_.titleRect.bottom() + S(4.0f),
+                       dialog.w - padding * 2.0f, S(38.0f)};
+    const float buttonHeight = S(32.0f);
+    const float buttonY = dialog.bottom() - padding - buttonHeight;
+    const float confirmWidth = S(88.0f);
+    const float cancelWidth = S(72.0f);
+    const float gap = S(10.0f);
+    modal_.confirmRect = {dialog.right() - padding - confirmWidth, buttonY, confirmWidth,
+                          buttonHeight};
+    modal_.cancelRect = {modal_.confirmRect.x - gap - cancelWidth, buttonY, cancelWidth,
+                         buttonHeight};
+    modal_.errorRect = {dialog.x + padding, modal_.descRect.y + S(24.0f),
+                        dialog.w - padding * 2.0f, S(20.0f)};
+}
+
+void EditorWorkspace::UpdateModalInput(const UiInput& input) {
+    LayoutModal();
+    if (input.mousePressed) {
+        if (modal_.confirmRect.contains(input.mouseX, input.mouseY)) {
+            modalPressed_ = ModalButton::Confirm;
+        } else if (modal_.cancelRect.contains(input.mouseX, input.mouseY)) {
+            modalPressed_ = ModalButton::Cancel;
+        } else if (!modal_.dialogRect.contains(input.mouseX, input.mouseY)) {
+            modalPressed_ = ModalButton::Outside;
+        } else {
+            modalPressed_ = ModalButton::None;
+        }
+    }
+    if (input.mouseReleased) {
+        const ModalButton pressed = modalPressed_;
+        modalPressed_ = ModalButton::None;
+        if (pressed == ModalButton::Confirm &&
+            modal_.confirmRect.contains(input.mouseX, input.mouseY)) {
+            ConfirmModal();
+            return;
+        }
+        if (pressed == ModalButton::Cancel &&
+            modal_.cancelRect.contains(input.mouseX, input.mouseY)) {
+            CloseModal();
+            return;
+        }
+        if (pressed == ModalButton::Outside &&
+            !modal_.dialogRect.contains(input.mouseX, input.mouseY)) {
+            CloseModal();
+            return;
+        }
+    }
+    if (input.keys.empty() && input.chars.empty()) {
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        CloseModal();
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ENTER) || ContainsKey(input, GLFW_KEY_KP_ENTER)) {
+        ConfirmModal();
+        return;
+    }
+}
+
+void EditorWorkspace::UpdateInlineEditInput(const UiInput& input) {
+    if (inlineEdit_.kind == InlineEditKind::None) {
+        return;
+    }
+
+    if (input.mousePressed || input.mousePressedRight) {
+        const Rect field = InlineEditRect();
+        if (field.w > 0.0f && field.h > 0.0f &&
+            field.contains(input.mouseX, input.mouseY)) {
+            return;
+        }
+        ConfirmInlineEdit(true);
+        return;
+    }
+
+    if (input.keys.empty() && input.chars.empty()) {
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        CancelInlineEdit();
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ENTER) || ContainsKey(input, GLFW_KEY_KP_ENTER)) {
+        ConfirmInlineEdit(false);
+        return;
+    }
+    if (input.ctrl && ContainsKey(input, GLFW_KEY_A)) {
+        if (!inlineEdit_.text.empty()) {
+            inlineEdit_.selectAll = true;
+        }
+        return;
+    }
+
+    bool changed = false;
+    if (input.ctrl && ContainsKey(input, GLFW_KEY_V)) {
+        const std::string pasted = platform::GetClipboardUtf8();
+        std::string clean;
+        size_t index = 0;
+        while (index < pasted.size()) {
+            const uint32_t cp = Utf8Decode(pasted, index);
+            if (cp >= 0x20 && cp != 0x7F) {
+                clean += Utf8Encode(cp);
+            }
+        }
+        if (!clean.empty()) {
+            if (inlineEdit_.selectAll) {
+                inlineEdit_.text.clear();
+                inlineEdit_.selectAll = false;
+            }
+            inlineEdit_.text =
+                ClampUtf8Codepoints(inlineEdit_.text + clean, kMaxEntryNameCodepoints);
+            changed = true;
+        }
+    }
+    bool backspace = false;
+    for (int key : input.keys) {
+        if (key == GLFW_KEY_BACKSPACE) {
+            backspace = true;
+        }
+    }
+    if (backspace) {
+        if (inlineEdit_.selectAll) {
+            inlineEdit_.text.clear();
+            inlineEdit_.selectAll = false;
+        } else if (!inlineEdit_.text.empty()) {
+            inlineEdit_.text.resize(Utf8PrevIndex(inlineEdit_.text, inlineEdit_.text.size()));
+        }
+        changed = true;
+    }
+    if (!input.ctrl && !input.alt) {
+        for (uint32_t cp : input.chars) {
+            if (cp < 0x20 || cp == 0x7F) {
+                continue;
+            }
+            if (inlineEdit_.selectAll) {
+                inlineEdit_.text.clear();
+                inlineEdit_.selectAll = false;
+            }
+            if (Utf8CodepointCount(inlineEdit_.text) >= kMaxEntryNameCodepoints) {
+                continue;
+            }
+            inlineEdit_.text += Utf8Encode(cp);
+            changed = true;
+        }
+    }
+    if (changed) {
+        inlineEdit_.error.clear();
+    }
+}
+
+void EditorWorkspace::FinishNewEntry(Panel& panel, const std::filesystem::path& target,
+                                     const std::filesystem::path& directory) {
+    ExplorerState& state = panel.explorer;
+    state.cache.clear();
+    state.expanded.insert(directory.wstring());
+    state.lastClickKey.clear();
+    state.lastClickTime = -10000.0;
+    state.rowsDirty = true;
+    RebuildExplorerRows(panel);
+    SetExplorerSelectionPaths(panel, {target});
+    EnsureExplorerRowVisible(panel, state.selectedKey);
+    RefreshOtherExplorers(panel.id);
+}
+
+void EditorWorkspace::FinishRename(Panel& panel, const std::filesystem::path& oldPath,
+                                   const std::filesystem::path& newPath) {
+    ExplorerState& state = panel.explorer;
+    for (std::filesystem::path& clip : clipboardPaths_) {
+        clip = TranslatePathPrefix(clip, oldPath, newPath);
+    }
+    RenameExplorerSelectionPaths(oldPath, newPath);
+    state.cache.clear();
+    EraseExpandedPrefix(state.expanded, oldPath);
+    if (newPath.has_parent_path()) {
+        state.expanded.insert(newPath.parent_path().wstring());
+    }
+    state.lastClickKey.clear();
+    state.lastClickTime = -10000.0;
+    state.rowsDirty = true;
+    RebuildExplorerRows(panel);
+    const std::wstring newKey = newPath.wstring();
+    if (FindExplorerRow(panel, newKey) >= 0) {
+        state.selectedKeys.insert(newKey);
+        state.selectedKey = newKey;
+        if (state.selectionAnchorKey.empty()) {
+            state.selectionAnchorKey = newKey;
+        }
+    }
+    EnsureExplorerRowVisible(panel, state.selectedKey);
+    RefreshOtherExplorers(panel.id);
+}
+
+void EditorWorkspace::FinishDelete(Panel& panel, const std::filesystem::path& target) {
+    ExplorerState& state = panel.explorer;
+    for (auto it = clipboardPaths_.begin(); it != clipboardPaths_.end();) {
+        if (PathIsInsideOrEqualIgnoringCase(*it, target)) {
+            it = clipboardPaths_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (clipboardPaths_.empty()) {
+        clipboardCut_ = false;
+    }
+    EraseExplorerSelectionPaths(target);
+    state.cache.clear();
+    EraseExpandedPrefix(state.expanded, target);
+    state.lastClickKey.clear();
+    state.lastClickTime = -10000.0;
+    state.rowsDirty = true;
+    RebuildExplorerRows(panel);
+    ClampExplorerScroll(panel);
+    RefreshOtherExplorers(panel.id);
+}
+
+void EditorWorkspace::FinishPaste(Panel& panel, const std::filesystem::path& targetDirectory,
+                                  const std::vector<std::filesystem::path>& destinations) {
+    ExplorerState& state = panel.explorer;
+    state.cache.clear();
+    if (!targetDirectory.empty()) {
+        state.expanded.insert(targetDirectory.wstring());
+    }
+    state.lastClickKey.clear();
+    state.lastClickTime = -10000.0;
+    state.rowsDirty = true;
+    RebuildExplorerRows(panel);
+    SetExplorerSelectionPaths(panel, destinations);
+    EnsureExplorerRowVisible(panel, state.selectedKey);
+    RefreshOtherExplorers(panel.id);
+}
+
+void EditorWorkspace::PasteExplorerClipboard(Panel& panel) {
+    if (clipboardPaths_.empty() || panel.type != PanelType::FileExplorer ||
+        !panel.explorer.rootValid) {
+        return;
+    }
+    const std::filesystem::path targetDirectory = ExplorerTargetDirectory(panel);
+    std::error_code ec;
+    if (targetDirectory.empty() || !std::filesystem::is_directory(targetDirectory, ec)) {
+        return;
+    }
+    const bool cut = clipboardCut_;
+    const std::vector<std::filesystem::path> sources = TopLevelPaths(clipboardPaths_);
+    std::vector<std::filesystem::path> destinations;
+    std::vector<std::filesystem::path> remaining;
+    for (const std::filesystem::path& source : sources) {
+        std::error_code sourceEc;
+        if (!std::filesystem::exists(source, sourceEc)) {
+            continue;
+        }
+        if (!CanPastePathInto(source, targetDirectory, cut)) {
+            remaining.push_back(source);
+            continue;
+        }
+        const std::filesystem::path destination = UniqueCopyTarget(source, targetDirectory);
+        if (destination.empty()) {
+            remaining.push_back(source);
+            continue;
+        }
+        std::error_code opEc;
+        if (cut) {
+            std::filesystem::rename(source, destination, opEc);
+            if (opEc) {
+                LogWarn("Failed to move '%s' to '%s': %s",
+                        platform::PathToUtf8(source).c_str(),
+                        platform::PathToUtf8(destination).c_str(), opEc.message().c_str());
+                remaining.push_back(source);
+                continue;
+            }
+            for (auto& other : panels_) {
+                if (other->type == PanelType::FileExplorer) {
+                    EraseExpandedPrefix(other->explorer.expanded, source);
+                }
+            }
+            EraseExplorerSelectionPaths(source);
+        } else {
+            std::filesystem::copy(source, destination,
+                                  std::filesystem::copy_options::recursive, opEc);
+            if (opEc) {
+                LogWarn("Failed to copy '%s' to '%s': %s",
+                        platform::PathToUtf8(source).c_str(),
+                        platform::PathToUtf8(destination).c_str(), opEc.message().c_str());
+                std::error_code cleanupEc;
+                std::filesystem::remove_all(destination, cleanupEc);
+                remaining.push_back(source);
+                continue;
+            }
+            remaining.push_back(source);
+        }
+        destinations.push_back(destination);
+    }
+    clipboardPaths_ = std::move(remaining);
+    if (clipboardPaths_.empty()) {
+        clipboardCut_ = false;
+    }
+    if (!destinations.empty()) {
+        FinishPaste(panel, targetDirectory, destinations);
+    }
+}
+
+void EditorWorkspace::ConfirmInlineEdit(bool blur) {
+    if (inlineEdit_.kind == InlineEditKind::None) {
+        return;
+    }
+    Panel* panel = FindPanel(inlineEdit_.panelId);
+    if (!panel || panel->type != PanelType::FileExplorer) {
+        ClearInlineEdit();
+        return;
+    }
+
+    auto fail = [&](std::string message) {
+        if (blur) {
+            CancelInlineEdit();
+        } else {
+            inlineEdit_.error = std::move(message);
+        }
+    };
+
+    std::string error;
+    if (!ValidateEntryName(inlineEdit_.text, error)) {
+        fail(std::move(error));
+        return;
+    }
+
+    const InlineEditKind kind = inlineEdit_.kind;
+    const std::filesystem::path namePath = platform::PathFromUtf8(inlineEdit_.text);
+    if (kind == InlineEditKind::NewFile || kind == InlineEditKind::NewFolder) {
+        const std::filesystem::path directory = inlineEdit_.targetPath;
+        std::error_code ec;
+        if (directory.empty() || !std::filesystem::is_directory(directory, ec)) {
+            fail("目标文件夹不存在");
+            return;
+        }
+        const std::filesystem::path target = directory / namePath;
+        if (std::filesystem::exists(target, ec)) {
+            fail("同名文件或文件夹已存在");
+            return;
+        }
+        if (kind == InlineEditKind::NewFile) {
+            std::ofstream file(target, std::ios::binary);
+            if (!file) {
+                LogWarn("Failed to create file '%s'", platform::PathToUtf8(target).c_str());
+                fail("无法创建文件（请检查名称或权限）");
+                return;
+            }
+        } else if (!std::filesystem::create_directory(target, ec) || ec) {
+            LogWarn("Failed to create folder '%s': %s", platform::PathToUtf8(target).c_str(),
+                    ec.message().c_str());
+            fail("无法创建文件夹（请检查名称或权限）");
+            return;
+        }
+        ClearInlineEdit();
+        FinishNewEntry(*panel, target, directory);
+        return;
+    }
+
+    if (kind == InlineEditKind::Rename) {
+        const std::filesystem::path oldPath = inlineEdit_.targetPath;
+        std::error_code ec;
+        if (!std::filesystem::exists(oldPath, ec)) {
+            fail("原文件或文件夹已不存在");
+            return;
+        }
+        const std::filesystem::path newPath = oldPath.parent_path() / namePath;
+        if (newPath == oldPath) {
+            CancelInlineEdit();
+            return;
+        }
+        if (std::filesystem::exists(newPath, ec) && !SamePathIgnoringCase(oldPath, newPath)) {
+            fail("同名文件或文件夹已存在");
+            return;
+        }
+        std::filesystem::rename(oldPath, newPath, ec);
+        if (ec) {
+            LogWarn("Failed to rename '%s' to '%s': %s", platform::PathToUtf8(oldPath).c_str(),
+                    platform::PathToUtf8(newPath).c_str(), ec.message().c_str());
+            fail("重命名失败（请检查权限或名称冲突）");
+            return;
+        }
+        ClearInlineEdit();
+        FinishRename(*panel, oldPath, newPath);
+    }
+}
+
+void EditorWorkspace::ConfirmModal() {
+    if (modal_.kind != ModalKind::DeleteConfirm) {
+        CloseModal();
+        return;
+    }
+    Panel* panel = FindPanel(modal_.panelId);
+    if (!panel || panel->type != PanelType::FileExplorer) {
+        CloseModal();
+        return;
+    }
+    ExplorerState& state = panel->explorer;
+    std::vector<std::filesystem::path> targets = modal_.targetPaths;
+    if (targets.empty() && !modal_.targetPath.empty()) {
+        targets.push_back(modal_.targetPath);
+    }
+    if (targets.empty() || !state.rootValid) {
+        CloseModal();
+        return;
+    }
+    for (const std::filesystem::path& target : targets) {
+        if (target.empty() || PathIsSame(target, state.root)) {
+            continue;
+        }
+        std::error_code ec;
+        if (std::filesystem::exists(target, ec)) {
+            const bool isDirectory = std::filesystem::is_directory(target, ec);
+            if (isDirectory) {
+                std::filesystem::remove_all(target, ec);
+            } else {
+                std::filesystem::remove(target, ec);
+            }
+            if (ec) {
+                LogWarn("Failed to delete '%s': %s", platform::PathToUtf8(target).c_str(),
+                        ec.message().c_str());
+                RefreshExplorer(*panel);
+                RefreshOtherExplorers(panel->id);
+                modal_.error = "删除失败（请检查权限或文件是否被占用）";
+                return;
+            }
+        }
+    }
+    for (const std::filesystem::path& target : targets) {
+        if (!target.empty() && !PathIsSame(target, state.root)) {
+            FinishDelete(*panel, target);
+        }
+    }
+    CloseModal();
+}
+
+bool EditorWorkspace::ExpandExplorerPathForPreview(int panelId,
+                                                   const std::filesystem::path& directory) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::FileExplorer || !panel->explorer.rootValid) {
+        return false;
+    }
+    std::error_code ec;
+    if (!std::filesystem::is_directory(directory, ec)) {
+        return false;
+    }
+    ExplorerState& state = panel->explorer;
+    state.expanded.insert(directory.wstring());
+    EnsureDirectoryLoaded(state, directory);
+    RebuildExplorerRows(*panel);
+    return true;
+}
+
+CursorType EditorWorkspace::Update(const UiInput& input) {
+    mouseX_ = input.mouseX;
+    mouseY_ = input.mouseY;
+    time_ = input.time;
+    ComputeLayout();
+    for (auto& panel : panels_) {
+        if (panel->type == PanelType::FileExplorer && panel->explorer.rowsDirty) {
+            RebuildExplorerRows(*panel);
+        }
+    }
+    LayoutActionMenu();
+    LayoutModal();
+    AdvanceAnimations(input.time);
+
+    if (inlineEdit_.kind != InlineEditKind::None) {
+        UpdateInlineEditInput(input);
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
+    }
+
+    if (modal_.kind != ModalKind::None) {
+        UpdateModalInput(input);
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
+    }
+
+    if (actionMenu_.open) {
+        if (input.mousePressedRight) {
+            DismissActionMenu();
+            TryOpenContextMenu(mouseX_, mouseY_);
+        } else {
+            UpdateActionMenuInput(input);
+        }
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
+    }
+
+    if (ContainsKey(input, GLFW_KEY_ESCAPE) &&
+        (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 ||
+         activeSplitter_.node != nullptr ||
+         press_.kind != PressKind::None)) {
+        CancelDragState();
+    }
+
+    if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
+        activeSplitter_.node == nullptr && input.ctrl && !input.alt) {
+        Panel* panel = FindPanel(activePanelId_);
+        if (panel && panel->type == PanelType::FileExplorer) {
+            if (ContainsKey(input, GLFW_KEY_A)) {
+                SelectAllExplorerRows(*panel);
+            } else if (ContainsKey(input, GLFW_KEY_C) && !input.shift) {
+                ExecuteExplorerAction(*panel, ExplorerAction::Copy);
+            } else if (ContainsKey(input, GLFW_KEY_X) && !input.shift) {
+                ExecuteExplorerAction(*panel, ExplorerAction::Cut);
+            } else if (ContainsKey(input, GLFW_KEY_V) && !input.shift) {
+                ExecuteExplorerAction(*panel, ExplorerAction::Paste);
+            }
+        }
+    }
+
+    if ((ContainsKey(input, GLFW_KEY_F2) || ContainsKey(input, GLFW_KEY_DELETE)) &&
+        draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
+        activeSplitter_.node == nullptr) {
+        Panel* panel = FindPanel(activePanelId_);
+        if (panel && panel->type == PanelType::FileExplorer) {
+            bool handled = false;
+            if (ContainsKey(input, GLFW_KEY_F2)) {
+                const VisibleRow* selected = SelectedExplorerRow(*panel);
+                if (selected && !selected->root) {
+                    StartInlineRename(*panel);
+                    handled = inlineEdit_.kind != InlineEditKind::None;
+                }
+            } else {
+                if (!SelectedExplorerPaths(*panel).empty()) {
+                    StartDeleteModal(*panel);
+                    handled = modal_.kind != ModalKind::None;
+                }
+            }
+            if (handled) {
+                ComputeLayout();
+                LayoutActionMenu();
+                LayoutModal();
+                hoverSplitterIndex_ = -1;
+                UpdateCursor();
+                return cursor_;
+            }
+        }
+    }
+
+    if (input.mousePressedRight) {
+        CancelDragState();
+        if (TryOpenContextMenu(mouseX_, mouseY_)) {
+            ComputeLayout();
+            LayoutActionMenu();
+            LayoutModal();
+            hoverSplitterIndex_ = -1;
+            UpdateCursor();
+            return cursor_;
+        }
+    }
+
+    if (input.mousePressed) {
+        CancelDragState();
+        const int splitterIndex = FindSplitterAt(mouseX_, mouseY_);
+        if (splitterIndex >= 0) {
+            activeSplitter_ = splitters_[splitterIndex];
+            if (activeSplitter_.horizontal) {
+                const float dividerX =
+                    activeSplitter_.hit.x + activeSplitter_.hit.w * 0.5f;
+                activeSplitter_.grabOffset = mouseX_ - dividerX;
+            } else {
+                const float dividerY =
+                    activeSplitter_.hit.y + activeSplitter_.hit.h * 0.5f;
+                activeSplitter_.grabOffset = mouseY_ - dividerY;
+            }
+        } else if (Panel* panel = PanelAt(mouseX_, mouseY_)) {
+            activePanelId_ = panel->id;
+            if (panel->closeRect.contains(mouseX_, mouseY_)) {
+                press_.kind = PressKind::Close;
+                press_.panelId = panel->id;
+            } else if (panel->headerRect.contains(mouseX_, mouseY_)) {
+                press_.kind = PressKind::Header;
+                press_.panelId = panel->id;
+                headerDragStartX_ = mouseX_;
+                headerDragStartY_ = mouseY_;
+            } else if (panel->type == PanelType::FileExplorer &&
+                       ExplorerTitleRect(*panel).contains(mouseX_, mouseY_)) {
+                press_.kind = PressKind::ExplorerTitle;
+                press_.panelId = panel->id;
+                press_.rowKey = panel->explorer.rows.empty()
+                                    ? std::wstring{}
+                                    : panel->explorer.rows[0].key;
+                headerDragStartX_ = mouseX_;
+                headerDragStartY_ = mouseY_;
+            } else if (panel->type == PanelType::FileExplorer) {
+                HandleExplorerPress(*panel, input);
+            }
+        }
+    }
+
+    if (activeSplitter_.node) {
+        if (input.mouseDown) {
+            UpdateSplitterDrag(input);
+        } else if (!input.mouseReleased) {
+            activeSplitter_ = SplitterHit{};
+        }
+    }
+
+    if ((press_.kind == PressKind::Header || press_.kind == PressKind::ExplorerTitle) &&
+        input.mouseDown) {
+        const float dx = mouseX_ - headerDragStartX_;
+        const float dy = mouseY_ - headerDragStartY_;
+        const float threshold = S(kPanelDragThreshold);
+        if (dx * dx + dy * dy >= threshold * threshold) {
+            if (Panel* panel = FindPanel(press_.panelId)) {
+                draggingPanelId_ = panel->id;
+                press_ = PressState{};
+            }
+        }
+    }
+
+    if (press_.kind == PressKind::Row && input.mouseDown) {
+        const float dx = mouseX_ - rowDragStartX_;
+        const float dy = mouseY_ - rowDragStartY_;
+        const float threshold = S(kPanelDragThreshold);
+        if (dx * dx + dy * dy >= threshold * threshold) {
+            if (Panel* panel = FindPanel(press_.panelId)) {
+                if (panel->type == PanelType::FileExplorer) {
+                    const int row = FindExplorerRow(*panel, press_.rowKey);
+                    if (row >= 1 &&
+                        panel->explorer.selectedKeys.count(press_.rowKey) == 0) {
+                        SelectSingleExplorerRow(*panel, row);
+                    }
+                    draggingFiles_ = SelectedExplorerPaths(*panel);
+                    if (!draggingFiles_.empty()) {
+                        draggingFilesPanelId_ = panel->id;
+                        UpdateFileDropTarget();
+                    }
+                }
+                press_ = PressState{};
+            }
+        }
+    }
+
+    if (draggingPanelId_ >= 0 && (input.mouseDown || input.mouseReleased)) {
+        UpdateDropTarget();
+    }
+    if (draggingFilesPanelId_ >= 0 && (input.mouseDown || input.mouseReleased)) {
+        UpdateFileDropTarget();
+    }
+
+    if (std::fabs(input.scrollY) > 0.0001f && draggingPanelId_ < 0 &&
+        draggingFilesPanelId_ < 0 &&
+        activeSplitter_.node == nullptr) {
+        if (Panel* panel = PanelAt(mouseX_, mouseY_)) {
+            if (panel->type == PanelType::FileExplorer) {
+                ScrollExplorer(*panel, -input.scrollY * S(64.0f));
+            }
+        }
+    }
+
+    if (input.mouseReleased) {
+        if (activeSplitter_.node) {
+            activeSplitter_ = SplitterHit{};
+            press_ = PressState{};
+        } else if (draggingPanelId_ >= 0) {
+            const int draggedId = draggingPanelId_;
+            const int targetId = dropTargetId_;
+            const DropZone zone = dropZone_;
+            draggingPanelId_ = -1;
+            dropTargetId_ = -1;
+            dropZone_ = DropZone::None;
+            press_ = PressState{};
+            if (targetId >= 0 && zone != DropZone::None) {
+                PerformDrop(draggedId, targetId, zone);
+            }
+        } else if (draggingFilesPanelId_ >= 0) {
+            const int targetPanelId = fileDropPanelId_;
+            const std::filesystem::path targetDir = fileDropDir_;
+            fileDropPanelId_ = -1;
+            fileDropKey_.clear();
+            fileDropDir_.clear();
+            if (targetPanelId >= 0 && !targetDir.empty()) {
+                if (Panel* targetPanel = FindPanel(targetPanelId)) {
+                    if (targetPanel->type == PanelType::FileExplorer) {
+                        PerformFileDrop(*targetPanel, targetDir);
+                    }
+                }
+            }
+            draggingFilesPanelId_ = -1;
+            draggingFiles_.clear();
+            press_ = PressState{};
+        } else if (press_.kind != PressKind::None) {
+            CompletePress(input);
+            press_ = PressState{};
+        }
+    }
+
+    ComputeLayout();
+    LayoutActionMenu();
+    LayoutModal();
+    UpdateHoverSplitter();
+    UpdateCursor();
+    return cursor_;
+}
+
+void EditorWorkspace::Draw(DrawList& drawList) {
+    ComputeLayout();
+    drawList.AddRect(WorkArea(), theme_.editorBg);
+    for (auto& panel : panels_) {
+        DrawPanel(drawList, *panel);
+    }
+    DrawSplitters(drawList);
+    if (draggingPanelId_ >= 0) {
+        DrawDragOverlay(drawList);
+    }
+    if (draggingFilesPanelId_ >= 0) {
+        DrawFileDragOverlay(drawList);
+    }
+    DrawActionOverlay(drawList);
+    DrawModal(drawList);
+}
+
+void EditorWorkspace::DrawPanel(DrawList& drawList, Panel& panel) {
+    const Rect& rect = panel.rect;
+    if (rect.w <= 0.0f || rect.h <= 0.0f) {
+        return;
+    }
+    drawList.AddRect(rect, theme_.editorBg);
+    if (panel.type == PanelType::FileExplorer) {
+        DrawFileExplorer(drawList, panel);
+    } else {
+        DrawPanelHeader(drawList, panel);
+        DrawPlaceholder(drawList, panel);
+    }
+    DrawPanelCloseButton(drawList, panel);
+}
+
+void EditorWorkspace::DrawPanelHeader(DrawList& drawList, Panel& panel) {
+    const Rect& header = panel.headerRect;
+    if (header.w <= 0.0f || header.h <= 0.0f) {
+        return;
+    }
+    drawList.AddRect(header, theme_.navBg);
+    const float line = std::max(1.0f, S(1.0f));
+    drawList.AddRect({header.x, header.bottom() - line, header.w, line}, theme_.divider);
+
+    const float iconSize = std::min(S(16.0f), header.h);
+    const Rect iconBox{header.x + S(12.0f), header.y + (header.h - iconSize) * 0.5f, iconSize,
+                       iconSize};
+    const Color iconColor = theme_.textDim;
+    switch (panel.type) {
+    case PanelType::FileExplorer:
+        icons::Folder(drawList, iconBox, iconColor);
+        break;
+    case PanelType::CodeEditor:
+        icons::Code(drawList, iconBox, iconColor);
+        break;
+    case PanelType::SceneEditor:
+        icons::Cube(drawList, iconBox, iconColor);
+        break;
+    }
+
+    const float titleX = iconBox.right() + S(8.0f);
+    float titleRight = header.right() - S(8.0f);
+    if (panel.closeRect.w > 0.0f) {
+        titleRight = panel.closeRect.x - S(8.0f);
+    }
+    const float titleWidth = std::max(0.0f, titleRight - titleX);
+    const int titlePx = Px(13.0f);
+    if (titleWidth > 0.0f) {
+        drawList.AddTextEllipsized(fonts_, titleX, BaselineInRect(header, kFaceRegular, titlePx),
+                                   panel.title, kFaceRegular, titlePx, theme_.text, titleWidth);
+    }
+}
+
+void EditorWorkspace::DrawPanelCloseButton(DrawList& drawList, const Panel& panel) {
+    const bool overlayOpen = modal_.kind != ModalKind::None || actionMenu_.open ||
+                             inlineEdit_.kind != InlineEditKind::None;
+    if (panel.closeRect.w > 2.0f && panel.closeRect.h > 2.0f) {
+        const bool closeHover = draggingPanelId_ < 0 && !overlayOpen &&
+                                panel.closeRect.contains(mouseX_, mouseY_);
+        const bool closePressed =
+            press_.kind == PressKind::Close && press_.panelId == panel.id;
+        if (closeHover || closePressed) {
+            drawList.AddRoundedRect(panel.closeRect, S(6.0f),
+                                    closePressed ? theme_.menuHover
+                                                 : WithAlpha(theme_.navHover, 235));
+        }
+        const float inset = std::min(S(7.0f), std::min(panel.closeRect.w, panel.closeRect.h) * 0.3f);
+        icons::Close(drawList, panel.closeRect.inset(inset),
+                     (closeHover || closePressed) ? theme_.text : theme_.textDim);
+    }
+}
+
+void EditorWorkspace::DrawFileExplorer(DrawList& drawList, Panel& panel) {
+    ExplorerState& state = panel.explorer;
+    if (state.rowsDirty) {
+        RebuildExplorerRows(panel);
+    }
+    const float rowHeight = S(kExplorerRowHeight);
+    if (state.rootValid && !state.rows.empty()) {
+        const Rect title = ExplorerTitleRect(panel);
+        if (title.w > 0.0f && title.h > 0.0f) {
+            drawList.SetScissor(title);
+            DrawExplorerRow(drawList, panel, 0, title);
+            drawList.ResetScissor();
+        }
+    }
+    const Rect list = ExplorerListRect(panel);
+    if (list.w <= 0.0f || list.h <= 0.0f) {
+        return;
+    }
+
+    if (!state.rootValid) {
+        drawList.SetScissor(list);
+        const int titlePx = Px(14.0f);
+        const std::string title = state.root.empty()
+                                      ? "未打开项目文件夹"
+                                      : (state.hasRoot ? "无法读取项目文件夹"
+                                                       : "项目文件夹不存在");
+        const float titleWidth = fonts_.Measure(title, kFaceRegular, titlePx);
+        const Rect titleRect{list.x, list.y + list.h * 0.5f - S(28.0f), list.w, S(24.0f)};
+        if (list.w > S(20.0f)) {
+            const float titleX = list.x + std::max(S(10.0f), (list.w - titleWidth) * 0.5f);
+            drawList.AddTextEllipsized(fonts_, titleX,
+                                       BaselineInRect(titleRect, kFaceRegular, titlePx), title,
+                                       kFaceRegular, titlePx, theme_.textDim,
+                                       std::max(0.0f, list.w - S(20.0f)));
+        }
+        if (!state.root.empty()) {
+            const int subPx = Px(12.0f);
+            const float subWidth = fonts_.Measure(platform::PathToUtf8(state.root),
+                                                  kFaceRegular, subPx);
+            const float maxSubWidth = std::max(0.0f, list.w - S(24.0f));
+            const float visibleWidth = std::min(subWidth, maxSubWidth);
+            const Rect subRect{list.x, titleRect.bottom() + S(2.0f), list.w, S(22.0f)};
+            const float subX = list.x + std::max(S(12.0f), (list.w - visibleWidth) * 0.5f);
+            drawList.AddTextEllipsized(fonts_, subX, BaselineInRect(subRect, kFaceRegular, subPx),
+                                       platform::PathToUtf8(state.root), kFaceRegular, subPx,
+                                       theme_.textFaint, maxSubWidth);
+        }
+        drawList.ResetScissor();
+        return;
+    }
+
+    drawList.SetScissor(list);
+    if (rowHeight > 0.0f && state.rows.size() > 1) {
+        const int contentRows = static_cast<int>(state.rows.size()) - 1;
+        const float top = std::max(0.0f, state.scroll);
+        const int firstRow =
+            std::clamp(static_cast<int>(std::floor(top / rowHeight)), 0, contentRows - 1);
+        const int lastRow = std::min(
+            contentRows - 1, std::max(0, static_cast<int>(std::floor((top + list.h) / rowHeight))));
+        for (int row = firstRow; row <= lastRow; ++row) {
+            // Row offset 0 is the pinned project-root title row.
+            const int rowIndex = row + 1;
+            if (rowIndex >= static_cast<int>(state.rows.size())) {
+                break;
+            }
+            DrawExplorerRow(drawList, panel, rowIndex, list);
+        }
+    }
+
+    if (inlineEdit_.kind != InlineEditKind::None && inlineEdit_.panelId == panel.id &&
+        !inlineEdit_.error.empty()) {
+        const int editRow = InlineEditRowIndex(panel);
+        if (editRow >= 0) {
+            const Rect rowRect = ExplorerRowRect(panel.id, editRow);
+            const Rect field = ExplorerInlineEditRect(panel, editRow);
+            const int errorPx = Px(12.0f);
+            const float errorWidth = fonts_.Measure(inlineEdit_.error, kFaceRegular, errorPx);
+            const float boxWidth = std::min(
+                std::max(S(48.0f), errorWidth + S(14.0f)), std::max(S(48.0f), list.w - S(8.0f)));
+            const float boxHeight = S(24.0f);
+            const float minX = list.x + S(4.0f);
+            const float maxX = std::max(minX, list.right() - boxWidth - S(8.0f));
+            const float boxX = std::clamp(field.x, minX, maxX);
+            float boxY = rowRect.bottom() + S(2.0f);
+            if (boxY + boxHeight > list.bottom() - S(2.0f)) {
+                boxY = rowRect.y - boxHeight - S(2.0f);
+            }
+            boxY = std::max(list.y + S(2.0f), boxY);
+            const Rect box{boxX, boxY, boxWidth, boxHeight};
+            drawList.AddRoundedRect(box, S(5.0f), theme_.dialogBg);
+            drawList.AddRoundedRectOutline(box, S(5.0f), std::max(1.0f, S(1.0f)),
+                                           theme_.danger);
+            drawList.AddTextEllipsized(
+                fonts_, box.x + S(7.0f),
+                BaselineInRect(box, kFaceRegular, errorPx), inlineEdit_.error,
+                kFaceRegular, errorPx, theme_.danger, box.w - S(14.0f));
+        }
+    }
+
+    const float content = rowHeight *
+                          static_cast<float>(state.rows.size() > 0 ? state.rows.size() - 1 : 0);
+    if (content > list.h + 0.5f) {
+        const float trackWidth = S(6.0f);
+        const float trackX = list.right() - S(6.0f) - trackWidth;
+        const float trackY = list.y + S(4.0f);
+        const float trackHeight = std::max(0.0f, list.h - S(8.0f));
+        if (trackHeight > 0.0f && trackWidth > 0.0f) {
+            drawList.AddRoundedRect({trackX, trackY, trackWidth, trackHeight},
+                                    trackWidth * 0.5f, WithAlpha(theme_.rowSeparator, 180));
+            const float thumbHeight =
+                std::min(trackHeight, std::max(S(26.0f), trackHeight * list.h / content));
+            const float maxScroll = std::max(1.0f, content - list.h);
+            const float thumbY =
+                trackY + (trackHeight - thumbHeight) * Clamp01(state.scroll / maxScroll);
+            drawList.AddRoundedRect({trackX, thumbY, trackWidth, thumbHeight},
+                                    trackWidth * 0.5f, theme_.scrollThumb);
+        }
+    }
+    drawList.ResetScissor();
+}
+
+void EditorWorkspace::DrawExplorerRow(DrawList& drawList, const Panel& panel, int rowIndex,
+                                      const Rect& listRect) {
+    const ExplorerState& state = panel.explorer;
+    if (rowIndex < 0 || rowIndex >= static_cast<int>(state.rows.size())) {
+        return;
+    }
+    const VisibleRow& row = state.rows[rowIndex];
+    const float rowHeight = S(kExplorerRowHeight);
+    const Rect rowRect = ExplorerRowRect(panel.id, rowIndex);
+    if (rowRect.bottom() < listRect.y || rowRect.y > listRect.bottom()) {
+        return;
+    }
+
+    const bool editingRow = inlineEdit_.kind != InlineEditKind::None &&
+                            inlineEdit_.panelId == panel.id &&
+                            InlineEditRowIndex(panel) == rowIndex;
+    const bool selected =
+        editingRow || IsExplorerRowSelected(panel, row.key);
+    const bool overClose = row.root && panel.closeRect.w > 0.0f &&
+                           panel.closeRect.contains(mouseX_, mouseY_);
+    const bool hovered = draggingPanelId_ < 0 && modal_.kind == ModalKind::None &&
+                         draggingFilesPanelId_ < 0 &&
+                         inlineEdit_.kind == InlineEditKind::None && !actionMenu_.open &&
+                         !overClose &&
+                         rowRect.contains(mouseX_, mouseY_) &&
+                         listRect.contains(mouseX_, mouseY_);
+    if (selected) {
+        drawList.AddRect(rowRect, theme_.navSelectedBg);
+        drawList.AddRect({rowRect.x, rowRect.y + S(4.0f), S(2.0f), rowRect.h - S(8.0f)},
+                         theme_.accent);
+    } else if (hovered) {
+        drawList.AddRect(rowRect, theme_.rowHover);
+    }
+
+    const bool cutPending = clipboardCut_ && !clipboardPaths_.empty() &&
+                            ExplorerClipboardHas(row.key);
+    const Color textColor =
+        cutPending ? theme_.textFaint : (selected ? theme_.navSelectedText : theme_.text);
+    const float indentX = rowRect.x + S(kExplorerBaseIndent) +
+                          static_cast<float>(row.depth) * S(kExplorerIndent);
+    const float iconX = indentX + S(18.0f);
+    const float iconSize = std::min(S(16.0f), rowRect.h);
+    const float textX = iconX + S(16.0f) + S(7.0f);
+    float maxTextWidth = std::max(0.0f, rowRect.right() - S(16.0f) - textX);
+    if (row.root && panel.closeRect.w > 0.0f) {
+        maxTextWidth = std::max(0.0f, panel.closeRect.x - S(8.0f) - textX);
+    }
+    const int textPx = Px(13.0f);
+    const int textFace = row.root ? kFaceBold : kFaceRegular;
+
+    if (row.isDirectory) {
+        const Rect chevronRect = ExplorerChevronRect(panel.id, rowIndex);
+        if (!chevronRect.empty()) {
+            if (hovered && chevronRect.contains(mouseX_, mouseY_)) {
+                drawList.AddRoundedRect(chevronRect, S(5.0f), WithAlpha(theme_.navHover, 200));
+            }
+            const float inset = std::min(S(3.0f), std::min(chevronRect.w, chevronRect.h) * 0.25f);
+            icons::Chevron(drawList, chevronRect.inset(inset), row.expanded,
+                           cutPending ? theme_.textFaint
+                                      : (selected ? theme_.navSelectedText : theme_.textDim));
+        }
+        if (iconSize > 2.0f) {
+            const Rect iconBox{iconX, rowRect.y + (rowRect.h - iconSize) * 0.5f, iconSize,
+                               iconSize};
+            icons::Folder(drawList, iconBox,
+                          cutPending ? theme_.textFaint
+                                     : (selected ? theme_.navSelectedIcon : theme_.accent));
+        }
+    } else if (iconSize > 2.0f) {
+        const float fileSize = std::min(S(15.0f), rowRect.h);
+        const Rect iconBox{iconX, rowRect.y + (rowRect.h - fileSize) * 0.5f, fileSize, fileSize};
+        icons::File(drawList, iconBox,
+                    cutPending ? theme_.textFaint
+                               : (selected ? theme_.navSelectedText : theme_.textDim));
+    }
+
+    if (editingRow) {
+        const Rect field = ExplorerInlineEditRect(panel, rowIndex);
+        if (field.w > 1.0f && field.h > 1.0f) {
+            drawList.AddRoundedRect(field, S(4.0f), theme_.fieldBg);
+            drawList.AddRoundedRectOutline(
+                field, S(4.0f), std::max(1.0f, S(1.0f)),
+                inlineEdit_.error.empty() ? theme_.fieldBorderFocus : theme_.danger);
+            const int inputPx = Px(13.0f);
+            const float padX = S(5.0f);
+            const float maxFieldTextWidth = std::max(0.0f, field.w - padX * 2.0f);
+            const float textWidth =
+                fonts_.Measure(inlineEdit_.text, kFaceRegular, inputPx);
+            const float textStart =
+                field.x + padX - std::max(0.0f, textWidth - maxFieldTextWidth);
+            const float baseline = BaselineInRect(field, kFaceRegular, inputPx);
+            drawList.SetScissor(field.inset(S(1.0f)));
+            if (inlineEdit_.selectAll && !inlineEdit_.text.empty()) {
+                drawList.AddRect({textStart - S(2.0f), field.y + S(3.0f),
+                                  textWidth + S(4.0f), field.h - S(6.0f)},
+                                 WithAlpha(theme_.accent, 70));
+            }
+            if (!inlineEdit_.text.empty()) {
+                drawList.AddText(fonts_, textStart, baseline, inlineEdit_.text,
+                                 kFaceRegular, inputPx, theme_.text);
+            }
+            const bool caretVisible =
+                inlineEdit_.selectAll || std::fmod(std::max(0.0, time_), 1.0) < 0.55;
+            if (caretVisible) {
+                const float caretX = inlineEdit_.text.empty()
+                                         ? field.x + padX
+                                         : textStart + textWidth;
+                drawList.AddRect({caretX, field.y + S(4.0f), std::max(1.0f, S(1.5f)),
+                                  field.h - S(8.0f)},
+                                 theme_.accent);
+            }
+            drawList.ResetScissor();
+            drawList.SetScissor(listRect);
+        }
+    } else if (maxTextWidth > 0.0f) {
+        drawList.AddTextEllipsized(fonts_, textX,
+                                   BaselineInRect(rowRect, textFace, textPx), row.name, textFace,
+                                   textPx, textColor, maxTextWidth);
+    }
+}
+
+void EditorWorkspace::DrawPlaceholder(DrawList& drawList, const Panel& panel) {
+    const Rect& rect = panel.rect;
+    const float top = panel.headerRect.bottom();
+    const Rect body{rect.x, top, rect.w, std::max(0.0f, rect.bottom() - top)};
+    if (body.w <= 0.0f || body.h <= 0.0f) {
+        return;
+    }
+    drawList.SetScissor(body);
+
+    const float centerY = body.y + body.h * 0.5f;
+    const float iconSize = std::min(S(44.0f), std::min(body.w, body.h) * 0.3f);
+    if (iconSize > S(10.0f)) {
+        const Rect iconBox{body.x + (body.w - iconSize) * 0.5f,
+                           centerY - S(34.0f) - iconSize * 0.5f, iconSize, iconSize};
+        if (panel.type == PanelType::CodeEditor) {
+            icons::Code(drawList, iconBox, theme_.textFaint);
+        } else {
+            icons::Cube(drawList, iconBox, theme_.textFaint);
+        }
+    }
+
+    auto drawCentered = [&](const std::string& text, int face, int pixelSize, Color color,
+                            float lineY, float lineHeight) {
+        if (body.w <= S(16.0f)) {
+            return;
+        }
+        const Rect lineRect{body.x, lineY, body.w, lineHeight};
+        const float width = fonts_.Measure(text, face, pixelSize);
+        const float maxWidth = body.w - S(16.0f);
+        if (width <= maxWidth) {
+            const float x = body.x + std::max(S(8.0f), (body.w - width) * 0.5f);
+            drawList.AddText(fonts_, x, BaselineInRect(lineRect, face, pixelSize), text, face,
+                             pixelSize, color);
+        } else {
+            drawList.AddTextEllipsized(fonts_, body.x + S(8.0f),
+                                       BaselineInRect(lineRect, face, pixelSize), text, face,
+                                       pixelSize, color, maxWidth);
+        }
+    };
+
+    const int titlePx = Px(15.0f);
+    const int subPx = Px(12.0f);
+    const std::string title = PanelBaseLabel(panel.type);
+    const std::string subtitle =
+        panel.type == PanelType::CodeEditor ? "尚未打开文件" : "尚未创建场景";
+    const float titleY = centerY - S(4.0f);
+    drawCentered(title, kFaceRegular, titlePx, theme_.textDim, titleY, S(26.0f));
+    drawCentered(subtitle, kFaceRegular, subPx, theme_.textFaint, titleY + S(28.0f), S(20.0f));
+
+    drawList.ResetScissor();
+}
+
+void EditorWorkspace::DrawSplitters(DrawList& drawList) {
+    for (int i = 0; i < static_cast<int>(splitters_.size()); ++i) {
+        const SplitterHit& splitter = splitters_[i];
+        if (!splitter.node || splitter.node->bounds.w <= 0.0f ||
+            splitter.node->bounds.h <= 0.0f) {
+            continue;
+        }
+        const bool hovered =
+            draggingPanelId_ < 0 &&
+            (i == hoverSplitterIndex_ ||
+             (activeSplitter_.node != nullptr && activeSplitter_.node == splitter.node));
+        const Color color = hovered ? theme_.accent : theme_.divider;
+        const float thickness = hovered ? std::max(2.0f, S(2.0f)) : std::max(1.0f, S(1.0f));
+        const Rect& bounds = splitter.node->bounds;
+        const float ratio = ClampSplitRatio(splitter.node, splitter.node->ratio, bounds);
+        if (splitter.horizontal) {
+            const float x = bounds.x + bounds.w * ratio;
+            drawList.AddRect({x - thickness * 0.5f, bounds.y, thickness, bounds.h}, color);
+        } else {
+            const float y = bounds.y + bounds.h * ratio;
+            drawList.AddRect({bounds.x, y - thickness * 0.5f, bounds.w, thickness}, color);
+        }
+    }
+}
+
+void EditorWorkspace::DrawDragOverlay(DrawList& drawList) {
+    if (dropTargetId_ >= 0 && dropZone_ != DropZone::None) {
+        const Panel* target = FindPanel(dropTargetId_);
+        if (target && target->rect.w > S(12.0f) && target->rect.h > S(12.0f)) {
+            const Rect& rect = target->rect;
+            const float pad = S(5.0f);
+            const float innerW = std::max(0.0f, rect.w - pad * 2.0f);
+            const float innerH = std::max(0.0f, rect.h - pad * 2.0f);
+            Rect highlight = rect.inset(pad);
+            bool showLabel = true;
+            const char* label = "";
+            switch (dropZone_) {
+            case DropZone::Left:
+                highlight = {rect.x + pad, rect.y + pad, innerW * 0.5f, innerH};
+                label = "停靠到左侧";
+                break;
+            case DropZone::Right:
+                highlight = {rect.x + pad + innerW * 0.5f, rect.y + pad, innerW * 0.5f, innerH};
+                label = "停靠到右侧";
+                break;
+            case DropZone::Top:
+                highlight = {rect.x + pad, rect.y + pad, innerW, innerH * 0.5f};
+                label = "停靠到上方";
+                break;
+            case DropZone::Bottom:
+                highlight = {rect.x + pad, rect.y + pad + innerH * 0.5f, innerW, innerH * 0.5f};
+                label = "停靠到下方";
+                break;
+            case DropZone::Center:
+                highlight = rect.inset(pad);
+                label = "交换位置";
+                break;
+            default:
+                showLabel = false;
+                break;
+            }
+            if (highlight.w > 1.0f && highlight.h > 1.0f) {
+                const float radius = S(6.0f);
+                drawList.AddRoundedRect(highlight, radius, WithAlpha(theme_.accent, 48));
+                drawList.AddRoundedRectOutline(highlight, radius, std::max(2.0f, S(2.0f)),
+                                               WithAlpha(theme_.accent, 230));
+                const int labelPx = Px(12.0f);
+                const float textWidth = fonts_.Measure(label, kFaceRegular, labelPx);
+                const float pillWidth = textWidth + S(20.0f);
+                const float pillHeight = S(26.0f);
+                if (showLabel && pillWidth < highlight.w - S(8.0f) &&
+                    pillHeight < highlight.h - S(8.0f)) {
+                    const Rect pill{highlight.center().x - pillWidth * 0.5f,
+                                    highlight.center().y - pillHeight * 0.5f, pillWidth,
+                                    pillHeight};
+                    drawList.AddRoundedRect(pill, pillHeight * 0.5f, theme_.accent);
+                    drawList.AddText(fonts_, pill.x + S(10.0f),
+                                     BaselineInRect(pill, kFaceRegular, labelPx), label,
+                                     kFaceRegular, labelPx, theme_.accentText);
+                }
+            }
+        }
+    }
+
+    const Panel* dragged = FindPanel(draggingPanelId_);
+    if (!dragged) {
+        return;
+    }
+    const float ghostWidth = S(228.0f);
+    const float ghostHeight = S(34.0f);
+    float ghostX = mouseX_ + S(12.0f);
+    float ghostY = mouseY_ + S(10.0f);
+    if (ghostX + ghostWidth > width_ - S(6.0f)) {
+        ghostX = mouseX_ - S(12.0f) - ghostWidth;
+    }
+    if (ghostY + ghostHeight > height_ - S(6.0f)) {
+        ghostY = height_ - S(6.0f) - ghostHeight;
+    }
+    ghostX = std::max(S(6.0f), ghostX);
+    ghostY = std::max(S(6.0f), ghostY);
+    const float maxGhostWidth = std::max(0.0f, width_ - ghostX - S(4.0f));
+    const Rect ghost{ghostX, ghostY, std::min(ghostWidth, maxGhostWidth),
+                     std::min(ghostHeight, std::max(0.0f, height_ - ghostY - S(4.0f)))};
+    if (ghost.w <= 0.0f || ghost.h <= 0.0f) {
+        return;
+    }
+    drawList.AddRoundedRect({ghost.x + S(2.0f), ghost.y + S(6.0f), ghost.w, ghost.h}, S(8.0f),
+                            theme_.shadow);
+    drawList.AddRoundedRect(ghost, S(8.0f), WithAlpha(theme_.menuBg, 245));
+    drawList.AddRoundedRectOutline(ghost, S(8.0f), std::max(1.0f, S(1.0f)), theme_.menuBorder);
+
+    const float iconSize = std::min(S(16.0f), ghost.h);
+    const Rect iconBox{ghost.x + S(10.0f), ghost.y + (ghost.h - iconSize) * 0.5f, iconSize,
+                       iconSize};
+    switch (dragged->type) {
+    case PanelType::FileExplorer:
+        icons::Folder(drawList, iconBox, theme_.textDim);
+        break;
+    case PanelType::CodeEditor:
+        icons::Code(drawList, iconBox, theme_.textDim);
+        break;
+    case PanelType::SceneEditor:
+        icons::Cube(drawList, iconBox, theme_.textDim);
+        break;
+    }
+    const float titleX = iconBox.right() + S(8.0f);
+    const float titleWidth = std::max(0.0f, ghost.right() - S(10.0f) - titleX);
+    const int titlePx = Px(13.0f);
+    if (titleWidth > 0.0f) {
+        drawList.AddTextEllipsized(fonts_, titleX, BaselineInRect(ghost, kFaceRegular, titlePx),
+                                   dragged->title, kFaceRegular, titlePx, theme_.text,
+                                   titleWidth);
+    }
+}
+
+void EditorWorkspace::DrawFileDragOverlay(DrawList& drawList) {
+    if (draggingFilesPanelId_ < 0 || draggingFiles_.empty()) {
+        return;
+    }
+    if (fileDropPanelId_ >= 0 && !fileDropKey_.empty()) {
+        Panel* target = FindPanel(fileDropPanelId_);
+        if (target && target->type == PanelType::FileExplorer) {
+            const int row = FindExplorerRow(*target, fileDropKey_);
+            if (row >= 0) {
+                const Rect rowRect = ExplorerRowRect(target->id, row);
+                const Rect clipRect =
+                    row == 0 ? ExplorerTitleRect(*target) : ExplorerListRect(*target);
+                const Rect highlight = rowRect.intersect(clipRect).inset(S(2.0f));
+                if (highlight.w > 1.0f && highlight.h > 1.0f) {
+                    drawList.SetScissor(target->rect);
+                    drawList.AddRoundedRect(highlight, S(5.0f),
+                                            WithAlpha(theme_.accent, 55));
+                    drawList.AddRoundedRectOutline(highlight, S(5.0f),
+                                                   std::max(2.0f, S(2.0f)),
+                                                   WithAlpha(theme_.accent, 235));
+                    drawList.ResetScissor();
+                }
+            }
+        }
+    }
+
+    const int count = static_cast<int>(draggingFiles_.size());
+    const std::string label =
+        count > 1 ? "移动 " + std::to_string(count) + " 个项目"
+                  : "移动 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”";
+    const int labelPx = Px(12.0f);
+    const float maxLabelWidth = std::max(S(40.0f), width_ - S(12.0f) - S(24.0f));
+    const std::string displayLabel =
+        drawList.Ellipsize(fonts_, label, kFaceRegular, labelPx, maxLabelWidth);
+    const float textWidth = fonts_.Measure(displayLabel, kFaceRegular, labelPx);
+    const float pillWidth = textWidth + S(24.0f);
+    const float pillHeight = S(28.0f);
+    float x = mouseX_ + S(14.0f);
+    float y = mouseY_ + S(12.0f);
+    if (x + pillWidth > width_ - S(6.0f)) {
+        x = mouseX_ - S(14.0f) - pillWidth;
+    }
+    if (y + pillHeight > height_ - S(6.0f)) {
+        y = height_ - S(6.0f) - pillHeight;
+    }
+    x = std::max(S(6.0f), x);
+    y = std::max(S(6.0f), y);
+    const Rect pill{x, y, pillWidth, pillHeight};
+    drawList.AddRoundedRect({pill.x + S(2.0f), pill.y + S(6.0f), pill.w, pill.h}, S(8.0f),
+                            WithAlpha(theme_.shadow, 105));
+    drawList.AddRoundedRect(pill, S(8.0f), WithAlpha(theme_.menuBg, 245));
+    drawList.AddRoundedRectOutline(pill, S(8.0f), std::max(1.0f, S(1.0f)),
+                                   WithAlpha(theme_.accent, 200));
+    drawList.AddText(fonts_, pill.x + S(12.0f),
+                     BaselineInRect(pill, kFaceRegular, labelPx), displayLabel, kFaceRegular,
+                     labelPx, theme_.text);
+}
+
+void EditorWorkspace::DrawActionOverlay(DrawList& drawList) {
+    if (modal_.kind != ModalKind::None) {
+        return;
+    }
+    if (!actionMenu_.open && actionMenu_.anim <= 0.001f) {
+        return;
+    }
+
+    const float alpha = EaseOutCubic(actionMenu_.anim);
+    if (alpha <= 0.001f) {
+        return;
+    }
+    const float slide = (1.0f - alpha) * S(7.0f);
+    Rect menu = actionMenu_.rect;
+    if (menu.w <= 0.0f || menu.h <= 0.0f) {
+        return;
+    }
+    menu.y -= slide;
+    const float radius = S(10.0f);
+    const float border = std::max(1.0f, S(1.0f));
+    drawList.AddRoundedRect({menu.x + S(2.0f), menu.y + S(7.0f), menu.w, menu.h}, S(10.0f),
+                            WithOpacity(WithAlpha(theme_.shadow, 105), alpha));
+    drawList.AddRoundedRect(menu, radius, WithOpacity(theme_.menuBg, alpha));
+    drawList.AddRoundedRectOutline(menu, radius, border, WithOpacity(theme_.menuBorder, alpha));
+
+    const int itemPx = Px(13.0f);
+    for (int i = 0; i < static_cast<int>(ExplorerAction::Count); ++i) {
+        Rect item = actionMenu_.items[i];
+        if (item.w <= 0.0f || item.h <= 0.0f) {
+            continue;
+        }
+        item.y -= slide;
+        const bool enabled = actionMenu_.enabled[i];
+        const bool pressed = enabled && actionMenu_.pressedItem == i;
+        const float hover = pressed ? 1.0f : EaseOutCubic(actionMenu_.itemHover[i]);
+        if (hover > 0.001f) {
+            drawList.AddRoundedRect(item, S(7.0f),
+                                    WithOpacity(WithAlpha(theme_.menuHover, 230), hover * alpha));
+        }
+        const Color textColor = enabled ? theme_.text : theme_.textFaint;
+        drawList.AddText(fonts_, item.x + S(12.0f),
+                         BaselineInRect(item, kFaceRegular, itemPx),
+                         ExplorerActionLabel(static_cast<ExplorerAction>(i)), kFaceRegular,
+                         itemPx, WithOpacity(textColor, alpha));
+        if (ActionHasSeparatorAfter(i)) {
+            const float separatorY = item.bottom() + S(4.5f);
+            drawList.AddRect({menu.x + S(8.0f), separatorY, menu.w - S(16.0f),
+                              std::max(1.0f, S(1.0f))},
+                             WithOpacity(theme_.divider, alpha));
+        }
+    }
+}
+
+void EditorWorkspace::DrawModal(DrawList& drawList) {
+    if (modal_.kind == ModalKind::None) {
+        return;
+    }
+    drawList.AddRect(WorkArea(), theme_.overlay);
+    const Rect& dialog = modal_.dialogRect;
+    if (dialog.w <= 0.0f || dialog.h <= 0.0f) {
+        return;
+    }
+    drawList.AddRoundedRect({dialog.x + S(2.0f), dialog.y + S(8.0f), dialog.w, dialog.h},
+                            S(12.0f), WithAlpha(theme_.shadow, 135));
+    drawList.AddRoundedRect(dialog, S(12.0f), theme_.dialogBg);
+    drawList.AddRoundedRectOutline(dialog, S(12.0f), std::max(1.0f, S(1.0f)),
+                                   theme_.dialogBorder);
+
+    const int titlePx = Px(15.0f);
+    const int descPx = Px(13.0f);
+    const int hintPx = Px(12.0f);
+    drawList.AddTextEllipsized(fonts_, modal_.titleRect.x,
+                               BaselineInRect(modal_.titleRect, kFaceBold, titlePx), modal_.title,
+                               kFaceBold, titlePx, theme_.text, modal_.titleRect.w);
+    drawList.AddTextEllipsized(
+        fonts_, modal_.descRect.x,
+        BaselineInRect({modal_.descRect.x, modal_.descRect.y, modal_.descRect.w, S(22.0f)},
+                       kFaceRegular, descPx),
+        modal_.description, kFaceRegular, descPx, theme_.textDim, modal_.descRect.w);
+
+    if (!modal_.error.empty() && modal_.errorRect.w > 0.0f) {
+        drawList.AddTextEllipsized(fonts_, modal_.errorRect.x,
+                                   BaselineInRect(modal_.errorRect, kFaceRegular, hintPx),
+                                   modal_.error, kFaceRegular, hintPx, theme_.danger,
+                                   modal_.errorRect.w);
+    } else if (!modal_.detail.empty() && modal_.errorRect.w > 0.0f) {
+        drawList.AddTextEllipsized(fonts_, modal_.errorRect.x,
+                                   BaselineInRect(modal_.errorRect, kFaceRegular, hintPx),
+                                   modal_.detail, kFaceRegular, hintPx, theme_.textFaint,
+                                   modal_.errorRect.w);
+    }
+
+    const int buttonPx = Px(13.0f);
+    auto drawButton = [&](const Rect& rect, const std::string& label, bool primary, bool danger,
+                          bool hovered, bool pressed) {
+        if (rect.w <= 0.0f || rect.h <= 0.0f) {
+            return;
+        }
+        const float radius = S(7.0f);
+        Color textColor = theme_.text;
+        if (primary) {
+            Color background = theme_.accent;
+            if (danger) {
+                background = pressed ? Mix(theme_.danger, theme_.shadow, 0.18f)
+                                     : hovered ? Mix(theme_.danger, Color{255, 255, 255, 255},
+                                                     0.12f)
+                                               : theme_.danger;
+            } else {
+                background = pressed ? theme_.accentPressed
+                                     : hovered ? theme_.accentHover : theme_.accent;
+            }
+            drawList.AddRoundedRect(rect, radius, background);
+            textColor = theme_.accentText;
+        } else {
+            if (hovered || pressed) {
+                drawList.AddRoundedRect(rect, radius,
+                                        pressed ? theme_.menuHover
+                                                : WithAlpha(theme_.navHover, 235));
+            }
+            drawList.AddRoundedRectOutline(rect, radius, std::max(1.0f, S(1.0f)),
+                                           theme_.fieldBorder);
+        }
+        const float width = fonts_.Measure(label, kFaceRegular, buttonPx);
+        const float x = rect.x + std::max(0.0f, (rect.w - width) * 0.5f);
+        drawList.AddText(fonts_, x, BaselineInRect(rect, kFaceRegular, buttonPx), label,
+                         kFaceRegular, buttonPx, textColor);
+    };
+
+    const bool cancelHover = modal_.cancelRect.contains(mouseX_, mouseY_);
+    const bool confirmHover = modal_.confirmRect.contains(mouseX_, mouseY_);
+    drawButton(modal_.cancelRect, "取消", false, false, cancelHover,
+               modalPressed_ == ModalButton::Cancel);
+    drawButton(modal_.confirmRect, modal_.confirmLabel, true, modal_.danger, confirmHover,
+               modalPressed_ == ModalButton::Confirm);
+}
+
+} // namespace intro

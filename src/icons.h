@@ -23,6 +23,9 @@ void Check(DrawList& draw, const Rect& box, Color color);
 void More(DrawList& draw, const Rect& box, Color color);
 void MinusCircle(DrawList& draw, const Rect& box, Color color);
 void Trash(DrawList& draw, const Rect& box, Color color);
+void File(DrawList& draw, const Rect& box, Color color);
+void Code(DrawList& draw, const Rect& box, Color color);
+void Cube(DrawList& draw, const Rect& box, Color color);
 
 } // namespace icons
 } // namespace intro

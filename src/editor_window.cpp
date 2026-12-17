@@ -1,7 +1,13 @@
 #include "editor_window.h"
 
+#include "draw.h"
+#include "editor_layout.h"
+#include "editor_page.h"
 #include "log.h"
 #include "platform.h"
+#include "settings_window.h"
+#include "vk_context.h"
+#include "vk_renderer.h"
 
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3.h>
@@ -13,15 +19,21 @@
 
 namespace intro {
 
+EditorWindow::EditorWindow() = default;
+
 HBRUSH EditorWindow::MakeBackgroundBrush(bool dark) {
     return CreateSolidBrush(dark ? RGB(20, 20, 24) : RGB(244, 245, 248));
 }
 
-bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool showWindow) {
+bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool showWindow,
+                          bool enableValidation, const std::filesystem::path& projectRoot) {
     if (window_) {
         return true;
     }
     dark_ = darkTheme;
+    validationEnabled_ = enableValidation;
+    theme_ = MakeTheme(dark_);
+    projectRoot_ = projectRoot;
 
     GLFWmonitor* monitor = glfwGetPrimaryMonitor();
     float scaleX = 1.0f;
@@ -29,7 +41,7 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
     if (monitor) {
         glfwGetMonitorContentScale(monitor, &scaleX, &scaleY);
     }
-    const float scale = std::max(1.0f, std::max(scaleX, scaleY));
+    const float monitorScale = std::max(1.0f, std::max(scaleX, scaleY));
 
     int workX = 0;
     int workY = 0;
@@ -39,9 +51,9 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
         glfwGetMonitorWorkarea(monitor, &workX, &workY, &workWidth, &workHeight);
     }
 
-    int width = std::min(static_cast<int>(std::lround(1280.0f * scale)),
+    int width = std::min(static_cast<int>(std::lround(1280.0f * monitorScale)),
                          std::max(400, workWidth - 80));
-    int height = std::min(static_cast<int>(std::lround(800.0f * scale)),
+    int height = std::min(static_cast<int>(std::lround(800.0f * monitorScale)),
                           std::max(300, workHeight - 80));
 
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
@@ -57,9 +69,9 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
         return false;
     }
 
-    glfwSetWindowSizeLimits(window_, std::min(static_cast<int>(800 * scale), width),
-                            std::min(static_cast<int>(520 * scale), height), GLFW_DONT_CARE,
-                            GLFW_DONT_CARE);
+    glfwSetWindowSizeLimits(window_, std::min(static_cast<int>(800 * monitorScale), width),
+                            std::min(static_cast<int>(520 * monitorScale), height),
+                            GLFW_DONT_CARE, GLFW_DONT_CARE);
     glfwSetWindowPos(window_, workX + (workWidth - width) / 2,
                      workY + (workHeight - height) / 2);
 
@@ -76,20 +88,113 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
         originalProc_ = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
             hwnd_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&EditorWindow::WindowProc)));
         SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
-        InvalidateRect(hwnd_, nullptr, TRUE);
     }
     platform::ApplyWindowTheme(hwnd_, dark_);
+
+    glfwSetWindowUserPointer(window_, this);
+    glfwSetKeyCallback(window_, &EditorWindow::KeyCallback);
+    glfwSetCharCallback(window_, &EditorWindow::CharCallback);
+    glfwSetMouseButtonCallback(window_, &EditorWindow::MouseButtonCallback);
+    glfwSetScrollCallback(window_, &EditorWindow::ScrollCallback);
+    glfwSetWindowContentScaleCallback(window_, &EditorWindow::ContentScaleCallback);
+
+    float scaleSampleX = 1.0f;
+    float scaleSampleY = 1.0f;
+    glfwGetWindowContentScale(window_, &scaleSampleX, &scaleSampleY);
+    scale_ = std::max(1.0f, std::max(scaleSampleX, scaleSampleY));
+
+    if (!fonts_.Load()) {
+        LogError("Could not load the editor UI font");
+        Destroy();
+        return false;
+    }
+
+    vulkan_ = std::make_unique<VulkanContext>();
+    if (!vulkan_->Initialize(window_, validationEnabled_)) {
+        LogError("Editor Vulkan initialization failed");
+        Destroy();
+        return false;
+    }
+    renderer_ = std::make_unique<UiRenderer>(*vulkan_);
+    if (!renderer_->InitializeWindow(window_)) {
+        LogError("Editor UI renderer initialization failed");
+        Destroy();
+        return false;
+    }
+
+    int framebufferWidth = 1;
+    int framebufferHeight = 1;
+    glfwGetFramebufferSize(window_, &framebufferWidth, &framebufferHeight);
+    if (framebufferWidth <= 0 || framebufferHeight <= 0) {
+        LogError("Editor window has no drawable area");
+        Destroy();
+        return false;
+    }
+
+    drawList_ = std::make_unique<DrawList>();
+    page_ = std::make_unique<EditorPage>(fonts_,
+                                         platform::AppDataDir() / L"shortcuts.json");
+    page_->SetTheme(theme_);
+    page_->SetViewport(static_cast<float>(framebufferWidth),
+                       static_cast<float>(framebufferHeight), scale_);
+    page_->SetProjectRoot(projectRoot);
+    page_->PreloadFonts();
+    RestoreLayoutFromStore();
+    page_->onOpenSettings = [this]() { settingsRequested_ = true; };
+
+    handCursor_ = glfwCreateStandardCursor(GLFW_POINTING_HAND_CURSOR);
+    ibeamCursor_ = glfwCreateStandardCursor(GLFW_IBEAM_CURSOR);
+    resizeCursor_ = glfwCreateStandardCursor(GLFW_HRESIZE_CURSOR);
+    resizeVerticalCursor_ = glfwCreateStandardCursor(GLFW_VRESIZE_CURSOR);
+
+    bool firstFrameRendered = false;
+    for (int attempt = 0; attempt < 3 && !firstFrameRendered; ++attempt) {
+        firstFrameRendered = RenderFrame();
+        if (!firstFrameRendered) {
+            glfwPollEvents();
+        }
+    }
+    if (!firstFrameRendered) {
+        LogError("Could not render the first editor frame");
+        Destroy();
+        return false;
+    }
 
     if (showWindow) {
         glfwShowWindow(window_);
         glfwFocusWindow(window_);
     }
-    LogInfo("Editor placeholder created for project '%s'", projectName.c_str());
+    LogInfo("Editor created for project '%s'", projectName.c_str());
     return true;
 }
 
 void EditorWindow::Destroy() {
+    SaveLayoutToStore();
+    settingsWindow_.reset();
+    page_.reset();
+    drawList_.reset();
+    renderer_.reset();
+    if (vulkan_) {
+        vulkan_->Shutdown();
+        vulkan_.reset();
+    }
     if (window_) {
+        if (handCursor_) {
+            glfwDestroyCursor(handCursor_);
+            handCursor_ = nullptr;
+        }
+        if (ibeamCursor_) {
+            glfwDestroyCursor(ibeamCursor_);
+            ibeamCursor_ = nullptr;
+        }
+        if (resizeCursor_) {
+            glfwDestroyCursor(resizeCursor_);
+            resizeCursor_ = nullptr;
+        }
+        if (resizeVerticalCursor_) {
+            glfwDestroyCursor(resizeVerticalCursor_);
+            resizeVerticalCursor_ = nullptr;
+        }
         if (hwnd_ && originalProc_) {
             SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
             SetWindowLongPtrW(hwnd_, GWLP_WNDPROC,
@@ -104,10 +209,41 @@ void EditorWindow::Destroy() {
         DeleteObject(brush_);
         brush_ = nullptr;
     }
+    currentCursor_ = CursorType::Arrow;
+}
+
+void EditorWindow::RestoreLayoutFromStore() {
+    if (!page_ || projectRoot_.empty()) {
+        return;
+    }
+    const std::filesystem::path file = platform::AppDataDir() / L"editor_layout.json";
+    std::string layoutJson;
+    if (!intro::LoadProjectLayout(file, projectRoot_, layoutJson)) {
+        return;
+    }
+    if (!page_->Workspace().RestoreLayout(layoutJson)) {
+        LogWarn("Ignored invalid saved editor layout for '%s'",
+                platform::PathToUtf8(projectRoot_).c_str());
+    }
+}
+
+void EditorWindow::SaveLayoutToStore() {
+    if (!page_ || projectRoot_.empty()) {
+        return;
+    }
+    const std::filesystem::path file = platform::AppDataDir() / L"editor_layout.json";
+    intro::SaveProjectLayout(file, projectRoot_, page_->Workspace().SerializeLayout());
 }
 
 void EditorWindow::ApplyTheme(bool darkTheme) {
     dark_ = darkTheme;
+    theme_ = MakeTheme(dark_);
+    if (page_) {
+        page_->SetTheme(theme_);
+    }
+    if (settingsWindow_) {
+        settingsWindow_->ApplyTheme(dark_);
+    }
     if (brush_) {
         DeleteObject(brush_);
     }
@@ -120,6 +256,155 @@ void EditorWindow::ApplyTheme(bool darkTheme) {
 
 bool EditorWindow::ShouldClose() const {
     return window_ && glfwWindowShouldClose(window_);
+}
+
+UiInput EditorWindow::BuildInput(int framebufferWidth, int framebufferHeight, int windowWidth,
+                                 int windowHeight) const {
+    UiInput input;
+    double mouseX = 0.0;
+    double mouseY = 0.0;
+    if (window_) {
+        glfwGetCursorPos(window_, &mouseX, &mouseY);
+    }
+    if (windowWidth > 0 && windowHeight > 0) {
+        input.mouseX =
+            static_cast<float>(mouseX) * static_cast<float>(framebufferWidth) / windowWidth;
+        input.mouseY =
+            static_cast<float>(mouseY) * static_cast<float>(framebufferHeight) / windowHeight;
+    }
+    input.mouseDown = mouseDown_;
+    input.mousePressed = mousePressed_;
+    input.mouseReleased = mouseReleased_;
+    input.mousePressedRight = mousePressedRight_;
+    input.mouseReleasedRight = mouseReleasedRight_;
+    input.scrollY = pendingScroll_;
+    input.keys = pendingKeys_;
+    input.chars = pendingChars_;
+    if (window_) {
+        auto down = [&](int key) {
+            return glfwGetKey(window_, key) == GLFW_PRESS;
+        };
+        input.ctrl = down(GLFW_KEY_LEFT_CONTROL) || down(GLFW_KEY_RIGHT_CONTROL);
+        input.shift = down(GLFW_KEY_LEFT_SHIFT) || down(GLFW_KEY_RIGHT_SHIFT);
+        input.alt = down(GLFW_KEY_LEFT_ALT) || down(GLFW_KEY_RIGHT_ALT);
+        input.time = glfwGetTime();
+    }
+    return input;
+}
+
+void EditorWindow::ResetInputEdges() {
+    mousePressed_ = false;
+    mouseReleased_ = false;
+    mousePressedRight_ = false;
+    mouseReleasedRight_ = false;
+    pendingScroll_ = 0.0f;
+    pendingKeys_.clear();
+    pendingChars_.clear();
+}
+
+void EditorWindow::ApplyCursor(CursorType cursor) {
+    if (!window_) {
+        return;
+    }
+    if (cursor == currentCursor_ && currentCursor_ != CursorType::Arrow) {
+        return;
+    }
+    currentCursor_ = cursor;
+    GLFWcursor* native = nullptr;
+    switch (cursor) {
+    case CursorType::Hand:
+        native = handCursor_;
+        break;
+    case CursorType::IBeam:
+        native = ibeamCursor_;
+        break;
+    case CursorType::ResizeHorizontal:
+        native = resizeCursor_;
+        break;
+    case CursorType::ResizeVertical:
+        native = resizeVerticalCursor_;
+        break;
+    case CursorType::Arrow:
+    default:
+        native = nullptr;
+        break;
+    }
+    glfwSetCursor(window_, native);
+}
+
+bool EditorWindow::RenderFrame() {
+    if (!window_) {
+        return false;
+    }
+    if (settingsWindow_ && settingsWindow_->ShouldClose()) {
+        settingsWindow_.reset();
+    }
+
+    bool editorRendered = true;
+    const bool iconified =
+        glfwGetWindowAttrib(window_, GLFW_ICONIFIED) == GLFW_TRUE;
+    if (!iconified && page_ && renderer_ && drawList_) {
+        int framebufferWidth = 0;
+        int framebufferHeight = 0;
+        int windowWidth = 0;
+        int windowHeight = 0;
+        glfwGetFramebufferSize(window_, &framebufferWidth, &framebufferHeight);
+        glfwGetWindowSize(window_, &windowWidth, &windowHeight);
+        if (framebufferWidth > 0 && framebufferHeight > 0) {
+            float scaleX = 1.0f;
+            float scaleY = 1.0f;
+            glfwGetWindowContentScale(window_, &scaleX, &scaleY);
+            scale_ = std::max(1.0f, std::max(scaleX, scaleY));
+
+            page_->SetViewport(static_cast<float>(framebufferWidth),
+                               static_cast<float>(framebufferHeight), scale_);
+            page_->SetTheme(theme_);
+            const UiInput input =
+                BuildInput(framebufferWidth, framebufferHeight, windowWidth, windowHeight);
+            const CursorType cursor = page_->Update(input);
+            ResetInputEdges();
+            ApplyCursor(cursor);
+
+            drawList_->Clear();
+            page_->Draw(*drawList_);
+            editorRendered =
+                renderer_->RenderWindow(*drawList_, fonts_, theme_.editorBg);
+        }
+    }
+
+    if (settingsRequested_) {
+        settingsRequested_ = false;
+        OpenSettings();
+    }
+    if (settingsWindow_ && settingsWindow_->Exists()) {
+        if (!settingsWindow_->RenderFrame()) {
+            LogWarn("Skipped a settings frame while the swapchain was being updated");
+        }
+    }
+    return editorRendered;
+}
+
+void EditorWindow::OpenSettings() {
+    if (!page_) {
+        return;
+    }
+    if (settingsWindow_ && settingsWindow_->Exists()) {
+        if (settingsWindow_->ShouldClose()) {
+            settingsWindow_.reset();
+        } else {
+            glfwRestoreWindow(settingsWindow_->Window());
+            glfwShowWindow(settingsWindow_->Window());
+            glfwFocusWindow(settingsWindow_->Window());
+            return;
+        }
+    }
+    auto settings = std::make_unique<SettingsWindow>();
+    if (!settings->Create(page_->Shortcuts(), page_->SettingsPath(), dark_, true,
+                          validationEnabled_, window_)) {
+        LogError("Could not open the settings window");
+        return;
+    }
+    settingsWindow_ = std::move(settings);
 }
 
 LRESULT CALLBACK EditorWindow::WindowProc(HWND hwnd, UINT message, WPARAM wParam,
@@ -164,6 +449,72 @@ LRESULT EditorWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) 
         return CallWindowProcW(originalProc_, hwnd_, message, wParam, lParam);
     }
     return DefWindowProcW(hwnd_, message, wParam, lParam);
+}
+
+void EditorWindow::KeyCallback(GLFWwindow* window, int key, int scancode, int action,
+                               int mods) {
+    (void)scancode;
+    (void)mods;
+    auto* self = static_cast<EditorWindow*>(glfwGetWindowUserPointer(window));
+    if (!self) {
+        return;
+    }
+    if (action == GLFW_PRESS || action == GLFW_REPEAT) {
+        self->pendingKeys_.push_back(key);
+    }
+}
+
+void EditorWindow::CharCallback(GLFWwindow* window, unsigned int codepoint) {
+    auto* self = static_cast<EditorWindow*>(glfwGetWindowUserPointer(window));
+    if (self) {
+        self->pendingChars_.push_back(codepoint);
+    }
+}
+
+void EditorWindow::MouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
+    (void)mods;
+    auto* self = static_cast<EditorWindow*>(glfwGetWindowUserPointer(window));
+    if (!self) {
+        return;
+    }
+    if (button == GLFW_MOUSE_BUTTON_RIGHT) {
+        if (action == GLFW_PRESS) {
+            self->mousePressedRight_ = true;
+        } else if (action == GLFW_RELEASE) {
+            self->mouseReleasedRight_ = true;
+        }
+        return;
+    }
+    if (button != GLFW_MOUSE_BUTTON_LEFT) {
+        return;
+    }
+    if (action == GLFW_PRESS) {
+        self->mouseDown_ = true;
+        self->mousePressed_ = true;
+    } else if (action == GLFW_RELEASE) {
+        self->mouseDown_ = false;
+        self->mouseReleased_ = true;
+    }
+}
+
+void EditorWindow::ScrollCallback(GLFWwindow* window, double xoffset, double yoffset) {
+    (void)xoffset;
+    auto* self = static_cast<EditorWindow*>(glfwGetWindowUserPointer(window));
+    if (self) {
+        self->pendingScroll_ += static_cast<float>(yoffset);
+    }
+}
+
+void EditorWindow::ContentScaleCallback(GLFWwindow* window, float xscale, float yscale) {
+    (void)xscale;
+    (void)yscale;
+    auto* self = static_cast<EditorWindow*>(glfwGetWindowUserPointer(window));
+    if (self) {
+        float sx = 1.0f;
+        float sy = 1.0f;
+        glfwGetWindowContentScale(window, &sx, &sy);
+        self->scale_ = std::max(1.0f, std::max(sx, sy));
+    }
 }
 
 EditorWindow::~EditorWindow() { Destroy(); }

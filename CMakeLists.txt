@@ -97,12 +97,25 @@ add_executable(IntroEngine WIN32
     src/icons.h
     src/theme.cpp
     src/theme.h
+    src/ui_types.h
+    src/shortcuts.cpp
+    src/shortcuts.h
     src/vk_context.cpp
     src/vk_context.h
     src/vk_renderer.cpp
     src/vk_renderer.h
     src/start_page.cpp
     src/start_page.h
+    src/editor_page.cpp
+    src/editor_page.h
+    src/editor_workspace.cpp
+    src/editor_workspace.h
+    src/editor_layout.cpp
+    src/editor_layout.h
+    src/settings_page.cpp
+    src/settings_page.h
+    src/settings_window.cpp
+    src/settings_window.h
     src/tray.cpp
     src/tray.h
     src/editor_window.cpp

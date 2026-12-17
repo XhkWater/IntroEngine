@@ -102,6 +102,7 @@ void Application::SetCallbacks() {
 
 bool Application::Initialize(bool enableValidation, bool hiddenTest) {
     hiddenTest_ = hiddenTest;
+    validationEnabled_ = enableValidation;
     dark_ = platform::SystemUsesDarkTheme();
     theme_ = MakeTheme(dark_);
     iconPixels_ = platform::MakeAppIconRGBA(64);
@@ -188,6 +189,7 @@ bool Application::Initialize(bool enableValidation, bool hiddenTest) {
     handCursor_ = glfwCreateStandardCursor(GLFW_POINTING_HAND_CURSOR);
     ibeamCursor_ = glfwCreateStandardCursor(GLFW_IBEAM_CURSOR);
     resizeCursor_ = glfwCreateStandardCursor(GLFW_HRESIZE_CURSOR);
+    resizeVerticalCursor_ = glfwCreateStandardCursor(GLFW_VRESIZE_CURSOR);
 
     bool firstFrameRendered = false;
     for (int attempt = 0; attempt < 3 && !firstFrameRendered; ++attempt) {
@@ -319,6 +321,9 @@ void Application::ApplyCursor(CursorType cursor) {
     case CursorType::ResizeHorizontal:
         native = resizeCursor_;
         break;
+    case CursorType::ResizeVertical:
+        native = resizeVerticalCursor_;
+        break;
     case CursorType::Arrow:
     default:
         native = nullptr;
@@ -337,7 +342,7 @@ void Application::OpenEditor(const Project& project) {
         return;
     }
     auto editor = std::make_unique<EditorWindow>();
-    if (!editor->Create(project.name, dark_)) {
+    if (!editor->Create(project.name, dark_, true, validationEnabled_, project.path)) {
         if (startPage_) {
             startPage_->ShowToast("无法打开编辑器窗口");
         }
@@ -495,6 +500,12 @@ int Application::Run() {
                 running_ = false;
             }
         }
+
+        if (running_ && editor_ && editor_->Exists()) {
+            if (!editor_->RenderFrame()) {
+                LogWarn("Skipped an editor frame while the swapchain was being updated");
+            }
+        }
     }
 
     if (hiddenTest_) {
@@ -546,6 +557,10 @@ void Application::Shutdown() {
         if (resizeCursor_) {
             glfwDestroyCursor(resizeCursor_);
             resizeCursor_ = nullptr;
+        }
+        if (resizeVerticalCursor_) {
+            glfwDestroyCursor(resizeVerticalCursor_);
+            resizeVerticalCursor_ = nullptr;
         }
         if (startWindow_) {
             glfwDestroyWindow(startWindow_);

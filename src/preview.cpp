@@ -2,11 +2,17 @@
 
 #include "common.h"
 #include "draw.h"
+#include "editor_layout.h"
+#include "editor_page.h"
+#include "editor_workspace.h"
 #include "editor_window.h"
 #include "font.h"
 #include "log.h"
 #include "platform.h"
 #include "project_store.h"
+#include "settings_page.h"
+#include "settings_window.h"
+#include "shortcuts.h"
 #include "start_page.h"
 #include "theme.h"
 #include "vk_context.h"
@@ -35,6 +41,112 @@ struct SceneSpec {
     bool rowMenu = false;
     bool deleteConfirm = false;
 };
+
+struct EditorSceneSpec {
+    std::string filename;
+    bool dark = true;
+    int openMenu = -1;
+    int hoverMenuItem = -1;
+    float mouseX = 640.0f;
+    float mouseY = 420.0f;
+    std::vector<PanelType> panels;
+    std::function<void(EditorWorkspace&)> setup;
+    std::function<void(EditorPage&)> beforeRender;
+    int dragPanelIndex = -1;
+    float dragTargetX = 0.0f;
+    float dragTargetY = 0.0f;
+};
+
+struct SettingsSceneSpec {
+    std::string filename;
+    bool dark = true;
+    int hoverShortcut = -1;
+    int captureAction = -1;
+    float mouseX = 380.0f;
+    float mouseY = 260.0f;
+};
+
+std::filesystem::path CreateWorkspacePreviewProject() {
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / L"IntroEnginePreviewProject";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    std::filesystem::create_directories(root / L"src" / L"core", ec);
+    std::filesystem::create_directories(root / L"assets" / L"sprites", ec);
+    std::filesystem::create_directories(root / L"shaders", ec);
+
+    auto writeText = [](const std::filesystem::path& path, const char* text) {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << text;
+    };
+    writeText(root / L"project.intro", "{\n  \"name\": \"Starfall Project\"\n}\n");
+    writeText(root / L"README.md", "# Starfall Project\n");
+    writeText(root / L"CMakeLists.txt", "cmake_minimum_required(VERSION 3.25)\n");
+    writeText(root / L"src" / L"main.cpp", "int main() { return 0; }\n");
+    writeText(root / L"src" / L"app.cpp", "// application entry\n");
+    writeText(root / L"src" / L"core" / L"engine.cpp", "// engine core\n");
+    writeText(root / L"assets" / L"logo.txt", "logo\n");
+    writeText(root / L"assets" / L"sprites" / L"hero.txt", "hero sprite\n");
+    writeText(root / L"shaders" / L"ui.vert", "#version 450\n");
+    return root;
+}
+
+void ClickEditorPage(EditorPage& page, float x, float y, double time) {
+    UiInput down;
+    down.time = time;
+    down.mouseX = x;
+    down.mouseY = y;
+    down.mouseDown = true;
+    down.mousePressed = true;
+    (void)page.Update(down);
+
+    UiInput up;
+    up.time = time + 0.05;
+    up.mouseX = x;
+    up.mouseY = y;
+    up.mouseDown = false;
+    up.mouseReleased = true;
+    (void)page.Update(up);
+}
+
+void RightClickEditorPage(EditorPage& page, float x, float y, double time) {
+    UiInput down;
+    down.time = time;
+    down.mouseX = x;
+    down.mouseY = y;
+    down.mousePressedRight = true;
+    (void)page.Update(down);
+
+    UiInput up;
+    up.time = time + 0.05;
+    up.mouseX = x;
+    up.mouseY = y;
+    up.mouseReleasedRight = true;
+    (void)page.Update(up);
+}
+
+void TypeEditorText(EditorPage& page, const std::string& text, double time) {
+    UiInput input;
+    input.time = time;
+    size_t index = 0;
+    while (index < text.size()) {
+        const uint32_t cp = Utf8Decode(text, index);
+        if (cp >= 0x20 && cp != 0x7F) {
+            input.chars.push_back(cp);
+        }
+    }
+    (void)page.Update(input);
+}
+
+int FindExplorerRowForPreview(EditorWorkspace& workspace, int panelId,
+                              const std::string& name) {
+    for (int i = 0; i < workspace.ExplorerRowCount(panelId); ++i) {
+        if (workspace.ExplorerRowName(panelId, i) == name) {
+            return i;
+        }
+    }
+    return -1;
+}
 
 bool RenderScene(UiRenderer& renderer, FontAtlas& fonts, StartPage& page, const Theme& theme,
                  const SceneSpec& scene, const std::filesystem::path& outputDir,
@@ -81,6 +193,125 @@ bool RenderScene(UiRenderer& renderer, FontAtlas& fonts, StartPage& page, const 
     return true;
 }
 
+bool RenderEditorScene(UiRenderer& renderer, FontAtlas& fonts, EditorPage& page,
+                       const Theme& theme, const EditorSceneSpec& scene,
+                       const std::filesystem::path& projectRoot,
+                       const std::filesystem::path& outputDir, std::ofstream& report) {
+    page.CloseTransientForPreview();
+    page.ResetWorkspaceForPreview();
+    page.SetProjectRoot(projectRoot);
+    page.Shortcuts().ResetDefaults();
+    page.SetTheme(theme);
+    page.SetViewport(1280.0f, 800.0f, 1.0f);
+    for (PanelType type : scene.panels) {
+        page.Workspace().OpenPanel(type);
+    }
+    if (scene.setup) {
+        scene.setup(page.Workspace());
+    }
+    if (scene.openMenu >= 0) {
+        page.OpenMenuForPreview(scene.openMenu);
+    }
+
+    UiInput input;
+    input.time = 1.0;
+    input.mouseX = 0.0f;
+    input.mouseY = 0.0f;
+    (void)page.Update(input);
+
+    if (scene.hoverMenuItem >= 0 && scene.openMenu >= 0) {
+        const Rect item = page.MenuItemRect(scene.openMenu, scene.hoverMenuItem);
+        input.mouseX = item.center().x;
+        input.mouseY = item.center().y;
+    } else {
+        input.mouseX = scene.mouseX;
+        input.mouseY = scene.mouseY;
+    }
+    input.time = 1.1;
+    (void)page.Update(input);
+
+    if (scene.beforeRender) {
+        scene.beforeRender(page);
+    }
+
+    if (scene.dragPanelIndex >= 0 && scene.dragPanelIndex < page.Workspace().PanelCount()) {
+        const int panelId = page.Workspace().PanelIdAt(scene.dragPanelIndex);
+        const Rect header = page.Workspace().PanelTitleRect(panelId);
+        const float startX = header.x + std::min(header.w * 0.4f, 80.0f);
+        const float startY = header.center().y;
+        UiInput drag;
+        drag.time = 1.2;
+        drag.mouseX = startX;
+        drag.mouseY = startY;
+        drag.mouseDown = true;
+        drag.mousePressed = true;
+        (void)page.Update(drag);
+        drag.time = 1.25;
+        drag.mousePressed = false;
+        drag.mouseX = scene.dragTargetX;
+        drag.mouseY = scene.dragTargetY;
+        (void)page.Update(drag);
+    }
+
+    DrawList draw;
+    page.Draw(draw);
+    if (draw.Vertices().empty()) {
+        report << "FAIL " << scene.filename << " (empty draw list)\n";
+        return false;
+    }
+    const std::filesystem::path path = outputDir / scene.filename;
+    if (!renderer.RenderOffscreen(draw, fonts, theme.editorBg, platform::PathToUtf8(path))) {
+        report << "FAIL " << scene.filename << " (render failed)\n";
+        return false;
+    }
+    report << "OK " << scene.filename << " (" << draw.Vertices().size() << " vertices)\n";
+    return true;
+}
+
+bool RenderSettingsScene(UiRenderer& renderer, FontAtlas& fonts, SettingsPage& page,
+                         ShortcutManager& shortcuts, const Theme& theme,
+                         const SettingsSceneSpec& scene,
+                         const std::filesystem::path& outputDir, std::ofstream& report) {
+    page.ResetForPreview();
+    shortcuts.ResetDefaults();
+    page.SetTheme(theme);
+    page.SetViewport(760.0f, 520.0f, 1.0f);
+    if (scene.captureAction >= 0) {
+        page.StartCaptureForPreview(static_cast<ShortcutAction>(scene.captureAction));
+    }
+
+    UiInput input;
+    input.time = 1.0;
+    input.mouseX = 0.0f;
+    input.mouseY = 0.0f;
+    (void)page.Update(input);
+
+    if (scene.hoverShortcut >= 0) {
+        const Rect button =
+            page.ShortcutBindingRect(static_cast<ShortcutAction>(scene.hoverShortcut));
+        input.mouseX = button.center().x;
+        input.mouseY = button.center().y;
+    } else {
+        input.mouseX = scene.mouseX;
+        input.mouseY = scene.mouseY;
+    }
+    (void)page.Update(input);
+
+    DrawList draw;
+    page.Draw(draw);
+    if (draw.Vertices().empty()) {
+        report << "FAIL " << scene.filename << " (empty draw list)\n";
+        return false;
+    }
+    const std::filesystem::path path = outputDir / scene.filename;
+    if (!renderer.RenderOffscreen(draw, fonts, theme.contentBg, platform::PathToUtf8(path))) {
+        report << "FAIL " << scene.filename << " (render failed)\n";
+        return false;
+    }
+    report << "OK " << scene.filename << " (" << draw.Vertices().size() << " vertices)\n";
+    return true;
+}
+
 } // namespace
 
 int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
@@ -101,6 +332,13 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     }
     report << "regular font: " << fonts.RegularFontPath() << "\n";
     report << "bold font: " << fonts.BoldFontPath() << "\n";
+
+    FontAtlas editorFonts;
+    if (!editorFonts.Load()) {
+        report << "FAIL editor font load\n";
+        return 1;
+    }
+    const std::filesystem::path workspaceProject = CreateWorkspacePreviewProject();
 
     VulkanContext vulkan;
     if (!vulkan.Initialize(nullptr, enableValidation)) {
@@ -170,9 +408,228 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         ++failures;
     }
 
+    EditorPage editorPage(editorFonts);
+    editorPage.PreloadFonts();
+    std::vector<EditorSceneSpec> editorScenes = {
+        {"editor-dark.png", true},
+        {"editor-light.png", false},
+        {"editor-file-menu-dark.png", true, 0, 2},
+        {"editor-edit-menu-light.png", false, 1, 2},
+        {"editor-run-menu-dark.png", true, 2, 0},
+        {"editor-view-menu-dark.png", true, 3, 0},
+    };
+
+    EditorSceneSpec singleExplorer;
+    singleExplorer.filename = "workspace-file-explorer-dark.png";
+    singleExplorer.mouseX = 160.0f;
+    singleExplorer.mouseY = 160.0f;
+    singleExplorer.panels = {PanelType::FileExplorer};
+    singleExplorer.setup = [&](EditorWorkspace& workspace) {
+        workspace.ExpandExplorerPathForPreview(workspace.PanelIdAt(0),
+                                               workspaceProject / L"src");
+    };
+    editorScenes.push_back(singleExplorer);
+
+    EditorSceneSpec singleExplorerLight = singleExplorer;
+    singleExplorerLight.filename = "workspace-file-explorer-light.png";
+    singleExplorerLight.dark = false;
+    editorScenes.push_back(singleExplorerLight);
+
+    EditorSceneSpec twoExplorers;
+    twoExplorers.filename = "workspace-two-explorers-dark.png";
+    twoExplorers.mouseX = 800.0f;
+    twoExplorers.mouseY = 155.0f;
+    twoExplorers.panels = {PanelType::FileExplorer, PanelType::FileExplorer};
+    twoExplorers.setup = [&](EditorWorkspace& workspace) {
+        workspace.ExpandExplorerPathForPreview(workspace.PanelIdAt(0),
+                                               workspaceProject / L"src");
+        workspace.ExpandExplorerPathForPreview(workspace.PanelIdAt(1),
+                                               workspaceProject / L"assets");
+    };
+    editorScenes.push_back(twoExplorers);
+
+    EditorSceneSpec mixedLayout;
+    mixedLayout.filename = "workspace-layout-light.png";
+    mixedLayout.dark = false;
+    mixedLayout.mouseX = 940.0f;
+    mixedLayout.mouseY = 470.0f;
+    mixedLayout.panels = {PanelType::FileExplorer, PanelType::CodeEditor,
+                          PanelType::SceneEditor, PanelType::FileExplorer};
+    mixedLayout.setup = [&](EditorWorkspace& workspace) {
+        workspace.ExpandExplorerPathForPreview(workspace.PanelIdAt(0),
+                                               workspaceProject / L"src");
+        workspace.ExpandExplorerPathForPreview(workspace.PanelIdAt(3),
+                                               workspaceProject / L"assets");
+    };
+    editorScenes.push_back(mixedLayout);
+
+    EditorSceneSpec splitterHover;
+    splitterHover.filename = "workspace-splitter-hover-dark.png";
+    splitterHover.mouseX = 640.0f;
+    splitterHover.mouseY = 420.0f;
+    splitterHover.panels = {PanelType::FileExplorer, PanelType::FileExplorer};
+    splitterHover.setup = [&](EditorWorkspace& workspace) {
+        workspace.ExpandExplorerPathForPreview(workspace.PanelIdAt(0),
+                                               workspaceProject / L"src");
+    };
+    editorScenes.push_back(splitterHover);
+
+    EditorSceneSpec dragPanel;
+    dragPanel.filename = "workspace-drag-panel-dark.png";
+    dragPanel.mouseX = 100.0f;
+    dragPanel.mouseY = 400.0f;
+    dragPanel.panels = {PanelType::FileExplorer, PanelType::FileExplorer};
+    dragPanel.setup = [&](EditorWorkspace& workspace) {
+        workspace.ExpandExplorerPathForPreview(workspace.PanelIdAt(0),
+                                               workspaceProject / L"src");
+    };
+    dragPanel.dragPanelIndex = 1;
+    dragPanel.dragTargetX = 110.0f;
+    dragPanel.dragTargetY = 420.0f;
+    editorScenes.push_back(dragPanel);
+
+    EditorSceneSpec explorerActions;
+    explorerActions.filename = "workspace-file-actions-dark.png";
+    explorerActions.mouseX = 640.0f;
+    explorerActions.mouseY = 400.0f;
+    explorerActions.panels = {PanelType::FileExplorer};
+    explorerActions.setup = [&](EditorWorkspace& workspace) {
+        workspace.ExpandExplorerPathForPreview(workspace.PanelIdAt(0),
+                                               workspaceProject / L"src");
+    };
+    explorerActions.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        const int panelId = workspace.PanelIdAt(0);
+        const int row = FindExplorerRowForPreview(workspace, panelId, "src");
+        if (row >= 0) {
+            const Rect rowRect = workspace.ExplorerRowRect(panelId, row);
+            RightClickEditorPage(page, rowRect.x + 120.0f, rowRect.center().y, 2.0);
+        }
+        if (workspace.ActionMenuOpen()) {
+            const Rect item = workspace.ActionMenuItemRect(
+                static_cast<int>(ExplorerAction::NewFolder));
+            UiInput hover;
+            hover.time = 2.4;
+            hover.mouseX = item.center().x;
+            hover.mouseY = item.center().y;
+            (void)page.Update(hover);
+        }
+    };
+    editorScenes.push_back(explorerActions);
+
+    EditorSceneSpec newFileDialog;
+    newFileDialog.filename = "workspace-new-file-light.png";
+    newFileDialog.dark = false;
+    newFileDialog.mouseX = 640.0f;
+    newFileDialog.mouseY = 400.0f;
+    newFileDialog.panels = {PanelType::FileExplorer};
+    newFileDialog.setup = [&](EditorWorkspace& workspace) {
+        workspace.ExpandExplorerPathForPreview(workspace.PanelIdAt(0),
+                                               workspaceProject / L"src");
+    };
+    newFileDialog.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        const int panelId = workspace.PanelIdAt(0);
+        const Rect rootRow = workspace.ExplorerRowRect(panelId, 0);
+        RightClickEditorPage(page, rootRow.x + 120.0f, rootRow.center().y, 2.0);
+        if (workspace.ActionMenuOpen()) {
+            const Rect item =
+                workspace.ActionMenuItemRect(static_cast<int>(ExplorerAction::NewFile));
+            ClickEditorPage(page, item.center().x, item.center().y, 2.2);
+        }
+        if (workspace.InlineEditActive()) {
+            TypeEditorText(page, "player.cpp", 2.4);
+            const Rect field = workspace.InlineEditRect();
+            if (field.w > 0.0f) {
+                UiInput hover;
+                hover.time = 2.6;
+                hover.mouseX = field.center().x;
+                hover.mouseY = field.center().y;
+                (void)page.Update(hover);
+            }
+        }
+    };
+    editorScenes.push_back(newFileDialog);
+
+    EditorSceneSpec deleteDialog;
+    deleteDialog.filename = "workspace-delete-confirm-dark.png";
+    deleteDialog.mouseX = 640.0f;
+    deleteDialog.mouseY = 400.0f;
+    deleteDialog.panels = {PanelType::FileExplorer};
+    deleteDialog.setup = [&](EditorWorkspace& workspace) {
+        workspace.ExpandExplorerPathForPreview(workspace.PanelIdAt(0),
+                                               workspaceProject / L"src");
+    };
+    deleteDialog.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        const int panelId = workspace.PanelIdAt(0);
+        const int row = FindExplorerRowForPreview(workspace, panelId, "README.md");
+        if (row >= 0) {
+            const Rect rowRect = workspace.ExplorerRowRect(panelId, row);
+            RightClickEditorPage(page, rowRect.x + 120.0f, rowRect.center().y, 2.0);
+        }
+        if (workspace.ActionMenuOpen()) {
+            const Rect item =
+                workspace.ActionMenuItemRect(static_cast<int>(ExplorerAction::Delete));
+            ClickEditorPage(page, item.center().x, item.center().y, 2.2);
+        }
+        if (workspace.ModalOpen()) {
+            const Rect confirm = workspace.ModalConfirmRect();
+            UiInput hover;
+            hover.time = 2.4;
+            hover.mouseX = confirm.center().x;
+            hover.mouseY = confirm.center().y;
+            (void)page.Update(hover);
+        }
+    };
+    editorScenes.push_back(deleteDialog);
+
+    for (const EditorSceneSpec& scene : editorScenes) {
+        const Theme theme = MakeTheme(scene.dark);
+        if (!RenderEditorScene(renderer, editorFonts, editorPage, theme, scene,
+                               workspaceProject, outputDir, report)) {
+            ++failures;
+        }
+    }
+
+    // The settings window is a separate top-level window; render its content at
+    // its own default client size.
+    renderer.Shutdown();
+    {
+        FontAtlas settingsFonts;
+        if (!settingsFonts.Load()) {
+            report << "FAIL settings font load\n";
+            ++failures;
+        } else {
+            UiRenderer settingsRenderer(vulkan);
+            if (!settingsRenderer.InitializeOffscreen({760, 520})) {
+                report << "FAIL settings offscreen renderer initialization\n";
+                ++failures;
+            } else {
+                ShortcutManager previewShortcuts;
+                SettingsPage settingsPage(settingsFonts, previewShortcuts);
+                settingsPage.PreloadFonts();
+                std::vector<SettingsSceneSpec> settingsScenes = {
+                    {"settings-window-dark.png", true},
+                    {"settings-window-light.png", false},
+                    {"settings-window-capture-dark.png", true, 0,
+                     static_cast<int>(ShortcutAction::Add)},
+                };
+                for (const SettingsSceneSpec& scene : settingsScenes) {
+                    const Theme theme = MakeTheme(scene.dark);
+                    if (!RenderSettingsScene(settingsRenderer, settingsFonts, settingsPage,
+                                             previewShortcuts, theme, scene, outputDir,
+                                             report)) {
+                        ++failures;
+                    }
+                }
+                settingsRenderer.Shutdown();
+            }
+        }
+    }
+
     // A 150% DPI render verifies that logical layout, font rasterization and
     // clipping scale correctly on the common Windows laptop configuration.
-    renderer.Shutdown();
     UiRenderer hiDpiRenderer(vulkan);
     if (!hiDpiRenderer.InitializeOffscreen({1800, 1200})) {
         report << "FAIL high-DPI renderer initialization\n";
@@ -199,6 +656,32 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
             report << "FAIL projects-dark-150.png\n";
             ++failures;
         }
+
+        editorPage.CloseTransientForPreview();
+        editorPage.ResetWorkspaceForPreview();
+        editorPage.SetProjectRoot(workspaceProject);
+        editorPage.SetTheme(MakeTheme(true));
+        editorPage.SetViewport(1800.0f, 1200.0f, 1.5f);
+        editorPage.Workspace().OpenPanel(PanelType::FileExplorer);
+        editorPage.Workspace().ExpandExplorerPathForPreview(
+            editorPage.Workspace().PanelIdAt(0), workspaceProject / L"src");
+        UiInput workspaceInput;
+        workspaceInput.time = 1.2;
+        workspaceInput.mouseX = 250.0f;
+        workspaceInput.mouseY = 330.0f;
+        (void)editorPage.Update(workspaceInput);
+        DrawList hiEditorDraw;
+        editorPage.Draw(hiEditorDraw);
+        const std::filesystem::path hiEditorPath =
+            outputDir / "workspace-file-explorer-dark-150.png";
+        if (hiDpiRenderer.RenderOffscreen(hiEditorDraw, editorFonts, MakeTheme(true).editorBg,
+                                          platform::PathToUtf8(hiEditorPath))) {
+            report << "OK workspace-file-explorer-dark-150.png ("
+                   << hiEditorDraw.Vertices().size() << " vertices)\n";
+        } else {
+            report << "FAIL workspace-file-explorer-dark-150.png\n";
+            ++failures;
+        }
         hiDpiRenderer.Shutdown();
     }
 
@@ -211,32 +694,64 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
 
     renderer.Shutdown();
     vulkan.Shutdown();
+    std::filesystem::remove_all(workspaceProject, ec);
     return failures == 0 ? 0 : 2;
 }
 
-int RunEditorWindowSmokeTest() {
+int RunEditorWindowSmokeTest(bool enableValidation) {
     if (!glfwInit()) {
         LogError("Editor smoke test: glfwInit failed");
         return 1;
     }
     EditorWindow editor;
-    if (!editor.Create("Smoke Test", true, false)) {
+    if (!editor.Create("Smoke Test", true, false, enableValidation)) {
         LogError("Editor smoke test: could not create the hidden editor window");
         glfwTerminate();
         return 1;
     }
     const bool stayedHidden =
         glfwGetWindowAttrib(editor.Window(), GLFW_VISIBLE) == GLFW_FALSE;
+    bool rendered = true;
     for (int i = 0; i < 4; ++i) {
         glfwPollEvents();
+        rendered = editor.RenderFrame() && rendered;
     }
     editor.ApplyTheme(false);
+    rendered = editor.RenderFrame() && rendered;
     editor.ApplyTheme(true);
+    rendered = editor.RenderFrame() && rendered;
+
+    ShortcutManager smokeShortcuts;
+    SettingsWindow settings;
+    if (!settings.Create(smokeShortcuts, {}, true, false, enableValidation, editor.Window())) {
+        LogError("Editor smoke test: could not create the hidden settings window");
+        editor.Destroy();
+        glfwTerminate();
+        return 1;
+    }
+    const bool settingsStayedHidden =
+        glfwGetWindowAttrib(settings.Window(), GLFW_VISIBLE) == GLFW_FALSE;
+    const char* settingsTitle = glfwGetWindowTitle(settings.Window());
+    const bool settingsTitled = settingsTitle && std::string(settingsTitle) == "设置";
+    const bool settingsDecorated =
+        glfwGetWindowAttrib(settings.Window(), GLFW_DECORATED) == GLFW_TRUE;
+    for (int i = 0; i < 3; ++i) {
+        glfwPollEvents();
+        rendered = settings.RenderFrame() && rendered;
+    }
+    settings.ApplyTheme(false);
+    rendered = settings.RenderFrame() && rendered;
+    settings.Destroy();
+
     editor.Destroy();
     glfwTerminate();
-    LogInfo("Editor placeholder smoke test %s (window remained hidden)",
-            stayedHidden ? "passed" : "failed");
-    return stayedHidden ? 0 : 1;
+    const bool hidden = stayedHidden && settingsStayedHidden;
+    const bool settingsOk = settingsTitled && settingsDecorated;
+    LogInfo("Editor smoke test %s (windows remained hidden: %s, settings titled/decorated: "
+            "%s, frames rendered: %s)",
+            (hidden && settingsOk && rendered) ? "passed" : "failed",
+            hidden ? "yes" : "no", settingsOk ? "yes" : "no", rendered ? "yes" : "no");
+    return (hidden && settingsOk && rendered) ? 0 : 1;
 }
 
 int RunSelfTest(const std::filesystem::path& outputDir) {
@@ -264,15 +779,18 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
 
     const std::filesystem::path tempRoot =
         std::filesystem::temp_directory_path() / L"IntroEngineSelfTest";
-    std::filesystem::remove_all(tempRoot, ec);
-    std::filesystem::create_directories(tempRoot, ec);
+    // Keep generated projects and settings in a subfolder: the report file
+    // itself lives in tempRoot and would block removing its own directory.
+    const std::filesystem::path workRoot = tempRoot / L"work";
+    std::filesystem::remove_all(workRoot, ec);
+    std::filesystem::create_directories(workRoot, ec);
 
     ProjectStore store;
     store.CreatePreviewSamples();
     Project created;
     std::string createError;
     const bool createOk =
-        store.CreateProject("测试项目", tempRoot, created, createError);
+        store.CreateProject("测试项目", workRoot, created, createError);
     check(createOk, "create project");
     if (createOk) {
         check(std::filesystem::exists(created.path / L"project.intro"),
@@ -285,11 +803,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
 
     Project duplicate;
     std::string duplicateError;
-    check(!store.CreateProject("测试项目", tempRoot, duplicate, duplicateError),
+    check(!store.CreateProject("测试项目", workRoot, duplicate, duplicateError),
           "duplicate project rejected");
     Project invalid;
     std::string invalidError;
-    check(!store.CreateProject("bad/name", tempRoot, invalid, invalidError),
+    check(!store.CreateProject("bad/name", workRoot, invalid, invalidError),
           "invalid project name rejected");
 
     FontAtlas fonts;
@@ -393,7 +911,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
 
         ProjectStore createStore;
         createStore.CreatePreviewSamples();
-        createStore.SetDefaultParent(tempRoot);
+        createStore.SetDefaultParent(workRoot);
         StartPage createPage(createStore, fonts);
         createPage.SetViewport(1200.0f, 800.0f, 1.0f);
         createPage.SetTheme(MakeTheme(true));
@@ -472,7 +990,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         Project diskProject;
         std::string diskCreateError;
         const bool diskProjectCreated =
-            deleteStore.CreateProject("磁盘删除测试", tempRoot, diskProject, diskCreateError);
+            deleteStore.CreateProject("磁盘删除测试", workRoot, diskProject, diskCreateError);
         check(diskProjectCreated, "disk delete test project created");
         if (diskProjectCreated) {
             StartPage deletePage(deleteStore, fonts);
@@ -491,6 +1009,1287 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         }
     }
 
+    {
+        ShortcutManager manager;
+        check(manager.Display(ShortcutAction::Add) == "Ctrl+T",
+              "default shortcut for add");
+        check(manager.Display(ShortcutAction::Open) == "Ctrl+O",
+              "default shortcut for open");
+        check(manager.Display(ShortcutAction::SaveAs) == "Ctrl+Shift+S",
+              "default shortcut for save as");
+        check(manager.Display(ShortcutAction::Search) == "Ctrl+Shift+P",
+              "default shortcut for search");
+        check(manager.Display(ShortcutAction::Settings) == "Ctrl+,",
+              "default shortcut for settings");
+        check(manager.Display(ShortcutAction::Compile) == "Ctrl+Shift+B",
+              "default shortcut for compile");
+        check(manager.Display(ShortcutAction::Run) == "Ctrl+F5",
+              "default shortcut for run");
+        KeyBinding custom;
+        custom.key = GLFW_KEY_K;
+        custom.ctrl = true;
+        custom.shift = true;
+        manager.SetBinding(ShortcutAction::Add, custom);
+        const std::filesystem::path shortcutPath = workRoot / L"shortcuts.json";
+        check(manager.Save(shortcutPath), "shortcut settings save");
+        ShortcutManager loaded;
+        check(loaded.Load(shortcutPath), "shortcut settings load");
+        check(loaded.Display(ShortcutAction::Add) == "Ctrl+Shift+K",
+              "custom shortcut persisted");
+        loaded.ResetDefaults();
+        check(loaded.Display(ShortcutAction::Add) == "Ctrl+T",
+              "shortcut defaults restored");
+
+        const std::filesystem::path legacyPath = workRoot / L"shortcuts-v1.json";
+        {
+            std::ofstream legacy(legacyPath, std::ios::binary | std::ios::trunc);
+            legacy << R"({"version":1,"shortcuts":{"run":"Ctrl+Shift+F5","open":"Ctrl+Alt+O"}})";
+        }
+        ShortcutManager legacy;
+        check(legacy.Load(legacyPath) &&
+                  legacy.Display(ShortcutAction::Run) == "Ctrl+F5" &&
+                  legacy.Display(ShortcutAction::Open) == "Ctrl+Alt+O",
+              "version 1 old run default migrates to Ctrl+F5");
+
+        const std::filesystem::path customPath = workRoot / L"shortcuts-v2.json";
+        {
+            std::ofstream customFile(customPath, std::ios::binary | std::ios::trunc);
+            customFile << R"({"version":2,"shortcuts":{"run":"Ctrl+Shift+F5"}})";
+        }
+        ShortcutManager customRun;
+        check(customRun.Load(customPath) &&
+                  customRun.Display(ShortcutAction::Run) == "Ctrl+Shift+F5",
+              "version 2 explicit run binding is preserved");
+    }
+
+    if (fontOk) {
+        EditorPage editor(fonts);
+        editor.SetViewport(1280.0f, 800.0f, 1.0f);
+        editor.SetTheme(MakeTheme(true));
+        int settingsRequests = 0;
+        editor.onOpenSettings = [&]() { ++settingsRequests; };
+        UiInput idle;
+        idle.time = 1.0;
+        idle.mouseX = 640.0f;
+        idle.mouseY = 400.0f;
+        (void)editor.Update(idle);
+        DrawList editorDraw;
+        editor.Draw(editorDraw);
+        check(!editorDraw.Vertices().empty(), "editor menu bar draws custom geometry");
+
+        auto clickEditor = [](EditorPage& target, float x, float y, double time) {
+            UiInput down;
+            down.time = time;
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)target.Update(down);
+
+            UiInput up;
+            up.time = time + 0.05;
+            up.mouseX = x;
+            up.mouseY = y;
+            up.mouseDown = false;
+            up.mouseReleased = true;
+            (void)target.Update(up);
+        };
+
+        const Rect editTitle = editor.MenuTitleRect(1);
+        clickEditor(editor, editTitle.center().x, editTitle.center().y, 2.0);
+        check(editor.MenuOpen() && editor.OpenMenuIndex() == 1,
+              "editor edit menu opens on click");
+        const Rect settingsItem = editor.MenuItemRect(1, 2);
+        clickEditor(editor, settingsItem.center().x, settingsItem.center().y, 2.1);
+        check(settingsRequests == 1, "edit->settings requests the settings window");
+        check(!editor.MenuOpen(), "menu closes after opening settings");
+
+        const Rect fileTitle = editor.MenuTitleRect(0);
+        clickEditor(editor, fileTitle.center().x, fileTitle.center().y, 2.8);
+        check(editor.MenuOpen() && editor.OpenMenuIndex() == 0, "file menu opens");
+        const Rect saveItem = editor.MenuItemRect(0, 2);
+        clickEditor(editor, saveItem.center().x, saveItem.center().y, 2.9);
+        check(!editor.MenuOpen() && settingsRequests == 1,
+              "other menu items only close the menu");
+
+        const Rect runTitle = editor.MenuTitleRect(2);
+        clickEditor(editor, runTitle.center().x, runTitle.center().y, 2.95);
+        check(editor.MenuOpen() && editor.OpenMenuIndex() == 2, "run menu opens");
+        const Rect projectSettingsItem = editor.MenuItemRect(2, 2);
+        check(!projectSettingsItem.empty(),
+              "run menu has project settings as the last item");
+        clickEditor(editor, projectSettingsItem.center().x,
+                    projectSettingsItem.center().y, 2.97);
+        check(!editor.MenuOpen() && settingsRequests == 1,
+              "project settings menu item only closes the menu");
+
+        UiInput openShortcut;
+        openShortcut.time = 3.0;
+        openShortcut.ctrl = true;
+        openShortcut.keys = {GLFW_KEY_COMMA};
+        (void)editor.Update(openShortcut);
+        check(settingsRequests == 2, "configured shortcut requests settings");
+
+        {
+            EditorPage animEditor(fonts);
+            animEditor.SetViewport(1280.0f, 800.0f, 1.0f);
+            animEditor.SetTheme(MakeTheme(true));
+            UiInput settle;
+            settle.time = 10.0;
+            settle.mouseX = 640.0f;
+            settle.mouseY = 500.0f;
+            (void)animEditor.Update(settle);
+            const Rect title = animEditor.MenuTitleRect(0);
+            clickEditor(animEditor, title.center().x, title.center().y, 10.1);
+            check(animEditor.MenuOpen() && animEditor.MenuAnimation() < 1.0f,
+                  "the top menu starts hidden and animates open");
+            UiInput frame;
+            frame.time = 10.2;
+            frame.mouseX = 640.0f;
+            frame.mouseY = 500.0f;
+            (void)animEditor.Update(frame);
+            const float opening = animEditor.MenuAnimation();
+            check(opening > 0.0f && opening < 1.0f, "top menu animation advances while opening");
+            frame.time = 10.5;
+            (void)animEditor.Update(frame);
+            check(animEditor.MenuAnimation() >= 0.999f, "top menu animation finishes opening");
+            UiInput escape;
+            escape.time = 10.55;
+            escape.mouseX = 640.0f;
+            escape.mouseY = 500.0f;
+            escape.keys = {GLFW_KEY_ESCAPE};
+            (void)animEditor.Update(escape);
+            check(!animEditor.MenuOpen() && animEditor.MenuAnimation() > 0.0f,
+                  "closing the top menu starts a fade-out animation");
+            frame.time = 10.9;
+            (void)animEditor.Update(frame);
+            check(animEditor.MenuAnimation() <= 0.001f,
+                  "top menu fade-out animation completes");
+        }
+
+        const std::filesystem::path workspaceProject = workRoot / L"workspace-project";
+        std::filesystem::create_directories(workspaceProject / L"src" / L"core", ec);
+        std::filesystem::create_directories(workspaceProject / L"assets", ec);
+        {
+            auto writeProjectFile = [](const std::filesystem::path& path, const char* text) {
+                std::ofstream out(path, std::ios::binary | std::ios::trunc);
+                out << text;
+            };
+            writeProjectFile(workspaceProject / L"project.intro", "{}\n");
+            writeProjectFile(workspaceProject / L"README.md", "# Workspace\n");
+            writeProjectFile(workspaceProject / L"src" / L"main.cpp", "int main() {}\n");
+            writeProjectFile(workspaceProject / L"src" / L"core" / L"engine.cpp", "// engine\n");
+            writeProjectFile(workspaceProject / L"assets" / L"logo.txt", "logo\n");
+        }
+
+        EditorPage workspaceEditor(fonts);
+        workspaceEditor.SetViewport(1280.0f, 800.0f, 1.0f);
+        workspaceEditor.SetTheme(MakeTheme(true));
+        workspaceEditor.SetProjectRoot(workspaceProject);
+        workspaceEditor.CloseTransientForPreview();
+        auto& workspace = workspaceEditor.Workspace();
+        auto nearlyEqual = [](float a, float b) { return std::fabs(a - b) < 0.75f; };
+        auto sameRect = [&](const Rect& a, const Rect& b) {
+            return nearlyEqual(a.x, b.x) && nearlyEqual(a.y, b.y) &&
+                   nearlyEqual(a.w, b.w) && nearlyEqual(a.h, b.h);
+        };
+        auto openViewItem = [&](int item, double time) {
+            const Rect title = workspaceEditor.MenuTitleRect(3);
+            clickEditor(workspaceEditor, title.center().x, title.center().y, time);
+            const Rect entry = workspaceEditor.MenuItemRect(3, item);
+            clickEditor(workspaceEditor, entry.center().x, entry.center().y, time + 0.1);
+        };
+        auto findExplorerRow = [&](int panelId, const std::string& name) {
+            for (int i = 0; i < workspace.ExplorerRowCount(panelId); ++i) {
+                if (workspace.ExplorerRowName(panelId, i) == name) {
+                    return i;
+                }
+            }
+            return -1;
+        };
+
+        UiInput workspaceIdle;
+        workspaceIdle.time = 5.0;
+        workspaceIdle.mouseX = 400.0f;
+        workspaceIdle.mouseY = 400.0f;
+        (void)workspaceEditor.Update(workspaceIdle);
+        const Rect workArea = workspace.WorkArea();
+        check(workspace.PanelCount() == 0, "editor workspace starts empty");
+        check(nearlyEqual(workArea.y, 34.0f) && nearlyEqual(workArea.w, 1280.0f) &&
+                  nearlyEqual(workArea.h, 766.0f),
+              "workspace covers everything below the menu bar");
+
+        openViewItem(0, 10.0);
+        check(workspace.PanelCount() == 1 && workspace.ExplorerCount() == 1,
+              "view->file explorer opens a file explorer panel");
+        const int firstExplorerId = workspace.PanelIdAt(0);
+        check(sameRect(workspace.PanelRect(firstExplorerId), workArea),
+              "a lone file explorer fills the whole editor window");
+        check(workspace.PanelHeaderRect(firstExplorerId).empty(),
+              "file explorer panels no longer reserve a separate header row");
+        {
+            const Rect title = workspace.PanelTitleRect(firstExplorerId);
+            const Rect rootRow = workspace.ExplorerRowRect(firstExplorerId, 0);
+            const Rect close = workspace.PanelCloseRect(firstExplorerId);
+            check(sameRect(title, rootRow) &&
+                      nearlyEqual(rootRow.y, workspace.PanelRect(firstExplorerId).y),
+                  "the project root row becomes the explorer title row");
+            check(!close.empty() &&
+                      close.x >= title.x && close.right() <= title.right() &&
+                      close.y >= title.y && close.bottom() <= title.bottom(),
+                  "the explorer close button sits on the project root row");
+        }
+
+        openViewItem(0, 10.3);
+        check(workspace.PanelCount() == 2 && workspace.ExplorerCount() == 2,
+              "the same editor opens multiple file explorers");
+        check(workspace.PanelTitleAt(0) != workspace.PanelTitleAt(1),
+              "multiple file explorers have distinct titles");
+        const int secondExplorerId = workspace.PanelIdAt(1);
+        {
+            const Rect left = workspace.PanelRect(firstExplorerId);
+            const Rect right = workspace.PanelRect(secondExplorerId);
+            check(nearlyEqual(left.right(), right.x) && left.w > 0.0f && right.w > 0.0f,
+                  "a second file explorer splits the first one side by side");
+            check(workspace.SplitterCount() == 1, "two panels expose one draggable edge");
+        }
+
+        {
+            const Rect edge = workspace.SplitterRects().front();
+            UiInput hoverEdge;
+            hoverEdge.time = 10.5;
+            hoverEdge.mouseX = edge.center().x;
+            hoverEdge.mouseY = edge.center().y;
+            check(workspaceEditor.Update(hoverEdge) == CursorType::ResizeHorizontal,
+                  "hovering the edge between two panels shows a horizontal resize cursor");
+
+            const float dividerX = edge.center().x;
+            const float firstWidthBefore = workspace.PanelRect(firstExplorerId).w;
+            UiInput edgeDown;
+            edgeDown.time = 10.6;
+            edgeDown.mouseX = dividerX;
+            edgeDown.mouseY = 300.0f;
+            edgeDown.mouseDown = true;
+            edgeDown.mousePressed = true;
+            (void)workspaceEditor.Update(edgeDown);
+            UiInput edgeMove = edgeDown;
+            edgeMove.time = 10.65;
+            edgeMove.mousePressed = false;
+            edgeMove.mouseX = dividerX + 96.0f;
+            (void)workspaceEditor.Update(edgeMove);
+            UiInput edgeUp = edgeMove;
+            edgeUp.time = 10.7;
+            edgeUp.mouseDown = false;
+            edgeUp.mouseReleased = true;
+            (void)workspaceEditor.Update(edgeUp);
+            check(nearlyEqual(workspace.PanelRect(firstExplorerId).w, firstWidthBefore + 96.0f),
+                  "dragging the edge between two panels resizes both");
+            check(nearlyEqual(workspace.PanelRect(firstExplorerId).right(),
+                              workspace.PanelRect(secondExplorerId).x),
+                  "resized panels remain flush against each other");
+            check(nearlyEqual(workspace.PanelRect(firstExplorerId).w +
+                                  workspace.PanelRect(secondExplorerId).w,
+                              workArea.w),
+                  "resizing keeps the panels covering the workspace");
+        }
+
+        check(workspace.ExplorerRowCount(firstExplorerId) >= 4,
+              "file explorer lists the project folder and its entries");
+        {
+            const int srcRow = findExplorerRow(firstExplorerId, "src");
+            check(srcRow >= 0 && workspace.ExplorerRowIsDirectory(firstExplorerId, srcRow),
+                  "file explorer lists the src folder");
+            const int rowsBefore = workspace.ExplorerRowCount(firstExplorerId);
+            const Rect chevron = workspace.ExplorerChevronRect(firstExplorerId, srcRow);
+            clickEditor(workspaceEditor, chevron.center().x, chevron.center().y, 11.0);
+            const int srcRowAfter = findExplorerRow(firstExplorerId, "src");
+            check(srcRowAfter >= 0 && workspace.ExplorerRowExpanded(firstExplorerId, srcRowAfter),
+                  "clicking the folder chevron expands it");
+            check(workspace.ExplorerRowCount(firstExplorerId) > rowsBefore &&
+                      findExplorerRow(firstExplorerId, "main.cpp") >= 0,
+                  "expanded folder rows show their children");
+            const int coreRow = findExplorerRow(firstExplorerId, "core");
+            check(coreRow >= 0 && !workspace.ExplorerRowExpanded(firstExplorerId, coreRow),
+                  "nested folder rows start collapsed");
+            if (coreRow >= 0) {
+                const Rect coreRect = workspace.ExplorerRowRect(firstExplorerId, coreRow);
+                clickEditor(workspaceEditor, coreRect.x + 120.0f, coreRect.center().y, 11.2);
+                check(!workspace.ExplorerRowExpanded(firstExplorerId,
+                                                     findExplorerRow(firstExplorerId, "core")),
+                      "single click selects a folder without toggling it");
+                clickEditor(workspaceEditor, coreRect.x + 120.0f, coreRect.center().y, 11.3);
+                const int coreRowAfter = findExplorerRow(firstExplorerId, "core");
+                check(coreRowAfter >= 0 &&
+                          workspace.ExplorerRowExpanded(firstExplorerId, coreRowAfter) &&
+                          findExplorerRow(firstExplorerId, "engine.cpp") >= 0,
+                      "double-clicking a folder row expands it");
+            }
+        }
+
+        {
+            const Rect header = workspace.PanelTitleRect(secondExplorerId);
+            const Rect firstBefore = workspace.PanelRect(firstExplorerId);
+            UiInput dragDown;
+            dragDown.time = 11.5;
+            dragDown.mouseX = header.x + std::min(header.w * 0.4f, 80.0f);
+            dragDown.mouseY = header.center().y;
+            dragDown.mouseDown = true;
+            dragDown.mousePressed = true;
+            (void)workspaceEditor.Update(dragDown);
+            UiInput dragMove = dragDown;
+            dragMove.time = 11.55;
+            dragMove.mousePressed = false;
+            dragMove.mouseX = firstBefore.x + firstBefore.w * 0.15f;
+            dragMove.mouseY = firstBefore.y + firstBefore.h * 0.5f;
+            (void)workspaceEditor.Update(dragMove);
+            check(workspace.IsDraggingPanel() &&
+                      workspace.DraggingPanelId() == secondExplorerId,
+                  "dragging the explorer title row starts a panel drag");
+            check(workspace.CurrentDropZone() == DropZone::Left,
+                  "the left edge drop zone is detected while dragging");
+            UiInput dragUp = dragMove;
+            dragUp.time = 11.6;
+            dragUp.mouseDown = false;
+            dragUp.mouseReleased = true;
+            (void)workspaceEditor.Update(dragUp);
+            check(!workspace.IsDraggingPanel(), "dropping ends the panel drag");
+            check(workspace.PanelRect(secondExplorerId).x <
+                      workspace.PanelRect(firstExplorerId).x,
+                  "dropping a panel on another panel's left edge rearranges the layout");
+            check(workspace.SplitterCount() == 1, "rearranged panels still share one edge");
+        }
+
+        openViewItem(0, 12.0);
+        check(workspace.PanelCount() == 3 && workspace.ExplorerCount() == 3,
+              "a third file explorer can be opened in the same editor");
+        check(workspace.SplitterCount() == 2, "three panels expose two draggable edges");
+        {
+            float area = 0.0f;
+            for (int i = 0; i < workspace.PanelCount(); ++i) {
+                const Rect panelRect = workspace.PanelRect(workspace.PanelIdAt(i));
+                area += panelRect.w * panelRect.h;
+            }
+            check(nearlyEqual(area, workArea.w * workArea.h),
+                  "three panels tile the workspace without gaps");
+            bool hasHorizontal = false;
+            bool hasVertical = false;
+            int verticalIndex = -1;
+            for (int i = 0; i < workspace.SplitterCount(); ++i) {
+                if (workspace.SplitterHorizontalAt(i)) {
+                    hasHorizontal = true;
+                } else {
+                    hasVertical = true;
+                    verticalIndex = i;
+                }
+            }
+            check(hasHorizontal && hasVertical,
+                  "multi-panel layout has both horizontal and vertical edges");
+            if (verticalIndex >= 0) {
+                const Rect edge = workspace.SplitterRects()[verticalIndex];
+                UiInput hoverEdge;
+                hoverEdge.time = 12.2;
+                hoverEdge.mouseX = edge.center().x;
+                hoverEdge.mouseY = edge.center().y;
+                check(workspaceEditor.Update(hoverEdge) == CursorType::ResizeVertical,
+                      "hovering a horizontal edge shows a vertical resize cursor");
+                const float topHeightBefore = workspace.PanelRect(secondExplorerId).h;
+                UiInput edgeDown;
+                edgeDown.time = 12.3;
+                edgeDown.mouseX = edge.center().x;
+                edgeDown.mouseY = edge.center().y;
+                edgeDown.mouseDown = true;
+                edgeDown.mousePressed = true;
+                (void)workspaceEditor.Update(edgeDown);
+                UiInput edgeMove = edgeDown;
+                edgeMove.time = 12.35;
+                edgeMove.mousePressed = false;
+                edgeMove.mouseY -= 80.0f;
+                (void)workspaceEditor.Update(edgeMove);
+                UiInput edgeUp = edgeMove;
+                edgeUp.time = 12.4;
+                edgeUp.mouseDown = false;
+                edgeUp.mouseReleased = true;
+                (void)workspaceEditor.Update(edgeUp);
+                check(nearlyEqual(workspace.PanelRect(secondExplorerId).h,
+                                  topHeightBefore - 80.0f),
+                      "dragging a horizontal edge resizes the stacked panels");
+            }
+        }
+
+        {
+            int closeClicks = 0;
+            while (workspace.PanelCount() > 0 && closeClicks < 8) {
+                const Rect close = workspace.PanelCloseRect(workspace.PanelIdAt(0));
+                clickEditor(workspaceEditor, close.center().x, close.center().y,
+                            13.0 + 0.1 * static_cast<double>(closeClicks));
+                ++closeClicks;
+            }
+            check(workspace.PanelCount() == 0 && workspace.SplitterCount() == 0,
+                  "closing panels removes them and their edges");
+        }
+
+        openViewItem(0, 14.0);
+        check(workspace.PanelCount() == 1 &&
+                  sameRect(workspace.PanelRect(workspace.PanelIdAt(0)), workspace.WorkArea()),
+              "opening a panel again with no other panels fills the window");
+        workspaceEditor.SetViewport(1000.0f, 700.0f, 1.0f);
+        check(nearlyEqual(workspace.WorkArea().w, 1000.0f) &&
+                  nearlyEqual(workspace.WorkArea().h, 666.0f) &&
+                  sameRect(workspace.PanelRect(workspace.PanelIdAt(0)), workspace.WorkArea()),
+              "a lone panel follows a window resize and keeps filling the workspace");
+
+        openViewItem(1, 15.0);
+        check(workspace.PanelCount() == 2 &&
+                  workspace.PanelTypeAt(1) == PanelType::CodeEditor,
+              "view->code editor opens a code editor placeholder");
+        openViewItem(2, 15.3);
+        check(workspace.PanelCount() == 3 &&
+                  workspace.PanelTypeAt(2) == PanelType::SceneEditor,
+              "view->scene editor opens a scene editor placeholder");
+        DrawList workspaceDraw;
+        workspaceEditor.Draw(workspaceDraw);
+        check(!workspaceDraw.Vertices().empty() && !workspaceDraw.Commands().empty(),
+              "workspace panels draw custom geometry");
+
+        {
+            EditorWorkspace swapWorkspace(fonts, workspaceProject);
+            swapWorkspace.SetViewport(1280.0f, 800.0f, 1.0f);
+            swapWorkspace.SetTheme(MakeTheme(true));
+            const int leftId = swapWorkspace.OpenPanel(PanelType::FileExplorer);
+            const int rightId = swapWorkspace.OpenPanel(PanelType::FileExplorer);
+            const Rect header = swapWorkspace.PanelTitleRect(rightId);
+            const Rect leftRect = swapWorkspace.PanelRect(leftId);
+            UiInput dragDown;
+            dragDown.time = 20.0;
+            dragDown.mouseX = header.x + 40.0f;
+            dragDown.mouseY = header.center().y;
+            dragDown.mouseDown = true;
+            dragDown.mousePressed = true;
+            (void)swapWorkspace.Update(dragDown);
+            UiInput dragMove = dragDown;
+            dragMove.time = 20.05;
+            dragMove.mousePressed = false;
+            dragMove.mouseX = leftRect.center().x;
+            dragMove.mouseY = leftRect.center().y;
+            (void)swapWorkspace.Update(dragMove);
+            const bool centerZone = swapWorkspace.CurrentDropZone() == DropZone::Center;
+            UiInput dragUp = dragMove;
+            dragUp.time = 20.1;
+            dragUp.mouseDown = false;
+            dragUp.mouseReleased = true;
+            (void)swapWorkspace.Update(dragUp);
+            check(centerZone && swapWorkspace.PanelRect(rightId).x <
+                                    swapWorkspace.PanelRect(leftId).x,
+                  "dropping a panel on another panel's center swaps their positions");
+        }
+
+        {
+            EditorPage animPage(fonts);
+            animPage.SetViewport(1280.0f, 800.0f, 1.0f);
+            animPage.SetTheme(MakeTheme(true));
+            animPage.SetProjectRoot(workspaceProject);
+            animPage.CloseTransientForPreview();
+            animPage.Workspace().OpenPanel(PanelType::FileExplorer);
+            const int animPanel = animPage.Workspace().PanelIdAt(0);
+            UiInput settle;
+            settle.time = 30.0;
+            settle.mouseX = 640.0f;
+            settle.mouseY = 400.0f;
+            (void)animPage.Update(settle);
+            const Rect rootRect = animPage.Workspace().ExplorerRowRect(animPanel, 0);
+            UiInput rightDown;
+            rightDown.time = 30.05;
+            rightDown.mouseX = rootRect.x + 120.0f;
+            rightDown.mouseY = rootRect.center().y;
+            rightDown.mousePressedRight = true;
+            (void)animPage.Update(rightDown);
+            check(animPage.Workspace().ActionMenuOpen() &&
+                      animPage.Workspace().ActionMenuAnimation() < 1.0f,
+                  "the file operations menu starts a pop-in animation");
+            UiInput frame;
+            frame.time = 30.09;
+            frame.mouseX = 640.0f;
+            frame.mouseY = 400.0f;
+            (void)animPage.Update(frame);
+            const float popIn = animPage.Workspace().ActionMenuAnimation();
+            check(popIn > 0.0f && popIn < 1.0f,
+                  "file operations menu animation advances after opening");
+            frame.time = 30.5;
+            (void)animPage.Update(frame);
+            check(animPage.Workspace().ActionMenuAnimation() >= 0.999f,
+                  "file operations menu animation finishes opening");
+            UiInput escape;
+            escape.time = 30.55;
+            escape.mouseX = 640.0f;
+            escape.mouseY = 400.0f;
+            escape.keys = {GLFW_KEY_ESCAPE};
+            (void)animPage.Update(escape);
+            check(!animPage.Workspace().ActionMenuOpen() &&
+                      animPage.Workspace().ActionMenuVisible(),
+                  "closing the file operations menu keeps it visible for the fade-out");
+            frame.time = 30.9;
+            (void)animPage.Update(frame);
+            check(!animPage.Workspace().ActionMenuVisible() &&
+                      animPage.Workspace().ActionMenuAnimation() <= 0.001f,
+                  "file operations menu fade-out animation completes");
+        }
+
+        {
+            const std::filesystem::path opsProject = workRoot / L"ops-project";
+            std::filesystem::create_directories(opsProject, ec);
+            {
+                std::ofstream readme(opsProject / L"README.md",
+                                     std::ios::binary | std::ios::trunc);
+                readme << "# Ops\n";
+            }
+
+            EditorPage opsEditor(fonts);
+            opsEditor.SetViewport(1280.0f, 800.0f, 1.0f);
+            opsEditor.SetTheme(MakeTheme(true));
+            opsEditor.SetProjectRoot(opsProject);
+            opsEditor.CloseTransientForPreview();
+            auto& opsWorkspace = opsEditor.Workspace();
+            const int opsPanel = opsWorkspace.OpenPanel(PanelType::FileExplorer);
+            UiInput opsIdle;
+            opsIdle.time = 19.0;
+            opsIdle.mouseX = 8.0f;
+            opsIdle.mouseY = 5.0f;
+            (void)opsEditor.Update(opsIdle);
+
+            auto findOpsRow = [&](const std::string& name) {
+                for (int i = 0; i < opsWorkspace.ExplorerRowCount(opsPanel); ++i) {
+                    if (opsWorkspace.ExplorerRowName(opsPanel, i) == name) {
+                        return i;
+                    }
+                }
+                return -1;
+            };
+            auto rightClickOpsRow = [&](const std::string& name, double time) {
+                const int row = findOpsRow(name);
+                if (row < 0) {
+                    return false;
+                }
+                const Rect rowRect = opsWorkspace.ExplorerRowRect(opsPanel, row);
+                const float x = rowRect.x + 120.0f;
+                const float y = rowRect.center().y;
+                UiInput down;
+                down.time = time;
+                down.mouseX = x;
+                down.mouseY = y;
+                down.mousePressedRight = true;
+                (void)opsEditor.Update(down);
+                UiInput up;
+                up.time = time + 0.05;
+                up.mouseX = x;
+                up.mouseY = y;
+                up.mouseReleasedRight = true;
+                (void)opsEditor.Update(up);
+                return true;
+            };
+            auto chooseOpsAction = [&](ExplorerAction action, double time) {
+                const Rect item =
+                    opsWorkspace.ActionMenuItemRect(static_cast<int>(action));
+                clickEditor(opsEditor, item.center().x, item.center().y, time);
+            };
+            auto typeOpsText = [&](const std::string& text, double time) {
+                UiInput input;
+                input.time = time;
+                size_t index = 0;
+                while (index < text.size()) {
+                    const uint32_t cp = Utf8Decode(text, index);
+                    if (cp >= 0x20 && cp != 0x7F) {
+                        input.chars.push_back(cp);
+                    }
+                }
+                (void)opsEditor.Update(input);
+            };
+            auto pressOpsCtrlA = [&](double time) {
+                UiInput input;
+                input.time = time;
+                input.ctrl = true;
+                input.keys = {GLFW_KEY_LEFT_CONTROL, GLFW_KEY_A};
+                (void)opsEditor.Update(input);
+            };
+            auto pressOpsKey = [&](int key, double time) {
+                UiInput input;
+                input.time = time;
+                input.keys = {key};
+                (void)opsEditor.Update(input);
+            };
+            auto confirmOpsModal = [&](double time) {
+                const Rect confirm = opsWorkspace.ModalConfirmRect();
+                clickEditor(opsEditor, confirm.center().x, confirm.center().y, time);
+            };
+            auto selectOpsRow = [&](const std::string& name, double time) {
+                const int row = findOpsRow(name);
+                if (row < 0) {
+                    return false;
+                }
+                const Rect rowRect = opsWorkspace.ExplorerRowRect(opsPanel, row);
+                clickEditor(opsEditor, rowRect.x + 120.0f, rowRect.center().y, time);
+                return true;
+            };
+
+            check(rightClickOpsRow("ops-project", 20.0) && opsWorkspace.ActionMenuOpen(),
+                  "right-clicking a folder row opens its file operations menu");
+            check(opsWorkspace.ActionMenuItemEnabled(
+                      static_cast<int>(ExplorerAction::NewFile)) &&
+                      opsWorkspace.ActionMenuItemEnabled(
+                          static_cast<int>(ExplorerAction::NewFolder)) &&
+                      opsWorkspace.ActionMenuItemEnabled(
+                          static_cast<int>(ExplorerAction::Refresh)),
+                  "new file, new folder and refresh are available for the project root");
+            check(!opsWorkspace.ActionMenuItemEnabled(
+                      static_cast<int>(ExplorerAction::Rename)) &&
+                      !opsWorkspace.ActionMenuItemEnabled(
+                          static_cast<int>(ExplorerAction::Delete)) &&
+                      !opsWorkspace.ActionMenuItemEnabled(
+                          static_cast<int>(ExplorerAction::Copy)) &&
+                      !opsWorkspace.ActionMenuItemEnabled(
+                          static_cast<int>(ExplorerAction::Cut)) &&
+                      !opsWorkspace.ActionMenuItemEnabled(
+                          static_cast<int>(ExplorerAction::Paste)),
+                  "rename, delete, copy, cut and paste are disabled for the project root");
+            UiInput closeMenu;
+            closeMenu.time = 20.2;
+            closeMenu.keys = {GLFW_KEY_ESCAPE};
+            (void)opsEditor.Update(closeMenu);
+            check(!opsWorkspace.ActionMenuOpen(), "Esc closes the file operations menu");
+
+            check(rightClickOpsRow("ops-project", 20.4),
+                  "project root context menu opens for creating files");
+            chooseOpsAction(ExplorerAction::NewFile, 20.5);
+            check(opsWorkspace.InlineEditActive() && opsWorkspace.InlineEditText().empty(),
+                  "new file starts an inline empty-name editor in the explorer");
+            pressOpsKey(GLFW_KEY_ENTER, 20.7);
+            check(opsWorkspace.InlineEditActive(),
+                  "an empty file name is rejected and keeps the inline editor open");
+            typeOpsText("bad/name", 20.8);
+            pressOpsKey(GLFW_KEY_ENTER, 20.9);
+            check(opsWorkspace.InlineEditActive() &&
+                      !std::filesystem::exists(opsProject / L"bad/name", ec),
+                  "an invalid file name is rejected");
+            pressOpsCtrlA(21.0);
+            typeOpsText("notes.txt", 21.05);
+            pressOpsKey(GLFW_KEY_ENTER, 21.2);
+            check(!opsWorkspace.InlineEditActive(), "a valid new file ends inline editing");
+            check(std::filesystem::exists(opsProject / L"notes.txt", ec),
+                  "the new file is created on disk");
+            check(findOpsRow("notes.txt") >= 0, "the new file appears in the explorer tree");
+
+            check(rightClickOpsRow("ops-project", 21.4),
+                  "project root context menu opens for creating folders");
+            chooseOpsAction(ExplorerAction::NewFolder, 21.5);
+            check(opsWorkspace.InlineEditActive() && opsWorkspace.InlineEditText().empty(),
+                  "new folder starts an inline empty-name editor in the explorer");
+            typeOpsText("新文件夹", 21.6);
+            pressOpsKey(GLFW_KEY_ENTER, 21.8);
+            check(!opsWorkspace.InlineEditActive() &&
+                      std::filesystem::is_directory(opsProject / L"新文件夹", ec) &&
+                      findOpsRow("新文件夹") >= 0,
+                  "the new folder is created on disk and in the tree");
+
+            check(rightClickOpsRow("notes.txt", 22.0) && opsWorkspace.ActionMenuOpen(),
+                  "right-clicking a file row selects it and opens its context menu");
+            check(opsWorkspace.ActionMenuItemEnabled(static_cast<int>(ExplorerAction::Rename)) &&
+                      opsWorkspace.ActionMenuItemEnabled(
+                          static_cast<int>(ExplorerAction::Delete)),
+                  "rename and delete are enabled for the selected item");
+            chooseOpsAction(ExplorerAction::Rename, 22.3);
+            check(opsWorkspace.InlineEditActive() &&
+                      opsWorkspace.InlineEditText() == "notes.txt",
+                  "rename edits the file name inline with the selected name");
+            pressOpsCtrlA(22.4);
+            typeOpsText("renamed.txt", 22.5);
+            pressOpsKey(GLFW_KEY_ENTER, 22.7);
+            check(!opsWorkspace.InlineEditActive() &&
+                      std::filesystem::exists(opsProject / L"renamed.txt", ec) &&
+                      !std::filesystem::exists(opsProject / L"notes.txt", ec),
+                  "rename updates the file on disk");
+            check(findOpsRow("renamed.txt") >= 0 && findOpsRow("notes.txt") < 0,
+                  "the renamed item is updated in the explorer tree");
+
+            check(rightClickOpsRow("renamed.txt", 23.2) && opsWorkspace.ActionMenuOpen(),
+                  "right-clicking the renamed file opens its context menu");
+            chooseOpsAction(ExplorerAction::Rename, 23.3);
+            pressOpsCtrlA(23.4);
+            typeOpsText("README.md", 23.5);
+            pressOpsKey(GLFW_KEY_ENTER, 23.7);
+            check(opsWorkspace.InlineEditActive(),
+                  "renaming to an existing name is rejected and keeps the inline editor open");
+            UiInput cancelModal;
+            cancelModal.time = 23.8;
+            cancelModal.keys = {GLFW_KEY_ESCAPE};
+            (void)opsEditor.Update(cancelModal);
+            check(!opsWorkspace.InlineEditActive() &&
+                      std::filesystem::exists(opsProject / L"renamed.txt", ec) &&
+                      std::filesystem::exists(opsProject / L"README.md", ec),
+                  "Esc cancels rename without changing files");
+
+            check(rightClickOpsRow("renamed.txt", 24.2) && opsWorkspace.ActionMenuOpen(),
+                  "right-clicking a file opens its delete action");
+            chooseOpsAction(ExplorerAction::Delete, 24.3);
+            check(opsWorkspace.ModalOpen(), "delete asks for confirmation");
+            confirmOpsModal(24.5);
+            check(!opsWorkspace.ModalOpen() &&
+                      !std::filesystem::exists(opsProject / L"renamed.txt", ec) &&
+                      findOpsRow("renamed.txt") < 0,
+                  "confirming delete removes the file and its tree row");
+
+            {
+                std::ofstream inner(opsProject / L"新文件夹" / L"inner.txt",
+                                    std::ios::binary | std::ios::trunc);
+                inner << "inner\n";
+            }
+            check(rightClickOpsRow("新文件夹", 25.2) && opsWorkspace.ActionMenuOpen(),
+                  "right-clicking a folder row opens its context menu");
+            chooseOpsAction(ExplorerAction::Delete, 25.3);
+            check(opsWorkspace.ModalOpen(), "folder delete asks for confirmation");
+            confirmOpsModal(25.5);
+            check(!opsWorkspace.ModalOpen() &&
+                      !std::filesystem::exists(opsProject / L"新文件夹", ec) &&
+                      findOpsRow("新文件夹") < 0,
+                  "confirming folder delete removes the folder and its contents");
+
+            check(rightClickOpsRow("ops-project", 26.0) && opsWorkspace.ActionMenuOpen(),
+                  "project root row can be right-clicked");
+            check(!opsWorkspace.ActionMenuItemEnabled(
+                      static_cast<int>(ExplorerAction::Rename)) &&
+                      !opsWorkspace.ActionMenuItemEnabled(
+                          static_cast<int>(ExplorerAction::Delete)) &&
+                      !opsWorkspace.ActionMenuItemEnabled(
+                          static_cast<int>(ExplorerAction::Copy)) &&
+                      !opsWorkspace.ActionMenuItemEnabled(
+                          static_cast<int>(ExplorerAction::Cut)),
+                  "the project root cannot be renamed or deleted");
+            UiInput closeRootMenu;
+            closeRootMenu.time = 26.1;
+            closeRootMenu.keys = {GLFW_KEY_ESCAPE};
+            (void)opsEditor.Update(closeRootMenu);
+
+            {
+                std::ofstream external(opsProject / L"external.txt",
+                                       std::ios::binary | std::ios::trunc);
+                external << "external\n";
+            }
+            check(findOpsRow("external.txt") < 0, "external files are hidden until refreshed");
+            check(rightClickOpsRow("ops-project", 26.2),
+                  "project root context menu opens for refresh");
+            chooseOpsAction(ExplorerAction::Refresh, 26.3);
+            check(!opsWorkspace.ActionMenuOpen() && findOpsRow("external.txt") >= 0,
+                  "refresh reloads the project folder from disk");
+
+            check(selectOpsRow("external.txt", 26.5), "freshly refreshed row is selectable");
+            UiInput f2Key;
+            f2Key.time = 26.7;
+            f2Key.keys = {GLFW_KEY_F2};
+            (void)opsEditor.Update(f2Key);
+            check(opsWorkspace.InlineEditActive() &&
+                      opsWorkspace.InlineEditText() == "external.txt",
+                  "F2 starts inline rename for the selected explorer item");
+            UiInput closeF2;
+            closeF2.time = 26.8;
+            closeF2.keys = {GLFW_KEY_ESCAPE};
+            (void)opsEditor.Update(closeF2);
+            check(!opsWorkspace.InlineEditActive(),
+                  "Esc closes inline rename for the selected explorer item");
+            UiInput deleteKey;
+            deleteKey.time = 27.0;
+            deleteKey.keys = {GLFW_KEY_DELETE};
+            (void)opsEditor.Update(deleteKey);
+            check(opsWorkspace.ModalOpen(),
+                  "Delete opens delete confirmation for the selected explorer item");
+            UiInput closeDelete;
+            closeDelete.time = 27.1;
+            closeDelete.keys = {GLFW_KEY_ESCAPE};
+            (void)opsEditor.Update(closeDelete);
+            check(!opsWorkspace.ModalOpen(), "Esc closes the delete confirmation");
+
+            check(rightClickOpsRow("README.md", 27.6) && opsWorkspace.ActionMenuOpen(),
+                  "right-clicking the README row opens copy and cut actions");
+            check(opsWorkspace.ActionMenuItemEnabled(static_cast<int>(ExplorerAction::Copy)) &&
+                      opsWorkspace.ActionMenuItemEnabled(
+                          static_cast<int>(ExplorerAction::Cut)) &&
+                      !opsWorkspace.ActionMenuItemEnabled(
+                          static_cast<int>(ExplorerAction::Paste)),
+                  "copy and cut are enabled while paste needs a clipboard item");
+            chooseOpsAction(ExplorerAction::Copy, 27.7);
+            check(!opsWorkspace.ActionMenuOpen(), "copy closes the actions menu");
+            check(rightClickOpsRow("ops-project", 27.9),
+                  "right-clicking the project folder opens paste");
+            check(opsWorkspace.ActionMenuItemEnabled(static_cast<int>(ExplorerAction::Paste)),
+                  "paste becomes available after copying");
+            chooseOpsAction(ExplorerAction::Paste, 28.0);
+            check(std::filesystem::exists(opsProject / L"README (2).md", ec) &&
+                      findOpsRow("README (2).md") >= 0,
+                  "pasting a copied file creates a uniquely named sibling");
+
+            check(rightClickOpsRow("ops-project", 28.2),
+                  "right-clicking the project folder opens new folder");
+            chooseOpsAction(ExplorerAction::NewFolder, 28.3);
+            check(opsWorkspace.InlineEditActive() && opsWorkspace.InlineEditText().empty(),
+                  "new folder inside the project starts an empty inline editor");
+            typeOpsText("dest", 28.4);
+            pressOpsKey(GLFW_KEY_ENTER, 28.6);
+            check(!opsWorkspace.InlineEditActive() &&
+                      std::filesystem::is_directory(opsProject / L"dest", ec) &&
+                      findOpsRow("dest") >= 0,
+                  "a destination folder can be created for moving files");
+
+            check(rightClickOpsRow("external.txt", 28.8) && opsWorkspace.ActionMenuOpen(),
+                  "right-clicking the source row opens cut");
+            chooseOpsAction(ExplorerAction::Cut, 29.1);
+            check(rightClickOpsRow("dest", 29.3) && opsWorkspace.ActionMenuOpen(),
+                  "right-clicking the destination folder opens its context menu");
+            check(opsWorkspace.ActionMenuItemEnabled(static_cast<int>(ExplorerAction::Paste)),
+                  "paste is available for the cut item in the destination folder");
+            chooseOpsAction(ExplorerAction::Paste, 29.6);
+            check(!std::filesystem::exists(opsProject / L"external.txt", ec) &&
+                      std::filesystem::exists(opsProject / L"dest" / L"external.txt", ec),
+                  "pasting a cut file moves it into the selected folder");
+            {
+                int externalRows = 0;
+                for (int i = 0; i < opsWorkspace.ExplorerRowCount(opsPanel); ++i) {
+                    if (opsWorkspace.ExplorerRowName(opsPanel, i) == "external.txt") {
+                        ++externalRows;
+                    }
+                }
+                check(externalRows == 1,
+                      "the moved file appears only under its destination, not its old position");
+            }
+
+            check(rightClickOpsRow("dest", 29.8) && opsWorkspace.ActionMenuOpen(),
+                  "right-clicking the folder row opens copy");
+            chooseOpsAction(ExplorerAction::Copy, 30.1);
+            check(rightClickOpsRow("dest", 30.3) && opsWorkspace.ActionMenuOpen(),
+                  "right-clicking the copied folder opens paste");
+            check(!opsWorkspace.ActionMenuItemEnabled(static_cast<int>(ExplorerAction::Paste)),
+                  "pasting a copied folder into itself is prevented");
+            UiInput closeSelfCopy;
+            closeSelfCopy.time = 30.4;
+            closeSelfCopy.keys = {GLFW_KEY_ESCAPE};
+            (void)opsEditor.Update(closeSelfCopy);
+
+            DrawList opsDraw;
+            opsEditor.Draw(opsDraw);
+            check(!opsDraw.Vertices().empty() && !opsDraw.Commands().empty(),
+                  "file operation UI draws custom geometry");
+        }
+
+        {
+            EditorWorkspace layoutSource(fonts, workspaceProject);
+            layoutSource.SetViewport(1280.0f, 800.0f, 1.0f);
+            layoutSource.SetTheme(MakeTheme(true));
+            const int first = layoutSource.OpenPanel(PanelType::FileExplorer);
+            const int second = layoutSource.OpenPanel(PanelType::CodeEditor);
+            const int third = layoutSource.OpenPanel(PanelType::SceneEditor);
+            (void)first;
+            (void)third;
+            const Rect edge = layoutSource.SplitterRects().front();
+            const float dividerX = edge.center().x;
+            UiInput edgeDown;
+            edgeDown.time = 50.0;
+            edgeDown.mouseX = dividerX;
+            edgeDown.mouseY = 300.0f;
+            edgeDown.mouseDown = true;
+            edgeDown.mousePressed = true;
+            (void)layoutSource.Update(edgeDown);
+            UiInput edgeMove = edgeDown;
+            edgeMove.time = 50.05;
+            edgeMove.mousePressed = false;
+            edgeMove.mouseX = dividerX + 64.0f;
+            (void)layoutSource.Update(edgeMove);
+            UiInput edgeUp = edgeMove;
+            edgeUp.time = 50.1;
+            edgeUp.mouseDown = false;
+            edgeUp.mouseReleased = true;
+            (void)layoutSource.Update(edgeUp);
+            const Rect title = layoutSource.PanelTitleRect(second);
+            UiInput activateDown;
+            activateDown.time = 50.2;
+            activateDown.mouseX = title.center().x;
+            activateDown.mouseY = title.center().y;
+            activateDown.mouseDown = true;
+            activateDown.mousePressed = true;
+            (void)layoutSource.Update(activateDown);
+            UiInput activateUp = activateDown;
+            activateUp.time = 50.25;
+            activateUp.mouseDown = false;
+            activateUp.mouseReleased = true;
+            (void)layoutSource.Update(activateUp);
+            check(layoutSource.ActivePanelId() == second,
+                  "clicking a panel header activates it before saving");
+            const std::string serialized = layoutSource.SerializeLayout();
+
+            EditorWorkspace layoutRestored(fonts, workspaceProject);
+            layoutRestored.SetViewport(1280.0f, 800.0f, 1.0f);
+            layoutRestored.SetTheme(MakeTheme(true));
+            check(layoutRestored.RestoreLayout(serialized),
+                  "serialized editor layout restores");
+            bool layoutMatches = layoutRestored.PanelCount() == layoutSource.PanelCount() &&
+                                 layoutRestored.SplitterCount() ==
+                                     layoutSource.SplitterCount() &&
+                                 layoutRestored.ActivePanelId() ==
+                                     layoutRestored.PanelIdAt(1);
+            for (int i = 0;
+                 layoutMatches && i < layoutSource.PanelCount(); ++i) {
+                const int sourceId = layoutSource.PanelIdAt(i);
+                const int restoredId = layoutRestored.PanelIdAt(i);
+                layoutMatches =
+                    layoutSource.PanelTitleAt(i) == layoutRestored.PanelTitleAt(i) &&
+                    layoutSource.PanelTypeAt(i) == layoutRestored.PanelTypeAt(i) &&
+                    sameRect(layoutSource.PanelRect(sourceId),
+                             layoutRestored.PanelRect(restoredId));
+            }
+            check(layoutMatches,
+                  "restored layout keeps panel types, order, split ratios and active panel");
+
+            const int countBefore = layoutRestored.PanelCount();
+            check(!layoutRestored.RestoreLayout("{ not valid json") &&
+                      layoutRestored.PanelCount() == countBefore,
+                  "invalid saved layout is ignored without losing panels");
+
+            const std::filesystem::path layoutFile = workRoot / L"editor-layout-store.json";
+            check(SaveProjectLayout(layoutFile, workspaceProject, serialized),
+                  "editor layout saves to the layout store");
+            std::string loadedLayout;
+            check(LoadProjectLayout(layoutFile, workspaceProject, loadedLayout) &&
+                      !loadedLayout.empty(),
+                  "editor layout loads back from the layout store");
+            EditorWorkspace fileRestored(fonts, workspaceProject);
+            fileRestored.SetViewport(1280.0f, 800.0f, 1.0f);
+            fileRestored.SetTheme(MakeTheme(true));
+            check(fileRestored.RestoreLayout(loadedLayout) &&
+                      fileRestored.PanelCount() == layoutSource.PanelCount() &&
+                      sameRect(fileRestored.PanelRect(fileRestored.PanelIdAt(0)),
+                               layoutSource.PanelRect(first)),
+                  "layout loaded from disk restores the dock tree");
+            const std::filesystem::path otherLayoutProject =
+                workRoot / L"other-layout-project";
+            std::filesystem::create_directories(otherLayoutProject, ec);
+            check(!LoadProjectLayout(layoutFile, otherLayoutProject, loadedLayout),
+                  "layout store keeps projects separate");
+            check(SaveProjectLayout(layoutFile, otherLayoutProject, serialized) &&
+                      LoadProjectLayout(layoutFile, workspaceProject, loadedLayout),
+                  "saving another project's layout keeps existing entries");
+        }
+
+        {
+            const std::filesystem::path selectProject = workRoot / L"selection-project";
+            std::filesystem::create_directories(selectProject / L"folderA", ec);
+            std::filesystem::create_directories(selectProject / L"folderB", ec);
+            {
+                auto writeFile = [&](const std::filesystem::path& path, const char* text) {
+                    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+                    out << text;
+                };
+                writeFile(selectProject / L"alpha.txt", "alpha\n");
+                writeFile(selectProject / L"beta.txt", "beta\n");
+                writeFile(selectProject / L"gamma.txt", "gamma\n");
+                writeFile(selectProject / L"folderA" / L"inside.txt", "inside\n");
+            }
+            EditorPage selectEditor(fonts);
+            selectEditor.SetViewport(1280.0f, 800.0f, 1.0f);
+            selectEditor.SetTheme(MakeTheme(true));
+            selectEditor.SetProjectRoot(selectProject);
+            selectEditor.CloseTransientForPreview();
+            auto& sel = selectEditor.Workspace();
+            const int selPanel = sel.OpenPanel(PanelType::FileExplorer);
+            UiInput settle;
+            settle.time = 40.0;
+            settle.mouseX = 640.0f;
+            settle.mouseY = 400.0f;
+            (void)selectEditor.Update(settle);
+            auto findSelRow = [&](const std::string& name) {
+                for (int i = 0; i < sel.ExplorerRowCount(selPanel); ++i) {
+                    if (sel.ExplorerRowName(selPanel, i) == name) {
+                        return i;
+                    }
+                }
+                return -1;
+            };
+            auto clickSelRow = [&](const std::string& name, double time, bool ctrlMod,
+                                   bool shiftMod) {
+                const int row = findSelRow(name);
+                if (row < 0) {
+                    return false;
+                }
+                const Rect rowRect = sel.ExplorerRowRect(selPanel, row);
+                const float x = rowRect.x + 120.0f;
+                const float y = rowRect.center().y;
+                UiInput down;
+                down.time = time;
+                down.mouseX = x;
+                down.mouseY = y;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                down.ctrl = ctrlMod;
+                down.shift = shiftMod;
+                (void)selectEditor.Update(down);
+                UiInput up = down;
+                up.time = time + 0.05;
+                up.mouseDown = false;
+                up.mouseReleased = true;
+                (void)selectEditor.Update(up);
+                return true;
+            };
+            auto pressSelShortcut = [&](int key, double time) {
+                UiInput input;
+                input.time = time;
+                input.ctrl = true;
+                input.keys = {GLFW_KEY_LEFT_CONTROL, key};
+                (void)selectEditor.Update(input);
+            };
+
+            check(clickSelRow("alpha.txt", 40.1, false, false),
+                  "explorer selection test row exists");
+            check(sel.ExplorerSelectedCount(selPanel) == 1 &&
+                      sel.ExplorerRowSelected(selPanel, findSelRow("alpha.txt")),
+                  "clicking a file selects it");
+            check(clickSelRow("gamma.txt", 40.2, false, true),
+                  "shift-clicking another file works");
+            check(sel.ExplorerSelectedCount(selPanel) == 3 &&
+                      sel.ExplorerRowSelected(selPanel, findSelRow("alpha.txt")) &&
+                      sel.ExplorerRowSelected(selPanel, findSelRow("beta.txt")) &&
+                      sel.ExplorerRowSelected(selPanel, findSelRow("gamma.txt")) &&
+                      !sel.ExplorerRowSelected(selPanel, findSelRow("folderA")),
+                  "shift-click selects the contiguous row range");
+
+            pressSelShortcut(GLFW_KEY_C, 40.3);
+            check(sel.ExplorerClipboardCount() == 3 && !sel.ExplorerClipboardCut(),
+                  "Ctrl+C copies the selected files");
+            pressSelShortcut(GLFW_KEY_V, 40.4);
+            check(std::filesystem::exists(selectProject / L"alpha (2).txt", ec) &&
+                      std::filesystem::exists(selectProject / L"beta (2).txt", ec) &&
+                      std::filesystem::exists(selectProject / L"gamma (2).txt", ec),
+                  "Ctrl+V pastes every copied file");
+            check(sel.ExplorerSelectedCount(selPanel) == 3,
+                  "pasted files become the new selection");
+
+            pressSelShortcut(GLFW_KEY_A, 40.5);
+            check(sel.ExplorerSelectedCount(selPanel) == 8,
+                  "Ctrl+A selects all visible files and folders");
+
+            check(clickSelRow("beta.txt", 40.6, false, false),
+                  "clicking resets the selection");
+            check(clickSelRow("gamma.txt", 40.7, true, false) &&
+                      sel.ExplorerSelectedCount(selPanel) == 2,
+                  "Ctrl+click adds a second row to the selection");
+            pressSelShortcut(GLFW_KEY_X, 40.8);
+            check(sel.ExplorerClipboardCount() == 2 && sel.ExplorerClipboardCut(),
+                  "Ctrl+X cuts the selected files");
+            check(clickSelRow("folderA", 40.9, false, false),
+                  "clicking a folder targets it for paste");
+            pressSelShortcut(GLFW_KEY_V, 41.0);
+            check(std::filesystem::exists(selectProject / L"folderA" / L"beta.txt", ec) &&
+                      std::filesystem::exists(selectProject / L"folderA" / L"gamma.txt", ec) &&
+                      !std::filesystem::exists(selectProject / L"beta.txt", ec) &&
+                      !std::filesystem::exists(selectProject / L"gamma.txt", ec),
+                  "Ctrl+V moves the cut files into the selected folder");
+            check(sel.ExplorerClipboardCount() == 0 && !sel.ExplorerClipboardCut(),
+                  "cut clipboard clears after pasting");
+            check(sel.ExplorerSelectedCount(selPanel) == 2,
+                  "moved files become the selection");
+
+            {
+                const int dragSource = findSelRow("alpha (2).txt");
+                const int dragTarget = findSelRow("folderB");
+                check(dragSource >= 0 && dragTarget >= 0, "drag test rows exist");
+                if (dragSource >= 0 && dragTarget >= 0) {
+                    const Rect srcRect = sel.ExplorerRowRect(selPanel, dragSource);
+                    const Rect dstRect = sel.ExplorerRowRect(selPanel, dragTarget);
+                    const float sx = srcRect.x + 120.0f;
+                    const float sy = srcRect.center().y;
+                    const float tx = dstRect.x + 120.0f;
+                    const float ty = dstRect.center().y;
+                    UiInput down;
+                    down.time = 41.2;
+                    down.mouseX = sx;
+                    down.mouseY = sy;
+                    down.mouseDown = true;
+                    down.mousePressed = true;
+                    (void)selectEditor.Update(down);
+                    UiInput move = down;
+                    move.time = 41.25;
+                    move.mousePressed = false;
+                    move.mouseX = tx;
+                    move.mouseY = ty;
+                    (void)selectEditor.Update(move);
+                    check(sel.IsDraggingFiles(), "dragging a file row starts a file drag");
+                    UiInput up = move;
+                    up.time = 41.3;
+                    up.mouseDown = false;
+                    up.mouseReleased = true;
+                    (void)selectEditor.Update(up);
+                    check(!sel.IsDraggingFiles(), "dropping finishes the file drag");
+                }
+            }
+            check(!std::filesystem::exists(selectProject / L"alpha (2).txt", ec) &&
+                      std::filesystem::exists(selectProject / L"folderB" / L"alpha (2).txt",
+                                              ec),
+                  "dropping a dragged file on a folder moves it there");
+
+            {
+                const int betaRow = findSelRow("beta.txt");
+                check(betaRow >= 0, "expanded target folder shows moved children");
+                if (betaRow >= 0) {
+                    const Rect srcRect = sel.ExplorerRowRect(selPanel, betaRow);
+                    const Rect titleRect = sel.PanelTitleRect(selPanel);
+                    UiInput down;
+                    down.time = 41.4;
+                    down.mouseX = srcRect.x + 120.0f;
+                    down.mouseY = srcRect.center().y;
+                    down.mouseDown = true;
+                    down.mousePressed = true;
+                    (void)selectEditor.Update(down);
+                    UiInput move = down;
+                    move.time = 41.45;
+                    move.mousePressed = false;
+                    move.mouseX = titleRect.x + 120.0f;
+                    move.mouseY = titleRect.center().y;
+                    (void)selectEditor.Update(move);
+                    check(sel.IsDraggingFiles(),
+                          "dragging a child file starts a file drag");
+                    UiInput up = move;
+                    up.time = 41.5;
+                    up.mouseDown = false;
+                    up.mouseReleased = true;
+                    (void)selectEditor.Update(up);
+                }
+            }
+            check(std::filesystem::exists(selectProject / L"beta.txt", ec) &&
+                      !std::filesystem::exists(selectProject / L"folderA" / L"beta.txt", ec),
+                  "dropping on the project title row moves the file to the root");
+
+            check(clickSelRow("alpha.txt", 41.6, false, false) &&
+                      clickSelRow("beta.txt", 41.7, true, false),
+                  "two files can be selected for a multi-file drag");
+            {
+                const int alphaRow = findSelRow("alpha.txt");
+                const int folderRow = findSelRow("folderA");
+                check(alphaRow >= 0 && folderRow >= 0,
+                      "multi-file drag rows exist");
+                if (alphaRow >= 0 && folderRow >= 0) {
+                    const Rect srcRect = sel.ExplorerRowRect(selPanel, alphaRow);
+                    const Rect dstRect = sel.ExplorerRowRect(selPanel, folderRow);
+                    UiInput down;
+                    down.time = 41.8;
+                    down.mouseX = srcRect.x + 120.0f;
+                    down.mouseY = srcRect.center().y;
+                    down.mouseDown = true;
+                    down.mousePressed = true;
+                    (void)selectEditor.Update(down);
+                    UiInput move = down;
+                    move.time = 41.85;
+                    move.mousePressed = false;
+                    move.mouseX = dstRect.x + 120.0f;
+                    move.mouseY = dstRect.center().y;
+                    (void)selectEditor.Update(move);
+                    UiInput up = move;
+                    up.time = 41.9;
+                    up.mouseDown = false;
+                    up.mouseReleased = true;
+                    (void)selectEditor.Update(up);
+                }
+            }
+            check(std::filesystem::exists(selectProject / L"folderA" / L"alpha.txt", ec) &&
+                      std::filesystem::exists(selectProject / L"folderA" / L"beta.txt", ec) &&
+                      !std::filesystem::exists(selectProject / L"alpha.txt", ec) &&
+                      !std::filesystem::exists(selectProject / L"beta.txt", ec),
+                  "dragging a multi-selection moves every selected file");
+        }
+    }
+
+    if (fontOk) {
+        ShortcutManager settingsShortcuts;
+        const std::filesystem::path settingsPath = workRoot / L"settings-shortcuts.json";
+        SettingsPage settings(fonts, settingsShortcuts, settingsPath);
+        settings.SetViewport(760.0f, 520.0f, 1.0f);
+        settings.SetTheme(MakeTheme(true));
+        int closeRequests = 0;
+        settings.onCloseRequested = [&]() { ++closeRequests; };
+
+        UiInput idle;
+        idle.time = 1.0;
+        idle.mouseX = 380.0f;
+        idle.mouseY = 260.0f;
+        (void)settings.Update(idle);
+        DrawList draw;
+        settings.Draw(draw);
+        check(!draw.Vertices().empty(), "settings page draws custom geometry");
+
+        auto clickSettings = [](SettingsPage& target, float x, float y, double time) {
+            UiInput down;
+            down.time = time;
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)target.Update(down);
+
+            UiInput up;
+            up.time = time + 0.05;
+            up.mouseX = x;
+            up.mouseY = y;
+            up.mouseDown = false;
+            up.mouseReleased = true;
+            (void)target.Update(up);
+        };
+
+        const Rect addButton = settings.ShortcutBindingRect(ShortcutAction::Add);
+        clickSettings(settings, addButton.center().x, addButton.center().y, 2.0);
+        check(settings.CapturingAction() == static_cast<int>(ShortcutAction::Add),
+              "clicking a shortcut button starts key capture");
+        UiInput capture;
+        capture.time = 2.1;
+        capture.ctrl = true;
+        capture.keys = {GLFW_KEY_LEFT_CONTROL, GLFW_KEY_K};
+        (void)settings.Update(capture);
+        check(settings.ShortcutText(ShortcutAction::Add) == "Ctrl+K",
+              "capturing a shortcut updates the binding");
+        ShortcutManager persisted;
+        check(persisted.Load(settingsPath) &&
+                  persisted.Display(ShortcutAction::Add) == "Ctrl+K",
+              "captured shortcut is persisted");
+
+        const Rect openButton = settings.ShortcutBindingRect(ShortcutAction::Open);
+        clickSettings(settings, openButton.center().x, openButton.center().y, 2.2);
+        check(settings.CapturingAction() == static_cast<int>(ShortcutAction::Open),
+              "second shortcut button starts key capture");
+        UiInput duplicate;
+        duplicate.time = 2.25;
+        duplicate.ctrl = true;
+        duplicate.keys = {GLFW_KEY_LEFT_CONTROL, GLFW_KEY_K};
+        (void)settings.Update(duplicate);
+        check(settings.ShortcutText(ShortcutAction::Open) == "Ctrl+O",
+              "conflicting shortcut is rejected");
+        check(settings.CapturingAction() < 0, "conflicting capture ends");
+
+        clickSettings(settings, openButton.center().x, openButton.center().y, 2.3);
+        UiInput escape;
+        escape.time = 2.35;
+        escape.keys = {GLFW_KEY_ESCAPE};
+        (void)settings.Update(escape);
+        check(settings.CapturingAction() < 0, "Esc cancels shortcut capture");
+        check(settings.ShortcutText(ShortcutAction::Open) == "Ctrl+O",
+              "cancelled capture keeps the old binding");
+        check(closeRequests == 0, "Esc during capture does not close the window");
+
+        const Rect restore = settings.RestoreDefaultsRect();
+        clickSettings(settings, restore.center().x, restore.center().y, 2.4);
+        check(settings.ShortcutText(ShortcutAction::Add) == "Ctrl+T",
+              "restore defaults resets shortcuts");
+        check(persisted.Load(settingsPath) &&
+                  persisted.Display(ShortcutAction::Add) == "Ctrl+T",
+              "restore defaults is persisted");
+
+        UiInput closeEscape;
+        closeEscape.time = 2.5;
+        closeEscape.keys = {GLFW_KEY_ESCAPE};
+        (void)settings.Update(closeEscape);
+        check(closeRequests == 1, "Esc requests closing the settings window");
+    }
+
     const Theme dark = MakeTheme(true);
     const Theme light = MakeTheme(false);
     check(dark.starActive.r == 255 && dark.starActive.g == 255 &&
@@ -501,7 +2300,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
           "light theme favorite star is yellow");
     check(dark.contentBg.r != light.contentBg.r, "themes differ");
 
-    std::filesystem::remove_all(tempRoot, ec);
+    std::filesystem::remove_all(workRoot, ec);
     report << (failures == 0 ? "RESULT PASS\n" : "RESULT FAIL\n");
     report.flush();
     LogInfo("Self-test finished with %d failure(s)", failures);
