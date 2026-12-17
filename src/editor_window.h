@@ -40,6 +40,7 @@ public:
 
     bool ShouldClose() const;
     bool Exists() const { return window_ != nullptr; }
+    bool IsIconified() const;
     GLFWwindow* Window() const { return window_; }
 
 private:

@@ -182,6 +182,8 @@ private:
         std::wstring selectedKey;
         std::set<std::wstring> selectedKeys;
         std::wstring selectionAnchorKey;
+        std::set<std::wstring> rangeBaseKeys;
+        bool rangeBaseValid = false;
         std::wstring lastClickKey;
         double lastClickTime = -10000.0;
         std::string typeAheadPrefix;

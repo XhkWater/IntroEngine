@@ -258,6 +258,10 @@ bool EditorWindow::ShouldClose() const {
     return window_ && glfwWindowShouldClose(window_);
 }
 
+bool EditorWindow::IsIconified() const {
+    return window_ && glfwGetWindowAttrib(window_, GLFW_ICONIFIED) == GLFW_TRUE;
+}
+
 UiInput EditorWindow::BuildInput(int framebufferWidth, int framebufferHeight, int windowWidth,
                                  int windowHeight) const {
     UiInput input;

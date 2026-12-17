@@ -460,7 +460,9 @@ int Application::Run() {
     while (running_) {
         const bool iconified =
             windowShown_ && glfwGetWindowAttrib(startWindow_, GLFW_ICONIFIED) == GLFW_TRUE;
-        if (startInTray_ || iconified) {
+        const bool editorRendering =
+            editor_ && editor_->Exists() && !editor_->IsIconified();
+        if ((startInTray_ || iconified) && !editorRendering) {
             glfwWaitEventsTimeout(0.05);
         } else {
             glfwPollEvents();

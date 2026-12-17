@@ -2330,6 +2330,27 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                                                     findInteractRow("Alpha.txt")),
                   "Ctrl+click independently selects and deselects one row");
 
+            check(clickInteractRow("apple-folder", 42.7, false, false) &&
+                      clickInteractRow("apricot-folder", 42.75, false, true),
+                  "first shift-click range selects the two folders");
+            check(clickInteractRow("alpine.txt", 42.8, true, false) &&
+                      clickInteractRow("文档.txt", 42.85, false, true),
+                  "Ctrl+click then shift-click selects a second range");
+            check(interact.ExplorerSelectedCount(interactPanel) == 5 &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("apple-folder")) &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("apricot-folder")) &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("alpine.txt")) &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("Banana.txt")) &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("文档.txt")) &&
+                      !interact.ExplorerRowSelected(interactPanel,
+                                                    findInteractRow("Alpha.txt")),
+                  "two shift-click ranges stay selected as two groups");
+
             typeInteractText("al", 43.0);
             check(interact.ExplorerSelectedCount(interactPanel) == 1 &&
                       interact.ExplorerRowSelected(interactPanel, findInteractRow("Alpha.txt")),

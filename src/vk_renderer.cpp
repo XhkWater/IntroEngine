@@ -347,7 +347,7 @@ bool UiRenderer::CreateSwapchain(uint32_t width, uint32_t height) {
                                               &presentModeCount, presentModes.data());
     VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
     for (VkPresentModeKHR mode : presentModes) {
-        if (mode == VK_PRESENT_MODE_MAILBOX_KHR) {
+        if (mode == VK_PRESENT_MODE_FIFO_KHR) {
             presentMode = mode;
             break;
         }

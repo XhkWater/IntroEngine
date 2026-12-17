@@ -1953,6 +1953,8 @@ void EditorWorkspace::SelectSingleExplorerRow(Panel& panel, int row) {
     state.selectedKeys.insert(key);
     state.selectedKey = key;
     state.selectionAnchorKey = key;
+    state.rangeBaseKeys.clear();
+    state.rangeBaseValid = false;
 }
 
 void EditorWorkspace::SelectExplorerRange(Panel& panel, int anchorRow, int row) {
@@ -1969,6 +1971,13 @@ void EditorWorkspace::SelectExplorerRange(Panel& panel, int anchorRow, int row) 
     const int first = std::min(anchorRow, row);
     const int last = std::max(anchorRow, row);
     state.selectedKeys.clear();
+    if (state.rangeBaseValid) {
+        for (const std::wstring& key : state.rangeBaseKeys) {
+            if (!key.empty() && FindExplorerRow(panel, key) >= 0) {
+                state.selectedKeys.insert(key);
+            }
+        }
+    }
     for (int i = first; i <= last && i <= lastRow; ++i) {
         if (state.rows[i].pendingCreate || state.rows[i].key.empty()) {
             continue;
@@ -2006,6 +2015,8 @@ void EditorWorkspace::ToggleExplorerRowSelection(Panel& panel, int row) {
         state.selectedKey = key;
         state.selectionAnchorKey = key;
     }
+    state.rangeBaseKeys = state.selectedKeys;
+    state.rangeBaseValid = !state.rangeBaseKeys.empty();
 }
 
 void EditorWorkspace::HandleExplorerTypeAhead(Panel& panel, const UiInput& input) {
@@ -2069,6 +2080,8 @@ void EditorWorkspace::SelectAllExplorerRows(Panel& panel) {
         !state.selectedKey.empty() && FindExplorerRow(panel, state.selectedKey) > 0;
     state.selectedKeys.clear();
     state.selectionAnchorKey.clear();
+    state.rangeBaseKeys.clear();
+    state.rangeBaseValid = false;
     for (int i = 1; i < static_cast<int>(state.rows.size()); ++i) {
         const VisibleRow& row = state.rows[i];
         if (row.pendingCreate || row.key.empty()) {
@@ -2110,6 +2123,16 @@ void EditorWorkspace::PruneExplorerSelection(Panel& panel) {
     if (!state.selectionAnchorKey.empty() && valid.count(state.selectionAnchorKey) == 0) {
         state.selectionAnchorKey.clear();
     }
+    for (auto it = state.rangeBaseKeys.begin(); it != state.rangeBaseKeys.end();) {
+        if (valid.count(*it) == 0) {
+            it = state.rangeBaseKeys.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (state.rangeBaseKeys.empty()) {
+        state.rangeBaseValid = false;
+    }
 }
 
 void EditorWorkspace::SetExplorerSelectionPaths(
@@ -2118,6 +2141,8 @@ void EditorWorkspace::SetExplorerSelectionPaths(
     state.selectedKeys.clear();
     state.selectedKey.clear();
     state.selectionAnchorKey.clear();
+    state.rangeBaseKeys.clear();
+    state.rangeBaseValid = false;
     state.lastClickKey.clear();
     state.lastClickTime = -10000.0;
     for (const std::filesystem::path& path : paths) {
@@ -2157,6 +2182,14 @@ void EditorWorkspace::RenameExplorerSelectionPaths(const std::filesystem::path& 
                                     newPath)
                     .wstring();
         }
+        if (state.rangeBaseValid) {
+            std::set<std::wstring> updatedBase;
+            for (const std::wstring& key : state.rangeBaseKeys) {
+                updatedBase.insert(
+                    TranslatePathPrefix(std::filesystem::path(key), oldPath, newPath).wstring());
+            }
+            state.rangeBaseKeys = std::move(updatedBase);
+        }
     }
 }
 
@@ -2181,6 +2214,16 @@ void EditorWorkspace::EraseExplorerSelectionPaths(const std::filesystem::path& p
             PathIsInsideOrEqualIgnoringCase(std::filesystem::path(state.selectionAnchorKey),
                                             path)) {
             state.selectionAnchorKey.clear();
+        }
+        for (auto it = state.rangeBaseKeys.begin(); it != state.rangeBaseKeys.end();) {
+            if (PathIsInsideOrEqualIgnoringCase(std::filesystem::path(*it), path)) {
+                it = state.rangeBaseKeys.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (state.rangeBaseKeys.empty()) {
+            state.rangeBaseValid = false;
         }
         if (state.selectedKey.empty() && !state.selectedKeys.empty()) {
             state.selectedKey =
