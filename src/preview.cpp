@@ -2221,7 +2221,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             auto& interact = interactEditor.Workspace();
             const int interactPanel = interact.OpenPanel(PanelType::FileExplorer);
             UiInput settle;
-            settle.time = 42.0;
+            settle.time = 40.0;
             settle.mouseX = 640.0f;
             settle.mouseY = 400.0f;
             (void)interactEditor.Update(settle);
@@ -2286,6 +2286,44 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       findInteractRow("Banana.txt") >= 0 &&
                       findInteractRow("文档.txt") >= 0,
                   "interaction test rows exist");
+
+            check(clickInteractRow("apple-folder", 40.1, false, true) &&
+                      interact.ExplorerSelectedCount(interactPanel) == 1 &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("apple-folder")),
+                  "first Shift+click starts a range pair");
+            check(clickInteractRow("apricot-folder", 40.2, false, true) &&
+                      interact.ExplorerSelectedCount(interactPanel) == 2 &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("apple-folder")) &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("apricot-folder")),
+                  "second Shift+click completes the first range");
+            check(clickInteractRow("alpine.txt", 40.3, false, true) &&
+                      interact.ExplorerSelectedCount(interactPanel) == 3 &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("alpine.txt")) &&
+                      !interact.ExplorerRowSelected(interactPanel,
+                                                    findInteractRow("Alpha.txt")) &&
+                      !interact.ExplorerRowSelected(interactPanel,
+                                                    findInteractRow("Banana.txt")),
+                  "third Shift+click starts a second range and keeps the first");
+            check(clickInteractRow("文档.txt", 40.4, false, true) &&
+                      interact.ExplorerSelectedCount(interactPanel) == 5 &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("apple-folder")) &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("apricot-folder")) &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("alpine.txt")) &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("Banana.txt")) &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("文档.txt")) &&
+                      !interact.ExplorerRowSelected(interactPanel,
+                                                    findInteractRow("Alpha.txt")),
+                  "four Shift+clicks select two separate ranges");
+
             check(clickInteractRow("Banana.txt", 42.0, false, false),
                   "plain click selects the interaction row");
             check(clickInteractRow("apricot-folder", 42.1, false, true),

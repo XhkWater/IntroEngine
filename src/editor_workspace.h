@@ -184,6 +184,7 @@ private:
         std::wstring selectionAnchorKey;
         std::set<std::wstring> rangeBaseKeys;
         bool rangeBaseValid = false;
+        bool shiftAnchorPending = false;
         std::wstring lastClickKey;
         double lastClickTime = -10000.0;
         std::string typeAheadPrefix;

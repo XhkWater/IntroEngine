@@ -1560,21 +1560,38 @@ void EditorWorkspace::CompletePress(const UiInput& input) {
             const VisibleRow info = state.rows[row];
             if (press_.shift) {
                 int anchorRow = FindExplorerRow(*panel, state.selectionAnchorKey);
-                if (anchorRow < 0) {
-                    anchorRow = FindExplorerRow(*panel, state.selectedKey);
-                }
-                if (anchorRow < 0) {
-                    anchorRow = row;
-                }
-                SelectExplorerRange(*panel, anchorRow, row);
-                if (FindExplorerRow(*panel, state.selectionAnchorKey) < 0) {
-                    const int clampedAnchor =
-                        std::clamp(anchorRow, 1,
-                                   static_cast<int>(state.rows.size()) - 1);
-                    if (clampedAnchor >= 1 &&
-                        clampedAnchor < static_cast<int>(state.rows.size()) &&
-                        !state.rows[clampedAnchor].key.empty()) {
-                        state.selectionAnchorKey = state.rows[clampedAnchor].key;
+                if (state.shiftAnchorPending && anchorRow >= 0) {
+                    // The second Shift+click of a pair completes the range
+                    // started by the first one, keeping earlier groups.
+                    SelectExplorerRange(*panel, anchorRow, row);
+                    state.shiftAnchorPending = false;
+                    state.selectionAnchorKey.clear();
+                    state.rangeBaseKeys.clear();
+                    state.rangeBaseValid = false;
+                } else if (anchorRow >= 0) {
+                    // A plain or Ctrl click left an anchor: Shift+click
+                    // extends from it once, then the next Shift+click starts
+                    // a fresh range pair.
+                    SelectExplorerRange(*panel, anchorRow, row);
+                    state.shiftAnchorPending = false;
+                    state.selectionAnchorKey.clear();
+                    state.rangeBaseKeys.clear();
+                    state.rangeBaseValid = false;
+                } else {
+                    // First Shift+click of a pair: remember the anchor and
+                    // keep already completed groups selected.
+                    state.rangeBaseKeys = state.selectedKeys;
+                    state.rangeBaseValid = !state.rangeBaseKeys.empty();
+                    state.selectedKeys.clear();
+                    for (const std::wstring& key : state.rangeBaseKeys) {
+                        state.selectedKeys.insert(key);
+                    }
+                    const std::wstring key = state.rows[row].key;
+                    if (!key.empty()) {
+                        state.selectedKeys.insert(key);
+                        state.selectedKey = key;
+                        state.selectionAnchorKey = key;
+                        state.shiftAnchorPending = true;
                     }
                 }
                 state.lastClickKey.clear();
@@ -1955,6 +1972,7 @@ void EditorWorkspace::SelectSingleExplorerRow(Panel& panel, int row) {
     state.selectionAnchorKey = key;
     state.rangeBaseKeys.clear();
     state.rangeBaseValid = false;
+    state.shiftAnchorPending = false;
 }
 
 void EditorWorkspace::SelectExplorerRange(Panel& panel, int anchorRow, int row) {
@@ -2017,6 +2035,7 @@ void EditorWorkspace::ToggleExplorerRowSelection(Panel& panel, int row) {
     }
     state.rangeBaseKeys = state.selectedKeys;
     state.rangeBaseValid = !state.rangeBaseKeys.empty();
+    state.shiftAnchorPending = false;
 }
 
 void EditorWorkspace::HandleExplorerTypeAhead(Panel& panel, const UiInput& input) {
@@ -2082,6 +2101,7 @@ void EditorWorkspace::SelectAllExplorerRows(Panel& panel) {
     state.selectionAnchorKey.clear();
     state.rangeBaseKeys.clear();
     state.rangeBaseValid = false;
+    state.shiftAnchorPending = false;
     for (int i = 1; i < static_cast<int>(state.rows.size()); ++i) {
         const VisibleRow& row = state.rows[i];
         if (row.pendingCreate || row.key.empty()) {
@@ -2122,6 +2142,7 @@ void EditorWorkspace::PruneExplorerSelection(Panel& panel) {
     }
     if (!state.selectionAnchorKey.empty() && valid.count(state.selectionAnchorKey) == 0) {
         state.selectionAnchorKey.clear();
+        state.shiftAnchorPending = false;
     }
     for (auto it = state.rangeBaseKeys.begin(); it != state.rangeBaseKeys.end();) {
         if (valid.count(*it) == 0) {
@@ -2143,6 +2164,7 @@ void EditorWorkspace::SetExplorerSelectionPaths(
     state.selectionAnchorKey.clear();
     state.rangeBaseKeys.clear();
     state.rangeBaseValid = false;
+    state.shiftAnchorPending = false;
     state.lastClickKey.clear();
     state.lastClickTime = -10000.0;
     for (const std::filesystem::path& path : paths) {
@@ -2214,6 +2236,7 @@ void EditorWorkspace::EraseExplorerSelectionPaths(const std::filesystem::path& p
             PathIsInsideOrEqualIgnoringCase(std::filesystem::path(state.selectionAnchorKey),
                                             path)) {
             state.selectionAnchorKey.clear();
+            state.shiftAnchorPending = false;
         }
         for (auto it = state.rangeBaseKeys.begin(); it != state.rangeBaseKeys.end();) {
             if (PathIsInsideOrEqualIgnoringCase(std::filesystem::path(*it), path)) {
