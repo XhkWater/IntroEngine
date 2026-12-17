@@ -2441,6 +2441,24 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       interact.ExplorerRowSelected(interactPanel,
                                                    findInteractRow("Banana.txt")),
                   "an unmatched type-ahead prefix leaves the selection unchanged");
+
+            const Rect interactPanelRect = interact.PanelRect(interactPanel);
+            const float blankX = interactPanelRect.x + 120.0f;
+            const float blankY = interactPanelRect.bottom() - 8.0f;
+            UiInput blankDown;
+            blankDown.time = 50.0;
+            blankDown.mouseX = blankX;
+            blankDown.mouseY = blankY;
+            blankDown.mouseDown = true;
+            blankDown.mousePressed = true;
+            (void)interactEditor.Update(blankDown);
+            UiInput blankUp = blankDown;
+            blankUp.time = 50.05;
+            blankUp.mouseDown = false;
+            blankUp.mouseReleased = true;
+            (void)interactEditor.Update(blankUp);
+            check(interact.ExplorerSelectedCount(interactPanel) == 0,
+                  "clicking the empty explorer area clears every selection");
         }
     }
 

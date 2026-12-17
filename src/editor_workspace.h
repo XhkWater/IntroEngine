@@ -310,6 +310,7 @@ private:
     std::vector<const VisibleRow*> SelectedExplorerRows(const Panel& panel) const;
     std::vector<std::filesystem::path> SelectedExplorerPaths(const Panel& panel) const;
     void SelectSingleExplorerRow(Panel& panel, int row);
+    void ClearExplorerSelection(Panel& panel);
     void SelectExplorerRange(Panel& panel, int anchorRow, int row);
     void ToggleExplorerRowSelection(Panel& panel, int row);
     void SelectAllExplorerRows(Panel& panel);

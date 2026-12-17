@@ -1475,6 +1475,9 @@ void EditorWorkspace::ToggleExplorerRow(Panel& panel, int row) {
 void EditorWorkspace::HandleExplorerPress(Panel& panel, const UiInput& input) {
     const int row = ExplorerRowAt(panel, input.mouseX, input.mouseY);
     if (row < 0) {
+        if (ExplorerListRect(panel).contains(input.mouseX, input.mouseY)) {
+            ClearExplorerSelection(panel);
+        }
         return;
     }
     if (panel.explorer.rows[row].isDirectory) {
@@ -1973,6 +1976,18 @@ void EditorWorkspace::SelectSingleExplorerRow(Panel& panel, int row) {
     state.rangeBaseKeys.clear();
     state.rangeBaseValid = false;
     state.shiftAnchorPending = false;
+}
+
+void EditorWorkspace::ClearExplorerSelection(Panel& panel) {
+    ExplorerState& state = panel.explorer;
+    state.selectedKeys.clear();
+    state.selectedKey.clear();
+    state.selectionAnchorKey.clear();
+    state.rangeBaseKeys.clear();
+    state.rangeBaseValid = false;
+    state.shiftAnchorPending = false;
+    state.lastClickKey.clear();
+    state.lastClickTime = -10000.0;
 }
 
 void EditorWorkspace::SelectExplorerRange(Panel& panel, int anchorRow, int row) {
