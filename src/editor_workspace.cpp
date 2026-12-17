@@ -34,6 +34,8 @@ constexpr float kMinPanelWidth = 160.0f;
 constexpr float kMinPanelHeight = 110.0f;
 constexpr float kPanelDragThreshold = 5.0f;
 constexpr double kDoubleClickSeconds = 0.45;
+constexpr double kExplorerTypeAheadSeconds = 1.0;
+constexpr size_t kExplorerTypeAheadMaxCodepoints = 64;
 constexpr float kMenuOpenSeconds = 0.16f;
 constexpr float kMenuCloseSeconds = 0.13f;
 constexpr float kMenuHoverSeconds = 0.08f;
@@ -42,6 +44,21 @@ constexpr const wchar_t* kPendingEntryKey = L"\x0001inline-new-entry";
 
 bool ContainsKey(const UiInput& input, int key) {
     return std::find(input.keys.begin(), input.keys.end(), key) != input.keys.end();
+}
+
+bool StartsWithIgnoreCase(const std::string& name, const std::string& prefix) {
+    if (prefix.empty() || prefix.size() > name.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < prefix.size(); ++i) {
+        auto lower = [](char c) -> char {
+            return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+        };
+        if (lower(name[i]) != lower(prefix[i])) {
+            return false;
+        }
+    }
+    return true;
 }
 
 const char* PanelBaseLabel(PanelType type) {
@@ -1550,6 +1567,16 @@ void EditorWorkspace::CompletePress(const UiInput& input) {
                     anchorRow = row;
                 }
                 SelectExplorerRange(*panel, anchorRow, row);
+                if (FindExplorerRow(*panel, state.selectionAnchorKey) < 0) {
+                    const int clampedAnchor =
+                        std::clamp(anchorRow, 1,
+                                   static_cast<int>(state.rows.size()) - 1);
+                    if (clampedAnchor >= 1 &&
+                        clampedAnchor < static_cast<int>(state.rows.size()) &&
+                        !state.rows[clampedAnchor].key.empty()) {
+                        state.selectionAnchorKey = state.rows[clampedAnchor].key;
+                    }
+                }
                 state.lastClickKey.clear();
                 state.lastClickTime = -10000.0;
                 break;
@@ -1973,14 +2000,67 @@ void EditorWorkspace::ToggleExplorerRowSelection(Panel& panel, int row) {
                                     ? std::wstring{}
                                     : *state.selectedKeys.begin();
         }
-        if (state.selectionAnchorKey == key) {
-            state.selectionAnchorKey = state.selectedKey;
-        }
+        state.selectionAnchorKey = key;
     } else {
         state.selectedKeys.insert(key);
         state.selectedKey = key;
         state.selectionAnchorKey = key;
     }
+}
+
+void EditorWorkspace::HandleExplorerTypeAhead(Panel& panel, const UiInput& input) {
+    ExplorerState& state = panel.explorer;
+    if (!state.rootValid || input.ctrl || input.alt) {
+        return;
+    }
+
+    const double time = input.time;
+    if (state.typeAheadTime > time ||
+        time - state.typeAheadTime > kExplorerTypeAheadSeconds) {
+        state.typeAheadPrefix.clear();
+    }
+
+    if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        state.typeAheadPrefix.clear();
+        state.typeAheadTime = -10000.0;
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_BACKSPACE) && !state.typeAheadPrefix.empty()) {
+        const size_t previous = Utf8PrevIndex(state.typeAheadPrefix, state.typeAheadPrefix.size());
+        state.typeAheadPrefix.resize(previous);
+    }
+    for (uint32_t cp : input.chars) {
+        if (cp < 0x20 || cp == 0x7F) {
+            continue;
+        }
+        if (Utf8CodepointCount(state.typeAheadPrefix) >= kExplorerTypeAheadMaxCodepoints) {
+            break;
+        }
+        state.typeAheadPrefix += Utf8Encode(cp);
+    }
+    if (state.typeAheadPrefix.empty()) {
+        return;
+    }
+
+    state.typeAheadTime = time;
+    int matchRow = -1;
+    for (int i = 1; i < static_cast<int>(state.rows.size()); ++i) {
+        const VisibleRow& row = state.rows[i];
+        if (row.root || row.pendingCreate || row.key.empty()) {
+            continue;
+        }
+        if (StartsWithIgnoreCase(row.name, state.typeAheadPrefix)) {
+            matchRow = i;
+            break;
+        }
+    }
+    if (matchRow < 0) {
+        return;
+    }
+    SelectSingleExplorerRow(panel, matchRow);
+    state.lastClickKey.clear();
+    state.lastClickTime = -10000.0;
+    EnsureExplorerRowVisible(panel, state.selectedKey);
 }
 
 void EditorWorkspace::SelectAllExplorerRows(Panel& panel) {
@@ -3094,6 +3174,8 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         activeSplitter_.node == nullptr && input.ctrl && !input.alt) {
         Panel* panel = FindPanel(activePanelId_);
         if (panel && panel->type == PanelType::FileExplorer) {
+            panel->explorer.typeAheadPrefix.clear();
+            panel->explorer.typeAheadTime = -10000.0;
             if (ContainsKey(input, GLFW_KEY_A)) {
                 SelectAllExplorerRows(*panel);
             } else if (ContainsKey(input, GLFW_KEY_C) && !input.shift) {
@@ -3111,6 +3193,8 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         activeSplitter_.node == nullptr) {
         Panel* panel = FindPanel(activePanelId_);
         if (panel && panel->type == PanelType::FileExplorer) {
+            panel->explorer.typeAheadPrefix.clear();
+            panel->explorer.typeAheadTime = -10000.0;
             bool handled = false;
             if (ContainsKey(input, GLFW_KEY_F2)) {
                 const VisibleRow* selected = SelectedExplorerRow(*panel);
@@ -3135,8 +3219,26 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
 
+    const bool explorerTypeAheadInput =
+        !input.chars.empty() || ContainsKey(input, GLFW_KEY_BACKSPACE) ||
+        ContainsKey(input, GLFW_KEY_ESCAPE);
+    if (explorerTypeAheadInput && draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
+        activeSplitter_.node == nullptr && press_.kind == PressKind::None &&
+        !input.mousePressed && !input.mousePressedRight && !input.ctrl && !input.alt) {
+        Panel* panel = FindPanel(activePanelId_);
+        if (panel && panel->type == PanelType::FileExplorer) {
+            HandleExplorerTypeAhead(*panel, input);
+        }
+    }
+
     if (input.mousePressedRight) {
         CancelDragState();
+        for (auto& panel : panels_) {
+            if (panel->type == PanelType::FileExplorer) {
+                panel->explorer.typeAheadPrefix.clear();
+                panel->explorer.typeAheadTime = -10000.0;
+            }
+        }
         if (TryOpenContextMenu(mouseX_, mouseY_)) {
             ComputeLayout();
             LayoutActionMenu();
@@ -3149,6 +3251,12 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
 
     if (input.mousePressed) {
         CancelDragState();
+        for (auto& panel : panels_) {
+            if (panel->type == PanelType::FileExplorer) {
+                panel->explorer.typeAheadPrefix.clear();
+                panel->explorer.typeAheadTime = -10000.0;
+            }
+        }
         const int splitterIndex = FindSplitterAt(mouseX_, mouseY_);
         if (splitterIndex >= 0) {
             activeSplitter_ = splitters_[splitterIndex];

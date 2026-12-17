@@ -184,6 +184,8 @@ private:
         std::wstring selectionAnchorKey;
         std::wstring lastClickKey;
         double lastClickTime = -10000.0;
+        std::string typeAheadPrefix;
+        double typeAheadTime = -10000.0;
         float scroll = 0.0f;
         bool rowsDirty = true;
     };
@@ -309,6 +311,7 @@ private:
     void ToggleExplorerRowSelection(Panel& panel, int row);
     void SelectAllExplorerRows(Panel& panel);
     void PruneExplorerSelection(Panel& panel);
+    void HandleExplorerTypeAhead(Panel& panel, const UiInput& input);
     void SetExplorerSelectionPaths(Panel& panel,
                                    const std::vector<std::filesystem::path>& paths);
     void RenameExplorerSelectionPaths(const std::filesystem::path& oldPath,

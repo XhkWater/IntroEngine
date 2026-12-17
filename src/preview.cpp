@@ -2198,6 +2198,191 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       !std::filesystem::exists(selectProject / L"beta.txt", ec),
                   "dragging a multi-selection moves every selected file");
         }
+
+        {
+            const std::filesystem::path interactionProject =
+                workRoot / L"interaction-project";
+            std::filesystem::create_directories(interactionProject / L"apple-folder", ec);
+            std::filesystem::create_directories(interactionProject / L"apricot-folder", ec);
+            auto writeFile = [&](const std::filesystem::path& path, const char* text) {
+                std::ofstream out(path, std::ios::binary | std::ios::trunc);
+                out << text;
+            };
+            writeFile(interactionProject / L"Alpha.txt", "alpha\n");
+            writeFile(interactionProject / L"alpine.txt", "alpine\n");
+            writeFile(interactionProject / L"Banana.txt", "banana\n");
+            writeFile(interactionProject / L"文档.txt", "doc\n");
+
+            EditorPage interactEditor(fonts);
+            interactEditor.SetViewport(1280.0f, 800.0f, 1.0f);
+            interactEditor.SetTheme(MakeTheme(true));
+            interactEditor.SetProjectRoot(interactionProject);
+            interactEditor.CloseTransientForPreview();
+            auto& interact = interactEditor.Workspace();
+            const int interactPanel = interact.OpenPanel(PanelType::FileExplorer);
+            UiInput settle;
+            settle.time = 42.0;
+            settle.mouseX = 640.0f;
+            settle.mouseY = 400.0f;
+            (void)interactEditor.Update(settle);
+
+            auto findInteractRow = [&](const std::string& name) {
+                for (int i = 0; i < interact.ExplorerRowCount(interactPanel); ++i) {
+                    if (interact.ExplorerRowName(interactPanel, i) == name) {
+                        return i;
+                    }
+                }
+                return -1;
+            };
+            auto clickInteractRow = [&](const std::string& name, double time, bool ctrlMod,
+                                        bool shiftMod) {
+                const int row = findInteractRow(name);
+                if (row < 0) {
+                    return false;
+                }
+                const Rect rowRect = interact.ExplorerRowRect(interactPanel, row);
+                const float x = rowRect.x + 120.0f;
+                const float y = rowRect.center().y;
+                UiInput down;
+                down.time = time;
+                down.mouseX = x;
+                down.mouseY = y;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                down.ctrl = ctrlMod;
+                down.shift = shiftMod;
+                (void)interactEditor.Update(down);
+                UiInput up = down;
+                up.time = time + 0.05;
+                up.mouseDown = false;
+                up.mouseReleased = true;
+                (void)interactEditor.Update(up);
+                return true;
+            };
+            auto typeInteractText = [&](const std::string& text, double time) {
+                UiInput input;
+                input.time = time;
+                input.mouseX = 640.0f;
+                input.mouseY = 400.0f;
+                size_t index = 0;
+                while (index < text.size()) {
+                    input.chars.push_back(Utf8Decode(text, index));
+                }
+                (void)interactEditor.Update(input);
+            };
+            auto pressInteractBackspace = [&](double time) {
+                UiInput input;
+                input.time = time;
+                input.mouseX = 640.0f;
+                input.mouseY = 400.0f;
+                input.keys = {GLFW_KEY_BACKSPACE};
+                (void)interactEditor.Update(input);
+            };
+
+            check(findInteractRow("apple-folder") >= 0 &&
+                      findInteractRow("apricot-folder") >= 0 &&
+                      findInteractRow("Alpha.txt") >= 0 &&
+                      findInteractRow("alpine.txt") >= 0 &&
+                      findInteractRow("Banana.txt") >= 0 &&
+                      findInteractRow("文档.txt") >= 0,
+                  "interaction test rows exist");
+            check(clickInteractRow("Banana.txt", 42.0, false, false),
+                  "plain click selects the interaction row");
+            check(clickInteractRow("apricot-folder", 42.1, false, true),
+                  "shift-click a folder after selecting a file works");
+            check(interact.ExplorerSelectedCount(interactPanel) == 4 &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("apricot-folder")) &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("Alpha.txt")) &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("alpine.txt")) &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("Banana.txt")) &&
+                      !interact.ExplorerRowSelected(interactPanel,
+                                                    findInteractRow("apple-folder")) &&
+                      !interact.ExplorerRowSelected(interactPanel,
+                                                    findInteractRow("文档.txt")),
+                  "shift-click selects both files, the folder between them and every row between");
+
+            check(clickInteractRow("Alpha.txt", 42.2, true, false) &&
+                      interact.ExplorerSelectedCount(interactPanel) == 3 &&
+                      !interact.ExplorerRowSelected(interactPanel,
+                                                    findInteractRow("Alpha.txt")) &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("Banana.txt")),
+                  "Ctrl+click toggles a single selected row off");
+            check(clickInteractRow("apple-folder", 42.3, true, false) &&
+                      interact.ExplorerSelectedCount(interactPanel) == 4 &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("apple-folder")),
+                  "Ctrl+click adds one row at a time");
+            check(clickInteractRow("Alpha.txt", 42.4, false, false) &&
+                      interact.ExplorerSelectedCount(interactPanel) == 1,
+                  "plain click resets the interaction selection");
+            check(clickInteractRow("alpine.txt", 42.5, true, false) &&
+                      interact.ExplorerSelectedCount(interactPanel) == 2 &&
+                      clickInteractRow("Alpha.txt", 42.6, true, false) &&
+                      interact.ExplorerSelectedCount(interactPanel) == 1 &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("alpine.txt")) &&
+                      !interact.ExplorerRowSelected(interactPanel,
+                                                    findInteractRow("Alpha.txt")),
+                  "Ctrl+click independently selects and deselects one row");
+
+            typeInteractText("al", 43.0);
+            check(interact.ExplorerSelectedCount(interactPanel) == 1 &&
+                      interact.ExplorerRowSelected(interactPanel, findInteractRow("Alpha.txt")),
+                  "typing a name prefix selects the first matching item");
+            typeInteractText("p", 43.05);
+            check(interact.ExplorerSelectedCount(interactPanel) == 1 &&
+                      interact.ExplorerRowSelected(interactPanel, findInteractRow("Alpha.txt")),
+                  "multiple prefix matches keep the first matching item");
+            typeInteractText("i", 43.1);
+            check(interact.ExplorerSelectedCount(interactPanel) == 1 &&
+                      interact.ExplorerRowSelected(interactPanel, findInteractRow("alpine.txt")),
+                  "typing more characters narrows the type-ahead selection");
+            pressInteractBackspace(43.2);
+            check(interact.ExplorerSelectedCount(interactPanel) == 1 &&
+                      interact.ExplorerRowSelected(interactPanel, findInteractRow("Alpha.txt")),
+                  "Backspace removes the last type-ahead character");
+
+            typeInteractText("b", 44.6);
+            check(interact.ExplorerSelectedCount(interactPanel) == 1 &&
+                      interact.ExplorerRowSelected(interactPanel, findInteractRow("Banana.txt")),
+                  "type-ahead starts over after a pause");
+            typeInteractText("A", 46.0);
+            check(interact.ExplorerSelectedCount(interactPanel) == 1 &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("apple-folder")),
+                  "type-ahead matches case-insensitively and picks the first of several folders");
+            typeInteractText("L", 46.1);
+            check(interact.ExplorerSelectedCount(interactPanel) == 1 &&
+                      interact.ExplorerRowSelected(interactPanel, findInteractRow("Alpha.txt")),
+                  "uppercase typed characters keep extending the prefix");
+
+            typeInteractText("文档", 48.0);
+            check(interact.ExplorerSelectedCount(interactPanel) == 1 &&
+                      interact.ExplorerRowSelected(interactPanel, findInteractRow("文档.txt")),
+                  "type-ahead supports non-ASCII names");
+
+            check(clickInteractRow("Banana.txt", 48.5, false, false), "click before retyping");
+            typeInteractText("a", 48.6);
+            check(interact.ExplorerSelectedCount(interactPanel) == 1 &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("apple-folder")),
+                  "clicking clears the previous type-ahead buffer");
+            check(clickInteractRow("alpine.txt", 48.8, false, false) &&
+                      clickInteractRow("Banana.txt", 48.9, true, false),
+                  "two items can be selected before checking matched rows");
+            typeInteractText("zz", 49.0);
+            check(interact.ExplorerSelectedCount(interactPanel) == 2 &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("alpine.txt")) &&
+                      interact.ExplorerRowSelected(interactPanel,
+                                                   findInteractRow("Banana.txt")),
+                  "an unmatched type-ahead prefix leaves the selection unchanged");
+        }
     }
 
     if (fontOk) {
