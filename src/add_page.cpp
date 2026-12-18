@@ -3,13 +3,16 @@
 #include "draw.h"
 #include "font.h"
 #include "icons.h"
+#include "log.h"
 #include "platform.h"
 
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cwctype>
+#include <fstream>
 #include <utility>
 
 namespace intro {
@@ -22,9 +25,24 @@ constexpr float kTypeCardWidth = 148.0f;
 constexpr float kTypeCardHeight = 148.0f;
 constexpr float kFolderRowHeight = 28.0f;
 constexpr int kTypeCount = 2;
+constexpr int kActionCount = static_cast<int>(AddExplorerAction::Count);
+constexpr const wchar_t* kPendingEntryKey = L"\x0001add-inline-entry";
 
 bool ContainsKey(const UiInput& input, int key) {
     return std::find(input.keys.begin(), input.keys.end(), key) != input.keys.end();
+}
+
+std::string TrimSpaces(const std::string& text) {
+    size_t begin = 0;
+    size_t end = text.size();
+    auto isSpace = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    while (begin < end && isSpace(static_cast<unsigned char>(text[begin]))) {
+        ++begin;
+    }
+    while (end > begin && isSpace(static_cast<unsigned char>(text[end - 1]))) {
+        --end;
+    }
+    return text.substr(begin, end - begin);
 }
 
 std::filesystem::path NormalizeRoot(const std::filesystem::path& root) {
@@ -45,18 +63,169 @@ const char* DefaultNameForType(int index) {
     return index == 0 ? "新场景" : "新脚本";
 }
 
-bool IsSameOrDescendant(const std::filesystem::path& child,
-                        const std::filesystem::path& parent) {
-    const std::filesystem::path relative = child.lexically_normal().lexically_relative(
-        parent.lexically_normal());
-    if (relative.empty()) {
+const char* ExplorerActionLabel(AddExplorerAction action) {
+    switch (action) {
+    case AddExplorerAction::NewFile:
+        return "新建文件";
+    case AddExplorerAction::NewFolder:
+        return "新建文件夹";
+    case AddExplorerAction::Copy:
+        return "复制";
+    case AddExplorerAction::Cut:
+        return "剪切";
+    case AddExplorerAction::Paste:
+        return "粘贴";
+    case AddExplorerAction::Rename:
+        return "重命名";
+    case AddExplorerAction::Delete:
+        return "删除";
+    case AddExplorerAction::Refresh:
+        return "刷新";
+    case AddExplorerAction::Count:
+        break;
+    }
+    return "";
+}
+
+const char* ExplorerActionShortcut(AddExplorerAction action) {
+    switch (action) {
+    case AddExplorerAction::NewFile:
+        return "Ctrl+Alt+N";
+    case AddExplorerAction::NewFolder:
+        return "Ctrl+Alt+M";
+    case AddExplorerAction::Copy:
+        return "Ctrl+C";
+    case AddExplorerAction::Cut:
+        return "Ctrl+X";
+    case AddExplorerAction::Paste:
+        return "Ctrl+V";
+    case AddExplorerAction::Rename:
+        return "F2";
+    case AddExplorerAction::Delete:
+        return "Delete";
+    case AddExplorerAction::Refresh:
+        return "";
+    case AddExplorerAction::Count:
+        break;
+    }
+    return "";
+}
+
+bool ActionHasSeparatorAfter(int index) {
+    return index == static_cast<int>(AddExplorerAction::NewFolder) ||
+           index == static_cast<int>(AddExplorerAction::Paste) ||
+           index == static_cast<int>(AddExplorerAction::Delete);
+}
+
+bool ValidateEntryName(const std::string& name, std::string& error) {
+    if (name.empty()) {
+        error = "名称不能为空";
         return false;
     }
-    const std::wstring native = relative.native();
-    if (native == L".") {
+    if (name == "." || name == "..") {
+        error = "名称无效";
+        return false;
+    }
+    for (unsigned char c : name) {
+        if (c < 0x20 || c == 0x7F || c == '<' || c == '>' || c == ':' || c == '"' ||
+            c == '/' || c == '\\' || c == '|' || c == '?' || c == '*') {
+            error = "名称包含无效字符";
+            return false;
+        }
+    }
+    if (name.back() == ' ' || name.back() == '.') {
+        error = "名称不能以空格或点结尾";
+        return false;
+    }
+    const std::wstring wide = platform::Utf8ToWide(name);
+    if (wide.empty()) {
+        error = "名称无效";
+        return false;
+    }
+    if (wide.size() > 255) {
+        error = "名称过长";
+        return false;
+    }
+    const size_t dot = name.find('.');
+    const std::string base = ToLowerAscii(name.substr(0, dot));
+    static const char* kReservedNames[] = {"con",  "prn",  "aux",  "nul",  "com1", "com2",
+                                           "com3", "com4", "com5", "com6", "com7", "com8",
+                                           "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5",
+                                           "lpt6", "lpt7", "lpt8", "lpt9"};
+    for (const char* reserved : kReservedNames) {
+        if (base == reserved) {
+            error = "该名称为系统保留名称";
+            return false;
+        }
+    }
+    error.clear();
+    return true;
+}
+
+bool SamePathIgnoringCase(const std::filesystem::path& a, const std::filesystem::path& b) {
+    return _wcsicmp(a.wstring().c_str(), b.wstring().c_str()) == 0;
+}
+
+bool PathIsSame(const std::filesystem::path& a, const std::filesystem::path& b) {
+    return SamePathIgnoringCase(a.lexically_normal(), b.lexically_normal());
+}
+
+bool PathIsInsideOrEqualIgnoringCase(const std::filesystem::path& candidate,
+                                     const std::filesystem::path& directory) {
+    const std::wstring candidateKey = candidate.lexically_normal().wstring();
+    const std::wstring directoryKey = directory.lexically_normal().wstring();
+    if (PathIsSame(candidate, directory)) {
         return true;
     }
-    return native.rfind(L"..", 0) != 0;
+    std::wstring prefix = directoryKey;
+    prefix.push_back(std::filesystem::path::preferred_separator);
+    if (candidateKey.size() <= prefix.size()) {
+        return false;
+    }
+    return _wcsnicmp(candidateKey.c_str(), prefix.c_str(), prefix.size()) == 0;
+}
+
+std::filesystem::path TranslatePathPrefix(const std::filesystem::path& path,
+                                          const std::filesystem::path& oldPrefix,
+                                          const std::filesystem::path& newPrefix) {
+    if (PathIsSame(path, oldPrefix)) {
+        return newPrefix;
+    }
+    const std::wstring key = path.lexically_normal().wstring();
+    const std::wstring oldKey = oldPrefix.lexically_normal().wstring();
+    const std::wstring newKey = newPrefix.lexically_normal().wstring();
+    std::wstring prefix = oldKey;
+    prefix.push_back(std::filesystem::path::preferred_separator);
+    if (key.size() > prefix.size() && _wcsnicmp(key.c_str(), prefix.c_str(), prefix.size()) == 0) {
+        return std::filesystem::path(newKey + key.substr(oldKey.size()));
+    }
+    return path;
+}
+
+std::filesystem::path UniqueCopyTarget(const std::filesystem::path& source,
+                                       const std::filesystem::path& directory) {
+    std::error_code ec;
+    const std::filesystem::path direct = directory / source.filename();
+    if (!std::filesystem::exists(direct, ec)) {
+        return direct;
+    }
+    const bool isDirectory = std::filesystem::is_directory(source, ec);
+    const std::filesystem::path stem = source.stem();
+    const std::filesystem::path extension = source.extension();
+    for (int index = 2; index < 1000; ++index) {
+        std::filesystem::path name;
+        if (isDirectory) {
+            name = source.filename().wstring() + L" (" + std::to_wstring(index) + L")";
+        } else {
+            name = stem.wstring() + L" (" + std::to_wstring(index) + L")" +
+                   extension.wstring();
+        }
+        const std::filesystem::path candidate = directory / name;
+        if (!std::filesystem::exists(candidate, ec)) {
+            return candidate;
+        }
+    }
+    return {};
 }
 
 } // namespace
@@ -113,6 +282,13 @@ void AddPage::SetProjectRoot(const std::filesystem::path& root) {
     lastClickKey_.clear();
     lastClickTime_ = -10000.0;
     press_ = PressState{};
+    inlineEdit_ = InlineEditState{};
+    menu_ = MenuState{};
+    clipboardPaths_.clear();
+    clipboardCut_ = false;
+    pathFocused_ = false;
+    pathError_.clear();
+    pathScrollX_ = 0.0f;
     nameScrollX_ = 0.0f;
 
     std::error_code ec;
@@ -127,11 +303,12 @@ void AddPage::SetProjectRoot(const std::filesystem::path& root) {
         EnsureDirectoryLoaded(root_);
     }
     RebuildRows();
+    pathEdit_.text = RelativeDisplayPath();
+    pathEdit_.SetCaret(pathEdit_.text.size());
 }
 
 void AddPage::ComputeLayout() {
     Layout layout;
-    const float padding = S(24.0f);
     const float sidebarWidth =
         std::min(S(204.0f), std::max(S(172.0f), width_ * 0.24f));
     layout.sidebar = {0.0f, 0.0f, sidebarWidth, height_};
@@ -141,7 +318,8 @@ void AddPage::ComputeLayout() {
     const float cardHeight = S(kTypeCardHeight);
     const float cardX = (sidebarWidth - cardWidth) * 0.5f;
     for (int i = 0; i < kTypeCount; ++i) {
-        layout.typeCards[i] = {cardX, S(58.0f) + static_cast<float>(i) * (cardHeight + S(16.0f)),
+        layout.typeCards[i] = {cardX,
+                               S(58.0f) + static_cast<float>(i) * (cardHeight + S(16.0f)),
                                cardWidth, cardHeight};
     }
 
@@ -221,11 +399,51 @@ void AddPage::AppendRows(const std::filesystem::path& directory, int depth) {
     for (const FolderEntry& entry : entries) {
         const std::wstring key = entry.path.wstring();
         const bool expanded = expanded_.count(key) > 0;
-        rows_.push_back({key, entry.name, expanded, depth, false});
+        rows_.push_back({key, entry.name, true, expanded, depth, false, false});
         if (expanded) {
             AppendRows(entry.path, depth + 1);
         }
     }
+}
+
+void AddPage::AppendPendingInlineRow() {
+    if (inlineEdit_.kind != InlineEditKind::NewFile &&
+        inlineEdit_.kind != InlineEditKind::NewFolder) {
+        return;
+    }
+    if (!rootValid_ || inlineEdit_.targetPath.empty()) {
+        return;
+    }
+    const std::filesystem::path& directory = inlineEdit_.targetPath;
+    int depth = 1;
+    size_t insertAt = rows_.size();
+    if (!PathIsSame(directory, root_)) {
+        const std::wstring key = directory.wstring();
+        int directoryRow = -1;
+        for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
+            if (!rows_[i].pendingCreate && rows_[i].key == key) {
+                directoryRow = i;
+                break;
+            }
+        }
+        if (directoryRow >= 0) {
+            depth = rows_[directoryRow].depth + 1;
+            insertAt = static_cast<size_t>(directoryRow + 1);
+            while (insertAt < rows_.size() &&
+                   rows_[insertAt].depth > rows_[directoryRow].depth) {
+                ++insertAt;
+            }
+        }
+    }
+    FolderRow pending;
+    pending.key = kPendingEntryKey;
+    pending.name.clear();
+    pending.isDirectory = inlineEdit_.kind == InlineEditKind::NewFolder;
+    pending.expanded = false;
+    pending.depth = depth;
+    pending.root = false;
+    pending.pendingCreate = true;
+    rows_.insert(rows_.begin() + static_cast<std::ptrdiff_t>(insertAt), std::move(pending));
 }
 
 void AddPage::RebuildRows() {
@@ -235,14 +453,18 @@ void AddPage::RebuildRows() {
         return;
     }
     const bool rootExpanded = expanded_.count(root_.wstring()) > 0;
-    rows_.push_back({root_.wstring(), rootName_, rootExpanded, 0, true});
+    rows_.push_back({root_.wstring(), rootName_, true, rootExpanded, 0, true, false});
     if (rootExpanded) {
         AppendRows(root_, 1);
     }
+    AppendPendingInlineRow();
     ClampScroll();
 }
 
 std::filesystem::path AddPage::RowPath(const FolderRow& row) const {
+    if (row.pendingCreate || row.key == kPendingEntryKey) {
+        return {};
+    }
     return row.root ? root_ : std::filesystem::path(row.key);
 }
 
@@ -278,6 +500,51 @@ Rect AddPage::FolderRowChevronRect(int index) const {
     return {x, row.y + (row.h - size) * 0.5f, size, size};
 }
 
+int AddPage::InlineEditRowIndex() const {
+    if (inlineEdit_.kind == InlineEditKind::None) {
+        return -1;
+    }
+    if (inlineEdit_.kind == InlineEditKind::NewFile ||
+        inlineEdit_.kind == InlineEditKind::NewFolder) {
+        for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
+            if (rows_[i].pendingCreate) {
+                return i;
+            }
+        }
+        return -1;
+    }
+    const std::wstring key = inlineEdit_.targetPath.wstring();
+    for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
+        if (!rows_[i].pendingCreate && rows_[i].key == key) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+Rect AddPage::InlineEditFieldRect(int rowIndex) const {
+    if (rowIndex < 0 || rowIndex >= static_cast<int>(rows_.size())) {
+        return {};
+    }
+    const FolderRow& row = rows_[rowIndex];
+    const Rect rowRect = FolderRowRect(rowIndex);
+    const float indent =
+        rowRect.x + S(6.0f) + static_cast<float>(row.depth) * S(16.0f);
+    const float textX = indent + S(20.0f) + S(16.0f) + S(7.0f);
+    const float fieldX = textX - S(4.0f);
+    const float fieldRight = rowRect.right() - S(6.0f);
+    return {fieldX, rowRect.y + S(2.0f), std::max(0.0f, fieldRight - fieldX),
+            std::max(0.0f, rowRect.h - S(4.0f))};
+}
+
+Rect AddPage::InlineEditRect() const {
+    const int row = InlineEditRowIndex();
+    if (row < 0) {
+        return {};
+    }
+    return InlineEditFieldRect(row);
+}
+
 int AddPage::RowAt(float x, float y) const {
     if (!layout_.explorer.contains(x, y)) {
         return -1;
@@ -298,10 +565,10 @@ std::string AddPage::FolderRowName(int index) const {
 }
 
 bool AddPage::FolderRowSelected(int index) const {
-    if (index < 0 || index >= static_cast<int>(rows_.size())) {
+    if (index < 0 || index >= static_cast<int>(rows_.size()) || rows_[index].pendingCreate) {
         return false;
     }
-    return RowPath(rows_[index]).lexically_normal() == selectedPath_.lexically_normal();
+    return PathIsSame(RowPath(rows_[index]), selectedPath_);
 }
 
 bool AddPage::FolderRowExpanded(int index) const {
@@ -312,23 +579,65 @@ bool AddPage::FolderRowExpanded(int index) const {
 }
 
 void AddPage::SelectRow(int index) {
-    if (index < 0 || index >= static_cast<int>(rows_.size())) {
+    if (index < 0 || index >= static_cast<int>(rows_.size()) || rows_[index].pendingCreate) {
         return;
     }
     selectedPath_ = RowPath(rows_[index]);
+    if (!pathFocused_) {
+        pathEdit_.text = RelativeDisplayPath();
+        pathEdit_.SetCaret(pathEdit_.text.size());
+        UpdatePathScroll();
+        pathError_.clear();
+    }
+}
+
+void AddPage::SelectFolderPath(const std::filesystem::path& path) {
+    if (!rootValid_) {
+        return;
+    }
+    std::filesystem::path normalized = path.lexically_normal();
+    if (!PathIsInsideOrEqualIgnoringCase(normalized, root_)) {
+        normalized = root_;
+    }
+    std::error_code ec;
+    if (!std::filesystem::is_directory(normalized, ec)) {
+        normalized = root_;
+    }
+    selectedPath_ = normalized;
+    expanded_.insert(root_.wstring());
+    if (!PathIsSame(normalized, root_)) {
+        const std::filesystem::path relative = normalized.lexically_relative(root_);
+        std::filesystem::path current = root_;
+        for (const std::filesystem::path& part : relative) {
+            current /= part;
+            if (std::filesystem::is_directory(current, ec)) {
+                EnsureDirectoryLoaded(current);
+                expanded_.insert(current.wstring());
+            }
+        }
+    }
+    EnsureDirectoryLoaded(normalized);
+    RebuildRows();
+    pathEdit_.text = RelativeDisplayPath();
+    pathEdit_.SetCaret(pathEdit_.text.size());
+    UpdatePathScroll();
+    pathError_.clear();
+    const int row = FindRow(selectedPath_.wstring());
+    if (row >= 0) {
+        EnsureRowVisible(row);
+    }
 }
 
 void AddPage::ToggleRow(int index) {
-    if (index < 0 || index >= static_cast<int>(rows_.size())) {
+    if (index < 0 || index >= static_cast<int>(rows_.size()) || rows_[index].pendingCreate) {
         return;
     }
     const std::filesystem::path path = RowPath(rows_[index]);
     const std::wstring key = rows_[index].key;
     if (expanded_.count(key) > 0) {
         expanded_.erase(key);
-        if (IsSameOrDescendant(selectedPath_, path) &&
-            selectedPath_.lexically_normal() != path.lexically_normal()) {
-            // Keep the selection visible when its ancestor folder is collapsed.
+        if (PathIsInsideOrEqualIgnoringCase(selectedPath_, path) &&
+            !PathIsSame(selectedPath_, path)) {
             selectedPath_ = path;
         }
     } else {
@@ -338,6 +647,15 @@ void AddPage::ToggleRow(int index) {
     lastClickKey_.clear();
     lastClickTime_ = -10000.0;
     RebuildRows();
+    if (!pathFocused_) {
+        pathEdit_.text = RelativeDisplayPath();
+        pathEdit_.SetCaret(pathEdit_.text.size());
+        UpdatePathScroll();
+    }
+    const int selectedRow = FindRow(selectedPath_.wstring());
+    if (selectedRow >= 0) {
+        EnsureRowVisible(selectedRow);
+    }
 }
 
 void AddPage::SelectType(int index) {
@@ -358,7 +676,7 @@ std::string AddPage::RelativeDisplayPath() const {
     if (!rootValid_) {
         return {};
     }
-    if (selectedPath_.lexically_normal() == root_.lexically_normal()) {
+    if (PathIsSame(selectedPath_, root_)) {
         return rootName_;
     }
     const std::filesystem::path relative = selectedPath_.lexically_relative(root_);
@@ -376,19 +694,106 @@ std::string AddPage::RelativeDisplayPath() const {
     return out;
 }
 
-size_t AddPage::CaretFromMouse(float mouseX) const {
-    const int px = Px(14.0f);
+bool AddPage::TryResolveTypedPath(const std::string& text,
+                                  std::filesystem::path& out) const {
+    if (!rootValid_) {
+        return false;
+    }
+    std::string raw = TrimSpaces(text);
+    if (raw.empty() || raw == ".") {
+        out = root_;
+        return true;
+    }
+    for (char& c : raw) {
+        if (c == '\\') {
+            c = '/';
+        }
+    }
+    std::vector<std::string> parts;
+    size_t start = 0;
+    while (start <= raw.size()) {
+        const size_t slash = raw.find('/', start);
+        std::string part =
+            raw.substr(start, slash == std::string::npos ? std::string::npos : slash - start);
+        part = TrimSpaces(part);
+        if (!part.empty()) {
+            parts.push_back(std::move(part));
+        }
+        if (slash == std::string::npos) {
+            break;
+        }
+        start = slash + 1;
+    }
+    if (parts.empty()) {
+        out = root_;
+        return true;
+    }
+
+    const std::string& first = parts.front();
+    const bool driveAbsolute =
+        first.size() >= 2 && first[1] == ':' &&
+        std::isalpha(static_cast<unsigned char>(first[0]));
+    const bool absolute = driveAbsolute || raw[0] == '/';
+    std::filesystem::path candidate;
+    if (absolute) {
+        candidate = platform::PathFromUtf8(raw);
+    } else {
+        size_t index = 0;
+        if (ToLowerAscii(parts[0]) == ToLowerAscii(rootName_)) {
+            index = 1;
+        }
+        candidate = root_;
+        for (; index < parts.size(); ++index) {
+            candidate /= platform::PathFromUtf8(parts[index]);
+        }
+    }
+    candidate = candidate.lexically_normal();
+    if (!PathIsInsideOrEqualIgnoringCase(candidate, root_)) {
+        return false;
+    }
+    std::error_code ec;
+    if (!std::filesystem::is_directory(candidate, ec)) {
+        return false;
+    }
+    out = candidate;
+    return true;
+}
+
+void AddPage::CommitPathEdit(bool keepOnError) {
+    std::filesystem::path resolved;
+    if (!TryResolveTypedPath(pathEdit_.text, resolved)) {
+        pathError_ = "路径不存在或不在项目内";
+        if (!keepOnError) {
+            CancelPathEdit();
+        }
+        return;
+    }
+    pathFocused_ = false;
+    pathError_.clear();
+    SelectFolderPath(resolved);
+}
+
+void AddPage::CancelPathEdit() {
+    pathFocused_ = false;
+    pathError_.clear();
+    pathScrollX_ = 0.0f;
+    pathEdit_.text = RelativeDisplayPath();
+    pathEdit_.SetCaret(pathEdit_.text.size());
+}
+
+size_t AddPage::CaretFromMouse(float mouseX, const TextEditState& state, const Rect& field,
+                               float scrollX, int pixelSize) const {
     const float padX = S(10.0f);
-    const float local = mouseX - (layout_.nameField.x + padX) + nameScrollX_;
+    const float local = mouseX - (field.x + padX) + scrollX;
     if (local <= 0.0f) {
         return 0;
     }
     size_t index = 0;
     size_t best = 0;
     float bestDistance = local;
-    while (index < name_.text.size()) {
-        const size_t next = Utf8NextIndex(name_.text, index);
-        const float width = fonts_.MeasurePrefix(name_.text, next, kFaceRegular, px);
+    while (index < state.text.size()) {
+        const size_t next = Utf8NextIndex(state.text, index);
+        const float width = fonts_.MeasurePrefix(state.text, next, kFaceRegular, pixelSize);
         const float distance = std::fabs(local - width);
         if (distance < bestDistance) {
             bestDistance = distance;
@@ -397,6 +802,20 @@ size_t AddPage::CaretFromMouse(float mouseX) const {
         index = next;
     }
     return best;
+}
+
+void AddPage::UpdatePathScroll() {
+    const int px = Px(13.0f);
+    const float padX = S(10.0f);
+    const float available = std::max(0.0f, layout_.pathBar.w - padX * 2.0f);
+    const float caretX = fonts_.MeasurePrefix(pathEdit_.text, pathEdit_.caret, kFaceRegular, px);
+    if (caretX - pathScrollX_ > available) {
+        pathScrollX_ = caretX - available;
+    } else if (caretX - pathScrollX_ < 0.0f) {
+        pathScrollX_ = caretX;
+    }
+    const float total = fonts_.Measure(pathEdit_.text, kFaceRegular, px);
+    pathScrollX_ = std::clamp(pathScrollX_, 0.0f, std::max(0.0f, total - available));
 }
 
 void AddPage::UpdateNameScroll() {
@@ -423,14 +842,576 @@ float AddPage::MaxScroll() const {
 
 void AddPage::ClampScroll() { scroll_ = std::clamp(scroll_, 0.0f, MaxScroll()); }
 
+void AddPage::EnsureRowVisible(int rowIndex) {
+    if (rowIndex < 0) {
+        return;
+    }
+    const float pad = S(6.0f);
+    const float rowHeight = S(kFolderRowHeight);
+    const float visible = std::max(0.0f, layout_.explorer.h - pad * 2.0f);
+    const float top = rowHeight * static_cast<float>(rowIndex);
+    const float bottom = top + rowHeight;
+    if (top < scroll_) {
+        scroll_ = top;
+    } else if (bottom > scroll_ + visible) {
+        scroll_ = bottom - visible;
+    }
+    ClampScroll();
+}
+
+void AddPage::RefreshTree(const std::filesystem::path& keepSelected, bool preserveExpanded) {
+    cache_.clear();
+    if (!preserveExpanded) {
+        expanded_.clear();
+    }
+    std::error_code ec;
+    rootValid_ = !root_.empty() && std::filesystem::is_directory(root_, ec);
+    std::filesystem::path target = keepSelected;
+    if (!rootValid_) {
+        selectedPath_.clear();
+        rows_.clear();
+        scroll_ = 0.0f;
+        pathEdit_.text.clear();
+        return;
+    }
+    rootName_ = platform::PathToUtf8(root_.filename());
+    if (rootName_.empty()) {
+        rootName_ = platform::PathToUtf8(root_);
+    }
+    expanded_.insert(root_.wstring());
+    EnsureDirectoryLoaded(root_);
+    if (target.empty() || !PathIsInsideOrEqualIgnoringCase(target, root_) ||
+        !std::filesystem::is_directory(target, ec)) {
+        target = root_;
+    }
+    SelectFolderPath(target);
+}
+
+void AddPage::ClearInlineEdit() { inlineEdit_ = InlineEditState{}; }
+
+void AddPage::CancelInlineEdit() {
+    const bool hadPending = inlineEdit_.kind == InlineEditKind::NewFile ||
+                            inlineEdit_.kind == InlineEditKind::NewFolder;
+    ClearInlineEdit();
+    if (hadPending) {
+        RebuildRows();
+    } else {
+        RebuildRows();
+    }
+    const int row = FindRow(selectedPath_.wstring());
+    if (row >= 0) {
+        EnsureRowVisible(row);
+    }
+}
+
+bool AddPage::StartInlineNew(InlineEditKind kind) {
+    if (!rootValid_) {
+        return false;
+    }
+    const std::filesystem::path target =
+        selectedPath_.empty() ? root_ : selectedPath_.lexically_normal();
+    std::error_code ec;
+    if (!std::filesystem::is_directory(target, ec)) {
+        return false;
+    }
+    ClearInlineEdit();
+    inlineEdit_.kind = kind;
+    inlineEdit_.targetPath = target;
+    inlineEdit_.text.clear();
+    inlineEdit_.SetCaret(0);
+    inlineEdit_.blinkStart = time_;
+    inlineEdit_.mouseSelecting = false;
+    expanded_.insert(target.wstring());
+    EnsureDirectoryLoaded(target);
+    RebuildRows();
+    const int row = InlineEditRowIndex();
+    if (row < 0) {
+        ClearInlineEdit();
+        RebuildRows();
+        return false;
+    }
+    EnsureRowVisible(row);
+    lastClickKey_.clear();
+    lastClickTime_ = -10000.0;
+    return true;
+}
+
+bool AddPage::StartInlineRename() {
+    if (!rootValid_ || selectedPath_.empty() || PathIsSame(selectedPath_, root_)) {
+        return false;
+    }
+    const std::wstring key = selectedPath_.lexically_normal().wstring();
+    const int row = FindRow(key);
+    if (row < 0 || rows_[row].pendingCreate) {
+        return false;
+    }
+    ClearInlineEdit();
+    inlineEdit_.kind = InlineEditKind::Rename;
+    inlineEdit_.targetPath = selectedPath_.lexically_normal();
+    inlineEdit_.text = rows_[row].name;
+    inlineEdit_.SelectAll();
+    inlineEdit_.blinkStart = time_;
+    inlineEdit_.mouseSelecting = false;
+    EnsureRowVisible(row);
+    return true;
+}
+
+void AddPage::UpdateInlineEditInput(const UiInput& input) {
+    if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        CancelInlineEdit();
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ENTER) || ContainsKey(input, GLFW_KEY_KP_ENTER)) {
+        ConfirmInlineEdit(false);
+        return;
+    }
+    const int row = InlineEditRowIndex();
+    if (row >= 0) {
+        const Rect field = InlineEditFieldRect(row);
+        if (input.mousePressed) {
+            if (field.contains(input.mouseX, input.mouseY)) {
+                inlineEdit_.mouseSelecting = true;
+                inlineEdit_.SetCaret(CaretFromMouse(input.mouseX, inlineEdit_, field, 0.0f,
+                                                    Px(14.0f)));
+                inlineEdit_.blinkStart = time_;
+            } else {
+                if (inlineEdit_.text.empty()) {
+                    CancelInlineEdit();
+                } else {
+                    ConfirmInlineEdit(true);
+                }
+                return;
+            }
+        }
+        if (input.mouseReleased) {
+            inlineEdit_.mouseSelecting = false;
+        }
+    }
+    const TextEditLimits limits{0, 120, false};
+    bool edited = TextEditHandleKeys(inlineEdit_, input, limits);
+    edited = TextEditHandleChars(inlineEdit_, input, limits) || edited;
+    if (edited) {
+        inlineEdit_.error.clear();
+        inlineEdit_.blinkStart = time_;
+    }
+}
+
+void AddPage::ConfirmInlineEdit(bool blur) {
+    if (inlineEdit_.kind == InlineEditKind::None) {
+        return;
+    }
+    auto fail = [&](const std::string& message) {
+        if (blur) {
+            CancelInlineEdit();
+        } else {
+            inlineEdit_.error = message;
+        }
+    };
+
+    const InlineEditKind kind = inlineEdit_.kind;
+    std::string error;
+    if (!ValidateEntryName(inlineEdit_.text, error)) {
+        fail(error);
+        return;
+    }
+    std::error_code ec;
+    if (kind == InlineEditKind::NewFile || kind == InlineEditKind::NewFolder) {
+        const std::filesystem::path directory = inlineEdit_.targetPath;
+        const std::filesystem::path target =
+            directory / platform::PathFromUtf8(inlineEdit_.text);
+        if (!std::filesystem::is_directory(directory, ec)) {
+            fail("目标文件夹已不存在");
+            return;
+        }
+        if (std::filesystem::exists(target, ec)) {
+            fail("同名文件或文件夹已存在");
+            return;
+        }
+        if (kind == InlineEditKind::NewFolder) {
+            if (!std::filesystem::create_directory(target, ec) || ec) {
+                LogWarn("Failed to create folder '%s': %s",
+                        platform::PathToUtf8(target).c_str(), ec.message().c_str());
+                fail("创建文件夹失败（请检查权限）");
+                return;
+            }
+            ClearInlineEdit();
+            selectedPath_ = target.lexically_normal();
+            cache_.clear();
+            expanded_.insert(selectedPath_.wstring());
+            expanded_.insert(directory.wstring());
+            SelectFolderPath(selectedPath_);
+            return;
+        }
+        {
+            std::ofstream out(target, std::ios::binary | std::ios::trunc);
+            if (!out) {
+                LogWarn("Failed to create file '%s'", platform::PathToUtf8(target).c_str());
+                fail("创建文件失败（请检查权限）");
+                return;
+            }
+        }
+        ClearInlineEdit();
+        expanded_.insert(directory.wstring());
+        RefreshTree(directory, true);
+        return;
+    }
+    if (kind == InlineEditKind::Rename) {
+        const std::filesystem::path oldPath = inlineEdit_.targetPath;
+        const std::filesystem::path target =
+            oldPath.parent_path() / platform::PathFromUtf8(inlineEdit_.text);
+        if (PathIsSame(oldPath, target)) {
+            ClearInlineEdit();
+            const int row = FindRow(selectedPath_.wstring());
+            if (row >= 0) {
+                EnsureRowVisible(row);
+            }
+            return;
+        }
+        if (!std::filesystem::exists(oldPath, ec)) {
+            fail("原文件夹已不存在");
+            return;
+        }
+        if (std::filesystem::exists(target, ec)) {
+            fail("同名文件或文件夹已存在");
+            return;
+        }
+        std::filesystem::rename(oldPath, target, ec);
+        if (ec) {
+            LogWarn("Failed to rename '%s' to '%s': %s",
+                    platform::PathToUtf8(oldPath).c_str(),
+                    platform::PathToUtf8(target).c_str(), ec.message().c_str());
+            fail("重命名失败（请检查权限或名称冲突）");
+            return;
+        }
+        const std::filesystem::path newSelected =
+            TranslatePathPrefix(selectedPath_, oldPath, target.lexically_normal());
+        ClearInlineEdit();
+        RefreshTree(newSelected, true);
+        return;
+    }
+}
+
+bool AddPage::CanPastePathInto(const std::filesystem::path& source,
+                               const std::filesystem::path& targetDirectory) const {
+    if (source.empty() || targetDirectory.empty()) {
+        return false;
+    }
+    std::error_code ec;
+    if (!std::filesystem::exists(source, ec) ||
+        !std::filesystem::is_directory(targetDirectory, ec)) {
+        return false;
+    }
+    std::error_code typeEc;
+    if (std::filesystem::is_directory(source, typeEc) &&
+        PathIsInsideOrEqualIgnoringCase(targetDirectory, source)) {
+        return false;
+    }
+    if (clipboardCut_ && PathIsSame(targetDirectory, source.parent_path())) {
+        return false;
+    }
+    return true;
+}
+
+bool AddPage::CanExecuteContextAction(AddExplorerAction action) const {
+    const bool canEdit = rootValid_ && !selectedPath_.empty() &&
+                         !PathIsSame(selectedPath_, root_);
+    switch (action) {
+    case AddExplorerAction::NewFile:
+    case AddExplorerAction::NewFolder:
+        return rootValid_;
+    case AddExplorerAction::Copy:
+    case AddExplorerAction::Cut:
+    case AddExplorerAction::Rename:
+    case AddExplorerAction::Delete:
+        return canEdit;
+    case AddExplorerAction::Paste:
+        if (clipboardPaths_.empty() || !rootValid_ || selectedPath_.empty()) {
+            return false;
+        }
+        for (const std::filesystem::path& source : clipboardPaths_) {
+            if (CanPastePathInto(source, selectedPath_)) {
+                return true;
+            }
+        }
+        return false;
+    case AddExplorerAction::Refresh:
+        return true;
+    case AddExplorerAction::Count:
+        break;
+    }
+    return false;
+}
+
+void AddPage::OpenContextMenu(float x, float y) {
+    if (!rootValid_) {
+        return;
+    }
+    const int row = RowAt(x, y);
+    if (row >= 0 && !rows_[row].pendingCreate) {
+        selectedPath_ = RowPath(rows_[row]);
+        if (!pathFocused_) {
+            pathEdit_.text = RelativeDisplayPath();
+            pathEdit_.SetCaret(pathEdit_.text.size());
+            UpdatePathScroll();
+            pathError_.clear();
+        }
+    }
+    menu_ = MenuState{};
+    menu_.open = true;
+    menu_.anchorX = x;
+    menu_.anchorY = y;
+    LayoutContextMenu();
+    nameFocused_ = false;
+    press_ = PressState{};
+}
+
+void AddPage::DismissContextMenu() {
+    menu_ = MenuState{};
+    press_ = PressState{};
+}
+
+void AddPage::LayoutContextMenu() {
+    if (!menu_.open) {
+        return;
+    }
+    const float itemHeight = S(32.0f);
+    const float padding = S(6.0f);
+    const float separator = S(9.0f);
+    const float menuWidth = std::min(S(216.0f), std::max(S(150.0f), width_ - S(12.0f)));
+    float menuHeight = padding * 2.0f + itemHeight * static_cast<float>(kActionCount);
+    for (int i = 0; i < kActionCount; ++i) {
+        if (ActionHasSeparatorAfter(i)) {
+            menuHeight += separator;
+        }
+    }
+    float x = menu_.anchorX + S(2.0f);
+    if (x + menuWidth > width_ - S(6.0f)) {
+        x = menu_.anchorX - menuWidth - S(2.0f);
+    }
+    float y = menu_.anchorY + S(2.0f);
+    if (y + menuHeight > height_ - S(6.0f)) {
+        y = menu_.anchorY - menuHeight - S(2.0f);
+    }
+    x = std::clamp(x, S(6.0f), std::max(S(6.0f), width_ - menuWidth - S(6.0f)));
+    y = std::clamp(y, S(6.0f), std::max(S(6.0f), height_ - menuHeight - S(6.0f)));
+    menu_.rect = {x, y, menuWidth, menuHeight};
+    float itemY = y + padding;
+    for (int i = 0; i < kActionCount; ++i) {
+        menu_.items[i] = {x + padding, itemY, menuWidth - padding * 2.0f, itemHeight};
+        menu_.enabled[i] = CanExecuteContextAction(static_cast<AddExplorerAction>(i));
+        itemY += itemHeight;
+        if (ActionHasSeparatorAfter(i)) {
+            itemY += separator;
+        }
+    }
+}
+
+void AddPage::UpdateContextMenuInput(const UiInput& input) {
+    LayoutContextMenu();
+    if (ContainsKey(input, GLFW_KEY_ESCAPE) || input.mousePressedRight) {
+        DismissContextMenu();
+        return;
+    }
+    if (input.mousePressed) {
+        menu_.pressedItem = -1;
+        menu_.dismissPressed = !menu_.rect.contains(input.mouseX, input.mouseY);
+        for (int i = 0; i < kActionCount; ++i) {
+            if (menu_.items[i].contains(input.mouseX, input.mouseY)) {
+                menu_.pressedItem = i;
+                break;
+            }
+        }
+    }
+    if (input.mouseReleased) {
+        const int pressedItem = menu_.pressedItem;
+        const bool dismissPressed = menu_.dismissPressed;
+        menu_.pressedItem = -1;
+        menu_.dismissPressed = false;
+        if (pressedItem >= 0 && pressedItem < kActionCount &&
+            menu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
+            menu_.enabled[pressedItem]) {
+            const AddExplorerAction action = static_cast<AddExplorerAction>(pressedItem);
+            DismissContextMenu();
+            ExecuteContextAction(action);
+            return;
+        }
+        if (dismissPressed && !menu_.rect.contains(input.mouseX, input.mouseY)) {
+            DismissContextMenu();
+        }
+    }
+}
+
+void AddPage::ExecuteContextAction(AddExplorerAction action) {
+    switch (action) {
+    case AddExplorerAction::NewFile:
+        StartInlineNew(InlineEditKind::NewFile);
+        break;
+    case AddExplorerAction::NewFolder:
+        StartInlineNew(InlineEditKind::NewFolder);
+        break;
+    case AddExplorerAction::Copy:
+        CopyOrCutSelection(false);
+        break;
+    case AddExplorerAction::Cut:
+        CopyOrCutSelection(true);
+        break;
+    case AddExplorerAction::Paste:
+        PasteClipboard();
+        break;
+    case AddExplorerAction::Rename:
+        StartInlineRename();
+        break;
+    case AddExplorerAction::Delete:
+        DeleteSelectedFolder();
+        break;
+    case AddExplorerAction::Refresh:
+        RefreshTree(selectedPath_, true);
+        break;
+    case AddExplorerAction::Count:
+        break;
+    }
+}
+
+Rect AddPage::ContextMenuItemRect(AddExplorerAction action) const {
+    const int index = static_cast<int>(action);
+    if (!menu_.open || index < 0 || index >= kActionCount) {
+        return {};
+    }
+    return menu_.items[index];
+}
+
+bool AddPage::ContextMenuItemEnabled(AddExplorerAction action) const {
+    const int index = static_cast<int>(action);
+    if (!menu_.open || index < 0 || index >= kActionCount) {
+        return false;
+    }
+    return menu_.enabled[index];
+}
+
+void AddPage::CopyOrCutSelection(bool cut) {
+    if (!rootValid_ || selectedPath_.empty() || PathIsSame(selectedPath_, root_)) {
+        return;
+    }
+    clipboardPaths_ = {selectedPath_.lexically_normal()};
+    clipboardCut_ = cut;
+}
+
+void AddPage::PasteClipboard() {
+    if (clipboardPaths_.empty() || !rootValid_ || selectedPath_.empty()) {
+        return;
+    }
+    const std::filesystem::path targetDirectory = selectedPath_;
+    std::error_code ec;
+    if (!std::filesystem::is_directory(targetDirectory, ec)) {
+        return;
+    }
+    const bool cut = clipboardCut_;
+    std::vector<std::filesystem::path> remaining;
+    std::vector<std::filesystem::path> destinations;
+    for (const std::filesystem::path& source : clipboardPaths_) {
+        std::error_code sourceEc;
+        if (!std::filesystem::exists(source, sourceEc)) {
+            continue;
+        }
+        if (!CanPastePathInto(source, targetDirectory)) {
+            remaining.push_back(source);
+            continue;
+        }
+        const std::filesystem::path destination = UniqueCopyTarget(source, targetDirectory);
+        if (destination.empty()) {
+            remaining.push_back(source);
+            continue;
+        }
+        std::error_code opEc;
+        if (cut) {
+            std::filesystem::rename(source, destination, opEc);
+            if (opEc) {
+                LogWarn("Failed to move '%s' to '%s': %s",
+                        platform::PathToUtf8(source).c_str(),
+                        platform::PathToUtf8(destination).c_str(), opEc.message().c_str());
+                remaining.push_back(source);
+                continue;
+            }
+        } else {
+            std::filesystem::copy(source, destination,
+                                  std::filesystem::copy_options::recursive, opEc);
+            if (opEc) {
+                LogWarn("Failed to copy '%s' to '%s': %s",
+                        platform::PathToUtf8(source).c_str(),
+                        platform::PathToUtf8(destination).c_str(), opEc.message().c_str());
+                std::error_code cleanupEc;
+                std::filesystem::remove_all(destination, cleanupEc);
+                remaining.push_back(source);
+                continue;
+            }
+            remaining.push_back(source);
+        }
+        destinations.push_back(destination);
+    }
+    clipboardPaths_ = std::move(remaining);
+    if (clipboardPaths_.empty()) {
+        clipboardCut_ = false;
+    }
+    if (!destinations.empty()) {
+        expanded_.insert(targetDirectory.wstring());
+        RefreshTree(destinations.front(), true);
+    }
+}
+
+void AddPage::DeleteSelectedFolder() {
+    if (!rootValid_ || selectedPath_.empty() || PathIsSame(selectedPath_, root_)) {
+        return;
+    }
+    const std::filesystem::path target = selectedPath_.lexically_normal();
+    std::filesystem::path parent = target.parent_path();
+    if (parent.empty() || !PathIsInsideOrEqualIgnoringCase(parent, root_)) {
+        parent = root_;
+    }
+    const bool moved = recycleBinHandler_ ? recycleBinHandler_(target)
+                                           : platform::MoveToRecycleBin(target);
+    if (!moved) {
+        return;
+    }
+    for (auto it = clipboardPaths_.begin(); it != clipboardPaths_.end();) {
+        if (PathIsInsideOrEqualIgnoringCase(*it, target)) {
+            it = clipboardPaths_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (clipboardPaths_.empty()) {
+        clipboardCut_ = false;
+    }
+    std::wstring prefix = target.wstring();
+    prefix.push_back(std::filesystem::path::preferred_separator);
+    for (auto it = expanded_.begin(); it != expanded_.end();) {
+        if (*it == target.wstring() ||
+            (it->size() > prefix.size() &&
+             _wcsnicmp(it->c_str(), prefix.c_str(), prefix.size()) == 0)) {
+            it = expanded_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    RefreshTree(parent, true);
+}
+
 void AddPage::HandleInput(const UiInput& input) {
     if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        if (pathFocused_) {
+            CancelPathEdit();
+            return;
+        }
         if (onCancel) {
             onCancel();
         }
         return;
     }
     if (ContainsKey(input, GLFW_KEY_ENTER) || ContainsKey(input, GLFW_KEY_KP_ENTER)) {
+        if (pathFocused_) {
+            CommitPathEdit(true);
+            return;
+        }
         if (onConfirm) {
             onConfirm();
         }
@@ -446,6 +1427,48 @@ void AddPage::HandleInput(const UiInput& input) {
             UpdateNameScroll();
         }
     }
+    if (pathFocused_) {
+        const TextEditLimits limits{0, 512, false};
+        bool edited = TextEditHandleKeys(pathEdit_, input, limits);
+        edited = TextEditHandleChars(pathEdit_, input, limits) || edited;
+        if (edited) {
+            pathEdit_.blinkStart = time_;
+            pathError_.clear();
+            UpdatePathScroll();
+        }
+    }
+
+    if (input.mousePressedRight) {
+        if (pathFocused_ && !layout_.pathBar.contains(input.mouseX, input.mouseY)) {
+            CommitPathEdit(false);
+        }
+        if (layout_.explorer.contains(input.mouseX, input.mouseY)) {
+            OpenContextMenu(input.mouseX, input.mouseY);
+        }
+        return;
+    }
+
+    if (!nameFocused_ && !pathFocused_) {
+        if (input.ctrl && input.alt && !input.shift) {
+            if (ContainsKey(input, GLFW_KEY_N)) {
+                StartInlineNew(InlineEditKind::NewFile);
+            } else if (ContainsKey(input, GLFW_KEY_M)) {
+                StartInlineNew(InlineEditKind::NewFolder);
+            }
+        } else if (input.ctrl && !input.alt) {
+            if (ContainsKey(input, GLFW_KEY_C) && !input.shift) {
+                CopyOrCutSelection(false);
+            } else if (ContainsKey(input, GLFW_KEY_X) && !input.shift) {
+                CopyOrCutSelection(true);
+            } else if (ContainsKey(input, GLFW_KEY_V) && !input.shift) {
+                PasteClipboard();
+            }
+        } else if (ContainsKey(input, GLFW_KEY_F2)) {
+            StartInlineRename();
+        } else if (ContainsKey(input, GLFW_KEY_DELETE)) {
+            DeleteSelectedFolder();
+        }
+    }
 
     if (std::fabs(input.scrollY) > 0.0001f &&
         layout_.explorer.contains(input.mouseX, input.mouseY) && MaxScroll() > 0.0f) {
@@ -455,6 +1478,9 @@ void AddPage::HandleInput(const UiInput& input) {
 
     if (input.mousePressed) {
         press_ = PressState{};
+        if (pathFocused_ && !layout_.pathBar.contains(input.mouseX, input.mouseY)) {
+            CommitPathEdit(false);
+        }
         if (layout_.confirmButton.contains(input.mouseX, input.mouseY)) {
             press_.kind = PressKind::Confirm;
         } else if (layout_.cancelButton.contains(input.mouseX, input.mouseY)) {
@@ -465,14 +1491,27 @@ void AddPage::HandleInput(const UiInput& input) {
         } else if (layout_.typeCards[1].contains(input.mouseX, input.mouseY)) {
             press_.kind = PressKind::TypeCard;
             press_.index = 1;
+        } else if (layout_.pathBar.contains(input.mouseX, input.mouseY)) {
+            nameFocused_ = false;
+            if (!pathFocused_) {
+                pathFocused_ = true;
+                pathEdit_.SelectAll();
+            } else {
+                pathEdit_.SetCaret(CaretFromMouse(input.mouseX, pathEdit_, layout_.pathBar,
+                                                  pathScrollX_, Px(13.0f)));
+            }
+            pathEdit_.blinkStart = time_;
+            UpdatePathScroll();
         } else if (layout_.nameField.contains(input.mouseX, input.mouseY)) {
+            pathFocused_ = false;
             nameFocused_ = true;
-            name_.SetCaret(CaretFromMouse(input.mouseX));
+            name_.SetCaret(CaretFromMouse(input.mouseX, name_, layout_.nameField, nameScrollX_,
+                                          Px(14.0f)));
             name_.blinkStart = time_;
             UpdateNameScroll();
         } else {
             const int row = RowAt(input.mouseX, input.mouseY);
-            if (row >= 0) {
+            if (row >= 0 && !rows_[row].pendingCreate) {
                 nameFocused_ = false;
                 if (FolderRowChevronRect(row).contains(input.mouseX, input.mouseY)) {
                     press_.kind = PressKind::Chevron;
@@ -483,9 +1522,6 @@ void AddPage::HandleInput(const UiInput& input) {
                 press_.rowKey = rows_[row].key;
             } else {
                 nameFocused_ = false;
-                if (!layout_.explorer.contains(input.mouseX, input.mouseY)) {
-                    // Clicking empty window chrome drops focus from the name field.
-                }
             }
         }
     }
@@ -498,7 +1534,7 @@ void AddPage::HandleInput(const UiInput& input) {
 }
 
 void AddPage::CompletePress(const PressState& pressed, const UiInput& input) {
-    if (pressed.kind == PressKind::None) {
+    if (pressed.kind == PressKind::None || pressed.kind == PressKind::PathField) {
         return;
     }
     if (pressed.kind == PressKind::Confirm) {
@@ -521,7 +1557,7 @@ void AddPage::CompletePress(const PressState& pressed, const UiInput& input) {
         return;
     }
     const int row = FindRow(pressed.rowKey);
-    if (row < 0) {
+    if (row < 0 || rows_[row].pendingCreate) {
         return;
     }
     if (pressed.kind == PressKind::Chevron) {
@@ -549,7 +1585,24 @@ void AddPage::CompletePress(const PressState& pressed, const UiInput& input) {
 
 void AddPage::UpdateCursor() {
     cursor_ = CursorType::Arrow;
-    if (layout_.nameField.contains(mouseX_, mouseY_)) {
+    if (menu_.open) {
+        for (int i = 0; i < kActionCount; ++i) {
+            if (menu_.enabled[i] && menu_.items[i].contains(mouseX_, mouseY_)) {
+                cursor_ = CursorType::Hand;
+                return;
+            }
+        }
+        return;
+    }
+    if (inlineEdit_.kind != InlineEditKind::None) {
+        const Rect field = InlineEditRect();
+        if (field.w > 0.0f && field.h > 0.0f && field.contains(mouseX_, mouseY_)) {
+            cursor_ = CursorType::IBeam;
+        }
+        return;
+    }
+    if ((layout_.nameField.contains(mouseX_, mouseY_) && !name_.text.empty()) ||
+        layout_.pathBar.contains(mouseX_, mouseY_)) {
         cursor_ = CursorType::IBeam;
         return;
     }
@@ -561,7 +1614,7 @@ void AddPage::UpdateCursor() {
         return;
     }
     const int row = RowAt(mouseX_, mouseY_);
-    if (row >= 0) {
+    if (row >= 0 && !rows_[row].pendingCreate) {
         cursor_ = CursorType::Hand;
     }
 }
@@ -579,6 +1632,19 @@ CursorType AddPage::Update(const UiInput& input) {
     time_ = input.time;
     ComputeLayout();
     ClampScroll();
+    if (inlineEdit_.kind != InlineEditKind::None) {
+        UpdateInlineEditInput(input);
+        ComputeLayout();
+        ClampScroll();
+        UpdateCursor();
+        return cursor_;
+    }
+    if (menu_.open) {
+        UpdateContextMenuInput(input);
+        ComputeLayout();
+        UpdateCursor();
+        return cursor_;
+    }
     HandleInput(input);
     ComputeLayout();
     ClampScroll();
@@ -604,7 +1670,7 @@ void AddPage::Draw(DrawList& drawList) {
             continue;
         }
         const bool selected = selectedType_ == i;
-        const bool hovered = card.contains(mouseX_, mouseY_);
+        const bool hovered = card.contains(mouseX_, mouseY_) && !menu_.open;
         Color background = theme_.fieldBg;
         Color border = theme_.fieldBorder;
         float borderThickness = S(1.0f);
@@ -652,24 +1718,63 @@ void AddPage::Draw(DrawList& drawList) {
     drawList.AddText(fonts_, layout_.locationLabel.x,
                      BaselineInRect(layout_.locationLabel, kFaceBold, headingPx), "位置",
                      kFaceBold, headingPx, theme_.text);
+    if (!pathError_.empty()) {
+        const int errorPx = Px(12.0f);
+        const float errorWidth = fonts_.Measure(pathError_, kFaceRegular, errorPx);
+        drawList.AddText(fonts_, layout_.locationLabel.right() - errorWidth,
+                         BaselineInRect(layout_.locationLabel, kFaceRegular, errorPx),
+                         pathError_, kFaceRegular, errorPx, theme_.danger);
+    }
 
     drawList.AddRoundedRect(layout_.pathBar, S(8.0f), theme_.fieldBg);
-    drawList.AddRoundedRectOutline(layout_.pathBar, S(8.0f), std::max(1.0f, S(1.0f)),
-                                   theme_.fieldBorder);
+    drawList.AddRoundedRectOutline(
+        layout_.pathBar, S(8.0f),
+        pathFocused_ ? std::max(1.5f, S(1.5f)) : std::max(1.0f, S(1.0f)),
+        !pathError_.empty() ? theme_.danger
+                            : (pathFocused_ ? theme_.fieldBorderFocus : theme_.fieldBorder));
     {
-        const float iconSize = S(16.0f);
-        const Rect iconBox{layout_.pathBar.x + S(10.0f),
-                           layout_.pathBar.y + (layout_.pathBar.h - iconSize) * 0.5f,
-                           iconSize, iconSize};
-        icons::Folder(drawList, iconBox, rootValid_ ? theme_.accent : theme_.textFaint);
+        const Rect inner{layout_.pathBar.x + S(2.0f), layout_.pathBar.y + S(2.0f),
+                         std::max(0.0f, layout_.pathBar.w - S(4.0f)),
+                         std::max(0.0f, layout_.pathBar.h - S(4.0f))};
+        drawList.SetScissor(inner);
         const int pathPx = Px(13.0f);
-        const float textX = iconBox.right() + S(8.0f);
-        const float maxWidth = std::max(0.0f, layout_.pathBar.right() - S(10.0f) - textX);
-        const std::string pathText =
-            rootValid_ ? RelativeDisplayPath() : std::string("未找到项目目录");
-        drawList.AddTextEllipsized(
-            fonts_, textX, BaselineInRect(layout_.pathBar, kFaceRegular, pathPx), pathText,
-            kFaceRegular, pathPx, rootValid_ ? theme_.text : theme_.textFaint, maxWidth);
+        const float padX = S(10.0f);
+        const float textX = layout_.pathBar.x + padX - pathScrollX_;
+        const float baseline = BaselineInRect(layout_.pathBar, kFaceRegular, pathPx);
+        if (pathEdit_.text.empty()) {
+            const std::string placeholder = rootValid_ ? "输入文件夹路径" : "项目目录不存在";
+            drawList.AddText(fonts_, layout_.pathBar.x + padX, baseline, placeholder,
+                             kFaceRegular, pathPx, theme_.textFaint);
+        } else {
+            if (pathFocused_ && pathEdit_.HasSelection()) {
+                const float startX =
+                    textX + fonts_.MeasurePrefix(pathEdit_.text, pathEdit_.SelectionStart(),
+                                                 kFaceRegular, pathPx);
+                const float endX =
+                    textX + fonts_.MeasurePrefix(pathEdit_.text, pathEdit_.SelectionEnd(),
+                                                 kFaceRegular, pathPx);
+                if (endX > startX) {
+                    drawList.AddRect({startX, layout_.pathBar.y + S(7.0f), endX - startX,
+                                      layout_.pathBar.h - S(14.0f)},
+                                     WithAlpha(theme_.accent, 70));
+                }
+            }
+            drawList.AddText(fonts_, textX, baseline, pathEdit_.text, kFaceRegular, pathPx,
+                             rootValid_ ? theme_.text : theme_.textFaint);
+        }
+        if (pathFocused_) {
+            const double blink = time_ - pathEdit_.blinkStart;
+            const bool visible = blink < 0.0 || std::fmod(blink, 1.0) < 0.6;
+            if (visible) {
+                const float caretX =
+                    textX + fonts_.MeasurePrefix(pathEdit_.text, pathEdit_.caret,
+                                                 kFaceRegular, pathPx);
+                drawList.AddRect({caretX, layout_.pathBar.y + S(7.0f),
+                                  std::max(1.0f, S(1.5f)), layout_.pathBar.h - S(14.0f)},
+                                 theme_.accent);
+            }
+        }
+        drawList.ResetScissor();
     }
 
     drawList.AddRoundedRect(layout_.explorer, S(10.0f), theme_.fieldBg);
@@ -679,22 +1784,24 @@ void AddPage::Draw(DrawList& drawList) {
                              std::max(0.0f, layout_.explorer.w - S(4.0f)),
                              std::max(0.0f, layout_.explorer.h - S(4.0f))};
     drawList.SetScissor(explorerInner);
+    const int inlineRow = InlineEditRowIndex();
     if (rows_.empty()) {
         const int emptyPx = Px(13.0f);
-        const std::string emptyText =
-            rootValid_ ? "没有可用的文件夹" : "项目目录不存在";
+        const std::string emptyText = rootValid_ ? "没有可用的文件夹" : "项目目录不存在";
         const float emptyWidth = fonts_.Measure(emptyText, kFaceRegular, emptyPx);
         drawList.AddText(fonts_, layout_.explorer.center().x - emptyWidth * 0.5f,
-                         BaselineInRect(layout_.explorer, kFaceRegular, emptyPx),
-                         emptyText, kFaceRegular, emptyPx, theme_.textFaint);
+                         BaselineInRect(layout_.explorer, kFaceRegular, emptyPx), emptyText,
+                         kFaceRegular, emptyPx, theme_.textFaint);
     } else {
         for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
+            const FolderRow& info = rows_[i];
             const Rect row = FolderRowRect(i);
             if (row.bottom() < layout_.explorer.y || row.y > layout_.explorer.bottom()) {
                 continue;
             }
             const bool selected = FolderRowSelected(i);
-            const bool hovered = layout_.explorer.contains(mouseX_, mouseY_) &&
+            const bool hovered = !menu_.open && !info.pendingCreate &&
+                                 layout_.explorer.contains(mouseX_, mouseY_) &&
                                  row.contains(mouseX_, mouseY_);
             if (selected) {
                 drawList.AddRoundedRect(row, S(7.0f), theme_.navSelectedBg);
@@ -703,23 +1810,74 @@ void AddPage::Draw(DrawList& drawList) {
             } else if (hovered) {
                 drawList.AddRoundedRect(row, S(7.0f), theme_.menuHover);
             }
-            const Rect chevron = FolderRowChevronRect(i);
-            icons::Chevron(drawList, chevron.inset(S(3.0f)), rows_[i].expanded,
-                           selected ? theme_.accent : theme_.textDim);
             const float indent =
-                row.x + S(6.0f) + static_cast<float>(rows_[i].depth) * S(16.0f);
+                row.x + S(6.0f) + static_cast<float>(info.depth) * S(16.0f);
+            if (info.isDirectory && !info.pendingCreate) {
+                const Rect chevron = FolderRowChevronRect(i);
+                icons::Chevron(drawList, chevron.inset(S(3.0f)), info.expanded,
+                               selected ? theme_.accent : theme_.textDim);
+            }
             const float iconSize = S(16.0f);
-            const Rect folderIcon{indent + S(20.0f), row.y + (row.h - iconSize) * 0.5f,
-                                  iconSize, iconSize};
-            icons::Folder(drawList, folderIcon,
-                          selected ? theme_.navSelectedIcon : theme_.textDim);
-            const int rowPx = Px(13.0f);
-            const float textX = folderIcon.right() + S(7.0f);
-            const float maxTextWidth = std::max(0.0f, row.right() - S(6.0f) - textX);
-            drawList.AddTextEllipsized(
-                fonts_, textX, BaselineInRect(row, kFaceRegular, rowPx), rows_[i].name,
-                kFaceRegular, rowPx, selected ? theme_.navSelectedText : theme_.text,
-                maxTextWidth);
+            const float iconX = info.pendingCreate ? indent + S(2.0f) : indent + S(20.0f);
+            const Rect iconBox{iconX, row.y + (row.h - iconSize) * 0.5f, iconSize, iconSize};
+            if (info.isDirectory) {
+                icons::Folder(drawList, iconBox,
+                              selected ? theme_.navSelectedIcon : theme_.textDim);
+            } else {
+                icons::File(drawList, iconBox,
+                            selected ? theme_.navSelectedIcon : theme_.textDim);
+            }
+            if (i == inlineRow) {
+                const Rect field = InlineEditFieldRect(i);
+                const bool hasError = !inlineEdit_.error.empty();
+                drawList.AddRoundedRect(field, S(6.0f), theme_.fieldBg);
+                drawList.AddRoundedRectOutline(
+                    field, S(6.0f), std::max(1.0f, S(1.0f)),
+                    hasError ? theme_.danger : theme_.fieldBorderFocus);
+                const Rect inner{field.x + S(2.0f), field.y + S(1.0f),
+                                 std::max(0.0f, field.w - S(4.0f)),
+                                 std::max(0.0f, field.h - S(2.0f))};
+                drawList.SetScissor(inner);
+                const int editPx = Px(14.0f);
+                const float padX = S(4.0f);
+                const float textX = field.x + padX;
+                const float baseline = BaselineInRect(field, kFaceRegular, editPx);
+                if (inlineEdit_.HasSelection()) {
+                    const float startX =
+                        textX + fonts_.MeasurePrefix(inlineEdit_.text,
+                                                     inlineEdit_.SelectionStart(),
+                                                     kFaceRegular, editPx);
+                    const float endX =
+                        textX + fonts_.MeasurePrefix(inlineEdit_.text,
+                                                     inlineEdit_.SelectionEnd(),
+                                                     kFaceRegular, editPx);
+                    if (endX > startX) {
+                        drawList.AddRect({startX, field.y + S(4.0f), endX - startX,
+                                          field.h - S(8.0f)},
+                                         WithAlpha(theme_.accent, 70));
+                    }
+                }
+                drawList.AddText(fonts_, textX, baseline, inlineEdit_.text, kFaceRegular,
+                                 editPx, theme_.text);
+                const double blink = time_ - inlineEdit_.blinkStart;
+                if (blink < 0.0 || std::fmod(blink, 1.0) < 0.6) {
+                    const float caretX =
+                        textX + fonts_.MeasurePrefix(inlineEdit_.text, inlineEdit_.caret,
+                                                     kFaceRegular, editPx);
+                    drawList.AddRect({caretX, field.y + S(4.0f), std::max(1.0f, S(1.5f)),
+                                      field.h - S(8.0f)},
+                                     theme_.accent);
+                }
+                drawList.ResetScissor();
+            } else if (!info.pendingCreate) {
+                const int rowPx = Px(13.0f);
+                const float textX = iconBox.right() + S(7.0f);
+                const float maxTextWidth = std::max(0.0f, row.right() - S(6.0f) - textX);
+                drawList.AddTextEllipsized(
+                    fonts_, textX, BaselineInRect(row, kFaceRegular, rowPx), info.name,
+                    kFaceRegular, rowPx, selected ? theme_.navSelectedText : theme_.text,
+                    maxTextWidth);
+            }
         }
     }
     drawList.ResetScissor();
@@ -732,8 +1890,7 @@ void AddPage::Draw(DrawList& drawList) {
         const float thumbHeight =
             std::max(S(24.0f), visible * std::min(1.0f, visible / std::max(1.0f, content)));
         const float travel = std::max(0.0f, visible - thumbHeight);
-        const float thumbY =
-            layout_.explorer.y + pad + (scroll_ / maxScroll) * travel;
+        const float thumbY = layout_.explorer.y + pad + (scroll_ / maxScroll) * travel;
         const Rect thumb{layout_.explorer.right() - S(11.0f), thumbY, S(4.0f), thumbHeight};
         drawList.AddRoundedRect(thumb, S(2.0f), theme_.scrollThumb);
     }
@@ -799,7 +1956,7 @@ void AddPage::Draw(DrawList& drawList) {
         if (rect.w <= 0.0f || rect.h <= 0.0f) {
             return;
         }
-        const bool hovered = rect.contains(mouseX_, mouseY_);
+        const bool hovered = rect.contains(mouseX_, mouseY_) && !menu_.open;
         bool pressed = false;
         if (primary) {
             pressed = press_.kind == PressKind::Confirm && hovered;
@@ -831,6 +1988,48 @@ void AddPage::Draw(DrawList& drawList) {
     };
     drawButton(layout_.cancelButton, "取消", false);
     drawButton(layout_.confirmButton, "确定", true);
+
+    if (menu_.open) {
+        const Rect& menu = menu_.rect;
+        drawList.AddRoundedRect({menu.x + S(2.0f), menu.y + S(7.0f), menu.w, menu.h},
+                                S(10.0f), WithAlpha(theme_.shadow, 105));
+        drawList.AddRoundedRect(menu, S(10.0f), theme_.menuBg);
+        drawList.AddRoundedRectOutline(menu, S(10.0f), std::max(1.0f, S(1.0f)),
+                                       theme_.menuBorder);
+        const int itemPx = Px(13.0f);
+        const int shortcutPx = Px(12.0f);
+        for (int i = 0; i < kActionCount; ++i) {
+            const Rect item = menu_.items[i];
+            const bool enabled = menu_.enabled[i];
+            const bool hovered = enabled && item.contains(mouseX_, mouseY_);
+            const bool pressed = hovered && menu_.pressedItem == i;
+            if (hovered) {
+                drawList.AddRoundedRect(item, S(7.0f),
+                                        pressed ? theme_.fieldBorder : theme_.menuHover);
+            }
+            const auto action = static_cast<AddExplorerAction>(i);
+            const Color textColor = enabled ? theme_.text : theme_.textFaint;
+            drawList.AddText(fonts_, item.x + S(12.0f),
+                             BaselineInRect(item, kFaceRegular, itemPx),
+                             ExplorerActionLabel(action), kFaceRegular, itemPx, textColor);
+            const char* shortcut = ExplorerActionShortcut(action);
+            if (shortcut && shortcut[0] != '\0') {
+                const std::string shortcutText(shortcut);
+                const float shortcutWidth =
+                    fonts_.Measure(shortcutText, kFaceRegular, shortcutPx);
+                drawList.AddText(fonts_, item.right() - S(10.0f) - shortcutWidth,
+                                 BaselineInRect(item, kFaceRegular, shortcutPx), shortcutText,
+                                 kFaceRegular, shortcutPx,
+                                 enabled ? theme_.textDim : theme_.textFaint);
+            }
+            if (ActionHasSeparatorAfter(i)) {
+                const float separatorY = item.bottom() + S(4.5f);
+                drawList.AddRect({menu.x + S(8.0f), separatorY, menu.w - S(16.0f),
+                                  std::max(1.0f, S(1.0f))},
+                                 theme_.divider);
+            }
+        }
+    }
 }
 
 } // namespace intro

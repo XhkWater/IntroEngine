@@ -645,7 +645,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
                 ++failures;
             } else {
                 auto renderAddScene = [&](const char* filename, bool dark,
-                                          bool selectScript) {
+                                          bool selectScript, bool openMenu) {
                     const Theme theme = MakeTheme(dark);
                     AddPage addPage(addFonts, workspaceProject);
                     addPage.SetTheme(theme);
@@ -676,6 +676,22 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
                         hover.mouseY = card.center().y;
                         (void)addPage.Update(hover);
                     }
+                    if (openMenu) {
+                        const Rect row = addPage.FolderRowRect(0);
+                        UiInput rightDown;
+                        rightDown.time = 1.4;
+                        rightDown.mouseX = row.x + 90.0f;
+                        rightDown.mouseY = row.center().y;
+                        rightDown.mousePressedRight = true;
+                        (void)addPage.Update(rightDown);
+                        const Rect item = addPage.ContextMenuItemRect(
+                            AddExplorerAction::NewFolder);
+                        UiInput hover;
+                        hover.time = 1.5;
+                        hover.mouseX = item.center().x;
+                        hover.mouseY = item.center().y;
+                        (void)addPage.Update(hover);
+                    }
                     DrawList addDraw;
                     addPage.Draw(addDraw);
                     const std::filesystem::path addPath = outputDir / filename;
@@ -688,8 +704,9 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
                     report << "OK " << filename << " (" << addDraw.Vertices().size()
                            << " vertices)\n";
                 };
-                renderAddScene("add-dialog-dark.png", true, false);
-                renderAddScene("add-dialog-light.png", false, true);
+                renderAddScene("add-dialog-dark.png", true, false, false);
+                renderAddScene("add-dialog-light.png", false, true, false);
+                renderAddScene("add-dialog-menu-dark.png", true, false, true);
                 addRenderer.Shutdown();
             }
         }
@@ -2348,6 +2365,158 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             addEscape.keys = {GLFW_KEY_ESCAPE};
             (void)addPage.Update(addEscape);
             check(addCancels == 2, "Esc cancels the add dialog");
+
+            const std::filesystem::path addRecycle = workRoot / L"add-recycle";
+            std::filesystem::create_directories(addRecycle, ec);
+            addPage.SetRecycleBinHandlerForPreview(
+                [&](const std::filesystem::path& target) {
+                    std::error_code recEc;
+                    const std::filesystem::path dest =
+                        addRecycle / target.filename();
+                    std::filesystem::remove_all(dest, recEc);
+                    std::filesystem::rename(target, dest, recEc);
+                    return !recEc;
+                });
+            auto pressAddKey = [&](int key, bool ctrl, double time) {
+                UiInput input;
+                input.time = time;
+                input.ctrl = ctrl;
+                input.keys = {key};
+                (void)addPage.Update(input);
+            };
+            auto typeAddText = [&](const std::string& text, double time) {
+                UiInput input;
+                input.time = time;
+                size_t index = 0;
+                while (index < text.size()) {
+                    input.chars.push_back(Utf8Decode(text, index));
+                }
+                (void)addPage.Update(input);
+            };
+            auto rightClickAdd = [&](float x, float y, double time) {
+                UiInput input;
+                input.time = time;
+                input.mouseX = x;
+                input.mouseY = y;
+                input.mousePressedRight = true;
+                (void)addPage.Update(input);
+            };
+
+            // The path bar is an editable field: typed relative paths switch
+            // the selected folder, invalid paths show an error and Esc cancels.
+            const Rect pathField = addPage.PathFieldRect();
+            clickAdd(pathField.right() - 20.0f, pathField.center().y, 12.0);
+            check(addPage.PathFieldFocused(), "clicking the path bar starts editing the path");
+            pressAddKey(GLFW_KEY_A, true, 12.1);
+            typeAddText("Scripts/Nested", 12.2);
+            pressAddKey(GLFW_KEY_ENTER, false, 12.3);
+            check(!addPage.PathFieldFocused() && addPage.PathError().empty() &&
+                      addPage.SelectedPath() == addProject / L"Scripts" / L"Nested" &&
+                      addPage.FolderRowSelected(findAddRow("Nested")),
+                  "typing a relative path selects that folder");
+
+            clickAdd(pathField.right() - 20.0f, pathField.center().y, 12.4);
+            pressAddKey(GLFW_KEY_A, true, 12.5);
+            typeAddText("NoSuchFolder", 12.6);
+            pressAddKey(GLFW_KEY_ENTER, false, 12.7);
+            check(addPage.PathFieldFocused() && !addPage.PathError().empty() &&
+                      addPage.SelectedPath() == addProject / L"Scripts" / L"Nested",
+                  "an invalid typed path shows an error and keeps editing");
+            pressAddKey(GLFW_KEY_ESCAPE, false, 12.8);
+            check(!addPage.PathFieldFocused() && addPage.PathError().empty() &&
+                      addCancels == 2,
+                  "Esc cancels path editing without closing the window");
+
+            // Context menu file operations: create a folder on disk.
+            const int rootRowNow = findAddRow("add-project");
+            const Rect rootRowRect = addPage.FolderRowRect(rootRowNow);
+            rightClickAdd(rootRowRect.x + 90.0f, rootRowRect.center().y, 13.0);
+            check(addPage.ContextMenuOpen() &&
+                      addPage.ContextMenuItemEnabled(AddExplorerAction::NewFolder) &&
+                      !addPage.ContextMenuItemEnabled(AddExplorerAction::Rename) &&
+                      !addPage.ContextMenuItemEnabled(AddExplorerAction::Delete),
+                  "right-clicking the root opens the inherited file operations menu");
+            const Rect newFolderItem =
+                addPage.ContextMenuItemRect(AddExplorerAction::NewFolder);
+            clickAdd(newFolderItem.center().x, newFolderItem.center().y, 13.1);
+            check(!addPage.ContextMenuOpen() && addPage.InlineEditActive() &&
+                      addPage.InlineEditText().empty(),
+                  "choosing new folder starts an inline name editor");
+            typeAddText("NewFolder", 13.2);
+            pressAddKey(GLFW_KEY_ENTER, false, 13.3);
+            check(!addPage.InlineEditActive(),
+                  "new folder inline editor ends after Enter");
+            check(std::filesystem::is_directory(addProject / L"NewFolder", ec),
+                  "the new folder is created on disk in the chosen path");
+            check(findAddRow("NewFolder") >= 0,
+                  "the created folder appears in the add dialog tree");
+            check(addPage.SelectedPath() == addProject / L"NewFolder",
+                  "the created folder becomes the selected path");
+
+            const int newFolderRow = findAddRow("NewFolder");
+            const Rect newFolderRowRect = addPage.FolderRowRect(newFolderRow);
+            rightClickAdd(newFolderRowRect.x + 90.0f, newFolderRowRect.center().y, 13.4);
+            check(addPage.ContextMenuOpen() &&
+                      addPage.ContextMenuItemEnabled(AddExplorerAction::Rename),
+                  "right-clicking a created folder enables rename");
+            const Rect renameItem =
+                addPage.ContextMenuItemRect(AddExplorerAction::Rename);
+            clickAdd(renameItem.center().x, renameItem.center().y, 13.5);
+            check(addPage.InlineEditActive() &&
+                      addPage.InlineEditText() == "NewFolder",
+                  "rename edits the folder name inline");
+            pressAddKey(GLFW_KEY_A, true, 13.6);
+            typeAddText("Renamed", 13.7);
+            pressAddKey(GLFW_KEY_ENTER, false, 13.8);
+            check(std::filesystem::is_directory(addProject / L"Renamed", ec) &&
+                      !std::filesystem::exists(addProject / L"NewFolder", ec) &&
+                      findAddRow("Renamed") >= 0 && findAddRow("NewFolder") < 0 &&
+                      addPage.SelectedPath() == addProject / L"Renamed",
+                  "renaming a folder updates the disk and the tree");
+
+            const int renamedRow = findAddRow("Renamed");
+            const Rect renamedRowRect = addPage.FolderRowRect(renamedRow);
+            rightClickAdd(renamedRowRect.x + 90.0f, renamedRowRect.center().y, 13.9);
+            const Rect copyItem = addPage.ContextMenuItemRect(AddExplorerAction::Copy);
+            clickAdd(copyItem.center().x, copyItem.center().y, 14.0);
+            check(addPage.ExplorerClipboardCount() == 1 && !addPage.ExplorerClipboardCut(),
+                  "copy stores the selected folder in the add window clipboard");
+            const int scenesRow2 = findAddRow("Scenes");
+            const Rect scenesRowRect2 = addPage.FolderRowRect(scenesRow2);
+            rightClickAdd(scenesRowRect2.x + 90.0f, scenesRowRect2.center().y, 14.1);
+            check(addPage.ContextMenuItemEnabled(AddExplorerAction::Paste),
+                  "paste is enabled on the destination folder after copying");
+            const Rect pasteItem =
+                addPage.ContextMenuItemRect(AddExplorerAction::Paste);
+            clickAdd(pasteItem.center().x, pasteItem.center().y, 14.2);
+            check(std::filesystem::is_directory(addProject / L"Scenes" / L"Renamed", ec) &&
+                      std::filesystem::is_directory(addProject / L"Renamed", ec) &&
+                      addPage.SelectedPath() == addProject / L"Scenes" / L"Renamed",
+                  "pasting a copied folder creates a copy under the target path");
+
+            int nestedRenamedRow = -1;
+            for (int i = 0; i < addPage.FolderRowCount(); ++i) {
+                if (addPage.FolderRowSelected(i)) {
+                    nestedRenamedRow = i;
+                    break;
+                }
+            }
+            check(nestedRenamedRow >= 0 &&
+                      addPage.FolderRowName(nestedRenamedRow) == "Renamed",
+                  "the pasted folder appears nested under its target");
+            const Rect nestedRenamedRect = addPage.FolderRowRect(nestedRenamedRow);
+            rightClickAdd(nestedRenamedRect.x + 90.0f, nestedRenamedRect.center().y, 14.3);
+            check(addPage.ContextMenuOpen() &&
+                      addPage.ContextMenuItemEnabled(AddExplorerAction::Delete),
+                  "right-clicking the nested pasted folder enables delete");
+            const Rect deleteItem =
+                addPage.ContextMenuItemRect(AddExplorerAction::Delete);
+            clickAdd(deleteItem.center().x, deleteItem.center().y, 14.4);
+            check(!std::filesystem::exists(addProject / L"Scenes" / L"Renamed", ec) &&
+                      std::filesystem::is_directory(addRecycle / L"Renamed", ec) &&
+                      std::filesystem::is_directory(addProject / L"Renamed", ec) &&
+                      addPage.SelectedPath() == addProject / L"Scenes",
+                  "deleting a folder moves it to the Recycle Bin and selects its parent");
 
             DrawList addDraw;
             addPage.Draw(addDraw);

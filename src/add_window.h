@@ -82,6 +82,8 @@ private:
     bool mouseDown_ = false;
     bool mousePressed_ = false;
     bool mouseReleased_ = false;
+    bool mousePressedRight_ = false;
+    bool mouseReleasedRight_ = false;
     float pendingScroll_ = 0.0f;
     std::vector<int> pendingKeys_;
     std::vector<uint32_t> pendingChars_;

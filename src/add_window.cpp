@@ -255,6 +255,8 @@ UiInput AddWindow::BuildInput(int framebufferWidth, int framebufferHeight, int w
     input.mouseDown = mouseDown_;
     input.mousePressed = mousePressed_;
     input.mouseReleased = mouseReleased_;
+    input.mousePressedRight = mousePressedRight_;
+    input.mouseReleasedRight = mouseReleasedRight_;
     input.scrollY = pendingScroll_;
     input.keys = pendingKeys_;
     input.chars = pendingChars_;
@@ -273,6 +275,8 @@ UiInput AddWindow::BuildInput(int framebufferWidth, int framebufferHeight, int w
 void AddWindow::ResetInputEdges() {
     mousePressed_ = false;
     mouseReleased_ = false;
+    mousePressedRight_ = false;
+    mouseReleasedRight_ = false;
     pendingScroll_ = 0.0f;
     pendingKeys_.clear();
     pendingChars_.clear();
@@ -401,7 +405,18 @@ void AddWindow::CharCallback(GLFWwindow* window, unsigned int codepoint) {
 void AddWindow::MouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
     (void)mods;
     auto* self = static_cast<AddWindow*>(glfwGetWindowUserPointer(window));
-    if (!self || button != GLFW_MOUSE_BUTTON_LEFT) {
+    if (!self) {
+        return;
+    }
+    if (button == GLFW_MOUSE_BUTTON_RIGHT) {
+        if (action == GLFW_PRESS) {
+            self->mousePressedRight_ = true;
+        } else if (action == GLFW_RELEASE) {
+            self->mouseReleasedRight_ = true;
+        }
+        return;
+    }
+    if (button != GLFW_MOUSE_BUTTON_LEFT) {
         return;
     }
     if (action == GLFW_PRESS) {
