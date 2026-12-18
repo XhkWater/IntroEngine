@@ -155,6 +155,7 @@ target_link_libraries(IntroEngine PRIVATE
     uuid
     shlwapi
     comctl32
+    imm32
 )
 
 set_property(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" PROPERTY VS_DPI_AWARE "PerMonitor")

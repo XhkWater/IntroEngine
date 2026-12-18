@@ -2115,6 +2115,17 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       !std::filesystem::exists(fakeRecycle / L"shortcut-dir", ec),
                   "after suppression, Shift+Delete permanently deletes without a warning");
 
+            check(selectOpsRow("dest", 32.8) && findOpsRow("dest") >= 0,
+                  "a folder row is selectable for Enter toggle");
+            const int destRow = findOpsRow("dest");
+            const bool destWasExpanded = opsWorkspace.ExplorerRowExpanded(opsPanel, destRow);
+            pressOpsKey(GLFW_KEY_ENTER, 32.9);
+            check(opsWorkspace.ExplorerRowExpanded(opsPanel, destRow) != destWasExpanded,
+                  "Enter expands or collapses the selected folder");
+            pressOpsKey(GLFW_KEY_ENTER, 33.0);
+            check(opsWorkspace.ExplorerRowExpanded(opsPanel, destRow) == destWasExpanded,
+                  "pressing Enter again toggles the selected folder back");
+
             DrawList opsDraw;
             opsEditor.Draw(opsDraw);
             check(!opsDraw.Vertices().empty() && !opsDraw.Commands().empty(),

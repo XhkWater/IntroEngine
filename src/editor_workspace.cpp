@@ -100,6 +100,32 @@ const char* ExplorerActionLabel(ExplorerAction action) {
     return "";
 }
 
+const char* ExplorerActionShortcut(ExplorerAction action) {
+    switch (action) {
+    case ExplorerAction::NewFile:
+        return "Ctrl+Alt+N";
+    case ExplorerAction::NewFolder:
+        return "Ctrl+Alt+M";
+    case ExplorerAction::Copy:
+        return "Ctrl+C";
+    case ExplorerAction::Cut:
+        return "Ctrl+X";
+    case ExplorerAction::Paste:
+        return "Ctrl+V";
+    case ExplorerAction::Rename:
+        return "F2";
+    case ExplorerAction::Delete:
+        return "Delete";
+    case ExplorerAction::Refresh:
+        return "";
+    case ExplorerAction::EditRoot:
+        return "F2";
+    case ExplorerAction::Count:
+        break;
+    }
+    return "";
+}
+
 bool ActionHasSeparatorAfter(int index) {
     return index == static_cast<int>(ExplorerAction::NewFolder) ||
            index == static_cast<int>(ExplorerAction::Paste) ||
@@ -3682,6 +3708,25 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
 
+    if ((ContainsKey(input, GLFW_KEY_ENTER) || ContainsKey(input, GLFW_KEY_KP_ENTER)) &&
+        !input.ctrl && !input.alt && draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
+        activeSplitter_.node == nullptr && press_.kind == PressKind::None &&
+        !input.mousePressed && !input.mousePressedRight) {
+        Panel* panel = FindPanel(activePanelId_);
+        if (panel && panel->type == PanelType::FileExplorer) {
+            const VisibleRow* selected = SelectedExplorerRow(*panel);
+            if (selected && selected->isDirectory) {
+                const std::wstring key = selected->key;
+                const int row = FindExplorerRow(*panel, key);
+                if (row >= 0) {
+                    panel->explorer.typeAheadPrefix.clear();
+                    panel->explorer.typeAheadTime = -10000.0;
+                    ToggleExplorerRow(*panel, row);
+                }
+            }
+        }
+    }
+
     if ((ContainsKey(input, GLFW_KEY_UP) || ContainsKey(input, GLFW_KEY_DOWN)) &&
         !input.ctrl && !input.alt && draggingPanelId_ < 0 &&
         draggingFilesPanelId_ < 0 && activeSplitter_.node == nullptr &&
@@ -4502,6 +4547,7 @@ void EditorWorkspace::DrawActionOverlay(DrawList& drawList) {
     drawList.AddRoundedRectOutline(menu, radius, border, WithOpacity(theme_.menuBorder, alpha));
 
     const int itemPx = Px(13.0f);
+    const int shortcutPx = Px(12.0f);
     for (int i = 0; i < static_cast<int>(ExplorerAction::Count); ++i) {
         Rect item = actionMenu_.items[i];
         if (item.w <= 0.0f || item.h <= 0.0f) {
@@ -4520,6 +4566,15 @@ void EditorWorkspace::DrawActionOverlay(DrawList& drawList) {
                          BaselineInRect(item, kFaceRegular, itemPx),
                          ExplorerActionLabel(static_cast<ExplorerAction>(i)), kFaceRegular,
                          itemPx, WithOpacity(textColor, alpha));
+        const char* shortcut = ExplorerActionShortcut(static_cast<ExplorerAction>(i));
+        if (shortcut && shortcut[0] != '\0') {
+            const std::string shortcutText(shortcut);
+            const float shortcutWidth = fonts_.Measure(shortcutText, kFaceRegular, shortcutPx);
+            const Color shortcutColor = enabled ? theme_.textDim : theme_.textFaint;
+            drawList.AddText(fonts_, item.right() - S(10.0f) - shortcutWidth,
+                             BaselineInRect(item, kFaceRegular, shortcutPx), shortcutText,
+                             kFaceRegular, shortcutPx, WithOpacity(shortcutColor, alpha));
+        }
         if (ActionHasSeparatorAfter(i)) {
             const float separatorY = item.bottom() + S(4.5f);
             drawList.AddRect({menu.x + S(8.0f), separatorY, menu.w - S(16.0f),

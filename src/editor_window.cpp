@@ -17,6 +17,8 @@
 #include <cmath>
 #include <vector>
 
+#include <imm.h>
+
 namespace intro {
 
 EditorWindow::EditorWindow() = default;
@@ -291,6 +293,9 @@ UiInput EditorWindow::BuildInput(int framebufferWidth, int framebufferHeight, in
         input.ctrl = down(GLFW_KEY_LEFT_CONTROL) || down(GLFW_KEY_RIGHT_CONTROL);
         input.shift = down(GLFW_KEY_LEFT_SHIFT) || down(GLFW_KEY_RIGHT_SHIFT);
         input.alt = down(GLFW_KEY_LEFT_ALT) || down(GLFW_KEY_RIGHT_ALT);
+        input.ctrl = input.ctrl || pendingCtrl_;
+        input.shift = input.shift || pendingShift_;
+        input.alt = input.alt || pendingAlt_;
         input.time = glfwGetTime();
     }
     return input;
@@ -302,6 +307,9 @@ void EditorWindow::ResetInputEdges() {
     mousePressedRight_ = false;
     mouseReleasedRight_ = false;
     pendingScroll_ = 0.0f;
+    pendingCtrl_ = false;
+    pendingAlt_ = false;
+    pendingShift_ = false;
     pendingKeys_.clear();
     pendingChars_.clear();
 }
@@ -446,6 +454,31 @@ LRESULT EditorWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) 
     case WM_SIZE:
         InvalidateRect(hwnd_, nullptr, TRUE);
         break;
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN: {
+        // Catch explorer shortcuts from the raw key message as well. This
+        // keeps Ctrl+Alt+N/M working when GLFW filters a key (for example
+        // VK_PROCESSKEY from an active IME) or when the modifiers are
+        // released before the next frame samples glfwGetKey.
+        const bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool altDown = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        if (ctrlDown && altDown) {
+            UINT vk = static_cast<UINT>(wParam);
+            if (vk == VK_PROCESSKEY) {
+                vk = static_cast<UINT>(ImmGetVirtualKey(hwnd_));
+            }
+            if (vk == 'N' || vk == 'M') {
+                const int key = vk == 'N' ? GLFW_KEY_N : GLFW_KEY_M;
+                if (std::find(pendingKeys_.begin(), pendingKeys_.end(), key) ==
+                    pendingKeys_.end()) {
+                    pendingKeys_.push_back(key);
+                }
+                pendingCtrl_ = true;
+                pendingAlt_ = true;
+            }
+        }
+        break;
+    }
     default:
         break;
     }
@@ -465,6 +498,15 @@ void EditorWindow::KeyCallback(GLFWwindow* window, int key, int scancode, int ac
     }
     if (action == GLFW_PRESS || action == GLFW_REPEAT) {
         self->pendingKeys_.push_back(key);
+        if ((mods & GLFW_MOD_CONTROL) != 0) {
+            self->pendingCtrl_ = true;
+        }
+        if ((mods & GLFW_MOD_ALT) != 0) {
+            self->pendingAlt_ = true;
+        }
+        if ((mods & GLFW_MOD_SHIFT) != 0) {
+            self->pendingShift_ = true;
+        }
     }
 }
 

@@ -92,6 +92,9 @@ private:
     bool mouseReleasedRight_ = false;
     bool settingsRequested_ = false;
     float pendingScroll_ = 0.0f;
+    bool pendingCtrl_ = false;
+    bool pendingAlt_ = false;
+    bool pendingShift_ = false;
     std::vector<int> pendingKeys_;
     std::vector<uint32_t> pendingChars_;
 };
