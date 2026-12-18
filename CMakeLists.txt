@@ -110,6 +110,10 @@ add_executable(IntroEngine WIN32
     src/start_page.h
     src/editor_page.cpp
     src/editor_page.h
+    src/add_page.cpp
+    src/add_page.h
+    src/add_window.cpp
+    src/add_window.h
     src/editor_workspace.cpp
     src/editor_workspace.h
     src/editor_layout.cpp

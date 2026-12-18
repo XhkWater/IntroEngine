@@ -18,6 +18,7 @@ struct GLFWcursor;
 namespace intro {
 
 class DrawList;
+class AddWindow;
 class EditorPage;
 class SettingsWindow;
 class UiRenderer;
@@ -58,6 +59,7 @@ private:
                        int windowHeight) const;
     void ResetInputEdges();
     void ApplyCursor(CursorType cursor);
+    void OpenAdd();
     void OpenSettings();
     void RestoreLayoutFromStore();
     void SaveLayoutToStore();
@@ -75,6 +77,7 @@ private:
     std::unique_ptr<UiRenderer> renderer_;
     std::unique_ptr<DrawList> drawList_;
     std::unique_ptr<EditorPage> page_;
+    std::unique_ptr<AddWindow> addWindow_;
     std::unique_ptr<SettingsWindow> settingsWindow_;
     std::filesystem::path projectRoot_;
 
@@ -91,6 +94,7 @@ private:
     bool mousePressedRight_ = false;
     bool mouseReleasedRight_ = false;
     bool settingsRequested_ = false;
+    bool addRequested_ = false;
     float pendingScroll_ = 0.0f;
     bool pendingCtrl_ = false;
     bool pendingAlt_ = false;

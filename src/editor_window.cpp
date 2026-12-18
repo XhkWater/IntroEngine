@@ -1,5 +1,6 @@
 #include "editor_window.h"
 
+#include "add_window.h"
 #include "draw.h"
 #include "editor_layout.h"
 #include "editor_page.h"
@@ -143,6 +144,7 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
     page_->PreloadFonts();
     RestoreLayoutFromStore();
     page_->onOpenSettings = [this]() { settingsRequested_ = true; };
+    page_->onOpenAdd = [this]() { addRequested_ = true; };
 
     handCursor_ = glfwCreateStandardCursor(GLFW_POINTING_HAND_CURSOR);
     ibeamCursor_ = glfwCreateStandardCursor(GLFW_IBEAM_CURSOR);
@@ -172,6 +174,7 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
 
 void EditorWindow::Destroy() {
     SaveLayoutToStore();
+    addWindow_.reset();
     settingsWindow_.reset();
     page_.reset();
     drawList_.reset();
@@ -245,6 +248,9 @@ void EditorWindow::ApplyTheme(bool darkTheme) {
     }
     if (settingsWindow_) {
         settingsWindow_->ApplyTheme(dark_);
+    }
+    if (addWindow_) {
+        addWindow_->ApplyTheme(dark_);
     }
     if (brush_) {
         DeleteObject(brush_);
@@ -348,6 +354,9 @@ bool EditorWindow::RenderFrame() {
     if (!window_) {
         return false;
     }
+    if (addWindow_ && addWindow_->ShouldClose()) {
+        addWindow_.reset();
+    }
     if (settingsWindow_ && settingsWindow_->ShouldClose()) {
         settingsWindow_.reset();
     }
@@ -388,12 +397,43 @@ bool EditorWindow::RenderFrame() {
         settingsRequested_ = false;
         OpenSettings();
     }
+    if (addRequested_) {
+        addRequested_ = false;
+        OpenAdd();
+    }
+    if (addWindow_ && addWindow_->Exists()) {
+        if (!addWindow_->RenderFrame()) {
+            LogWarn("Skipped an add window frame while the swapchain was being updated");
+        }
+    }
     if (settingsWindow_ && settingsWindow_->Exists()) {
         if (!settingsWindow_->RenderFrame()) {
             LogWarn("Skipped a settings frame while the swapchain was being updated");
         }
     }
     return editorRendered;
+}
+
+void EditorWindow::OpenAdd() {
+    if (!page_) {
+        return;
+    }
+    if (addWindow_ && addWindow_->Exists()) {
+        if (addWindow_->ShouldClose()) {
+            addWindow_.reset();
+        } else {
+            glfwRestoreWindow(addWindow_->Window());
+            glfwShowWindow(addWindow_->Window());
+            glfwFocusWindow(addWindow_->Window());
+            return;
+        }
+    }
+    auto add = std::make_unique<AddWindow>();
+    if (!add->Create(projectRoot_, dark_, true, validationEnabled_, window_)) {
+        LogError("Could not open the add window");
+        return;
+    }
+    addWindow_ = std::move(add);
 }
 
 void EditorWindow::OpenSettings() {

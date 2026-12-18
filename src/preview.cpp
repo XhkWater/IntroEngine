@@ -1,5 +1,7 @@
 #include "preview.h"
 
+#include "add_page.h"
+#include "add_window.h"
 #include "common.h"
 #include "draw.h"
 #include "editor_layout.h"
@@ -629,6 +631,70 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         }
     }
 
+    // The File -> Add window is another independent top-level window; render
+    // its content offscreen at its default client size.
+    {
+        FontAtlas addFonts;
+        if (!addFonts.Load()) {
+            report << "FAIL add window font load\n";
+            ++failures;
+        } else {
+            UiRenderer addRenderer(vulkan);
+            if (!addRenderer.InitializeOffscreen({860, 560})) {
+                report << "FAIL add window offscreen renderer initialization\n";
+                ++failures;
+            } else {
+                auto renderAddScene = [&](const char* filename, bool dark,
+                                          bool selectScript) {
+                    const Theme theme = MakeTheme(dark);
+                    AddPage addPage(addFonts, workspaceProject);
+                    addPage.SetTheme(theme);
+                    addPage.SetViewport(860.0f, 560.0f, 1.0f);
+                    addPage.PreloadFonts();
+                    UiInput idle;
+                    idle.time = 1.0;
+                    idle.mouseX = 20.0f;
+                    idle.mouseY = 20.0f;
+                    (void)addPage.Update(idle);
+                    if (selectScript) {
+                        const Rect card = addPage.TypeCardRect(1);
+                        UiInput down;
+                        down.time = 1.1;
+                        down.mouseX = card.center().x;
+                        down.mouseY = card.center().y;
+                        down.mouseDown = true;
+                        down.mousePressed = true;
+                        (void)addPage.Update(down);
+                        UiInput up = down;
+                        up.time = 1.15;
+                        up.mouseDown = false;
+                        up.mouseReleased = true;
+                        (void)addPage.Update(up);
+                        UiInput hover;
+                        hover.time = 1.3;
+                        hover.mouseX = card.center().x;
+                        hover.mouseY = card.center().y;
+                        (void)addPage.Update(hover);
+                    }
+                    DrawList addDraw;
+                    addPage.Draw(addDraw);
+                    const std::filesystem::path addPath = outputDir / filename;
+                    if (!addRenderer.RenderOffscreen(addDraw, addFonts, theme.contentBg,
+                                                     platform::PathToUtf8(addPath))) {
+                        report << "FAIL " << filename << " (render failed)\n";
+                        ++failures;
+                        return;
+                    }
+                    report << "OK " << filename << " (" << addDraw.Vertices().size()
+                           << " vertices)\n";
+                };
+                renderAddScene("add-dialog-dark.png", true, false);
+                renderAddScene("add-dialog-light.png", false, true);
+                addRenderer.Shutdown();
+            }
+        }
+    }
+
     // A 150% DPI render verifies that logical layout, font rasterization and
     // clipping scale correctly on the common Windows laptop configuration.
     UiRenderer hiDpiRenderer(vulkan);
@@ -744,15 +810,38 @@ int RunEditorWindowSmokeTest(bool enableValidation) {
     rendered = settings.RenderFrame() && rendered;
     settings.Destroy();
 
+    AddWindow addWindow;
+    if (!addWindow.Create(std::filesystem::temp_directory_path(), true, false,
+                          enableValidation, editor.Window())) {
+        LogError("Editor smoke test: could not create the hidden add window");
+        editor.Destroy();
+        glfwTerminate();
+        return 1;
+    }
+    const bool addStayedHidden =
+        glfwGetWindowAttrib(addWindow.Window(), GLFW_VISIBLE) == GLFW_FALSE;
+    const char* addTitle = glfwGetWindowTitle(addWindow.Window());
+    const bool addTitled = addTitle && std::string(addTitle) == "添加";
+    const bool addDecorated =
+        glfwGetWindowAttrib(addWindow.Window(), GLFW_DECORATED) == GLFW_TRUE;
+    for (int i = 0; i < 3; ++i) {
+        glfwPollEvents();
+        rendered = addWindow.RenderFrame() && rendered;
+    }
+    addWindow.ApplyTheme(false);
+    rendered = addWindow.RenderFrame() && rendered;
+    addWindow.Destroy();
+
     editor.Destroy();
     glfwTerminate();
-    const bool hidden = stayedHidden && settingsStayedHidden;
-    const bool settingsOk = settingsTitled && settingsDecorated;
-    LogInfo("Editor smoke test %s (windows remained hidden: %s, settings titled/decorated: "
-            "%s, frames rendered: %s)",
-            (hidden && settingsOk && rendered) ? "passed" : "failed",
-            hidden ? "yes" : "no", settingsOk ? "yes" : "no", rendered ? "yes" : "no");
-    return (hidden && settingsOk && rendered) ? 0 : 1;
+    const bool hidden = stayedHidden && settingsStayedHidden && addStayedHidden;
+    const bool windowsOk =
+        settingsTitled && settingsDecorated && addTitled && addDecorated;
+    LogInfo("Editor smoke test %s (windows remained hidden: %s, settings/add titled and "
+            "decorated: %s, frames rendered: %s)",
+            (hidden && windowsOk && rendered) ? "passed" : "failed",
+            hidden ? "yes" : "no", windowsOk ? "yes" : "no", rendered ? "yes" : "no");
+    return (hidden && windowsOk && rendered) ? 0 : 1;
 }
 
 int RunSelfTest(const std::filesystem::path& outputDir) {
@@ -1222,7 +1311,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         editor.SetViewport(1280.0f, 800.0f, 1.0f);
         editor.SetTheme(MakeTheme(true));
         int settingsRequests = 0;
+        int addRequests = 0;
         editor.onOpenSettings = [&]() { ++settingsRequests; };
+        editor.onOpenAdd = [&]() { ++addRequests; };
         UiInput idle;
         idle.time = 1.0;
         idle.mouseX = 640.0f;
@@ -1269,29 +1360,34 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         clickEditor(editor, saveItem.center().x, saveItem.center().y, 2.9);
         check(!editor.MenuOpen() && settingsRequests == 1,
               "other menu items only close the menu");
+        clickEditor(editor, fileTitle.center().x, fileTitle.center().y, 3.0);
+        const Rect addItem = editor.MenuItemRect(0, 0);
+        clickEditor(editor, addItem.center().x, addItem.center().y, 3.1);
+        check(addRequests == 1 && !editor.MenuOpen(),
+              "file->add requests the add window");
 
         const Rect runTitle = editor.MenuTitleRect(2);
-        clickEditor(editor, runTitle.center().x, runTitle.center().y, 2.95);
+        clickEditor(editor, runTitle.center().x, runTitle.center().y, 3.2);
         check(editor.MenuOpen() && editor.OpenMenuIndex() == 2, "run menu opens");
         check(!editor.MenuItemRect(2, 1).empty() && editor.MenuItemRect(2, 2).empty(),
               "run menu has only compile and run after moving project settings");
         UiInput closeRun;
-        closeRun.time = 2.97;
+        closeRun.time = 3.22;
         closeRun.keys = {GLFW_KEY_ESCAPE};
         (void)editor.Update(closeRun);
         const Rect projectTitle = editor.MenuTitleRect(3);
-        clickEditor(editor, projectTitle.center().x, projectTitle.center().y, 3.0);
+        clickEditor(editor, projectTitle.center().x, projectTitle.center().y, 3.3);
         check(editor.MenuOpen() && editor.OpenMenuIndex() == 3, "project menu opens");
         const Rect projectSettingsItem = editor.MenuItemRect(3, 0);
         check(!projectSettingsItem.empty() && editor.MenuItemRect(3, 1).empty(),
               "project menu has project settings as its only item");
         clickEditor(editor, projectSettingsItem.center().x,
-                    projectSettingsItem.center().y, 3.1);
+                    projectSettingsItem.center().y, 3.4);
         check(!editor.MenuOpen() && settingsRequests == 1,
               "project settings menu item only closes the menu");
 
         UiInput openShortcut;
-        openShortcut.time = 3.3;
+        openShortcut.time = 3.6;
         openShortcut.ctrl = true;
         openShortcut.keys = {GLFW_KEY_COMMA};
         (void)editor.Update(openShortcut);
@@ -2143,6 +2239,120 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             opsEditor.Draw(opsDraw);
             check(!opsDraw.Vertices().empty() && !opsDraw.Commands().empty(),
                   "file operation UI draws custom geometry");
+        }
+
+        {
+            const std::filesystem::path addProject = workRoot / L"add-project";
+            std::filesystem::create_directories(addProject / L"Scenes", ec);
+            std::filesystem::create_directories(addProject / L"Scripts" / L"Nested", ec);
+            std::filesystem::create_directories(addProject / L"Empty", ec);
+            {
+                std::ofstream file(addProject / L"ignore.txt",
+                                   std::ios::binary | std::ios::trunc);
+                file << "ignored\n";
+            }
+
+            AddPage addPage(fonts, addProject);
+            addPage.SetTheme(MakeTheme(true));
+            addPage.SetViewport(860.0f, 560.0f, 1.0f);
+            addPage.PreloadFonts();
+            int addConfirms = 0;
+            int addCancels = 0;
+            addPage.onConfirm = [&]() { ++addConfirms; };
+            addPage.onCancel = [&]() { ++addCancels; };
+
+            UiInput addIdle;
+            addIdle.time = 10.0;
+            (void)addPage.Update(addIdle);
+            check(addPage.SelectedType() == 0 && addPage.FileName() == "新场景" &&
+                      addPage.NameFieldFocused(),
+                  "add dialog starts with the scene type and a prefilled name");
+            auto findAddRow = [&](const std::string& name) {
+                for (int i = 0; i < addPage.FolderRowCount(); ++i) {
+                    if (addPage.FolderRowName(i) == name) {
+                        return i;
+                    }
+                }
+                return -1;
+            };
+            auto clickAdd = [&](float x, float y, double time) {
+                UiInput down;
+                down.time = time;
+                down.mouseX = x;
+                down.mouseY = y;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                (void)addPage.Update(down);
+                UiInput up = down;
+                up.time = time + 0.05;
+                up.mouseDown = false;
+                up.mouseReleased = true;
+                (void)addPage.Update(up);
+            };
+            check(addPage.FolderRowCount() == 4 && findAddRow("add-project") >= 0 &&
+                      findAddRow("Empty") >= 0 && findAddRow("Scenes") >= 0 &&
+                      findAddRow("Scripts") >= 0 && findAddRow("ignore.txt") < 0,
+                  "add dialog explorer lists folders only and hides files");
+
+            const Rect scriptCard = addPage.TypeCardRect(1);
+            clickAdd(scriptCard.center().x, scriptCard.center().y, 10.2);
+            check(addPage.SelectedType() == 1 && addPage.FileName() == "新脚本",
+                  "selecting the script type updates the default name");
+
+            const int scriptsRow = findAddRow("Scripts");
+            const Rect scriptsChevron = addPage.FolderRowChevronRect(scriptsRow);
+            clickAdd(scriptsChevron.center().x, scriptsChevron.center().y, 10.4);
+            const int nestedRow = findAddRow("Nested");
+            check(scriptsRow >= 0 && nestedRow >= 0 &&
+                      addPage.FolderRowExpanded(scriptsRow),
+                  "clicking a folder chevron expands its subfolders");
+            clickAdd(scriptsChevron.center().x, scriptsChevron.center().y, 10.6);
+            check(findAddRow("Nested") < 0 && !addPage.FolderRowExpanded(scriptsRow),
+                  "clicking the chevron again collapses the folder");
+
+            const int scenesRow = findAddRow("Scenes");
+            const Rect scenesRowRect = addPage.FolderRowRect(scenesRow);
+            clickAdd(scenesRowRect.x + 80.0f, scenesRowRect.center().y, 10.8);
+            check(addPage.SelectedPath() == addProject / L"Scenes" &&
+                      addPage.FolderRowSelected(findAddRow("Scenes")),
+                  "clicking a folder row selects the target path");
+
+            const Rect nameField = addPage.NameFieldRect();
+            clickAdd(nameField.right() - 12.0f, nameField.center().y, 11.0);
+            UiInput selectAll;
+            selectAll.time = 11.1;
+            selectAll.ctrl = true;
+            selectAll.keys = {GLFW_KEY_LEFT_CONTROL, GLFW_KEY_A};
+            (void)addPage.Update(selectAll);
+            UiInput typeName;
+            typeName.time = 11.2;
+            const std::string typed = "hero";
+            size_t typeIndex = 0;
+            while (typeIndex < typed.size()) {
+                typeName.chars.push_back(Utf8Decode(typed, typeIndex));
+            }
+            (void)addPage.Update(typeName);
+            check(addPage.FileName() == "hero" &&
+                      addPage.SelectedPath() == addProject / L"Scenes",
+                  "the name field accepts typed text while keeping the chosen path");
+
+            const Rect confirmButton = addPage.ConfirmButtonRect();
+            clickAdd(confirmButton.center().x, confirmButton.center().y, 11.4);
+            check(addConfirms == 1 && addCancels == 0,
+                  "add dialog confirm button requests closing");
+            const Rect cancelButton = addPage.CancelButtonRect();
+            clickAdd(cancelButton.center().x, cancelButton.center().y, 11.6);
+            check(addCancels == 1, "add dialog cancel button requests closing");
+            UiInput addEscape;
+            addEscape.time = 11.8;
+            addEscape.keys = {GLFW_KEY_ESCAPE};
+            (void)addPage.Update(addEscape);
+            check(addCancels == 2, "Esc cancels the add dialog");
+
+            DrawList addDraw;
+            addPage.Draw(addDraw);
+            check(!addDraw.Vertices().empty() && !addDraw.Commands().empty(),
+                  "add dialog draws custom geometry");
         }
 
         {

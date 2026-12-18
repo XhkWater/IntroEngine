@@ -377,6 +377,12 @@ void EditorPage::HandleMenuInput(const UiInput& input) {
 }
 
 void EditorPage::ExecuteMenuItem(int menu, int index) {
+    if (menu == 0 && index == 0) {
+        if (onOpenAdd) {
+            onOpenAdd();
+        }
+        return;
+    }
     if (menu == 1 && index == 2) {
         if (onOpenSettings) {
             onOpenSettings();

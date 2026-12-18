@@ -49,6 +49,7 @@ public:
     const EditorWorkspace& Workspace() const { return workspace_; }
 
     std::function<void()> onOpenSettings;
+    std::function<void()> onOpenAdd;
 
 private:
     enum class PressKind {
