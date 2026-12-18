@@ -339,6 +339,56 @@ std::vector<std::filesystem::path> TopLevelPaths(
 EditorWorkspace::EditorWorkspace(FontAtlas& fonts, std::filesystem::path projectRoot)
     : fonts_(fonts), projectRoot_(NormalizeRoot(projectRoot)) {}
 
+void EditorWorkspace::SetPreferencesPath(const std::filesystem::path& path) {
+    preferencesPath_ = path;
+    skipPermanentDeleteWarning_ = false;
+    if (preferencesPath_.empty()) {
+        return;
+    }
+    LoadPreferences();
+}
+
+void EditorWorkspace::LoadPreferences() {
+    if (preferencesPath_.empty()) {
+        return;
+    }
+    std::ifstream in(preferencesPath_, std::ios::binary);
+    if (!in) {
+        return;
+    }
+    json document;
+    try {
+        in >> document;
+    } catch (const std::exception&) {
+        return;
+    }
+    if (document.is_object()) {
+        const auto it = document.find("skipPermanentDeleteWarning");
+        if (it != document.end() && it->is_boolean()) {
+            skipPermanentDeleteWarning_ = it->get<bool>();
+        }
+    }
+}
+
+void EditorWorkspace::SavePreferences() const {
+    if (preferencesPath_.empty()) {
+        return;
+    }
+    std::error_code ec;
+    if (!preferencesPath_.parent_path().empty()) {
+        std::filesystem::create_directories(preferencesPath_.parent_path(), ec);
+    }
+    json document = json::object();
+    document["skipPermanentDeleteWarning"] = skipPermanentDeleteWarning_;
+    std::ofstream out(preferencesPath_, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        LogWarn("Could not save explorer preferences to '%s'",
+                platform::PathToUtf8(preferencesPath_).c_str());
+        return;
+    }
+    out << document.dump(2) << "\n";
+}
+
 std::filesystem::path EditorWorkspace::NormalizeRoot(const std::filesystem::path& root) {
     if (root.empty()) {
         return {};
@@ -784,6 +834,9 @@ void EditorWorkspace::ClosePanelInternal(int panelId) {
     if (inlineEdit_.panelId == panelId) {
         ClearInlineEdit();
     }
+    if (modal_.panelId == panelId) {
+        CloseModal();
+    }
     activeSplitter_ = SplitterHit{};
     hoverSplitterIndex_ = -1;
 
@@ -831,6 +884,8 @@ void EditorWorkspace::ResetPanelsForPreview() {
     cursor_ = CursorType::Arrow;
     actionMenu_ = ActionMenuState{};
     inlineEdit_ = InlineEditState{};
+    modal_ = ModalState{};
+    modalPressed_ = ModalButton::None;
     time_ = 0.0;
     lastAnimTime_ = 0.0;
     hasAnimTime_ = false;
@@ -1049,7 +1104,8 @@ void EditorWorkspace::AdvanceAnimations(double time) {
                                 actionMenu_.open ? kMenuOpenSeconds : kMenuCloseSeconds);
     for (int i = 0; i < count; ++i) {
         const bool hovered = actionMenu_.open && actionMenu_.enabled[i] &&
-                             actionMenu_.items[i].contains(mouseX_, mouseY_);
+                             actionMenu_.items[i].contains(mouseX_, mouseY_) &&
+                             modal_.kind == ModalKind::None;
         actionMenu_.itemHover[i] =
             Approach(actionMenu_.itemHover[i], hovered ? 1.0f : 0.0f, dt, kMenuHoverSeconds);
     }
@@ -1873,6 +1929,16 @@ void EditorWorkspace::UpdateCursor() {
                       : CursorType::Arrow;
         return;
     }
+    if (modal_.kind != ModalKind::None) {
+        if (modal_.confirmRect.contains(mouseX_, mouseY_) ||
+            modal_.cancelRect.contains(mouseX_, mouseY_) ||
+            modal_.checkboxRect.contains(mouseX_, mouseY_)) {
+            cursor_ = CursorType::Hand;
+        } else {
+            cursor_ = CursorType::Arrow;
+        }
+        return;
+    }
     if (actionMenu_.open) {
         for (int i = 0; i < static_cast<int>(ExplorerAction::Count); ++i) {
             if (actionMenu_.enabled[i] &&
@@ -2655,7 +2721,7 @@ bool EditorWorkspace::StartExplorerAction(Panel& panel, ExplorerAction action) {
     case ExplorerAction::Rename:
         return StartInlineRename(panel);
     case ExplorerAction::Delete:
-        DeleteExplorerSelection(panel);
+        DeleteExplorerSelection(panel, false);
         return true;
     case ExplorerAction::Copy:
     case ExplorerAction::Cut:
@@ -2844,18 +2910,11 @@ void EditorWorkspace::SetExplorerRoot(Panel& panel, const std::filesystem::path&
     ClampExplorerScroll(panel);
 }
 
-void EditorWorkspace::DeleteExplorerSelection(Panel& panel) {
-    ExplorerState& state = panel.explorer;
-    if (!state.rootValid) {
-        return;
-    }
-    const std::vector<std::filesystem::path> targets = SelectedExplorerPaths(panel);
-    if (targets.empty() || targets.front().empty()) {
-        return;
-    }
-    std::vector<std::filesystem::path> removed;
+std::vector<std::filesystem::path> EditorWorkspace::PermanentlyDeletePaths(
+    Panel& panel, const std::vector<std::filesystem::path>& targets) {
+    std::vector<std::filesystem::path> failed;
     for (const std::filesystem::path& target : targets) {
-        if (target.empty() || PathIsSame(target, state.root)) {
+        if (target.empty() || PathIsSame(target, panel.explorer.root)) {
             continue;
         }
         std::error_code ec;
@@ -2867,16 +2926,212 @@ void EditorWorkspace::DeleteExplorerSelection(Panel& panel) {
                 std::filesystem::remove(target, ec);
             }
             if (ec) {
-                LogWarn("Failed to delete '%s': %s", platform::PathToUtf8(target).c_str(),
-                        ec.message().c_str());
+                LogWarn("Failed to permanently delete '%s': %s",
+                        platform::PathToUtf8(target).c_str(), ec.message().c_str());
+                failed.push_back(target);
                 continue;
             }
         }
-        removed.push_back(target);
-    }
-    for (const std::filesystem::path& target : removed) {
         FinishDelete(panel, target);
     }
+    return failed;
+}
+
+void EditorWorkspace::DeleteExplorerSelection(Panel& panel, bool permanent) {
+    ExplorerState& state = panel.explorer;
+    if (!state.rootValid) {
+        return;
+    }
+    const std::vector<std::filesystem::path> targets = SelectedExplorerPaths(panel);
+    if (targets.empty() || targets.front().empty()) {
+        return;
+    }
+    if (permanent) {
+        if (!skipPermanentDeleteWarning_) {
+            StartPermanentDeleteModal(panel, targets);
+            return;
+        }
+        (void)PermanentlyDeletePaths(panel, targets);
+        return;
+    }
+    std::vector<std::filesystem::path> recycled;
+    for (const std::filesystem::path& target : targets) {
+        if (target.empty() || PathIsSame(target, state.root)) {
+            continue;
+        }
+        std::error_code existsEc;
+        if (std::filesystem::exists(target, existsEc)) {
+            const bool moved = recycleBinHandler_ ? recycleBinHandler_(target)
+                                                   : platform::MoveToRecycleBin(target);
+            if (!moved) {
+                LogWarn("Failed to move '%s' to the Recycle Bin",
+                        platform::PathToUtf8(target).c_str());
+                continue;
+            }
+        }
+        recycled.push_back(target);
+    }
+    for (const std::filesystem::path& target : recycled) {
+        FinishDelete(panel, target);
+    }
+}
+
+void EditorWorkspace::StartPermanentDeleteModal(
+    Panel& panel, const std::vector<std::filesystem::path>& targets) {
+    if (targets.empty() || targets.front().empty()) {
+        return;
+    }
+    ModalState modal;
+    modal.kind = ModalKind::PermanentDeleteConfirm;
+    modal.panelId = panel.id;
+    modal.targetPaths = targets;
+    modal.title = "永久删除";
+    if (targets.size() == 1) {
+        const VisibleRow* selected = SelectedExplorerRow(panel);
+        if (selected && !selected->root) {
+            modal.description =
+                selected->isDirectory
+                    ? "确定要永久删除文件夹 “" + selected->name + "” 及其中的所有内容吗？"
+                    : "确定要永久删除文件 “" + selected->name + "” 吗？";
+        } else {
+            const std::string name = platform::PathToUtf8(targets.front().filename());
+            std::error_code ec;
+            const bool isDirectory = std::filesystem::is_directory(targets.front(), ec);
+            modal.description =
+                isDirectory
+                    ? "确定要永久删除文件夹 “" + name + "” 及其中的所有内容吗？"
+                    : "确定要永久删除文件 “" + name + "” 吗？";
+        }
+    } else {
+        modal.description =
+            "确定要永久删除选中的 " + std::to_string(targets.size()) + " 个项目吗？";
+    }
+    modal.detail = "此操作无法撤销。";
+    modal.confirmLabel = "永久删除";
+    modal.danger = true;
+    modal_ = std::move(modal);
+    modalPressed_ = ModalButton::None;
+    LayoutModal();
+}
+
+void EditorWorkspace::CloseModal() {
+    modal_ = ModalState{};
+    modalPressed_ = ModalButton::None;
+}
+
+void EditorWorkspace::LayoutModal() {
+    if (modal_.kind == ModalKind::None) {
+        return;
+    }
+    const Rect area = WorkArea();
+    const float dialogWidth =
+        std::min(S(440.0f), std::max(S(260.0f), area.w - S(24.0f)));
+    const float dialogHeight =
+        std::min(S(196.0f), std::max(S(176.0f), area.h - S(16.0f)));
+    modal_.dialogRect = {area.x + (area.w - dialogWidth) * 0.5f,
+                         area.y + std::max(S(8.0f), (area.h - dialogHeight) * 0.5f),
+                         dialogWidth, dialogHeight};
+    const Rect& dialog = modal_.dialogRect;
+    const float padding = S(20.0f);
+    modal_.titleRect = {dialog.x + padding, dialog.y + S(16.0f), dialog.w - padding * 2.0f,
+                        S(24.0f)};
+    modal_.descRect = {dialog.x + padding, modal_.titleRect.bottom() + S(2.0f),
+                       dialog.w - padding * 2.0f, S(24.0f)};
+    modal_.errorRect = {dialog.x + padding, modal_.descRect.bottom() + S(2.0f),
+                        dialog.w - padding * 2.0f, S(18.0f)};
+    modal_.checkboxRect = {dialog.x + padding, modal_.errorRect.bottom() + S(6.0f),
+                           S(200.0f), S(24.0f)};
+    const float buttonHeight = S(32.0f);
+    const float buttonY = dialog.bottom() - padding - buttonHeight;
+    const float confirmWidth = S(96.0f);
+    const float cancelWidth = S(72.0f);
+    const float gap = S(10.0f);
+    modal_.confirmRect = {dialog.right() - padding - confirmWidth, buttonY, confirmWidth,
+                          buttonHeight};
+    modal_.cancelRect = {modal_.confirmRect.x - gap - cancelWidth, buttonY, cancelWidth,
+                         buttonHeight};
+}
+
+void EditorWorkspace::UpdateModalInput(const UiInput& input) {
+    LayoutModal();
+    if (input.mousePressed) {
+        if (modal_.confirmRect.contains(input.mouseX, input.mouseY)) {
+            modalPressed_ = ModalButton::Confirm;
+        } else if (modal_.cancelRect.contains(input.mouseX, input.mouseY)) {
+            modalPressed_ = ModalButton::Cancel;
+        } else if (modal_.checkboxRect.contains(input.mouseX, input.mouseY)) {
+            modalPressed_ = ModalButton::Checkbox;
+        } else if (!modal_.dialogRect.contains(input.mouseX, input.mouseY)) {
+            modalPressed_ = ModalButton::Outside;
+        } else {
+            modalPressed_ = ModalButton::None;
+        }
+    }
+    if (input.mouseReleased) {
+        const ModalButton pressed = modalPressed_;
+        modalPressed_ = ModalButton::None;
+        if (pressed == ModalButton::Confirm &&
+            modal_.confirmRect.contains(input.mouseX, input.mouseY)) {
+            ConfirmModal();
+            return;
+        }
+        if (pressed == ModalButton::Cancel &&
+            modal_.cancelRect.contains(input.mouseX, input.mouseY)) {
+            CloseModal();
+            return;
+        }
+        if (pressed == ModalButton::Checkbox &&
+            modal_.checkboxRect.contains(input.mouseX, input.mouseY)) {
+            modal_.skipChecked = !modal_.skipChecked;
+            return;
+        }
+        if (pressed == ModalButton::Outside &&
+            !modal_.dialogRect.contains(input.mouseX, input.mouseY)) {
+            CloseModal();
+            return;
+        }
+    }
+    if (input.keys.empty() && input.chars.empty()) {
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        CloseModal();
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ENTER) || ContainsKey(input, GLFW_KEY_KP_ENTER)) {
+        ConfirmModal();
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_SPACE)) {
+        modal_.skipChecked = !modal_.skipChecked;
+        return;
+    }
+}
+
+void EditorWorkspace::ConfirmModal() {
+    if (modal_.kind != ModalKind::PermanentDeleteConfirm) {
+        CloseModal();
+        return;
+    }
+    Panel* panel = FindPanel(modal_.panelId);
+    if (!panel || panel->type != PanelType::FileExplorer || !panel->explorer.rootValid ||
+        modal_.targetPaths.empty()) {
+        CloseModal();
+        return;
+    }
+    if (modal_.skipChecked && !skipPermanentDeleteWarning_) {
+        skipPermanentDeleteWarning_ = true;
+        SavePreferences();
+    }
+    const std::vector<std::filesystem::path> failed =
+        PermanentlyDeletePaths(*panel, modal_.targetPaths);
+    if (!failed.empty()) {
+        modal_.targetPaths = failed;
+        modal_.error = "删除失败（请检查权限或文件是否被占用）";
+        LayoutModal();
+        return;
+    }
+    CloseModal();
 }
 
 TextEditLimits EditorWorkspace::InlineEditLimits() const {
@@ -3307,12 +3562,24 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
     LayoutActionMenu();
+    LayoutModal();
     AdvanceAnimations(input.time);
 
     if (inlineEdit_.kind != InlineEditKind::None) {
         UpdateInlineEditInput(input);
         ComputeLayout();
         LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
+    }
+
+    if (modal_.kind != ModalKind::None) {
+        UpdateModalInput(input);
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
         hoverSplitterIndex_ = -1;
         UpdateCursor();
         return cursor_;
@@ -3327,6 +3594,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
         ComputeLayout();
         LayoutActionMenu();
+        LayoutModal();
         hoverSplitterIndex_ = -1;
         UpdateCursor();
         return cursor_;
@@ -3399,13 +3667,14 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                 }
             } else {
                 if (!SelectedExplorerPaths(*panel).empty()) {
-                    DeleteExplorerSelection(*panel);
+                    DeleteExplorerSelection(*panel, input.shift);
                     handled = true;
                 }
             }
             if (handled) {
                 ComputeLayout();
                 LayoutActionMenu();
+                LayoutModal();
                 hoverSplitterIndex_ = -1;
                 UpdateCursor();
                 return cursor_;
@@ -3452,6 +3721,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         if (TryOpenContextMenu(mouseX_, mouseY_)) {
             ComputeLayout();
             LayoutActionMenu();
+            LayoutModal();
             hoverSplitterIndex_ = -1;
             UpdateCursor();
             return cursor_;
@@ -3616,6 +3886,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
 
     ComputeLayout();
     LayoutActionMenu();
+    LayoutModal();
     UpdateHoverSplitter();
     UpdateCursor();
     return cursor_;
@@ -3635,6 +3906,7 @@ void EditorWorkspace::Draw(DrawList& drawList) {
         DrawFileDragOverlay(drawList);
     }
     DrawActionOverlay(drawList);
+    DrawModal(drawList);
 }
 
 void EditorWorkspace::DrawPanel(DrawList& drawList, Panel& panel) {
@@ -3691,7 +3963,8 @@ void EditorWorkspace::DrawPanelHeader(DrawList& drawList, Panel& panel) {
 }
 
 void EditorWorkspace::DrawPanelCloseButton(DrawList& drawList, const Panel& panel) {
-    const bool overlayOpen = actionMenu_.open || inlineEdit_.kind != InlineEditKind::None;
+    const bool overlayOpen = modal_.kind != ModalKind::None || actionMenu_.open ||
+                             inlineEdit_.kind != InlineEditKind::None;
     if (panel.closeRect.w > 2.0f && panel.closeRect.h > 2.0f) {
         const bool closeHover = draggingPanelId_ < 0 && !overlayOpen &&
                                 panel.closeRect.contains(mouseX_, mouseY_);
@@ -3850,6 +4123,7 @@ void EditorWorkspace::DrawExplorerRow(DrawList& drawList, const Panel& panel, in
     const bool overClose = row.root && panel.closeRect.w > 0.0f &&
                            panel.closeRect.contains(mouseX_, mouseY_);
     const bool hovered = draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
+                         modal_.kind == ModalKind::None &&
                          inlineEdit_.kind == InlineEditKind::None && !actionMenu_.open &&
                          !overClose &&
                          rowRect.contains(mouseX_, mouseY_) &&
@@ -4203,6 +4477,9 @@ void EditorWorkspace::DrawFileDragOverlay(DrawList& drawList) {
 }
 
 void EditorWorkspace::DrawActionOverlay(DrawList& drawList) {
+    if (modal_.kind != ModalKind::None) {
+        return;
+    }
     if (!actionMenu_.open && actionMenu_.anim <= 0.001f) {
         return;
     }
@@ -4250,6 +4527,112 @@ void EditorWorkspace::DrawActionOverlay(DrawList& drawList) {
                              WithOpacity(theme_.divider, alpha));
         }
     }
+}
+
+void EditorWorkspace::DrawModal(DrawList& drawList) {
+    if (modal_.kind == ModalKind::None) {
+        return;
+    }
+    drawList.AddRect(WorkArea(), theme_.overlay);
+    const Rect& dialog = modal_.dialogRect;
+    if (dialog.w <= 0.0f || dialog.h <= 0.0f) {
+        return;
+    }
+    drawList.AddRoundedRect({dialog.x + S(2.0f), dialog.y + S(8.0f), dialog.w, dialog.h},
+                            S(12.0f), WithAlpha(theme_.shadow, 135));
+    drawList.AddRoundedRect(dialog, S(12.0f), theme_.dialogBg);
+    drawList.AddRoundedRectOutline(dialog, S(12.0f), std::max(1.0f, S(1.0f)),
+                                   theme_.dialogBorder);
+
+    const int titlePx = Px(15.0f);
+    const int descPx = Px(13.0f);
+    const int hintPx = Px(12.0f);
+    drawList.AddTextEllipsized(fonts_, modal_.titleRect.x,
+                               BaselineInRect(modal_.titleRect, kFaceBold, titlePx), modal_.title,
+                               kFaceBold, titlePx, theme_.text, modal_.titleRect.w);
+    drawList.AddTextEllipsized(
+        fonts_, modal_.descRect.x,
+        BaselineInRect({modal_.descRect.x, modal_.descRect.y, modal_.descRect.w, S(22.0f)},
+                       kFaceRegular, descPx),
+        modal_.description, kFaceRegular, descPx, theme_.textDim, modal_.descRect.w);
+    if (!modal_.error.empty()) {
+        drawList.AddTextEllipsized(fonts_, modal_.errorRect.x,
+                                   BaselineInRect(modal_.errorRect, kFaceRegular, hintPx),
+                                   modal_.error, kFaceRegular, hintPx, theme_.danger,
+                                   modal_.errorRect.w);
+    } else if (!modal_.detail.empty()) {
+        drawList.AddTextEllipsized(fonts_, modal_.errorRect.x,
+                                   BaselineInRect(modal_.errorRect, kFaceRegular, hintPx),
+                                   modal_.detail, kFaceRegular, hintPx, theme_.textFaint,
+                                   modal_.errorRect.w);
+    }
+
+    const float boxSize = S(16.0f);
+    const Rect box{modal_.checkboxRect.x,
+                   modal_.checkboxRect.y + (modal_.checkboxRect.h - boxSize) * 0.5f, boxSize,
+                   boxSize};
+    const bool checkboxHover = modal_.checkboxRect.contains(mouseX_, mouseY_);
+    const bool checkboxPressed = modalPressed_ == ModalButton::Checkbox &&
+                                 modal_.checkboxRect.contains(mouseX_, mouseY_);
+    if (modal_.skipChecked) {
+        drawList.AddRoundedRect(box, S(4.0f),
+                                checkboxPressed ? theme_.accentPressed : theme_.accent);
+        icons::Check(drawList, box.inset(S(3.0f)), theme_.accentText);
+    } else {
+        drawList.AddRoundedRect(box, S(4.0f),
+                                checkboxHover ? theme_.menuHover : theme_.fieldBg);
+        drawList.AddRoundedRectOutline(box, S(4.0f), std::max(1.0f, S(1.0f)),
+                                       checkboxHover ? theme_.accent : theme_.fieldBorder);
+    }
+    const int checkPx = Px(12.0f);
+    drawList.AddText(fonts_, modal_.checkboxRect.x + boxSize + S(8.0f),
+                     BaselineInRect(modal_.checkboxRect, kFaceRegular, checkPx), "下次不警告",
+                     kFaceRegular, checkPx, theme_.text);
+
+    const int buttonPx = Px(13.0f);
+    auto drawButton = [&](const Rect& rect, const std::string& label, bool primary, bool danger,
+                          bool hovered, bool pressed) {
+        if (rect.w <= 0.0f || rect.h <= 0.0f) {
+            return;
+        }
+        const float radius = S(7.0f);
+        Color textColor = theme_.text;
+        if (primary) {
+            Color background = theme_.accent;
+            if (danger) {
+                background = pressed ? Mix(theme_.danger, theme_.shadow, 0.18f)
+                                     : hovered ? Mix(theme_.danger, Color{255, 255, 255, 255},
+                                                     0.12f)
+                                               : theme_.danger;
+            } else {
+                background = pressed ? theme_.accentPressed
+                                     : hovered ? theme_.accentHover : theme_.accent;
+            }
+            drawList.AddRoundedRect(rect, radius, background);
+            textColor = theme_.accentText;
+        } else {
+            if (hovered || pressed) {
+                drawList.AddRoundedRect(rect, radius,
+                                        pressed ? theme_.menuHover
+                                                : WithAlpha(theme_.navHover, 235));
+            }
+            drawList.AddRoundedRectOutline(rect, radius, std::max(1.0f, S(1.0f)),
+                                           theme_.fieldBorder);
+        }
+        const float width = fonts_.Measure(label, kFaceRegular, buttonPx);
+        const float x = rect.x + std::max(0.0f, (rect.w - width) * 0.5f);
+        drawList.AddText(fonts_, x, BaselineInRect(rect, kFaceRegular, buttonPx), label,
+                         kFaceRegular, buttonPx, textColor);
+    };
+
+    const bool cancelHover = modal_.cancelRect.contains(mouseX_, mouseY_);
+    const bool confirmHover = modal_.confirmRect.contains(mouseX_, mouseY_);
+    drawButton(modal_.cancelRect, "取消", false, false, cancelHover,
+               modalPressed_ == ModalButton::Cancel &&
+                   modal_.cancelRect.contains(mouseX_, mouseY_));
+    drawButton(modal_.confirmRect, modal_.confirmLabel, true, modal_.danger, confirmHover,
+               modalPressed_ == ModalButton::Confirm &&
+                   modal_.confirmRect.contains(mouseX_, mouseY_));
 }
 
 } // namespace intro

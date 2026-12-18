@@ -273,6 +273,30 @@ void RevealInExplorer(const std::filesystem::path& path) {
     }
 }
 
+bool MoveToRecycleBin(const std::filesystem::path& path) {
+    if (path.empty()) {
+        return false;
+    }
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) {
+        return true;
+    }
+    // SHFileOperationW expects a double-NUL terminated list of source paths.
+    std::wstring from = path.wstring();
+    from.push_back(L'\0');
+    SHFILEOPSTRUCTW op{};
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.c_str();
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+    const int result = SHFileOperationW(&op);
+    if (result != 0 || op.fAnyOperationsAborted) {
+        LogWarn("Failed to move '%s' to the Recycle Bin (code=%d)",
+                PathToUtf8(path).c_str(), result);
+        return false;
+    }
+    return true;
+}
+
 std::string GetClipboardUtf8() {
     if (!OpenClipboard(nullptr)) {
         return {};

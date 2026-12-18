@@ -1,10 +1,12 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "common.h"
@@ -60,6 +62,14 @@ public:
     void SetViewport(float width, float height, float scale);
     void SetTheme(const Theme& theme);
     void SetProjectRoot(const std::filesystem::path& root);
+    // Preferences shared by editor windows (defaults to no persistence).
+    void SetPreferencesPath(const std::filesystem::path& path);
+    bool SkipPermanentDeleteWarning() const { return skipPermanentDeleteWarning_; }
+    // Test/preview hook: replace the Windows Recycle Bin move with a custom handler.
+    void SetRecycleBinHandlerForPreview(
+        std::function<bool(const std::filesystem::path&)> handler) {
+        recycleBinHandler_ = std::move(handler);
+    }
     void PreloadFonts();
 
     CursorType Update(const UiInput& input);
@@ -118,6 +128,12 @@ public:
     size_t InlineEditSelectionStart() const { return inlineEdit_.SelectionStart(); }
     size_t InlineEditSelectionEnd() const { return inlineEdit_.SelectionEnd(); }
     Rect InlineEditRect() const;
+    bool ModalOpen() const { return modal_.kind != ModalKind::None; }
+    Rect ModalConfirmRect() const { return modal_.confirmRect; }
+    Rect ModalCancelRect() const { return modal_.cancelRect; }
+    Rect ModalCheckboxRect() const { return modal_.checkboxRect; }
+    bool ModalSkipWarningChecked() const { return modal_.skipChecked; }
+    std::string ModalDescription() const { return modal_.description; }
 
 private:
     enum class PressKind {
@@ -135,6 +151,19 @@ private:
         NewFolder,
         Rename,
         EditRoot,
+    };
+
+    enum class ModalKind {
+        None,
+        PermanentDeleteConfirm,
+    };
+
+    enum class ModalButton {
+        None,
+        Confirm,
+        Cancel,
+        Outside,
+        Checkbox,
     };
 
     struct PressState {
@@ -215,6 +244,26 @@ private:
         std::string error;
         float scrollX = 0.0f;
         bool mouseSelecting = false;
+    };
+
+    struct ModalState {
+        ModalKind kind = ModalKind::None;
+        int panelId = -1;
+        std::vector<std::filesystem::path> targetPaths;
+        std::string title;
+        std::string description;
+        std::string detail;
+        std::string confirmLabel;
+        std::string error;
+        bool danger = false;
+        bool skipChecked = false;
+        Rect dialogRect{};
+        Rect titleRect{};
+        Rect descRect{};
+        Rect errorRect{};
+        Rect checkboxRect{};
+        Rect confirmRect{};
+        Rect cancelRect{};
     };
 
     struct LayoutNode {
@@ -324,7 +373,17 @@ private:
     size_t InlineEditCaretFromMouse(float mouseX) const;
     void RefreshInlineEditScroll();
     void AppendPendingInlineRow(Panel& panel);
-    void DeleteExplorerSelection(Panel& panel);
+    void DeleteExplorerSelection(Panel& panel, bool permanent);
+    void StartPermanentDeleteModal(Panel& panel,
+                                   const std::vector<std::filesystem::path>& targets);
+    std::vector<std::filesystem::path> PermanentlyDeletePaths(
+        Panel& panel, const std::vector<std::filesystem::path>& targets);
+    void CloseModal();
+    void LayoutModal();
+    void UpdateModalInput(const UiInput& input);
+    void ConfirmModal();
+    void LoadPreferences();
+    void SavePreferences() const;
     void FinishNewEntry(Panel& panel, const std::filesystem::path& target,
                         const std::filesystem::path& directory);
     void FinishRename(Panel& panel, const std::filesystem::path& oldPath,
@@ -353,6 +412,7 @@ private:
     void DrawDragOverlay(DrawList& drawList);
     void DrawFileDragOverlay(DrawList& drawList);
     void DrawActionOverlay(DrawList& drawList);
+    void DrawModal(DrawList& drawList);
 
     FontAtlas& fonts_;
     Theme theme_ = MakeTheme(true);
@@ -390,6 +450,11 @@ private:
 
     ActionMenuState actionMenu_;
     InlineEditState inlineEdit_;
+    ModalState modal_;
+    ModalButton modalPressed_ = ModalButton::None;
+    std::filesystem::path preferencesPath_;
+    bool skipPermanentDeleteWarning_ = false;
+    std::function<bool(const std::filesystem::path&)> recycleBinHandler_;
     double time_ = 0.0;
     double lastAnimTime_ = 0.0;
     bool hasAnimTime_ = false;

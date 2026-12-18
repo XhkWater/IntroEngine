@@ -76,6 +76,9 @@ EditorPage::EditorPage(FontAtlas& fonts, std::filesystem::path settingsPath)
     : fonts_(fonts), workspace_(fonts), settingsPath_(std::move(settingsPath)) {
     if (!settingsPath_.empty()) {
         shortcuts_.Load(settingsPath_);
+        if (!settingsPath_.parent_path().empty()) {
+            workspace_.SetPreferencesPath(settingsPath_.parent_path() / L"explorer.json");
+        }
     }
 }
 
@@ -474,7 +477,7 @@ CursorType EditorPage::Update(const UiInput& input) {
         return cursor_;
     }
 
-    if (workspace_.InlineEditActive()) {
+    if (workspace_.ModalOpen() || workspace_.InlineEditActive()) {
         workspaceCursor_ = workspace_.Update(input);
         ComputeLayout();
         UpdateCursor();
@@ -490,7 +493,7 @@ CursorType EditorPage::Update(const UiInput& input) {
 
 void EditorPage::UpdateCursor() {
     cursor_ = CursorType::Arrow;
-    if (openMenu_ < 0 && workspace_.InlineEditActive()) {
+    if (openMenu_ < 0 && (workspace_.ModalOpen() || workspace_.InlineEditActive())) {
         cursor_ = workspaceCursor_;
         return;
     }

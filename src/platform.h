@@ -29,6 +29,7 @@ int64_t FileModifiedTime(const std::filesystem::path& path);
 bool PickFolder(HWND owner, const std::filesystem::path& initial, std::filesystem::path& out);
 void OpenInExplorer(const std::filesystem::path& path);
 void RevealInExplorer(const std::filesystem::path& path);
+bool MoveToRecycleBin(const std::filesystem::path& path);
 std::string GetClipboardUtf8();
 bool SetClipboardUtf8(const std::string& text);
 

@@ -551,6 +551,39 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     };
     editorScenes.push_back(newFileDialog);
 
+    EditorSceneSpec deletesWarning;
+    deletesWarning.filename = "workspace-permanent-delete-warning-dark.png";
+    deletesWarning.mouseX = 640.0f;
+    deletesWarning.mouseY = 400.0f;
+    deletesWarning.panels = {PanelType::FileExplorer};
+    deletesWarning.setup = [&](EditorWorkspace& workspace) {
+        workspace.ExpandExplorerPathForPreview(workspace.PanelIdAt(0),
+                                               workspaceProject / L"src");
+    };
+    deletesWarning.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        const int panelId = workspace.PanelIdAt(0);
+        const int row = FindExplorerRowForPreview(workspace, panelId, "README.md");
+        if (row >= 0) {
+            const Rect rowRect = workspace.ExplorerRowRect(panelId, row);
+            ClickEditorPage(page, rowRect.x + 120.0f, rowRect.center().y, 2.0);
+        }
+        UiInput shiftDelete;
+        shiftDelete.time = 2.2;
+        shiftDelete.shift = true;
+        shiftDelete.keys = {GLFW_KEY_LEFT_SHIFT, GLFW_KEY_DELETE};
+        (void)page.Update(shiftDelete);
+        if (workspace.ModalOpen()) {
+            const Rect checkbox = workspace.ModalCheckboxRect();
+            UiInput hover;
+            hover.time = 2.4;
+            hover.mouseX = checkbox.center().x;
+            hover.mouseY = checkbox.center().y;
+            (void)page.Update(hover);
+        }
+    };
+    editorScenes.push_back(deletesWarning);
+
     for (const EditorSceneSpec& scene : editorScenes) {
         const Theme theme = MakeTheme(scene.dark);
         if (!RenderEditorScene(renderer, editorFonts, editorPage, theme, scene,
@@ -1671,6 +1704,20 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             opsEditor.CloseTransientForPreview();
             auto& opsWorkspace = opsEditor.Workspace();
             const int opsPanel = opsWorkspace.OpenPanel(PanelType::FileExplorer);
+            const std::filesystem::path fakeRecycle = workRoot / L"ops-recycle";
+            std::filesystem::create_directories(fakeRecycle, ec);
+            const std::filesystem::path opsPrefs = workRoot / L"ops-explorer.json";
+            std::filesystem::remove(opsPrefs, ec);
+            opsWorkspace.SetPreferencesPath(opsPrefs);
+            opsWorkspace.SetRecycleBinHandlerForPreview(
+                [&](const std::filesystem::path& target) {
+                    std::error_code recEc;
+                    std::filesystem::create_directories(fakeRecycle, recEc);
+                    const std::filesystem::path dest = fakeRecycle / target.filename();
+                    std::filesystem::remove_all(dest, recEc);
+                    std::filesystem::rename(target, dest, recEc);
+                    return !recEc;
+                });
             UiInput opsIdle;
             opsIdle.time = 19.0;
             opsIdle.mouseX = 8.0f;
@@ -1847,8 +1894,10 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   "right-clicking a file opens its delete action");
             chooseOpsAction(ExplorerAction::Delete, 24.3);
             check(!std::filesystem::exists(opsProject / L"renamed.txt", ec) &&
+                      !opsWorkspace.ModalOpen() &&
+                      std::filesystem::exists(fakeRecycle / L"renamed.txt", ec) &&
                       findOpsRow("renamed.txt") < 0,
-                  "deleting a file removes it immediately without confirmation");
+                  "context menu delete moves the file to the Recycle Bin without confirmation");
 
             {
                 std::ofstream inner(opsProject / L"新文件夹" / L"inner.txt",
@@ -1859,8 +1908,10 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   "right-clicking a folder row opens its context menu");
             chooseOpsAction(ExplorerAction::Delete, 25.3);
             check(!std::filesystem::exists(opsProject / L"新文件夹", ec) &&
+                      !opsWorkspace.ModalOpen() &&
+                      std::filesystem::exists(fakeRecycle / L"新文件夹" / L"inner.txt", ec) &&
                       findOpsRow("新文件夹") < 0,
-                  "deleting a folder removes it and its contents immediately without confirmation");
+                  "deleting a folder moves it and its contents to the Recycle Bin");
 
             check(rightClickOpsRow("ops-project", 26.0) && opsWorkspace.ActionMenuOpen(),
                   "project root row can be right-clicked");
@@ -2002,9 +2053,67 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(selectOpsRow("shortcut.txt", 31.4),
                   "the file created by shortcut is selectable");
             pressOpsKey(GLFW_KEY_DELETE, 31.5);
-            check(!std::filesystem::exists(opsProject / L"shortcut.txt", ec) &&
+            check(!opsWorkspace.ModalOpen() &&
+                      !std::filesystem::exists(opsProject / L"shortcut.txt", ec) &&
+                      std::filesystem::exists(fakeRecycle / L"shortcut.txt", ec) &&
                       findOpsRow("shortcut.txt") < 0,
-                  "Delete removes the selected file immediately without confirmation");
+                  "Delete moves the selected file to the Recycle Bin without confirmation");
+
+            check(selectOpsRow("ops-project", 31.6),
+                  "project root is selectable before creating a permanent delete target");
+            pressOpsCtrlAlt(GLFW_KEY_N, 31.7);
+            typeOpsText("permanent.txt", 31.8);
+            pressOpsKey(GLFW_KEY_ENTER, 31.9);
+            check(std::filesystem::exists(opsProject / L"permanent.txt", ec) &&
+                      findOpsRow("permanent.txt") >= 0,
+                  "a file for testing permanent delete is created");
+
+            auto pressOpsShiftDelete = [&](double time) {
+                UiInput input;
+                input.time = time;
+                input.shift = true;
+                input.keys = {GLFW_KEY_LEFT_SHIFT, GLFW_KEY_DELETE};
+                (void)opsEditor.Update(input);
+            };
+            check(selectOpsRow("permanent.txt", 32.0),
+                  "permanent delete target is selectable");
+            pressOpsShiftDelete(32.1);
+            check(opsWorkspace.ModalOpen() &&
+                      opsWorkspace.ModalDescription().find("永久删除") != std::string::npos &&
+                      std::filesystem::exists(opsProject / L"permanent.txt", ec),
+                  "Shift+Delete opens a permanent delete warning before deleting");
+            const Rect warningCancel = opsWorkspace.ModalCancelRect();
+            clickEditor(opsEditor, warningCancel.center().x, warningCancel.center().y, 32.2);
+            check(!opsWorkspace.ModalOpen() &&
+                      std::filesystem::exists(opsProject / L"permanent.txt", ec),
+                  "cancelling the permanent delete warning keeps the file");
+
+            pressOpsShiftDelete(32.3);
+            check(opsWorkspace.ModalOpen(), "Shift+Delete warns again while not suppressed");
+            const Rect warningCheckbox = opsWorkspace.ModalCheckboxRect();
+            clickEditor(opsEditor, warningCheckbox.center().x, warningCheckbox.center().y, 32.4);
+            check(opsWorkspace.ModalOpen() && opsWorkspace.ModalSkipWarningChecked(),
+                  "clicking the next-time checkbox toggles it without closing the dialog");
+            const Rect warningConfirm = opsWorkspace.ModalConfirmRect();
+            clickEditor(opsEditor, warningConfirm.center().x, warningConfirm.center().y, 32.5);
+            check(!opsWorkspace.ModalOpen() &&
+                      !std::filesystem::exists(opsProject / L"permanent.txt", ec) &&
+                      !std::filesystem::exists(fakeRecycle / L"permanent.txt", ec) &&
+                      findOpsRow("permanent.txt") < 0,
+                  "confirming permanent delete removes the file without using the Recycle Bin");
+
+            EditorWorkspace prefsReload(fonts, opsProject);
+            prefsReload.SetPreferencesPath(opsPrefs);
+            check(prefsReload.SkipPermanentDeleteWarning(),
+                  "the next-time checkbox preference is persisted");
+
+            check(selectOpsRow("shortcut-dir", 32.6),
+                  "folder for the suppressed-warning permanent delete test is selectable");
+            pressOpsShiftDelete(32.7);
+            check(!opsWorkspace.ModalOpen() &&
+                      !std::filesystem::is_directory(opsProject / L"shortcut-dir", ec) &&
+                      !std::filesystem::exists(fakeRecycle / L"shortcut-dir", ec),
+                  "after suppression, Shift+Delete permanently deletes without a warning");
 
             DrawList opsDraw;
             opsEditor.Draw(opsDraw);
