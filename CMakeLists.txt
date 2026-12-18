@@ -97,6 +97,8 @@ add_executable(IntroEngine WIN32
     src/icons.h
     src/theme.cpp
     src/theme.h
+    src/text_edit.cpp
+    src/text_edit.h
     src/ui_types.h
     src/shortcuts.cpp
     src/shortcuts.h

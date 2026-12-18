@@ -30,6 +30,7 @@ bool PickFolder(HWND owner, const std::filesystem::path& initial, std::filesyste
 void OpenInExplorer(const std::filesystem::path& path);
 void RevealInExplorer(const std::filesystem::path& path);
 std::string GetClipboardUtf8();
+bool SetClipboardUtf8(const std::string& text);
 
 std::vector<uint8_t> MakeAppIconRGBA(int size);
 HICON CreateAppIconHICON(int size);

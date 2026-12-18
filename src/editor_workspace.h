@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "common.h"
+#include "text_edit.h"
 #include "theme.h"
 #include "ui_types.h"
 
@@ -113,6 +114,9 @@ public:
     void DismissActionMenu();
     bool InlineEditActive() const { return inlineEdit_.kind != InlineEditKind::None; }
     std::string InlineEditText() const { return inlineEdit_.text; }
+    size_t InlineEditCaret() const { return inlineEdit_.caret; }
+    size_t InlineEditSelectionStart() const { return inlineEdit_.SelectionStart(); }
+    size_t InlineEditSelectionEnd() const { return inlineEdit_.SelectionEnd(); }
     Rect InlineEditRect() const;
     bool ModalOpen() const { return modal_.kind != ModalKind::None; }
     Rect ModalConfirmRect() const { return modal_.confirmRect; }
@@ -219,13 +223,13 @@ private:
         float itemHover[static_cast<int>(ExplorerAction::Count)]{};
     };
 
-    struct InlineEditState {
+    struct InlineEditState : TextEditState {
         InlineEditKind kind = InlineEditKind::None;
         int panelId = -1;
         std::filesystem::path targetPath; // Rename: old path. New entry: target directory.
-        std::string text;
         std::string error;
-        bool selectAll = false;
+        float scrollX = 0.0f;
+        bool mouseSelecting = false;
     };
 
     struct ModalState {
@@ -318,6 +322,7 @@ private:
     void SelectAllExplorerRows(Panel& panel);
     void PruneExplorerSelection(Panel& panel);
     void HandleExplorerTypeAhead(Panel& panel, const UiInput& input);
+    void HandleExplorerArrowKey(Panel& panel, bool down, bool shift);
     void SetExplorerSelectionPaths(Panel& panel,
                                    const std::vector<std::filesystem::path>& paths);
     void RenameExplorerSelectionPaths(const std::filesystem::path& oldPath,
@@ -349,6 +354,9 @@ private:
     void ConfirmInlineEdit(bool blur);
     int InlineEditRowIndex(const Panel& panel) const;
     Rect ExplorerInlineEditRect(const Panel& panel, int rowIndex) const;
+    TextEditLimits InlineEditLimits() const;
+    size_t InlineEditCaretFromMouse(float mouseX) const;
+    void RefreshInlineEditScroll();
     void AppendPendingInlineRow(Panel& panel);
     void CloseModal();
     void LayoutModal();

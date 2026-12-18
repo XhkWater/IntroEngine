@@ -813,6 +813,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
     FontAtlas fonts;
     const bool fontOk = fonts.Load();
     check(fontOk, "font load");
+    const std::string originalClipboard = platform::GetClipboardUtf8();
     if (fontOk) {
         const GlyphInfo* glyph = fonts.GetGlyph(0, 20, 'A');
         check(glyph != nullptr && glyph->valid && glyph->advance > 0.0f,
@@ -970,6 +971,159 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         if (projectCreated && !createStore.Projects().empty()) {
             check(std::filesystem::exists(createStore.Projects().back().path),
                   "created project folder exists");
+        }
+
+        {
+            ProjectStore textStore;
+            textStore.CreatePreviewSamples();
+            textStore.SetDefaultParent(workRoot);
+            StartPage textPage(textStore, fonts);
+            textPage.SetViewport(1200.0f, 800.0f, 1.0f);
+            textPage.SetTheme(MakeTheme(true));
+            UiInput textIdle;
+            textIdle.time = 4.0;
+            textIdle.mouseX = 600.0f;
+            textIdle.mouseY = 400.0f;
+            (void)textPage.Update(textIdle);
+            textPage.OpenNewProjectDialog();
+
+            auto typePageText = [&](StartPage& target, const std::string& text, double time) {
+                UiInput input;
+                input.time = time;
+                input.mouseX = 600.0f;
+                input.mouseY = 400.0f;
+                size_t index = 0;
+                while (index < text.size()) {
+                    input.chars.push_back(Utf8Decode(text, index));
+                }
+                (void)target.Update(input);
+            };
+            auto pressPageKey = [&](StartPage& target, int key, bool ctrlMod, bool shiftMod,
+                                    double time) {
+                UiInput input;
+                input.time = time;
+                input.mouseX = 600.0f;
+                input.mouseY = 400.0f;
+                input.keys = {key};
+                input.ctrl = ctrlMod;
+                input.shift = shiftMod;
+                (void)target.Update(input);
+            };
+
+            typePageText(textPage, "abc", 4.1);
+            pressPageKey(textPage, GLFW_KEY_LEFT, false, false, 4.2);
+            typePageText(textPage, "X", 4.3);
+            check(textPage.NameTextForPreview() == "abXc",
+                  "text field inserts at the moved caret");
+            pressPageKey(textPage, GLFW_KEY_LEFT, false, true, 4.4);
+            pressPageKey(textPage, GLFW_KEY_LEFT, false, true, 4.5);
+            check(textPage.NameHasSelectionForPreview() &&
+                      textPage.NameSelectionStartForPreview() == 1 &&
+                      textPage.NameSelectionEndForPreview() == 3,
+                  "Shift+Left extends a text selection");
+            pressPageKey(textPage, GLFW_KEY_LEFT, false, false, 4.6);
+            check(!textPage.NameHasSelectionForPreview(),
+                  "plain Left collapses the selection");
+            typePageText(textPage, "Z", 4.7);
+            check(textPage.NameTextForPreview() == "aZbXc",
+                  "Left with a selection jumps to its left edge");
+            pressPageKey(textPage, GLFW_KEY_A, true, false, 4.8);
+            check(textPage.NameHasSelectionForPreview() &&
+                      textPage.NameSelectionStartForPreview() == 0 &&
+                      textPage.NameSelectionEndForPreview() == 5,
+                  "Ctrl+A selects all field text");
+            pressPageKey(textPage, GLFW_KEY_RIGHT, false, false, 4.9);
+            check(!textPage.NameHasSelectionForPreview(),
+                  "plain Right collapses the selection");
+            typePageText(textPage, "!", 5.0);
+            check(textPage.NameTextForPreview() == "aZbXc!",
+                  "Right with a selection jumps to its right edge");
+
+            pressPageKey(textPage, GLFW_KEY_A, true, false, 5.1);
+            pressPageKey(textPage, GLFW_KEY_C, true, false, 5.2);
+            typePageText(textPage, "new", 5.3);
+            check(textPage.NameTextForPreview() == "new",
+                  "typing replaces a selected field value");
+            pressPageKey(textPage, GLFW_KEY_V, true, false, 5.4);
+            check(textPage.NameTextForPreview() == "newaZbXc!",
+                  "Ctrl+C and Ctrl+V copy and paste field text");
+            pressPageKey(textPage, GLFW_KEY_A, true, false, 5.5);
+            pressPageKey(textPage, GLFW_KEY_X, true, false, 5.6);
+            check(textPage.NameTextForPreview().empty(),
+                  "Ctrl+X cuts selected field text");
+            pressPageKey(textPage, GLFW_KEY_V, true, false, 5.7);
+            check(textPage.NameTextForPreview() == "newaZbXc!",
+                  "Ctrl+V pastes the cut field text");
+            pressPageKey(textPage, GLFW_KEY_HOME, false, false, 5.8);
+            pressPageKey(textPage, GLFW_KEY_RIGHT, false, true, 5.9);
+            pressPageKey(textPage, GLFW_KEY_RIGHT, false, true, 6.0);
+            pressPageKey(textPage, GLFW_KEY_RIGHT, false, false, 6.1);
+            typePageText(textPage, "Q", 6.2);
+            check(textPage.NameTextForPreview() == "neQwaZbXc!",
+                  "Shift+Right selection collapses to the right edge");
+            pressPageKey(textPage, GLFW_KEY_A, true, false, 6.3);
+            pressPageKey(textPage, GLFW_KEY_BACKSPACE, false, false, 6.4);
+            check(textPage.NameTextForPreview().empty(),
+                  "Backspace removes a selected field value");
+
+            typePageText(textPage, "abcdef", 6.5);
+            const Rect nameField = textPage.NameFieldForPreview();
+            UiInput dragDown;
+            dragDown.time = 6.6;
+            dragDown.mouseX = nameField.x + 13.0f;
+            dragDown.mouseY = nameField.center().y;
+            dragDown.mouseDown = true;
+            dragDown.mousePressed = true;
+            (void)textPage.Update(dragDown);
+            UiInput dragMove = dragDown;
+            dragMove.time = 6.7;
+            dragMove.mousePressed = false;
+            dragMove.mouseX = nameField.right() - 3.0f;
+            (void)textPage.Update(dragMove);
+            UiInput dragUp = dragMove;
+            dragUp.time = 6.8;
+            dragUp.mouseDown = false;
+            dragUp.mouseReleased = true;
+            (void)textPage.Update(dragUp);
+            check(textPage.NameHasSelectionForPreview() &&
+                      textPage.NameSelectionStartForPreview() == 0 &&
+                      textPage.NameSelectionEndForPreview() == 6,
+                  "dragging in a text field selects a range");
+            pressPageKey(textPage, GLFW_KEY_LEFT, false, false, 6.9);
+            typePageText(textPage, "Q", 7.0);
+            check(textPage.NameTextForPreview() == "Qabcdef",
+                  "a drag selection collapses with Left");
+
+            pressPageKey(textPage, GLFW_KEY_TAB, false, false, 7.1);
+            pressPageKey(textPage, GLFW_KEY_A, true, false, 7.2);
+            typePageText(textPage, "abc", 7.3);
+            pressPageKey(textPage, GLFW_KEY_LEFT, false, true, 7.4);
+            pressPageKey(textPage, GLFW_KEY_LEFT, false, true, 7.5);
+            pressPageKey(textPage, GLFW_KEY_RIGHT, false, false, 7.6);
+            typePageText(textPage, "D", 7.7);
+            check(textPage.PathTextForPreview() == "abcD",
+                  "path field uses the same selection and caret behavior");
+
+            textPage.CloseNewProjectDialog();
+            UiInput searchIdle;
+            searchIdle.time = 8.0;
+            searchIdle.mouseX = 600.0f;
+            searchIdle.mouseY = 400.0f;
+            (void)textPage.Update(searchIdle);
+            const Rect searchField = textPage.SearchFieldForPreview();
+            performClick(textPage, searchField.center().x, searchField.center().y, 8.1);
+            typePageText(textPage, "abc", 8.2);
+            check(textPage.SearchTextForPreview() == "abc",
+                  "search field accepts typed text");
+            pressPageKey(textPage, GLFW_KEY_A, true, false, 8.3);
+            pressPageKey(textPage, GLFW_KEY_LEFT, false, false, 8.4);
+            typePageText(textPage, "Z", 8.5);
+            check(textPage.SearchTextForPreview() == "Zabc",
+                  "search field collapses a selection with Left");
+            pressPageKey(textPage, GLFW_KEY_A, true, false, 8.6);
+            typePageText(textPage, "x", 8.7);
+            check(textPage.SearchTextForPreview() == "x",
+                  "search field replaces selected text");
         }
 
         ProjectStore menuStore;
@@ -2470,6 +2624,94 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 input.keys = {key};
                 (void)interactEditor.Update(input);
             };
+            auto pressInteractKeyMod = [&](int key, bool ctrlMod, bool shiftMod,
+                                           double time) {
+                UiInput input;
+                input.time = time;
+                input.mouseX = 640.0f;
+                input.mouseY = 400.0f;
+                input.keys = {key};
+                input.ctrl = ctrlMod;
+                input.shift = shiftMod;
+                (void)interactEditor.Update(input);
+            };
+
+            check(clickInteractRow("Alpha.txt", 52.0, false, false) &&
+                      interact.ExplorerSelectedCount(interactPanel) == 1,
+                  "a file can be selected before keyboard multi-selection");
+            pressInteractKeyMod(GLFW_KEY_DOWN, false, true, 52.1);
+            check(interact.ExplorerSelectedCount(interactPanel) == 2 &&
+                      interact.ExplorerRowSelected(interactPanel, findInteractRow("Alpha.txt")) &&
+                      interact.ExplorerRowSelected(interactPanel, findInteractRow("alpine.txt")),
+                  "Shift+Down extends the selection to the next file");
+            pressInteractKeyMod(GLFW_KEY_DOWN, false, true, 52.2);
+            check(interact.ExplorerSelectedCount(interactPanel) == 3 &&
+                      interact.ExplorerRowSelected(interactPanel, findInteractRow("Banana.txt")),
+                  "repeated Shift+Down keeps extending the selected range");
+            pressInteractKeyMod(GLFW_KEY_UP, false, true, 52.3);
+            check(interact.ExplorerSelectedCount(interactPanel) == 2 &&
+                      interact.ExplorerRowSelected(interactPanel, findInteractRow("Alpha.txt")) &&
+                      interact.ExplorerRowSelected(interactPanel, findInteractRow("alpine.txt")) &&
+                      !interact.ExplorerRowSelected(interactPanel,
+                                                    findInteractRow("Banana.txt")),
+                  "Shift+Up shrinks the keyboard selection");
+            pressInteractKeyMod(GLFW_KEY_UP, false, true, 52.4);
+            check(interact.ExplorerSelectedCount(interactPanel) == 1 &&
+                      interact.ExplorerRowSelected(interactPanel, findInteractRow("Alpha.txt")),
+                  "Shift+Up returns to the anchor item");
+            pressInteractKey(GLFW_KEY_DOWN, 52.5);
+            check(interact.ExplorerSelectedCount(interactPanel) == 1 &&
+                      interact.ExplorerRowSelected(interactPanel, findInteractRow("alpine.txt")) &&
+                      !interact.ExplorerRowSelected(interactPanel, findInteractRow("Alpha.txt")),
+                  "plain Down moves the single selection");
+            pressInteractKey(GLFW_KEY_UP, 52.6);
+            check(interact.ExplorerSelectedCount(interactPanel) == 1 &&
+                      interact.ExplorerRowSelected(interactPanel, findInteractRow("Alpha.txt")),
+                  "plain Up moves the single selection back");
+
+            check(clickInteractRow("Alpha.txt", 53.0, false, false),
+                  "rename test file selected");
+            pressInteractKey(GLFW_KEY_F2, 53.1);
+            check(interact.InlineEditActive() && interact.InlineEditText() == "Alpha.txt" &&
+                      interact.InlineEditSelectionStart() == 0 &&
+                      interact.InlineEditSelectionEnd() == 9,
+                  "F2 selects the whole inline edit value");
+            typeInteractText("beta.txt", 53.2);
+            check(interact.InlineEditText() == "beta.txt",
+                  "typing replaces the selected inline edit value");
+            pressInteractKeyMod(GLFW_KEY_A, true, false, 53.3);
+            check(interact.InlineEditSelectionStart() == 0 &&
+                      interact.InlineEditSelectionEnd() == 8,
+                  "inline edit supports Ctrl+A");
+            pressInteractKeyMod(GLFW_KEY_C, true, false, 53.4);
+            pressInteractKey(GLFW_KEY_LEFT, 53.5);
+            check(interact.InlineEditCaret() == 0 &&
+                      interact.InlineEditSelectionStart() == 0 &&
+                      interact.InlineEditSelectionEnd() == 0,
+                  "inline edit Left collapses the selection");
+            pressInteractKeyMod(GLFW_KEY_V, true, false, 53.6);
+            check(interact.InlineEditText() == "beta.txtbeta.txt",
+                  "inline edit Ctrl+C / Ctrl+V copy and paste text");
+            pressInteractKey(GLFW_KEY_HOME, 53.7);
+            pressInteractKey(GLFW_KEY_RIGHT, 53.8);
+            pressInteractKeyMod(GLFW_KEY_RIGHT, false, true, 53.9);
+            pressInteractKeyMod(GLFW_KEY_RIGHT, false, true, 54.0);
+            check(interact.InlineEditSelectionStart() == 1 &&
+                      interact.InlineEditSelectionEnd() == 3,
+                  "inline edit Shift+Right selects a range");
+            pressInteractKeyMod(GLFW_KEY_X, true, false, 54.1);
+            check(interact.InlineEditText() == "ba.txtbeta.txt",
+                  "inline edit Ctrl+X cuts the selected range");
+            pressInteractKey(GLFW_KEY_LEFT, 54.2);
+            pressInteractKeyMod(GLFW_KEY_V, true, false, 54.3);
+            check(interact.InlineEditText() == "etba.txtbeta.txt",
+                  "inline edit Left moves to the start and pastes there");
+            pressInteractKey(GLFW_KEY_ESCAPE, 54.4);
+            check(!interact.InlineEditActive() &&
+                      std::filesystem::exists(interactionProject / L"Alpha.txt", ec) &&
+                      !std::filesystem::exists(interactionProject / L"beta.txt", ec),
+                  "Esc cancels the inline edit without renaming files");
+
             check(clickInteractRow("interaction-project", 60.0, false, false) &&
                       interact.ExplorerRowSelected(interactPanel,
                                                    findInteractRow("interaction-project")),
@@ -2480,12 +2722,13 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             typeInteractText("apple-folder", 60.2);
             pressInteractKey(GLFW_KEY_ENTER, 60.3);
             check(!interact.InlineEditActive() &&
-                      interact.ExplorerRowName(interactPanel, 0) == "apple-folder" &&
+                      interact.ExplorerRowName(interactPanel, 0) ==
+                          "interaction-project\\apple-folder" &&
                       interact.ExplorerRowCount(interactPanel) == 2 &&
                       interact.ExplorerRowName(interactPanel, 1) == "seed.txt",
-                  "confirming a relative path switches the explorer root");
+                  "confirming a relative path switches the root and shows project\\folder");
 
-            check(clickInteractRow("apple-folder", 61.0, false, false) &&
+            check(clickInteractRow("interaction-project\\apple-folder", 61.0, false, false) &&
                       interact.ExplorerRowSelected(interactPanel, 0),
                   "changed root row can be selected again");
             pressInteractKey(GLFW_KEY_F2, 61.1);
@@ -2495,25 +2738,28 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             typeInteractText("..", 61.2);
             pressInteractKey(GLFW_KEY_ENTER, 61.3);
             check(interact.InlineEditActive() &&
-                      interact.ExplorerRowName(interactPanel, 0) == "apple-folder",
+                      interact.ExplorerRowName(interactPanel, 0) ==
+                          "interaction-project\\apple-folder",
                   "a directory outside the project root is rejected");
             pressInteractKey(GLFW_KEY_ESCAPE, 61.4);
             check(!interact.InlineEditActive(),
                   "Esc cancels root directory editing");
 
             const std::filesystem::path apricotDir = interactionProject / L"apricot-folder";
-            check(clickInteractRow("apple-folder", 62.0, false, false),
+            check(clickInteractRow("interaction-project\\apple-folder", 62.0, false, false),
                   "root row can be selected before entering an absolute path");
             pressInteractKey(GLFW_KEY_F2, 62.1);
             typeInteractText(platform::PathToUtf8(apricotDir), 62.2);
             pressInteractKey(GLFW_KEY_ENTER, 62.3);
             check(!interact.InlineEditActive() &&
-                      interact.ExplorerRowName(interactPanel, 0) == "apricot-folder" &&
+                      interact.ExplorerRowName(interactPanel, 0) ==
+                          "interaction-project\\apricot-folder" &&
                       findInteractRow("taste.txt") >= 0,
                   "an absolute directory inside the project root can become the root");
 
-            check(clickInteractRow("apricot-folder", 63.0, false, false) &&
-                      clickInteractRow("apricot-folder", 63.15, false, false),
+            check(clickInteractRow("interaction-project\\apricot-folder", 63.0, false, false) &&
+                      clickInteractRow("interaction-project\\apricot-folder", 63.15, false,
+                                       false),
                   "double-clicking the root row starts editing");
             check(interact.InlineEditActive() &&
                       interact.InlineEditText() == "apricot-folder",
@@ -2563,6 +2809,79 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 pressInteractKey(GLFW_KEY_ESCAPE, 64.2);
             }
         }
+    }
+
+    if (fontOk) {
+        const std::filesystem::path rootDisplayProject = workRoot / L"root-display-project";
+        std::filesystem::create_directories(rootDisplayProject / L"src" / L"core", ec);
+        {
+            std::ofstream out(rootDisplayProject / L"src" / L"main.cpp",
+                              std::ios::binary | std::ios::trunc);
+            out << "int main() { return 0; }\n";
+        }
+        EditorPage rootEditor(fonts);
+        rootEditor.SetViewport(1280.0f, 800.0f, 1.0f);
+        rootEditor.SetTheme(MakeTheme(true));
+        rootEditor.SetProjectRoot(rootDisplayProject);
+        rootEditor.CloseTransientForPreview();
+        auto& rootWorkspace = rootEditor.Workspace();
+        const int rootPanel = rootWorkspace.OpenPanel(PanelType::FileExplorer);
+        UiInput settle;
+        settle.time = 70.0;
+        settle.mouseX = 640.0f;
+        settle.mouseY = 400.0f;
+        (void)rootEditor.Update(settle);
+
+        const Rect rootRow = rootWorkspace.ExplorerRowRect(rootPanel, 0);
+        UiInput rootDown;
+        rootDown.time = 70.1;
+        rootDown.mouseX = rootRow.x + 120.0f;
+        rootDown.mouseY = rootRow.center().y;
+        rootDown.mouseDown = true;
+        rootDown.mousePressed = true;
+        (void)rootEditor.Update(rootDown);
+        UiInput rootUp = rootDown;
+        rootUp.time = 70.15;
+        rootUp.mouseDown = false;
+        rootUp.mousePressed = false;
+        rootUp.mouseReleased = true;
+        (void)rootEditor.Update(rootUp);
+        check(rootWorkspace.ExplorerRowSelected(rootPanel, 0),
+              "root display test selects the project root row");
+
+        UiInput rootF2;
+        rootF2.time = 70.2;
+        rootF2.mouseX = 640.0f;
+        rootF2.mouseY = 400.0f;
+        rootF2.keys = {GLFW_KEY_F2};
+        (void)rootEditor.Update(rootF2);
+        check(rootWorkspace.InlineEditActive() &&
+                  rootWorkspace.InlineEditText() == ".",
+              "root display test enters root editing");
+        UiInput rootType;
+        rootType.time = 70.3;
+        rootType.mouseX = 640.0f;
+        rootType.mouseY = 400.0f;
+        rootType.chars = {'s', 'r', 'c'};
+        (void)rootEditor.Update(rootType);
+        UiInput rootEnter;
+        rootEnter.time = 70.4;
+        rootEnter.mouseX = 640.0f;
+        rootEnter.mouseY = 400.0f;
+        rootEnter.keys = {GLFW_KEY_ENTER};
+        (void)rootEditor.Update(rootEnter);
+        check(!rootWorkspace.InlineEditActive() &&
+                  rootWorkspace.ExplorerRowName(rootPanel, 0) ==
+                      "root-display-project\\src",
+              "a root inside the project shows project-folder\\src");
+        bool hasMainCpp = false;
+        for (int i = 0; i < rootWorkspace.ExplorerRowCount(rootPanel); ++i) {
+            if (rootWorkspace.ExplorerRowName(rootPanel, i) == "main.cpp") {
+                hasMainCpp = true;
+                break;
+            }
+        }
+        check(hasMainCpp, "the src root row lists the src folder contents");
     }
 
     if (fontOk) {
@@ -2654,6 +2973,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         (void)settings.Update(closeEscape);
         check(closeRequests == 1, "Esc requests closing the settings window");
     }
+
+    platform::SetClipboardUtf8(originalClipboard);
 
     const Theme dark = MakeTheme(true);
     const Theme light = MakeTheme(false);

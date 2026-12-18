@@ -8,6 +8,7 @@
 
 #include "common.h"
 #include "project_store.h"
+#include "text_edit.h"
 #include "theme.h"
 #include "ui_types.h"
 
@@ -50,6 +51,15 @@ public:
     void OpenDeleteDialogForPreview(const std::string& projectId);
     void ResetTransientUiForPreview();
     Rect DialogCreateButtonForPreview() const { return layout_.createButton; }
+    Rect SearchFieldForPreview() const { return layout_.search; }
+    Rect NameFieldForPreview() const { return layout_.nameField; }
+    Rect PathFieldForPreview() const { return layout_.pathField; }
+    std::string SearchTextForPreview() const { return search_.text; }
+    std::string NameTextForPreview() const { return name_.text; }
+    std::string PathTextForPreview() const { return path_.text; }
+    size_t NameSelectionStartForPreview() const { return name_.SelectionStart(); }
+    size_t NameSelectionEndForPreview() const { return name_.SelectionEnd(); }
+    bool NameHasSelectionForPreview() const { return name_.HasSelection(); }
 
     std::function<void(const Project&)> onOpenProject;
     std::function<bool(const std::string&, const std::filesystem::path&, std::string&)>
@@ -92,11 +102,10 @@ private:
         std::string projectId;
     };
 
-    struct TextField {
-        std::string text;
-        size_t caret = 0;
+    struct TextField : TextEditState {
         float scrollX = 0.0f;
-        double blinkStart = 0.0;
+        size_t maxBytes = 0;
+        bool mouseSelecting = false;
     };
 
     struct RowLayout {
@@ -199,10 +208,12 @@ private:
     void CloseDeleteDialog();
     void ConfirmDeleteProject();
 
-    bool HandleTextFieldKeys(TextField& field, const UiInput& input, bool pathField);
+    TextEditLimits FieldLimits(const TextField& field) const;
+    void UpdateFieldMouseSelection(TextField& field, const UiInput& input,
+                                   const Rect& inner, int pixelSize, bool focused);
+    bool HandleTextFieldKeys(TextField& field, const UiInput& input);
     bool HandleTextFieldChars(TextField& field, const UiInput& input);
-    void InsertText(TextField& field, const std::string& text, bool pathField);
-    void SanitizeAndClamp(TextField& field, bool pathField);
+    void InsertText(TextField& field, const std::string& text);
     void SetFocus(Focus focus);
     void RefreshFieldScroll(TextField& field, const Rect& inner, int pixelSize, bool focused);
     size_t CaretFromMouse(const TextField& field, float mouseX, const Rect& inner,

@@ -290,6 +290,38 @@ std::string GetClipboardUtf8() {
     return result;
 }
 
+bool SetClipboardUtf8(const std::string& text) {
+    const std::wstring wide = Utf8ToWide(text);
+    if (!OpenClipboard(nullptr)) {
+        return false;
+    }
+    if (!EmptyClipboard()) {
+        CloseClipboard();
+        return false;
+    }
+    const size_t bytes = (wide.size() + 1) * sizeof(wchar_t);
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!memory) {
+        CloseClipboard();
+        return false;
+    }
+    void* destination = GlobalLock(memory);
+    if (!destination) {
+        GlobalFree(memory);
+        CloseClipboard();
+        return false;
+    }
+    memcpy(destination, wide.c_str(), bytes);
+    GlobalUnlock(memory);
+    if (!SetClipboardData(CF_UNICODETEXT, memory)) {
+        GlobalFree(memory);
+        CloseClipboard();
+        return false;
+    }
+    CloseClipboard();
+    return true;
+}
+
 std::vector<uint8_t> MakeAppIconRGBA(int size) {
     size = std::max(16, size);
     std::vector<uint8_t> pixels(static_cast<size_t>(size) * size * 4, 0);

@@ -40,55 +40,18 @@ const char* SectionTitle(Section section) {
     return "项目";
 }
 
-std::string SanitizeText(const std::string& text, bool singleLine) {
-    std::string out;
-    out.reserve(text.size());
-    for (char c : text) {
-        const auto byte = static_cast<unsigned char>(c);
-        if (byte == 0 || byte == '\r' || byte == '\n') {
-            continue;
-        }
-        if (singleLine && byte == '\t') {
-            out.push_back(' ');
-            continue;
-        }
-        if (byte < 32 || byte == 127) {
-            continue;
-        }
-        out.push_back(c);
-    }
-    return out;
-}
-
-void TruncateToBytes(std::string& text, size_t maxBytes, size_t& caret) {
-    if (text.size() <= maxBytes) {
-        return;
-    }
-    size_t index = 0;
-    size_t last = 0;
-    while (index < text.size() && last < maxBytes) {
-        last = index;
-        (void)Utf8Decode(text, index);
-        if (index > maxBytes) {
-            break;
-        }
-    }
-    text.resize(last);
-    caret = std::min(caret, text.size());
-    if (caret != text.size()) {
-        caret = Utf8PrevIndex(text, caret);
-    }
-}
-
 } // namespace
 
 StartPage::StartPage(ProjectStore& store, FontAtlas& fonts)
     : store_(store), fonts_(fonts) {
     navWidth_ = store_.NavWidth();
+    search_.maxBytes = 256;
+    name_.maxBytes = 512;
+    path_.maxBytes = 1024;
     path_.text = platform::PathToUtf8(store_.DefaultParent());
-    path_.caret = path_.text.size();
-    search_.caret = 0;
-    name_.caret = 0;
+    path_.SetCaret(path_.text.size());
+    search_.SetCaret(0);
+    name_.SetCaret(0);
     RebuildVisible();
 }
 
@@ -187,7 +150,7 @@ void StartPage::SetGearMenuOpen(bool open) {
 
 void StartPage::SetSearch(const std::string& text) {
     search_.text = text;
-    search_.caret = text.size();
+    search_.SetCaret(text.size());
     search_.scrollX = 0.0f;
     scroll_ = 0.0f;
     RebuildVisible();
@@ -214,13 +177,16 @@ void StartPage::OpenNewProjectDialog() {
     ClearPress();
     dialogError_.clear();
     name_.text.clear();
-    name_.caret = 0;
+    name_.SetCaret(0);
     name_.scrollX = 0.0f;
     name_.blinkStart = time_;
+    name_.mouseSelecting = false;
     path_.text = platform::PathToUtf8(store_.DefaultParent());
-    path_.caret = path_.text.size();
+    path_.SetCaret(path_.text.size());
     path_.scrollX = 0.0f;
     path_.blinkStart = time_;
+    path_.mouseSelecting = false;
+    search_.mouseSelecting = false;
     ComputeLayout();
 }
 
@@ -228,6 +194,8 @@ void StartPage::CloseNewProjectDialog() {
     dialogOpen_ = false;
     focus_ = Focus::None;
     dialogError_.clear();
+    name_.mouseSelecting = false;
+    path_.mouseSelecting = false;
     ClearPress();
 }
 
@@ -412,82 +380,49 @@ void StartPage::RefreshFieldScroll(TextField& field, const Rect& inner, int pixe
     field.scrollX = std::clamp(field.scrollX, 0.0f, maxScroll);
 }
 
-void StartPage::InsertText(TextField& field, const std::string& rawText, bool pathField) {
-    const std::string text = SanitizeText(rawText, true);
-    if (text.empty()) {
-        return;
-    }
-    field.text.insert(field.caret, text);
-    field.caret += text.size();
-    TruncateToBytes(field.text, pathField ? 1024 : 512, field.caret);
-    field.blinkStart = time_;
+TextEditLimits StartPage::FieldLimits(const TextField& field) const {
+    TextEditLimits limits;
+    limits.maxBytes = field.maxBytes;
+    limits.tabToSpace = true;
+    return limits;
 }
 
-bool StartPage::HandleTextFieldKeys(TextField& field, const UiInput& input, bool pathField) {
-    bool changed = false;
-    for (int key : input.keys) {
-        switch (key) {
-        case GLFW_KEY_BACKSPACE:
-            if (field.caret > 0) {
-                const size_t previous = Utf8PrevIndex(field.text, field.caret);
-                field.text.erase(previous, field.caret - previous);
-                field.caret = previous;
-                changed = true;
-            }
-            break;
-        case GLFW_KEY_DELETE:
-            if (field.caret < field.text.size()) {
-                const size_t next = Utf8NextIndex(field.text, field.caret);
-                field.text.erase(field.caret, next - field.caret);
-                changed = true;
-            }
-            break;
-        case GLFW_KEY_LEFT:
-            field.caret = Utf8PrevIndex(field.text, field.caret);
-            field.blinkStart = time_;
-            break;
-        case GLFW_KEY_RIGHT:
-            field.caret = Utf8NextIndex(field.text, field.caret);
-            field.blinkStart = time_;
-            break;
-        case GLFW_KEY_HOME:
-            field.caret = 0;
-            field.blinkStart = time_;
-            break;
-        case GLFW_KEY_END:
-            field.caret = field.text.size();
-            field.blinkStart = time_;
-            break;
-        case GLFW_KEY_V:
-            if (input.ctrl) {
-                const std::string paste = platform::GetClipboardUtf8();
-                if (!paste.empty()) {
-                    InsertText(field, paste, pathField);
-                    changed = true;
-                }
-            }
-            break;
-        default:
-            break;
-        }
+void StartPage::UpdateFieldMouseSelection(TextField& field, const UiInput& input,
+                                          const Rect& inner, int pixelSize, bool focused) {
+    if (!focused) {
+        field.mouseSelecting = false;
+        return;
+    }
+    if (field.mouseSelecting && input.mouseDown && !input.mousePressed) {
+        field.caret = CaretFromMouse(field, input.mouseX, inner, pixelSize);
+        field.blinkStart = time_;
+        RefreshFieldScroll(field, inner, pixelSize, true);
+    }
+    if (!input.mouseDown) {
+        field.mouseSelecting = false;
+    }
+}
+
+void StartPage::InsertText(TextField& field, const std::string& rawText) {
+    if (TextEditInsertText(field, rawText, FieldLimits(field))) {
+        field.blinkStart = time_;
+    }
+}
+
+bool StartPage::HandleTextFieldKeys(TextField& field, const UiInput& input) {
+    const std::string beforeText = field.text;
+    const size_t beforeCaret = field.caret;
+    const size_t beforeAnchor = field.anchor;
+    const bool changed = TextEditHandleKeys(field, input, FieldLimits(field));
+    if (field.text != beforeText || field.caret != beforeCaret ||
+        field.anchor != beforeAnchor) {
+        field.blinkStart = time_;
     }
     return changed;
 }
 
 bool StartPage::HandleTextFieldChars(TextField& field, const UiInput& input) {
-    if (input.ctrl || input.alt) {
-        return false;
-    }
-    bool changed = false;
-    for (uint32_t cp : input.chars) {
-        if (cp < 32 || cp == 127) {
-            continue;
-        }
-        const std::string text = Utf8Encode(cp);
-        field.text.insert(field.caret, text);
-        field.caret += text.size();
-        changed = true;
-    }
+    const bool changed = TextEditHandleChars(field, input, FieldLimits(field));
     if (changed) {
         field.blinkStart = time_;
     }
@@ -525,17 +460,18 @@ void StartPage::HandleSearchInput(const UiInput& input) {
     }
     if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
         search_.text.clear();
-        search_.caret = 0;
+        search_.SetCaret(0);
         search_.scrollX = 0.0f;
+        search_.mouseSelecting = false;
         focus_ = Focus::None;
         scroll_ = 0.0f;
         RebuildVisible();
         return;
     }
-    bool changed = HandleTextFieldKeys(search_, input, false);
+    UpdateFieldMouseSelection(search_, input, layout_.searchInner, Px(14), true);
+    bool changed = HandleTextFieldKeys(search_, input);
     changed = HandleTextFieldChars(search_, input) || changed;
     if (changed) {
-        TruncateToBytes(search_.text, 256, search_.caret);
         search_.scrollX = 0.0f;
         scroll_ = 0.0f;
         RebuildVisible();
@@ -553,9 +489,10 @@ void StartPage::BrowseForFolder() {
     std::filesystem::path picked;
     if (onBrowseFolder(initial, picked)) {
         path_.text = platform::PathToUtf8(picked);
-        path_.caret = path_.text.size();
+        path_.SetCaret(path_.text.size());
         path_.scrollX = 0.0f;
         path_.blinkStart = time_;
+        path_.mouseSelecting = false;
         focus_ = Focus::Path;
         dialogError_.clear();
     }
@@ -601,30 +538,33 @@ void StartPage::HandleDialogInput(const UiInput& input) {
     if (ContainsKey(input, GLFW_KEY_TAB)) {
         if (focus_ == Focus::Name) {
             SetFocus(Focus::Path);
-            path_.caret = path_.text.size();
+            path_.SetCaret(path_.text.size());
         } else {
             SetFocus(Focus::Name);
-            name_.caret = name_.text.size();
+            name_.SetCaret(name_.text.size());
         }
+        name_.mouseSelecting = false;
+        path_.mouseSelecting = false;
         return;
     }
 
     TextField* field = nullptr;
-    bool pathField = false;
     int pixelSize = Px(14);
     if (focus_ == Focus::Name) {
         field = &name_;
     } else if (focus_ == Focus::Path) {
         field = &path_;
-        pathField = true;
         pixelSize = Px(13);
     }
 
     if (field) {
-        bool changed = HandleTextFieldKeys(*field, input, pathField);
+        const Rect inner =
+            (field == &name_ ? layout_.nameField : layout_.pathField)
+                .inset(S(12.0f), 0.0f, S(12.0f), 0.0f);
+        UpdateFieldMouseSelection(*field, input, inner, pixelSize, true);
+        bool changed = HandleTextFieldKeys(*field, input);
         changed = HandleTextFieldChars(*field, input) || changed;
         if (changed) {
-            TruncateToBytes(field->text, pathField ? 1024 : 512, field->caret);
             dialogError_.clear();
         }
     }
@@ -633,6 +573,8 @@ void StartPage::HandleDialogInput(const UiInput& input) {
     // action is committed only after the button is released.
     if (input.mousePressed) {
         ClearPress();
+        name_.mouseSelecting = false;
+        path_.mouseSelecting = false;
         if (layout_.dialogClose.contains(input.mouseX, input.mouseY)) {
             SetPress(ClickTarget::DialogClose);
         } else if (layout_.cancelButton.contains(input.mouseX, input.mouseY)) {
@@ -642,21 +584,37 @@ void StartPage::HandleDialogInput(const UiInput& input) {
         } else if (layout_.browseButton.contains(input.mouseX, input.mouseY)) {
             SetPress(ClickTarget::DialogBrowse);
         } else if (layout_.nameField.contains(input.mouseX, input.mouseY)) {
+            const bool extendSelection = input.shift && focus_ == Focus::Name;
             SetFocus(Focus::Name);
             const Rect inner = layout_.nameField.inset(S(12), 0.0f, S(12), 0.0f);
-            name_.caret = CaretFromMouse(name_, input.mouseX, inner, Px(14));
+            const size_t caret = CaretFromMouse(name_, input.mouseX, inner, Px(14));
+            if (extendSelection) {
+                name_.caret = caret;
+            } else {
+                name_.SetCaret(caret);
+            }
             name_.blinkStart = time_;
+            name_.mouseSelecting = true;
             RefreshFieldScroll(name_, inner, Px(14), true);
         } else if (layout_.pathField.contains(input.mouseX, input.mouseY)) {
+            const bool extendSelection = input.shift && focus_ == Focus::Path;
             SetFocus(Focus::Path);
             const Rect inner = layout_.pathField.inset(S(12), 0.0f, S(12), 0.0f);
-            path_.caret = CaretFromMouse(path_, input.mouseX, inner, Px(13));
+            const size_t caret = CaretFromMouse(path_, input.mouseX, inner, Px(13));
+            if (extendSelection) {
+                path_.caret = caret;
+            } else {
+                path_.SetCaret(caret);
+            }
             path_.blinkStart = time_;
+            path_.mouseSelecting = true;
             RefreshFieldScroll(path_, inner, Px(13), true);
         }
     }
 
     if (input.mouseReleased) {
+        name_.mouseSelecting = false;
+        path_.mouseSelecting = false;
         if (IsPressed(ClickTarget::DialogClose) &&
             layout_.dialogClose.contains(input.mouseX, input.mouseY)) {
             CloseNewProjectDialog();
@@ -794,12 +752,20 @@ void StartPage::RefreshProjects() {
 void StartPage::HandleMainMouse(const UiInput& input) {
     if (input.mousePressed) {
         ClearPress();
+        search_.mouseSelecting = false;
         if (MainHover(layout_.search)) {
             // Text input is the one intentional press-time exception.
+            const bool extendSelection = input.shift && focus_ == Focus::Search;
             SetFocus(Focus::Search);
             const Rect inner = layout_.searchInner;
-            search_.caret = CaretFromMouse(search_, input.mouseX, inner, Px(14));
+            const size_t caret = CaretFromMouse(search_, input.mouseX, inner, Px(14));
+            if (extendSelection) {
+                search_.caret = caret;
+            } else {
+                search_.SetCaret(caret);
+            }
             search_.blinkStart = time_;
+            search_.mouseSelecting = true;
             RefreshFieldScroll(search_, inner, Px(14), true);
         } else if (MainHover(layout_.newButton)) {
             SetPress(ClickTarget::NewProject);
@@ -837,10 +803,12 @@ void StartPage::HandleMainMouse(const UiInput& input) {
         }
         if (focus_ == Focus::Search && !MainHover(layout_.search)) {
             SetFocus(Focus::None);
+            search_.mouseSelecting = false;
         }
     }
 
     if (input.mouseReleased) {
+        search_.mouseSelecting = false;
         if (IsPressed(ClickTarget::NewProject) &&
             layout_.newButton.contains(input.mouseX, input.mouseY)) {
             OpenNewProjectDialog();
@@ -1727,6 +1695,19 @@ void StartPage::DrawFieldContents(DrawList& drawList, const Rect& inner, TextFie
     }
     drawList.SetScissor(inner);
     const float baseline = BaselineInRect(inner, kFaceRegular, pixelSize);
+    if (focused && !field.text.empty() && field.HasSelection()) {
+        const float startX =
+            inner.x - field.scrollX +
+            fonts_.MeasurePrefix(field.text, field.SelectionStart(), kFaceRegular, pixelSize);
+        const float endX =
+            inner.x - field.scrollX +
+            fonts_.MeasurePrefix(field.text, field.SelectionEnd(), kFaceRegular, pixelSize);
+        if (endX > startX) {
+            drawList.AddRect({startX, inner.y + S(5.0f), endX - startX,
+                              std::max(0.0f, inner.h - S(10.0f))},
+                             WithAlpha(theme_.accent, 70));
+        }
+    }
     if (field.text.empty()) {
         drawList.AddText(fonts_, inner.x, baseline, placeholder, kFaceRegular, pixelSize,
                          placeholderColor);
