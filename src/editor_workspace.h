@@ -47,6 +47,15 @@ enum class ExplorerAction {
     Count = 9,
 };
 
+// Orbit camera state of a scene editor viewport.
+struct SceneViewState {
+    float yaw = 0.78539816f;    // radians around the world Z axis
+    float pitch = 0.52359878f;  // radians above the ground plane
+    float distance = 14.0f;
+    Vec3 target{};
+    bool perspective = true;
+};
+
 // The dockable panel area below the editor menu bar.
 //
 // Layout is a binary split tree. Every leaf owns exactly one panel, so the
@@ -100,6 +109,11 @@ public:
     PanelType PanelTypeAt(int index) const;
     std::string PanelTitleAt(int index) const;
     const std::filesystem::path& ScenePath(int panelId) const;
+    float SceneViewYaw(int panelId) const;
+    float SceneViewPitch(int panelId) const;
+    float SceneViewDistance(int panelId) const;
+    bool SceneViewPerspective(int panelId) const;
+    Vec3 SceneViewTarget(int panelId) const;
     Rect PanelRect(int panelId) const;
     Rect PanelHeaderRect(int panelId) const;
     // Drag/title row of a panel. File explorers no longer draw a separate
@@ -227,6 +241,7 @@ private:
         std::string title;
         std::filesystem::path scenePath;
         double lastTitleClickTime = -10000.0;
+        SceneViewState view;
         Rect rect{};
         Rect headerRect{};
         Rect closeRect{};
@@ -418,6 +433,7 @@ private:
     void DrawPanel(DrawList& drawList, Panel& panel);
     void DrawPanelHeader(DrawList& drawList, Panel& panel);
     void DrawSceneTitleBar(DrawList& drawList, Panel& panel);
+    void DrawSceneViewport(DrawList& drawList, Panel& panel);
     void DrawPanelCloseButton(DrawList& drawList, const Panel& panel);
     void DrawFileExplorer(DrawList& drawList, Panel& panel);
     void DrawExplorerRow(DrawList& drawList, const Panel& panel, int rowIndex, const Rect& listRect);
@@ -427,6 +443,16 @@ private:
     void DrawFileDragOverlay(DrawList& drawList);
     void DrawActionOverlay(DrawList& drawList);
     void DrawModal(DrawList& drawList);
+
+    enum class SceneDragMode {
+        None,
+        Orbit,
+        Pan,
+    };
+
+    Rect SceneBodyRect(const Panel& panel) const;
+    void HandleSceneViewportInput(const UiInput& input);
+    void ApplySceneViewKeys(Panel& panel, const UiInput& input);
 
     FontAtlas& fonts_;
     Theme theme_ = MakeTheme(true);
@@ -457,6 +483,10 @@ private:
     std::filesystem::path fileDropDir_;
     float rowDragStartX_ = 0.0f;
     float rowDragStartY_ = 0.0f;
+    int sceneDragPanelId_ = -1;
+    SceneDragMode sceneDragMode_ = SceneDragMode::None;
+    float sceneDragLastX_ = 0.0f;
+    float sceneDragLastY_ = 0.0f;
 
     SplitterHit activeSplitter_;
     int hoverSplitterIndex_ = -1;

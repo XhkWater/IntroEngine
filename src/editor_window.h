@@ -93,6 +93,9 @@ private:
     bool mouseReleased_ = false;
     bool mousePressedRight_ = false;
     bool mouseReleasedRight_ = false;
+    bool mouseDownMiddle_ = false;
+    bool mousePressedMiddle_ = false;
+    bool mouseReleasedMiddle_ = false;
     bool settingsRequested_ = false;
     bool addRequested_ = false;
     float pendingScroll_ = 0.0f;

@@ -276,6 +276,88 @@ bool IsSceneFilePath(const std::filesystem::path& path) {
     return ToLowerAscii(platform::PathToUtf8(path.extension())) == ".iscene";
 }
 
+constexpr Color kSceneAxisXColor{0xE5, 0x48, 0x4D, 255};
+constexpr Color kSceneAxisYColor{0x5F, 0xBF, 0x4A, 255};
+constexpr Color kSceneAxisZColor{0x4A, 0x80, 0xE0, 255};
+
+Vec3 operator+(const Vec3& a, const Vec3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Vec3 operator-(const Vec3& a, const Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec3 operator*(const Vec3& v, float s) { return {v.x * s, v.y * s, v.z * s}; }
+
+float Dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+Vec3 Cross(const Vec3& a, const Vec3& b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+struct SceneCamera {
+    Vec3 eye{};
+    Vec3 forward{};
+    Vec3 right{};
+    Vec3 up{};
+    Vec2 center{};
+    float focal = 1.0f;
+    float orthoScale = 1.0f;
+    bool perspective = true;
+};
+
+SceneCamera BuildSceneCamera(const SceneViewState& view, const Rect& body) {
+    SceneCamera camera;
+    camera.center = body.center();
+    const float cp = std::cos(view.pitch);
+    const float sp = std::sin(view.pitch);
+    const float cy = std::cos(view.yaw);
+    const float sy = std::sin(view.yaw);
+    const Vec3 dir{cp * sy, -cp * cy, sp};
+    camera.eye = view.target + dir * view.distance;
+    camera.forward = dir * -1.0f;
+    camera.right = {cy, sy, 0.0f};
+    camera.up = {-sy * sp, cy * sp, cp};
+    camera.perspective = view.perspective;
+    const float fov = kPi * 0.25f; // 45 degrees, close to Blender's default lens.
+    camera.focal = std::max(1.0f, body.h * 0.5f / std::tan(fov * 0.5f));
+    camera.orthoScale = camera.focal / std::max(view.distance, 0.01f);
+    return camera;
+}
+
+Vec3 ToCameraSpace(const SceneCamera& camera, const Vec3& p) {
+    const Vec3 rel = p - camera.eye;
+    return {Dot(rel, camera.right), Dot(rel, camera.up), Dot(rel, camera.forward)};
+}
+
+Vec2 ProjectCameraPoint(const SceneCamera& camera, const Vec3& p) {
+    if (camera.perspective) {
+        const float inv = 1.0f / p.z;
+        return {camera.center.x + p.x * inv * camera.focal,
+                camera.center.y - p.y * inv * camera.focal};
+    }
+    return {camera.center.x + p.x * camera.orthoScale,
+            camera.center.y - p.y * camera.orthoScale};
+}
+
+bool ProjectSceneSegment(const SceneCamera& camera, const Vec3& a, const Vec3& b, Vec2& outA,
+                         Vec2& outB) {
+    Vec3 ca = ToCameraSpace(camera, a);
+    Vec3 cb = ToCameraSpace(camera, b);
+    if (camera.perspective) {
+        constexpr float kNear = 0.05f;
+        if (ca.z < kNear && cb.z < kNear) {
+            return false;
+        }
+        if (ca.z < kNear) {
+            const float t = (kNear - ca.z) / (cb.z - ca.z);
+            ca = ca + (cb - ca) * t;
+        }
+        if (cb.z < kNear) {
+            const float t = (kNear - cb.z) / (ca.z - cb.z);
+            cb = cb + (ca - cb) * t;
+        }
+    }
+    outA = ProjectCameraPoint(camera, ca);
+    outB = ProjectCameraPoint(camera, cb);
+    return true;
+}
+
 bool PathIsInsideOrEqualIgnoringCase(const std::filesystem::path& candidate,
                                      const std::filesystem::path& directory) {
     const std::wstring candidateKey = candidate.lexically_normal().wstring();
@@ -922,6 +1004,164 @@ const std::filesystem::path& EditorWorkspace::ScenePath(int panelId) const {
     return panel && panel->type == PanelType::SceneEditor ? panel->scenePath : kEmpty;
 }
 
+float EditorWorkspace::SceneViewYaw(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::SceneEditor ? panel->view.yaw : 0.0f;
+}
+
+float EditorWorkspace::SceneViewPitch(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::SceneEditor ? panel->view.pitch : 0.0f;
+}
+
+float EditorWorkspace::SceneViewDistance(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::SceneEditor ? panel->view.distance : 0.0f;
+}
+
+bool EditorWorkspace::SceneViewPerspective(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::SceneEditor ? panel->view.perspective : false;
+}
+
+Vec3 EditorWorkspace::SceneViewTarget(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::SceneEditor ? panel->view.target : Vec3{};
+}
+
+Rect EditorWorkspace::SceneBodyRect(const Panel& panel) const {
+    const float top = panel.headerRect.bottom();
+    return {panel.rect.x, top, panel.rect.w, std::max(0.0f, panel.rect.bottom() - top)};
+}
+
+void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
+    SceneViewState& view = panel.view;
+    const float step = kPi / 12.0f; // 15 degrees per key, like Blender's numpad orbit.
+    const Rect body = SceneBodyRect(panel);
+    const SceneCamera camera = BuildSceneCamera(view, body);
+    const float panStep = std::max(0.1f, view.distance * 0.08f);
+    if (ContainsKey(input, GLFW_KEY_KP_5)) {
+        view.perspective = !view.perspective;
+    }
+    if (ContainsKey(input, GLFW_KEY_KP_1)) {
+        view.yaw = input.ctrl ? kPi : 0.0f;
+        view.pitch = 0.0f;
+    }
+    if (ContainsKey(input, GLFW_KEY_KP_3)) {
+        view.yaw = input.ctrl ? -kPi * 0.5f : kPi * 0.5f;
+        view.pitch = 0.0f;
+    }
+    if (ContainsKey(input, GLFW_KEY_KP_7)) {
+        view.yaw = 0.0f;
+        view.pitch = input.ctrl ? -kPi * 0.5f : kPi * 0.5f;
+    }
+    if (ContainsKey(input, GLFW_KEY_KP_4)) {
+        if (input.shift) {
+            view.target = view.target + camera.right * panStep;
+        } else {
+            view.yaw += step;
+        }
+    }
+    if (ContainsKey(input, GLFW_KEY_KP_6)) {
+        if (input.shift) {
+            view.target = view.target - camera.right * panStep;
+        } else {
+            view.yaw -= step;
+        }
+    }
+    if (ContainsKey(input, GLFW_KEY_KP_8)) {
+        if (input.shift) {
+            view.target = view.target + camera.up * panStep;
+        } else {
+            view.pitch = std::clamp(view.pitch + step, -kPi * 0.5f, kPi * 0.5f);
+        }
+    }
+    if (ContainsKey(input, GLFW_KEY_KP_2)) {
+        if (input.shift) {
+            view.target = view.target - camera.up * panStep;
+        } else {
+            view.pitch = std::clamp(view.pitch - step, -kPi * 0.5f, kPi * 0.5f);
+        }
+    }
+    if (ContainsKey(input, GLFW_KEY_KP_ADD)) {
+        view.distance = std::clamp(view.distance * 0.85f, 0.25f, 200.0f);
+    }
+    if (ContainsKey(input, GLFW_KEY_KP_SUBTRACT)) {
+        view.distance = std::clamp(view.distance / 0.85f, 0.25f, 200.0f);
+    }
+    if (ContainsKey(input, GLFW_KEY_KP_DECIMAL) || ContainsKey(input, GLFW_KEY_HOME)) {
+        view.target = {};
+        view.distance = 14.0f;
+    }
+}
+
+void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
+    Panel* scenePanel = nullptr;
+    if (Panel* hovered = PanelAt(mouseX_, mouseY_)) {
+        if (hovered->type == PanelType::SceneEditor) {
+            scenePanel = hovered;
+        }
+    } else if (Panel* active = FindPanel(activePanelId_)) {
+        if (active->type == PanelType::SceneEditor) {
+            scenePanel = active;
+        }
+    }
+    if (scenePanel && !input.keys.empty()) {
+        ApplySceneViewKeys(*scenePanel, input);
+    }
+
+    if (input.mousePressedMiddle) {
+        Panel* panel = PanelAt(mouseX_, mouseY_);
+        if (panel && panel->type == PanelType::SceneEditor &&
+            SceneBodyRect(*panel).contains(mouseX_, mouseY_)) {
+            activePanelId_ = panel->id;
+            sceneDragPanelId_ = panel->id;
+            sceneDragMode_ = input.shift ? SceneDragMode::Pan : SceneDragMode::Orbit;
+            sceneDragLastX_ = mouseX_;
+            sceneDragLastY_ = mouseY_;
+        }
+    }
+    if (sceneDragPanelId_ >= 0) {
+        Panel* panel = FindPanel(sceneDragPanelId_);
+        if (!panel || panel->type != PanelType::SceneEditor) {
+            sceneDragPanelId_ = -1;
+            sceneDragMode_ = SceneDragMode::None;
+        } else if (input.mouseDownMiddle) {
+            const float dx = mouseX_ - sceneDragLastX_;
+            const float dy = mouseY_ - sceneDragLastY_;
+            sceneDragLastX_ = mouseX_;
+            sceneDragLastY_ = mouseY_;
+            if (std::fabs(dx) > 0.0001f || std::fabs(dy) > 0.0001f) {
+                if (sceneDragMode_ == SceneDragMode::Orbit) {
+                    panel->view.yaw -= dx * 0.008f;
+                    panel->view.pitch =
+                        std::clamp(panel->view.pitch - dy * 0.008f, -kPi * 0.5f, kPi * 0.5f);
+                } else if (sceneDragMode_ == SceneDragMode::Pan) {
+                    const SceneCamera camera =
+                        BuildSceneCamera(panel->view, SceneBodyRect(*panel));
+                    const float panScale =
+                        panel->view.distance / std::max(camera.focal, 1.0f);
+                    panel->view.target = panel->view.target -
+                                         camera.right * (dx * panScale) +
+                                         camera.up * (dy * panScale);
+                }
+            }
+        } else {
+            sceneDragPanelId_ = -1;
+            sceneDragMode_ = SceneDragMode::None;
+        }
+    }
+
+    if (std::fabs(input.scrollY) > 0.0001f && sceneDragPanelId_ < 0) {
+        Panel* panel = PanelAt(mouseX_, mouseY_);
+        if (panel && panel->type == PanelType::SceneEditor &&
+            SceneBodyRect(*panel).contains(mouseX_, mouseY_)) {
+            panel->view.distance = std::clamp(
+                panel->view.distance * std::pow(0.9f, input.scrollY), 0.25f, 200.0f);
+        }
+    }
+}
+
 int EditorWorkspace::OpenPanel(PanelType type) {
     ComputeLayout();
 
@@ -991,6 +1231,10 @@ void EditorWorkspace::ClosePanelInternal(int panelId) {
     if (modal_.panelId == panelId) {
         CloseModal();
     }
+    if (sceneDragPanelId_ == panelId) {
+        sceneDragPanelId_ = -1;
+        sceneDragMode_ = SceneDragMode::None;
+    }
     activeSplitter_ = SplitterHit{};
     hoverSplitterIndex_ = -1;
 
@@ -1033,6 +1277,10 @@ void EditorWorkspace::ResetPanelsForPreview() {
     fileDropDir_.clear();
     rowDragStartX_ = 0.0f;
     rowDragStartY_ = 0.0f;
+    sceneDragPanelId_ = -1;
+    sceneDragMode_ = SceneDragMode::None;
+    sceneDragLastX_ = 0.0f;
+    sceneDragLastY_ = 0.0f;
     activeSplitter_ = SplitterHit{};
     hoverSplitterIndex_ = -1;
     cursor_ = CursorType::Arrow;
@@ -1058,6 +1306,8 @@ void EditorWorkspace::CancelDragState() {
     fileDropPanelId_ = -1;
     fileDropKey_.clear();
     fileDropDir_.clear();
+    sceneDragPanelId_ = -1;
+    sceneDragMode_ = SceneDragMode::None;
     activeSplitter_ = SplitterHit{};
 }
 
@@ -2148,6 +2398,10 @@ void EditorWorkspace::UpdateCursor() {
         return;
     }
     if (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0) {
+        cursor_ = CursorType::Hand;
+        return;
+    }
+    if (sceneDragPanelId_ >= 0) {
         cursor_ = CursorType::Hand;
         return;
     }
@@ -3798,8 +4052,11 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
+    HandleSceneViewportInput(input);
+
     if (ContainsKey(input, GLFW_KEY_ESCAPE) &&
         (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 ||
+         sceneDragPanelId_ >= 0 ||
          activeSplitter_.node != nullptr ||
          press_.kind != PressKind::None)) {
         CancelDragState();
@@ -4149,7 +4406,7 @@ void EditorWorkspace::DrawPanel(DrawList& drawList, Panel& panel) {
         DrawFileExplorer(drawList, panel);
     } else if (panel.type == PanelType::SceneEditor) {
         DrawSceneTitleBar(drawList, panel);
-        DrawPlaceholder(drawList, panel);
+        DrawSceneViewport(drawList, panel);
     } else {
         DrawPanelHeader(drawList, panel);
         DrawPlaceholder(drawList, panel);
@@ -4189,6 +4446,64 @@ void EditorWorkspace::DrawSceneTitleBar(DrawList& drawList, Panel& panel) {
                                    BaselineInRect(title, kFaceBold, titlePx), panel.title,
                                    kFaceBold, titlePx, theme_.text, titleWidth);
     }
+}
+
+void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
+    const Rect body = SceneBodyRect(panel);
+    if (body.w <= 0.0f || body.h <= 0.0f) {
+        return;
+    }
+    drawList.SetScissor(body);
+    drawList.AddRect(body, theme_.editorBg);
+
+    const SceneCamera camera = BuildSceneCamera(panel.view, body);
+    auto drawSegment = [&](const Vec3& a, const Vec3& b, float thickness, Color color) {
+        Vec2 pa;
+        Vec2 pb;
+        if (ProjectSceneSegment(camera, a, b, pa, pb)) {
+            drawList.AddLine(pa, pb, thickness, color);
+        }
+    };
+
+    // Blender-like ground grid on the XY plane: minor lines every unit, a
+    // stronger line every five units, with red X / green Y / blue Z axes.
+    constexpr int kGridExtent = 10;
+    const float minorThickness = std::max(1.0f, S(1.0f));
+    const float majorThickness = std::max(1.0f, S(1.35f));
+    const float axisThickness = std::max(1.5f, S(1.8f));
+    const Color minorColor = WithAlpha(theme_.textDim, theme_.dark ? 46 : 58);
+    const Color majorColor = WithAlpha(theme_.textDim, theme_.dark ? 78 : 92);
+    for (int i = -kGridExtent; i <= kGridExtent; ++i) {
+        if (i == 0) {
+            continue;
+        }
+        const bool major = (i % 5) == 0;
+        const float thickness = major ? majorThickness : minorThickness;
+        const Color color = major ? majorColor : minorColor;
+        drawSegment({-static_cast<float>(kGridExtent), static_cast<float>(i), 0.0f},
+                    {static_cast<float>(kGridExtent), static_cast<float>(i), 0.0f},
+                    thickness, color);
+        drawSegment({static_cast<float>(i), -static_cast<float>(kGridExtent), 0.0f},
+                    {static_cast<float>(i), static_cast<float>(kGridExtent), 0.0f},
+                    thickness, color);
+    }
+
+    const float extent = static_cast<float>(kGridExtent);
+    drawSegment({0.0f, 0.0f, -extent}, {0.0f, 0.0f, extent}, axisThickness,
+                WithAlpha(kSceneAxisZColor, theme_.dark ? 210 : 230));
+    drawSegment({-extent, 0.0f, 0.0f}, {extent, 0.0f, 0.0f}, axisThickness, kSceneAxisXColor);
+    drawSegment({0.0f, -extent, 0.0f}, {0.0f, extent, 0.0f}, axisThickness, kSceneAxisYColor);
+
+    if (panel.scenePath.empty() && body.w > S(40.0f)) {
+        const int hintPx = Px(12.0f);
+        const std::string hint = "双击标题栏选择场景，或把 .iscene 拖到此处";
+        const Rect hintRect{body.x, body.bottom() - S(28.0f), body.w, S(20.0f)};
+        drawList.AddTextEllipsized(fonts_, body.x + S(12.0f),
+                                   BaselineInRect(hintRect, kFaceRegular, hintPx), hint,
+                                   kFaceRegular, hintPx, theme_.textFaint,
+                                   std::max(0.0f, body.w - S(24.0f)));
+    }
+    drawList.ResetScissor();
 }
 
 void EditorWorkspace::DrawPanelHeader(DrawList& drawList, Panel& panel) {

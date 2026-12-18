@@ -2726,6 +2726,136 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         }
 
         {
+            EditorWorkspace viewWs(fonts, sceneProject);
+            viewWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            viewWs.SetTheme(MakeTheme(true));
+            const int viewPanel = viewWs.OpenPanel(PanelType::SceneEditor);
+            UiInput viewSettle;
+            viewSettle.time = 40.0;
+            viewSettle.mouseX = 640.0f;
+            viewSettle.mouseY = 500.0f;
+            (void)viewWs.Update(viewSettle);
+            const Rect viewRect = viewWs.PanelRect(viewPanel);
+            const float viewX = viewRect.x + viewRect.w * 0.5f;
+            const float viewY = viewRect.y + 26.0f + (viewRect.h - 26.0f) * 0.5f;
+            const float yaw0 = viewWs.SceneViewYaw(viewPanel);
+            const float pitch0 = viewWs.SceneViewPitch(viewPanel);
+            const float distance0 = viewWs.SceneViewDistance(viewPanel);
+
+            UiInput orbitDown;
+            orbitDown.time = 40.1;
+            orbitDown.mouseX = viewX;
+            orbitDown.mouseY = viewY;
+            orbitDown.mouseDownMiddle = true;
+            orbitDown.mousePressedMiddle = true;
+            (void)viewWs.Update(orbitDown);
+            UiInput orbitMove = orbitDown;
+            orbitMove.time = 40.15;
+            orbitMove.mousePressedMiddle = false;
+            orbitMove.mouseX = viewX + 40.0f;
+            orbitMove.mouseY = viewY + 20.0f;
+            (void)viewWs.Update(orbitMove);
+            UiInput orbitUp = orbitMove;
+            orbitUp.time = 40.2;
+            orbitUp.mouseDownMiddle = false;
+            orbitUp.mousePressedMiddle = false;
+            orbitUp.mouseReleasedMiddle = true;
+            (void)viewWs.Update(orbitUp);
+            check(std::fabs(viewWs.SceneViewYaw(viewPanel) - yaw0) > 0.01f &&
+                      std::fabs(viewWs.SceneViewPitch(viewPanel) - pitch0) > 0.01f,
+                  "middle mouse drag orbits the scene view");
+
+            const float yawBeforePan = viewWs.SceneViewYaw(viewPanel);
+            const Vec3 target0 = viewWs.SceneViewTarget(viewPanel);
+            UiInput panDown = orbitDown;
+            panDown.time = 40.3;
+            panDown.shift = true;
+            (void)viewWs.Update(panDown);
+            UiInput panMove = panDown;
+            panMove.time = 40.35;
+            panMove.mousePressedMiddle = false;
+            panMove.mouseX = viewX + 40.0f + 30.0f;
+            panMove.mouseY = viewY + 20.0f + 15.0f;
+            (void)viewWs.Update(panMove);
+            UiInput panUp = panMove;
+            panUp.time = 40.4;
+            panUp.mouseDownMiddle = false;
+            panUp.mousePressedMiddle = false;
+            panUp.mouseReleasedMiddle = true;
+            (void)viewWs.Update(panUp);
+            const Vec3 target1 = viewWs.SceneViewTarget(viewPanel);
+            check(std::fabs(viewWs.SceneViewYaw(viewPanel) - yawBeforePan) < 0.0001f &&
+                      (std::fabs(target1.x - target0.x) > 0.001f ||
+                       std::fabs(target1.y - target0.y) > 0.001f ||
+                       std::fabs(target1.z - target0.z) > 0.001f),
+                  "Shift + middle mouse drag pans the scene view");
+
+            UiInput wheelInput;
+            wheelInput.time = 40.5;
+            wheelInput.mouseX = viewX;
+            wheelInput.mouseY = viewY;
+            wheelInput.scrollY = 1.0f;
+            (void)viewWs.Update(wheelInput);
+            const float distanceAfterWheel = viewWs.SceneViewDistance(viewPanel);
+            check(distanceAfterWheel < distance0, "mouse wheel zooms the scene view");
+
+            UiInput topInput;
+            topInput.time = 40.6;
+            topInput.mouseX = viewX;
+            topInput.mouseY = viewY;
+            topInput.keys = {GLFW_KEY_KP_7};
+            (void)viewWs.Update(topInput);
+            check(std::fabs(viewWs.SceneViewPitch(viewPanel) - kPi * 0.5f) < 0.001f &&
+                      std::fabs(viewWs.SceneViewYaw(viewPanel)) < 0.001f,
+                  "Numpad 7 switches the scene view to top");
+            UiInput frontInput = topInput;
+            frontInput.time = 40.7;
+            frontInput.keys = {GLFW_KEY_KP_1};
+            (void)viewWs.Update(frontInput);
+            check(std::fabs(viewWs.SceneViewPitch(viewPanel)) < 0.001f &&
+                      std::fabs(viewWs.SceneViewYaw(viewPanel)) < 0.001f,
+                  "Numpad 1 switches the scene view to front");
+            UiInput rightInput = topInput;
+            rightInput.time = 40.8;
+            rightInput.keys = {GLFW_KEY_KP_3};
+            (void)viewWs.Update(rightInput);
+            check(std::fabs(viewWs.SceneViewYaw(viewPanel) - kPi * 0.5f) < 0.001f,
+                  "Numpad 3 switches the scene view to right");
+            const bool perspectiveBefore = viewWs.SceneViewPerspective(viewPanel);
+            UiInput perspInput = topInput;
+            perspInput.time = 40.9;
+            perspInput.keys = {GLFW_KEY_KP_5};
+            (void)viewWs.Update(perspInput);
+            check(viewWs.SceneViewPerspective(viewPanel) != perspectiveBefore,
+                  "Numpad 5 toggles perspective and orthographic views");
+            UiInput addInput = topInput;
+            addInput.time = 41.0;
+            addInput.keys = {GLFW_KEY_KP_ADD};
+            const float distanceBeforeAdd = viewWs.SceneViewDistance(viewPanel);
+            (void)viewWs.Update(addInput);
+            check(viewWs.SceneViewDistance(viewPanel) < distanceBeforeAdd,
+                  "Numpad + zooms the scene view in");
+
+            DrawList viewDraw;
+            viewWs.Draw(viewDraw);
+            bool hasRedAxis = false;
+            bool hasGreenAxis = false;
+            for (const UiVertex& vertex : viewDraw.Vertices()) {
+                const uint8_t r = static_cast<uint8_t>(vertex.color & 0xFFu);
+                const uint8_t g = static_cast<uint8_t>((vertex.color >> 8) & 0xFFu);
+                const uint8_t b = static_cast<uint8_t>((vertex.color >> 16) & 0xFFu);
+                if (r > 150 && r > g * 2 && r > b * 2) {
+                    hasRedAxis = true;
+                }
+                if (g > 150 && g > r * 2 && g > b * 2) {
+                    hasGreenAxis = true;
+                }
+            }
+            check(hasRedAxis && hasGreenAxis,
+                  "the scene viewport draws a 3D grid with red X and green Y axes");
+        }
+
+        {
             EditorWorkspace layoutSource(fonts, workspaceProject);
             layoutSource.SetViewport(1280.0f, 800.0f, 1.0f);
             layoutSource.SetTheme(MakeTheme(true));

@@ -296,6 +296,9 @@ UiInput EditorWindow::BuildInput(int framebufferWidth, int framebufferHeight, in
     input.mouseReleased = mouseReleased_;
     input.mousePressedRight = mousePressedRight_;
     input.mouseReleasedRight = mouseReleasedRight_;
+    input.mouseDownMiddle = mouseDownMiddle_;
+    input.mousePressedMiddle = mousePressedMiddle_;
+    input.mouseReleasedMiddle = mouseReleasedMiddle_;
     input.scrollY = pendingScroll_;
     input.keys = pendingKeys_;
     input.chars = pendingChars_;
@@ -319,6 +322,8 @@ void EditorWindow::ResetInputEdges() {
     mouseReleased_ = false;
     mousePressedRight_ = false;
     mouseReleasedRight_ = false;
+    mousePressedMiddle_ = false;
+    mouseReleasedMiddle_ = false;
     pendingScroll_ = 0.0f;
     pendingCtrl_ = false;
     pendingAlt_ = false;
@@ -619,6 +624,16 @@ void EditorWindow::MouseButtonCallback(GLFWwindow* window, int button, int actio
             self->mousePressedRight_ = true;
         } else if (action == GLFW_RELEASE) {
             self->mouseReleasedRight_ = true;
+        }
+        return;
+    }
+    if (button == GLFW_MOUSE_BUTTON_MIDDLE) {
+        if (action == GLFW_PRESS) {
+            self->mouseDownMiddle_ = true;
+            self->mousePressedMiddle_ = true;
+        } else if (action == GLFW_RELEASE) {
+            self->mouseDownMiddle_ = false;
+            self->mouseReleasedMiddle_ = true;
         }
         return;
     }
