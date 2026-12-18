@@ -2823,15 +2823,11 @@ bool EditorWorkspace::StartInlineRootEdit(Panel& panel) {
     inlineEdit_.panelId = panel.id;
     inlineEdit_.targetPath = state.root;
     std::string text;
-    const std::wstring rootKey = state.root.lexically_normal().wstring();
-    const std::wstring baseKey = projectRoot_.lexically_normal().wstring();
-    if (SamePathIgnoringCase(state.root, projectRoot_)) {
-        text = ".";
-    } else if (rootKey.size() > baseKey.size() &&
-               WideHasPrefix(rootKey, baseKey + std::filesystem::path::preferred_separator)) {
-        const std::filesystem::path relative(
-            rootKey.substr(baseKey.size() + 1));
-        text = platform::PathToUtf8(relative);
+    if (!projectRoot_.empty() &&
+        PathIsInsideOrEqualIgnoringCase(state.root, projectRoot_)) {
+        // Show the same project-qualified name as the explorer root row
+        // (for example "MyProject\src") while editing.
+        text = ExplorerRootDisplayName(state.root, projectRoot_);
     }
     if (text.empty()) {
         text = platform::PathToUtf8(state.root);
@@ -3287,8 +3283,24 @@ void EditorWorkspace::ConfirmInlineEdit(bool blur) {
             fail("根目录路径无效");
             return;
         }
-        const std::filesystem::path candidate =
-            NormalizeRoot(typed.is_absolute() ? typed : (projectRoot_ / typed));
+        std::filesystem::path candidate;
+        if (typed.is_absolute()) {
+            candidate = NormalizeRoot(typed);
+        } else {
+            // Accept both paths relative to the project root ("src") and the
+            // project-qualified form shown in the editor
+            // ("MyProject\src", relative to the project's parent folder).
+            bool projectQualified = false;
+            if (!projectRoot_.empty() && !projectRoot_.filename().empty()) {
+                const std::filesystem::path first = *typed.begin();
+                if (SamePathIgnoringCase(first, projectRoot_.filename()) &&
+                    !projectRoot_.parent_path().empty()) {
+                    projectQualified = true;
+                }
+            }
+            candidate = NormalizeRoot(projectQualified ? (projectRoot_.parent_path() / typed)
+                                                       : (projectRoot_ / typed));
+        }
         if (projectRoot_.empty() ||
             !PathIsInsideOrEqualIgnoringCase(candidate, projectRoot_)) {
             fail("根目录必须位于项目根目录内");

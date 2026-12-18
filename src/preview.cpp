@@ -2717,8 +2717,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                                                    findInteractRow("interaction-project")),
                   "root row can be selected for editing");
             pressInteractKey(GLFW_KEY_F2, 60.1);
-            check(interact.InlineEditActive() && interact.InlineEditText() == ".",
-                  "F2 on the root row edits the relative root path");
+            check(interact.InlineEditActive() &&
+                      interact.InlineEditText() == "interaction-project",
+                  "F2 on the root row edits the project-qualified root path");
             typeInteractText("apple-folder", 60.2);
             pressInteractKey(GLFW_KEY_ENTER, 60.3);
             check(!interact.InlineEditActive() &&
@@ -2733,8 +2734,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   "changed root row can be selected again");
             pressInteractKey(GLFW_KEY_F2, 61.1);
             check(interact.InlineEditActive() &&
-                      interact.InlineEditText() == "apple-folder",
-                  "editing starts from the current relative root");
+                      interact.InlineEditText() == "interaction-project\\apple-folder",
+                  "editing starts from the current project-qualified root");
             typeInteractText("..", 61.2);
             pressInteractKey(GLFW_KEY_ENTER, 61.3);
             check(interact.InlineEditActive() &&
@@ -2762,7 +2763,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                                        false),
                   "double-clicking the root row starts editing");
             check(interact.InlineEditActive() &&
-                      interact.InlineEditText() == "apricot-folder",
+                      interact.InlineEditText() == "interaction-project\\apricot-folder",
                   "double-click edits the root path");
             pressInteractKey(GLFW_KEY_ESCAPE, 63.3);
             check(!interact.InlineEditActive(),
@@ -2804,7 +2805,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 itemUp.mouseReleased = true;
                 (void)interactEditor.Update(itemUp);
                 check(!interact.ActionMenuOpen() && interact.InlineEditActive() &&
-                          interact.InlineEditText() == "apricot-folder",
+                          interact.InlineEditText() == "interaction-project\\apricot-folder",
                       "choosing edit root from the menu edits the root path");
                 pressInteractKey(GLFW_KEY_ESCAPE, 64.2);
             }
@@ -2856,7 +2857,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         rootF2.keys = {GLFW_KEY_F2};
         (void)rootEditor.Update(rootF2);
         check(rootWorkspace.InlineEditActive() &&
-                  rootWorkspace.InlineEditText() == ".",
+                  rootWorkspace.InlineEditText() == "root-display-project",
               "root display test enters root editing");
         UiInput rootType;
         rootType.time = 70.3;
@@ -2882,6 +2883,39 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             }
         }
         check(hasMainCpp, "the src root row lists the src folder contents");
+
+        UiInput rootDownAgain;
+        rootDownAgain.time = 70.5;
+        rootDownAgain.mouseX = rootRow.x + 120.0f;
+        rootDownAgain.mouseY = rootRow.center().y;
+        rootDownAgain.mouseDown = true;
+        rootDownAgain.mousePressed = true;
+        (void)rootEditor.Update(rootDownAgain);
+        UiInput rootUpAgain = rootDownAgain;
+        rootUpAgain.time = 70.55;
+        rootUpAgain.mouseDown = false;
+        rootUpAgain.mousePressed = false;
+        rootUpAgain.mouseReleased = true;
+        (void)rootEditor.Update(rootUpAgain);
+        UiInput rootF2Again;
+        rootF2Again.time = 70.6;
+        rootF2Again.mouseX = 640.0f;
+        rootF2Again.mouseY = 400.0f;
+        rootF2Again.keys = {GLFW_KEY_F2};
+        (void)rootEditor.Update(rootF2Again);
+        check(rootWorkspace.InlineEditActive() &&
+                  rootWorkspace.InlineEditText() == "root-display-project\\src",
+              "editing a nested root shows project-folder\\src");
+        UiInput rootEnterAgain;
+        rootEnterAgain.time = 70.7;
+        rootEnterAgain.mouseX = 640.0f;
+        rootEnterAgain.mouseY = 400.0f;
+        rootEnterAgain.keys = {GLFW_KEY_ENTER};
+        (void)rootEditor.Update(rootEnterAgain);
+        check(!rootWorkspace.InlineEditActive() &&
+                  rootWorkspace.ExplorerRowName(rootPanel, 0) ==
+                      "root-display-project\\src",
+              "confirming the project-qualified root keeps the same root");
     }
 
     if (fontOk) {
