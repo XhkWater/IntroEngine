@@ -551,39 +551,6 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     };
     editorScenes.push_back(newFileDialog);
 
-    EditorSceneSpec deleteDialog;
-    deleteDialog.filename = "workspace-delete-confirm-dark.png";
-    deleteDialog.mouseX = 640.0f;
-    deleteDialog.mouseY = 400.0f;
-    deleteDialog.panels = {PanelType::FileExplorer};
-    deleteDialog.setup = [&](EditorWorkspace& workspace) {
-        workspace.ExpandExplorerPathForPreview(workspace.PanelIdAt(0),
-                                               workspaceProject / L"src");
-    };
-    deleteDialog.beforeRender = [&](EditorPage& page) {
-        EditorWorkspace& workspace = page.Workspace();
-        const int panelId = workspace.PanelIdAt(0);
-        const int row = FindExplorerRowForPreview(workspace, panelId, "README.md");
-        if (row >= 0) {
-            const Rect rowRect = workspace.ExplorerRowRect(panelId, row);
-            RightClickEditorPage(page, rowRect.x + 120.0f, rowRect.center().y, 2.0);
-        }
-        if (workspace.ActionMenuOpen()) {
-            const Rect item =
-                workspace.ActionMenuItemRect(static_cast<int>(ExplorerAction::Delete));
-            ClickEditorPage(page, item.center().x, item.center().y, 2.2);
-        }
-        if (workspace.ModalOpen()) {
-            const Rect confirm = workspace.ModalConfirmRect();
-            UiInput hover;
-            hover.time = 2.4;
-            hover.mouseX = confirm.center().x;
-            hover.mouseY = confirm.center().y;
-            (void)page.Update(hover);
-        }
-    };
-    editorScenes.push_back(deleteDialog);
-
     for (const EditorSceneSpec& scene : editorScenes) {
         const Theme theme = MakeTheme(scene.dark);
         if (!RenderEditorScene(renderer, editorFonts, editorPage, theme, scene,
@@ -1770,10 +1737,6 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 input.keys = {key};
                 (void)opsEditor.Update(input);
             };
-            auto confirmOpsModal = [&](double time) {
-                const Rect confirm = opsWorkspace.ModalConfirmRect();
-                clickEditor(opsEditor, confirm.center().x, confirm.center().y, time);
-            };
             auto selectOpsRow = [&](const std::string& name, double time) {
                 const int row = findOpsRow(name);
                 if (row < 0) {
@@ -1883,12 +1846,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(rightClickOpsRow("renamed.txt", 24.2) && opsWorkspace.ActionMenuOpen(),
                   "right-clicking a file opens its delete action");
             chooseOpsAction(ExplorerAction::Delete, 24.3);
-            check(opsWorkspace.ModalOpen(), "delete asks for confirmation");
-            confirmOpsModal(24.5);
-            check(!opsWorkspace.ModalOpen() &&
-                      !std::filesystem::exists(opsProject / L"renamed.txt", ec) &&
+            check(!std::filesystem::exists(opsProject / L"renamed.txt", ec) &&
                       findOpsRow("renamed.txt") < 0,
-                  "confirming delete removes the file and its tree row");
+                  "deleting a file removes it immediately without confirmation");
 
             {
                 std::ofstream inner(opsProject / L"新文件夹" / L"inner.txt",
@@ -1898,12 +1858,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(rightClickOpsRow("新文件夹", 25.2) && opsWorkspace.ActionMenuOpen(),
                   "right-clicking a folder row opens its context menu");
             chooseOpsAction(ExplorerAction::Delete, 25.3);
-            check(opsWorkspace.ModalOpen(), "folder delete asks for confirmation");
-            confirmOpsModal(25.5);
-            check(!opsWorkspace.ModalOpen() &&
-                      !std::filesystem::exists(opsProject / L"新文件夹", ec) &&
+            check(!std::filesystem::exists(opsProject / L"新文件夹", ec) &&
                       findOpsRow("新文件夹") < 0,
-                  "confirming folder delete removes the folder and its contents");
+                  "deleting a folder removes it and its contents immediately without confirmation");
 
             check(rightClickOpsRow("ops-project", 26.0) && opsWorkspace.ActionMenuOpen(),
                   "project root row can be right-clicked");
@@ -1947,18 +1904,6 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             (void)opsEditor.Update(closeF2);
             check(!opsWorkspace.InlineEditActive(),
                   "Esc closes inline rename for the selected explorer item");
-            UiInput deleteKey;
-            deleteKey.time = 27.0;
-            deleteKey.keys = {GLFW_KEY_DELETE};
-            (void)opsEditor.Update(deleteKey);
-            check(opsWorkspace.ModalOpen(),
-                  "Delete opens delete confirmation for the selected explorer item");
-            UiInput closeDelete;
-            closeDelete.time = 27.1;
-            closeDelete.keys = {GLFW_KEY_ESCAPE};
-            (void)opsEditor.Update(closeDelete);
-            check(!opsWorkspace.ModalOpen(), "Esc closes the delete confirmation");
-
             check(rightClickOpsRow("README.md", 27.6) && opsWorkspace.ActionMenuOpen(),
                   "right-clicking the README row opens copy and cut actions");
             check(opsWorkspace.ActionMenuItemEnabled(static_cast<int>(ExplorerAction::Copy)) &&
@@ -2023,6 +1968,43 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             closeSelfCopy.time = 30.4;
             closeSelfCopy.keys = {GLFW_KEY_ESCAPE};
             (void)opsEditor.Update(closeSelfCopy);
+
+            auto pressOpsCtrlAlt = [&](int key, double time) {
+                UiInput input;
+                input.time = time;
+                input.ctrl = true;
+                input.alt = true;
+                input.keys = {GLFW_KEY_LEFT_ALT, key};
+                (void)opsEditor.Update(input);
+            };
+            check(selectOpsRow("ops-project", 30.6),
+                  "project root is selectable for explorer shortcuts");
+            pressOpsCtrlAlt(GLFW_KEY_N, 30.7);
+            check(opsWorkspace.InlineEditActive() && opsWorkspace.InlineEditText().empty(),
+                  "Ctrl+Alt+N starts an inline new file editor");
+            typeOpsText("shortcut.txt", 30.8);
+            pressOpsKey(GLFW_KEY_ENTER, 30.9);
+            check(!opsWorkspace.InlineEditActive() &&
+                      std::filesystem::exists(opsProject / L"shortcut.txt", ec) &&
+                      findOpsRow("shortcut.txt") >= 0,
+                  "Ctrl+Alt+N creates a new file in the selected folder");
+            check(selectOpsRow("ops-project", 31.0),
+                  "project root stays selectable after shortcut creation");
+            pressOpsCtrlAlt(GLFW_KEY_M, 31.1);
+            check(opsWorkspace.InlineEditActive() && opsWorkspace.InlineEditText().empty(),
+                  "Ctrl+Alt+M starts an inline new folder editor");
+            typeOpsText("shortcut-dir", 31.2);
+            pressOpsKey(GLFW_KEY_ENTER, 31.3);
+            check(!opsWorkspace.InlineEditActive() &&
+                      std::filesystem::is_directory(opsProject / L"shortcut-dir", ec) &&
+                      findOpsRow("shortcut-dir") >= 0,
+                  "Ctrl+Alt+M creates a new folder in the selected folder");
+            check(selectOpsRow("shortcut.txt", 31.4),
+                  "the file created by shortcut is selectable");
+            pressOpsKey(GLFW_KEY_DELETE, 31.5);
+            check(!std::filesystem::exists(opsProject / L"shortcut.txt", ec) &&
+                      findOpsRow("shortcut.txt") < 0,
+                  "Delete removes the selected file immediately without confirmation");
 
             DrawList opsDraw;
             opsEditor.Draw(opsDraw);

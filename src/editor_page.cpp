@@ -474,7 +474,7 @@ CursorType EditorPage::Update(const UiInput& input) {
         return cursor_;
     }
 
-    if (workspace_.ModalOpen() || workspace_.InlineEditActive()) {
+    if (workspace_.InlineEditActive()) {
         workspaceCursor_ = workspace_.Update(input);
         ComputeLayout();
         UpdateCursor();
@@ -490,7 +490,7 @@ CursorType EditorPage::Update(const UiInput& input) {
 
 void EditorPage::UpdateCursor() {
     cursor_ = CursorType::Arrow;
-    if (openMenu_ < 0 && (workspace_.ModalOpen() || workspace_.InlineEditActive())) {
+    if (openMenu_ < 0 && workspace_.InlineEditActive()) {
         cursor_ = workspaceCursor_;
         return;
     }
