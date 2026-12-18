@@ -35,19 +35,20 @@ const MenuEntry kFileEntries[] = {
     {"打开", ShortcutAction::Open},
     {"保存", ShortcutAction::Save},
     {"另存为", ShortcutAction::SaveAs},
-    {"关联", ShortcutAction::Count},
-    {"追加", ShortcutAction::Count},
 };
 
 const MenuEntry kEditEntries[] = {
     {"重做历史", ShortcutAction::Count},
     {"搜索", ShortcutAction::Search},
-    {"设置", ShortcutAction::Settings},
+    {"个性设置", ShortcutAction::Settings},
 };
 
 const MenuEntry kRunEntries[] = {
     {"编译", ShortcutAction::Compile},
     {"运行", ShortcutAction::Run},
+};
+
+const MenuEntry kProjectEntries[] = {
     {"项目设置", ShortcutAction::Count},
 };
 
@@ -57,14 +58,15 @@ const MenuEntry kViewEntries[] = {
     {"场景编辑器", ShortcutAction::Count},
 };
 
-const MenuSpec kMenus[4] = {
-    {"文件", kFileEntries, 6},
+const MenuSpec kMenus[5] = {
+    {"文件", kFileEntries, 4},
     {"编辑", kEditEntries, 3},
-    {"运行", kRunEntries, 3},
+    {"运行", kRunEntries, 2},
+    {"项目", kProjectEntries, 1},
     {"视图", kViewEntries, 3},
 };
 
-constexpr int kMenuCount = 4;
+constexpr int kMenuCount = 5;
 
 constexpr float kMenuOpenSeconds = 0.16f;
 constexpr float kMenuCloseSeconds = 0.13f;
@@ -381,7 +383,7 @@ void EditorPage::ExecuteMenuItem(int menu, int index) {
         }
         return;
     }
-    if (menu != 3) {
+    if (menu != 4) {
         return;
     }
     switch (index) {

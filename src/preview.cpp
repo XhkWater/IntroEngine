@@ -416,7 +416,8 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         {"editor-file-menu-dark.png", true, 0, 2},
         {"editor-edit-menu-light.png", false, 1, 2},
         {"editor-run-menu-dark.png", true, 2, 0},
-        {"editor-view-menu-dark.png", true, 3, 0},
+        {"editor-project-menu-dark.png", true, 3, 0},
+        {"editor-view-menu-dark.png", true, 4, 0},
     };
 
     EditorSceneSpec singleExplorer;
@@ -1255,12 +1256,15 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
               "editor edit menu opens on click");
         const Rect settingsItem = editor.MenuItemRect(1, 2);
         clickEditor(editor, settingsItem.center().x, settingsItem.center().y, 2.1);
-        check(settingsRequests == 1, "edit->settings requests the settings window");
+        check(settingsRequests == 1, "edit->personal settings requests the settings window");
         check(!editor.MenuOpen(), "menu closes after opening settings");
 
         const Rect fileTitle = editor.MenuTitleRect(0);
         clickEditor(editor, fileTitle.center().x, fileTitle.center().y, 2.8);
         check(editor.MenuOpen() && editor.OpenMenuIndex() == 0, "file menu opens");
+        check(!editor.MenuItemRect(0, 2).empty() && editor.MenuItemRect(0, 4).empty() &&
+                  editor.MenuItemRect(0, 5).empty(),
+              "file menu has add/open/save/save-as only (association and append removed)");
         const Rect saveItem = editor.MenuItemRect(0, 2);
         clickEditor(editor, saveItem.center().x, saveItem.center().y, 2.9);
         check(!editor.MenuOpen() && settingsRequests == 1,
@@ -1269,16 +1273,25 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         const Rect runTitle = editor.MenuTitleRect(2);
         clickEditor(editor, runTitle.center().x, runTitle.center().y, 2.95);
         check(editor.MenuOpen() && editor.OpenMenuIndex() == 2, "run menu opens");
-        const Rect projectSettingsItem = editor.MenuItemRect(2, 2);
-        check(!projectSettingsItem.empty(),
-              "run menu has project settings as the last item");
+        check(!editor.MenuItemRect(2, 1).empty() && editor.MenuItemRect(2, 2).empty(),
+              "run menu has only compile and run after moving project settings");
+        UiInput closeRun;
+        closeRun.time = 2.97;
+        closeRun.keys = {GLFW_KEY_ESCAPE};
+        (void)editor.Update(closeRun);
+        const Rect projectTitle = editor.MenuTitleRect(3);
+        clickEditor(editor, projectTitle.center().x, projectTitle.center().y, 3.0);
+        check(editor.MenuOpen() && editor.OpenMenuIndex() == 3, "project menu opens");
+        const Rect projectSettingsItem = editor.MenuItemRect(3, 0);
+        check(!projectSettingsItem.empty() && editor.MenuItemRect(3, 1).empty(),
+              "project menu has project settings as its only item");
         clickEditor(editor, projectSettingsItem.center().x,
-                    projectSettingsItem.center().y, 2.97);
+                    projectSettingsItem.center().y, 3.1);
         check(!editor.MenuOpen() && settingsRequests == 1,
               "project settings menu item only closes the menu");
 
         UiInput openShortcut;
-        openShortcut.time = 3.0;
+        openShortcut.time = 3.3;
         openShortcut.ctrl = true;
         openShortcut.keys = {GLFW_KEY_COMMA};
         (void)editor.Update(openShortcut);
@@ -1348,9 +1361,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                    nearlyEqual(a.w, b.w) && nearlyEqual(a.h, b.h);
         };
         auto openViewItem = [&](int item, double time) {
-            const Rect title = workspaceEditor.MenuTitleRect(3);
+            const Rect title = workspaceEditor.MenuTitleRect(4);
             clickEditor(workspaceEditor, title.center().x, title.center().y, time);
-            const Rect entry = workspaceEditor.MenuItemRect(3, item);
+            const Rect entry = workspaceEditor.MenuItemRect(4, item);
             clickEditor(workspaceEditor, entry.center().x, entry.center().y, time + 0.1);
         };
         auto findExplorerRow = [&](int panelId, const std::string& name) {

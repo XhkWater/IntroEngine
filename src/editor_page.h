@@ -70,10 +70,10 @@ private:
         float height = 0.0f;
 
         Rect menuBar;
-        Rect menuTitles[4];
-        Rect menuDropdown[4];
-        int menuItemCount[4] = {0, 0, 0, 0};
-        Rect menuItems[4][6];
+        Rect menuTitles[5];
+        Rect menuDropdown[5];
+        int menuItemCount[5] = {0, 0, 0, 0, 0};
+        Rect menuItems[5][6];
     };
 
     void ComputeLayout();
@@ -113,8 +113,8 @@ private:
     int openMenu_ = -1;
     int shownMenu_ = -1;
     float menuAnim_ = 0.0f;
-    float titleHover_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float itemHover_[4][6] = {};
+    float titleHover_[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    float itemHover_[5][6] = {};
     double lastAnimTime_ = 0.0;
     bool hasAnimTime_ = false;
     PressState press_;
