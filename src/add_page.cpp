@@ -288,6 +288,7 @@ void AddPage::SetProjectRoot(const std::filesystem::path& root) {
     clipboardCut_ = false;
     pathFocused_ = false;
     pathError_.clear();
+    nameError_.clear();
     pathScrollX_ = 0.0f;
     nameScrollX_ = 0.0f;
 
@@ -664,6 +665,7 @@ void AddPage::SelectType(int index) {
     }
     const std::string previousDefault = DefaultNameForType(selectedType_);
     selectedType_ = index;
+    nameError_.clear();
     if (name_.text.empty() || name_.text == previousDefault) {
         name_.text = DefaultNameForType(selectedType_);
         name_.SelectAll();
@@ -779,6 +781,66 @@ void AddPage::CancelPathEdit() {
     pathScrollX_ = 0.0f;
     pathEdit_.text = RelativeDisplayPath();
     pathEdit_.SetCaret(pathEdit_.text.size());
+}
+
+void AddPage::ConfirmAdd() {
+    if (selectedType_ != 0) {
+        if (onConfirm) {
+            onConfirm();
+        }
+        return;
+    }
+    if (!rootValid_ || selectedPath_.empty()) {
+        nameError_ = "目标文件夹不可用";
+        return;
+    }
+    const std::string base = TrimSpaces(name_.text);
+    if (base.empty()) {
+        nameError_ = "名称不能为空";
+        return;
+    }
+    std::string fileName = base;
+    const std::string lowerName = ToLowerAscii(fileName);
+    const bool hasSceneExtension =
+        lowerName.size() >= 7 &&
+        lowerName.compare(lowerName.size() - 7, 7, ".iscene") == 0;
+    if (!hasSceneExtension) {
+        fileName += ".iscene";
+    }
+    std::string error;
+    if (!ValidateEntryName(fileName, error)) {
+        nameError_ = error;
+        return;
+    }
+    const std::filesystem::path target =
+        (selectedPath_ / platform::PathFromUtf8(fileName)).lexically_normal();
+    if (!PathIsInsideOrEqualIgnoringCase(target, root_)) {
+        nameError_ = "路径不在项目内";
+        return;
+    }
+    std::error_code ec;
+    if (std::filesystem::exists(target, ec)) {
+        nameError_ = "同名文件已存在";
+        return;
+    }
+    std::ofstream out(target, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        nameError_ = "无法创建文件";
+        return;
+    }
+    out << "{}\n";
+    out.close();
+    if (!out) {
+        nameError_ = "无法创建文件";
+        return;
+    }
+    nameError_.clear();
+    if (onSceneCreated) {
+        onSceneCreated(target);
+    }
+    if (onConfirm) {
+        onConfirm();
+    }
 }
 
 size_t AddPage::CaretFromMouse(float mouseX, const TextEditState& state, const Rect& field,
@@ -1412,9 +1474,7 @@ void AddPage::HandleInput(const UiInput& input) {
             CommitPathEdit(true);
             return;
         }
-        if (onConfirm) {
-            onConfirm();
-        }
+        ConfirmAdd();
         return;
     }
 
@@ -1424,6 +1484,7 @@ void AddPage::HandleInput(const UiInput& input) {
         edited = TextEditHandleChars(name_, input, limits) || edited;
         if (edited) {
             name_.blinkStart = time_;
+            nameError_.clear();
             UpdateNameScroll();
         }
     }
@@ -1538,8 +1599,8 @@ void AddPage::CompletePress(const PressState& pressed, const UiInput& input) {
         return;
     }
     if (pressed.kind == PressKind::Confirm) {
-        if (layout_.confirmButton.contains(input.mouseX, input.mouseY) && onConfirm) {
-            onConfirm();
+        if (layout_.confirmButton.contains(input.mouseX, input.mouseY)) {
+            ConfirmAdd();
         }
         return;
     }
@@ -1899,6 +1960,13 @@ void AddPage::Draw(DrawList& drawList) {
     drawList.AddText(fonts_, layout_.nameLabel.x,
                      BaselineInRect(layout_.nameLabel, kFaceRegular, fieldLabelPx), "名称",
                      kFaceRegular, fieldLabelPx, theme_.textDim);
+    if (!nameError_.empty()) {
+        const int errorPx = Px(12.0f);
+        const float errorWidth = fonts_.Measure(nameError_, kFaceRegular, errorPx);
+        drawList.AddText(fonts_, layout_.nameLabel.right() - errorWidth,
+                         BaselineInRect(layout_.nameLabel, kFaceRegular, errorPx),
+                         nameError_, kFaceRegular, errorPx, theme_.danger);
+    }
 
     const Rect& field = layout_.nameField;
     drawList.AddRoundedRect(field, S(8.0f), theme_.fieldBg);

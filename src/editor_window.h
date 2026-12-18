@@ -101,6 +101,9 @@ private:
     bool pendingShift_ = false;
     std::vector<int> pendingKeys_;
     std::vector<uint32_t> pendingChars_;
+    std::vector<std::filesystem::path> pendingDropFiles_;
+    int pendingDropX_ = 0;
+    int pendingDropY_ = 0;
 };
 
 } // namespace intro

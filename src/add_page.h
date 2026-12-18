@@ -49,6 +49,8 @@ public:
 
     std::function<void()> onConfirm;
     std::function<void()> onCancel;
+    // Called after a scene file has been created on disk.
+    std::function<void(const std::filesystem::path&)> onSceneCreated;
 
     // Test/preview hook: replace the Windows Recycle Bin move.
     void SetRecycleBinHandlerForPreview(
@@ -75,6 +77,7 @@ public:
     bool NameFieldFocused() const { return nameFocused_; }
     bool PathFieldFocused() const { return pathFocused_; }
     const std::string& PathError() const { return pathError_; }
+    const std::string& NameError() const { return nameError_; }
     const std::string& PathFieldTextForPreview() const { return pathEdit_.text; }
     bool ContextMenuOpen() const { return menu_.open; }
     Rect ContextMenuItemRect(AddExplorerAction action) const;
@@ -178,6 +181,7 @@ private:
     bool TryResolveTypedPath(const std::string& text, std::filesystem::path& out) const;
     void CommitPathEdit(bool keepOnError);
     void CancelPathEdit();
+    void ConfirmAdd();
     size_t CaretFromMouse(float mouseX, const TextEditState& state, const Rect& field,
                           float scrollX, int pixelSize) const;
     void UpdatePathScroll();
@@ -237,6 +241,7 @@ private:
     bool nameFocused_ = true;
     TextEditState name_;
     float nameScrollX_ = 0.0f;
+    std::string nameError_;
 
     bool pathFocused_ = false;
     TextEditState pathEdit_;

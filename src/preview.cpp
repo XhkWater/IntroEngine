@@ -2542,6 +2542,165 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   "add dialog draws custom geometry");
         }
 
+        const std::filesystem::path sceneProject = workRoot / L"scene-project";
+        std::filesystem::remove_all(sceneProject, ec);
+        std::filesystem::create_directories(sceneProject, ec);
+        {
+            std::ofstream ignore(sceneProject / L"ignore.txt",
+                                 std::ios::binary | std::ios::trunc);
+            ignore << "ignored\n";
+        }
+
+        {
+            AddPage sceneAddPage(fonts, sceneProject);
+            sceneAddPage.SetTheme(MakeTheme(true));
+            sceneAddPage.SetViewport(860.0f, 560.0f, 1.0f);
+            sceneAddPage.PreloadFonts();
+            int sceneConfirms = 0;
+            std::filesystem::path createdScene;
+            sceneAddPage.onConfirm = [&]() { ++sceneConfirms; };
+            sceneAddPage.onSceneCreated = [&](const std::filesystem::path& path) {
+                createdScene = path;
+            };
+            UiInput sceneIdle;
+            sceneIdle.time = 20.0;
+            (void)sceneAddPage.Update(sceneIdle);
+            const Rect sceneConfirm = sceneAddPage.ConfirmButtonRect();
+            UiInput sceneDown;
+            sceneDown.time = 20.1;
+            sceneDown.mouseX = sceneConfirm.center().x;
+            sceneDown.mouseY = sceneConfirm.center().y;
+            sceneDown.mouseDown = true;
+            sceneDown.mousePressed = true;
+            (void)sceneAddPage.Update(sceneDown);
+            UiInput sceneUp = sceneDown;
+            sceneUp.time = 20.15;
+            sceneUp.mouseDown = false;
+            sceneUp.mousePressed = false;
+            sceneUp.mouseReleased = true;
+            (void)sceneAddPage.Update(sceneUp);
+            check(sceneConfirms == 1 &&
+                      createdScene == sceneProject / L"新场景.iscene" &&
+                      std::filesystem::is_regular_file(createdScene, ec),
+                  "confirming a scene creates the .iscene file and reports its path");
+
+            AddPage duplicatePage(fonts, sceneProject);
+            duplicatePage.SetTheme(MakeTheme(true));
+            duplicatePage.SetViewport(860.0f, 560.0f, 1.0f);
+            duplicatePage.PreloadFonts();
+            int duplicateConfirms = 0;
+            duplicatePage.onConfirm = [&]() { ++duplicateConfirms; };
+            UiInput duplicateIdle;
+            duplicateIdle.time = 21.0;
+            (void)duplicatePage.Update(duplicateIdle);
+            const Rect duplicateConfirm = duplicatePage.ConfirmButtonRect();
+            UiInput duplicateDown;
+            duplicateDown.time = 21.1;
+            duplicateDown.mouseX = duplicateConfirm.center().x;
+            duplicateDown.mouseY = duplicateConfirm.center().y;
+            duplicateDown.mouseDown = true;
+            duplicateDown.mousePressed = true;
+            (void)duplicatePage.Update(duplicateDown);
+            UiInput duplicateUp = duplicateDown;
+            duplicateUp.time = 21.15;
+            duplicateUp.mouseDown = false;
+            duplicateUp.mousePressed = false;
+            duplicateUp.mouseReleased = true;
+            (void)duplicatePage.Update(duplicateUp);
+            check(duplicateConfirms == 0 && !duplicatePage.NameError().empty(),
+                  "an existing scene file is rejected with a name error");
+        }
+
+        {
+            auto writeSceneFile = [](const std::filesystem::path& path) {
+                std::ofstream out(path, std::ios::binary | std::ios::trunc);
+                out << "{}\n";
+            };
+            const std::filesystem::path sceneA = sceneProject / L"level.iscene";
+            const std::filesystem::path sceneB = sceneProject / L"other.iscene";
+            const std::filesystem::path sceneC = sceneProject / L"third.iscene";
+            writeSceneFile(sceneA);
+            writeSceneFile(sceneB);
+            writeSceneFile(sceneC);
+
+            EditorWorkspace sceneWs(fonts, sceneProject);
+            sceneWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            sceneWs.SetTheme(MakeTheme(true));
+            const int scenePanel = sceneWs.OpenPanel(PanelType::SceneEditor);
+            UiInput sceneSettle;
+            sceneSettle.time = 30.0;
+            sceneSettle.mouseX = 640.0f;
+            sceneSettle.mouseY = 500.0f;
+            (void)sceneWs.Update(sceneSettle);
+            check(sceneWs.PanelTitleAt(0) == "场景编辑器" &&
+                      sceneWs.ScenePath(scenePanel).empty(),
+                  "an unbound scene editor is titled 场景编辑器");
+            const Rect scenePanelRect = sceneWs.PanelRect(scenePanel);
+            check(sceneWs.DropSceneFileAt(scenePanelRect.center().x, scenePanelRect.center().y,
+                                          sceneA) &&
+                      sceneWs.ScenePath(scenePanel) == sceneA &&
+                      sceneWs.PanelTitleAt(0) == "level.iscene -- 场景编辑器",
+                  "dropping an .iscene file on the scene editor binds it");
+            check(!sceneWs.DropSceneFileAt(scenePanelRect.center().x, scenePanelRect.center().y,
+                                           sceneProject / L"ignore.txt") &&
+                      sceneWs.ScenePath(scenePanel) == sceneA,
+                  "dropping a non-scene file leaves the binding unchanged");
+
+            bool pickerCalled = false;
+            sceneWs.onBrowseSceneFile = [&](const std::filesystem::path& initial,
+                                            std::filesystem::path& picked) {
+                pickerCalled = initial == sceneProject;
+                picked = sceneB;
+                return true;
+            };
+            auto clickSceneTitle = [&](float x, float y, double time) {
+                UiInput down;
+                down.time = time;
+                down.mouseX = x;
+                down.mouseY = y;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                (void)sceneWs.Update(down);
+                UiInput up = down;
+                up.time = time + 0.05;
+                up.mouseDown = false;
+                up.mousePressed = false;
+                up.mouseReleased = true;
+                (void)sceneWs.Update(up);
+            };
+            const Rect sceneTitle = sceneWs.PanelTitleRect(scenePanel);
+            clickSceneTitle(sceneTitle.x + 60.0f, sceneTitle.center().y, 30.1);
+            clickSceneTitle(sceneTitle.x + 60.0f, sceneTitle.center().y, 30.2);
+            check(pickerCalled && sceneWs.ScenePath(scenePanel) == sceneB &&
+                      sceneWs.PanelTitleAt(0) == "other.iscene -- 场景编辑器",
+                  "double-clicking the scene editor title picks and binds a scene file");
+
+            const int openedScene = sceneWs.OpenSceneEditor(sceneC);
+            check(openedScene == scenePanel && sceneWs.PanelCount() == 1 &&
+                      sceneWs.ScenePath(scenePanel) == sceneC &&
+                      sceneWs.PanelTitleAt(0) == "third.iscene -- 场景编辑器",
+                  "OpenSceneEditor reuses the existing scene editor and binds the scene");
+
+            const std::string sceneLayout = sceneWs.SerializeLayout();
+            EditorWorkspace sceneRestored(fonts, sceneProject);
+            sceneRestored.SetViewport(1280.0f, 800.0f, 1.0f);
+            sceneRestored.SetTheme(MakeTheme(true));
+            check(sceneRestored.RestoreLayout(sceneLayout) &&
+                      sceneRestored.PanelCount() == 1 &&
+                      sceneRestored.ScenePath(sceneRestored.PanelIdAt(0)) == sceneC &&
+                      sceneRestored.PanelTitleAt(0) == "third.iscene -- 场景编辑器",
+                  "the bound scene file survives layout persistence");
+
+            EditorWorkspace freshSceneWs(fonts, sceneProject);
+            freshSceneWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            freshSceneWs.SetTheme(MakeTheme(true));
+            const int freshPanel = freshSceneWs.OpenSceneEditor(sceneC);
+            check(freshSceneWs.PanelCount() == 1 &&
+                      freshSceneWs.PanelTypeAt(0) == PanelType::SceneEditor &&
+                      freshSceneWs.ScenePath(freshPanel) == sceneC,
+                  "OpenSceneEditor creates a scene editor when none is open");
+        }
+
         {
             EditorWorkspace layoutSource(fonts, workspaceProject);
             layoutSource.SetViewport(1280.0f, 800.0f, 1.0f);

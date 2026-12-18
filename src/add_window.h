@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -43,6 +44,8 @@ public:
     GLFWwindow* Window() const { return window_; }
     const AddPage& Page() const { return *page_; }
     AddPage& Page() { return *page_; }
+    // Forwarded from the page after a scene file was created.
+    std::function<void(const std::filesystem::path&)> onSceneCreated;
 
 private:
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);

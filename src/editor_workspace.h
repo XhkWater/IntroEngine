@@ -78,6 +78,13 @@ public:
     // Opens another panel. With no existing panels it covers the whole
     // workspace; otherwise it splits the active panel along its longer side.
     int OpenPanel(PanelType type);
+    // Opens a scene editor (or reuses an existing one) and binds it to the
+    // given .iscene file.
+    int OpenSceneEditor(const std::filesystem::path& scenePath);
+    // Binds a dropped .iscene file to the scene editor under the point.
+    bool DropSceneFileAt(float x, float y, const std::filesystem::path& path);
+    // Test/preview hook: replace the Windows scene file picker.
+    std::function<bool(const std::filesystem::path&, std::filesystem::path&)> onBrowseSceneFile;
     int PanelCount() const { return static_cast<int>(panels_.size()); }
     int ExplorerCount() const;
     int SplitterCount() const { return static_cast<int>(splitters_.size()); }
@@ -92,6 +99,7 @@ public:
     int PanelIdAt(int index) const;
     PanelType PanelTypeAt(int index) const;
     std::string PanelTitleAt(int index) const;
+    const std::filesystem::path& ScenePath(int panelId) const;
     Rect PanelRect(int panelId) const;
     Rect PanelHeaderRect(int panelId) const;
     // Drag/title row of a panel. File explorers no longer draw a separate
@@ -217,6 +225,8 @@ private:
         int id = 0;
         PanelType type = PanelType::FileExplorer;
         std::string title;
+        std::filesystem::path scenePath;
+        double lastTitleClickTime = -10000.0;
         Rect rect{};
         Rect headerRect{};
         Rect closeRect{};
@@ -309,6 +319,8 @@ private:
                       bool horizontal);
 
     void RenumberTitles();
+    void BindScene(Panel& panel, const std::filesystem::path& scenePath);
+    void BrowseSceneFile(Panel& panel);
     void ClosePanelInternal(int panelId);
     void CancelDragState();
     void AdvanceAnimations(double time);
@@ -404,6 +416,7 @@ private:
 
     void DrawPanel(DrawList& drawList, Panel& panel);
     void DrawPanelHeader(DrawList& drawList, Panel& panel);
+    void DrawSceneTitleBar(DrawList& drawList, Panel& panel);
     void DrawPanelCloseButton(DrawList& drawList, const Panel& panel);
     void DrawFileExplorer(DrawList& drawList, Panel& panel);
     void DrawExplorerRow(DrawList& drawList, const Panel& panel, int rowIndex, const Rect& listRect);

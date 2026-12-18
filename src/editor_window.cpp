@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <imm.h>
+#include <shellapi.h>
 
 namespace intro {
 
@@ -91,6 +92,7 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
         originalProc_ = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
             hwnd_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&EditorWindow::WindowProc)));
         SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+        DragAcceptFiles(hwnd_, TRUE);
     }
     platform::ApplyWindowTheme(hwnd_, dark_);
 
@@ -141,6 +143,10 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
     page_->SetViewport(static_cast<float>(framebufferWidth),
                        static_cast<float>(framebufferHeight), scale_);
     page_->SetProjectRoot(projectRoot);
+    page_->Workspace().onBrowseSceneFile =
+        [this](const std::filesystem::path& initial, std::filesystem::path& picked) {
+            return platform::PickSceneFile(hwnd_, initial, picked);
+        };
     page_->PreloadFonts();
     RestoreLayoutFromStore();
     page_->onOpenSettings = [this]() { settingsRequested_ = true; };
@@ -201,6 +207,7 @@ void EditorWindow::Destroy() {
             resizeVerticalCursor_ = nullptr;
         }
         if (hwnd_ && originalProc_) {
+            DragAcceptFiles(hwnd_, FALSE);
             SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
             SetWindowLongPtrW(hwnd_, GWLP_WNDPROC,
                               reinterpret_cast<LONG_PTR>(originalProc_));
@@ -380,6 +387,20 @@ bool EditorWindow::RenderFrame() {
             page_->SetViewport(static_cast<float>(framebufferWidth),
                                static_cast<float>(framebufferHeight), scale_);
             page_->SetTheme(theme_);
+            if (!pendingDropFiles_.empty() && windowWidth > 0 && windowHeight > 0) {
+                const float dropScaleX =
+                    static_cast<float>(framebufferWidth) / static_cast<float>(windowWidth);
+                const float dropScaleY =
+                    static_cast<float>(framebufferHeight) / static_cast<float>(windowHeight);
+                const float dropX = static_cast<float>(pendingDropX_) * dropScaleX;
+                const float dropY = static_cast<float>(pendingDropY_) * dropScaleY;
+                for (const std::filesystem::path& file : pendingDropFiles_) {
+                    if (page_->Workspace().DropSceneFileAt(dropX, dropY, file)) {
+                        break;
+                    }
+                }
+                pendingDropFiles_.clear();
+            }
             const UiInput input =
                 BuildInput(framebufferWidth, framebufferHeight, windowWidth, windowHeight);
             const CursorType cursor = page_->Update(input);
@@ -433,6 +454,11 @@ void EditorWindow::OpenAdd() {
         LogError("Could not open the add window");
         return;
     }
+    add->onSceneCreated = [this](const std::filesystem::path& scenePath) {
+        if (page_) {
+            page_->Workspace().OpenSceneEditor(scenePath);
+        }
+    };
     addWindow_ = std::move(add);
 }
 
@@ -494,6 +520,31 @@ LRESULT EditorWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) 
     case WM_SIZE:
         InvalidateRect(hwnd_, nullptr, TRUE);
         break;
+    case WM_DROPFILES: {
+        HDROP drop = reinterpret_cast<HDROP>(wParam);
+        if (drop) {
+            POINT point{};
+            DragQueryPoint(drop, &point);
+            pendingDropX_ = point.x;
+            pendingDropY_ = point.y;
+            pendingDropFiles_.clear();
+            const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+            for (UINT i = 0; i < count; ++i) {
+                const UINT length = DragQueryFileW(drop, i, nullptr, 0);
+                if (length == 0) {
+                    continue;
+                }
+                std::wstring buffer(length + 1, L'\0');
+                const UINT copied = DragQueryFileW(drop, i, buffer.data(), length + 1);
+                if (copied > 0) {
+                    buffer.resize(copied);
+                    pendingDropFiles_.emplace_back(buffer);
+                }
+            }
+            DragFinish(drop);
+        }
+        return 0;
+    }
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN: {
         // Catch explorer shortcuts from the raw key message as well. This

@@ -272,6 +272,10 @@ bool PathIsSame(const std::filesystem::path& a, const std::filesystem::path& b) 
     return SamePathIgnoringCase(a.lexically_normal(), b.lexically_normal());
 }
 
+bool IsSceneFilePath(const std::filesystem::path& path) {
+    return ToLowerAscii(platform::PathToUtf8(path.extension())) == ".iscene";
+}
+
 bool PathIsInsideOrEqualIgnoringCase(const std::filesystem::path& candidate,
                                      const std::filesystem::path& directory) {
     const std::wstring candidateKey = candidate.lexically_normal().wstring();
@@ -587,6 +591,20 @@ void EditorWorkspace::ComputeLayout() {
             }
             continue;
         }
+        if (panel->type == PanelType::SceneEditor) {
+            // The scene editor uses a pinned title row like the explorer's
+            // root row: an icon on the left, the bound scene on the right.
+            const float titleHeight = std::min(S(kExplorerRowHeight), rect.h);
+            panel->headerRect = {rect.x, rect.y, rect.w, std::max(0.0f, titleHeight)};
+            const float closeSize =
+                std::min(S(26.0f), std::max(0.0f, titleHeight - S(2.0f)));
+            if (closeSize > 0.0f) {
+                panel->closeRect = {rect.right() - S(5.0f) - closeSize,
+                                    rect.y + (titleHeight - closeSize) * 0.5f, closeSize,
+                                    closeSize};
+            }
+            continue;
+        }
         const float headerHeight = std::min(S(kPanelHeaderHeight), rect.h);
         panel->headerRect = {rect.x, rect.y, rect.w, headerHeight};
         const float closeSize = std::min(S(26.0f), std::max(0.0f, headerHeight - S(2.0f)));
@@ -786,12 +804,102 @@ void EditorWorkspace::RenumberTitles() {
     for (auto& panel : panels_) {
         const int typeIndex = static_cast<int>(panel->type);
         ++counts[typeIndex];
+        if (panel->type == PanelType::SceneEditor) {
+            if (!panel->scenePath.empty()) {
+                panel->title = platform::PathToUtf8(panel->scenePath.filename()) +
+                               " -- 场景编辑器";
+            } else {
+                panel->title = PanelBaseLabel(panel->type);
+            }
+            continue;
+        }
         std::string title = PanelBaseLabel(panel->type);
         if (counts[typeIndex] > 1) {
             title += " " + std::to_string(counts[typeIndex]);
         }
         panel->title = std::move(title);
     }
+}
+
+void EditorWorkspace::BindScene(Panel& panel, const std::filesystem::path& scenePath) {
+    if (panel.type != PanelType::SceneEditor || scenePath.empty()) {
+        return;
+    }
+    panel.scenePath = scenePath.lexically_normal();
+    RenumberTitles();
+}
+
+void EditorWorkspace::BrowseSceneFile(Panel& panel) {
+    if (panel.type != PanelType::SceneEditor || !onBrowseSceneFile) {
+        return;
+    }
+    std::filesystem::path initial = projectRoot_;
+    if (!panel.scenePath.empty() && !panel.scenePath.parent_path().empty()) {
+        initial = panel.scenePath.parent_path();
+    }
+    std::filesystem::path picked;
+    if (!onBrowseSceneFile(initial, picked) || picked.empty()) {
+        return;
+    }
+    std::error_code ec;
+    if (!IsSceneFilePath(picked) || !std::filesystem::is_regular_file(picked, ec)) {
+        return;
+    }
+    BindScene(panel, picked);
+}
+
+int EditorWorkspace::OpenSceneEditor(const std::filesystem::path& scenePath) {
+    ComputeLayout();
+    Panel* target = nullptr;
+    if (Panel* active = FindPanel(activePanelId_)) {
+        if (active->type == PanelType::SceneEditor) {
+            target = active;
+        }
+    }
+    if (!target) {
+        for (auto& panel : panels_) {
+            if (panel->type == PanelType::SceneEditor) {
+                target = panel.get();
+                break;
+            }
+        }
+    }
+    int panelId = -1;
+    if (!target) {
+        panelId = OpenPanel(PanelType::SceneEditor);
+        target = FindPanel(panelId);
+    } else {
+        panelId = target->id;
+    }
+    if (target) {
+        activePanelId_ = target->id;
+        if (!scenePath.empty() && IsSceneFilePath(scenePath)) {
+            BindScene(*target, scenePath);
+        }
+    }
+    RefreshOtherExplorers(-1);
+    ComputeLayout();
+    return panelId;
+}
+
+bool EditorWorkspace::DropSceneFileAt(float x, float y, const std::filesystem::path& path) {
+    Panel* panel = PanelAt(x, y);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return false;
+    }
+    std::error_code ec;
+    if (!IsSceneFilePath(path) || !std::filesystem::is_regular_file(path, ec)) {
+        return false;
+    }
+    BindScene(*panel, path);
+    activePanelId_ = panel->id;
+    return true;
+}
+
+const std::filesystem::path& EditorWorkspace::ScenePath(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    static const std::filesystem::path kEmpty;
+    return panel && panel->type == PanelType::SceneEditor ? panel->scenePath : kEmpty;
 }
 
 int EditorWorkspace::OpenPanel(PanelType type) {
@@ -955,6 +1063,9 @@ std::string EditorWorkspace::SerializeLayout() const {
                 break;
             case PanelType::SceneEditor:
                 leaf["panel"] = "scene";
+                if (!panel->scenePath.empty()) {
+                    leaf["scene"] = platform::PathToUtf8(panel->scenePath);
+                }
                 break;
             }
             if (node->panelId == activePanelId_) {
@@ -999,6 +1110,7 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
     struct ParsedNode {
         bool leaf = false;
         PanelType type = PanelType::FileExplorer;
+        std::filesystem::path scenePath;
         bool horizontal = true;
         float ratio = 0.5f;
         std::unique_ptr<ParsedNode> first;
@@ -1027,6 +1139,10 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
                 node->type = PanelType::CodeEditor;
             } else if (type == "scene") {
                 node->type = PanelType::SceneEditor;
+                if (nodeJson.contains("scene") && nodeJson["scene"].is_string()) {
+                    node->scenePath =
+                        platform::PathFromUtf8(nodeJson["scene"].get<std::string>());
+                }
             } else {
                 valid = false;
                 return nullptr;
@@ -1079,6 +1195,13 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
             auto panel = std::make_unique<Panel>();
             panel->id = nextPanelId_++;
             panel->type = parsedNode->type;
+            if (panel->type == PanelType::SceneEditor && !parsedNode->scenePath.empty()) {
+                std::error_code sceneEc;
+                if (IsSceneFilePath(parsedNode->scenePath) &&
+                    std::filesystem::is_regular_file(parsedNode->scenePath, sceneEc)) {
+                    panel->scenePath = parsedNode->scenePath.lexically_normal();
+                }
+            }
             const int id = panel->id;
             panels_.push_back(std::move(panel));
             node->leaf = true;
@@ -1610,6 +1733,20 @@ void EditorWorkspace::HandleExplorerPress(Panel& panel, const UiInput& input) {
 
 void EditorWorkspace::CompletePress(const UiInput& input) {
     if (press_.kind == PressKind::Header) {
+        Panel* headerPanel = FindPanel(press_.panelId);
+        if (headerPanel && headerPanel->type == PanelType::SceneEditor &&
+            headerPanel->headerRect.contains(input.mouseX, input.mouseY) &&
+            !headerPanel->closeRect.contains(input.mouseX, input.mouseY)) {
+            const bool doubleClick =
+                input.time >= headerPanel->lastTitleClickTime &&
+                input.time - headerPanel->lastTitleClickTime <= kDoubleClickSeconds;
+            if (doubleClick) {
+                headerPanel->lastTitleClickTime = -10000.0;
+                BrowseSceneFile(*headerPanel);
+            } else {
+                headerPanel->lastTitleClickTime = input.time;
+            }
+        }
         return;
     }
     Panel* panel = FindPanel(press_.panelId);
@@ -1856,7 +1993,21 @@ bool EditorWorkspace::UpdateFileDropTarget() {
         return false;
     }
     Panel* panel = PanelAt(mouseX_, mouseY_);
-    if (!panel || panel->type != PanelType::FileExplorer || !panel->explorer.rootValid) {
+    if (!panel) {
+        return false;
+    }
+    if (panel->type == PanelType::SceneEditor) {
+        for (const std::filesystem::path& source : draggingFiles_) {
+            std::error_code sourceEc;
+            if (IsSceneFilePath(source) &&
+                std::filesystem::is_regular_file(source, sourceEc)) {
+                fileDropPanelId_ = panel->id;
+                return true;
+            }
+        }
+        return false;
+    }
+    if (panel->type != PanelType::FileExplorer || !panel->explorer.rootValid) {
         return false;
     }
     const int row = ExplorerRowAt(*panel, mouseX_, mouseY_);
@@ -3913,9 +4064,20 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             fileDropPanelId_ = -1;
             fileDropKey_.clear();
             fileDropDir_.clear();
-            if (targetPanelId >= 0 && !targetDir.empty()) {
+            if (targetPanelId >= 0) {
                 if (Panel* targetPanel = FindPanel(targetPanelId)) {
-                    if (targetPanel->type == PanelType::FileExplorer) {
+                    if (targetPanel->type == PanelType::SceneEditor) {
+                        for (const std::filesystem::path& source : draggingFiles_) {
+                            std::error_code sourceEc;
+                            if (IsSceneFilePath(source) &&
+                                std::filesystem::is_regular_file(source, sourceEc)) {
+                                BindScene(*targetPanel, source);
+                                activePanelId_ = targetPanel->id;
+                                break;
+                            }
+                        }
+                    } else if (targetPanel->type == PanelType::FileExplorer &&
+                               !targetDir.empty()) {
                         PerformFileDrop(*targetPanel, targetDir);
                     }
                 }
@@ -3962,11 +4124,48 @@ void EditorWorkspace::DrawPanel(DrawList& drawList, Panel& panel) {
     drawList.AddRect(rect, theme_.editorBg);
     if (panel.type == PanelType::FileExplorer) {
         DrawFileExplorer(drawList, panel);
+    } else if (panel.type == PanelType::SceneEditor) {
+        DrawSceneTitleBar(drawList, panel);
+        DrawPlaceholder(drawList, panel);
     } else {
         DrawPanelHeader(drawList, panel);
         DrawPlaceholder(drawList, panel);
     }
     DrawPanelCloseButton(drawList, panel);
+}
+
+void EditorWorkspace::DrawSceneTitleBar(DrawList& drawList, Panel& panel) {
+    const Rect& title = panel.headerRect;
+    if (title.w <= 0.0f || title.h <= 0.0f) {
+        return;
+    }
+    const bool overClose = panel.closeRect.w > 0.0f &&
+                           panel.closeRect.contains(mouseX_, mouseY_);
+    const bool hovered = draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
+                         modal_.kind == ModalKind::None && !actionMenu_.open &&
+                         inlineEdit_.kind == InlineEditKind::None && !overClose &&
+                         title.contains(mouseX_, mouseY_);
+    if (hovered) {
+        drawList.AddRect(title, theme_.rowHover);
+    }
+
+    const float iconSize = std::min(S(16.0f), title.h);
+    const Rect iconBox{title.x + S(10.0f), title.y + (title.h - iconSize) * 0.5f, iconSize,
+                       iconSize};
+    icons::Cube(drawList, iconBox, hovered ? theme_.accent : theme_.textDim);
+
+    const float textX = iconBox.right() + S(8.0f);
+    float titleRight = title.right() - S(8.0f);
+    if (panel.closeRect.w > 0.0f) {
+        titleRight = panel.closeRect.x - S(8.0f);
+    }
+    const float titleWidth = std::max(0.0f, titleRight - textX);
+    const int titlePx = Px(13.0f);
+    if (titleWidth > 0.0f) {
+        drawList.AddTextEllipsized(fonts_, textX,
+                                   BaselineInRect(title, kFaceBold, titlePx), panel.title,
+                                   kFaceBold, titlePx, theme_.text, titleWidth);
+    }
 }
 
 void EditorWorkspace::DrawPanelHeader(DrawList& drawList, Panel& panel) {
@@ -4319,8 +4518,14 @@ void EditorWorkspace::DrawPlaceholder(DrawList& drawList, const Panel& panel) {
     const int titlePx = Px(15.0f);
     const int subPx = Px(12.0f);
     const std::string title = PanelBaseLabel(panel.type);
-    const std::string subtitle =
-        panel.type == PanelType::CodeEditor ? "尚未打开文件" : "尚未创建场景";
+    std::string subtitle;
+    if (panel.type == PanelType::CodeEditor) {
+        subtitle = "尚未打开文件";
+    } else if (panel.type == PanelType::SceneEditor && !panel.scenePath.empty()) {
+        subtitle = platform::PathToUtf8(panel.scenePath);
+    } else {
+        subtitle = "尚未创建场景";
+    }
     const float titleY = centerY - S(4.0f);
     drawCentered(title, kFaceRegular, titlePx, theme_.textDim, titleY, S(26.0f));
     drawCentered(subtitle, kFaceRegular, subPx, theme_.textFaint, titleY + S(28.0f), S(20.0f));
@@ -4467,9 +4672,23 @@ void EditorWorkspace::DrawFileDragOverlay(DrawList& drawList) {
     if (draggingFilesPanelId_ < 0 || draggingFiles_.empty()) {
         return;
     }
-    if (fileDropPanelId_ >= 0 && !fileDropKey_.empty()) {
+    bool dropTargetsScene = false;
+    if (fileDropPanelId_ >= 0) {
         Panel* target = FindPanel(fileDropPanelId_);
-        if (target && target->type == PanelType::FileExplorer) {
+        if (target && target->type == PanelType::SceneEditor) {
+            dropTargetsScene = true;
+            const Rect highlight = target->rect.inset(S(4.0f));
+            if (highlight.w > 1.0f && highlight.h > 1.0f) {
+                drawList.SetScissor(target->rect);
+                drawList.AddRoundedRect(highlight, S(6.0f),
+                                        WithAlpha(theme_.accent, 45));
+                drawList.AddRoundedRectOutline(highlight, S(6.0f),
+                                               std::max(2.0f, S(2.0f)),
+                                               WithAlpha(theme_.accent, 235));
+                drawList.ResetScissor();
+            }
+        } else if (target && target->type == PanelType::FileExplorer &&
+                   !fileDropKey_.empty()) {
             const int row = FindExplorerRow(*target, fileDropKey_);
             if (row >= 0) {
                 const Rect rowRect = ExplorerRowRect(target->id, row);
@@ -4490,9 +4709,14 @@ void EditorWorkspace::DrawFileDragOverlay(DrawList& drawList) {
     }
 
     const int count = static_cast<int>(draggingFiles_.size());
+    const bool sceneDrop = dropTargetsScene && count == 1 &&
+                           IsSceneFilePath(draggingFiles_.front());
     const std::string label =
-        count > 1 ? "移动 " + std::to_string(count) + " 个项目"
-                  : "移动 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”";
+        sceneDrop ? "绑定 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”"
+                  : (count > 1
+                         ? "移动 " + std::to_string(count) + " 个项目"
+                         : "移动 “" + platform::PathToUtf8(draggingFiles_.front().filename()) +
+                               "”");
     const int labelPx = Px(12.0f);
     const float maxLabelWidth = std::max(S(40.0f), width_ - S(12.0f) - S(24.0f));
     const std::string displayLabel =
