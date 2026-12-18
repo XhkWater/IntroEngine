@@ -688,7 +688,7 @@ std::string AddPage::RelativeDisplayPath() const {
     }
     std::string out = rootName_;
     for (const std::filesystem::path& part : relative) {
-        out += " / ";
+        out += '\\';
         out += platform::PathToUtf8(part);
     }
     return out;

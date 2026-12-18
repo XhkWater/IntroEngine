@@ -1410,6 +1410,13 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         (void)editor.Update(openShortcut);
         check(settingsRequests == 2, "configured shortcut requests settings");
 
+        UiInput addShortcut;
+        addShortcut.time = 3.7;
+        addShortcut.ctrl = true;
+        addShortcut.keys = {GLFW_KEY_T};
+        (void)editor.Update(addShortcut);
+        check(addRequests == 2, "Ctrl+T requests the add window");
+
         {
             EditorPage animEditor(fonts);
             animEditor.SetViewport(1280.0f, 800.0f, 1.0f);
@@ -2414,15 +2421,26 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       addPage.SelectedPath() == addProject / L"Scripts" / L"Nested" &&
                       addPage.FolderRowSelected(findAddRow("Nested")),
                   "typing a relative path selects that folder");
+            check(addPage.PathFieldTextForPreview() == "add-project\\Scripts\\Nested",
+                  "the path field shows the selected folder with backslash separators");
 
-            clickAdd(pathField.right() - 20.0f, pathField.center().y, 12.4);
-            pressAddKey(GLFW_KEY_A, true, 12.5);
-            typeAddText("NoSuchFolder", 12.6);
-            pressAddKey(GLFW_KEY_ENTER, false, 12.7);
+            clickAdd(pathField.right() - 20.0f, pathField.center().y, 12.32);
+            pressAddKey(GLFW_KEY_A, true, 12.34);
+            typeAddText("add-project\\Scenes", 12.36);
+            pressAddKey(GLFW_KEY_ENTER, false, 12.38);
+            check(!addPage.PathFieldFocused() && addPage.PathError().empty() &&
+                      addPage.SelectedPath() == addProject / L"Scenes" &&
+                      addPage.PathFieldTextForPreview() == "add-project\\Scenes",
+                  "a project-qualified backslash path selects that folder");
+
+            clickAdd(pathField.right() - 20.0f, pathField.center().y, 12.5);
+            pressAddKey(GLFW_KEY_A, true, 12.6);
+            typeAddText("NoSuchFolder", 12.7);
+            pressAddKey(GLFW_KEY_ENTER, false, 12.8);
             check(addPage.PathFieldFocused() && !addPage.PathError().empty() &&
-                      addPage.SelectedPath() == addProject / L"Scripts" / L"Nested",
+                      addPage.SelectedPath() == addProject / L"Scenes",
                   "an invalid typed path shows an error and keeps editing");
-            pressAddKey(GLFW_KEY_ESCAPE, false, 12.8);
+            pressAddKey(GLFW_KEY_ESCAPE, false, 12.9);
             check(!addPage.PathFieldFocused() && addPage.PathError().empty() &&
                       addCancels == 2,
                   "Esc cancels path editing without closing the window");

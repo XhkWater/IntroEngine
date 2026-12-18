@@ -75,6 +75,7 @@ public:
     bool NameFieldFocused() const { return nameFocused_; }
     bool PathFieldFocused() const { return pathFocused_; }
     const std::string& PathError() const { return pathError_; }
+    const std::string& PathFieldTextForPreview() const { return pathEdit_.text; }
     bool ContextMenuOpen() const { return menu_.open; }
     Rect ContextMenuItemRect(AddExplorerAction action) const;
     bool ContextMenuItemEnabled(AddExplorerAction action) const;

@@ -257,6 +257,13 @@ bool EditorPage::MatchesShortcut(const UiInput& input, const KeyBinding& binding
 }
 
 void EditorPage::HandleMainInput(const UiInput& input) {
+    if (MatchesShortcut(input, shortcuts_.Binding(ShortcutAction::Add))) {
+        if (onOpenAdd) {
+            onOpenAdd();
+        }
+        return;
+    }
+
     if (MatchesShortcut(input, shortcuts_.Binding(ShortcutAction::Settings))) {
         if (onOpenSettings) {
             onOpenSettings();
@@ -291,6 +298,13 @@ void EditorPage::HandleMainInput(const UiInput& input) {
 }
 
 void EditorPage::HandleMenuInput(const UiInput& input) {
+    if (MatchesShortcut(input, shortcuts_.Binding(ShortcutAction::Add))) {
+        CloseMenu();
+        if (onOpenAdd) {
+            onOpenAdd();
+        }
+        return;
+    }
     if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
         CloseMenu();
         return;
