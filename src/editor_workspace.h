@@ -321,6 +321,7 @@ private:
     void RenumberTitles();
     void BindScene(Panel& panel, const std::filesystem::path& scenePath);
     void BrowseSceneFile(Panel& panel);
+    void PruneMissingScenes();
     void ClosePanelInternal(int panelId);
     void CancelDragState();
     void AdvanceAnimations(double time);

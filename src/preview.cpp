@@ -2639,7 +2639,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(sceneWs.DropSceneFileAt(scenePanelRect.center().x, scenePanelRect.center().y,
                                           sceneA) &&
                       sceneWs.ScenePath(scenePanel) == sceneA &&
-                      sceneWs.PanelTitleAt(0) == "level.iscene -- 场景编辑器",
+                      sceneWs.PanelTitleAt(0) == "level -- 场景编辑器",
                   "dropping an .iscene file on the scene editor binds it");
             check(!sceneWs.DropSceneFileAt(scenePanelRect.center().x, scenePanelRect.center().y,
                                            sceneProject / L"ignore.txt") &&
@@ -2672,32 +2672,56 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             clickSceneTitle(sceneTitle.x + 60.0f, sceneTitle.center().y, 30.1);
             clickSceneTitle(sceneTitle.x + 60.0f, sceneTitle.center().y, 30.2);
             check(pickerCalled && sceneWs.ScenePath(scenePanel) == sceneB &&
-                      sceneWs.PanelTitleAt(0) == "other.iscene -- 场景编辑器",
+                      sceneWs.PanelTitleAt(0) == "other -- 场景编辑器",
                   "double-clicking the scene editor title picks and binds a scene file");
 
             const int openedScene = sceneWs.OpenSceneEditor(sceneC);
-            check(openedScene == scenePanel && sceneWs.PanelCount() == 1 &&
-                      sceneWs.ScenePath(scenePanel) == sceneC &&
-                      sceneWs.PanelTitleAt(0) == "third.iscene -- 场景编辑器",
-                  "OpenSceneEditor reuses the existing scene editor and binds the scene");
+            check(openedScene != scenePanel && sceneWs.PanelCount() == 2 &&
+                      sceneWs.ScenePath(scenePanel) == sceneB &&
+                      sceneWs.ScenePath(openedScene) == sceneC &&
+                      sceneWs.PanelTitleAt(1) == "third -- 场景编辑器",
+                  "OpenSceneEditor opens a new panel when every scene editor is bound");
 
             const std::string sceneLayout = sceneWs.SerializeLayout();
             EditorWorkspace sceneRestored(fonts, sceneProject);
             sceneRestored.SetViewport(1280.0f, 800.0f, 1.0f);
             sceneRestored.SetTheme(MakeTheme(true));
             check(sceneRestored.RestoreLayout(sceneLayout) &&
-                      sceneRestored.PanelCount() == 1 &&
-                      sceneRestored.ScenePath(sceneRestored.PanelIdAt(0)) == sceneC &&
-                      sceneRestored.PanelTitleAt(0) == "third.iscene -- 场景编辑器",
+                      sceneRestored.PanelCount() == 2 &&
+                      sceneRestored.ScenePath(sceneRestored.PanelIdAt(0)) == sceneB &&
+                      sceneRestored.PanelTitleAt(0) == "other -- 场景编辑器" &&
+                      sceneRestored.ScenePath(sceneRestored.PanelIdAt(1)) == sceneC &&
+                      sceneRestored.PanelTitleAt(1) == "third -- 场景编辑器",
                   "the bound scene file survives layout persistence");
 
             EditorWorkspace freshSceneWs(fonts, sceneProject);
             freshSceneWs.SetViewport(1280.0f, 800.0f, 1.0f);
             freshSceneWs.SetTheme(MakeTheme(true));
+            const int unboundPanel = freshSceneWs.OpenPanel(PanelType::SceneEditor);
             const int freshPanel = freshSceneWs.OpenSceneEditor(sceneC);
-            check(freshSceneWs.PanelCount() == 1 &&
+            check(freshPanel == unboundPanel && freshSceneWs.PanelCount() == 1 &&
                       freshSceneWs.PanelTypeAt(0) == PanelType::SceneEditor &&
-                      freshSceneWs.ScenePath(freshPanel) == sceneC,
+                      freshSceneWs.ScenePath(freshPanel) == sceneC &&
+                      freshSceneWs.PanelTitleAt(0) == "third -- 场景编辑器",
+                  "OpenSceneEditor reuses an unbound scene editor and binds the scene");
+
+            std::filesystem::remove(sceneC, ec);
+            UiInput pruneInput;
+            pruneInput.time = 31.0;
+            pruneInput.mouseX = 640.0f;
+            pruneInput.mouseY = 500.0f;
+            (void)freshSceneWs.Update(pruneInput);
+            check(freshSceneWs.ScenePath(freshPanel).empty() &&
+                      freshSceneWs.PanelTitleAt(0) == "场景编辑器",
+                  "deleting the bound scene file unbinds the scene editor");
+
+            EditorWorkspace noSceneWs(fonts, sceneProject);
+            noSceneWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            noSceneWs.SetTheme(MakeTheme(true));
+            const int createdPanel = noSceneWs.OpenSceneEditor(sceneA);
+            check(noSceneWs.PanelCount() == 1 &&
+                      noSceneWs.ScenePath(createdPanel) == sceneA &&
+                      noSceneWs.PanelTitleAt(0) == "level -- 场景编辑器",
                   "OpenSceneEditor creates a scene editor when none is open");
         }
 

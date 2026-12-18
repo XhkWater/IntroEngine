@@ -806,8 +806,10 @@ void EditorWorkspace::RenumberTitles() {
         ++counts[typeIndex];
         if (panel->type == PanelType::SceneEditor) {
             if (!panel->scenePath.empty()) {
-                panel->title = platform::PathToUtf8(panel->scenePath.filename()) +
-                               " -- 场景编辑器";
+                const std::filesystem::path stem = panel->scenePath.stem();
+                const std::string name =
+                    platform::PathToUtf8(stem.empty() ? panel->scenePath.filename() : stem);
+                panel->title = name + " -- 场景编辑器";
             } else {
                 panel->title = PanelBaseLabel(panel->type);
             }
@@ -827,6 +829,24 @@ void EditorWorkspace::BindScene(Panel& panel, const std::filesystem::path& scene
     }
     panel.scenePath = scenePath.lexically_normal();
     RenumberTitles();
+}
+
+void EditorWorkspace::PruneMissingScenes() {
+    bool changed = false;
+    for (auto& panel : panels_) {
+        if (panel->type != PanelType::SceneEditor || panel->scenePath.empty()) {
+            continue;
+        }
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(panel->scenePath, ec)) {
+            panel->scenePath.clear();
+            panel->lastTitleClickTime = -10000.0;
+            changed = true;
+        }
+    }
+    if (changed) {
+        RenumberTitles();
+    }
 }
 
 void EditorWorkspace::BrowseSceneFile(Panel& panel) {
@@ -852,13 +872,13 @@ int EditorWorkspace::OpenSceneEditor(const std::filesystem::path& scenePath) {
     ComputeLayout();
     Panel* target = nullptr;
     if (Panel* active = FindPanel(activePanelId_)) {
-        if (active->type == PanelType::SceneEditor) {
+        if (active->type == PanelType::SceneEditor && active->scenePath.empty()) {
             target = active;
         }
     }
     if (!target) {
         for (auto& panel : panels_) {
-            if (panel->type == PanelType::SceneEditor) {
+            if (panel->type == PanelType::SceneEditor && panel->scenePath.empty()) {
                 target = panel.get();
                 break;
             }
@@ -3732,6 +3752,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     mouseX_ = input.mouseX;
     mouseY_ = input.mouseY;
     time_ = input.time;
+    PruneMissingScenes();
     ComputeLayout();
     for (auto& panel : panels_) {
         if (panel->type == PanelType::FileExplorer && panel->explorer.rowsDirty) {
@@ -4091,6 +4112,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
 
+    PruneMissingScenes();
     ComputeLayout();
     LayoutActionMenu();
     LayoutModal();
@@ -4100,6 +4122,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
 }
 
 void EditorWorkspace::Draw(DrawList& drawList) {
+    PruneMissingScenes();
     ComputeLayout();
     drawList.AddRect(WorkArea(), theme_.editorBg);
     for (auto& panel : panels_) {
