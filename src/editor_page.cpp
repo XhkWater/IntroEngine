@@ -398,6 +398,10 @@ void EditorPage::ExecuteMenuItem(int menu, int index) {
         }
         return;
     }
+    if (menu == 0 && index == 2) {
+        (void)workspace_.SaveActiveScene();
+        return;
+    }
     if (menu == 1 && index == 2) {
         if (onOpenSettings) {
             onOpenSettings();

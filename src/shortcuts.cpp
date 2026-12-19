@@ -193,6 +193,15 @@ ShortcutCategory ShortcutActionCategory(ShortcutAction action) {
     case ShortcutAction::ScenePerspective:
     case ShortcutAction::SceneResetView:
         return ShortcutCategory::Scene;
+    case ShortcutAction::OutlinerAddObject:
+    case ShortcutAction::OutlinerNewCollection:
+    case ShortcutAction::OutlinerCopy:
+    case ShortcutAction::OutlinerCut:
+    case ShortcutAction::OutlinerPaste:
+    case ShortcutAction::OutlinerSelectAll:
+    case ShortcutAction::OutlinerRename:
+    case ShortcutAction::OutlinerDelete:
+        return ShortcutCategory::Outliner;
     default:
         return ShortcutCategory::Editor;
     }
@@ -206,6 +215,8 @@ const char* ShortcutCategoryLabel(ShortcutCategory category) {
         return "文件资源管理器";
     case ShortcutCategory::Scene:
         return "场景编辑器";
+    case ShortcutCategory::Outliner:
+        return "场景大纲";
     case ShortcutCategory::Count:
         break;
     }
@@ -274,6 +285,22 @@ const char* ShortcutActionId(ShortcutAction action) {
         return "scene.perspective";
     case ShortcutAction::SceneResetView:
         return "scene.reset_view";
+    case ShortcutAction::OutlinerAddObject:
+        return "outliner.add_object";
+    case ShortcutAction::OutlinerNewCollection:
+        return "outliner.new_collection";
+    case ShortcutAction::OutlinerCopy:
+        return "outliner.copy";
+    case ShortcutAction::OutlinerCut:
+        return "outliner.cut";
+    case ShortcutAction::OutlinerPaste:
+        return "outliner.paste";
+    case ShortcutAction::OutlinerSelectAll:
+        return "outliner.select_all";
+    case ShortcutAction::OutlinerRename:
+        return "outliner.rename";
+    case ShortcutAction::OutlinerDelete:
+        return "outliner.delete";
     default:
         return "";
     }
@@ -341,6 +368,22 @@ const char* ShortcutActionLabel(ShortcutAction action) {
         return "切换透视 / 正交";
     case ShortcutAction::SceneResetView:
         return "复位视角";
+    case ShortcutAction::OutlinerAddObject:
+        return "添加物体";
+    case ShortcutAction::OutlinerNewCollection:
+        return "新建集合";
+    case ShortcutAction::OutlinerCopy:
+        return "复制";
+    case ShortcutAction::OutlinerCut:
+        return "剪切";
+    case ShortcutAction::OutlinerPaste:
+        return "粘贴";
+    case ShortcutAction::OutlinerSelectAll:
+        return "全选";
+    case ShortcutAction::OutlinerRename:
+        return "重命名";
+    case ShortcutAction::OutlinerDelete:
+        return "删除";
     default:
         return "";
     }
@@ -545,6 +588,38 @@ KeyBinding ShortcutManager::DefaultBinding(ShortcutAction action) {
         break;
     case ShortcutAction::SceneResetView:
         binding.key = GLFW_KEY_KP_DECIMAL;
+        break;
+    case ShortcutAction::OutlinerAddObject:
+        binding.key = GLFW_KEY_N;
+        binding.ctrl = true;
+        binding.alt = true;
+        break;
+    case ShortcutAction::OutlinerNewCollection:
+        binding.key = GLFW_KEY_M;
+        binding.ctrl = true;
+        binding.alt = true;
+        break;
+    case ShortcutAction::OutlinerCopy:
+        binding.key = GLFW_KEY_C;
+        binding.ctrl = true;
+        break;
+    case ShortcutAction::OutlinerCut:
+        binding.key = GLFW_KEY_X;
+        binding.ctrl = true;
+        break;
+    case ShortcutAction::OutlinerPaste:
+        binding.key = GLFW_KEY_V;
+        binding.ctrl = true;
+        break;
+    case ShortcutAction::OutlinerSelectAll:
+        binding.key = GLFW_KEY_A;
+        binding.ctrl = true;
+        break;
+    case ShortcutAction::OutlinerRename:
+        binding.key = GLFW_KEY_F2;
+        break;
+    case ShortcutAction::OutlinerDelete:
+        binding.key = GLFW_KEY_DELETE;
         break;
     default:
         break;

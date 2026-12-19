@@ -10,6 +10,7 @@ enum class ShortcutCategory : int {
     Editor = 0,
     Explorer,
     Scene,
+    Outliner,
     Count,
 };
 
@@ -48,6 +49,15 @@ enum class ShortcutAction : int {
     SceneZoomOut,
     ScenePerspective,
     SceneResetView,
+    // Scene outliner
+    OutlinerAddObject,
+    OutlinerNewCollection,
+    OutlinerCopy,
+    OutlinerCut,
+    OutlinerPaste,
+    OutlinerSelectAll,
+    OutlinerRename,
+    OutlinerDelete,
     Count,
 };
 

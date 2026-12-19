@@ -930,13 +930,7 @@ void EditorWorkspace::RenumberTitles() {
         const int typeIndex = static_cast<int>(panel->type);
         ++counts[typeIndex];
         if (panel->type == PanelType::SceneEditor) {
-            if (!panel->scenePath.empty()) {
-                const std::filesystem::path filename = panel->scenePath.filename();
-                panel->title = platform::PathToUtf8(
-                    filename.empty() ? panel->scenePath : filename);
-            } else {
-                panel->title = PanelBaseLabel(panel->type);
-            }
+            panel->title = ScenePanelTitle(*panel);
             continue;
         }
         std::string title = PanelBaseLabel(panel->type);
@@ -952,6 +946,15 @@ void EditorWorkspace::BindScene(Panel& panel, const std::filesystem::path& scene
         return;
     }
     panel.scenePath = scenePath.lexically_normal();
+    CancelScenePropertyEdit();
+    ClearInlineEdit();
+    if (outlinerDragPanelId_ == panel.id) {
+        outlinerDragPanelId_ = -1;
+        outlinerDragIds_.clear();
+        outlinerDropTargetId_ = -1;
+        outlinerDropValid_ = false;
+    }
+    LoadSceneDocument(panel);
     RenumberTitles();
 }
 
@@ -963,7 +966,20 @@ void EditorWorkspace::PruneMissingScenes() {
         }
         std::error_code ec;
         if (!std::filesystem::is_regular_file(panel->scenePath, ec)) {
+            if (propertyEdit_.panelId == panel->id) {
+                propertyEdit_ = PropertyEditState{};
+            }
+            if (inlineEdit_.panelId == panel->id) {
+                ClearInlineEdit();
+            }
+            if (outlinerDragPanelId_ == panel->id) {
+                outlinerDragPanelId_ = -1;
+                outlinerDragIds_.clear();
+                outlinerDropTargetId_ = -1;
+                outlinerDropValid_ = false;
+            }
             panel->scenePath.clear();
+            ResetSceneState(*panel);
             panel->lastTitleClickTime = -10000.0;
             changed = true;
         }
@@ -1167,9 +1183,7 @@ Rect EditorWorkspace::SceneBodyRect(const Panel& panel) const {
 }
 
 Rect EditorWorkspace::ScenePropertyRect(const Panel& panel) const {
-    const Rect full = SceneFullBodyRect(panel);
-    const Rect view = SceneBodyRect(panel);
-    return {view.right(), full.y, std::max(0.0f, full.w - view.w), full.h};
+    return ScenePropertiesRect(panel);
 }
 
 Rect EditorWorkspace::SceneSplitterRect(const Panel& panel) const {
@@ -1601,6 +1615,8 @@ void EditorWorkspace::ResetPanelsForPreview() {
     scrollGestureTrackpad_ = false;
     activeSceneSplitter_ = SceneSplitterState{};
     hoverSceneSplitterPanelId_ = -1;
+    activeSceneSideSplitter_ = SceneSideSplitterState{};
+    hoverSceneSideSplitterPanelId_ = -1;
     fps_ = 0.0f;
     lastFpsTime_ = -1.0;
     activeSplitter_ = SplitterHit{};
@@ -1615,6 +1631,12 @@ void EditorWorkspace::ResetPanelsForPreview() {
     hasAnimTime_ = false;
     clipboardPaths_.clear();
     clipboardCut_ = false;
+    outlinerClipboard_ = SceneClipboard{};
+    propertyEdit_ = PropertyEditState{};
+    outlinerDragPanelId_ = -1;
+    outlinerDragIds_.clear();
+    outlinerDropTargetId_ = -1;
+    outlinerDropValid_ = false;
     ComputeLayout();
 }
 
@@ -1633,6 +1655,12 @@ void EditorWorkspace::CancelDragState() {
     activeSplitter_ = SplitterHit{};
     activeSceneSplitter_ = SceneSplitterState{};
     hoverSceneSplitterPanelId_ = -1;
+    activeSceneSideSplitter_ = SceneSideSplitterState{};
+    hoverSceneSideSplitterPanelId_ = -1;
+    outlinerDragPanelId_ = -1;
+    outlinerDragIds_.clear();
+    outlinerDropTargetId_ = -1;
+    outlinerDropValid_ = false;
 }
 
 std::string EditorWorkspace::SerializeLayout() const {
@@ -1661,6 +1689,7 @@ std::string EditorWorkspace::SerializeLayout() const {
                     leaf["scene"] = platform::PathToUtf8(panel->scenePath);
                 }
                 leaf["viewRatio"] = panel->sceneViewRatio;
+                leaf["outlineRatio"] = panel->sceneOutlineRatio;
                 break;
             }
             if (node->panelId == activePanelId_) {
@@ -1707,6 +1736,7 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
         PanelType type = PanelType::FileExplorer;
         std::filesystem::path scenePath;
         float viewRatio = 0.76f;
+        float outlineRatio = 0.5f;
         bool horizontal = true;
         float ratio = 0.5f;
         std::unique_ptr<ParsedNode> first;
@@ -1742,6 +1772,10 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
                 if (nodeJson.contains("viewRatio") && nodeJson["viewRatio"].is_number()) {
                     node->viewRatio =
                         std::clamp(nodeJson["viewRatio"].get<float>(), 0.05f, 0.95f);
+                }
+                if (nodeJson.contains("outlineRatio") && nodeJson["outlineRatio"].is_number()) {
+                    node->outlineRatio =
+                        std::clamp(nodeJson["outlineRatio"].get<float>(), 0.05f, 0.95f);
                 }
             } else {
                 valid = false;
@@ -1797,6 +1831,7 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
             panel->type = parsedNode->type;
             if (panel->type == PanelType::SceneEditor) {
                 panel->sceneViewRatio = parsedNode->viewRatio;
+                panel->sceneOutlineRatio = parsedNode->outlineRatio;
                 if (!parsedNode->scenePath.empty()) {
                     std::error_code sceneEc;
                     if (IsSceneFilePath(parsedNode->scenePath) &&
@@ -1836,8 +1871,15 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
     for (auto& panel : panels_) {
         if (panel->type == PanelType::FileExplorer) {
             InitExplorer(*panel);
+        } else if (panel->type == PanelType::SceneEditor) {
+            if (!panel->scenePath.empty()) {
+                LoadSceneDocument(*panel);
+            } else {
+                ResetSceneState(*panel);
+            }
         }
     }
+    RenumberTitles();
     return true;
 }
 
@@ -1860,6 +1902,20 @@ void EditorWorkspace::AdvanceAnimations(double time) {
                              modal_.kind == ModalKind::None;
         actionMenu_.itemHover[i] =
             Approach(actionMenu_.itemHover[i], hovered ? 1.0f : 0.0f, dt, kMenuHoverSeconds);
+    }
+    const bool submenuShown = actionMenu_.open && actionMenu_.submenuOpen &&
+                              ContextMenuSubmenuCount() > 0;
+    actionMenu_.submenuAnim =
+        Approach(actionMenu_.submenuAnim, submenuShown ? 1.0f : 0.0f, dt,
+                 submenuShown ? kMenuOpenSeconds : kMenuCloseSeconds);
+    const int subCount = ContextMenuSubmenuCount();
+    for (int i = 0; i < subCount; ++i) {
+        const bool hovered = submenuShown && actionMenu_.enabled[i] &&
+                             actionMenu_.submenuItems[i].contains(mouseX_, mouseY_) &&
+                             modal_.kind == ModalKind::None;
+        actionMenu_.submenuItemHover[i] =
+            Approach(actionMenu_.submenuItemHover[i], hovered ? 1.0f : 0.0f, dt,
+                     kMenuHoverSeconds);
     }
     if (!actionMenu_.open && actionMenu_.anim <= 0.001f) {
         actionMenu_ = ActionMenuState{};
@@ -1929,6 +1985,10 @@ int EditorWorkspace::ContextMenuItemCount() const {
         return 3;
     case ContextMenuKind::SceneDrop:
         return 2;
+    case ContextMenuKind::SceneAdd:
+        return 1;
+    case ContextMenuKind::Outliner:
+        return static_cast<int>(OutlinerAction::Count);
     case ContextMenuKind::Explorer:
         break;
     }
@@ -1936,6 +1996,33 @@ int EditorWorkspace::ContextMenuItemCount() const {
 }
 
 const char* EditorWorkspace::ContextMenuLabel(int index) const {
+    if (actionMenu_.kind == ContextMenuKind::Outliner) {
+        if (index < 0 || index >= static_cast<int>(OutlinerAction::Count)) {
+            return "";
+        }
+        switch (static_cast<OutlinerAction>(index)) {
+        case OutlinerAction::AddObject:
+            return "添加物体";
+        case OutlinerAction::NewCollection:
+            return "新建集合";
+        case OutlinerAction::Copy:
+            return "复制";
+        case OutlinerAction::Cut:
+            return "剪切";
+        case OutlinerAction::Paste:
+            return "粘贴";
+        case OutlinerAction::Rename:
+            return "重命名";
+        case OutlinerAction::Delete:
+            return "删除";
+        case OutlinerAction::Count:
+            break;
+        }
+        return "";
+    }
+    if (actionMenu_.kind == ContextMenuKind::SceneAdd) {
+        return index == 0 ? "空物体" : "";
+    }
     if (actionMenu_.kind == ContextMenuKind::Scene) {
         switch (index) {
         case 0:
@@ -1965,6 +2052,12 @@ const char* EditorWorkspace::ContextMenuLabel(int index) const {
 }
 
 const char* EditorWorkspace::ContextMenuShortcut(int index) const {
+    if (actionMenu_.kind == ContextMenuKind::Outliner ||
+        actionMenu_.kind == ContextMenuKind::SceneAdd) {
+        // Outliner shortcuts are resolved live from the ShortcutManager so
+        // rebinding them in Settings updates the context menu as well.
+        return "";
+    }
     if (actionMenu_.kind == ContextMenuKind::Scene) {
         return index == 0 ? "Shift+A" : "";
     }
@@ -1978,6 +2071,10 @@ const char* EditorWorkspace::ContextMenuShortcut(int index) const {
 }
 
 bool EditorWorkspace::ContextMenuHasSeparatorAfter(int index) const {
+    if (actionMenu_.kind == ContextMenuKind::Outliner) {
+        return index == static_cast<int>(OutlinerAction::NewCollection) ||
+               index == static_cast<int>(OutlinerAction::Paste);
+    }
     if (actionMenu_.kind != ContextMenuKind::Explorer) {
         return false;
     }
@@ -2007,6 +2104,27 @@ std::string EditorWorkspace::ActionMenuLabelAt(int index) const {
 
 std::string EditorWorkspace::ActionMenuShortcutAt(int index) const {
     if (index < 0 || index >= ContextMenuItemCount()) {
+        return {};
+    }
+    if (actionMenu_.kind == ContextMenuKind::Outliner) {
+        switch (static_cast<OutlinerAction>(index)) {
+        case OutlinerAction::AddObject:
+            return Shortcuts().Display(ShortcutAction::OutlinerAddObject);
+        case OutlinerAction::NewCollection:
+            return Shortcuts().Display(ShortcutAction::OutlinerNewCollection);
+        case OutlinerAction::Copy:
+            return Shortcuts().Display(ShortcutAction::OutlinerCopy);
+        case OutlinerAction::Cut:
+            return Shortcuts().Display(ShortcutAction::OutlinerCut);
+        case OutlinerAction::Paste:
+            return Shortcuts().Display(ShortcutAction::OutlinerPaste);
+        case OutlinerAction::Rename:
+            return Shortcuts().Display(ShortcutAction::OutlinerRename);
+        case OutlinerAction::Delete:
+            return Shortcuts().Display(ShortcutAction::OutlinerDelete);
+        case OutlinerAction::Count:
+            break;
+        }
         return {};
     }
     return ContextMenuShortcut(index);
@@ -2552,6 +2670,59 @@ void EditorWorkspace::CompletePress(const UiInput& input) {
         }
         break;
     }
+    case PressKind::OutlinerChevron: {
+        if (panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+            break;
+        }
+        const int row = FindOutlinerRow(*panel, press_.outlinerId);
+        if (row >= 0) {
+            const Rect chevron = OutlinerChevronRect(panel->id, row);
+            if (!chevron.empty() && chevron.contains(input.mouseX, input.mouseY)) {
+                ToggleOutlinerRow(*panel, row);
+            }
+        }
+        break;
+    }
+    case PressKind::OutlinerRow: {
+        if (panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+            break;
+        }
+        const int row = FindOutlinerRow(*panel, press_.outlinerId);
+        if (row >= 0 && OutlinerListRect(*panel).contains(input.mouseX, input.mouseY) &&
+            OutlinerRowRect(panel->id, row).contains(input.mouseX, input.mouseY)) {
+            SceneUiState& state = panel->scene;
+            const OutlinerRow info = state.rows[row];
+            if (press_.shift) {
+                int anchorRow = state.selectionAnchor >= 0
+                                    ? FindOutlinerRow(*panel, state.selectionAnchor)
+                                    : -1;
+                if (anchorRow < 0) {
+                    anchorRow = row;
+                }
+                SelectOutlinerRange(*panel, anchorRow, row);
+                state.selectionAnchor = state.rows[anchorRow].id;
+                break;
+            }
+            if (press_.ctrl) {
+                ToggleOutlinerRowSelection(*panel, row);
+                break;
+            }
+            SelectSingleOutlinerRow(*panel, row);
+            const bool doubleClick =
+                info.expandable && state.lastClickId == info.id &&
+                input.time >= state.lastClickTime &&
+                input.time - state.lastClickTime <= kDoubleClickSeconds;
+            if (doubleClick) {
+                state.lastClickId = -1;
+                state.lastClickTime = -10000.0;
+                ToggleOutlinerRow(*panel, row);
+            } else {
+                state.lastClickId = info.id;
+                state.lastClickTime = input.time;
+            }
+        }
+        break;
+    }
     default:
         break;
     }
@@ -2780,6 +2951,10 @@ void EditorWorkspace::UpdateHoverSplitter() {
     hoverSceneSplitterPanelId_ = (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0)
                                      ? -1
                                      : SceneSplitterAt(mouseX_, mouseY_);
+    hoverSceneSideSplitterPanelId_ =
+        (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 || outlinerDragPanelId_ >= 0)
+            ? -1
+            : SceneHorizontalSplitterAt(mouseX_, mouseY_);
 }
 
 void EditorWorkspace::UpdateCursor() {
@@ -2787,6 +2962,20 @@ void EditorWorkspace::UpdateCursor() {
         const Rect field = InlineEditRect();
         cursor_ = (field.w > 0.0f && field.h > 0.0f &&
                    field.contains(mouseX_, mouseY_))
+                      ? CursorType::IBeam
+                      : CursorType::Arrow;
+        return;
+    }
+    if (propertyEdit_.field != ScenePropertyField::None) {
+        const Panel* editPanel = FindPanel(propertyEdit_.panelId);
+        Rect field;
+        if (editPanel && editPanel->type == PanelType::SceneEditor) {
+            const int index = static_cast<int>(propertyEdit_.field);
+            if (index >= 0 && index < static_cast<int>(ScenePropertyField::Count)) {
+                field = editPanel->scene.propertyLayout.fields[index];
+            }
+        }
+        cursor_ = (field.w > 0.0f && field.h > 0.0f && field.contains(mouseX_, mouseY_))
                       ? CursorType::IBeam
                       : CursorType::Arrow;
         return;
@@ -2802,17 +2991,26 @@ void EditorWorkspace::UpdateCursor() {
         return;
     }
     if (actionMenu_.open) {
-        for (int i = 0; i < static_cast<int>(ExplorerAction::Count); ++i) {
+        for (int i = 0; i < ContextMenuItemCount(); ++i) {
             if (actionMenu_.enabled[i] &&
                 actionMenu_.items[i].contains(mouseX_, mouseY_)) {
                 cursor_ = CursorType::Hand;
                 return;
             }
         }
+        if (actionMenu_.submenuOpen) {
+            for (int i = 0; i < ContextMenuSubmenuCount(); ++i) {
+                if (actionMenu_.submenuEnabled[i] &&
+                    actionMenu_.submenuItems[i].contains(mouseX_, mouseY_)) {
+                    cursor_ = CursorType::Hand;
+                    return;
+                }
+            }
+        }
         cursor_ = CursorType::Arrow;
         return;
     }
-    if (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0) {
+    if (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 || outlinerDragPanelId_ >= 0) {
         cursor_ = CursorType::Hand;
         return;
     }
@@ -2822,6 +3020,10 @@ void EditorWorkspace::UpdateCursor() {
     }
     if (activeSceneSplitter_.panelId >= 0) {
         cursor_ = CursorType::ResizeHorizontal;
+        return;
+    }
+    if (activeSceneSideSplitter_.panelId >= 0) {
+        cursor_ = CursorType::ResizeVertical;
         return;
     }
     if (activeSplitter_.node) {
@@ -2838,6 +3040,10 @@ void EditorWorkspace::UpdateCursor() {
         cursor_ = CursorType::ResizeHorizontal;
         return;
     }
+    if (hoverSceneSideSplitterPanelId_ >= 0) {
+        cursor_ = CursorType::ResizeVertical;
+        return;
+    }
     Panel* panel = PanelAt(mouseX_, mouseY_);
     if (!panel) {
         cursor_ = CursorType::Arrow;
@@ -2852,6 +3058,28 @@ void EditorWorkspace::UpdateCursor() {
         if (SceneGizmoHit(*panel, mouseX_, mouseY_, gizmoDir)) {
             cursor_ = CursorType::Hand;
             return;
+        }
+        if (panel->scene.loaded) {
+            if (SceneOutlinerRect(*panel).contains(mouseX_, mouseY_)) {
+                cursor_ = OutlinerRowAt(*panel, mouseX_, mouseY_) >= 0 ? CursorType::Hand
+                                                                      : CursorType::Arrow;
+                return;
+            }
+            if (ScenePropertiesRect(*panel).contains(mouseX_, mouseY_)) {
+                const SceneUiState& state = panel->scene;
+                bool interactive = state.propertyLayout.componentsHeader.contains(mouseX_, mouseY_) ||
+                                   (state.componentsExpanded &&
+                                    state.propertyLayout.transformHeader.contains(mouseX_, mouseY_));
+                for (int i = 0; !interactive && i < static_cast<int>(ScenePropertyField::Count); ++i) {
+                    const Rect field = state.propertyLayout.fields[i];
+                    if (field.w > 1.0f && field.h > 1.0f &&
+                        field.contains(mouseX_, mouseY_)) {
+                        interactive = true;
+                    }
+                }
+                cursor_ = interactive ? CursorType::Hand : CursorType::Arrow;
+                return;
+            }
         }
     }
     if (panel->type == PanelType::FileExplorer) {
@@ -3445,6 +3673,10 @@ void EditorWorkspace::OpenSceneContextMenu(Panel& panel, float x, float y) {
     actionMenu_.panelId = panel.id;
     actionMenu_.anchorX = x;
     actionMenu_.anchorY = y;
+    actionMenu_.contextCollectionId =
+        panel.scene.doc.IsCollection(panel.scene.activeCollection)
+            ? panel.scene.activeCollection
+            : panel.scene.doc.RootCollection();
     LayoutActionMenu();
 }
 
@@ -3503,11 +3735,16 @@ void EditorWorkspace::LayoutActionMenu() {
         return;
     }
     Panel* panel = FindPanel(actionMenu_.panelId);
-    const bool sceneMenu = actionMenu_.kind != ContextMenuKind::Explorer;
+    const bool explorerMenu = actionMenu_.kind == ContextMenuKind::Explorer;
+    const bool sceneMenu = !explorerMenu;
+    const bool outlinerMenu = actionMenu_.kind == ContextMenuKind::Outliner;
     const bool validPanel =
-        panel && (sceneMenu ? (panel->type == PanelType::SceneEditor &&
-                               !panel->scenePath.empty())
-                            : panel->type == PanelType::FileExplorer);
+        panel && (explorerMenu
+                      ? panel->type == PanelType::FileExplorer
+                      : (panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
+                         (outlinerMenu || actionMenu_.kind == ContextMenuKind::SceneAdd
+                              ? panel->scene.loaded
+                              : true)));
     if (!validPanel) {
         DismissActionMenu();
         return;
@@ -3516,8 +3753,12 @@ void EditorWorkspace::LayoutActionMenu() {
     const float itemHeight = S(32.0f);
     const float padding = S(6.0f);
     const float separator = S(9.0f);
+    const float preferredWidth =
+        actionMenu_.kind == ContextMenuKind::SceneAdd
+            ? 168.0f
+            : (outlinerMenu ? 214.0f : 196.0f);
     const float menuWidth =
-        std::min(S(196.0f), std::max(S(120.0f), width_ - S(12.0f)));
+        std::min(S(preferredWidth), std::max(S(120.0f), width_ - S(12.0f)));
     float menuHeight = padding * 2.0f + itemHeight * static_cast<float>(count);
     for (int i = 0; i < count; ++i) {
         if (ContextMenuHasSeparatorAfter(i)) {
@@ -3541,12 +3782,60 @@ void EditorWorkspace::LayoutActionMenu() {
     y = std::clamp(y, minY, maxY);
     actionMenu_.rect = {x, y, menuWidth, menuHeight};
     float itemY = y + padding;
+    for (int i = 0; i < kMaxActionMenuItems; ++i) {
+        actionMenu_.items[i] = {};
+        actionMenu_.enabled[i] = false;
+    }
+    for (int i = 0; i < kMaxSubmenuItems; ++i) {
+        actionMenu_.submenuItems[i] = {};
+        actionMenu_.submenuEnabled[i] = false;
+    }
     for (int i = 0; i < count; ++i) {
         actionMenu_.items[i] = {x + padding, itemY, menuWidth - padding * 2.0f, itemHeight};
         itemY += itemHeight;
         if (ContextMenuHasSeparatorAfter(i)) {
             itemY += separator;
         }
+    }
+    const int subCount = ContextMenuSubmenuCount();
+    if (actionMenu_.kind == ContextMenuKind::Scene && actionMenu_.submenuOpen && subCount > 0) {
+        const float subWidth =
+            std::min(S(156.0f), std::max(S(100.0f), width_ - S(12.0f)));
+        const float subHeight = padding * 2.0f + itemHeight * static_cast<float>(subCount);
+        float subX = actionMenu_.rect.right() + S(2.0f);
+        if (subX + subWidth > area.right() - S(6.0f)) {
+            subX = actionMenu_.rect.x - subWidth - S(2.0f);
+        }
+        subX = std::clamp(subX, area.x + S(4.0f),
+                          std::max(area.x + S(4.0f), area.right() - subWidth - S(6.0f)));
+        float subY = actionMenu_.rect.y;
+        subY = std::clamp(subY, area.y + S(4.0f),
+                          std::max(area.y + S(4.0f), area.bottom() - subHeight - S(6.0f)));
+        actionMenu_.submenuRect = {subX, subY, subWidth, subHeight};
+        float subItemY = subY + padding;
+        for (int i = 0; i < subCount; ++i) {
+            actionMenu_.submenuItems[i] = {subX + padding, subItemY,
+                                           subWidth - padding * 2.0f, itemHeight};
+            actionMenu_.submenuEnabled[i] = true;
+            subItemY += itemHeight;
+        }
+    } else {
+        actionMenu_.submenuRect = {};
+    }
+    if (outlinerMenu) {
+        SceneUiState& state = panel->scene;
+        const bool canEdit = OutlinerCanEditSelection(*panel);
+        actionMenu_.enabled[static_cast<int>(OutlinerAction::AddObject)] = true;
+        actionMenu_.enabled[static_cast<int>(OutlinerAction::NewCollection)] = true;
+        actionMenu_.enabled[static_cast<int>(OutlinerAction::Copy)] = canEdit;
+        actionMenu_.enabled[static_cast<int>(OutlinerAction::Cut)] = canEdit;
+        actionMenu_.enabled[static_cast<int>(OutlinerAction::Paste)] =
+            !outlinerClipboard_.Empty();
+        actionMenu_.enabled[static_cast<int>(OutlinerAction::Rename)] =
+            OutlinerRenameTarget(*panel) >= 0;
+        actionMenu_.enabled[static_cast<int>(OutlinerAction::Delete)] = canEdit;
+        (void)state;
+        return;
     }
     if (sceneMenu) {
         for (int i = 0; i < count; ++i) {
@@ -3595,13 +3884,52 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
         DismissActionMenu();
         return;
     }
+    const bool sceneKind = actionMenu_.kind == ContextMenuKind::Scene;
+    if (sceneKind && ContextMenuSubmenuCount() > 0) {
+        const bool overAdd = actionMenu_.items[0].contains(input.mouseX, input.mouseY);
+        const bool overSub = actionMenu_.submenuOpen &&
+                             actionMenu_.submenuRect.contains(input.mouseX, input.mouseY);
+        bool overBridge = false;
+        if (actionMenu_.submenuOpen) {
+            overBridge = input.mouseX >= actionMenu_.rect.right() - S(4.0f) &&
+                         input.mouseX <= actionMenu_.submenuRect.right() &&
+                         input.mouseY >= actionMenu_.submenuRect.y &&
+                         input.mouseY <= actionMenu_.submenuRect.bottom();
+        }
+        const bool want = overAdd || overSub || overBridge;
+        if (want != actionMenu_.submenuOpen) {
+            actionMenu_.submenuOpen = want;
+            if (!want) {
+                actionMenu_.pressedSubmenuItem = -1;
+            }
+            LayoutActionMenu();
+        }
+    }
     if (input.mousePressed) {
-        actionMenu_.dismissPressed = !actionMenu_.rect.contains(input.mouseX, input.mouseY);
+        const bool inPrimary = actionMenu_.rect.contains(input.mouseX, input.mouseY);
+        const bool inSubmenu =
+            actionMenu_.submenuOpen &&
+            actionMenu_.submenuRect.contains(input.mouseX, input.mouseY);
+        actionMenu_.dismissPressed = !inPrimary && !inSubmenu;
         actionMenu_.pressedItem = -1;
-        if (actionMenu_.rect.contains(input.mouseX, input.mouseY)) {
+        actionMenu_.pressedSubmenuItem = -1;
+        if (inSubmenu) {
+            for (int i = 0; i < ContextMenuSubmenuCount(); ++i) {
+                if (actionMenu_.submenuItems[i].contains(input.mouseX, input.mouseY)) {
+                    actionMenu_.pressedSubmenuItem = i;
+                    break;
+                }
+            }
+        } else if (inPrimary) {
             for (int i = 0; i < ContextMenuItemCount(); ++i) {
                 if (actionMenu_.items[i].contains(input.mouseX, input.mouseY)) {
-                    actionMenu_.pressedItem = i;
+                    if (sceneKind && i == 0) {
+                        // Clicking "添加" opens its right-hand submenu.
+                        actionMenu_.submenuOpen = true;
+                        LayoutActionMenu();
+                    } else {
+                        actionMenu_.pressedItem = i;
+                    }
                     break;
                 }
             }
@@ -3610,20 +3938,73 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
     if (input.mouseReleased) {
         const bool dismissPressed = actionMenu_.dismissPressed;
         const int pressedItem = actionMenu_.pressedItem;
+        const int pressedSubmenuItem = actionMenu_.pressedSubmenuItem;
         actionMenu_.dismissPressed = false;
         actionMenu_.pressedItem = -1;
-        if (dismissPressed && !actionMenu_.rect.contains(input.mouseX, input.mouseY)) {
+        actionMenu_.pressedSubmenuItem = -1;
+        const bool inPrimary = actionMenu_.rect.contains(input.mouseX, input.mouseY);
+        const bool inSubmenu =
+            actionMenu_.submenuOpen &&
+            actionMenu_.submenuRect.contains(input.mouseX, input.mouseY);
+        if (dismissPressed && !inPrimary && !inSubmenu) {
             DismissActionMenu();
             return;
         }
-        if (actionMenu_.kind != ContextMenuKind::Explorer) {
-            if (pressedItem >= 0 && pressedItem < ContextMenuItemCount() &&
-                actionMenu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
-                actionMenu_.enabled[pressedItem]) {
-                // Scene context and drop actions are placeholders for now.
+        switch (actionMenu_.kind) {
+        case ContextMenuKind::Scene: {
+            if (pressedSubmenuItem >= 0 && pressedSubmenuItem < ContextMenuSubmenuCount() &&
+                actionMenu_.submenuItems[pressedSubmenuItem].contains(input.mouseX,
+                                                                    input.mouseY) &&
+                actionMenu_.submenuEnabled[pressedSubmenuItem]) {
+                const int targetCollection = actionMenu_.contextCollectionId;
+                Panel* targetPanel = FindPanel(actionMenu_.panelId);
+                DismissActionMenu();
+                if (targetPanel) {
+                    ExecuteSceneAdd(*targetPanel, targetCollection);
+                }
+            } else if (pressedItem > 0 && pressedItem < ContextMenuItemCount() &&
+                       actionMenu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
+                       actionMenu_.enabled[pressedItem]) {
+                // "追加" and "关联" remain placeholders.
                 DismissActionMenu();
             }
             return;
+        }
+        case ContextMenuKind::SceneAdd: {
+            if (pressedItem >= 0 && pressedItem < ContextMenuItemCount() &&
+                actionMenu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
+                actionMenu_.enabled[pressedItem]) {
+                const int targetCollection = actionMenu_.contextCollectionId;
+                Panel* targetPanel = FindPanel(actionMenu_.panelId);
+                DismissActionMenu();
+                if (targetPanel) {
+                    ExecuteSceneAdd(*targetPanel, targetCollection);
+                }
+            }
+            return;
+        }
+        case ContextMenuKind::Outliner: {
+            if (pressedItem >= 0 && pressedItem < ContextMenuItemCount() &&
+                actionMenu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
+                actionMenu_.enabled[pressedItem]) {
+                const OutlinerAction action = static_cast<OutlinerAction>(pressedItem);
+                DismissActionMenu();
+                if (Panel* targetPanel = FindPanel(panel->id)) {
+                    ExecuteOutlinerAction(*targetPanel, action);
+                }
+            }
+            return;
+        }
+        case ContextMenuKind::SceneDrop: {
+            if (pressedItem >= 0 && pressedItem < ContextMenuItemCount() &&
+                actionMenu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
+                actionMenu_.enabled[pressedItem]) {
+                DismissActionMenu();
+            }
+            return;
+        }
+        case ContextMenuKind::Explorer:
+            break;
         }
         if (pressedItem >= 0 && pressedItem < ContextMenuItemCount() &&
             actionMenu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
@@ -3726,7 +4107,18 @@ Rect EditorWorkspace::ExplorerInlineEditRect(const Panel& panel, int rowIndex) c
 
 Rect EditorWorkspace::InlineEditRect() const {
     const Panel* panel = FindPanel(inlineEdit_.panelId);
-    if (!panel || panel->type != PanelType::FileExplorer) {
+    if (!panel) {
+        return {};
+    }
+    if (inlineEdit_.kind == InlineEditKind::SceneRename &&
+        panel->type == PanelType::SceneEditor) {
+        const int row = OutlinerInlineRowIndex(*panel);
+        if (row < 0) {
+            return {};
+        }
+        return OutlinerInlineEditRect(*panel, row);
+    }
+    if (panel->type != PanelType::FileExplorer) {
         return {};
     }
     const int row = InlineEditRowIndex(*panel);
@@ -4171,6 +4563,17 @@ void EditorWorkspace::UpdateInlineEditInput(const UiInput& input) {
         RefreshInlineEditScroll();
         return;
     }
+    if (inlineEdit_.kind == InlineEditKind::SceneRename &&
+        MatchesShortcut(input, ShortcutAction::Save)) {
+        const int panelId = inlineEdit_.panelId;
+        ConfirmInlineEdit(false);
+        if (inlineEdit_.kind == InlineEditKind::None) {
+            if (Panel* target = FindPanel(panelId)) {
+                (void)SaveScenePanel(*target);
+            }
+        }
+        return;
+    }
     if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
         inlineEdit_.mouseSelecting = false;
         CancelInlineEdit();
@@ -4353,6 +4756,60 @@ void EditorWorkspace::ConfirmInlineEdit(bool blur) {
         return;
     }
     Panel* panel = FindPanel(inlineEdit_.panelId);
+    if (inlineEdit_.kind == InlineEditKind::SceneRename) {
+        if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+            ClearInlineEdit();
+            return;
+        }
+        const int targetId = inlineEdit_.sceneTargetId;
+        const std::string newName = inlineEdit_.text;
+        std::string previousName;
+        if (const SceneObject* object = panel->scene.doc.FindObject(targetId)) {
+            previousName = object->name;
+        } else if (const SceneCollection* collection = panel->scene.doc.FindCollection(targetId)) {
+            previousName = collection->name;
+        } else {
+            ClearInlineEdit();
+            return;
+        }
+        std::string error;
+        bool renamed = false;
+        if (panel->scene.doc.FindObject(targetId)) {
+            renamed = panel->scene.doc.RenameObject(targetId, newName, error);
+        } else {
+            renamed = panel->scene.doc.RenameCollection(targetId, newName, error);
+        }
+        if (!renamed) {
+            if (blur) {
+                ClearInlineEdit();
+            } else {
+                inlineEdit_.error = error.empty() ? "重命名失败" : error;
+            }
+            return;
+        }
+        ClearInlineEdit();
+        const SceneObject* renamedObject = panel->scene.doc.FindObject(targetId);
+        const SceneCollection* renamedCollection = panel->scene.doc.FindCollection(targetId);
+        const std::string finalName =
+            renamedObject ? renamedObject->name
+                          : (renamedCollection ? renamedCollection->name : previousName);
+        if (finalName != previousName) {
+            MarkSceneDirty(*panel);
+            panel->scene.rowsDirty = true;
+            RebuildOutlinerRows(*panel);
+            EnsureOutlinerRowVisible(*panel, targetId);
+            // Renaming through the inline outliner editor already committed
+            // the new name, so an open name field must not overwrite it with
+            // stale text on blur.
+            if (propertyEdit_.panelId == panel->id &&
+                propertyEdit_.objectId == targetId &&
+                propertyEdit_.field == ScenePropertyField::Name) {
+                propertyEdit_ = PropertyEditState{};
+            }
+        }
+        (void)panel->scene.lastClickTime;
+        return;
+    }
     if (!panel || panel->type != PanelType::FileExplorer) {
         ClearInlineEdit();
         return;
@@ -4511,6 +4968,12 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     for (auto& panel : panels_) {
         if (panel->type == PanelType::FileExplorer && panel->explorer.rowsDirty) {
             RebuildExplorerRows(*panel);
+        } else if (panel->type == PanelType::SceneEditor && panel->scene.loaded) {
+            if (panel->scene.rowsDirty) {
+                RebuildOutlinerRows(*panel);
+            }
+            ClampScenePropertiesScroll(*panel);
+            ClampOutlinerScroll(*panel);
         }
     }
     LayoutActionMenu();
@@ -4519,6 +4982,16 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
 
     if (inlineEdit_.kind != InlineEditKind::None) {
         UpdateInlineEditInput(input);
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
+    }
+
+    if (propertyEdit_.field != ScenePropertyField::None) {
+        UpdateScenePropertyEditInput(input);
         ComputeLayout();
         LayoutActionMenu();
         LayoutModal();
@@ -4540,8 +5013,9 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     if (actionMenu_.open) {
         if (input.mousePressedRight) {
             DismissActionMenu();
-            if (!TryOpenContextMenu(mouseX_, mouseY_)) {
-                TryOpenSceneContextMenu(mouseX_, mouseY_);
+            if (!TryOpenContextMenu(mouseX_, mouseY_) &&
+                !TryOpenOutlinerContextMenu(mouseX_, mouseY_)) {
+                (void)TryOpenSceneContextMenu(mouseX_, mouseY_);
             }
         } else {
             UpdateActionMenuInput(input);
@@ -4558,10 +5032,47 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
 
     if (ContainsKey(input, GLFW_KEY_ESCAPE) &&
         (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 ||
-         sceneDragPanelId_ >= 0 ||
+         sceneDragPanelId_ >= 0 || outlinerDragPanelId_ >= 0 ||
          activeSplitter_.node != nullptr || activeSceneSplitter_.panelId >= 0 ||
+         activeSceneSideSplitter_.panelId >= 0 ||
          press_.kind != PressKind::None)) {
         CancelDragState();
+    }
+
+    if (press_.kind == PressKind::None && MatchesShortcut(input, ShortcutAction::Save)) {
+        Panel* target = nullptr;
+        if (Panel* active = FindPanel(activePanelId_)) {
+            if (active->type == PanelType::SceneEditor && !active->scenePath.empty() &&
+                active->scene.loaded) {
+                target = active;
+            }
+        }
+        if (!target) {
+            if (Panel* hovered = PanelAt(mouseX_, mouseY_)) {
+                if (hovered->type == PanelType::SceneEditor && !hovered->scenePath.empty() &&
+                    hovered->scene.loaded) {
+                    target = hovered;
+                }
+            }
+        }
+        if (target) {
+            (void)SaveScenePanel(*target);
+            ComputeLayout();
+            LayoutActionMenu();
+            LayoutModal();
+            UpdateHoverSplitter();
+            UpdateCursor();
+            return cursor_;
+        }
+    }
+
+    if (press_.kind == PressKind::None && TryOpenSceneAddMenu(input)) {
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
     }
 
     if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
@@ -4589,6 +5100,29 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     }
 
     if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
+        outlinerDragPanelId_ < 0 && activeSplitter_.node == nullptr &&
+        activeSceneSplitter_.panelId < 0 && activeSceneSideSplitter_.panelId < 0) {
+        Panel* panel = FindPanel(activePanelId_);
+        if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
+            panel->scene.loaded) {
+            bool handled = false;
+            if (MatchesShortcut(input, ShortcutAction::OutlinerAddObject)) {
+                handled = AddOutlinerEmptyObject(*panel, -1) >= 0;
+            } else if (MatchesShortcut(input, ShortcutAction::OutlinerNewCollection)) {
+                handled = AddOutlinerNewCollection(*panel, -1) >= 0;
+            }
+            if (handled) {
+                ComputeLayout();
+                LayoutActionMenu();
+                LayoutModal();
+                hoverSplitterIndex_ = -1;
+                UpdateCursor();
+                return cursor_;
+            }
+        }
+    }
+
+    if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
         activeSplitter_.node == nullptr) {
         Panel* panel = FindPanel(activePanelId_);
         if (panel && panel->type == PanelType::FileExplorer) {
@@ -4608,6 +5142,37 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                 panel->explorer.typeAheadPrefix.clear();
                 panel->explorer.typeAheadTime = -10000.0;
                 ExecuteExplorerAction(*panel, ExplorerAction::Paste);
+            }
+        }
+    }
+
+    if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
+        outlinerDragPanelId_ < 0 && activeSplitter_.node == nullptr &&
+        activeSceneSplitter_.panelId < 0 && activeSceneSideSplitter_.panelId < 0) {
+        Panel* panel = FindPanel(activePanelId_);
+        if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
+            panel->scene.loaded) {
+            bool handled = false;
+            if (MatchesShortcut(input, ShortcutAction::OutlinerSelectAll)) {
+                SelectAllOutlinerRows(*panel);
+                handled = true;
+            } else if (MatchesShortcut(input, ShortcutAction::OutlinerCopy)) {
+                CopyOrCutOutlinerSelection(*panel, false);
+                handled = true;
+            } else if (MatchesShortcut(input, ShortcutAction::OutlinerCut)) {
+                CopyOrCutOutlinerSelection(*panel, true);
+                handled = true;
+            } else if (MatchesShortcut(input, ShortcutAction::OutlinerPaste)) {
+                PasteOutlinerClipboard(*panel);
+                handled = true;
+            }
+            if (handled) {
+                ComputeLayout();
+                LayoutActionMenu();
+                LayoutModal();
+                hoverSplitterIndex_ = -1;
+                UpdateCursor();
+                return cursor_;
             }
         }
     }
@@ -4648,6 +5213,32 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
 
+    if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
+        outlinerDragPanelId_ < 0 && activeSplitter_.node == nullptr &&
+        activeSceneSplitter_.panelId < 0 && activeSceneSideSplitter_.panelId < 0) {
+        Panel* panel = FindPanel(activePanelId_);
+        if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
+            panel->scene.loaded) {
+            bool handled = false;
+            if (MatchesShortcut(input, ShortcutAction::OutlinerRename)) {
+                handled = StartOutlinerRename(*panel, -1);
+            } else if (MatchesShortcut(input, ShortcutAction::OutlinerDelete, true)) {
+                if (OutlinerCanEditSelection(*panel)) {
+                    DeleteOutlinerSelection(*panel);
+                    handled = true;
+                }
+            }
+            if (handled) {
+                ComputeLayout();
+                LayoutActionMenu();
+                LayoutModal();
+                hoverSplitterIndex_ = -1;
+                UpdateCursor();
+                return cursor_;
+            }
+        }
+    }
+
     if ((ContainsKey(input, GLFW_KEY_ENTER) || ContainsKey(input, GLFW_KEY_KP_ENTER)) &&
         !input.ctrl && !input.alt && draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
         activeSplitter_.node == nullptr && press_.kind == PressKind::None &&
@@ -4663,6 +5254,22 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                     panel->explorer.typeAheadTime = -10000.0;
                     ToggleExplorerRow(*panel, row);
                 }
+            }
+        } else if (panel && panel->type == PanelType::SceneEditor &&
+                   !panel->scenePath.empty() && panel->scene.loaded) {
+            const SceneUiState& state = panel->scene;
+            int targetId = -1;
+            if (state.activeObject >= 0 && state.selected.count(state.activeObject) > 0) {
+                targetId = state.activeObject;
+            } else if (state.activeCollection >= 0 &&
+                       state.selected.count(state.activeCollection) > 0) {
+                targetId = state.activeCollection;
+            }
+            const int row = targetId >= 0 ? FindOutlinerRow(*panel, targetId) : -1;
+            if (row >= 0 && state.rows[row].expandable) {
+                panel->scene.typeAheadPrefix.clear();
+                panel->scene.typeAheadTime = -10000.0;
+                ToggleOutlinerRow(*panel, row);
             }
         }
     }
@@ -4680,6 +5287,15 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                     HandleExplorerArrowKey(*panel, true, input.shift);
                 }
             }
+        } else if (panel && panel->type == PanelType::SceneEditor &&
+                   !panel->scenePath.empty() && panel->scene.loaded) {
+            for (int key : input.keys) {
+                if (key == GLFW_KEY_UP) {
+                    HandleOutlinerArrowKey(*panel, false, input.shift);
+                } else if (key == GLFW_KEY_DOWN) {
+                    HandleOutlinerArrowKey(*panel, true, input.shift);
+                }
+            }
         }
     }
 
@@ -4692,6 +5308,9 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         Panel* panel = FindPanel(activePanelId_);
         if (panel && panel->type == PanelType::FileExplorer) {
             HandleExplorerTypeAhead(*panel, input);
+        } else if (panel && panel->type == PanelType::SceneEditor &&
+                   !panel->scenePath.empty() && panel->scene.loaded) {
+            HandleOutlinerTypeAhead(*panel, input);
         }
     }
 
@@ -4704,6 +5323,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             }
         }
         if (TryOpenContextMenu(mouseX_, mouseY_) ||
+            TryOpenOutlinerContextMenu(mouseX_, mouseY_) ||
             TryOpenSceneContextMenu(mouseX_, mouseY_)) {
             ComputeLayout();
             LayoutActionMenu();
@@ -4724,6 +5344,9 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
         const int splitterIndex = FindSplitterAt(mouseX_, mouseY_);
         const int sceneSplitPanel = splitterIndex >= 0 ? -1 : SceneSplitterAt(mouseX_, mouseY_);
+        const int sceneSideSplitPanel =
+            (splitterIndex >= 0 || sceneSplitPanel >= 0) ? -1
+                                                         : SceneHorizontalSplitterAt(mouseX_, mouseY_);
         if (splitterIndex >= 0) {
             activeSplitter_ = splitters_[splitterIndex];
             if (activeSplitter_.horizontal) {
@@ -4743,6 +5366,13 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                     full.x + full.w * ClampSceneViewRatio(*panel, panel->sceneViewRatio);
                 activeSceneSplitter_.panelId = panel->id;
                 activeSceneSplitter_.grabOffset = mouseX_ - dividerX;
+            }
+        } else if (sceneSideSplitPanel >= 0) {
+            if (Panel* panel = FindPanel(sceneSideSplitPanel)) {
+                activePanelId_ = panel->id;
+                const float dividerY = SceneOutlinerRect(*panel).bottom();
+                activeSceneSideSplitter_.panelId = panel->id;
+                activeSceneSideSplitter_.grabOffset = mouseY_ - dividerY;
             }
         } else if (Panel* panel = PanelAt(mouseX_, mouseY_)) {
             activePanelId_ = panel->id;
@@ -4778,6 +5408,13 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                 }
             } else if (panel->type == PanelType::FileExplorer) {
                 HandleExplorerPress(*panel, input);
+            } else if (panel->type == PanelType::SceneEditor &&
+                       !panel->scenePath.empty() && panel->scene.loaded) {
+                if (SceneOutlinerRect(*panel).contains(mouseX_, mouseY_)) {
+                    HandleOutlinerPress(*panel, input);
+                } else if (ScenePropertiesRect(*panel).contains(mouseX_, mouseY_)) {
+                    HandleScenePropertiesPress(*panel, input);
+                }
             }
         }
     }
@@ -4794,6 +5431,13 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             UpdateSplitterDrag(input);
         } else if (!input.mouseReleased) {
             activeSplitter_ = SplitterHit{};
+        }
+    }
+    if (activeSceneSideSplitter_.panelId >= 0) {
+        if (input.mouseDown) {
+            UpdateSceneHorizontalSplitterDrag(input);
+        } else if (!input.mouseReleased) {
+            activeSceneSideSplitter_ = SceneSideSplitterState{};
         }
     }
 
@@ -4833,11 +5477,29 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
 
+    if (press_.kind == PressKind::OutlinerRow && input.mouseDown &&
+        outlinerDragPanelId_ < 0) {
+        const float dx = mouseX_ - rowDragStartX_;
+        const float dy = mouseY_ - rowDragStartY_;
+        const float threshold = S(kPanelDragThreshold);
+        if (dx * dx + dy * dy >= threshold * threshold) {
+            if (Panel* panel = FindPanel(press_.panelId)) {
+                if (panel->type == PanelType::SceneEditor && panel->scene.loaded) {
+                    StartOutlinerDrag(*panel);
+                }
+            }
+            press_ = PressState{};
+        }
+    }
+
     if (draggingPanelId_ >= 0 && (input.mouseDown || input.mouseReleased)) {
         UpdateDropTarget();
     }
     if (draggingFilesPanelId_ >= 0 && (input.mouseDown || input.mouseReleased)) {
         UpdateFileDropTarget();
+    }
+    if (outlinerDragPanelId_ >= 0 && (input.mouseDown || input.mouseReleased)) {
+        UpdateOutlinerDropTarget();
     }
 
     if (std::fabs(input.scrollY) > 0.0001f && draggingPanelId_ < 0 &&
@@ -4846,6 +5508,13 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         if (Panel* panel = PanelAt(mouseX_, mouseY_)) {
             if (panel->type == PanelType::FileExplorer) {
                 ScrollExplorer(*panel, -input.scrollY * S(64.0f));
+            } else if (panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
+                       panel->scene.loaded) {
+                if (SceneOutlinerRect(*panel).contains(mouseX_, mouseY_)) {
+                    ScrollOutliner(*panel, -input.scrollY * S(64.0f));
+                } else if (ScenePropertiesRect(*panel).contains(mouseX_, mouseY_)) {
+                    ScrollSceneProperties(*panel, -input.scrollY * S(48.0f));
+                }
             }
         }
     }
@@ -4853,6 +5522,9 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     if (input.mouseReleased) {
         if (activeSceneSplitter_.panelId >= 0) {
             activeSceneSplitter_ = SceneSplitterState{};
+            press_ = PressState{};
+        } else if (activeSceneSideSplitter_.panelId >= 0) {
+            activeSceneSideSplitter_ = SceneSideSplitterState{};
             press_ = PressState{};
         } else if (activeSplitter_.node) {
             activeSplitter_ = SplitterHit{};
@@ -4912,6 +5584,19 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                 activePanelId_ = sceneViewDropPanel->id;
                 OpenSceneDropMenu(*sceneViewDropPanel, mouseX_, mouseY_);
             }
+        } else if (outlinerDragPanelId_ >= 0) {
+            const int dragPanelId = outlinerDragPanelId_;
+            const int targetId = outlinerDropTargetId_;
+            const bool valid = outlinerDropValid_;
+            Panel* dragPanel = FindPanel(dragPanelId);
+            if (valid && dragPanel && dragPanel->type == PanelType::SceneEditor) {
+                PerformOutlinerDrop(*dragPanel, targetId);
+            }
+            outlinerDragPanelId_ = -1;
+            outlinerDragIds_.clear();
+            outlinerDropTargetId_ = -1;
+            outlinerDropValid_ = false;
+            press_ = PressState{};
         } else if (press_.kind != PressKind::None) {
             CompletePress(input);
             press_ = PressState{};
@@ -4940,6 +5625,9 @@ void EditorWorkspace::Draw(DrawList& drawList) {
     }
     if (draggingFilesPanelId_ >= 0) {
         DrawFileDragOverlay(drawList);
+    }
+    if (outlinerDragPanelId_ >= 0) {
+        DrawOutlinerDragOverlay(drawList);
     }
     DrawActionOverlay(drawList);
     DrawModal(drawList);
@@ -5005,25 +5693,28 @@ void EditorWorkspace::DrawSceneTitleBar(DrawList& drawList, Panel& panel) {
 void EditorWorkspace::DrawSceneProperties(DrawList& drawList, Panel& panel) {
     const Rect full = SceneFullBodyRect(panel);
     const Rect splitter = SceneSplitterRect(panel);
-    if (full.w <= 0.0f || full.h <= 0.0f || splitter.w <= 0.0f) {
+    if (full.w <= 0.0f || full.h <= 0.0f) {
         return;
     }
-    const Rect property = ScenePropertyRect(panel);
-    if (property.w > 0.0f && property.h > 0.0f) {
-        drawList.AddRect(property, theme_.editorBg);
-        // No separate title bar: just a "属性" label in the top-left corner.
-        const int labelPx = Px(13.0f);
-        const float labelX = property.x + S(12.0f);
-        const float labelWidth = std::max(0.0f, property.right() - S(12.0f) - labelX);
-        const Rect labelRect{property.x + S(8.0f), property.y + S(8.0f),
-                             std::max(0.0f, property.w - S(16.0f)), S(24.0f)};
-        if (labelWidth > 0.0f) {
-            drawList.AddTextEllipsized(fonts_, labelX,
-                                       BaselineInRect(labelRect, kFaceRegular, labelPx), "属性",
-                                       kFaceRegular, labelPx, theme_.text, labelWidth);
-        }
+    const Rect side = SceneSideRect(panel);
+    if (side.w > 0.0f && side.h > 0.0f) {
+        DrawSceneOutliner(drawList, panel);
+        DrawScenePropertiesPanel(drawList, panel);
+        const Rect horizontal = SceneHorizontalSplitterRect(panel);
+        const bool sideActive = activeSceneSideSplitter_.panelId == panel.id ||
+                                hoverSceneSideSplitterPanelId_ == panel.id;
+        const Color sideColor = sideActive ? theme_.accent : theme_.divider;
+        const float sideThickness =
+            sideActive ? std::max(2.0f, S(2.0f)) : std::max(1.0f, S(1.0f));
+        const float dividerY = SceneOutlinerRect(panel).bottom();
+        drawList.AddRect({side.x, dividerY - sideThickness * 0.5f, side.w, sideThickness},
+                         sideColor);
+        (void)horizontal;
     }
 
+    if (splitter.w <= 0.0f) {
+        return;
+    }
     const bool active =
         activeSceneSplitter_.panelId == panel.id || hoverSceneSplitterPanelId_ == panel.id;
     const Color color = active ? theme_.accent : theme_.divider;
@@ -5836,14 +6527,22 @@ void EditorWorkspace::DrawActionOverlay(DrawList& drawList) {
                          BaselineInRect(item, kFaceRegular, itemPx),
                          ContextMenuLabel(i), kFaceRegular,
                          itemPx, WithOpacity(textColor, alpha));
-        const char* shortcut = ContextMenuShortcut(i);
-        if (shortcut && shortcut[0] != '\0') {
-            const std::string shortcutText(shortcut);
+        const bool hasSubmenuArrow = actionMenu_.kind == ContextMenuKind::Scene && i == 0;
+        const std::string shortcutText = ActionMenuShortcutAt(i);
+        if (!shortcutText.empty()) {
             const float shortcutWidth = fonts_.Measure(shortcutText, kFaceRegular, shortcutPx);
             const Color shortcutColor = enabled ? theme_.textDim : theme_.textFaint;
-            drawList.AddText(fonts_, item.right() - S(10.0f) - shortcutWidth,
+            const float shortcutRight = item.right() - (hasSubmenuArrow ? S(24.0f) : S(10.0f));
+            drawList.AddText(fonts_, shortcutRight - shortcutWidth,
                              BaselineInRect(item, kFaceRegular, shortcutPx), shortcutText,
                              kFaceRegular, shortcutPx, WithOpacity(shortcutColor, alpha));
+        }
+        if (hasSubmenuArrow) {
+            const std::string arrow = ">";
+            const float arrowWidth = fonts_.Measure(arrow, kFaceBold, shortcutPx);
+            drawList.AddText(fonts_, item.right() - S(12.0f) - arrowWidth,
+                             BaselineInRect(item, kFaceBold, shortcutPx), arrow, kFaceBold,
+                             shortcutPx, WithOpacity(theme_.textDim, alpha));
         }
         if (ContextMenuHasSeparatorAfter(i)) {
             const float separatorY = item.bottom() + S(4.5f);
@@ -5852,6 +6551,7 @@ void EditorWorkspace::DrawActionOverlay(DrawList& drawList) {
                              WithOpacity(theme_.divider, alpha));
         }
     }
+    DrawActionSubmenu(drawList, alpha, slide);
 }
 
 void EditorWorkspace::DrawModal(DrawList& drawList) {

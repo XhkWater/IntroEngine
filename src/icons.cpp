@@ -210,4 +210,13 @@ void Cube(DrawList& draw, const Rect& box, Color color) {
     draw.AddLine(PointAt(box, 0.87f, 0.29f), PointAt(box, 0.50f, 0.50f), t, color);
 }
 
+void Empty(DrawList& draw, const Rect& box, Color color) {
+    const float t = StrokeWidth(box, 0.080f);
+    const Vec2 center = PointAt(box, 0.50f, 0.52f);
+    draw.AddLine(center, PointAt(box, 0.50f, 0.12f), t, color);
+    draw.AddLine(center, PointAt(box, 0.14f, 0.82f), t, color);
+    draw.AddLine(center, PointAt(box, 0.86f, 0.82f), t, color);
+    draw.AddCircle(center, std::max(1.2f, std::min(box.w, box.h) * 0.075f), color, 12);
+}
+
 } // namespace intro::icons

@@ -26,6 +26,8 @@ void Trash(DrawList& draw, const Rect& box, Color color);
 void File(DrawList& draw, const Rect& box, Color color);
 void Code(DrawList& draw, const Rect& box, Color color);
 void Cube(DrawList& draw, const Rect& box, Color color);
+// Blender-like "Empty" object icon: a small three-axis triad.
+void Empty(DrawList& draw, const Rect& box, Color color);
 
 } // namespace icons
 } // namespace intro

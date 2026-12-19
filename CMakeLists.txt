@@ -120,6 +120,10 @@ add_executable(IntroEngine WIN32
     src/add_window.h
     src/editor_workspace.cpp
     src/editor_workspace.h
+    src/scene.cpp
+    src/scene.h
+    src/scene_outliner.cpp
+    src/scene_properties.cpp
     src/editor_layout.cpp
     src/editor_layout.h
     src/settings_page.cpp

@@ -103,6 +103,17 @@ int SettingsPage::FindConflict(const KeyBinding& binding, ShortcutAction ignore)
         if (action == ignore) {
             continue;
         }
+        // The file explorer and the scene outliner use the same familiar tree
+        // shortcuts (Ctrl+C/V, F2, Delete, ...) but never receive input at the
+        // same time, so their bindings do not conflict with each other.
+        const ShortcutCategory ownCategory = ShortcutActionCategory(ignore);
+        const ShortcutCategory otherCategory = ShortcutActionCategory(action);
+        if ((ownCategory == ShortcutCategory::Explorer &&
+             otherCategory == ShortcutCategory::Outliner) ||
+            (ownCategory == ShortcutCategory::Outliner &&
+             otherCategory == ShortcutCategory::Explorer)) {
+            continue;
+        }
         if (shortcuts_.Binding(action) == binding) {
             return i;
         }

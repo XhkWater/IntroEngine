@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "common.h"
+#include "scene.h"
 #include "shortcuts.h"
 #include "text_edit.h"
 #include "theme.h"
@@ -46,6 +47,34 @@ enum class ExplorerAction {
     Refresh = 7,
     EditRoot = 8,
     Count = 9,
+};
+
+enum class OutlinerAction {
+    AddObject = 0,
+    NewCollection = 1,
+    Copy = 2,
+    Cut = 3,
+    Paste = 4,
+    Rename = 5,
+    Delete = 6,
+    Count = 7,
+};
+
+// Editable fields of the scene properties panel. Name is an object property
+// rather than a component; the other nine fields belong to Transform.
+enum class ScenePropertyField : int {
+    None = -1,
+    Name = 0,
+    PositionX = 1,
+    PositionY = 2,
+    PositionZ = 3,
+    RotationX = 4,
+    RotationY = 5,
+    RotationZ = 6,
+    ScaleX = 7,
+    ScaleY = 8,
+    ScaleZ = 9,
+    Count = 10,
 };
 
 // Orbit camera state of a scene editor viewport.
@@ -136,6 +165,46 @@ public:
     Rect PanelTitleRect(int panelId) const;
     Rect PanelCloseRect(int panelId) const;
     int ActivePanelId() const { return activePanelId_; }
+    // Scene editor: outliner / properties / document persistence helpers.
+    bool SceneDirty(int panelId) const;
+    bool SaveScene(int panelId);
+    bool SaveActiveScene();
+    float SceneOutlineRatio(int panelId) const;
+    Rect SceneOutlinerRect(int panelId) const;
+    Rect ScenePropertiesRect(int panelId) const;
+    Rect SceneOutlinerSplitterRect(int panelId) const;
+    int OutlinerRowCount(int panelId) const;
+    int OutlinerRowId(int panelId, int row) const;
+    std::string OutlinerRowName(int panelId, int row) const;
+    bool OutlinerRowIsCollection(int panelId, int row) const;
+    bool OutlinerRowIsRoot(int panelId, int row) const;
+    bool OutlinerRowExpanded(int panelId, int row) const;
+    bool OutlinerRowSelected(int panelId, int row) const;
+    bool OutlinerRowActive(int panelId, int row) const;
+    int OutlinerSelectedCount(int panelId) const;
+    Rect OutlinerRowRect(int panelId, int row) const;
+    Rect OutlinerChevronRect(int panelId, int row) const;
+    int ActiveObjectId(int panelId) const;
+    int OutlinerActiveCollectionId(int panelId) const;
+    int SceneObjectCount(int panelId) const;
+    int SceneCollectionCount(int panelId) const;
+    bool SceneHasObject(int panelId, int objectId) const;
+    bool SceneHasCollection(int panelId, int collectionId) const;
+    std::string SceneObjectName(int panelId, int objectId) const;
+    int SceneObjectParent(int panelId, int objectId) const;
+    int SceneObjectCollection(int panelId, int objectId) const;
+    int SceneCollectionParent(int panelId, int collectionId) const;
+    Vec3 SceneObjectPosition(int panelId, int objectId) const;
+    Vec3 SceneObjectRotation(int panelId, int objectId) const;
+    Vec3 SceneObjectScale(int panelId, int objectId) const;
+    Rect ScenePropertyFieldRect(int panelId, ScenePropertyField field);
+    bool ScenePropertyEditActive() const {
+        return propertyEdit_.field != ScenePropertyField::None;
+    }
+    std::string ScenePropertyEditText() const { return propertyEdit_.text; }
+    std::string ScenePropertyError() const { return propertyEdit_.error; }
+    int OutlinerClipboardCount() const { return static_cast<int>(outlinerClipboard_.roots.size()); }
+    bool OutlinerClipboardCut() const { return outlinerClipboard_.cut; }
     std::vector<Rect> SplitterRects() const;
     bool SplitterHorizontalAt(int index) const;
     bool IsDraggingPanel() const { return draggingPanelId_ >= 0; }
@@ -160,9 +229,13 @@ public:
     bool ActionMenuItemEnabled(int index) const;
     std::string ActionMenuLabelAt(int index) const;
     std::string ActionMenuShortcutAt(int index) const;
+    bool ActionSubmenuOpen() const { return actionMenu_.open && actionMenu_.submenuOpen; }
+    Rect ActionSubmenuItemRect(int index) const;
+    std::string ActionSubmenuLabelAt(int index) const;
     void DismissActionMenu();
     bool InlineEditActive() const { return inlineEdit_.kind != InlineEditKind::None; }
     std::string InlineEditText() const { return inlineEdit_.text; }
+    std::string InlineEditError() const { return inlineEdit_.error; }
     size_t InlineEditCaret() const { return inlineEdit_.caret; }
     size_t InlineEditSelectionStart() const { return inlineEdit_.SelectionStart(); }
     size_t InlineEditSelectionEnd() const { return inlineEdit_.SelectionEnd(); }
@@ -182,6 +255,8 @@ private:
         Close,
         Row,
         Chevron,
+        OutlinerRow,
+        OutlinerChevron,
     };
 
     enum class InlineEditKind {
@@ -190,6 +265,7 @@ private:
         NewFolder,
         Rename,
         EditRoot,
+        SceneRename,
     };
 
     enum class ModalKind {
@@ -209,6 +285,7 @@ private:
         PressKind kind = PressKind::None;
         int panelId = -1;
         std::wstring rowKey;
+        int outlinerId = -1;
         bool shift = false;
         bool ctrl = false;
     };
@@ -252,45 +329,115 @@ private:
         bool rowsDirty = true;
     };
 
+    struct OutlinerRow {
+        bool collection = false;
+        int id = 0;
+        std::string name;
+        bool root = false;
+        bool expandable = false;
+        bool expanded = false;
+        int depth = 0;
+    };
+
+    struct ScenePropertyLayout {
+        Rect nameField{};
+        Rect componentsHeader{};
+        Rect transformCard{};
+        Rect transformHeader{};
+        Rect fields[static_cast<int>(ScenePropertyField::Count)]{};
+        float contentHeight = 0.0f;
+    };
+
+    struct SceneUiState {
+        SceneDocument doc;
+        bool loaded = false;
+        bool dirty = false;
+        std::set<int> expanded;
+        std::vector<OutlinerRow> rows;
+        bool rowsDirty = true;
+        std::set<int> selected;
+        int selectionAnchor = -1;
+        int activeObject = -1;
+        int activeCollection = -1;
+        int lastClickId = -1;
+        double lastClickTime = -10000.0;
+        std::string typeAheadPrefix;
+        double typeAheadTime = -10000.0;
+        float scroll = 0.0f;
+        float propertiesScroll = 0.0f;
+        bool componentsExpanded = true;
+        bool transformExpanded = true;
+        ScenePropertyLayout propertyLayout;
+    };
+
+    struct PropertyEditState : TextEditState {
+        ScenePropertyField field = ScenePropertyField::None;
+        int panelId = -1;
+        int objectId = -1;
+        float originalValue = 0.0f;
+        std::string originalText;
+        std::string error;
+        bool dirtyBefore = false;
+        float scrollX = 0.0f;
+        bool mouseSelecting = false;
+    };
+
     struct Panel {
         int id = 0;
         PanelType type = PanelType::FileExplorer;
         std::string title;
         std::filesystem::path scenePath;
         float sceneViewRatio = 0.76f; // width fraction of the 3D view inside the scene editor
+        float sceneOutlineRatio = 0.5f; // height fraction of the outliner in the right column
         double lastTitleClickTime = -10000.0;
         SceneViewState view;
         Rect rect{};
         Rect headerRect{};
         Rect closeRect{};
         ExplorerState explorer;
+        SceneUiState scene;
     };
 
     enum class ContextMenuKind {
         Explorer,
         Scene,
         SceneDrop,
+        SceneAdd,
+        Outliner,
     };
+
+    static constexpr int kMaxActionMenuItems = 16;
+    static constexpr int kMaxSubmenuItems = 4;
 
     struct ActionMenuState {
         bool open = false;
         ContextMenuKind kind = ContextMenuKind::Explorer;
         int panelId = -1;
         Rect rect{};
-        Rect items[static_cast<int>(ExplorerAction::Count)]{};
-        bool enabled[static_cast<int>(ExplorerAction::Count)]{};
+        Rect items[kMaxActionMenuItems]{};
+        bool enabled[kMaxActionMenuItems]{};
         float anchorX = 0.0f;
         float anchorY = 0.0f;
         bool dismissPressed = false;
         int pressedItem = -1;
         float anim = 0.0f;
-        float itemHover[static_cast<int>(ExplorerAction::Count)]{};
+        float itemHover[kMaxActionMenuItems]{};
+        bool submenuOpen = false;
+        Rect submenuRect{};
+        Rect submenuItems[kMaxSubmenuItems]{};
+        bool submenuEnabled[kMaxSubmenuItems]{};
+        int pressedSubmenuItem = -1;
+        float submenuAnim = 0.0f;
+        float submenuItemHover[kMaxSubmenuItems]{};
+        int contextRowId = -1;
+        int contextCollectionId = -1;
     };
 
     struct InlineEditState : TextEditState {
         InlineEditKind kind = InlineEditKind::None;
         int panelId = -1;
         std::filesystem::path targetPath; // Rename: old path. New entry: target directory.
+        int sceneTargetId = -1;            // SceneRename: object or collection id.
         std::string error;
         float scrollX = 0.0f;
         bool mouseSelecting = false;
@@ -499,6 +646,95 @@ private:
     void HandleSceneViewportInput(const UiInput& input);
     void ApplySceneViewKeys(Panel& panel, const UiInput& input);
 
+    // Scene document / title / layout
+    std::string ScenePanelTitle(const Panel& panel) const;
+    void RefreshSceneTitle(Panel& panel);
+    void ResetSceneState(Panel& panel);
+    void LoadSceneDocument(Panel& panel);
+    bool SaveScenePanel(Panel& panel);
+    void MarkSceneDirty(Panel& panel);
+    Rect SceneSideRect(const Panel& panel) const;
+    Rect SceneOutlinerRect(const Panel& panel) const;
+    Rect ScenePropertiesRect(const Panel& panel) const;
+    float ClampSceneOutlineRatio(const Panel& panel, float ratio) const;
+    Rect SceneHorizontalSplitterRect(const Panel& panel) const;
+    int SceneHorizontalSplitterAt(float x, float y) const;
+    void UpdateSceneHorizontalSplitterDrag(const UiInput& input);
+
+    // Scene outliner
+    Rect OutlinerHeaderRect(const Panel& panel) const;
+    Rect OutlinerListRect(const Panel& panel) const;
+    void RebuildOutlinerRows(Panel& panel);
+    void AppendOutlinerCollection(Panel& panel, int collectionId, int depth);
+    void AppendOutlinerObject(Panel& panel, int objectId, int depth);
+    void ClampOutlinerScroll(Panel& panel);
+    void ScrollOutliner(Panel& panel, float delta);
+    int FindOutlinerRow(const Panel& panel, int id) const;
+    int OutlinerRowAt(const Panel& panel, float x, float y) const;
+    bool OutlinerRowHasChildren(const Panel& panel, const OutlinerRow& row) const;
+    void ToggleOutlinerRow(Panel& panel, int row);
+    void NormalizeOutlinerSelection(Panel& panel);
+    void SelectSingleOutlinerRow(Panel& panel, int row);
+    void SelectOutlinerRange(Panel& panel, int anchorRow, int row);
+    void ToggleOutlinerRowSelection(Panel& panel, int row);
+    void ClearOutlinerSelection(Panel& panel);
+    void SelectAllOutlinerRows(Panel& panel);
+    void HandleOutlinerPress(Panel& panel, const UiInput& input);
+    void EnsureOutlinerRowVisible(Panel& panel, int id);
+    void ExpandOutlinerAncestors(Panel& panel, int id);
+    std::vector<int> TopLevelOutlinerIds(const Panel& panel) const;
+    int OutlinerAddTargetCollection(const Panel& panel) const;
+    int OutlinerRenameTarget(const Panel& panel) const;
+    int OutlinerInlineRowIndex(const Panel& panel) const;
+    Rect OutlinerInlineEditRect(const Panel& panel, int rowIndex) const;
+    bool StartOutlinerRename(Panel& panel, int targetId);
+    void HandleOutlinerTypeAhead(Panel& panel, const UiInput& input);
+    void HandleOutlinerArrowKey(Panel& panel, bool down, bool shift);
+
+    // Scene outliner actions, clipboard and drag / drop
+    int AddOutlinerEmptyObject(Panel& panel, int collectionId);
+    int AddOutlinerNewCollection(Panel& panel, int parentCollectionId);
+    void ExecuteOutlinerAction(Panel& panel, OutlinerAction action);
+    bool OutlinerCanEditSelection(const Panel& panel) const;
+    void CopyOrCutOutlinerSelection(Panel& panel, bool cut);
+    void PasteOutlinerClipboard(Panel& panel);
+    void DeleteOutlinerSelection(Panel& panel);
+    void StartOutlinerDrag(Panel& panel);
+    void UpdateOutlinerDropTarget();
+    bool CanDropOutlinerSelectionOn(const Panel& panel, int targetId) const;
+    void PerformOutlinerDrop(Panel& panel, int targetId);
+    void DrawOutlinerDragOverlay(DrawList& drawList);
+
+    // Scene context menus
+    void OpenOutlinerContextMenu(Panel& panel, float x, float y, int rowId,
+                                 int targetCollectionId);
+    bool TryOpenOutlinerContextMenu(float x, float y);
+    void OpenSceneAddMenu(Panel& panel, float x, float y);
+    bool TryOpenSceneAddMenu(const UiInput& input);
+    void ExecuteSceneAdd(Panel& panel, int targetCollectionId);
+    int ContextMenuSubmenuCount() const;
+    const char* ContextMenuSubmenuLabel(int index) const;
+
+    // Scene properties panel
+    void LayoutSceneProperties(Panel& panel);
+    void ClampScenePropertiesScroll(Panel& panel);
+    void ScrollSceneProperties(Panel& panel, float delta);
+    void HandleScenePropertiesPress(Panel& panel, const UiInput& input);
+    void StartScenePropertyEdit(Panel& panel, ScenePropertyField field);
+    void UpdateScenePropertyEditInput(const UiInput& input);
+    void ConfirmScenePropertyEdit(bool blur);
+    void CancelScenePropertyEdit();
+    void RefreshScenePropertyEditScroll();
+    size_t ScenePropertyEditCaretFromMouse(float mouseX) const;
+    bool ApplyScenePropertyText(Panel& panel, const std::string& text, bool reportError);
+    Rect ScenePropertyFieldRect(const Panel& panel, ScenePropertyField field) const;
+
+    void DrawSceneOutliner(DrawList& drawList, Panel& panel);
+    void DrawOutlinerRow(DrawList& drawList, const Panel& panel, int rowIndex,
+                         const Rect& listRect);
+    void DrawScenePropertiesPanel(DrawList& drawList, Panel& panel);
+    void DrawActionSubmenu(DrawList& drawList, float alpha, float slide);
+
     FontAtlas& fonts_;
     const ShortcutManager* shortcuts_ = nullptr;
     ShortcutManager fallbackShortcuts_;
@@ -561,6 +797,21 @@ private:
     bool hasAnimTime_ = false;
     std::vector<std::filesystem::path> clipboardPaths_;
     bool clipboardCut_ = false;
+
+    SceneClipboard outlinerClipboard_;
+    PropertyEditState propertyEdit_;
+    int outlinerDragPanelId_ = -1;
+    std::vector<int> outlinerDragIds_;
+    int outlinerDropTargetId_ = -1;
+    bool outlinerDropValid_ = false;
+    float outlinerDragStartX_ = 0.0f;
+    float outlinerDragStartY_ = 0.0f;
+    struct SceneSideSplitterState {
+        int panelId = -1;
+        float grabOffset = 0.0f;
+    };
+    SceneSideSplitterState activeSceneSideSplitter_;
+    int hoverSceneSideSplitterPanelId_ = -1;
 };
 
 } // namespace intro
