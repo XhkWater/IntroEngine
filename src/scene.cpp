@@ -107,6 +107,123 @@ json Vec3Json(const Vec3& value) {
     return json::array({value.x, value.y, value.z});
 }
 
+json Mat4Json(const Mat4& matrix) {
+    json values = json::array();
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            values.push_back(matrix.m[row][column]);
+        }
+    }
+    return values;
+}
+
+bool ParseMat4(const json& value, Mat4& out) {
+    if (value.is_array() && value.size() == 16) {
+        Mat4 parsed{};
+        for (size_t i = 0; i < 16; ++i) {
+            if (!value[i].is_number()) {
+                return false;
+            }
+            const float number = value[i].get<float>();
+            if (!std::isfinite(number)) {
+                return false;
+            }
+            parsed.m[i / 4][i % 4] = number;
+        }
+        out = parsed;
+        return true;
+    }
+    if (value.is_array() && value.size() == 4) {
+        Mat4 parsed{};
+        for (int row = 0; row < 4; ++row) {
+            if (!value[row].is_array() || value[row].size() != 4) {
+                return false;
+            }
+            for (int column = 0; column < 4; ++column) {
+                if (!value[row][column].is_number()) {
+                    return false;
+                }
+                const float number = value[row][column].get<float>();
+                if (!std::isfinite(number)) {
+                    return false;
+                }
+                parsed.m[row][column] = number;
+            }
+        }
+        out = parsed;
+        return true;
+    }
+    return false;
+}
+
+Vec3 Vec3Add(const Vec3& a, const Vec3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Vec3 Vec3Sub(const Vec3& a, const Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec3 Vec3Scale(const Vec3& v, float scale) { return {v.x * scale, v.y * scale, v.z * scale}; }
+float Vec3Dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Vec3 Vec3Cross(const Vec3& a, const Vec3& b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+float Vec3LengthSquared(const Vec3& v) { return Vec3Dot(v, v); }
+float Vec3Length(const Vec3& v) { return std::sqrt(Vec3LengthSquared(v)); }
+Vec3 Vec3Normalize(const Vec3& v) {
+    const float length = Vec3Length(v);
+    return length > 1.0e-12f ? Vec3Scale(v, 1.0f / length) : Vec3{};
+}
+
+// Blender's orthogonalize_m4_stable(..., axis = 0, normalize = true): the
+// parent's rotation basis with length and shear removed. Translation survives.
+Mat4 OrthonormalizeMat4Stable(const Mat4& input) {
+    Mat4 result = input;
+    // Blender's matrices are column-major, so its R[0..2] are the basis
+    // vectors (the columns of our row-major matrix).
+    Vec3 c0{input.m[0][0], input.m[1][0], input.m[2][0]};
+    Vec3 c1{input.m[0][1], input.m[1][1], input.m[2][1]};
+    Vec3 c2{input.m[0][2], input.m[1][2], input.m[2][2]};
+    const float c0LenSq = Vec3LengthSquared(c0);
+    if (c0LenSq > 0.0f) {
+        const Vec3 unit0 = Vec3Scale(c0, 1.0f / std::sqrt(c0LenSq));
+        const Vec3 projected1 = Vec3Sub(c1, Vec3Scale(unit0, Vec3Dot(c1, unit0)));
+        const Vec3 projected2 = Vec3Sub(c2, Vec3Scale(unit0, Vec3Dot(c2, unit0)));
+        c0 = unit0;
+        c1 = projected1;
+        c2 = projected2;
+    }
+    Vec3 unit1 = Vec3Normalize(c1);
+    Vec3 unit2 = Vec3Normalize(c2);
+    const float cosAngle = Vec3Dot(unit1, unit2);
+    const float absCos = std::fabs(cosAngle);
+    if (absCos > 1.0e-4f && absCos < 1.0f - 1.1920929e-7f) {
+        const float angle = std::acos(std::clamp(cosAngle, -1.0f, 1.0f));
+        const float targetAngle = angle + (kPi * 0.5f - angle) * 0.5f;
+        Vec3 adjusted = Vec3Sub(unit1, Vec3Scale(unit2, cosAngle));
+        const float adjustedLength = Vec3Length(adjusted);
+        if (adjustedLength > 1.0e-12f) {
+            adjusted = Vec3Scale(adjusted, std::sin(targetAngle) / adjustedLength);
+            adjusted = Vec3Add(adjusted, Vec3Scale(unit2, std::cos(targetAngle)));
+            unit1 = adjusted;
+            Vec3 orthogonal = Vec3Cross(Vec3Cross(unit1, unit2), unit1);
+            orthogonal = Vec3Normalize(orthogonal);
+            if (Vec3LengthSquared(orthogonal) > 0.0f) {
+                unit2 = orthogonal;
+            }
+        }
+    }
+    result.m[0][0] = c0.x;
+    result.m[1][0] = c0.y;
+    result.m[2][0] = c0.z;
+    result.m[0][1] = unit1.x;
+    result.m[1][1] = unit1.y;
+    result.m[2][1] = unit1.z;
+    result.m[0][2] = unit2.x;
+    result.m[1][2] = unit2.y;
+    result.m[2][2] = unit2.z;
+    result.m[3][0] = 0.0f;
+    result.m[3][1] = 0.0f;
+    result.m[3][2] = 0.0f;
+    result.m[3][3] = 1.0f;
+    return result;
+}
+
 std::string NumberedName(const std::string& base, int index) {
     char suffix[24]{};
     std::snprintf(suffix, sizeof(suffix), ".%03d", index);
@@ -114,6 +231,155 @@ std::string NumberedName(const std::string& base, int index) {
 }
 
 } // namespace
+
+Mat4 MultiplyMat4(const Mat4& a, const Mat4& b) {
+    Mat4 result{};
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            double sum = 0.0;
+            for (int k = 0; k < 4; ++k) {
+                sum += static_cast<double>(a.m[row][k]) * static_cast<double>(b.m[k][column]);
+            }
+            result.m[row][column] = static_cast<float>(sum);
+        }
+    }
+    return result;
+}
+
+bool InvertMat4(const Mat4& input, Mat4& out) {
+    double augmented[4][8]{};
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            augmented[row][column] = static_cast<double>(input.m[row][column]);
+        }
+        augmented[row][4 + row] = 1.0;
+    }
+    for (int column = 0; column < 4; ++column) {
+        int pivot = column;
+        double best = std::fabs(augmented[column][column]);
+        for (int row = column + 1; row < 4; ++row) {
+            const double candidate = std::fabs(augmented[row][column]);
+            if (candidate > best) {
+                best = candidate;
+                pivot = row;
+            }
+        }
+        if (best < 1.0e-12) {
+            return false;
+        }
+        if (pivot != column) {
+            for (int j = 0; j < 8; ++j) {
+                std::swap(augmented[column][j], augmented[pivot][j]);
+            }
+        }
+        const double inversePivot = 1.0 / augmented[column][column];
+        for (int j = 0; j < 8; ++j) {
+            augmented[column][j] *= inversePivot;
+        }
+        for (int row = 0; row < 4; ++row) {
+            if (row == column) {
+                continue;
+            }
+            const double factor = augmented[row][column];
+            if (factor == 0.0) {
+                continue;
+            }
+            for (int j = 0; j < 8; ++j) {
+                augmented[row][j] -= factor * augmented[column][j];
+            }
+        }
+    }
+    Mat4 inverse{};
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            const float value = static_cast<float>(augmented[row][4 + column]);
+            if (!std::isfinite(value)) {
+                return false;
+            }
+            inverse.m[row][column] = value;
+        }
+    }
+    out = inverse;
+    return true;
+}
+
+Mat4 SceneLocalMatrix(const SceneTransform& transform) {
+    const float x = transform.rotation.x * kPi / 180.0f;
+    const float y = transform.rotation.y * kPi / 180.0f;
+    const float z = transform.rotation.z * kPi / 180.0f;
+    const float cx = std::cos(x);
+    const float sx = std::sin(x);
+    const float cy = std::cos(y);
+    const float sy = std::sin(y);
+    const float cz = std::cos(z);
+    const float sz = std::sin(z);
+    Mat4 matrix{};
+    // Blender XYZ Euler: R = Rz * Ry * Rx, then scale, then translate.
+    matrix.m[0][0] = cz * cy * transform.scale.x;
+    matrix.m[0][1] = (cz * sy * sx - sz * cx) * transform.scale.y;
+    matrix.m[0][2] = (cz * sy * cx + sz * sx) * transform.scale.z;
+    matrix.m[0][3] = transform.position.x;
+    matrix.m[1][0] = sz * cy * transform.scale.x;
+    matrix.m[1][1] = (sz * sy * sx + cz * cx) * transform.scale.y;
+    matrix.m[1][2] = (sz * sy * cx - cz * sx) * transform.scale.z;
+    matrix.m[1][3] = transform.position.y;
+    matrix.m[2][0] = -sy * transform.scale.x;
+    matrix.m[2][1] = cy * sx * transform.scale.y;
+    matrix.m[2][2] = cy * cx * transform.scale.z;
+    matrix.m[2][3] = transform.position.z;
+    matrix.m[3][3] = 1.0f;
+    return matrix;
+}
+
+SceneTransform DecomposeSceneMatrix(const Mat4& matrix) {
+    SceneTransform transform;
+    transform.position = {matrix.m[0][3], matrix.m[1][3], matrix.m[2][3]};
+    Vec3 c0{matrix.m[0][0], matrix.m[1][0], matrix.m[2][0]};
+    Vec3 c1{matrix.m[0][1], matrix.m[1][1], matrix.m[2][1]};
+    Vec3 c2{matrix.m[0][2], matrix.m[1][2], matrix.m[2][2]};
+    float scaleX = Vec3Length(c0);
+    float scaleY = Vec3Length(c1);
+    float scaleZ = Vec3Length(c2);
+    const float determinant = Vec3Dot(c0, Vec3Cross(c1, c2));
+    if (determinant < 0.0f) {
+        scaleX = -scaleX;
+        c0 = Vec3Scale(c0, -1.0f);
+    }
+    transform.scale = {scaleX, scaleY, scaleZ};
+    // Normalized columns of the rotation matrix: column0 = (R00,R10,R20),
+    // column1 = (R01,R11,R21), column2 = (R02,R12,R22).
+    const Vec3 col0 = Vec3Normalize(c0);
+    const Vec3 col1 = Vec3Normalize(c1);
+    const Vec3 col2 = Vec3Normalize(c2);
+    const float sinY = std::clamp(-col0.z, -1.0f, 1.0f);
+    float ex = 0.0f;
+    float ey = 0.0f;
+    float ez = 0.0f;
+    if (std::fabs(sinY) < 0.999999f) {
+        ey = std::asin(sinY);
+        ex = std::atan2(col1.z, col2.z);
+        ez = std::atan2(col0.y, col0.x);
+    } else {
+        ey = std::copysign(kPi * 0.5f, sinY);
+        ex = std::atan2(-col2.y, col1.y);
+        ez = 0.0f;
+    }
+    const float toDegrees = 180.0f / kPi;
+    transform.rotation = {ex * toDegrees, ey * toDegrees, ez * toDegrees};
+    return transform;
+}
+
+bool Mat4IsIdentity(const Mat4& matrix, float epsilon) {
+    const Mat4 identity = IdentityMat4();
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            if (std::fabs(matrix.m[row][column] - identity.m[row][column]) > epsilon) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
 
 SceneDocument::SceneDocument() { Reset(); }
 
@@ -384,6 +650,7 @@ bool SceneDocument::MoveObjectToCollection(int objectId, int collectionId) {
         return false;
     }
     object->parentObjectId = -1;
+    object->parentInverse = IdentityMat4();
     for (int id : ObjectSubtreeIds(objectId)) {
         if (SceneObject* member = FindObject(id)) {
             member->collectionId = collectionId;
@@ -402,13 +669,93 @@ bool SceneDocument::MoveObjectToObject(int objectId, int newParentObjectId) {
         object->collectionId == parent->collectionId) {
         return false;
     }
-    object->parentObjectId = newParentObjectId;
+    return SetObjectParent(objectId, newParentObjectId, SceneParentMode::Object);
+}
+
+bool SceneDocument::SetObjectParent(int objectId, int parentObjectId, SceneParentMode mode) {
+    if (!IsObject(objectId) || !IsObject(parentObjectId) || objectId == parentObjectId) {
+        return false;
+    }
+    if (IsAncestorObject(objectId, parentObjectId)) {
+        return false;
+    }
+    SceneObject* object = FindObject(objectId);
+    SceneObject* parent = FindObject(parentObjectId);
+    if (!object || !parent) {
+        return false;
+    }
+
+    const Mat4 childWorldBefore = WorldMatrix(objectId);
+    const Mat4 parentWorld = WorldMatrix(parentObjectId);
+    Mat4 parentWorldInverse = IdentityMat4();
+    if (!InvertMat4(parentWorld, parentWorldInverse)) {
+        parentWorldInverse = IdentityMat4();
+    }
+
+    switch (mode) {
+    case SceneParentMode::Object:
+        // Plain Blender "Object": keep the child's local values and cancel
+        // the new parent's world transform with the parent-inverse matrix.
+        object->parentInverse = parentWorldInverse;
+        break;
+    case SceneParentMode::KeepTransform: {
+        // Bake the current world transform into the local TRS, then cancel
+        // the parent's transform with the parent-inverse matrix.
+        object->transform = DecomposeSceneMatrix(childWorldBefore);
+        object->parentInverse = parentWorldInverse;
+        break;
+    }
+    case SceneParentMode::WithoutInverse:
+        // No parent-inverse correction; the local location snaps to the
+        // parent's origin while rotation and scale stay local values.
+        object->transform.position = {0.0f, 0.0f, 0.0f};
+        object->parentInverse = IdentityMat4();
+        break;
+    case SceneParentMode::KeepTransformWithoutInverse: {
+        // Port of BKE_object_apply_parent_inverse: keep the child's world
+        // transform while storing an inverse that only removes the parent's
+        // scale/shear, so the visible parent-inverse stays as neutral as
+        // possible and local TRS is expressed in the parent's axes.
+        const Mat4 parentOrthonormal = OrthonormalizeMat4Stable(parentWorld);
+        Mat4 parentInverseCorrection = MultiplyMat4(parentWorldInverse, parentOrthonormal);
+        Mat4 inverseCorrection = IdentityMat4();
+        if (!InvertMat4(parentInverseCorrection, inverseCorrection)) {
+            inverseCorrection = IdentityMat4();
+        }
+        const Mat4 localMatrix = MultiplyMat4(
+            MultiplyMat4(inverseCorrection, parentWorldInverse), childWorldBefore);
+        object->transform = DecomposeSceneMatrix(localMatrix);
+        object->parentInverse = parentInverseCorrection;
+        break;
+    }
+    }
+
+    object->parentObjectId = parentObjectId;
+    const int parentCollection = parent->collectionId;
     for (int id : ObjectSubtreeIds(objectId)) {
         if (SceneObject* member = FindObject(id)) {
-            member->collectionId = parent->collectionId;
+            member->collectionId = parentCollection;
         }
     }
     return true;
+}
+
+Mat4 SceneDocument::LocalMatrix(int objectId) const {
+    const SceneObject* object = FindObject(objectId);
+    return object ? SceneLocalMatrix(object->transform) : IdentityMat4();
+}
+
+Mat4 SceneDocument::WorldMatrix(int objectId) const {
+    const SceneObject* object = FindObject(objectId);
+    if (!object) {
+        return IdentityMat4();
+    }
+    const Mat4 local = SceneLocalMatrix(object->transform);
+    if (object->parentObjectId < 0 || !IsObject(object->parentObjectId)) {
+        return local;
+    }
+    const Mat4 parentWorld = WorldMatrix(object->parentObjectId);
+    return MultiplyMat4(MultiplyMat4(parentWorld, object->parentInverse), local);
 }
 
 bool SceneDocument::ClearObjectParent(int objectId) {
@@ -417,6 +764,7 @@ bool SceneDocument::ClearObjectParent(int objectId) {
         return false;
     }
     object->parentObjectId = -1;
+    object->parentInverse = IdentityMat4();
     return true;
 }
 
@@ -642,6 +990,9 @@ std::vector<int> SceneDocument::PasteClipboard(SceneClipboard& clip, int targetC
         created.name = UniqueObjectName(found->second->name);
         created.parentObjectId = newParent;
         created.collectionId = newCollection;
+        if (newParent < 0) {
+            created.parentInverse = IdentityMat4();
+        }
         const int newId = created.id;
         objects_.push_back(created);
         newObjectIds[oldId] = newId;
@@ -814,6 +1165,11 @@ std::string SceneDocument::ToJson() const {
         } else {
             item["parent"] = nullptr;
         }
+        // Only stored when a parenting mode produced an inverse correction.
+        // Older scenes without the field load it as the identity matrix.
+        if (!Mat4IsIdentity(object.parentInverse)) {
+            item["parentInverse"] = Mat4Json(object.parentInverse);
+        }
         // An Empty owns exactly one component. The name is an object property,
         // not a component.
         item["components"] = json::array({"Transform"});
@@ -978,6 +1334,12 @@ bool SceneDocument::LoadFromJson(const std::string& text) {
                     ParseVec3(transform, "rotation", SceneTransform{}.rotation);
                 object.transform.scale = ParseVec3(transform, "scale", SceneTransform{}.scale);
             }
+            if (item.contains("parentInverse")) {
+                Mat4 inverse;
+                if (ParseMat4(item["parentInverse"], inverse)) {
+                    object.parentInverse = inverse;
+                }
+            }
             objects_.push_back(std::move(object));
             usedIds.insert(id);
             maxId = std::max(maxId, id);
@@ -988,6 +1350,7 @@ bool SceneDocument::LoadFromJson(const std::string& text) {
     for (SceneObject& object : objects_) {
         if (object.parentObjectId == object.id || !FindObject(object.parentObjectId)) {
             object.parentObjectId = -1;
+            object.parentInverse = IdentityMat4();
             continue;
         }
         if (object.parentObjectId == -1) {
@@ -1009,6 +1372,7 @@ bool SceneDocument::LoadFromJson(const std::string& text) {
         }
         if (cycle) {
             object.parentObjectId = -1;
+            object.parentInverse = IdentityMat4();
         }
     }
     // A child object always shares its parent's collection.

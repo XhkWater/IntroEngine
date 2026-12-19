@@ -1549,6 +1549,10 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   manager.Display(ShortcutAction::SceneZoomIn) == "Num+" &&
                   manager.Display(ShortcutAction::SceneResetView) == "Num.",
               "scene editor shortcuts have default bindings");
+        check(manager.Display(ShortcutAction::OutlinerAddObject) == "Ctrl+Shift+N" &&
+                  manager.Display(ShortcutAction::OutlinerNewCollection) == "Ctrl+Alt+M" &&
+                  manager.Display(ShortcutAction::OutlinerSetChildObject) == "Ctrl+P",
+              "outliner shortcuts open the object chooser and parenting menu");
         check(ShortcutActionCategory(ShortcutAction::Add) == ShortcutCategory::Editor &&
                   ShortcutActionCategory(ShortcutAction::ExplorerCopy) ==
                       ShortcutCategory::Explorer &&
@@ -3903,12 +3907,23 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(clickRow("集合") && ws.ActiveObjectId(panel) < 0 &&
                       ws.OutlinerActiveCollectionId(panel) == firstCollection,
                   "clicking a collection selects it as the active collection");
-            sendKeys({GLFW_KEY_N}, true, false, true);
+            // Ctrl+Shift+N opens the object chooser; it must not create an
+            // empty object until the 空物体 entry is chosen.
+            sendKeys({GLFW_KEY_N}, true, true, false);
+            const bool addMenuOpened = ws.ActionMenuOpen();
+            const Rect addMenuItem = ws.ActionMenuItemRect(0);
+            const bool addMenuOnlyEmpty =
+                addMenuOpened && ws.ActionMenuLabelAt(0) == "空物体" &&
+                ws.ActionMenuLabelAt(1).empty() && addMenuItem.w > 0.0f;
+            check(addMenuOpened && addMenuOnlyEmpty && ws.SceneObjectCount(panel) == 1 &&
+                      ws.ActiveObjectId(panel) < 0,
+                  "Ctrl+Shift+N opens an object chooser containing only 空物体 instead of creating one");
+            clickAt(addMenuItem.center().x, addMenuItem.center().y);
             const int emptyA = ws.ActiveObjectId(panel);
             check(emptyA >= 0 && ws.SceneObjectName(panel, emptyA) == "空物体" &&
                       ws.SceneObjectCollection(panel, emptyA) == firstCollection &&
                       ws.SceneObjectCount(panel) == 2 && ws.SceneObjectParent(panel, emptyA) == -1,
-                  "Ctrl+Alt+N inside a collection adds a new empty object into that collection");
+                  "choosing 空物体 from the Ctrl+Shift+N menu adds it into the active collection");
 
             hoverAt(viewportX, viewportY);
             sendKeys({GLFW_KEY_A}, false, true, false);
@@ -3930,18 +3945,20 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(rightClickRow("空物体.001") && ws.ActionMenuOpen() &&
                       ws.ActionMenuLabelAt(0) == "添加物体" &&
                       ws.ActionMenuLabelAt(1) == "新建集合" &&
-                      ws.ActionMenuLabelAt(2) == "复制" && ws.ActionMenuLabelAt(3) == "剪切" &&
-                      ws.ActionMenuLabelAt(4) == "粘贴" &&
-                      ws.ActionMenuLabelAt(5) == "重命名" &&
-                      ws.ActionMenuLabelAt(6) == "删除" &&
-                      ws.ActionMenuShortcutAt(0) == "Ctrl+Alt+N" &&
+                      ws.ActionMenuLabelAt(2) == "设置子物体" &&
+                      ws.ActionMenuLabelAt(3) == "复制" && ws.ActionMenuLabelAt(4) == "剪切" &&
+                      ws.ActionMenuLabelAt(5) == "粘贴" &&
+                      ws.ActionMenuLabelAt(6) == "重命名" &&
+                      ws.ActionMenuLabelAt(7) == "删除" &&
+                      ws.ActionMenuShortcutAt(0) == "Ctrl+Shift+N" &&
                       ws.ActionMenuShortcutAt(1) == "Ctrl+Alt+M" &&
-                      ws.ActionMenuShortcutAt(2) == "Ctrl+C" &&
-                      ws.ActionMenuShortcutAt(5) == "F2" &&
-                      ws.ActionMenuShortcutAt(6) == "Delete" &&
+                      ws.ActionMenuShortcutAt(2) == "Ctrl+P" &&
+                      ws.ActionMenuShortcutAt(3) == "Ctrl+C" &&
+                      ws.ActionMenuShortcutAt(6) == "F2" &&
+                      ws.ActionMenuShortcutAt(7) == "Delete" &&
                       ws.ActionMenuItemEnabled(0) && ws.ActionMenuItemEnabled(1) &&
-                      ws.ActionMenuItemEnabled(2) && !ws.ActionMenuItemEnabled(4),
-                  "the outliner context menu offers 添加物体 / 新建集合 with shortcuts and disabled empty paste");
+                      ws.ActionMenuItemEnabled(3) && !ws.ActionMenuItemEnabled(5),
+                  "the outliner context menu offers 添加物体 / 新建集合 / 设置子物体 with shortcuts and disabled empty paste");
             sendKeys({GLFW_KEY_ESCAPE});
             check(!ws.ActionMenuOpen(), "Escape dismisses the outliner context menu");
 
@@ -3952,11 +3969,19 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                     static_cast<int>(OutlinerAction::AddObject));
                 clickAt(item.center().x, item.center().y);
             }
+            const int objectCountBeforeAddChoice = ws.SceneObjectCount(panel);
+            const Rect addSubItem = ws.ActionSubmenuItemRect(0);
+            check(ws.ActionMenuOpen() && ws.ActionSubmenuOpen() &&
+                      ws.ActionSubmenuLabelAt(0) == "空物体" &&
+                      addSubItem.w > 0.0f &&
+                      ws.SceneObjectCount(panel) == objectCountBeforeAddChoice,
+                  "right-click 添加物体 opens the object chooser without creating anything yet");
+            clickAt(addSubItem.center().x, addSubItem.center().y);
             const int emptyC = ws.ActiveObjectId(panel);
             check(emptyC >= 0 && ws.SceneObjectName(panel, emptyC) == "空物体.002" &&
                       ws.SceneObjectCollection(panel, emptyC) == nestedCollection &&
                       ws.SceneObjectCount(panel) == 4,
-                  "right-click -> 添加物体 adds an empty object into the clicked collection");
+                  "choosing 空物体 from the right-click submenu adds it into the clicked collection");
 
             check(clickRow("集合.001"), "nested collection row can be selected");
             sendKeys({GLFW_KEY_F2});
@@ -4086,11 +4111,34 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             };
 
             // Parent 主角 under 空物体 (in 环境): child shares the parent's collection.
-            check(dragRowOnto("主角", "空物体") &&
+            const int heroCollectionBefore = ws.SceneObjectCollection(panel, heroId);
+            const bool parentDragMenu =
+                dragRowOnto("主角", "空物体") && ws.ActionMenuOpen() &&
+                ws.ActionMenuLabelAt(0) == "物体" &&
+                ws.ActionMenuLabelAt(1) == "物体（保持变换）" &&
+                ws.ActionMenuLabelAt(2) == "物体（无反向）" &&
+                ws.ActionMenuLabelAt(3) == "物体（保持变换无反向）" &&
+                ws.ActionMenuLabelAt(4).empty() &&
+                ws.SceneObjectParent(panel, heroId) == -1 &&
+                ws.SceneObjectCollection(panel, heroId) == heroCollectionBefore;
+            check(parentDragMenu,
+                  "dropping an object onto another opens the four Blender parenting modes without binding yet");
+            sendKeys({GLFW_KEY_ESCAPE});
+            check(!ws.ActionMenuOpen() && ws.SceneObjectParent(panel, heroId) == -1 &&
+                      ws.SceneObjectCollection(panel, heroId) == heroCollectionBefore,
+                  "dismissing the parenting menu leaves the child unbound");
+            check(dragRowOnto("主角", "空物体") && ws.ActionMenuOpen() &&
+                      ws.ActionMenuLabelAt(3) == "物体（保持变换无反向）",
+                  "dragging again reopens the parenting menu");
+            {
+                const Rect item = ws.ActionMenuItemRect(0);
+                clickAt(item.center().x, item.center().y);
+            }
+            check(!ws.ActionMenuOpen() &&
                       ws.SceneObjectParent(panel, heroId) == emptyA &&
                       ws.SceneObjectCollection(panel, heroId) == firstCollection &&
                       ws.SceneObjectParent(panel, emptyA) == -1,
-                  "dragging an object onto another object parents it like Blender");
+                  "choosing 物体 from the parenting menu binds the child under the target object");
             {
                 const int parentRow = findRow("空物体");
                 const int childRow = findRow("主角");
@@ -4293,6 +4341,487 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                           std::fabs(loadedModel.FindObject(4)->transform.position.y - 2.0f) <
                               0.0001f,
                       "loading a hand-edited scene repairs invalid parents and collections");
+            }
+        }
+
+        {
+            // ---------------------------------------------------------------
+            // Blender-style Set Child Object modes, unsaved-exit prompt and
+            // panel-close prompt.
+            // ---------------------------------------------------------------
+            auto matrixNear = [](const Mat4& a, const Mat4& b, float epsilon) {
+                for (int row = 0; row < 4; ++row) {
+                    for (int column = 0; column < 4; ++column) {
+                        if (std::fabs(a.m[row][column] - b.m[row][column]) > epsilon) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            };
+            auto vecNear = [](const Vec3& a, const Vec3& b, float epsilon) {
+                return std::fabs(a.x - b.x) <= epsilon && std::fabs(a.y - b.y) <= epsilon &&
+                       std::fabs(a.z - b.z) <= epsilon;
+            };
+            auto setTransform = [](SceneObject* object, const Vec3& position,
+                                   const Vec3& rotation, const Vec3& scale) {
+                if (!object) {
+                    return false;
+                }
+                object->transform.position = position;
+                object->transform.rotation = rotation;
+                object->transform.scale = scale;
+                return true;
+            };
+            const Vec3 parentPosition{10.0f, 2.0f, -4.0f};
+            const Vec3 parentRotation{20.0f, -35.0f, 40.0f};
+            const Vec3 parentScale{2.0f, 3.0f, 0.5f};
+            const Vec3 childPosition{1.25f, -2.0f, 0.75f};
+            const Vec3 childRotation{15.0f, 25.0f, -10.0f};
+            const Vec3 childScale{1.25f, 0.75f, 2.0f};
+            auto buildParentingModel = [&](SceneDocument& model, int& newParent,
+                                           int& child) {
+                const int collection = model.AddCollection(model.RootCollection());
+                const int oldParent = model.AddEmptyObject(collection);
+                newParent = model.AddEmptyObject(collection);
+                child = model.AddEmptyObject(model.RootCollection());
+                bool ok = setTransform(model.FindObject(oldParent), {5.0f, 0.0f, 0.0f},
+                                       {0.0f, 0.0f, 60.0f}, {2.0f, 2.0f, 2.0f});
+                ok = setTransform(model.FindObject(newParent), parentPosition,
+                                  parentRotation, parentScale) &&
+                     ok;
+                ok = setTransform(model.FindObject(child), childPosition, childRotation,
+                                  childScale) &&
+                     ok;
+                // Give the child a non-trivial world transform while it is
+                // already parented to another object, so reparenting modes
+                // that keep the world transform are distinguishable.
+                ok = model.SetObjectParent(child, oldParent, SceneParentMode::WithoutInverse) &&
+                     ok;
+                ok = setTransform(model.FindObject(child), childPosition, childRotation,
+                                  childScale) &&
+                     ok;
+                return ok;
+            };
+
+            {
+                SceneDocument model;
+                int parent = -1;
+                int child = -1;
+                const bool built = buildParentingModel(model, parent, child);
+                const Mat4 childLocalBefore = model.LocalMatrix(child);
+                const Mat4 parentWorld = model.WorldMatrix(parent);
+                Mat4 expectedInverse;
+                const bool inverted = InvertMat4(parentWorld, expectedInverse);
+                const bool ok =
+                    built && model.SetObjectParent(child, parent, SceneParentMode::Object);
+                const SceneObject* childObject = model.FindObject(child);
+                const SceneObject* parentObject = model.FindObject(parent);
+                check(ok && inverted && childObject && parentObject &&
+                          childObject->parentObjectId == parent &&
+                          childObject->collectionId == parentObject->collectionId &&
+                          matrixNear(model.WorldMatrix(child), childLocalBefore, 0.002f) &&
+                          vecNear(childObject->transform.position, childPosition, 0.0001f) &&
+                          vecNear(childObject->transform.rotation, childRotation, 0.0001f) &&
+                          vecNear(childObject->transform.scale, childScale, 0.0001f) &&
+                          matrixNear(childObject->parentInverse, expectedInverse, 0.002f) &&
+                          !Mat4IsIdentity(childObject->parentInverse),
+                      "物体 mode keeps local TRS and cancels the new parent with parent inverse");
+            }
+            {
+                SceneDocument model;
+                int parent = -1;
+                int child = -1;
+                const bool built = buildParentingModel(model, parent, child);
+                const Mat4 worldBefore = model.WorldMatrix(child);
+                const Mat4 localBefore = model.LocalMatrix(child);
+                const Mat4 parentWorld = model.WorldMatrix(parent);
+                Mat4 expectedInverse;
+                const bool inverted = InvertMat4(parentWorld, expectedInverse);
+                const bool ok =
+                    built && model.SetObjectParent(child, parent, SceneParentMode::KeepTransform);
+                const SceneObject* childObject = model.FindObject(child);
+                check(ok && inverted && childObject &&
+                          matrixNear(model.WorldMatrix(child), worldBefore, 0.003f) &&
+                          matrixNear(model.LocalMatrix(child),
+                                     SceneLocalMatrix(DecomposeSceneMatrix(worldBefore)),
+                                     0.003f) &&
+                          !matrixNear(model.LocalMatrix(child), localBefore, 0.01f) &&
+                          matrixNear(childObject->parentInverse, expectedInverse, 0.002f),
+                      "物体（保持变换） bakes the old world transform into local TRS and keeps it after reparenting");
+            }
+            {
+                SceneDocument model;
+                int parent = -1;
+                int child = -1;
+                const bool built = buildParentingModel(model, parent, child);
+                const Mat4 localBefore = model.LocalMatrix(child);
+                const bool ok = built && model.SetObjectParent(
+                                              child, parent, SceneParentMode::WithoutInverse);
+                SceneObject* childObject = model.FindObject(child);
+                check(ok && childObject &&
+                          Mat4IsIdentity(childObject->parentInverse) &&
+                          vecNear(childObject->transform.position, {0.0f, 0.0f, 0.0f}, 0.0001f) &&
+                          vecNear(childObject->transform.rotation, childRotation, 0.0001f) &&
+                          vecNear(childObject->transform.scale, childScale, 0.0001f) &&
+                          matrixNear(model.WorldMatrix(child),
+                                     MultiplyMat4(model.WorldMatrix(parent),
+                                                  model.LocalMatrix(child)),
+                                     0.002f) &&
+                          !matrixNear(model.WorldMatrix(child), localBefore, 0.01f),
+                      "物体（无反向） clears parent inverse and snaps local position to the parent origin");
+            }
+            {
+                SceneDocument model;
+                int parent = -1;
+                int child = -1;
+                const bool built = buildParentingModel(model, parent, child);
+                const Mat4 worldBefore = model.WorldMatrix(child);
+                const Mat4 localBefore = model.LocalMatrix(child);
+                const bool ok = built && model.SetObjectParent(
+                                              child, parent,
+                                              SceneParentMode::KeepTransformWithoutInverse);
+                const SceneObject* childObject = model.FindObject(child);
+                check(ok && childObject &&
+                          matrixNear(model.WorldMatrix(child), worldBefore, 0.003f) &&
+                          !matrixNear(model.LocalMatrix(child), localBefore, 0.01f) &&
+                          !Mat4IsIdentity(childObject->parentInverse),
+                      "物体（保持变换无反向） keeps the world transform while storing local TRS in the parent axes");
+                check(childObject && childObject->parentObjectId == parent &&
+                          model.FindObject(parent) &&
+                          childObject->collectionId ==
+                              model.FindObject(parent)->collectionId,
+                      "choosing a parenting mode moves the child subtree into the parent's collection");
+                const std::string serialized = model.ToJson();
+                SceneDocument reloaded;
+                const bool parsed = reloaded.LoadFromJson(serialized);
+                const SceneObject* reloadedChild = reloaded.FindObject(child);
+                check(parsed && reloadedChild &&
+                          serialized.find("parentInverse") != std::string::npos &&
+                          matrixNear(reloadedChild->parentInverse, childObject->parentInverse,
+                                     0.0001f) &&
+                          matrixNear(reloaded.WorldMatrix(child), model.WorldMatrix(child),
+                                     0.003f),
+                      "parent inverse is serialized and restores the parented world transform");
+                const std::string legacyJson =
+                    "{\"version\":1,\"rootCollection\":1,"
+                    "\"collections\":[{\"id\":1,\"name\":\"根\",\"parent\":null}],"
+                    "\"objects\":[{\"id\":2,\"name\":\"A\",\"collection\":1,"
+                    "\"parent\":null,\"transform\":{\"position\":[1,2,3],"
+                    "\"rotation\":[0,0,0],\"scale\":[1,1,1]}}]}";
+                SceneDocument legacy;
+                check(legacy.LoadFromJson(legacyJson) && legacy.FindObject(2) &&
+                          Mat4IsIdentity(legacy.FindObject(2)->parentInverse),
+                      "older .iscene files load with an identity parent inverse");
+            }
+
+            // The four-mode dropdown through the outliner context menu and Ctrl+P.
+            const std::filesystem::path parentingScene = sceneProject / L"parenting.iscene";
+            {
+                std::ofstream out(parentingScene, std::ios::binary | std::ios::trunc);
+                out << "{}\n";
+            }
+            {
+                EditorWorkspace ws(fonts, sceneProject);
+                ws.SetViewport(1280.0f, 800.0f, 1.0f);
+                ws.SetTheme(MakeTheme(true));
+                const int scenePanel = ws.OpenSceneEditor(parentingScene);
+                double now = 300.0;
+                auto advance = [&]() {
+                    now += 0.05;
+                    return now;
+                };
+                auto clickAt = [&](float x, float y, bool ctrl = false) {
+                    UiInput down;
+                    down.time = advance();
+                    down.mouseX = x;
+                    down.mouseY = y;
+                    down.mouseDown = true;
+                    down.mousePressed = true;
+                    down.ctrl = ctrl;
+                    (void)ws.Update(down);
+                    UiInput up = down;
+                    up.time = advance();
+                    up.mouseDown = false;
+                    up.mousePressed = false;
+                    up.mouseReleased = true;
+                    (void)ws.Update(up);
+                };
+                auto rightClickAt = [&](float x, float y) {
+                    UiInput down;
+                    down.time = advance();
+                    down.mouseX = x;
+                    down.mouseY = y;
+                    down.mousePressedRight = true;
+                    (void)ws.Update(down);
+                    UiInput up = down;
+                    up.time = advance();
+                    up.mousePressedRight = false;
+                    up.mouseReleasedRight = true;
+                    (void)ws.Update(up);
+                };
+                auto sendKeys = [&](std::vector<int> keys, bool ctrl = false,
+                                    bool shift = false, bool alt = false) {
+                    UiInput in;
+                    in.time = advance();
+                    in.mouseX = 640.0f;
+                    in.mouseY = 400.0f;
+                    in.ctrl = ctrl;
+                    in.shift = shift;
+                    in.alt = alt;
+                    in.keys = std::move(keys);
+                    (void)ws.Update(in);
+                };
+                auto findRow = [&](const std::string& name) {
+                    for (int i = 0; i < ws.OutlinerRowCount(scenePanel); ++i) {
+                        if (ws.OutlinerRowName(scenePanel, i) == name) {
+                            return i;
+                        }
+                    }
+                    return -1;
+                };
+                auto clickRow = [&](const std::string& name, bool ctrl = false) {
+                    const int row = findRow(name);
+                    if (row < 0) {
+                        return false;
+                    }
+                    const Rect rr = ws.OutlinerRowRect(scenePanel, row);
+                    clickAt(rr.x + rr.w * 0.45f, rr.center().y, ctrl);
+                    return true;
+                };
+                auto openSetChildFlyout = [&]() {
+                    const int row = findRow("空物体.001");
+                    if (row < 0) {
+                        return false;
+                    }
+                    const Rect rr = ws.OutlinerRowRect(scenePanel, row);
+                    rightClickAt(rr.x + rr.w * 0.45f, rr.center().y);
+                    if (!ws.ActionMenuOpen() ||
+                        !ws.ActionMenuItemEnabled(
+                            static_cast<int>(OutlinerAction::SetChildObject))) {
+                        return false;
+                    }
+                    const Rect item =
+                        ws.ActionMenuItemRect(static_cast<int>(OutlinerAction::SetChildObject));
+                    clickAt(item.center().x, item.center().y);
+                    return ws.ActionMenuOpen() && ws.ActionSubmenuOpen();
+                };
+
+                UiInput warm;
+                warm.time = advance();
+                warm.mouseX = 640.0f;
+                warm.mouseY = 400.0f;
+                (void)ws.Update(warm);
+                sendKeys({GLFW_KEY_N}, true, true, false);
+                Rect addItem = ws.ActionMenuItemRect(0);
+                clickAt(addItem.center().x, addItem.center().y);
+                const int childId = ws.ActiveObjectId(scenePanel);
+                sendKeys({GLFW_KEY_N}, true, true, false);
+                addItem = ws.ActionMenuItemRect(0);
+                clickAt(addItem.center().x, addItem.center().y);
+                const int parentId = ws.ActiveObjectId(scenePanel);
+                check(childId >= 0 && parentId >= 0 && childId != parentId &&
+                          ws.SceneObjectName(scenePanel, childId) == "空物体" &&
+                          ws.SceneObjectName(scenePanel, parentId) == "空物体.001",
+                      "two empty objects are created for the parenting menu test");
+
+                check(clickRow("空物体") && ws.ActiveObjectId(scenePanel) == childId,
+                      "the future child is clicked first");
+                check(clickRow("空物体.001", true) &&
+                          ws.ActiveObjectId(scenePanel) == parentId &&
+                          ws.OutlinerSelectedCount(scenePanel) == 2,
+                      "Ctrl+click makes the future parent active while keeping both selected");
+                ws.DismissActionMenu();
+                check(openSetChildFlyout() &&
+                          ws.ActionSubmenuLabelAt(0) == "物体" &&
+                          ws.ActionSubmenuLabelAt(1) == "物体（保持变换）" &&
+                          ws.ActionSubmenuLabelAt(2) == "物体（无反向）" &&
+                          ws.ActionSubmenuLabelAt(3) == "物体（保持变换无反向）" &&
+                          ws.ActionSubmenuLabelAt(4).empty() &&
+                          ws.SceneObjectParent(scenePanel, childId) == -1,
+                      "设置子物体 opens a dropdown with the four Blender modes and does not bind yet");
+                sendKeys({GLFW_KEY_ESCAPE});
+                check(!ws.ActionMenuOpen() &&
+                          ws.SceneObjectParent(scenePanel, childId) == -1,
+                      "Esc closes the four-mode dropdown without parenting the child");
+                check(clickRow("空物体") && clickRow("空物体.001", true) &&
+                          openSetChildFlyout(),
+                      "the parenting dropdown can be reopened from the outliner menu");
+                Rect modeItem = ws.ActionSubmenuItemRect(1);
+                clickAt(modeItem.center().x, modeItem.center().y);
+                check(!ws.ActionMenuOpen() &&
+                          ws.SceneObjectParent(scenePanel, childId) == parentId &&
+                          ws.SceneObjectCollection(scenePanel, childId) ==
+                              ws.SceneObjectCollection(scenePanel, parentId) &&
+                          ws.SceneDirty(scenePanel),
+                      "choosing 物体（保持变换） in the dropdown binds the child to the active parent");
+
+                check(clickRow("空物体") && clickRow("空物体.001", true),
+                      "child and future parent can be selected again for Ctrl+P");
+                sendKeys({GLFW_KEY_P}, true, false, false);
+                check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "物体" &&
+                          ws.ActionMenuLabelAt(1) == "物体（保持变换）" &&
+                          ws.ActionMenuLabelAt(2) == "物体（无反向）" &&
+                          ws.ActionMenuLabelAt(3) == "物体（保持变换无反向）",
+                      "Ctrl+P opens the same four-option parenting dropdown");
+                sendKeys({GLFW_KEY_ESCAPE});
+                check(!ws.ActionMenuOpen(), "Esc dismisses the Ctrl+P parenting dropdown");
+            }
+
+            // Unsaved-changes confirmation for editor exit and panel close.
+            auto sendWorkspaceKeys = [](EditorWorkspace& ws, double& now,
+                                        std::vector<int> keys, bool ctrl = false,
+                                        bool shift = false, bool alt = false) {
+                UiInput in;
+                now += 0.05;
+                in.time = now;
+                in.mouseX = 640.0f;
+                in.mouseY = 400.0f;
+                in.ctrl = ctrl;
+                in.shift = shift;
+                in.alt = alt;
+                in.keys = std::move(keys);
+                (void)ws.Update(in);
+            };
+            auto sendWorkspaceClick = [](EditorWorkspace& ws, double& now, float x, float y) {
+                UiInput down;
+                now += 0.05;
+                down.time = now;
+                down.mouseX = x;
+                down.mouseY = y;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                (void)ws.Update(down);
+                UiInput up = down;
+                now += 0.05;
+                up.time = now;
+                up.mouseDown = false;
+                up.mousePressed = false;
+                up.mouseReleased = true;
+                (void)ws.Update(up);
+            };
+            auto createEmptyForTest = [&](EditorWorkspace& ws, double& now) {
+                sendWorkspaceKeys(ws, now, {GLFW_KEY_N}, true, true, false);
+                const Rect item = ws.ActionMenuItemRect(0);
+                sendWorkspaceClick(ws, now, item.center().x, item.center().y);
+            };
+            auto writeEmptyScene = [](const std::filesystem::path& path) {
+                std::ofstream out(path, std::ios::binary | std::ios::trunc);
+                out << "{}\n";
+            };
+            auto fileContains = [](const std::filesystem::path& path, const std::string& text) {
+                std::ifstream in(path, std::ios::binary);
+                std::string contents((std::istreambuf_iterator<char>(in)),
+                                     std::istreambuf_iterator<char>());
+                return contents.find(text) != std::string::npos;
+            };
+
+            {
+                const std::filesystem::path cleanScene = sceneProject / L"exit-clean.iscene";
+                writeEmptyScene(cleanScene);
+                EditorWorkspace ws(fonts, sceneProject);
+                ws.SetViewport(1280.0f, 800.0f, 1.0f);
+                ws.SetTheme(MakeTheme(true));
+                const int p = ws.OpenSceneEditor(cleanScene);
+                UiInput warm;
+                warm.time = 400.0;
+                warm.mouseX = 640.0f;
+                warm.mouseY = 400.0f;
+                (void)ws.Update(warm);
+                check(!ws.SceneDirty(p) && ws.RequestEditorExit() && ws.ExitApproved() &&
+                          !ws.ModalOpen(),
+                      "a clean scene editor exits immediately without a prompt");
+            }
+            {
+                const std::filesystem::path exitScene = sceneProject / L"exit.iscene";
+                writeEmptyScene(exitScene);
+                EditorWorkspace ws(fonts, sceneProject);
+                ws.SetViewport(1280.0f, 800.0f, 1.0f);
+                ws.SetTheme(MakeTheme(true));
+                const int p = ws.OpenSceneEditor(exitScene);
+                double now = 420.0;
+                UiInput warm;
+                warm.time = now;
+                warm.mouseX = 640.0f;
+                warm.mouseY = 400.0f;
+                (void)ws.Update(warm);
+                createEmptyForTest(ws, now);
+                check(ws.SceneDirty(p) && ws.SceneObjectCount(p) == 1 &&
+                          ws.PanelTitleAt(0) == "*exit.iscene",
+                      "editing the exit.iscene scene marks it unsaved");
+                const bool immediateExit = ws.RequestEditorExit();
+                check(!immediateExit && ws.ModalOpen() && !ws.ExitApproved() &&
+                          ws.SceneDirty(p) && ws.PanelCount() == 1 &&
+                          ws.ModalConfirmRect().w > 0.0f && ws.ModalDiscardRect().w > 0.0f &&
+                          ws.ModalCancelRect().w > 0.0f &&
+                          !fileContains(exitScene, "空物体"),
+                      "exiting with an unsaved scene opens a save / discard / cancel prompt");
+                sendWorkspaceKeys(ws, now, {GLFW_KEY_ESCAPE});
+                check(!ws.ModalOpen() && !ws.ExitApproved() && ws.SceneDirty(p) &&
+                          ws.PanelCount() == 1 && ws.SceneObjectCount(p) == 1,
+                      "Esc / 取消 in the exit prompt stays in the editor with the scene intact");
+                check(!ws.RequestEditorExit() && ws.ModalOpen(),
+                      "the exit prompt opens again on the next exit attempt");
+                const Rect discard = ws.ModalDiscardRect();
+                sendWorkspaceClick(ws, now, discard.center().x, discard.center().y);
+                check(ws.ExitApproved() && !ws.ModalOpen() && ws.SceneDirty(p) &&
+                          !fileContains(exitScene, "空物体"),
+                      "不保存 exits without writing the unsaved scene to disk");
+            }
+            {
+                const std::filesystem::path saveScene = sceneProject / L"exit-save.iscene";
+                writeEmptyScene(saveScene);
+                EditorWorkspace ws(fonts, sceneProject);
+                ws.SetViewport(1280.0f, 800.0f, 1.0f);
+                ws.SetTheme(MakeTheme(true));
+                const int p = ws.OpenSceneEditor(saveScene);
+                double now = 450.0;
+                UiInput warm;
+                warm.time = now;
+                warm.mouseX = 640.0f;
+                warm.mouseY = 400.0f;
+                (void)ws.Update(warm);
+                createEmptyForTest(ws, now);
+                check(ws.SceneDirty(p) && !ws.RequestEditorExit() && ws.ModalOpen(),
+                      "the unsaved save-scene prompt is shown before exit");
+                const Rect confirm = ws.ModalConfirmRect();
+                sendWorkspaceClick(ws, now, confirm.center().x, confirm.center().y);
+                check(ws.ExitApproved() && !ws.ModalOpen() && !ws.SceneDirty(p) &&
+                          ws.PanelTitleAt(0) == "exit-save.iscene" &&
+                          fileContains(saveScene, "空物体"),
+                      "保存 writes the unsaved scene and then approves the exit");
+            }
+            {
+                const std::filesystem::path panelScene = sceneProject / L"exit-panel.iscene";
+                writeEmptyScene(panelScene);
+                EditorWorkspace ws(fonts, sceneProject);
+                ws.SetViewport(1280.0f, 800.0f, 1.0f);
+                ws.SetTheme(MakeTheme(true));
+                const int p = ws.OpenSceneEditor(panelScene);
+                double now = 480.0;
+                UiInput warm;
+                warm.time = now;
+                warm.mouseX = 640.0f;
+                warm.mouseY = 400.0f;
+                (void)ws.Update(warm);
+                createEmptyForTest(ws, now);
+                Rect closeRect = ws.PanelCloseRect(p);
+                sendWorkspaceClick(ws, now, closeRect.center().x, closeRect.center().y);
+                check(ws.ModalOpen() && ws.PanelCount() == 1 && ws.SceneDirty(p) &&
+                          !fileContains(panelScene, "空物体"),
+                      "closing a dirty scene editor panel prompts before discarding it");
+                sendWorkspaceKeys(ws, now, {GLFW_KEY_ESCAPE});
+                check(!ws.ModalOpen() && ws.PanelCount() == 1 && ws.SceneDirty(p),
+                      "cancelling the panel-close prompt keeps the scene editor panel open");
+                closeRect = ws.PanelCloseRect(p);
+                sendWorkspaceClick(ws, now, closeRect.center().x, closeRect.center().y);
+                check(ws.ModalOpen() && ws.PanelCount() == 1,
+                      "the panel-close prompt reappears for the unsaved panel");
+                const Rect confirm = ws.ModalConfirmRect();
+                sendWorkspaceClick(ws, now, confirm.center().x, confirm.center().y);
+                check(!ws.ModalOpen() && ws.PanelCount() == 0 &&
+                          fileContains(panelScene, "空物体"),
+                      "saving from the panel-close prompt persists the scene and closes the panel");
             }
         }
 

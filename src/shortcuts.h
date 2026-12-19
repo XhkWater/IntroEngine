@@ -52,6 +52,7 @@ enum class ShortcutAction : int {
     // Scene outliner
     OutlinerAddObject,
     OutlinerNewCollection,
+    OutlinerSetChildObject,
     OutlinerCopy,
     OutlinerCut,
     OutlinerPaste,

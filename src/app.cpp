@@ -384,7 +384,15 @@ void Application::OpenEditor(const Project& project) {
             if (command == TrayCommand::ShowStartPage) {
                 ShowStartPage();
             } else if (command == TrayCommand::Exit) {
-                running_ = false;
+                // Exiting with unsaved scene editors must go through the
+                // save / discard / cancel prompt before the app can stop.
+                if (editor_ && editor_->Exists()) {
+                    if (editor_->RequestExit()) {
+                        running_ = false;
+                    }
+                } else {
+                    running_ = false;
+                }
             }
         };
     }

@@ -195,6 +195,7 @@ ShortcutCategory ShortcutActionCategory(ShortcutAction action) {
         return ShortcutCategory::Scene;
     case ShortcutAction::OutlinerAddObject:
     case ShortcutAction::OutlinerNewCollection:
+    case ShortcutAction::OutlinerSetChildObject:
     case ShortcutAction::OutlinerCopy:
     case ShortcutAction::OutlinerCut:
     case ShortcutAction::OutlinerPaste:
@@ -289,6 +290,8 @@ const char* ShortcutActionId(ShortcutAction action) {
         return "outliner.add_object";
     case ShortcutAction::OutlinerNewCollection:
         return "outliner.new_collection";
+    case ShortcutAction::OutlinerSetChildObject:
+        return "outliner.set_child_object";
     case ShortcutAction::OutlinerCopy:
         return "outliner.copy";
     case ShortcutAction::OutlinerCut:
@@ -372,6 +375,8 @@ const char* ShortcutActionLabel(ShortcutAction action) {
         return "添加物体";
     case ShortcutAction::OutlinerNewCollection:
         return "新建集合";
+    case ShortcutAction::OutlinerSetChildObject:
+        return "设置子物体";
     case ShortcutAction::OutlinerCopy:
         return "复制";
     case ShortcutAction::OutlinerCut:
@@ -592,12 +597,16 @@ KeyBinding ShortcutManager::DefaultBinding(ShortcutAction action) {
     case ShortcutAction::OutlinerAddObject:
         binding.key = GLFW_KEY_N;
         binding.ctrl = true;
-        binding.alt = true;
+        binding.shift = true;
         break;
     case ShortcutAction::OutlinerNewCollection:
         binding.key = GLFW_KEY_M;
         binding.ctrl = true;
         binding.alt = true;
+        break;
+    case ShortcutAction::OutlinerSetChildObject:
+        binding.key = GLFW_KEY_P;
+        binding.ctrl = true;
         break;
     case ShortcutAction::OutlinerCopy:
         binding.key = GLFW_KEY_C;
@@ -696,6 +705,19 @@ bool ShortcutManager::Load(const std::filesystem::path& path) {
                 SetBinding(ShortcutAction::Run, DefaultBinding(ShortcutAction::Run));
             }
         }
+        // Version 2 stored 添加物体 as Ctrl+Alt+N. It now opens the object
+        // chooser and uses Ctrl+Shift+N, while Ctrl+Alt+N still creates
+        // files/folders in the file explorer. Migrate only that exact value.
+        if (version < 3) {
+            KeyBinding oldAddDefault;
+            oldAddDefault.key = GLFW_KEY_N;
+            oldAddDefault.ctrl = true;
+            oldAddDefault.alt = true;
+            if (Binding(ShortcutAction::OutlinerAddObject) == oldAddDefault) {
+                SetBinding(ShortcutAction::OutlinerAddObject,
+                           DefaultBinding(ShortcutAction::OutlinerAddObject));
+            }
+        }
         return true;
     } catch (...) {
         return false;
@@ -714,7 +736,7 @@ bool ShortcutManager::Save(const std::filesystem::path& path) const {
         }
     }
     json root;
-    root["version"] = 2;
+    root["version"] = 3;
     json shortcuts = json::object();
     for (int i = 0; i < kShortcutActionCount; ++i) {
         const auto action = static_cast<ShortcutAction>(i);

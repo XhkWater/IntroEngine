@@ -40,7 +40,13 @@ public:
     void ApplyTheme(bool darkTheme);
     bool RenderFrame();
 
-    bool ShouldClose() const;
+    // Consumes a pending window-close request. When a scene editor holds
+    // unsaved changes this opens the save / discard / cancel prompt and
+    // returns false until the user resolves it.
+    bool ShouldClose();
+    // Requests an orderly exit (for example from the tray menu). Returns true
+    // when it is safe to exit immediately, false while the prompt is shown.
+    bool RequestExit();
     bool Exists() const { return window_ != nullptr; }
     bool IsIconified() const;
     GLFWwindow* Window() const { return window_; }
@@ -101,6 +107,7 @@ private:
     bool mouseReleasedMiddle_ = false;
     bool settingsRequested_ = false;
     bool addRequested_ = false;
+    bool exitApproved_ = false;
     float pendingScroll_ = 0.0f;
     float pendingScrollX_ = 0.0f;
     bool pendingCtrl_ = false;

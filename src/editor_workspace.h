@@ -52,12 +52,13 @@ enum class ExplorerAction {
 enum class OutlinerAction {
     AddObject = 0,
     NewCollection = 1,
-    Copy = 2,
-    Cut = 3,
-    Paste = 4,
-    Rename = 5,
-    Delete = 6,
-    Count = 7,
+    SetChildObject = 2,
+    Copy = 3,
+    Cut = 4,
+    Paste = 5,
+    Rename = 6,
+    Delete = 7,
+    Count = 8,
 };
 
 // Editable fields of the scene properties panel. Name is an object property
@@ -169,6 +170,11 @@ public:
     bool SceneDirty(int panelId) const;
     bool SaveScene(int panelId);
     bool SaveActiveScene();
+    // Exit / close confirmation. RequestEditorExit() returns true immediately
+    // when no scene editor holds unsaved changes; otherwise it opens a
+    // save / discard / cancel prompt and returns false until it is resolved.
+    bool RequestEditorExit();
+    bool ExitApproved() const { return exitApproved_; }
     float SceneOutlineRatio(int panelId) const;
     Rect SceneOutlinerRect(int panelId) const;
     Rect ScenePropertiesRect(int panelId) const;
@@ -197,6 +203,8 @@ public:
     Vec3 SceneObjectPosition(int panelId, int objectId) const;
     Vec3 SceneObjectRotation(int panelId, int objectId) const;
     Vec3 SceneObjectScale(int panelId, int objectId) const;
+    Mat4 SceneObjectParentInverse(int panelId, int objectId) const;
+    Mat4 SceneObjectWorldMatrix(int panelId, int objectId) const;
     Rect ScenePropertyFieldRect(int panelId, ScenePropertyField field);
     bool ScenePropertyEditActive() const {
         return propertyEdit_.field != ScenePropertyField::None;
@@ -243,6 +251,7 @@ public:
     bool ModalOpen() const { return modal_.kind != ModalKind::None; }
     Rect ModalConfirmRect() const { return modal_.confirmRect; }
     Rect ModalCancelRect() const { return modal_.cancelRect; }
+    Rect ModalDiscardRect() const { return modal_.discardRect; }
     Rect ModalCheckboxRect() const { return modal_.checkboxRect; }
     bool ModalSkipWarningChecked() const { return modal_.skipChecked; }
     std::string ModalDescription() const { return modal_.description; }
@@ -271,12 +280,14 @@ private:
     enum class ModalKind {
         None,
         PermanentDeleteConfirm,
+        UnsavedSceneChanges,
     };
 
     enum class ModalButton {
         None,
         Confirm,
         Cancel,
+        Discard,
         Outside,
         Checkbox,
     };
@@ -404,10 +415,11 @@ private:
         SceneDrop,
         SceneAdd,
         Outliner,
+        OutlinerParent,
     };
 
     static constexpr int kMaxActionMenuItems = 16;
-    static constexpr int kMaxSubmenuItems = 4;
+    static constexpr int kMaxSubmenuItems = 8;
 
     struct ActionMenuState {
         bool open = false;
@@ -423,6 +435,7 @@ private:
         float anim = 0.0f;
         float itemHover[kMaxActionMenuItems]{};
         bool submenuOpen = false;
+        int submenuParentItem = -1;
         Rect submenuRect{};
         Rect submenuItems[kMaxSubmenuItems]{};
         bool submenuEnabled[kMaxSubmenuItems]{};
@@ -431,6 +444,10 @@ private:
         float submenuItemHover[kMaxSubmenuItems]{};
         int contextRowId = -1;
         int contextCollectionId = -1;
+        // Pending Blender-style parenting: the parent target and the child
+        // objects that will receive the chosen mode.
+        int parentTargetId = -1;
+        std::vector<int> parentChildIds;
     };
 
     struct InlineEditState : TextEditState {
@@ -461,6 +478,7 @@ private:
         Rect checkboxRect{};
         Rect confirmRect{};
         Rect cancelRect{};
+        Rect discardRect{};
     };
 
     struct LayoutNode {
@@ -513,6 +531,7 @@ private:
     void BrowseSceneFile(Panel& panel);
     void PruneMissingScenes();
     void ClosePanelInternal(int panelId);
+    bool RequestClosePanel(int panelId);
     void CancelDragState();
     void AdvanceAnimations(double time);
 
@@ -592,6 +611,7 @@ private:
     void LayoutModal();
     void UpdateModalInput(const UiInput& input);
     void ConfirmModal();
+    void DiscardModal();
     void LoadPreferences();
     void SavePreferences() const;
     void FinishNewEntry(Panel& panel, const std::filesystem::path& target,
@@ -710,8 +730,17 @@ private:
                                  int targetCollectionId);
     bool TryOpenOutlinerContextMenu(float x, float y);
     void OpenSceneAddMenu(Panel& panel, float x, float y);
+    void OpenOutlinerObjectMenu(Panel& panel, float x, float y);
     bool TryOpenSceneAddMenu(const UiInput& input);
     void ExecuteSceneAdd(Panel& panel, int targetCollectionId);
+    bool CollectOutlinerParentAssignment(const Panel& panel, int& parentId,
+                                         std::vector<int>& childIds) const;
+    void OpenOutlinerParentMenu(Panel& panel, float x, float y, int parentId,
+                                std::vector<int> childIds);
+    bool TryOpenOutlinerParentMenu(Panel& panel, float x, float y);
+    bool ApplyOutlinerParentMode(Panel& panel, int parentId,
+                                 const std::vector<int>& childIds, SceneParentMode mode);
+    bool ContextMenuItemHasSubmenu(int index) const;
     int ContextMenuSubmenuCount() const;
     const char* ContextMenuSubmenuLabel(int index) const;
 
@@ -791,6 +820,7 @@ private:
     ModalButton modalPressed_ = ModalButton::None;
     std::filesystem::path preferencesPath_;
     bool skipPermanentDeleteWarning_ = false;
+    bool exitApproved_ = false;
     std::function<bool(const std::filesystem::path&)> recycleBinHandler_;
     double time_ = 0.0;
     double lastAnimTime_ = 0.0;

@@ -16,12 +16,47 @@ struct SceneTransform {
     Vec3 scale{1.0f, 1.0f, 1.0f};
 };
 
+// Row-major 4x4 matrix. Translation lives in m[0..2][3], matching Blender's
+// column-vector convention: world = parentWorld * parentInverse * local.
+struct Mat4 {
+    float m[4][4]{};
+};
+
+inline Mat4 IdentityMat4() {
+    Mat4 result;
+    for (int i = 0; i < 4; ++i) {
+        result.m[i][i] = 1.0f;
+    }
+    return result;
+}
+
+Mat4 MultiplyMat4(const Mat4& a, const Mat4& b);
+// Returns false for singular matrices and leaves `out` untouched.
+bool InvertMat4(const Mat4& input, Mat4& out);
+Mat4 SceneLocalMatrix(const SceneTransform& transform);
+SceneTransform DecomposeSceneMatrix(const Mat4& matrix);
+bool Mat4IsIdentity(const Mat4& matrix, float epsilon = 1.0e-5f);
+
+// Blender's "Set Parent To" choices. Object keeps the child's local
+// transform and computes the parent-inverse correction, KeepTransform
+// additionally bakes the child's world transform into its local transform,
+// WithoutInverse clears the correction (and the local location), and
+// KeepTransformWithoutInverse compensates for the parent's transform while
+// keeping the parent-inverse matrix as close to identity as possible.
+enum class SceneParentMode : int {
+    Object = 0,
+    KeepTransform = 1,
+    WithoutInverse = 2,
+    KeepTransformWithoutInverse = 3,
+};
+
 struct SceneObject {
     int id = 0;
     std::string name;
     int collectionId = 0;
     int parentObjectId = -1;
     SceneTransform transform;
+    Mat4 parentInverse = IdentityMat4();
 };
 
 struct SceneCollection {
@@ -99,11 +134,20 @@ public:
     // Moves an object (with its children) into a collection and unparents it.
     bool MoveObjectToCollection(int objectId, int collectionId);
     // Parents an object to another object and moves its subtree into the
-    // parent's collection.
+    // parent's collection using the default Blender "Object" mode.
     bool MoveObjectToObject(int objectId, int newParentObjectId);
+    // Blender-style parenting: reparents objectId under parentObjectId with
+    // one of the four Set Parent To modes. Returns false for invalid ids or
+    // when the parent is inside the child's subtree.
+    bool SetObjectParent(int objectId, int parentObjectId, SceneParentMode mode);
     bool ClearObjectParent(int objectId);
     bool IsAncestorObject(int ancestorId, int objectId) const;
     bool IsAncestorCollection(int ancestorId, int collectionId) const;
+
+    // Local TRS matrix and evaluated world matrix (parentWorld * parentInverse
+    // * local). Missing objects yield the identity matrix.
+    Mat4 LocalMatrix(int objectId) const;
+    Mat4 WorldMatrix(int objectId) const;
 
     std::vector<int> ChildCollectionIds(int parentCollectionId) const;
     std::vector<int> RootObjectIdsInCollection(int collectionId) const;

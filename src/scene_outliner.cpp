@@ -56,6 +56,8 @@ const char* OutlinerActionLabel(OutlinerAction action) {
         return "添加物体";
     case OutlinerAction::NewCollection:
         return "新建集合";
+    case OutlinerAction::SetChildObject:
+        return "设置子物体";
     case OutlinerAction::Copy:
         return "复制";
     case OutlinerAction::Cut:
@@ -78,6 +80,8 @@ ShortcutAction OutlinerShortcutAction(OutlinerAction action) {
         return ShortcutAction::OutlinerAddObject;
     case OutlinerAction::NewCollection:
         return ShortcutAction::OutlinerNewCollection;
+    case OutlinerAction::SetChildObject:
+        return ShortcutAction::OutlinerSetChildObject;
     case OutlinerAction::Copy:
         return ShortcutAction::OutlinerCopy;
     case OutlinerAction::Cut:
@@ -204,6 +208,86 @@ bool EditorWorkspace::SaveActiveScene() {
             return SaveScenePanel(*panel);
         }
     }
+    return false;
+}
+
+bool EditorWorkspace::RequestEditorExit() {
+    if (exitApproved_) {
+        return true;
+    }
+    if (propertyEdit_.field != ScenePropertyField::None) {
+        ConfirmScenePropertyEdit(true);
+    }
+    if (modal_.kind == ModalKind::UnsavedSceneChanges && modal_.panelId < 0) {
+        return false; // The exit prompt is already on screen.
+    }
+    std::vector<const Panel*> dirtyPanels;
+    for (const auto& panel : panels_) {
+        if (panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
+            panel->scene.loaded && panel->scene.dirty) {
+            dirtyPanels.push_back(panel.get());
+        }
+    }
+    if (dirtyPanels.empty()) {
+        CloseModal();
+        exitApproved_ = true;
+        return true;
+    }
+    auto displayName = [](const Panel& panel) {
+        const std::filesystem::path filename = panel.scenePath.filename();
+        return platform::PathToUtf8(filename.empty() ? panel.scenePath : filename);
+    };
+    ModalState modal;
+    modal.kind = ModalKind::UnsavedSceneChanges;
+    modal.panelId = -1; // Prompt for the whole editor: all dirty scenes are saved or discarded.
+    modal.title = "未保存的场景";
+    if (dirtyPanels.size() == 1) {
+        modal.description = "场景 “" + displayName(*dirtyPanels.front()) + "” 有未保存的更改。";
+    } else {
+        std::string names;
+        for (size_t i = 0; i < dirtyPanels.size(); ++i) {
+            if (i > 0) {
+                names += "、";
+            }
+            names += displayName(*dirtyPanels[i]);
+        }
+        modal.description =
+            "有 " + std::to_string(dirtyPanels.size()) + " 个场景有未保存的更改：" + names + "。";
+    }
+    modal.detail = "是否在退出前保存更改？";
+    modal.confirmLabel = "保存";
+    modal_ = std::move(modal);
+    modalPressed_ = ModalButton::None;
+    LayoutModal();
+    return false;
+}
+
+bool EditorWorkspace::RequestClosePanel(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel) {
+        return false;
+    }
+    if (panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded || !panel->scene.dirty) {
+        ClosePanelInternal(panelId);
+        return true;
+    }
+    if (propertyEdit_.panelId == panelId && propertyEdit_.field != ScenePropertyField::None) {
+        ConfirmScenePropertyEdit(true);
+    }
+    const std::filesystem::path filename = panel->scenePath.filename();
+    ModalState modal;
+    modal.kind = ModalKind::UnsavedSceneChanges;
+    modal.panelId = panelId; // Prompt for closing only this dirty scene panel.
+    modal.title = "未保存的场景";
+    modal.description = "场景 “" +
+                        platform::PathToUtf8(filename.empty() ? panel->scenePath : filename) +
+                        "” 有未保存的更改。";
+    modal.detail = "是否在关闭前保存更改？";
+    modal.confirmLabel = "保存";
+    modal_ = std::move(modal);
+    modalPressed_ = ModalButton::None;
+    LayoutModal();
     return false;
 }
 
@@ -686,6 +770,23 @@ Vec3 EditorWorkspace::SceneObjectScale(int panelId, int objectId) const {
     }
     const SceneObject* object = panel->scene.doc.FindObject(objectId);
     return object ? object->transform.scale : Vec3{};
+}
+
+Mat4 EditorWorkspace::SceneObjectParentInverse(int panelId, int objectId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return IdentityMat4();
+    }
+    const SceneObject* object = panel->scene.doc.FindObject(objectId);
+    return object ? object->parentInverse : IdentityMat4();
+}
+
+Mat4 EditorWorkspace::SceneObjectWorldMatrix(int panelId, int objectId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return IdentityMat4();
+    }
+    return panel->scene.doc.WorldMatrix(objectId);
 }
 
 void EditorWorkspace::ExpandOutlinerAncestors(Panel& panel, int id) {
@@ -1359,6 +1460,10 @@ void EditorWorkspace::ExecuteOutlinerAction(Panel& panel, OutlinerAction action)
                                                   ? contextCollection
                                                   : OutlinerAddTargetCollection(panel));
         break;
+    case OutlinerAction::SetChildObject:
+        // This entry opens the parenting-mode flyout through the context menu;
+        // it never parents anything without a mode being chosen.
+        break;
     case OutlinerAction::Copy:
         CopyOrCutOutlinerSelection(panel, false);
         break;
@@ -1572,11 +1677,48 @@ void EditorWorkspace::DrawOutlinerDragOverlay(DrawList& drawList) {
 // Context menus: outliner operations, Shift+A "空物体" menu and the Add submenu
 // ---------------------------------------------------------------------------
 
+bool EditorWorkspace::ContextMenuItemHasSubmenu(int index) const {
+    if (actionMenu_.kind == ContextMenuKind::Scene) {
+        return index == 0;
+    }
+    if (actionMenu_.kind == ContextMenuKind::Outliner) {
+        return index == static_cast<int>(OutlinerAction::AddObject) ||
+               index == static_cast<int>(OutlinerAction::SetChildObject);
+    }
+    return false;
+}
+
 int EditorWorkspace::ContextMenuSubmenuCount() const {
-    return actionMenu_.kind == ContextMenuKind::Scene ? 1 : 0;
+    if (actionMenu_.kind == ContextMenuKind::Scene && actionMenu_.submenuParentItem == 0) {
+        return 1;
+    }
+    if (actionMenu_.kind == ContextMenuKind::Outliner) {
+        if (actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::AddObject)) {
+            return 1;
+        }
+        if (actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::SetChildObject)) {
+            return 4;
+        }
+    }
+    return 0;
 }
 
 const char* EditorWorkspace::ContextMenuSubmenuLabel(int index) const {
+    if (actionMenu_.kind == ContextMenuKind::Outliner &&
+        actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::SetChildObject)) {
+        switch (index) {
+        case 0:
+            return "物体";
+        case 1:
+            return "物体（保持变换）";
+        case 2:
+            return "物体（无反向）";
+        case 3:
+            return "物体（保持变换无反向）";
+        default:
+            return "";
+        }
+    }
     return index == 0 ? "空物体" : "";
 }
 
@@ -1611,7 +1753,146 @@ void EditorWorkspace::OpenOutlinerContextMenu(Panel& panel, float x, float y, in
     actionMenu_.contextCollectionId = panel.scene.doc.IsCollection(targetCollectionId)
                                           ? targetCollectionId
                                           : panel.scene.doc.RootCollection();
+    if (!CollectOutlinerParentAssignment(panel, actionMenu_.parentTargetId,
+                                         actionMenu_.parentChildIds)) {
+        actionMenu_.parentTargetId = -1;
+        actionMenu_.parentChildIds.clear();
+    }
     LayoutActionMenu();
+}
+
+bool EditorWorkspace::CollectOutlinerParentAssignment(const Panel& panel, int& parentId,
+                                                      std::vector<int>& childIds) const {
+    parentId = -1;
+    childIds.clear();
+    const SceneUiState& state = panel.scene;
+    const SceneDocument& doc = state.doc;
+    if (!state.loaded || state.activeObject < 0 || !doc.IsObject(state.activeObject)) {
+        return false;
+    }
+    const int candidateParent = state.activeObject;
+    for (const OutlinerRow& row : state.rows) {
+        if (row.collection || row.id == candidateParent) {
+            continue;
+        }
+        if (state.selected.count(row.id) == 0 || !doc.IsObject(row.id)) {
+            continue;
+        }
+        if (!doc.CanMoveObjectToObject(row.id, candidateParent)) {
+            continue;
+        }
+        childIds.push_back(row.id);
+    }
+    if (childIds.empty()) {
+        return false;
+    }
+    parentId = candidateParent;
+    return true;
+}
+
+void EditorWorkspace::OpenOutlinerObjectMenu(Panel& panel, float x, float y) {
+    DismissActionMenu();
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded) {
+        return;
+    }
+    actionMenu_ = ActionMenuState{};
+    actionMenu_.open = true;
+    actionMenu_.kind = ContextMenuKind::SceneAdd;
+    actionMenu_.panelId = panel.id;
+    actionMenu_.anchorX = x;
+    actionMenu_.anchorY = y;
+    const int target = OutlinerAddTargetCollection(panel);
+    actionMenu_.contextCollectionId = panel.scene.doc.IsCollection(target)
+                                          ? target
+                                          : panel.scene.doc.RootCollection();
+    LayoutActionMenu();
+}
+
+void EditorWorkspace::OpenOutlinerParentMenu(Panel& panel, float x, float y, int parentId,
+                                             std::vector<int> childIds) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded || childIds.empty()) {
+        return;
+    }
+    DismissActionMenu();
+    actionMenu_ = ActionMenuState{};
+    actionMenu_.open = true;
+    actionMenu_.kind = ContextMenuKind::OutlinerParent;
+    actionMenu_.panelId = panel.id;
+    actionMenu_.anchorX = x;
+    actionMenu_.anchorY = y;
+    actionMenu_.parentTargetId = parentId;
+    actionMenu_.parentChildIds = std::move(childIds);
+    LayoutActionMenu();
+}
+
+bool EditorWorkspace::TryOpenOutlinerParentMenu(Panel& panel, float x, float y) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded) {
+        return false;
+    }
+    int parentId = -1;
+    std::vector<int> childIds;
+    if (!CollectOutlinerParentAssignment(panel, parentId, childIds)) {
+        return false;
+    }
+    if (!SceneFullBodyRect(panel).contains(x, y)) {
+        const Rect outliner = SceneOutlinerRect(panel);
+        x = outliner.center().x;
+        y = outliner.center().y;
+    }
+    activePanelId_ = panel.id;
+    OpenOutlinerParentMenu(panel, x, y, parentId, std::move(childIds));
+    return actionMenu_.open;
+}
+
+bool EditorWorkspace::ApplyOutlinerParentMode(Panel& panel, int parentId,
+                                              const std::vector<int>& childIds,
+                                              SceneParentMode mode) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded) {
+        return false;
+    }
+    SceneUiState& state = panel.scene;
+    SceneDocument& doc = state.doc;
+    if (!doc.IsObject(parentId) || childIds.empty()) {
+        return false;
+    }
+    if (state.rowsDirty) {
+        RebuildOutlinerRows(panel);
+    }
+    bool changed = false;
+    std::vector<int> applied;
+    for (int childId : childIds) {
+        if (childId == parentId || !doc.IsObject(childId)) {
+            continue;
+        }
+        if (doc.SetObjectParent(childId, parentId, mode)) {
+            changed = true;
+            applied.push_back(childId);
+        }
+    }
+    if (!changed) {
+        return false;
+    }
+    state.expanded.insert(parentId);
+    ExpandOutlinerAncestors(panel, parentId);
+    for (int childId : applied) {
+        ExpandOutlinerAncestors(panel, childId);
+    }
+    state.rowsDirty = true;
+    RebuildOutlinerRows(panel);
+    NormalizeOutlinerSelection(panel);
+    EnsureOutlinerRowVisible(panel, parentId);
+    if (!applied.empty()) {
+        EnsureOutlinerRowVisible(panel, applied.front());
+    }
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    MarkSceneDirty(panel);
+    LayoutSceneProperties(panel);
+    return true;
 }
 
 bool EditorWorkspace::TryOpenOutlinerContextMenu(float x, float y) {

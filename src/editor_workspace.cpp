@@ -1987,6 +1987,8 @@ int EditorWorkspace::ContextMenuItemCount() const {
         return 2;
     case ContextMenuKind::SceneAdd:
         return 1;
+    case ContextMenuKind::OutlinerParent:
+        return 4;
     case ContextMenuKind::Outliner:
         return static_cast<int>(OutlinerAction::Count);
     case ContextMenuKind::Explorer:
@@ -2005,6 +2007,8 @@ const char* EditorWorkspace::ContextMenuLabel(int index) const {
             return "添加物体";
         case OutlinerAction::NewCollection:
             return "新建集合";
+        case OutlinerAction::SetChildObject:
+            return "设置子物体";
         case OutlinerAction::Copy:
             return "复制";
         case OutlinerAction::Cut:
@@ -2022,6 +2026,20 @@ const char* EditorWorkspace::ContextMenuLabel(int index) const {
     }
     if (actionMenu_.kind == ContextMenuKind::SceneAdd) {
         return index == 0 ? "空物体" : "";
+    }
+    if (actionMenu_.kind == ContextMenuKind::OutlinerParent) {
+        switch (index) {
+        case 0:
+            return "物体";
+        case 1:
+            return "物体（保持变换）";
+        case 2:
+            return "物体（无反向）";
+        case 3:
+            return "物体（保持变换无反向）";
+        default:
+            return "";
+        }
     }
     if (actionMenu_.kind == ContextMenuKind::Scene) {
         switch (index) {
@@ -2053,7 +2071,8 @@ const char* EditorWorkspace::ContextMenuLabel(int index) const {
 
 const char* EditorWorkspace::ContextMenuShortcut(int index) const {
     if (actionMenu_.kind == ContextMenuKind::Outliner ||
-        actionMenu_.kind == ContextMenuKind::SceneAdd) {
+        actionMenu_.kind == ContextMenuKind::SceneAdd ||
+        actionMenu_.kind == ContextMenuKind::OutlinerParent) {
         // Outliner shortcuts are resolved live from the ShortcutManager so
         // rebinding them in Settings updates the context menu as well.
         return "";
@@ -2112,6 +2131,8 @@ std::string EditorWorkspace::ActionMenuShortcutAt(int index) const {
             return Shortcuts().Display(ShortcutAction::OutlinerAddObject);
         case OutlinerAction::NewCollection:
             return Shortcuts().Display(ShortcutAction::OutlinerNewCollection);
+        case OutlinerAction::SetChildObject:
+            return Shortcuts().Display(ShortcutAction::OutlinerSetChildObject);
         case OutlinerAction::Copy:
             return Shortcuts().Display(ShortcutAction::OutlinerCopy);
         case OutlinerAction::Cut:
@@ -2552,7 +2573,8 @@ void EditorWorkspace::CompletePress(const UiInput& input) {
     switch (press_.kind) {
     case PressKind::Close:
         if (panel->closeRect.contains(input.mouseX, input.mouseY)) {
-            ClosePanelInternal(panel->id);
+            // A dirty scene editor asks before its document is discarded.
+            (void)RequestClosePanel(panel->id);
         }
         break;
     case PressKind::ExplorerTitle: {
@@ -2983,7 +3005,9 @@ void EditorWorkspace::UpdateCursor() {
     if (modal_.kind != ModalKind::None) {
         if (modal_.confirmRect.contains(mouseX_, mouseY_) ||
             modal_.cancelRect.contains(mouseX_, mouseY_) ||
-            modal_.checkboxRect.contains(mouseX_, mouseY_)) {
+            modal_.discardRect.contains(mouseX_, mouseY_) ||
+            (modal_.kind == ModalKind::PermanentDeleteConfirm &&
+             modal_.checkboxRect.contains(mouseX_, mouseY_))) {
             cursor_ = CursorType::Hand;
         } else {
             cursor_ = CursorType::Arrow;
@@ -3738,11 +3762,13 @@ void EditorWorkspace::LayoutActionMenu() {
     const bool explorerMenu = actionMenu_.kind == ContextMenuKind::Explorer;
     const bool sceneMenu = !explorerMenu;
     const bool outlinerMenu = actionMenu_.kind == ContextMenuKind::Outliner;
+    const bool outlinerParentMenu = actionMenu_.kind == ContextMenuKind::OutlinerParent;
     const bool validPanel =
         panel && (explorerMenu
                       ? panel->type == PanelType::FileExplorer
                       : (panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
-                         (outlinerMenu || actionMenu_.kind == ContextMenuKind::SceneAdd
+                         (outlinerMenu || actionMenu_.kind == ContextMenuKind::SceneAdd ||
+                                  outlinerParentMenu
                               ? panel->scene.loaded
                               : true)));
     if (!validPanel) {
@@ -3756,7 +3782,7 @@ void EditorWorkspace::LayoutActionMenu() {
     const float preferredWidth =
         actionMenu_.kind == ContextMenuKind::SceneAdd
             ? 168.0f
-            : (outlinerMenu ? 214.0f : 196.0f);
+            : (outlinerParentMenu ? 232.0f : (outlinerMenu ? 214.0f : 196.0f));
     const float menuWidth =
         std::min(S(preferredWidth), std::max(S(120.0f), width_ - S(12.0f)));
     float menuHeight = padding * 2.0f + itemHeight * static_cast<float>(count);
@@ -3798,9 +3824,17 @@ void EditorWorkspace::LayoutActionMenu() {
         }
     }
     const int subCount = ContextMenuSubmenuCount();
-    if (actionMenu_.kind == ContextMenuKind::Scene && actionMenu_.submenuOpen && subCount > 0) {
+    if (actionMenu_.submenuOpen && subCount > 0 && actionMenu_.submenuParentItem >= 0 &&
+        actionMenu_.submenuParentItem < count) {
+        float desiredSubWidth = S(156.0f);
+        for (int i = 0; i < subCount; ++i) {
+            desiredSubWidth =
+                std::max(desiredSubWidth,
+                         fonts_.Measure(ContextMenuSubmenuLabel(i), kFaceRegular, Px(13.0f)) +
+                             S(34.0f));
+        }
         const float subWidth =
-            std::min(S(156.0f), std::max(S(100.0f), width_ - S(12.0f)));
+            std::min(desiredSubWidth, std::max(S(100.0f), width_ - S(12.0f)));
         const float subHeight = padding * 2.0f + itemHeight * static_cast<float>(subCount);
         float subX = actionMenu_.rect.right() + S(2.0f);
         if (subX + subWidth > area.right() - S(6.0f)) {
@@ -3808,7 +3842,7 @@ void EditorWorkspace::LayoutActionMenu() {
         }
         subX = std::clamp(subX, area.x + S(4.0f),
                           std::max(area.x + S(4.0f), area.right() - subWidth - S(6.0f)));
-        float subY = actionMenu_.rect.y;
+        float subY = actionMenu_.items[actionMenu_.submenuParentItem].y;
         subY = std::clamp(subY, area.y + S(4.0f),
                           std::max(area.y + S(4.0f), area.bottom() - subHeight - S(6.0f)));
         actionMenu_.submenuRect = {subX, subY, subWidth, subHeight};
@@ -3827,6 +3861,8 @@ void EditorWorkspace::LayoutActionMenu() {
         const bool canEdit = OutlinerCanEditSelection(*panel);
         actionMenu_.enabled[static_cast<int>(OutlinerAction::AddObject)] = true;
         actionMenu_.enabled[static_cast<int>(OutlinerAction::NewCollection)] = true;
+        actionMenu_.enabled[static_cast<int>(OutlinerAction::SetChildObject)] =
+            !actionMenu_.parentChildIds.empty() && actionMenu_.parentTargetId >= 0;
         actionMenu_.enabled[static_cast<int>(OutlinerAction::Copy)] = canEdit;
         actionMenu_.enabled[static_cast<int>(OutlinerAction::Cut)] = canEdit;
         actionMenu_.enabled[static_cast<int>(OutlinerAction::Paste)] =
@@ -3838,6 +3874,13 @@ void EditorWorkspace::LayoutActionMenu() {
         return;
     }
     if (sceneMenu) {
+        if (outlinerParentMenu) {
+            for (int i = 0; i < count; ++i) {
+                actionMenu_.enabled[i] = !actionMenu_.parentChildIds.empty() &&
+                                         actionMenu_.parentTargetId >= 0;
+            }
+            return;
+        }
         for (int i = 0; i < count; ++i) {
             actionMenu_.enabled[i] = true;
         }
@@ -3884,24 +3927,44 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
         DismissActionMenu();
         return;
     }
-    const bool sceneKind = actionMenu_.kind == ContextMenuKind::Scene;
-    if (sceneKind && ContextMenuSubmenuCount() > 0) {
-        const bool overAdd = actionMenu_.items[0].contains(input.mouseX, input.mouseY);
-        const bool overSub = actionMenu_.submenuOpen &&
-                             actionMenu_.submenuRect.contains(input.mouseX, input.mouseY);
-        bool overBridge = false;
-        if (actionMenu_.submenuOpen) {
-            overBridge = input.mouseX >= actionMenu_.rect.right() - S(4.0f) &&
-                         input.mouseX <= actionMenu_.submenuRect.right() &&
-                         input.mouseY >= actionMenu_.submenuRect.y &&
-                         input.mouseY <= actionMenu_.submenuRect.bottom();
-        }
-        const bool want = overAdd || overSub || overBridge;
-        if (want != actionMenu_.submenuOpen) {
-            actionMenu_.submenuOpen = want;
-            if (!want) {
-                actionMenu_.pressedSubmenuItem = -1;
+    const bool hasSubmenus = actionMenu_.kind == ContextMenuKind::Scene ||
+                             actionMenu_.kind == ContextMenuKind::Outliner;
+    if (hasSubmenus) {
+        int desiredParent = -1;
+        for (int i = 0; i < ContextMenuItemCount(); ++i) {
+            if (ContextMenuItemHasSubmenu(i) &&
+                actionMenu_.items[i].contains(input.mouseX, input.mouseY)) {
+                desiredParent = i;
+                break;
             }
+        }
+        bool overSub = false;
+        if (actionMenu_.submenuOpen && actionMenu_.submenuParentItem >= 0 &&
+            actionMenu_.submenuParentItem < ContextMenuItemCount()) {
+            overSub = actionMenu_.submenuRect.contains(input.mouseX, input.mouseY);
+            const Rect anchor = actionMenu_.items[actionMenu_.submenuParentItem];
+            const bool overBridge =
+                input.mouseX >= actionMenu_.rect.right() - S(6.0f) &&
+                input.mouseX <= actionMenu_.submenuRect.right() &&
+                input.mouseY >= std::min(anchor.y, actionMenu_.submenuRect.y) - S(4.0f) &&
+                input.mouseY <= std::max(anchor.bottom(), actionMenu_.submenuRect.bottom()) +
+                                     S(4.0f);
+            if (overSub || overBridge) {
+                desiredParent = actionMenu_.submenuParentItem;
+            }
+        }
+        if (desiredParent >= 0) {
+            if (!actionMenu_.submenuOpen ||
+                actionMenu_.submenuParentItem != desiredParent) {
+                actionMenu_.submenuOpen = true;
+                actionMenu_.submenuParentItem = desiredParent;
+                actionMenu_.pressedSubmenuItem = -1;
+                LayoutActionMenu();
+            }
+        } else if (actionMenu_.submenuOpen) {
+            actionMenu_.submenuOpen = false;
+            actionMenu_.submenuParentItem = -1;
+            actionMenu_.pressedSubmenuItem = -1;
             LayoutActionMenu();
         }
     }
@@ -3923,9 +3986,10 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
         } else if (inPrimary) {
             for (int i = 0; i < ContextMenuItemCount(); ++i) {
                 if (actionMenu_.items[i].contains(input.mouseX, input.mouseY)) {
-                    if (sceneKind && i == 0) {
-                        // Clicking "添加" opens its right-hand submenu.
+                    if (ContextMenuItemHasSubmenu(i)) {
+                        // Clicking a submenu entry opens its right-hand flyout.
                         actionMenu_.submenuOpen = true;
+                        actionMenu_.submenuParentItem = i;
                         LayoutActionMenu();
                     } else {
                         actionMenu_.pressedItem = i;
@@ -3950,21 +4014,39 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             DismissActionMenu();
             return;
         }
-        switch (actionMenu_.kind) {
-        case ContextMenuKind::Scene: {
-            if (pressedSubmenuItem >= 0 && pressedSubmenuItem < ContextMenuSubmenuCount() &&
-                actionMenu_.submenuItems[pressedSubmenuItem].contains(input.mouseX,
-                                                                    input.mouseY) &&
-                actionMenu_.submenuEnabled[pressedSubmenuItem]) {
+        if (pressedSubmenuItem >= 0 && pressedSubmenuItem < ContextMenuSubmenuCount() &&
+            actionMenu_.submenuItems[pressedSubmenuItem].contains(input.mouseX, input.mouseY) &&
+            actionMenu_.submenuEnabled[pressedSubmenuItem]) {
+            const ContextMenuKind kind = actionMenu_.kind;
+            const int parentItem = actionMenu_.submenuParentItem;
+            if (kind == ContextMenuKind::Scene ||
+                (kind == ContextMenuKind::Outliner &&
+                 parentItem == static_cast<int>(OutlinerAction::AddObject))) {
                 const int targetCollection = actionMenu_.contextCollectionId;
                 Panel* targetPanel = FindPanel(actionMenu_.panelId);
                 DismissActionMenu();
                 if (targetPanel) {
                     ExecuteSceneAdd(*targetPanel, targetCollection);
                 }
-            } else if (pressedItem > 0 && pressedItem < ContextMenuItemCount() &&
-                       actionMenu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
-                       actionMenu_.enabled[pressedItem]) {
+            } else if ((kind == ContextMenuKind::Outliner &&
+                        parentItem == static_cast<int>(OutlinerAction::SetChildObject)) ||
+                       kind == ContextMenuKind::OutlinerParent) {
+                const SceneParentMode mode = static_cast<SceneParentMode>(pressedSubmenuItem);
+                const int parentId = actionMenu_.parentTargetId;
+                const std::vector<int> childIds = actionMenu_.parentChildIds;
+                Panel* targetPanel = FindPanel(actionMenu_.panelId);
+                DismissActionMenu();
+                if (targetPanel) {
+                    (void)ApplyOutlinerParentMode(*targetPanel, parentId, childIds, mode);
+                }
+            }
+            return;
+        }
+        switch (actionMenu_.kind) {
+        case ContextMenuKind::Scene: {
+            if (pressedItem > 0 && pressedItem < ContextMenuItemCount() &&
+                actionMenu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
+                actionMenu_.enabled[pressedItem]) {
                 // "追加" and "关联" remain placeholders.
                 DismissActionMenu();
             }
@@ -3991,6 +4073,21 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
                 DismissActionMenu();
                 if (Panel* targetPanel = FindPanel(panel->id)) {
                     ExecuteOutlinerAction(*targetPanel, action);
+                }
+            }
+            return;
+        }
+        case ContextMenuKind::OutlinerParent: {
+            if (pressedItem >= 0 && pressedItem < ContextMenuItemCount() &&
+                actionMenu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
+                actionMenu_.enabled[pressedItem]) {
+                const SceneParentMode mode = static_cast<SceneParentMode>(pressedItem);
+                const int parentId = actionMenu_.parentTargetId;
+                const std::vector<int> childIds = actionMenu_.parentChildIds;
+                Panel* targetPanel = FindPanel(actionMenu_.panelId);
+                DismissActionMenu();
+                if (targetPanel) {
+                    (void)ApplyOutlinerParentMode(*targetPanel, parentId, childIds, mode);
                 }
             }
             return;
@@ -4358,8 +4455,9 @@ void EditorWorkspace::LayoutModal() {
         return;
     }
     const Rect area = WorkArea();
-    const float dialogWidth =
-        std::min(S(440.0f), std::max(S(260.0f), area.w - S(24.0f)));
+    const float dialogWidth = std::min(S(modal_.kind == ModalKind::UnsavedSceneChanges ? 480.0f
+                                                                                     : 440.0f),
+                                       std::max(S(260.0f), area.w - S(24.0f)));
     const float dialogHeight =
         std::min(S(196.0f), std::max(S(176.0f), area.h - S(16.0f)));
     modal_.dialogRect = {area.x + (area.w - dialogWidth) * 0.5f,
@@ -4382,18 +4480,31 @@ void EditorWorkspace::LayoutModal() {
     const float gap = S(10.0f);
     modal_.confirmRect = {dialog.right() - padding - confirmWidth, buttonY, confirmWidth,
                           buttonHeight};
-    modal_.cancelRect = {modal_.confirmRect.x - gap - cancelWidth, buttonY, cancelWidth,
-                         buttonHeight};
+    modal_.discardRect = {};
+    if (modal_.kind == ModalKind::UnsavedSceneChanges) {
+        const float discardWidth = S(88.0f);
+        modal_.discardRect = {modal_.confirmRect.x - gap - discardWidth, buttonY, discardWidth,
+                              buttonHeight};
+        modal_.cancelRect = {modal_.discardRect.x - gap - cancelWidth, buttonY, cancelWidth,
+                             buttonHeight};
+    } else {
+        modal_.cancelRect = {modal_.confirmRect.x - gap - cancelWidth, buttonY, cancelWidth,
+                             buttonHeight};
+    }
 }
 
 void EditorWorkspace::UpdateModalInput(const UiInput& input) {
     LayoutModal();
+    const bool unsavedPrompt = modal_.kind == ModalKind::UnsavedSceneChanges;
     if (input.mousePressed) {
         if (modal_.confirmRect.contains(input.mouseX, input.mouseY)) {
             modalPressed_ = ModalButton::Confirm;
         } else if (modal_.cancelRect.contains(input.mouseX, input.mouseY)) {
             modalPressed_ = ModalButton::Cancel;
-        } else if (modal_.checkboxRect.contains(input.mouseX, input.mouseY)) {
+        } else if (unsavedPrompt && modal_.discardRect.contains(input.mouseX, input.mouseY)) {
+            modalPressed_ = ModalButton::Discard;
+        } else if (!unsavedPrompt &&
+                   modal_.checkboxRect.contains(input.mouseX, input.mouseY)) {
             modalPressed_ = ModalButton::Checkbox;
         } else if (!modal_.dialogRect.contains(input.mouseX, input.mouseY)) {
             modalPressed_ = ModalButton::Outside;
@@ -4414,7 +4525,13 @@ void EditorWorkspace::UpdateModalInput(const UiInput& input) {
             CloseModal();
             return;
         }
+        if (pressed == ModalButton::Discard &&
+            modal_.discardRect.contains(input.mouseX, input.mouseY)) {
+            DiscardModal();
+            return;
+        }
         if (pressed == ModalButton::Checkbox &&
+            !unsavedPrompt &&
             modal_.checkboxRect.contains(input.mouseX, input.mouseY)) {
             modal_.skipChecked = !modal_.skipChecked;
             return;
@@ -4436,13 +4553,51 @@ void EditorWorkspace::UpdateModalInput(const UiInput& input) {
         ConfirmModal();
         return;
     }
-    if (ContainsKey(input, GLFW_KEY_SPACE)) {
+    if (!unsavedPrompt && ContainsKey(input, GLFW_KEY_SPACE)) {
         modal_.skipChecked = !modal_.skipChecked;
         return;
     }
 }
 
 void EditorWorkspace::ConfirmModal() {
+    if (modal_.kind == ModalKind::UnsavedSceneChanges) {
+        const bool exitRequest = modal_.panelId < 0;
+        std::vector<int> targets;
+        if (exitRequest) {
+            for (const auto& panel : panels_) {
+                if (panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
+                    panel->scene.loaded && panel->scene.dirty) {
+                    targets.push_back(panel->id);
+                }
+            }
+        } else if (FindPanel(modal_.panelId)) {
+            targets.push_back(modal_.panelId);
+        }
+        bool allSaved = true;
+        for (int panelId : targets) {
+            Panel* target = FindPanel(panelId);
+            if (!target || target->type != PanelType::SceneEditor ||
+                target->scenePath.empty() || !target->scene.loaded) {
+                continue;
+            }
+            if (target->scene.dirty && !SaveScenePanel(*target)) {
+                allSaved = false;
+            }
+        }
+        if (!allSaved) {
+            modal_.error = "保存失败（请检查文件是否可写）";
+            LayoutModal();
+            return;
+        }
+        const int panelId = modal_.panelId;
+        CloseModal();
+        if (exitRequest) {
+            exitApproved_ = true;
+        } else if (panelId >= 0) {
+            ClosePanelInternal(panelId);
+        }
+        return;
+    }
     if (modal_.kind != ModalKind::PermanentDeleteConfirm) {
         CloseModal();
         return;
@@ -4466,6 +4621,20 @@ void EditorWorkspace::ConfirmModal() {
         return;
     }
     CloseModal();
+}
+
+void EditorWorkspace::DiscardModal() {
+    if (modal_.kind != ModalKind::UnsavedSceneChanges) {
+        CloseModal();
+        return;
+    }
+    const int panelId = modal_.panelId;
+    CloseModal();
+    if (panelId < 0) {
+        exitApproved_ = true;
+    } else {
+        ClosePanelInternal(panelId);
+    }
 }
 
 TextEditLimits EditorWorkspace::InlineEditLimits() const {
@@ -5107,9 +5276,22 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             panel->scene.loaded) {
             bool handled = false;
             if (MatchesShortcut(input, ShortcutAction::OutlinerAddObject)) {
-                handled = AddOutlinerEmptyObject(*panel, -1) >= 0;
+                // Like Blender's add menu: choose an object type first; no
+                // object is created until an entry is clicked.
+                float x = mouseX_;
+                float y = mouseY_;
+                if (!SceneFullBodyRect(*panel).contains(x, y)) {
+                    const Rect outliner = SceneOutlinerRect(*panel);
+                    x = outliner.center().x;
+                    y = outliner.center().y;
+                }
+                press_ = PressState{};
+                OpenOutlinerObjectMenu(*panel, x, y);
+                handled = actionMenu_.open;
             } else if (MatchesShortcut(input, ShortcutAction::OutlinerNewCollection)) {
                 handled = AddOutlinerNewCollection(*panel, -1) >= 0;
+            } else if (MatchesShortcut(input, ShortcutAction::OutlinerSetChildObject)) {
+                handled = TryOpenOutlinerParentMenu(*panel, mouseX_, mouseY_);
             }
             if (handled) {
                 ComputeLayout();
@@ -5589,14 +5771,44 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             const int targetId = outlinerDropTargetId_;
             const bool valid = outlinerDropValid_;
             Panel* dragPanel = FindPanel(dragPanelId);
+            int pendingParentId = -1;
+            std::vector<int> pendingParentChildren;
             if (valid && dragPanel && dragPanel->type == PanelType::SceneEditor) {
-                PerformOutlinerDrop(*dragPanel, targetId);
+                SceneDocument& doc = dragPanel->scene.doc;
+                if (doc.IsObject(targetId)) {
+                    // Dropping objects onto an object is "Set Child Object":
+                    // show the four Blender modes and bind only after one is
+                    // chosen. Nothing changes while the menu is open.
+                    const SceneObject* targetObject = doc.FindObject(targetId);
+                    for (int id : outlinerDragIds_) {
+                        const SceneObject* child = doc.FindObject(id);
+                        if (!child || !doc.CanMoveObjectToObject(id, targetId)) {
+                            continue;
+                        }
+                        if (child->parentObjectId == targetId && targetObject &&
+                            child->collectionId == targetObject->collectionId) {
+                            continue;
+                        }
+                        pendingParentChildren.push_back(id);
+                    }
+                    if (!pendingParentChildren.empty()) {
+                        pendingParentId = targetId;
+                    }
+                } else {
+                    PerformOutlinerDrop(*dragPanel, targetId);
+                }
             }
             outlinerDragPanelId_ = -1;
             outlinerDragIds_.clear();
             outlinerDropTargetId_ = -1;
             outlinerDropValid_ = false;
             press_ = PressState{};
+            if (pendingParentId >= 0 && !pendingParentChildren.empty()) {
+                if (Panel* targetPanel = FindPanel(dragPanelId)) {
+                    OpenOutlinerParentMenu(*targetPanel, mouseX_, mouseY_, pendingParentId,
+                                           std::move(pendingParentChildren));
+                }
+            }
         } else if (press_.kind != PressKind::None) {
             CompletePress(input);
             press_ = PressState{};
@@ -6527,7 +6739,7 @@ void EditorWorkspace::DrawActionOverlay(DrawList& drawList) {
                          BaselineInRect(item, kFaceRegular, itemPx),
                          ContextMenuLabel(i), kFaceRegular,
                          itemPx, WithOpacity(textColor, alpha));
-        const bool hasSubmenuArrow = actionMenu_.kind == ContextMenuKind::Scene && i == 0;
+        const bool hasSubmenuArrow = ContextMenuItemHasSubmenu(i);
         const std::string shortcutText = ActionMenuShortcutAt(i);
         if (!shortcutText.empty()) {
             const float shortcutWidth = fonts_.Measure(shortcutText, kFaceRegular, shortcutPx);
@@ -6592,27 +6804,29 @@ void EditorWorkspace::DrawModal(DrawList& drawList) {
                                    modal_.errorRect.w);
     }
 
-    const float boxSize = S(16.0f);
-    const Rect box{modal_.checkboxRect.x,
-                   modal_.checkboxRect.y + (modal_.checkboxRect.h - boxSize) * 0.5f, boxSize,
-                   boxSize};
-    const bool checkboxHover = modal_.checkboxRect.contains(mouseX_, mouseY_);
-    const bool checkboxPressed = modalPressed_ == ModalButton::Checkbox &&
-                                 modal_.checkboxRect.contains(mouseX_, mouseY_);
-    if (modal_.skipChecked) {
-        drawList.AddRoundedRect(box, S(4.0f),
-                                checkboxPressed ? theme_.accentPressed : theme_.accent);
-        icons::Check(drawList, box.inset(S(3.0f)), theme_.accentText);
-    } else {
-        drawList.AddRoundedRect(box, S(4.0f),
-                                checkboxHover ? theme_.menuHover : theme_.fieldBg);
-        drawList.AddRoundedRectOutline(box, S(4.0f), std::max(1.0f, S(1.0f)),
-                                       checkboxHover ? theme_.accent : theme_.fieldBorder);
+    if (modal_.kind == ModalKind::PermanentDeleteConfirm) {
+        const float boxSize = S(16.0f);
+        const Rect box{modal_.checkboxRect.x,
+                       modal_.checkboxRect.y + (modal_.checkboxRect.h - boxSize) * 0.5f, boxSize,
+                       boxSize};
+        const bool checkboxHover = modal_.checkboxRect.contains(mouseX_, mouseY_);
+        const bool checkboxPressed = modalPressed_ == ModalButton::Checkbox &&
+                                     modal_.checkboxRect.contains(mouseX_, mouseY_);
+        if (modal_.skipChecked) {
+            drawList.AddRoundedRect(box, S(4.0f),
+                                    checkboxPressed ? theme_.accentPressed : theme_.accent);
+            icons::Check(drawList, box.inset(S(3.0f)), theme_.accentText);
+        } else {
+            drawList.AddRoundedRect(box, S(4.0f),
+                                    checkboxHover ? theme_.menuHover : theme_.fieldBg);
+            drawList.AddRoundedRectOutline(box, S(4.0f), std::max(1.0f, S(1.0f)),
+                                           checkboxHover ? theme_.accent : theme_.fieldBorder);
+        }
+        const int checkPx = Px(12.0f);
+        drawList.AddText(fonts_, modal_.checkboxRect.x + boxSize + S(8.0f),
+                         BaselineInRect(modal_.checkboxRect, kFaceRegular, checkPx), "下次不警告",
+                         kFaceRegular, checkPx, theme_.text);
     }
-    const int checkPx = Px(12.0f);
-    drawList.AddText(fonts_, modal_.checkboxRect.x + boxSize + S(8.0f),
-                     BaselineInRect(modal_.checkboxRect, kFaceRegular, checkPx), "下次不警告",
-                     kFaceRegular, checkPx, theme_.text);
 
     const int buttonPx = Px(13.0f);
     auto drawButton = [&](const Rect& rect, const std::string& label, bool primary, bool danger,
@@ -6643,6 +6857,9 @@ void EditorWorkspace::DrawModal(DrawList& drawList) {
             }
             drawList.AddRoundedRectOutline(rect, radius, std::max(1.0f, S(1.0f)),
                                            theme_.fieldBorder);
+            if (danger) {
+                textColor = theme_.danger;
+            }
         }
         const float width = fonts_.Measure(label, kFaceRegular, buttonPx);
         const float x = rect.x + std::max(0.0f, (rect.w - width) * 0.5f);
@@ -6652,9 +6869,15 @@ void EditorWorkspace::DrawModal(DrawList& drawList) {
 
     const bool cancelHover = modal_.cancelRect.contains(mouseX_, mouseY_);
     const bool confirmHover = modal_.confirmRect.contains(mouseX_, mouseY_);
+    const bool discardHover = modal_.discardRect.contains(mouseX_, mouseY_);
     drawButton(modal_.cancelRect, "取消", false, false, cancelHover,
                modalPressed_ == ModalButton::Cancel &&
                    modal_.cancelRect.contains(mouseX_, mouseY_));
+    if (modal_.kind == ModalKind::UnsavedSceneChanges) {
+        drawButton(modal_.discardRect, "不保存", false, true, discardHover,
+                   modalPressed_ == ModalButton::Discard &&
+                       modal_.discardRect.contains(mouseX_, mouseY_));
+    }
     drawButton(modal_.confirmRect, modal_.confirmLabel, true, modal_.danger, confirmHover,
                modalPressed_ == ModalButton::Confirm &&
                    modal_.confirmRect.contains(mouseX_, mouseY_));

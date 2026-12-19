@@ -272,8 +272,41 @@ void EditorWindow::ApplyTheme(bool darkTheme) {
     }
 }
 
-bool EditorWindow::ShouldClose() const {
-    return window_ && glfwWindowShouldClose(window_);
+bool EditorWindow::ShouldClose() {
+    if (!window_ || !glfwWindowShouldClose(window_)) {
+        return false;
+    }
+    // Intercept the native close request so unsaved scenes can be confirmed
+    // with the same self-drawn prompt used for panel closes.
+    glfwSetWindowShouldClose(window_, GLFW_FALSE);
+    if (exitApproved_ || (page_ && page_->Workspace().ExitApproved())) {
+        return true;
+    }
+    return RequestExit();
+}
+
+bool EditorWindow::RequestExit() {
+    if (!page_) {
+        return true;
+    }
+    if (exitApproved_ || page_->Workspace().ExitApproved()) {
+        exitApproved_ = true;
+        return true;
+    }
+    if (page_->Workspace().RequestEditorExit()) {
+        exitApproved_ = true;
+        return true;
+    }
+    // Bring the prompt into view when exit was requested from the tray while
+    // the editor was hidden or minimized.
+    if (window_) {
+        if (glfwGetWindowAttrib(window_, GLFW_ICONIFIED) == GLFW_TRUE) {
+            glfwRestoreWindow(window_);
+        }
+        glfwShowWindow(window_);
+        glfwFocusWindow(window_);
+    }
+    return false;
 }
 
 bool EditorWindow::IsIconified() const {
@@ -419,6 +452,11 @@ bool EditorWindow::RenderFrame() {
             const CursorType cursor = page_->Update(input);
             ResetInputEdges();
             ApplyCursor(cursor);
+            if (page_->Workspace().ExitApproved()) {
+                // Resolved by 保存 or 不保存 in the exit prompt; the next
+                // ShouldClose() call consumes this kept close request.
+                glfwSetWindowShouldClose(window_, GLFW_TRUE);
+            }
 
             drawList_->Clear();
             page_->Draw(*drawList_);
