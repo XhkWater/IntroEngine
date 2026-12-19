@@ -1122,7 +1122,11 @@ bool EditorWorkspace::SceneGizmoHit(const Panel& panel, float x, float y, Vec3& 
         {{0.0f, 1.0f, 0.0f}, true},  {{0.0f, -1.0f, 0.0f}, false},
         {{0.0f, 0.0f, 1.0f}, true},  {{0.0f, 0.0f, -1.0f}, false},
     };
+    const float cp = std::cos(panel.view.pitch);
+    const Vec3 viewDir{cp * std::sin(panel.view.yaw), -cp * std::cos(panel.view.yaw),
+                       std::sin(panel.view.pitch)};
     float bestDistance = 1.0e9f;
+    float bestDepth = -1.0e9f;
     bool found = false;
     for (const GizmoAxis& axis : axes) {
         const Vec2 pos{center.x + Dot(axis.dir, camera.right) * radius,
@@ -1131,8 +1135,16 @@ bool EditorWorkspace::SceneGizmoHit(const Panel& panel, float x, float y, Vec3& 
         const float dx = x - pos.x;
         const float dy = y - pos.y;
         const float distance = dx * dx + dy * dy;
-        if (distance <= hitRadius * hitRadius && distance < bestDistance) {
+        if (distance > hitRadius * hitRadius) {
+            continue;
+        }
+        // When the two ends of an axis overlap (viewing straight down that
+        // axis), the handle facing the camera wins instead of the positive one.
+        const float depth = Dot(axis.dir, viewDir);
+        if (distance < bestDistance - 0.01f ||
+            (distance <= bestDistance + 0.01f && depth > bestDepth)) {
             bestDistance = distance;
+            bestDepth = depth;
             dir = axis.dir;
             found = true;
         }
@@ -4780,9 +4792,14 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
             drawList.AddLine(gizmoCenter, handlePosition(axes[i].dir),
                              std::max(1.0f, S(1.2f)), WithAlpha(axes[i].color, 220));
         }
+        const float gizmoCp = std::cos(panel.view.pitch);
+        const Vec3 viewDir{gizmoCp * std::sin(panel.view.yaw),
+                           -gizmoCp * std::cos(panel.view.yaw),
+                           std::sin(panel.view.pitch)};
         int order[6] = {0, 1, 2, 3, 4, 5};
+        // Far handles first, the handle facing the camera last so it sits on top.
         std::sort(order, order + 6, [&](int a, int b) {
-            return Dot(axes[a].dir, camera.forward) < Dot(axes[b].dir, camera.forward);
+            return Dot(axes[a].dir, camera.forward) > Dot(axes[b].dir, camera.forward);
         });
         Vec3 hoveredDir{};
         const bool gizmoHovered = SceneGizmoHit(panel, mouseX_, mouseY_, hoveredDir);
@@ -4792,6 +4809,13 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
             const float radius = S(9.0f);
             const bool hovered =
                 gizmoHovered && Dot(axis.dir, hoveredDir) > 0.5f;
+            // Whichever end of an axis faces the camera is drawn as the solid,
+            // labelled handle (so viewing from -X shows a solid "-X" handle
+            // instead of the hidden +X one covering it). Edge-on pairs keep the
+            // positive handle solid.
+            const float facing = Dot(axis.dir, viewDir);
+            const bool front = facing > 0.001f ||
+                               (std::fabs(facing) <= 0.001f && axis.positive);
             auto drawLabel = [&](const char* text) {
                 const int labelPx = Px(11.0f);
                 const std::string label = text;
@@ -4802,7 +4826,7 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
                                  BaselineInRect(labelRect, kFaceBold, labelPx), label,
                                  kFaceBold, labelPx, Color{255, 255, 255, 255});
             };
-            if (axis.positive) {
+            if (front) {
                 drawList.AddCircle(pos, radius, axis.color, 32);
                 drawLabel(axis.label);
             } else {

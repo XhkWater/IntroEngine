@@ -2932,6 +2932,22 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(std::fabs(viewWs.SceneViewYaw(viewPanel) + kPi * 0.5f) < 0.001f &&
                       std::fabs(viewWs.SceneViewPitch(viewPanel)) < 0.001f,
                   "clicking the negative X gizmo handle switches to the left view");
+            UiInput leftCenterDown = gizmoDown;
+            leftCenterDown.time = viewTime + 0.1;
+            leftCenterDown.mouseX = gizmoCenterX;
+            leftCenterDown.mouseY = gizmoCenterY;
+            (void)viewWs.Update(leftCenterDown);
+            UiInput leftCenterUp = leftCenterDown;
+            leftCenterUp.time = leftCenterDown.time + 0.05;
+            leftCenterUp.mouseDown = false;
+            leftCenterUp.mousePressed = false;
+            leftCenterUp.mouseReleased = true;
+            (void)viewWs.Update(leftCenterUp);
+            viewTime = leftCenterUp.time;
+            settleView(0.3);
+            check(std::fabs(viewWs.SceneViewYaw(viewPanel) - kPi * 0.5f) < 0.001f &&
+                      std::fabs(viewWs.SceneViewPitch(viewPanel)) < 0.001f,
+                  "in the left view the facing -X handle wins the hit test and toggles to +X");
 
             UiInput frontReset = topInput;
             frontReset.time = viewTime + 0.1;
