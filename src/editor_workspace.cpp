@@ -70,6 +70,8 @@ const char* PanelBaseLabel(PanelType type) {
         return "代码编辑器";
     case PanelType::SceneEditor:
         return "场景编辑器";
+    case PanelType::Properties:
+        return "属性";
     }
     return "";
 }
@@ -905,7 +907,7 @@ void EditorWorkspace::SurroundLeaf(LayoutNode* leaf, std::unique_ptr<LayoutNode>
 }
 
 void EditorWorkspace::RenumberTitles() {
-    int counts[3] = {0, 0, 0};
+    int counts[4] = {0, 0, 0, 0};
     for (auto& panel : panels_) {
         const int typeIndex = static_cast<int>(panel->type);
         ++counts[typeIndex];
@@ -925,6 +927,33 @@ void EditorWorkspace::RenumberTitles() {
         }
         panel->title = std::move(title);
     }
+}
+
+int EditorWorkspace::CreatePropertiesForScene(Panel& scenePanel) {
+    if (scenePanel.type != PanelType::SceneEditor || scenePanel.linkedPanelId >= 0) {
+        return -1;
+    }
+    LayoutNode* sceneLeaf = FindLeafNode(scenePanel.id);
+    if (!sceneLeaf) {
+        return -1;
+    }
+    auto properties = std::make_unique<Panel>();
+    properties->id = nextPanelId_++;
+    properties->type = PanelType::Properties;
+    properties->linkedPanelId = scenePanel.id;
+    const int propertiesId = properties->id;
+    panels_.push_back(std::move(properties));
+    scenePanel.linkedPanelId = propertiesId;
+
+    auto propertyLeaf = std::make_unique<LayoutNode>();
+    propertyLeaf->leaf = true;
+    propertyLeaf->panelId = propertiesId;
+    SurroundLeaf(sceneLeaf, std::move(propertyLeaf), false, true);
+    if (sceneLeaf->parent) {
+        sceneLeaf->parent->ratio = 0.76f;
+    }
+    RenumberTitles();
+    return propertiesId;
 }
 
 void EditorWorkspace::BindScene(Panel& panel, const std::filesystem::path& scenePath) {
@@ -1399,14 +1428,29 @@ int EditorWorkspace::OpenPanel(PanelType type) {
     if (Panel* created = FindPanel(newId)) {
         if (created->type == PanelType::FileExplorer) {
             InitExplorer(*created);
+        } else if (created->type == PanelType::SceneEditor) {
+            CreatePropertiesForScene(*created);
+            ComputeLayout();
         }
     }
     return newId;
 }
 
 void EditorWorkspace::ClosePanelInternal(int panelId) {
-    if (!FindPanel(panelId)) {
+    Panel* closing = FindPanel(panelId);
+    if (!closing) {
         return;
+    }
+    const int linkedId = closing->linkedPanelId;
+    closing->linkedPanelId = -1;
+    if (linkedId >= 0) {
+        if (Panel* linked = FindPanel(linkedId)) {
+            linked->linkedPanelId = -1;
+            if (closing->type == PanelType::SceneEditor &&
+                linked->type == PanelType::Properties) {
+                ClosePanelInternal(linkedId);
+            }
+        }
     }
     if (draggingPanelId_ == panelId) {
         draggingPanelId_ = -1;
@@ -1535,6 +1579,33 @@ std::string EditorWorkspace::SerializeLayout() const {
                     leaf["scene"] = platform::PathToUtf8(panel->scenePath);
                 }
                 break;
+            case PanelType::Properties: {
+                leaf["panel"] = "properties";
+                if (panel->linkedPanelId >= 0) {
+                    int ownerOrdinal = -1;
+                    int ordinal = 0;
+                    std::function<void(const LayoutNode*)> findOwner =
+                        [&](const LayoutNode* node) {
+                            if (!node) {
+                                return;
+                            }
+                            if (node->leaf) {
+                                if (node->panelId == panel->linkedPanelId) {
+                                    ownerOrdinal = ordinal;
+                                }
+                                ++ordinal;
+                                return;
+                            }
+                            findOwner(node->first.get());
+                            findOwner(node->second.get());
+                        };
+                    findOwner(root_.get());
+                    if (ownerOrdinal >= 0) {
+                        leaf["owner"] = ownerOrdinal;
+                    }
+                }
+                break;
+            }
             }
             if (node->panelId == activePanelId_) {
                 activeLeaf = leafIndex;
@@ -1579,6 +1650,7 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
         bool leaf = false;
         PanelType type = PanelType::FileExplorer;
         std::filesystem::path scenePath;
+        int ownerOrdinal = -1;
         bool horizontal = true;
         float ratio = 0.5f;
         std::unique_ptr<ParsedNode> first;
@@ -1610,6 +1682,11 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
                 if (nodeJson.contains("scene") && nodeJson["scene"].is_string()) {
                     node->scenePath =
                         platform::PathFromUtf8(nodeJson["scene"].get<std::string>());
+                }
+            } else if (type == "properties") {
+                node->type = PanelType::Properties;
+                if (nodeJson.contains("owner") && nodeJson["owner"].is_number_integer()) {
+                    node->ownerOrdinal = nodeJson["owner"].get<int>();
                 }
             } else {
                 valid = false;
@@ -1656,6 +1733,8 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
     ResetPanelsForPreview();
     int leafOrdinal = 0;
     int activePanelId = -1;
+    std::vector<int> panelIdByOrdinal;
+    std::vector<std::pair<int, int>> propertyOwners;
     std::function<std::unique_ptr<LayoutNode>(ParsedNode*)> build =
         [&](ParsedNode* parsedNode) -> std::unique_ptr<LayoutNode> {
         auto node = std::make_unique<LayoutNode>();
@@ -1671,9 +1750,14 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
                 }
             }
             const int id = panel->id;
+            if (parsedNode->type == PanelType::Properties &&
+                parsedNode->ownerOrdinal >= 0) {
+                propertyOwners.emplace_back(id, parsedNode->ownerOrdinal);
+            }
             panels_.push_back(std::move(panel));
             node->leaf = true;
             node->panelId = id;
+            panelIdByOrdinal.push_back(id);
             if (leafOrdinal == activeIndex) {
                 activePanelId = id;
             }
@@ -1694,6 +1778,19 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
         return node;
     };
     root_ = build(parsed.get());
+    for (const auto& entry : propertyOwners) {
+        if (entry.second < 0 ||
+            entry.second >= static_cast<int>(panelIdByOrdinal.size())) {
+            continue;
+        }
+        Panel* properties = FindPanel(entry.first);
+        Panel* scene = FindPanel(panelIdByOrdinal[entry.second]);
+        if (properties && scene && properties->type == PanelType::Properties &&
+            scene->type == PanelType::SceneEditor) {
+            properties->linkedPanelId = scene->id;
+            scene->linkedPanelId = properties->id;
+        }
+    }
     RenumberTitles();
     activePanelId_ = activePanelId >= 0 ? activePanelId
                                         : (panels_.empty() ? -1 : panels_.front()->id);
@@ -4625,6 +4722,9 @@ void EditorWorkspace::DrawPanel(DrawList& drawList, Panel& panel) {
         } else {
             DrawSceneViewport(drawList, panel);
         }
+    } else if (panel.type == PanelType::Properties) {
+        // Empty for now: just the panel header above a blank body.
+        DrawPanelHeader(drawList, panel);
     } else {
         DrawPanelHeader(drawList, panel);
         DrawPlaceholder(drawList, panel);
@@ -4874,6 +4974,9 @@ void EditorWorkspace::DrawPanelHeader(DrawList& drawList, Panel& panel) {
         break;
     case PanelType::SceneEditor:
         icons::Cube(drawList, iconBox, iconColor);
+        break;
+    case PanelType::Properties:
+        icons::Gear(drawList, iconBox, iconColor);
         break;
     }
 
@@ -5338,6 +5441,9 @@ void EditorWorkspace::DrawDragOverlay(DrawList& drawList) {
         break;
     case PanelType::SceneEditor:
         icons::Cube(drawList, iconBox, theme_.textDim);
+        break;
+    case PanelType::Properties:
+        icons::Gear(drawList, iconBox, theme_.textDim);
         break;
     }
     const float titleX = iconBox.right() + S(8.0f);

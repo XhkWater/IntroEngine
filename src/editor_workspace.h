@@ -23,6 +23,7 @@ enum class PanelType {
     FileExplorer,
     CodeEditor,
     SceneEditor,
+    Properties,
 };
 
 enum class DropZone {
@@ -250,6 +251,7 @@ private:
         PanelType type = PanelType::FileExplorer;
         std::string title;
         std::filesystem::path scenePath;
+        int linkedPanelId = -1;
         double lastTitleClickTime = -10000.0;
         SceneViewState view;
         Rect rect{};
@@ -344,6 +346,7 @@ private:
                       bool horizontal);
 
     void RenumberTitles();
+    int CreatePropertiesForScene(Panel& scenePanel);
     void BindScene(Panel& panel, const std::filesystem::path& scenePath);
     void BrowseSceneFile(Panel& panel);
     void PruneMissingScenes();

@@ -461,7 +461,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     mixedLayout.setup = [&](EditorWorkspace& workspace) {
         workspace.ExpandExplorerPathForPreview(workspace.PanelIdAt(0),
                                                workspaceProject / L"src");
-        workspace.ExpandExplorerPathForPreview(workspace.PanelIdAt(3),
+        workspace.ExpandExplorerPathForPreview(workspace.PanelIdAt(4),
                                                workspaceProject / L"assets");
     };
     editorScenes.push_back(mixedLayout);
@@ -1730,9 +1730,13 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   workspace.PanelTypeAt(1) == PanelType::CodeEditor,
               "view->code editor opens a code editor placeholder");
         openViewItem(2, 15.3);
-        check(workspace.PanelCount() == 3 &&
-                  workspace.PanelTypeAt(2) == PanelType::SceneEditor,
-              "view->scene editor opens a scene editor placeholder");
+        check(workspace.PanelCount() == 4 &&
+                  workspace.PanelTypeAt(2) == PanelType::SceneEditor &&
+                  workspace.PanelTypeAt(3) == PanelType::Properties &&
+                  workspace.PanelTitleAt(3) == "属性" &&
+                  workspace.PanelRect(workspace.PanelIdAt(3)).x >=
+                      workspace.PanelRect(workspace.PanelIdAt(2)).right() - 0.5f,
+              "view->scene editor opens a scene editor with an empty properties panel to its right");
         DrawList workspaceDraw;
         workspaceEditor.Draw(workspaceDraw);
         check(!workspaceDraw.Vertices().empty() && !workspaceDraw.Commands().empty(),
@@ -2633,8 +2637,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             sceneSettle.mouseY = 500.0f;
             (void)sceneWs.Update(sceneSettle);
             check(sceneWs.PanelTitleAt(0) == "场景编辑器" &&
-                      sceneWs.ScenePath(scenePanel).empty(),
-                  "an unbound scene editor is titled 场景编辑器");
+                      sceneWs.ScenePath(scenePanel).empty() &&
+                      sceneWs.PanelCount() == 2 &&
+                      sceneWs.PanelTypeAt(1) == PanelType::Properties &&
+                      sceneWs.PanelTitleAt(1) == "属性",
+                  "an unbound scene editor is titled 场景编辑器 and has a properties panel on the right");
             const Rect scenePanelRect = sceneWs.PanelRect(scenePanel);
             check(sceneWs.DropSceneFileAt(scenePanelRect.center().x, scenePanelRect.center().y,
                                           sceneA) &&
@@ -2676,10 +2683,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   "double-clicking the scene editor title picks and binds a scene file");
 
             const int openedScene = sceneWs.OpenSceneEditor(sceneC);
-            check(openedScene != scenePanel && sceneWs.PanelCount() == 2 &&
+            check(openedScene != scenePanel && sceneWs.PanelCount() == 4 &&
                       sceneWs.ScenePath(scenePanel) == sceneB &&
                       sceneWs.ScenePath(openedScene) == sceneC &&
-                      sceneWs.PanelTitleAt(1) == "third.iscene",
+                      sceneWs.PanelTitleAt(2) == "third.iscene" &&
+                      sceneWs.PanelTypeAt(3) == PanelType::Properties,
                   "OpenSceneEditor opens a new panel when every scene editor is bound");
 
             const std::string sceneLayout = sceneWs.SerializeLayout();
@@ -2687,11 +2695,13 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             sceneRestored.SetViewport(1280.0f, 800.0f, 1.0f);
             sceneRestored.SetTheme(MakeTheme(true));
             check(sceneRestored.RestoreLayout(sceneLayout) &&
-                      sceneRestored.PanelCount() == 2 &&
+                      sceneRestored.PanelCount() == 4 &&
                       sceneRestored.ScenePath(sceneRestored.PanelIdAt(0)) == sceneB &&
                       sceneRestored.PanelTitleAt(0) == "other.iscene" &&
-                      sceneRestored.ScenePath(sceneRestored.PanelIdAt(1)) == sceneC &&
-                      sceneRestored.PanelTitleAt(1) == "third.iscene",
+                      sceneRestored.PanelTypeAt(1) == PanelType::Properties &&
+                      sceneRestored.ScenePath(sceneRestored.PanelIdAt(2)) == sceneC &&
+                      sceneRestored.PanelTitleAt(2) == "third.iscene" &&
+                      sceneRestored.PanelTypeAt(3) == PanelType::Properties,
                   "the bound scene file survives layout persistence");
 
             EditorWorkspace freshSceneWs(fonts, sceneProject);
@@ -2699,8 +2709,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             freshSceneWs.SetTheme(MakeTheme(true));
             const int unboundPanel = freshSceneWs.OpenPanel(PanelType::SceneEditor);
             const int freshPanel = freshSceneWs.OpenSceneEditor(sceneC);
-            check(freshPanel == unboundPanel && freshSceneWs.PanelCount() == 1 &&
+            check(freshPanel == unboundPanel && freshSceneWs.PanelCount() == 2 &&
                       freshSceneWs.PanelTypeAt(0) == PanelType::SceneEditor &&
+                      freshSceneWs.PanelTypeAt(1) == PanelType::Properties &&
                       freshSceneWs.ScenePath(freshPanel) == sceneC &&
                       freshSceneWs.PanelTitleAt(0) == "third.iscene",
                   "OpenSceneEditor reuses an unbound scene editor and binds the scene");
@@ -2719,7 +2730,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             noSceneWs.SetViewport(1280.0f, 800.0f, 1.0f);
             noSceneWs.SetTheme(MakeTheme(true));
             const int createdPanel = noSceneWs.OpenSceneEditor(sceneA);
-            check(noSceneWs.PanelCount() == 1 &&
+            check(noSceneWs.PanelCount() == 2 &&
+                      noSceneWs.PanelTypeAt(1) == PanelType::Properties &&
                       noSceneWs.ScenePath(createdPanel) == sceneA &&
                       noSceneWs.PanelTitleAt(0) == "level.iscene",
                   "OpenSceneEditor creates a scene editor when none is open");
