@@ -590,9 +590,6 @@ void EditorPage::DrawMenuDropdown(DrawList& drawList, int menu) {
     const float border = std::max(1.0f, S(1.0f));
     Rect dropdown = layout_.menuDropdown[menu];
     dropdown.y -= slide;
-    drawList.AddRoundedRect({dropdown.x + S(2.0f), dropdown.y + S(7.0f), dropdown.w,
-                             dropdown.h},
-                            radius, WithOpacity(WithAlpha(theme_.shadow, 75), alpha));
     drawList.AddRoundedRect(dropdown, radius, WithOpacity(theme_.menuBg, alpha));
     drawList.AddRoundedRectOutline(dropdown, radius, border, WithOpacity(theme_.menuBorder, alpha));
 

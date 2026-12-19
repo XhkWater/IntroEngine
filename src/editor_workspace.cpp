@@ -5323,8 +5323,6 @@ void EditorWorkspace::DrawDragOverlay(DrawList& drawList) {
     if (ghost.w <= 0.0f || ghost.h <= 0.0f) {
         return;
     }
-    drawList.AddRoundedRect({ghost.x + S(2.0f), ghost.y + S(6.0f), ghost.w, ghost.h}, S(8.0f),
-                            theme_.shadow);
     drawList.AddRoundedRect(ghost, S(8.0f), WithAlpha(theme_.menuBg, 245));
     drawList.AddRoundedRectOutline(ghost, S(8.0f), std::max(1.0f, S(1.0f)), theme_.menuBorder);
 
@@ -5419,8 +5417,6 @@ void EditorWorkspace::DrawFileDragOverlay(DrawList& drawList) {
     x = std::max(S(6.0f), x);
     y = std::max(S(6.0f), y);
     const Rect pill{x, y, pillWidth, pillHeight};
-    drawList.AddRoundedRect({pill.x + S(2.0f), pill.y + S(6.0f), pill.w, pill.h}, S(8.0f),
-                            WithAlpha(theme_.shadow, 105));
     drawList.AddRoundedRect(pill, S(8.0f), WithAlpha(theme_.menuBg, 245));
     drawList.AddRoundedRectOutline(pill, S(8.0f), std::max(1.0f, S(1.0f)),
                                    WithAlpha(theme_.accent, 200));
@@ -5449,8 +5445,6 @@ void EditorWorkspace::DrawActionOverlay(DrawList& drawList) {
     menu.y -= slide;
     const float radius = S(10.0f);
     const float border = std::max(1.0f, S(1.0f));
-    drawList.AddRoundedRect({menu.x + S(2.0f), menu.y + S(7.0f), menu.w, menu.h}, S(10.0f),
-                            WithOpacity(WithAlpha(theme_.shadow, 105), alpha));
     drawList.AddRoundedRect(menu, radius, WithOpacity(theme_.menuBg, alpha));
     drawList.AddRoundedRectOutline(menu, radius, border, WithOpacity(theme_.menuBorder, alpha));
 

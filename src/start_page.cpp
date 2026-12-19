@@ -1523,8 +1523,6 @@ void StartPage::DrawGearMenu(DrawList& drawList) {
     const float border = std::max(1.0f, S(1.0f));
     Rect menu = layout_.gearMenu;
     menu.y -= slide;
-    drawList.AddRoundedRect({menu.x + S(2.0f), menu.y + S(7.0f), menu.w, menu.h}, radius,
-                            WithOpacity(WithAlpha(theme_.shadow, 75), alpha));
     drawList.AddRoundedRect(menu, radius, WithOpacity(theme_.menuBg, alpha));
     drawList.AddRoundedRectOutline(menu, radius, border, WithOpacity(theme_.menuBorder, alpha));
 
@@ -1568,8 +1566,6 @@ void StartPage::DrawRowMenu(DrawList& drawList) {
     const float border = std::max(1.0f, S(1.0f));
     Rect menu = layout_.rowMenu;
     menu.y -= slide;
-    drawList.AddRoundedRect({menu.x + S(2.0f), menu.y + S(7.0f), menu.w, menu.h}, radius,
-                            WithOpacity(WithAlpha(theme_.shadow, 75), alpha));
     drawList.AddRoundedRect(menu, radius, WithOpacity(theme_.menuBg, alpha));
     drawList.AddRoundedRectOutline(menu, radius, border, WithOpacity(theme_.menuBorder, alpha));
 

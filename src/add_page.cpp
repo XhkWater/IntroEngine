@@ -2059,8 +2059,6 @@ void AddPage::Draw(DrawList& drawList) {
 
     if (menu_.open) {
         const Rect& menu = menu_.rect;
-        drawList.AddRoundedRect({menu.x + S(2.0f), menu.y + S(7.0f), menu.w, menu.h},
-                                S(10.0f), WithAlpha(theme_.shadow, 105));
         drawList.AddRoundedRect(menu, S(10.0f), theme_.menuBg);
         drawList.AddRoundedRectOutline(menu, S(10.0f), std::max(1.0f, S(1.0f)),
                                        theme_.menuBorder);
