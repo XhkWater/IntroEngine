@@ -582,12 +582,7 @@ Rect FilePicker::CancelRect() const { return layout_.cancel; }
 Rect FilePicker::PathRect() const { return layout_.pathBar; }
 
 std::string FilePicker::PathText() const {
-    std::error_code ec;
-    const std::filesystem::path displayDir =
-        (!selected_.empty() && std::filesystem::is_regular_file(selected_, ec))
-            ? selected_.parent_path()
-            : selected_;
-    return RelativeDisplayPath(displayDir);
+    return RelativeDisplayPath(selected_);
 }
 
 void FilePicker::Draw(DrawList& drawList) {
@@ -603,12 +598,8 @@ void FilePicker::Draw(DrawList& drawList) {
     drawList.AddRoundedRect(layout_.pathBar, S(8.0f), theme_.fieldBg);
     drawList.AddRoundedRectOutline(layout_.pathBar, S(8.0f), std::max(1.0f, S(1.0f)),
                                    theme_.fieldBorder);
-    const std::filesystem::path displayDir =
-        (!selected_.empty() && !rows_.empty() && selected_ != root_ &&
-         std::filesystem::is_regular_file(selected_))
-            ? selected_.parent_path()
-            : selected_;
-    const std::string displayPath = RelativeDisplayPath(displayDir);
+    // Include the selected file name in the path field, not just its folder.
+    const std::string displayPath = RelativeDisplayPath(selected_);
     const int pathPx = Px(13.0f);
     drawList.AddTextEllipsized(fonts_, layout_.pathBar.x + S(12.0f),
                                BaselineInRect(layout_.pathBar, kFaceRegular, pathPx),

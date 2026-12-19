@@ -2768,6 +2768,10 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 rowUp.mouseDown = false;
                 rowUp.mouseReleased = true;
                 (void)scenePicker.Update(rowUp);
+                check(scenePicker.PathText() ==
+                          intro::platform::PathToUtf8(sceneProject.filename()) +
+                              "\\other.iscene",
+                      "selecting a scene file shows its full relative path including the name");
                 const Rect confirmRect = scenePicker.ConfirmRect();
                 UiInput pickerConfirmDown;
                 pickerConfirmDown.time = 30.4;
