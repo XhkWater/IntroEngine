@@ -363,6 +363,13 @@ void SettingsPage::Draw(DrawList& drawList) {
             continue;
         }
 
+        const float labelX = row.x + S(2.0f);
+        const float labelWidth = std::max(0.0f, button.x - S(12.0f) - labelX);
+        drawList.AddTextEllipsized(fonts_, labelX,
+                                   BaselineInRect(row, kFaceRegular, labelPx),
+                                   ShortcutActionLabel(action), kFaceRegular, labelPx,
+                                   theme_.text, labelWidth);
+
         const bool capturing = captureAction_ == i;
         const bool hover = !capturing && button.contains(mouseX_, mouseY_);
         const bool pressed = IsPressed(PressKind::ShortcutBinding, action);
