@@ -23,7 +23,6 @@ enum class PanelType {
     FileExplorer,
     CodeEditor,
     SceneEditor,
-    Properties,
 };
 
 enum class DropZone {
@@ -123,6 +122,7 @@ public:
     float SceneViewPitch(int panelId) const;
     float SceneViewDistance(int panelId) const;
     bool SceneViewPerspective(int panelId) const;
+    float SceneViewRatio(int panelId) const;
     Vec3 SceneViewTarget(int panelId) const;
     bool SceneViewAnimating(int panelId) const;
     Rect PanelRect(int panelId) const;
@@ -253,7 +253,7 @@ private:
         PanelType type = PanelType::FileExplorer;
         std::string title;
         std::filesystem::path scenePath;
-        int linkedPanelId = -1;
+        float sceneViewRatio = 0.76f; // width fraction of the 3D view inside the scene editor
         double lastTitleClickTime = -10000.0;
         SceneViewState view;
         Rect rect{};
@@ -355,8 +355,6 @@ private:
                       bool horizontal);
 
     void RenumberTitles();
-    int CreatePropertiesForScene(Panel& scenePanel);
-    void EnsureSceneProperties();
     void BindScene(Panel& panel, const std::filesystem::path& scenePath);
     void BrowseSceneFile(Panel& panel);
     void PruneMissingScenes();
@@ -464,6 +462,7 @@ private:
     void DrawPanelHeader(DrawList& drawList, Panel& panel);
     void DrawSceneTitleBar(DrawList& drawList, Panel& panel);
     void DrawSceneViewport(DrawList& drawList, Panel& panel);
+    void DrawSceneProperties(DrawList& drawList, Panel& panel);
     void DrawPanelCloseButton(DrawList& drawList, const Panel& panel);
     void DrawFileExplorer(DrawList& drawList, Panel& panel);
     void DrawExplorerRow(DrawList& drawList, const Panel& panel, int rowIndex, const Rect& listRect);
@@ -480,7 +479,13 @@ private:
         Pan,
     };
 
+    Rect SceneFullBodyRect(const Panel& panel) const;
     Rect SceneBodyRect(const Panel& panel) const;
+    Rect ScenePropertyRect(const Panel& panel) const;
+    float ClampSceneViewRatio(const Panel& panel, float ratio) const;
+    Rect SceneSplitterRect(const Panel& panel) const;
+    int SceneSplitterAt(float x, float y) const;
+    void UpdateSceneSplitterDrag(const UiInput& input);
     bool SceneGizmoHit(const Panel& panel, float x, float y, Vec3& dir) const;
     void AnimateSceneViewTo(Panel& panel, float targetYaw, float targetPitch);
     void AdvanceSceneViewAnimations(double time);
@@ -522,6 +527,12 @@ private:
     float sceneDragLastY_ = 0.0f;
     double lastScrollEventTime_ = -1000.0;
     bool scrollGestureTrackpad_ = false;
+    struct SceneSplitterState {
+        int panelId = -1;
+        float grabOffset = 0.0f;
+    };
+    SceneSplitterState activeSceneSplitter_;
+    int hoverSceneSplitterPanelId_ = -1;
     float fps_ = 0.0f;
     double lastFpsTime_ = -1.0;
 

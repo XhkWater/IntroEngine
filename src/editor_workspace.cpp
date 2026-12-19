@@ -70,8 +70,6 @@ const char* PanelBaseLabel(PanelType type) {
         return "代码编辑器";
     case PanelType::SceneEditor:
         return "场景编辑器";
-    case PanelType::Properties:
-        return "属性";
     }
     return "";
 }
@@ -907,7 +905,7 @@ void EditorWorkspace::SurroundLeaf(LayoutNode* leaf, std::unique_ptr<LayoutNode>
 }
 
 void EditorWorkspace::RenumberTitles() {
-    int counts[4] = {0, 0, 0, 0};
+    int counts[3] = {0, 0, 0};
     for (auto& panel : panels_) {
         const int typeIndex = static_cast<int>(panel->type);
         ++counts[typeIndex];
@@ -926,61 +924,6 @@ void EditorWorkspace::RenumberTitles() {
             title += " " + std::to_string(counts[typeIndex]);
         }
         panel->title = std::move(title);
-    }
-}
-
-int EditorWorkspace::CreatePropertiesForScene(Panel& scenePanel) {
-    if (scenePanel.type != PanelType::SceneEditor || scenePanel.linkedPanelId >= 0) {
-        return -1;
-    }
-    LayoutNode* sceneLeaf = FindLeafNode(scenePanel.id);
-    if (!sceneLeaf) {
-        return -1;
-    }
-    auto properties = std::make_unique<Panel>();
-    properties->id = nextPanelId_++;
-    properties->type = PanelType::Properties;
-    properties->linkedPanelId = scenePanel.id;
-    const int propertiesId = properties->id;
-    panels_.push_back(std::move(properties));
-    scenePanel.linkedPanelId = propertiesId;
-
-    auto propertyLeaf = std::make_unique<LayoutNode>();
-    propertyLeaf->leaf = true;
-    propertyLeaf->panelId = propertiesId;
-    SurroundLeaf(sceneLeaf, std::move(propertyLeaf), false, true);
-    if (sceneLeaf->parent) {
-        sceneLeaf->parent->ratio = 0.76f;
-    }
-    RenumberTitles();
-    return propertiesId;
-}
-
-void EditorWorkspace::EnsureSceneProperties() {
-    std::vector<int> sceneIds;
-    for (const auto& panel : panels_) {
-        if (panel->type != PanelType::SceneEditor) {
-            continue;
-        }
-        const Panel* linked =
-            panel->linkedPanelId >= 0 ? FindPanel(panel->linkedPanelId) : nullptr;
-        if (!linked || linked->type != PanelType::Properties) {
-            sceneIds.push_back(panel->id);
-        }
-    }
-    bool created = false;
-    for (int sceneId : sceneIds) {
-        Panel* scenePanel = FindPanel(sceneId);
-        if (!scenePanel) {
-            continue;
-        }
-        scenePanel->linkedPanelId = -1;
-        if (CreatePropertiesForScene(*scenePanel) >= 0) {
-            created = true;
-        }
-    }
-    if (created) {
-        ComputeLayout();
     }
 }
 
@@ -1058,7 +1001,6 @@ int EditorWorkspace::OpenSceneEditor(const std::filesystem::path& scenePath) {
             BindScene(*target, scenePath);
         }
     }
-    EnsureSceneProperties();
     RefreshOtherExplorers(-1);
     ComputeLayout();
     return panelId;
@@ -1104,6 +1046,14 @@ float EditorWorkspace::SceneViewDistance(int panelId) const {
 bool EditorWorkspace::SceneViewPerspective(int panelId) const {
     const Panel* panel = FindPanel(panelId);
     return panel && panel->type == PanelType::SceneEditor ? panel->view.perspective : false;
+}
+
+float EditorWorkspace::SceneViewRatio(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return 0.0f;
+    }
+    return ClampSceneViewRatio(*panel, panel->sceneViewRatio);
 }
 
 Vec3 EditorWorkspace::SceneViewTarget(int panelId) const {
@@ -1160,9 +1110,79 @@ void EditorWorkspace::AdvanceSceneViewAnimations(double time) {
     }
 }
 
-Rect EditorWorkspace::SceneBodyRect(const Panel& panel) const {
+Rect EditorWorkspace::SceneFullBodyRect(const Panel& panel) const {
     const float top = panel.headerRect.bottom();
     return {panel.rect.x, top, panel.rect.w, std::max(0.0f, panel.rect.bottom() - top)};
+}
+
+float EditorWorkspace::ClampSceneViewRatio(const Panel& panel, float ratio) const {
+    const Rect full = SceneFullBodyRect(panel);
+    if (full.w <= 0.0f) {
+        return 0.5f;
+    }
+    // Keep both the 3D view and the properties panel usable in narrow panels.
+    const float minView = std::min(S(160.0f), full.w * 0.4f);
+    const float minProperties = std::min(S(160.0f), full.w * 0.4f);
+    const float lo = minView / full.w;
+    const float hi = 1.0f - minProperties / full.w;
+    if (lo >= hi) {
+        return 0.5f;
+    }
+    return std::clamp(ratio, lo, hi);
+}
+
+Rect EditorWorkspace::SceneBodyRect(const Panel& panel) const {
+    const Rect full = SceneFullBodyRect(panel);
+    if (full.w <= 0.0f || full.h <= 0.0f) {
+        return full;
+    }
+    const float ratio = ClampSceneViewRatio(panel, panel.sceneViewRatio);
+    return {full.x, full.y, full.w * ratio, full.h};
+}
+
+Rect EditorWorkspace::ScenePropertyRect(const Panel& panel) const {
+    const Rect full = SceneFullBodyRect(panel);
+    const Rect view = SceneBodyRect(panel);
+    return {view.right(), full.y, std::max(0.0f, full.w - view.w), full.h};
+}
+
+Rect EditorWorkspace::SceneSplitterRect(const Panel& panel) const {
+    const Rect full = SceneFullBodyRect(panel);
+    if (full.w <= 0.0f || full.h <= 0.0f) {
+        return {};
+    }
+    const float dividerX =
+        full.x + full.w * ClampSceneViewRatio(panel, panel.sceneViewRatio);
+    const float width = S(8.0f);
+    return {dividerX - width * 0.5f, full.y, width, full.h};
+}
+
+int EditorWorkspace::SceneSplitterAt(float x, float y) const {
+    for (const auto& panel : panels_) {
+        if (panel->type != PanelType::SceneEditor) {
+            continue;
+        }
+        const Rect hit = SceneSplitterRect(*panel);
+        if (hit.w > 0.0f && hit.h > 0.0f && hit.contains(x, y)) {
+            return panel->id;
+        }
+    }
+    return -1;
+}
+
+void EditorWorkspace::UpdateSceneSplitterDrag(const UiInput& input) {
+    Panel* panel = FindPanel(activeSceneSplitter_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        activeSceneSplitter_ = SceneSplitterState{};
+        return;
+    }
+    const Rect full = SceneFullBodyRect(*panel);
+    if (full.w <= 0.0f) {
+        return;
+    }
+    const float dividerX = input.mouseX - activeSceneSplitter_.grabOffset;
+    const float raw = (dividerX - full.x) / full.w;
+    panel->sceneViewRatio = ClampSceneViewRatio(*panel, raw);
 }
 
 bool EditorWorkspace::SceneGizmoHit(const Panel& panel, float x, float y, Vec3& dir) const {
@@ -1459,29 +1479,20 @@ int EditorWorkspace::OpenPanel(PanelType type) {
     if (Panel* created = FindPanel(newId)) {
         if (created->type == PanelType::FileExplorer) {
             InitExplorer(*created);
-        } else if (created->type == PanelType::SceneEditor) {
-            CreatePropertiesForScene(*created);
-            ComputeLayout();
         }
     }
     return newId;
 }
 
 void EditorWorkspace::ClosePanelInternal(int panelId) {
-    Panel* closing = FindPanel(panelId);
-    if (!closing) {
+    if (!FindPanel(panelId)) {
         return;
     }
-    const int linkedId = closing->linkedPanelId;
-    closing->linkedPanelId = -1;
-    if (linkedId >= 0) {
-        if (Panel* linked = FindPanel(linkedId)) {
-            linked->linkedPanelId = -1;
-            if (closing->type == PanelType::SceneEditor &&
-                linked->type == PanelType::Properties) {
-                ClosePanelInternal(linkedId);
-            }
-        }
+    if (activeSceneSplitter_.panelId == panelId) {
+        activeSceneSplitter_ = SceneSplitterState{};
+    }
+    if (hoverSceneSplitterPanelId_ == panelId) {
+        hoverSceneSplitterPanelId_ = -1;
     }
     if (draggingPanelId_ == panelId) {
         draggingPanelId_ = -1;
@@ -1552,6 +1563,8 @@ void EditorWorkspace::ResetPanelsForPreview() {
     sceneDragLastY_ = 0.0f;
     lastScrollEventTime_ = -1000.0;
     scrollGestureTrackpad_ = false;
+    activeSceneSplitter_ = SceneSplitterState{};
+    hoverSceneSplitterPanelId_ = -1;
     fps_ = 0.0f;
     lastFpsTime_ = -1.0;
     activeSplitter_ = SplitterHit{};
@@ -1582,6 +1595,8 @@ void EditorWorkspace::CancelDragState() {
     sceneDragPanelId_ = -1;
     sceneDragMode_ = SceneDragMode::None;
     activeSplitter_ = SplitterHit{};
+    activeSceneSplitter_ = SceneSplitterState{};
+    hoverSceneSplitterPanelId_ = -1;
 }
 
 std::string EditorWorkspace::SerializeLayout() const {
@@ -1609,34 +1624,8 @@ std::string EditorWorkspace::SerializeLayout() const {
                 if (!panel->scenePath.empty()) {
                     leaf["scene"] = platform::PathToUtf8(panel->scenePath);
                 }
+                leaf["viewRatio"] = panel->sceneViewRatio;
                 break;
-            case PanelType::Properties: {
-                leaf["panel"] = "properties";
-                if (panel->linkedPanelId >= 0) {
-                    int ownerOrdinal = -1;
-                    int ordinal = 0;
-                    std::function<void(const LayoutNode*)> findOwner =
-                        [&](const LayoutNode* node) {
-                            if (!node) {
-                                return;
-                            }
-                            if (node->leaf) {
-                                if (node->panelId == panel->linkedPanelId) {
-                                    ownerOrdinal = ordinal;
-                                }
-                                ++ordinal;
-                                return;
-                            }
-                            findOwner(node->first.get());
-                            findOwner(node->second.get());
-                        };
-                    findOwner(root_.get());
-                    if (ownerOrdinal >= 0) {
-                        leaf["owner"] = ownerOrdinal;
-                    }
-                }
-                break;
-            }
             }
             if (node->panelId == activePanelId_) {
                 activeLeaf = leafIndex;
@@ -1681,7 +1670,7 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
         bool leaf = false;
         PanelType type = PanelType::FileExplorer;
         std::filesystem::path scenePath;
-        int ownerOrdinal = -1;
+        float viewRatio = 0.76f;
         bool horizontal = true;
         float ratio = 0.5f;
         std::unique_ptr<ParsedNode> first;
@@ -1714,10 +1703,9 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
                     node->scenePath =
                         platform::PathFromUtf8(nodeJson["scene"].get<std::string>());
                 }
-            } else if (type == "properties") {
-                node->type = PanelType::Properties;
-                if (nodeJson.contains("owner") && nodeJson["owner"].is_number_integer()) {
-                    node->ownerOrdinal = nodeJson["owner"].get<int>();
+                if (nodeJson.contains("viewRatio") && nodeJson["viewRatio"].is_number()) {
+                    node->viewRatio =
+                        std::clamp(nodeJson["viewRatio"].get<float>(), 0.05f, 0.95f);
                 }
             } else {
                 valid = false;
@@ -1764,8 +1752,6 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
     ResetPanelsForPreview();
     int leafOrdinal = 0;
     int activePanelId = -1;
-    std::vector<int> panelIdByOrdinal;
-    std::vector<std::pair<int, int>> propertyOwners;
     std::function<std::unique_ptr<LayoutNode>(ParsedNode*)> build =
         [&](ParsedNode* parsedNode) -> std::unique_ptr<LayoutNode> {
         auto node = std::make_unique<LayoutNode>();
@@ -1773,22 +1759,20 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
             auto panel = std::make_unique<Panel>();
             panel->id = nextPanelId_++;
             panel->type = parsedNode->type;
-            if (panel->type == PanelType::SceneEditor && !parsedNode->scenePath.empty()) {
-                std::error_code sceneEc;
-                if (IsSceneFilePath(parsedNode->scenePath) &&
-                    std::filesystem::is_regular_file(parsedNode->scenePath, sceneEc)) {
-                    panel->scenePath = parsedNode->scenePath.lexically_normal();
+            if (panel->type == PanelType::SceneEditor) {
+                panel->sceneViewRatio = parsedNode->viewRatio;
+                if (!parsedNode->scenePath.empty()) {
+                    std::error_code sceneEc;
+                    if (IsSceneFilePath(parsedNode->scenePath) &&
+                        std::filesystem::is_regular_file(parsedNode->scenePath, sceneEc)) {
+                        panel->scenePath = parsedNode->scenePath.lexically_normal();
+                    }
                 }
             }
             const int id = panel->id;
-            if (parsedNode->type == PanelType::Properties &&
-                parsedNode->ownerOrdinal >= 0) {
-                propertyOwners.emplace_back(id, parsedNode->ownerOrdinal);
-            }
             panels_.push_back(std::move(panel));
             node->leaf = true;
             node->panelId = id;
-            panelIdByOrdinal.push_back(id);
             if (leafOrdinal == activeIndex) {
                 activePanelId = id;
             }
@@ -1809,19 +1793,6 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
         return node;
     };
     root_ = build(parsed.get());
-    for (const auto& entry : propertyOwners) {
-        if (entry.second < 0 ||
-            entry.second >= static_cast<int>(panelIdByOrdinal.size())) {
-            continue;
-        }
-        Panel* properties = FindPanel(entry.first);
-        Panel* scene = FindPanel(panelIdByOrdinal[entry.second]);
-        if (properties && scene && properties->type == PanelType::Properties &&
-            scene->type == PanelType::SceneEditor) {
-            properties->linkedPanelId = scene->id;
-            scene->linkedPanelId = properties->id;
-        }
-    }
     RenumberTitles();
     activePanelId_ = activePanelId >= 0 ? activePanelId
                                         : (panels_.empty() ? -1 : panels_.front()->id);
@@ -1831,9 +1802,6 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
             InitExplorer(*panel);
         }
     }
-    // Layouts saved before the properties panel existed get one now, docked
-    // to the right of each scene editor.
-    EnsureSceneProperties();
     return true;
 }
 
@@ -2773,6 +2741,9 @@ void EditorWorkspace::UpdateHoverSplitter() {
     hoverSplitterIndex_ = (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0)
                               ? -1
                               : FindSplitterAt(mouseX_, mouseY_);
+    hoverSceneSplitterPanelId_ = (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0)
+                                     ? -1
+                                     : SceneSplitterAt(mouseX_, mouseY_);
 }
 
 void EditorWorkspace::UpdateCursor() {
@@ -2813,6 +2784,10 @@ void EditorWorkspace::UpdateCursor() {
         cursor_ = CursorType::Hand;
         return;
     }
+    if (activeSceneSplitter_.panelId >= 0) {
+        cursor_ = CursorType::ResizeHorizontal;
+        return;
+    }
     if (activeSplitter_.node) {
         cursor_ = activeSplitter_.horizontal ? CursorType::ResizeHorizontal
                                              : CursorType::ResizeVertical;
@@ -2821,6 +2796,10 @@ void EditorWorkspace::UpdateCursor() {
     if (hoverSplitterIndex_ >= 0 && hoverSplitterIndex_ < static_cast<int>(splitters_.size())) {
         cursor_ = splitters_[hoverSplitterIndex_].horizontal ? CursorType::ResizeHorizontal
                                                              : CursorType::ResizeVertical;
+        return;
+    }
+    if (hoverSceneSplitterPanelId_ >= 0) {
+        cursor_ = CursorType::ResizeHorizontal;
         return;
     }
     Panel* panel = PanelAt(mouseX_, mouseY_);
@@ -4544,7 +4523,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     if (ContainsKey(input, GLFW_KEY_ESCAPE) &&
         (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 ||
          sceneDragPanelId_ >= 0 ||
-         activeSplitter_.node != nullptr ||
+         activeSplitter_.node != nullptr || activeSceneSplitter_.panelId >= 0 ||
          press_.kind != PressKind::None)) {
         CancelDragState();
     }
@@ -4699,6 +4678,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             }
         }
         const int splitterIndex = FindSplitterAt(mouseX_, mouseY_);
+        const int sceneSplitPanel = splitterIndex >= 0 ? -1 : SceneSplitterAt(mouseX_, mouseY_);
         if (splitterIndex >= 0) {
             activeSplitter_ = splitters_[splitterIndex];
             if (activeSplitter_.horizontal) {
@@ -4709,6 +4689,15 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                 const float dividerY =
                     activeSplitter_.hit.y + activeSplitter_.hit.h * 0.5f;
                 activeSplitter_.grabOffset = mouseY_ - dividerY;
+            }
+        } else if (sceneSplitPanel >= 0) {
+            if (Panel* panel = FindPanel(sceneSplitPanel)) {
+                activePanelId_ = panel->id;
+                const Rect full = SceneFullBodyRect(*panel);
+                const float dividerX =
+                    full.x + full.w * ClampSceneViewRatio(*panel, panel->sceneViewRatio);
+                activeSceneSplitter_.panelId = panel->id;
+                activeSceneSplitter_.grabOffset = mouseX_ - dividerX;
             }
         } else if (Panel* panel = PanelAt(mouseX_, mouseY_)) {
             activePanelId_ = panel->id;
@@ -4748,6 +4737,13 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
 
+    if (activeSceneSplitter_.panelId >= 0) {
+        if (input.mouseDown) {
+            UpdateSceneSplitterDrag(input);
+        } else if (!input.mouseReleased) {
+            activeSceneSplitter_ = SceneSplitterState{};
+        }
+    }
     if (activeSplitter_.node) {
         if (input.mouseDown) {
             UpdateSplitterDrag(input);
@@ -4810,7 +4806,10 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     }
 
     if (input.mouseReleased) {
-        if (activeSplitter_.node) {
+        if (activeSceneSplitter_.panelId >= 0) {
+            activeSceneSplitter_ = SceneSplitterState{};
+            press_ = PressState{};
+        } else if (activeSplitter_.node) {
             activeSplitter_ = SplitterHit{};
             press_ = PressState{};
         } else if (draggingPanelId_ >= 0) {
@@ -4916,9 +4915,7 @@ void EditorWorkspace::DrawPanel(DrawList& drawList, Panel& panel) {
         } else {
             DrawSceneViewport(drawList, panel);
         }
-    } else if (panel.type == PanelType::Properties) {
-        // Empty for now: just the panel header above a blank body.
-        DrawPanelHeader(drawList, panel);
+        DrawSceneProperties(drawList, panel);
     } else {
         DrawPanelHeader(drawList, panel);
         DrawPlaceholder(drawList, panel);
@@ -4958,6 +4955,42 @@ void EditorWorkspace::DrawSceneTitleBar(DrawList& drawList, Panel& panel) {
                                    BaselineInRect(title, kFaceBold, titlePx), panel.title,
                                    kFaceBold, titlePx, theme_.text, titleWidth);
     }
+}
+
+void EditorWorkspace::DrawSceneProperties(DrawList& drawList, Panel& panel) {
+    const Rect full = SceneFullBodyRect(panel);
+    const Rect splitter = SceneSplitterRect(panel);
+    if (full.w <= 0.0f || full.h <= 0.0f || splitter.w <= 0.0f) {
+        return;
+    }
+    const Rect property = ScenePropertyRect(panel);
+    if (property.w > 0.0f && property.h > 0.0f) {
+        drawList.AddRect(property, theme_.editorBg);
+        const float line = std::max(1.0f, S(1.0f));
+        const float headerHeight = std::min(S(kPanelHeaderHeight), property.h);
+        const Rect header{property.x, property.y, property.w, headerHeight};
+        drawList.AddRect(header, theme_.navBg);
+        drawList.AddRect({header.x, header.bottom() - line, header.w, line}, theme_.divider);
+        const float iconSize = std::min(S(16.0f), headerHeight);
+        const Rect iconBox{header.x + S(12.0f), header.y + (headerHeight - iconSize) * 0.5f,
+                           iconSize, iconSize};
+        icons::Gear(drawList, iconBox, theme_.textDim);
+        const float titleX = iconBox.right() + S(8.0f);
+        const float titleWidth = std::max(0.0f, header.right() - S(8.0f) - titleX);
+        const int titlePx = Px(13.0f);
+        if (titleWidth > 0.0f) {
+            drawList.AddTextEllipsized(fonts_, titleX,
+                                       BaselineInRect(header, kFaceRegular, titlePx), "属性",
+                                       kFaceRegular, titlePx, theme_.text, titleWidth);
+        }
+    }
+
+    const bool active =
+        activeSceneSplitter_.panelId == panel.id || hoverSceneSplitterPanelId_ == panel.id;
+    const Color color = active ? theme_.accent : theme_.divider;
+    const float thickness = active ? std::max(2.0f, S(2.0f)) : std::max(1.0f, S(1.0f));
+    const float dividerX = splitter.x + splitter.w * 0.5f;
+    drawList.AddRect({dividerX - thickness * 0.5f, full.y, thickness, full.h}, color);
 }
 
 void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
@@ -5168,9 +5201,6 @@ void EditorWorkspace::DrawPanelHeader(DrawList& drawList, Panel& panel) {
         break;
     case PanelType::SceneEditor:
         icons::Cube(drawList, iconBox, iconColor);
-        break;
-    case PanelType::Properties:
-        icons::Gear(drawList, iconBox, iconColor);
         break;
     }
 
@@ -5459,7 +5489,9 @@ void EditorWorkspace::DrawExplorerRow(DrawList& drawList, const Panel& panel, in
 void EditorWorkspace::DrawPlaceholder(DrawList& drawList, const Panel& panel) {
     const Rect& rect = panel.rect;
     const float top = panel.headerRect.bottom();
-    const Rect body{rect.x, top, rect.w, std::max(0.0f, rect.bottom() - top)};
+    const Rect body = panel.type == PanelType::SceneEditor
+                          ? SceneBodyRect(panel)
+                          : Rect{rect.x, top, rect.w, std::max(0.0f, rect.bottom() - top)};
     if (body.w <= 0.0f || body.h <= 0.0f) {
         return;
     }
@@ -5635,9 +5667,6 @@ void EditorWorkspace::DrawDragOverlay(DrawList& drawList) {
         break;
     case PanelType::SceneEditor:
         icons::Cube(drawList, iconBox, theme_.textDim);
-        break;
-    case PanelType::Properties:
-        icons::Gear(drawList, iconBox, theme_.textDim);
         break;
     }
     const float titleX = iconBox.right() + S(8.0f);

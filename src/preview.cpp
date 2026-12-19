@@ -461,7 +461,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     mixedLayout.setup = [&](EditorWorkspace& workspace) {
         workspace.ExpandExplorerPathForPreview(workspace.PanelIdAt(0),
                                                workspaceProject / L"src");
-        workspace.ExpandExplorerPathForPreview(workspace.PanelIdAt(4),
+        workspace.ExpandExplorerPathForPreview(workspace.PanelIdAt(3),
                                                workspaceProject / L"assets");
     };
     editorScenes.push_back(mixedLayout);
@@ -1730,13 +1730,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   workspace.PanelTypeAt(1) == PanelType::CodeEditor,
               "view->code editor opens a code editor placeholder");
         openViewItem(2, 15.3);
-        check(workspace.PanelCount() == 4 &&
+        check(workspace.PanelCount() == 3 &&
                   workspace.PanelTypeAt(2) == PanelType::SceneEditor &&
-                  workspace.PanelTypeAt(3) == PanelType::Properties &&
-                  workspace.PanelTitleAt(3) == "属性" &&
-                  workspace.PanelRect(workspace.PanelIdAt(3)).x >=
-                      workspace.PanelRect(workspace.PanelIdAt(2)).right() - 0.5f,
-              "view->scene editor opens a scene editor with an empty properties panel to its right");
+                  workspace.SceneViewRatio(workspace.PanelIdAt(2)) > 0.0f &&
+                  workspace.SceneViewRatio(workspace.PanelIdAt(2)) < 1.0f,
+              "view->scene editor opens a scene editor with an internal empty properties panel");
         DrawList workspaceDraw;
         workspaceEditor.Draw(workspaceDraw);
         check(!workspaceDraw.Vertices().empty() && !workspaceDraw.Commands().empty(),
@@ -2638,10 +2636,10 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             (void)sceneWs.Update(sceneSettle);
             check(sceneWs.PanelTitleAt(0) == "场景编辑器" &&
                       sceneWs.ScenePath(scenePanel).empty() &&
-                      sceneWs.PanelCount() == 2 &&
-                      sceneWs.PanelTypeAt(1) == PanelType::Properties &&
-                      sceneWs.PanelTitleAt(1) == "属性",
-                  "an unbound scene editor is titled 场景编辑器 and has a properties panel on the right");
+                      sceneWs.PanelCount() == 1 &&
+                      sceneWs.SceneViewRatio(scenePanel) > 0.0f &&
+                      sceneWs.SceneViewRatio(scenePanel) < 1.0f,
+                  "an unbound scene editor is titled 场景编辑器 and contains an internal properties panel");
             const Rect scenePanelRect = sceneWs.PanelRect(scenePanel);
             const Rect sceneDropTitle = sceneWs.PanelTitleRect(scenePanel);
             check(!sceneWs.DropSceneFileAt(scenePanelRect.center().x, scenePanelRect.center().y,
@@ -2689,11 +2687,10 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   "double-clicking the scene editor title picks and binds a scene file");
 
             const int openedScene = sceneWs.OpenSceneEditor(sceneC);
-            check(openedScene != scenePanel && sceneWs.PanelCount() == 4 &&
+            check(openedScene != scenePanel && sceneWs.PanelCount() == 2 &&
                       sceneWs.ScenePath(scenePanel) == sceneB &&
                       sceneWs.ScenePath(openedScene) == sceneC &&
-                      sceneWs.PanelTitleAt(2) == "third.iscene" &&
-                      sceneWs.PanelTypeAt(3) == PanelType::Properties,
+                      sceneWs.PanelTitleAt(1) == "third.iscene",
                   "OpenSceneEditor opens a new panel when every scene editor is bound");
 
             const std::string sceneLayout = sceneWs.SerializeLayout();
@@ -2701,13 +2698,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             sceneRestored.SetViewport(1280.0f, 800.0f, 1.0f);
             sceneRestored.SetTheme(MakeTheme(true));
             check(sceneRestored.RestoreLayout(sceneLayout) &&
-                      sceneRestored.PanelCount() == 4 &&
+                      sceneRestored.PanelCount() == 2 &&
                       sceneRestored.ScenePath(sceneRestored.PanelIdAt(0)) == sceneB &&
                       sceneRestored.PanelTitleAt(0) == "other.iscene" &&
-                      sceneRestored.PanelTypeAt(1) == PanelType::Properties &&
-                      sceneRestored.ScenePath(sceneRestored.PanelIdAt(2)) == sceneC &&
-                      sceneRestored.PanelTitleAt(2) == "third.iscene" &&
-                      sceneRestored.PanelTypeAt(3) == PanelType::Properties,
+                      sceneRestored.ScenePath(sceneRestored.PanelIdAt(1)) == sceneC &&
+                      sceneRestored.PanelTitleAt(1) == "third.iscene",
                   "the bound scene file survives layout persistence");
 
             EditorWorkspace freshSceneWs(fonts, sceneProject);
@@ -2715,9 +2710,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             freshSceneWs.SetTheme(MakeTheme(true));
             const int unboundPanel = freshSceneWs.OpenPanel(PanelType::SceneEditor);
             const int freshPanel = freshSceneWs.OpenSceneEditor(sceneC);
-            check(freshPanel == unboundPanel && freshSceneWs.PanelCount() == 2 &&
+            check(freshPanel == unboundPanel && freshSceneWs.PanelCount() == 1 &&
                       freshSceneWs.PanelTypeAt(0) == PanelType::SceneEditor &&
-                      freshSceneWs.PanelTypeAt(1) == PanelType::Properties &&
                       freshSceneWs.ScenePath(freshPanel) == sceneC &&
                       freshSceneWs.PanelTitleAt(0) == "third.iscene",
                   "OpenSceneEditor reuses an unbound scene editor and binds the scene");
@@ -2736,25 +2730,22 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             noSceneWs.SetViewport(1280.0f, 800.0f, 1.0f);
             noSceneWs.SetTheme(MakeTheme(true));
             const int createdPanel = noSceneWs.OpenSceneEditor(sceneA);
-            check(noSceneWs.PanelCount() == 2 &&
-                      noSceneWs.PanelTypeAt(1) == PanelType::Properties &&
+            check(noSceneWs.PanelCount() == 1 &&
                       noSceneWs.ScenePath(createdPanel) == sceneA &&
                       noSceneWs.PanelTitleAt(0) == "level.iscene",
                   "OpenSceneEditor creates a scene editor when none is open");
 
-            // Old saved layouts without properties panels gain one on restore.
+            // Old saved layouts restore with the built-in properties panel.
             EditorWorkspace legacyLayoutWs(fonts, sceneProject);
             legacyLayoutWs.SetViewport(1280.0f, 800.0f, 1.0f);
             legacyLayoutWs.SetTheme(MakeTheme(true));
             check(legacyLayoutWs.RestoreLayout(
                       "{\"version\":1,\"root\":{\"panel\":\"scene\"},\"active\":0}") &&
-                      legacyLayoutWs.PanelCount() == 2 &&
+                      legacyLayoutWs.PanelCount() == 1 &&
                       legacyLayoutWs.PanelTypeAt(0) == PanelType::SceneEditor &&
-                      legacyLayoutWs.PanelTypeAt(1) == PanelType::Properties &&
-                      legacyLayoutWs.PanelTitleAt(1) == "属性" &&
-                      legacyLayoutWs.PanelRect(legacyLayoutWs.PanelIdAt(1)).x >=
-                          legacyLayoutWs.PanelRect(legacyLayoutWs.PanelIdAt(0)).right() - 0.5f,
-                  "restoring an old scene layout creates the properties panel on the right");
+                      legacyLayoutWs.SceneViewRatio(legacyLayoutWs.PanelIdAt(0)) > 0.0f &&
+                      legacyLayoutWs.SceneViewRatio(legacyLayoutWs.PanelIdAt(0)) < 1.0f,
+                  "restoring an old scene layout keeps the built-in properties panel");
 
             // Dragging a scene file from the explorer onto the 3D view opens
             // the append/link menu; its entries are placeholders for now.
@@ -2841,7 +2832,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             viewSettle.mouseX = 640.0f;
             viewSettle.mouseY = 500.0f;
             (void)viewWs.Update(viewSettle);
-            const Rect viewRect = viewWs.PanelRect(viewPanel);
+            Rect viewRect = viewWs.PanelRect(viewPanel);
+            viewRect.w *= viewWs.SceneViewRatio(viewPanel);
             const float viewX = viewRect.x + viewRect.w * 0.5f;
             const float viewY = viewRect.y + 26.0f + (viewRect.h - 26.0f) * 0.5f;
             const float yaw0 = viewWs.SceneViewYaw(viewPanel);
@@ -3206,6 +3198,32 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             sceneMenuEscape.keys = {GLFW_KEY_ESCAPE};
             (void)viewWs.Update(sceneMenuEscape);
             check(!viewWs.ActionMenuOpen(), "Escape dismisses the scene context menu");
+
+            // Drag the internal divider between the 3D view and properties.
+            const Rect panelRect = viewWs.PanelRect(viewPanel);
+            const float ratioBefore = viewWs.SceneViewRatio(viewPanel);
+            const float dividerX = panelRect.x + panelRect.w * ratioBefore;
+            const float dividerY = viewWs.PanelTitleRect(viewPanel).bottom() + 80.0f;
+            UiInput splitDown;
+            splitDown.time = 44.0;
+            splitDown.mouseX = dividerX;
+            splitDown.mouseY = dividerY;
+            splitDown.mouseDown = true;
+            splitDown.mousePressed = true;
+            (void)viewWs.Update(splitDown);
+            UiInput splitMove = splitDown;
+            splitMove.time = 44.05;
+            splitMove.mousePressed = false;
+            splitMove.mouseX = dividerX - 80.0f;
+            (void)viewWs.Update(splitMove);
+            UiInput splitUp = splitMove;
+            splitUp.time = 44.1;
+            splitUp.mouseDown = false;
+            splitUp.mouseReleased = true;
+            (void)viewWs.Update(splitUp);
+            check(viewWs.SceneViewRatio(viewPanel) < ratioBefore - 0.01f &&
+                      viewWs.ScenePath(viewPanel) == sceneProject / L"level.iscene",
+                  "dragging the internal divider resizes the 3D view and properties panel");
         }
 
         {
