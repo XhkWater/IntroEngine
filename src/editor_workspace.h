@@ -502,6 +502,8 @@ private:
     float sceneDragLastY_ = 0.0f;
     double lastScrollEventTime_ = -1000.0;
     bool scrollGestureTrackpad_ = false;
+    float fps_ = 0.0f;
+    double lastFpsTime_ = -1.0;
 
     SplitterHit activeSplitter_;
     int hoverSplitterIndex_ = -1;

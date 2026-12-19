@@ -911,10 +911,9 @@ void EditorWorkspace::RenumberTitles() {
         ++counts[typeIndex];
         if (panel->type == PanelType::SceneEditor) {
             if (!panel->scenePath.empty()) {
-                const std::filesystem::path stem = panel->scenePath.stem();
-                const std::string name =
-                    platform::PathToUtf8(stem.empty() ? panel->scenePath.filename() : stem);
-                panel->title = name + " -- 场景编辑器";
+                const std::filesystem::path filename = panel->scenePath.filename();
+                panel->title = platform::PathToUtf8(
+                    filename.empty() ? panel->scenePath : filename);
             } else {
                 panel->title = PanelBaseLabel(panel->type);
             }
@@ -1290,16 +1289,15 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
         Panel* panel = PanelAt(mouseX_, mouseY_);
         if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
             SceneBodyRect(*panel).contains(mouseX_, mouseY_)) {
-            const double dt = input.time - lastScrollEventTime_;
             lastScrollEventTime_ = input.time;
-            if (dt < 0.0 || dt > 0.08) {
-                scrollGestureTrackpad_ = false;
-            }
-            if (std::fabs(input.scrollX) > 0.0001f ||
-                (std::fabs(input.scrollY) > 0.0001f && std::fabs(input.scrollY) < 0.99f) ||
-                (dt >= 0.0 && dt < 0.03)) {
-                scrollGestureTrackpad_ = true;
-            }
+            // A mouse wheel gives whole vertical lines only (no horizontal
+            // component), while a trackpad reports fractional values or a
+            // horizontal axis. Decide per event so fast wheel clicks near a
+            // zoom limit are never mistaken for a gesture and start orbiting.
+            const float wheelFraction =
+                std::fabs(input.scrollY) - std::floor(std::fabs(input.scrollY));
+            scrollGestureTrackpad_ =
+                std::fabs(input.scrollX) > 0.0001f || wheelFraction > 0.01f;
             SceneViewState& view = panel->view;
             view.animating = false;
             if (scrollGestureTrackpad_) {
@@ -1318,7 +1316,7 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
                     ZoomSceneViewDistance(view, input.scrollY);
                 } else {
                     view.yaw -= input.scrollX * 0.06f;
-                    view.pitch = std::clamp(view.pitch - input.scrollY * 0.06f,
+                    view.pitch = std::clamp(view.pitch + input.scrollY * 0.06f,
                                             -kPi * 0.5f, kPi * 0.5f);
                 }
             } else {
@@ -1449,6 +1447,8 @@ void EditorWorkspace::ResetPanelsForPreview() {
     sceneDragLastY_ = 0.0f;
     lastScrollEventTime_ = -1000.0;
     scrollGestureTrackpad_ = false;
+    fps_ = 0.0f;
+    lastFpsTime_ = -1.0;
     activeSplitter_ = SplitterHit{};
     hoverSplitterIndex_ = -1;
     cursor_ = CursorType::Arrow;
@@ -4181,6 +4181,14 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     mouseX_ = input.mouseX;
     mouseY_ = input.mouseY;
     time_ = input.time;
+    if (lastFpsTime_ >= 0.0) {
+        const double dt = input.time - lastFpsTime_;
+        if (dt > 1.0e-4 && dt < 2.0) {
+            const float instant = static_cast<float>(1.0 / dt);
+            fps_ = fps_ <= 0.0f ? instant : fps_ + (instant - fps_) * 0.15f;
+        }
+    }
+    lastFpsTime_ = input.time;
     AdvanceSceneViewAnimations(input.time);
     PruneMissingScenes();
     ComputeLayout();
@@ -4785,6 +4793,16 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
                 }
             }
         }
+    }
+    // FPS counter in the top-left corner of the viewport.
+    {
+        const int fpsPx = Px(12.0f);
+        const std::string fpsText =
+            "FPS: " + std::to_string(static_cast<int>(std::lround(fps_)));
+        const Rect fpsRect{body.x + S(10.0f), body.y + S(8.0f), S(180.0f), S(22.0f)};
+        drawList.AddText(fonts_, fpsRect.x,
+                         BaselineInRect(fpsRect, kFaceBold, fpsPx), fpsText,
+                         kFaceBold, fpsPx, Color{255, 255, 255, 255});
     }
     drawList.ResetScissor();
 }

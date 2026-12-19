@@ -2639,7 +2639,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(sceneWs.DropSceneFileAt(scenePanelRect.center().x, scenePanelRect.center().y,
                                           sceneA) &&
                       sceneWs.ScenePath(scenePanel) == sceneA &&
-                      sceneWs.PanelTitleAt(0) == "level -- 场景编辑器",
+                      sceneWs.PanelTitleAt(0) == "level.iscene",
                   "dropping an .iscene file on the scene editor binds it");
             check(!sceneWs.DropSceneFileAt(scenePanelRect.center().x, scenePanelRect.center().y,
                                            sceneProject / L"ignore.txt") &&
@@ -2672,14 +2672,14 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             clickSceneTitle(sceneTitle.x + 60.0f, sceneTitle.center().y, 30.1);
             clickSceneTitle(sceneTitle.x + 60.0f, sceneTitle.center().y, 30.2);
             check(pickerCalled && sceneWs.ScenePath(scenePanel) == sceneB &&
-                      sceneWs.PanelTitleAt(0) == "other -- 场景编辑器",
+                      sceneWs.PanelTitleAt(0) == "other.iscene",
                   "double-clicking the scene editor title picks and binds a scene file");
 
             const int openedScene = sceneWs.OpenSceneEditor(sceneC);
             check(openedScene != scenePanel && sceneWs.PanelCount() == 2 &&
                       sceneWs.ScenePath(scenePanel) == sceneB &&
                       sceneWs.ScenePath(openedScene) == sceneC &&
-                      sceneWs.PanelTitleAt(1) == "third -- 场景编辑器",
+                      sceneWs.PanelTitleAt(1) == "third.iscene",
                   "OpenSceneEditor opens a new panel when every scene editor is bound");
 
             const std::string sceneLayout = sceneWs.SerializeLayout();
@@ -2689,9 +2689,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(sceneRestored.RestoreLayout(sceneLayout) &&
                       sceneRestored.PanelCount() == 2 &&
                       sceneRestored.ScenePath(sceneRestored.PanelIdAt(0)) == sceneB &&
-                      sceneRestored.PanelTitleAt(0) == "other -- 场景编辑器" &&
+                      sceneRestored.PanelTitleAt(0) == "other.iscene" &&
                       sceneRestored.ScenePath(sceneRestored.PanelIdAt(1)) == sceneC &&
-                      sceneRestored.PanelTitleAt(1) == "third -- 场景编辑器",
+                      sceneRestored.PanelTitleAt(1) == "third.iscene",
                   "the bound scene file survives layout persistence");
 
             EditorWorkspace freshSceneWs(fonts, sceneProject);
@@ -2702,7 +2702,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(freshPanel == unboundPanel && freshSceneWs.PanelCount() == 1 &&
                       freshSceneWs.PanelTypeAt(0) == PanelType::SceneEditor &&
                       freshSceneWs.ScenePath(freshPanel) == sceneC &&
-                      freshSceneWs.PanelTitleAt(0) == "third -- 场景编辑器",
+                      freshSceneWs.PanelTitleAt(0) == "third.iscene",
                   "OpenSceneEditor reuses an unbound scene editor and binds the scene");
 
             std::filesystem::remove(sceneC, ec);
@@ -2721,7 +2721,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             const int createdPanel = noSceneWs.OpenSceneEditor(sceneA);
             check(noSceneWs.PanelCount() == 1 &&
                       noSceneWs.ScenePath(createdPanel) == sceneA &&
-                      noSceneWs.PanelTitleAt(0) == "level -- 场景编辑器",
+                      noSceneWs.PanelTitleAt(0) == "level.iscene",
                   "OpenSceneEditor creates a scene editor when none is open");
         }
 
@@ -2929,9 +2929,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             (void)viewWs.Update(trackpadOrbit);
             viewTime = trackpadOrbit.time;
             check(std::fabs(viewWs.SceneViewYaw(viewPanel) - trackYaw0) > 0.001f &&
-                      std::fabs(viewWs.SceneViewPitch(viewPanel) - trackPitch0) > 0.001f &&
+                      viewWs.SceneViewPitch(viewPanel) < trackPitch0 - 0.001f &&
                       std::fabs(viewWs.SceneViewDistance(viewPanel) - trackDistance0) < 0.0001f,
-                  "two-finger trackpad scroll orbits the scene view");
+                  "two-finger trackpad scroll orbits the scene view with the vertical axis matching drag direction");
             const Vec3 trackTarget0 = viewWs.SceneViewTarget(viewPanel);
             UiInput trackpadPan = trackpadOrbit;
             trackpadPan.time = viewTime + 0.1;
@@ -2979,6 +2979,18 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       (wheelDistanceNear - wheelDistanceEdge) <
                           (wheelDistance0 - wheelDistance1) * 0.5f,
                   "mouse wheel zoom slows down near the limit instead of stopping abruptly");
+            const float rapidYaw0 = viewWs.SceneViewYaw(viewPanel);
+            const float rapidPitch0 = viewWs.SceneViewPitch(viewPanel);
+            double rapidTime = viewTime;
+            for (int i = 0; i < 12; ++i) {
+                UiInput rapidWheel = wheelStart;
+                rapidTime += 0.01;
+                rapidWheel.time = rapidTime;
+                (void)viewWs.Update(rapidWheel);
+            }
+            check(std::fabs(viewWs.SceneViewYaw(viewPanel) - rapidYaw0) < 0.0001f &&
+                      std::fabs(viewWs.SceneViewPitch(viewPanel) - rapidPitch0) < 0.0001f,
+                  "rapid mouse wheel near the zoom limit keeps zooming instead of orbiting");
 
             DrawList viewDraw;
             viewWs.Draw(viewDraw);
