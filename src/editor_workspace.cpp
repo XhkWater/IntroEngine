@@ -472,7 +472,7 @@ std::vector<std::filesystem::path> TopLevelPaths(
 } // namespace
 
 EditorWorkspace::EditorWorkspace(FontAtlas& fonts, std::filesystem::path projectRoot)
-    : fonts_(fonts), projectRoot_(NormalizeRoot(projectRoot)) {}
+    : fonts_(fonts), scenePicker_(fonts), projectRoot_(NormalizeRoot(projectRoot)) {}
 
 void EditorWorkspace::SetPreferencesPath(const std::filesystem::path& path) {
     preferencesPath_ = path;
@@ -552,6 +552,7 @@ void EditorWorkspace::SetViewport(float width, float height, float scale) {
     width_ = std::max(1.0f, width);
     height_ = std::max(1.0f, height);
     scale_ = std::max(0.5f, scale);
+    scenePicker_.SetViewport({0.0f, 0.0f, width_, height_}, scale_);
     ComputeLayout();
     for (auto& panel : panels_) {
         if (panel->type == PanelType::FileExplorer) {
@@ -560,7 +561,10 @@ void EditorWorkspace::SetViewport(float width, float height, float scale) {
     }
 }
 
-void EditorWorkspace::SetTheme(const Theme& theme) { theme_ = theme; }
+void EditorWorkspace::SetTheme(const Theme& theme) {
+    theme_ = theme;
+    scenePicker_.SetTheme(theme);
+}
 
 void EditorWorkspace::SetProjectRoot(const std::filesystem::path& root) {
     const std::filesystem::path normalized = NormalizeRoot(root);
@@ -954,22 +958,17 @@ void EditorWorkspace::PruneMissingScenes() {
 }
 
 void EditorWorkspace::BrowseSceneFile(Panel& panel) {
-    if (panel.type != PanelType::SceneEditor || !onBrowseSceneFile) {
+    if (panel.type != PanelType::SceneEditor) {
         return;
     }
     std::filesystem::path initial = projectRoot_;
     if (!panel.scenePath.empty() && !panel.scenePath.parent_path().empty()) {
         initial = panel.scenePath.parent_path();
     }
-    std::filesystem::path picked;
-    if (!onBrowseSceneFile(initial, picked) || picked.empty()) {
-        return;
-    }
-    std::error_code ec;
-    if (!IsSceneFilePath(picked) || !std::filesystem::is_regular_file(picked, ec)) {
-        return;
-    }
-    BindScene(panel, picked);
+    scenePickerPanelId_ = panel.id;
+    scenePicker_.SetViewport({0.0f, 0.0f, width_, height_}, scale_);
+    scenePicker_.SetTheme(theme_);
+    scenePicker_.Open(FilePicker::Mode::SceneFile, initial);
 }
 
 int EditorWorkspace::OpenSceneEditor(const std::filesystem::path& scenePath) {
@@ -1561,6 +1560,8 @@ void EditorWorkspace::ResetPanelsForPreview() {
     sceneDragMode_ = SceneDragMode::None;
     sceneDragLastX_ = 0.0f;
     sceneDragLastY_ = 0.0f;
+    scenePicker_.Close();
+    scenePickerPanelId_ = -1;
     lastScrollEventTime_ = -1000.0;
     scrollGestureTrackpad_ = false;
     activeSceneSplitter_ = SceneSplitterState{};
@@ -2747,6 +2748,11 @@ void EditorWorkspace::UpdateHoverSplitter() {
 }
 
 void EditorWorkspace::UpdateCursor() {
+    if (scenePicker_.IsOpen()) {
+        cursor_ = scenePicker_.CursorIsHand(mouseX_, mouseY_) ? CursorType::Hand
+                                                              : CursorType::Arrow;
+        return;
+    }
     if (inlineEdit_.kind != InlineEditKind::None) {
         const Rect field = InlineEditRect();
         cursor_ = (field.w > 0.0f && field.h > 0.0f &&
@@ -4481,6 +4487,27 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     LayoutModal();
     AdvanceAnimations(input.time);
 
+    if (scenePicker_.IsOpen()) {
+        const FilePicker::Result result = scenePicker_.Update(input);
+        if (result == FilePicker::Result::Accepted) {
+            if (Panel* target = FindPanel(scenePickerPanelId_)) {
+                if (target->type == PanelType::SceneEditor) {
+                    activePanelId_ = target->id;
+                    BindScene(*target, scenePicker_.ResultPath());
+                }
+            }
+            scenePickerPanelId_ = -1;
+        } else if (result == FilePicker::Result::Cancelled) {
+            scenePickerPanelId_ = -1;
+        }
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
+    }
+
     if (inlineEdit_.kind != InlineEditKind::None) {
         UpdateInlineEditInput(input);
         ComputeLayout();
@@ -4898,6 +4925,9 @@ void EditorWorkspace::Draw(DrawList& drawList) {
     }
     DrawActionOverlay(drawList);
     DrawModal(drawList);
+    if (scenePicker_.IsOpen()) {
+        scenePicker_.Draw(drawList);
+    }
 }
 
 void EditorWorkspace::DrawPanel(DrawList& drawList, Panel& panel) {

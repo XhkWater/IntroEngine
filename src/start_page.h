@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "common.h"
+#include "file_picker.h"
 #include "project_store.h"
 #include "text_edit.h"
 #include "theme.h"
@@ -47,6 +48,7 @@ public:
 
     bool RowMenuOpen() const { return rowMenuOpen_; }
     bool DeleteDialogOpen() const { return deleteDialogOpen_; }
+    FilePicker& FolderPickerForPreview() { return picker_; }
     void OpenProjectMenuForPreview(const std::string& projectId);
     void OpenDeleteDialogForPreview(const std::string& projectId);
     void ResetTransientUiForPreview();
@@ -64,7 +66,6 @@ public:
     std::function<void(const Project&)> onOpenProject;
     std::function<bool(const std::string&, const std::filesystem::path&, std::string&)>
         onCreateProject;
-    std::function<bool(const std::filesystem::path&, std::filesystem::path&)> onBrowseFolder;
     std::function<void()> onOpenStorage;
     std::function<void(const Project&)> onRevealProject;
 
@@ -247,6 +248,7 @@ private:
 
     ProjectStore& store_;
     FontAtlas& fonts_;
+    FilePicker picker_;
     Theme theme_ = MakeTheme(true);
 
     float width_ = 1200.0f;

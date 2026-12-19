@@ -26,9 +26,6 @@ std::string FormatLocalTime(int64_t unixSeconds);
 std::string FormatIsoTime(int64_t unixSeconds);
 int64_t FileModifiedTime(const std::filesystem::path& path);
 
-bool PickFolder(HWND owner, const std::filesystem::path& initial, std::filesystem::path& out);
-bool PickSceneFile(HWND owner, const std::filesystem::path& initial,
-                   std::filesystem::path& out);
 void OpenInExplorer(const std::filesystem::path& path);
 void RevealInExplorer(const std::filesystem::path& path);
 bool MoveToRecycleBin(const std::filesystem::path& path);

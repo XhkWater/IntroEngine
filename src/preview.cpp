@@ -8,6 +8,7 @@
 #include "editor_page.h"
 #include "editor_workspace.h"
 #include "editor_window.h"
+#include "file_picker.h"
 #include "font.h"
 #include "log.h"
 #include "platform.h"
@@ -950,6 +951,34 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         draw.Clear();
         page.Draw(draw);
         check(draw.Vertices().size() > 500, "new project dialog draws");
+
+        {
+            // The project path "浏览" button uses the self-drawn folder picker.
+            const std::filesystem::path pickerStart = std::filesystem::temp_directory_path();
+            FilePicker& folderPicker = page.FolderPickerForPreview();
+            folderPicker.Open(FilePicker::Mode::Folder, pickerStart);
+            check(folderPicker.IsOpen() &&
+                      folderPicker.CurrentDirectory() == pickerStart,
+                  "the self-drawn folder picker opens at the initial path");
+            const Rect confirm = folderPicker.ConfirmRect();
+            UiInput down;
+            down.time = 1.5;
+            down.mouseX = confirm.center().x;
+            down.mouseY = confirm.center().y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)page.Update(down);
+            UiInput up = down;
+            up.time = 1.55;
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)page.Update(up);
+            check(!folderPicker.IsOpen() &&
+                      page.PathTextForPreview() ==
+                          intro::platform::PathToUtf8(pickerStart),
+                  "confirming the self-drawn folder picker fills the project path");
+        }
 
         page.CloseNewProjectDialog();
         page.SetSection(Section::Account);
@@ -2657,13 +2686,6 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       sceneWs.ScenePath(scenePanel) == sceneA,
                   "dropping a non-scene file leaves the binding unchanged");
 
-            bool pickerCalled = false;
-            sceneWs.onBrowseSceneFile = [&](const std::filesystem::path& initial,
-                                            std::filesystem::path& picked) {
-                pickerCalled = initial == sceneProject;
-                picked = sceneB;
-                return true;
-            };
             auto clickSceneTitle = [&](float x, float y, double time) {
                 UiInput down;
                 down.time = time;
@@ -2682,9 +2704,50 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             const Rect sceneTitle = sceneWs.PanelTitleRect(scenePanel);
             clickSceneTitle(sceneTitle.x + 60.0f, sceneTitle.center().y, 30.1);
             clickSceneTitle(sceneTitle.x + 60.0f, sceneTitle.center().y, 30.2);
-            check(pickerCalled && sceneWs.ScenePath(scenePanel) == sceneB &&
+            FilePicker& scenePicker = sceneWs.SceneFilePickerForPreview();
+            check(scenePicker.IsOpen() &&
+                      scenePicker.CurrentMode() == FilePicker::Mode::SceneFile &&
+                      scenePicker.CurrentDirectory() == sceneProject,
+                  "double-clicking the scene editor title opens the self-drawn scene file picker");
+            int scenePickRow = -1;
+            for (int i = 0; i < scenePicker.RowCount(); ++i) {
+                if (scenePicker.RowName(i) == "other.iscene") {
+                    scenePickRow = i;
+                    break;
+                }
+            }
+            check(scenePickRow >= 0, "the self-drawn scene picker lists .iscene files");
+            if (scenePickRow >= 0) {
+                const Rect pickRowRect = scenePicker.RowRect(scenePickRow);
+                UiInput rowDown;
+                rowDown.time = 30.3;
+                rowDown.mouseX = pickRowRect.center().x;
+                rowDown.mouseY = pickRowRect.center().y;
+                rowDown.mouseDown = true;
+                rowDown.mousePressed = true;
+                (void)sceneWs.Update(rowDown);
+                UiInput rowUp = rowDown;
+                rowUp.time = 30.35;
+                rowUp.mouseDown = false;
+                rowUp.mouseReleased = true;
+                (void)sceneWs.Update(rowUp);
+                const Rect confirmRect = scenePicker.ConfirmRect();
+                UiInput pickerConfirmDown;
+                pickerConfirmDown.time = 30.4;
+                pickerConfirmDown.mouseX = confirmRect.center().x;
+                pickerConfirmDown.mouseY = confirmRect.center().y;
+                pickerConfirmDown.mouseDown = true;
+                pickerConfirmDown.mousePressed = true;
+                (void)sceneWs.Update(pickerConfirmDown);
+                UiInput pickerConfirmUp = pickerConfirmDown;
+                pickerConfirmUp.time = 30.45;
+                pickerConfirmUp.mouseDown = false;
+                pickerConfirmUp.mouseReleased = true;
+                (void)sceneWs.Update(pickerConfirmUp);
+            }
+            check(sceneWs.ScenePath(scenePanel) == sceneB &&
                       sceneWs.PanelTitleAt(0) == "other.iscene",
-                  "double-clicking the scene editor title picks and binds a scene file");
+                  "confirming the self-drawn scene picker binds the selected scene file");
 
             const int openedScene = sceneWs.OpenSceneEditor(sceneC);
             check(openedScene != scenePanel && sceneWs.PanelCount() == 2 &&

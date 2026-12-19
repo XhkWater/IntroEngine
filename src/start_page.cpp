@@ -43,7 +43,7 @@ const char* SectionTitle(Section section) {
 } // namespace
 
 StartPage::StartPage(ProjectStore& store, FontAtlas& fonts)
-    : store_(store), fonts_(fonts) {
+    : store_(store), fonts_(fonts), picker_(fonts) {
     navWidth_ = store_.NavWidth();
     search_.maxBytes = 256;
     name_.maxBytes = 512;
@@ -59,9 +59,13 @@ void StartPage::SetViewport(float width, float height, float scale) {
     width_ = std::max(1.0f, width);
     height_ = std::max(1.0f, height);
     scale_ = std::max(0.5f, scale);
+    picker_.SetViewport({0.0f, 0.0f, width_, height_}, scale_);
 }
 
-void StartPage::SetTheme(const Theme& theme) { theme_ = theme; }
+void StartPage::SetTheme(const Theme& theme) {
+    theme_ = theme;
+    picker_.SetTheme(theme);
+}
 
 float StartPage::S(float value) const { return std::round(value * scale_); }
 
@@ -165,6 +169,7 @@ void StartPage::OpenNewProjectDialog() {
     if (dialogOpen_) {
         return;
     }
+    picker_.Close();
     dialogOpen_ = true;
     gearMenuOpen_ = false;
     rowMenuOpen_ = false;
@@ -191,6 +196,7 @@ void StartPage::OpenNewProjectDialog() {
 }
 
 void StartPage::CloseNewProjectDialog() {
+    picker_.Close();
     dialogOpen_ = false;
     focus_ = Focus::None;
     dialogError_.clear();
@@ -479,23 +485,13 @@ void StartPage::HandleSearchInput(const UiInput& input) {
 }
 
 void StartPage::BrowseForFolder() {
-    if (!onBrowseFolder) {
-        return;
-    }
     std::filesystem::path initial = platform::PathFromUtf8(TrimAscii(path_.text));
     if (initial.empty()) {
         initial = store_.DefaultParent();
     }
-    std::filesystem::path picked;
-    if (onBrowseFolder(initial, picked)) {
-        path_.text = platform::PathToUtf8(picked);
-        path_.SetCaret(path_.text.size());
-        path_.scrollX = 0.0f;
-        path_.blinkStart = time_;
-        path_.mouseSelecting = false;
-        focus_ = Focus::Path;
-        dialogError_.clear();
-    }
+    picker_.SetViewport({0.0f, 0.0f, width_, height_}, scale_);
+    picker_.SetTheme(theme_);
+    picker_.Open(FilePicker::Mode::Folder, initial);
 }
 
 void StartPage::TryCreateProject() {
@@ -860,6 +856,11 @@ void StartPage::HandleMainMouse(const UiInput& input) {
 
 void StartPage::UpdateCursor() {
     cursor_ = CursorType::Arrow;
+    if (picker_.IsOpen()) {
+        cursor_ = picker_.CursorIsHand(mouseX_, mouseY_) ? CursorType::Hand
+                                                         : CursorType::Arrow;
+        return;
+    }
     if (navDragging_) {
         cursor_ = CursorType::ResizeHorizontal;
         return;
@@ -959,6 +960,23 @@ CursorType StartPage::Update(const UiInput& input) {
 
     if (deleteDialogOpen_) {
         HandleDeleteDialogInput(input);
+        RebuildVisible();
+        ComputeLayout();
+        UpdateCursor();
+        return cursor_;
+    }
+
+    if (picker_.IsOpen()) {
+        const FilePicker::Result result = picker_.Update(input);
+        if (result == FilePicker::Result::Accepted) {
+            path_.text = platform::PathToUtf8(picker_.ResultPath());
+            path_.SetCaret(path_.text.size());
+            path_.scrollX = 0.0f;
+            path_.blinkStart = time_;
+            path_.mouseSelecting = false;
+            focus_ = Focus::Path;
+            dialogError_.clear();
+        }
         RebuildVisible();
         ComputeLayout();
         UpdateCursor();
@@ -1910,6 +1928,9 @@ void StartPage::Draw(DrawList& drawList) {
         DrawDeleteDialog(drawList);
     } else if (dialogOpen_) {
         DrawNewProjectDialog(drawList);
+    }
+    if (picker_.IsOpen()) {
+        picker_.Draw(drawList);
     }
 }
 

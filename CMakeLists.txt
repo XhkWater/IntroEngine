@@ -93,6 +93,8 @@ add_executable(IntroEngine WIN32
     src/font.h
     src/draw.cpp
     src/draw.h
+    src/file_picker.cpp
+    src/file_picker.h
     src/icons.cpp
     src/icons.h
     src/theme.cpp

@@ -171,11 +171,6 @@ bool Application::Initialize(bool enableValidation, bool hiddenTest) {
             return true;
         };
 
-    startPage_->onBrowseFolder =
-        [this](const std::filesystem::path& initial, std::filesystem::path& picked) {
-            return platform::PickFolder(startHwnd_, initial, picked);
-        };
-
     startPage_->onOpenStorage = [this]() { platform::OpenInExplorer(store_.DataDir()); };
 
     startPage_->onRevealProject = [](const Project& project) {

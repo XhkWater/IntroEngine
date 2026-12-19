@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "common.h"
+#include "file_picker.h"
 #include "text_edit.h"
 #include "theme.h"
 #include "ui_types.h"
@@ -101,8 +102,7 @@ public:
     int OpenSceneEditor(const std::filesystem::path& scenePath);
     // Binds a dropped .iscene file to the scene editor under the point.
     bool DropSceneFileAt(float x, float y, const std::filesystem::path& path);
-    // Test/preview hook: replace the Windows scene file picker.
-    std::function<bool(const std::filesystem::path&, std::filesystem::path&)> onBrowseSceneFile;
+    FilePicker& SceneFilePickerForPreview() { return scenePicker_; }
     int PanelCount() const { return static_cast<int>(panels_.size()); }
     int ExplorerCount() const;
     int SplitterCount() const { return static_cast<int>(splitters_.size()); }
@@ -493,6 +493,8 @@ private:
     void ApplySceneViewKeys(Panel& panel, const UiInput& input);
 
     FontAtlas& fonts_;
+    FilePicker scenePicker_;
+    int scenePickerPanelId_ = -1;
     Theme theme_ = MakeTheme(true);
     std::filesystem::path projectRoot_;
 

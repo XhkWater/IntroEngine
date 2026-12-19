@@ -143,10 +143,6 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
     page_->SetViewport(static_cast<float>(framebufferWidth),
                        static_cast<float>(framebufferHeight), scale_);
     page_->SetProjectRoot(projectRoot);
-    page_->Workspace().onBrowseSceneFile =
-        [this](const std::filesystem::path& initial, std::filesystem::path& picked) {
-            return platform::PickSceneFile(hwnd_, initial, picked);
-        };
     page_->PreloadFonts();
     RestoreLayoutFromStore();
     page_->onOpenSettings = [this]() { settingsRequested_ = true; };
