@@ -2741,6 +2741,80 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       noSceneWs.ScenePath(createdPanel) == sceneA &&
                       noSceneWs.PanelTitleAt(0) == "level.iscene",
                   "OpenSceneEditor creates a scene editor when none is open");
+
+            // Dragging a scene file from the explorer onto the 3D view opens
+            // the append/link menu; its entries are placeholders for now.
+            EditorWorkspace dropWs(fonts, sceneProject);
+            dropWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            dropWs.SetTheme(MakeTheme(true));
+            const int dropExplorer = dropWs.OpenPanel(PanelType::FileExplorer);
+            const int dropScene = dropWs.OpenSceneEditor(sceneA);
+            dropWs.ExpandExplorerPathForPreview(dropExplorer, sceneProject);
+            UiInput dropSettle;
+            dropSettle.time = 32.0;
+            dropSettle.mouseX = 640.0f;
+            dropSettle.mouseY = 400.0f;
+            (void)dropWs.Update(dropSettle);
+            int dropRow = -1;
+            for (int i = 0; i < dropWs.ExplorerRowCount(dropExplorer); ++i) {
+                if (dropWs.ExplorerRowName(dropExplorer, i) == "level.iscene") {
+                    dropRow = i;
+                    break;
+                }
+            }
+            const Rect dropRowRect = dropRow >= 0 ? dropWs.ExplorerRowRect(dropExplorer, dropRow)
+                                                  : Rect{};
+            const Rect dropSceneRect = dropWs.PanelRect(dropScene);
+            const Rect dropSceneHeader = dropWs.PanelHeaderRect(dropScene);
+            const float dropViewX = dropSceneRect.center().x;
+            const float dropViewY =
+                dropSceneHeader.bottom() +
+                std::max(0.0f, dropSceneRect.bottom() - dropSceneHeader.bottom()) * 0.5f;
+            check(dropRow >= 0 && dropRowRect.w > 0.0f, "scene file row exists for drag test");
+            if (dropRow >= 0) {
+                UiInput down;
+                down.time = 32.1;
+                down.mouseX = dropRowRect.x + 80.0f;
+                down.mouseY = dropRowRect.center().y;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                (void)dropWs.Update(down);
+                UiInput move = down;
+                move.time = 32.15;
+                move.mousePressed = false;
+                move.mouseX = dropViewX;
+                move.mouseY = dropViewY;
+                (void)dropWs.Update(move);
+                const bool dragStarted = dropWs.IsDraggingFiles();
+                UiInput up = move;
+                up.time = 32.2;
+                up.mouseDown = false;
+                up.mouseReleased = true;
+                (void)dropWs.Update(up);
+                check(dragStarted && !dropWs.IsDraggingFiles() &&
+                          dropWs.ScenePath(dropScene) == sceneA &&
+                          dropWs.ActionMenuOpen() &&
+                          dropWs.ActionMenuLabelAt(0) == "追加" &&
+                          dropWs.ActionMenuLabelAt(1) == "关联" &&
+                          dropWs.ActionMenuShortcutAt(0).empty(),
+                      "dropping a dragged scene file on the 3D view opens the append/link menu");
+                const Rect appendItem = dropWs.ActionMenuItemRect(0);
+                UiInput itemDown;
+                itemDown.time = 32.25;
+                itemDown.mouseX = appendItem.center().x;
+                itemDown.mouseY = appendItem.center().y;
+                itemDown.mouseDown = true;
+                itemDown.mousePressed = true;
+                (void)dropWs.Update(itemDown);
+                UiInput itemUp = itemDown;
+                itemUp.time = 32.3;
+                itemUp.mouseDown = false;
+                itemUp.mousePressed = false;
+                itemUp.mouseReleased = true;
+                (void)dropWs.Update(itemUp);
+                check(!dropWs.ActionMenuOpen() && dropWs.ScenePath(dropScene) == sceneA,
+                      "clicking a scene drop menu item only closes the menu");
+            }
         }
 
         {

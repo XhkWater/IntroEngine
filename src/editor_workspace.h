@@ -265,6 +265,7 @@ private:
     enum class ContextMenuKind {
         Explorer,
         Scene,
+        SceneDrop,
     };
 
     struct ActionMenuState {
@@ -406,6 +407,7 @@ private:
     bool TryOpenContextMenu(float x, float y);
     void OpenSceneContextMenu(Panel& panel, float x, float y);
     bool TryOpenSceneContextMenu(float x, float y);
+    void OpenSceneDropMenu(Panel& panel, float x, float y);
     int ContextMenuItemCount() const;
     const char* ContextMenuLabel(int index) const;
     const char* ContextMenuShortcut(int index) const;

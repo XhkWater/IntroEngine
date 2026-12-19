@@ -1888,9 +1888,15 @@ Rect EditorWorkspace::PanelCloseRect(int panelId) const {
 }
 
 int EditorWorkspace::ContextMenuItemCount() const {
-    return actionMenu_.kind == ContextMenuKind::Scene
-               ? 3
-               : static_cast<int>(ExplorerAction::Count);
+    switch (actionMenu_.kind) {
+    case ContextMenuKind::Scene:
+        return 3;
+    case ContextMenuKind::SceneDrop:
+        return 2;
+    case ContextMenuKind::Explorer:
+        break;
+    }
+    return static_cast<int>(ExplorerAction::Count);
 }
 
 const char* EditorWorkspace::ContextMenuLabel(int index) const {
@@ -1906,6 +1912,16 @@ const char* EditorWorkspace::ContextMenuLabel(int index) const {
             return "";
         }
     }
+    if (actionMenu_.kind == ContextMenuKind::SceneDrop) {
+        switch (index) {
+        case 0:
+            return "追加";
+        case 1:
+            return "关联";
+        default:
+            return "";
+        }
+    }
     if (index < 0 || index >= static_cast<int>(ExplorerAction::Count)) {
         return "";
     }
@@ -1916,6 +1932,9 @@ const char* EditorWorkspace::ContextMenuShortcut(int index) const {
     if (actionMenu_.kind == ContextMenuKind::Scene) {
         return index == 0 ? "Shift+A" : "";
     }
+    if (actionMenu_.kind == ContextMenuKind::SceneDrop) {
+        return "";
+    }
     if (index < 0 || index >= static_cast<int>(ExplorerAction::Count)) {
         return "";
     }
@@ -1923,7 +1942,7 @@ const char* EditorWorkspace::ContextMenuShortcut(int index) const {
 }
 
 bool EditorWorkspace::ContextMenuHasSeparatorAfter(int index) const {
-    if (actionMenu_.kind == ContextMenuKind::Scene) {
+    if (actionMenu_.kind != ContextMenuKind::Explorer) {
         return false;
     }
     return ActionHasSeparatorAfter(index);
@@ -3382,6 +3401,20 @@ void EditorWorkspace::OpenSceneContextMenu(Panel& panel, float x, float y) {
     LayoutActionMenu();
 }
 
+void EditorWorkspace::OpenSceneDropMenu(Panel& panel, float x, float y) {
+    DismissActionMenu();
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty()) {
+        return;
+    }
+    actionMenu_ = ActionMenuState{};
+    actionMenu_.open = true;
+    actionMenu_.kind = ContextMenuKind::SceneDrop;
+    actionMenu_.panelId = panel.id;
+    actionMenu_.anchorX = x;
+    actionMenu_.anchorY = y;
+    LayoutActionMenu();
+}
+
 bool EditorWorkspace::TryOpenSceneContextMenu(float x, float y) {
     Panel* panel = PanelAt(x, y);
     if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
@@ -3423,7 +3456,7 @@ void EditorWorkspace::LayoutActionMenu() {
         return;
     }
     Panel* panel = FindPanel(actionMenu_.panelId);
-    const bool sceneMenu = actionMenu_.kind == ContextMenuKind::Scene;
+    const bool sceneMenu = actionMenu_.kind != ContextMenuKind::Explorer;
     const bool validPanel =
         panel && (sceneMenu ? (panel->type == PanelType::SceneEditor &&
                                !panel->scenePath.empty())
@@ -3536,11 +3569,11 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             DismissActionMenu();
             return;
         }
-        if (actionMenu_.kind == ContextMenuKind::Scene) {
+        if (actionMenu_.kind != ContextMenuKind::Explorer) {
             if (pressedItem >= 0 && pressedItem < ContextMenuItemCount() &&
                 actionMenu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
                 actionMenu_.enabled[pressedItem]) {
-                // Scene context actions are placeholders for now.
+                // Scene context and drop actions are placeholders for now.
                 DismissActionMenu();
             }
             return;
@@ -4765,6 +4798,9 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             fileDropPanelId_ = -1;
             fileDropKey_.clear();
             fileDropDir_.clear();
+            Panel* sceneViewDropPanel = nullptr;
+            const bool singleSceneFile =
+                draggingFiles_.size() == 1 && IsSceneFilePath(draggingFiles_.front());
             if (targetPanelId >= 0) {
                 if (Panel* targetPanel = FindPanel(targetPanelId)) {
                     if (targetPanel->type == PanelType::SceneEditor) {
@@ -4782,10 +4818,24 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                         PerformFileDrop(*targetPanel, targetDir);
                     }
                 }
+            } else if (singleSceneFile) {
+                // Dropping a scene file on the 3D view opens the append/link
+                // menu instead of binding the panel.
+                if (Panel* panel = PanelAt(mouseX_, mouseY_)) {
+                    if (panel->type == PanelType::SceneEditor &&
+                        !panel->scenePath.empty() &&
+                        SceneBodyRect(*panel).contains(mouseX_, mouseY_)) {
+                        sceneViewDropPanel = panel;
+                    }
+                }
             }
             draggingFilesPanelId_ = -1;
             draggingFiles_.clear();
             press_ = PressState{};
+            if (sceneViewDropPanel) {
+                activePanelId_ = sceneViewDropPanel->id;
+                OpenSceneDropMenu(*sceneViewDropPanel, mouseX_, mouseY_);
+            }
         } else if (press_.kind != PressKind::None) {
             CompletePress(input);
             press_ = PressState{};
