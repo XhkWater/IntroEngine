@@ -2729,7 +2729,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             EditorWorkspace viewWs(fonts, sceneProject);
             viewWs.SetViewport(1280.0f, 800.0f, 1.0f);
             viewWs.SetTheme(MakeTheme(true));
-            const int viewPanel = viewWs.OpenPanel(PanelType::SceneEditor);
+            const int viewPanel = viewWs.OpenSceneEditor(sceneProject / L"level.iscene");
             UiInput viewSettle;
             viewSettle.time = 40.0;
             viewSettle.mouseX = 640.0f;
@@ -2762,8 +2762,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             orbitUp.mouseReleasedMiddle = true;
             (void)viewWs.Update(orbitUp);
             check(std::fabs(viewWs.SceneViewYaw(viewPanel) - yaw0) > 0.01f &&
-                      std::fabs(viewWs.SceneViewPitch(viewPanel) - pitch0) > 0.01f,
-                  "middle mouse drag orbits the scene view");
+                      viewWs.SceneViewPitch(viewPanel) > pitch0 + 0.01f,
+                  "middle mouse drag orbits the scene view in the expected direction");
 
             const float yawBeforePan = viewWs.SceneViewYaw(viewPanel);
             const Vec3 target0 = viewWs.SceneViewTarget(viewPanel);
@@ -2840,6 +2840,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             viewWs.Draw(viewDraw);
             bool hasRedAxis = false;
             bool hasGreenAxis = false;
+            bool hasBlueGizmo = false;
+            bool hasBlenderBackground = false;
             for (const UiVertex& vertex : viewDraw.Vertices()) {
                 const uint8_t r = static_cast<uint8_t>(vertex.color & 0xFFu);
                 const uint8_t g = static_cast<uint8_t>((vertex.color >> 8) & 0xFFu);
@@ -2850,9 +2852,52 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 if (g > 150 && g > r * 2 && g > b * 2) {
                     hasGreenAxis = true;
                 }
+                if (b > 150 && b > r * 2 && b > g * 1.4f) {
+                    hasBlueGizmo = true;
+                }
+                if (vertex.color == PackColor(Color{0x3D, 0x3D, 0x3D, 255})) {
+                    hasBlenderBackground = true;
+                }
             }
-            check(hasRedAxis && hasGreenAxis,
-                  "the scene viewport draws a 3D grid with red X and green Y axes");
+            check(hasRedAxis && hasGreenAxis && hasBlueGizmo && hasBlenderBackground,
+                  "the scene viewport draws a Blender background, red X / green Y axes and an XYZ gizmo");
+        }
+
+        {
+            EditorWorkspace unboundWs(fonts, sceneProject);
+            unboundWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            unboundWs.SetTheme(MakeTheme(true));
+            const int unboundViewPanel = unboundWs.OpenPanel(PanelType::SceneEditor);
+            UiInput unboundIdle;
+            unboundIdle.time = 42.0;
+            unboundIdle.mouseX = 640.0f;
+            unboundIdle.mouseY = 500.0f;
+            (void)unboundWs.Update(unboundIdle);
+            const float unboundPitch = unboundWs.SceneViewPitch(unboundViewPanel);
+            UiInput unboundTop = unboundIdle;
+            unboundTop.time = 42.1;
+            unboundTop.keys = {GLFW_KEY_KP_7};
+            (void)unboundWs.Update(unboundTop);
+            DrawList unboundDraw;
+            unboundWs.Draw(unboundDraw);
+            bool unboundHasAxisColor = false;
+            bool unboundHasViewportBg = false;
+            for (const UiVertex& vertex : unboundDraw.Vertices()) {
+                const uint8_t r = static_cast<uint8_t>(vertex.color & 0xFFu);
+                const uint8_t g = static_cast<uint8_t>((vertex.color >> 8) & 0xFFu);
+                const uint8_t b = static_cast<uint8_t>((vertex.color >> 16) & 0xFFu);
+                if ((r > 150 && r > g * 2 && r > b * 2) ||
+                    (g > 150 && g > r * 2 && g > b * 2)) {
+                    unboundHasAxisColor = true;
+                }
+                if (vertex.color == PackColor(Color{0x3D, 0x3D, 0x3D, 255})) {
+                    unboundHasViewportBg = true;
+                }
+            }
+            check(!unboundHasAxisColor && !unboundHasViewportBg &&
+                      std::fabs(unboundWs.SceneViewPitch(unboundViewPanel) - unboundPitch) <
+                          0.0001f,
+                  "an unbound scene editor keeps the placeholder instead of the 3D viewport");
         }
 
         {

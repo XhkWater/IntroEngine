@@ -1098,11 +1098,11 @@ void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
 void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
     Panel* scenePanel = nullptr;
     if (Panel* hovered = PanelAt(mouseX_, mouseY_)) {
-        if (hovered->type == PanelType::SceneEditor) {
+        if (hovered->type == PanelType::SceneEditor && !hovered->scenePath.empty()) {
             scenePanel = hovered;
         }
     } else if (Panel* active = FindPanel(activePanelId_)) {
-        if (active->type == PanelType::SceneEditor) {
+        if (active->type == PanelType::SceneEditor && !active->scenePath.empty()) {
             scenePanel = active;
         }
     }
@@ -1112,7 +1112,7 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
 
     if (input.mousePressedMiddle) {
         Panel* panel = PanelAt(mouseX_, mouseY_);
-        if (panel && panel->type == PanelType::SceneEditor &&
+        if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
             SceneBodyRect(*panel).contains(mouseX_, mouseY_)) {
             activePanelId_ = panel->id;
             sceneDragPanelId_ = panel->id;
@@ -1123,7 +1123,7 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
     }
     if (sceneDragPanelId_ >= 0) {
         Panel* panel = FindPanel(sceneDragPanelId_);
-        if (!panel || panel->type != PanelType::SceneEditor) {
+        if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty()) {
             sceneDragPanelId_ = -1;
             sceneDragMode_ = SceneDragMode::None;
         } else if (input.mouseDownMiddle) {
@@ -1135,7 +1135,7 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
                 if (sceneDragMode_ == SceneDragMode::Orbit) {
                     panel->view.yaw -= dx * 0.008f;
                     panel->view.pitch =
-                        std::clamp(panel->view.pitch - dy * 0.008f, -kPi * 0.5f, kPi * 0.5f);
+                        std::clamp(panel->view.pitch + dy * 0.008f, -kPi * 0.5f, kPi * 0.5f);
                 } else if (sceneDragMode_ == SceneDragMode::Pan) {
                     const SceneCamera camera =
                         BuildSceneCamera(panel->view, SceneBodyRect(*panel));
@@ -1154,7 +1154,7 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
 
     if (std::fabs(input.scrollY) > 0.0001f && sceneDragPanelId_ < 0) {
         Panel* panel = PanelAt(mouseX_, mouseY_);
-        if (panel && panel->type == PanelType::SceneEditor &&
+        if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
             SceneBodyRect(*panel).contains(mouseX_, mouseY_)) {
             panel->view.distance = std::clamp(
                 panel->view.distance * std::pow(0.9f, input.scrollY), 0.25f, 200.0f);
@@ -4406,7 +4406,11 @@ void EditorWorkspace::DrawPanel(DrawList& drawList, Panel& panel) {
         DrawFileExplorer(drawList, panel);
     } else if (panel.type == PanelType::SceneEditor) {
         DrawSceneTitleBar(drawList, panel);
-        DrawSceneViewport(drawList, panel);
+        if (panel.scenePath.empty()) {
+            DrawPlaceholder(drawList, panel);
+        } else {
+            DrawSceneViewport(drawList, panel);
+        }
     } else {
         DrawPanelHeader(drawList, panel);
         DrawPlaceholder(drawList, panel);
@@ -4454,7 +4458,8 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
         return;
     }
     drawList.SetScissor(body);
-    drawList.AddRect(body, theme_.editorBg);
+    // Blender's default 3D viewport grey, independent of the UI theme.
+    drawList.AddRect(body, Color{0x3D, 0x3D, 0x3D, 255});
 
     const SceneCamera camera = BuildSceneCamera(panel.view, body);
     auto drawSegment = [&](const Vec3& a, const Vec3& b, float thickness, Color color) {
@@ -4465,43 +4470,106 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
         }
     };
 
-    // Blender-like ground grid on the XY plane: minor lines every unit, a
-    // stronger line every five units, with red X / green Y / blue Z axes.
-    constexpr int kGridExtent = 10;
+    // Blender-like infinite ground grid: the cell size follows the camera
+    // distance so the spacing stays readable, the fine grid fades out as it
+    // gets dense, and major lines every ten cells use a brighter colour.
+    const float focal = std::max(camera.focal, 1.0f);
+    const float worldPerPixel = panel.view.distance / focal;
+    const float rawCell = 60.0f * worldPerPixel;
+    const float logCell = std::log10(std::max(rawCell, 1.0e-6f));
+    const float cellLevel = std::floor(logCell);
+    const float cell = std::pow(10.0f, cellLevel);
+    const float cellFraction = logCell - cellLevel;
+    auto smoothStep = [](float edge0, float edge1, float value) {
+        const float t = Clamp01((value - edge0) / (edge1 - edge0));
+        return t * t * (3.0f - 2.0f * t);
+    };
+    const float fineFade = 1.0f - smoothStep(0.55f, 0.95f, cellFraction);
+    const float minorAlpha = 34.0f * fineFade;
+    const float majorAlpha = 64.0f;
+    const float extent = std::max(panel.view.distance * 10.0f, cell * 50.0f);
     const float minorThickness = std::max(1.0f, S(1.0f));
     const float majorThickness = std::max(1.0f, S(1.35f));
     const float axisThickness = std::max(1.5f, S(1.8f));
-    const Color minorColor = WithAlpha(theme_.textDim, theme_.dark ? 46 : 58);
-    const Color majorColor = WithAlpha(theme_.textDim, theme_.dark ? 78 : 92);
-    for (int i = -kGridExtent; i <= kGridExtent; ++i) {
+    const int firstLine = static_cast<int>(std::ceil(-extent / cell));
+    const int lastLine = static_cast<int>(std::floor(extent / cell));
+    for (int i = firstLine; i <= lastLine; ++i) {
         if (i == 0) {
             continue;
         }
-        const bool major = (i % 5) == 0;
+        const bool major = (std::abs(i) % 10) == 0;
+        const float alpha = major ? majorAlpha : minorAlpha;
+        if (alpha <= 0.5f) {
+            continue;
+        }
         const float thickness = major ? majorThickness : minorThickness;
-        const Color color = major ? majorColor : minorColor;
-        drawSegment({-static_cast<float>(kGridExtent), static_cast<float>(i), 0.0f},
-                    {static_cast<float>(kGridExtent), static_cast<float>(i), 0.0f},
+        const Color color = WithAlpha(major ? Color{0xD2, 0xD2, 0xD2, 255}
+                                            : Color{0xC8, 0xC8, 0xC8, 255},
+                                      static_cast<uint8_t>(std::lround(alpha)));
+        const float coordinate = static_cast<float>(i) * cell;
+        drawSegment({-extent, coordinate, 0.0f}, {extent, coordinate, 0.0f},
                     thickness, color);
-        drawSegment({static_cast<float>(i), -static_cast<float>(kGridExtent), 0.0f},
-                    {static_cast<float>(i), static_cast<float>(kGridExtent), 0.0f},
+        drawSegment({coordinate, -extent, 0.0f}, {coordinate, extent, 0.0f},
                     thickness, color);
     }
 
-    const float extent = static_cast<float>(kGridExtent);
-    drawSegment({0.0f, 0.0f, -extent}, {0.0f, 0.0f, extent}, axisThickness,
-                WithAlpha(kSceneAxisZColor, theme_.dark ? 210 : 230));
     drawSegment({-extent, 0.0f, 0.0f}, {extent, 0.0f, 0.0f}, axisThickness, kSceneAxisXColor);
     drawSegment({0.0f, -extent, 0.0f}, {0.0f, extent, 0.0f}, axisThickness, kSceneAxisYColor);
 
-    if (panel.scenePath.empty() && body.w > S(40.0f)) {
-        const int hintPx = Px(12.0f);
-        const std::string hint = "双击标题栏选择场景，或把 .iscene 拖到此处";
-        const Rect hintRect{body.x, body.bottom() - S(28.0f), body.w, S(20.0f)};
-        drawList.AddTextEllipsized(fonts_, body.x + S(12.0f),
-                                   BaselineInRect(hintRect, kFaceRegular, hintPx), hint,
-                                   kFaceRegular, hintPx, theme_.textFaint,
-                                   std::max(0.0f, body.w - S(24.0f)));
+    // Blender-style orientation gizmo in the top-right corner: coloured X/Y/Z
+    // handles plus darker opposite handles, sorted back to front.
+    const float gizmoRadius = std::min(S(34.0f), std::min(body.w, body.h) * 0.12f);
+    if (gizmoRadius > S(12.0f)) {
+        const Vec2 gizmoCenter{body.right() - S(12.0f) - gizmoRadius,
+                               body.y + S(12.0f) + gizmoRadius};
+        struct GizmoAxis {
+            Vec3 dir;
+            Color color;
+            const char* label;
+            bool positive;
+        };
+        const GizmoAxis axes[6] = {
+            {{1.0f, 0.0f, 0.0f}, kSceneAxisXColor, "X", true},
+            {{0.0f, 1.0f, 0.0f}, kSceneAxisYColor, "Y", true},
+            {{0.0f, 0.0f, 1.0f}, kSceneAxisZColor, "Z", true},
+            {{-1.0f, 0.0f, 0.0f}, kSceneAxisXColor, nullptr, false},
+            {{0.0f, -1.0f, 0.0f}, kSceneAxisYColor, nullptr, false},
+            {{0.0f, 0.0f, -1.0f}, kSceneAxisZColor, nullptr, false},
+        };
+        auto handlePosition = [&](const Vec3& dir) {
+            return Vec2{gizmoCenter.x + Dot(dir, camera.right) * gizmoRadius,
+                        gizmoCenter.y - Dot(dir, camera.up) * gizmoRadius};
+        };
+        for (int i = 0; i < 3; ++i) {
+            drawList.AddLine(gizmoCenter, handlePosition(axes[i].dir),
+                             std::max(1.0f, S(1.2f)), WithAlpha(axes[i].color, 220));
+        }
+        int order[6] = {0, 1, 2, 3, 4, 5};
+        std::sort(order, order + 6, [&](int a, int b) {
+            return Dot(axes[a].dir, camera.forward) < Dot(axes[b].dir, camera.forward);
+        });
+        for (int index : order) {
+            const GizmoAxis& axis = axes[index];
+            const Vec2 pos = handlePosition(axis.dir);
+            const float radius = axis.positive ? S(9.0f) : S(6.0f);
+            if (axis.positive) {
+                drawList.AddCircle(pos, radius, axis.color, 32);
+                const int labelPx = Px(11.0f);
+                const std::string label = axis.label;
+                const float width = fonts_.Measure(label, kFaceBold, labelPx);
+                const Rect labelRect{pos.x - radius, pos.y - radius, radius * 2.0f,
+                                     radius * 2.0f};
+                drawList.AddText(fonts_, pos.x - width * 0.5f,
+                                 BaselineInRect(labelRect, kFaceBold, labelPx), label,
+                                 kFaceBold, labelPx, Color{255, 255, 255, 255});
+            } else {
+                drawList.AddCircle(pos, radius, WithAlpha(axis.color, 90), 24);
+                drawList.AddRing(pos, radius, radius - std::max(1.0f, S(1.3f)),
+                                 WithAlpha(axis.color, 210), 24);
+            }
+        }
+        drawList.AddCircle(gizmoCenter, std::max(1.5f, S(2.5f)),
+                           Color{0x2B, 0x2B, 0x2B, 255}, 16);
     }
     drawList.ResetScissor();
 }
