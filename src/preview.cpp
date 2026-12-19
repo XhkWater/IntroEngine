@@ -2836,6 +2836,33 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(viewWs.SceneViewDistance(viewPanel) < distanceBeforeAdd,
                   "Numpad + zooms the scene view in");
 
+            UiInput gizmoTopInput = topInput;
+            gizmoTopInput.time = 41.1;
+            gizmoTopInput.keys = {GLFW_KEY_KP_7};
+            (void)viewWs.Update(gizmoTopInput);
+            const Rect gizmoBody{viewRect.x, viewRect.y + 26.0f, viewRect.w,
+                                 std::max(0.0f, viewRect.h - 26.0f)};
+            const float gizmoRadius =
+                std::min(34.0f, std::min(gizmoBody.w, gizmoBody.h) * 0.12f);
+            const float gizmoCenterX = gizmoBody.right() - 12.0f - gizmoRadius;
+            const float gizmoCenterY = gizmoBody.y + 12.0f + gizmoRadius;
+            UiInput gizmoDown;
+            gizmoDown.time = 41.2;
+            gizmoDown.mouseX = gizmoCenterX + gizmoRadius;
+            gizmoDown.mouseY = gizmoCenterY;
+            gizmoDown.mouseDown = true;
+            gizmoDown.mousePressed = true;
+            (void)viewWs.Update(gizmoDown);
+            UiInput gizmoUp = gizmoDown;
+            gizmoUp.time = 41.25;
+            gizmoUp.mouseDown = false;
+            gizmoUp.mousePressed = false;
+            gizmoUp.mouseReleased = true;
+            (void)viewWs.Update(gizmoUp);
+            check(std::fabs(viewWs.SceneViewYaw(viewPanel) - kPi * 0.5f) < 0.001f &&
+                      std::fabs(viewWs.SceneViewPitch(viewPanel)) < 0.001f,
+                  "clicking the X handle of the orientation gizmo switches to the right view");
+
             DrawList viewDraw;
             viewWs.Draw(viewDraw);
             bool hasRedAxis = false;

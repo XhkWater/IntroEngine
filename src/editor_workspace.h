@@ -451,6 +451,7 @@ private:
     };
 
     Rect SceneBodyRect(const Panel& panel) const;
+    bool SceneGizmoHit(const Panel& panel, float x, float y, Vec3& dir) const;
     void HandleSceneViewportInput(const UiInput& input);
     void ApplySceneViewKeys(Panel& panel, const UiInput& input);
 

@@ -1034,6 +1034,41 @@ Rect EditorWorkspace::SceneBodyRect(const Panel& panel) const {
     return {panel.rect.x, top, panel.rect.w, std::max(0.0f, panel.rect.bottom() - top)};
 }
 
+bool EditorWorkspace::SceneGizmoHit(const Panel& panel, float x, float y, Vec3& dir) const {
+    const Rect body = SceneBodyRect(panel);
+    const float radius = std::min(S(34.0f), std::min(body.w, body.h) * 0.12f);
+    if (radius <= S(12.0f)) {
+        return false;
+    }
+    const Vec2 center{body.right() - S(12.0f) - radius, body.y + S(12.0f) + radius};
+    const SceneCamera camera = BuildSceneCamera(panel.view, body);
+    struct GizmoAxis {
+        Vec3 dir;
+        bool positive;
+    };
+    const GizmoAxis axes[6] = {
+        {{1.0f, 0.0f, 0.0f}, true},  {{-1.0f, 0.0f, 0.0f}, false},
+        {{0.0f, 1.0f, 0.0f}, true},  {{0.0f, -1.0f, 0.0f}, false},
+        {{0.0f, 0.0f, 1.0f}, true},  {{0.0f, 0.0f, -1.0f}, false},
+    };
+    float bestDistance = 1.0e9f;
+    bool found = false;
+    for (const GizmoAxis& axis : axes) {
+        const Vec2 pos{center.x + Dot(axis.dir, camera.right) * radius,
+                       center.y - Dot(axis.dir, camera.up) * radius};
+        const float hitRadius = axis.positive ? S(11.0f) : S(8.0f);
+        const float dx = x - pos.x;
+        const float dy = y - pos.y;
+        const float distance = dx * dx + dy * dy;
+        if (distance <= hitRadius * hitRadius && distance < bestDistance) {
+            bestDistance = distance;
+            dir = axis.dir;
+            found = true;
+        }
+    }
+    return found;
+}
+
 void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
     SceneViewState& view = panel.view;
     const float step = kPi / 12.0f; // 15 degrees per key, like Blender's numpad orbit.
@@ -1108,6 +1143,27 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
     }
     if (scenePanel && !input.keys.empty()) {
         ApplySceneViewKeys(*scenePanel, input);
+    }
+
+    if (input.mousePressed) {
+        Panel* panel = PanelAt(mouseX_, mouseY_);
+        if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty()) {
+            Vec3 dir;
+            if (SceneGizmoHit(*panel, mouseX_, mouseY_, dir)) {
+                activePanelId_ = panel->id;
+                SceneViewState& view = panel->view;
+                if (std::fabs(dir.x) > 0.5f) {
+                    view.yaw = dir.x > 0.0f ? kPi * 0.5f : -kPi * 0.5f;
+                    view.pitch = 0.0f;
+                } else if (std::fabs(dir.y) > 0.5f) {
+                    view.yaw = dir.y > 0.0f ? kPi : 0.0f;
+                    view.pitch = 0.0f;
+                } else {
+                    view.yaw = 0.0f;
+                    view.pitch = dir.z > 0.0f ? kPi * 0.5f : -kPi * 0.5f;
+                }
+            }
+        }
     }
 
     if (input.mousePressedMiddle) {
@@ -2423,6 +2479,13 @@ void EditorWorkspace::UpdateCursor() {
     if (panel->closeRect.contains(mouseX_, mouseY_)) {
         cursor_ = CursorType::Hand;
         return;
+    }
+    if (panel->type == PanelType::SceneEditor && !panel->scenePath.empty()) {
+        Vec3 gizmoDir;
+        if (SceneGizmoHit(*panel, mouseX_, mouseY_, gizmoDir)) {
+            cursor_ = CursorType::Hand;
+            return;
+        }
     }
     if (panel->type == PanelType::FileExplorer) {
         if (ExplorerTitleRect(*panel).contains(mouseX_, mouseY_)) {
@@ -4462,11 +4525,44 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     drawList.AddRect(body, Color{0x3D, 0x3D, 0x3D, 255});
 
     const SceneCamera camera = BuildSceneCamera(panel.view, body);
-    auto drawSegment = [&](const Vec3& a, const Vec3& b, float thickness, Color color) {
-        Vec2 pa;
-        Vec2 pb;
-        if (ProjectSceneSegment(camera, a, b, pa, pb)) {
-            drawList.AddLine(pa, pb, thickness, color);
+    auto smoothStep = [](float edge0, float edge1, float value) {
+        const float t = Clamp01((value - edge0) / (edge1 - edge0));
+        return t * t * (3.0f - 2.0f * t);
+    };
+    // Lines fade with depth so the dense far end of the perspective grid melts
+    // into the viewport background instead of piling up into a bright horizon.
+    auto drawFadedLine = [&](const Vec3& a, const Vec3& b, float thickness, Color color) {
+        constexpr int kSegments = 8;
+        const float fadeStart = panel.view.distance * 2.0f;
+        const float fadeEnd = panel.view.distance * 7.0f;
+        auto depthFade = [&](const Vec3& point) {
+            if (!camera.perspective) {
+                return 1.0f;
+            }
+            const float depth = ToCameraSpace(camera, point).z;
+            return 1.0f - smoothStep(fadeStart, fadeEnd, depth);
+        };
+        Vec3 previous = a;
+        float previousFade = depthFade(a);
+        for (int segment = 1; segment <= kSegments; ++segment) {
+            const float t = static_cast<float>(segment) / static_cast<float>(kSegments);
+            const Vec3 next = a + (b - a) * t;
+            const float nextFade = depthFade(next);
+            const float fade = (previousFade + nextFade) * 0.5f;
+            if (fade > 0.01f) {
+                Vec2 pa;
+                Vec2 pb;
+                if (ProjectSceneSegment(camera, previous, next, pa, pb)) {
+                    Color faded = color;
+                    faded.a = static_cast<uint8_t>(
+                        std::lround(static_cast<float>(color.a) * fade));
+                    if (faded.a > 0) {
+                        drawList.AddLine(pa, pb, thickness, faded);
+                    }
+                }
+            }
+            previous = next;
+            previousFade = nextFade;
         }
     };
 
@@ -4480,14 +4576,10 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     const float cellLevel = std::floor(logCell);
     const float cell = std::pow(10.0f, cellLevel);
     const float cellFraction = logCell - cellLevel;
-    auto smoothStep = [](float edge0, float edge1, float value) {
-        const float t = Clamp01((value - edge0) / (edge1 - edge0));
-        return t * t * (3.0f - 2.0f * t);
-    };
     const float fineFade = 1.0f - smoothStep(0.55f, 0.95f, cellFraction);
     const float minorAlpha = 34.0f * fineFade;
     const float majorAlpha = 64.0f;
-    const float extent = std::max(panel.view.distance * 10.0f, cell * 50.0f);
+    const float extent = std::max(panel.view.distance * 8.0f, cell * 50.0f);
     const float minorThickness = std::max(1.0f, S(1.0f));
     const float majorThickness = std::max(1.0f, S(1.35f));
     const float axisThickness = std::max(1.5f, S(1.8f));
@@ -4507,14 +4599,16 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
                                             : Color{0xC8, 0xC8, 0xC8, 255},
                                       static_cast<uint8_t>(std::lround(alpha)));
         const float coordinate = static_cast<float>(i) * cell;
-        drawSegment({-extent, coordinate, 0.0f}, {extent, coordinate, 0.0f},
-                    thickness, color);
-        drawSegment({coordinate, -extent, 0.0f}, {coordinate, extent, 0.0f},
-                    thickness, color);
+        drawFadedLine({-extent, coordinate, 0.0f}, {extent, coordinate, 0.0f},
+                      thickness, color);
+        drawFadedLine({coordinate, -extent, 0.0f}, {coordinate, extent, 0.0f},
+                      thickness, color);
     }
 
-    drawSegment({-extent, 0.0f, 0.0f}, {extent, 0.0f, 0.0f}, axisThickness, kSceneAxisXColor);
-    drawSegment({0.0f, -extent, 0.0f}, {0.0f, extent, 0.0f}, axisThickness, kSceneAxisYColor);
+    drawFadedLine({-extent, 0.0f, 0.0f}, {extent, 0.0f, 0.0f}, axisThickness,
+                  kSceneAxisXColor);
+    drawFadedLine({0.0f, -extent, 0.0f}, {0.0f, extent, 0.0f}, axisThickness,
+                  kSceneAxisYColor);
 
     // Blender-style orientation gizmo in the top-right corner: coloured X/Y/Z
     // handles plus darker opposite handles, sorted back to front.
@@ -4568,8 +4662,6 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
                                  WithAlpha(axis.color, 210), 24);
             }
         }
-        drawList.AddCircle(gizmoCenter, std::max(1.5f, S(2.5f)),
-                           Color{0x2B, 0x2B, 0x2B, 255}, 16);
     }
     drawList.ResetScissor();
 }
