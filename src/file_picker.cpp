@@ -312,25 +312,19 @@ void FilePicker::ClampScroll() {
 }
 
 void FilePicker::Layout() {
-    const float margin = S(16.0f);
-    const float dialogWidth = std::max(S(280.0f), bounds_.w - margin * 2.0f);
-    const float dialogHeight = std::max(S(240.0f), bounds_.h - margin * 2.0f);
-    const float dialogX = bounds_.x + (bounds_.w - dialogWidth) * 0.5f;
-    const float dialogY = bounds_.y + (bounds_.h - dialogHeight) * 0.5f;
-    layout_.dialog = {dialogX, dialogY, dialogWidth, dialogHeight};
-
+    // The picker fills the whole native window directly; there is no inner
+    // dialog card/panel layered on top of the window.
+    layout_.dialog = bounds_;
     const float pad = S(20.0f);
-    const float innerX = dialogX + pad;
-    const float innerRight = dialogX + dialogWidth - pad;
-    layout_.title = {innerX, dialogY + S(16.0f), innerRight - innerX - S(36.0f), S(28.0f)};
-    layout_.close = {innerRight - S(28.0f), dialogY + S(14.0f), S(28.0f), S(28.0f)};
+    const float innerX = bounds_.x + pad;
+    const float innerRight = bounds_.right() - pad;
 
-    const float pathTop = layout_.title.bottom() + S(12.0f);
+    const float pathTop = bounds_.y + pad;
     const float pathHeight = S(36.0f);
     layout_.pathBar = {innerX, pathTop, innerRight - innerX, pathHeight};
 
     const float buttonHeight = S(36.0f);
-    const float buttonY = dialogY + dialogHeight - S(20.0f) - buttonHeight;
+    const float buttonY = bounds_.bottom() - S(20.0f) - buttonHeight;
     const float confirmWidth = S(88.0f);
     const float cancelWidth = S(76.0f);
     layout_.confirm = {innerRight - confirmWidth, buttonY, confirmWidth, buttonHeight};
@@ -447,8 +441,6 @@ FilePicker::Result FilePicker::Update(const UiInput& input) {
         pressedRow_ = -1;
         if (!layout_.dialog.contains(mouseX_, mouseY_)) {
             press_ = Press::Dismiss;
-        } else if (layout_.close.contains(mouseX_, mouseY_)) {
-            press_ = Press::Close;
         } else if (layout_.confirm.contains(mouseX_, mouseY_)) {
             press_ = Press::Confirm;
         } else if (layout_.cancel.contains(mouseX_, mouseY_)) {
@@ -476,12 +468,6 @@ FilePicker::Result FilePicker::Update(const UiInput& input) {
         switch (released) {
         case Press::Dismiss:
             if (!layout_.dialog.contains(mouseX_, mouseY_)) {
-                Close();
-                return Result::Cancelled;
-            }
-            break;
-        case Press::Close:
-            if (layout_.close.contains(mouseX_, mouseY_)) {
                 Close();
                 return Result::Cancelled;
             }
@@ -548,8 +534,7 @@ bool FilePicker::CursorIsHand(float x, float y) const {
     if (!open_) {
         return false;
     }
-    if (layout_.close.contains(x, y) || layout_.confirm.contains(x, y) ||
-        layout_.cancel.contains(x, y)) {
+    if (layout_.confirm.contains(x, y) || layout_.cancel.contains(x, y)) {
         return true;
     }
     const int row = RowAt(x, y);
@@ -613,23 +598,6 @@ void FilePicker::Draw(DrawList& drawList) {
     ClampScroll();
 
     drawList.AddRect(bounds_, theme_.editorBg);
-    const float radius = S(14.0f);
-    drawList.AddRoundedRect(layout_.dialog, radius, theme_.dialogBg);
-    drawList.AddRoundedRectOutline(layout_.dialog, radius, std::max(1.0f, S(1.0f)),
-                                   theme_.dialogBorder);
-
-    const int titlePx = Px(16.0f);
-    const char* title = mode_ == Mode::Folder ? "选择项目路径" : "选择场景文件";
-    drawList.AddText(fonts_, layout_.title.x,
-                     BaselineInRect(layout_.title, kFaceBold, titlePx), title, kFaceBold,
-                     titlePx, theme_.text);
-
-    const bool closeHover = layout_.close.contains(mouseX_, mouseY_);
-    if (closeHover) {
-        drawList.AddRoundedRect(layout_.close, S(7.0f), theme_.menuHover);
-    }
-    icons::Close(drawList, layout_.close.inset(S(8.0f)),
-                 closeHover ? theme_.text : theme_.textDim);
 
     // Path bar: project folder name followed by the relative subfolders.
     drawList.AddRoundedRect(layout_.pathBar, S(8.0f), theme_.fieldBg);

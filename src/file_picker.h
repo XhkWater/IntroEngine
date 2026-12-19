@@ -87,8 +87,6 @@ private:
 
     struct PickerLayout {
         Rect dialog{};
-        Rect title{};
-        Rect close{};
         Rect pathBar{};
         Rect list{};
         Rect listContent{};
@@ -103,7 +101,6 @@ private:
         Chevron,
         Confirm,
         Cancel,
-        Close,
         Dismiss,
     };
 
