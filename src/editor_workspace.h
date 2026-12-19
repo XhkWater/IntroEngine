@@ -154,6 +154,8 @@ public:
     float ActionMenuAnimation() const { return actionMenu_.anim; }
     Rect ActionMenuItemRect(int index) const;
     bool ActionMenuItemEnabled(int index) const;
+    std::string ActionMenuLabelAt(int index) const;
+    std::string ActionMenuShortcutAt(int index) const;
     void DismissActionMenu();
     bool InlineEditActive() const { return inlineEdit_.kind != InlineEditKind::None; }
     std::string InlineEditText() const { return inlineEdit_.text; }
@@ -260,8 +262,14 @@ private:
         ExplorerState explorer;
     };
 
+    enum class ContextMenuKind {
+        Explorer,
+        Scene,
+    };
+
     struct ActionMenuState {
         bool open = false;
+        ContextMenuKind kind = ContextMenuKind::Explorer;
         int panelId = -1;
         Rect rect{};
         Rect items[static_cast<int>(ExplorerAction::Count)]{};
@@ -396,6 +404,12 @@ private:
 
     void OpenContextMenu(Panel& panel, float x, float y);
     bool TryOpenContextMenu(float x, float y);
+    void OpenSceneContextMenu(Panel& panel, float x, float y);
+    bool TryOpenSceneContextMenu(float x, float y);
+    int ContextMenuItemCount() const;
+    const char* ContextMenuLabel(int index) const;
+    const char* ContextMenuShortcut(int index) const;
+    bool ContextMenuHasSeparatorAfter(int index) const;
     void LayoutActionMenu();
     void UpdateActionMenuInput(const UiInput& input);
     void ExecuteExplorerAction(Panel& panel, ExplorerAction action);

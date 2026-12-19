@@ -2643,12 +2643,18 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       sceneWs.PanelTitleAt(1) == "属性",
                   "an unbound scene editor is titled 场景编辑器 and has a properties panel on the right");
             const Rect scenePanelRect = sceneWs.PanelRect(scenePanel);
-            check(sceneWs.DropSceneFileAt(scenePanelRect.center().x, scenePanelRect.center().y,
-                                          sceneA) &&
+            const Rect sceneDropTitle = sceneWs.PanelTitleRect(scenePanel);
+            check(!sceneWs.DropSceneFileAt(scenePanelRect.center().x, scenePanelRect.center().y,
+                                           sceneA) &&
+                      sceneWs.ScenePath(scenePanel).empty(),
+                  "dropping an .iscene file on the scene viewport does not bind it");
+            check(sceneWs.DropSceneFileAt(sceneDropTitle.center().x,
+                                          sceneDropTitle.center().y, sceneA) &&
                       sceneWs.ScenePath(scenePanel) == sceneA &&
                       sceneWs.PanelTitleAt(0) == "level.iscene",
-                  "dropping an .iscene file on the scene editor binds it");
-            check(!sceneWs.DropSceneFileAt(scenePanelRect.center().x, scenePanelRect.center().y,
+                  "dropping an .iscene file on the scene editor title bar binds it");
+            check(!sceneWs.DropSceneFileAt(sceneDropTitle.center().x,
+                                           sceneDropTitle.center().y,
                                            sceneProject / L"ignore.txt") &&
                       sceneWs.ScenePath(scenePanel) == sceneA,
                   "dropping a non-scene file leaves the binding unchanged");
@@ -3092,6 +3098,26 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             }
             check(hasRedAxis && hasGreenAxis && hasBlueGizmo && hasBlenderBackground,
                   "the scene viewport draws a Blender background, red X / green Y axes and an XYZ gizmo");
+
+            UiInput sceneMenuInput;
+            sceneMenuInput.time = viewTime + 0.2;
+            sceneMenuInput.mouseX = viewX;
+            sceneMenuInput.mouseY = viewY;
+            sceneMenuInput.mousePressedRight = true;
+            (void)viewWs.Update(sceneMenuInput);
+            check(viewWs.ActionMenuOpen() && viewWs.ActionMenuLabelAt(0) == "添加" &&
+                      viewWs.ActionMenuLabelAt(1) == "追加" &&
+                      viewWs.ActionMenuLabelAt(2) == "关联" &&
+                      viewWs.ActionMenuShortcutAt(0) == "Shift+A" &&
+                      viewWs.ActionMenuItemEnabled(0) &&
+                      viewWs.ActionMenuItemRect(0).w > 0.0f,
+                  "right-clicking the 3D view opens the add/append/link scene menu");
+            UiInput sceneMenuEscape = sceneMenuInput;
+            sceneMenuEscape.time = sceneMenuInput.time + 0.1;
+            sceneMenuEscape.mousePressedRight = false;
+            sceneMenuEscape.keys = {GLFW_KEY_ESCAPE};
+            (void)viewWs.Update(sceneMenuEscape);
+            check(!viewWs.ActionMenuOpen(), "Escape dismisses the scene context menu");
         }
 
         {

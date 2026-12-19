@@ -1036,8 +1036,10 @@ int EditorWorkspace::OpenSceneEditor(const std::filesystem::path& scenePath) {
 }
 
 bool EditorWorkspace::DropSceneFileAt(float x, float y, const std::filesystem::path& path) {
+    ComputeLayout();
     Panel* panel = PanelAt(x, y);
-    if (!panel || panel->type != PanelType::SceneEditor) {
+    if (!panel || panel->type != PanelType::SceneEditor ||
+        !panel->headerRect.contains(x, y)) {
         return false;
     }
     std::error_code ec;
@@ -1813,7 +1815,7 @@ void EditorWorkspace::AdvanceAnimations(double time) {
     }
     lastAnimTime_ = time;
 
-    const int count = static_cast<int>(ExplorerAction::Count);
+    const int count = ContextMenuItemCount();
     actionMenu_.anim = Approach(actionMenu_.anim, actionMenu_.open ? 1.0f : 0.0f, dt,
                                 actionMenu_.open ? kMenuOpenSeconds : kMenuCloseSeconds);
     for (int i = 0; i < count; ++i) {
@@ -1885,18 +1887,74 @@ Rect EditorWorkspace::PanelCloseRect(int panelId) const {
     return panel ? panel->closeRect : Rect{};
 }
 
-Rect EditorWorkspace::ActionMenuItemRect(int index) const {
+int EditorWorkspace::ContextMenuItemCount() const {
+    return actionMenu_.kind == ContextMenuKind::Scene
+               ? 3
+               : static_cast<int>(ExplorerAction::Count);
+}
+
+const char* EditorWorkspace::ContextMenuLabel(int index) const {
+    if (actionMenu_.kind == ContextMenuKind::Scene) {
+        switch (index) {
+        case 0:
+            return "添加";
+        case 1:
+            return "追加";
+        case 2:
+            return "关联";
+        default:
+            return "";
+        }
+    }
     if (index < 0 || index >= static_cast<int>(ExplorerAction::Count)) {
+        return "";
+    }
+    return ExplorerActionLabel(static_cast<ExplorerAction>(index));
+}
+
+const char* EditorWorkspace::ContextMenuShortcut(int index) const {
+    if (actionMenu_.kind == ContextMenuKind::Scene) {
+        return index == 0 ? "Shift+A" : "";
+    }
+    if (index < 0 || index >= static_cast<int>(ExplorerAction::Count)) {
+        return "";
+    }
+    return ExplorerActionShortcut(static_cast<ExplorerAction>(index));
+}
+
+bool EditorWorkspace::ContextMenuHasSeparatorAfter(int index) const {
+    if (actionMenu_.kind == ContextMenuKind::Scene) {
+        return false;
+    }
+    return ActionHasSeparatorAfter(index);
+}
+
+Rect EditorWorkspace::ActionMenuItemRect(int index) const {
+    if (index < 0 || index >= ContextMenuItemCount()) {
         return {};
     }
     return actionMenu_.items[index];
 }
 
 bool EditorWorkspace::ActionMenuItemEnabled(int index) const {
-    if (index < 0 || index >= static_cast<int>(ExplorerAction::Count)) {
+    if (index < 0 || index >= ContextMenuItemCount()) {
         return false;
     }
     return actionMenu_.enabled[index];
+}
+
+std::string EditorWorkspace::ActionMenuLabelAt(int index) const {
+    if (index < 0 || index >= ContextMenuItemCount()) {
+        return {};
+    }
+    return ContextMenuLabel(index);
+}
+
+std::string EditorWorkspace::ActionMenuShortcutAt(int index) const {
+    if (index < 0 || index >= ContextMenuItemCount()) {
+        return {};
+    }
+    return ContextMenuShortcut(index);
 }
 
 void EditorWorkspace::DismissActionMenu() {
@@ -2562,6 +2620,10 @@ bool EditorWorkspace::UpdateFileDropTarget() {
         return false;
     }
     if (panel->type == PanelType::SceneEditor) {
+        // Binding a scene only accepts drops on the scene editor's title bar.
+        if (!panel->headerRect.contains(mouseX_, mouseY_)) {
+            return false;
+        }
         for (const std::filesystem::path& source : draggingFiles_) {
             std::error_code sourceEc;
             if (IsSceneFilePath(source) &&
@@ -3299,10 +3361,37 @@ void EditorWorkspace::OpenContextMenu(Panel& panel, float x, float y) {
     }
     actionMenu_ = ActionMenuState{};
     actionMenu_.open = true;
+    actionMenu_.kind = ContextMenuKind::Explorer;
     actionMenu_.panelId = panel.id;
     actionMenu_.anchorX = x;
     actionMenu_.anchorY = y;
     LayoutActionMenu();
+}
+
+void EditorWorkspace::OpenSceneContextMenu(Panel& panel, float x, float y) {
+    DismissActionMenu();
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty()) {
+        return;
+    }
+    actionMenu_ = ActionMenuState{};
+    actionMenu_.open = true;
+    actionMenu_.kind = ContextMenuKind::Scene;
+    actionMenu_.panelId = panel.id;
+    actionMenu_.anchorX = x;
+    actionMenu_.anchorY = y;
+    LayoutActionMenu();
+}
+
+bool EditorWorkspace::TryOpenSceneContextMenu(float x, float y) {
+    Panel* panel = PanelAt(x, y);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !SceneBodyRect(*panel).contains(x, y)) {
+        return false;
+    }
+    activePanelId_ = panel->id;
+    press_ = PressState{};
+    OpenSceneContextMenu(*panel, x, y);
+    return actionMenu_.open;
 }
 
 bool EditorWorkspace::TryOpenContextMenu(float x, float y) {
@@ -3334,11 +3423,16 @@ void EditorWorkspace::LayoutActionMenu() {
         return;
     }
     Panel* panel = FindPanel(actionMenu_.panelId);
-    if (!panel || panel->type != PanelType::FileExplorer) {
+    const bool sceneMenu = actionMenu_.kind == ContextMenuKind::Scene;
+    const bool validPanel =
+        panel && (sceneMenu ? (panel->type == PanelType::SceneEditor &&
+                               !panel->scenePath.empty())
+                            : panel->type == PanelType::FileExplorer);
+    if (!validPanel) {
         DismissActionMenu();
         return;
     }
-    const int count = static_cast<int>(ExplorerAction::Count);
+    const int count = ContextMenuItemCount();
     const float itemHeight = S(32.0f);
     const float padding = S(6.0f);
     const float separator = S(9.0f);
@@ -3346,7 +3440,7 @@ void EditorWorkspace::LayoutActionMenu() {
         std::min(S(196.0f), std::max(S(120.0f), width_ - S(12.0f)));
     float menuHeight = padding * 2.0f + itemHeight * static_cast<float>(count);
     for (int i = 0; i < count; ++i) {
-        if (ActionHasSeparatorAfter(i)) {
+        if (ContextMenuHasSeparatorAfter(i)) {
             menuHeight += separator;
         }
     }
@@ -3370,9 +3464,15 @@ void EditorWorkspace::LayoutActionMenu() {
     for (int i = 0; i < count; ++i) {
         actionMenu_.items[i] = {x + padding, itemY, menuWidth - padding * 2.0f, itemHeight};
         itemY += itemHeight;
-        if (ActionHasSeparatorAfter(i)) {
+        if (ContextMenuHasSeparatorAfter(i)) {
             itemY += separator;
         }
+    }
+    if (sceneMenu) {
+        for (int i = 0; i < count; ++i) {
+            actionMenu_.enabled[i] = true;
+        }
+        return;
     }
     const VisibleRow* selected = SelectedExplorerRow(*panel);
     const std::vector<std::filesystem::path> selectedPaths = SelectedExplorerPaths(*panel);
@@ -3419,7 +3519,7 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
         actionMenu_.dismissPressed = !actionMenu_.rect.contains(input.mouseX, input.mouseY);
         actionMenu_.pressedItem = -1;
         if (actionMenu_.rect.contains(input.mouseX, input.mouseY)) {
-            for (int i = 0; i < static_cast<int>(ExplorerAction::Count); ++i) {
+            for (int i = 0; i < ContextMenuItemCount(); ++i) {
                 if (actionMenu_.items[i].contains(input.mouseX, input.mouseY)) {
                     actionMenu_.pressedItem = i;
                     break;
@@ -3436,7 +3536,16 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             DismissActionMenu();
             return;
         }
-        if (pressedItem >= 0 && pressedItem < static_cast<int>(ExplorerAction::Count) &&
+        if (actionMenu_.kind == ContextMenuKind::Scene) {
+            if (pressedItem >= 0 && pressedItem < ContextMenuItemCount() &&
+                actionMenu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
+                actionMenu_.enabled[pressedItem]) {
+                // Scene context actions are placeholders for now.
+                DismissActionMenu();
+            }
+            return;
+        }
+        if (pressedItem >= 0 && pressedItem < ContextMenuItemCount() &&
             actionMenu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
             actionMenu_.enabled[pressedItem]) {
             const ExplorerAction action = static_cast<ExplorerAction>(pressedItem);
@@ -4351,7 +4460,9 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     if (actionMenu_.open) {
         if (input.mousePressedRight) {
             DismissActionMenu();
-            TryOpenContextMenu(mouseX_, mouseY_);
+            if (!TryOpenContextMenu(mouseX_, mouseY_)) {
+                TryOpenSceneContextMenu(mouseX_, mouseY_);
+            }
         } else {
             UpdateActionMenuInput(input);
         }
@@ -4503,7 +4614,8 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                 panel->explorer.typeAheadTime = -10000.0;
             }
         }
-        if (TryOpenContextMenu(mouseX_, mouseY_)) {
+        if (TryOpenContextMenu(mouseX_, mouseY_) ||
+            TryOpenSceneContextMenu(mouseX_, mouseY_)) {
             ComputeLayout();
             LayoutActionMenu();
             LayoutModal();
@@ -5465,7 +5577,7 @@ void EditorWorkspace::DrawFileDragOverlay(DrawList& drawList) {
         Panel* target = FindPanel(fileDropPanelId_);
         if (target && target->type == PanelType::SceneEditor) {
             dropTargetsScene = true;
-            const Rect highlight = target->rect.inset(S(4.0f));
+            const Rect highlight = target->headerRect.inset(S(2.0f));
             if (highlight.w > 1.0f && highlight.h > 1.0f) {
                 drawList.SetScissor(target->rect);
                 drawList.AddRoundedRect(highlight, S(6.0f),
@@ -5556,7 +5668,7 @@ void EditorWorkspace::DrawActionOverlay(DrawList& drawList) {
 
     const int itemPx = Px(13.0f);
     const int shortcutPx = Px(12.0f);
-    for (int i = 0; i < static_cast<int>(ExplorerAction::Count); ++i) {
+    for (int i = 0; i < ContextMenuItemCount(); ++i) {
         Rect item = actionMenu_.items[i];
         if (item.w <= 0.0f || item.h <= 0.0f) {
             continue;
@@ -5572,9 +5684,9 @@ void EditorWorkspace::DrawActionOverlay(DrawList& drawList) {
         const Color textColor = enabled ? theme_.text : theme_.textFaint;
         drawList.AddText(fonts_, item.x + S(12.0f),
                          BaselineInRect(item, kFaceRegular, itemPx),
-                         ExplorerActionLabel(static_cast<ExplorerAction>(i)), kFaceRegular,
+                         ContextMenuLabel(i), kFaceRegular,
                          itemPx, WithOpacity(textColor, alpha));
-        const char* shortcut = ExplorerActionShortcut(static_cast<ExplorerAction>(i));
+        const char* shortcut = ContextMenuShortcut(i);
         if (shortcut && shortcut[0] != '\0') {
             const std::string shortcutText(shortcut);
             const float shortcutWidth = fonts_.Measure(shortcutText, kFaceRegular, shortcutPx);
@@ -5583,7 +5695,7 @@ void EditorWorkspace::DrawActionOverlay(DrawList& drawList) {
                              BaselineInRect(item, kFaceRegular, shortcutPx), shortcutText,
                              kFaceRegular, shortcutPx, WithOpacity(shortcutColor, alpha));
         }
-        if (ActionHasSeparatorAfter(i)) {
+        if (ContextMenuHasSeparatorAfter(i)) {
             const float separatorY = item.bottom() + S(4.5f);
             drawList.AddRect({menu.x + S(8.0f), separatorY, menu.w - S(16.0f),
                               std::max(1.0f, S(1.0f))},
