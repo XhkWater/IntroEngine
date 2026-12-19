@@ -356,6 +356,7 @@ private:
 
     void RenumberTitles();
     int CreatePropertiesForScene(Panel& scenePanel);
+    void EnsureSceneProperties();
     void BindScene(Panel& panel, const std::filesystem::path& scenePath);
     void BrowseSceneFile(Panel& panel);
     void PruneMissingScenes();

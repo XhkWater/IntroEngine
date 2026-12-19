@@ -956,6 +956,34 @@ int EditorWorkspace::CreatePropertiesForScene(Panel& scenePanel) {
     return propertiesId;
 }
 
+void EditorWorkspace::EnsureSceneProperties() {
+    std::vector<int> sceneIds;
+    for (const auto& panel : panels_) {
+        if (panel->type != PanelType::SceneEditor) {
+            continue;
+        }
+        const Panel* linked =
+            panel->linkedPanelId >= 0 ? FindPanel(panel->linkedPanelId) : nullptr;
+        if (!linked || linked->type != PanelType::Properties) {
+            sceneIds.push_back(panel->id);
+        }
+    }
+    bool created = false;
+    for (int sceneId : sceneIds) {
+        Panel* scenePanel = FindPanel(sceneId);
+        if (!scenePanel) {
+            continue;
+        }
+        scenePanel->linkedPanelId = -1;
+        if (CreatePropertiesForScene(*scenePanel) >= 0) {
+            created = true;
+        }
+    }
+    if (created) {
+        ComputeLayout();
+    }
+}
+
 void EditorWorkspace::BindScene(Panel& panel, const std::filesystem::path& scenePath) {
     if (panel.type != PanelType::SceneEditor || scenePath.empty()) {
         return;
@@ -1030,6 +1058,7 @@ int EditorWorkspace::OpenSceneEditor(const std::filesystem::path& scenePath) {
             BindScene(*target, scenePath);
         }
     }
+    EnsureSceneProperties();
     RefreshOtherExplorers(-1);
     ComputeLayout();
     return panelId;
@@ -1802,6 +1831,9 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
             InitExplorer(*panel);
         }
     }
+    // Layouts saved before the properties panel existed get one now, docked
+    // to the right of each scene editor.
+    EnsureSceneProperties();
     return true;
 }
 

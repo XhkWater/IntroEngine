@@ -2742,6 +2742,20 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       noSceneWs.PanelTitleAt(0) == "level.iscene",
                   "OpenSceneEditor creates a scene editor when none is open");
 
+            // Old saved layouts without properties panels gain one on restore.
+            EditorWorkspace legacyLayoutWs(fonts, sceneProject);
+            legacyLayoutWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            legacyLayoutWs.SetTheme(MakeTheme(true));
+            check(legacyLayoutWs.RestoreLayout(
+                      "{\"version\":1,\"root\":{\"panel\":\"scene\"},\"active\":0}") &&
+                      legacyLayoutWs.PanelCount() == 2 &&
+                      legacyLayoutWs.PanelTypeAt(0) == PanelType::SceneEditor &&
+                      legacyLayoutWs.PanelTypeAt(1) == PanelType::Properties &&
+                      legacyLayoutWs.PanelTitleAt(1) == "属性" &&
+                      legacyLayoutWs.PanelRect(legacyLayoutWs.PanelIdAt(1)).x >=
+                          legacyLayoutWs.PanelRect(legacyLayoutWs.PanelIdAt(0)).right() - 0.5f,
+                  "restoring an old scene layout creates the properties panel on the right");
+
             // Dragging a scene file from the explorer onto the 3D view opens
             // the append/link menu; its entries are placeholders for now.
             EditorWorkspace dropWs(fonts, sceneProject);
