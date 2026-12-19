@@ -4966,22 +4966,16 @@ void EditorWorkspace::DrawSceneProperties(DrawList& drawList, Panel& panel) {
     const Rect property = ScenePropertyRect(panel);
     if (property.w > 0.0f && property.h > 0.0f) {
         drawList.AddRect(property, theme_.editorBg);
-        const float line = std::max(1.0f, S(1.0f));
-        const float headerHeight = std::min(S(kPanelHeaderHeight), property.h);
-        const Rect header{property.x, property.y, property.w, headerHeight};
-        drawList.AddRect(header, theme_.navBg);
-        drawList.AddRect({header.x, header.bottom() - line, header.w, line}, theme_.divider);
-        const float iconSize = std::min(S(16.0f), headerHeight);
-        const Rect iconBox{header.x + S(12.0f), header.y + (headerHeight - iconSize) * 0.5f,
-                           iconSize, iconSize};
-        icons::Gear(drawList, iconBox, theme_.textDim);
-        const float titleX = iconBox.right() + S(8.0f);
-        const float titleWidth = std::max(0.0f, header.right() - S(8.0f) - titleX);
-        const int titlePx = Px(13.0f);
-        if (titleWidth > 0.0f) {
-            drawList.AddTextEllipsized(fonts_, titleX,
-                                       BaselineInRect(header, kFaceRegular, titlePx), "属性",
-                                       kFaceRegular, titlePx, theme_.text, titleWidth);
+        // No separate title bar: just a "属性" label in the top-left corner.
+        const int labelPx = Px(13.0f);
+        const float labelX = property.x + S(12.0f);
+        const float labelWidth = std::max(0.0f, property.right() - S(12.0f) - labelX);
+        const Rect labelRect{property.x + S(8.0f), property.y + S(8.0f),
+                             std::max(0.0f, property.w - S(16.0f)), S(24.0f)};
+        if (labelWidth > 0.0f) {
+            drawList.AddTextEllipsized(fonts_, labelX,
+                                       BaselineInRect(labelRect, kFaceRegular, labelPx), "属性",
+                                       kFaceRegular, labelPx, theme_.text, labelWidth);
         }
     }
 
