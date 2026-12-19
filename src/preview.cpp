@@ -2894,6 +2894,28 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             (void)viewWs.Update(negativeTopInput);
             viewTime = negativeTopInput.time;
             settleView(0.3);
+            UiInput toggleDown = gizmoDown;
+            toggleDown.time = viewTime + 0.1;
+            toggleDown.mouseX = gizmoCenterX;
+            toggleDown.mouseY = gizmoCenterY;
+            (void)viewWs.Update(toggleDown);
+            UiInput toggleUp = toggleDown;
+            toggleUp.time = toggleDown.time + 0.05;
+            toggleUp.mouseDown = false;
+            toggleUp.mousePressed = false;
+            toggleUp.mouseReleased = true;
+            (void)viewWs.Update(toggleUp);
+            viewTime = toggleUp.time;
+            settleView(0.3);
+            check(std::fabs(viewWs.SceneViewYaw(viewPanel)) < 0.001f &&
+                      std::fabs(viewWs.SceneViewPitch(viewPanel) + kPi * 0.5f) < 0.001f,
+                  "clicking the facing Z gizmo handle switches from top to bottom view");
+            UiInput negativeTopAgain = topInput;
+            negativeTopAgain.time = viewTime + 0.1;
+            negativeTopAgain.keys = {GLFW_KEY_KP_7};
+            (void)viewWs.Update(negativeTopAgain);
+            viewTime = negativeTopAgain.time;
+            settleView(0.3);
             UiInput negativeDown = gizmoDown;
             negativeDown.time = viewTime + 0.1;
             negativeDown.mouseX = gizmoCenterX - gizmoRadius;

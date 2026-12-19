@@ -1226,6 +1226,15 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
             Vec3 dir;
             if (SceneGizmoHit(*panel, mouseX_, mouseY_, dir)) {
                 activePanelId_ = panel->id;
+                // Clicking the handle that already faces the camera switches
+                // to the opposite view, like Blender's orientation gizmo.
+                const SceneViewState& view = panel->view;
+                const float cp = std::cos(view.pitch);
+                const Vec3 viewDir{cp * std::sin(view.yaw), -cp * std::cos(view.yaw),
+                                   std::sin(view.pitch)};
+                if (Dot(dir, viewDir) > 0.9f) {
+                    dir = dir * -1.0f;
+                }
                 if (std::fabs(dir.x) > 0.5f) {
                     AnimateSceneViewTo(*panel, dir.x > 0.0f ? kPi * 0.5f : -kPi * 0.5f,
                                        0.0f);
