@@ -1289,15 +1289,24 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
         Panel* panel = PanelAt(mouseX_, mouseY_);
         if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
             SceneBodyRect(*panel).contains(mouseX_, mouseY_)) {
+            const double dt = input.time - lastScrollEventTime_;
             lastScrollEventTime_ = input.time;
             // A mouse wheel gives whole vertical lines only (no horizontal
             // component), while a trackpad reports fractional values or a
-            // horizontal axis. Decide per event so fast wheel clicks near a
-            // zoom limit are never mistaken for a gesture and start orbiting.
+            // horizontal axis. Windows delivers the two axes of a diagonal
+            // touchpad swipe as separate messages, so a trackpad gesture stays
+            // active for the following vertical events of the same swipe.
+            // Wheel clicks arriving in quick succession keep their own state
+            // and therefore never turn into an orbit near the zoom limit.
             const float wheelFraction =
                 std::fabs(input.scrollY) - std::floor(std::fabs(input.scrollY));
-            scrollGestureTrackpad_ =
+            const bool trackpadSignal =
                 std::fabs(input.scrollX) > 0.0001f || wheelFraction > 0.01f;
+            if (trackpadSignal) {
+                scrollGestureTrackpad_ = true;
+            } else if (dt < 0.0 || dt > 0.08) {
+                scrollGestureTrackpad_ = false;
+            }
             SceneViewState& view = panel->view;
             view.animating = false;
             if (scrollGestureTrackpad_) {
@@ -4653,7 +4662,7 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     // Lines fade with depth so the dense far end of the perspective grid melts
     // into the viewport background instead of piling up into a bright horizon.
     auto drawFadedLine = [&](const Vec3& a, const Vec3& b, float thickness, Color color) {
-        constexpr int kSegments = 16;
+        const int segments = camera.perspective ? 10 : 1;
         const float fadeStart = panel.view.distance * 1.5f;
         const float fadeEnd = panel.view.distance * 6.0f;
         auto depthFade = [&](const Vec3& point) {
@@ -4663,23 +4672,26 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
             const float depth = ToCameraSpace(camera, point).z;
             return 1.0f - smoothStep(fadeStart, fadeEnd, depth);
         };
+        auto scaledColor = [&](float fade) {
+            Color faded = color;
+            faded.a = static_cast<uint8_t>(
+                std::lround(static_cast<float>(color.a) * std::max(0.0f, fade)));
+            return faded;
+        };
         Vec3 previous = a;
         float previousFade = depthFade(a);
-        for (int segment = 1; segment <= kSegments; ++segment) {
-            const float t = static_cast<float>(segment) / static_cast<float>(kSegments);
+        for (int segment = 1; segment <= segments; ++segment) {
+            const float t = static_cast<float>(segment) / static_cast<float>(segments);
             const Vec3 next = a + (b - a) * t;
             const float nextFade = depthFade(next);
-            const float fade = (previousFade + nextFade) * 0.5f;
-            if (fade > 0.01f) {
+            if (previousFade > 0.001f || nextFade > 0.001f) {
                 Vec2 pa;
                 Vec2 pb;
                 if (ProjectSceneSegment(camera, previous, next, pa, pb)) {
-                    Color faded = color;
-                    faded.a = static_cast<uint8_t>(
-                        std::lround(static_cast<float>(color.a) * fade));
-                    if (faded.a > 0) {
-                        drawList.AddLine(pa, pb, thickness, faded);
-                    }
+                    // A single gradient quad per segment: no round end caps and
+                    // no per-vertex alpha stepping, so the dense grid stays cheap.
+                    drawList.AddLineGradient(pa, pb, thickness, scaledColor(previousFade),
+                                             scaledColor(nextFade));
                 }
             }
             previous = next;

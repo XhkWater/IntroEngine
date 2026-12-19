@@ -263,6 +263,28 @@ void DrawList::AddLine(Vec2 a, Vec2 b, float thickness, Color color) {
     AddCircle(b, half, color, 16);
 }
 
+void DrawList::AddLineGradient(Vec2 a, Vec2 b, float thickness, Color colorA, Color colorB) {
+    if (thickness <= 0.0f || (colorA.a == 0 && colorB.a == 0)) {
+        return;
+    }
+    const float half = thickness * 0.5f;
+    const float dx = b.x - a.x;
+    const float dy = b.y - a.y;
+    const float length = std::sqrt(dx * dx + dy * dy);
+    if (length < 0.001f) {
+        return;
+    }
+    const float nx = -dy / length * half;
+    const float ny = dx / length * half;
+    Ensure(PrimitiveKind::Solid);
+    const UiVertex va1 = MakeVertex(a.x + nx, a.y + ny, colorA);
+    const UiVertex vb1 = MakeVertex(b.x + nx, b.y + ny, colorB);
+    const UiVertex vb2 = MakeVertex(b.x - nx, b.y - ny, colorB);
+    const UiVertex va2 = MakeVertex(a.x - nx, a.y - ny, colorA);
+    AddTriangleRaw(va1, vb1, vb2);
+    AddTriangleRaw(va1, vb2, va2);
+}
+
 void DrawList::AddPolyline(const Vec2* points, int count, float thickness, Color color,
                            bool closed) {
     if (!points || count < 2) {

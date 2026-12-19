@@ -2953,6 +2953,31 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(viewWs.SceneViewDistance(viewPanel) < trackDistance1,
                   "Ctrl + two-finger trackpad scroll zooms the scene view");
 
+            // A diagonal touchpad swipe arrives as separate horizontal and
+            // vertical scroll messages; the vertical one can be a whole value
+            // and must still orbit rather than zoom.
+            viewTime += 0.2;
+            const float diagonalYaw0 = viewWs.SceneViewYaw(viewPanel);
+            const float diagonalPitch0 = viewWs.SceneViewPitch(viewPanel);
+            const float diagonalDistance0 = viewWs.SceneViewDistance(viewPanel);
+            UiInput diagonalHorizontal;
+            diagonalHorizontal.time = viewTime + 0.01;
+            diagonalHorizontal.mouseX = viewX;
+            diagonalHorizontal.mouseY = viewY;
+            diagonalHorizontal.scrollX = 0.5f;
+            (void)viewWs.Update(diagonalHorizontal);
+            UiInput diagonalVertical = diagonalHorizontal;
+            diagonalVertical.time = viewTime + 0.03;
+            diagonalVertical.scrollX = 0.0f;
+            diagonalVertical.scrollY = 1.0f;
+            (void)viewWs.Update(diagonalVertical);
+            viewTime = diagonalVertical.time;
+            check(std::fabs(viewWs.SceneViewYaw(viewPanel) - diagonalYaw0) > 0.001f &&
+                      std::fabs(viewWs.SceneViewPitch(viewPanel) - diagonalPitch0) > 0.001f &&
+                      std::fabs(viewWs.SceneViewDistance(viewPanel) - diagonalDistance0) <
+                          0.0001f,
+                  "a diagonal two-finger touchpad swipe orbits both axes without zooming");
+
             UiInput wheelStart;
             wheelStart.time = viewTime + 0.1;
             wheelStart.mouseX = viewX;

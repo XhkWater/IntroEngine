@@ -43,6 +43,9 @@ public:
     void AddCircle(Vec2 center, float radius, Color color, int segments = 48);
     void AddRing(Vec2 center, float outerRadius, float innerRadius, Color color, int segments = 64);
     void AddLine(Vec2 a, Vec2 b, float thickness, Color color);
+    // Lightweight straight segment with per-endpoint colours and no round end
+    // caps; used by the scene grid where thousands of tiny segments are drawn.
+    void AddLineGradient(Vec2 a, Vec2 b, float thickness, Color colorA, Color colorB);
     void AddPolyline(const Vec2* points, int count, float thickness, Color color, bool closed = false);
     void AddArc(Vec2 center, float radius, float startRadians, float endRadians, float thickness,
                 Color color, int segments = 32);
