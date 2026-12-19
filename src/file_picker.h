@@ -1,6 +1,8 @@
 #pragma once
 
 #include <filesystem>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -13,8 +15,9 @@ namespace intro {
 class DrawList;
 class FontAtlas;
 
-// Self-drawn modal browser in the style of the Add window's folder browser.
-// Replaces the native Windows file/folder pickers for both the start page's
+// Self-drawn browser page in the style of the Add window's folder tree.
+// Hosted by FilePickerWindow (an independent, draggable native window). It
+// replaces the native Windows file/folder pickers for both the start page's
 // project path and the scene editor's .iscene selection.
 class FilePicker {
     struct PickerLayout;
@@ -36,7 +39,8 @@ public:
     void SetViewport(const Rect& bounds, float scale);
     void SetTheme(const Theme& theme);
 
-    void Open(Mode mode, const std::filesystem::path& initial);
+    void Open(Mode mode, const std::filesystem::path& root,
+              const std::filesystem::path& initial = {});
     void Close();
     bool IsOpen() const { return open_; }
 
@@ -46,19 +50,22 @@ public:
 
     // Introspection helpers for previews and tests.
     Mode CurrentMode() const { return mode_; }
-    const std::filesystem::path& CurrentDirectory() const { return directory_; }
+    const std::filesystem::path& Root() const { return root_; }
     const std::filesystem::path& SelectedPath() const { return selected_; }
     const std::filesystem::path& ResultPath() const { return resultPath_; }
     const std::string& Error() const { return error_; }
-    int RowCount() const { return static_cast<int>(entries_.size()); }
+    int RowCount() const { return static_cast<int>(rows_.size()); }
     std::string RowName(int index) const;
     bool RowIsDirectory(int index) const;
+    bool RowExpanded(int index) const;
+    int RowDepth(int index) const;
     Rect RowRect(int index) const;
-    Rect DialogRect() const { return layout_.dialog; }
-    Rect ConfirmRect() const { return layout_.confirm; }
-    Rect CancelRect() const { return layout_.cancel; }
-    Rect UpRect() const { return layout_.up; }
-    Rect PathRect() const { return layout_.pathBar; }
+    Rect RowChevronRect(int index) const;
+    Rect DialogRect() const;
+    Rect ConfirmRect() const;
+    Rect CancelRect() const;
+    Rect PathRect() const;
+    std::string PathText() const;
     float Scroll() const { return scroll_; }
 
 private:
@@ -68,12 +75,21 @@ private:
         bool isDirectory = false;
     };
 
+    struct Row {
+        std::wstring key;
+        std::filesystem::path path;
+        std::string name;
+        bool isDirectory = false;
+        bool expanded = false;
+        int depth = 0;
+        bool root = false;
+    };
+
     struct PickerLayout {
         Rect dialog{};
         Rect title{};
         Rect close{};
         Rect pathBar{};
-        Rect up{};
         Rect list{};
         Rect listContent{};
         Rect error{};
@@ -84,7 +100,7 @@ private:
     enum class Press {
         None,
         Row,
-        Up,
+        Chevron,
         Confirm,
         Cancel,
         Close,
@@ -96,14 +112,20 @@ private:
     float BaselineInRect(const Rect& rect, int face, int pixelSize) const;
 
     void Layout();
-    void Refresh();
+    void EnsureDirectoryLoaded(const std::filesystem::path& directory);
+    void AppendRows(const std::filesystem::path& directory, int depth);
+    void RebuildRows();
     void ClampScroll();
-    void Navigate(const std::filesystem::path& directory);
-    void GoUp();
+    void ToggleRow(int index);
+    void SelectRow(int index);
+    void ExpandPath(const std::filesystem::path& path);
+    std::string RelativeDisplayPath(const std::filesystem::path& directory) const;
     Result Confirm();
     bool IsSceneFile(const std::filesystem::path& path) const;
+    bool IsInsideRoot(const std::filesystem::path& path) const;
     int RowAt(float x, float y) const;
     Rect RowRectAt(int index, float scroll) const;
+    Rect RowChevronRectAt(int index, float scroll) const;
 
     FontAtlas& fonts_;
     Theme theme_ = MakeTheme(true);
@@ -112,10 +134,13 @@ private:
 
     bool open_ = false;
     Mode mode_ = Mode::Folder;
-    std::filesystem::path directory_;
+    std::filesystem::path root_;
+    std::string rootName_;
+    std::map<std::wstring, std::vector<Entry>> cache_;
+    std::set<std::wstring> expanded_;
+    std::vector<Row> rows_;
     std::filesystem::path selected_;
     std::filesystem::path resultPath_;
-    std::vector<Entry> entries_;
     std::string error_;
     float scroll_ = 0.0f;
 

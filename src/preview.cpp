@@ -953,30 +953,51 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         check(draw.Vertices().size() > 500, "new project dialog draws");
 
         {
-            // The project path "浏览" button uses the self-drawn folder picker.
-            const std::filesystem::path pickerStart = std::filesystem::temp_directory_path();
-            FilePicker& folderPicker = page.FolderPickerForPreview();
-            folderPicker.Open(FilePicker::Mode::Folder, pickerStart);
-            check(folderPicker.IsOpen() &&
-                      folderPicker.CurrentDirectory() == pickerStart,
-                  "the self-drawn folder picker opens at the initial path");
+            // Self-drawn folder picker: tree rows expand/collapse, no Up button,
+            // path text starts with the root folder name.
+            const std::filesystem::path pickerRoot = workRoot / L"picker-tree";
+            std::filesystem::create_directories(pickerRoot / L"child", ec);
+            FilePicker folderPicker(fonts);
+            folderPicker.SetViewport({0.0f, 0.0f, 760.0f, 540.0f}, 1.0f);
+            folderPicker.SetTheme(MakeTheme(true));
+            folderPicker.Open(FilePicker::Mode::Folder, pickerRoot, pickerRoot);
+            const std::string rootName = intro::platform::PathToUtf8(pickerRoot.filename());
+            check(folderPicker.IsOpen() && folderPicker.Root() == pickerRoot &&
+                      folderPicker.PathText() == rootName &&
+                      folderPicker.RowCount() == 2 &&
+                      folderPicker.RowExpanded(0) && folderPicker.RowDepth(1) == 1,
+                  "the self-drawn folder picker shows the root tree with relative path");
+            auto clickPicker = [&](FilePicker& picker, float x, float y, double time) {
+                UiInput down;
+                down.time = time;
+                down.mouseX = x;
+                down.mouseY = y;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                (void)picker.Update(down);
+                UiInput up = down;
+                up.time = time + 0.05;
+                up.mouseDown = false;
+                up.mousePressed = false;
+                up.mouseReleased = true;
+                return picker.Update(up);
+            };
+            const Rect rootChevron = folderPicker.RowChevronRect(0);
+            (void)clickPicker(folderPicker, rootChevron.center().x, rootChevron.center().y, 1.5);
+            check(!folderPicker.RowExpanded(0) && folderPicker.RowCount() == 1,
+                  "clicking the folder chevron collapses the tree");
+            const Rect rootChevronAgain = folderPicker.RowChevronRect(0);
+            (void)clickPicker(folderPicker, rootChevronAgain.center().x,
+                              rootChevronAgain.center().y, 1.6);
+            check(folderPicker.RowExpanded(0) && folderPicker.RowCount() == 2,
+                  "clicking the folder chevron again expands the tree");
             const Rect confirm = folderPicker.ConfirmRect();
-            UiInput down;
-            down.time = 1.5;
-            down.mouseX = confirm.center().x;
-            down.mouseY = confirm.center().y;
-            down.mouseDown = true;
-            down.mousePressed = true;
-            (void)page.Update(down);
-            UiInput up = down;
-            up.time = 1.55;
-            up.mouseDown = false;
-            up.mousePressed = false;
-            up.mouseReleased = true;
-            (void)page.Update(up);
-            check(!folderPicker.IsOpen() &&
-                      page.PathTextForPreview() ==
-                          intro::platform::PathToUtf8(pickerStart),
+            const FilePicker::Result result =
+                clickPicker(folderPicker, confirm.center().x, confirm.center().y, 1.7);
+            page.SetProjectPath(folderPicker.ResultPath());
+            check(result == FilePicker::Result::Accepted && !folderPicker.IsOpen() &&
+                      folderPicker.ResultPath() == pickerRoot &&
+                      page.PathTextForPreview() == intro::platform::PathToUtf8(pickerRoot),
                   "confirming the self-drawn folder picker fills the project path");
         }
 
@@ -2702,13 +2723,29 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 (void)sceneWs.Update(up);
             };
             const Rect sceneTitle = sceneWs.PanelTitleRect(scenePanel);
+            int pickerRequestPanel = -1;
+            std::filesystem::path pickerRequestInitial;
+            sceneWs.onBrowseSceneFile = [&](int panelId, const std::filesystem::path& initial) {
+                pickerRequestPanel = panelId;
+                pickerRequestInitial = initial;
+            };
             clickSceneTitle(sceneTitle.x + 60.0f, sceneTitle.center().y, 30.1);
             clickSceneTitle(sceneTitle.x + 60.0f, sceneTitle.center().y, 30.2);
-            FilePicker& scenePicker = sceneWs.SceneFilePickerForPreview();
+            check(pickerRequestPanel == scenePanel && pickerRequestInitial == sceneProject &&
+                      sceneWs.ScenePath(scenePanel) == sceneA,
+                  "double-clicking the scene editor title requests the independent self-drawn scene picker");
+
+            FilePicker scenePicker(fonts);
+            scenePicker.SetViewport({0.0f, 0.0f, 760.0f, 540.0f}, 1.0f);
+            scenePicker.SetTheme(MakeTheme(true));
+            scenePicker.Open(FilePicker::Mode::SceneFile, sceneProject, sceneProject);
             check(scenePicker.IsOpen() &&
                       scenePicker.CurrentMode() == FilePicker::Mode::SceneFile &&
-                      scenePicker.CurrentDirectory() == sceneProject,
-                  "double-clicking the scene editor title opens the self-drawn scene file picker");
+                      scenePicker.Root() == sceneProject &&
+                      scenePicker.PathText() ==
+                          intro::platform::PathToUtf8(sceneProject.filename()) &&
+                      scenePicker.RowExpanded(0),
+                  "the self-drawn scene picker opens its project-root tree");
             int scenePickRow = -1;
             for (int i = 0; i < scenePicker.RowCount(); ++i) {
                 if (scenePicker.RowName(i) == "other.iscene") {
@@ -2725,12 +2762,12 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 rowDown.mouseY = pickRowRect.center().y;
                 rowDown.mouseDown = true;
                 rowDown.mousePressed = true;
-                (void)sceneWs.Update(rowDown);
+                (void)scenePicker.Update(rowDown);
                 UiInput rowUp = rowDown;
                 rowUp.time = 30.35;
                 rowUp.mouseDown = false;
                 rowUp.mouseReleased = true;
-                (void)sceneWs.Update(rowUp);
+                (void)scenePicker.Update(rowUp);
                 const Rect confirmRect = scenePicker.ConfirmRect();
                 UiInput pickerConfirmDown;
                 pickerConfirmDown.time = 30.4;
@@ -2738,12 +2775,15 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 pickerConfirmDown.mouseY = confirmRect.center().y;
                 pickerConfirmDown.mouseDown = true;
                 pickerConfirmDown.mousePressed = true;
-                (void)sceneWs.Update(pickerConfirmDown);
+                (void)scenePicker.Update(pickerConfirmDown);
                 UiInput pickerConfirmUp = pickerConfirmDown;
                 pickerConfirmUp.time = 30.45;
                 pickerConfirmUp.mouseDown = false;
                 pickerConfirmUp.mouseReleased = true;
-                (void)sceneWs.Update(pickerConfirmUp);
+                const FilePicker::Result pickResult = scenePicker.Update(pickerConfirmUp);
+                if (pickResult == FilePicker::Result::Accepted) {
+                    sceneWs.BindSceneFile(scenePanel, scenePicker.ResultPath());
+                }
             }
             check(sceneWs.ScenePath(scenePanel) == sceneB &&
                       sceneWs.PanelTitleAt(0) == "other.iscene",

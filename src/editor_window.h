@@ -20,6 +20,7 @@ namespace intro {
 class DrawList;
 class AddWindow;
 class EditorPage;
+class FilePickerWindow;
 class SettingsWindow;
 class UiRenderer;
 class VulkanContext;
@@ -61,6 +62,7 @@ private:
     void ApplyCursor(CursorType cursor);
     void OpenAdd();
     void OpenSettings();
+    void OpenScenePicker(int panelId, const std::filesystem::path& initial);
     void RestoreLayoutFromStore();
     void SaveLayoutToStore();
 
@@ -79,6 +81,7 @@ private:
     std::unique_ptr<EditorPage> page_;
     std::unique_ptr<AddWindow> addWindow_;
     std::unique_ptr<SettingsWindow> settingsWindow_;
+    std::unique_ptr<FilePickerWindow> scenePickerWindow_;
     std::filesystem::path projectRoot_;
 
     GLFWcursor* handCursor_ = nullptr;

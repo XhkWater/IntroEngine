@@ -1,5 +1,7 @@
 #include "editor_window.h"
 
+#include "file_picker_window.h"
+
 #include "add_window.h"
 #include "draw.h"
 #include "editor_layout.h"
@@ -143,6 +145,10 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
     page_->SetViewport(static_cast<float>(framebufferWidth),
                        static_cast<float>(framebufferHeight), scale_);
     page_->SetProjectRoot(projectRoot);
+    page_->Workspace().onBrowseSceneFile =
+        [this](int panelId, const std::filesystem::path& initial) {
+            OpenScenePicker(panelId, initial);
+        };
     page_->PreloadFonts();
     RestoreLayoutFromStore();
     page_->onOpenSettings = [this]() { settingsRequested_ = true; };
@@ -176,6 +182,7 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
 
 void EditorWindow::Destroy() {
     SaveLayoutToStore();
+    scenePickerWindow_.reset();
     addWindow_.reset();
     settingsWindow_.reset();
     page_.reset();
@@ -370,6 +377,9 @@ bool EditorWindow::RenderFrame() {
     if (settingsWindow_ && settingsWindow_->ShouldClose()) {
         settingsWindow_.reset();
     }
+    if (scenePickerWindow_ && scenePickerWindow_->ShouldClose()) {
+        scenePickerWindow_.reset();
+    }
 
     bool editorRendered = true;
     const bool iconified =
@@ -435,6 +445,11 @@ bool EditorWindow::RenderFrame() {
             LogWarn("Skipped a settings frame while the swapchain was being updated");
         }
     }
+    if (scenePickerWindow_ && scenePickerWindow_->Exists()) {
+        if (!scenePickerWindow_->RenderFrame()) {
+            LogWarn("Skipped a file picker frame while the swapchain was being updated");
+        }
+    }
     return editorRendered;
 }
 
@@ -463,6 +478,27 @@ void EditorWindow::OpenAdd() {
         }
     };
     addWindow_ = std::move(add);
+}
+
+void EditorWindow::OpenScenePicker(int panelId, const std::filesystem::path& initial) {
+    if (!page_) {
+        return;
+    }
+    if (scenePickerWindow_ && scenePickerWindow_->Exists()) {
+        scenePickerWindow_.reset();
+    }
+    auto picker = std::make_unique<FilePickerWindow>();
+    if (!picker->Create(FilePicker::Mode::SceneFile, page_->Workspace().Root(),
+                        initial, dark_, true, validationEnabled_, window_)) {
+        LogError("Could not open the scene file picker");
+        return;
+    }
+    picker->onAccepted = [this, panelId](const std::filesystem::path& picked) {
+        if (page_) {
+            page_->Workspace().BindSceneFile(panelId, picked);
+        }
+    };
+    scenePickerWindow_ = std::move(picker);
 }
 
 void EditorWindow::OpenSettings() {

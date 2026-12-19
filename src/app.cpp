@@ -2,6 +2,7 @@
 
 #include "draw.h"
 #include "editor_window.h"
+#include "file_picker_window.h"
 #include "log.h"
 #include "platform.h"
 #include "tray.h"
@@ -171,6 +172,10 @@ bool Application::Initialize(bool enableValidation, bool hiddenTest) {
             return true;
         };
 
+    startPage_->onBrowseFolder = [this](const std::filesystem::path& initial) {
+        OpenFolderPicker(initial);
+    };
+
     startPage_->onOpenStorage = [this]() { platform::OpenInExplorer(store_.DataDir()); };
 
     startPage_->onRevealProject = [](const Project& project) {
@@ -294,7 +299,35 @@ bool Application::RenderFrame(bool initialFrame) {
     if (!renderer_->RenderWindow(*drawList_, fonts_, theme_.contentBg)) {
         return false;
     }
+    if (folderPickerWindow_ && folderPickerWindow_->ShouldClose()) {
+        folderPickerWindow_.reset();
+    }
+    if (folderPickerWindow_ && folderPickerWindow_->Exists()) {
+        if (!folderPickerWindow_->RenderFrame()) {
+            LogWarn("Skipped a folder picker frame while the swapchain was being updated");
+        }
+    }
     return true;
+}
+
+void Application::OpenFolderPicker(const std::filesystem::path& initial) {
+    if (folderPickerWindow_ && folderPickerWindow_->Exists()) {
+        folderPickerWindow_.reset();
+    }
+    auto picker = std::make_unique<FilePickerWindow>();
+    if (!picker->Create(FilePicker::Mode::Folder, initial, initial, dark_, true,
+                        validationEnabled_, startWindow_)) {
+        if (startPage_) {
+            startPage_->ShowToast("无法打开文件夹选择窗口");
+        }
+        return;
+    }
+    picker->onAccepted = [this](const std::filesystem::path& picked) {
+        if (startPage_) {
+            startPage_->SetProjectPath(picked);
+        }
+    };
+    folderPickerWindow_ = std::move(picker);
 }
 
 void Application::ApplyCursor(CursorType cursor) {
@@ -524,6 +557,7 @@ void Application::Shutdown() {
     shuttingDown_ = true;
     LogInfo("Shutting down Intro Engine");
 
+    folderPickerWindow_.reset();
     if (editor_) {
         editor_.reset();
     }

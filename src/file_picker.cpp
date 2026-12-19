@@ -17,6 +17,7 @@ constexpr int kFaceRegular = 0;
 constexpr int kFaceBold = 1;
 constexpr double kDoubleClickSeconds = 0.45;
 constexpr float kRowHeight = 30.0f;
+constexpr float kIndent = 16.0f;
 
 bool ContainsKey(const UiInput& input, int key) {
     return std::find(input.keys.begin(), input.keys.end(), key) != input.keys.end();
@@ -29,6 +30,24 @@ std::string LowerAscii(std::string text) {
         }
     }
     return text;
+}
+
+bool SamePath(const std::filesystem::path& a, const std::filesystem::path& b) {
+    return a.lexically_normal() == b.lexically_normal();
+}
+
+bool IsInsideOrEqual(const std::filesystem::path& candidate,
+                     const std::filesystem::path& root) {
+    if (SamePath(candidate, root)) {
+        return true;
+    }
+    const std::filesystem::path rel = candidate.lexically_normal().lexically_relative(
+        root.lexically_normal());
+    if (rel.empty()) {
+        return false;
+    }
+    const std::filesystem::path first = *rel.begin();
+    return first != L"..";
 }
 
 } // namespace
@@ -44,9 +63,7 @@ void FilePicker::SetViewport(const Rect& bounds, float scale) {
     }
 }
 
-void FilePicker::SetTheme(const Theme& theme) {
-    theme_ = theme;
-}
+void FilePicker::SetTheme(const Theme& theme) { theme_ = theme; }
 
 float FilePicker::S(float value) const { return std::round(value * scale_); }
 
@@ -64,7 +81,15 @@ bool FilePicker::IsSceneFile(const std::filesystem::path& path) const {
     return LowerAscii(platform::PathToUtf8(path.extension())) == ".iscene";
 }
 
-void FilePicker::Open(Mode mode, const std::filesystem::path& initial) {
+bool FilePicker::IsInsideRoot(const std::filesystem::path& path) const {
+    if (root_.empty() || path.empty()) {
+        return false;
+    }
+    return IsInsideOrEqual(path, root_);
+}
+
+void FilePicker::Open(Mode mode, const std::filesystem::path& root,
+                      const std::filesystem::path& initial) {
     mode_ = mode;
     open_ = true;
     selected_.clear();
@@ -75,9 +100,12 @@ void FilePicker::Open(Mode mode, const std::filesystem::path& initial) {
     pressedRow_ = -1;
     lastClickKey_.clear();
     lastClickTime_ = -10000.0;
+    cache_.clear();
+    expanded_.clear();
+    rows_.clear();
 
     std::error_code ec;
-    std::filesystem::path candidate = initial;
+    std::filesystem::path candidate = root;
     if (!candidate.empty() && std::filesystem::is_regular_file(candidate, ec)) {
         candidate = candidate.parent_path();
     }
@@ -95,8 +123,34 @@ void FilePicker::Open(Mode mode, const std::filesystem::path& initial) {
             candidate = cwd;
         }
     }
-    directory_ = candidate;
-    Refresh();
+    root_ = candidate.lexically_normal();
+    rootName_ = platform::PathToUtf8(root_.filename());
+    if (rootName_.empty()) {
+        rootName_ = platform::PathToUtf8(root_);
+    }
+    selected_ = root_;
+    expanded_.insert(root_.wstring());
+
+    std::filesystem::path initialPath = initial;
+    if (!initialPath.empty()) {
+        initialPath = initialPath.lexically_normal();
+        if (!std::filesystem::is_regular_file(initialPath, ec) &&
+            !std::filesystem::is_directory(initialPath, ec)) {
+            initialPath.clear();
+        }
+    }
+    if (!initialPath.empty() && IsInsideRoot(initialPath)) {
+        if (std::filesystem::is_regular_file(initialPath, ec)) {
+            if (mode_ == Mode::SceneFile && IsSceneFile(initialPath)) {
+                selected_ = initialPath;
+            }
+            initialPath = initialPath.parent_path();
+        } else {
+            selected_ = initialPath;
+        }
+        ExpandPath(initialPath);
+    }
+    RebuildRows();
     Layout();
     ClampScroll();
 }
@@ -107,66 +161,160 @@ void FilePicker::Close() {
     pressedRow_ = -1;
 }
 
-void FilePicker::Refresh() {
-    entries_.clear();
-    error_.clear();
-    if (directory_.empty()) {
-        // Virtual "This PC" level: list existing drive roots.
-        for (wchar_t letter = L'A'; letter <= L'Z'; ++letter) {
-            std::wstring root;
-            root.push_back(letter);
-            root += L":\\";
-            const std::filesystem::path drive(root);
-            std::error_code ec;
-            if (std::filesystem::is_directory(drive, ec)) {
-                entries_.push_back({drive, platform::PathToUtf8(drive), true});
-            }
-        }
+void FilePicker::EnsureDirectoryLoaded(const std::filesystem::path& directory) {
+    const std::wstring key = directory.wstring();
+    if (cache_.find(key) != cache_.end()) {
         return;
     }
+    std::vector<Entry> entries;
     std::error_code ec;
     std::filesystem::directory_iterator it(
-        directory_, std::filesystem::directory_options::skip_permission_denied, ec);
-    if (ec) {
-        error_ = "无法读取文件夹";
-        return;
-    }
-    for (const auto& entry : it) {
-        std::error_code entryEc;
-        const bool isDirectory = entry.is_directory(entryEc);
-        if (!isDirectory) {
-            if (mode_ != Mode::SceneFile || !IsSceneFile(entry.path()) ||
-                !entry.is_regular_file(entryEc)) {
+        directory, std::filesystem::directory_options::skip_permission_denied, ec);
+    if (!ec) {
+        for (const auto& item : it) {
+            std::error_code entryEc;
+            const bool isDirectory = item.is_directory(entryEc);
+            if (!isDirectory) {
+                if (mode_ != Mode::SceneFile || !IsSceneFile(item.path()) ||
+                    !item.is_regular_file(entryEc)) {
+                    continue;
+                }
+            }
+            const std::filesystem::path filename = item.path().filename();
+            if (filename.empty()) {
                 continue;
             }
+            entries.push_back({item.path(), platform::PathToUtf8(filename), isDirectory});
         }
-        const std::filesystem::path filename = entry.path().filename();
-        if (filename.empty()) {
-            continue;
-        }
-        entries_.push_back(
-            {entry.path(), platform::PathToUtf8(filename), isDirectory});
     }
-    std::sort(entries_.begin(), entries_.end(), [](const Entry& a, const Entry& b) {
+    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
         if (a.isDirectory != b.isDirectory) {
             return a.isDirectory;
         }
-        return LowerAscii(a.name) < LowerAscii(b.name);
+        const std::string lowerA = LowerAscii(a.name);
+        const std::string lowerB = LowerAscii(b.name);
+        if (lowerA != lowerB) {
+            return lowerA < lowerB;
+        }
+        return a.name < b.name;
     });
+    cache_.emplace(key, std::move(entries));
+}
+
+void FilePicker::AppendRows(const std::filesystem::path& directory, int depth) {
+    if (depth > 24) {
+        return;
+    }
+    EnsureDirectoryLoaded(directory);
+    const auto found = cache_.find(directory.wstring());
+    if (found == cache_.end()) {
+        return;
+    }
+    for (const Entry& entry : found->second) {
+        const std::wstring key = entry.path.wstring();
+        const bool expanded = entry.isDirectory && expanded_.count(key) > 0;
+        rows_.push_back({key, entry.path, entry.name, entry.isDirectory, expanded, depth, false});
+        if (expanded) {
+            AppendRows(entry.path, depth + 1);
+        }
+    }
+}
+
+void FilePicker::RebuildRows() {
+    rows_.clear();
+    if (root_.empty()) {
+        scroll_ = 0.0f;
+        return;
+    }
+    const bool rootExpanded = expanded_.count(root_.wstring()) > 0;
+    rows_.push_back({root_.wstring(), root_, rootName_, true, rootExpanded, 0, true});
+    if (rootExpanded) {
+        AppendRows(root_, 1);
+    }
+    ClampScroll();
+}
+
+void FilePicker::ExpandPath(const std::filesystem::path& path) {
+    if (root_.empty() || !IsInsideRoot(path)) {
+        return;
+    }
+    expanded_.insert(root_.wstring());
+    const std::filesystem::path relative =
+        path.lexically_normal().lexically_relative(root_.lexically_normal());
+    std::filesystem::path current = root_;
+    for (const std::filesystem::path& part : relative) {
+        if (part.empty() || part == L".") {
+            continue;
+        }
+        current /= part;
+        std::error_code ec;
+        if (std::filesystem::is_directory(current, ec)) {
+            EnsureDirectoryLoaded(current);
+            expanded_.insert(current.wstring());
+        }
+    }
+}
+
+void FilePicker::ToggleRow(int index) {
+    if (index < 0 || index >= static_cast<int>(rows_.size()) || !rows_[index].isDirectory) {
+        return;
+    }
+    const std::wstring key = rows_[index].key;
+    const std::filesystem::path path = rows_[index].path;
+    if (expanded_.count(key) > 0) {
+        expanded_.erase(key);
+        if (IsInsideRoot(selected_) && IsInsideOrEqual(selected_, path) &&
+            !SamePath(selected_, path)) {
+            selected_ = path;
+        }
+    } else {
+        expanded_.insert(key);
+        EnsureDirectoryLoaded(path);
+    }
+    RebuildRows();
+}
+
+void FilePicker::SelectRow(int index) {
+    if (index < 0 || index >= static_cast<int>(rows_.size())) {
+        return;
+    }
+    selected_ = rows_[index].path;
+    error_.clear();
+}
+
+std::string FilePicker::RelativeDisplayPath(const std::filesystem::path& directory) const {
+    std::string display = rootName_;
+    if (root_.empty() || directory.empty()) {
+        return display;
+    }
+    std::filesystem::path target = directory.lexically_normal();
+    if (!IsInsideRoot(target)) {
+        return display;
+    }
+    const std::filesystem::path relative = target.lexically_relative(root_.lexically_normal());
+    for (const std::filesystem::path& part : relative) {
+        const std::string piece = platform::PathToUtf8(part);
+        if (piece.empty() || piece == ".") {
+            continue;
+        }
+        if (!display.empty()) {
+            display += '\\';
+        }
+        display += piece;
+    }
+    return display;
 }
 
 void FilePicker::ClampScroll() {
-    const float content =
-        static_cast<float>(entries_.size()) * S(kRowHeight);
+    const float content = static_cast<float>(rows_.size()) * S(kRowHeight);
     const float maxScroll = std::max(0.0f, content - layout_.listContent.h);
     scroll_ = std::clamp(scroll_, 0.0f, maxScroll);
 }
 
 void FilePicker::Layout() {
-    const float margin = S(24.0f);
-    const float dialogWidth = std::min(S(680.0f), std::max(S(320.0f), bounds_.w - margin * 2.0f));
-    const float dialogHeight =
-        std::min(S(470.0f), std::max(S(300.0f), bounds_.h - margin * 2.0f));
+    const float margin = S(16.0f);
+    const float dialogWidth = std::max(S(280.0f), bounds_.w - margin * 2.0f);
+    const float dialogHeight = std::max(S(240.0f), bounds_.h - margin * 2.0f);
     const float dialogX = bounds_.x + (bounds_.w - dialogWidth) * 0.5f;
     const float dialogY = bounds_.y + (bounds_.h - dialogHeight) * 0.5f;
     layout_.dialog = {dialogX, dialogY, dialogWidth, dialogHeight};
@@ -179,10 +327,7 @@ void FilePicker::Layout() {
 
     const float pathTop = layout_.title.bottom() + S(12.0f);
     const float pathHeight = S(36.0f);
-    const float upWidth = S(76.0f);
-    layout_.up = {innerRight - upWidth, pathTop, upWidth, pathHeight};
-    layout_.pathBar = {innerX, pathTop,
-                       std::max(S(80.0f), layout_.up.x - S(8.0f) - innerX), pathHeight};
+    layout_.pathBar = {innerX, pathTop, innerRight - innerX, pathHeight};
 
     const float buttonHeight = S(36.0f);
     const float buttonY = dialogY + dialogHeight - S(20.0f) - buttonHeight;
@@ -207,11 +352,29 @@ Rect FilePicker::RowRectAt(int index, float scroll) const {
             layout_.listContent.w, rowHeight};
 }
 
+Rect FilePicker::RowChevronRectAt(int index, float scroll) const {
+    if (index < 0 || index >= static_cast<int>(rows_.size())) {
+        return {};
+    }
+    const Rect row = RowRectAt(index, scroll);
+    const float size = S(16.0f);
+    const float indent = S(6.0f) + static_cast<float>(rows_[static_cast<size_t>(index)].depth) *
+                                          S(kIndent);
+    return {row.x + indent, row.y + (row.h - size) * 0.5f, size, size};
+}
+
 Rect FilePicker::RowRect(int index) const {
-    if (index < 0 || index >= static_cast<int>(entries_.size())) {
+    if (index < 0 || index >= static_cast<int>(rows_.size())) {
         return {};
     }
     return RowRectAt(index, scroll_);
+}
+
+Rect FilePicker::RowChevronRect(int index) const {
+    if (index < 0 || index >= static_cast<int>(rows_.size())) {
+        return {};
+    }
+    return RowChevronRectAt(index, scroll_);
 }
 
 int FilePicker::RowAt(float x, float y) const {
@@ -224,63 +387,26 @@ int FilePicker::RowAt(float x, float y) const {
     }
     const int index = static_cast<int>(
         std::floor((y - layout_.listContent.y + scroll_) / rowHeight));
-    if (index < 0 || index >= static_cast<int>(entries_.size())) {
+    if (index < 0 || index >= static_cast<int>(rows_.size())) {
         return -1;
     }
     return index;
 }
 
-void FilePicker::Navigate(const std::filesystem::path& directory) {
-    directory_ = directory;
-    selected_.clear();
-    error_.clear();
-    scroll_ = 0.0f;
-    Refresh();
-    Layout();
-    ClampScroll();
-}
-
-void FilePicker::GoUp() {
-    if (directory_.empty()) {
-        return;
-    }
-    const std::filesystem::path root = directory_.root_path();
-    if (!root.empty() && directory_.lexically_normal() == root) {
-        Navigate({});
-        return;
-    }
-    std::filesystem::path parent = directory_.parent_path();
-    if (parent.empty()) {
-        parent.clear();
-    }
-    Navigate(parent);
-}
-
 FilePicker::Result FilePicker::Confirm() {
+    std::error_code ec;
     if (mode_ == Mode::Folder) {
-        std::filesystem::path target;
-        std::error_code ec;
-        if (!selected_.empty() && std::filesystem::is_directory(selected_, ec)) {
-            target = selected_;
-        } else if (!directory_.empty() && std::filesystem::is_directory(directory_, ec)) {
-            target = directory_;
-        }
-        if (target.empty()) {
+        if (selected_.empty() || !std::filesystem::is_directory(selected_, ec)) {
             error_ = "请选择文件夹";
             return Result::None;
         }
-        resultPath_ = target.lexically_normal();
+        resultPath_ = selected_.lexically_normal();
         Close();
         return Result::Accepted;
     }
 
     if (selected_.empty()) {
         error_ = "请选择场景文件";
-        return Result::None;
-    }
-    std::error_code ec;
-    if (std::filesystem::is_directory(selected_, ec)) {
-        Navigate(selected_);
         return Result::None;
     }
     if (!IsSceneFile(selected_) || !std::filesystem::is_regular_file(selected_, ec)) {
@@ -327,12 +453,16 @@ FilePicker::Result FilePicker::Update(const UiInput& input) {
             press_ = Press::Confirm;
         } else if (layout_.cancel.contains(mouseX_, mouseY_)) {
             press_ = Press::Cancel;
-        } else if (!directory_.empty() && layout_.up.contains(mouseX_, mouseY_)) {
-            press_ = Press::Up;
         } else {
             const int row = RowAt(mouseX_, mouseY_);
             if (row >= 0) {
-                press_ = Press::Row;
+                const Rect chevron = RowChevronRectAt(row, scroll_);
+                if (rows_[static_cast<size_t>(row)].isDirectory &&
+                    chevron.contains(mouseX_, mouseY_)) {
+                    press_ = Press::Chevron;
+                } else {
+                    press_ = Press::Row;
+                }
                 pressedRow_ = row;
             }
         }
@@ -362,11 +492,6 @@ FilePicker::Result FilePicker::Update(const UiInput& input) {
                 return Result::Cancelled;
             }
             break;
-        case Press::Up:
-            if (layout_.up.contains(mouseX_, mouseY_)) {
-                GoUp();
-            }
-            break;
         case Press::Confirm:
             if (layout_.confirm.contains(mouseX_, mouseY_)) {
                 const Result result = Confirm();
@@ -375,21 +500,29 @@ FilePicker::Result FilePicker::Update(const UiInput& input) {
                 }
             }
             break;
+        case Press::Chevron: {
+            const int row = RowAt(mouseX_, mouseY_);
+            if (row >= 0 && row == pressedRow) {
+                ToggleRow(row);
+            }
+            break;
+        }
         case Press::Row: {
             const int row = RowAt(mouseX_, mouseY_);
-            if (row >= 0 && row == pressedRow && row < static_cast<int>(entries_.size())) {
-                const Entry& entry = entries_[static_cast<size_t>(row)];
-                const std::string key = platform::PathToUtf8(entry.path);
+            if (row >= 0 && row == pressedRow &&
+                row < static_cast<int>(rows_.size())) {
+                const Row& info = rows_[static_cast<size_t>(row)];
+                const std::string key = platform::PathToUtf8(info.path);
                 const bool doubleClick =
                     key == lastClickKey_ && input.time >= lastClickTime_ &&
                     input.time - lastClickTime_ <= kDoubleClickSeconds;
                 if (doubleClick) {
                     lastClickKey_.clear();
                     lastClickTime_ = -10000.0;
-                    if (entry.isDirectory) {
-                        Navigate(entry.path);
+                    if (info.isDirectory) {
+                        ToggleRow(row);
                     } else {
-                        selected_ = entry.path;
+                        selected_ = info.path;
                         error_.clear();
                         const Result result = Confirm();
                         if (result != Result::None) {
@@ -399,8 +532,7 @@ FilePicker::Result FilePicker::Update(const UiInput& input) {
                 } else {
                     lastClickKey_ = key;
                     lastClickTime_ = input.time;
-                    selected_ = entry.path;
-                    error_.clear();
+                    SelectRow(row);
                 }
             }
             break;
@@ -420,24 +552,57 @@ bool FilePicker::CursorIsHand(float x, float y) const {
         layout_.cancel.contains(x, y)) {
         return true;
     }
-    if (!directory_.empty() && layout_.up.contains(x, y)) {
+    const int row = RowAt(x, y);
+    if (row < 0) {
+        return false;
+    }
+    if (rows_[static_cast<size_t>(row)].isDirectory &&
+        RowChevronRectAt(row, scroll_).contains(x, y)) {
         return true;
     }
-    return RowAt(x, y) >= 0;
+    return true;
 }
 
 std::string FilePicker::RowName(int index) const {
-    if (index < 0 || index >= static_cast<int>(entries_.size())) {
+    if (index < 0 || index >= static_cast<int>(rows_.size())) {
         return {};
     }
-    return entries_[static_cast<size_t>(index)].name;
+    return rows_[static_cast<size_t>(index)].name;
 }
 
 bool FilePicker::RowIsDirectory(int index) const {
-    if (index < 0 || index >= static_cast<int>(entries_.size())) {
+    if (index < 0 || index >= static_cast<int>(rows_.size())) {
         return false;
     }
-    return entries_[static_cast<size_t>(index)].isDirectory;
+    return rows_[static_cast<size_t>(index)].isDirectory;
+}
+
+bool FilePicker::RowExpanded(int index) const {
+    if (index < 0 || index >= static_cast<int>(rows_.size())) {
+        return false;
+    }
+    return rows_[static_cast<size_t>(index)].expanded;
+}
+
+int FilePicker::RowDepth(int index) const {
+    if (index < 0 || index >= static_cast<int>(rows_.size())) {
+        return -1;
+    }
+    return rows_[static_cast<size_t>(index)].depth;
+}
+
+Rect FilePicker::DialogRect() const { return layout_.dialog; }
+Rect FilePicker::ConfirmRect() const { return layout_.confirm; }
+Rect FilePicker::CancelRect() const { return layout_.cancel; }
+Rect FilePicker::PathRect() const { return layout_.pathBar; }
+
+std::string FilePicker::PathText() const {
+    std::error_code ec;
+    const std::filesystem::path displayDir =
+        (!selected_.empty() && std::filesystem::is_regular_file(selected_, ec))
+            ? selected_.parent_path()
+            : selected_;
+    return RelativeDisplayPath(displayDir);
 }
 
 void FilePicker::Draw(DrawList& drawList) {
@@ -447,13 +612,10 @@ void FilePicker::Draw(DrawList& drawList) {
     Layout();
     ClampScroll();
 
-    drawList.AddRect(bounds_, theme_.overlay);
-    drawList.AddRoundedRect(
-        {layout_.dialog.x + S(2.0f), layout_.dialog.y + S(10.0f), layout_.dialog.w,
-         layout_.dialog.h},
-        S(14.0f), WithAlpha(theme_.shadow, 90));
-    drawList.AddRoundedRect(layout_.dialog, S(14.0f), theme_.dialogBg);
-    drawList.AddRoundedRectOutline(layout_.dialog, S(14.0f), std::max(1.0f, S(1.0f)),
+    drawList.AddRect(bounds_, theme_.editorBg);
+    const float radius = S(14.0f);
+    drawList.AddRoundedRect(layout_.dialog, radius, theme_.dialogBg);
+    drawList.AddRoundedRectOutline(layout_.dialog, radius, std::max(1.0f, S(1.0f)),
                                    theme_.dialogBorder);
 
     const int titlePx = Px(16.0f);
@@ -469,64 +631,57 @@ void FilePicker::Draw(DrawList& drawList) {
     icons::Close(drawList, layout_.close.inset(S(8.0f)),
                  closeHover ? theme_.text : theme_.textDim);
 
-    // Path bar.
+    // Path bar: project folder name followed by the relative subfolders.
     drawList.AddRoundedRect(layout_.pathBar, S(8.0f), theme_.fieldBg);
     drawList.AddRoundedRectOutline(layout_.pathBar, S(8.0f), std::max(1.0f, S(1.0f)),
                                    theme_.fieldBorder);
-    const std::string displayPath =
-        directory_.empty() ? std::string("此电脑") : platform::PathToUtf8(directory_);
+    const std::filesystem::path displayDir =
+        (!selected_.empty() && !rows_.empty() && selected_ != root_ &&
+         std::filesystem::is_regular_file(selected_))
+            ? selected_.parent_path()
+            : selected_;
+    const std::string displayPath = RelativeDisplayPath(displayDir);
     const int pathPx = Px(13.0f);
     drawList.AddTextEllipsized(fonts_, layout_.pathBar.x + S(12.0f),
                                BaselineInRect(layout_.pathBar, kFaceRegular, pathPx),
                                displayPath, kFaceRegular, pathPx, theme_.text,
                                std::max(0.0f, layout_.pathBar.w - S(24.0f)));
 
-    // Up button.
-    const bool upEnabled = !directory_.empty();
-    const bool upHover = upEnabled && layout_.up.contains(mouseX_, mouseY_);
-    const bool upPressed = press_ == Press::Up && upHover;
-    drawList.AddRoundedRect(layout_.up, S(8.0f),
-                            upPressed ? theme_.fieldBorder
-                                      : (upHover ? theme_.menuHover : theme_.fieldBg));
-    drawList.AddRoundedRectOutline(layout_.up, S(8.0f), std::max(1.0f, S(1.0f)),
-                                   theme_.fieldBorder);
-    const int upPx = Px(13.0f);
-    const std::string upLabel = "上一级";
-    const float upWidth = fonts_.Measure(upLabel, kFaceRegular, upPx);
-    drawList.AddText(fonts_, layout_.up.center().x - upWidth * 0.5f,
-                     BaselineInRect(layout_.up, kFaceRegular, upPx), upLabel, kFaceRegular,
-                     upPx, upEnabled ? theme_.text : theme_.textFaint);
-
-    // Folder/file list.
+    // Folder tree / scene file list.
     drawList.AddRoundedRect(layout_.list, S(8.0f), theme_.fieldBg);
     drawList.AddRoundedRectOutline(layout_.list, S(8.0f), std::max(1.0f, S(1.0f)),
                                    theme_.fieldBorder);
     drawList.SetScissor(layout_.listContent);
     const float rowHeight = S(kRowHeight);
-    const float contentHeight = rowHeight * static_cast<float>(entries_.size());
+    const float contentHeight = rowHeight * static_cast<float>(rows_.size());
     const int firstRow =
         std::max(0, static_cast<int>(std::floor(scroll_ / std::max(rowHeight, 1.0f))));
     const int lastRow =
-        std::min(static_cast<int>(entries_.size()) - 1,
+        std::min(static_cast<int>(rows_.size()) - 1,
                  static_cast<int>(std::floor(
                      (scroll_ + layout_.listContent.h) / std::max(rowHeight, 1.0f))));
     const int hoverRow = RowAt(mouseX_, mouseY_);
     const int rowPx = Px(13.0f);
     for (int i = firstRow; i <= lastRow; ++i) {
-        const Entry& entry = entries_[static_cast<size_t>(i)];
+        const Row& info = rows_[static_cast<size_t>(i)];
         const Rect row = RowRectAt(i, scroll_);
-        const bool isSelected = platform::PathToUtf8(entry.path) ==
-                                platform::PathToUtf8(selected_);
+        const bool isSelected = SamePath(info.path, selected_);
         if (isSelected) {
             drawList.AddRoundedRect(row.inset(S(1.0f)), S(6.0f),
                                     WithAlpha(theme_.accent, 45));
         } else if (i == hoverRow && press_ != Press::Dismiss) {
             drawList.AddRoundedRect(row.inset(S(1.0f)), S(6.0f), theme_.menuHover);
         }
+        float x = row.x + S(6.0f) + static_cast<float>(info.depth) * S(kIndent);
+        if (info.isDirectory) {
+            const Rect chevron = RowChevronRectAt(i, scroll_);
+            icons::Chevron(drawList, chevron.inset(S(3.0f)), info.expanded,
+                           isSelected ? theme_.accent : theme_.textDim);
+        }
+        x += S(16.0f);
         const float iconSize = S(16.0f);
-        const Rect iconBox{row.x + S(8.0f), row.y + (row.h - iconSize) * 0.5f, iconSize,
-                           iconSize};
-        if (entry.isDirectory) {
+        const Rect iconBox{x, row.y + (row.h - iconSize) * 0.5f, iconSize, iconSize};
+        if (info.isDirectory) {
             icons::Folder(drawList, iconBox, isSelected ? theme_.accent : theme_.textDim);
         } else {
             icons::File(drawList, iconBox, isSelected ? theme_.accent : theme_.textDim);
@@ -535,14 +690,15 @@ void FilePicker::Draw(DrawList& drawList) {
         const float textWidth = std::max(0.0f, row.right() - S(12.0f) - textX);
         if (textWidth > 0.0f) {
             drawList.AddTextEllipsized(fonts_, textX,
-                                       BaselineInRect(row, kFaceRegular, rowPx), entry.name,
-                                       kFaceRegular, rowPx, theme_.text, textWidth);
+                                       BaselineInRect(row, kFaceRegular, rowPx), info.name,
+                                       kFaceRegular, rowPx,
+                                       info.isDirectory ? theme_.text : theme_.textDim,
+                                       textWidth);
         }
     }
-    if (entries_.empty()) {
-        const std::string emptyText =
-            mode_ == Mode::Folder ? "没有子文件夹" : "没有场景文件";
+    if (rows_.empty()) {
         const int emptyPx = Px(13.0f);
+        const std::string emptyText = "项目文件夹不存在";
         const float width = fonts_.Measure(emptyText, kFaceRegular, emptyPx);
         const Rect emptyRect{layout_.listContent.x, layout_.listContent.y,
                              layout_.listContent.w, layout_.listContent.h};
@@ -558,9 +714,9 @@ void FilePicker::Draw(DrawList& drawList) {
         const float trackY = layout_.list.y + S(5.0f);
         const float trackHeight = std::max(0.0f, layout_.list.h - S(10.0f));
         const float maxScroll = std::max(1.0f, contentHeight - layout_.listContent.h);
-        const float thumbHeight = std::max(S(24.0f), trackHeight *
-                                                         (layout_.listContent.h /
-                                                          std::max(contentHeight, 1.0f)));
+        const float thumbHeight =
+            std::max(S(24.0f),
+                     trackHeight * (layout_.listContent.h / std::max(contentHeight, 1.0f)));
         const float travel = std::max(0.0f, trackHeight - thumbHeight);
         const float thumbY = trackY + travel * std::clamp(scroll_ / maxScroll, 0.0f, 1.0f);
         if (trackHeight > 0.0f) {

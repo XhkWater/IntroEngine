@@ -21,6 +21,7 @@ namespace intro {
 
 class DrawList;
 class EditorWindow;
+class FilePickerWindow;
 class TrayIcon;
 class UiRenderer;
 
@@ -44,6 +45,7 @@ private:
     void UpdateThemeIfNeeded();
     void ApplyCursor(CursorType cursor);
     void OpenEditor(const Project& project);
+    void OpenFolderPicker(const std::filesystem::path& initial);
     void CloseEditor();
     void HideStartToTray();
     void ShowStartPage();
@@ -64,6 +66,7 @@ private:
     std::unique_ptr<StartPage> startPage_;
     std::unique_ptr<DrawList> drawList_;
     std::unique_ptr<EditorWindow> editor_;
+    std::unique_ptr<FilePickerWindow> folderPickerWindow_;
     std::unique_ptr<TrayIcon> tray_;
 
     GLFWwindow* startWindow_ = nullptr;

@@ -10,7 +10,6 @@
 #include <vector>
 
 #include "common.h"
-#include "file_picker.h"
 #include "text_edit.h"
 #include "theme.h"
 #include "ui_types.h"
@@ -81,6 +80,7 @@ public:
     void SetViewport(float width, float height, float scale);
     void SetTheme(const Theme& theme);
     void SetProjectRoot(const std::filesystem::path& root);
+    const std::filesystem::path& Root() const { return projectRoot_; }
     // Preferences shared by editor windows (defaults to no persistence).
     void SetPreferencesPath(const std::filesystem::path& path);
     bool SkipPermanentDeleteWarning() const { return skipPermanentDeleteWarning_; }
@@ -102,7 +102,9 @@ public:
     int OpenSceneEditor(const std::filesystem::path& scenePath);
     // Binds a dropped .iscene file to the scene editor under the point.
     bool DropSceneFileAt(float x, float y, const std::filesystem::path& path);
-    FilePicker& SceneFilePickerForPreview() { return scenePicker_; }
+    // Request for the host window to open the independent scene picker window.
+    std::function<void(int panelId, const std::filesystem::path& initial)> onBrowseSceneFile;
+    bool BindSceneFile(int panelId, const std::filesystem::path& path);
     int PanelCount() const { return static_cast<int>(panels_.size()); }
     int ExplorerCount() const;
     int SplitterCount() const { return static_cast<int>(splitters_.size()); }
@@ -493,8 +495,6 @@ private:
     void ApplySceneViewKeys(Panel& panel, const UiInput& input);
 
     FontAtlas& fonts_;
-    FilePicker scenePicker_;
-    int scenePickerPanelId_ = -1;
     Theme theme_ = MakeTheme(true);
     std::filesystem::path projectRoot_;
 
