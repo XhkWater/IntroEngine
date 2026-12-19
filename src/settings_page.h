@@ -30,7 +30,10 @@ public:
     void ResetForPreview();
 
     Rect ShortcutBindingRect(ShortcutAction action) const;
+    Rect CategoryHeaderRect(ShortcutCategory category) const;
     Rect RestoreDefaultsRect() const { return layout_.restoreButton; }
+    float Scroll() const { return scroll_; }
+    float MaxScroll() const { return layout_.maxScroll; }
     int CapturingAction() const { return captureAction_; }
     std::string ShortcutText(ShortcutAction action) const {
         return shortcuts_.Display(action);
@@ -61,6 +64,9 @@ private:
         Rect content;
         Rect heading;
         Rect hint;
+        Rect listViewport;
+        float maxScroll = 0.0f;
+        Rect categoryHeaders[kShortcutCategoryCount];
         Rect shortcutRows[kShortcutActionCount];
         Rect shortcutButtons[kShortcutActionCount];
         Rect restoreButton;
@@ -93,6 +99,7 @@ private:
     float mouseY_ = 0.0f;
 
     int captureAction_ = -1;
+    float scroll_ = 0.0f;
     std::string settingsMessage_;
     PressState press_;
     CursorType cursor_ = CursorType::Arrow;

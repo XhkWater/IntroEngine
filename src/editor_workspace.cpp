@@ -548,6 +548,26 @@ float EditorWorkspace::BaselineInRect(const Rect& rect, int face, int pixelSize)
     return rect.y + (rect.h - (ascent - descent)) * 0.5f + ascent;
 }
 
+const ShortcutManager& EditorWorkspace::Shortcuts() const {
+    return shortcuts_ ? *shortcuts_ : fallbackShortcuts_;
+}
+
+bool EditorWorkspace::MatchesShortcut(const UiInput& input, ShortcutAction action,
+                                      bool allowExtraShift) const {
+    const KeyBinding binding = Shortcuts().Binding(action);
+    if (!binding.Valid()) {
+        return false;
+    }
+    if (input.ctrl != binding.ctrl || input.alt != binding.alt ||
+        !ContainsKey(input, binding.key)) {
+        return false;
+    }
+    if (input.shift == binding.shift) {
+        return true;
+    }
+    return allowExtraShift && input.shift && !binding.shift;
+}
+
 void EditorWorkspace::SetViewport(float width, float height, float scale) {
     width_ = std::max(1.0f, width);
     height_ = std::max(1.0f, height);
@@ -1244,19 +1264,28 @@ void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
     const Rect body = SceneBodyRect(panel);
     const SceneCamera camera = BuildSceneCamera(view, body);
     const float panStep = std::max(0.1f, view.distance * 0.08f);
-    if (ContainsKey(input, GLFW_KEY_KP_5)) {
+    if (MatchesShortcut(input, ShortcutAction::ScenePerspective, true)) {
         view.perspective = !view.perspective;
     }
-    if (ContainsKey(input, GLFW_KEY_KP_1)) {
-        AnimateSceneViewTo(panel, input.ctrl ? kPi : 0.0f, 0.0f);
+    if (MatchesShortcut(input, ShortcutAction::SceneViewFront, true)) {
+        AnimateSceneViewTo(panel, 0.0f, 0.0f);
     }
-    if (ContainsKey(input, GLFW_KEY_KP_3)) {
-        AnimateSceneViewTo(panel, input.ctrl ? -kPi * 0.5f : kPi * 0.5f, 0.0f);
+    if (MatchesShortcut(input, ShortcutAction::SceneViewBack, true)) {
+        AnimateSceneViewTo(panel, kPi, 0.0f);
     }
-    if (ContainsKey(input, GLFW_KEY_KP_7)) {
-        AnimateSceneViewTo(panel, 0.0f, input.ctrl ? -kPi * 0.5f : kPi * 0.5f);
+    if (MatchesShortcut(input, ShortcutAction::SceneViewRight, true)) {
+        AnimateSceneViewTo(panel, kPi * 0.5f, 0.0f);
     }
-    if (ContainsKey(input, GLFW_KEY_KP_4)) {
+    if (MatchesShortcut(input, ShortcutAction::SceneViewLeft, true)) {
+        AnimateSceneViewTo(panel, -kPi * 0.5f, 0.0f);
+    }
+    if (MatchesShortcut(input, ShortcutAction::SceneViewTop, true)) {
+        AnimateSceneViewTo(panel, 0.0f, kPi * 0.5f);
+    }
+    if (MatchesShortcut(input, ShortcutAction::SceneViewBottom, true)) {
+        AnimateSceneViewTo(panel, 0.0f, -kPi * 0.5f);
+    }
+    if (MatchesShortcut(input, ShortcutAction::SceneOrbitLeft, true)) {
         view.animating = false;
         if (input.shift) {
             view.target = view.target + camera.right * panStep;
@@ -1264,7 +1293,7 @@ void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
             view.yaw += step;
         }
     }
-    if (ContainsKey(input, GLFW_KEY_KP_6)) {
+    if (MatchesShortcut(input, ShortcutAction::SceneOrbitRight, true)) {
         view.animating = false;
         if (input.shift) {
             view.target = view.target - camera.right * panStep;
@@ -1272,7 +1301,7 @@ void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
             view.yaw -= step;
         }
     }
-    if (ContainsKey(input, GLFW_KEY_KP_8)) {
+    if (MatchesShortcut(input, ShortcutAction::SceneOrbitUp, true)) {
         view.animating = false;
         if (input.shift) {
             view.target = view.target + camera.up * panStep;
@@ -1280,7 +1309,7 @@ void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
             view.pitch = std::clamp(view.pitch + step, -kPi * 0.5f, kPi * 0.5f);
         }
     }
-    if (ContainsKey(input, GLFW_KEY_KP_2)) {
+    if (MatchesShortcut(input, ShortcutAction::SceneOrbitDown, true)) {
         view.animating = false;
         if (input.shift) {
             view.target = view.target - camera.up * panStep;
@@ -1288,15 +1317,16 @@ void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
             view.pitch = std::clamp(view.pitch - step, -kPi * 0.5f, kPi * 0.5f);
         }
     }
-    if (ContainsKey(input, GLFW_KEY_KP_ADD)) {
+    if (MatchesShortcut(input, ShortcutAction::SceneZoomIn, true)) {
         view.animating = false;
         ZoomSceneViewDistance(view, 1.0f);
     }
-    if (ContainsKey(input, GLFW_KEY_KP_SUBTRACT)) {
+    if (MatchesShortcut(input, ShortcutAction::SceneZoomOut, true)) {
         view.animating = false;
         ZoomSceneViewDistance(view, -1.0f);
     }
-    if (ContainsKey(input, GLFW_KEY_KP_DECIMAL) || ContainsKey(input, GLFW_KEY_HOME)) {
+    if (MatchesShortcut(input, ShortcutAction::SceneResetView, true) ||
+        ContainsKey(input, GLFW_KEY_HOME)) {
         view.animating = false;
         view.target = {};
         view.distance = 14.0f;
@@ -4535,15 +4565,17 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     }
 
     if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
-        activeSplitter_.node == nullptr && input.ctrl && input.alt && !input.shift) {
+        activeSplitter_.node == nullptr) {
         Panel* panel = FindPanel(activePanelId_);
         if (panel && panel->type == PanelType::FileExplorer) {
-            panel->explorer.typeAheadPrefix.clear();
-            panel->explorer.typeAheadTime = -10000.0;
             bool handled = false;
-            if (ContainsKey(input, GLFW_KEY_N)) {
+            if (MatchesShortcut(input, ShortcutAction::ExplorerNewFile)) {
+                panel->explorer.typeAheadPrefix.clear();
+                panel->explorer.typeAheadTime = -10000.0;
                 handled = StartExplorerAction(*panel, ExplorerAction::NewFile);
-            } else if (ContainsKey(input, GLFW_KEY_M)) {
+            } else if (MatchesShortcut(input, ShortcutAction::ExplorerNewFolder)) {
+                panel->explorer.typeAheadPrefix.clear();
+                panel->explorer.typeAheadTime = -10000.0;
                 handled = StartExplorerAction(*panel, ExplorerAction::NewFolder);
             }
             if (handled) {
@@ -4557,32 +4589,37 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     }
 
     if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
-        activeSplitter_.node == nullptr && input.ctrl && !input.alt) {
+        activeSplitter_.node == nullptr) {
         Panel* panel = FindPanel(activePanelId_);
         if (panel && panel->type == PanelType::FileExplorer) {
-            panel->explorer.typeAheadPrefix.clear();
-            panel->explorer.typeAheadTime = -10000.0;
-            if (ContainsKey(input, GLFW_KEY_A)) {
+            if (MatchesShortcut(input, ShortcutAction::ExplorerSelectAll)) {
+                panel->explorer.typeAheadPrefix.clear();
+                panel->explorer.typeAheadTime = -10000.0;
                 SelectAllExplorerRows(*panel);
-            } else if (ContainsKey(input, GLFW_KEY_C) && !input.shift) {
+            } else if (MatchesShortcut(input, ShortcutAction::ExplorerCopy)) {
+                panel->explorer.typeAheadPrefix.clear();
+                panel->explorer.typeAheadTime = -10000.0;
                 ExecuteExplorerAction(*panel, ExplorerAction::Copy);
-            } else if (ContainsKey(input, GLFW_KEY_X) && !input.shift) {
+            } else if (MatchesShortcut(input, ShortcutAction::ExplorerCut)) {
+                panel->explorer.typeAheadPrefix.clear();
+                panel->explorer.typeAheadTime = -10000.0;
                 ExecuteExplorerAction(*panel, ExplorerAction::Cut);
-            } else if (ContainsKey(input, GLFW_KEY_V) && !input.shift) {
+            } else if (MatchesShortcut(input, ShortcutAction::ExplorerPaste)) {
+                panel->explorer.typeAheadPrefix.clear();
+                panel->explorer.typeAheadTime = -10000.0;
                 ExecuteExplorerAction(*panel, ExplorerAction::Paste);
             }
         }
     }
 
-    if ((ContainsKey(input, GLFW_KEY_F2) || ContainsKey(input, GLFW_KEY_DELETE)) &&
-        draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
+    if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
         activeSplitter_.node == nullptr) {
         Panel* panel = FindPanel(activePanelId_);
         if (panel && panel->type == PanelType::FileExplorer) {
-            panel->explorer.typeAheadPrefix.clear();
-            panel->explorer.typeAheadTime = -10000.0;
             bool handled = false;
-            if (ContainsKey(input, GLFW_KEY_F2)) {
+            if (MatchesShortcut(input, ShortcutAction::ExplorerRename)) {
+                panel->explorer.typeAheadPrefix.clear();
+                panel->explorer.typeAheadTime = -10000.0;
                 const VisibleRow* selected = SelectedExplorerRow(*panel);
                 if (selected) {
                     if (selected->root) {
@@ -4592,7 +4629,9 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                     }
                     handled = inlineEdit_.kind != InlineEditKind::None;
                 }
-            } else {
+            } else if (MatchesShortcut(input, ShortcutAction::ExplorerDelete, true)) {
+                panel->explorer.typeAheadPrefix.clear();
+                panel->explorer.typeAheadTime = -10000.0;
                 if (!SelectedExplorerPaths(*panel).empty()) {
                     DeleteExplorerSelection(*panel, input.shift);
                     handled = true;

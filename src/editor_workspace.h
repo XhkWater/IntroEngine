@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "common.h"
+#include "shortcuts.h"
 #include "text_edit.h"
 #include "theme.h"
 #include "ui_types.h"
@@ -80,6 +81,7 @@ public:
     void SetViewport(float width, float height, float scale);
     void SetTheme(const Theme& theme);
     void SetProjectRoot(const std::filesystem::path& root);
+    void SetShortcuts(const ShortcutManager* shortcuts) { shortcuts_ = shortcuts; }
     const std::filesystem::path& Root() const { return projectRoot_; }
     // Preferences shared by editor windows (defaults to no persistence).
     void SetPreferencesPath(const std::filesystem::path& path);
@@ -338,6 +340,9 @@ private:
     float S(float value) const;
     int Px(float dip) const;
     float BaselineInRect(const Rect& rect, int face, int pixelSize) const;
+    const ShortcutManager& Shortcuts() const;
+    bool MatchesShortcut(const UiInput& input, ShortcutAction action,
+                         bool allowExtraShift = false) const;
 
     Panel* FindPanel(int panelId);
     const Panel* FindPanel(int panelId) const;
@@ -495,6 +500,8 @@ private:
     void ApplySceneViewKeys(Panel& panel, const UiInput& input);
 
     FontAtlas& fonts_;
+    const ShortcutManager* shortcuts_ = nullptr;
+    ShortcutManager fallbackShortcuts_;
     Theme theme_ = MakeTheme(true);
     std::filesystem::path projectRoot_;
 

@@ -76,6 +76,7 @@ constexpr float kMenuHoverSeconds = 0.08f;
 
 EditorPage::EditorPage(FontAtlas& fonts, std::filesystem::path settingsPath)
     : fonts_(fonts), workspace_(fonts), settingsPath_(std::move(settingsPath)) {
+    workspace_.SetShortcuts(&shortcuts_);
     if (!settingsPath_.empty()) {
         shortcuts_.Load(settingsPath_);
         if (!settingsPath_.parent_path().empty()) {

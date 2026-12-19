@@ -6,6 +6,15 @@
 
 namespace intro {
 
+enum class ShortcutCategory : int {
+    Editor = 0,
+    Explorer,
+    Scene,
+    Count,
+};
+
+constexpr int kShortcutCategoryCount = static_cast<int>(ShortcutCategory::Count);
+
 enum class ShortcutAction : int {
     Add = 0,
     Open,
@@ -15,6 +24,30 @@ enum class ShortcutAction : int {
     Settings,
     Compile,
     Run,
+    // File explorer panel
+    ExplorerNewFile,
+    ExplorerNewFolder,
+    ExplorerCopy,
+    ExplorerCut,
+    ExplorerPaste,
+    ExplorerSelectAll,
+    ExplorerRename,
+    ExplorerDelete,
+    // Scene editor viewport
+    SceneViewFront,
+    SceneViewBack,
+    SceneViewRight,
+    SceneViewLeft,
+    SceneViewTop,
+    SceneViewBottom,
+    SceneOrbitLeft,
+    SceneOrbitRight,
+    SceneOrbitUp,
+    SceneOrbitDown,
+    SceneZoomIn,
+    SceneZoomOut,
+    ScenePerspective,
+    SceneResetView,
     Count,
 };
 
@@ -34,6 +67,8 @@ struct KeyBinding {
     bool operator!=(const KeyBinding& other) const { return !(*this == other); }
 };
 
+ShortcutCategory ShortcutActionCategory(ShortcutAction action);
+const char* ShortcutCategoryLabel(ShortcutCategory category);
 const char* ShortcutActionId(ShortcutAction action);
 const char* ShortcutActionLabel(ShortcutAction action);
 int ShortcutIndex(ShortcutAction action);

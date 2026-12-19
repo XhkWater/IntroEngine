@@ -1336,6 +1336,26 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
               "default shortcut for compile");
         check(manager.Display(ShortcutAction::Run) == "Ctrl+F5",
               "default shortcut for run");
+        check(manager.Display(ShortcutAction::ExplorerNewFile) == "Ctrl+Alt+N" &&
+                  manager.Display(ShortcutAction::ExplorerCopy) == "Ctrl+C" &&
+                  manager.Display(ShortcutAction::ExplorerRename) == "F2" &&
+                  manager.Display(ShortcutAction::ExplorerDelete) == "Delete",
+              "file explorer shortcuts have default bindings");
+        check(manager.Display(ShortcutAction::SceneViewTop) == "Num7" &&
+                  manager.Display(ShortcutAction::SceneViewBottom) == "Ctrl+Num7" &&
+                  manager.Display(ShortcutAction::SceneZoomIn) == "Num+" &&
+                  manager.Display(ShortcutAction::SceneResetView) == "Num.",
+              "scene editor shortcuts have default bindings");
+        check(ShortcutActionCategory(ShortcutAction::Add) == ShortcutCategory::Editor &&
+                  ShortcutActionCategory(ShortcutAction::ExplorerCopy) ==
+                      ShortcutCategory::Explorer &&
+                  ShortcutActionCategory(ShortcutAction::SceneOrbitLeft) ==
+                      ShortcutCategory::Scene &&
+                  std::string(ShortcutCategoryLabel(ShortcutCategory::Explorer)) ==
+                      "文件资源管理器" &&
+                  std::string(ShortcutCategoryLabel(ShortcutCategory::Scene)) ==
+                      "场景编辑器",
+              "shortcuts are grouped into editor / file explorer / scene categories");
         KeyBinding custom;
         custom.key = GLFW_KEY_K;
         custom.ctrl = true;
@@ -4275,6 +4295,26 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         DrawList draw;
         settings.Draw(draw);
         check(!draw.Vertices().empty(), "settings page draws custom geometry");
+        check(settings.CategoryHeaderRect(ShortcutCategory::Editor).w > 0.0f &&
+                  settings.CategoryHeaderRect(ShortcutCategory::Explorer).w > 0.0f &&
+                  settings.CategoryHeaderRect(ShortcutCategory::Scene).w > 0.0f &&
+                  settings.MaxScroll() > 0.0f,
+              "settings page lays out categorized shortcut sections with scrolling");
+        {
+            UiInput wheel;
+            wheel.time = 1.9;
+            wheel.mouseX = settings.CategoryHeaderRect(ShortcutCategory::Editor).center().x;
+            wheel.mouseY = settings.CategoryHeaderRect(ShortcutCategory::Editor).center().y +
+                           60.0f;
+            wheel.scrollY = -2.0f;
+            (void)settings.Update(wheel);
+            const float scrolled = settings.Scroll();
+            wheel.time = 1.95;
+            wheel.scrollY = 30.0f;
+            (void)settings.Update(wheel);
+            check(scrolled > 0.5f && settings.Scroll() == 0.0f,
+                  "mouse wheel scrolls the categorized shortcut list and clamps at the top");
+        }
 
         auto clickSettings = [](SettingsPage& target, float x, float y, double time) {
             UiInput down;

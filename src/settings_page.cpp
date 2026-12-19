@@ -74,6 +74,12 @@ Rect SettingsPage::ShortcutBindingRect(ShortcutAction action) const {
     return index >= 0 ? layout_.shortcutButtons[index] : Rect{};
 }
 
+Rect SettingsPage::CategoryHeaderRect(ShortcutCategory category) const {
+    const int index = static_cast<int>(category);
+    return index >= 0 && index < kShortcutCategoryCount ? layout_.categoryHeaders[index]
+                                                        : Rect{};
+}
+
 void SettingsPage::SetPress(PressKind kind, ShortcutAction action) {
     press_.kind = kind;
     press_.action = action;
@@ -155,11 +161,16 @@ void SettingsPage::HandleInput(const UiInput& input) {
         return;
     }
 
+    if (std::fabs(input.scrollY) > 0.0001f &&
+        layout_.listViewport.contains(mouseX_, mouseY_)) {
+        scroll_ = std::clamp(scroll_ - input.scrollY * S(64.0f), 0.0f, layout_.maxScroll);
+    }
+
     if (input.mousePressed) {
         ClearPress();
         if (layout_.restoreButton.contains(input.mouseX, input.mouseY)) {
             SetPress(PressKind::RestoreDefaults);
-        } else {
+        } else if (layout_.listViewport.contains(input.mouseX, input.mouseY)) {
             for (int i = 0; i < kShortcutActionCount; ++i) {
                 if (layout_.shortcutButtons[i].contains(input.mouseX, input.mouseY)) {
                     SetPress(PressKind::ShortcutBinding, static_cast<ShortcutAction>(i));
@@ -218,18 +229,44 @@ void SettingsPage::ComputeLayout() {
     const float listTop = layout.hint.bottom() + S(14.0f);
     const float listBottom = layout.restoreButton.y - S(16.0f);
     const float available = std::max(0.0f, listBottom - listTop);
-    const float rowHeight = std::clamp(
-        available / static_cast<float>(kShortcutActionCount), S(30.0f), S(42.0f));
+    const float rowHeight = S(34.0f);
+    const float headerHeight = S(28.0f);
     const float buttonWidth =
         std::min(S(170.0f), std::max(S(96.0f), contentWidth * 0.42f));
     const float buttonHeight =
         std::min(S(30.0f), std::max(S(22.0f), rowHeight - S(6.0f)));
+    float contentHeight = 0.0f;
+    for (int cat = 0; cat < kShortcutCategoryCount; ++cat) {
+        contentHeight += headerHeight;
+        for (int i = 0; i < kShortcutActionCount; ++i) {
+            if (static_cast<int>(ShortcutActionCategory(static_cast<ShortcutAction>(i))) ==
+                cat) {
+                contentHeight += rowHeight;
+            }
+        }
+    }
+    layout.listViewport = {contentX, listTop, contentWidth, available};
+    layout.maxScroll = std::max(0.0f, contentHeight - available);
+    scroll_ = std::clamp(scroll_, 0.0f, layout.maxScroll);
+
+    int lastCategory = -1;
+    float cursor = 0.0f;
     for (int i = 0; i < kShortcutActionCount; ++i) {
-        const float rowY = listTop + rowHeight * static_cast<float>(i);
+        const ShortcutCategory category =
+            ShortcutActionCategory(static_cast<ShortcutAction>(i));
+        const int categoryIndex = static_cast<int>(category);
+        if (categoryIndex != lastCategory) {
+            layout.categoryHeaders[categoryIndex] = {
+                contentX, listTop + cursor - scroll_, contentWidth, headerHeight};
+            cursor += headerHeight;
+            lastCategory = categoryIndex;
+        }
+        const float rowY = listTop + cursor - scroll_;
         layout.shortcutRows[i] = {contentX, rowY, contentWidth, rowHeight};
         layout.shortcutButtons[i] = {contentRight - buttonWidth,
                                      rowY + (rowHeight - buttonHeight) * 0.5f,
                                      buttonWidth, buttonHeight};
+        cursor += rowHeight;
     }
 
     layout_ = layout;
@@ -253,10 +290,12 @@ void SettingsPage::UpdateCursor() {
         cursor_ = CursorType::Hand;
         return;
     }
-    for (const Rect& button : layout_.shortcutButtons) {
-        if (button.contains(mouseX_, mouseY_)) {
-            cursor_ = CursorType::Hand;
-            return;
+    if (layout_.listViewport.contains(mouseX_, mouseY_)) {
+        for (const Rect& button : layout_.shortcutButtons) {
+            if (button.contains(mouseX_, mouseY_)) {
+                cursor_ = CursorType::Hand;
+                return;
+            }
         }
     }
 }
@@ -302,14 +341,27 @@ void SettingsPage::Draw(DrawList& drawList) {
 
     const int labelPx = Px(14.0f);
     const int keyPx = Px(13.0f);
+    const int categoryPx = Px(12.0f);
+    drawList.SetScissor(layout_.listViewport);
+    int lastCategory = -1;
     for (int i = 0; i < kShortcutActionCount; ++i) {
+        const auto action = static_cast<ShortcutAction>(i);
+        const ShortcutCategory category = ShortcutActionCategory(action);
+        const int categoryIndex = static_cast<int>(category);
+        if (categoryIndex != lastCategory) {
+            const Rect& header = layout_.categoryHeaders[categoryIndex];
+            drawList.AddText(fonts_, header.x + S(2.0f),
+                             BaselineInRect(header, kFaceBold, categoryPx),
+                             ShortcutCategoryLabel(category), kFaceBold, categoryPx,
+                             theme_.textDim);
+            lastCategory = categoryIndex;
+        }
         const Rect& row = layout_.shortcutRows[i];
         const Rect& button = layout_.shortcutButtons[i];
-        const auto action = static_cast<ShortcutAction>(i);
-
-        drawList.AddText(fonts_, row.x + S(2.0f),
-                         BaselineInRect(row, kFaceRegular, labelPx),
-                         ShortcutActionLabel(action), kFaceRegular, labelPx, theme_.text);
+        if (row.bottom() < layout_.listViewport.y ||
+            row.y > layout_.listViewport.bottom()) {
+            continue;
+        }
 
         const bool capturing = captureAction_ == i;
         const bool hover = !capturing && button.contains(mouseX_, mouseY_);
@@ -341,9 +393,31 @@ void SettingsPage::Draw(DrawList& drawList) {
                                    BaselineInRect(button, kFaceRegular, keyPx), text,
                                    kFaceRegular, keyPx, textColor, available);
 
-        if (i + 1 < kShortcutActionCount) {
+        if (i + 1 < kShortcutActionCount &&
+            ShortcutActionCategory(static_cast<ShortcutAction>(i + 1)) == category) {
             drawList.AddRect({row.x, row.bottom() - line, row.w, line},
                              WithAlpha(theme_.rowSeparator, 255));
+        }
+    }
+    drawList.ResetScissor();
+
+    if (layout_.maxScroll > 0.0f) {
+        const float trackWidth = S(6.0f);
+        const float trackX = layout_.listViewport.right() - S(2.0f) - trackWidth;
+        const float trackY = layout_.listViewport.y + S(2.0f);
+        const float trackHeight = std::max(0.0f, layout_.listViewport.h - S(4.0f));
+        const float contentHeight = layout_.listViewport.h + layout_.maxScroll;
+        const float thumbHeight =
+            std::max(S(28.0f), trackHeight * (layout_.listViewport.h /
+                                              std::max(contentHeight, 1.0f)));
+        const float travel = std::max(0.0f, trackHeight - thumbHeight);
+        const float thumbY =
+            trackY + travel * std::clamp(scroll_ / layout_.maxScroll, 0.0f, 1.0f);
+        if (trackHeight > 0.0f) {
+            drawList.AddRoundedRect({trackX, trackY, trackWidth, trackHeight},
+                                    trackWidth * 0.5f, WithAlpha(theme_.divider, 150));
+            drawList.AddRoundedRect({trackX, thumbY, trackWidth, thumbHeight},
+                                    trackWidth * 0.5f, theme_.textDim);
         }
     }
 

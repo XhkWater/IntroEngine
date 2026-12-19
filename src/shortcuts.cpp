@@ -167,6 +167,51 @@ int KeyFromName(std::string_view name) {
 
 } // namespace
 
+ShortcutCategory ShortcutActionCategory(ShortcutAction action) {
+    switch (action) {
+    case ShortcutAction::ExplorerNewFile:
+    case ShortcutAction::ExplorerNewFolder:
+    case ShortcutAction::ExplorerCopy:
+    case ShortcutAction::ExplorerCut:
+    case ShortcutAction::ExplorerPaste:
+    case ShortcutAction::ExplorerSelectAll:
+    case ShortcutAction::ExplorerRename:
+    case ShortcutAction::ExplorerDelete:
+        return ShortcutCategory::Explorer;
+    case ShortcutAction::SceneViewFront:
+    case ShortcutAction::SceneViewBack:
+    case ShortcutAction::SceneViewRight:
+    case ShortcutAction::SceneViewLeft:
+    case ShortcutAction::SceneViewTop:
+    case ShortcutAction::SceneViewBottom:
+    case ShortcutAction::SceneOrbitLeft:
+    case ShortcutAction::SceneOrbitRight:
+    case ShortcutAction::SceneOrbitUp:
+    case ShortcutAction::SceneOrbitDown:
+    case ShortcutAction::SceneZoomIn:
+    case ShortcutAction::SceneZoomOut:
+    case ShortcutAction::ScenePerspective:
+    case ShortcutAction::SceneResetView:
+        return ShortcutCategory::Scene;
+    default:
+        return ShortcutCategory::Editor;
+    }
+}
+
+const char* ShortcutCategoryLabel(ShortcutCategory category) {
+    switch (category) {
+    case ShortcutCategory::Editor:
+        return "编辑器";
+    case ShortcutCategory::Explorer:
+        return "文件资源管理器";
+    case ShortcutCategory::Scene:
+        return "场景编辑器";
+    case ShortcutCategory::Count:
+        break;
+    }
+    return "";
+}
+
 const char* ShortcutActionId(ShortcutAction action) {
     switch (action) {
     case ShortcutAction::Add:
@@ -185,6 +230,50 @@ const char* ShortcutActionId(ShortcutAction action) {
         return "compile";
     case ShortcutAction::Run:
         return "run";
+    case ShortcutAction::ExplorerNewFile:
+        return "explorer.new_file";
+    case ShortcutAction::ExplorerNewFolder:
+        return "explorer.new_folder";
+    case ShortcutAction::ExplorerCopy:
+        return "explorer.copy";
+    case ShortcutAction::ExplorerCut:
+        return "explorer.cut";
+    case ShortcutAction::ExplorerPaste:
+        return "explorer.paste";
+    case ShortcutAction::ExplorerSelectAll:
+        return "explorer.select_all";
+    case ShortcutAction::ExplorerRename:
+        return "explorer.rename";
+    case ShortcutAction::ExplorerDelete:
+        return "explorer.delete";
+    case ShortcutAction::SceneViewFront:
+        return "scene.view_front";
+    case ShortcutAction::SceneViewBack:
+        return "scene.view_back";
+    case ShortcutAction::SceneViewRight:
+        return "scene.view_right";
+    case ShortcutAction::SceneViewLeft:
+        return "scene.view_left";
+    case ShortcutAction::SceneViewTop:
+        return "scene.view_top";
+    case ShortcutAction::SceneViewBottom:
+        return "scene.view_bottom";
+    case ShortcutAction::SceneOrbitLeft:
+        return "scene.orbit_left";
+    case ShortcutAction::SceneOrbitRight:
+        return "scene.orbit_right";
+    case ShortcutAction::SceneOrbitUp:
+        return "scene.orbit_up";
+    case ShortcutAction::SceneOrbitDown:
+        return "scene.orbit_down";
+    case ShortcutAction::SceneZoomIn:
+        return "scene.zoom_in";
+    case ShortcutAction::SceneZoomOut:
+        return "scene.zoom_out";
+    case ShortcutAction::ScenePerspective:
+        return "scene.perspective";
+    case ShortcutAction::SceneResetView:
+        return "scene.reset_view";
     default:
         return "";
     }
@@ -208,6 +297,50 @@ const char* ShortcutActionLabel(ShortcutAction action) {
         return "编译";
     case ShortcutAction::Run:
         return "运行";
+    case ShortcutAction::ExplorerNewFile:
+        return "新建文件";
+    case ShortcutAction::ExplorerNewFolder:
+        return "新建文件夹";
+    case ShortcutAction::ExplorerCopy:
+        return "复制";
+    case ShortcutAction::ExplorerCut:
+        return "剪切";
+    case ShortcutAction::ExplorerPaste:
+        return "粘贴";
+    case ShortcutAction::ExplorerSelectAll:
+        return "全选";
+    case ShortcutAction::ExplorerRename:
+        return "重命名";
+    case ShortcutAction::ExplorerDelete:
+        return "删除";
+    case ShortcutAction::SceneViewFront:
+        return "前视图";
+    case ShortcutAction::SceneViewBack:
+        return "后视图";
+    case ShortcutAction::SceneViewRight:
+        return "右视图";
+    case ShortcutAction::SceneViewLeft:
+        return "左视图";
+    case ShortcutAction::SceneViewTop:
+        return "顶视图";
+    case ShortcutAction::SceneViewBottom:
+        return "底视图";
+    case ShortcutAction::SceneOrbitLeft:
+        return "向左旋转";
+    case ShortcutAction::SceneOrbitRight:
+        return "向右旋转";
+    case ShortcutAction::SceneOrbitUp:
+        return "向上旋转";
+    case ShortcutAction::SceneOrbitDown:
+        return "向下旋转";
+    case ShortcutAction::SceneZoomIn:
+        return "放大视图";
+    case ShortcutAction::SceneZoomOut:
+        return "缩小视图";
+    case ShortcutAction::ScenePerspective:
+        return "切换透视 / 正交";
+    case ShortcutAction::SceneResetView:
+        return "复位视角";
     default:
         return "";
     }
@@ -335,6 +468,83 @@ KeyBinding ShortcutManager::DefaultBinding(ShortcutAction action) {
     case ShortcutAction::Run:
         binding.key = GLFW_KEY_F5;
         binding.ctrl = true;
+        break;
+    case ShortcutAction::ExplorerNewFile:
+        binding.key = GLFW_KEY_N;
+        binding.ctrl = true;
+        binding.alt = true;
+        break;
+    case ShortcutAction::ExplorerNewFolder:
+        binding.key = GLFW_KEY_M;
+        binding.ctrl = true;
+        binding.alt = true;
+        break;
+    case ShortcutAction::ExplorerCopy:
+        binding.key = GLFW_KEY_C;
+        binding.ctrl = true;
+        break;
+    case ShortcutAction::ExplorerCut:
+        binding.key = GLFW_KEY_X;
+        binding.ctrl = true;
+        break;
+    case ShortcutAction::ExplorerPaste:
+        binding.key = GLFW_KEY_V;
+        binding.ctrl = true;
+        break;
+    case ShortcutAction::ExplorerSelectAll:
+        binding.key = GLFW_KEY_A;
+        binding.ctrl = true;
+        break;
+    case ShortcutAction::ExplorerRename:
+        binding.key = GLFW_KEY_F2;
+        break;
+    case ShortcutAction::ExplorerDelete:
+        binding.key = GLFW_KEY_DELETE;
+        break;
+    case ShortcutAction::SceneViewFront:
+        binding.key = GLFW_KEY_KP_1;
+        break;
+    case ShortcutAction::SceneViewBack:
+        binding.key = GLFW_KEY_KP_1;
+        binding.ctrl = true;
+        break;
+    case ShortcutAction::SceneViewRight:
+        binding.key = GLFW_KEY_KP_3;
+        break;
+    case ShortcutAction::SceneViewLeft:
+        binding.key = GLFW_KEY_KP_3;
+        binding.ctrl = true;
+        break;
+    case ShortcutAction::SceneViewTop:
+        binding.key = GLFW_KEY_KP_7;
+        break;
+    case ShortcutAction::SceneViewBottom:
+        binding.key = GLFW_KEY_KP_7;
+        binding.ctrl = true;
+        break;
+    case ShortcutAction::SceneOrbitLeft:
+        binding.key = GLFW_KEY_KP_4;
+        break;
+    case ShortcutAction::SceneOrbitRight:
+        binding.key = GLFW_KEY_KP_6;
+        break;
+    case ShortcutAction::SceneOrbitUp:
+        binding.key = GLFW_KEY_KP_8;
+        break;
+    case ShortcutAction::SceneOrbitDown:
+        binding.key = GLFW_KEY_KP_2;
+        break;
+    case ShortcutAction::SceneZoomIn:
+        binding.key = GLFW_KEY_KP_ADD;
+        break;
+    case ShortcutAction::SceneZoomOut:
+        binding.key = GLFW_KEY_KP_SUBTRACT;
+        break;
+    case ShortcutAction::ScenePerspective:
+        binding.key = GLFW_KEY_KP_5;
+        break;
+    case ShortcutAction::SceneResetView:
+        binding.key = GLFW_KEY_KP_DECIMAL;
         break;
     default:
         break;
