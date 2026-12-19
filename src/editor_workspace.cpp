@@ -358,6 +358,29 @@ bool ProjectSceneSegment(const SceneCamera& camera, const Vec3& a, const Vec3& b
     return true;
 }
 
+// Zooms the orbit distance in log space with soft limits: the closer the view
+// gets to the near/far edge, the smaller each wheel step becomes, so it slows
+// down smoothly instead of hitting a hard clamp.
+void ZoomSceneViewDistance(SceneViewState& view, float amount) {
+    constexpr float kMinDistance = 0.25f;
+    constexpr float kMaxDistance = 200.0f;
+    constexpr float kSoftness = 0.3f;
+    const float uMin = std::log(kMinDistance);
+    const float uMax = std::log(kMaxDistance);
+    float u = std::log(std::clamp(view.distance, kMinDistance, kMaxDistance));
+    const float du = -amount * std::log(1.0f / 0.9f);
+    float factor = 0.0f;
+    if (du < 0.0f) {
+        const float gap = std::max(0.0f, u - uMin);
+        factor = gap / (gap + kSoftness);
+    } else if (du > 0.0f) {
+        const float gap = std::max(0.0f, uMax - u);
+        factor = gap / (gap + kSoftness);
+    }
+    u = std::clamp(u + du * factor, uMin, uMax);
+    view.distance = std::clamp(std::exp(u), kMinDistance, kMaxDistance);
+}
+
 bool PathIsInsideOrEqualIgnoringCase(const std::filesystem::path& candidate,
                                      const std::filesystem::path& directory) {
     const std::wstring candidateKey = candidate.lexically_normal().wstring();
@@ -1029,6 +1052,55 @@ Vec3 EditorWorkspace::SceneViewTarget(int panelId) const {
     return panel && panel->type == PanelType::SceneEditor ? panel->view.target : Vec3{};
 }
 
+bool EditorWorkspace::SceneViewAnimating(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::SceneEditor && panel->view.animating;
+}
+
+void EditorWorkspace::AnimateSceneViewTo(Panel& panel, float targetYaw, float targetPitch) {
+    SceneViewState& view = panel.view;
+    float delta = targetYaw - view.yaw;
+    while (delta > kPi) {
+        delta -= 2.0f * kPi;
+    }
+    while (delta < -kPi) {
+        delta += 2.0f * kPi;
+    }
+    view.animating = true;
+    view.animFromYaw = view.yaw;
+    view.animFromPitch = view.pitch;
+    view.animToYaw = view.yaw + delta;
+    view.animToPitch = std::clamp(targetPitch, -kPi * 0.5f, kPi * 0.5f);
+    view.animFinalYaw = targetYaw;
+    view.animElapsed = 0.0f;
+    view.animLastTime = time_;
+}
+
+void EditorWorkspace::AdvanceSceneViewAnimations(double time) {
+    for (auto& panel : panels_) {
+        if (panel->type != PanelType::SceneEditor || !panel->view.animating) {
+            continue;
+        }
+        SceneViewState& view = panel->view;
+        const float dt = static_cast<float>(std::max(0.0, time - view.animLastTime));
+        view.animLastTime = time;
+        view.animElapsed += dt;
+        const float progress =
+            view.animDuration > 0.0f
+                ? std::clamp(view.animElapsed / view.animDuration, 0.0f, 1.0f)
+                : 1.0f;
+        const float eased = progress * progress * (3.0f - 2.0f * progress);
+        if (progress >= 1.0f) {
+            view.yaw = view.animFinalYaw;
+            view.pitch = view.animToPitch;
+            view.animating = false;
+        } else {
+            view.yaw = view.animFromYaw + (view.animToYaw - view.animFromYaw) * eased;
+            view.pitch = view.animFromPitch + (view.animToPitch - view.animFromPitch) * eased;
+        }
+    }
+}
+
 Rect EditorWorkspace::SceneBodyRect(const Panel& panel) const {
     const float top = panel.headerRect.bottom();
     return {panel.rect.x, top, panel.rect.w, std::max(0.0f, panel.rect.bottom() - top)};
@@ -1056,7 +1128,7 @@ bool EditorWorkspace::SceneGizmoHit(const Panel& panel, float x, float y, Vec3& 
     for (const GizmoAxis& axis : axes) {
         const Vec2 pos{center.x + Dot(axis.dir, camera.right) * radius,
                        center.y - Dot(axis.dir, camera.up) * radius};
-        const float hitRadius = axis.positive ? S(11.0f) : S(8.0f);
+        const float hitRadius = S(11.0f);
         const float dx = x - pos.x;
         const float dy = y - pos.y;
         const float distance = dx * dx + dy * dy;
@@ -1079,18 +1151,16 @@ void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
         view.perspective = !view.perspective;
     }
     if (ContainsKey(input, GLFW_KEY_KP_1)) {
-        view.yaw = input.ctrl ? kPi : 0.0f;
-        view.pitch = 0.0f;
+        AnimateSceneViewTo(panel, input.ctrl ? kPi : 0.0f, 0.0f);
     }
     if (ContainsKey(input, GLFW_KEY_KP_3)) {
-        view.yaw = input.ctrl ? -kPi * 0.5f : kPi * 0.5f;
-        view.pitch = 0.0f;
+        AnimateSceneViewTo(panel, input.ctrl ? -kPi * 0.5f : kPi * 0.5f, 0.0f);
     }
     if (ContainsKey(input, GLFW_KEY_KP_7)) {
-        view.yaw = 0.0f;
-        view.pitch = input.ctrl ? -kPi * 0.5f : kPi * 0.5f;
+        AnimateSceneViewTo(panel, 0.0f, input.ctrl ? -kPi * 0.5f : kPi * 0.5f);
     }
     if (ContainsKey(input, GLFW_KEY_KP_4)) {
+        view.animating = false;
         if (input.shift) {
             view.target = view.target + camera.right * panStep;
         } else {
@@ -1098,6 +1168,7 @@ void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
         }
     }
     if (ContainsKey(input, GLFW_KEY_KP_6)) {
+        view.animating = false;
         if (input.shift) {
             view.target = view.target - camera.right * panStep;
         } else {
@@ -1105,6 +1176,7 @@ void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
         }
     }
     if (ContainsKey(input, GLFW_KEY_KP_8)) {
+        view.animating = false;
         if (input.shift) {
             view.target = view.target + camera.up * panStep;
         } else {
@@ -1112,6 +1184,7 @@ void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
         }
     }
     if (ContainsKey(input, GLFW_KEY_KP_2)) {
+        view.animating = false;
         if (input.shift) {
             view.target = view.target - camera.up * panStep;
         } else {
@@ -1119,12 +1192,15 @@ void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
         }
     }
     if (ContainsKey(input, GLFW_KEY_KP_ADD)) {
-        view.distance = std::clamp(view.distance * 0.85f, 0.25f, 200.0f);
+        view.animating = false;
+        ZoomSceneViewDistance(view, 1.0f);
     }
     if (ContainsKey(input, GLFW_KEY_KP_SUBTRACT)) {
-        view.distance = std::clamp(view.distance / 0.85f, 0.25f, 200.0f);
+        view.animating = false;
+        ZoomSceneViewDistance(view, -1.0f);
     }
     if (ContainsKey(input, GLFW_KEY_KP_DECIMAL) || ContainsKey(input, GLFW_KEY_HOME)) {
+        view.animating = false;
         view.target = {};
         view.distance = 14.0f;
     }
@@ -1151,16 +1227,14 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
             Vec3 dir;
             if (SceneGizmoHit(*panel, mouseX_, mouseY_, dir)) {
                 activePanelId_ = panel->id;
-                SceneViewState& view = panel->view;
                 if (std::fabs(dir.x) > 0.5f) {
-                    view.yaw = dir.x > 0.0f ? kPi * 0.5f : -kPi * 0.5f;
-                    view.pitch = 0.0f;
+                    AnimateSceneViewTo(*panel, dir.x > 0.0f ? kPi * 0.5f : -kPi * 0.5f,
+                                       0.0f);
                 } else if (std::fabs(dir.y) > 0.5f) {
-                    view.yaw = dir.y > 0.0f ? kPi : 0.0f;
-                    view.pitch = 0.0f;
+                    AnimateSceneViewTo(*panel, dir.y > 0.0f ? kPi : 0.0f, 0.0f);
                 } else {
-                    view.yaw = 0.0f;
-                    view.pitch = dir.z > 0.0f ? kPi * 0.5f : -kPi * 0.5f;
+                    AnimateSceneViewTo(*panel, 0.0f,
+                                       dir.z > 0.0f ? kPi * 0.5f : -kPi * 0.5f);
                 }
             }
         }
@@ -1171,6 +1245,7 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
         if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
             SceneBodyRect(*panel).contains(mouseX_, mouseY_)) {
             activePanelId_ = panel->id;
+            panel->view.animating = false;
             sceneDragPanelId_ = panel->id;
             sceneDragMode_ = input.shift ? SceneDragMode::Pan : SceneDragMode::Orbit;
             sceneDragLastX_ = mouseX_;
@@ -1188,6 +1263,7 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
             sceneDragLastX_ = mouseX_;
             sceneDragLastY_ = mouseY_;
             if (std::fabs(dx) > 0.0001f || std::fabs(dy) > 0.0001f) {
+                panel->view.animating = false;
                 if (sceneDragMode_ == SceneDragMode::Orbit) {
                     panel->view.yaw -= dx * 0.008f;
                     panel->view.pitch =
@@ -1208,12 +1284,46 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
         }
     }
 
-    if (std::fabs(input.scrollY) > 0.0001f && sceneDragPanelId_ < 0) {
+    const bool hasScroll =
+        std::fabs(input.scrollX) > 0.0001f || std::fabs(input.scrollY) > 0.0001f;
+    if (hasScroll && sceneDragPanelId_ < 0) {
         Panel* panel = PanelAt(mouseX_, mouseY_);
         if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
             SceneBodyRect(*panel).contains(mouseX_, mouseY_)) {
-            panel->view.distance = std::clamp(
-                panel->view.distance * std::pow(0.9f, input.scrollY), 0.25f, 200.0f);
+            const double dt = input.time - lastScrollEventTime_;
+            lastScrollEventTime_ = input.time;
+            if (dt < 0.0 || dt > 0.08) {
+                scrollGestureTrackpad_ = false;
+            }
+            if (std::fabs(input.scrollX) > 0.0001f ||
+                (std::fabs(input.scrollY) > 0.0001f && std::fabs(input.scrollY) < 0.99f) ||
+                (dt >= 0.0 && dt < 0.03)) {
+                scrollGestureTrackpad_ = true;
+            }
+            SceneViewState& view = panel->view;
+            view.animating = false;
+            if (scrollGestureTrackpad_) {
+                // Blender trackpad gestures: two-finger drag orbits, Shift
+                // + two-finger drag pans and Ctrl + two-finger drag zooms.
+                if (input.shift) {
+                    const SceneCamera camera =
+                        BuildSceneCamera(view, SceneBodyRect(*panel));
+                    const float panScale =
+                        view.distance / std::max(camera.focal, 1.0f);
+                    const float panPixels = 28.0f;
+                    view.target = view.target -
+                                  camera.right * (input.scrollX * panPixels * panScale) +
+                                  camera.up * (input.scrollY * panPixels * panScale);
+                } else if (input.ctrl) {
+                    ZoomSceneViewDistance(view, input.scrollY);
+                } else {
+                    view.yaw -= input.scrollX * 0.06f;
+                    view.pitch = std::clamp(view.pitch - input.scrollY * 0.06f,
+                                            -kPi * 0.5f, kPi * 0.5f);
+                }
+            } else {
+                ZoomSceneViewDistance(view, input.scrollY);
+            }
         }
     }
 }
@@ -1337,6 +1447,8 @@ void EditorWorkspace::ResetPanelsForPreview() {
     sceneDragMode_ = SceneDragMode::None;
     sceneDragLastX_ = 0.0f;
     sceneDragLastY_ = 0.0f;
+    lastScrollEventTime_ = -1000.0;
+    scrollGestureTrackpad_ = false;
     activeSplitter_ = SplitterHit{};
     hoverSplitterIndex_ = -1;
     cursor_ = CursorType::Arrow;
@@ -4069,6 +4181,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     mouseX_ = input.mouseX;
     mouseY_ = input.mouseY;
     time_ = input.time;
+    AdvanceSceneViewAnimations(input.time);
     PruneMissingScenes();
     ComputeLayout();
     for (auto& panel : panels_) {
@@ -4532,9 +4645,9 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     // Lines fade with depth so the dense far end of the perspective grid melts
     // into the viewport background instead of piling up into a bright horizon.
     auto drawFadedLine = [&](const Vec3& a, const Vec3& b, float thickness, Color color) {
-        constexpr int kSegments = 8;
-        const float fadeStart = panel.view.distance * 2.0f;
-        const float fadeEnd = panel.view.distance * 7.0f;
+        constexpr int kSegments = 16;
+        const float fadeStart = panel.view.distance * 1.5f;
+        const float fadeEnd = panel.view.distance * 6.0f;
         auto depthFade = [&](const Vec3& point) {
             if (!camera.perspective) {
                 return 1.0f;
@@ -4579,7 +4692,7 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     const float fineFade = 1.0f - smoothStep(0.55f, 0.95f, cellFraction);
     const float minorAlpha = 34.0f * fineFade;
     const float majorAlpha = 64.0f;
-    const float extent = std::max(panel.view.distance * 8.0f, cell * 50.0f);
+    const float extent = std::max(panel.view.distance * 6.0f, cell * 40.0f);
     const float minorThickness = std::max(1.0f, S(1.0f));
     const float majorThickness = std::max(1.0f, S(1.35f));
     const float axisThickness = std::max(1.5f, S(1.8f));
@@ -4626,9 +4739,9 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
             {{1.0f, 0.0f, 0.0f}, kSceneAxisXColor, "X", true},
             {{0.0f, 1.0f, 0.0f}, kSceneAxisYColor, "Y", true},
             {{0.0f, 0.0f, 1.0f}, kSceneAxisZColor, "Z", true},
-            {{-1.0f, 0.0f, 0.0f}, kSceneAxisXColor, nullptr, false},
-            {{0.0f, -1.0f, 0.0f}, kSceneAxisYColor, nullptr, false},
-            {{0.0f, 0.0f, -1.0f}, kSceneAxisZColor, nullptr, false},
+            {{-1.0f, 0.0f, 0.0f}, kSceneAxisXColor, "-X", false},
+            {{0.0f, -1.0f, 0.0f}, kSceneAxisYColor, "-Y", false},
+            {{0.0f, 0.0f, -1.0f}, kSceneAxisZColor, "-Z", false},
         };
         auto handlePosition = [&](const Vec3& dir) {
             return Vec2{gizmoCenter.x + Dot(dir, camera.right) * gizmoRadius,
@@ -4642,24 +4755,34 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
         std::sort(order, order + 6, [&](int a, int b) {
             return Dot(axes[a].dir, camera.forward) < Dot(axes[b].dir, camera.forward);
         });
+        Vec3 hoveredDir{};
+        const bool gizmoHovered = SceneGizmoHit(panel, mouseX_, mouseY_, hoveredDir);
         for (int index : order) {
             const GizmoAxis& axis = axes[index];
             const Vec2 pos = handlePosition(axis.dir);
-            const float radius = axis.positive ? S(9.0f) : S(6.0f);
-            if (axis.positive) {
-                drawList.AddCircle(pos, radius, axis.color, 32);
+            const float radius = S(9.0f);
+            const bool hovered =
+                gizmoHovered && Dot(axis.dir, hoveredDir) > 0.5f;
+            auto drawLabel = [&](const char* text) {
                 const int labelPx = Px(11.0f);
-                const std::string label = axis.label;
+                const std::string label = text;
                 const float width = fonts_.Measure(label, kFaceBold, labelPx);
                 const Rect labelRect{pos.x - radius, pos.y - radius, radius * 2.0f,
                                      radius * 2.0f};
                 drawList.AddText(fonts_, pos.x - width * 0.5f,
                                  BaselineInRect(labelRect, kFaceBold, labelPx), label,
                                  kFaceBold, labelPx, Color{255, 255, 255, 255});
+            };
+            if (axis.positive) {
+                drawList.AddCircle(pos, radius, axis.color, 32);
+                drawLabel(axis.label);
             } else {
-                drawList.AddCircle(pos, radius, WithAlpha(axis.color, 90), 24);
+                drawList.AddCircle(pos, radius, WithAlpha(axis.color, hovered ? 170 : 90), 24);
                 drawList.AddRing(pos, radius, radius - std::max(1.0f, S(1.3f)),
-                                 WithAlpha(axis.color, 210), 24);
+                                 WithAlpha(axis.color, hovered ? 255 : 210), 24);
+                if (hovered) {
+                    drawLabel(axis.label);
+                }
             }
         }
     }

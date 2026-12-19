@@ -2799,47 +2799,65 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             const float distanceAfterWheel = viewWs.SceneViewDistance(viewPanel);
             check(distanceAfterWheel < distance0, "mouse wheel zooms the scene view");
 
+            double viewTime = 40.6;
+            auto settleView = [&](double advance) {
+                viewTime += advance;
+                UiInput settle;
+                settle.time = viewTime;
+                settle.mouseX = viewX;
+                settle.mouseY = viewY;
+                (void)viewWs.Update(settle);
+            };
             UiInput topInput;
-            topInput.time = 40.6;
+            topInput.time = viewTime;
             topInput.mouseX = viewX;
             topInput.mouseY = viewY;
             topInput.keys = {GLFW_KEY_KP_7};
             (void)viewWs.Update(topInput);
+            settleView(0.3);
             check(std::fabs(viewWs.SceneViewPitch(viewPanel) - kPi * 0.5f) < 0.001f &&
                       std::fabs(viewWs.SceneViewYaw(viewPanel)) < 0.001f,
                   "Numpad 7 switches the scene view to top");
             UiInput frontInput = topInput;
-            frontInput.time = 40.7;
+            frontInput.time = viewTime + 0.1;
             frontInput.keys = {GLFW_KEY_KP_1};
             (void)viewWs.Update(frontInput);
+            viewTime = frontInput.time;
+            settleView(0.3);
             check(std::fabs(viewWs.SceneViewPitch(viewPanel)) < 0.001f &&
                       std::fabs(viewWs.SceneViewYaw(viewPanel)) < 0.001f,
                   "Numpad 1 switches the scene view to front");
             UiInput rightInput = topInput;
-            rightInput.time = 40.8;
+            rightInput.time = viewTime + 0.1;
             rightInput.keys = {GLFW_KEY_KP_3};
             (void)viewWs.Update(rightInput);
+            viewTime = rightInput.time;
+            settleView(0.3);
             check(std::fabs(viewWs.SceneViewYaw(viewPanel) - kPi * 0.5f) < 0.001f,
                   "Numpad 3 switches the scene view to right");
             const bool perspectiveBefore = viewWs.SceneViewPerspective(viewPanel);
             UiInput perspInput = topInput;
-            perspInput.time = 40.9;
+            perspInput.time = viewTime + 0.1;
             perspInput.keys = {GLFW_KEY_KP_5};
             (void)viewWs.Update(perspInput);
+            viewTime = perspInput.time;
             check(viewWs.SceneViewPerspective(viewPanel) != perspectiveBefore,
                   "Numpad 5 toggles perspective and orthographic views");
             UiInput addInput = topInput;
-            addInput.time = 41.0;
+            addInput.time = viewTime + 0.1;
             addInput.keys = {GLFW_KEY_KP_ADD};
             const float distanceBeforeAdd = viewWs.SceneViewDistance(viewPanel);
             (void)viewWs.Update(addInput);
+            viewTime = addInput.time;
             check(viewWs.SceneViewDistance(viewPanel) < distanceBeforeAdd,
                   "Numpad + zooms the scene view in");
 
             UiInput gizmoTopInput = topInput;
-            gizmoTopInput.time = 41.1;
+            gizmoTopInput.time = viewTime + 0.1;
             gizmoTopInput.keys = {GLFW_KEY_KP_7};
             (void)viewWs.Update(gizmoTopInput);
+            viewTime = gizmoTopInput.time;
+            settleView(0.3);
             const Rect gizmoBody{viewRect.x, viewRect.y + 26.0f, viewRect.w,
                                  std::max(0.0f, viewRect.h - 26.0f)};
             const float gizmoRadius =
@@ -2847,21 +2865,120 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             const float gizmoCenterX = gizmoBody.right() - 12.0f - gizmoRadius;
             const float gizmoCenterY = gizmoBody.y + 12.0f + gizmoRadius;
             UiInput gizmoDown;
-            gizmoDown.time = 41.2;
+            gizmoDown.time = viewTime + 0.1;
             gizmoDown.mouseX = gizmoCenterX + gizmoRadius;
             gizmoDown.mouseY = gizmoCenterY;
             gizmoDown.mouseDown = true;
             gizmoDown.mousePressed = true;
             (void)viewWs.Update(gizmoDown);
             UiInput gizmoUp = gizmoDown;
-            gizmoUp.time = 41.25;
+            gizmoUp.time = gizmoDown.time + 0.05;
             gizmoUp.mouseDown = false;
             gizmoUp.mousePressed = false;
             gizmoUp.mouseReleased = true;
             (void)viewWs.Update(gizmoUp);
+            viewTime = gizmoUp.time;
+            check(viewWs.SceneViewAnimating(viewPanel) &&
+                      viewWs.SceneViewYaw(viewPanel) > 0.001f &&
+                      viewWs.SceneViewYaw(viewPanel) < kPi * 0.5f - 0.001f,
+                  "clicking the X gizmo handle animates the view change");
+            settleView(0.3);
             check(std::fabs(viewWs.SceneViewYaw(viewPanel) - kPi * 0.5f) < 0.001f &&
+                      std::fabs(viewWs.SceneViewPitch(viewPanel)) < 0.001f &&
+                      !viewWs.SceneViewAnimating(viewPanel),
+                  "clicking the X handle of the orientation gizmo ends at the right view");
+
+            UiInput negativeTopInput = topInput;
+            negativeTopInput.time = viewTime + 0.1;
+            negativeTopInput.keys = {GLFW_KEY_KP_7};
+            (void)viewWs.Update(negativeTopInput);
+            viewTime = negativeTopInput.time;
+            settleView(0.3);
+            UiInput negativeDown = gizmoDown;
+            negativeDown.time = viewTime + 0.1;
+            negativeDown.mouseX = gizmoCenterX - gizmoRadius;
+            negativeDown.mouseY = gizmoCenterY;
+            (void)viewWs.Update(negativeDown);
+            UiInput negativeUp = negativeDown;
+            negativeUp.time = negativeDown.time + 0.05;
+            negativeUp.mouseDown = false;
+            negativeUp.mousePressed = false;
+            negativeUp.mouseReleased = true;
+            (void)viewWs.Update(negativeUp);
+            viewTime = negativeUp.time;
+            settleView(0.3);
+            check(std::fabs(viewWs.SceneViewYaw(viewPanel) + kPi * 0.5f) < 0.001f &&
                       std::fabs(viewWs.SceneViewPitch(viewPanel)) < 0.001f,
-                  "clicking the X handle of the orientation gizmo switches to the right view");
+                  "clicking the negative X gizmo handle switches to the left view");
+
+            UiInput frontReset = topInput;
+            frontReset.time = viewTime + 0.1;
+            frontReset.keys = {GLFW_KEY_KP_1};
+            (void)viewWs.Update(frontReset);
+            viewTime = frontReset.time;
+            settleView(0.3);
+            const float trackYaw0 = viewWs.SceneViewYaw(viewPanel);
+            const float trackPitch0 = viewWs.SceneViewPitch(viewPanel);
+            const float trackDistance0 = viewWs.SceneViewDistance(viewPanel);
+            UiInput trackpadOrbit;
+            trackpadOrbit.time = viewTime + 0.1;
+            trackpadOrbit.mouseX = viewX;
+            trackpadOrbit.mouseY = viewY;
+            trackpadOrbit.scrollX = 0.4f;
+            trackpadOrbit.scrollY = -0.3f;
+            (void)viewWs.Update(trackpadOrbit);
+            viewTime = trackpadOrbit.time;
+            check(std::fabs(viewWs.SceneViewYaw(viewPanel) - trackYaw0) > 0.001f &&
+                      std::fabs(viewWs.SceneViewPitch(viewPanel) - trackPitch0) > 0.001f &&
+                      std::fabs(viewWs.SceneViewDistance(viewPanel) - trackDistance0) < 0.0001f,
+                  "two-finger trackpad scroll orbits the scene view");
+            const Vec3 trackTarget0 = viewWs.SceneViewTarget(viewPanel);
+            UiInput trackpadPan = trackpadOrbit;
+            trackpadPan.time = viewTime + 0.1;
+            trackpadPan.shift = true;
+            (void)viewWs.Update(trackpadPan);
+            viewTime = trackpadPan.time;
+            const Vec3 trackTarget1 = viewWs.SceneViewTarget(viewPanel);
+            check(std::fabs(trackTarget1.x - trackTarget0.x) > 0.0001f ||
+                      std::fabs(trackTarget1.y - trackTarget0.y) > 0.0001f,
+                  "Shift + two-finger trackpad scroll pans the scene view");
+            const float trackDistance1 = viewWs.SceneViewDistance(viewPanel);
+            UiInput trackpadZoom = trackpadOrbit;
+            trackpadZoom.time = viewTime + 0.1;
+            trackpadZoom.ctrl = true;
+            trackpadZoom.scrollX = 0.0f;
+            trackpadZoom.scrollY = 0.5f;
+            (void)viewWs.Update(trackpadZoom);
+            viewTime = trackpadZoom.time;
+            check(viewWs.SceneViewDistance(viewPanel) < trackDistance1,
+                  "Ctrl + two-finger trackpad scroll zooms the scene view");
+
+            UiInput wheelStart;
+            wheelStart.time = viewTime + 0.1;
+            wheelStart.mouseX = viewX;
+            wheelStart.mouseY = viewY;
+            wheelStart.scrollY = 1.0f;
+            const float wheelDistance0 = viewWs.SceneViewDistance(viewPanel);
+            (void)viewWs.Update(wheelStart);
+            viewTime = wheelStart.time;
+            const float wheelDistance1 = viewWs.SceneViewDistance(viewPanel);
+            for (int i = 0; i < 40; ++i) {
+                UiInput wheelStep = wheelStart;
+                viewTime += 0.1;
+                wheelStep.time = viewTime;
+                (void)viewWs.Update(wheelStep);
+            }
+            const float wheelDistanceNear = viewWs.SceneViewDistance(viewPanel);
+            UiInput wheelEdge = wheelStart;
+            viewTime += 0.1;
+            wheelEdge.time = viewTime;
+            (void)viewWs.Update(wheelEdge);
+            const float wheelDistanceEdge = viewWs.SceneViewDistance(viewPanel);
+            check(wheelDistanceNear > 0.25f && wheelDistanceEdge > 0.25f &&
+                      wheelDistanceEdge < wheelDistanceNear &&
+                      (wheelDistanceNear - wheelDistanceEdge) <
+                          (wheelDistance0 - wheelDistance1) * 0.5f,
+                  "mouse wheel zoom slows down near the limit instead of stopping abruptly");
 
             DrawList viewDraw;
             viewWs.Draw(viewDraw);

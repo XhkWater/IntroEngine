@@ -299,6 +299,7 @@ UiInput EditorWindow::BuildInput(int framebufferWidth, int framebufferHeight, in
     input.mouseDownMiddle = mouseDownMiddle_;
     input.mousePressedMiddle = mousePressedMiddle_;
     input.mouseReleasedMiddle = mouseReleasedMiddle_;
+    input.scrollX = pendingScrollX_;
     input.scrollY = pendingScroll_;
     input.keys = pendingKeys_;
     input.chars = pendingChars_;
@@ -325,6 +326,7 @@ void EditorWindow::ResetInputEdges() {
     mousePressedMiddle_ = false;
     mouseReleasedMiddle_ = false;
     pendingScroll_ = 0.0f;
+    pendingScrollX_ = 0.0f;
     pendingCtrl_ = false;
     pendingAlt_ = false;
     pendingShift_ = false;
@@ -650,9 +652,9 @@ void EditorWindow::MouseButtonCallback(GLFWwindow* window, int button, int actio
 }
 
 void EditorWindow::ScrollCallback(GLFWwindow* window, double xoffset, double yoffset) {
-    (void)xoffset;
     auto* self = static_cast<EditorWindow*>(glfwGetWindowUserPointer(window));
     if (self) {
+        self->pendingScrollX_ += static_cast<float>(xoffset);
         self->pendingScroll_ += static_cast<float>(yoffset);
     }
 }

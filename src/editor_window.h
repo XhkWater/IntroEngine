@@ -99,6 +99,7 @@ private:
     bool settingsRequested_ = false;
     bool addRequested_ = false;
     float pendingScroll_ = 0.0f;
+    float pendingScrollX_ = 0.0f;
     bool pendingCtrl_ = false;
     bool pendingAlt_ = false;
     bool pendingShift_ = false;

@@ -28,6 +28,7 @@ struct UiInput {
     bool mouseDownMiddle = false;
     bool mousePressedMiddle = false;
     bool mouseReleasedMiddle = false;
+    float scrollX = 0.0f;
     float scrollY = 0.0f;
     bool ctrl = false;
     bool shift = false;

@@ -54,6 +54,15 @@ struct SceneViewState {
     float distance = 14.0f;
     Vec3 target{};
     bool perspective = true;
+    bool animating = false;
+    float animFromYaw = 0.0f;
+    float animFromPitch = 0.0f;
+    float animToYaw = 0.0f;
+    float animToPitch = 0.0f;
+    float animFinalYaw = 0.0f;
+    float animElapsed = 0.0f;
+    float animDuration = 0.22f;
+    double animLastTime = 0.0;
 };
 
 // The dockable panel area below the editor menu bar.
@@ -114,6 +123,7 @@ public:
     float SceneViewDistance(int panelId) const;
     bool SceneViewPerspective(int panelId) const;
     Vec3 SceneViewTarget(int panelId) const;
+    bool SceneViewAnimating(int panelId) const;
     Rect PanelRect(int panelId) const;
     Rect PanelHeaderRect(int panelId) const;
     // Drag/title row of a panel. File explorers no longer draw a separate
@@ -452,6 +462,8 @@ private:
 
     Rect SceneBodyRect(const Panel& panel) const;
     bool SceneGizmoHit(const Panel& panel, float x, float y, Vec3& dir) const;
+    void AnimateSceneViewTo(Panel& panel, float targetYaw, float targetPitch);
+    void AdvanceSceneViewAnimations(double time);
     void HandleSceneViewportInput(const UiInput& input);
     void ApplySceneViewKeys(Panel& panel, const UiInput& input);
 
@@ -488,6 +500,8 @@ private:
     SceneDragMode sceneDragMode_ = SceneDragMode::None;
     float sceneDragLastX_ = 0.0f;
     float sceneDragLastY_ = 0.0f;
+    double lastScrollEventTime_ = -1000.0;
+    bool scrollGestureTrackpad_ = false;
 
     SplitterHit activeSplitter_;
     int hoverSplitterIndex_ = -1;
