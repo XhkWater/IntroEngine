@@ -524,6 +524,32 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         previewShapePanel = workspace.OpenSceneEditor(previewShapePath);
         previewScenePanel = previewShapePanel;
     };
+    // Lighting showcase: the warm point light is the only light in the scene,
+    // so the shaded cube directly reflects its colour, intensity and range.
+    const std::filesystem::path previewLightingPath = workspaceProject / L"lighting.iscene";
+    {
+        SceneDocument lit;
+        const int cube = lit.AddCubeObject(lit.RootCollection());
+        if (SceneObject* object = lit.FindObject(cube)) {
+            object->transform.scale = {2.2f, 2.2f, 2.2f};
+            object->meshRenderer->materialColor = {0.74f, 0.80f, 0.88f};
+            object->meshRenderer->metallic = 0.15f;
+            object->meshRenderer->smoothness = 0.55f;
+        }
+        const int point = lit.AddLightObject(lit.RootCollection(), SceneLightType::Point);
+        if (SceneObject* object = lit.FindObject(point)) {
+            object->transform.position = {2.8f, -2.4f, 3.4f};
+            object->light->color = {1.0f, 0.82f, 0.62f};
+            object->light->intensity = 10.0f;
+            object->light->range = 12.0f;
+            object->light->indirectMultiplier = 0.5f;
+            object->light->shadowType = SceneShadowType::NoShadows;
+        }
+        (void)lit.SaveToFile(previewLightingPath);
+    }
+    auto setupPreviewLightingScene = [&](EditorWorkspace& workspace) {
+        (void)workspace.OpenSceneEditor(previewLightingPath);
+    };
     auto expandPreviewOutliner = [&](EditorPage& page, double baseTime,
                                      const std::vector<std::string>& names) {
         EditorWorkspace& workspace = page.Workspace();
@@ -1187,6 +1213,21 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         (void)page.Update(hover);
     };
     editorScenes.push_back(shapeObjectPreview);
+
+    EditorSceneSpec lightingPreview;
+    lightingPreview.filename = "scene-editor-lighting-dark.png";
+    lightingPreview.dark = true;
+    lightingPreview.mouseX = 900.0f;
+    lightingPreview.mouseY = 300.0f;
+    lightingPreview.panels = {PanelType::SceneEditor};
+    lightingPreview.setup = [&](EditorWorkspace& workspace) {
+        setupPreviewLightingScene(workspace);
+    };
+    lightingPreview.beforeRender = [&](EditorPage& page) {
+        selectPreviewOutlinerRow(page, "点光源", 3.2);
+        collapsePreviewTransformCard(page, 3.4);
+    };
+    editorScenes.push_back(lightingPreview);
 
     EditorSceneSpec shapeMeshPropertiesPreview = shapeObjectPreview;
     shapeMeshPropertiesPreview.filename = "scene-editor-mesh-renderer-dark.png";
@@ -9656,6 +9697,274 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         const int interiorSelectedFill = countFill(selectedDraw, Color{0xFF, 0x99, 0x2E, 96});
         check(w.SceneMeshEditSelectedCount(panel) == 1 && interiorSelectedFill > 0,
               "the visible inside wall can be selected and keeps its orange fill");
+    }
+
+    // -------------------------------------------------------------------
+    // Scene lighting in the software mesh renderer. Every editable Light
+    // component feeds the shaded faces instead of being ignored by a fixed
+    // key light.
+    // -------------------------------------------------------------------
+    if (fontOk) {
+        auto faceColorAt = [](const DrawList& list, const Vec2& point, Color& result) {
+            const std::vector<UiVertex>& vertices = list.Vertices();
+            bool found = false;
+            for (size_t i = 0; i + 2 < vertices.size(); i += 3) {
+                const UiVertex& a = vertices[i];
+                const UiVertex& b = vertices[i + 1];
+                const UiVertex& c = vertices[i + 2];
+                if (a.color != b.color || a.color != c.color || (a.color >> 24) != 255u) {
+                    continue;
+                }
+                auto edge = [](float ax, float ay, float bx, float by, float px, float py) {
+                    return (px - ax) * (by - ay) - (py - ay) * (bx - ax);
+                };
+                const float e0 = edge(a.x, a.y, b.x, b.y, point.x, point.y);
+                const float e1 = edge(b.x, b.y, c.x, c.y, point.x, point.y);
+                const float e2 = edge(c.x, c.y, a.x, a.y, point.x, point.y);
+                const bool negative = e0 < -0.001f || e1 < -0.001f || e2 < -0.001f;
+                const bool positive = e0 > 0.001f || e1 > 0.001f || e2 > 0.001f;
+                if (negative && positive) {
+                    continue;
+                }
+                result = {static_cast<uint8_t>(a.color & 0xFFu),
+                          static_cast<uint8_t>((a.color >> 8) & 0xFFu),
+                          static_cast<uint8_t>((a.color >> 16) & 0xFFu),
+                          static_cast<uint8_t>((a.color >> 24) & 0xFFu)};
+                found = true;
+            }
+            return found;
+        };
+        struct LitFaces {
+            Color top{};
+            Color front{};
+            Color right{};
+            bool valid = false;
+        };
+        auto renderLitCube = [&](const std::string& name,
+                                 const std::function<void(SceneDocument&, int)>& configure) {
+            LitFaces faces;
+            SceneDocument doc;
+            const int cubeId = doc.AddCubeObject(doc.RootCollection());
+            if (SceneObject* cube = doc.FindObject(cubeId)) {
+                cube->meshRenderer->materialColor = {0.80f, 0.80f, 0.80f};
+                cube->meshRenderer->metallic = 0.25f;
+                cube->meshRenderer->smoothness = 0.5f;
+            }
+            if (configure) {
+                configure(doc, cubeId);
+            }
+            const std::filesystem::path scenePath = workRoot / name;
+            if (!doc.SaveToFile(scenePath)) {
+                return faces;
+            }
+            EditorWorkspace lw(fonts, workRoot);
+            lw.SetViewport(1280.0f, 800.0f, 1.0f);
+            lw.SetTheme(MakeTheme(true));
+            const int lp = lw.OpenSceneEditor(scenePath);
+            int cubeRow = -1;
+            for (int i = 0; i < lw.OutlinerRowCount(lp); ++i) {
+                if (!lw.OutlinerRowIsCollection(lp, i) && lw.OutlinerRowName(lp, i) == "正方体") {
+                    cubeRow = i;
+                    break;
+                }
+            }
+            if (cubeRow < 0) {
+                return faces;
+            }
+            const Rect row = lw.OutlinerRowRect(lp, cubeRow);
+            UiInput down;
+            down.time = 1.0;
+            down.mouseX = row.center().x;
+            down.mouseY = row.center().y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)lw.Update(down);
+            UiInput up = down;
+            up.time = 1.05;
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)lw.Update(up);
+            DrawList draw;
+            lw.Draw(draw);
+            Vec2 topPoint{};
+            Vec2 frontPoint{};
+            Vec2 rightPoint{};
+            faces.valid = lw.ActiveObjectId(lp) == cubeId &&
+                          lw.SceneMeshElementScreenPosition(lp, SceneMeshSelectMode::Face, 1,
+                                                            topPoint) &&
+                          lw.SceneMeshElementScreenPosition(lp, SceneMeshSelectMode::Face, 2,
+                                                            frontPoint) &&
+                          lw.SceneMeshElementScreenPosition(lp, SceneMeshSelectMode::Face, 5,
+                                                            rightPoint) &&
+                          faceColorAt(draw, topPoint, faces.top) &&
+                          faceColorAt(draw, frontPoint, faces.front) &&
+                          faceColorAt(draw, rightPoint, faces.right);
+            return faces;
+        };
+        auto luma = [](const Color& color) {
+            return 0.2126f * color.r + 0.7152f * color.g + 0.0722f * color.b;
+        };
+        auto changed = [](const Color& a, const Color& b) {
+            return std::abs(static_cast<int>(a.r) - static_cast<int>(b.r)) >= 3 ||
+                   std::abs(static_cast<int>(a.g) - static_cast<int>(b.g)) >= 3 ||
+                   std::abs(static_cast<int>(a.b) - static_cast<int>(b.b)) >= 3;
+        };
+        const LitFaces unlitCube = renderLitCube("lighting-none.iscene", nullptr);
+        check(unlitCube.valid && luma(unlitCube.top) > luma(unlitCube.right) &&
+                  luma(unlitCube.right) > 40.0f,
+              "a shape-only scene keeps the readable neutral studio fallback shading");
+
+        const auto addPoint = [](SceneDocument& doc, const Vec3& position, const Vec3& color,
+                                 float intensity, float range, float indirect = 1.0f) {
+            const int id = doc.AddLightObject(doc.RootCollection(), SceneLightType::Point);
+            if (SceneObject* lightObject = doc.FindObject(id)) {
+                lightObject->transform.position = position;
+                lightObject->light->color = color;
+                lightObject->light->intensity = intensity;
+                lightObject->light->range = range;
+                lightObject->light->indirectMultiplier = indirect;
+                lightObject->light->shadowType = SceneShadowType::NoShadows;
+            }
+            return id;
+        };
+        const LitFaces pointOff = renderLitCube(
+            "lighting-point-off.iscene", [&](SceneDocument& doc, int) {
+                addPoint(doc, {1.8f, -1.2f, 1.6f}, {1.0f, 0.55f, 0.25f}, 0.0f, 12.0f);
+            });
+        const LitFaces pointWarm = renderLitCube(
+            "lighting-point-warm.iscene", [&](SceneDocument& doc, int) {
+                addPoint(doc, {1.8f, -1.2f, 1.6f}, {1.0f, 0.55f, 0.25f}, 2.5f, 12.0f);
+            });
+        check(pointOff.valid && pointWarm.valid && changed(pointOff.top, unlitCube.top) &&
+                  luma(pointWarm.top) > luma(pointOff.top) + 20.0f &&
+                  luma(pointWarm.right) > luma(pointOff.right) + 20.0f &&
+                  luma(pointWarm.front) > luma(pointOff.front) + 10.0f,
+              "a point light lights the faces aimed at it according to intensity and position");
+        check(pointWarm.right.r > pointWarm.right.b + 20 &&
+                  pointWarm.right.g > pointWarm.right.b + 8 &&
+                  pointWarm.right.r > pointWarm.right.g,
+              "the point light's warm colour tints the shaded right face");
+
+        const LitFaces pointDim = renderLitCube(
+            "lighting-point-dim.iscene", [&](SceneDocument& doc, int) {
+                addPoint(doc, {1.8f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f}, 0.5f, 12.0f);
+            });
+        const LitFaces pointBright = renderLitCube(
+            "lighting-point-bright.iscene", [&](SceneDocument& doc, int) {
+                addPoint(doc, {1.8f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f}, 2.5f, 12.0f);
+            });
+        check(pointDim.valid && pointBright.valid &&
+                  luma(pointBright.right) > luma(pointDim.right) + 15.0f,
+              "raising a point light's intensity brightens its lit faces");
+
+        const LitFaces pointShortRange = renderLitCube(
+            "lighting-point-short-range.iscene", [&](SceneDocument& doc, int) {
+                addPoint(doc, {1.8f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f}, 6.0f, 1.0f);
+            });
+        const LitFaces pointLongRange = renderLitCube(
+            "lighting-point-long-range.iscene", [&](SceneDocument& doc, int) {
+                addPoint(doc, {1.8f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f}, 6.0f, 12.0f);
+            });
+        check(pointShortRange.valid && pointLongRange.valid &&
+                  luma(pointLongRange.right) > luma(pointShortRange.right) + 20.0f,
+              "a point light reaches only surfaces inside its Range");
+
+        const LitFaces pointNoBounce = renderLitCube(
+            "lighting-point-no-bounce.iscene", [&](SceneDocument& doc, int) {
+                addPoint(doc, {1.8f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f}, 1.0f, 12.0f, 0.0f);
+            });
+        const LitFaces pointBounce = renderLitCube(
+            "lighting-point-bounce.iscene", [&](SceneDocument& doc, int) {
+                addPoint(doc, {1.8f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f}, 1.0f, 12.0f, 3.0f);
+            });
+        check(pointNoBounce.valid && pointBounce.valid &&
+                  luma(pointBounce.top) > luma(pointNoBounce.top) + 8.0f,
+              "Indirect Multiplier scales the approximate bounced fill in the viewport");
+
+        const LitFaces directionalOff = renderLitCube(
+            "lighting-directional-off.iscene", [&](SceneDocument& doc, int) {
+                const int id = doc.AddLightObject(doc.RootCollection(), SceneLightType::Directional);
+                if (SceneObject* lightObject = doc.FindObject(id)) {
+                    lightObject->light->color = {1.0f, 0.8f, 0.6f};
+                    lightObject->light->intensity = 0.0f;
+                }
+            });
+        const LitFaces directional = renderLitCube(
+            "lighting-directional.iscene", [&](SceneDocument& doc, int) {
+                const int id = doc.AddLightObject(doc.RootCollection(), SceneLightType::Directional);
+                if (SceneObject* lightObject = doc.FindObject(id)) {
+                    lightObject->light->color = {1.0f, 0.8f, 0.6f};
+                    lightObject->light->intensity = 0.8f;
+                }
+            });
+        check(directionalOff.valid && directional.valid &&
+                  luma(directional.top) > luma(directionalOff.top) + 25.0f &&
+                  luma(directional.top) > luma(directional.right) + 25.0f &&
+                  directional.top.r > directional.top.b + 20,
+              "a directional light lights the top face along its local -Z axis and tints it with its colour");
+
+        auto addSpot = [&](SceneDocument& doc, float outerAngle, float intensity) {
+            const int id = doc.AddLightObject(doc.RootCollection(), SceneLightType::Spot);
+            if (SceneObject* lightObject = doc.FindObject(id)) {
+                lightObject->transform.position = {0.6f, 0.0f, 2.0f};
+                lightObject->light->color = {1.0f, 1.0f, 1.0f};
+                lightObject->light->intensity = intensity;
+                lightObject->light->range = 12.0f;
+                lightObject->light->spotAngle = outerAngle;
+                lightObject->light->innerSpotAngle = std::min(21.80208f, outerAngle);
+                lightObject->light->indirectMultiplier = 0.0f;
+                lightObject->light->shadowType = SceneShadowType::NoShadows;
+            }
+        };
+        const LitFaces spotOff = renderLitCube(
+            "lighting-spot-off.iscene", [&](SceneDocument& doc, int) {
+                addSpot(doc, 20.0f, 0.0f);
+            });
+        const LitFaces spotNarrow = renderLitCube(
+            "lighting-spot-narrow.iscene", [&](SceneDocument& doc, int) {
+                addSpot(doc, 20.0f, 4.0f);
+            });
+        const LitFaces spotWide = renderLitCube(
+            "lighting-spot-wide.iscene", [&](SceneDocument& doc, int) {
+                addSpot(doc, 60.0f, 4.0f);
+            });
+        check(spotOff.valid && spotNarrow.valid && spotWide.valid &&
+                  !changed(spotNarrow.top, spotOff.top) &&
+                  luma(spotWide.top) > luma(spotNarrow.top) + 20.0f,
+              "a spot light is limited by its cone angle and brightens surfaces inside the widened cone");
+
+        auto addArea = [&](SceneDocument& doc, SceneAreaLightShape shape, float intensity) {
+            const int id = doc.AddLightObject(doc.RootCollection(), SceneLightType::Area);
+            if (SceneObject* lightObject = doc.FindObject(id)) {
+                lightObject->transform.position = {1.5f, -0.8f, 1.8f};
+                lightObject->light->color = {1.0f, 0.95f, 0.9f};
+                lightObject->light->intensity = intensity;
+                lightObject->light->mode = SceneLightMode::Baked;
+                lightObject->light->areaShape = shape;
+                lightObject->light->areaWidth = 1.6f;
+                lightObject->light->areaHeight = 0.8f;
+                lightObject->light->areaRadius = 0.9f;
+            }
+        };
+        const LitFaces areaOff = renderLitCube(
+            "lighting-area-off.iscene", [&](SceneDocument& doc, int) {
+                addArea(doc, SceneAreaLightShape::Rectangle, 0.0f);
+            });
+        const LitFaces areaRect = renderLitCube(
+            "lighting-area-rect.iscene", [&](SceneDocument& doc, int) {
+                addArea(doc, SceneAreaLightShape::Rectangle, 2.5f);
+            });
+        const LitFaces areaDisc = renderLitCube(
+            "lighting-area-disc.iscene", [&](SceneDocument& doc, int) {
+                addArea(doc, SceneAreaLightShape::Disc, 2.5f);
+            });
+        check(areaOff.valid && areaRect.valid && areaDisc.valid &&
+                  luma(areaRect.top) > luma(areaOff.top) + 20.0f &&
+                  luma(areaRect.right) > luma(areaOff.right) + 15.0f &&
+                  (areaRect.top.r != areaDisc.top.r || areaRect.top.g != areaDisc.top.g ||
+                   areaRect.top.b != areaDisc.top.b || changed(areaRect.right, areaDisc.right)),
+              "a baked area light still contributes soft direct light shaped by its rectangle or disc emitter");
     }
 
     platform::SetClipboardUtf8(originalClipboard);

@@ -150,11 +150,217 @@ uint8_t MeshChannel(float value) {
     return static_cast<uint8_t>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f));
 }
 
-Color MeshShade(const Vec3& normal, const Vec3& viewDirection, const Vec3& base,
-                const SceneMeshRenderer& renderer) {
-    // A fixed key light travelling from the upper front-left of the default
-    // view keeps the three visible cube sides readable without affecting the
-    // editable scene lights.
+// Scene lights as the software mesh renderer sees them: the editable Light
+// component plus the world-space position and basis of its Transform. Lights
+// are collected once per viewport draw and evaluated for every shaded face.
+struct MeshShadeLight {
+    SceneLight light;
+    Vec3 position{};
+    Vec3 forward{0.0f, 0.0f, -1.0f};
+    Vec3 right{1.0f, 0.0f, 0.0f};
+    Vec3 up{0.0f, 1.0f, 0.0f};
+};
+
+Vec3 MeshUnitOr(const Vec3& value, const Vec3& fallback) {
+    const Vec3 unit = MeshNormalize(value);
+    return MeshDot(unit, unit) > 0.5f ? unit : fallback;
+}
+
+std::vector<MeshShadeLight> CollectMeshShadeLights(const SceneDocument& doc) {
+    std::vector<MeshShadeLight> lights;
+    for (const SceneObject& object : doc.Objects()) {
+        if (!object.light.has_value()) {
+            continue;
+        }
+        const Mat4 world = doc.WorldMatrix(object.id);
+        MeshShadeLight item;
+        item.light = *object.light;
+        item.position = {world.m[0][3], world.m[1][3], world.m[2][3]};
+        item.right = MeshUnitOr({world.m[0][0], world.m[1][0], world.m[2][0]},
+                                {1.0f, 0.0f, 0.0f});
+        item.up = MeshUnitOr({world.m[0][1], world.m[1][1], world.m[2][1]},
+                             {0.0f, 1.0f, 0.0f});
+        // Like Unity lights, emission runs along the Transform's local -Z.
+        item.forward = MeshUnitOr({-world.m[0][2], -world.m[1][2], -world.m[2][2]},
+                                  {0.0f, 0.0f, -1.0f});
+        lights.push_back(item);
+    }
+    return lights;
+}
+
+// Unity-style finite range falloff: inverse-square-like near the light with a
+// smooth window that reaches zero exactly at Range.
+float MeshRangeAttenuation(float distanceSq, float range) {
+    if (!(range > 0.0f) || !(distanceSq >= 0.0f)) {
+        return 0.0f;
+    }
+    const float ratio = distanceSq / (range * range);
+    if (ratio >= 1.0f) {
+        return 0.0f;
+    }
+    const float window = 1.0f - ratio * ratio;
+    return (window * window) / (1.0f + 25.0f * ratio);
+}
+
+struct MeshLightAccum {
+    Vec3 diffuse{};
+    Vec3 specular{};
+};
+
+void MeshAccumulateLight(const SceneLight& light, const Vec3& toLight, float attenuation,
+                         const Vec3& normal, const Vec3& viewDirection, float shininess,
+                         MeshLightAccum& accum) {
+    if (attenuation <= 0.0f || !(light.intensity > 0.0f)) {
+        return;
+    }
+    const float nDotL = MeshDot(normal, toLight);
+    if (nDotL <= 0.0f) {
+        return;
+    }
+    const Vec3 diffuse = MeshScale(light.color, light.intensity * attenuation * nDotL);
+    accum.diffuse = MeshAdd(accum.diffuse, diffuse);
+    const Vec3 halfVector = MeshNormalize(MeshAdd(toLight, viewDirection));
+    const float nDotH = std::max(0.0f, MeshDot(normal, halfVector));
+    if (nDotH > 0.0f) {
+        const float specular = light.intensity * attenuation * std::pow(nDotH, shininess);
+        accum.specular = MeshAdd(accum.specular, MeshScale(light.color, specular));
+    }
+}
+
+void MeshAccumulateShadeLight(const MeshShadeLight& item, const Vec3& worldPosition,
+                              const Vec3& normal, const Vec3& viewDirection, float shininess,
+                              MeshLightAccum& accum) {
+    const SceneLight& light = item.light;
+    if (!(light.intensity > 0.0f)) {
+        return;
+    }
+    switch (light.type) {
+    case SceneLightType::Directional: {
+        // The rays travel along local -Z, so the direction towards the light
+        // is the reverse of the emission axis.
+        const Vec3 toLight = MeshScale(item.forward, -1.0f);
+        MeshAccumulateLight(light, toLight, 1.0f, normal, viewDirection, shininess, accum);
+        break;
+    }
+    case SceneLightType::Point:
+    case SceneLightType::Spot: {
+        const Vec3 offset = MeshSub(item.position, worldPosition);
+        const float distanceSq = MeshDot(offset, offset);
+        float attenuation = MeshRangeAttenuation(distanceSq, light.range);
+        if (attenuation <= 0.0f) {
+            break;
+        }
+        const Vec3 toLight = MeshNormalize(offset);
+        if (MeshDot(toLight, toLight) < 0.5f) {
+            break;
+        }
+        if (light.type == SceneLightType::Spot) {
+            // Angle between the spot's emission axis and the ray from the
+            // light to the surface. Full brightness inside the inner cone,
+            // smoothly fading to zero at the outer cone.
+            const float cosTheta = std::clamp(
+                MeshDot(MeshScale(toLight, -1.0f), item.forward), -1.0f, 1.0f);
+            const float outerHalf =
+                std::clamp(light.spotAngle, 1.0f, 179.0f) * 0.5f * kPi / 180.0f;
+            const float innerHalf =
+                std::clamp(light.innerSpotAngle, 0.0f, light.spotAngle) * 0.5f * kPi / 180.0f;
+            const float cosOuter = std::cos(outerHalf);
+            const float cosInner = std::cos(innerHalf);
+            float cone = 0.0f;
+            if (cosInner > cosOuter + 1.0e-6f) {
+                const float t = std::clamp((cosTheta - cosOuter) / (cosInner - cosOuter),
+                                           0.0f, 1.0f);
+                cone = t * t * (3.0f - 2.0f * t);
+            } else {
+                cone = cosTheta >= cosOuter ? 1.0f : 0.0f;
+            }
+            attenuation *= cone;
+        }
+        MeshAccumulateLight(light, toLight, attenuation, normal, viewDirection, shininess, accum);
+        break;
+    }
+    case SceneLightType::Area: {
+        // Approximate the finite emitter with quadrature points on its
+        // rectangle or disc. The surface only receives light from the local
+        // -Z side of the area light, just like the drawn emitter outline.
+        struct AreaSample {
+            Vec3 offset{};
+            float weight = 0.0f;
+        };
+        std::array<AreaSample, 9> samples{};
+        int sampleCount = 0;
+        float totalWeight = 0.0f;
+        const float halfWidth = std::max(0.0f, light.areaWidth) * 0.5f;
+        const float halfHeight = std::max(0.0f, light.areaHeight) * 0.5f;
+        if (light.areaShape == SceneAreaLightShape::Rectangle) {
+            static constexpr float kNodes[3] = {-0.7745966692f, 0.0f, 0.7745966692f};
+            static constexpr float kWeights[3] = {0.5555555556f, 0.8888888889f,
+                                                   0.5555555556f};
+            for (int iy = 0; iy < 3; ++iy) {
+                for (int ix = 0; ix < 3; ++ix) {
+                    const Vec3 offset = MeshAdd(MeshScale(item.right, halfWidth * kNodes[ix]),
+                                                MeshScale(item.up, halfHeight * kNodes[iy]));
+                    const float weight = kWeights[ix] * kWeights[iy];
+                    samples[sampleCount++] = {offset, weight};
+                    totalWeight += weight;
+                }
+            }
+        } else {
+            const float radius = std::max(0.0f, light.areaRadius);
+            samples[sampleCount++] = {{}, 0.225f};
+            constexpr float kRadii[2] = {0.4597008434f, 0.8185567014f};
+            constexpr float kWeights[2] = {0.1259391805f, 0.1323941528f};
+            for (int ring = 0; ring < 2; ++ring) {
+                for (int i = 0; i < 3; ++i) {
+                    const float angle = 2.0f * kPi * static_cast<float>(i) / 3.0f;
+                    const Vec3 offset =
+                        MeshAdd(MeshScale(item.right, radius * kRadii[ring] * std::cos(angle)),
+                                MeshScale(item.up, radius * kRadii[ring] * std::sin(angle)));
+                    samples[sampleCount++] = {offset, kWeights[ring]};
+                }
+            }
+            for (int i = 0; i < sampleCount; ++i) {
+                totalWeight += samples[static_cast<size_t>(i)].weight;
+            }
+        }
+        if (!(totalWeight > 0.0f)) {
+            break;
+        }
+        for (int i = 0; i < sampleCount; ++i) {
+            const AreaSample& sample = samples[static_cast<size_t>(i)];
+            const Vec3 samplePosition =
+                MeshAdd(item.position,
+                        MeshAdd(MeshScale(item.right, sample.offset.x),
+                                MeshScale(item.up, sample.offset.y)));
+            const Vec3 offset = MeshSub(samplePosition, worldPosition);
+            const float distanceSq = MeshDot(offset, offset);
+            // Area lights have no Range field in the Light Inspector: their
+            // falloff comes from the emitting surface, not a hidden cutoff.
+            const float attenuation =
+                (1.0f / (1.0f + distanceSq)) * sample.weight / totalWeight;
+            if (attenuation <= 0.0f) {
+                continue;
+            }
+            const Vec3 toLight = MeshNormalize(offset);
+            if (MeshDot(toLight, toLight) < 0.5f) {
+                continue;
+            }
+            // One-sided emitter: the surface must be in front of the area.
+            if (MeshDot(item.forward, MeshScale(toLight, -1.0f)) <= 0.0f) {
+                continue;
+            }
+            MeshAccumulateLight(light, toLight, attenuation, normal, viewDirection, shininess,
+                                accum);
+        }
+        break;
+    }
+    }
+}
+
+Color MeshShadeFallback(const Vec3& normal, const Vec3& viewDirection, const Vec3& base,
+                        const SceneMeshRenderer& renderer) {
+    // Without any scene lights the viewport keeps its neutral studio key light
+    // so existing shape-only scenes stay readable.
     const Vec3 lightDirection = MeshNormalize({-0.35f, -0.55f, 0.78f});
     const float diffuse = std::max(0.0f, MeshDot(normal, lightDirection));
     const float metallic = std::clamp(renderer.metallic, 0.0f, 1.0f);
@@ -175,6 +381,48 @@ Color MeshShade(const Vec3& normal, const Vec3& viewDirection, const Vec3& base,
                         specular * (base.y * metallic + (1.0f - metallic)));
     out.b = MeshChannel(base.z * (ambient + diffuseAmount + rim) +
                         specular * (base.z * metallic + (1.0f - metallic)));
+    out.a = 255;
+    return out;
+}
+
+Color MeshShade(const Vec3& worldPosition, const Vec3& normal, const Vec3& viewDirection,
+                const Vec3& base, const SceneMeshRenderer& renderer,
+                const std::vector<MeshShadeLight>& lights) {
+    if (lights.empty()) {
+        return MeshShadeFallback(normal, viewDirection, base, renderer);
+    }
+    const float metallic = std::clamp(renderer.metallic, 0.0f, 1.0f);
+    const float smoothness = std::clamp(renderer.smoothness, 0.0f, 1.0f);
+    const float shininess = 4.0f + smoothness * smoothness * 150.0f;
+    MeshLightAccum accum;
+    Vec3 indirectFill{};
+    for (const MeshShadeLight& item : lights) {
+        const SceneLight& light = item.light;
+        MeshAccumulateShadeLight(item, worldPosition, normal, viewDirection, shininess, accum);
+        if (light.indirectMultiplier > 0.0f) {
+            // No baked lightmaps in the viewport: approximate the light's
+            // bounced contribution with a soft omnidirectional fill.
+            indirectFill = MeshAdd(
+                indirectFill,
+                MeshScale(light.color, light.intensity * light.indirectMultiplier * 0.025f));
+        }
+    }
+    const float ambient = 0.12f + 0.035f * std::max(0.0f, normal.z);
+    const float diffuseScale = 0.66f * (1.0f - 0.24f * metallic);
+    const float specularScale =
+        (0.10f + 0.62f * smoothness) * (0.40f + 0.60f * metallic);
+    const float rim = std::pow(1.0f - std::max(0.0f, MeshDot(normal, viewDirection)), 3.0f) *
+                      (0.045f + 0.075f * smoothness);
+    Color out;
+    auto channel = [&](float baseChannel, float diffuseLight, float specularLight,
+                       float fillLight) {
+        return baseChannel *
+                   (ambient + rim + fillLight + diffuseLight * diffuseScale) +
+               specularLight * specularScale * (baseChannel * metallic + (1.0f - metallic));
+    };
+    out.r = MeshChannel(channel(base.x, accum.diffuse.x, accum.specular.x, indirectFill.x));
+    out.g = MeshChannel(channel(base.y, accum.diffuse.y, accum.specular.y, indirectFill.y));
+    out.b = MeshChannel(channel(base.z, accum.diffuse.z, accum.specular.z, indirectFill.z));
     out.a = 255;
     return out;
 }
@@ -1837,6 +2085,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     std::vector<float> solidDepth(solidCells, std::numeric_limits<float>::infinity());
     std::vector<Color> solidColors(solidCells, Color{0, 0, 0, 0});
     std::vector<OutlineDraw> outlines;
+    const std::vector<MeshShadeLight> shadeLights = CollectMeshShadeLights(doc);
     for (const SceneObject& object : doc.Objects()) {
         if (!object.mesh.has_value() || object.mesh->polygons.empty()) {
             continue;
@@ -1911,7 +2160,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             // front-to-back ordering still lets nearer faces cover it.
             const bool frontFacing = MeshDot(outwardNormal, view) > 0.0001f;
             const Vec3 shadingNormal = frontFacing ? outwardNormal : MeshScale(outwardNormal, -1.0f);
-            Color faceColor = MeshShade(shadingNormal, view, base, renderer);
+            Color faceColor = MeshShade(centroid, shadingNormal, view, base, renderer, shadeLights);
             if (!editing && selected) {
                 faceColor = Mix(faceColor, Color{0x6F, 0xAE, 0xFF, 255}, 0.055f);
             }
