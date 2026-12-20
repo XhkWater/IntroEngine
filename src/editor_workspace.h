@@ -192,6 +192,11 @@ public:
     float SceneViewRatio(int panelId) const;
     Vec3 SceneViewTarget(int panelId) const;
     bool SceneViewAnimating(int panelId) const;
+    // 3D viewport object picking / marquee selection introspection.
+    bool SceneMarqueeActive() const;
+    Rect SceneMarqueeRect() const;
+    int HoverSceneObjectId() const { return hoverSceneObjectId_; }
+    Rect SceneObjectViewportRect(int panelId, int objectId) const;
     Rect PanelRect(int panelId) const;
     Rect PanelHeaderRect(int panelId) const;
     // Drag/title row of a panel. File explorers no longer draw a separate
@@ -576,6 +581,20 @@ private:
         std::string numericText;
     };
 
+    // Left-button press / drag in the 3D view. A press that never crosses the
+    // drag threshold is a click pick; a longer drag becomes a marquee box.
+    struct SceneMarqueeState {
+        bool pressed = false;
+        bool dragging = false;
+        int panelId = -1;
+        float startX = 0.0f;
+        float startY = 0.0f;
+        float currentX = 0.0f;
+        float currentY = 0.0f;
+        bool shift = false;
+        bool ctrl = false;
+    };
+
     struct Panel {
         int id = 0;
         PanelType type = PanelType::FileExplorer;
@@ -858,6 +877,19 @@ private:
     void AdvanceSceneViewAnimations(double time);
     void HandleSceneViewportInput(const UiInput& input);
     void ApplySceneViewKeys(Panel& panel, const UiInput& input);
+    // Click picking and marquee box selection in the 3D viewport.
+    bool SceneObjectScreenPosition(const Panel& panel, int objectId, Vec2& out,
+                                   float& depth) const;
+    float SceneObjectIconSize(const Panel& panel, const SceneObject& object) const;
+    int PickSceneObject(const Panel& panel, float x, float y) const;
+    void UpdateSceneViewportHover();
+    void BeginSceneViewportSelection(Panel& panel, const UiInput& input);
+    void UpdateSceneViewportSelection(const UiInput& input);
+    void FinishSceneViewportSelection(const UiInput& input);
+    void ApplySceneViewportClick(Panel& panel, float x, float y, bool shift, bool ctrl);
+    void ApplySceneViewportMarquee(Panel& panel, const Rect& box, bool shift, bool ctrl);
+    void FinalizeSceneViewportSelection(Panel& panel, const std::set<int>& selection,
+                                        int activeObject);
     // Blender-style G / R / S modal transform in the 3D viewport.
     bool TryStartSceneTransformModal(const UiInput& input);
     void UpdateSceneTransformModal(const UiInput& input);
@@ -1055,6 +1087,8 @@ private:
     PropertyEditState propertyEdit_;
     PropertyPopupState propertyPopup_;
     SceneTransformModalState transformModal_;
+    SceneMarqueeState sceneMarquee_;
+    int hoverSceneObjectId_ = -1;
     int outlinerDragPanelId_ = -1;
     std::vector<int> outlinerDragIds_;
     int outlinerDropTargetId_ = -1;

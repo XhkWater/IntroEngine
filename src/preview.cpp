@@ -881,6 +881,63 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     };
     editorScenes.push_back(sceneHistoryMenu);
 
+    EditorSceneSpec sceneSelectionMarquee;
+    sceneSelectionMarquee.filename = "scene-editor-selection-marquee-dark.png";
+    sceneSelectionMarquee.dark = true;
+    sceneSelectionMarquee.mouseX = 520.0f;
+    sceneSelectionMarquee.mouseY = 330.0f;
+    sceneSelectionMarquee.panels = {PanelType::SceneEditor};
+    sceneSelectionMarquee.setup = setupPreviewScene;
+    sceneSelectionMarquee.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        expandPreviewOutliner(page, 2.0, {"环境", "角色组", "灯光"});
+        auto findId = [&](const std::string& name) {
+            for (int i = 0; i < workspace.OutlinerRowCount(previewScenePanel); ++i) {
+                if (!workspace.OutlinerRowIsCollection(previewScenePanel, i) &&
+                    workspace.OutlinerRowName(previewScenePanel, i) == name) {
+                    return workspace.OutlinerRowId(previewScenePanel, i);
+                }
+            }
+            return -1;
+        };
+        const int heroId = findId("主角");
+        const int fillId = findId("补光");
+        const Rect heroMarker = workspace.SceneObjectViewportRect(previewScenePanel, heroId);
+        const Rect fillMarker = workspace.SceneObjectViewportRect(previewScenePanel, fillId);
+        if (heroMarker.w > 1.0f && fillMarker.w > 1.0f) {
+            ClickEditorPage(page, heroMarker.center().x, heroMarker.center().y, 3.2);
+            UiInput down;
+            down.time = 3.35;
+            down.mouseX = fillMarker.center().x;
+            down.mouseY = fillMarker.center().y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            down.shift = true;
+            (void)page.Update(down);
+            UiInput up = down;
+            up.time = 3.40;
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)page.Update(up);
+        }
+        // Leave a marquee mid-drag over the centre of the scene for the
+        // preview frame; the two objects selected above stay highlighted.
+        UiInput drag;
+        drag.time = 3.55;
+        drag.mouseX = 330.0f;
+        drag.mouseY = 300.0f;
+        drag.mouseDown = true;
+        drag.mousePressed = true;
+        (void)page.Update(drag);
+        drag.time = 3.65;
+        drag.mousePressed = false;
+        drag.mouseX = 660.0f;
+        drag.mouseY = 480.0f;
+        (void)page.Update(drag);
+    };
+    editorScenes.push_back(sceneSelectionMarquee);
+
     EditorSceneSpec sceneOutlinerMenu;
     sceneOutlinerMenu.filename = "scene-editor-outliner-menu-dark.png";
     sceneOutlinerMenu.dark = true;
@@ -7825,6 +7882,281 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         check(!historyPage.MenuOpen() && hw.SceneHistoryIndex(mp) == 2 &&
                   hw.SceneObjectCount(mp) == 2 && hw.SceneDirty(mp),
               "clicking the newest 重做历史 row jumps forward and redoes both edits");
+    }
+
+    if (fontOk) {
+        // -------------------------------------------------------------------
+        // 3D viewport click picking and marquee box selection: empties and
+        // lights are picked by their projected markers, modifiers extend the
+        // selection, and the outliner / properties panel stay in sync.
+        // -------------------------------------------------------------------
+        const std::filesystem::path selectionProject = workRoot / L"selection-project";
+        std::filesystem::create_directories(selectionProject, ec);
+        const std::filesystem::path selectionScene = selectionProject / L"selection.iscene";
+        int selA = -1;
+        int selB = -1;
+        int selLight = -1;
+        {
+            SceneDocument scene;
+            std::string renameError;
+            const int collection = scene.AddCollection(scene.RootCollection());
+            (void)scene.RenameCollection(collection, "物体", renameError);
+            selA = scene.AddEmptyObject(collection);
+            (void)scene.RenameObject(selA, "甲", renameError);
+            selB = scene.AddEmptyObject(collection);
+            (void)scene.RenameObject(selB, "乙", renameError);
+            selLight = scene.AddLightObject(collection, SceneLightType::Point);
+            (void)scene.RenameObject(selLight, "丙灯", renameError);
+            scene.FindObject(selA)->transform.position = {-2.0f, 0.0f, 0.0f};
+            scene.FindObject(selB)->transform.position = {0.0f, 2.0f, 1.5f};
+            scene.FindObject(selLight)->transform.position = {2.0f, 0.0f, 0.0f};
+            (void)scene.SaveToFile(selectionScene);
+        }
+        EditorWorkspace sws(fonts, selectionProject);
+        sws.SetViewport(1280.0f, 800.0f, 1.0f);
+        sws.SetTheme(MakeTheme(true));
+        const int sp = sws.OpenSceneEditor(selectionScene);
+        double st = 400.0;
+        auto sSend = [&](const UiInput& source) {
+            UiInput in = source;
+            st += 0.05;
+            in.time = st;
+            return sws.Update(in);
+        };
+        auto sMove = [&](float x, float y) {
+            UiInput in;
+            in.mouseX = x;
+            in.mouseY = y;
+            return sSend(in);
+        };
+        auto sClick = [&](float x, float y, bool shift = false, bool ctrl = false) {
+            UiInput down;
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            down.shift = shift;
+            down.ctrl = ctrl;
+            (void)sSend(down);
+            UiInput up = down;
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            return sSend(up);
+        };
+        auto sBeginDrag = [&](float x, float y, bool shift = false, bool ctrl = false) {
+            UiInput down;
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            down.shift = shift;
+            down.ctrl = ctrl;
+            (void)sSend(down);
+        };
+        auto sDragTo = [&](float x, float y) {
+            UiInput move;
+            move.mouseX = x;
+            move.mouseY = y;
+            move.mouseDown = true;
+            (void)sSend(move);
+        };
+        auto sRelease = [&](float x, float y) {
+            UiInput up;
+            up.mouseX = x;
+            up.mouseY = y;
+            up.mouseDown = false;
+            up.mouseReleased = true;
+            return sSend(up);
+        };
+        auto sRow = [&](const std::string& name) {
+            for (int i = 0; i < sws.OutlinerRowCount(sp); ++i) {
+                if (sws.OutlinerRowName(sp, i) == name) {
+                    return i;
+                }
+            }
+            return -1;
+        };
+        auto sRowSelected = [&](const std::string& name) {
+            const int row = sRow(name);
+            return row >= 0 && sws.OutlinerRowSelected(sp, row);
+        };
+        auto sNear = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+
+        (void)sMove(640.0f, 420.0f);
+        const Rect sPanel = sws.PanelRect(sp);
+        const Rect sTitle = sws.PanelTitleRect(sp);
+        const float sBodyX = sPanel.x;
+        const float sBodyY = sTitle.bottom();
+        const float sBodyW = sPanel.w * sws.SceneViewRatio(sp);
+        const float sBodyH = sPanel.bottom() - sBodyY;
+        const Rect rA = sws.SceneObjectViewportRect(sp, selA);
+        const Rect rB = sws.SceneObjectViewportRect(sp, selB);
+        const Rect rC = sws.SceneObjectViewportRect(sp, selLight);
+        const Vec2 cA = rA.center();
+        const Vec2 cB = rB.center();
+        const Vec2 cC = rC.center();
+        auto apart = [](const Vec2& a, const Vec2& b) {
+            const float dx = a.x - b.x;
+            const float dy = a.y - b.y;
+            return dx * dx + dy * dy > 60.0f * 60.0f;
+        };
+        check(rA.w > 1.0f && rB.w > 1.0f && rC.w > 1.0f && apart(cA, cB) &&
+                  apart(cA, cC) && apart(cB, cC),
+              "the viewport projects a pickable on-screen marker for every empty and light object");
+        check(sws.OutlinerSelectedCount(sp) == 0 && sws.ActiveObjectId(sp) < 0 &&
+                  sws.SceneHistoryCount(sp) == 1,
+              "the selection test scene starts with nothing selected and no history noise");
+
+        (void)sMove(cA.x, cA.y);
+        check(sws.HoverSceneObjectId() == selA && sws.SceneMarqueeActive() == false,
+              "hovering an empty's viewport marker highlights it as the pick target");
+        {
+            const float blankX = sBodyX + 48.0f;
+            const float blankY = sBodyY + sBodyH * 0.82f;
+            const CursorType blankCursor = sMove(blankX, blankY);
+            check(sws.HoverSceneObjectId() < 0 && blankCursor == CursorType::Arrow,
+                  "empty viewport background has no hovered object");
+        }
+        (void)sMove(cA.x, cA.y);
+        check(sClick(cA.x, cA.y) == CursorType::Hand, "hovering a pickable marker switches to the hand cursor");
+        check(sws.OutlinerSelectedCount(sp) == 1 && sws.ActiveObjectId(sp) == selA &&
+                  sws.OutlinerRowActive(sp, sRow("甲")) && sRowSelected("甲") &&
+                  !sws.SceneDirty(sp) && sws.SceneHistoryCount(sp) == 1 &&
+                  sws.ScenePropertyFieldRect(sp, ScenePropertyField::Name).w > 1.0f,
+              "clicking an empty in the 3D view selects only it, makes it active and shows its properties");
+
+        (void)sClick(cB.x, cB.y, false, true);
+        check(sws.OutlinerSelectedCount(sp) == 2 && sws.ActiveObjectId(sp) == selB &&
+                  sRowSelected("甲") && sRowSelected("乙"),
+              "Ctrl+click adds the picked object to the selection and makes it active");
+        (void)sClick(cA.x, cA.y, false, true);
+        check(sws.OutlinerSelectedCount(sp) == 1 && sws.ActiveObjectId(sp) == selB &&
+                  !sRowSelected("甲") && sRowSelected("乙"),
+              "Ctrl+click on an already selected object toggles it off while keeping the active object");
+        (void)sClick(cB.x, cB.y, false, true);
+        check(sws.OutlinerSelectedCount(sp) == 0 && sws.ActiveObjectId(sp) < 0,
+              "Ctrl+click on the last selected object clears the selection");
+
+        (void)sClick(cA.x, cA.y);
+        (void)sClick(cC.x, cC.y, true, false);
+        check(sws.OutlinerSelectedCount(sp) == 2 && sws.ActiveObjectId(sp) == selLight &&
+                  sRowSelected("甲") && sRowSelected("丙灯") && !sRowSelected("乙"),
+              "Shift+click adds a light to the existing selection without dropping it");
+        (void)sClick(cC.x, cC.y);
+        check(sws.OutlinerSelectedCount(sp) == 1 && sws.ActiveObjectId(sp) == selLight &&
+                  sws.SceneObjectHasLight(sp, selLight) &&
+                  sws.ScenePropertyFieldRect(sp, ScenePropertyField::LightType).w > 1.0f,
+              "plain-clicking the light icon replaces the selection and shows the Light component");
+        check(sClick(sBodyX + 48.0f, sBodyY + sBodyH * 0.82f) == CursorType::Arrow &&
+                  sws.OutlinerSelectedCount(sp) == 0 && sws.ActiveObjectId(sp) < 0 &&
+                  !sws.SceneDirty(sp) && sws.SceneHistoryCount(sp) == 1,
+              "clicking empty viewport background clears the selection without touching the scene or history");
+
+        // A tiny press-move-release below the drag threshold is still a click.
+        (void)sClick(cB.x, cB.y);
+        sBeginDrag(cA.x, cA.y);
+        check(!sws.SceneMarqueeActive() && sws.OutlinerSelectedCount(sp) == 1,
+              "pressing the left button does not change the selection before release");
+        sDragTo(cA.x + 2.0f, cA.y + 1.0f);
+        check(!sws.SceneMarqueeActive(), "movement below the drag threshold does not start a marquee");
+        (void)sRelease(cA.x + 2.0f, cA.y + 1.0f);
+        check(!sws.SceneMarqueeActive() && sws.OutlinerSelectedCount(sp) == 1 &&
+                  sws.ActiveObjectId(sp) == selA,
+              "a sub-threshold press-move-release behaves as a normal click pick");
+
+        // Plain marquee around 甲 and 丙灯 (the top 乙 marker stays outside).
+        (void)sClick(cB.x, cB.y);
+        const float boxLeft = std::min(cA.x, cC.x) - 14.0f;
+        const float boxRight = std::max(cA.x, cC.x) + 14.0f;
+        const float boxTop = std::min(cA.y, cC.y) - 14.0f;
+        const float boxBottom = std::max(cA.y, cC.y) + 14.0f;
+        sBeginDrag(boxLeft, boxTop);
+        sDragTo((boxLeft + boxRight) * 0.5f, (boxTop + boxBottom) * 0.5f);
+        const Rect liveBox = sws.SceneMarqueeRect();
+        check(sws.SceneMarqueeActive() && liveBox.w > 1.0f && liveBox.h > 1.0f &&
+                  sNear(liveBox.x, boxLeft) && sNear(liveBox.y, boxTop) &&
+                  sws.HoverSceneObjectId() < 0 && sws.OutlinerSelectedCount(sp) == 1 &&
+                  sws.ActiveObjectId(sp) == selB,
+              "dragging in the viewport shows a marquee box and leaves the selection untouched until release");
+        {
+            DrawList marqueeDraw;
+            sws.Draw(marqueeDraw);
+            bool hasMarqueeFill = false;
+            bool hasMarqueeBorder = false;
+            for (const UiVertex& vertex : marqueeDraw.Vertices()) {
+                hasMarqueeFill = hasMarqueeFill ||
+                                 vertex.color == PackColor(Color{0x4C, 0x9A, 0xFF, 42});
+                hasMarqueeBorder = hasMarqueeBorder ||
+                                   vertex.color == PackColor(Color{0x6A, 0xB0, 0xFF, 235});
+            }
+            check(hasMarqueeFill && hasMarqueeBorder,
+                  "the marquee draws a translucent blue fill with a bright outline");
+        }
+        sDragTo(boxRight, boxBottom);
+        (void)sRelease(boxRight, boxBottom);
+        check(!sws.SceneMarqueeActive() && sws.OutlinerSelectedCount(sp) == 2 &&
+                  sws.ActiveObjectId(sp) == selLight && sRowSelected("甲") &&
+                  !sRowSelected("乙") && sRowSelected("丙灯") && !sws.SceneDirty(sp),
+              "releasing a plain marquee selects exactly the objects whose projected markers lie inside it");
+
+        // Ctrl+drag toggles the markers inside its box.
+        const float cLeft = cC.x - 13.0f;
+        const float cRight = cC.x + 13.0f;
+        const float cTop = cC.y - 13.0f;
+        const float cBottom = cC.y + 13.0f;
+        sBeginDrag(cRight, cBottom, false, true);
+        sDragTo(cLeft, cTop);
+        (void)sRelease(cLeft, cTop);
+        check(sws.OutlinerSelectedCount(sp) == 1 && sws.ActiveObjectId(sp) == selA &&
+                  sRowSelected("甲") && !sRowSelected("丙灯"),
+              "Ctrl+dragging a marquee toggles its enclosed objects out of the selection");
+        sBeginDrag(cLeft, cTop, false, true);
+        sDragTo(cRight, cBottom);
+        (void)sRelease(cRight, cBottom);
+        check(sws.OutlinerSelectedCount(sp) == 2 && sRowSelected("甲") && sRowSelected("丙灯"),
+              "Ctrl+dragging the same marquee again toggles the enclosed light back in");
+
+        // Shift+drag adds enclosed objects to an existing selection; dragging
+        // from bottom-right to top-left normalises the box just the same.
+        (void)sClick(cA.x, cA.y);
+        const float bLeft = cB.x - 13.0f;
+        const float bRight = cB.x + 13.0f;
+        const float bTop = cB.y - 13.0f;
+        const float bBottom = cB.y + 13.0f;
+        sBeginDrag(bRight, bBottom, true, false);
+        sDragTo(bLeft, bTop);
+        (void)sRelease(bLeft, bTop);
+        check(sws.OutlinerSelectedCount(sp) == 2 && sws.ActiveObjectId(sp) == selB &&
+                  sRowSelected("甲") && sRowSelected("乙") && !sRowSelected("丙灯"),
+              "Shift+dragging a reverse-direction marquee adds its objects to the existing selection");
+        sBeginDrag(bRight, bBottom);
+        sDragTo(bLeft, bTop);
+        (void)sRelease(bLeft, bTop);
+        check(sws.OutlinerSelectedCount(sp) == 1 && sws.ActiveObjectId(sp) == selB &&
+                  sRowSelected("乙") && !sRowSelected("甲"),
+              "a plain bottom-right to top-left marquee replaces the selection with only its enclosed object");
+
+        // Esc cancels an in-progress marquee and restores nothing but the
+        // selection that was already there.
+        sBeginDrag(boxLeft, boxTop);
+        sDragTo(boxRight, boxBottom);
+        check(sws.SceneMarqueeActive(), "an in-progress marquee is active before Escape");
+        {
+            UiInput escape;
+            escape.mouseX = boxRight;
+            escape.mouseY = boxBottom;
+            escape.mouseDown = true;
+            escape.keys = {GLFW_KEY_ESCAPE};
+            (void)sSend(escape);
+        }
+        check(!sws.SceneMarqueeActive() && sws.OutlinerSelectedCount(sp) == 1 &&
+                  sws.ActiveObjectId(sp) == selB && sRowSelected("乙"),
+              "Escape cancels the marquee without changing the current selection");
+        (void)sRelease(boxRight, boxBottom);
+        check(!sws.SceneMarqueeActive() && sws.OutlinerSelectedCount(sp) == 1 &&
+                  sws.ActiveObjectId(sp) == selB,
+              "releasing the mouse after an Esc-cancelled marquee does not select anything");
     }
 
     platform::SetClipboardUtf8(originalClipboard);

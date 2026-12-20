@@ -133,6 +133,10 @@ void EditorWorkspace::ResetSceneState(Panel& panel) {
     propertyEdit_ = PropertyEditState{};
     propertyPopup_ = PropertyPopupState{};
     transformModal_ = SceneTransformModalState{};
+    if (sceneMarquee_.panelId == panel.id) {
+        sceneMarquee_ = SceneMarqueeState{};
+    }
+    hoverSceneObjectId_ = -1;
 }
 
 void EditorWorkspace::LoadSceneDocument(Panel& panel) {

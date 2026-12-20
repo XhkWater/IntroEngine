@@ -1010,6 +1010,10 @@ void EditorWorkspace::BindScene(Panel& panel, const std::filesystem::path& scene
         outlinerDropTargetId_ = -1;
         outlinerDropValid_ = false;
     }
+    if (sceneMarquee_.panelId == panel.id) {
+        sceneMarquee_ = SceneMarqueeState{};
+    }
+    hoverSceneObjectId_ = -1;
     LoadSceneDocument(panel);
     RenumberTitles();
 }
@@ -1326,6 +1330,402 @@ bool EditorWorkspace::SceneGizmoHit(const Panel& panel, float x, float y, Vec3& 
         }
     }
     return found;
+}
+
+// ---------------------------------------------------------------------------
+// 3D viewport object picking and marquee selection.
+// ---------------------------------------------------------------------------
+
+bool EditorWorkspace::SceneMarqueeActive() const {
+    return sceneMarquee_.pressed && sceneMarquee_.dragging;
+}
+
+Rect EditorWorkspace::SceneMarqueeRect() const {
+    if (!sceneMarquee_.pressed || !sceneMarquee_.dragging) {
+        return {};
+    }
+    const Panel* panel = FindPanel(sceneMarquee_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return {};
+    }
+    const Rect body = SceneBodyRect(*panel);
+    const float left = std::clamp(std::min(sceneMarquee_.startX, sceneMarquee_.currentX),
+                                  body.x, body.right());
+    const float right = std::clamp(std::max(sceneMarquee_.startX, sceneMarquee_.currentX),
+                                   body.x, body.right());
+    const float top = std::clamp(std::min(sceneMarquee_.startY, sceneMarquee_.currentY),
+                                 body.y, body.bottom());
+    const float bottom = std::clamp(std::max(sceneMarquee_.startY, sceneMarquee_.currentY),
+                                    body.y, body.bottom());
+    return {left, top, std::max(0.0f, right - left), std::max(0.0f, bottom - top)};
+}
+
+bool EditorWorkspace::SceneObjectScreenPosition(const Panel& panel, int objectId, Vec2& out,
+                                                float& depth) const {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
+        return false;
+    }
+    const SceneDocument& doc = panel.scene.doc;
+    if (!doc.IsObject(objectId)) {
+        return false;
+    }
+    const Rect body = SceneBodyRect(panel);
+    if (body.w <= 0.0f || body.h <= 0.0f) {
+        return false;
+    }
+    const Mat4 world = doc.WorldMatrix(objectId);
+    const Vec3 position{world.m[0][3], world.m[1][3], world.m[2][3]};
+    const SceneCamera camera = BuildSceneCamera(panel.view, body);
+    const Vec3 cameraPoint = ToCameraSpace(camera, position);
+    if (camera.perspective && cameraPoint.z < 0.05f) {
+        return false;
+    }
+    out = ProjectCameraPoint(camera, cameraPoint);
+    depth = cameraPoint.z;
+    return true;
+}
+
+float EditorWorkspace::SceneObjectIconSize(const Panel& panel,
+                                           const SceneObject& object) const {
+    const SceneUiState& state = panel.scene;
+    const bool selected =
+        state.selected.count(object.id) > 0 || state.activeObject == object.id;
+    const bool hovered = hoverSceneObjectId_ == object.id;
+    if (object.light.has_value()) {
+        return selected ? S(26.0f) : (hovered ? S(23.0f) : S(21.0f));
+    }
+    // Empties get a compact Blender-like plain-axes marker so they can be
+    // seen and clicked directly in the viewport.
+    return selected ? S(24.0f) : (hovered ? S(22.0f) : S(19.0f));
+}
+
+Rect EditorWorkspace::SceneObjectViewportRect(int panelId, int objectId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    const SceneObject* object = panel->scene.doc.FindObject(objectId);
+    if (!object) {
+        return {};
+    }
+    Vec2 center{};
+    float depth = 0.0f;
+    if (!SceneObjectScreenPosition(*panel, objectId, center, depth)) {
+        return {};
+    }
+    const float size = SceneObjectIconSize(*panel, *object);
+    return {center.x - size * 0.5f, center.y - size * 0.5f, size, size};
+}
+
+int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y) const {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
+        return -1;
+    }
+    const Rect body = SceneBodyRect(panel);
+    if (body.w <= 0.0f || body.h <= 0.0f || !body.contains(x, y)) {
+        return -1;
+    }
+    const SceneDocument& doc = panel.scene.doc;
+    const SceneCamera camera = BuildSceneCamera(panel.view, body);
+    int bestId = -1;
+    float bestDistanceSq = 1.0e30f;
+    float bestDepth = 1.0e30f;
+    for (const SceneObject& object : doc.Objects()) {
+        const Mat4 world = doc.WorldMatrix(object.id);
+        const Vec3 position{world.m[0][3], world.m[1][3], world.m[2][3]};
+        const Vec3 cameraPoint = ToCameraSpace(camera, position);
+        if (camera.perspective && cameraPoint.z < 0.05f) {
+            continue;
+        }
+        const Vec2 screen = ProjectCameraPoint(camera, cameraPoint);
+        const float iconSize = SceneObjectIconSize(panel, object);
+        const float hitRadius = std::max(iconSize * 0.5f, S(12.0f));
+        const float dx = x - screen.x;
+        const float dy = y - screen.y;
+        const float distanceSq = dx * dx + dy * dy;
+        if (distanceSq > hitRadius * hitRadius) {
+            continue;
+        }
+        // Nearest marker to the pointer wins; overlapping markers fall back
+        // to the one closest to the camera (the visually front-most icon).
+        if (distanceSq < bestDistanceSq - 0.01f ||
+            (std::fabs(distanceSq - bestDistanceSq) <= 0.01f &&
+             cameraPoint.z < bestDepth - 0.0001f)) {
+            bestDistanceSq = distanceSq;
+            bestDepth = cameraPoint.z;
+            bestId = object.id;
+        }
+    }
+    return bestId;
+}
+
+void EditorWorkspace::UpdateSceneViewportHover() {
+    hoverSceneObjectId_ = -1;
+    if (sceneMarquee_.pressed) {
+        return;
+    }
+    Panel* panel = PanelAt(mouseX_, mouseY_);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded) {
+        return;
+    }
+    if (!SceneBodyRect(*panel).contains(mouseX_, mouseY_)) {
+        return;
+    }
+    Vec3 gizmoDir;
+    if (SceneGizmoHit(*panel, mouseX_, mouseY_, gizmoDir)) {
+        return;
+    }
+    hoverSceneObjectId_ = PickSceneObject(*panel, mouseX_, mouseY_);
+}
+
+void EditorWorkspace::BeginSceneViewportSelection(Panel& panel, const UiInput& input) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded) {
+        return;
+    }
+    sceneMarquee_ = SceneMarqueeState{};
+    sceneMarquee_.pressed = true;
+    sceneMarquee_.panelId = panel.id;
+    sceneMarquee_.startX = input.mouseX;
+    sceneMarquee_.startY = input.mouseY;
+    sceneMarquee_.currentX = input.mouseX;
+    sceneMarquee_.currentY = input.mouseY;
+    sceneMarquee_.shift = input.shift;
+    sceneMarquee_.ctrl = input.ctrl;
+}
+
+void EditorWorkspace::UpdateSceneViewportSelection(const UiInput& input) {
+    if (!sceneMarquee_.pressed) {
+        return;
+    }
+    Panel* panel = FindPanel(sceneMarquee_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded) {
+        sceneMarquee_ = SceneMarqueeState{};
+        return;
+    }
+    if (input.mouseDown) {
+        if (!sceneMarquee_.dragging) {
+            const float dx = mouseX_ - sceneMarquee_.startX;
+            const float dy = mouseY_ - sceneMarquee_.startY;
+            const float threshold = S(kPanelDragThreshold);
+            if (dx * dx + dy * dy >= threshold * threshold) {
+                sceneMarquee_.dragging = true;
+            }
+        }
+        if (sceneMarquee_.dragging) {
+            const Rect body = SceneBodyRect(*panel);
+            sceneMarquee_.currentX = std::clamp(mouseX_, body.x, body.right());
+            sceneMarquee_.currentY = std::clamp(mouseY_, body.y, body.bottom());
+        }
+    } else if (!input.mouseReleased) {
+        // The button was released outside the window or focus was lost.
+        sceneMarquee_ = SceneMarqueeState{};
+    }
+}
+
+void EditorWorkspace::FinishSceneViewportSelection(const UiInput& input) {
+    if (!sceneMarquee_.pressed || !input.mouseReleased) {
+        return;
+    }
+    SceneMarqueeState finished = sceneMarquee_;
+    sceneMarquee_ = SceneMarqueeState{};
+    Panel* panel = FindPanel(finished.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return;
+    }
+    if (finished.dragging) {
+        const Rect body = SceneBodyRect(*panel);
+        finished.currentX = std::clamp(input.mouseX, body.x, body.right());
+        finished.currentY = std::clamp(input.mouseY, body.y, body.bottom());
+        const float left = std::min(finished.startX, finished.currentX);
+        const float right = std::max(finished.startX, finished.currentX);
+        const float top = std::min(finished.startY, finished.currentY);
+        const float bottom = std::max(finished.startY, finished.currentY);
+        ApplySceneViewportMarquee(*panel, {left, top, right - left, bottom - top},
+                                  finished.shift, finished.ctrl);
+    } else {
+        ApplySceneViewportClick(*panel, finished.startX, finished.startY, finished.shift,
+                                finished.ctrl);
+    }
+}
+
+void EditorWorkspace::FinalizeSceneViewportSelection(Panel& panel,
+                                                     const std::set<int>& selection,
+                                                     int activeObject) {
+    SceneUiState& state = panel.scene;
+    SceneDocument& doc = state.doc;
+    std::set<int> valid;
+    for (int id : selection) {
+        if (doc.IsObject(id)) {
+            valid.insert(id);
+        }
+    }
+    int active = -1;
+    if (activeObject >= 0 && valid.count(activeObject) > 0) {
+        active = activeObject;
+    } else if (!valid.empty()) {
+        active = *valid.rbegin();
+    }
+    state.selected = valid;
+    state.activeObject = active;
+    state.activeCollection = doc.RootCollection();
+    state.selectionAnchor = active >= 0 ? active : -1;
+    if (active >= 0) {
+        if (const SceneObject* object = doc.FindObject(active)) {
+            state.activeCollection = object->collectionId;
+        }
+        ExpandOutlinerAncestors(panel, active);
+    }
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    state.typeAheadPrefix.clear();
+    state.typeAheadTime = -10000.0;
+    state.rowsDirty = true;
+    RebuildOutlinerRows(panel);
+    if (active >= 0) {
+        EnsureOutlinerRowVisible(panel, active);
+    } else {
+        ClampOutlinerScroll(panel);
+    }
+    LayoutSceneProperties(panel);
+    ClampScenePropertiesScroll(panel);
+}
+
+void EditorWorkspace::ApplySceneViewportClick(Panel& panel, float x, float y, bool shift,
+                                              bool ctrl) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
+        return;
+    }
+    SceneUiState& state = panel.scene;
+    SceneDocument& doc = state.doc;
+    const int hit = PickSceneObject(panel, x, y);
+    if (hit < 0) {
+        if (shift || ctrl) {
+            return; // Additive clicks on empty space keep the current selection.
+        }
+        FinalizeSceneViewportSelection(panel, {}, -1);
+        return;
+    }
+    const SceneObject* object = doc.FindObject(hit);
+    if (!object) {
+        return;
+    }
+    std::set<int> base;
+    for (int id : state.selected) {
+        if (doc.IsObject(id)) {
+            base.insert(id);
+        }
+    }
+    if (ctrl) {
+        // Ctrl+click toggles the picked object and makes a newly added object
+        // active. Removing the active object falls back to another selection.
+        if (base.count(hit) > 0) {
+            base.erase(hit);
+            const int active = base.count(state.activeObject) > 0 ? state.activeObject : -1;
+            FinalizeSceneViewportSelection(panel, base, active);
+        } else {
+            base.insert(hit);
+            FinalizeSceneViewportSelection(panel, base, hit);
+        }
+        return;
+    }
+    if (shift) {
+        // Shift+click adds the object without dropping the existing objects
+        // and makes it the active object shown in the properties panel.
+        base.insert(hit);
+        FinalizeSceneViewportSelection(panel, base, hit);
+        return;
+    }
+    base.clear();
+    base.insert(hit);
+    FinalizeSceneViewportSelection(panel, base, hit);
+}
+
+void EditorWorkspace::ApplySceneViewportMarquee(Panel& panel, const Rect& box, bool shift,
+                                                bool ctrl) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
+        return;
+    }
+    SceneUiState& state = panel.scene;
+    SceneDocument& doc = state.doc;
+    const Rect body = SceneBodyRect(panel);
+    if (body.w <= 0.0f || body.h <= 0.0f) {
+        return;
+    }
+    const SceneCamera camera = BuildSceneCamera(panel.view, body);
+    struct Hit {
+        int id = -1;
+        float depth = 0.0f;
+    };
+    std::vector<Hit> hits;
+    for (const SceneObject& object : doc.Objects()) {
+        const Mat4 world = doc.WorldMatrix(object.id);
+        const Vec3 position{world.m[0][3], world.m[1][3], world.m[2][3]};
+        const Vec3 cameraPoint = ToCameraSpace(camera, position);
+        if (camera.perspective && cameraPoint.z < 0.05f) {
+            continue;
+        }
+        const Vec2 screen = ProjectCameraPoint(camera, cameraPoint);
+        // A box selects every object whose projected pivot / marker centre
+        // lies inside it, including objects behind fully enclosing boxes that
+        // are hidden under collapsed outliner branches.
+        if (screen.x >= box.x && screen.x <= box.right() && screen.y >= box.y &&
+            screen.y <= box.bottom()) {
+            hits.push_back({object.id, cameraPoint.z});
+        }
+    }
+    std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) {
+        if (std::fabs(a.depth - b.depth) > 0.0001f) {
+            return a.depth < b.depth;
+        }
+        return a.id < b.id;
+    });
+    std::set<int> result;
+    for (int id : state.selected) {
+        if (doc.IsObject(id)) {
+            result.insert(id);
+        }
+    }
+    if (shift) {
+        for (const Hit& hit : hits) {
+            result.insert(hit.id);
+        }
+    } else if (ctrl) {
+        for (const Hit& hit : hits) {
+            if (result.count(hit.id) > 0) {
+                result.erase(hit.id);
+            } else {
+                result.insert(hit.id);
+            }
+        }
+    } else {
+        result.clear();
+        for (const Hit& hit : hits) {
+            result.insert(hit.id);
+        }
+    }
+    const int frontmost = hits.empty() ? -1 : hits.front().id;
+    int active = -1;
+    if (shift) {
+        active = frontmost >= 0 ? frontmost
+                                : (result.count(state.activeObject) > 0 ? state.activeObject
+                                                                        : -1);
+    } else if (ctrl) {
+        if (result.empty()) {
+            active = -1;
+        } else if (result.count(state.activeObject) > 0) {
+            active = state.activeObject;
+        } else if (frontmost >= 0 && result.count(frontmost) > 0) {
+            active = frontmost;
+        } else {
+            active = -1; // Finalize falls back to another selected object.
+        }
+    } else {
+        active = frontmost;
+    }
+    FinalizeSceneViewportSelection(panel, result, active);
 }
 
 void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
@@ -2188,6 +2588,10 @@ void EditorWorkspace::ClosePanelInternal(int panelId) {
         sceneDragPanelId_ = -1;
         sceneDragMode_ = SceneDragMode::None;
     }
+    if (sceneMarquee_.panelId == panelId) {
+        sceneMarquee_ = SceneMarqueeState{};
+    }
+    hoverSceneObjectId_ = -1;
     activeSplitter_ = SplitterHit{};
     hoverSplitterIndex_ = -1;
 
@@ -2258,6 +2662,8 @@ void EditorWorkspace::ResetPanelsForPreview() {
     propertyEdit_ = PropertyEditState{};
     propertyPopup_ = PropertyPopupState{};
     transformModal_ = SceneTransformModalState{};
+    sceneMarquee_ = SceneMarqueeState{};
+    hoverSceneObjectId_ = -1;
     outlinerDragPanelId_ = -1;
     outlinerDragIds_.clear();
     outlinerDropTargetId_ = -1;
@@ -2286,6 +2692,8 @@ void EditorWorkspace::CancelDragState() {
     outlinerDragIds_.clear();
     outlinerDropTargetId_ = -1;
     outlinerDropValid_ = false;
+    sceneMarquee_ = SceneMarqueeState{};
+    hoverSceneObjectId_ = -1;
 }
 
 std::string EditorWorkspace::SerializeLayout() const {
@@ -3678,6 +4086,10 @@ void EditorWorkspace::UpdateCursor() {
         cursor_ = CursorType::Hand;
         return;
     }
+    if (sceneMarquee_.pressed) {
+        cursor_ = sceneMarquee_.dragging ? CursorType::Hand : CursorType::Arrow;
+        return;
+    }
     if (sceneDragPanelId_ >= 0) {
         cursor_ = CursorType::Hand;
         return;
@@ -3724,6 +4136,11 @@ void EditorWorkspace::UpdateCursor() {
             return;
         }
         if (panel->scene.loaded) {
+            if (SceneBodyRect(*panel).contains(mouseX_, mouseY_) &&
+                hoverSceneObjectId_ >= 0) {
+                cursor_ = CursorType::Hand;
+                return;
+            }
             if (SceneOutlinerRect(*panel).contains(mouseX_, mouseY_)) {
                 cursor_ = OutlinerRowAt(*panel, mouseX_, mouseY_) >= 0 ? CursorType::Hand
                                                                       : CursorType::Arrow;
@@ -5991,6 +6408,7 @@ EditorWorkspace::Panel* EditorWorkspace::ShortcutTargetPanel() {
 CursorType EditorWorkspace::Update(const UiInput& input) {
     mouseX_ = input.mouseX;
     mouseY_ = input.mouseY;
+    hoverSceneObjectId_ = -1;
     time_ = input.time;
     if (lastFpsTime_ >= 0.0) {
         const double dt = input.time - lastFpsTime_;
@@ -6102,6 +6520,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
          sceneDragPanelId_ >= 0 || outlinerDragPanelId_ >= 0 ||
          activeSplitter_.node != nullptr || activeSceneSplitter_.panelId >= 0 ||
          activeSceneSideSplitter_.panelId >= 0 ||
+         sceneMarquee_.pressed ||
          press_.kind != PressKind::None)) {
         CancelDragState();
     }
@@ -6513,6 +6932,11 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                     HandleOutlinerPress(*panel, input);
                 } else if (ScenePropertiesRect(*panel).contains(mouseX_, mouseY_)) {
                     HandleScenePropertiesPress(*panel, input);
+                } else if (SceneBodyRect(*panel).contains(mouseX_, mouseY_)) {
+                    Vec3 gizmoDir;
+                    if (!SceneGizmoHit(*panel, mouseX_, mouseY_, gizmoDir)) {
+                        BeginSceneViewportSelection(*panel, input);
+                    }
                 }
             }
         }
@@ -6599,6 +7023,11 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     }
     if (outlinerDragPanelId_ >= 0 && (input.mouseDown || input.mouseReleased)) {
         UpdateOutlinerDropTarget();
+    }
+
+    UpdateSceneViewportSelection(input);
+    if (input.mouseReleased) {
+        FinishSceneViewportSelection(input);
     }
 
     if (std::fabs(input.scrollY) > 0.0001f && draggingPanelId_ < 0 &&
@@ -6737,6 +7166,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     LayoutActionMenu();
     LayoutModal();
     UpdateHoverSplitter();
+    UpdateSceneViewportHover();
     UpdateCursor();
     return cursor_;
 }
@@ -6951,9 +7381,10 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
                   kSceneAxisYColor);
 
     // -----------------------------------------------------------------------
-    // Light gizmos. Each light object draws the icon of its Unity light type
-    // at its world position in the light's own colour; selected lights also
-    // show their influence shape (range circles / spot cone / area emitter).
+    // Object markers. Empties draw a compact plain-axes marker; each light
+    // draws the icon of its Unity type at its world position in the light's
+    // own colour. Selected lights also show their influence shape (range
+    // circles / spot cone / area emitter) and hovering any marker brightens it.
     // -----------------------------------------------------------------------
     {
         const SceneDocument& doc = panel.scene.doc;
@@ -6962,9 +7393,10 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
             return static_cast<uint8_t>(
                 std::lround((channel * 0.76f + 0.24f) * 255.0f));
         };
-        auto gizmoColor = [&](const SceneLight& light, bool selected) -> Color {
+        auto gizmoColor = [&](const SceneLight& light, bool selected, bool hovered) -> Color {
             return {liftChannel(light.color.x), liftChannel(light.color.y),
-                    liftChannel(light.color.z), static_cast<uint8_t>(selected ? 245 : 175)};
+                    liftChannel(light.color.z),
+                    static_cast<uint8_t>(selected ? 245 : (hovered ? 235 : 175))};
         };
         auto colorWithAlpha = [](Color color, uint8_t alpha) {
             color.a = alpha;
@@ -7011,11 +7443,35 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
 
         for (const SceneObject& object : doc.Objects()) {
             if (!object.light.has_value()) {
+                const Mat4 world = doc.WorldMatrix(object.id);
+                const Vec3 position{world.m[0][3], world.m[1][3], world.m[2][3]};
+                Vec2 screenCenter;
+                if (!projectPoint(position, screenCenter)) {
+                    continue;
+                }
+                const bool selected = panel.scene.selected.count(object.id) > 0 ||
+                                      panel.scene.activeObject == object.id;
+                const bool hovered = hoverSceneObjectId_ == object.id;
+                const Color emptyColor = selected ? Color{0x6E, 0xA8, 0xFF, 255}
+                                                 : (hovered ? Color{0xEA, 0xF1, 0xFB, 245}
+                                                            : Color{0xC6, 0xCB, 0xD4, 175});
+                const float iconSize = SceneObjectIconSize(panel, object);
+                if (selected) {
+                    drawList.AddCircle(screenCenter, S(11.0f), WithAlpha(emptyColor, 34), 24);
+                    drawList.AddRing(screenCenter, S(15.0f), S(13.5f),
+                                     WithAlpha(emptyColor, 165), 28);
+                } else if (hovered) {
+                    drawList.AddCircle(screenCenter, S(12.0f), Color{255, 255, 255, 22}, 24);
+                }
+                const Rect iconBox{screenCenter.x - iconSize * 0.5f,
+                                   screenCenter.y - iconSize * 0.5f, iconSize, iconSize};
+                icons::Empty(drawList, iconBox, emptyColor);
                 continue;
             }
             const SceneLight& light = *object.light;
             const bool selected = panel.scene.selected.count(object.id) > 0 ||
                                   panel.scene.activeObject == object.id;
+            const bool hovered = hoverSceneObjectId_ == object.id;
             const Mat4 world = doc.WorldMatrix(object.id);
             const Vec3 position{world.m[0][3], world.m[1][3], world.m[2][3]};
             const Vec3 localRight =
@@ -7032,10 +7488,10 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
             if (!projectPoint(position, screenCenter)) {
                 continue;
             }
-            const Color color = gizmoColor(light, selected);
+            const Color color = gizmoColor(light, selected, hovered);
             const Color softColor = colorWithAlpha(color, static_cast<uint8_t>(selected ? 95 : 60));
             const float thickness = std::max(1.0f, S(selected ? 1.55f : 1.2f));
-            const float iconSize = selected ? S(26.0f) : S(21.0f);
+            const float iconSize = SceneObjectIconSize(panel, object);
             const Rect iconBox{screenCenter.x - iconSize * 0.5f,
                                screenCenter.y - iconSize * 0.5f, iconSize, iconSize};
 
@@ -7149,6 +7605,18 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
             case SceneLightType::Area:
                 icons::AreaLight(drawList, iconBox, color);
                 break;
+            }
+        }
+
+        // Blender-style marquee feedback: translucent blue fill with a crisp
+        // border, drawn above the gizmos and clipped to the 3D view.
+        if (sceneMarquee_.pressed && sceneMarquee_.dragging &&
+            sceneMarquee_.panelId == panel.id) {
+            const Rect box = SceneMarqueeRect();
+            if (box.w > 0.0f || box.h > 0.0f) {
+                drawList.AddRect(box, Color{0x4C, 0x9A, 0xFF, 42});
+                drawList.AddRoundedRectOutline(box, S(1.5f), std::max(1.0f, S(1.4f)),
+                                               Color{0x6A, 0xB0, 0xFF, 235});
             }
         }
     }
