@@ -8887,6 +8887,46 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   ws.SceneObjectMesh(panel, cubeId).vertices[4].x == beforeMove.vertices[4].x,
               "repeated Ctrl+Z in Edit Mode also stays in Edit Mode and restores the original mesh again");
 
+        // Scaling the top and +X faces must pivot at the centre of the
+        // selection's world-space bounds, like Blender's face scaling in the
+        // reference project. The six affected corners are symmetric about the
+        // origin, so halving them must not drift toward the selected corner
+        // (which is what the old mean-of-six-vertices pivot did).
+        Vec2 rightFace{};
+        check(ws.SceneMeshElementScreenPosition(panel, SceneMeshSelectMode::Face, 5, rightFace),
+              "the right +X quad face can be located for multi-face scaling");
+        clickAt(rightFace.x, rightFace.y, true);
+        check(ws.SceneMeshEditSelectedCount(panel) == 2 &&
+                  ws.SceneMeshEditSelectedVertexCount(panel) == 6,
+              "Shift+click adds the adjacent right face so two faces and six corners are selected");
+        moveTo(rightFace.x, rightFace.y);
+        sendKeys({GLFW_KEY_S});
+        sendTyped("0.5");
+        sendKeys({GLFW_KEY_ENTER});
+        const SceneMesh scaledTwoFaces = ws.SceneObjectMesh(panel, cubeId);
+        bool scaledAroundBounds = scaledTwoFaces.vertices.size() == beforeMove.vertices.size();
+        for (size_t i = 0; i < scaledTwoFaces.vertices.size() && scaledAroundBounds; ++i) {
+            const bool affected = i != 0 && i != 3;
+            const float expected = affected ? 0.5f : 1.0f;
+            scaledAroundBounds =
+                std::fabs(scaledTwoFaces.vertices[i].x - beforeMove.vertices[i].x * expected) <
+                    0.0001f &&
+                std::fabs(scaledTwoFaces.vertices[i].y - beforeMove.vertices[i].y * expected) <
+                    0.0001f &&
+                std::fabs(scaledTwoFaces.vertices[i].z - beforeMove.vertices[i].z * expected) <
+                    0.0001f;
+        }
+        check(scaledAroundBounds && ws.SceneEditModeActive(panel) && ws.SceneDirty(panel) &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "缩放 6 个顶点",
+              "S + 0.5 shrinks the two selected faces around the bounding-box centre (the origin) while the two unselected bottom-left corners stay fixed");
+        sendKeys({GLFW_KEY_Z}, true, false, false);
+        check(ws.SceneEditModeActive(panel) && !ws.SceneDirty(panel) &&
+                  ws.SceneMeshEditSelectedCount(panel) == 2 &&
+                  ws.SceneMeshEditSelectedVertexCount(panel) == 6 &&
+                  ws.SceneObjectMesh(panel, cubeId).vertices[4].x == beforeMove.vertices[4].x &&
+                  ws.SceneObjectMesh(panel, cubeId).vertices[1].x == beforeMove.vertices[1].x,
+              "undoing the two-face scale restores the cube and keeps both selected faces");
+
         moveTo(viewX, viewY);
         sendKeys({GLFW_KEY_TAB});
         check(!ws.SceneEditModeActive(panel) && ws.SceneEditObjectId(panel) < 0 &&

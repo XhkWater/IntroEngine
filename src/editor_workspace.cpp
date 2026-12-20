@@ -2101,8 +2101,8 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
     SceneDocument& doc = state.doc;
     if (state.editMode) {
         // Edit Mode G / R / S acts on the selected mesh elements in world
-        // space around their median pivot, then stores the result back in
-        // the object's local mesh vertices.
+        // space around the bounding-box center of the affected vertices,
+        // then stores the result back in the object's local mesh vertices.
         const SceneObject* object = doc.FindObject(state.editObjectId);
         const std::vector<int> vertices = SceneMeshEditAffectedVertices(*panel);
         if (!object || !object->mesh.has_value() || vertices.empty()) {
@@ -2121,11 +2121,30 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
                         matrix.m[2][0] * p.x + matrix.m[2][1] * p.y + matrix.m[2][2] * p.z +
                             matrix.m[2][3]};
         };
-        Vec3 pivot{};
+        // Blender's Bounding Box pivot is the midpoint of the world-space
+        // axis-aligned bounds of the selected vertices. This is deliberately
+        // not their arithmetic mean: for two adjacent cube faces the mean
+        // sits inside the selected corner, while Blender's pivot stays at
+        // the centre of the selection's bounds (the world origin for the
+        // top + side face pair of a unit cube).
+        bool haveBounds = false;
+        Vec3 boundsMin{};
+        Vec3 boundsMax{};
         for (int index : vertices) {
-            pivot = pivot + transformPoint(world, object->mesh->vertices[static_cast<size_t>(index)]);
+            const Vec3 point =
+                transformPoint(world, object->mesh->vertices[static_cast<size_t>(index)]);
+            if (!haveBounds) {
+                boundsMin = point;
+                boundsMax = point;
+                haveBounds = true;
+            } else {
+                boundsMin = {std::min(boundsMin.x, point.x), std::min(boundsMin.y, point.y),
+                             std::min(boundsMin.z, point.z)};
+                boundsMax = {std::max(boundsMax.x, point.x), std::max(boundsMax.y, point.y),
+                             std::max(boundsMax.z, point.z)};
+            }
         }
-        pivot = pivot * (1.0f / static_cast<float>(vertices.size()));
+        const Vec3 pivot = (boundsMin + boundsMax) * 0.5f;
         const SceneCamera camera = BuildSceneCamera(panel->view, body);
         SceneTransformModalState modal;
         modal.active = true;
