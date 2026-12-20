@@ -547,7 +547,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         {"editor-dark.png", true},
         {"editor-light.png", false},
         {"editor-file-menu-dark.png", true, 0, 2},
-        {"editor-edit-menu-light.png", false, 1, 2},
+        {"editor-edit-menu-light.png", false, 1, 4},
         {"editor-run-menu-dark.png", true, 2, 0},
         {"editor-project-menu-dark.png", true, 3, 0},
         {"editor-view-menu-dark.png", true, 4, 0},
@@ -791,7 +791,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     editorScenes.push_back(sceneContextMenu);
 
     EditorSceneSpec sceneAddMenu;
-    sceneAddMenu.filename = "scene-editor-shift-a-menu-dark.png";
+    sceneAddMenu.filename = "scene-editor-add-menu-dark.png";
     sceneAddMenu.dark = true;
     sceneAddMenu.mouseX = 520.0f;
     sceneAddMenu.mouseY = 330.0f;
@@ -805,8 +805,9 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         open.time = 3.5;
         open.mouseX = 520.0f;
         open.mouseY = 330.0f;
-        open.shift = true;
-        open.keys = {GLFW_KEY_A};
+        open.ctrl = true;
+        open.alt = true;
+        open.keys = {GLFW_KEY_N};
         (void)page.Update(open);
         const Rect category = workspace.ActionMenuItemRect(1);
         for (int i = 0; i < 4; ++i) {
@@ -818,6 +819,67 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         }
     };
     editorScenes.push_back(sceneAddMenu);
+
+    EditorSceneSpec sceneHistoryMenu;
+    sceneHistoryMenu.filename = "scene-editor-history-menu-dark.png";
+    sceneHistoryMenu.dark = true;
+    sceneHistoryMenu.mouseX = 520.0f;
+    sceneHistoryMenu.mouseY = 330.0f;
+    sceneHistoryMenu.panels = {PanelType::SceneEditor};
+    sceneHistoryMenu.setup = setupPreviewScene;
+    sceneHistoryMenu.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        expandPreviewOutliner(page, 2.0, {"环境", "角色组", "主角", "手臂", "灯光"});
+        selectPreviewOutlinerRow(page, "主角", 3.2);
+        const Rect panelRect = workspace.PanelRect(previewScenePanel);
+        const float vx = panelRect.x + panelRect.w * 0.30f;
+        const float vy = panelRect.y + 260.0f;
+        double time = 3.5;
+        auto sendKeys = [&](std::vector<int> keys) {
+            UiInput in;
+            time += 0.06;
+            in.time = time;
+            in.mouseX = vx;
+            in.mouseY = vy;
+            in.keys = std::move(keys);
+            (void)page.Update(in);
+        };
+        auto sendChars = [&](const char* text) {
+            UiInput in;
+            time += 0.06;
+            in.time = time;
+            in.mouseX = vx;
+            in.mouseY = vy;
+            for (const char* c = text; c && *c; ++c) {
+                in.chars.push_back(static_cast<uint32_t>(static_cast<unsigned char>(*c)));
+            }
+            (void)page.Update(in);
+        };
+        sendKeys({GLFW_KEY_G});
+        sendChars("1.5");
+        sendKeys({GLFW_KEY_ENTER});
+        sendKeys({GLFW_KEY_R});
+        sendChars("30");
+        sendKeys({GLFW_KEY_ENTER});
+        sendKeys({GLFW_KEY_S});
+        sendChars("1.25");
+        sendKeys({GLFW_KEY_ENTER});
+        const Rect editTitle = page.MenuTitleRect(1);
+        ClickEditorPage(page, editTitle.center().x, editTitle.center().y, time + 0.08);
+        time += 0.3;
+        if (page.MenuOpen() && page.OpenMenuIndex() == 1) {
+            const Rect entry = page.MenuItemRect(1, 2);
+            for (int i = 0; i < 8; ++i) {
+                UiInput hover;
+                time += 0.06;
+                hover.time = time;
+                hover.mouseX = entry.center().x;
+                hover.mouseY = entry.center().y;
+                (void)page.Update(hover);
+            }
+        }
+    };
+    editorScenes.push_back(sceneHistoryMenu);
 
     EditorSceneSpec sceneOutlinerMenu;
     sceneOutlinerMenu.filename = "scene-editor-outliner-menu-dark.png";
@@ -1870,7 +1932,12 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         clickEditor(editor, editTitle.center().x, editTitle.center().y, 2.0);
         check(editor.MenuOpen() && editor.OpenMenuIndex() == 1,
               "editor edit menu opens on click");
-        const Rect settingsItem = editor.MenuItemRect(1, 2);
+        check(editor.MenuItemRect(1, 4).w > 0.0f && editor.MenuItemRect(1, 5).empty(),
+              "edit menu lists undo, redo, history, search and personal settings");
+        check(!editor.MenuItemEnabled(1, 0) && !editor.MenuItemEnabled(1, 1) &&
+                  !editor.MenuItemEnabled(1, 2) && editor.MenuItemEnabled(1, 4),
+              "undo / redo / history are disabled until a scene editor is loaded");
+        const Rect settingsItem = editor.MenuItemRect(1, 4);
         clickEditor(editor, settingsItem.center().x, settingsItem.center().y, 2.1);
         check(settingsRequests == 1, "edit->personal settings requests the settings window");
         check(!editor.MenuOpen(), "menu closes after opening settings");
@@ -3753,10 +3820,10 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(viewWs.ActionMenuOpen() && viewWs.ActionMenuLabelAt(0) == "添加" &&
                       viewWs.ActionMenuLabelAt(1) == "追加" &&
                       viewWs.ActionMenuLabelAt(2) == "关联" &&
-                      viewWs.ActionMenuShortcutAt(0) == "Shift+A" &&
+                      viewWs.ActionMenuShortcutAt(0).empty() &&
                       viewWs.ActionMenuItemEnabled(0) &&
                       viewWs.ActionMenuItemRect(0).w > 0.0f,
-                  "right-clicking the 3D view opens the add/append/link scene menu");
+                  "right-clicking the 3D view opens the add/append/link scene menu without a Shift+A hint");
             UiInput sceneMenuEscape = sceneMenuInput;
             sceneMenuEscape.time = sceneMenuInput.time + 0.1;
             sceneMenuEscape.mousePressedRight = false;
@@ -4072,21 +4139,29 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   "choosing 点光源 creates a Point light at intensity 1 and range 10");
 
             hoverAt(viewportX, viewportY);
-            sendKeys({GLFW_KEY_A}, false, true, false);
+            sendKeys({GLFW_KEY_N}, true, false, true);
             int spotId = -1;
             {
                 check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "空物体" &&
                           ws.ActionMenuLabelAt(1) == "光源" &&
                           ws.ActionMenuLabelAt(2).empty() && !ws.ActionSubmenuOpen(),
-                      "Shift+A opens a first-level menu with 空物体 and 光源");
+                      "Ctrl+Alt+N opens the first-level object chooser with 空物体 and 光源");
                 const Rect categoryItem = ws.ActionMenuItemRect(1);
+                // The first level and its flyout must touch with no gap.
+                const Rect primaryMenu = ws.ActionMenuRect();
                 hoverAt(categoryItem.center().x, categoryItem.center().y);
+                const Rect flyout = ws.ActionSubmenuRect();
+                const bool rightFlush = std::fabs(flyout.x - primaryMenu.right()) < 0.01f;
+                const bool leftFlush = std::fabs(flyout.right() - primaryMenu.x) < 0.01f;
+                check(ws.ActionSubmenuOpen() && flyout.w > 0.0f &&
+                          (rightFlush || leftFlush),
+                      "the second-level menu sits flush against the first-level dropdown with no gap");
                 check(ws.ActionSubmenuOpen() && ws.ActionSubmenuLabelAt(0) == "平行光" &&
                           ws.ActionSubmenuLabelAt(1) == "点光源" &&
                           ws.ActionSubmenuLabelAt(2) == "聚光灯" &&
                           ws.ActionSubmenuLabelAt(3) == "区域光" &&
                           ws.ActionSubmenuLabelAt(4).empty() && !ws.ActionChildMenuOpen(),
-                      "hovering 光源 in the Shift+A menu opens the second-level light menu");
+                      "hovering 光源 opens the second-level menu with the four light types");
                 const Rect item = ws.ActionSubmenuItemRect(2);
                 clickAt(item.center().x, item.center().y);
                 spotId = ws.ActiveObjectId(panel);
@@ -4099,14 +4174,14 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   "choosing 聚光灯 creates a Spot light with 30° outer / 21.8° inner angle");
 
             hoverAt(viewportX, viewportY);
-            sendKeys({GLFW_KEY_A}, false, true, false);
+            sendKeys({GLFW_KEY_N}, true, false, true);
             int areaId = -1;
             {
                 const Rect categoryItem = ws.ActionMenuItemRect(1);
                 hoverAt(categoryItem.center().x, categoryItem.center().y);
                 check(ws.ActionSubmenuOpen() && ws.ActionSubmenuLabelAt(3) == "区域光" &&
                           ws.ActionSubmenuLabelAt(4).empty(),
-                      "Shift+A -> 光源 again offers the four light types");
+                      "Ctrl+Alt+N -> 光源 again offers the four light types");
                 const Rect item = ws.ActionSubmenuItemRect(3);
                 clickAt(item.center().x, item.center().y);
                 areaId = ws.ActiveObjectId(panel);
@@ -4120,6 +4195,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       nearly(areaDefault.areaHeight, 1.0f) &&
                       nearly(areaDefault.areaRadius, 1.0f) && nearly(areaDefault.intensity, 1.0f),
                   "choosing 区域光 creates a baked Rectangle Area light sized 1 x 1");
+            hoverAt(viewportX, viewportY);
+            sendKeys({GLFW_KEY_A}, false, true, false);
+            check(!ws.ActionMenuOpen() && ws.SceneObjectCount(panel) == 4 &&
+                      ws.ActiveObjectId(panel) == areaId,
+                  "Shift+A is no longer a shortcut: it opens no menu and leaves the scene untouched");
             check(ws.SceneObjectCount(panel) == 4 && ws.OutlinerRowCount(panel) == 5 &&
                       findRow("平行光") >= 0 && findRow("点光源") >= 0 &&
                       findRow("聚光灯") >= 0 && findRow("区域光") >= 0,
@@ -4168,16 +4248,16 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(clickField(ScenePropertyField::LightType) && ws.PropertyDropdownOpen() &&
                       ws.PropertyDropdownField() == ScenePropertyField::LightType &&
                       ws.PropertyPopupItemCount() == 4 &&
-                      ws.PropertyPopupItemLabelAt(0) == "Directional" &&
-                      ws.PropertyPopupItemLabelAt(1) == "Point" &&
-                      ws.PropertyPopupItemLabelAt(2) == "Spot" &&
-                      ws.PropertyPopupItemLabelAt(3) == "Area" &&
+                      ws.PropertyPopupItemLabelAt(0) == "平行光" &&
+                      ws.PropertyPopupItemLabelAt(1) == "点光源" &&
+                      ws.PropertyPopupItemLabelAt(2) == "聚光灯" &&
+                      ws.PropertyPopupItemLabelAt(3) == "区域光" &&
                       ws.PropertyPopupItemLabelAt(4).empty() &&
                       ws.PropertyPopupSelectedIndex() == 2 &&
                       ws.PropertyPopupItemRect(0).w > 0.0f &&
                       ws.PropertyPopupItemRect(3).w > 0.0f &&
                       ws.SceneObjectLight(panel, spotId).type == SceneLightType::Spot,
-                  "clicking Light.Type opens a real dropdown listing all four types, with Spot marked current and the value unchanged");
+                  "clicking Light.Type opens a localized dropdown listing all four Chinese light types, with 聚光灯 marked current and the value unchanged");
             sendKeys({GLFW_KEY_ESCAPE});
             check(!ws.PropertyPopupOpen() && !ws.PropertyDropdownOpen() &&
                       ws.SceneObjectLight(panel, spotId).type == SceneLightType::Spot,
@@ -4289,13 +4369,13 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(clickField(ScenePropertyField::ShadowType) && ws.PropertyDropdownOpen() &&
                       ws.PropertyDropdownField() == ScenePropertyField::ShadowType &&
                       ws.PropertyPopupItemCount() == 3 &&
-                      ws.PropertyPopupItemLabelAt(0) == "No Shadows" &&
-                      ws.PropertyPopupItemLabelAt(1) == "Hard Shadows" &&
-                      ws.PropertyPopupItemLabelAt(2) == "Soft Shadows" &&
+                      ws.PropertyPopupItemLabelAt(0) == "无阴影" &&
+                      ws.PropertyPopupItemLabelAt(1) == "硬阴影" &&
+                      ws.PropertyPopupItemLabelAt(2) == "软阴影" &&
                       ws.PropertyPopupSelectedIndex() == 2 &&
                       ws.SceneObjectLight(panel, spotId).shadowType ==
                           SceneShadowType::SoftShadows,
-                  "Shadow Type opens a dropdown listing No Shadows / Hard Shadows / Soft Shadows with Soft Shadows current");
+                  "Shadow Type opens a localized dropdown listing 无阴影 / 硬阴影 / 软阴影 with 软阴影 current");
             check(chooseOption(ScenePropertyField::ShadowType, 0) &&
                       ws.SceneObjectLight(panel, spotId).shadowType ==
                           SceneShadowType::NoShadows &&
@@ -4337,12 +4417,12 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(clickField(ScenePropertyField::LightAreaShape) && ws.PropertyDropdownOpen() &&
                       ws.PropertyDropdownField() == ScenePropertyField::LightAreaShape &&
                       ws.PropertyPopupItemCount() == 2 &&
-                      ws.PropertyPopupItemLabelAt(0) == "Rectangle" &&
-                      ws.PropertyPopupItemLabelAt(1) == "Disc" &&
+                      ws.PropertyPopupItemLabelAt(0) == "矩形" &&
+                      ws.PropertyPopupItemLabelAt(1) == "圆形" &&
                       ws.PropertyPopupSelectedIndex() == 0 &&
                       ws.SceneObjectLight(panel, areaId).areaShape ==
                           SceneAreaLightShape::Rectangle,
-                  "Area Shape opens a dropdown listing Rectangle and Disc with Rectangle current");
+                  "Area Shape opens a localized dropdown listing 矩形 and 圆形 with 矩形 current");
             check(chooseOption(ScenePropertyField::LightAreaShape, 1) &&
                       ws.SceneObjectLight(panel, areaId).areaShape == SceneAreaLightShape::Disc &&
                       ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightWidth).empty() &&
@@ -4775,10 +4855,14 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
 
             hoverAt(viewportX, viewportY);
             sendKeys({GLFW_KEY_A}, false, true, false);
+            check(!ws.ActionMenuOpen() && ws.SceneObjectCount(panel) == 2 &&
+                      ws.ActiveObjectId(panel) == emptyA,
+                  "Shift+A no longer opens the object chooser or creates objects");
+            sendKeys({GLFW_KEY_N}, true, false, true);
             check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "空物体" &&
                       ws.ActionMenuLabelAt(1) == "光源" && ws.ActionMenuLabelAt(2).empty() &&
                       ws.ActionMenuItemRect(0).w > 0.0f && !ws.ActionSubmenuOpen(),
-                  "Shift+A opens a first-level menu with 空物体 and the 光源 category, with no lights listed yet");
+                  "Ctrl+Alt+N opens a first-level menu with 空物体 and the 光源 category, with no lights listed yet");
             {
                 const Rect categoryItem = ws.ActionMenuItemRect(1);
                 hoverAt(categoryItem.center().x, categoryItem.center().y);
@@ -4789,7 +4873,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                           ws.ActionSubmenuLabelAt(3) == "区域光" &&
                           ws.ActionSubmenuLabelAt(4).empty() && !ws.ActionChildMenuOpen() &&
                           ws.ActionSubmenuItemRect(0).w > 0.0f,
-                      "hovering 光源 in the Shift+A menu opens its second-level menu with the four lights");
+                      "hovering 光源 in the Ctrl+Alt+N menu opens its second-level menu with the four lights");
             }
             {
                 const Rect item = ws.ActionMenuItemRect(0);
@@ -4800,7 +4884,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       ws.SceneObjectName(panel, emptyB) == "空物体.001" &&
                       ws.SceneObjectCollection(panel, emptyB) == firstCollection &&
                       ws.SceneObjectCount(panel) == 3 && !ws.ActionMenuOpen(),
-                  "Shift+A creates another empty object with a unique Blender-style name in the active collection");
+                  "choosing 空物体 from Ctrl+Alt+N creates another empty object with a unique Blender-style name in the active collection");
 
             check(rightClickRow("空物体.001") && ws.ActionMenuOpen() &&
                       ws.ActionMenuLabelAt(0) == "添加物体" &&
@@ -7034,9 +7118,12 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         const float viewY = panelRect.y + 300.0f;
         moveTo(viewX, viewY);
         sendKeys({GLFW_KEY_A}, false, true, false);
+        check(!ws.ActionMenuOpen(),
+              "Shift+A leaves the scene editor idle before the component tests");
+        sendKeys({GLFW_KEY_N}, true, false, true);
         check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "空物体" &&
                   ws.ActionMenuLabelAt(1) == "光源" && ws.ActionMenuLabelAt(2).empty(),
-              "the Shift+A chooser is ready for component and transform tests");
+              "the Ctrl+Alt+N chooser is ready for component and transform tests");
         {
             const Rect emptyItem = ws.ActionMenuItemRect(0);
             clickAt(emptyItem.center().x, emptyItem.center().y);
@@ -7386,6 +7473,358 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   nearly(ws.SceneObjectScale(panel, heroId).y, 2.5f) &&
                   nearly(ws.SceneObjectScale(panel, heroId).x, 1.25f),
               "Enter confirms the axis-constrained typed scale increment");
+    }
+
+    if (fontOk) {
+        // -------------------------------------------------------------------
+        // Scene history: every committed edit is one timeline entry, Ctrl+Z /
+        // Ctrl+Y move through it, the saved marker follows the saved state and
+        // a new edit after undo discards the abandoned redo branch.
+        // -------------------------------------------------------------------
+        const std::filesystem::path historyProject = workRoot / L"history-project";
+        std::filesystem::create_directories(historyProject, ec);
+        const std::filesystem::path historyScene = historyProject / L"history.iscene";
+        {
+            std::ofstream out(historyScene, std::ios::binary | std::ios::trunc);
+            out << "{}\n";
+        }
+        EditorWorkspace hws(fonts, historyProject);
+        hws.SetViewport(1280.0f, 800.0f, 1.0f);
+        hws.SetTheme(MakeTheme(true));
+        const int hp = hws.OpenSceneEditor(historyScene);
+        double ht = 200.0;
+        {
+            UiInput settle;
+            ht += 0.05;
+            settle.time = ht;
+            settle.mouseX = 360.0f;
+            settle.mouseY = 320.0f;
+            (void)hws.Update(settle);
+        }
+        const Rect hPanel = hws.PanelRect(hp);
+        const float hx = hPanel.x + hPanel.w * 0.30f;
+        const float hy = hPanel.y + 260.0f;
+        auto hInput = [&](std::vector<int> keys, bool ctrl = false, bool shift = false,
+                          bool alt = false) {
+            UiInput in;
+            ht += 0.05;
+            in.time = ht;
+            in.mouseX = hx;
+            in.mouseY = hy;
+            in.ctrl = ctrl;
+            in.shift = shift;
+            in.alt = alt;
+            in.keys = std::move(keys);
+            (void)hws.Update(in);
+        };
+        auto hText = [&](const std::string& text) {
+            UiInput in;
+            ht += 0.05;
+            in.time = ht;
+            in.mouseX = hx;
+            in.mouseY = hy;
+            size_t index = 0;
+            while (index < text.size()) {
+                const uint32_t cp = Utf8Decode(text, index);
+                if (cp >= 0x20 && cp != 0x7F) {
+                    in.chars.push_back(cp);
+                }
+            }
+            (void)hws.Update(in);
+        };
+        auto hClick = [&](float x, float y) {
+            UiInput down;
+            ht += 0.05;
+            down.time = ht;
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)hws.Update(down);
+            UiInput up = down;
+            ht += 0.05;
+            up.time = ht;
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)hws.Update(up);
+        };
+        auto hNearly = [](float a, float b) { return std::fabs(a - b) < 0.001f; };
+
+        check(hws.HistoryPanelId() == hp && hws.SceneHistoryCount(hp) == 1 &&
+                  hws.SceneHistoryIndex(hp) == 0 &&
+                  hws.SceneHistoryLabelAt(hp, 0) == "初始状态" &&
+                  !hws.CanUndoSceneHistory(hp) && !hws.CanRedoSceneHistory(hp) &&
+                  hws.SceneHistoryLabelAt(hp, 1).empty(),
+              "a freshly loaded scene starts with one 初始状态 timeline entry and nothing to undo or redo");
+
+        hInput({GLFW_KEY_N}, true, false, true);
+        check(hws.ActionMenuOpen() && hws.ActionMenuLabelAt(0) == "空物体",
+              "Ctrl+Alt+N opens the chooser while recording history");
+        {
+            const Rect emptyItem = hws.ActionMenuItemRect(0);
+            hClick(emptyItem.center().x, emptyItem.center().y);
+        }
+        const int histObject = hws.ActiveObjectId(hp);
+        check(histObject >= 0 && hws.SceneObjectCount(hp) == 1 &&
+                  hws.SceneHistoryCount(hp) == 2 && hws.SceneHistoryIndex(hp) == 1 &&
+                  hws.SceneHistoryLabelAt(hp, 1) == "添加空物体" &&
+                  hws.CanUndoSceneHistory(hp) && !hws.CanRedoSceneHistory(hp),
+              "creating an object appends one 添加空物体 entry");
+
+        hInput({GLFW_KEY_Z}, true);
+        check(hws.SceneObjectCount(hp) == 0 && !hws.SceneObjectHasComponent(hp, histObject, SceneComponentType::Transform) &&
+                  hws.SceneHistoryCount(hp) == 2 && hws.SceneHistoryIndex(hp) == 0 &&
+                  !hws.SceneDirty(hp) && hws.PanelTitleAt(hp - 1) == "history.iscene" &&
+                  hws.CanRedoSceneHistory(hp),
+              "Ctrl+Z undoes the creation, keeps the redo entry and clears the dirty marker");
+        hInput({GLFW_KEY_Y}, true);
+        check(hws.SceneObjectCount(hp) == 1 && hws.ActiveObjectId(hp) == histObject &&
+                  hws.SceneHistoryIndex(hp) == 1 && hws.SceneDirty(hp) &&
+                  hws.PanelTitleAt(hp - 1) == "*history.iscene" &&
+                  !hws.CanRedoSceneHistory(hp),
+              "Ctrl+Y redoes the creation with the same id, selection and dirty marker");
+
+        {
+            const Rect nameField = hws.ScenePropertyFieldRect(hp, ScenePropertyField::Name);
+            hClick(nameField.center().x, nameField.center().y);
+            check(hws.ScenePropertyEditActive(), "the history test can edit the object name");
+            hText("主角");
+            hInput({GLFW_KEY_ENTER});
+        }
+        check(hws.SceneObjectName(hp, histObject) == "主角" &&
+                  hws.SceneHistoryCount(hp) == 3 &&
+                  hws.SceneHistoryLabelAt(hp, 2) == "重命名",
+              "confirming a property rename records a single 重命名 entry");
+        hInput({GLFW_KEY_Z}, true);
+        check(hws.SceneObjectName(hp, histObject) == "空物体" && hws.SceneHistoryIndex(hp) == 1 &&
+                  hws.SceneDirty(hp),
+              "undoing a rename restores the previous name");
+        hInput({GLFW_KEY_Y}, true);
+        check(hws.SceneObjectName(hp, histObject) == "主角" && hws.SceneHistoryIndex(hp) == 2,
+              "redoing a rename restores the new name");
+
+        {
+            const Rect nameField = hws.ScenePropertyFieldRect(hp, ScenePropertyField::Name);
+            hClick(nameField.center().x, nameField.center().y);
+            check(hws.ScenePropertyEditActive() &&
+                      hws.ScenePropertyEditText() == "主角",
+                  "the renamed object can be edited again after undo and redo");
+            hText("临");
+            check(hws.ScenePropertyEditText() == "临" &&
+                      hws.SceneObjectName(hp, histObject) == "主角",
+                  "typing into the name field edits the text buffer without committing it");
+            hInput({GLFW_KEY_ESCAPE});
+            check(!hws.ScenePropertyEditActive() && hws.SceneObjectName(hp, histObject) == "主角" &&
+                      hws.SceneHistoryCount(hp) == 3 && hws.SceneHistoryIndex(hp) == 2,
+                  "Esc cancels the pending rename, keeps the old name and adds no history entry");
+        }
+
+        hInput({GLFW_KEY_G});
+        check(hws.SceneTransformModalActive() && hws.SceneHistoryCount(hp) == 3,
+              "starting G does not add a history entry before confirmation");
+        hText("2");
+        hInput({GLFW_KEY_ENTER});
+        check(!hws.SceneTransformModalActive() && hNearly(hws.SceneObjectPosition(hp, histObject).x, 2.0f) &&
+                  hws.SceneHistoryCount(hp) == 4 && hws.SceneHistoryIndex(hp) == 3 &&
+                  hws.SceneHistoryLabelAt(hp, 3) == "移动物体",
+              "a confirmed G move records exactly one 移动物体 entry");
+        hInput({GLFW_KEY_Z}, true);
+        check(hNearly(hws.SceneObjectPosition(hp, histObject).x, 0.0f) &&
+                  hws.SceneHistoryIndex(hp) == 2,
+              "undoing the move restores the exact previous Transform");
+        hInput({GLFW_KEY_Y}, true);
+        check(hNearly(hws.SceneObjectPosition(hp, histObject).x, 2.0f) &&
+                  hws.SceneHistoryIndex(hp) == 3,
+              "redoing the move restores the moved Transform");
+
+        hInput({GLFW_KEY_S}, true);
+        check(!hws.SceneDirty(hp) && hws.PanelTitleAt(hp - 1) == "history.iscene",
+              "Ctrl+S saves the scene at the current history entry");
+        hInput({GLFW_KEY_Z}, true);
+        check(hws.SceneDirty(hp) && hws.PanelTitleAt(hp - 1) == "*history.iscene" &&
+                  hNearly(hws.SceneObjectPosition(hp, histObject).x, 0.0f),
+              "undoing past the saved state marks the scene dirty again");
+        hInput({GLFW_KEY_Y}, true);
+        check(!hws.SceneDirty(hp) && hws.PanelTitleAt(hp - 1) == "history.iscene" &&
+                  hNearly(hws.SceneObjectPosition(hp, histObject).x, 2.0f),
+              "redoing back onto the saved state clears the dirty marker again");
+
+        hInput({GLFW_KEY_DELETE});
+        check(hws.SceneObjectCount(hp) == 0 && hws.SceneHistoryCount(hp) == 5 &&
+                  hws.SceneHistoryLabelAt(hp, 4) == "删除",
+              "deleting an object records a 删除 entry");
+        hInput({GLFW_KEY_Z}, true);
+        check(hws.SceneObjectCount(hp) == 1 && hws.ActiveObjectId(hp) == histObject &&
+                  hws.SceneObjectName(hp, histObject) == "主角" &&
+                  hNearly(hws.SceneObjectPosition(hp, histObject).x, 2.0f) &&
+                  !hws.SceneDirty(hp) && hws.OutlinerRowSelected(hp, 1),
+              "undoing a delete restores the object, its properties, its selection and the saved marker");
+        hInput({GLFW_KEY_Y}, true);
+        check(hws.SceneObjectCount(hp) == 0 && hws.SceneHistoryIndex(hp) == 4 &&
+                  hws.SceneDirty(hp),
+              "redoing a delete removes the object again");
+
+        hInput({GLFW_KEY_Z}, true);
+        hInput({GLFW_KEY_Z}, true);
+        check(hws.SceneHistoryIndex(hp) == 2 && hws.SceneObjectName(hp, histObject) == "主角",
+              "Ctrl+Z can step back through several entries in a row");
+        hInput({GLFW_KEY_N}, true, false, true);
+        {
+            const Rect emptyItem = hws.ActionMenuItemRect(0);
+            hClick(emptyItem.center().x, emptyItem.center().y);
+        }
+        check(hws.SceneHistoryCount(hp) == 4 && hws.SceneHistoryIndex(hp) == 3 &&
+                  hws.SceneHistoryLabelAt(hp, 3) == "添加空物体" &&
+                  !hws.CanRedoSceneHistory(hp) && hws.SceneObjectCount(hp) == 2,
+              "a new edit after undo discards the abandoned redo branch");
+    }
+
+    if (fontOk) {
+        // -------------------------------------------------------------------
+        // 编辑 -> 重做历史: undo / redo menu items and the clickable timeline.
+        // -------------------------------------------------------------------
+        const std::filesystem::path menuHistoryScene = workRoot / L"history-menu.iscene";
+        {
+            std::ofstream out(menuHistoryScene, std::ios::binary | std::ios::trunc);
+            out << "{}\n";
+        }
+        EditorPage historyPage(fonts);
+        historyPage.SetViewport(1280.0f, 800.0f, 1.0f);
+        historyPage.SetTheme(MakeTheme(true));
+        historyPage.SetProjectRoot(workRoot);
+        EditorWorkspace& hw = historyPage.Workspace();
+        const int mp = hw.OpenSceneEditor(menuHistoryScene);
+        double mt = 300.0;
+        {
+            UiInput settle;
+            mt += 0.05;
+            settle.time = mt;
+            settle.mouseX = 640.0f;
+            settle.mouseY = 400.0f;
+            (void)historyPage.Update(settle);
+        }
+        auto mKey = [&](std::vector<int> keys, bool ctrl = false, bool shift = false,
+                        bool alt = false) {
+            UiInput in;
+            mt += 0.05;
+            in.time = mt;
+            in.mouseX = 640.0f;
+            in.mouseY = 400.0f;
+            in.ctrl = ctrl;
+            in.shift = shift;
+            in.alt = alt;
+            in.keys = std::move(keys);
+            (void)historyPage.Update(in);
+        };
+        auto mHover = [&](float x, float y) {
+            UiInput in;
+            mt += 0.05;
+            in.time = mt;
+            in.mouseX = x;
+            in.mouseY = y;
+            (void)historyPage.Update(in);
+        };
+        auto mClick = [&](float x, float y) {
+            ClickEditorPage(historyPage, x, y, mt + 0.05);
+            mt += 0.12;
+        };
+        mKey({GLFW_KEY_N}, true, false, true);
+        {
+            const Rect item = hw.ActionMenuItemRect(0);
+            mClick(item.center().x, item.center().y);
+        }
+        mKey({GLFW_KEY_N}, true, false, true);
+        {
+            const Rect category = hw.ActionMenuItemRect(1);
+            mHover(category.center().x, category.center().y);
+            const Rect lightItem = hw.ActionSubmenuItemRect(1);
+            mClick(lightItem.center().x, lightItem.center().y);
+        }
+        check(hw.SceneObjectCount(mp) == 2 && hw.SceneHistoryCount(mp) == 3 &&
+                  hw.SceneHistoryIndex(mp) == 2 &&
+                  hw.SceneHistoryLabelAt(mp, 0) == "初始状态" &&
+                  hw.SceneHistoryLabelAt(mp, 1) == "添加空物体" &&
+                  hw.SceneHistoryLabelAt(mp, 2) == "添加点光源",
+              "history timeline labels describe the committed edits for the Edit menu");
+
+        const Rect editTitle = historyPage.MenuTitleRect(1);
+        mClick(editTitle.center().x, editTitle.center().y);
+        check(historyPage.MenuOpen() && historyPage.OpenMenuIndex() == 1 &&
+                  historyPage.MenuItemEnabled(1, 0) && !historyPage.MenuItemEnabled(1, 1) &&
+                  historyPage.MenuItemEnabled(1, 2) && historyPage.MenuItemEnabled(1, 4),
+              "编辑 enables 撤销 / 重做历史 and disables 重做 when only undo is possible");
+        check(historyPage.HistoryMenuCount() == 3 && historyPage.HistoryMenuCurrentIndex() == 2 &&
+                  historyPage.HistoryMenuLabelAt(0) == "初始状态" &&
+                  historyPage.HistoryMenuLabelAt(1) == "添加空物体" &&
+                  historyPage.HistoryMenuLabelAt(2) == "添加点光源" &&
+                  historyPage.HistoryMenuLabelAt(3).empty(),
+              "the Edit menu exposes the current scene timeline");
+        {
+            const Rect undoItem = historyPage.MenuItemRect(1, 0);
+            mClick(undoItem.center().x, undoItem.center().y);
+        }
+        check(!historyPage.MenuOpen() && hw.SceneHistoryIndex(mp) == 1 &&
+                  hw.SceneObjectCount(mp) == 1 && hw.SceneDirty(mp),
+              "clicking 编辑 -> 撤销 undoes the latest edit and closes the menu");
+
+        mClick(editTitle.center().x, editTitle.center().y);
+        check(historyPage.MenuOpen() && historyPage.MenuItemEnabled(1, 1),
+              "编辑 -> 重做 becomes available after an undo");
+        {
+            const Rect redoItem = historyPage.MenuItemRect(1, 1);
+            mClick(redoItem.center().x, redoItem.center().y);
+        }
+        check(!historyPage.MenuOpen() && hw.SceneHistoryIndex(mp) == 2 &&
+                  hw.SceneObjectCount(mp) == 2,
+              "clicking 编辑 -> 重做 restores the undone light");
+
+        mClick(editTitle.center().x, editTitle.center().y);
+        {
+            const Rect historyEntry = historyPage.MenuItemRect(1, 2);
+            mHover(historyEntry.center().x, historyEntry.center().y);
+        }
+        check(historyPage.HistorySubmenuOpen() && historyPage.HistorySubmenuRect().w > 0.0f &&
+                  historyPage.HistoryMenuCount() == 3 &&
+                  historyPage.HistoryMenuCurrentIndex() == 2 &&
+                  historyPage.HistoryMenuItemRect(0).w > 0.0f &&
+                  historyPage.HistoryMenuItemRect(1).w > 0.0f &&
+                  historyPage.HistoryMenuItemRect(2).w > 0.0f &&
+                  historyPage.HistoryMenuItemRect(3).empty(),
+              "hovering 重做历史 opens a flyout with one clickable row per timeline entry");
+        {
+            const Rect entryRect = historyPage.HistoryMenuItemRect(2);
+            const float rowHeight = entryRect.h;
+            check(historyPage.HistoryMenuItemRect(1).y + rowHeight <= entryRect.y + 0.01f &&
+                      historyPage.HistoryMenuItemRect(0).y < historyPage.HistoryMenuItemRect(1).y,
+                  "timeline rows are laid out top-to-bottom in chronological order");
+            DrawList historyDraw;
+            historyPage.Draw(historyDraw);
+            check(!historyDraw.Vertices().empty(),
+                  "the history flyout renders through the normal 2D draw list");
+        }
+        {
+            const Rect firstEntry = historyPage.HistoryMenuItemRect(0);
+            mClick(firstEntry.center().x, firstEntry.center().y);
+        }
+        check(!historyPage.MenuOpen() && !historyPage.HistorySubmenuOpen() &&
+                  hw.SceneHistoryIndex(mp) == 0 && hw.SceneObjectCount(mp) == 0 &&
+                  !hw.SceneDirty(mp),
+              "clicking 初始状态 in 重做历史 jumps back to the beginning and closes the menu");
+
+        mClick(editTitle.center().x, editTitle.center().y);
+        check(historyPage.MenuOpen() && !historyPage.MenuItemEnabled(1, 0) &&
+                  historyPage.MenuItemEnabled(1, 1) && historyPage.MenuItemEnabled(1, 2),
+              "after jumping to the initial state only 重做 remains available");
+        {
+            const Rect historyEntry = historyPage.MenuItemRect(1, 2);
+            mHover(historyEntry.center().x, historyEntry.center().y);
+            const Rect lastEntry = historyPage.HistoryMenuItemRect(2);
+            mClick(lastEntry.center().x, lastEntry.center().y);
+        }
+        check(!historyPage.MenuOpen() && hw.SceneHistoryIndex(mp) == 2 &&
+                  hw.SceneObjectCount(mp) == 2 && hw.SceneDirty(mp),
+              "clicking the newest 重做历史 row jumps forward and redoes both edits");
     }
 
     platform::SetClipboardUtf8(originalClipboard);

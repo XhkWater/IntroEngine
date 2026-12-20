@@ -116,6 +116,12 @@ const char* SceneLightTypeName(SceneLightType type);
 const char* SceneLightModeName(SceneLightMode mode);
 const char* SceneAreaLightShapeName(SceneAreaLightShape shape);
 const char* SceneShadowTypeName(SceneShadowType type);
+// Localized names shown by the editor UI. The *Name functions above stay in
+// English because they are the values written to .iscene files.
+const char* SceneLightTypeDisplayName(SceneLightType type);
+const char* SceneLightModeDisplayName(SceneLightMode mode);
+const char* SceneAreaLightShapeDisplayName(SceneAreaLightShape shape);
+const char* SceneShadowTypeDisplayName(SceneShadowType type);
 
 struct SceneObject {
     int id = 0;

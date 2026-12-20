@@ -1874,9 +1874,20 @@ void EditorWorkspace::ConfirmSceneTransformModal() {
     }
     Panel* panel = FindPanel(transformModal_.panelId);
     const bool changed = transformModal_.changed;
+    const SceneTransformMode mode = transformModal_.mode;
+    const size_t objectCount = transformModal_.objectIds.size();
     transformModal_ = SceneTransformModalState{};
     if (panel && changed) {
         MarkSceneDirty(*panel);
+        std::string historyLabel = mode == SceneTransformMode::Grab
+                                       ? "移动"
+                                       : (mode == SceneTransformMode::Rotate ? "旋转" : "缩放");
+        if (objectCount > 1) {
+            historyLabel += " " + std::to_string(objectCount) + " 个物体";
+        } else {
+            historyLabel += "物体";
+        }
+        CommitSceneHistory(*panel, historyLabel);
     }
 }
 
@@ -2707,7 +2718,7 @@ const char* EditorWorkspace::ContextMenuShortcut(int index) const {
         return "";
     }
     if (actionMenu_.kind == ContextMenuKind::Scene) {
-        return index == 0 ? "Shift+A" : "";
+        return "";
     }
     if (actionMenu_.kind == ContextMenuKind::SceneDrop) {
         return "";
@@ -4467,9 +4478,12 @@ void EditorWorkspace::LayoutActionMenu() {
         const float subWidth =
             std::min(desiredSubWidth, std::max(S(100.0f), width_ - S(12.0f)));
         const float subHeight = padding * 2.0f + itemHeight * static_cast<float>(subCount);
-        float subX = actionMenu_.rect.right() + S(2.0f);
+        // Flyouts sit flush against the panel they come from, so the first and
+        // second level read as one connected surface instead of two floating
+        // panels separated by a slit.
+        float subX = actionMenu_.rect.right();
         if (subX + subWidth > area.right() - S(6.0f)) {
-            subX = actionMenu_.rect.x - subWidth - S(2.0f);
+            subX = actionMenu_.rect.x - subWidth;
         }
         subX = std::clamp(subX, area.x + S(4.0f),
                           std::max(area.x + S(4.0f), area.right() - subWidth - S(6.0f)));
@@ -4510,11 +4524,11 @@ void EditorWorkspace::LayoutActionMenu() {
                 actionMenu_.submenuRect.right() <= actionMenu_.rect.x + S(0.5f);
             float childX = S(0.0f);
             if (submenuLeftOfPrimary) {
-                childX = actionMenu_.submenuRect.x - childWidth - S(2.0f);
+                childX = actionMenu_.submenuRect.x - childWidth;
             } else {
-                childX = actionMenu_.submenuRect.right() + S(2.0f);
+                childX = actionMenu_.submenuRect.right();
                 if (childX + childWidth > area.right() - S(6.0f)) {
-                    childX = actionMenu_.submenuRect.x - childWidth - S(2.0f);
+                    childX = actionMenu_.submenuRect.x - childWidth;
                 }
             }
             childX = std::clamp(childX, area.x + S(4.0f),
@@ -4849,7 +4863,8 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             const ContextMenuKind kind = actionMenu_.kind;
             const int parentItem = actionMenu_.submenuParentItem;
             if (kind == ContextMenuKind::SceneAdd) {
-                // Shift+A chooser: the submenu directly lists the four lights.
+                // Object chooser opened from the outliner (Ctrl+Alt+N): the
+                // submenu directly lists the four lights under 光源.
                 const int targetCollection = actionMenu_.contextCollectionId;
                 Panel* targetPanel = FindPanel(actionMenu_.panelId);
                 DismissActionMenu();
@@ -5813,6 +5828,7 @@ void EditorWorkspace::ConfirmInlineEdit(bool blur) {
                 propertyEdit_.field == ScenePropertyField::Name) {
                 propertyEdit_ = PropertyEditState{};
             }
+            CommitSceneHistory(*panel, "重命名");
         }
         (void)panel->scene.lastClickTime;
         return;
@@ -6117,13 +6133,32 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
 
-    if (press_.kind == PressKind::None && TryOpenSceneAddMenu(input)) {
-        ComputeLayout();
-        LayoutActionMenu();
-        LayoutModal();
-        hoverSplitterIndex_ = -1;
-        UpdateCursor();
-        return cursor_;
+    // Scene editing history: Ctrl+Z undoes and Ctrl+Y redoes the latest
+    // committed edit of the scene editor under the pointer (or the focused
+    // one). Text fields and modal transforms consume their own keys first, so
+    // these only fire between committed edits.
+    if (press_.kind == PressKind::None && draggingPanelId_ < 0 &&
+        draggingFilesPanelId_ < 0 && outlinerDragPanelId_ < 0 &&
+        activeSplitter_.node == nullptr && activeSceneSplitter_.panelId < 0 &&
+        activeSceneSideSplitter_.panelId < 0) {
+        Panel* panel = ShortcutTargetPanel();
+        if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
+            panel->scene.loaded) {
+            bool handled = false;
+            if (MatchesShortcut(input, ShortcutAction::Undo)) {
+                handled = UndoSceneHistory(panel->id);
+            } else if (MatchesShortcut(input, ShortcutAction::Redo)) {
+                handled = RedoSceneHistory(panel->id);
+            }
+            if (handled) {
+                ComputeLayout();
+                LayoutActionMenu();
+                LayoutModal();
+                hoverSplitterIndex_ = -1;
+                UpdateCursor();
+                return cursor_;
+            }
+        }
     }
 
     if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&

@@ -22,6 +22,7 @@ bool ContainsKey(const UiInput& input, int key) {
 struct MenuEntry {
     const char* label;
     ShortcutAction action = ShortcutAction::Count; // Count means no shortcut.
+    bool submenu = false;
 };
 
 struct MenuSpec {
@@ -38,7 +39,9 @@ const MenuEntry kFileEntries[] = {
 };
 
 const MenuEntry kEditEntries[] = {
-    {"重做历史", ShortcutAction::Count},
+    {"撤销", ShortcutAction::Undo},
+    {"重做", ShortcutAction::Redo},
+    {"重做历史", ShortcutAction::Count, true},
     {"搜索", ShortcutAction::Search},
     {"个性设置", ShortcutAction::Settings},
 };
@@ -60,7 +63,7 @@ const MenuEntry kViewEntries[] = {
 
 const MenuSpec kMenus[5] = {
     {"文件", kFileEntries, 4},
-    {"编辑", kEditEntries, 3},
+    {"编辑", kEditEntries, 5},
     {"运行", kRunEntries, 2},
     {"项目", kProjectEntries, 1},
     {"视图", kViewEntries, 3},
@@ -71,6 +74,12 @@ constexpr int kMenuCount = 5;
 constexpr float kMenuOpenSeconds = 0.16f;
 constexpr float kMenuCloseSeconds = 0.13f;
 constexpr float kMenuHoverSeconds = 0.08f;
+constexpr float kHistoryOpenSeconds = 0.10f;
+constexpr float kMenuSeparatorHeight = 9.0f;
+
+bool MenuHasSeparatorAfter(int menu, int index) {
+    return menu == 1 && index == 2;
+}
 
 } // namespace
 
@@ -149,6 +158,10 @@ void EditorPage::OpenMenu(int menu) {
         return;
     }
     workspace_.DismissActionMenu();
+    if (openMenu_ != menu) {
+        SetHistorySubmenuOpen(false);
+        historyScroll_ = 0;
+    }
     openMenu_ = menu;
     if (shownMenu_ != menu) {
         shownMenu_ = menu;
@@ -160,7 +173,19 @@ void EditorPage::OpenMenu(int menu) {
 
 void EditorPage::CloseMenu() {
     openMenu_ = -1;
+    SetHistorySubmenuOpen(false);
+    historyScroll_ = 0;
     ClearPress();
+}
+
+void EditorPage::SetHistorySubmenuOpen(bool open) {
+    historySubmenuOpen_ = open;
+    if (!open) {
+        historyAnim_ = 0.0f;
+        for (float& hover : historyHover_) {
+            hover = 0.0f;
+        }
+    }
 }
 
 void EditorPage::OpenMenuForPreview(int menu) {
@@ -175,6 +200,12 @@ void EditorPage::OpenMenuForPreview(int menu) {
             for (int i = 0; i < 6; ++i) {
                 itemHover_[m][i] = 0.0f;
             }
+        }
+        historySubmenuOpen_ = false;
+        historyAnim_ = 0.0f;
+        historyScroll_ = 0;
+        for (float& hover : historyHover_) {
+            hover = 0.0f;
         }
         hasAnimTime_ = false;
     }
@@ -225,11 +256,23 @@ void EditorPage::AdvanceAnimations(const UiInput& input) {
     }
     for (int menu = 0; menu < kMenuCount; ++menu) {
         for (int item = 0; item < 6; ++item) {
-            const bool hovered = menu == openMenu_ && item < layout_.menuItemCount[menu] &&
+            const bool enabled = MenuItemEnabled(menu, item);
+            const bool hovered = enabled && menu == openMenu_ &&
+                                 item < layout_.menuItemCount[menu] &&
                                  layout_.menuItems[menu][item].contains(mouseX_, mouseY_);
             itemHover_[menu][item] = Approach(itemHover_[menu][item], hovered ? 1.0f : 0.0f, dt,
                                               kMenuHoverSeconds);
         }
+    }
+    const bool historyVisible = openMenu_ == 1 && historySubmenuOpen_;
+    historyAnim_ = Approach(historyAnim_, historyVisible ? 1.0f : 0.0f, dt,
+                            historyVisible ? kHistoryOpenSeconds : kMenuHoverSeconds);
+    for (int slot = 0; slot < kMaxVisibleHistoryEntries; ++slot) {
+        const bool hovered = historyVisible && slot < layout_.historyVisible &&
+                             slot < layout_.historyCount &&
+                             layout_.historyItems[slot].contains(mouseX_, mouseY_);
+        historyHover_[slot] =
+            Approach(historyHover_[slot], hovered ? 1.0f : 0.0f, dt, kMenuHoverSeconds);
     }
 }
 
@@ -247,6 +290,41 @@ Rect EditorPage::MenuItemRect(int menu, int item) const {
         return {};
     }
     return layout_.menuItems[menu][item];
+}
+
+bool EditorPage::MenuItemEnabled(int menu, int item) const {
+    if (menu < 0 || menu >= kMenuCount || item < 0 || item >= kMenus[menu].count) {
+        return false;
+    }
+    if (menu != 1) {
+        return true;
+    }
+    const int panelId = layout_.historyPanelId;
+    if (item == 0) {
+        return panelId >= 0 && workspace_.CanUndoSceneHistory(panelId);
+    }
+    if (item == 1) {
+        return panelId >= 0 && workspace_.CanRedoSceneHistory(panelId);
+    }
+    if (item == 2) {
+        return panelId >= 0 && layout_.historyCount > 0;
+    }
+    return true;
+}
+
+std::string EditorPage::HistoryMenuLabelAt(int index) const {
+    if (index < 0 || index >= layout_.historyCount || layout_.historyPanelId < 0) {
+        return {};
+    }
+    return workspace_.SceneHistoryLabelAt(layout_.historyPanelId, index);
+}
+
+Rect EditorPage::HistoryMenuItemRect(int index) const {
+    if (index < layout_.historyFirst ||
+        index >= layout_.historyFirst + layout_.historyVisible) {
+        return {};
+    }
+    return layout_.historyItems[index - layout_.historyFirst];
 }
 
 bool EditorPage::MatchesShortcut(const UiInput& input, const KeyBinding& binding) const {
@@ -287,6 +365,8 @@ void EditorPage::HandleMainInput(const UiInput& input) {
             press_.menu < kMenuCount &&
             layout_.menuTitles[press_.menu].contains(input.mouseX, input.mouseY)) {
             if (openMenu_ != press_.menu) {
+                SetHistorySubmenuOpen(false);
+                historyScroll_ = 0;
                 openMenu_ = press_.menu;
                 if (shownMenu_ != press_.menu) {
                     shownMenu_ = press_.menu;
@@ -311,13 +391,18 @@ void EditorPage::HandleMenuInput(const UiInput& input) {
         return;
     }
 
+    const float mx = input.mouseX;
+    const float my = input.mouseY;
+
     // While a menu is open, moving over another title switches menus. Do not
     // switch on the press/release frame so clicking another title keeps that
     // menu open instead of treating it as a toggle on the hovered menu.
     if (press_.kind == PressKind::None && !input.mousePressed && !input.mouseReleased) {
         for (int i = 0; i < kMenuCount; ++i) {
-            if (layout_.menuTitles[i].contains(input.mouseX, input.mouseY)) {
+            if (layout_.menuTitles[i].contains(mx, my)) {
                 if (openMenu_ != i) {
+                    SetHistorySubmenuOpen(false);
+                    historyScroll_ = 0;
                     openMenu_ = i;
                     if (shownMenu_ != i) {
                         shownMenu_ = i;
@@ -330,23 +415,66 @@ void EditorPage::HandleMenuInput(const UiInput& input) {
         }
     }
 
+    // 编辑 -> 重做历史: hovering the entry opens the timeline flyout, and
+    // moving from the entry into the flyout keeps it open.
+    if (openMenu_ == 1 && press_.kind == PressKind::None && !input.mousePressed &&
+        !input.mouseReleased) {
+        const bool overHistoryEntry = layout_.menuItems[1][2].contains(mx, my);
+        const bool overHistoryFlyout = historySubmenuOpen_ && layout_.historyRect.contains(mx, my);
+        if (overHistoryEntry && !historySubmenuOpen_ && layout_.historyCount > 0) {
+            const int maxScroll = std::max(0, layout_.historyCount - kMaxVisibleHistoryEntries);
+            historyScroll_ = std::clamp(layout_.historyCurrent - 3, 0, maxScroll);
+            SetHistorySubmenuOpen(true);
+            ComputeLayout();
+        } else if (!overHistoryEntry && !overHistoryFlyout && historySubmenuOpen_) {
+            SetHistorySubmenuOpen(false);
+            historyScroll_ = 0;
+        }
+    }
+
+    // The mouse wheel scrolls a timeline longer than the flyout.
+    if (openMenu_ == 1 && historySubmenuOpen_ && std::fabs(input.scrollY) > 0.0001f) {
+        const bool overHistoryArea = layout_.menuItems[1][2].contains(mx, my) ||
+                                     layout_.historyRect.contains(mx, my);
+        if (overHistoryArea && layout_.historyCount > layout_.historyVisible) {
+            const int maxScroll = layout_.historyCount - layout_.historyVisible;
+            const int step = input.scrollY > 0.0f ? -1 : 1;
+            historyScroll_ = std::clamp(historyScroll_ + step, 0, maxScroll);
+            ComputeLayout();
+        }
+    }
+
     if (input.mousePressed) {
         ClearPress();
         bool handled = false;
         for (int i = 0; i < kMenuCount; ++i) {
-            if (layout_.menuTitles[i].contains(input.mouseX, input.mouseY)) {
+            if (layout_.menuTitles[i].contains(mx, my)) {
                 SetPress(PressKind::MenuTitle, i);
                 handled = true;
                 break;
             }
         }
         if (!handled && openMenu_ >= 0) {
-            const int count = layout_.menuItemCount[openMenu_];
-            for (int i = 0; i < count; ++i) {
-                if (layout_.menuItems[openMenu_][i].contains(input.mouseX, input.mouseY)) {
-                    SetPress(PressKind::MenuItem, openMenu_, i);
-                    handled = true;
-                    break;
+            if (openMenu_ == 1 && historySubmenuOpen_ && layout_.historyRect.contains(mx, my)) {
+                handled = true;
+                for (int slot = 0; slot < layout_.historyVisible; ++slot) {
+                    const int actual = layout_.historyFirst + slot;
+                    if (actual < layout_.historyCount &&
+                        layout_.historyItems[slot].contains(mx, my)) {
+                        SetPress(PressKind::HistoryItem, openMenu_, actual);
+                        break;
+                    }
+                }
+            } else {
+                const int count = layout_.menuItemCount[openMenu_];
+                for (int i = 0; i < count; ++i) {
+                    if (layout_.menuItems[openMenu_][i].contains(mx, my)) {
+                        if (MenuItemEnabled(openMenu_, i)) {
+                            SetPress(PressKind::MenuItem, openMenu_, i);
+                        }
+                        handled = true;
+                        break;
+                    }
                 }
             }
         }
@@ -358,10 +486,12 @@ void EditorPage::HandleMenuInput(const UiInput& input) {
     if (input.mouseReleased) {
         if (IsPressed(PressKind::MenuTitle) && press_.menu >= 0 &&
             press_.menu < kMenuCount &&
-            layout_.menuTitles[press_.menu].contains(input.mouseX, input.mouseY)) {
+            layout_.menuTitles[press_.menu].contains(mx, my)) {
             if (openMenu_ == press_.menu) {
                 CloseMenu();
             } else {
+                SetHistorySubmenuOpen(false);
+                historyScroll_ = 0;
                 openMenu_ = press_.menu;
                 if (shownMenu_ != press_.menu) {
                     shownMenu_ = press_.menu;
@@ -377,9 +507,33 @@ void EditorPage::HandleMenuInput(const UiInput& input) {
             const int menu = openMenu_;
             const int index = press_.index;
             if (index >= 0 && index < kMenus[menu].count &&
-                layout_.menuItems[menu][index].contains(input.mouseX, input.mouseY)) {
+                layout_.menuItems[menu][index].contains(mx, my) &&
+                MenuItemEnabled(menu, index)) {
+                if (menu == 1 && index == 2) {
+                    // Clicking the history entry pins its flyout open.
+                    ClearPress();
+                    if (!historySubmenuOpen_) {
+                        const int maxScroll =
+                            std::max(0, layout_.historyCount - kMaxVisibleHistoryEntries);
+                        historyScroll_ = std::clamp(layout_.historyCurrent - 3, 0, maxScroll);
+                        SetHistorySubmenuOpen(true);
+                        ComputeLayout();
+                    }
+                    return;
+                }
                 CloseMenu();
                 ExecuteMenuItem(menu, index);
+                return;
+            }
+        }
+        if (IsPressed(PressKind::HistoryItem) && press_.menu == openMenu_ && openMenu_ == 1) {
+            const int actual = press_.index;
+            const int slot = actual - layout_.historyFirst;
+            if (slot >= 0 && slot < layout_.historyVisible &&
+                layout_.historyItems[slot].contains(mx, my)) {
+                const int panelId = layout_.historyPanelId;
+                CloseMenu();
+                (void)workspace_.JumpSceneHistory(panelId, actual);
                 return;
             }
         }
@@ -402,9 +556,16 @@ void EditorPage::ExecuteMenuItem(int menu, int index) {
         (void)workspace_.SaveActiveScene();
         return;
     }
-    if (menu == 1 && index == 2) {
-        if (onOpenSettings) {
-            onOpenSettings();
+    if (menu == 1) {
+        const int panelId = workspace_.HistoryPanelId();
+        if (index == 0) {
+            (void)workspace_.UndoSceneHistory(panelId);
+        } else if (index == 1) {
+            (void)workspace_.RedoSceneHistory(panelId);
+        } else if (index == 4) {
+            if (onOpenSettings) {
+                onOpenSettings();
+            }
         }
         return;
     }
@@ -455,9 +616,11 @@ void EditorPage::ComputeLayout() {
         layout.menuItemCount[menu] = spec.count;
         float maxLabel = 0.0f;
         float maxShortcut = 0.0f;
+        bool hasSubmenu = false;
         for (int i = 0; i < spec.count; ++i) {
             maxLabel = std::max(
                 maxLabel, fonts_.Measure(spec.entries[i].label, kFaceRegular, itemLabelPx));
+            hasSubmenu = hasSubmenu || spec.entries[i].submenu;
             if (spec.entries[i].action != ShortcutAction::Count) {
                 const std::string shortcut = shortcuts_.Display(spec.entries[i].action);
                 maxShortcut = std::max(
@@ -465,6 +628,9 @@ void EditorPage::ComputeLayout() {
             }
         }
         float contentWidth = maxLabel;
+        if (hasSubmenu) {
+            contentWidth += S(24.0f);
+        }
         if (maxShortcut > 0.0f) {
             contentWidth += S(20.0f) + maxShortcut;
         }
@@ -474,20 +640,80 @@ void EditorPage::ComputeLayout() {
         const float maxX = std::max(S(8.0f), width_ - menuWidth - S(8.0f));
         menuX = std::clamp(menuX, S(8.0f), maxX);
         const float menuY = barHeight + S(2.0f);
-        const float menuHeight =
-            itemHeight * static_cast<float>(spec.count) + menuPadding * 2.0f;
+        float menuHeight = itemHeight * static_cast<float>(spec.count) + menuPadding * 2.0f;
+        for (int i = 0; i < spec.count; ++i) {
+            if (MenuHasSeparatorAfter(menu, i)) {
+                menuHeight += S(kMenuSeparatorHeight);
+            }
+        }
         layout.menuDropdown[menu] = {menuX, menuY, menuWidth, menuHeight};
+        float itemY = menuY + menuPadding;
         for (int i = 0; i < spec.count; ++i) {
             layout.menuItems[menu][i] = {
                 menuX + menuPadding,
-                menuY + menuPadding + itemHeight * static_cast<float>(i),
+                itemY,
                 menuWidth - menuPadding * 2.0f,
                 itemHeight,
             };
+            itemY += itemHeight;
+            if (MenuHasSeparatorAfter(menu, i)) {
+                itemY += S(kMenuSeparatorHeight);
+            }
         }
     }
 
+    // The Edit menu mirrors the active scene editor's timeline. Reading it
+    // here keeps the flyout live while entries are added, undone or redone.
+    layout.historyPanelId = workspace_.HistoryPanelId();
+    if (layout.historyPanelId >= 0) {
+        layout.historyCount = workspace_.SceneHistoryCount(layout.historyPanelId);
+        layout.historyCurrent = workspace_.SceneHistoryIndex(layout.historyPanelId);
+    }
+    if (historySubmenuOpen_ && openMenu_ == 1) {
+        LayoutHistorySubmenu(layout);
+    }
     layout_ = layout;
+}
+
+void EditorPage::LayoutHistorySubmenu(Layout& layout) {
+    const int total = layout.historyCount;
+    const int visible = total > 0 ? std::min(total, kMaxVisibleHistoryEntries) : 1;
+    const int maxScroll = std::max(0, total - visible);
+    historyScroll_ = std::clamp(historyScroll_, 0, maxScroll);
+    layout.historyFirst = historyScroll_;
+    layout.historyVisible = visible;
+
+    const int labelPx = Px(13.0f);
+    const float rowHeight = S(32.0f);
+    const float padding = S(6.0f);
+    float desiredWidth = S(216.0f);
+    for (int slot = 0; slot < visible && total > 0; ++slot) {
+        const std::string label =
+            workspace_.SceneHistoryLabelAt(layout.historyPanelId, historyScroll_ + slot);
+        // Room for the status dot on the left and the 当前 tag on the right.
+        desiredWidth = std::max(desiredWidth,
+                                fonts_.Measure(label, kFaceRegular, labelPx) + S(86.0f));
+    }
+    const float submenuWidth = std::min(desiredWidth, std::max(S(140.0f), width_ - S(16.0f)));
+    const float submenuHeight = padding * 2.0f + rowHeight * static_cast<float>(visible);
+    const Rect dropdown = layout.menuDropdown[1];
+    // Flush with the dropdown edge, flipping to the left only when the right
+    // side would leave the viewport.
+    float x = dropdown.right();
+    if (x + submenuWidth > width_ - S(8.0f)) {
+        x = dropdown.x - submenuWidth;
+    }
+    x = std::clamp(x, S(8.0f), std::max(S(8.0f), width_ - submenuWidth - S(8.0f)));
+    const float y = std::clamp(dropdown.y, S(4.0f),
+                               std::max(S(4.0f), height_ - submenuHeight - S(6.0f)));
+    layout.historyRect = {x, y, submenuWidth, submenuHeight};
+    for (int slot = 0; slot < kMaxVisibleHistoryEntries; ++slot) {
+        layout.historyItems[slot] = {};
+    }
+    for (int slot = 0; slot < visible; ++slot) {
+        layout.historyItems[slot] = {x + padding, y + padding + rowHeight * static_cast<float>(slot),
+                                     submenuWidth - padding * 2.0f, rowHeight};
+    }
 }
 
 CursorType EditorPage::Update(const UiInput& input) {
@@ -532,9 +758,19 @@ void EditorPage::UpdateCursor() {
             }
         }
         for (int i = 0; i < layout_.menuItemCount[openMenu_]; ++i) {
-            if (layout_.menuItems[openMenu_][i].contains(mouseX_, mouseY_)) {
+            if (MenuItemEnabled(openMenu_, i) &&
+                layout_.menuItems[openMenu_][i].contains(mouseX_, mouseY_)) {
                 cursor_ = CursorType::Hand;
                 return;
+            }
+        }
+        if (openMenu_ == 1 && historySubmenuOpen_) {
+            for (int slot = 0; slot < layout_.historyVisible; ++slot) {
+                if (layout_.historyFirst + slot < layout_.historyCount &&
+                    layout_.historyItems[slot].contains(mouseX_, mouseY_)) {
+                    cursor_ = CursorType::Hand;
+                    return;
+                }
             }
         }
         return;
@@ -556,6 +792,9 @@ void EditorPage::Draw(DrawList& drawList) {
     DrawMenuBar(drawList);
     if (shownMenu_ >= 0 && menuAnim_ > 0.001f) {
         DrawMenuDropdown(drawList, shownMenu_);
+        if (shownMenu_ == 1) {
+            DrawHistorySubmenu(drawList);
+        }
     }
 }
 
@@ -604,9 +843,10 @@ void EditorPage::DrawMenuDropdown(DrawList& drawList, int menu) {
     for (int i = 0; i < spec.count; ++i) {
         Rect item = layout_.menuItems[menu][i];
         item.y -= slide;
-        const bool pressed = IsPressed(PressKind::MenuItem, menu, i);
-        const bool hovered =
-            openMenu_ >= 0 && layout_.menuItems[menu][i].contains(mouseX_, mouseY_);
+        const bool enabled = MenuItemEnabled(menu, i);
+        const bool pressed = enabled && IsPressed(PressKind::MenuItem, menu, i);
+        const bool hovered = enabled && openMenu_ >= 0 &&
+                             layout_.menuItems[menu][i].contains(mouseX_, mouseY_);
         const float hover =
             pressed ? 1.0f
                     : (hovered ? EaseOutCubic(itemHover_[menu][i]) : 0.0f);
@@ -614,17 +854,161 @@ void EditorPage::DrawMenuDropdown(DrawList& drawList, int menu) {
             drawList.AddRoundedRect(item, S(7.0f),
                                     WithOpacity(WithAlpha(theme_.menuHover, 230), hover * alpha));
         }
+        const Color labelColor = enabled ? theme_.text : theme_.textFaint;
         drawList.AddText(fonts_, item.x + S(14.0f),
                          BaselineInRect(item, kFaceRegular, labelPx),
                          spec.entries[i].label, kFaceRegular, labelPx,
-                         WithOpacity(theme_.text, alpha));
+                         WithOpacity(labelColor, alpha));
         if (spec.entries[i].action != ShortcutAction::Count) {
             const std::string shortcut = shortcuts_.Display(spec.entries[i].action);
             const float shortcutWidth = fonts_.Measure(shortcut, kFaceRegular, shortcutPx);
             drawList.AddText(fonts_, item.right() - S(12.0f) - shortcutWidth,
                              BaselineInRect(item, kFaceRegular, shortcutPx), shortcut,
-                             kFaceRegular, shortcutPx, WithOpacity(theme_.textDim, alpha));
+                             kFaceRegular, shortcutPx,
+                             WithOpacity(enabled ? theme_.textDim : theme_.textFaint, alpha));
         }
+        if (spec.entries[i].submenu) {
+            const float arrowX = item.right() - S(14.0f);
+            const float arrowY = item.center().y;
+            const float arrowHalf = S(3.5f);
+            const Vec2 arrow[3] = {{arrowX - arrowHalf * 0.55f, arrowY - arrowHalf},
+                                   {arrowX + arrowHalf * 0.55f, arrowY},
+                                   {arrowX - arrowHalf * 0.55f, arrowY + arrowHalf}};
+            const Color arrowColor =
+                enabled ? Mix(theme_.textDim, theme_.text, EaseOutCubic(itemHover_[menu][i]))
+                        : theme_.textFaint;
+            drawList.AddPolyline(arrow, 3, std::max(1.0f, S(1.4f)),
+                                 WithOpacity(arrowColor, alpha));
+        }
+        if (MenuHasSeparatorAfter(menu, i)) {
+            const float lineHeight = std::max(1.0f, S(1.0f));
+            const float lineY = item.bottom() + S(kMenuSeparatorHeight) * 0.5f - lineHeight * 0.5f;
+            drawList.AddRect({item.x + S(8.0f), lineY, std::max(0.0f, item.w - S(16.0f)),
+                              lineHeight},
+                             WithOpacity(theme_.divider, alpha));
+        }
+    }
+}
+
+void EditorPage::DrawHistorySubmenu(DrawList& drawList) {
+    if (openMenu_ != 1 || !historySubmenuOpen_ || layout_.historyRect.w <= 0.0f ||
+        layout_.historyRect.h <= 0.0f) {
+        return;
+    }
+    const float open = EaseOutCubic(historyAnim_);
+    const float alpha = EaseOutCubic(menuAnim_) * open;
+    if (alpha <= 0.001f) {
+        return;
+    }
+    const float slide = (1.0f - open) * S(8.0f);
+    Rect menu = layout_.historyRect;
+    menu.y -= slide;
+    const float radius = S(10.0f);
+    const float border = std::max(1.0f, S(1.0f));
+
+    // Soft drop shadow, then the same surface / border language as the
+    // top-level dropdowns and the properties popups.
+    drawList.AddRoundedRect({menu.x + S(1.0f), menu.y + S(4.0f), menu.w, menu.h}, radius,
+                            WithOpacity(theme_.shadow, alpha));
+    drawList.AddRoundedRect(menu, radius, WithOpacity(theme_.menuBg, alpha));
+    drawList.AddRoundedRectOutline(menu, radius, border,
+                                   WithOpacity(theme_.menuBorder, alpha));
+
+    const int labelPx = Px(13.0f);
+    const int tagPx = Px(11.0f);
+    const int total = layout_.historyCount;
+    const bool empty = total <= 0;
+    for (int slot = 0; slot < layout_.historyVisible; ++slot) {
+        Rect item = layout_.historyItems[slot];
+        if (item.w <= 0.0f || item.h <= 0.0f) {
+            continue;
+        }
+        item.y -= slide;
+        const int actual = layout_.historyFirst + slot;
+        if (empty) {
+            drawList.AddTextEllipsized(fonts_, item.x + S(14.0f),
+                                       BaselineInRect(item, kFaceRegular, labelPx),
+                                       "暂无历史记录", kFaceRegular, labelPx,
+                                       WithOpacity(theme_.textFaint, alpha), item.w - S(28.0f));
+            break;
+        }
+        if (actual >= total) {
+            continue;
+        }
+        const bool current = actual == layout_.historyCurrent;
+        const bool past = actual < layout_.historyCurrent;
+        const float hover = EaseOutCubic(historyHover_[slot]);
+        if (current) {
+            drawList.AddRoundedRect(item, S(7.0f),
+                                    WithOpacity(WithAlpha(theme_.accent, theme_.dark ? 56 : 28),
+                                                alpha));
+        } else if (hover > 0.001f) {
+            drawList.AddRoundedRect(
+                item, S(7.0f),
+                WithOpacity(WithAlpha(theme_.menuHover, 235), hover * alpha));
+        }
+
+        // Status marker: filled accent for the state on screen, a small dot
+        // for steps behind it and a hollow ring for redoable steps ahead.
+        const Vec2 dotCenter{item.x + S(14.0f), item.center().y};
+        if (current) {
+            drawList.AddRing(dotCenter, S(7.0f), S(5.2f),
+                             WithOpacity(WithAlpha(theme_.accent, 90), alpha), 24);
+            drawList.AddCircle(dotCenter, S(4.0f), WithOpacity(theme_.accent, alpha), 24);
+        } else if (past) {
+            drawList.AddCircle(dotCenter, S(2.6f),
+                               WithOpacity(theme_.textDim, alpha), 20);
+        } else {
+            drawList.AddRing(dotCenter, S(3.2f), S(1.5f),
+                             WithOpacity(theme_.textFaint, alpha), 20);
+        }
+
+        const std::string label = workspace_.SceneHistoryLabelAt(layout_.historyPanelId, actual);
+        const Color labelColor = current ? theme_.accent : (past ? theme_.text : theme_.textDim);
+        float textRight = item.right() - S(10.0f);
+        if (current) {
+            const std::string tag = "当前";
+            const float tagWidth = fonts_.Measure(tag, kFaceBold, tagPx);
+            const float tagX = item.right() - S(10.0f) - tagWidth;
+            drawList.AddText(fonts_, tagX, BaselineInRect(item, kFaceBold, tagPx), tag, kFaceBold,
+                             tagPx, WithOpacity(theme_.accent, alpha * 0.9f));
+            textRight = tagX - S(8.0f);
+        }
+        const float textX = item.x + S(28.0f);
+        const float maxWidth = std::max(0.0f, textRight - textX);
+        if (maxWidth > 0.0f) {
+            if (current) {
+                drawList.AddTextEllipsized(fonts_, textX,
+                                           BaselineInRect(item, kFaceBold, labelPx), label,
+                                           kFaceBold, labelPx, WithOpacity(labelColor, alpha),
+                                           maxWidth);
+            } else {
+                drawList.AddTextEllipsized(fonts_, textX,
+                                           BaselineInRect(item, kFaceRegular, labelPx), label,
+                                           kFaceRegular, labelPx, WithOpacity(labelColor, alpha),
+                                           maxWidth);
+            }
+        }
+    }
+
+    // Slim scroll indicator when the timeline has more entries than fit.
+    if (!empty && total > layout_.historyVisible) {
+        const float trackW = std::max(2.0f, S(3.0f));
+        const float trackX = menu.right() - S(5.5f);
+        const Rect track{trackX, menu.y + S(9.0f), trackW,
+                         std::max(0.0f, menu.h - S(18.0f))};
+        drawList.AddRoundedRect(track, trackW * 0.5f, WithOpacity(theme_.divider, alpha));
+        const int maxScroll = total - layout_.historyVisible;
+        const float thumbH = std::max(S(18.0f),
+                                      track.h * static_cast<float>(layout_.historyVisible) /
+                                          static_cast<float>(total));
+        const float progress = maxScroll > 0 ? static_cast<float>(layout_.historyFirst) /
+                                                   static_cast<float>(maxScroll)
+                                             : 0.0f;
+        const float thumbY =
+            track.y + (track.h - thumbH) * std::clamp(progress, 0.0f, 1.0f);
+        drawList.AddRoundedRect({track.x, thumbY, trackW, thumbH}, trackW * 0.5f,
+                                WithOpacity(theme_.scrollThumb, alpha));
     }
 }
 

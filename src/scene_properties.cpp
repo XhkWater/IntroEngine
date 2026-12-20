@@ -107,22 +107,23 @@ std::string SceneEnumOptionLabel(ScenePropertyField field, int optionIndex) {
     switch (field) {
     case ScenePropertyField::LightType:
         if (optionIndex >= 0 && optionIndex < 4) {
-            return SceneLightTypeName(static_cast<SceneLightType>(optionIndex));
+            return SceneLightTypeDisplayName(static_cast<SceneLightType>(optionIndex));
         }
         break;
     case ScenePropertyField::LightMode:
         if (optionIndex >= 0 && optionIndex < 3) {
-            return SceneLightModeName(static_cast<SceneLightMode>(optionIndex));
+            return SceneLightModeDisplayName(static_cast<SceneLightMode>(optionIndex));
         }
         break;
     case ScenePropertyField::LightAreaShape:
         if (optionIndex >= 0 && optionIndex < 2) {
-            return SceneAreaLightShapeName(static_cast<SceneAreaLightShape>(optionIndex));
+            return SceneAreaLightShapeDisplayName(
+                static_cast<SceneAreaLightShape>(optionIndex));
         }
         break;
     case ScenePropertyField::ShadowType:
         if (optionIndex >= 0 && optionIndex < 3) {
-            return SceneShadowTypeName(static_cast<SceneShadowType>(optionIndex));
+            return SceneShadowTypeDisplayName(static_cast<SceneShadowType>(optionIndex));
         }
         break;
     default:
@@ -285,6 +286,62 @@ bool SameLightValues(const SceneLight& a, const SceneLight& b) {
            same(a.shadowNearPlane, b.shadowNearPlane);
 }
 
+// Timeline label shown by 编辑 -> 重做历史 for a confirmed property edit.
+const char* ScenePropertyHistoryLabel(ScenePropertyField field) {
+    switch (field) {
+    case ScenePropertyField::Name:
+        return "重命名";
+    case ScenePropertyField::PositionX:
+    case ScenePropertyField::PositionY:
+    case ScenePropertyField::PositionZ:
+        return "修改位置";
+    case ScenePropertyField::RotationX:
+    case ScenePropertyField::RotationY:
+    case ScenePropertyField::RotationZ:
+        return "修改旋转";
+    case ScenePropertyField::ScaleX:
+    case ScenePropertyField::ScaleY:
+    case ScenePropertyField::ScaleZ:
+        return "修改缩放";
+    case ScenePropertyField::LightType:
+        return "切换灯光类型";
+    case ScenePropertyField::LightColor:
+        return "修改颜色";
+    case ScenePropertyField::LightMode:
+        return "修改光照模式";
+    case ScenePropertyField::LightIntensity:
+        return "修改强度";
+    case ScenePropertyField::LightIndirectMultiplier:
+        return "修改间接乘数";
+    case ScenePropertyField::LightRange:
+        return "修改范围";
+    case ScenePropertyField::LightSpotAngle:
+        return "修改聚光角度";
+    case ScenePropertyField::LightInnerSpotAngle:
+        return "修改内聚角度";
+    case ScenePropertyField::LightAreaShape:
+        return "修改区域光形状";
+    case ScenePropertyField::LightWidth:
+        return "修改宽度";
+    case ScenePropertyField::LightHeight:
+        return "修改高度";
+    case ScenePropertyField::LightRadius:
+        return "修改半径";
+    case ScenePropertyField::ShadowType:
+        return "修改阴影类型";
+    case ScenePropertyField::ShadowStrength:
+        return "修改阴影强度";
+    case ScenePropertyField::ShadowBias:
+        return "修改阴影偏移";
+    case ScenePropertyField::ShadowNormalBias:
+        return "修改法线偏移";
+    case ScenePropertyField::ShadowNearPlane:
+        return "修改近裁剪面";
+    default:
+        return "修改属性";
+    }
+}
+
 Color SceneLightSwatchColor(const SceneLight& light) {
     auto channel = [](float value) {
         return static_cast<uint8_t>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f));
@@ -386,16 +443,17 @@ std::vector<SceneLightRow> BuildSceneLightRows(const SceneObject& object) {
 std::string FormatLightFieldValue(const SceneLight& light, ScenePropertyField field) {
     switch (field) {
     case ScenePropertyField::LightType:
-        return SceneLightTypeName(light.type);
+        return SceneLightTypeDisplayName(light.type);
     case ScenePropertyField::LightColor:
         return FormatLightHexColor(light.color);
     case ScenePropertyField::LightMode:
-        return light.type == SceneLightType::Area ? SceneLightModeName(SceneLightMode::Baked)
-                                                  : SceneLightModeName(light.mode);
+        return light.type == SceneLightType::Area
+                   ? SceneLightModeDisplayName(SceneLightMode::Baked)
+                   : SceneLightModeDisplayName(light.mode);
     case ScenePropertyField::LightAreaShape:
-        return SceneAreaLightShapeName(light.areaShape);
+        return SceneAreaLightShapeDisplayName(light.areaShape);
     case ScenePropertyField::ShadowType:
-        return SceneShadowTypeName(light.shadowType);
+        return SceneShadowTypeDisplayName(light.shadowType);
     case ScenePropertyField::Name:
         return {};
     default:
@@ -907,6 +965,7 @@ bool EditorWorkspace::SetScenePropertyEnum(Panel& panel, ScenePropertyField fiel
     LayoutSceneProperties(panel);
     ClampScenePropertiesScroll(panel);
     state.typeAheadPrefix.clear();
+    CommitSceneHistory(panel, ScenePropertyHistoryLabel(field));
     return true;
 }
 
@@ -927,6 +986,7 @@ bool EditorWorkspace::AddComponentToActiveObject(Panel& panel, SceneComponentTyp
     MarkSceneDirty(panel);
     LayoutSceneProperties(panel);
     ClampScenePropertiesScroll(panel);
+    CommitSceneHistory(panel, type == SceneComponentType::Light ? "添加光源组件" : "添加组件");
     return true;
 }
 
@@ -944,6 +1004,7 @@ bool EditorWorkspace::RemoveLightFromActiveObject(Panel& panel) {
     MarkSceneDirty(panel);
     LayoutSceneProperties(panel);
     ClampScenePropertiesScroll(panel);
+    CommitSceneHistory(panel, "移除光源组件");
     return true;
 }
 
@@ -1223,9 +1284,22 @@ void EditorWorkspace::CancelScenePropertyEdit() {
     }
     if (Panel* panel = FindPanel(propertyEdit_.panelId)) {
         if (panel->type == PanelType::SceneEditor && panel->scene.loaded &&
-            (IsTransformField(propertyEdit_.field) || IsLightField(propertyEdit_.field))) {
+            (propertyEdit_.field == ScenePropertyField::Name ||
+             IsTransformField(propertyEdit_.field) || IsLightField(propertyEdit_.field))) {
             if (SceneObject* object = panel->scene.doc.FindObject(propertyEdit_.objectId)) {
-                if (IsLightField(propertyEdit_.field)) {
+                if (propertyEdit_.field == ScenePropertyField::Name) {
+                    // The name field renames live while typing; Esc must put
+                    // the old name back instead of leaving a half-typed name.
+                    if (object->name != propertyEdit_.originalText) {
+                        std::string ignored;
+                        if (panel->scene.doc.RenameObject(propertyEdit_.objectId,
+                                                          propertyEdit_.originalText, ignored)) {
+                            panel->scene.rowsDirty = true;
+                            RebuildOutlinerRows(*panel);
+                            EnsureOutlinerRowVisible(*panel, propertyEdit_.objectId);
+                        }
+                    }
+                } else if (IsLightField(propertyEdit_.field)) {
                     if (propertyEdit_.restoreLight && object->light.has_value()) {
                         *object->light = propertyEdit_.originalLight;
                     }
@@ -1257,16 +1331,39 @@ void EditorWorkspace::ConfirmScenePropertyEdit(bool blur) {
     }
     if (propertyEdit_.field == ScenePropertyField::Name) {
         if (ApplyScenePropertyText(*panel, propertyEdit_.text, true)) {
+            const SceneObject* object = panel->scene.doc.FindObject(propertyEdit_.objectId);
+            const bool changed = object && object->name != propertyEdit_.originalText;
             propertyEdit_ = PropertyEditState{};
             ClampScenePropertiesScroll(*panel);
+            if (changed) {
+                CommitSceneHistory(*panel, ScenePropertyHistoryLabel(ScenePropertyField::Name));
+            } else {
+                SyncSceneDirtyFromSaved(*panel);
+            }
         } else if (blur) {
             propertyEdit_ = PropertyEditState{};
         }
         return;
     }
     if (ApplyScenePropertyText(*panel, propertyEdit_.text, true)) {
+        const ScenePropertyField field = propertyEdit_.field;
+        const SceneObject* object = panel->scene.doc.FindObject(propertyEdit_.objectId);
+        bool changed = false;
+        if (object) {
+            if (IsLightField(field)) {
+                changed = propertyEdit_.restoreLight && object->light.has_value() &&
+                          !SameLightValues(*object->light, propertyEdit_.originalLight);
+            } else {
+                changed = SceneFieldValue(*object, field) != propertyEdit_.originalValue;
+            }
+        }
         propertyEdit_ = PropertyEditState{};
         ClampScenePropertiesScroll(*panel);
+        if (changed) {
+            CommitSceneHistory(*panel, ScenePropertyHistoryLabel(field));
+        } else {
+            SyncSceneDirtyFromSaved(*panel);
+        }
     } else {
         CancelScenePropertyEdit();
         ClampScenePropertiesScroll(*panel);

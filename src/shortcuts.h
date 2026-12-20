@@ -22,6 +22,8 @@ enum class ShortcutAction : int {
     Save,
     SaveAs,
     Search,
+    Undo,
+    Redo,
     Settings,
     Compile,
     Run,

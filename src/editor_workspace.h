@@ -203,6 +203,19 @@ public:
     bool SceneDirty(int panelId) const;
     bool SaveScene(int panelId);
     bool SaveActiveScene();
+    // Scene editing history. Every committed edit is one entry; the entry at
+    // SceneHistoryIndex is the document currently on screen. Undo / redo move
+    // through the entries, and JumpSceneHistory restores any entry directly
+    // (the Edit -> 重做历史 menu uses this for its timeline).
+    int HistoryPanelId() const;
+    bool CanUndoSceneHistory(int panelId) const;
+    bool CanRedoSceneHistory(int panelId) const;
+    int SceneHistoryCount(int panelId) const;
+    int SceneHistoryIndex(int panelId) const;
+    std::string SceneHistoryLabelAt(int panelId, int index) const;
+    bool UndoSceneHistory(int panelId);
+    bool RedoSceneHistory(int panelId);
+    bool JumpSceneHistory(int panelId, int index);
     // Exit / close confirmation. RequestEditorExit() returns true immediately
     // when no scene editor holds unsaved changes; otherwise it opens a
     // save / discard / cancel prompt and returns false until it is resolved.
@@ -453,6 +466,32 @@ private:
         float contentHeight = 0.0f;
     };
 
+    struct SceneHistoryState {
+        SceneDocument doc;
+        std::set<int> selected;
+        int activeObject = -1;
+        int activeCollection = -1;
+        int selectionAnchor = -1;
+        std::set<int> expanded;
+        float scroll = 0.0f;
+        float propertiesScroll = 0.0f;
+    };
+
+    struct SceneHistoryEntry {
+        SceneHistoryState state;
+        std::string label;
+        std::string snapshot;
+    };
+
+    struct SceneHistory {
+        std::vector<SceneHistoryEntry> entries;
+        int index = -1;
+        // Last document written to disk (or loaded from disk). Comparing the
+        // live document against it keeps the * marker correct when undo /
+        // redo moves back onto the saved state.
+        std::string savedSnapshot;
+    };
+
     struct SceneUiState {
         SceneDocument doc;
         bool loaded = false;
@@ -474,6 +513,7 @@ private:
         bool transformExpanded = true;
         bool lightExpanded = true;
         ScenePropertyLayout propertyLayout;
+        SceneHistory history;
     };
 
     struct PropertyEditState : TextEditState {
@@ -836,6 +876,11 @@ private:
     void LoadSceneDocument(Panel& panel);
     bool SaveScenePanel(Panel& panel);
     void MarkSceneDirty(Panel& panel);
+    SceneHistoryState CaptureSceneHistoryState(const Panel& panel) const;
+    void ResetSceneHistory(Panel& panel, const std::string& baselineLabel);
+    void CommitSceneHistory(Panel& panel, const std::string& label);
+    void RestoreSceneHistoryEntry(Panel& panel, int index);
+    void SyncSceneDirtyFromSaved(Panel& panel);
     Rect SceneSideRect(const Panel& panel) const;
     Rect SceneOutlinerRect(const Panel& panel) const;
     Rect ScenePropertiesRect(const Panel& panel) const;
@@ -894,9 +939,7 @@ private:
     void OpenOutlinerContextMenu(Panel& panel, float x, float y, int rowId,
                                  int targetCollectionId);
     bool TryOpenOutlinerContextMenu(float x, float y);
-    void OpenSceneAddMenu(Panel& panel, float x, float y);
     void OpenOutlinerObjectMenu(Panel& panel, float x, float y);
-    bool TryOpenSceneAddMenu(const UiInput& input);
     void ExecuteSceneAdd(Panel& panel, int targetCollectionId, int choice);
     const char* SceneAddChoiceLabel(int index) const;
     bool CollectOutlinerParentAssignment(const Panel& panel, int& parentId,

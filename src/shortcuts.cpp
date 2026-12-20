@@ -236,6 +236,10 @@ const char* ShortcutActionId(ShortcutAction action) {
         return "save_as";
     case ShortcutAction::Search:
         return "search";
+    case ShortcutAction::Undo:
+        return "undo";
+    case ShortcutAction::Redo:
+        return "redo";
     case ShortcutAction::Settings:
         return "settings";
     case ShortcutAction::Compile:
@@ -321,6 +325,10 @@ const char* ShortcutActionLabel(ShortcutAction action) {
         return "另存为";
     case ShortcutAction::Search:
         return "搜索";
+    case ShortcutAction::Undo:
+        return "撤销";
+    case ShortcutAction::Redo:
+        return "重做";
     case ShortcutAction::Settings:
         return "设置";
     case ShortcutAction::Compile:
@@ -503,6 +511,14 @@ KeyBinding ShortcutManager::DefaultBinding(ShortcutAction action) {
         binding.key = GLFW_KEY_P;
         binding.ctrl = true;
         binding.shift = true;
+        break;
+    case ShortcutAction::Undo:
+        binding.key = GLFW_KEY_Z;
+        binding.ctrl = true;
+        break;
+    case ShortcutAction::Redo:
+        binding.key = GLFW_KEY_Y;
+        binding.ctrl = true;
         break;
     case ShortcutAction::Settings:
         binding.key = GLFW_KEY_COMMA;

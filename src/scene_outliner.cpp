@@ -161,6 +161,7 @@ void EditorWorkspace::LoadSceneDocument(Panel& panel) {
     panel.scene.propertiesScroll = 0.0f;
     RebuildOutlinerRows(panel);
     ClampOutlinerScroll(panel);
+    ResetSceneHistory(panel, "初始状态");
     RefreshSceneTitle(panel);
 }
 
@@ -187,6 +188,7 @@ bool EditorWorkspace::SaveScenePanel(Panel& panel) {
         return false;
     }
     panel.scene.dirty = false;
+    panel.scene.history.savedSnapshot = panel.scene.doc.ToJson();
     RefreshSceneTitle(panel);
     LogInfo("Saved scene '%s'", platform::PathToUtf8(panel.scenePath).c_str());
     return true;
@@ -1298,6 +1300,11 @@ int EditorWorkspace::AddOutlinerObject(Panel& panel, int collectionId, int choic
     EnsureOutlinerRowVisible(panel, id);
     MarkSceneDirty(panel);
     LayoutSceneProperties(panel);
+    const std::string historyLabel =
+        choice == 0 ? "添加空物体"
+                    : std::string("添加") +
+                          SceneLightTypeDisplayName(static_cast<SceneLightType>(choice - 1));
+    CommitSceneHistory(panel, historyLabel);
     return id;
 }
 
@@ -1329,6 +1336,7 @@ int EditorWorkspace::AddOutlinerNewCollection(Panel& panel, int parentCollection
     EnsureOutlinerRowVisible(panel, id);
     MarkSceneDirty(panel);
     LayoutSceneProperties(panel);
+    CommitSceneHistory(panel, "新建集合");
     return id;
 }
 
@@ -1426,6 +1434,7 @@ void EditorWorkspace::PasteOutlinerClipboard(Panel& panel) {
     EnsureOutlinerRowVisible(panel, newRoots.front());
     MarkSceneDirty(panel);
     LayoutSceneProperties(panel);
+    CommitSceneHistory(panel, "粘贴");
 }
 
 void EditorWorkspace::DeleteOutlinerSelection(Panel& panel) {
@@ -1490,6 +1499,7 @@ void EditorWorkspace::DeleteOutlinerSelection(Panel& panel) {
     NormalizeOutlinerSelection(panel);
     MarkSceneDirty(panel);
     LayoutSceneProperties(panel);
+    CommitSceneHistory(panel, "删除");
 }
 
 void EditorWorkspace::ExecuteOutlinerAction(Panel& panel, OutlinerAction action) {
@@ -1692,6 +1702,7 @@ void EditorWorkspace::PerformOutlinerDrop(Panel& panel, int targetId) {
     state.lastClickTime = -10000.0;
     MarkSceneDirty(panel);
     LayoutSceneProperties(panel);
+    CommitSceneHistory(panel, "移动");
 }
 
 void EditorWorkspace::DrawOutlinerDragOverlay(DrawList& drawList) {
@@ -2016,6 +2027,7 @@ bool EditorWorkspace::ApplyOutlinerParentMode(Panel& panel, int parentId,
     state.lastClickTime = -10000.0;
     MarkSceneDirty(panel);
     LayoutSceneProperties(panel);
+    CommitSceneHistory(panel, "设置父级");
     return true;
 }
 
@@ -2071,56 +2083,6 @@ bool EditorWorkspace::TryOpenOutlinerContextMenu(float x, float y) {
     activePanelId_ = panel->id;
     press_ = PressState{};
     OpenOutlinerContextMenu(*panel, x, y, rowId, targetCollection);
-    return actionMenu_.open;
-}
-
-void EditorWorkspace::OpenSceneAddMenu(Panel& panel, float x, float y) {
-    DismissActionMenu();
-    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
-        !panel.scene.loaded) {
-        return;
-    }
-    actionMenu_ = ActionMenuState{};
-    actionMenu_.open = true;
-    actionMenu_.kind = ContextMenuKind::SceneAdd;
-    actionMenu_.panelId = panel.id;
-    actionMenu_.anchorX = x;
-    actionMenu_.anchorY = y;
-    actionMenu_.contextCollectionId = panel.scene.doc.IsCollection(panel.scene.activeCollection)
-                                          ? panel.scene.activeCollection
-                                          : panel.scene.doc.RootCollection();
-    LayoutActionMenu();
-}
-
-bool EditorWorkspace::TryOpenSceneAddMenu(const UiInput& input) {
-    if (!input.shift || input.ctrl || input.alt || !ContainsKey(input, GLFW_KEY_A)) {
-        return false;
-    }
-    Panel* target = nullptr;
-    if (Panel* hovered = PanelAt(mouseX_, mouseY_)) {
-        if (hovered->type == PanelType::SceneEditor && !hovered->scenePath.empty() &&
-            hovered->scene.loaded) {
-            target = hovered;
-        }
-    } else if (Panel* active = FindPanel(activePanelId_)) {
-        if (active->type == PanelType::SceneEditor && !active->scenePath.empty() &&
-            active->scene.loaded) {
-            target = active;
-        }
-    }
-    if (!target) {
-        return false;
-    }
-    activePanelId_ = target->id;
-    press_ = PressState{};
-    float x = mouseX_;
-    float y = mouseY_;
-    if (!SceneFullBodyRect(*target).contains(x, y)) {
-        const Rect body = SceneBodyRect(*target);
-        x = body.center().x;
-        y = body.center().y;
-    }
-    OpenSceneAddMenu(*target, x, y);
     return actionMenu_.open;
 }
 

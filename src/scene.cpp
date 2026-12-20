@@ -362,6 +362,54 @@ const char* SceneShadowTypeName(SceneShadowType type) {
     return "Soft Shadows";
 }
 
+const char* SceneLightTypeDisplayName(SceneLightType type) {
+    switch (type) {
+    case SceneLightType::Directional:
+        return "平行光";
+    case SceneLightType::Point:
+        return "点光源";
+    case SceneLightType::Spot:
+        return "聚光灯";
+    case SceneLightType::Area:
+        return "区域光";
+    }
+    return "点光源";
+}
+
+const char* SceneLightModeDisplayName(SceneLightMode mode) {
+    switch (mode) {
+    case SceneLightMode::Realtime:
+        return "实时";
+    case SceneLightMode::Mixed:
+        return "混合";
+    case SceneLightMode::Baked:
+        return "烘焙";
+    }
+    return "实时";
+}
+
+const char* SceneAreaLightShapeDisplayName(SceneAreaLightShape shape) {
+    switch (shape) {
+    case SceneAreaLightShape::Rectangle:
+        return "矩形";
+    case SceneAreaLightShape::Disc:
+        return "圆形";
+    }
+    return "矩形";
+}
+
+const char* SceneShadowTypeDisplayName(SceneShadowType type) {
+    switch (type) {
+    case SceneShadowType::NoShadows:
+        return "无阴影";
+    case SceneShadowType::HardShadows:
+        return "硬阴影";
+    case SceneShadowType::SoftShadows:
+        return "软阴影";
+    }
+    return "软阴影";
+}
+
 Mat4 MultiplyMat4(const Mat4& a, const Mat4& b) {
     Mat4 result{};
     for (int row = 0; row < 4; ++row) {
