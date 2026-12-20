@@ -630,6 +630,20 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
             object->light->shadowNormalBias = 0.4f;
             object->light->shadowNearPlane = 0.2f;
         }
+        const int secondKey =
+            penumbra.AddLightObject(penumbra.RootCollection(), SceneLightType::Point);
+        if (SceneObject* object = penumbra.FindObject(secondKey)) {
+            object->transform.position = {-1.184652f, -1.511382f, 0.871786f};
+            object->light->color = {1.0f, 0.956863f, 0.839216f};
+            object->light->intensity = 1.0f;
+            object->light->range = 10.0f;
+            object->light->indirectMultiplier = 1.0f;
+            object->light->shadowType = SceneShadowType::SoftShadows;
+            object->light->shadowStrength = 1.0f;
+            object->light->shadowBias = 0.05f;
+            object->light->shadowNormalBias = 0.4f;
+            object->light->shadowNearPlane = 0.2f;
+        }
         (void)penumbra.SaveToFile(previewPenumbraPath);
     }
     auto setupPreviewPenumbraScene = [&](EditorWorkspace& workspace) {
@@ -10191,6 +10205,20 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 penumbraDoc.AddLightObject(penumbraDoc.RootCollection(), SceneLightType::Point);
             if (SceneObject* object = penumbraDoc.FindObject(key)) {
                 object->transform.position = {0.115598f, -0.227638f, 1.034399f};
+                object->light->color = {1.0f, 0.956863f, 0.839216f};
+                object->light->intensity = 1.0f;
+                object->light->range = 10.0f;
+                object->light->indirectMultiplier = 1.0f;
+                object->light->shadowType = SceneShadowType::SoftShadows;
+                object->light->shadowStrength = 1.0f;
+                object->light->shadowBias = 0.05f;
+                object->light->shadowNormalBias = 0.4f;
+                object->light->shadowNearPlane = 0.2f;
+            }
+            const int secondKey =
+                penumbraDoc.AddLightObject(penumbraDoc.RootCollection(), SceneLightType::Point);
+            if (SceneObject* object = penumbraDoc.FindObject(secondKey)) {
+                object->transform.position = {-1.184652f, -1.511382f, 0.871786f};
                 object->light->color = {1.0f, 0.956863f, 0.839216f};
                 object->light->intensity = 1.0f;
                 object->light->range = 10.0f;

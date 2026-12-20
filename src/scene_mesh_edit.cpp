@@ -556,14 +556,12 @@ Color MeshShadeFallback(const Vec3& normal, const Vec3& viewDirection, const Vec
 // Normal Bias / Near Plane are all honoured.
 // ---------------------------------------------------------------------------
 
-constexpr int kSoftShadowRayCount = 12;
+constexpr int kSoftShadowRayCount = 16;
 constexpr float kSoftShadowAngularRadius = 0.06f;
-// A stochastic soft-shadow estimate is still only a fraction of blocked rays.
-// The ray pass is therefore followed by a small spatial filter and a fine
-// visibility quantisation: the filter removes the per-pixel sampling noise
-// while the quantisation keeps the shaded result run-length friendly for the
-// flat-colour draw list instead of turning every penumbra pixel into a quad.
-constexpr int kShadowFilterRadius = 2;
+// Soft shadows are traced on a 2x2 pixel coarse grid; the coarse field is
+// filtered before being reconstructed at full resolution. A fine visibility
+// quantisation keeps the shaded result run-length friendly for the flat-colour
+// draw list instead of turning every penumbra pixel into a quad.
 constexpr float kShadowVisibilityLevels = 64.0f;
 
 struct MeshShadowDiscSample {
@@ -2699,9 +2697,125 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         std::vector<MeshShadowObject> shadowCasters;
         std::unordered_map<int, int> shadowCasterIndexByObject;
         std::vector<float> shadowVisibility;
+        std::vector<float> shadowFiltered;
         std::vector<SolidRect> solidRects;
+        std::vector<SolidRect> cachedRects;
+        std::vector<OutlineDraw> cachedOutlines;
+        const void* cacheOwner = nullptr;
+        uint64_t cacheKey = 0;
+        bool cacheValid = false;
     };
     static thread_local MeshDrawScratch scratch;
+    // The software rasteriser is deterministic. When the camera, viewport,
+    // selection and scene data have not changed since the previous frame the
+    // finished colour runs can be replayed directly, skipping rasterisation
+    // and every shadow ray. Hashing the inputs is far cheaper than redrawing.
+    uint64_t cacheKey = 14695981039346656037ull;
+    const auto mixBytes = [&](const void* data, size_t size) {
+        const auto* bytes = static_cast<const unsigned char*>(data);
+        for (size_t i = 0; i < size; ++i) {
+            cacheKey ^= static_cast<uint64_t>(bytes[i]);
+            cacheKey *= 1099511628211ull;
+        }
+    };
+    const auto mix = [&](const auto& value) { mixBytes(&value, sizeof(value)); };
+    const auto mixFloat = [&](float value) { mix(value); };
+    const auto mixInt = [&](int value) { mix(value); };
+    const void* const ownerKey = this;
+    mixBytes(&ownerKey, sizeof(ownerKey));
+    mixFloat(body.x);
+    mixFloat(body.y);
+    mixFloat(body.w);
+    mixFloat(body.h);
+    mixFloat(scale_);
+    mixInt(static_cast<int>(PackColor(theme_.accent)));
+    mixFloat(panel.view.yaw);
+    mixFloat(panel.view.pitch);
+    mixFloat(panel.view.distance);
+    mixFloat(panel.view.target.x);
+    mixFloat(panel.view.target.y);
+    mixFloat(panel.view.target.z);
+    mix(panel.view.perspective);
+    mixInt(hoverSceneObjectId_);
+    mixInt(state.activeObject);
+    mix(state.editMode);
+    mixInt(state.editObjectId);
+    mixInt(static_cast<int>(state.selected.size()));
+    for (int id : state.selected) {
+        mixInt(id);
+    }
+    const std::vector<SceneObject>& cacheObjects = doc.Objects();
+    mixInt(static_cast<int>(cacheObjects.size()));
+    for (const SceneObject& object : cacheObjects) {
+        mixInt(object.id);
+        mixInt(object.parentObjectId);
+        const Mat4 world = doc.WorldMatrix(object.id);
+        mixBytes(world.m, sizeof(world.m));
+        mix(object.mesh.has_value());
+        if (object.mesh.has_value()) {
+            const SceneMesh& mesh = *object.mesh;
+            mixInt(static_cast<int>(mesh.vertices.size()));
+            for (const Vec3& vertex : mesh.vertices) {
+                mixFloat(vertex.x);
+                mixFloat(vertex.y);
+                mixFloat(vertex.z);
+            }
+            mixInt(static_cast<int>(mesh.polygons.size()));
+            for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+                mixInt(static_cast<int>(polygon.size()));
+                for (uint32_t index : polygon) {
+                    mix(index);
+                }
+            }
+        }
+        mix(object.meshRenderer.has_value());
+        if (object.meshRenderer.has_value()) {
+            const SceneMeshRenderer& renderer = *object.meshRenderer;
+            mix(renderer.enabled);
+            mixFloat(renderer.materialColor.x);
+            mixFloat(renderer.materialColor.y);
+            mixFloat(renderer.materialColor.z);
+            mixFloat(renderer.metallic);
+            mixFloat(renderer.smoothness);
+            mix(renderer.castShadows);
+            mix(renderer.receiveShadows);
+        }
+        mix(object.light.has_value());
+        if (object.light.has_value()) {
+            const SceneLight& light = *object.light;
+            mixInt(static_cast<int>(light.type));
+            mixFloat(light.color.x);
+            mixFloat(light.color.y);
+            mixFloat(light.color.z);
+            mixInt(static_cast<int>(light.mode));
+            mixFloat(light.intensity);
+            mixFloat(light.indirectMultiplier);
+            mixFloat(light.range);
+            mixFloat(light.spotAngle);
+            mixFloat(light.innerSpotAngle);
+            mixInt(static_cast<int>(light.areaShape));
+            mixFloat(light.areaWidth);
+            mixFloat(light.areaHeight);
+            mixFloat(light.areaRadius);
+            mixInt(static_cast<int>(light.shadowType));
+            mixFloat(light.shadowStrength);
+            mixFloat(light.shadowBias);
+            mixFloat(light.shadowNormalBias);
+            mixFloat(light.shadowNearPlane);
+        }
+    }
+    if (scratch.cacheValid && scratch.cacheOwner == this && scratch.cacheKey == cacheKey) {
+        drawList.AddSolidRects(scratch.cachedRects.data(), scratch.cachedRects.size());
+        for (const OutlineDraw& outline : scratch.cachedOutlines) {
+            Vec2 a;
+            Vec2 b;
+            if (MeshProjectSegment(camera, outline.a, outline.b, a, b)) {
+                drawList.AddLine(a, b, S(5.0f), WithAlpha(outline.color, 34));
+                drawList.AddLine(a, b, std::max(1.4f, S(1.9f)), outline.color);
+            }
+        }
+        return;
+    }
     std::vector<float>& solidDepth = scratch.solidDepth;
     std::vector<Color>& solidColors = scratch.solidColors;
     std::vector<uint32_t>& solidSurfaces = scratch.solidSurfaces;
@@ -3015,10 +3129,30 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         const size_t lightCount = shadeLights.size();
         std::vector<float>& shadowVisibility = scratch.shadowVisibility;
         shadowVisibility.resize(solidCells * lightCount);
+        std::vector<float>& shadowFiltered = scratch.shadowFiltered;
+        shadowFiltered.resize(solidCells * lightCount);
         // Shadow rays are independent per pixel. Split scanlines dynamically
         // across worker threads so large receivers with soft shadows do not
         // stall the frame on one CPU core. Each row writes only its own pixels.
         std::atomic<int> nextRow{0};
+        const auto rawShadowFactor = [&](size_t index, int ix, int iy,
+                                         const ShadedSurface& surface,
+                                         size_t lightIndex) -> float {
+            const SceneLight& light = shadeLights[lightIndex].light;
+            const float geometric = MeshLightVisibility(
+                shadeLights[lightIndex], shadowCasters, solidWorldPositions[index],
+                surface.shade.normal, surface.skipCasterIndex,
+                MeshShadowSampleRotation(ix, iy, lightIndex));
+            const float strength = std::clamp(light.shadowStrength, 0.0f, 1.0f);
+            return 1.0f - (1.0f - geometric) * strength;
+        };
+        bool anySoftShadowLight = false;
+        for (const MeshShadeLight& item : shadeLights) {
+            if (item.light.shadowType == SceneShadowType::SoftShadows) {
+                anySoftShadowLight = true;
+                break;
+            }
+        }
         const auto shadowRayWorker = [&]() {
             for (;;) {
                 const int iy = nextRow.fetch_add(1, std::memory_order_relaxed);
@@ -3042,22 +3176,93 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                         if (!entry.shadowCapable) {
                             continue;
                         }
-                        const SceneLight& light = shadeLights[lightIndex].light;
-                        const float geometric = MeshLightVisibility(
-                            shadeLights[lightIndex], shadowCasters, solidWorldPositions[index],
-                            surface.shade.normal, surface.skipCasterIndex,
-                            MeshShadowSampleRotation(ix, iy, lightIndex));
-                        const float strength = std::clamp(light.shadowStrength, 0.0f, 1.0f);
-                        const float factor = 1.0f - (1.0f - geometric) * strength;
-                        shadowVisibility[index * lightCount + lightIndex] = factor;
+                        if (shadeLights[lightIndex].light.shadowType ==
+                                SceneShadowType::SoftShadows &&
+                            ((ix | iy) & 1) != 0) {
+                            // Soft visibility is low-frequency: trace the
+                            // stochastic rays on every second row and column,
+                            // then filter and reconstruct the missing samples.
+                            continue;
+                        }
+                        shadowVisibility[index * lightCount + lightIndex] =
+                            rawShadowFactor(index, ix, iy, surface, lightIndex);
                     }
                 }
             }
         };
-        // A 5x5 binomial kernel over the same face averages the per-pixel
-        // stochastic estimates into a smooth penumbra. Pixels of other faces
-        // are ignored so shadows never bleed across a geometric edge.
-        static constexpr int kFilterWeights[5] = {1, 4, 6, 4, 1};
+        // Soft shadows are filtered on the coarse grid before reconstruction.
+        // A 5x5 binomial kernel over coarse samples spans 9x9 screen pixels,
+        // averages out the stochastic noise and keeps the penumbra smooth.
+        // Neighbours on another face are ignored so shadows never bleed across
+        // geometry edges.
+        static constexpr int kCoarseFilterRadius = 2;
+        static constexpr int kCoarseFilterWeights[5] = {1, 4, 6, 4, 1};
+        const auto shadowCoarseWorker = [&]() {
+            for (;;) {
+                const int iy = nextRow.fetch_add(1, std::memory_order_relaxed);
+                if (iy >= solidHeight) {
+                    return;
+                }
+                if ((iy & 1) != 0) {
+                    continue;
+                }
+                for (int ix = 0; ix < solidWidth; ix += 2) {
+                    const size_t index =
+                        static_cast<size_t>(iy) * static_cast<size_t>(solidWidth) +
+                        static_cast<size_t>(ix);
+                    const uint32_t surfaceId = solidSurfaces[index];
+                    if (surfaceId == kNoShadedSurface || surfaceId >= shadedSurfaces.size()) {
+                        continue;
+                    }
+                    const ShadedSurface& surface = shadedSurfaces[surfaceId];
+                    if (!surface.needsShadows) {
+                        continue;
+                    }
+                    for (size_t lightIndex = 0; lightIndex < lightCount; ++lightIndex) {
+                        const MeshFaceShadeLight& entry = surface.shade.lights[lightIndex];
+                        if (!entry.shadowCapable ||
+                            shadeLights[lightIndex].light.shadowType !=
+                                SceneShadowType::SoftShadows) {
+                            continue;
+                        }
+                        float weightedSum = 0.0f;
+                        float weightTotal = 0.0f;
+                        for (int dy = -kCoarseFilterRadius; dy <= kCoarseFilterRadius; ++dy) {
+                            const int ny = iy + dy * 2;
+                            if (ny < 0 || ny >= solidHeight) {
+                                continue;
+                            }
+                            const int wy = kCoarseFilterWeights[dy + kCoarseFilterRadius];
+                            for (int dx = -kCoarseFilterRadius; dx <= kCoarseFilterRadius; ++dx) {
+                                const int nx = ix + dx * 2;
+                                if (nx < 0 || nx >= solidWidth) {
+                                    continue;
+                                }
+                                const size_t neighborIndex =
+                                    static_cast<size_t>(ny) * static_cast<size_t>(solidWidth) +
+                                    static_cast<size_t>(nx);
+                                if (solidSurfaces[neighborIndex] != surfaceId) {
+                                    continue;
+                                }
+                                const float weight = static_cast<float>(
+                                    wy * kCoarseFilterWeights[dx + kCoarseFilterRadius]);
+                                weightedSum +=
+                                    weight * shadowVisibility[neighborIndex * lightCount + lightIndex];
+                                weightTotal += weight;
+                            }
+                        }
+                        shadowFiltered[index * lightCount + lightIndex] =
+                            weightTotal > 0.0f
+                                ? weightedSum / weightTotal
+                                : shadowVisibility[index * lightCount + lightIndex];
+                    }
+                }
+            }
+        };
+        // Resolve hard shadows directly and reconstruct soft visibility by
+        // bilinear interpolation of the filtered coarse field. Pixels on a
+        // face silhouette fall back to a full-resolution sample so one face's
+        // shadow never leaks onto another.
         const auto shadowShadeWorker = [&]() {
             std::vector<float> visibility(lightCount, 1.0f);
             for (;;) {
@@ -3096,39 +3301,54 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                             }
                             continue;
                         }
-                        float weightedSum = 0.0f;
-                        float weightTotal = 0.0f;
-                        for (int dy = -kShadowFilterRadius; dy <= kShadowFilterRadius; ++dy) {
-                            const int ny = iy + dy;
-                            if (ny < 0 || ny >= solidHeight) {
-                                continue;
-                            }
-                            const int wy = kFilterWeights[dy + kShadowFilterRadius];
-                            for (int dx = -kShadowFilterRadius; dx <= kShadowFilterRadius; ++dx) {
-                                const int nx = ix + dx;
-                                if (nx < 0 || nx >= solidWidth) {
-                                    continue;
+                        float resolved = 0.0f;
+                        if (((ix | iy) & 1) == 0) {
+                            resolved = shadowFiltered[index * lightCount + lightIndex];
+                        } else {
+                            const int x0 = ix & ~1;
+                            const int y0 = iy & ~1;
+                            const int x1 = (ix & 1) != 0 ? x0 + 2 : x0;
+                            const int y1 = (iy & 1) != 0 ? y0 + 2 : y0;
+                            const size_t row0 =
+                                static_cast<size_t>(y0) * static_cast<size_t>(solidWidth);
+                            bool sameFace = x1 < solidWidth && y1 < solidHeight &&
+                                            solidSurfaces[row0 + static_cast<size_t>(x0)] ==
+                                                surfaceId &&
+                                            solidSurfaces[row0 + static_cast<size_t>(x1)] ==
+                                                surfaceId;
+                            const size_t row1 =
+                                sameFace ? static_cast<size_t>(y1) *
+                                               static_cast<size_t>(solidWidth)
+                                         : 0;
+                            sameFace = sameFace &&
+                                       solidSurfaces[row1 + static_cast<size_t>(x0)] == surfaceId &&
+                                       solidSurfaces[row1 + static_cast<size_t>(x1)] == surfaceId;
+                            if (!sameFace) {
+                                resolved = rawShadowFactor(index, ix, iy, surface, lightIndex);
+                            } else {
+                                const float v00 =
+                                    shadowFiltered[(row0 + static_cast<size_t>(x0)) * lightCount +
+                                                   lightIndex];
+                                const float v10 =
+                                    shadowFiltered[(row0 + static_cast<size_t>(x1)) * lightCount +
+                                                   lightIndex];
+                                const float v01 =
+                                    shadowFiltered[(row1 + static_cast<size_t>(x0)) * lightCount +
+                                                   lightIndex];
+                                const float v11 =
+                                    shadowFiltered[(row1 + static_cast<size_t>(x1)) * lightCount +
+                                                   lightIndex];
+                                if (x1 == x0) {
+                                    resolved = 0.5f * (v00 + v01);
+                                } else if (y1 == y0) {
+                                    resolved = 0.5f * (v00 + v10);
+                                } else {
+                                    resolved = 0.25f * (v00 + v10 + v01 + v11);
                                 }
-                                const size_t neighborIndex =
-                                    static_cast<size_t>(ny) * static_cast<size_t>(solidWidth) +
-                                    static_cast<size_t>(nx);
-                                if (solidSurfaces[neighborIndex] != surfaceId) {
-                                    continue;
-                                }
-                                const float weight =
-                                    static_cast<float>(wy * kFilterWeights[dx + kShadowFilterRadius]);
-                                weightedSum += weight *
-                                               shadowVisibility[neighborIndex * lightCount +
-                                                                lightIndex];
-                                weightTotal += weight;
                             }
                         }
-                        const float filtered =
-                            weightTotal > 0.0f
-                                ? weightedSum / weightTotal
-                                : shadowVisibility[index * lightCount + lightIndex];
                         const float quantized =
-                            std::clamp(std::round(filtered * kShadowVisibilityLevels) /
+                            std::clamp(std::round(resolved * kShadowVisibilityLevels) /
                                            kShadowVisibilityLevels,
                                        0.0f, 1.0f);
                         visibility[lightIndex] = quantized;
@@ -3150,10 +3370,18 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         if (solidCells < 180000u) {
             shadowRayWorker();
             nextRow.store(0, std::memory_order_relaxed);
+            if (anySoftShadowLight) {
+                shadowCoarseWorker();
+                nextRow.store(0, std::memory_order_relaxed);
+            }
             shadowShadeWorker();
         } else {
             GlobalShadowWorkerPool().Run(shadowRayWorker);
             nextRow.store(0, std::memory_order_relaxed);
+            if (anySoftShadowLight) {
+                GlobalShadowWorkerPool().Run(shadowCoarseWorker);
+                nextRow.store(0, std::memory_order_relaxed);
+            }
             GlobalShadowWorkerPool().Run(shadowShadeWorker);
         }
     }
@@ -3210,6 +3438,11 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             drawList.AddLine(a, b, std::max(1.4f, S(1.9f)), outline.color);
         }
     }
+    scratch.cachedRects.assign(scratch.solidRects.begin(), scratch.solidRects.end());
+    scratch.cachedOutlines.assign(outlines.begin(), outlines.end());
+    scratch.cacheOwner = this;
+    scratch.cacheKey = cacheKey;
+    scratch.cacheValid = true;
 }
 
 // ---------------------------------------------------------------------------
