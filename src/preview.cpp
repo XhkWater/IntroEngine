@@ -9501,6 +9501,163 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
               "a partly occluded selected face is filled only where it is visible instead of disappearing or tinting the occluder");
     }
 
+    // -------------------------------------------------------------------
+    // Open mesh occlusion (the user's 123.iscene shape): a cube whose top
+    // polygon was deleted still shows the back-facing interior walls and
+    // bottom through the opening, with per-pixel depth deciding what is hidden.
+    // -------------------------------------------------------------------
+    {
+        const std::filesystem::path openCubeScene = workRoot / L"open-top-cube.iscene";
+        SceneDocument openDoc;
+        const int cubeId = openDoc.AddCubeObject(openDoc.RootCollection());
+        if (SceneObject* cube = openDoc.FindObject(cubeId)) {
+            check(cube->mesh.has_value() && cube->mesh->polygons.size() == 6,
+                  "the open-top test starts from the standard six-face cube");
+            if (cube->mesh.has_value() && cube->mesh->polygons.size() == 6) {
+                // Polygon 1 is the +Z top: removing only it leaves the same
+                // five polygons stored in the user's 123.iscene.
+                cube->mesh->polygons.erase(cube->mesh->polygons.begin() + 1);
+            }
+            // Opaque metallic magenta keeps the shaded faces easy to isolate
+            // from the UI palette in the recorded DrawList.
+            cube->meshRenderer->materialColor = {1.0f, 0.0f, 1.0f};
+            cube->meshRenderer->metallic = 1.0f;
+            cube->meshRenderer->smoothness = 0.0f;
+        }
+        check(openDoc.SaveToFile(openCubeScene),
+              "the five-face open-top cube scene is written for rendering and picking tests");
+        EditorWorkspace w(fonts, workRoot);
+        w.SetViewport(1280.0f, 800.0f, 1.0f);
+        w.SetTheme(MakeTheme(true));
+        const int panel = w.OpenSceneEditor(openCubeScene);
+        double time = 20.0;
+        Vec2 lastMouse{};
+        auto movePointer = [&](float x, float y) {
+            lastMouse = {x, y};
+            UiInput in;
+            in.time = time;
+            time += 0.05;
+            in.mouseX = x;
+            in.mouseY = y;
+            (void)w.Update(in);
+        };
+        auto pressKeys = [&](std::vector<int> keys) {
+            UiInput in;
+            in.time = time;
+            time += 0.05;
+            in.mouseX = lastMouse.x;
+            in.mouseY = lastMouse.y;
+            in.keys = std::move(keys);
+            (void)w.Update(in);
+        };
+        auto clickPointer = [&](float x, float y) {
+            UiInput down;
+            down.time = time;
+            time += 0.05;
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)w.Update(down);
+            UiInput up = down;
+            up.time = time;
+            time += 0.05;
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)w.Update(up);
+        };
+        Vec2 v[8];
+        bool projected = true;
+        for (int i = 0; i < 8; ++i) {
+            projected = projected && w.SceneMeshVertexScreenPosition(panel, cubeId, i, v[i]);
+        }
+        const Vec2 frontPoint{(v[0].x + v[1].x + v[5].x + v[4].x) * 0.25f,
+                              (v[0].y + v[1].y + v[5].y + v[4].y) * 0.25f};
+        // Centre of the top-right opening triangle (v7, v6, v5). The removed
+        // top face cannot cover it; the back-facing +Y wall is what shows here.
+        const Vec2 interiorPoint{(v[7].x + v[6].x + v[5].x) / 3.0f,
+                                 (v[7].y + v[6].y + v[5].y) / 3.0f};
+        movePointer(5.0f, 5.0f);
+        DrawList solidDraw;
+        w.Draw(solidDraw);
+        auto magentaVertex = [](const UiVertex& vertex) {
+            const uint32_t c = vertex.color;
+            const uint32_t r = c & 0xFFu;
+            const uint32_t g = (c >> 8) & 0xFFu;
+            const uint32_t b = (c >> 16) & 0xFFu;
+            const uint32_t a = (c >> 24) & 0xFFu;
+            return a == 255u && g == 0u && r > 8u && b > 8u;
+        };
+        auto insideTriangle = [](const Vec2& p, const Vec2& a, const Vec2& b, const Vec2& c) {
+            const auto edge = [](const Vec2& u, const Vec2& w, const Vec2& q) {
+                return (q.x - u.x) * (w.y - u.y) - (q.y - u.y) * (w.x - u.x);
+            };
+            const float e0 = edge(a, b, p);
+            const float e1 = edge(b, c, p);
+            const float e2 = edge(c, a, p);
+            const bool negative = e0 < -0.001f || e1 < -0.001f || e2 < -0.001f;
+            const bool positive = e0 > 0.001f || e1 > 0.001f || e2 > 0.001f;
+            return !(negative && positive);
+        };
+        bool exteriorShown = false;
+        bool interiorShown = false;
+        {
+            const std::vector<UiVertex>& vertices = solidDraw.Vertices();
+            for (size_t i = 0; i + 2 < vertices.size(); i += 3) {
+                const UiVertex& a = vertices[i];
+                const UiVertex& b = vertices[i + 1];
+                const UiVertex& c = vertices[i + 2];
+                if (!magentaVertex(a) || !magentaVertex(b) || !magentaVertex(c)) {
+                    continue;
+                }
+                exteriorShown = exteriorShown ||
+                                insideTriangle(frontPoint, {a.x, a.y}, {b.x, b.y}, {c.x, c.y});
+                interiorShown = interiorShown ||
+                                insideTriangle(interiorPoint, {a.x, a.y}, {b.x, b.y}, {c.x, c.y});
+            }
+        }
+        check(projected && exteriorShown && interiorShown,
+              "the open-top cube draws both its front-facing exterior and the interior wall visible through the deleted top face");
+        movePointer(frontPoint.x, frontPoint.y);
+        const bool hoveredCube = w.HoverSceneObjectId() == cubeId;
+        clickPointer(frontPoint.x, frontPoint.y);
+        check(hoveredCube && w.ActiveObjectId(panel) == cubeId,
+              "the open-top cube is selectable by clicking its visible exterior");
+        pressKeys({GLFW_KEY_TAB});
+        pressKeys({GLFW_KEY_3});
+        movePointer(interiorPoint.x, interiorPoint.y);
+        check(w.SceneEditModeActive(panel) && w.SceneEditObjectId(panel) == cubeId &&
+                  w.SceneMeshEditSelectionMode(panel) == SceneMeshSelectMode::Face &&
+                  w.SceneEditHoveredElement(panel) == 2,
+              "Edit Mode can hover the back-facing interior wall visible through the opening instead of treating it as absent");
+        auto countFill = [](const DrawList& list, Color fill) {
+            const uint32_t packed = PackColor(fill);
+            int count = 0;
+            const std::vector<UiVertex>& vertices = list.Vertices();
+            for (size_t i = 0; i + 2 < vertices.size(); i += 3) {
+                if (vertices[i].color == packed && vertices[i + 1].color == packed &&
+                    vertices[i + 2].color == packed) {
+                    ++count;
+                }
+            }
+            return count;
+        };
+        DrawList hoverDraw;
+        w.Draw(hoverDraw);
+        const int interiorHoverFill =
+            countFill(hoverDraw, Color{0xFF, 0xC4, 0x78, 58});
+        check(interiorHoverFill > 0,
+              "the visible inside wall receives the normal orange hover tint in Edit Mode");
+        clickPointer(interiorPoint.x, interiorPoint.y);
+        movePointer(interiorPoint.x, interiorPoint.y);
+        DrawList selectedDraw;
+        w.Draw(selectedDraw);
+        const int interiorSelectedFill = countFill(selectedDraw, Color{0xFF, 0x99, 0x2E, 96});
+        check(w.SceneMeshEditSelectedCount(panel) == 1 && interiorSelectedFill > 0,
+              "the visible inside wall can be selected and keeps its orange fill");
+    }
+
     platform::SetClipboardUtf8(originalClipboard);
 
     const Theme dark = MakeTheme(true);

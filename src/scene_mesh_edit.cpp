@@ -342,6 +342,76 @@ void MeshEditRasterizeDepth(MeshEditDepthMap& map, const Vec2& a, const Vec2& b,
     }
 }
 
+// Software z-buffer for the shaded mesh surface. Faces are drawn into a
+// colour buffer with a per-pixel depth test, then emitted as flat opaque runs.
+// Painter's sorting of whole triangles cannot resolve faces whose depth ranges
+// interleave (for example the inside walls and bottom of an open mesh seen
+// through a removed face), so occlusion is decided per pixel here instead.
+void MeshEditRasterizeSolid(std::vector<float>& depths, std::vector<Color>& colors, int width,
+                            int height, float cell, const Rect& body, const Vec2& a, const Vec2& b,
+                            const Vec2& c, float za, float zb, float zc, bool perspective,
+                            Color color) {
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+    const auto local = [&](const Vec2& p) {
+        return Vec2{(p.x - body.x) / cell, (p.y - body.y) / cell};
+    };
+    const Vec2 la = local(a);
+    const Vec2 lb = local(b);
+    const Vec2 lc = local(c);
+    const float area = MeshEditScreenEdge(la, lb, lc);
+    if (std::fabs(area) < 1.0e-6f) {
+        return;
+    }
+    const int minX = std::max(
+        0, static_cast<int>(std::floor(std::min({la.x, lb.x, lc.x}) - 0.5f)));
+    const int maxX = std::min(
+        width - 1, static_cast<int>(std::ceil(std::max({la.x, lb.x, lc.x}) - 0.5f)));
+    const int minY = std::max(
+        0, static_cast<int>(std::floor(std::min({la.y, lb.y, lc.y}) - 0.5f)));
+    const int maxY = std::min(
+        height - 1, static_cast<int>(std::ceil(std::max({la.y, lb.y, lc.y}) - 0.5f)));
+    if (minX > maxX || minY > maxY) {
+        return;
+    }
+    const float inverseArea = 1.0f / area;
+    for (int iy = minY; iy <= maxY; ++iy) {
+        const float py = static_cast<float>(iy) + 0.5f;
+        for (int ix = minX; ix <= maxX; ++ix) {
+            const float px = static_cast<float>(ix) + 0.5f;
+            const Vec2 p{px, py};
+            float w0 = MeshEditScreenEdge(lb, lc, p) * inverseArea;
+            float w1 = MeshEditScreenEdge(lc, la, p) * inverseArea;
+            float w2 = MeshEditScreenEdge(la, lb, p) * inverseArea;
+            // Shared edges belong to both triangles; the depth test resolves
+            // the overlap so neighbouring faces never leave a background seam.
+            if (w0 < -1.0e-4f || w1 < -1.0e-4f || w2 < -1.0e-4f) {
+                continue;
+            }
+            w0 = std::max(w0, 0.0f);
+            w1 = std::max(w1, 0.0f);
+            w2 = std::max(w2, 0.0f);
+            float z = 0.0f;
+            if (perspective) {
+                const float inverseZ = w0 / za + w1 / zb + w2 / zc;
+                if (inverseZ <= 0.0f) {
+                    continue;
+                }
+                z = 1.0f / inverseZ;
+            } else {
+                z = w0 * za + w1 * zb + w2 * zc;
+            }
+            const size_t index = static_cast<size_t>(iy) * static_cast<size_t>(width) +
+                                 static_cast<size_t>(ix);
+            if (z < depths[index]) {
+                depths[index] = z;
+                colors[index] = color;
+            }
+        }
+    }
+}
+
 // Which polygons touch each edge / vertex of the edited mesh. The depth map
 // uses it to ignore an element's own incident faces while still testing
 // against every other surface.
@@ -425,7 +495,6 @@ MeshEditDepthMap BuildMeshEditDepthMap(const SceneDocument& doc, int editObjectI
         }
         const SceneMesh& mesh = *object.mesh;
         const Mat4 world = doc.WorldMatrix(object.id);
-        const float determinantSign = MeshDet3(world) < 0.0f ? -1.0f : 1.0f;
         for (size_t p = 0; p < mesh.polygons.size(); ++p) {
             // Each polygon is rasterised separately so its pixels carry the
             // owning face id for the incidence-aware occlusion test and for
@@ -444,32 +513,10 @@ MeshEditDepthMap BuildMeshEditDepthMap(const SceneDocument& doc, int editObjectI
             if (!valid) {
                 continue;
             }
-            Vec3 rawFaceNormal{};
-            Vec3 centroid{};
-            for (size_t corner = 0; corner < polygon.size(); ++corner) {
-                const Vec3 a = MeshTransformPoint(world, mesh.vertices[polygon[corner]]);
-                const Vec3 b =
-                    MeshTransformPoint(world, mesh.vertices[polygon[(corner + 1) % polygon.size()]]);
-                rawFaceNormal.x += (a.y - b.y) * (a.z + b.z);
-                rawFaceNormal.y += (a.z - b.z) * (a.x + b.x);
-                rawFaceNormal.z += (a.x - b.x) * (a.y + b.y);
-                centroid = MeshAdd(centroid, a);
-            }
-            if (MeshDot(rawFaceNormal, rawFaceNormal) < 1.0e-16f) {
-                continue;
-            }
-            const Vec3 normal = MeshNormalize(MeshScale(rawFaceNormal, determinantSign));
-            centroid = MeshScale(centroid, 1.0f / static_cast<float>(polygon.size()));
-            const Vec3 viewDirection =
-                camera.perspective ? MeshNormalize(MeshSub(camera.eye, centroid))
-                                   : MeshScale(camera.forward, -1.0f);
-            // Match the shaded renderer's face-level back-face culling so the
-            // depth map owns exactly the pixels each face actually draws. A
-            // non-planar edited quad is still one face even when one of its
-            // ear-clipped triangles leans the other way.
-            if (MeshDot(normal, viewDirection) <= 0.0001f) {
-                continue;
-            }
+            // Surfaces are two-sided, exactly like the shaded renderer: an
+            // open mesh still draws the inside of its remaining faces. Every
+            // face therefore contributes to the depth map (nearest surface
+            // wins), and the map owns exactly the pixels each face draws.
             const std::vector<uint32_t> triangles =
                 SceneMeshTriangulatePolygon(mesh.vertices, polygon);
             if (triangles.empty()) {
@@ -1315,7 +1362,6 @@ int EditorWorkspace::PickSceneMeshEditElement(const Panel& panel, float x, float
     }
     int best = -1;
     float bestDepth = std::numeric_limits<float>::max();
-    const float determinantSign = MeshDet3(world) < 0.0f ? -1.0f : 1.0f;
     for (size_t p = 0; p < mesh.polygons.size(); ++p) {
         const std::vector<uint32_t>& polygon = mesh.polygons[p];
         const std::vector<uint32_t> triangles =
@@ -1323,31 +1369,9 @@ int EditorWorkspace::PickSceneMeshEditElement(const Panel& panel, float x, float
         if (triangles.empty()) {
             continue;
         }
-        std::vector<Vec3> worldPoints;
-        worldPoints.reserve(polygon.size());
-        for (uint32_t corner : polygon) {
-            worldPoints.push_back(MeshTransformPoint(world, mesh.vertices[corner]));
-        }
-        // Newell normal: one facing test for the whole polygon face.
-        Vec3 normal{};
-        Vec3 centroid{};
-        for (size_t i = 0; i < worldPoints.size(); ++i) {
-            const Vec3& a = worldPoints[i];
-            const Vec3& b = worldPoints[(i + 1) % worldPoints.size()];
-            normal.x += (a.y - b.y) * (a.z + b.z);
-            normal.y += (a.z - b.z) * (a.x + b.x);
-            normal.z += (a.x - b.x) * (a.y + b.y);
-            centroid = MeshAdd(centroid, a);
-        }
-        centroid = MeshScale(centroid, 1.0f / static_cast<float>(worldPoints.size()));
-        normal = MeshNormalize(MeshScale(normal, determinantSign));
-        const Vec3 view = MeshNormalize(MeshSub(camera.eye, centroid));
-        if (MeshDot(normal, view) <= 0.0f) {
-            continue;
-        }
+        // Faces are two-sided in the renderer, so either side can be picked.
+        // The depth test below still rejects anything behind another surface.
         for (size_t t = 0; t + 2 < triangles.size(); t += 3) {
-            // Triangulation yields indices into mesh.vertices, not into the
-            // polygon-local worldPoints above.
             const Vec3 wa = MeshTransformPoint(world, mesh.vertices[triangles[t]]);
             const Vec3 wb = MeshTransformPoint(world, mesh.vertices[triangles[t + 1]]);
             const Vec3 wc = MeshTransformPoint(world, mesh.vertices[triangles[t + 2]]);
@@ -1798,17 +1822,20 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         return;
     }
     const MeshEditCamera camera = BuildMeshEditCamera(panel.view, body);
-    struct FaceDraw {
-        Vec2 points[3];
-        float depth = 0.0f;
-        Color color{};
-    };
     struct OutlineDraw {
         Vec3 a{};
         Vec3 b{};
         Color color{};
     };
-    std::vector<FaceDraw> faces;
+    const float solidCell = std::max(1.0f, scale_);
+    const int solidWidth = std::max(0, static_cast<int>(std::ceil(body.w / solidCell)));
+    const int solidHeight = std::max(0, static_cast<int>(std::ceil(body.h / solidCell)));
+    const bool rasterValid = solidWidth > 0 && solidHeight > 0 && solidWidth <= 8192 &&
+                             solidHeight <= 8192;
+    const size_t solidCells =
+        rasterValid ? static_cast<size_t>(solidWidth) * static_cast<size_t>(solidHeight) : 0;
+    std::vector<float> solidDepth(solidCells, std::numeric_limits<float>::infinity());
+    std::vector<Color> solidColors(solidCells, Color{0, 0, 0, 0});
     std::vector<OutlineDraw> outlines;
     for (const SceneObject& object : doc.Objects()) {
         if (!object.mesh.has_value() || object.mesh->polygons.empty()) {
@@ -1873,15 +1900,18 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             if (MeshDot(rawFaceNormal, rawFaceNormal) < 1.0e-16f) {
                 continue;
             }
-            const Vec3 normal = MeshNormalize(MeshScale(rawFaceNormal, determinantSign));
+            const Vec3 outwardNormal = MeshNormalize(MeshScale(rawFaceNormal, determinantSign));
             centroid = MeshScale(centroid, 1.0f / static_cast<float>(polygon.size()));
             const Vec3 view = camera.perspective
                                   ? MeshNormalize(MeshSub(camera.eye, centroid))
                                   : MeshScale(camera.forward, -1.0f);
-            if (MeshDot(normal, view) <= 0.0001f) {
-                continue;
-            }
-            Color faceColor = MeshShade(normal, view, base, renderer);
+            // Surfaces are two-sided. The back of an open mesh (the inside of
+            // a cube with a removed face) is shaded with its normal flipped
+            // toward the viewer instead of being dropped by back-face culling;
+            // front-to-back ordering still lets nearer faces cover it.
+            const bool frontFacing = MeshDot(outwardNormal, view) > 0.0001f;
+            const Vec3 shadingNormal = frontFacing ? outwardNormal : MeshScale(outwardNormal, -1.0f);
+            Color faceColor = MeshShade(shadingNormal, view, base, renderer);
             if (!editing && selected) {
                 faceColor = Mix(faceColor, Color{0x6F, 0xAE, 0xFF, 255}, 0.055f);
             }
@@ -1912,14 +1942,14 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                     !MeshProjectWorld(camera, wc, pc, &dc)) {
                     continue;
                 }
-                FaceDraw draw;
-                draw.points[0] = pa;
-                draw.points[1] = pb;
-                draw.points[2] = pc;
-                draw.depth = (da + db + dc) / 3.0f;
-                draw.color = faceColor;
-                faces.push_back(draw);
-                frontTriangles.push_back({ia, ib, ic});
+                if (rasterValid) {
+                    MeshEditRasterizeSolid(solidDepth, solidColors, solidWidth, solidHeight,
+                                           solidCell, body, pa, pb, pc, da, db, dc,
+                                           camera.perspective, faceColor);
+                }
+                if (frontFacing) {
+                    frontTriangles.push_back({ia, ib, ic});
+                }
             }
         }
         if (!editing && selected && !frontTriangles.empty()) {
@@ -1942,10 +1972,49 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             }
         }
     }
-    std::stable_sort(faces.begin(), faces.end(),
-                     [](const FaceDraw& a, const FaceDraw& b) { return a.depth > b.depth; });
-    for (const FaceDraw& face : faces) {
-        drawList.AddPolygonFan(face.points, 3, face.color);
+    // Emit the z-buffered surface as horizontal runs of identical colour.
+    for (int iy = 0; iy < solidHeight; ++iy) {
+        const float y0 = body.y + static_cast<float>(iy) * solidCell;
+        const float y1 = std::min(body.bottom(), y0 + solidCell);
+        if (y1 <= y0) {
+            continue;
+        }
+        int runStart = -1;
+        Color runColor{};
+        const auto sameColor = [](const Color& a, const Color& b) {
+            return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+        };
+        const auto flushRun = [&](int endX) {
+            if (runStart < 0 || endX <= runStart || runColor.a == 0) {
+                return;
+            }
+            const float x0 = body.x + static_cast<float>(runStart) * solidCell;
+            const float x1 =
+                std::min(body.right(), body.x + static_cast<float>(endX) * solidCell);
+            if (x1 > x0) {
+                drawList.AddRect({x0, y0, x1 - x0, y1 - y0}, runColor);
+            }
+        };
+        for (int ix = 0; ix <= solidWidth; ++ix) {
+            Color color{0, 0, 0, 0};
+            if (ix < solidWidth) {
+                const size_t index = static_cast<size_t>(iy) * static_cast<size_t>(solidWidth) +
+                                     static_cast<size_t>(ix);
+                if (std::isfinite(solidDepth[index])) {
+                    color = solidColors[index];
+                }
+            }
+            if (runStart < 0) {
+                if (color.a != 0) {
+                    runStart = ix;
+                    runColor = color;
+                }
+            } else if (color.a == 0 || !sameColor(color, runColor)) {
+                flushRun(ix);
+                runStart = color.a != 0 ? ix : -1;
+                runColor = color;
+            }
+        }
     }
     for (const OutlineDraw& outline : outlines) {
         Vec2 a;
