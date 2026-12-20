@@ -69,7 +69,38 @@ int GlfwKeyFromVirtualKey(UINT vk) {
     }
 }
 
+EditorWindow* g_keyboardHookOwner = nullptr;
+
 } // namespace
+
+LRESULT CALLBACK EditorWindow::LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode == HC_ACTION && lParam != 0 && g_keyboardHookOwner) {
+        EditorWindow* owner = g_keyboardHookOwner;
+        const bool isKeyDown = wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN;
+        if (isKeyDown && owner->window_ && GetForegroundWindow() == owner->hwnd_) {
+            const KBDLLHOOKSTRUCT* info = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
+            const DWORD vk = info->vkCode;
+            // Global hotkeys from other applications (NVIDIA Overlay owns
+            // Ctrl+Alt+M for its microphone toggle) swallow the chord before
+            // the focused editor ever receives WM_SYSKEYDOWN. A low-level
+            // keyboard hook runs ahead of those registrations, so record the
+            // chord for our own frame input and consume it while the editor
+            // is focused.
+            if ((vk == 'N' || vk == 'M') && IsVirtualKeyDown(VK_CONTROL) &&
+                IsVirtualKeyDown(VK_MENU)) {
+                const int key = vk == 'N' ? GLFW_KEY_N : GLFW_KEY_M;
+                if (std::find(owner->pendingKeys_.begin(), owner->pendingKeys_.end(), key) ==
+                    owner->pendingKeys_.end()) {
+                    owner->pendingKeys_.push_back(key);
+                }
+                owner->pendingCtrl_ = true;
+                owner->pendingAlt_ = true;
+                return 1;
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, nCode, wParam, lParam);
+}
 
 EditorWindow::EditorWindow() = default;
 
@@ -141,6 +172,15 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
             hwnd_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&EditorWindow::WindowProc)));
         SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
         DragAcceptFiles(hwnd_, TRUE);
+    }
+    if (hwnd_ && !keyboardHook_ && !g_keyboardHookOwner) {
+        g_keyboardHookOwner = this;
+        keyboardHook_ = SetWindowsHookExW(WH_KEYBOARD_LL, &EditorWindow::LowLevelKeyboardProc,
+                                          GetModuleHandleW(nullptr), 0);
+        if (!keyboardHook_) {
+            g_keyboardHookOwner = nullptr;
+            LogWarn("Could not install the low-level keyboard hook");
+        }
     }
     platform::ApplyWindowTheme(hwnd_, dark_);
 
@@ -228,6 +268,13 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
 
 void EditorWindow::Destroy() {
     SaveLayoutToStore();
+    if (g_keyboardHookOwner == this) {
+        if (keyboardHook_) {
+            UnhookWindowsHookEx(keyboardHook_);
+            keyboardHook_ = nullptr;
+        }
+        g_keyboardHookOwner = nullptr;
+    }
     scenePickerWindow_.reset();
     addWindow_.reset();
     settingsWindow_.reset();

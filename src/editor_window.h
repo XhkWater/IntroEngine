@@ -54,6 +54,7 @@ public:
 private:
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(UINT message, WPARAM wParam, LPARAM lParam);
+    static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam);
     static HBRUSH MakeBackgroundBrush(bool dark);
 
     static void KeyCallback(GLFWwindow* window, int key, int scancode, int action, int mods);
@@ -76,6 +77,7 @@ private:
     HWND hwnd_ = nullptr;
     WNDPROC originalProc_ = nullptr;
     HBRUSH brush_ = nullptr;
+    HHOOK keyboardHook_ = nullptr;
     bool dark_ = true;
     bool validationEnabled_ = false;
     Theme theme_ = MakeTheme(true);
