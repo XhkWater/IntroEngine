@@ -2699,123 +2699,8 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         std::vector<float> shadowVisibility;
         std::vector<float> shadowFiltered;
         std::vector<SolidRect> solidRects;
-        std::vector<SolidRect> cachedRects;
-        std::vector<OutlineDraw> cachedOutlines;
-        const void* cacheOwner = nullptr;
-        uint64_t cacheKey = 0;
-        bool cacheValid = false;
     };
     static thread_local MeshDrawScratch scratch;
-    // The software rasteriser is deterministic. When the camera, viewport,
-    // selection and scene data have not changed since the previous frame the
-    // finished colour runs can be replayed directly, skipping rasterisation
-    // and every shadow ray. Hashing the inputs is far cheaper than redrawing.
-    uint64_t cacheKey = 14695981039346656037ull;
-    const auto mixBytes = [&](const void* data, size_t size) {
-        const auto* bytes = static_cast<const unsigned char*>(data);
-        for (size_t i = 0; i < size; ++i) {
-            cacheKey ^= static_cast<uint64_t>(bytes[i]);
-            cacheKey *= 1099511628211ull;
-        }
-    };
-    const auto mix = [&](const auto& value) { mixBytes(&value, sizeof(value)); };
-    const auto mixFloat = [&](float value) { mix(value); };
-    const auto mixInt = [&](int value) { mix(value); };
-    const void* const ownerKey = this;
-    mixBytes(&ownerKey, sizeof(ownerKey));
-    mixFloat(body.x);
-    mixFloat(body.y);
-    mixFloat(body.w);
-    mixFloat(body.h);
-    mixFloat(scale_);
-    mixInt(static_cast<int>(PackColor(theme_.accent)));
-    mixFloat(panel.view.yaw);
-    mixFloat(panel.view.pitch);
-    mixFloat(panel.view.distance);
-    mixFloat(panel.view.target.x);
-    mixFloat(panel.view.target.y);
-    mixFloat(panel.view.target.z);
-    mix(panel.view.perspective);
-    mixInt(hoverSceneObjectId_);
-    mixInt(state.activeObject);
-    mix(state.editMode);
-    mixInt(state.editObjectId);
-    mixInt(static_cast<int>(state.selected.size()));
-    for (int id : state.selected) {
-        mixInt(id);
-    }
-    const std::vector<SceneObject>& cacheObjects = doc.Objects();
-    mixInt(static_cast<int>(cacheObjects.size()));
-    for (const SceneObject& object : cacheObjects) {
-        mixInt(object.id);
-        mixInt(object.parentObjectId);
-        const Mat4 world = doc.WorldMatrix(object.id);
-        mixBytes(world.m, sizeof(world.m));
-        mix(object.mesh.has_value());
-        if (object.mesh.has_value()) {
-            const SceneMesh& mesh = *object.mesh;
-            mixInt(static_cast<int>(mesh.vertices.size()));
-            for (const Vec3& vertex : mesh.vertices) {
-                mixFloat(vertex.x);
-                mixFloat(vertex.y);
-                mixFloat(vertex.z);
-            }
-            mixInt(static_cast<int>(mesh.polygons.size()));
-            for (const std::vector<uint32_t>& polygon : mesh.polygons) {
-                mixInt(static_cast<int>(polygon.size()));
-                for (uint32_t index : polygon) {
-                    mix(index);
-                }
-            }
-        }
-        mix(object.meshRenderer.has_value());
-        if (object.meshRenderer.has_value()) {
-            const SceneMeshRenderer& renderer = *object.meshRenderer;
-            mix(renderer.enabled);
-            mixFloat(renderer.materialColor.x);
-            mixFloat(renderer.materialColor.y);
-            mixFloat(renderer.materialColor.z);
-            mixFloat(renderer.metallic);
-            mixFloat(renderer.smoothness);
-            mix(renderer.castShadows);
-            mix(renderer.receiveShadows);
-        }
-        mix(object.light.has_value());
-        if (object.light.has_value()) {
-            const SceneLight& light = *object.light;
-            mixInt(static_cast<int>(light.type));
-            mixFloat(light.color.x);
-            mixFloat(light.color.y);
-            mixFloat(light.color.z);
-            mixInt(static_cast<int>(light.mode));
-            mixFloat(light.intensity);
-            mixFloat(light.indirectMultiplier);
-            mixFloat(light.range);
-            mixFloat(light.spotAngle);
-            mixFloat(light.innerSpotAngle);
-            mixInt(static_cast<int>(light.areaShape));
-            mixFloat(light.areaWidth);
-            mixFloat(light.areaHeight);
-            mixFloat(light.areaRadius);
-            mixInt(static_cast<int>(light.shadowType));
-            mixFloat(light.shadowStrength);
-            mixFloat(light.shadowBias);
-            mixFloat(light.shadowNormalBias);
-            mixFloat(light.shadowNearPlane);
-        }
-    }
-    if (scratch.cacheValid && scratch.cacheOwner == this && scratch.cacheKey == cacheKey) {
-        drawList.AddSolidRects(scratch.cachedRects.data(), scratch.cachedRects.size());
-        for (const OutlineDraw& outline : scratch.cachedOutlines) {
-            Vec2 a;
-            Vec2 b;
-            if (MeshProjectSegment(camera, outline.a, outline.b, a, b)) {
-                drawList.AddLine(a, b, S(5.0f), WithAlpha(outline.color, 34));
-                drawList.AddLine(a, b, std::max(1.4f, S(1.9f)), outline.color);
-            }
-        }
-        return;
-    }
     std::vector<float>& solidDepth = scratch.solidDepth;
     std::vector<Color>& solidColors = scratch.solidColors;
     std::vector<uint32_t>& solidSurfaces = scratch.solidSurfaces;
@@ -3438,11 +3323,6 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             drawList.AddLine(a, b, std::max(1.4f, S(1.9f)), outline.color);
         }
     }
-    scratch.cachedRects.assign(scratch.solidRects.begin(), scratch.solidRects.end());
-    scratch.cachedOutlines.assign(outlines.begin(), outlines.end());
-    scratch.cacheOwner = this;
-    scratch.cacheKey = cacheKey;
-    scratch.cacheValid = true;
 }
 
 // ---------------------------------------------------------------------------
