@@ -1624,12 +1624,6 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         const SceneMeshRenderer& renderer =
             object.meshRenderer.has_value() ? *object.meshRenderer : defaultRenderer;
         const SceneMesh& mesh = *object.mesh;
-        // Triangles are derived on demand for rasterisation only: the stored
-        // geometry stays a polygon mesh, and each n-gon is ear-clipped here.
-        const std::vector<uint32_t> triangles = SceneMeshTriangles(mesh);
-        if (triangles.empty()) {
-            continue;
-        }
         const Mat4 world = doc.WorldMatrix(object.id);
         const float determinantSign = MeshDet3(world) < 0.0f ? -1.0f : 1.0f;
         const bool selected = state.selected.count(object.id) > 0 || state.activeObject == object.id;
@@ -1646,50 +1640,88 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             base = {base.x * 0.97f + 0.035f, base.y * 0.97f + 0.035f, base.z * 0.97f + 0.035f};
         }
         std::vector<std::array<uint32_t, 3>> frontTriangles;
-        for (size_t t = 0; t * 3 + 2 < triangles.size(); ++t) {
-            const uint32_t ia = triangles[t * 3];
-            const uint32_t ib = triangles[t * 3 + 1];
-            const uint32_t ic = triangles[t * 3 + 2];
-            if (ia >= mesh.vertices.size() || ib >= mesh.vertices.size() ||
-                ic >= mesh.vertices.size() || ia == ib || ib == ic || ia == ic) {
+        // Shade one polygon as one face. Triangulation is only a rasterisation
+        // detail: after editing, a quad can become non-planar, and shading its
+        // two ear-clipped triangles with different normals would draw a fake
+        // diagonal edge through the middle of the face. Use the n-gon's own
+        // (Newell) normal and colour for every triangle instead, so a face
+        // stays visibly one face just like Blender's flat-shaded solid mode.
+        for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+            if (polygon.size() < 3) {
                 continue;
             }
-            const Vec3 wa = MeshTransformPoint(world, mesh.vertices[ia]);
-            const Vec3 wb = MeshTransformPoint(world, mesh.vertices[ib]);
-            const Vec3 wc = MeshTransformPoint(world, mesh.vertices[ic]);
-            const Vec3 rawNormal = MeshCross(MeshSub(wb, wa), MeshSub(wc, wa));
-            if (MeshDot(rawNormal, rawNormal) < 1.0e-16f) {
+            bool valid = true;
+            for (uint32_t corner : polygon) {
+                if (corner >= mesh.vertices.size()) {
+                    valid = false;
+                    break;
+                }
+            }
+            if (!valid) {
                 continue;
             }
-            const Vec3 normal = MeshNormalize(MeshScale(rawNormal, determinantSign));
-            const Vec3 centroid = MeshScale(MeshAdd(MeshAdd(wa, wb), wc), 1.0f / 3.0f);
+            Vec3 rawFaceNormal{};
+            Vec3 centroid{};
+            for (size_t corner = 0; corner < polygon.size(); ++corner) {
+                const Vec3 a = MeshTransformPoint(world, mesh.vertices[polygon[corner]]);
+                const Vec3 b =
+                    MeshTransformPoint(world, mesh.vertices[polygon[(corner + 1) % polygon.size()]]);
+                rawFaceNormal.x += (a.y - b.y) * (a.z + b.z);
+                rawFaceNormal.y += (a.z - b.z) * (a.x + b.x);
+                rawFaceNormal.z += (a.x - b.x) * (a.y + b.y);
+                centroid = MeshAdd(centroid, a);
+            }
+            if (MeshDot(rawFaceNormal, rawFaceNormal) < 1.0e-16f) {
+                continue;
+            }
+            const Vec3 normal = MeshNormalize(MeshScale(rawFaceNormal, determinantSign));
+            centroid = MeshScale(centroid, 1.0f / static_cast<float>(polygon.size()));
             const Vec3 view = camera.perspective
                                   ? MeshNormalize(MeshSub(camera.eye, centroid))
                                   : MeshScale(camera.forward, -1.0f);
             if (MeshDot(normal, view) <= 0.0001f) {
                 continue;
             }
-            Vec2 pa;
-            Vec2 pb;
-            Vec2 pc;
-            float da = 0.0f;
-            float db = 0.0f;
-            float dc = 0.0f;
-            if (!MeshProjectWorld(camera, wa, pa, &da) || !MeshProjectWorld(camera, wb, pb, &db) ||
-                !MeshProjectWorld(camera, wc, pc, &dc)) {
-                continue;
-            }
-            FaceDraw draw;
-            draw.points[0] = pa;
-            draw.points[1] = pb;
-            draw.points[2] = pc;
-            draw.depth = (da + db + dc) / 3.0f;
-            draw.color = MeshShade(normal, view, base, renderer);
+            Color faceColor = MeshShade(normal, view, base, renderer);
             if (!editing && selected) {
-                draw.color = Mix(draw.color, Color{0x6F, 0xAE, 0xFF, 255}, 0.055f);
+                faceColor = Mix(faceColor, Color{0x6F, 0xAE, 0xFF, 255}, 0.055f);
             }
-            faces.push_back(draw);
-            frontTriangles.push_back({ia, ib, ic});
+            const std::vector<uint32_t> triangles =
+                SceneMeshTriangulatePolygon(mesh.vertices, polygon);
+            for (size_t t = 0; t + 2 < triangles.size(); t += 3) {
+                const uint32_t ia = triangles[t];
+                const uint32_t ib = triangles[t + 1];
+                const uint32_t ic = triangles[t + 2];
+                if (ia == ib || ib == ic || ia == ic) {
+                    continue;
+                }
+                const Vec3 wa = MeshTransformPoint(world, mesh.vertices[ia]);
+                const Vec3 wb = MeshTransformPoint(world, mesh.vertices[ib]);
+                const Vec3 wc = MeshTransformPoint(world, mesh.vertices[ic]);
+                const Vec3 rawTriangleNormal = MeshCross(MeshSub(wb, wa), MeshSub(wc, wa));
+                if (MeshDot(rawTriangleNormal, rawTriangleNormal) < 1.0e-16f) {
+                    continue;
+                }
+                Vec2 pa;
+                Vec2 pb;
+                Vec2 pc;
+                float da = 0.0f;
+                float db = 0.0f;
+                float dc = 0.0f;
+                if (!MeshProjectWorld(camera, wa, pa, &da) ||
+                    !MeshProjectWorld(camera, wb, pb, &db) ||
+                    !MeshProjectWorld(camera, wc, pc, &dc)) {
+                    continue;
+                }
+                FaceDraw draw;
+                draw.points[0] = pa;
+                draw.points[1] = pb;
+                draw.points[2] = pc;
+                draw.depth = (da + db + dc) / 3.0f;
+                draw.color = faceColor;
+                faces.push_back(draw);
+                frontTriangles.push_back({ia, ib, ic});
+            }
         }
         if (!editing && selected && !frontTriangles.empty()) {
             std::map<std::pair<uint32_t, uint32_t>, int> edgeUse;

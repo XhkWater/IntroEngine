@@ -1320,6 +1320,81 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     };
     editorScenes.push_back(shapeEditGrabPreview);
 
+    EditorSceneSpec shapeEditFaceScalePreview = shapeObjectPreview;
+    shapeEditFaceScalePreview.filename = "scene-editor-edit-mode-face-scale-dark.png";
+    shapeEditFaceScalePreview.mouseX = 620.0f;
+    shapeEditFaceScalePreview.mouseY = 360.0f;
+    shapeEditFaceScalePreview.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        const Rect panelRect = workspace.PanelRect(previewShapePanel);
+        const float viewX = panelRect.x + panelRect.w * 0.28f;
+        const float viewY = panelRect.y + 300.0f;
+        UiInput input;
+        input.time = 3.35;
+        input.mouseX = viewX;
+        input.mouseY = viewY;
+        input.keys = {GLFW_KEY_TAB};
+        (void)page.Update(input);
+        input.time = 3.45;
+        input.keys = {GLFW_KEY_3};
+        (void)page.Update(input);
+        Vec2 topFace{};
+        Vec2 rightFace{};
+        if (!workspace.SceneMeshElementScreenPosition(previewShapePanel,
+                                                      SceneMeshSelectMode::Face, 1, topFace) ||
+            !workspace.SceneMeshElementScreenPosition(previewShapePanel,
+                                                      SceneMeshSelectMode::Face, 5, rightFace)) {
+            return;
+        }
+        auto clickFace = [&](const Vec2& face, double time, bool shift) {
+            UiInput down;
+            down.time = time;
+            down.mouseX = face.x;
+            down.mouseY = face.y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            down.shift = shift;
+            (void)page.Update(down);
+            UiInput up = down;
+            up.time = time + 0.05;
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)page.Update(up);
+        };
+        clickFace(topFace, 3.55, false);
+        clickFace(rightFace, 3.65, true);
+        UiInput scale;
+        scale.time = 3.75;
+        scale.mouseX = rightFace.x;
+        scale.mouseY = rightFace.y;
+        scale.keys = {GLFW_KEY_S};
+        (void)page.Update(scale);
+        scale.time = 3.85;
+        scale.keys.clear();
+        for (char c : std::string("0.44")) {
+            scale.chars.push_back(static_cast<unsigned char>(c));
+            scale.keys.push_back(c == '.' ? GLFW_KEY_PERIOD : GLFW_KEY_0 + (c - '0'));
+        }
+        (void)page.Update(scale);
+        scale.time = 3.95;
+        scale.keys = {GLFW_KEY_ENTER};
+        scale.chars.clear();
+        (void)page.Update(scale);
+        scale.time = 4.05;
+        scale.mouseX = viewX;
+        scale.mouseY = viewY;
+        scale.keys = {GLFW_KEY_A};
+        scale.alt = true;
+        (void)page.Update(scale);
+        scale.time = 4.15;
+        scale.keys.clear();
+        scale.alt = false;
+        (void)page.Update(scale);
+    };
+    editorScenes.push_back(shapeEditFaceScalePreview);
+
     for (const EditorSceneSpec& scene : editorScenes) {
         const Theme theme = MakeTheme(scene.dark);
         if (!RenderEditorScene(renderer, editorFonts, editorPage, theme, scene,
