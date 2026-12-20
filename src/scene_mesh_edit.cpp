@@ -1476,6 +1476,169 @@ bool EditorWorkspace::TryBeginSceneMeshEditDrag(Panel& panel, const UiInput& inp
     return true;
 }
 
+bool EditorWorkspace::DeleteSceneMeshEditSelection(Panel& panel) {
+    SceneUiState& state = panel.scene;
+    if (!state.editMode) {
+        return false;
+    }
+    SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!object || !object->mesh.has_value() || state.editSelected.empty()) {
+        return false;
+    }
+    const SceneMesh& old = *object->mesh;
+    std::vector<bool> keepVertex(old.vertices.size(), true);
+    std::vector<bool> keepPolygon(old.polygons.size(), true);
+    size_t removedCount = 0;
+
+    if (state.editSelectMode == SceneMeshSelectMode::Vertex) {
+        // Vertices: remove every polygon that uses a selected corner, then
+        // compact away the selected vertices. Other loose vertices survive,
+        // just as they do when Blender deletes vertices from a plane.
+        std::set<uint32_t> removedVertices;
+        for (int index : state.editSelected) {
+            if (index >= 0 && static_cast<size_t>(index) < old.vertices.size()) {
+                removedVertices.insert(static_cast<uint32_t>(index));
+            }
+        }
+        if (removedVertices.empty()) {
+            return false;
+        }
+        removedCount = removedVertices.size();
+        for (uint32_t index : removedVertices) {
+            keepVertex[index] = false;
+        }
+        for (size_t p = 0; p < old.polygons.size(); ++p) {
+            for (uint32_t corner : old.polygons[p]) {
+                if (removedVertices.count(corner) > 0) {
+                    keepPolygon[p] = false;
+                    break;
+                }
+            }
+        }
+    } else if (state.editSelectMode == SceneMeshSelectMode::Edge) {
+        // Edges: deleting an edge also deletes the faces that use it. An
+        // unselected side remains; vertices left without any face disappear
+        // with it instead of lingering as invisible junk.
+        const std::vector<SceneMeshEdge> edges = SceneMeshEdges(old);
+        std::set<std::pair<uint32_t, uint32_t>> removedEdges;
+        for (int index : state.editSelected) {
+            if (index >= 0 && static_cast<size_t>(index) < edges.size()) {
+                removedEdges.insert({edges[static_cast<size_t>(index)].a,
+                                     edges[static_cast<size_t>(index)].b});
+            }
+        }
+        if (removedEdges.empty()) {
+            return false;
+        }
+        removedCount = removedEdges.size();
+        for (size_t p = 0; p < old.polygons.size(); ++p) {
+            const std::vector<uint32_t>& polygon = old.polygons[p];
+            for (size_t corner = 0; corner < polygon.size(); ++corner) {
+                const uint32_t rawA = polygon[corner];
+                const uint32_t rawB = polygon[(corner + 1) % polygon.size()];
+                const std::pair<uint32_t, uint32_t> key{std::min(rawA, rawB),
+                                                        std::max(rawA, rawB)};
+                if (removedEdges.count(key) > 0) {
+                    keepPolygon[p] = false;
+                    break;
+                }
+            }
+        }
+        std::fill(keepVertex.begin(), keepVertex.end(), false);
+        for (size_t p = 0; p < old.polygons.size(); ++p) {
+            if (!keepPolygon[p]) {
+                continue;
+            }
+            for (uint32_t corner : old.polygons[p]) {
+                if (corner < keepVertex.size()) {
+                    keepVertex[corner] = true;
+                }
+            }
+        }
+    } else {
+        // Faces: remove only the chosen polygons. Corners still shared with
+        // another face stay; corners used exclusively by deleted faces go.
+        std::set<size_t> removedPolygons;
+        for (int index : state.editSelected) {
+            if (index >= 0 && static_cast<size_t>(index) < old.polygons.size() &&
+                old.polygons[static_cast<size_t>(index)].size() >= 3) {
+                removedPolygons.insert(static_cast<size_t>(index));
+            }
+        }
+        if (removedPolygons.empty()) {
+            return false;
+        }
+        removedCount = removedPolygons.size();
+        for (size_t p : removedPolygons) {
+            keepPolygon[p] = false;
+        }
+        std::fill(keepVertex.begin(), keepVertex.end(), false);
+        for (size_t p = 0; p < old.polygons.size(); ++p) {
+            if (!keepPolygon[p]) {
+                continue;
+            }
+            for (uint32_t corner : old.polygons[p]) {
+                if (corner < keepVertex.size()) {
+                    keepVertex[corner] = true;
+                }
+            }
+        }
+    }
+
+    SceneMesh next;
+    std::vector<int> remap(old.vertices.size(), -1);
+    for (size_t i = 0; i < old.vertices.size(); ++i) {
+        if (keepVertex[i]) {
+            remap[i] = static_cast<int>(next.vertices.size());
+            next.vertices.push_back(old.vertices[i]);
+        }
+    }
+    for (size_t p = 0; p < old.polygons.size(); ++p) {
+        if (!keepPolygon[p] || old.polygons[p].size() < 3) {
+            continue;
+        }
+        std::vector<uint32_t> polygon;
+        polygon.reserve(old.polygons[p].size());
+        bool valid = true;
+        for (uint32_t corner : old.polygons[p]) {
+            if (corner >= remap.size() || remap[corner] < 0) {
+                valid = false;
+                break;
+            }
+            polygon.push_back(static_cast<uint32_t>(remap[corner]));
+        }
+        if (valid) {
+            next.polygons.push_back(std::move(polygon));
+        }
+    }
+    *object->mesh = std::move(next);
+    state.editSelected.clear();
+    state.editHover = -1;
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    MarkSceneDirty(panel);
+    std::string label;
+    if (state.editSelectMode == SceneMeshSelectMode::Vertex) {
+        label = "删除顶点";
+        if (removedCount > 1) {
+            label = "删除 " + std::to_string(removedCount) + " 个顶点";
+        }
+    } else if (state.editSelectMode == SceneMeshSelectMode::Edge) {
+        label = "删除边";
+        if (removedCount > 1) {
+            label = "删除 " + std::to_string(removedCount) + " 条边";
+        }
+    } else {
+        label = "删除面";
+        if (removedCount > 1) {
+            label = "删除 " + std::to_string(removedCount) + " 个面";
+        }
+    }
+    CommitSceneHistory(panel, label);
+    NormalizeSceneMeshEditState(panel);
+    return true;
+}
+
 bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
     Panel* panel = PanelAt(mouseX_, mouseY_);
     if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
@@ -1528,6 +1691,15 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
         }
         if (!state.editMode || (input.ctrl && key != GLFW_KEY_A)) {
             continue;
+        }
+        if (!input.ctrl && !input.alt && overBody &&
+            (key == GLFW_KEY_DELETE || key == GLFW_KEY_X)) {
+            // Editing deleting removes mesh elements, never the active object.
+            // With an empty selection this is still consumed as a no-op so
+            // the outliner's object-delete shortcut cannot fire by accident.
+            (void)DeleteSceneMeshEditSelection(*panel);
+            handled = true;
+            break;
         }
         if (!input.ctrl && !input.alt) {
             if (key == GLFW_KEY_1 || key == GLFW_KEY_2 || key == GLFW_KEY_3) {
@@ -2171,7 +2343,7 @@ void EditorWorkspace::DrawSceneMeshHud(DrawList& drawList, const Panel& panel) {
     const size_t selected = state.editSelected.size();
     std::string status = std::string("已选") + SelectModeName(state.editSelectMode) + " " +
                          std::to_string(selected) + " / " + std::to_string(total);
-    status += "   Shift 加选 · 拖拽框选 · A 全选 · Alt+A 取消 · G/R/S 变换 · Tab 退出编辑";
+    status += "   Shift 加选 · 拖拽框选 · A 全选 · Alt+A 取消 · G/R/S 变换 · X/Delete 删除 · Tab 退出编辑";
     const int hudPx = Px(12.0f);
     const float textWidth = fonts_.Measure(status, kMeshFaceRegular, hudPx);
     const Rect hud{body.x + S(12.0f), body.bottom() - S(42.0f),

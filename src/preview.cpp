@@ -9002,6 +9002,94 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   ws.SceneObjectMesh(panel, cubeId).vertices[1].x == beforeMove.vertices[1].x,
               "undoing the two-face scale restores the cube and keeps both selected faces");
 
+        // Delete in Edit Mode removes mesh elements, never the active object.
+        sendKeys({GLFW_KEY_DELETE});
+        SceneMesh afterFaceDelete = ws.SceneObjectMesh(panel, cubeId);
+        check(ws.SceneEditModeActive(panel) && ws.SceneEditObjectId(panel) == cubeId &&
+                  ws.ActiveObjectId(panel) == cubeId && ws.SceneDirty(panel) &&
+                  ws.SceneMeshEditSelectedCount(panel) == 0 &&
+                  afterFaceDelete.vertices.size() == 8 && afterFaceDelete.polygons.size() == 4 &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "删除 2 个面",
+              "Delete in Face select removes the two selected faces, clears the selection and keeps the object in Edit Mode");
+        sendKeys({GLFW_KEY_Z}, true, false, false);
+        SceneMesh afterDeleteUndo = ws.SceneObjectMesh(panel, cubeId);
+        check(ws.SceneEditModeActive(panel) && ws.SceneEditObjectId(panel) == cubeId &&
+                  !ws.SceneDirty(panel) && ws.SceneHistoryIndex(panel) == historyBeforeEdit &&
+                  afterDeleteUndo.vertices.size() == 8 && afterDeleteUndo.polygons.size() == 6 &&
+                  afterDeleteUndo.vertices[5].x == beforeMove.vertices[5].x,
+              "Ctrl+Z restores the faces deleted in Edit Mode and keeps Edit Mode active");
+        sendKeys({GLFW_KEY_Y}, true, false, false);
+        check(ws.SceneEditModeActive(panel) && ws.SceneDirty(panel) &&
+                  ws.SceneObjectMesh(panel, cubeId).polygons.size() == 4 &&
+                  ws.SceneObjectMesh(panel, cubeId).vertices.size() == 8 &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "删除 2 个面",
+              "Ctrl+Y reapplies the mesh deletion without exiting Edit Mode");
+        sendKeys({GLFW_KEY_Z}, true, false, false);
+        clickAt(topFace.x, topFace.y);
+        sendKeys({GLFW_KEY_X});
+        check(ws.SceneEditModeActive(panel) && ws.ActiveObjectId(panel) == cubeId &&
+                  ws.SceneMeshEditSelectedCount(panel) == 0 &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "删除面" &&
+                  ws.SceneObjectMesh(panel, cubeId).vertices.size() == 8 &&
+                  ws.SceneObjectMesh(panel, cubeId).polygons.size() == 5,
+              "X in Face select deletes the single selected face, not the whole cube");
+        sendKeys({GLFW_KEY_Z}, true, false, false);
+        sendKeys({GLFW_KEY_A});
+        check(ws.SceneMeshEditSelectedCount(panel) == 6,
+              "A selects all six faces before deleting the whole mesh");
+        sendKeys({GLFW_KEY_DELETE});
+        check(ws.SceneEditModeActive(panel) && ws.ActiveObjectId(panel) == cubeId &&
+                  ws.SceneMeshEditSelectedCount(panel) == 0 && ws.SceneDirty(panel) &&
+                  ws.SceneObjectMesh(panel, cubeId).vertices.empty() &&
+                  ws.SceneObjectMesh(panel, cubeId).polygons.empty() &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "删除 6 个面",
+              "deleting every face leaves the object in Edit Mode with an empty mesh instead of deleting the cube");
+        sendKeys({GLFW_KEY_Z}, true, false, false);
+        sendKeys({GLFW_KEY_Y}, true, false, false);
+        check(ws.SceneEditModeActive(panel) && ws.SceneObjectMesh(panel, cubeId).polygons.empty(),
+              "redo can return to the emptied mesh while staying in Edit Mode");
+        sendKeys({GLFW_KEY_Z}, true, false, false);
+        check(ws.SceneEditModeActive(panel) && ws.SceneEditObjectId(panel) == cubeId &&
+                  !ws.SceneDirty(panel) &&
+                  ws.SceneObjectMesh(panel, cubeId).vertices.size() == 8 &&
+                  ws.SceneObjectMesh(panel, cubeId).polygons.size() == 6 &&
+                  ws.SceneHistoryIndex(panel) == historyBeforeEdit,
+              "undo restores the complete cube after the whole-mesh deletion");
+
+        sendKeys({GLFW_KEY_1});
+        clickAt(v5.x, v5.y);
+        check(ws.SceneMeshEditSelectionMode(panel) == SceneMeshSelectMode::Vertex &&
+                  ws.SceneMeshEditSelectedCount(panel) == 1 &&
+                  ws.SceneMeshEditVertexSelected(panel, 5),
+              "Vertex select picks one cube corner for vertex deletion");
+        sendKeys({GLFW_KEY_DELETE});
+        SceneMesh afterVertexDelete = ws.SceneObjectMesh(panel, cubeId);
+        check(ws.SceneEditModeActive(panel) && ws.ActiveObjectId(panel) == cubeId &&
+                  ws.SceneMeshEditSelectedCount(panel) == 0 &&
+                  afterVertexDelete.vertices.size() == 7 && afterVertexDelete.polygons.size() == 3 &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "删除顶点",
+              "Delete in Vertex select removes the chosen corner and its three faces, then compacts the remaining seven vertices");
+        sendKeys({GLFW_KEY_Z}, true, false, false);
+        check(ws.SceneEditModeActive(panel) && ws.SceneObjectMesh(panel, cubeId).vertices.size() == 8 &&
+                  ws.SceneObjectMesh(panel, cubeId).polygons.size() == 6,
+              "undo restores a vertex deleted in Edit Mode");
+        sendKeys({GLFW_KEY_2});
+        sendKeys({GLFW_KEY_A});
+        check(ws.SceneMeshEditSelectionMode(panel) == SceneMeshSelectMode::Edge &&
+                  ws.SceneMeshEditSelectedCount(panel) == 12,
+              "Edge select can select all twelve polygon edges");
+        sendKeys({GLFW_KEY_X});
+        check(ws.SceneEditModeActive(panel) && ws.ActiveObjectId(panel) == cubeId &&
+                  ws.SceneObjectMesh(panel, cubeId).vertices.empty() &&
+                  ws.SceneObjectMesh(panel, cubeId).polygons.empty() &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "删除 12 条边",
+              "X in Edge select deletes the chosen edges and their faces while leaving the object alive in Edit Mode");
+        sendKeys({GLFW_KEY_Z}, true, false, false);
+        check(ws.SceneEditModeActive(panel) &&
+                  ws.SceneObjectMesh(panel, cubeId).vertices.size() == 8 &&
+                  ws.SceneObjectMesh(panel, cubeId).polygons.size() == 6,
+              "undo restores the cube after deleting all edges");
+
         moveTo(viewX, viewY);
         sendKeys({GLFW_KEY_TAB});
         check(!ws.SceneEditModeActive(panel) && ws.SceneEditObjectId(panel) < 0 &&

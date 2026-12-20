@@ -983,6 +983,7 @@ private:
     bool SceneMeshEditElementSelected(const Panel& panel, SceneMeshSelectMode mode,
                                       int index) const;
     bool HandleSceneMeshEditInput(const UiInput& input);
+    bool DeleteSceneMeshEditSelection(Panel& panel);
     bool TryBeginSceneMeshEditDrag(Panel& panel, const UiInput& input);
     void ApplySceneMeshEditClick(Panel& panel, float x, float y, bool shift, bool ctrl);
     void ApplySceneMeshEditBox(Panel& panel, const Rect& box, bool shift, bool ctrl);

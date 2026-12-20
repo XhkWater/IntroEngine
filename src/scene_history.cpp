@@ -205,11 +205,13 @@ void EditorWorkspace::RestoreSceneHistoryEntry(Panel& panel, int index) {
     state.typeAheadTime = -10000.0;
     if (wasEditingMesh) {
         const SceneObject* editedObject = state.doc.FindObject(editedObjectId);
-        if (editedObject && editedObject->mesh.has_value() &&
-            !editedObject->mesh->polygons.empty()) {
+        if (editedObject && editedObject->mesh.has_value()) {
             // Stay in Edit Mode on the same object. The element selection is
             // kept too (for example the quad selected before G), then clamped
             // or pruned below if the restored mesh has fewer elements.
+            // An emptied mesh stays in Edit Mode as well: undoing / redoing a
+            // Delete that removed every element must not silently switch back
+            // to Object Mode.
             state.editMode = true;
             state.editObjectId = editedObjectId;
             if (state.activeObject != editedObjectId) {
