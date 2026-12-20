@@ -1282,7 +1282,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         (void)page.Update(keys);
         Vec2 face{};
         if (!workspace.SceneMeshElementScreenPosition(previewShapePanel,
-                                                      SceneMeshSelectMode::Face, 2, face)) {
+                                                      SceneMeshSelectMode::Face, 1, face)) {
             return;
         }
         move.time = 3.65;
@@ -8372,6 +8372,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         const SceneObject* cubeObject = shapes.FindObject(cube);
         const SceneMesh cubeMesh = cubeObject && cubeObject->mesh ? *cubeObject->mesh : SceneMesh{};
         const std::vector<SceneMeshEdge> cubeEdges = SceneMeshEdges(cubeMesh);
+        const std::vector<uint32_t> cubeTriangles = SceneMeshTriangles(cubeMesh);
+        bool cubeQuads = cubeMesh.polygons.size() == 6;
+        for (const std::vector<uint32_t>& polygon : cubeMesh.polygons) {
+            cubeQuads = cubeQuads && polygon.size() == 4;
+        }
         check(cubeObject && cube2 != cube && cubeObject->name == "正方体" &&
                   shapes.FindObject(cube2)->name == "正方体.001" &&
                   cubeObject->components.size() == 3 &&
@@ -8381,15 +8386,16 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   cubeObject->mesh.has_value() && cubeObject->meshRenderer.has_value() &&
                   !cubeObject->light.has_value(),
               "adding 正方体 creates a uniquely named shape with Transform, Mesh and Mesh Renderer in canonical order");
-        check(cubeMesh.vertices.size() == 8 && cubeMesh.triangles.size() == 36 &&
-                  SceneMeshValidTriangleCount(cubeMesh) == 12 && cubeEdges.size() == 18 &&
+        check(cubeMesh.vertices.size() == 8 && cubeQuads &&
+                  SceneMeshValidPolygonCount(cubeMesh) == 6 && cubeTriangles.size() == 36 &&
+                  SceneMeshValidTriangleCount(cubeMesh) == 12 && cubeEdges.size() == 12 &&
                   SceneMeshBoundaryEdgeCount(cubeMesh) == 0 &&
                   cubeObject->meshRenderer->enabled &&
                   cubeObject->meshRenderer->castShadows &&
                   cubeObject->meshRenderer->receiveShadows &&
                   std::fabs(cubeObject->meshRenderer->metallic) < 0.0001f &&
                   std::fabs(cubeObject->meshRenderer->smoothness - 0.5f) < 0.0001f,
-              "the cube Mesh stores 8 vertices and 12 closed triangles (18 edges) and Mesh Renderer starts with Unity-style defaults");
+              "the cube Mesh stores 8 vertices and 6 quad polygons (12 edges, triangulated to 12 triangles only on demand) and Mesh Renderer starts with Unity-style defaults");
         check(std::string(SceneComponentDisplayName(SceneComponentType::MeshRenderer)) ==
                       "Mesh Renderer" &&
                   std::string(SceneComponentTypeName(SceneComponentType::MeshRenderer)) ==
@@ -8416,7 +8422,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   restoredCube->components[1] == SceneComponentType::Mesh &&
                   restoredCube->components[2] == SceneComponentType::MeshRenderer &&
                   restoredCube->mesh->vertices.size() == 8 &&
-                  restoredCube->mesh->triangles == cubeMesh.triangles &&
+                  restoredCube->mesh->polygons == cubeMesh.polygons &&
+                  SceneMeshTriangles(*restoredCube->mesh).size() == 36 &&
                   std::fabs(restoredCube->mesh->vertices[0].x + 0.75f) < 0.0001f &&
                   !restoredCube->meshRenderer->enabled &&
                   std::fabs(restoredCube->meshRenderer->metallic - 0.8f) < 0.0001f &&
@@ -8430,9 +8437,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   shapeJson.find("\"components\": [\n        \"Transform\",\n        \"Mesh\",\n        \"MeshRenderer\"\n      ]") !=
                       std::string::npos &&
                   shapeJson.find("\"meshRenderer\"") != std::string::npos &&
+                  shapeJson.find("\"polygons\"") != std::string::npos &&
+                  shapeJson.find("\"triangles\"") == std::string::npos &&
                   shapeJson.find("\"materialColor\"") != std::string::npos &&
                   shapeJson.find("\"castShadows\"") != std::string::npos,
-              "serialized cube objects list Transform + Mesh + MeshRenderer and store vertices, triangles and renderer fields");
+              "serialized cube objects list Transform + Mesh + MeshRenderer and store vertices as polygon loops, not triangles, plus renderer fields");
 
         SceneDocument copyDoc;
         const int copySource = copyDoc.AddCubeObject(copyDoc.RootCollection());
@@ -8486,22 +8495,69 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
     "id": 2, "name": "修复的方块", "type": "Cube", "collection": 1, "parent": null,
     "components": ["Transform"],
     "transform": {"position": [0, 0, 1], "rotation": [0, 0, 0], "scale": [1, 1, 1]},
-    "mesh": {"vertices": [[0,0,0],[1,0,0],[0,1,0],[0,0,1]], "triangles": [0,1,2, 0,1,9, 0,0,1, 0,2,3]},
+    "mesh": {"vertices": [[0,0,0],[1,0,0],[0,1,0],[0,0,1]], "polygons": [[0,1,2], [0,1,9], [0,0,1], [0,2,3]]},
     "meshRenderer": {"enabled": false, "metallic": 9.0, "smoothness": -3.0, "materialColor": [2, -1, 0.5]}
   }]
 })json");
         const SceneObject* repaired = handEdited.FindObject(2);
         check(handEditedOk && repaired && repaired->mesh.has_value() &&
                   repaired->meshRenderer.has_value() &&
-                  repaired->mesh->vertices.size() == 4 && repaired->mesh->triangles.size() == 6 &&
-                  SceneMeshValidTriangleCount(*repaired->mesh) == 2 &&
+                  repaired->mesh->vertices.size() == 4 && repaired->mesh->polygons.size() == 2 &&
+                  SceneMeshValidPolygonCount(*repaired->mesh) == 2 &&
+                  SceneMeshTriangles(*repaired->mesh).size() == 6 &&
                   !repaired->meshRenderer->enabled &&
                   std::fabs(repaired->meshRenderer->metallic - 1.0f) < 0.0001f &&
                   std::fabs(repaired->meshRenderer->smoothness) < 0.0001f &&
                   std::fabs(repaired->meshRenderer->materialColor.x - 1.0f) < 0.0001f &&
                   std::fabs(repaired->meshRenderer->materialColor.y) < 0.0001f &&
                   repaired->components.size() == 3,
-              "hand-edited scene data is repaired: invalid triangles dropped, renderer values clamped and missing components restored");
+              "hand-edited scene data is repaired: invalid polygons dropped, renderer values clamped and missing components restored");
+
+        // Old .iscene files stored a flat triangle list. They still load, and
+        // the previously saved built-in cube is upgraded back to six quads.
+        SceneDocument legacy;
+        const bool legacyOk = legacy.LoadFromJson(R"json({
+  "version": 1,
+  "rootCollection": 1,
+  "collections": [{"id": 1, "name": "场景集合", "parent": null}],
+  "objects": [{
+    "id": 2, "name": "旧正方体", "type": "Cube", "collection": 1, "parent": null,
+    "components": ["Transform", "Mesh", "MeshRenderer"],
+    "transform": {"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]},
+    "mesh": {
+      "vertices": [[-0.5,-0.5,-0.5],[0.5,-0.5,-0.5],[0.5,0.5,-0.5],[-0.5,0.5,-0.5],[-0.5,-0.5,0.5],[0.5,-0.5,0.5],[0.5,0.5,0.5],[-0.5,0.5,0.5]],
+      "triangles": [0,3,2, 0,2,1, 4,5,6, 4,6,7, 0,1,5, 0,5,4, 3,7,6, 3,6,2, 0,4,7, 0,7,3, 1,2,6, 1,6,5]
+    }
+  }]
+})json");
+        const SceneObject* legacyCube = legacy.FindObject(2);
+        check(legacyOk && legacyCube && legacyCube->mesh.has_value() &&
+                  legacyCube->mesh->polygons == MakeCubeSceneMesh().polygons &&
+                  SceneMeshEdges(*legacyCube->mesh).size() == 12,
+              "legacy triangle-list .iscene files still load and the old cube topology is restored as six quad polygons");
+
+        // Concave n-gons are ear-clipped without losing area: an arrow-head
+        // pentagon yields three triangles whose XY areas add up to the whole.
+        SceneDocument pentagon;
+        const int pentagonId = pentagon.AddEmptyObject(pentagon.RootCollection());
+        if (SceneObject* arrow = pentagon.FindObject(pentagonId)) {
+            arrow->mesh = SceneMesh{};
+            arrow->mesh->vertices = {{0, 0, 0}, {4, 0, 0}, {4, 4, 0}, {2, 2, 0}, {0, 4, 0}};
+            arrow->mesh->polygons = {{0, 1, 2, 3, 4}};
+        }
+        const SceneMesh& arrowMesh = *pentagon.FindObject(pentagonId)->mesh;
+        const std::vector<uint32_t> arrowTriangles = SceneMeshTriangles(arrowMesh);
+        float arrowArea = 0.0f;
+        for (size_t t = 0; t + 2 < arrowTriangles.size(); t += 3) {
+            const Vec3& a = arrowMesh.vertices[arrowTriangles[t]];
+            const Vec3& b = arrowMesh.vertices[arrowTriangles[t + 1]];
+            const Vec3& c = arrowMesh.vertices[arrowTriangles[t + 2]];
+            arrowArea += std::fabs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) * 0.5f;
+        }
+        check(SceneMeshValidPolygonCount(arrowMesh) == 1 && arrowTriangles.size() == 9 &&
+                  std::fabs(arrowArea - 12.0f) < 0.001f &&
+                  SceneMeshEdges(arrowMesh).size() == 5,
+              "a concave pentagon stays one polygon with five edges and ear-clips to three triangles covering its full area");
     }
     {
         const std::filesystem::path shapeUiScene = workRoot / L"shape-components.iscene";
@@ -8666,6 +8722,19 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         check(ws.SceneMeshVertexScreenPosition(panel, cubeId, 5, v5) &&
                   ws.SceneMeshVertexScreenPosition(panel, cubeId, 6, v6),
               "Edit Mode projects the cube's editable vertices onto the viewport");
+        {
+            Vec2 hiddenVertex{};
+            const bool hiddenProjected =
+                ws.SceneMeshVertexScreenPosition(panel, cubeId, 0, hiddenVertex);
+            check(ws.SceneMeshEditVertexVisible(panel, 5) &&
+                      ws.SceneMeshEditVertexVisible(panel, 6) &&
+                      !ws.SceneMeshEditVertexVisible(panel, 0) &&
+                      !ws.SceneMeshEditVertexVisible(panel, 3),
+                  "Edit Mode depth-tests vertices: front corners stay visible while back corners are hidden by the cube surfaces");
+            moveTo(hiddenVertex.x, hiddenVertex.y);
+            check(hiddenProjected && ws.SceneEditHoveredElement(panel) != 0,
+                  "hovering where a hidden back vertex projects does not X-ray pick it through the cube");
+        }
         moveTo(v5.x, v5.y);
         check(ws.SceneEditHoveredElement(panel) == 5,
               "hovering a vertex highlights it as the Edit Mode pick target");
@@ -8717,26 +8786,27 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   ws.SceneMeshEditSelectedVertexCount(panel) == 2,
               "pressing 2 switches to Edge select and converts the two selected vertices into their shared edge");
         sendKeys({GLFW_KEY_A});
-        check(ws.SceneMeshEditSelectedCount(panel) == 18,
-              "A selects all 18 cube edges in Edge select");
+        check(ws.SceneMeshEditSelectedCount(panel) == 12,
+              "A selects all 12 polygon edges of the cube in Edge select (no triangle diagonals)");
         sendKeys({GLFW_KEY_3});
         check(ws.SceneMeshEditSelectionMode(panel) == SceneMeshSelectMode::Face &&
-                  ws.SceneMeshEditSelectedCount(panel) == 12,
-              "pressing 3 switches to Face select and converts all edges into all 12 triangles");
+                  ws.SceneMeshEditSelectedCount(panel) == 6,
+              "pressing 3 switches to Face select and converts all 12 edges into the cube's 6 polygon faces");
         sendKeys({GLFW_KEY_A}, false, false, true);
         check(ws.SceneMeshEditSelectedCount(panel) == 0 && !ws.SceneDirty(panel),
               "Alt+A deselects every mesh element");
         Vec2 topFace{};
-        check(ws.SceneMeshElementScreenPosition(panel, SceneMeshSelectMode::Face, 2, topFace),
-              "a front-facing triangle can be located for face picking");
+        check(ws.SceneMeshElementScreenPosition(panel, SceneMeshSelectMode::Face, 1, topFace),
+              "the top quad face can be located for face picking");
         clickAt(topFace.x, topFace.y);
         check(ws.SceneMeshEditSelectedCount(panel) == 1 &&
-                  ws.SceneMeshEditSelectedVertexCount(panel) == 3 &&
+                  ws.SceneMeshEditSelectedVertexCount(panel) == 4 &&
                   ws.SceneMeshEditVertexSelected(panel, 4) &&
                   ws.SceneMeshEditVertexSelected(panel, 5) &&
                   ws.SceneMeshEditVertexSelected(panel, 6) &&
+                  ws.SceneMeshEditVertexSelected(panel, 7) &&
                   !ws.SceneMeshEditVertexSelected(panel, 0) && !ws.SceneDirty(panel),
-              "clicking the top face selects that triangle and its three corner vertices");
+              "clicking the top face selects that single quad polygon and its four corner vertices");
 
         // ---- G / R / S on selected mesh vertices ----------------------
         const SceneMesh beforeMove = ws.SceneObjectMesh(panel, cubeId);
@@ -8776,15 +8846,16 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   std::fabs(typedMove.vertices[4].x - (beforeMove.vertices[4].x + 0.5f)) < 0.0001f &&
                   std::fabs(typedMove.vertices[5].x - (beforeMove.vertices[5].x + 0.5f)) < 0.0001f &&
                   std::fabs(typedMove.vertices[6].x - (beforeMove.vertices[6].x + 0.5f)) < 0.0001f &&
+                  std::fabs(typedMove.vertices[7].x - (beforeMove.vertices[7].x + 0.5f)) < 0.0001f &&
                   std::fabs(typedMove.vertices[4].y - beforeMove.vertices[4].y) < 0.0001f &&
                   std::fabs(typedMove.vertices[0].x - beforeMove.vertices[0].x) < 0.0001f,
-              "G + X + 0.5 constrains the mesh edit to world X and moves exactly the three selected face vertices");
+              "G + X + 0.5 constrains the mesh edit to world X and moves exactly the four selected quad corners");
         sendKeys({GLFW_KEY_ENTER});
         check(!ws.SceneTransformModalActive() && ws.SceneEditModeActive(panel) &&
                   ws.SceneDirty(panel) &&
                   ws.SceneHistoryIndex(panel) == historyBeforeEdit + 1 &&
-                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "移动 3 个顶点",
-              "Enter confirms the mesh edit, stays in Edit Mode and records 移动 3 个顶点 in history");
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "移动 4 个顶点",
+              "Enter confirms the mesh edit, stays in Edit Mode and records 移动 4 个顶点 in history");
         const SceneMesh afterConfirmedMove = ws.SceneObjectMesh(panel, cubeId);
         sendKeys({GLFW_KEY_Z}, true, false, false);
         const SceneMesh afterUndoMesh = ws.SceneObjectMesh(panel, cubeId);
@@ -8906,7 +8977,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
               "clicking the 启用 checkbox disables Mesh Renderer drawing, marks dirty and records history");
         Vec2 editedFacePoint{};
         const bool projectedEditedFace =
-            ws.SceneMeshElementScreenPosition(panel, SceneMeshSelectMode::Face, 4,
+            ws.SceneMeshElementScreenPosition(panel, SceneMeshSelectMode::Face, 2,
                                               editedFacePoint);
         clickAt(viewX + 30.0f, viewY + 100.0f);
         moveTo(editedFacePoint.x, editedFacePoint.y);

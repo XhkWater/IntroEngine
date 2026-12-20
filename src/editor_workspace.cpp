@@ -1466,10 +1466,13 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y) const
                                         world.m[1][1] * world.m[2][0]);
             };
             const float determinantSign = determinant() < 0.0f ? -1.0f : 1.0f;
-            for (size_t t = 0; t * 3 + 2 < mesh.triangles.size(); ++t) {
-                const uint32_t ia = mesh.triangles[t * 3];
-                const uint32_t ib = mesh.triangles[t * 3 + 1];
-                const uint32_t ic = mesh.triangles[t * 3 + 2];
+            // Polygons are triangulated only for this hit test; a concave face
+            // still counts only where its own surface is.
+            const std::vector<uint32_t> triangles = SceneMeshTriangles(mesh);
+            for (size_t t = 0; t * 3 + 2 < triangles.size(); ++t) {
+                const uint32_t ia = triangles[t * 3];
+                const uint32_t ib = triangles[t * 3 + 1];
+                const uint32_t ic = triangles[t * 3 + 2];
                 if (ia >= mesh.vertices.size() || ib >= mesh.vertices.size() ||
                     ic >= mesh.vertices.size() || ia == ib || ib == ic || ia == ic) {
                     continue;

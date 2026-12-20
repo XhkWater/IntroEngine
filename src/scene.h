@@ -95,10 +95,16 @@ enum class SceneShadowType : int {
 // Unity-style mesh component data. The cube shape owns a shared box topology
 // in local space; the vertices are real editable geometry, used both by the
 // shaded mesh renderer and by the Blender-style Edit Mode.
+//
+// Like Blender's mesh data, the stored faces are polygons (n-gons): every
+// entry in `polygons` is an ordered loop of vertex indices with at least three
+// corners, wound counter-clockwise when seen from the outside. A cube stores
+// six quads, not twelve triangles; triangles are produced only on demand for
+// rasterisation (SceneMeshTriangles) so a face is selected, highlighted and
+// transformed as one polygon.
 struct SceneMesh {
     std::vector<Vec3> vertices;
-    // Indexed triangle list, three indices per triangle.
-    std::vector<uint32_t> triangles;
+    std::vector<std::vector<uint32_t>> polygons;
 };
 
 struct SceneMeshEdge {
@@ -123,6 +129,16 @@ struct SceneMeshRenderer {
 SceneMesh MakeCubeSceneMesh();
 SceneMeshRenderer MakeDefaultSceneMeshRenderer();
 std::vector<SceneMeshEdge> SceneMeshEdges(const SceneMesh& mesh);
+// Number of stored polygons that are valid loops (>= 3 distinct corners, all
+// indices inside `vertices`).
+size_t SceneMeshValidPolygonCount(const SceneMesh& mesh);
+// Ear-clips one polygon into triangles. The returned list holds indices into
+// `vertices` (three per triangle); a degenerate or invalid polygon yields none.
+std::vector<uint32_t> SceneMeshTriangulatePolygon(const std::vector<Vec3>& vertices,
+                                                  const std::vector<uint32_t>& polygon);
+// Triangulated view of the whole mesh for rendering and picking. This is a
+// derived cache only; the document never stores it.
+std::vector<uint32_t> SceneMeshTriangles(const SceneMesh& mesh);
 size_t SceneMeshValidTriangleCount(const SceneMesh& mesh);
 size_t SceneMeshBoundaryEdgeCount(const SceneMesh& mesh);
 

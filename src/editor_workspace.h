@@ -344,6 +344,9 @@ public:
     int SceneMeshEditSelectedVertexCount(int panelId) const;
     bool SceneMeshEditVertexSelected(int panelId, int vertexIndex) const;
     int SceneEditHoveredElement(int panelId) const;
+    // True when the vertex is in front of the rendered surfaces and not
+    // covered by a nearer vertex marker (the same depth test the overlay uses).
+    bool SceneMeshEditVertexVisible(int panelId, int vertexIndex) const;
     Rect SceneModeButtonRect(int panelId) const;
     Rect SceneEditSelectModeRect(int panelId, SceneMeshSelectMode mode) const;
     bool SceneMeshVertexScreenPosition(int panelId, int objectId, int vertexIndex,

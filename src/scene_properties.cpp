@@ -2212,7 +2212,8 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                 };
                 const std::vector<MeshInfoRow> rows = {
                     {"顶点", std::to_string(mesh.vertices.size())},
-                    {"三角面", std::to_string(SceneMeshValidTriangleCount(mesh))},
+                    {"面", std::to_string(SceneMeshValidPolygonCount(mesh))},
+                    {"三角形", std::to_string(SceneMeshValidTriangleCount(mesh))},
                     {"边", std::to_string(SceneMeshEdges(mesh).size())},
                     {"边界大小", FormatSceneNumber(maximum.x - minimum.x) + " × " +
                                      FormatSceneNumber(maximum.y - minimum.y) + " × " +

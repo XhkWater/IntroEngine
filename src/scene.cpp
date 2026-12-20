@@ -321,13 +321,14 @@ SceneMesh MakeCubeSceneMesh() {
         {-0.5f, -0.5f, 0.5f},  {0.5f, -0.5f, 0.5f},
         {0.5f, 0.5f, 0.5f},    {-0.5f, 0.5f, 0.5f},
     };
-    mesh.triangles = {
-        0, 3, 2, 0, 2, 1, // -Z bottom
-        4, 5, 6, 4, 6, 7, // +Z top
-        0, 1, 5, 0, 5, 4, // -Y front
-        3, 7, 6, 3, 6, 2, // +Y back
-        0, 4, 7, 0, 7, 3, // -X left
-        1, 2, 6, 1, 6, 5, // +X right
+    // Blender-style polygon faces: six quads, each a closed CCW corner loop.
+    mesh.polygons = {
+        {0, 3, 2, 1}, // -Z bottom
+        {4, 5, 6, 7}, // +Z top
+        {0, 1, 5, 4}, // -Y front
+        {3, 7, 6, 2}, // +Y back
+        {0, 4, 7, 3}, // -X left
+        {1, 2, 6, 5}, // +X right
     };
     return mesh;
 }
@@ -336,23 +337,48 @@ SceneMeshRenderer MakeDefaultSceneMeshRenderer() {
     return SceneMeshRenderer{};
 }
 
-size_t SceneMeshValidTriangleCount(const SceneMesh& mesh) {
-    const size_t vertexCount = mesh.vertices.size();
-    const size_t triangleCount = mesh.triangles.size() / 3;
-    size_t valid = 0;
-    for (size_t triangle = 0; triangle < triangleCount; ++triangle) {
-        const uint32_t a = mesh.triangles[triangle * 3];
-        const uint32_t b = mesh.triangles[triangle * 3 + 1];
-        const uint32_t c = mesh.triangles[triangle * 3 + 2];
-        if (a < vertexCount && b < vertexCount && c < vertexCount && a != b && b != c &&
-            a != c) {
-            ++valid;
+namespace {
+
+bool IsValidMeshPolygon(const std::vector<Vec3>& vertices,
+                        const std::vector<uint32_t>& polygon) {
+    const size_t count = polygon.size();
+    if (count < 3) {
+        return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const uint32_t index = polygon[i];
+        if (index >= vertices.size()) {
+            return false;
+        }
+        // A single polygon loop never visits the same corner twice, and the
+        // closing edge may not collapse onto itself.
+        for (size_t j = i + 1; j < count; ++j) {
+            if (polygon[j] == index) {
+                return false;
+            }
         }
     }
-    return valid;
+    return true;
 }
 
-namespace {
+struct MeshPlanarPoint {
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+float MeshPlanarCross(const MeshPlanarPoint& a, const MeshPlanarPoint& b,
+                      const MeshPlanarPoint& c) {
+    return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+
+bool MeshPlanarInsideTriangle(const MeshPlanarPoint& p, const MeshPlanarPoint& a,
+                              const MeshPlanarPoint& b, const MeshPlanarPoint& c,
+                              float orientation) {
+    const float eps = 1.0e-7f;
+    return MeshPlanarCross(a, b, p) * orientation >= -eps &&
+           MeshPlanarCross(b, c, p) * orientation >= -eps &&
+           MeshPlanarCross(c, a, p) * orientation >= -eps;
+}
 
 std::vector<SceneMeshEdge> CollectMeshEdges(const SceneMesh& mesh, bool boundaryOnly) {
     struct EdgeUse {
@@ -361,7 +387,6 @@ std::vector<SceneMeshEdge> CollectMeshEdges(const SceneMesh& mesh, bool boundary
     };
     std::unordered_map<uint64_t, size_t> lookup;
     std::vector<EdgeUse> edges;
-    const size_t triangleCount = mesh.triangles.size() / 3;
     auto addEdge = [&](uint32_t a, uint32_t b) {
         if (a == b) {
             return;
@@ -378,17 +403,15 @@ std::vector<SceneMeshEdge> CollectMeshEdges(const SceneMesh& mesh, bool boundary
             ++edges[found->second].count;
         }
     };
-    for (size_t triangle = 0; triangle < triangleCount; ++triangle) {
-        const uint32_t a = mesh.triangles[triangle * 3];
-        const uint32_t b = mesh.triangles[triangle * 3 + 1];
-        const uint32_t c = mesh.triangles[triangle * 3 + 2];
-        if (a >= mesh.vertices.size() || b >= mesh.vertices.size() ||
-            c >= mesh.vertices.size() || a == b || b == c || a == c) {
+    // Edges are polygon borders only: a quad contributes four sides, never a
+    // diagonal. Shared sides are counted once and used by two faces.
+    for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+        if (!IsValidMeshPolygon(mesh.vertices, polygon)) {
             continue;
         }
-        addEdge(a, b);
-        addEdge(b, c);
-        addEdge(c, a);
+        for (size_t i = 0; i < polygon.size(); ++i) {
+            addEdge(polygon[i], polygon[(i + 1) % polygon.size()]);
+        }
     }
     std::vector<SceneMeshEdge> result;
     result.reserve(edges.size());
@@ -401,6 +424,145 @@ std::vector<SceneMeshEdge> CollectMeshEdges(const SceneMesh& mesh, bool boundary
 }
 
 } // namespace
+
+size_t SceneMeshValidPolygonCount(const SceneMesh& mesh) {
+    size_t valid = 0;
+    for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+        if (IsValidMeshPolygon(mesh.vertices, polygon)) {
+            ++valid;
+        }
+    }
+    return valid;
+}
+
+std::vector<uint32_t> SceneMeshTriangulatePolygon(const std::vector<Vec3>& vertices,
+                                                  const std::vector<uint32_t>& polygon) {
+    std::vector<uint32_t> result;
+    if (!IsValidMeshPolygon(vertices, polygon)) {
+        return result;
+    }
+    const size_t count = polygon.size();
+    // Newell's method gives a stable normal even for slightly non-planar
+    // quads (for example after dragging one corner in Edit Mode).
+    Vec3 normal{};
+    for (size_t i = 0; i < count; ++i) {
+        const Vec3& current = vertices[polygon[i]];
+        const Vec3& next = vertices[polygon[(i + 1) % count]];
+        normal.x += (current.y - next.y) * (current.z + next.z);
+        normal.y += (current.z - next.z) * (current.x + next.x);
+        normal.z += (current.x - next.x) * (current.y + next.y);
+    }
+    const float ax = std::fabs(normal.x);
+    const float ay = std::fabs(normal.y);
+    const float az = std::fabs(normal.z);
+    if (ax * ax + ay * ay + az * az < 1.0e-20f) {
+        return result;
+    }
+    // Project onto the dominant plane and ear-clip there. This handles convex
+    // quads as well as concave n-gons.
+    std::vector<MeshPlanarPoint> points(count);
+    for (size_t i = 0; i < count; ++i) {
+        const Vec3& p = vertices[polygon[i]];
+        if (az >= ax && az >= ay) {
+            points[i] = {p.x, p.y};
+        } else if (ay >= ax) {
+            points[i] = {p.x, p.z};
+        } else {
+            points[i] = {p.y, p.z};
+        }
+    }
+    float signedArea = 0.0f;
+    for (size_t i = 0; i < count; ++i) {
+        const MeshPlanarPoint& a = points[i];
+        const MeshPlanarPoint& b = points[(i + 1) % count];
+        signedArea += a.x * b.y - b.x * a.y;
+    }
+    if (std::fabs(signedArea) < 1.0e-12f) {
+        return result;
+    }
+    if (count == 3) {
+        result.push_back(polygon[0]);
+        result.push_back(polygon[1]);
+        result.push_back(polygon[2]);
+        return result;
+    }
+    const float orientation = signedArea > 0.0f ? 1.0f : -1.0f;
+    std::vector<size_t> remaining(count);
+    for (size_t i = 0; i < count; ++i) {
+        remaining[i] = i;
+    }
+    auto emit = [&](size_t a, size_t b, size_t c) {
+        result.push_back(polygon[a]);
+        result.push_back(polygon[b]);
+        result.push_back(polygon[c]);
+    };
+    while (remaining.size() > 3) {
+        bool clipped = false;
+        const size_t m = remaining.size();
+        for (size_t i = 0; i < m; ++i) {
+            const size_t ia = remaining[(i + m - 1) % m];
+            const size_t ib = remaining[i];
+            const size_t ic = remaining[(i + 1) % m];
+            // Convex corner in the polygon's own winding.
+            if (MeshPlanarCross(points[ia], points[ib], points[ic]) * orientation <=
+                1.0e-9f) {
+                continue;
+            }
+            bool blocked = false;
+            for (size_t j = 0; j < m; ++j) {
+                const size_t other = remaining[j];
+                if (other == ia || other == ib || other == ic) {
+                    continue;
+                }
+                if (MeshPlanarInsideTriangle(points[other], points[ia], points[ib],
+                                             points[ic], orientation)) {
+                    blocked = true;
+                    break;
+                }
+            }
+            if (blocked) {
+                continue;
+            }
+            emit(ia, ib, ic);
+            remaining.erase(remaining.begin() + static_cast<std::ptrdiff_t>(i));
+            clipped = true;
+            break;
+        }
+        if (!clipped) {
+            break;
+        }
+    }
+    if (remaining.size() == 3) {
+        emit(remaining[0], remaining[1], remaining[2]);
+    } else if (!remaining.empty()) {
+        // Numerical fallback for a nearly degenerate loop: a fan still covers
+        // the polygon's corners so the face never disappears completely.
+        for (size_t i = 1; i + 1 < remaining.size(); ++i) {
+            emit(remaining[0], remaining[i], remaining[i + 1]);
+        }
+    }
+    return result;
+}
+
+std::vector<uint32_t> SceneMeshTriangles(const SceneMesh& mesh) {
+    std::vector<uint32_t> triangles;
+    size_t corners = 0;
+    for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+        if (polygon.size() >= 3) {
+            corners += polygon.size();
+        }
+    }
+    triangles.reserve(corners * 3);
+    for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+        const std::vector<uint32_t> fan = SceneMeshTriangulatePolygon(mesh.vertices, polygon);
+        triangles.insert(triangles.end(), fan.begin(), fan.end());
+    }
+    return triangles;
+}
+
+size_t SceneMeshValidTriangleCount(const SceneMesh& mesh) {
+    return SceneMeshTriangles(mesh).size() / 3;
+}
 
 std::vector<SceneMeshEdge> SceneMeshEdges(const SceneMesh& mesh) {
     return CollectMeshEdges(mesh, false);
@@ -1650,7 +1812,11 @@ std::string SceneDocument::ToJson() const {
                 vertices.push_back(Vec3Json(vertex));
             }
             data["vertices"] = std::move(vertices);
-            data["triangles"] = mesh.triangles;
+            json polygons = json::array();
+            for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+                polygons.push_back(polygon);
+            }
+            data["polygons"] = std::move(polygons);
             item["mesh"] = std::move(data);
         }
         if (object.meshRenderer.has_value()) {
@@ -1877,7 +2043,8 @@ bool SceneDocument::LoadFromJson(const std::string& text) {
                 const json& data = item["mesh"];
                 SceneMesh mesh;
                 constexpr size_t kMaxMeshVertices = 65536;
-                constexpr size_t kMaxMeshTriangleIndices = 300000;
+                constexpr size_t kMaxMeshPolygons = 65536;
+                constexpr size_t kMaxMeshPolygonCorners = 300000;
                 if (data.contains("vertices") && data["vertices"].is_array()) {
                     for (const json& entry : data["vertices"]) {
                         if (mesh.vertices.size() >= kMaxMeshVertices) {
@@ -1898,47 +2065,101 @@ bool SceneDocument::LoadFromJson(const std::string& text) {
                         }
                     }
                 }
-                if (data.contains("triangles") && data["triangles"].is_array()) {
-                    std::vector<uint32_t> raw;
-                    raw.reserve(std::min(data["triangles"].size(), kMaxMeshTriangleIndices));
-                    for (const json& entry : data["triangles"]) {
-                        if (raw.size() >= kMaxMeshTriangleIndices) {
+                auto parseIndex = [](const json& entry, uint32_t& out) {
+                    if (!entry.is_number_integer()) {
+                        return false;
+                    }
+                    if (entry.is_number_unsigned()) {
+                        const uint64_t index = entry.get<uint64_t>();
+                        if (index > std::numeric_limits<uint32_t>::max()) {
+                            return false;
+                        }
+                        out = static_cast<uint32_t>(index);
+                        return true;
+                    }
+                    const int64_t index = entry.get<int64_t>();
+                    if (index < 0 ||
+                        index > static_cast<int64_t>(std::numeric_limits<uint32_t>::max())) {
+                        return false;
+                    }
+                    out = static_cast<uint32_t>(index);
+                    return true;
+                };
+                size_t storedCorners = 0;
+                if (data.contains("polygons") && data["polygons"].is_array()) {
+                    // Primary format: every face is a closed corner loop, so a
+                    // quad or n-gon stays one polygon all the way to disk.
+                    for (const json& entry : data["polygons"]) {
+                        if (mesh.polygons.size() >= kMaxMeshPolygons ||
+                            storedCorners >= kMaxMeshPolygonCorners) {
                             break;
                         }
-                        if (!entry.is_number_integer()) {
-                            raw.push_back(std::numeric_limits<uint32_t>::max());
+                        if (!entry.is_array() || entry.size() < 3 ||
+                            entry.size() > kMaxMeshPolygonCorners - storedCorners) {
                             continue;
                         }
-                        if (entry.is_number_unsigned()) {
-                            const uint64_t index = entry.get<uint64_t>();
-                            raw.push_back(index <= std::numeric_limits<uint32_t>::max()
-                                              ? static_cast<uint32_t>(index)
-                                              : std::numeric_limits<uint32_t>::max());
-                            continue;
+                        std::vector<uint32_t> polygon;
+                        polygon.reserve(entry.size());
+                        bool ok = true;
+                        for (const json& corner : entry) {
+                            uint32_t index = 0;
+                            if (!parseIndex(corner, index)) {
+                                ok = false;
+                                break;
+                            }
+                            polygon.push_back(index);
                         }
-                        const int64_t index = entry.get<int64_t>();
-                        if (index < 0 ||
-                            index > static_cast<int64_t>(std::numeric_limits<uint32_t>::max())) {
-                            raw.push_back(std::numeric_limits<uint32_t>::max());
-                        } else {
-                            raw.push_back(static_cast<uint32_t>(index));
+                        // Drop loops with out-of-range or repeated corners,
+                        // keeping only real polygons in the document.
+                        if (ok && IsValidMeshPolygon(mesh.vertices, polygon)) {
+                            storedCorners += polygon.size();
+                            mesh.polygons.push_back(std::move(polygon));
                         }
                     }
-                    // Keep only complete, non-degenerate triangles whose
-                    // indices address an existing vertex.
-                    for (size_t i = 0; i + 2 < raw.size(); i += 3) {
-                        const uint32_t a = raw[i];
-                        const uint32_t b = raw[i + 1];
-                        const uint32_t c = raw[i + 2];
-                        if (a < mesh.vertices.size() && b < mesh.vertices.size() &&
-                            c < mesh.vertices.size() && a != b && b != c && a != c) {
-                            mesh.triangles.push_back(a);
-                            mesh.triangles.push_back(b);
-                            mesh.triangles.push_back(c);
+                } else if (data.contains("triangles") && data["triangles"].is_array()) {
+                    // Backwards compatibility: older .iscene files stored a
+                    // flat triangle list. Each surviving triangle becomes a
+                    // three-corner polygon.
+                    constexpr size_t kMaxLegacyTriangleIndices = 300000;
+                    std::vector<uint32_t> raw;
+                    raw.reserve(std::min(data["triangles"].size(),
+                                         kMaxLegacyTriangleIndices));
+                    for (const json& entry : data["triangles"]) {
+                        if (raw.size() >= kMaxLegacyTriangleIndices) {
+                            break;
                         }
+                        uint32_t index = 0;
+                        raw.push_back(parseIndex(entry, index)
+                                          ? index
+                                          : std::numeric_limits<uint32_t>::max());
+                    }
+                    for (size_t i = 0; i + 2 < raw.size(); i += 3) {
+                        std::vector<uint32_t> triangle{raw[i], raw[i + 1], raw[i + 2]};
+                        if (IsValidMeshPolygon(mesh.vertices, triangle)) {
+                            mesh.polygons.push_back(std::move(triangle));
+                        }
+                    }
+                    // The built-in cube used to be saved as twelve triangles.
+                    // Recognise that exact topology and restore its six quads
+                    // so old scenes open with real polygon faces too.
+                    static const uint32_t kLegacyCubeTopology[36] = {
+                        0, 3, 2, 0, 2, 1, 4, 5, 6, 4, 6, 7,
+                        0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2,
+                        0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5,
+                    };
+                    bool legacyCube = mesh.polygons.size() == 12;
+                    for (size_t i = 0; legacyCube && i < 12; ++i) {
+                        const std::vector<uint32_t>& face = mesh.polygons[i];
+                        legacyCube = face.size() == 3 &&
+                                     face[0] == kLegacyCubeTopology[i * 3] &&
+                                     face[1] == kLegacyCubeTopology[i * 3 + 1] &&
+                                     face[2] == kLegacyCubeTopology[i * 3 + 2];
+                    }
+                    if (legacyCube) {
+                        mesh.polygons = MakeCubeSceneMesh().polygons;
                     }
                 }
-                if (mesh.vertices.size() >= 3 && !mesh.triangles.empty()) {
+                if (mesh.vertices.size() >= 3 && !mesh.polygons.empty()) {
                     object.mesh = std::move(mesh);
                 }
             }

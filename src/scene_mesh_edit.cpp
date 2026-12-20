@@ -31,8 +31,9 @@ const Color kMeshSelectOrange{0xFF, 0x99, 0x2E, 255};
 const Color kMeshHoverOrange{0xFF, 0xC4, 0x78, 255};
 const Color kMeshWireColor{0x12, 0x14, 0x19, 242};
 const Color kMeshVertexRim{0xEC, 0xEF, 0xF4, 225};
-const Color kMeshBarFill{0x20, 0x21, 0x25, 238};
-const Color kMeshBarBorder{0x54, 0x56, 0x5C, 220};
+const Color kMeshBarGlass{0x1B, 0x1C, 0x21, 244};
+const Color kMeshBarGlassBorder{0x49, 0x4C, 0x56, 228};
+const Color kMeshSegmentHover{0x30, 0x33, 0x3B, 240};
 
 struct MeshEditCamera {
     Vec3 eye{};
@@ -203,6 +204,424 @@ float DistanceToSegment(const Vec2& p, const Vec2& a, const Vec2& b) {
     return std::sqrt((p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy));
 }
 
+// ---------------------------------------------------------------------------
+// Depth-correct Edit Mode overlay helpers
+//
+// The viewport is drawn with 2D primitives, so Edit Mode keeps its own small
+// software depth buffer. Every rendered mesh surface is rasterised into it
+// once; vertices, polygon edges and face highlights are then depth-tested
+// against those surfaces instead of being drawn as an X-ray overlay.
+// ---------------------------------------------------------------------------
+
+float MeshEditScreenEdge(const Vec2& a, const Vec2& b, const Vec2& p) {
+    return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+}
+
+float MeshEditDepthBias(float depth) {
+    return std::max(0.0012f, std::fabs(depth) * 0.0018f);
+}
+
+struct MeshEditDepthMap {
+    Rect body{};
+    float cell = 1.0f;
+    int width = 0;
+    int height = 0;
+    // Camera-space distance of the nearest rendered surface per sample, or
+    // +infinity where nothing has been drawn.
+    std::vector<float> depth;
+    // Which polygon produced that nearest surface: object id in the high 32
+    // bits, polygon index in the low 32 bits. A vertex or edge ignores the
+    // faces it belongs to (they touch it by definition); every other face is
+    // a real occluder, which keeps silhouettes crisp without letting hidden
+    // geometry show through.
+    std::vector<uint64_t> owner;
+
+    bool Occluded(float x, float y, float elementDepth, float radius,
+                  uint64_t ignoredObjectKey = 0,
+                  const std::vector<int>* ignoredPolygons = nullptr) const {
+        if (width <= 0 || height <= 0 || depth.empty()) {
+            return false;
+        }
+        const float fx = (x - body.x) / cell;
+        const float fy = (y - body.y) / cell;
+        const int reach = std::max(0, static_cast<int>(std::ceil(radius / cell)));
+        const int cx = static_cast<int>(std::floor(fx));
+        const int cy = static_cast<int>(std::floor(fy));
+        const float limit = elementDepth - MeshEditDepthBias(elementDepth);
+        for (int iy = cy - reach; iy <= cy + reach; ++iy) {
+            if (iy < 0 || iy >= height) {
+                continue;
+            }
+            for (int ix = cx - reach; ix <= cx + reach; ++ix) {
+                if (ix < 0 || ix >= width) {
+                    continue;
+                }
+                const size_t index = static_cast<size_t>(iy) * static_cast<size_t>(width) +
+                                     static_cast<size_t>(ix);
+                if (depth[index] >= limit) {
+                    continue;
+                }
+                if (ignoredPolygons != nullptr && !ignoredPolygons->empty() &&
+                    (owner[index] >> 32) == (ignoredObjectKey >> 32)) {
+                    const int polygon = static_cast<int>(owner[index] & 0xFFFFFFFFull);
+                    if (std::find(ignoredPolygons->begin(), ignoredPolygons->end(), polygon) !=
+                        ignoredPolygons->end()) {
+                        continue;
+                    }
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+void MeshEditRasterizeDepth(MeshEditDepthMap& map, const Vec2& a, const Vec2& b,
+                            const Vec2& c, float za, float zb, float zc, bool perspective,
+                            uint64_t ownerKey) {
+    if (map.width <= 0 || map.height <= 0) {
+        return;
+    }
+    const auto local = [&](const Vec2& p) {
+        return Vec2{(p.x - map.body.x) / map.cell, (p.y - map.body.y) / map.cell};
+    };
+    const Vec2 la = local(a);
+    const Vec2 lb = local(b);
+    const Vec2 lc = local(c);
+    const float area = MeshEditScreenEdge(la, lb, lc);
+    if (std::fabs(area) < 1.0e-6f) {
+        return;
+    }
+    const int minX = std::max(
+        0, static_cast<int>(std::floor(std::min({la.x, lb.x, lc.x}) - 0.5f)));
+    const int maxX = std::min(
+        map.width - 1, static_cast<int>(std::ceil(std::max({la.x, lb.x, lc.x}) - 0.5f)));
+    const int minY = std::max(
+        0, static_cast<int>(std::floor(std::min({la.y, lb.y, lc.y}) - 0.5f)));
+    const int maxY = std::min(
+        map.height - 1, static_cast<int>(std::ceil(std::max({la.y, lb.y, lc.y}) - 0.5f)));
+    if (minX > maxX || minY > maxY) {
+        return;
+    }
+    const float inverseArea = 1.0f / area;
+    for (int iy = minY; iy <= maxY; ++iy) {
+        const float py = static_cast<float>(iy) + 0.5f;
+        for (int ix = minX; ix <= maxX; ++ix) {
+            const float px = static_cast<float>(ix) + 0.5f;
+            const Vec2 p{px, py};
+            float w0 = MeshEditScreenEdge(lb, lc, p) * inverseArea;
+            float w1 = MeshEditScreenEdge(lc, la, p) * inverseArea;
+            float w2 = MeshEditScreenEdge(la, lb, p) * inverseArea;
+            // A tiny tolerance closes seams between triangles that share an
+            // edge, so no background pixel leaks through a closed surface.
+            if (w0 < -1.0e-4f || w1 < -1.0e-4f || w2 < -1.0e-4f) {
+                continue;
+            }
+            w0 = std::max(w0, 0.0f);
+            w1 = std::max(w1, 0.0f);
+            w2 = std::max(w2, 0.0f);
+            float z = 0.0f;
+            if (perspective) {
+                const float inverseZ = w0 / za + w1 / zb + w2 / zc;
+                if (inverseZ <= 0.0f) {
+                    continue;
+                }
+                z = 1.0f / inverseZ;
+            } else {
+                z = w0 * za + w1 * zb + w2 * zc;
+            }
+            float& target =
+                map.depth[static_cast<size_t>(iy) * static_cast<size_t>(map.width) +
+                          static_cast<size_t>(ix)];
+            if (z < target) {
+                target = z;
+                map.owner[static_cast<size_t>(iy) * static_cast<size_t>(map.width) +
+                          static_cast<size_t>(ix)] = ownerKey;
+            }
+        }
+    }
+}
+
+// Which polygons touch each edge / vertex of the edited mesh. The depth map
+// uses it to ignore an element's own incident faces while still testing
+// against every other surface.
+struct MeshEditIncidence {
+    std::vector<std::vector<int>> polygonsByEdge;
+    std::vector<std::vector<int>> polygonsByVertex;
+};
+
+MeshEditIncidence BuildMeshEditIncidence(const SceneMesh& mesh) {
+    MeshEditIncidence incidence;
+    const std::vector<SceneMeshEdge> edges = SceneMeshEdges(mesh);
+    incidence.polygonsByEdge.resize(edges.size());
+    incidence.polygonsByVertex.resize(mesh.vertices.size());
+    std::unordered_map<uint64_t, int> edgeLookup;
+    edgeLookup.reserve(edges.size() * 2);
+    for (size_t i = 0; i < edges.size(); ++i) {
+        const uint64_t key = (static_cast<uint64_t>(edges[i].a) << 32) | edges[i].b;
+        edgeLookup.emplace(key, static_cast<int>(i));
+    }
+    for (size_t p = 0; p < mesh.polygons.size(); ++p) {
+        const std::vector<uint32_t>& polygon = mesh.polygons[p];
+        if (polygon.size() < 3) {
+            continue;
+        }
+        bool valid = true;
+        for (uint32_t corner : polygon) {
+            if (corner >= mesh.vertices.size()) {
+                valid = false;
+                break;
+            }
+        }
+        if (!valid) {
+            continue;
+        }
+        for (size_t i = 0; i < polygon.size(); ++i) {
+            const uint32_t a = polygon[i];
+            const uint32_t b = polygon[(i + 1) % polygon.size()];
+            incidence.polygonsByVertex[a].push_back(static_cast<int>(p));
+            const uint32_t low = std::min(a, b);
+            const uint32_t high = std::max(a, b);
+            const auto found =
+                edgeLookup.find((static_cast<uint64_t>(low) << 32) | high);
+            if (low != high && found != edgeLookup.end()) {
+                incidence.polygonsByEdge[static_cast<size_t>(found->second)].push_back(
+                    static_cast<int>(p));
+            }
+        }
+    }
+    return incidence;
+}
+
+uint64_t MeshEditObjectKey(int objectId) {
+    return static_cast<uint64_t>(static_cast<uint32_t>(objectId)) << 32;
+}
+
+MeshEditDepthMap BuildMeshEditDepthMap(const SceneDocument& doc, int editObjectId,
+                                       const SceneViewState& view, const Rect& body, float cell) {
+    MeshEditDepthMap map;
+    map.body = body;
+    map.cell = std::max(0.5f, cell);
+    map.width = std::max(0, static_cast<int>(std::ceil(body.w / map.cell)));
+    map.height = std::max(0, static_cast<int>(std::ceil(body.h / map.cell)));
+    if (map.width <= 0 || map.height <= 0 || map.width > 8192 || map.height > 8192) {
+        map.width = 0;
+        map.height = 0;
+        return map;
+    }
+    map.depth.assign(static_cast<size_t>(map.width) * static_cast<size_t>(map.height),
+                     std::numeric_limits<float>::infinity());
+    map.owner.assign(static_cast<size_t>(map.width) * static_cast<size_t>(map.height),
+                     std::numeric_limits<uint64_t>::max());
+    const MeshEditCamera camera = BuildMeshEditCamera(view, body);
+    for (const SceneObject& object : doc.Objects()) {
+        if (!object.mesh.has_value()) {
+            continue;
+        }
+        const bool editing = editObjectId >= 0 && editObjectId == object.id;
+        const bool rendered = object.meshRenderer.has_value() && object.meshRenderer->enabled;
+        if (!editing && !rendered) {
+            continue;
+        }
+        const SceneMesh& mesh = *object.mesh;
+        const Mat4 world = doc.WorldMatrix(object.id);
+        const float determinantSign = MeshDet3(world) < 0.0f ? -1.0f : 1.0f;
+        for (size_t p = 0; p < mesh.polygons.size(); ++p) {
+            // Each polygon is rasterised separately so its pixels carry the
+            // owning face id for the incidence-aware occlusion test.
+            const std::vector<uint32_t> triangles =
+                SceneMeshTriangulatePolygon(mesh.vertices, mesh.polygons[p]);
+            if (triangles.empty()) {
+                continue;
+            }
+            const uint64_t ownerKey = MeshEditObjectKey(object.id) | static_cast<uint32_t>(p);
+            for (size_t t = 0; t + 2 < triangles.size(); t += 3) {
+                const Vec3 wa = MeshTransformPoint(world, mesh.vertices[triangles[t]]);
+                const Vec3 wb = MeshTransformPoint(world, mesh.vertices[triangles[t + 1]]);
+                const Vec3 wc = MeshTransformPoint(world, mesh.vertices[triangles[t + 2]]);
+                const Vec3 rawNormal = MeshCross(MeshSub(wb, wa), MeshSub(wc, wa));
+                if (MeshDot(rawNormal, rawNormal) < 1.0e-16f) {
+                    continue;
+                }
+                const Vec3 normal = MeshNormalize(MeshScale(rawNormal, determinantSign));
+                const Vec3 centroid = MeshScale(MeshAdd(MeshAdd(wa, wb), wc), 1.0f / 3.0f);
+                const Vec3 viewDirection =
+                    camera.perspective ? MeshNormalize(MeshSub(camera.eye, centroid))
+                                       : MeshScale(camera.forward, -1.0f);
+                // Match the shaded renderer's back-face culling: only surfaces
+                // that are actually visible can hide Edit Mode elements.
+                if (MeshDot(normal, viewDirection) <= 0.0001f) {
+                    continue;
+                }
+                Vec2 pa;
+                Vec2 pb;
+                Vec2 pc;
+                float za = 0.0f;
+                float zb = 0.0f;
+                float zc = 0.0f;
+                if (!MeshProjectWorld(camera, wa, pa, &za) ||
+                    !MeshProjectWorld(camera, wb, pb, &zb) ||
+                    !MeshProjectWorld(camera, wc, pc, &zc)) {
+                    continue;
+                }
+                if (camera.perspective && (za < 0.05f || zb < 0.05f || zc < 0.05f)) {
+                    continue;
+                }
+                MeshEditRasterizeDepth(map, pa, pb, pc, za, zb, zc, camera.perspective,
+                                       ownerKey);
+            }
+        }
+    }
+    return map;
+}
+
+bool MeshEditProjectSegment(const MeshEditCamera& camera, const Vec3& a, const Vec3& b,
+                            Vec2& outA, Vec2& outB, float& depthA, float& depthB) {
+    Vec3 ca = MeshToCamera(camera, a);
+    Vec3 cb = MeshToCamera(camera, b);
+    if (camera.perspective) {
+        constexpr float kNear = 0.05f;
+        if (ca.z < kNear && cb.z < kNear) {
+            return false;
+        }
+        if (ca.z < kNear) {
+            const float t = (kNear - ca.z) / (cb.z - ca.z);
+            ca = MeshAdd(ca, MeshScale(MeshSub(cb, ca), t));
+        }
+        if (cb.z < kNear) {
+            const float t = (kNear - cb.z) / (ca.z - cb.z);
+            cb = MeshAdd(cb, MeshScale(MeshSub(ca, cb), t));
+        }
+    }
+    outA = MeshProjectCamera(camera, ca);
+    outB = MeshProjectCamera(camera, cb);
+    depthA = ca.z;
+    depthB = cb.z;
+    return true;
+}
+
+float MeshEditDepthAlong(float depthA, float depthB, float t, bool perspective) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    if (perspective) {
+        const float inverse = (1.0f - t) / depthA + t / depthB;
+        return inverse > 0.0f ? 1.0f / inverse : std::numeric_limits<float>::max();
+    }
+    return depthA + (depthB - depthA) * t;
+}
+
+// Returns the screen-space parameter ranges [t0, t1] along a -> b where the
+// segment is in front of every rendered surface.
+std::vector<std::pair<float, float>> MeshEditVisibleSpans(
+    const MeshEditDepthMap& map, const MeshEditCamera& camera, const Vec2& a, const Vec2& b,
+    float depthA, float depthB, uint64_t ignoredObjectKey,
+    const std::vector<int>& ignoredPolygons) {
+    std::vector<std::pair<float, float>> spans;
+    const float dx = b.x - a.x;
+    const float dy = b.y - a.y;
+    const float length = std::sqrt(dx * dx + dy * dy);
+    const float step = std::max(0.75f, map.cell * 0.5f);
+    const int samples = std::max(1, static_cast<int>(std::ceil(length / step)));
+    const float radius = map.cell;
+    bool inSpan = false;
+    int spanStart = 0;
+    for (int i = 0; i <= samples; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(samples);
+        const Vec2 p{a.x + dx * t, a.y + dy * t};
+        const float z = MeshEditDepthAlong(depthA, depthB, t, camera.perspective);
+        const bool visible =
+            !map.Occluded(p.x, p.y, z, radius, ignoredObjectKey, &ignoredPolygons);
+        if (visible && !inSpan) {
+            inSpan = true;
+            spanStart = i;
+        } else if (!visible && inSpan) {
+            inSpan = false;
+            const float t0 = static_cast<float>(spanStart) / static_cast<float>(samples);
+            const float t1 = static_cast<float>(i - 1) / static_cast<float>(samples);
+            spans.emplace_back(t0, t1);
+        }
+    }
+    if (inSpan) {
+        const float t0 = static_cast<float>(spanStart) / static_cast<float>(samples);
+        spans.emplace_back(t0, 1.0f);
+    }
+    return spans;
+}
+
+struct MeshEditVertexView {
+    std::vector<Vec2> screen;
+    std::vector<float> depth;
+    std::vector<bool> projected;
+    // Surface visibility plus occlusion by a nearer vertex marker.
+    std::vector<bool> visible;
+};
+
+MeshEditVertexView BuildMeshEditVertexView(const SceneMesh& mesh, const Mat4& world,
+                                           const MeshEditCamera& camera,
+                                           const MeshEditDepthMap& map,
+                                           float closerVertexRadius,
+                                           const MeshEditIncidence& incidence,
+                                           uint64_t objectKey) {
+    MeshEditVertexView view;
+    const size_t count = mesh.vertices.size();
+    view.screen.resize(count);
+    view.depth.assign(count, 0.0f);
+    view.projected.assign(count, false);
+    view.visible.assign(count, false);
+    for (size_t i = 0; i < count; ++i) {
+        const Vec3 position = MeshTransformPoint(world, mesh.vertices[i]);
+        float depth = 0.0f;
+        if (!MeshProjectWorld(camera, position, view.screen[i], &depth)) {
+            continue;
+        }
+        view.projected[i] = true;
+        view.depth[i] = depth;
+        // A vertex sitting on a visible surface shares that surface's depth;
+        // one behind the surface is rejected by the depth comparison.
+        view.visible[i] =
+            !map.Occluded(view.screen[i].x, view.screen[i].y, depth, map.cell, objectKey,
+                          &incidence.polygonsByVertex[i]);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (!view.visible[i]) {
+            continue;
+        }
+        for (size_t j = 0; j < count; ++j) {
+            if (j == i || !view.visible[j]) {
+                continue;
+            }
+            if (view.depth[j] >= view.depth[i] - MeshEditDepthBias(view.depth[i])) {
+                continue;
+            }
+            const float dx = view.screen[i].x - view.screen[j].x;
+            const float dy = view.screen[i].y - view.screen[j].y;
+            if (dx * dx + dy * dy <= closerVertexRadius * closerVertexRadius) {
+                view.visible[i] = false;
+                break;
+            }
+        }
+    }
+    return view;
+}
+
+float MeshEditTriangleDepthAt(const Vec2& a, const Vec2& b, const Vec2& c, float za,
+                              float zb, float zc, const Vec2& p, bool perspective) {
+    const float area = MeshEditScreenEdge(a, b, c);
+    if (std::fabs(area) < 1.0e-6f) {
+        return std::numeric_limits<float>::max();
+    }
+    float w0 = MeshEditScreenEdge(b, c, p) / area;
+    float w1 = MeshEditScreenEdge(c, a, p) / area;
+    float w2 = MeshEditScreenEdge(a, b, p) / area;
+    w0 = std::max(w0, 0.0f);
+    w1 = std::max(w1, 0.0f);
+    w2 = std::max(w2, 0.0f);
+    if (perspective) {
+        const float inverse = w0 / za + w1 / zb + w2 / zc;
+        return inverse > 0.0f ? 1.0f / inverse : std::numeric_limits<float>::max();
+    }
+    return w0 * za + w1 * zb + w2 * zc;
+}
+
 size_t EditElementCount(const SceneMesh& mesh, SceneMeshSelectMode mode) {
     switch (mode) {
     case SceneMeshSelectMode::Vertex:
@@ -210,7 +629,7 @@ size_t EditElementCount(const SceneMesh& mesh, SceneMeshSelectMode mode) {
     case SceneMeshSelectMode::Edge:
         return SceneMeshEdges(mesh).size();
     case SceneMeshSelectMode::Face:
-        return SceneMeshValidTriangleCount(mesh);
+        return mesh.polygons.size();
     }
     return 0;
 }
@@ -227,6 +646,36 @@ const char* SelectModeName(SceneMeshSelectMode mode) {
     return "顶点";
 }
 
+// Compact geometric glyphs for the vertex / edge / face segments. Drawing
+// them from primitives keeps the toolbar sharp at every DPI without labels.
+void DrawMeshSelectGlyph(DrawList& drawList, const Rect& box, SceneMeshSelectMode mode,
+                         Color color) {
+    const float size = std::min(box.w, box.h);
+    const Vec2 center = box.center();
+    const float dot = std::max(1.5f, size * 0.105f);
+    if (mode == SceneMeshSelectMode::Vertex) {
+        const Vec2 points[3] = {
+            {center.x, center.y - size * 0.23f},
+            {center.x - size * 0.24f, center.y + size * 0.19f},
+            {center.x + size * 0.24f, center.y + size * 0.19f},
+        };
+        for (const Vec2& point : points) {
+            drawList.AddCircle(point, dot, color, 20);
+        }
+    } else if (mode == SceneMeshSelectMode::Edge) {
+        const Vec2 a{center.x - size * 0.23f, center.y + size * 0.21f};
+        const Vec2 b{center.x + size * 0.23f, center.y - size * 0.21f};
+        drawList.AddLine(a, b, std::max(1.6f, size * 0.105f), color);
+        drawList.AddCircle(a, dot, color, 20);
+        drawList.AddCircle(b, dot, color, 20);
+    } else {
+        // A solid rounded face, echoing the translucent polygon highlight.
+        const float half = size * 0.28f;
+        const Rect face{center.x - half, center.y - half, half * 2.0f, half * 2.0f};
+        drawList.AddRoundedRect(face, std::max(1.5f, size * 0.12f), color);
+    }
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -241,7 +690,7 @@ bool EditorWorkspace::EnterSceneMeshEditMode(Panel& panel) {
     SceneUiState& state = panel.scene;
     SceneObject* object = state.doc.FindObject(state.activeObject);
     if (!object || !object->mesh.has_value() || object->mesh->vertices.empty() ||
-        object->mesh->triangles.size() < 3) {
+        object->mesh->polygons.empty()) {
         return false;
     }
     state.editMode = true;
@@ -337,22 +786,22 @@ void EditorWorkspace::ConvertSceneMeshEditSelection(Panel& panel, SceneMeshSelec
                 }
             }
         } else {
-            // Walk the stored list skipping invalid triangles so indices stay
-            // those of the rendered triangle list.
-            size_t validIndex = 0;
-            for (size_t t = 0; t * 3 + 2 < mesh.triangles.size(); ++t) {
-                const uint32_t a = mesh.triangles[t * 3];
-                const uint32_t b = mesh.triangles[t * 3 + 1];
-                const uint32_t c = mesh.triangles[t * 3 + 2];
-                if (a >= mesh.vertices.size() || b >= mesh.vertices.size() ||
-                    c >= mesh.vertices.size() || a == b || b == c || a == c) {
+            // A polygon is selected only when every one of its corners is.
+            for (size_t i = 0; i < mesh.polygons.size(); ++i) {
+                const std::vector<uint32_t>& polygon = mesh.polygons[i];
+                if (polygon.size() < 3) {
                     continue;
                 }
-                if (vertices.count(a) > 0 && vertices.count(b) > 0 &&
-                    vertices.count(c) > 0) {
-                    converted.insert(static_cast<int>(validIndex));
+                bool all = true;
+                for (uint32_t corner : polygon) {
+                    if (vertices.count(corner) == 0) {
+                        all = false;
+                        break;
+                    }
                 }
-                ++validIndex;
+                if (all) {
+                    converted.insert(static_cast<int>(i));
+                }
             }
         }
     } else if (from == SceneMeshSelectMode::Edge) {
@@ -369,59 +818,48 @@ void EditorWorkspace::ConvertSceneMeshEditSelection(Panel& panel, SceneMeshSelec
                 converted.insert(static_cast<int>(vertex));
             }
         } else {
-            auto edgeIndex = [&](uint32_t a, uint32_t b) -> int {
-                const uint32_t low = std::min(a, b);
-                const uint32_t high = std::max(a, b);
-                for (size_t i = 0; i < edges.size(); ++i) {
-                    if (edges[i].a == low && edges[i].b == high) {
-                        return static_cast<int>(i);
-                    }
-                }
-                return -1;
-            };
-            size_t validIndex = 0;
-            for (size_t t = 0; t * 3 + 2 < mesh.triangles.size(); ++t) {
-                const uint32_t a = mesh.triangles[t * 3];
-                const uint32_t b = mesh.triangles[t * 3 + 1];
-                const uint32_t c = mesh.triangles[t * 3 + 2];
-                if (a >= mesh.vertices.size() || b >= mesh.vertices.size() ||
-                    c >= mesh.vertices.size() || a == b || b == c || a == c) {
+            // A face is selected when all of its border edges are.
+            for (size_t i = 0; i < mesh.polygons.size(); ++i) {
+                const std::vector<uint32_t>& polygon = mesh.polygons[i];
+                if (polygon.size() < 3) {
                     continue;
                 }
-                const int e0 = edgeIndex(a, b);
-                const int e1 = edgeIndex(b, c);
-                const int e2 = edgeIndex(c, a);
-                if (e0 >= 0 && e1 >= 0 && e2 >= 0 && old.count(e0) > 0 &&
-                    old.count(e1) > 0 && old.count(e2) > 0) {
-                    converted.insert(static_cast<int>(validIndex));
+                bool all = true;
+                for (size_t corner = 0; corner < polygon.size(); ++corner) {
+                    const uint32_t a = std::min(polygon[corner], polygon[(corner + 1) % polygon.size()]);
+                    const uint32_t b = std::max(polygon[corner], polygon[(corner + 1) % polygon.size()]);
+                    int edge = -1;
+                    for (size_t e = 0; e < edges.size(); ++e) {
+                        if (edges[e].a == a && edges[e].b == b) {
+                            edge = static_cast<int>(e);
+                            break;
+                        }
+                    }
+                    if (edge < 0 || old.count(edge) == 0) {
+                        all = false;
+                        break;
+                    }
                 }
-                ++validIndex;
+                if (all) {
+                    converted.insert(static_cast<int>(i));
+                }
             }
         }
     } else {
         const std::vector<SceneMeshEdge> edges = SceneMeshEdges(mesh);
         std::set<uint32_t> vertices;
         std::set<std::pair<uint32_t, uint32_t>> edgePairs;
-        size_t validIndex = 0;
-        for (size_t t = 0; t * 3 + 2 < mesh.triangles.size(); ++t) {
-            const uint32_t a = mesh.triangles[t * 3];
-            const uint32_t b = mesh.triangles[t * 3 + 1];
-            const uint32_t c = mesh.triangles[t * 3 + 2];
-            if (a >= mesh.vertices.size() || b >= mesh.vertices.size() ||
-                c >= mesh.vertices.size() || a == b || b == c || a == c) {
+        for (size_t i = 0; i < mesh.polygons.size(); ++i) {
+            if (old.count(static_cast<int>(i)) == 0) {
                 continue;
             }
-            if (old.count(static_cast<int>(validIndex)) > 0) {
+            const std::vector<uint32_t>& polygon = mesh.polygons[i];
+            for (size_t corner = 0; corner < polygon.size(); ++corner) {
+                const uint32_t a = polygon[corner];
+                const uint32_t b = polygon[(corner + 1) % polygon.size()];
                 vertices.insert(a);
-                vertices.insert(b);
-                vertices.insert(c);
-                for (const auto& pair : {std::make_pair(a, b), std::make_pair(b, c),
-                                         std::make_pair(c, a)}) {
-                    edgePairs.insert({std::min(pair.first, pair.second),
-                                      std::max(pair.first, pair.second)});
-                }
+                edgePairs.insert({std::min(a, b), std::max(a, b)});
             }
-            ++validIndex;
         }
         if (to == SceneMeshSelectMode::Vertex) {
             for (uint32_t vertex : vertices) {
@@ -475,21 +913,16 @@ std::vector<int> EditorWorkspace::SceneMeshEditAffectedVertices(const Panel& pan
             }
         }
     } else {
-        size_t validIndex = 0;
-        for (size_t t = 0; t * 3 + 2 < mesh.triangles.size(); ++t) {
-            const uint32_t a = mesh.triangles[t * 3];
-            const uint32_t b = mesh.triangles[t * 3 + 1];
-            const uint32_t c = mesh.triangles[t * 3 + 2];
-            if (a >= mesh.vertices.size() || b >= mesh.vertices.size() ||
-                c >= mesh.vertices.size() || a == b || b == c || a == c) {
+        // Moving a selected polygon moves every corner of that face.
+        for (int index : state.editSelected) {
+            if (index < 0 || static_cast<size_t>(index) >= mesh.polygons.size()) {
                 continue;
             }
-            if (state.editSelected.count(static_cast<int>(validIndex)) > 0) {
-                vertices.insert(static_cast<int>(a));
-                vertices.insert(static_cast<int>(b));
-                vertices.insert(static_cast<int>(c));
+            for (uint32_t corner : mesh.polygons[static_cast<size_t>(index)]) {
+                if (corner < mesh.vertices.size()) {
+                    vertices.insert(static_cast<int>(corner));
+                }
             }
-            ++validIndex;
         }
     }
     return std::vector<int>(vertices.begin(), vertices.end());
@@ -553,6 +986,33 @@ int EditorWorkspace::SceneEditHoveredElement(int panelId) const {
     return panel->scene.editHover;
 }
 
+bool EditorWorkspace::SceneMeshEditVertexVisible(int panelId, int vertexIndex) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        !panel->scene.editMode || vertexIndex < 0) {
+        return false;
+    }
+    const SceneUiState& state = panel->scene;
+    const SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!object || !object->mesh.has_value() ||
+        static_cast<size_t>(vertexIndex) >= object->mesh->vertices.size()) {
+        return false;
+    }
+    const Rect body = SceneBodyRect(*panel);
+    if (body.w <= 0.0f || body.h <= 0.0f) {
+        return false;
+    }
+    const MeshEditCamera camera = BuildMeshEditCamera(panel->view, body);
+    const MeshEditDepthMap depthMap =
+        BuildMeshEditDepthMap(state.doc, state.editObjectId, panel->view, body,
+                              std::max(1.0f, scale_));
+    const MeshEditIncidence incidence = BuildMeshEditIncidence(*object->mesh);
+    const MeshEditVertexView view =
+        BuildMeshEditVertexView(*object->mesh, state.doc.WorldMatrix(object->id), camera,
+                                depthMap, S(6.0f), incidence, MeshEditObjectKey(object->id));
+    return view.visible[static_cast<size_t>(vertexIndex)];
+}
+
 Rect EditorWorkspace::SceneModeButtonRect(int panelId) const {
     const Panel* panel = FindPanel(panelId);
     if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
@@ -563,7 +1023,8 @@ Rect EditorWorkspace::SceneModeButtonRect(int panelId) const {
     if (body.w <= 1.0f || body.h <= 1.0f) {
         return {};
     }
-    return {body.x + S(10.0f), body.y + S(36.0f), S(92.0f), S(28.0f)};
+    // Left-hand label segment of the compact floating mode capsule.
+    return {body.x + S(10.0f), body.y + S(36.0f), S(96.0f), S(30.0f)};
 }
 
 Rect EditorWorkspace::SceneEditSelectModeRect(int panelId, SceneMeshSelectMode mode) const {
@@ -579,12 +1040,12 @@ Rect EditorWorkspace::SceneEditSelectModeRect(int panelId, SceneMeshSelectMode m
     if (index < 0 || index > 2) {
         return {};
     }
-    const float widths[3] = {S(68.0f), S(58.0f), S(58.0f)};
-    float x = base.right() + S(8.0f);
-    for (int i = 0; i < index; ++i) {
-        x += widths[i] + S(4.0f);
-    }
-    return {x, base.y, widths[index], base.h};
+    // Three icon-only segments share one capsule with the mode label.
+    const float inset = S(3.0f);
+    const float width = S(32.0f);
+    const float stride = S(34.0f);
+    const float x = base.right() + S(13.0f) + static_cast<float>(index) * stride;
+    return {x, base.y + inset, width, base.h - inset * 2.0f};
 }
 
 // ---------------------------------------------------------------------------
@@ -652,30 +1113,27 @@ bool EditorWorkspace::SceneMeshElementScreenPosition(int panelId, SceneMeshSelec
         out = {(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f};
         return true;
     }
-    size_t validIndex = 0;
-    for (size_t t = 0; t * 3 + 2 < mesh.triangles.size(); ++t) {
-        const uint32_t a = mesh.triangles[t * 3];
-        const uint32_t b = mesh.triangles[t * 3 + 1];
-        const uint32_t c = mesh.triangles[t * 3 + 2];
-        if (a >= mesh.vertices.size() || b >= mesh.vertices.size() ||
-            c >= mesh.vertices.size() || a == b || b == c || a == c) {
-            continue;
-        }
-        if (static_cast<int>(validIndex) == index) {
-            Vec2 pa;
-            Vec2 pb;
-            Vec2 pc;
-            if (!ProjectSceneMeshVertex(*panel, mesh, world, static_cast<int>(a), pa) ||
-                !ProjectSceneMeshVertex(*panel, mesh, world, static_cast<int>(b), pb) ||
-                !ProjectSceneMeshVertex(*panel, mesh, world, static_cast<int>(c), pc)) {
-                return false;
-            }
-            out = {(pa.x + pb.x + pc.x) / 3.0f, (pa.y + pb.y + pc.y) / 3.0f};
-            return true;
-        }
-        ++validIndex;
+    // Face indices address stored polygons (quads / n-gons); the reported
+    // anchor is the mean of the polygon's projected corners.
+    if (static_cast<size_t>(index) >= mesh.polygons.size()) {
+        return false;
     }
-    return false;
+    const std::vector<uint32_t>& polygon = mesh.polygons[static_cast<size_t>(index)];
+    if (polygon.size() < 3) {
+        return false;
+    }
+    Vec2 sum{0.0f, 0.0f};
+    for (uint32_t corner : polygon) {
+        Vec2 projected;
+        if (!ProjectSceneMeshVertex(*panel, mesh, world, static_cast<int>(corner), projected)) {
+            return false;
+        }
+        sum.x += projected.x;
+        sum.y += projected.y;
+    }
+    const float count = static_cast<float>(polygon.size());
+    out = {sum.x / count, sum.y / count};
+    return true;
 }
 
 int EditorWorkspace::PickSceneMeshEditElement(const Panel& panel, float x, float y,
@@ -689,6 +1147,13 @@ int EditorWorkspace::PickSceneMeshEditElement(const Panel& panel, float x, float
     const Mat4 world = state.doc.WorldMatrix(object->id);
     const Rect body = SceneBodyRect(panel);
     const MeshEditCamera camera = BuildMeshEditCamera(panel.view, body);
+    const float cell = std::max(1.0f, scale_);
+    const MeshEditDepthMap depthMap =
+        BuildMeshEditDepthMap(state.doc, state.editObjectId, panel.view, body, cell);
+    const MeshEditIncidence incidence = BuildMeshEditIncidence(mesh);
+    const uint64_t objectKey = MeshEditObjectKey(object->id);
+    const MeshEditVertexView vertexView =
+        BuildMeshEditVertexView(mesh, world, camera, depthMap, S(6.0f), incidence, objectKey);
     const Vec2 mouse{x, y};
 
     if (mode == SceneMeshSelectMode::Vertex) {
@@ -696,12 +1161,13 @@ int EditorWorkspace::PickSceneMeshEditElement(const Panel& panel, float x, float
         float bestDistanceSq = S(10.0f) * S(10.0f);
         float bestDepth = std::numeric_limits<float>::max();
         for (size_t i = 0; i < mesh.vertices.size(); ++i) {
-            Vec2 screen;
-            float depth = 0.0f;
-            if (!MeshProjectWorld(camera, MeshTransformPoint(world, mesh.vertices[i]), screen,
-                                  &depth)) {
+            // Depth-tested like the overlay: hidden corners cannot be hovered
+            // or clicked through the surfaces (or nearer vertices).
+            if (!vertexView.visible[i]) {
                 continue;
             }
+            const Vec2& screen = vertexView.screen[i];
+            const float depth = vertexView.depth[i];
             const float dx = screen.x - mouse.x;
             const float dy = screen.y - mouse.y;
             const float distanceSq = dx * dx + dy * dy;
@@ -716,67 +1182,174 @@ int EditorWorkspace::PickSceneMeshEditElement(const Panel& panel, float x, float
     }
     if (mode == SceneMeshSelectMode::Edge) {
         const std::vector<SceneMeshEdge> edges = SceneMeshEdges(mesh);
+        struct PickEdge {
+            Vec2 a{};
+            Vec2 b{};
+            float depthA = 0.0f;
+            float depthB = 0.0f;
+            bool projected = false;
+            std::vector<std::pair<float, float>> spans;
+        };
+        std::vector<PickEdge> projected(edges.size());
+        for (size_t i = 0; i < edges.size(); ++i) {
+            const Vec3 a = MeshTransformPoint(world, mesh.vertices[edges[i].a]);
+            const Vec3 b = MeshTransformPoint(world, mesh.vertices[edges[i].b]);
+            PickEdge& edge = projected[i];
+            edge.projected = MeshEditProjectSegment(camera, a, b, edge.a, edge.b, edge.depthA,
+                                                    edge.depthB);
+            if (edge.projected) {
+                edge.spans = MeshEditVisibleSpans(depthMap, camera, edge.a, edge.b, edge.depthA,
+                                                  edge.depthB, objectKey,
+                                                  incidence.polygonsByEdge[i]);
+            }
+        }
+        const auto pointAt = [](const PickEdge& edge, float t) {
+            return Vec2{edge.a.x + (edge.b.x - edge.a.x) * t,
+                        edge.a.y + (edge.b.y - edge.a.y) * t};
+        };
+        const auto parameterAt = [](const Vec2& a, const Vec2& b, const Vec2& p) {
+            const float dx = b.x - a.x;
+            const float dy = b.y - a.y;
+            const float lengthSq = dx * dx + dy * dy;
+            if (lengthSq < 1.0e-8f) {
+                return 0.0f;
+            }
+            return std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSq, 0.0f, 1.0f);
+        };
         int best = -1;
         float bestDistance = S(7.5f);
         float bestDepth = std::numeric_limits<float>::max();
         for (size_t i = 0; i < edges.size(); ++i) {
-            const Vec3 a = MeshTransformPoint(world, mesh.vertices[edges[i].a]);
-            const Vec3 b = MeshTransformPoint(world, mesh.vertices[edges[i].b]);
-            Vec2 pa;
-            Vec2 pb;
-            if (!MeshProjectSegment(camera, a, b, pa, pb)) {
+            const PickEdge& edge = projected[i];
+            if (!edge.projected) {
                 continue;
             }
-            const float distance = DistanceToSegment(mouse, pa, pb);
-            const float depth = MeshToCamera(camera, MeshScale(MeshAdd(a, b), 0.5f)).z;
-            if (distance < bestDistance - 0.05f ||
-                (std::fabs(distance - bestDistance) <= 0.05f && depth < bestDepth)) {
-                bestDistance = distance;
-                bestDepth = depth;
-                best = static_cast<int>(i);
+            for (const auto& span : edge.spans) {
+                const Vec2 a = pointAt(edge, span.first);
+                const Vec2 b = pointAt(edge, span.second);
+                const float distance = DistanceToSegment(mouse, a, b);
+                if (distance > bestDistance + 0.05f) {
+                    continue;
+                }
+                const float local = parameterAt(a, b, mouse);
+                const Vec2 hit{a.x + (b.x - a.x) * local, a.y + (b.y - a.y) * local};
+                const float parameter = span.first + (span.second - span.first) * local;
+                const float depth =
+                    MeshEditDepthAlong(edge.depthA, edge.depthB, parameter, camera.perspective);
+                // A nearer vertex marker hides the strand underneath it.
+                bool hidden = false;
+                for (size_t j = 0; j < mesh.vertices.size(); ++j) {
+                    if (!vertexView.visible[j] ||
+                        vertexView.depth[j] >= depth - MeshEditDepthBias(depth)) {
+                        continue;
+                    }
+                    const float dx = vertexView.screen[j].x - hit.x;
+                    const float dy = vertexView.screen[j].y - hit.y;
+                    if (dx * dx + dy * dy <= S(5.0f) * S(5.0f)) {
+                        hidden = true;
+                        break;
+                    }
+                }
+                // Another visible edge crossing in front also hides this one.
+                for (size_t k = 0; k < edges.size() && !hidden; ++k) {
+                    if (k == i || !projected[k].projected) {
+                        continue;
+                    }
+                    for (const auto& otherSpan : projected[k].spans) {
+                        const PickEdge& other = projected[k];
+                        const Vec2 oa = pointAt(other, otherSpan.first);
+                        const Vec2 ob = pointAt(other, otherSpan.second);
+                        if (DistanceToSegment(hit, oa, ob) > S(1.1f)) {
+                            continue;
+                        }
+                        const float otherLocal = parameterAt(oa, ob, hit);
+                        const float otherParameter =
+                            otherSpan.first + (otherSpan.second - otherSpan.first) * otherLocal;
+                        const float otherDepth = MeshEditDepthAlong(
+                            other.depthA, other.depthB, otherParameter, camera.perspective);
+                        if (otherDepth < depth - MeshEditDepthBias(depth)) {
+                            hidden = true;
+                            break;
+                        }
+                    }
+                }
+                if (hidden) {
+                    continue;
+                }
+                if (distance < bestDistance - 0.05f ||
+                    (std::fabs(distance - bestDistance) <= 0.05f && depth < bestDepth)) {
+                    bestDistance = distance;
+                    bestDepth = depth;
+                    best = static_cast<int>(i);
+                }
             }
         }
         return best;
     }
     int best = -1;
     float bestDepth = std::numeric_limits<float>::max();
-    size_t validIndex = 0;
     const float determinantSign = MeshDet3(world) < 0.0f ? -1.0f : 1.0f;
-    for (size_t t = 0; t * 3 + 2 < mesh.triangles.size(); ++t) {
-        const uint32_t ia = mesh.triangles[t * 3];
-        const uint32_t ib = mesh.triangles[t * 3 + 1];
-        const uint32_t ic = mesh.triangles[t * 3 + 2];
-        if (ia >= mesh.vertices.size() || ib >= mesh.vertices.size() ||
-            ic >= mesh.vertices.size() || ia == ib || ib == ic || ia == ic) {
+    for (size_t p = 0; p < mesh.polygons.size(); ++p) {
+        const std::vector<uint32_t>& polygon = mesh.polygons[p];
+        const std::vector<uint32_t> triangles =
+            SceneMeshTriangulatePolygon(mesh.vertices, polygon);
+        if (triangles.empty()) {
             continue;
         }
-        const Vec3 wa = MeshTransformPoint(world, mesh.vertices[ia]);
-        const Vec3 wb = MeshTransformPoint(world, mesh.vertices[ib]);
-        const Vec3 wc = MeshTransformPoint(world, mesh.vertices[ic]);
-        const Vec3 normal =
-            MeshNormalize(MeshScale(MeshCross(MeshSub(wb, wa), MeshSub(wc, wa)), determinantSign));
-        const Vec3 centroid = MeshScale(MeshAdd(MeshAdd(wa, wb), wc), 1.0f / 3.0f);
+        std::vector<Vec3> worldPoints;
+        worldPoints.reserve(polygon.size());
+        for (uint32_t corner : polygon) {
+            worldPoints.push_back(MeshTransformPoint(world, mesh.vertices[corner]));
+        }
+        // Newell normal: one facing test for the whole polygon face.
+        Vec3 normal{};
+        Vec3 centroid{};
+        for (size_t i = 0; i < worldPoints.size(); ++i) {
+            const Vec3& a = worldPoints[i];
+            const Vec3& b = worldPoints[(i + 1) % worldPoints.size()];
+            normal.x += (a.y - b.y) * (a.z + b.z);
+            normal.y += (a.z - b.z) * (a.x + b.x);
+            normal.z += (a.x - b.x) * (a.y + b.y);
+            centroid = MeshAdd(centroid, a);
+        }
+        centroid = MeshScale(centroid, 1.0f / static_cast<float>(worldPoints.size()));
+        normal = MeshNormalize(MeshScale(normal, determinantSign));
         const Vec3 view = MeshNormalize(MeshSub(camera.eye, centroid));
         if (MeshDot(normal, view) <= 0.0f) {
-            ++validIndex;
             continue;
         }
-        Vec2 pa;
-        Vec2 pb;
-        Vec2 pc;
-        float da = 0.0f;
-        float db = 0.0f;
-        float dc = 0.0f;
-        if (MeshProjectWorld(camera, wa, pa, &da) && MeshProjectWorld(camera, wb, pb, &db) &&
-            MeshProjectWorld(camera, wc, pc, &dc) &&
-            PointInTriangle2D(mouse, pa, pb, pc)) {
-            const float depth = (da + db + dc) / 3.0f;
+        for (size_t t = 0; t + 2 < triangles.size(); t += 3) {
+            // Triangulation yields indices into mesh.vertices, not into the
+            // polygon-local worldPoints above.
+            const Vec3 wa = MeshTransformPoint(world, mesh.vertices[triangles[t]]);
+            const Vec3 wb = MeshTransformPoint(world, mesh.vertices[triangles[t + 1]]);
+            const Vec3 wc = MeshTransformPoint(world, mesh.vertices[triangles[t + 2]]);
+            Vec2 pa;
+            Vec2 pb;
+            Vec2 pc;
+            float za = 0.0f;
+            float zb = 0.0f;
+            float zc = 0.0f;
+            if (!MeshProjectWorld(camera, wa, pa, &za) || !MeshProjectWorld(camera, wb, pb, &zb) ||
+                !MeshProjectWorld(camera, wc, pc, &zc) ||
+                !PointInTriangle2D(mouse, pa, pb, pc)) {
+                continue;
+            }
+            const float depth = MeshEditTriangleDepthAt(pa, pb, pc, za, zb, zc, mouse,
+                                                        camera.perspective);
             if (depth < bestDepth) {
                 bestDepth = depth;
-                best = static_cast<int>(validIndex);
+                best = static_cast<int>(p);
             }
         }
-        ++validIndex;
+    }
+    // A face hidden behind any rendered surface (another object, or a nearer
+    // fold of the same mesh) is not pickable in Face select.
+    if (best >= 0) {
+        const std::vector<int> ownFace{best};
+        if (depthMap.Occluded(x, y, bestDepth, 0.0f, objectKey, &ownFace)) {
+            return -1;
+        }
     }
     return best;
 }
@@ -853,24 +1426,29 @@ void EditorWorkspace::ApplySceneMeshEditBox(Panel& panel, const Rect& box, bool 
             }
         }
     } else {
-        size_t validIndex = 0;
-        for (size_t t = 0; t * 3 + 2 < mesh.triangles.size(); ++t) {
-            const uint32_t a = mesh.triangles[t * 3];
-            const uint32_t b = mesh.triangles[t * 3 + 1];
-            const uint32_t c = mesh.triangles[t * 3 + 2];
-            if (a >= mesh.vertices.size() || b >= mesh.vertices.size() ||
-                c >= mesh.vertices.size() || a == b || b == c || a == c) {
+        // Box select picks whole polygon faces by their projected anchor.
+        for (size_t p = 0; p < mesh.polygons.size(); ++p) {
+            const std::vector<uint32_t>& polygon = mesh.polygons[p];
+            if (polygon.size() < 3) {
                 continue;
             }
-            Vec2 pa;
-            Vec2 pb;
-            Vec2 pc;
-            if (project(static_cast<int>(a), pa) && project(static_cast<int>(b), pb) &&
-                project(static_cast<int>(c), pc) &&
-                inside({(pa.x + pb.x + pc.x) / 3.0f, (pa.y + pb.y + pc.y) / 3.0f})) {
-                hits.insert(static_cast<int>(validIndex));
+            Vec2 sum{0.0f, 0.0f};
+            bool ok = true;
+            for (uint32_t corner : polygon) {
+                Vec2 projected;
+                if (!project(static_cast<int>(corner), projected)) {
+                    ok = false;
+                    break;
+                }
+                sum.x += projected.x;
+                sum.y += projected.y;
             }
-            ++validIndex;
+            if (ok) {
+                const float count = static_cast<float>(polygon.size());
+                if (inside({sum.x / count, sum.y / count})) {
+                    hits.insert(static_cast<int>(p));
+                }
+            }
         }
     }
     if (shift) {
@@ -1034,7 +1612,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     std::vector<FaceDraw> faces;
     std::vector<OutlineDraw> outlines;
     for (const SceneObject& object : doc.Objects()) {
-        if (!object.mesh.has_value() || object.mesh->triangles.size() < 3) {
+        if (!object.mesh.has_value() || object.mesh->polygons.empty()) {
             continue;
         }
         const bool editing = state.editMode && state.editObjectId == object.id;
@@ -1046,6 +1624,12 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         const SceneMeshRenderer& renderer =
             object.meshRenderer.has_value() ? *object.meshRenderer : defaultRenderer;
         const SceneMesh& mesh = *object.mesh;
+        // Triangles are derived on demand for rasterisation only: the stored
+        // geometry stays a polygon mesh, and each n-gon is ear-clipped here.
+        const std::vector<uint32_t> triangles = SceneMeshTriangles(mesh);
+        if (triangles.empty()) {
+            continue;
+        }
         const Mat4 world = doc.WorldMatrix(object.id);
         const float determinantSign = MeshDet3(world) < 0.0f ? -1.0f : 1.0f;
         const bool selected = state.selected.count(object.id) > 0 || state.activeObject == object.id;
@@ -1062,10 +1646,10 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             base = {base.x * 0.97f + 0.035f, base.y * 0.97f + 0.035f, base.z * 0.97f + 0.035f};
         }
         std::vector<std::array<uint32_t, 3>> frontTriangles;
-        for (size_t t = 0; t * 3 + 2 < mesh.triangles.size(); ++t) {
-            const uint32_t ia = mesh.triangles[t * 3];
-            const uint32_t ib = mesh.triangles[t * 3 + 1];
-            const uint32_t ic = mesh.triangles[t * 3 + 2];
+        for (size_t t = 0; t * 3 + 2 < triangles.size(); ++t) {
+            const uint32_t ia = triangles[t * 3];
+            const uint32_t ib = triangles[t * 3 + 1];
+            const uint32_t ic = triangles[t * 3 + 2];
             if (ia >= mesh.vertices.size() || ib >= mesh.vertices.size() ||
                 ic >= mesh.vertices.size() || ia == ib || ib == ic || ia == ic) {
                 continue;
@@ -1163,13 +1747,18 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
     const Mat4 world = state.doc.WorldMatrix(object->id);
     const MeshEditCamera camera = BuildMeshEditCamera(panel.view, body);
     const size_t vertexCount = mesh.vertices.size();
-    std::vector<Vec2> screen(vertexCount);
-    std::vector<bool> visible(vertexCount, false);
+    const float cell = std::max(1.0f, scale_);
+    const MeshEditDepthMap depthMap =
+        BuildMeshEditDepthMap(state.doc, state.editObjectId, panel.view, body, cell);
+    const MeshEditIncidence incidence = BuildMeshEditIncidence(mesh);
+    const uint64_t objectKey = MeshEditObjectKey(object->id);
+    // Vertices and edges are depth-tested: hidden geometry is not drawn as an
+    // X-ray ghost, and a nearer vertex marker hides farther ones.
+    const MeshEditVertexView vertexView =
+        BuildMeshEditVertexView(mesh, world, camera, depthMap, S(6.0f), incidence, objectKey);
+    const std::vector<Vec2>& screen = vertexView.screen;
+    const std::vector<bool>& visible = vertexView.visible;
     std::vector<bool> selectedVertices(vertexCount, false);
-    for (size_t i = 0; i < vertexCount; ++i) {
-        const Vec3 position = MeshTransformPoint(world, mesh.vertices[i]);
-        visible[i] = MeshProjectWorld(camera, position, screen[i]);
-    }
     const std::vector<SceneMeshEdge> edges = SceneMeshEdges(mesh);
     std::vector<bool> selectedEdges(edges.size(), false);
     std::unordered_map<uint64_t, int> edgeLookup;
@@ -1184,11 +1773,20 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
         const auto found = edgeLookup.find((static_cast<uint64_t>(low) << 32) | high);
         return found == edgeLookup.end() ? -1 : found->second;
     };
-    auto selectFace = [&](uint32_t a, uint32_t b, uint32_t c) {
-        selectedVertices[a] = true;
-        selectedVertices[b] = true;
-        selectedVertices[c] = true;
-        for (int edge : {edgeIndex(a, b), edgeIndex(b, c), edgeIndex(c, a)}) {
+    // Selecting a polygon highlights every corner and border edge of that
+    // polygon: one quad = four vertices + four sides, never a triangulation.
+    auto selectPolygon = [&](size_t polygonIndex) {
+        if (polygonIndex >= mesh.polygons.size()) {
+            return;
+        }
+        const std::vector<uint32_t>& polygon = mesh.polygons[polygonIndex];
+        for (size_t corner = 0; corner < polygon.size(); ++corner) {
+            const uint32_t a = polygon[corner];
+            const uint32_t b = polygon[(corner + 1) % polygon.size()];
+            if (a < vertexCount) {
+                selectedVertices[a] = true;
+            }
+            const int edge = edgeIndex(a, b);
             if (edge >= 0 && static_cast<size_t>(edge) < selectedEdges.size()) {
                 selectedEdges[static_cast<size_t>(edge)] = true;
             }
@@ -1213,79 +1811,190 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
                 selectedVertices[edges[static_cast<size_t>(index)].b] = true;
             }
         }
+    } else {
+        for (int index : state.editSelected) {
+            if (index >= 0) {
+                selectPolygon(static_cast<size_t>(index));
+            }
+        }
     }
     const float determinantSign = MeshDet3(world) < 0.0f ? -1.0f : 1.0f;
     // Translucent orange fills on selected / hovered faces sit directly over
-    // the shaded mesh, before the wire and vertex overlay.
-    size_t validIndex = 0;
-    for (size_t t = 0; t * 3 + 2 < mesh.triangles.size(); ++t) {
-        const uint32_t a = mesh.triangles[t * 3];
-        const uint32_t b = mesh.triangles[t * 3 + 1];
-        const uint32_t c = mesh.triangles[t * 3 + 2];
-        if (a >= vertexCount || b >= vertexCount || c >= vertexCount || a == b || b == c ||
-            a == c) {
+    // the shaded mesh, before the wire and vertex overlay. They are emitted
+    // per polygon and only for front-facing, unoccluded surface pieces.
+    for (size_t p = 0; p < mesh.polygons.size(); ++p) {
+        if (state.editSelectMode != SceneMeshSelectMode::Face) {
+            break;
+        }
+        const bool selected = state.editSelected.count(static_cast<int>(p)) > 0;
+        const bool hovered = state.editHover == static_cast<int>(p) && !selected;
+        if (!selected && !hovered) {
             continue;
         }
-        const bool selected = state.editSelectMode == SceneMeshSelectMode::Face &&
-                              state.editSelected.count(static_cast<int>(validIndex)) > 0;
-        const bool hovered = state.editSelectMode == SceneMeshSelectMode::Face &&
-                             state.editHover == static_cast<int>(validIndex) && !selected;
-        if (selected && state.editSelectMode == SceneMeshSelectMode::Face) {
-            selectFace(a, b, c);
-        }
-        if ((selected || hovered) && visible[a] && visible[b] && visible[c]) {
+        const std::vector<uint32_t> triangles =
+            SceneMeshTriangulatePolygon(mesh.vertices, mesh.polygons[p]);
+        for (size_t t = 0; t + 2 < triangles.size(); t += 3) {
+            const uint32_t a = triangles[t];
+            const uint32_t b = triangles[t + 1];
+            const uint32_t c = triangles[t + 2];
+            if (a >= vertexCount || b >= vertexCount || c >= vertexCount) {
+                continue;
+            }
             const Vec3 wa = MeshTransformPoint(world, mesh.vertices[a]);
             const Vec3 wb = MeshTransformPoint(world, mesh.vertices[b]);
             const Vec3 wc = MeshTransformPoint(world, mesh.vertices[c]);
-            const Vec3 normal = MeshNormalize(
-                MeshScale(MeshCross(MeshSub(wb, wa), MeshSub(wc, wa)), determinantSign));
+            const Vec3 rawNormal = MeshCross(MeshSub(wb, wa), MeshSub(wc, wa));
+            if (MeshDot(rawNormal, rawNormal) < 1.0e-16f) {
+                continue;
+            }
+            const Vec3 normal = MeshNormalize(MeshScale(rawNormal, determinantSign));
             const Vec3 centroid = MeshScale(MeshAdd(MeshAdd(wa, wb), wc), 1.0f / 3.0f);
-            const Vec3 view = camera.perspective
-                                  ? MeshNormalize(MeshSub(camera.eye, centroid))
-                                  : MeshScale(camera.forward, -1.0f);
-            const bool front = MeshDot(normal, view) > 0.0f;
-            const Vec2 points[3] = {screen[a], screen[b], screen[c]};
+            const Vec3 viewDirection =
+                camera.perspective ? MeshNormalize(MeshSub(camera.eye, centroid))
+                                   : MeshScale(camera.forward, -1.0f);
+            if (MeshDot(normal, viewDirection) <= 0.0f) {
+                continue;
+            }
+            Vec2 pa;
+            Vec2 pb;
+            Vec2 pc;
+            float za = 0.0f;
+            float zb = 0.0f;
+            float zc = 0.0f;
+            if (!MeshProjectWorld(camera, wa, pa, &za) || !MeshProjectWorld(camera, wb, pb, &zb) ||
+                !MeshProjectWorld(camera, wc, pc, &zc)) {
+                continue;
+            }
+            const Vec2 anchor{(pa.x + pb.x + pc.x) / 3.0f, (pa.y + pb.y + pc.y) / 3.0f};
+            const float anchorDepth = MeshEditTriangleDepthAt(pa, pb, pc, za, zb, zc, anchor,
+                                                               camera.perspective);
+            // A face behind another object stays hidden instead of tinting
+            // the object in front of it.
+            const std::vector<int> ownFace{static_cast<int>(p)};
+            if (depthMap.Occluded(anchor.x, anchor.y, anchorDepth, 0.0f, objectKey, &ownFace)) {
+                continue;
+            }
+            const Vec2 points[3] = {pa, pb, pc};
             Color fill = selected ? kMeshSelectOrange : kMeshHoverOrange;
-            fill.a = selected ? static_cast<uint8_t>(front ? 92 : 26)
-                              : static_cast<uint8_t>(front ? 56 : 16);
+            fill.a = selected ? static_cast<uint8_t>(96) : static_cast<uint8_t>(58);
             drawList.AddPolygonFan(points, 3, fill);
         }
-        ++validIndex;
     }
 
-    // Wire edges: dark for untouched topology, orange for selected edges.
-    // Draw unselected edges first so selected strands stay on top.
+    // Wire edges: first clip every polygon border against the depth map, then
+    // split the visible runs into short depth-sorted chunks. Chunks nearer the
+    // camera are emitted last, so a front edge or vertex naturally covers a
+    // back one where they overlap on screen.
     const float wireThickness = std::max(1.2f, S(1.55f));
     const float selectedThickness = std::max(2.0f, S(2.7f));
+    struct OverlayLine {
+        Vec2 a{};
+        Vec2 b{};
+        float depth = 0.0f;
+        float thickness = 1.0f;
+        float glowWidth = 0.0f;
+        Color color{};
+        Color glow{};
+    };
+    struct OverlayPrimitive {
+        float depth = 0.0f;
+        bool isVertex = false;
+        int vertexIndex = -1;
+        OverlayLine line{};
+    };
+    std::vector<OverlayLine> lines;
     for (size_t i = 0; i < edges.size(); ++i) {
-        if (selectedEdges[i] || !visible[edges[i].a] || !visible[edges[i].b]) {
-            continue;
-        }
+        const bool selected = selectedEdges[i];
         const bool hovered = state.editSelectMode == SceneMeshSelectMode::Edge &&
                              state.editHover == static_cast<int>(i);
-        if (hovered) {
-            drawList.AddLine(screen[edges[i].a], screen[edges[i].b], S(5.5f),
-                             WithAlpha(kMeshHoverOrange, 46));
-        }
-        drawList.AddLine(screen[edges[i].a], screen[edges[i].b], wireThickness,
-                         hovered ? kMeshHoverOrange : kMeshWireColor);
-    }
-    for (size_t i = 0; i < edges.size(); ++i) {
-        if (!selectedEdges[i] || !visible[edges[i].a] || !visible[edges[i].b]) {
+        const Vec3 worldA = MeshTransformPoint(world, mesh.vertices[edges[i].a]);
+        const Vec3 worldB = MeshTransformPoint(world, mesh.vertices[edges[i].b]);
+        Vec2 pa;
+        Vec2 pb;
+        float depthA = 0.0f;
+        float depthB = 0.0f;
+        if (!MeshEditProjectSegment(camera, worldA, worldB, pa, pb, depthA, depthB)) {
             continue;
         }
-        const bool hovered = state.editSelectMode == SceneMeshSelectMode::Edge &&
-                             state.editHover == static_cast<int>(i);
-        drawList.AddLine(screen[edges[i].a], screen[edges[i].b], S(6.0f),
-                         WithAlpha(kMeshSelectOrange, 44));
-        drawList.AddLine(screen[edges[i].a], screen[edges[i].b], selectedThickness,
-                         hovered ? kMeshHoverOrange : kMeshSelectOrange);
+        const std::vector<std::pair<float, float>> spans =
+            MeshEditVisibleSpans(depthMap, camera, pa, pb, depthA, depthB, objectKey,
+                                 incidence.polygonsByEdge[i]);
+        if (spans.empty()) {
+            continue;
+        }
+        OverlayLine style;
+        style.thickness = selected ? selectedThickness : wireThickness;
+        if (selected) {
+            style.color = hovered ? kMeshHoverOrange : kMeshSelectOrange;
+            style.glowWidth = S(6.0f);
+            style.glow = WithAlpha(kMeshSelectOrange, 44);
+        } else if (hovered) {
+            style.color = kMeshHoverOrange;
+            style.glowWidth = S(5.5f);
+            style.glow = WithAlpha(kMeshHoverOrange, 46);
+        } else {
+            style.color = kMeshWireColor;
+        }
+        const float dx = pb.x - pa.x;
+        const float dy = pb.y - pa.y;
+        const float length = std::sqrt(dx * dx + dy * dy);
+        for (const auto& span : spans) {
+            const bool pointSpan = span.second - span.first < 1.0e-6f;
+            const float spanLength = length * (span.second - span.first);
+            // Short chunks keep the painter's depth order accurate where two
+            // strands cross at different depths.
+            const int chunks =
+                pointSpan ? 1
+                          : std::max(1, static_cast<int>(std::ceil(spanLength / std::max(1.0f, S(8.0f)))));
+            for (int chunk = 0; chunk < chunks; ++chunk) {
+                const float u0 = static_cast<float>(chunk) / static_cast<float>(chunks);
+                const float u1 = static_cast<float>(chunk + 1) / static_cast<float>(chunks);
+                const float t0 = span.first + (span.second - span.first) * u0;
+                const float t1 = span.first + (span.second - span.first) * u1;
+                OverlayLine line = style;
+                line.a = {pa.x + dx * t0, pa.y + dy * t0};
+                line.b = {pa.x + dx * t1, pa.y + dy * t1};
+                line.depth =
+                    MeshEditDepthAlong(depthA, depthB, (t0 + t1) * 0.5f, camera.perspective);
+                lines.push_back(line);
+            }
+        }
     }
-
-    // Vertices: charcoal dots with a light rim when idle, orange when
-    // selected, bright orange-white when hovered.
+    std::vector<OverlayPrimitive> primitives;
+    primitives.reserve(lines.size() + vertexCount);
+    for (const OverlayLine& line : lines) {
+        OverlayPrimitive primitive;
+        primitive.depth = line.depth;
+        primitive.line = line;
+        primitives.push_back(primitive);
+    }
     for (size_t i = 0; i < vertexCount; ++i) {
         if (!visible[i]) {
+            continue;
+        }
+        OverlayPrimitive primitive;
+        primitive.depth = vertexView.depth[i];
+        primitive.isVertex = true;
+        primitive.vertexIndex = static_cast<int>(i);
+        primitives.push_back(primitive);
+    }
+    std::stable_sort(primitives.begin(), primitives.end(),
+                     [](const OverlayPrimitive& a, const OverlayPrimitive& b) {
+                         return a.depth > b.depth;
+                     });
+    // Painter's order, far to near. Vertices are charcoal dots with a light
+    // rim when idle, orange when selected, bright orange-white when hovered.
+    for (const OverlayPrimitive& primitive : primitives) {
+        if (!primitive.isVertex) {
+            const OverlayLine& line = primitive.line;
+            if (line.glowWidth > 0.0f && line.glow.a > 0) {
+                drawList.AddLineGradient(line.a, line.b, line.glowWidth, line.glow, line.glow);
+            }
+            drawList.AddLineGradient(line.a, line.b, line.thickness, line.color, line.color);
+            continue;
+        }
+        const size_t i = static_cast<size_t>(primitive.vertexIndex);
+        if (i >= vertexCount) {
             continue;
         }
         const bool selected = selectedVertices[i];
@@ -1320,25 +2029,58 @@ void EditorWorkspace::DrawSceneMeshModeBar(DrawList& drawList, const Panel& pane
                              propertyPopup_.kind == PropertyPopupKind::None;
     const bool modeHovered =
         interactive && modeButton.contains(mouseX_, mouseY_);
+    const SceneObject* active = state.doc.FindObject(state.activeObject);
+    const bool canEdit = active && active->mesh.has_value() && !active->mesh->polygons.empty();
+    const int keyPx = Px(10.5f);
+    const Rect faceTab =
+        edit ? SceneEditSelectModeRect(panel.id, SceneMeshSelectMode::Face) : Rect{};
+    const float keyLabelWidth = fonts_.Measure("Tab", kMeshFaceRegular, keyPx);
+    const float keyWidth = std::max(S(30.0f), keyLabelWidth + S(13.0f));
+    // One floating capsule replaces the old row of separate buttons: the
+    // mode label on the left, and either a subtle Tab keycap (Object Mode) or
+    // the three glyph segments (Edit Mode) inside the same glass surface.
+    Rect bar = modeButton;
+    if (edit && faceTab.w > 1.0f) {
+        bar.w = faceTab.right() + S(5.0f) - bar.x;
+    } else if (!edit && canEdit) {
+        bar.w = modeButton.w + S(8.0f) + keyWidth + S(7.0f);
+    }
+    const bool roomForHint = bar.right() <= panel.rect.right() - S(4.0f);
+    if (!edit && !roomForHint) {
+        bar = modeButton;
+    }
     const int buttonPx = Px(12.0f);
-    const float radius = S(6.0f);
-    drawList.AddRoundedRect(
-        modeButton, radius,
-        edit ? (modeHovered ? Color{0xFF, 0xA9, 0x42, 255} : Color{0xE8, 0x80, 0x1C, 248})
-             : (modeHovered ? Color{0x2C, 0x2E, 0x34, 245} : kMeshBarFill));
-    drawList.AddRoundedRectOutline(
-        modeButton, radius, std::max(1.0f, S(1.0f)),
-        edit ? WithAlpha(Color{0xFF, 0xC0, 0x7A, 255}, 210)
-             : (modeHovered ? Color{0x8B, 0x90, 0x9C, 235} : kMeshBarBorder));
+    const float radius = S(9.0f);
+    const float hairline = std::max(1.0f, S(1.0f));
+    const Color barFill =
+        edit ? (modeHovered ? Color{0x32, 0x29, 0x21, 248} : Color{0x25, 0x21, 0x1E, 246})
+             : (modeHovered ? Color{0x2A, 0x2C, 0x32, 248} : kMeshBarGlass);
+    const Color barBorder =
+        edit ? (modeHovered ? Color{0xC5, 0x7A, 0x35, 235} : Color{0x88, 0x58, 0x30, 225})
+             : (modeHovered ? Color{0x74, 0x79, 0x86, 235} : kMeshBarGlassBorder);
+    drawList.AddRoundedRect(bar, radius, barFill);
+    drawList.AddRoundedRectOutline(bar, radius, hairline, barBorder);
+
+    // Left segment: mode glyph + label.
+    const float iconSize = S(15.0f);
+    const Rect iconBox{modeButton.x + S(10.0f), modeButton.center().y - iconSize * 0.5f,
+                       iconSize, iconSize};
+    icons::Cube(drawList, iconBox,
+                edit ? Color{0xFF, 0x9F, 0x3F, 255}
+                     : (modeHovered ? Color{0xF5, 0xF7, 0xFA, 255}
+                                    : Color{0xC9, 0xCE, 0xD8, 240}));
     const std::string modeLabel = edit ? "编辑模式" : "物体模式";
-    const float modeWidth = fonts_.Measure(modeLabel, kMeshFaceBold, buttonPx);
-    drawList.AddText(fonts_, modeButton.center().x - modeWidth * 0.5f,
+    drawList.AddText(fonts_, modeButton.x + S(31.0f),
                      BaselineInRect(modeButton, kMeshFaceBold, buttonPx), modeLabel,
-                     kMeshFaceBold, buttonPx, Color{255, 255, 255, 255});
+                     kMeshFaceBold, buttonPx,
+                     edit ? Color{0xFF, 0xF2, 0xE4, 255} : Color{0xFF, 0xFF, 0xFF, 255});
 
     if (edit) {
-        static const char* const kLabels[3] = {"顶点 1", "边 2", "面 3"};
-        const int tabPx = Px(12.0f);
+        // Hairline divider between the mode label and the glyph segments.
+        const float dividerX = modeButton.right() + S(6.0f);
+        drawList.AddRect({dividerX, modeButton.y + S(8.0f), hairline,
+                          modeButton.h - S(16.0f)},
+                         Color{0x6B, 0x5A, 0x4C, 150});
         for (int i = 0; i < 3; ++i) {
             const Rect tab =
                 SceneEditSelectModeRect(panel.id, static_cast<SceneMeshSelectMode>(i));
@@ -1347,38 +2089,36 @@ void EditorWorkspace::DrawSceneMeshModeBar(DrawList& drawList, const Panel& pane
             }
             const bool active = static_cast<int>(state.editSelectMode) == i;
             const bool hovered = interactive && tab.contains(mouseX_, mouseY_);
-            drawList.AddRoundedRect(
-                tab, S(6.0f),
-                active ? Color{0xD9, 0x75, 0x19, 250}
-                       : (hovered ? Color{0x3B, 0x3E, 0x46, 245} : kMeshBarFill));
-            drawList.AddRoundedRectOutline(
-                tab, S(6.0f), std::max(1.0f, S(1.0f)),
-                active ? WithAlpha(kMeshHoverOrange, 200)
-                       : (hovered ? Color{0x7B, 0x80, 0x8B, 230} : kMeshBarBorder));
-            const float labelWidth = fonts_.Measure(kLabels[i], kMeshFaceBold, tabPx);
-            drawList.AddText(fonts_, tab.center().x - labelWidth * 0.5f,
-                             BaselineInRect(tab, kMeshFaceBold, tabPx), kLabels[i],
-                             kMeshFaceBold, tabPx,
-                             active ? Color{255, 255, 255, 255}
-                                    : Color{0xE2, 0xE5, 0xEB, 240});
+            const float tabRadius = S(7.0f);
+            if (active) {
+                drawList.AddRoundedRect(tab, tabRadius,
+                                        hovered ? Color{0xFF, 0x9D, 0x3D, 255}
+                                                : Color{0xE8, 0x82, 0x22, 255});
+                drawList.AddRoundedRectOutline(
+                    tab, tabRadius, hairline, WithAlpha(Color{0xFF, 0xD4, 0xA4, 255}, 130));
+            } else if (hovered) {
+                drawList.AddRoundedRect(tab, tabRadius, kMeshSegmentHover);
+                drawList.AddRoundedRectOutline(tab, tabRadius, hairline,
+                                               Color{0x69, 0x6E, 0x7A, 210});
+            }
+            const Color glyphColor =
+                active ? Color{255, 255, 255, 255}
+                       : (hovered ? Color{0xF5, 0xF7, 0xFA, 255}
+                                  : Color{0xC2, 0xC8, 0xD3, 235});
+            DrawMeshSelectGlyph(drawList, tab, static_cast<SceneMeshSelectMode>(i),
+                                glyphColor);
         }
-    } else {
-        const SceneObject* active = state.doc.FindObject(state.activeObject);
-        const bool canEdit = active && active->mesh.has_value();
-        const std::string hint =
-            canEdit ? "Tab 进入编辑模式" : "选择网格物体后按 Tab 编辑";
-        const int hintPx = Px(11.5f);
-        const float hintWidth = fonts_.Measure(hint, kMeshFaceRegular, hintPx);
-        const Rect hintRect{modeButton.right() + S(8.0f), modeButton.y + S(1.0f),
-                            hintWidth + S(20.0f), modeButton.h - S(2.0f)};
-        if (hintRect.right() < panel.rect.right() - S(4.0f)) {
-            drawList.AddRoundedRect(hintRect, S(6.0f), Color{0x20, 0x21, 0x25, 188});
-            drawList.AddText(fonts_, hintRect.x + S(10.0f),
-                             BaselineInRect(hintRect, kMeshFaceRegular, hintPx), hint,
-                             kMeshFaceRegular, hintPx,
-                             canEdit ? Color{0xF2, 0xF4, 0xF8, 235}
-                                     : Color{0xC8, 0xCD, 0xD6, 180});
-        }
+    } else if (canEdit && roomForHint) {
+        // The Tab hint lives inside the capsule as a quiet keycap instead of
+        // a second pill competing with the mode button.
+        const float keyHeight = S(20.0f);
+        const Rect keyRect{modeButton.right() + S(8.0f), bar.center().y - keyHeight * 0.5f,
+                           keyWidth, keyHeight};
+        drawList.AddRoundedRect(keyRect, S(5.0f), Color{0x2B, 0x2D, 0x33, 245});
+        drawList.AddRoundedRectOutline(keyRect, S(5.0f), hairline, Color{0x55, 0x59, 0x63, 220});
+        drawList.AddText(fonts_, keyRect.center().x - keyLabelWidth * 0.5f,
+                         BaselineInRect(keyRect, kMeshFaceRegular, keyPx), "Tab",
+                         kMeshFaceRegular, keyPx, Color{0xBB, 0xC2, 0xCE, 245});
     }
 }
 
