@@ -278,6 +278,12 @@ public:
     Vec3 SceneTransformModalDelta() const { return transformModal_.lastDelta; }
     float SceneTransformModalAngle() const { return transformModal_.lastAngle; }
     float SceneTransformModalFactor() const { return transformModal_.lastFactor; }
+    bool SceneTransformModalNumericInput() const {
+        return transformModal_.active && !transformModal_.numericText.empty();
+    }
+    std::string SceneTransformModalNumericText() const {
+        return transformModal_.numericText;
+    }
     bool ScenePropertyEditActive() const {
         return propertyEdit_.field != ScenePropertyField::None;
     }
@@ -522,6 +528,9 @@ private:
         Vec3 lastDelta{};
         float lastAngle = 0.0f; // radians
         float lastFactor = 1.0f;
+        // Keyboard increment typed during the modal transform, for example
+        // "2", "-0.5" or "1.25". Empty means the mouse drives the preview.
+        std::string numericText;
     };
 
     struct Panel {
@@ -809,6 +818,9 @@ private:
     bool TryStartSceneTransformModal(const UiInput& input);
     void UpdateSceneTransformModal(const UiInput& input);
     void ApplySceneTransformModalAt(float mouseX, float mouseY);
+    void ApplySceneTransformModalNumeric();
+    void ApplySceneTransformModalDelta(const Vec3& delta, float angle, float factor,
+                                       bool identityDelta);
     void ConfirmSceneTransformModal();
     void CancelSceneTransformModal();
     void DrawSceneTransformHud(DrawList& drawList, const Panel& panel);

@@ -978,6 +978,39 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     };
     editorScenes.push_back(transformGrabPreview);
 
+    EditorSceneSpec transformNumericPreview = transformGrabPreview;
+    transformNumericPreview.filename = "scene-editor-transform-numeric-dark.png";
+    transformNumericPreview.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        expandPreviewOutliner(page, 2.0, {"环境", "角色组", "主角", "手臂", "灯光"});
+        selectPreviewOutlinerRow(page, "主角", 3.2);
+        const Rect panelRect = workspace.PanelRect(previewScenePanel);
+        const float x = panelRect.x + panelRect.w * 0.30f;
+        const float y = panelRect.y + panelRect.h * 0.55f;
+        auto sendKeys = [&](double time, std::vector<int> keys) {
+            UiInput in;
+            in.time = time;
+            in.mouseX = x;
+            in.mouseY = y;
+            in.keys = std::move(keys);
+            (void)page.Update(in);
+        };
+        sendKeys(3.5, {});
+        sendKeys(3.6, {GLFW_KEY_G});
+        sendKeys(3.7, {GLFW_KEY_X});
+        UiInput typed;
+        typed.time = 3.8;
+        typed.mouseX = x;
+        typed.mouseY = y;
+        for (char c : std::string("1.5")) {
+            typed.chars.push_back(static_cast<unsigned char>(c));
+            typed.keys.push_back(c == '.' ? GLFW_KEY_PERIOD
+                                          : GLFW_KEY_0 + (c - '0'));
+        }
+        (void)page.Update(typed);
+    };
+    editorScenes.push_back(transformNumericPreview);
+
     for (const EditorSceneSpec& scene : editorScenes) {
         const Theme theme = MakeTheme(scene.dark);
         if (!RenderEditorScene(renderer, editorFonts, editorPage, theme, scene,
@@ -7021,6 +7054,193 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   nearly(afterRightCancel.y, beforeRightCancel.y) &&
                   nearly(afterRightCancel.z, beforeRightCancel.z),
               "right click cancels R, restores the previous rotation and does not open the scene context menu");
+
+        // ---- Keyboard increments during G / R / S (Blender-style) ----------
+        auto sendChars = [&](const std::string& text) {
+            UiInput in;
+            in.time = advance();
+            in.mouseX = idle.mouseX;
+            in.mouseY = idle.mouseY;
+            for (char c : text) {
+                in.chars.push_back(static_cast<unsigned char>(c));
+            }
+            (void)ws.Update(in);
+        };
+        // Mimics a real keyboard: one event carries both the key code and the
+        // character produced by GLFW's char callback.
+        auto sendTyped = [&](const std::string& text) {
+            UiInput in;
+            in.time = advance();
+            in.mouseX = idle.mouseX;
+            in.mouseY = idle.mouseY;
+            for (char c : text) {
+                in.chars.push_back(static_cast<unsigned char>(c));
+                int key = 0;
+                if (c >= '0' && c <= '9') {
+                    key = GLFW_KEY_0 + (c - '0');
+                } else if (c == '.') {
+                    key = GLFW_KEY_PERIOD;
+                } else if (c == '-') {
+                    key = GLFW_KEY_MINUS;
+                }
+                if (key != 0) {
+                    in.keys.push_back(key);
+                }
+            }
+            (void)ws.Update(in);
+        };
+
+        const Vec3 posBeforeNumericGrab = ws.SceneObjectPosition(panel, heroId);
+        moveTo(viewX, viewY);
+        sendKeys({GLFW_KEY_G});
+        // Mouse-driven preview first, then typing must replace it completely.
+        moveTo(viewX + 80.0f, viewY + 30.0f);
+        sendChars("1.5");
+        const Vec3 typedGrab = ws.SceneObjectPosition(panel, heroId);
+        const Vec3 typedGrabDelta = ws.SceneTransformModalDelta();
+        check(ws.SceneTransformModalActive() &&
+                  ws.SceneTransformModalMode() == SceneTransformMode::Grab &&
+                  ws.SceneTransformModalNumericInput() &&
+                  ws.SceneTransformModalNumericText() == "1.5" &&
+                  nearly(typedGrabDelta.x, 1.5f) && nearly(typedGrabDelta.y, 0.0f) &&
+                  nearly(typedGrabDelta.z, 0.0f) &&
+                  nearly(typedGrab.x, posBeforeNumericGrab.x + 1.5f) &&
+                  nearly(typedGrab.y, posBeforeNumericGrab.y) &&
+                  nearly(typedGrab.z, posBeforeNumericGrab.z),
+              "typing 1.5 during G replaces the mouse preview with an exact +1.5 world-X increment");
+        // Moving the mouse while typing must not disturb the typed value.
+        moveTo(viewX - 90.0f, viewY + 75.0f);
+        check(ws.SceneTransformModalNumericInput() &&
+                  ws.SceneTransformModalNumericText() == "1.5" &&
+                  nearly(ws.SceneObjectPosition(panel, heroId).x,
+                         posBeforeNumericGrab.x + 1.5f) &&
+                  nearly(ws.SceneObjectPosition(panel, heroId).y, posBeforeNumericGrab.y),
+              "mouse movement is ignored while a keyboard increment is active");
+        sendKeys({GLFW_KEY_MINUS});
+        check(ws.SceneTransformModalNumericText() == "-1.5" &&
+                  nearly(ws.SceneTransformModalDelta().x, -1.5f) &&
+                  nearly(ws.SceneObjectPosition(panel, heroId).x,
+                         posBeforeNumericGrab.x - 1.5f),
+              "pressing - while typing toggles the sign of the Grab increment");
+        sendKeys({GLFW_KEY_BACKSPACE});
+        check(ws.SceneTransformModalNumericText() == "-1." &&
+                  nearly(ws.SceneTransformModalDelta().x, -1.0f) &&
+                  nearly(ws.SceneObjectPosition(panel, heroId).x,
+                         posBeforeNumericGrab.x - 1.0f),
+              "Backspace deletes the last typed character and re-applies the shorter increment");
+        sendChars("25");
+        check(ws.SceneTransformModalNumericText() == "-1.25" &&
+                  nearly(ws.SceneTransformModalDelta().x, -1.25f) &&
+                  nearly(ws.SceneObjectPosition(panel, heroId).x,
+                         posBeforeNumericGrab.x - 1.25f),
+              "continued typing builds the negative decimal increment -1.25");
+        sendKeys({GLFW_KEY_ENTER});
+        const Vec3 afterNumericGrab = ws.SceneObjectPosition(panel, heroId);
+        check(!ws.SceneTransformModalActive() &&
+                  nearly(afterNumericGrab.x, posBeforeNumericGrab.x - 1.25f) &&
+                  nearly(afterNumericGrab.y, posBeforeNumericGrab.y) &&
+                  nearly(afterNumericGrab.z, posBeforeNumericGrab.z) &&
+                  ws.SceneDirty(panel),
+              "Enter confirms the G keyboard increment exactly");
+
+        moveTo(viewX, viewY);
+        sendKeys({GLFW_KEY_G});
+        sendKeys({GLFW_KEY_Y});
+        sendChars("-2.25");
+        const Vec3 constrainedTypedGrab = ws.SceneObjectPosition(panel, heroId);
+        const Vec3 constrainedTypedDelta = ws.SceneTransformModalDelta();
+        check(ws.SceneTransformModalAxis() == SceneTransformAxis::Y &&
+                  ws.SceneTransformModalNumericText() == "-2.25" &&
+                  nearly(constrainedTypedDelta.x, 0.0f) &&
+                  nearly(constrainedTypedDelta.y, -2.25f) &&
+                  nearly(constrainedTypedDelta.z, 0.0f) &&
+                  nearly(constrainedTypedGrab.x, afterNumericGrab.x) &&
+                  nearly(constrainedTypedGrab.y, afterNumericGrab.y - 2.25f) &&
+                  nearly(constrainedTypedGrab.z, afterNumericGrab.z),
+              "G + Y + -2.25 applies the typed negative increment only along world Y");
+        sendKeys({GLFW_KEY_ENTER});
+        const Vec3 afterConstrainedTypedGrab = ws.SceneObjectPosition(panel, heroId);
+        check(!ws.SceneTransformModalActive() &&
+                  nearly(afterConstrainedTypedGrab.y, afterNumericGrab.y - 2.25f),
+              "Enter confirms the axis-constrained typed Grab increment");
+
+        const Vec3 rotBeforeTyped = ws.SceneObjectRotation(panel, heroId);
+        moveTo(viewX, viewY);
+        sendKeys({GLFW_KEY_R});
+        // Key codes only (no character events): the numeric keys still work.
+        sendKeys({GLFW_KEY_3, GLFW_KEY_0});
+        const Vec3 viewTypedRotation = ws.SceneObjectRotation(panel, heroId);
+        check(ws.SceneTransformModalNumericInput() &&
+                  ws.SceneTransformModalNumericText() == "30" &&
+                  nearly(ws.SceneTransformModalAngle(), kPi / 6.0f) &&
+                  (std::fabs(viewTypedRotation.x - rotBeforeTyped.x) > 0.5f ||
+                   std::fabs(viewTypedRotation.y - rotBeforeTyped.y) > 0.5f ||
+                   std::fabs(viewTypedRotation.z - rotBeforeTyped.z) > 0.5f),
+              "typing 30 during R rotates by 30 degrees (view axis by default), even from key-code-only input");
+        sendKeys({GLFW_KEY_ESCAPE});
+        const Vec3 rotAfterTypedCancel = ws.SceneObjectRotation(panel, heroId);
+        check(!ws.SceneTransformModalActive() && !ws.SceneTransformModalNumericInput() &&
+                  nearly(rotAfterTypedCancel.x, rotBeforeTyped.x) &&
+                  nearly(rotAfterTypedCancel.y, rotBeforeTyped.y) &&
+                  nearly(rotAfterTypedCancel.z, rotBeforeTyped.z),
+              "Esc cancels a typed rotation and restores the previous rotation");
+
+        moveTo(viewX, viewY);
+        sendKeys({GLFW_KEY_R});
+        sendKeys({GLFW_KEY_Y});
+        sendChars("30");
+        const Vec3 yTypedRotation = ws.SceneObjectRotation(panel, heroId);
+        check(ws.SceneTransformModalAxis() == SceneTransformAxis::Y &&
+                  ws.SceneTransformModalNumericText() == "30" &&
+                  nearly(yTypedRotation.x, 0.0f) && nearly(yTypedRotation.y, 75.0f) &&
+                  nearly(yTypedRotation.z, 0.0f) &&
+                  nearly(ws.SceneObjectScale(panel, heroId).z, 2.0f),
+              "R + Y + 30 rotates the existing 45-degree Y rotation to 75 degrees around world Y");
+        sendKeys({GLFW_KEY_ENTER});
+        check(!ws.SceneTransformModalActive() &&
+                  nearly(ws.SceneObjectRotation(panel, heroId).y, 75.0f),
+              "Enter confirms the typed rotation increment");
+
+        const Vec3 posBeforeTypedScale = ws.SceneObjectPosition(panel, heroId);
+        moveTo(viewX, viewY);
+        sendKeys({GLFW_KEY_S});
+        sendTyped("1.25");
+        const Vec3 uniformTypedScale = ws.SceneObjectScale(panel, heroId);
+        check(ws.SceneTransformModalMode() == SceneTransformMode::Scale &&
+                  ws.SceneTransformModalNumericInput() &&
+                  ws.SceneTransformModalNumericText() == "1.25" &&
+                  nearly(ws.SceneTransformModalFactor(), 1.25f) &&
+                  nearly(uniformTypedScale.x, 1.25f) && nearly(uniformTypedScale.y, 1.25f) &&
+                  nearly(uniformTypedScale.z, 2.5f) &&
+                  nearly(ws.SceneObjectRotation(panel, heroId).y, 75.0f) &&
+                  nearly(ws.SceneObjectPosition(panel, heroId).y,
+                         posBeforeTypedScale.y),
+              "typing 1.25 during S applies an exact uniform scale factor; simultaneous key and character events are not duplicated");
+        sendKeys({GLFW_KEY_ENTER});
+        const Vec3 afterUniformTypedScale = ws.SceneObjectScale(panel, heroId);
+        check(!ws.SceneTransformModalActive() &&
+                  nearly(afterUniformTypedScale.x, 1.25f) &&
+                  nearly(afterUniformTypedScale.y, 1.25f) &&
+                  nearly(afterUniformTypedScale.z, 2.5f),
+              "Enter confirms the typed scale increment");
+
+        moveTo(viewX, viewY);
+        sendKeys({GLFW_KEY_S});
+        sendKeys({GLFW_KEY_Y});
+        sendTyped("2");
+        const Vec3 yTypedScale = ws.SceneObjectScale(panel, heroId);
+        check(ws.SceneTransformModalAxis() == SceneTransformAxis::Y &&
+                  ws.SceneTransformModalNumericText() == "2" &&
+                  nearly(ws.SceneTransformModalFactor(), 2.0f) &&
+                  nearly(yTypedScale.x, 1.25f) && nearly(yTypedScale.y, 2.5f) &&
+                  nearly(yTypedScale.z, 2.5f) &&
+                  nearly(ws.SceneObjectRotation(panel, heroId).y, 75.0f),
+              "S + Y + 2 doubles only the world-Y scale while preserving the other axes and rotation");
+        sendKeys({GLFW_KEY_ENTER});
+        check(!ws.SceneTransformModalActive() &&
+                  nearly(ws.SceneObjectScale(panel, heroId).y, 2.5f) &&
+                  nearly(ws.SceneObjectScale(panel, heroId).x, 1.25f),
+              "Enter confirms the axis-constrained typed scale increment");
     }
 
     platform::SetClipboardUtf8(originalClipboard);

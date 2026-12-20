@@ -9,7 +9,10 @@
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cwchar>
 #include <cwctype>
 #include <fstream>
@@ -1648,7 +1651,8 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
     return true;
 }
 
-void EditorWorkspace::ApplySceneTransformModalAt(float mouseX, float mouseY) {
+void EditorWorkspace::ApplySceneTransformModalDelta(const Vec3& delta, float angle, float factor,
+                                                    bool identityDelta) {
     if (!transformModal_.active) {
         return;
     }
@@ -1659,9 +1663,6 @@ void EditorWorkspace::ApplySceneTransformModalAt(float mouseX, float mouseY) {
     }
     SceneUiState& state = panel->scene;
     SceneDocument& doc = state.doc;
-    const float dx = mouseX - transformModal_.startMouseX;
-    const float dy = mouseY - transformModal_.startMouseY;
-    const float units = transformModal_.unitsPerPixel;
     const Vec3 axisVector = transformModal_.axis == SceneTransformAxis::X
                                 ? Vec3{1.0f, 0.0f, 0.0f}
                                 : (transformModal_.axis == SceneTransformAxis::Y
@@ -1669,51 +1670,32 @@ void EditorWorkspace::ApplySceneTransformModalAt(float mouseX, float mouseY) {
                                        : (transformModal_.axis == SceneTransformAxis::Z
                                               ? Vec3{0.0f, 0.0f, 1.0f}
                                               : Vec3{}));
-    Vec3 delta{};
-    float angle = 0.0f;
-    float factor = 1.0f;
-    bool identityDelta = true;
     Mat4 deltaMatrix = IdentityMat4();
+    Vec3 appliedDelta{};
+    float appliedAngle = 0.0f;
+    float appliedFactor = 1.0f;
     if (transformModal_.mode == SceneTransformMode::Grab) {
-        if (transformModal_.axis == SceneTransformAxis::None) {
-            // Translation parallel to the view plane through the pivot.
-            delta = transformModal_.cameraRight * (dx * units) +
-                    transformModal_.cameraUp * (-dy * units);
-        } else {
-            // Project the world axis onto the screen and move along it so the
-            // pivot follows the mouse as closely as possible.
-            const Vec3& a = axisVector;
-            const float sx = Dot(a, transformModal_.cameraRight) / std::max(units, 1.0e-8f);
-            const float sy = -Dot(a, transformModal_.cameraUp) / std::max(units, 1.0e-8f);
-            const float lengthSq = sx * sx + sy * sy;
-            float t = 0.0f;
-            if (lengthSq > 1.0e-6f) {
-                t = (dx * sx + dy * sy) / lengthSq;
-            } else {
-                // The axis points straight at the camera: fall back to
-                // horizontal mouse movement.
-                t = dx * units;
-            }
-            delta = a * t;
-        }
+        appliedDelta = delta;
+        appliedAngle = 0.0f;
+        appliedFactor = 1.0f;
         identityDelta = Dot(delta, delta) < 1.0e-16f;
         deltaMatrix = TranslationMat4(delta);
-        angle = 0.0f;
-        factor = 1.0f;
     } else if (transformModal_.mode == SceneTransformMode::Rotate) {
         const Vec3 axisWorld = transformModal_.axis == SceneTransformAxis::None
                                    ? transformModal_.cameraForward
                                    : axisVector;
-        angle = dx * (kPi / 360.0f); // 0.5 degree per horizontal pixel
+        appliedAngle = angle;
+        appliedDelta = {};
+        appliedFactor = 1.0f;
         identityDelta = std::fabs(angle) < 1.0e-9f;
         const Mat4 rotation = RotationAxisAngleMat4(axisWorld, angle);
         deltaMatrix = MultiplyMat4(
             TranslationMat4(transformModal_.pivot),
             MultiplyMat4(rotation, TranslationMat4(transformModal_.pivot * -1.0f)));
-        delta = {};
-        factor = 1.0f;
     } else {
-        factor = std::max(0.001f, 1.0f + dx * 0.01f);
+        appliedDelta = {};
+        appliedAngle = 0.0f;
+        appliedFactor = factor;
         identityDelta = std::fabs(factor - 1.0f) < 1.0e-9f;
         Vec3 scale{1.0f, 1.0f, 1.0f};
         if (transformModal_.axis == SceneTransformAxis::None) {
@@ -1728,12 +1710,10 @@ void EditorWorkspace::ApplySceneTransformModalAt(float mouseX, float mouseY) {
         deltaMatrix = MultiplyMat4(
             TranslationMat4(transformModal_.pivot),
             MultiplyMat4(ScaleMat4(scale), TranslationMat4(transformModal_.pivot * -1.0f)));
-        delta = {};
-        angle = 0.0f;
     }
-    transformModal_.lastDelta = delta;
-    transformModal_.lastAngle = angle;
-    transformModal_.lastFactor = factor;
+    transformModal_.lastDelta = appliedDelta;
+    transformModal_.lastAngle = appliedAngle;
+    transformModal_.lastFactor = appliedFactor;
     bool changed = false;
     for (size_t i = 0; i < transformModal_.objectIds.size(); ++i) {
         SceneObject* object = doc.FindObject(transformModal_.objectIds[i]);
@@ -1750,7 +1730,7 @@ void EditorWorkspace::ApplySceneTransformModalAt(float mouseX, float mouseY) {
             object->parentObjectId < 0) {
             // Root objects translate directly in world space.
             next = original;
-            next.position = original.position + delta;
+            next.position = original.position + appliedDelta;
         } else {
             // world = parentWorld * parentInverse * local. The object's world
             // transform is moved by deltaMatrix around the pivot; convert that
@@ -1789,6 +1769,103 @@ void EditorWorkspace::ApplySceneTransformModalAt(float mouseX, float mouseY) {
         state.dirty = dirty;
         RefreshSceneTitle(*panel);
     }
+}
+
+void EditorWorkspace::ApplySceneTransformModalAt(float mouseX, float mouseY) {
+    if (!transformModal_.active) {
+        return;
+    }
+    const float dx = mouseX - transformModal_.startMouseX;
+    const float dy = mouseY - transformModal_.startMouseY;
+    const float units = transformModal_.unitsPerPixel;
+    Vec3 delta{};
+    float angle = 0.0f;
+    float factor = 1.0f;
+    if (transformModal_.mode == SceneTransformMode::Grab) {
+        if (transformModal_.axis == SceneTransformAxis::None) {
+            // Translation parallel to the view plane through the pivot.
+            delta = transformModal_.cameraRight * (dx * units) +
+                    transformModal_.cameraUp * (-dy * units);
+        } else {
+            const Vec3 axisVector = transformModal_.axis == SceneTransformAxis::X
+                                        ? Vec3{1.0f, 0.0f, 0.0f}
+                                        : (transformModal_.axis == SceneTransformAxis::Y
+                                               ? Vec3{0.0f, 1.0f, 0.0f}
+                                               : Vec3{0.0f, 0.0f, 1.0f});
+            // Project the world axis onto the screen and move along it so the
+            // pivot follows the mouse as closely as possible.
+            const float sx =
+                Dot(axisVector, transformModal_.cameraRight) / std::max(units, 1.0e-8f);
+            const float sy =
+                -Dot(axisVector, transformModal_.cameraUp) / std::max(units, 1.0e-8f);
+            const float lengthSq = sx * sx + sy * sy;
+            float t = 0.0f;
+            if (lengthSq > 1.0e-6f) {
+                t = (dx * sx + dy * sy) / lengthSq;
+            } else {
+                // The axis points straight at the camera: fall back to
+                // horizontal mouse movement.
+                t = dx * units;
+            }
+            delta = axisVector * t;
+        }
+        ApplySceneTransformModalDelta(delta, 0.0f, 1.0f, Dot(delta, delta) < 1.0e-16f);
+    } else if (transformModal_.mode == SceneTransformMode::Rotate) {
+        angle = dx * (kPi / 360.0f); // 0.5 degree per horizontal pixel
+        ApplySceneTransformModalDelta({}, angle, 1.0f, std::fabs(angle) < 1.0e-9f);
+    } else {
+        factor = std::max(0.001f, 1.0f + dx * 0.01f);
+        ApplySceneTransformModalDelta({}, 0.0f, factor, std::fabs(factor - 1.0f) < 1.0e-9f);
+    }
+}
+
+void EditorWorkspace::ApplySceneTransformModalNumeric() {
+    if (!transformModal_.active) {
+        return;
+    }
+    // Parse the typed increment. Incomplete input such as "-" or "." counts
+    // as zero until more characters arrive.
+    double parsed = 0.0;
+    const std::string& text = transformModal_.numericText;
+    if (!text.empty()) {
+        char* end = nullptr;
+        const double candidate = std::strtod(text.c_str(), &end);
+        if (end != text.c_str() && end && *end == '\0' && std::isfinite(candidate)) {
+            parsed = candidate;
+        }
+    }
+    float value = static_cast<float>(parsed);
+    if (!std::isfinite(value)) {
+        value = 0.0f;
+    }
+    Vec3 delta{};
+    float angle = 0.0f;
+    float factor = 1.0f;
+    bool identityDelta = true;
+    if (transformModal_.mode == SceneTransformMode::Grab) {
+        if (transformModal_.axis == SceneTransformAxis::None) {
+            // Numeric grab without an explicit axis uses world X, like
+            // typing G <number> Enter in Blender.
+            delta = {value, 0.0f, 0.0f};
+        } else {
+            const Vec3 axisVector = transformModal_.axis == SceneTransformAxis::X
+                                        ? Vec3{1.0f, 0.0f, 0.0f}
+                                        : (transformModal_.axis == SceneTransformAxis::Y
+                                               ? Vec3{0.0f, 1.0f, 0.0f}
+                                               : Vec3{0.0f, 0.0f, 1.0f});
+            delta = axisVector * value;
+        }
+        identityDelta = Dot(delta, delta) < 1.0e-16f;
+    } else if (transformModal_.mode == SceneTransformMode::Rotate) {
+        // Typed rotation values are degrees around the active axis (view axis
+        // when no X / Y / Z constraint is active).
+        angle = value * kPi / 180.0f;
+        identityDelta = std::fabs(angle) < 1.0e-9f;
+    } else {
+        factor = value;
+        identityDelta = std::fabs(factor - 1.0f) < 1.0e-9f;
+    }
+    ApplySceneTransformModalDelta(delta, angle, factor, identityDelta);
 }
 
 void EditorWorkspace::ConfirmSceneTransformModal() {
@@ -1838,6 +1915,8 @@ void EditorWorkspace::UpdateSceneTransformModal(const UiInput& input) {
         CancelSceneTransformModal();
         return;
     }
+    const bool confirm = input.mousePressed || ContainsKey(input, GLFW_KEY_ENTER) ||
+                         ContainsKey(input, GLFW_KEY_KP_ENTER);
     if (!input.ctrl && !input.alt) {
         for (int key : input.keys) {
             if (key == GLFW_KEY_X) {
@@ -1848,10 +1927,84 @@ void EditorWorkspace::UpdateSceneTransformModal(const UiInput& input) {
                 transformModal_.axis = SceneTransformAxis::Z;
             }
         }
+        // Escape already cancelled above; Enter confirms after applying.
+        // Backspace edits the keyboard increment one character at a time.
+        for (int key : input.keys) {
+            if (key == GLFW_KEY_BACKSPACE && !transformModal_.numericText.empty()) {
+                transformModal_.numericText.pop_back();
+            }
+        }
+        // Blender-style numeric input: digits, one decimal point and a minus
+        // sign that toggles the sign of the whole value. Typing starts
+        // numeric mode and ignores mouse movement until the buffer is empty
+        // again or the transform is confirmed / cancelled.
+        auto appendNumericChar = [&](char c) {
+            constexpr size_t kMaxNumericChars = 24;
+            std::string& text = transformModal_.numericText;
+            if (c >= '0' && c <= '9') {
+                if (text.size() < kMaxNumericChars) {
+                    text.push_back(c);
+                }
+            } else if (c == '.' || c == ',') {
+                if (text.find('.') == std::string::npos) {
+                    if (text.empty() || text == "-") {
+                        text += "0";
+                    }
+                    if (text.size() < kMaxNumericChars) {
+                        text.push_back('.');
+                    }
+                }
+            } else if (c == '-') {
+                if (!text.empty() && text[0] == '-') {
+                    text.erase(text.begin());
+                } else if (text.size() < kMaxNumericChars) {
+                    text.insert(text.begin(), '-');
+                }
+            }
+        };
+        if (!input.chars.empty()) {
+            // Real keyboards deliver printable characters through GLFW's
+            // character callback and key codes through its key callback in the
+            // same frame. Prefer the characters so a key is never added twice.
+            for (uint32_t codepoint : input.chars) {
+                if (codepoint == '\b') {
+                    if (!transformModal_.numericText.empty()) {
+                        transformModal_.numericText.pop_back();
+                    }
+                    continue;
+                }
+                if (codepoint > 0x7F) {
+                    continue;
+                }
+                const char c = static_cast<char>(codepoint);
+                if ((c >= '0' && c <= '9') || c == '.' || c == ',' || c == '-') {
+                    appendNumericChar(c);
+                }
+            }
+        } else {
+            // Automation and synthetic input sometimes provide key codes only.
+            for (int key : input.keys) {
+                char c = '\0';
+                if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9) {
+                    c = static_cast<char>('0' + (key - GLFW_KEY_0));
+                } else if (key >= GLFW_KEY_KP_0 && key <= GLFW_KEY_KP_9) {
+                    c = static_cast<char>('0' + (key - GLFW_KEY_KP_0));
+                } else if (key == GLFW_KEY_PERIOD || key == GLFW_KEY_KP_DECIMAL) {
+                    c = '.';
+                } else if (key == GLFW_KEY_MINUS || key == GLFW_KEY_KP_SUBTRACT) {
+                    c = '-';
+                }
+                if (c != '\0') {
+                    appendNumericChar(c);
+                }
+            }
+        }
     }
-    const bool confirm = input.mousePressed || ContainsKey(input, GLFW_KEY_ENTER) ||
-                         ContainsKey(input, GLFW_KEY_KP_ENTER);
-    ApplySceneTransformModalAt(input.mouseX, input.mouseY);
+    if (!transformModal_.numericText.empty()) {
+        ApplySceneTransformModalNumeric();
+    } else {
+        ApplySceneTransformModalAt(input.mouseX, input.mouseY);
+    }
     if (confirm) {
         ConfirmSceneTransformModal();
     }
@@ -1863,22 +2016,34 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
     }
     const Rect body = SceneBodyRect(panel);
     const SceneCamera camera = BuildSceneCamera(panel.view, body);
-    const char* axisName = transformModal_.axis == SceneTransformAxis::X
-                               ? "X"
-                               : (transformModal_.axis == SceneTransformAxis::Y
-                                      ? "Y"
-                                      : (transformModal_.axis == SceneTransformAxis::Z ? "Z"
-                                                                                        : "视图"));
+    const bool numericInput = !transformModal_.numericText.empty();
+    // Typing a number for an unconstrained Grab moves along world X, so show
+    // the X guide even though the user did not press X explicitly.
+    SceneTransformAxis guideAxis = transformModal_.axis;
+    const bool defaultNumericX = numericInput && guideAxis == SceneTransformAxis::None &&
+                                 transformModal_.mode == SceneTransformMode::Grab;
+    if (defaultNumericX) {
+        guideAxis = SceneTransformAxis::X;
+    }
+    const char* axisName =
+        guideAxis == SceneTransformAxis::X
+            ? (defaultNumericX ? "X（默认）" : "X")
+            : (guideAxis == SceneTransformAxis::Y
+                   ? "Y"
+                   : (guideAxis == SceneTransformAxis::Z
+                          ? "Z"
+                          : (transformModal_.mode == SceneTransformMode::Scale ? "均匀"
+                                                                              : "视图")));
     // Constraint guide through the pivot, coloured like the viewport axes.
-    if (transformModal_.axis != SceneTransformAxis::None) {
-        const Vec3 axisVector = transformModal_.axis == SceneTransformAxis::X
+    if (guideAxis != SceneTransformAxis::None) {
+        const Vec3 axisVector = guideAxis == SceneTransformAxis::X
                                     ? Vec3{1.0f, 0.0f, 0.0f}
-                                    : (transformModal_.axis == SceneTransformAxis::Y
+                                    : (guideAxis == SceneTransformAxis::Y
                                            ? Vec3{0.0f, 1.0f, 0.0f}
                                            : Vec3{0.0f, 0.0f, 1.0f});
-        const Color axisColor = transformModal_.axis == SceneTransformAxis::X
+        const Color axisColor = guideAxis == SceneTransformAxis::X
                                     ? kSceneAxisXColor
-                                    : (transformModal_.axis == SceneTransformAxis::Y
+                                    : (guideAxis == SceneTransformAxis::Y
                                            ? kSceneAxisYColor
                                            : kSceneAxisZColor);
         const float extent = std::max(panel.view.distance * 3.0f, 8.0f);
@@ -1913,7 +2078,13 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
         std::snprintf(buffer, sizeof(buffer), "%s   轴: %s   倍率 %.3f", title, axisName,
                       static_cast<double>(transformModal_.lastFactor));
     }
-    const std::string status = std::string(buffer) + "    Enter/LMB 确认 · Esc/RMB 取消 · X/Y/Z 约束轴";
+    std::string status = buffer;
+    if (numericInput) {
+        status += "   键盘输入: " + transformModal_.numericText;
+        status += "   Enter/LMB 确认 · Esc/RMB 取消 · Backspace 删除 · X/Y/Z 轴";
+    } else {
+        status += "   Enter/LMB 确认 · Esc/RMB 取消 · X/Y/Z 约束轴 · 数字键输入增量";
+    }
     const int hudPx = Px(13.0f);
     const float textWidth = fonts_.Measure(status, kFaceRegular, hudPx);
     const Rect hud{body.x + S(12.0f), body.bottom() - S(46.0f),
