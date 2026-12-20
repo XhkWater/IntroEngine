@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -265,11 +266,17 @@ int ParseEnumValue(const json& value, const char* const* names, int count, int f
 }
 
 // Restores the canonical component list from the owned data. Transform is
-// always exactly one entry at the front; Light follows only when the object
-// actually owns a Light component.
+// always exactly one entry at the front; optional components follow in the
+// order Mesh, MeshRenderer, Light when the object actually owns them.
 void CanonicalizeComponents(SceneObject& object) {
     object.components.clear();
     object.components.push_back(SceneComponentType::Transform);
+    if (object.mesh.has_value()) {
+        object.components.push_back(SceneComponentType::Mesh);
+    }
+    if (object.meshRenderer.has_value()) {
+        object.components.push_back(SceneComponentType::MeshRenderer);
+    }
     if (object.light.has_value()) {
         object.components.push_back(SceneComponentType::Light);
     }
@@ -281,10 +288,126 @@ const char* SceneComponentTypeName(SceneComponentType type) {
     switch (type) {
     case SceneComponentType::Transform:
         return "Transform";
+    case SceneComponentType::Mesh:
+        return "Mesh";
+    case SceneComponentType::MeshRenderer:
+        return "MeshRenderer";
     case SceneComponentType::Light:
         return "Light";
     }
     return "Transform";
+}
+
+const char* SceneComponentDisplayName(SceneComponentType type) {
+    switch (type) {
+    case SceneComponentType::Transform:
+        return "Transform";
+    case SceneComponentType::Mesh:
+        return "Mesh";
+    case SceneComponentType::MeshRenderer:
+        return "Mesh Renderer";
+    case SceneComponentType::Light:
+        return "Light";
+    }
+    return "Transform";
+}
+
+SceneMesh MakeCubeSceneMesh() {
+    SceneMesh mesh;
+    // 0..3: bottom ring (Z = -0.5), 4..7: top ring (Z = +0.5), CCW from above.
+    mesh.vertices = {
+        {-0.5f, -0.5f, -0.5f}, {0.5f, -0.5f, -0.5f},
+        {0.5f, 0.5f, -0.5f},   {-0.5f, 0.5f, -0.5f},
+        {-0.5f, -0.5f, 0.5f},  {0.5f, -0.5f, 0.5f},
+        {0.5f, 0.5f, 0.5f},    {-0.5f, 0.5f, 0.5f},
+    };
+    mesh.triangles = {
+        0, 3, 2, 0, 2, 1, // -Z bottom
+        4, 5, 6, 4, 6, 7, // +Z top
+        0, 1, 5, 0, 5, 4, // -Y front
+        3, 7, 6, 3, 6, 2, // +Y back
+        0, 4, 7, 0, 7, 3, // -X left
+        1, 2, 6, 1, 6, 5, // +X right
+    };
+    return mesh;
+}
+
+SceneMeshRenderer MakeDefaultSceneMeshRenderer() {
+    return SceneMeshRenderer{};
+}
+
+size_t SceneMeshValidTriangleCount(const SceneMesh& mesh) {
+    const size_t vertexCount = mesh.vertices.size();
+    const size_t triangleCount = mesh.triangles.size() / 3;
+    size_t valid = 0;
+    for (size_t triangle = 0; triangle < triangleCount; ++triangle) {
+        const uint32_t a = mesh.triangles[triangle * 3];
+        const uint32_t b = mesh.triangles[triangle * 3 + 1];
+        const uint32_t c = mesh.triangles[triangle * 3 + 2];
+        if (a < vertexCount && b < vertexCount && c < vertexCount && a != b && b != c &&
+            a != c) {
+            ++valid;
+        }
+    }
+    return valid;
+}
+
+namespace {
+
+std::vector<SceneMeshEdge> CollectMeshEdges(const SceneMesh& mesh, bool boundaryOnly) {
+    struct EdgeUse {
+        SceneMeshEdge edge;
+        int count = 0;
+    };
+    std::unordered_map<uint64_t, size_t> lookup;
+    std::vector<EdgeUse> edges;
+    const size_t triangleCount = mesh.triangles.size() / 3;
+    auto addEdge = [&](uint32_t a, uint32_t b) {
+        if (a == b) {
+            return;
+        }
+        uint32_t low = std::min(a, b);
+        uint32_t high = std::max(a, b);
+        const uint64_t key = (static_cast<uint64_t>(low) << 32) | high;
+        const auto found = lookup.find(key);
+        if (found == lookup.end()) {
+            lookup.emplace(key, edges.size());
+            edges.push_back({{low, high}, 0});
+            ++edges.back().count;
+        } else {
+            ++edges[found->second].count;
+        }
+    };
+    for (size_t triangle = 0; triangle < triangleCount; ++triangle) {
+        const uint32_t a = mesh.triangles[triangle * 3];
+        const uint32_t b = mesh.triangles[triangle * 3 + 1];
+        const uint32_t c = mesh.triangles[triangle * 3 + 2];
+        if (a >= mesh.vertices.size() || b >= mesh.vertices.size() ||
+            c >= mesh.vertices.size() || a == b || b == c || a == c) {
+            continue;
+        }
+        addEdge(a, b);
+        addEdge(b, c);
+        addEdge(c, a);
+    }
+    std::vector<SceneMeshEdge> result;
+    result.reserve(edges.size());
+    for (const EdgeUse& use : edges) {
+        if (!boundaryOnly || use.count == 1) {
+            result.push_back(use.edge);
+        }
+    }
+    return result;
+}
+
+} // namespace
+
+std::vector<SceneMeshEdge> SceneMeshEdges(const SceneMesh& mesh) {
+    return CollectMeshEdges(mesh, false);
+}
+
+size_t SceneMeshBoundaryEdgeCount(const SceneMesh& mesh) {
+    return CollectMeshEdges(mesh, true).size();
 }
 
 SceneLight MakeDefaultSceneLight(SceneLightType type) {
@@ -671,6 +794,28 @@ bool SceneDocument::AddComponent(int objectId, SceneComponentType type, std::str
         error = "每个物体必须有且仅有一个 Transform 组件";
         return false;
     }
+    if (type == SceneComponentType::Mesh) {
+        if (object->mesh.has_value()) {
+            error = "该物体已拥有 Mesh 组件";
+            return false;
+        }
+        // Adding a Mesh to an Empty (or a Light) gives it editable geometry:
+        // the same unit cube used by the built-in 正方体 shape.
+        object->mesh = MakeCubeSceneMesh();
+        CanonicalizeComponents(*object);
+        error.clear();
+        return true;
+    }
+    if (type == SceneComponentType::MeshRenderer) {
+        if (object->meshRenderer.has_value()) {
+            error = "该物体已拥有 Mesh Renderer 组件";
+            return false;
+        }
+        object->meshRenderer = MakeDefaultSceneMeshRenderer();
+        CanonicalizeComponents(*object);
+        error.clear();
+        return true;
+    }
     if (type == SceneComponentType::Light) {
         if (object->light.has_value() ||
             std::find(object->components.begin(), object->components.end(),
@@ -697,6 +842,26 @@ bool SceneDocument::RemoveComponent(int objectId, SceneComponentType type, std::
         error = "Transform 组件是每个物体必需的，不能删除";
         return false;
     }
+    if (type == SceneComponentType::Mesh) {
+        if (!object->mesh.has_value()) {
+            error = "物体没有 Mesh 组件";
+            return false;
+        }
+        object->mesh.reset();
+        CanonicalizeComponents(*object);
+        error.clear();
+        return true;
+    }
+    if (type == SceneComponentType::MeshRenderer) {
+        if (!object->meshRenderer.has_value()) {
+            error = "物体没有 Mesh Renderer 组件";
+            return false;
+        }
+        object->meshRenderer.reset();
+        CanonicalizeComponents(*object);
+        error.clear();
+        return true;
+    }
     if (type == SceneComponentType::Light) {
         if (!object->light.has_value()) {
             error = "物体没有 Light 组件";
@@ -720,6 +885,22 @@ int SceneDocument::AddEmptyObject(int collectionId) {
     object.name = UniqueObjectName(kDefaultObjectName);
     object.collectionId = collectionId;
     object.parentObjectId = -1;
+    CanonicalizeComponents(object);
+    objects_.push_back(std::move(object));
+    return objects_.back().id;
+}
+
+int SceneDocument::AddCubeObject(int collectionId) {
+    if (!IsCollection(collectionId)) {
+        collectionId = rootId_;
+    }
+    SceneObject object;
+    object.id = AllocateId();
+    object.name = UniqueObjectName("正方体");
+    object.collectionId = collectionId;
+    object.parentObjectId = -1;
+    object.mesh = MakeCubeSceneMesh();
+    object.meshRenderer = MakeDefaultSceneMeshRenderer();
     CanonicalizeComponents(object);
     objects_.push_back(std::move(object));
     return objects_.back().id;
@@ -1435,7 +1616,8 @@ std::string SceneDocument::ToJson() const {
         json item;
         item["id"] = object.id;
         item["name"] = object.name;
-        item["type"] = object.light.has_value() ? "Light" : "Empty";
+        item["type"] = object.IsMeshLike() ? "Cube"
+                                           : (object.light.has_value() ? "Light" : "Empty");
         item["collection"] = object.collectionId;
         if (object.parentObjectId >= 0) {
             item["parent"] = object.parentObjectId;
@@ -1447,8 +1629,9 @@ std::string SceneDocument::ToJson() const {
         if (!Mat4IsIdentity(object.parentInverse)) {
             item["parentInverse"] = Mat4Json(object.parentInverse);
         }
-        // Every object owns exactly one Transform; lights add Unity's Light
-        // component. The name is an object property, not a component.
+        // Every object owns exactly one Transform; shape objects add Mesh and
+        // MeshRenderer, lights add Unity's Light component. The name is an
+        // object property, not a component.
         json components = json::array();
         for (SceneComponentType component : object.components) {
             components.push_back(SceneComponentTypeName(component));
@@ -1459,6 +1642,28 @@ std::string SceneDocument::ToJson() const {
         transform["rotation"] = Vec3Json(object.transform.rotation);
         transform["scale"] = Vec3Json(object.transform.scale);
         item["transform"] = std::move(transform);
+        if (object.mesh.has_value()) {
+            const SceneMesh& mesh = *object.mesh;
+            json data;
+            json vertices = json::array();
+            for (const Vec3& vertex : mesh.vertices) {
+                vertices.push_back(Vec3Json(vertex));
+            }
+            data["vertices"] = std::move(vertices);
+            data["triangles"] = mesh.triangles;
+            item["mesh"] = std::move(data);
+        }
+        if (object.meshRenderer.has_value()) {
+            const SceneMeshRenderer& renderer = *object.meshRenderer;
+            json data;
+            data["enabled"] = renderer.enabled;
+            data["materialColor"] = Vec3Json(renderer.materialColor);
+            data["metallic"] = renderer.metallic;
+            data["smoothness"] = renderer.smoothness;
+            data["castShadows"] = renderer.castShadows;
+            data["receiveShadows"] = renderer.receiveShadows;
+            item["meshRenderer"] = std::move(data);
+        }
         if (object.light.has_value()) {
             const SceneLight& light = *object.light;
             json data;
@@ -1645,19 +1850,132 @@ bool SceneDocument::LoadFromJson(const std::string& text) {
             }
             // Legacy / hand-edited scenes may list components in any order,
             // duplicate Transform or omit the list entirely. Remember whether
-            // Light was requested; the physical data below decides what is
-            // owned, and CanonicalizeComponents restores the invariant.
+            // Mesh / MeshRenderer / Light were requested; the physical data
+            // below decides what is owned, and CanonicalizeComponents
+            // restores the invariant.
+            bool listedMesh = false;
+            bool listedMeshRenderer = false;
             bool listedLight = false;
             if (item.contains("components") && item["components"].is_array()) {
                 for (const json& component : item["components"]) {
-                    if (component.is_string() &&
-                        component.get<std::string>() == "Light") {
+                    if (!component.is_string()) {
+                        continue;
+                    }
+                    const std::string name = component.get<std::string>();
+                    if (name == "Light") {
                         listedLight = true;
+                    } else if (name == "Mesh") {
+                        listedMesh = true;
+                    } else if (name == "MeshRenderer" || name == "Mesh Renderer") {
+                        listedMeshRenderer = true;
                     }
                 }
             }
             const std::string declaredType =
-                item.value("type", std::string(object.light ? "Light" : "Empty"));
+                item.value("type", std::string("Empty"));
+            if (item.contains("mesh") && item["mesh"].is_object()) {
+                const json& data = item["mesh"];
+                SceneMesh mesh;
+                constexpr size_t kMaxMeshVertices = 65536;
+                constexpr size_t kMaxMeshTriangleIndices = 300000;
+                if (data.contains("vertices") && data["vertices"].is_array()) {
+                    for (const json& entry : data["vertices"]) {
+                        if (mesh.vertices.size() >= kMaxMeshVertices) {
+                            break;
+                        }
+                        if (!entry.is_array() || entry.size() < 3 || !entry[0].is_number() ||
+                            !entry[1].is_number() || !entry[2].is_number()) {
+                            continue;
+                        }
+                        const float x =
+                            JsonNumber(entry[0], std::numeric_limits<float>::quiet_NaN());
+                        const float y =
+                            JsonNumber(entry[1], std::numeric_limits<float>::quiet_NaN());
+                        const float z =
+                            JsonNumber(entry[2], std::numeric_limits<float>::quiet_NaN());
+                        if (std::isfinite(x) && std::isfinite(y) && std::isfinite(z)) {
+                            mesh.vertices.push_back({x, y, z});
+                        }
+                    }
+                }
+                if (data.contains("triangles") && data["triangles"].is_array()) {
+                    std::vector<uint32_t> raw;
+                    raw.reserve(std::min(data["triangles"].size(), kMaxMeshTriangleIndices));
+                    for (const json& entry : data["triangles"]) {
+                        if (raw.size() >= kMaxMeshTriangleIndices) {
+                            break;
+                        }
+                        if (!entry.is_number_integer()) {
+                            raw.push_back(std::numeric_limits<uint32_t>::max());
+                            continue;
+                        }
+                        if (entry.is_number_unsigned()) {
+                            const uint64_t index = entry.get<uint64_t>();
+                            raw.push_back(index <= std::numeric_limits<uint32_t>::max()
+                                              ? static_cast<uint32_t>(index)
+                                              : std::numeric_limits<uint32_t>::max());
+                            continue;
+                        }
+                        const int64_t index = entry.get<int64_t>();
+                        if (index < 0 ||
+                            index > static_cast<int64_t>(std::numeric_limits<uint32_t>::max())) {
+                            raw.push_back(std::numeric_limits<uint32_t>::max());
+                        } else {
+                            raw.push_back(static_cast<uint32_t>(index));
+                        }
+                    }
+                    // Keep only complete, non-degenerate triangles whose
+                    // indices address an existing vertex.
+                    for (size_t i = 0; i + 2 < raw.size(); i += 3) {
+                        const uint32_t a = raw[i];
+                        const uint32_t b = raw[i + 1];
+                        const uint32_t c = raw[i + 2];
+                        if (a < mesh.vertices.size() && b < mesh.vertices.size() &&
+                            c < mesh.vertices.size() && a != b && b != c && a != c) {
+                            mesh.triangles.push_back(a);
+                            mesh.triangles.push_back(b);
+                            mesh.triangles.push_back(c);
+                        }
+                    }
+                }
+                if (mesh.vertices.size() >= 3 && !mesh.triangles.empty()) {
+                    object.mesh = std::move(mesh);
+                }
+            }
+            if (item.contains("meshRenderer") && item["meshRenderer"].is_object()) {
+                const json& data = item["meshRenderer"];
+                SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
+                if (data.contains("enabled") && data["enabled"].is_boolean()) {
+                    renderer.enabled = data["enabled"].get<bool>();
+                }
+                if (data.contains("materialColor")) {
+                    const Vec3 color = ParseVec3(data, "materialColor", renderer.materialColor);
+                    renderer.materialColor = {std::clamp(color.x, 0.0f, 1.0f),
+                                              std::clamp(color.y, 0.0f, 1.0f),
+                                              std::clamp(color.z, 0.0f, 1.0f)};
+                }
+                renderer.metallic = std::clamp(
+                    JsonNumber(data.value("metallic", json(renderer.metallic)), renderer.metallic),
+                    0.0f, 1.0f);
+                renderer.smoothness = std::clamp(
+                    JsonNumber(data.value("smoothness", json(renderer.smoothness)),
+                               renderer.smoothness),
+                    0.0f, 1.0f);
+                if (data.contains("castShadows") && data["castShadows"].is_boolean()) {
+                    renderer.castShadows = data["castShadows"].get<bool>();
+                }
+                if (data.contains("receiveShadows") && data["receiveShadows"].is_boolean()) {
+                    renderer.receiveShadows = data["receiveShadows"].get<bool>();
+                }
+                object.meshRenderer = renderer;
+            }
+            const bool declaredShape = declaredType == "Cube";
+            if (!object.mesh.has_value() && (listedMesh || declaredShape)) {
+                object.mesh = MakeCubeSceneMesh();
+            }
+            if (!object.meshRenderer.has_value() && (listedMeshRenderer || declaredShape)) {
+                object.meshRenderer = MakeDefaultSceneMeshRenderer();
+            }
             if (item.contains("light") && item["light"].is_object()) {
                 const json& data = item["light"];
                 static const char* const kTypes[] = {"Directional", "Point", "Spot", "Area"};

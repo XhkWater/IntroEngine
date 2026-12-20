@@ -122,6 +122,7 @@ add_executable(IntroEngine WIN32
     src/editor_workspace.h
     src/scene.cpp
     src/scene.h
+    src/scene_mesh_edit.cpp
     src/scene_history.cpp
     src/scene_outliner.cpp
     src/scene_properties.cpp

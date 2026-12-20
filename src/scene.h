@@ -18,14 +18,18 @@ struct SceneTransform {
 };
 
 // Components an object can own. Every object owns exactly one Transform and
-// may optionally own one Light. The list is kept in canonical order:
-// Transform first, then Light when present.
+// may optionally own one Mesh, MeshRenderer and Light. The list is kept in
+// canonical order: Transform, Mesh, MeshRenderer, Light.
 enum class SceneComponentType : int {
     Transform = 0,
-    Light = 1,
+    Mesh = 1,
+    MeshRenderer = 2,
+    Light = 3,
 };
 
 const char* SceneComponentTypeName(SceneComponentType type);
+// Localized inspector title. The serialized *Name above stays in English.
+const char* SceneComponentDisplayName(SceneComponentType type);
 
 // Row-major 4x4 matrix. Translation lives in m[0..2][3], matching Blender's
 // column-vector convention: world = parentWorld * parentInverse * local.
@@ -88,6 +92,40 @@ enum class SceneShadowType : int {
     SoftShadows = 2,
 };
 
+// Unity-style mesh component data. The cube shape owns a shared box topology
+// in local space; the vertices are real editable geometry, used both by the
+// shaded mesh renderer and by the Blender-style Edit Mode.
+struct SceneMesh {
+    std::vector<Vec3> vertices;
+    // Indexed triangle list, three indices per triangle.
+    std::vector<uint32_t> triangles;
+};
+
+struct SceneMeshEdge {
+    uint32_t a = 0;
+    uint32_t b = 0;
+};
+
+// Mesh Renderer settings. Material properties live here as the basic surface
+// parameters of the mesh renderer; enabled controls viewport drawing, while
+// the shadow flags are stored Unity-style renderer options.
+struct SceneMeshRenderer {
+    bool enabled = true;
+    Vec3 materialColor{0.84f, 0.86f, 0.90f}; // sRGB, like Unity material Color
+    float metallic = 0.0f;                    // 0..1
+    float smoothness = 0.5f;                  // 0..1
+    bool castShadows = true;
+    bool receiveShadows = true;
+};
+
+// A unit cube centred on its local origin (side length 1, Z up), wound
+// counter-clockwise when viewed from outside.
+SceneMesh MakeCubeSceneMesh();
+SceneMeshRenderer MakeDefaultSceneMeshRenderer();
+std::vector<SceneMeshEdge> SceneMeshEdges(const SceneMesh& mesh);
+size_t SceneMeshValidTriangleCount(const SceneMesh& mesh);
+size_t SceneMeshBoundaryEdgeCount(const SceneMesh& mesh);
+
 struct SceneLight {
     SceneLightType type = SceneLightType::Point;
     Vec3 color{1.0f, 0.95686275f, 0.83921570f}; // sRGB, like Unity Color
@@ -133,8 +171,14 @@ struct SceneObject {
     // Ordered component list. Always contains exactly one Transform; Light is
     // present only when `light` holds the component's data.
     std::vector<SceneComponentType> components{SceneComponentType::Transform};
-    // Present on light objects only; Empty objects leave this disengaged.
+    // Present on shape objects (the built-in 正方体 starts with both).
+    std::optional<SceneMesh> mesh;
+    std::optional<SceneMeshRenderer> meshRenderer;
+    // Present on light objects only; objects without a Light leave this
+    // disengaged.
     std::optional<SceneLight> light;
+
+    bool IsMeshLike() const { return mesh.has_value() || meshRenderer.has_value(); }
 };
 
 struct SceneCollection {
@@ -196,6 +240,8 @@ public:
 
     // Creates an Empty object with default Transform in the given collection.
     int AddEmptyObject(int collectionId);
+    // Creates a 正方体 shape: Transform + Mesh (unit cube) + MeshRenderer.
+    int AddCubeObject(int collectionId);
     // Creates an object owning Transform + Light with Unity's defaults for
     // the requested light type in the given collection.
     int AddLightObject(int collectionId, SceneLightType type);
@@ -239,8 +285,10 @@ public:
     std::vector<int> TopLevelIds(const std::vector<int>& ids) const;
 
     // Component management. AddComponent / RemoveComponent validate the
-    // invariants: Transform can neither be added twice nor removed, and Light
-    // can be owned at most once. `error` receives a user-facing reason.
+    // invariants: Transform can neither be added twice nor removed, and Mesh,
+    // MeshRenderer and Light can each be owned at most once. Adding Mesh to
+    // an object without geometry assigns the default unit cube. `error`
+    // receives a user-facing reason.
     bool HasComponent(int objectId, SceneComponentType type) const;
     int ComponentCount(int objectId) const;
     bool AddComponent(int objectId, SceneComponentType type, std::string& error);

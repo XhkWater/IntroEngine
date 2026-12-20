@@ -184,6 +184,11 @@ void EditorWorkspace::RestoreSceneHistoryEntry(Panel& panel, int index) {
     if (actionMenu_.panelId == panel.id) {
         DismissActionMenu();
     }
+    if (state.editMode) {
+        // Mesh edits belong to Edit Mode; leaving the current history state
+        // returns to Object Mode so stale element selections never survive.
+        ExitSceneMeshEditMode(panel);
+    }
 
     const SceneHistoryEntry& entry = history.entries[static_cast<size_t>(index)];
     state.doc = entry.state.doc;

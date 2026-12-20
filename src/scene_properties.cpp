@@ -80,6 +80,18 @@ bool IsLightField(ScenePropertyField field) {
            static_cast<int>(field) <= static_cast<int>(ScenePropertyField::ShadowNearPlane);
 }
 
+bool IsMeshRendererField(ScenePropertyField field) {
+    return static_cast<int>(field) >= static_cast<int>(ScenePropertyField::MeshRendererEnabled) &&
+           static_cast<int>(field) <=
+               static_cast<int>(ScenePropertyField::MeshRendererReceiveShadows);
+}
+
+bool IsMeshRendererToggle(ScenePropertyField field) {
+    return field == ScenePropertyField::MeshRendererEnabled ||
+           field == ScenePropertyField::MeshRendererCastShadows ||
+           field == ScenePropertyField::MeshRendererReceiveShadows;
+}
+
 bool IsLightEnumField(ScenePropertyField field) {
     return field == ScenePropertyField::LightType || field == ScenePropertyField::LightMode ||
            field == ScenePropertyField::LightAreaShape ||
@@ -286,6 +298,15 @@ bool SameLightValues(const SceneLight& a, const SceneLight& b) {
            same(a.shadowNearPlane, b.shadowNearPlane);
 }
 
+bool SameMeshRendererValues(const SceneMeshRenderer& a, const SceneMeshRenderer& b) {
+    auto same = [](float x, float y) { return std::fabs(x - y) < 1.0e-6f; };
+    return a.enabled == b.enabled && same(a.materialColor.x, b.materialColor.x) &&
+           same(a.materialColor.y, b.materialColor.y) &&
+           same(a.materialColor.z, b.materialColor.z) && same(a.metallic, b.metallic) &&
+           same(a.smoothness, b.smoothness) && a.castShadows == b.castShadows &&
+           a.receiveShadows == b.receiveShadows;
+}
+
 // Timeline label shown by 编辑 -> 重做历史 for a confirmed property edit.
 const char* ScenePropertyHistoryLabel(ScenePropertyField field) {
     switch (field) {
@@ -337,6 +358,18 @@ const char* ScenePropertyHistoryLabel(ScenePropertyField field) {
         return "修改法线偏移";
     case ScenePropertyField::ShadowNearPlane:
         return "修改近裁剪面";
+    case ScenePropertyField::MeshRendererEnabled:
+        return "切换网格渲染器启用";
+    case ScenePropertyField::MeshRendererColor:
+        return "修改材质颜色";
+    case ScenePropertyField::MeshRendererMetallic:
+        return "修改金属度";
+    case ScenePropertyField::MeshRendererSmoothness:
+        return "修改光滑度";
+    case ScenePropertyField::MeshRendererCastShadows:
+        return "切换投射阴影";
+    case ScenePropertyField::MeshRendererReceiveShadows:
+        return "切换接收阴影";
     default:
         return "修改属性";
     }
@@ -400,6 +433,22 @@ struct SceneLightRow {
     const char* label = "";
 };
 
+struct SceneMeshRendererRow {
+    ScenePropertyField field = ScenePropertyField::None;
+    const char* label = "";
+};
+
+std::vector<SceneMeshRendererRow> BuildSceneMeshRendererRows() {
+    return {
+        {ScenePropertyField::MeshRendererEnabled, "启用"},
+        {ScenePropertyField::MeshRendererColor, "材质颜色"},
+        {ScenePropertyField::MeshRendererMetallic, "金属度"},
+        {ScenePropertyField::MeshRendererSmoothness, "光滑度"},
+        {ScenePropertyField::MeshRendererCastShadows, "投射阴影"},
+        {ScenePropertyField::MeshRendererReceiveShadows, "接收阴影"},
+    };
+}
+
 // Rows of the Light component follow Unity's Light Inspector: properties that
 // do not apply to the current type / shape / shadow setting are hidden.
 std::vector<SceneLightRow> BuildSceneLightRows(const SceneObject& object) {
@@ -461,9 +510,41 @@ std::string FormatLightFieldValue(const SceneLight& light, ScenePropertyField fi
     }
 }
 
+float SceneMeshRendererFieldValue(const SceneMeshRenderer& renderer, ScenePropertyField field) {
+    switch (field) {
+    case ScenePropertyField::MeshRendererEnabled:
+        return renderer.enabled ? 1.0f : 0.0f;
+    case ScenePropertyField::MeshRendererMetallic:
+        return renderer.metallic;
+    case ScenePropertyField::MeshRendererSmoothness:
+        return renderer.smoothness;
+    case ScenePropertyField::MeshRendererCastShadows:
+        return renderer.castShadows ? 1.0f : 0.0f;
+    case ScenePropertyField::MeshRendererReceiveShadows:
+        return renderer.receiveShadows ? 1.0f : 0.0f;
+    default:
+        return 0.0f;
+    }
+}
+
+std::string FormatMeshRendererFieldValue(const SceneMeshRenderer& renderer,
+                                         ScenePropertyField field) {
+    if (field == ScenePropertyField::MeshRendererColor) {
+        return FormatLightHexColor(renderer.materialColor);
+    }
+    if (IsMeshRendererToggle(field)) {
+        return SceneMeshRendererFieldValue(renderer, field) > 0.5f ? "开启" : "关闭";
+    }
+    return FormatSceneNumber(SceneMeshRendererFieldValue(renderer, field));
+}
+
 float SceneFieldValue(const SceneObject& object, ScenePropertyField field) {
     if (IsLightField(field)) {
         return object.light ? SceneLightFieldValue(*object.light, field) : 0.0f;
+    }
+    if (IsMeshRendererField(field)) {
+        return object.meshRenderer ? SceneMeshRendererFieldValue(*object.meshRenderer, field)
+                                   : 0.0f;
     }
     const Vec3* vector = &object.transform.position;
     int axis = 0;
@@ -493,7 +574,7 @@ float SceneFieldValue(const SceneObject& object, ScenePropertyField field) {
 }
 
 void SetSceneFieldValue(SceneObject& object, ScenePropertyField field, float value) {
-    if (IsLightField(field)) {
+    if (IsLightField(field) || IsMeshRendererField(field)) {
         return;
     }
     Vec3* vector = &object.transform.position;
@@ -534,7 +615,8 @@ float TextInsetForField(const EditorWorkspace& workspace, ScenePropertyField fie
     if (field == ScenePropertyField::Name) {
         return 7.0f;
     }
-    if (field == ScenePropertyField::LightColor) {
+    if (field == ScenePropertyField::LightColor ||
+        field == ScenePropertyField::MeshRendererColor) {
         return 28.0f;
     }
     return 20.0f;
@@ -586,13 +668,21 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
         y = layout.componentsHeader.bottom() + S(4.0f);
         if (state.componentsExpanded) {
             const float headerH = S(36.0f);
+            const float rowH = S(24.0f);
+            const float step = S(29.0f);
+            const float removeSize = S(22.0f);
+            const auto placeHeader = [&](Rect& header, Rect& removeButton) {
+                header = {innerLeft, y + S(6.0f), innerW, S(24.0f)};
+                removeButton = {header.right() - removeSize - S(2.0f),
+                                header.center().y - removeSize * 0.5f, removeSize, removeSize};
+            };
+
+            // ---- Transform (always owned, never removable) ----------------
             layout.transformHeader = {innerLeft, y + S(6.0f), innerW, S(24.0f)};
             float bottom = y + headerH;
             if (state.transformExpanded) {
                 float rowY = layout.transformHeader.bottom() + S(4.0f);
                 const float gap = S(4.0f);
-                const float rowH = S(24.0f);
-                const float step = S(29.0f);
                 const float fieldW = std::max(S(24.0f), (innerRight - fieldsX - gap * 2.0f) / 3.0f);
                 for (int row = 0; row < 3; ++row) {
                     for (int column = 0; column < 3; ++column) {
@@ -608,22 +698,54 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
             }
             layout.transformCard = {prop.x + padX, y, contentW, std::max(headerH, bottom - y)};
             y = bottom;
-            if (active->light.has_value()) {
-                // Light: a second component card right below Transform using
-                // the same header / collapsible-card geometry.
+
+            // ---- Mesh (read-only topology statistics) ---------------------
+            if (active->mesh.has_value()) {
                 y += S(8.0f);
-                layout.lightHeader = {innerLeft, y + S(6.0f), innerW, S(24.0f)};
-                // The remove button lives in the component header. Transform
-                // has none: it can never be removed.
-                const float removeSize = S(22.0f);
-                layout.lightRemoveButton = {
-                    layout.lightHeader.right() - removeSize - S(2.0f),
-                    layout.lightHeader.center().y - removeSize * 0.5f, removeSize, removeSize};
+                placeHeader(layout.meshHeader, layout.meshRemoveButton);
+                float meshBottom = y + headerH;
+                if (state.meshExpanded) {
+                    const float infoStep = S(27.0f);
+                    const float rowY = layout.meshHeader.bottom() + S(5.0f);
+                    const float infoHeight = infoStep * 3.0f + rowH + S(4.0f);
+                    layout.meshInfo = {innerLeft, rowY, innerW, infoHeight};
+                    meshBottom = rowY + infoHeight + S(6.0f);
+                } else {
+                    meshBottom = layout.meshHeader.bottom() + S(8.0f);
+                }
+                layout.meshCard = {prop.x + padX, y, contentW,
+                                   std::max(headerH, meshBottom - y)};
+                y = meshBottom;
+            }
+
+            // ---- Mesh Renderer (basic Unity-style rendering parameters) ---
+            if (active->meshRenderer.has_value()) {
+                y += S(8.0f);
+                placeHeader(layout.meshRendererHeader, layout.meshRendererRemoveButton);
+                float rendererBottom = y + headerH;
+                if (state.meshRendererExpanded) {
+                    float rowY = layout.meshRendererHeader.bottom() + S(4.0f);
+                    const float fieldW = std::max(S(24.0f), innerRight - fieldsX);
+                    for (const SceneMeshRendererRow& row : BuildSceneMeshRendererRows()) {
+                        layout.fields[static_cast<int>(row.field)] = {fieldsX, rowY, fieldW, rowH};
+                        rowY += step;
+                    }
+                    rendererBottom = rowY - step + rowH + S(8.0f);
+                } else {
+                    rendererBottom = layout.meshRendererHeader.bottom() + S(8.0f);
+                }
+                layout.meshRendererCard = {prop.x + padX, y, contentW,
+                                           std::max(headerH, rendererBottom - y)};
+                y = rendererBottom;
+            }
+
+            // ---- Light (Unity-style Light component) ----------------------
+            if (active->light.has_value()) {
+                y += S(8.0f);
+                placeHeader(layout.lightHeader, layout.lightRemoveButton);
                 float lightBottom = y + headerH;
                 if (state.lightExpanded) {
                     float rowY = layout.lightHeader.bottom() + S(4.0f);
-                    const float rowH = S(24.0f);
-                    const float step = S(29.0f);
                     const float fieldW = std::max(S(24.0f), innerRight - fieldsX);
                     for (const SceneLightRow& row : BuildSceneLightRows(*active)) {
                         layout.fields[static_cast<int>(row.field)] = {fieldsX, rowY, fieldW, rowH};
@@ -698,6 +820,24 @@ Rect EditorWorkspace::SceneLightHeaderRect(int panelId) {
     return panel->scene.propertyLayout.lightHeader;
 }
 
+Rect EditorWorkspace::SceneMeshHeaderRect(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    return panel->scene.propertyLayout.meshHeader;
+}
+
+Rect EditorWorkspace::SceneMeshRendererHeaderRect(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    return panel->scene.propertyLayout.meshRendererHeader;
+}
+
 Rect EditorWorkspace::SceneAddComponentRect(int panelId) {
     Panel* panel = FindPanel(panelId);
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
@@ -716,9 +856,28 @@ Rect EditorWorkspace::SceneLightRemoveRect(int panelId) {
     return panel->scene.propertyLayout.lightRemoveButton;
 }
 
+Rect EditorWorkspace::SceneMeshRemoveRect(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    return panel->scene.propertyLayout.meshRemoveButton;
+}
+
+Rect EditorWorkspace::SceneMeshRendererRemoveRect(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    return panel->scene.propertyLayout.meshRendererRemoveButton;
+}
+
 void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField field) {
     if (panel.type != PanelType::SceneEditor || !panel.scene.loaded ||
-        field == ScenePropertyField::None || IsSceneEnumField(field)) {
+        field == ScenePropertyField::None || IsSceneEnumField(field) ||
+        IsMeshRendererToggle(field)) {
         return;
     }
     SceneUiState& state = panel.scene;
@@ -749,11 +908,22 @@ void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField fi
         propertyEdit_.restoreLight = true;
         propertyEdit_.originalLight = *object->light;
     }
+    if (IsMeshRendererField(field)) {
+        if (!object->meshRenderer.has_value()) {
+            propertyEdit_ = PropertyEditState{};
+            return;
+        }
+        propertyEdit_.restoreMeshRenderer = true;
+        propertyEdit_.originalMeshRenderer = *object->meshRenderer;
+    }
     if (field == ScenePropertyField::Name) {
         propertyEdit_.text = object->name;
         propertyEdit_.originalText = object->name;
     } else if (field == ScenePropertyField::LightColor) {
         propertyEdit_.text = FormatLightHexColor(object->light->color);
+        propertyEdit_.originalText = propertyEdit_.text;
+    } else if (field == ScenePropertyField::MeshRendererColor) {
+        propertyEdit_.text = FormatLightHexColor(object->meshRenderer->materialColor);
         propertyEdit_.originalText = propertyEdit_.text;
     } else {
         const float value = SceneFieldValue(*object, field);
@@ -786,6 +956,16 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
         (void)RemoveLightFromActiveObject(panel);
         return;
     }
+    if (state.componentsExpanded && state.propertyLayout.meshRemoveButton.w > 1.0f &&
+        state.propertyLayout.meshRemoveButton.contains(input.mouseX, input.mouseY)) {
+        (void)RemoveSceneComponentFromActiveObject(panel, SceneComponentType::Mesh);
+        return;
+    }
+    if (state.componentsExpanded && state.propertyLayout.meshRendererRemoveButton.w > 1.0f &&
+        state.propertyLayout.meshRendererRemoveButton.contains(input.mouseX, input.mouseY)) {
+        (void)RemoveSceneComponentFromActiveObject(panel, SceneComponentType::MeshRenderer);
+        return;
+    }
     if (state.componentsExpanded && state.propertyLayout.addComponentButton.w > 1.0f &&
         state.propertyLayout.addComponentButton.contains(input.mouseX, input.mouseY)) {
         OpenComponentPicker(panel);
@@ -801,6 +981,22 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
     if (state.componentsExpanded &&
         state.propertyLayout.transformHeader.contains(input.mouseX, input.mouseY)) {
         state.transformExpanded = !state.transformExpanded;
+        state.lastClickId = -1;
+        state.lastClickTime = -10000.0;
+        ClampScenePropertiesScroll(panel);
+        return;
+    }
+    if (state.componentsExpanded && state.propertyLayout.meshHeader.w > 1.0f &&
+        state.propertyLayout.meshHeader.contains(input.mouseX, input.mouseY)) {
+        state.meshExpanded = !state.meshExpanded;
+        state.lastClickId = -1;
+        state.lastClickTime = -10000.0;
+        ClampScenePropertiesScroll(panel);
+        return;
+    }
+    if (state.componentsExpanded && state.propertyLayout.meshRendererHeader.w > 1.0f &&
+        state.propertyLayout.meshRendererHeader.contains(input.mouseX, input.mouseY)) {
+        state.meshRendererExpanded = !state.meshRendererExpanded;
         state.lastClickId = -1;
         state.lastClickTime = -10000.0;
         ClampScenePropertiesScroll(panel);
@@ -824,6 +1020,8 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
                 // below the field. The value only changes when an option is
                 // picked.
                 OpenPropertyDropdown(panel, field);
+            } else if (IsMeshRendererToggle(field)) {
+                (void)ToggleSceneMeshRendererFlag(panel, field);
             } else {
                 StartScenePropertyEdit(panel, field);
             }
@@ -901,14 +1099,17 @@ void EditorWorkspace::OpenComponentPicker(Panel& panel) {
     propertyPopup_.objectId = state.activeObject;
     propertyPopup_.field = ScenePropertyField::None;
     propertyPopup_.anchor = anchor;
-    propertyPopup_.itemCount = 2;
-    propertyPopup_.labels[0] = SceneComponentTypeName(SceneComponentType::Transform);
-    propertyPopup_.hints[0] = "已有（唯一）";
-    propertyPopup_.enabled[0] = false; // every object always owns its Transform
-    propertyPopup_.labels[1] = SceneComponentTypeName(SceneComponentType::Light);
-    const bool hasLight = state.doc.HasComponent(state.activeObject, SceneComponentType::Light);
-    propertyPopup_.hints[1] = hasLight ? "已有" : "";
-    propertyPopup_.enabled[1] = !hasLight;
+    const SceneComponentType types[] = {SceneComponentType::Transform, SceneComponentType::Light,
+                                        SceneComponentType::Mesh,
+                                        SceneComponentType::MeshRenderer};
+    propertyPopup_.itemCount = 4;
+    for (int i = 0; i < 4; ++i) {
+        const bool owned = state.doc.HasComponent(state.activeObject, types[i]);
+        propertyPopup_.labels[i] = SceneComponentDisplayName(types[i]);
+        propertyPopup_.enabled[i] = types[i] != SceneComponentType::Transform && !owned;
+        propertyPopup_.hints[i] =
+            types[i] == SceneComponentType::Transform ? "已有（唯一）" : (owned ? "已有" : "");
+    }
     propertyPopup_.selectedIndex = -1;
     LayoutPropertyPopup();
 }
@@ -982,29 +1183,88 @@ bool EditorWorkspace::AddComponentToActiveObject(Panel& panel, SceneComponentTyp
     state.componentsExpanded = true;
     if (type == SceneComponentType::Light) {
         state.lightExpanded = true;
+    } else if (type == SceneComponentType::Mesh) {
+        state.meshExpanded = true;
+    } else if (type == SceneComponentType::MeshRenderer) {
+        state.meshRendererExpanded = true;
     }
     MarkSceneDirty(panel);
     LayoutSceneProperties(panel);
     ClampScenePropertiesScroll(panel);
-    CommitSceneHistory(panel, type == SceneComponentType::Light ? "添加光源组件" : "添加组件");
+    const char* label = "添加组件";
+    if (type == SceneComponentType::Light) {
+        label = "添加光源组件";
+    } else if (type == SceneComponentType::Mesh) {
+        label = "添加 Mesh 组件";
+    } else if (type == SceneComponentType::MeshRenderer) {
+        label = "添加 Mesh Renderer 组件";
+    }
+    CommitSceneHistory(panel, label);
     return true;
 }
 
-bool EditorWorkspace::RemoveLightFromActiveObject(Panel& panel) {
+bool EditorWorkspace::RemoveSceneComponentFromActiveObject(Panel& panel,
+                                                          SceneComponentType type) {
     if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
         !panel.scene.loaded) {
         return false;
     }
     SceneUiState& state = panel.scene;
     std::string error;
-    if (!state.doc.RemoveComponent(state.activeObject, SceneComponentType::Light, error)) {
+    if (!state.doc.RemoveComponent(state.activeObject, type, error)) {
         return false;
+    }
+    if (type == SceneComponentType::Mesh) {
+        ExitSceneMeshEditMode(panel);
     }
     state.componentsExpanded = true;
     MarkSceneDirty(panel);
     LayoutSceneProperties(panel);
     ClampScenePropertiesScroll(panel);
-    CommitSceneHistory(panel, "移除光源组件");
+    CommitSceneHistory(panel, type == SceneComponentType::Light
+                                  ? "移除光源组件"
+                                  : (type == SceneComponentType::Mesh
+                                         ? "移除 Mesh 组件"
+                                         : "移除 Mesh Renderer 组件"));
+    return true;
+}
+
+bool EditorWorkspace::RemoveLightFromActiveObject(Panel& panel) {
+    return RemoveSceneComponentFromActiveObject(panel, SceneComponentType::Light);
+}
+
+bool EditorWorkspace::ToggleSceneMeshRendererFlag(Panel& panel, ScenePropertyField field) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded || !IsMeshRendererToggle(field)) {
+        return false;
+    }
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || !object->meshRenderer.has_value()) {
+        return false;
+    }
+    SceneMeshRenderer& renderer = *object->meshRenderer;
+    bool* flag = nullptr;
+    switch (field) {
+    case ScenePropertyField::MeshRendererEnabled:
+        flag = &renderer.enabled;
+        break;
+    case ScenePropertyField::MeshRendererCastShadows:
+        flag = &renderer.castShadows;
+        break;
+    case ScenePropertyField::MeshRendererReceiveShadows:
+        flag = &renderer.receiveShadows;
+        break;
+    default:
+        return false;
+    }
+    *flag = !*flag;
+    MarkSceneDirty(panel);
+    LayoutSceneProperties(panel);
+    ClampScenePropertiesScroll(panel);
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    CommitSceneHistory(panel, ScenePropertyHistoryLabel(field));
     return true;
 }
 
@@ -1036,12 +1296,17 @@ void EditorWorkspace::LayoutPropertyPopup() {
         propertyPopup_.selectedIndex = SceneEnumCurrentIndex(*object, propertyPopup_.field);
     } else {
         anchor = state.propertyLayout.addComponentButton;
-        const bool hasLight =
-            state.doc.HasComponent(propertyPopup_.objectId, SceneComponentType::Light);
-        propertyPopup_.enabled[0] = false;
-        propertyPopup_.hints[0] = "已有（唯一）";
-        propertyPopup_.enabled[1] = !hasLight;
-        propertyPopup_.hints[1] = hasLight ? "已有" : "";
+        const SceneComponentType types[] = {SceneComponentType::Transform,
+                                            SceneComponentType::Light,
+                                            SceneComponentType::Mesh,
+                                            SceneComponentType::MeshRenderer};
+        for (int i = 0; i < 4; ++i) {
+            const bool owned = state.doc.HasComponent(propertyPopup_.objectId, types[i]);
+            propertyPopup_.enabled[i] =
+                types[i] != SceneComponentType::Transform && !owned;
+            propertyPopup_.hints[i] =
+                types[i] == SceneComponentType::Transform ? "已有（唯一）" : (owned ? "已有" : "");
+        }
     }
     if (anchor.w <= 1.0f || anchor.h <= 1.0f) {
         ClosePropertyPopup();
@@ -1145,8 +1410,14 @@ void EditorWorkspace::UpdatePropertyPopupInput(const UiInput& input) {
         if (kind == PropertyPopupKind::Dropdown) {
             (void)SetScenePropertyEnum(*panel, field, item);
         } else if (kind == PropertyPopupKind::ComponentPicker) {
-            const SceneComponentType type =
-                item == 1 ? SceneComponentType::Light : SceneComponentType::Transform;
+            SceneComponentType type = SceneComponentType::Transform;
+            if (item == 1) {
+                type = SceneComponentType::Light;
+            } else if (item == 2) {
+                type = SceneComponentType::Mesh;
+            } else if (item == 3) {
+                type = SceneComponentType::MeshRenderer;
+            }
             (void)AddComponentToActiveObject(*panel, type);
         }
     }
@@ -1211,6 +1482,57 @@ bool EditorWorkspace::ApplyScenePropertyText(Panel& panel, const std::string& te
             state.rowsDirty = true;
             RebuildOutlinerRows(panel);
             EnsureOutlinerRowVisible(panel, propertyEdit_.objectId);
+        }
+        return true;
+    }
+    if (IsMeshRendererField(propertyEdit_.field)) {
+        if (!object->meshRenderer.has_value()) {
+            return false;
+        }
+        SceneMeshRenderer& renderer = *object->meshRenderer;
+        if (IsMeshRendererToggle(propertyEdit_.field)) {
+            return false;
+        }
+        if (propertyEdit_.field == ScenePropertyField::MeshRendererColor) {
+            Vec3 color;
+            if (!ParseLightHexColor(text, color)) {
+                if (reportError) {
+                    propertyEdit_.error = "请输入 #RRGGBB 颜色";
+                }
+                return false;
+            }
+            propertyEdit_.error.clear();
+            renderer.materialColor = color;
+        } else {
+            float value = 0.0f;
+            if (!ParseSceneNumber(text, value)) {
+                if (reportError) {
+                    propertyEdit_.error = "请输入有效数字";
+                }
+                return false;
+            }
+            if (value < 0.0f || value > 1.0f) {
+                if (reportError) {
+                    propertyEdit_.error = propertyEdit_.field == ScenePropertyField::MeshRendererMetallic
+                                              ? "金属度需在 0 到 1 之间"
+                                              : "光滑度需在 0 到 1 之间";
+                }
+                return false;
+            }
+            propertyEdit_.error.clear();
+            if (propertyEdit_.field == ScenePropertyField::MeshRendererMetallic) {
+                renderer.metallic = value;
+            } else {
+                renderer.smoothness = value;
+            }
+        }
+        const bool changed = propertyEdit_.restoreMeshRenderer &&
+                             !SameMeshRendererValues(renderer,
+                                                     propertyEdit_.originalMeshRenderer);
+        const bool shouldDirty = propertyEdit_.dirtyBefore || changed;
+        if (state.dirty != shouldDirty) {
+            state.dirty = shouldDirty;
+            RefreshSceneTitle(panel);
         }
         return true;
     }
@@ -1285,7 +1607,8 @@ void EditorWorkspace::CancelScenePropertyEdit() {
     if (Panel* panel = FindPanel(propertyEdit_.panelId)) {
         if (panel->type == PanelType::SceneEditor && panel->scene.loaded &&
             (propertyEdit_.field == ScenePropertyField::Name ||
-             IsTransformField(propertyEdit_.field) || IsLightField(propertyEdit_.field))) {
+             IsTransformField(propertyEdit_.field) || IsLightField(propertyEdit_.field) ||
+             IsMeshRendererField(propertyEdit_.field))) {
             if (SceneObject* object = panel->scene.doc.FindObject(propertyEdit_.objectId)) {
                 if (propertyEdit_.field == ScenePropertyField::Name) {
                     // The name field renames live while typing; Esc must put
@@ -1302,6 +1625,11 @@ void EditorWorkspace::CancelScenePropertyEdit() {
                 } else if (IsLightField(propertyEdit_.field)) {
                     if (propertyEdit_.restoreLight && object->light.has_value()) {
                         *object->light = propertyEdit_.originalLight;
+                    }
+                } else if (IsMeshRendererField(propertyEdit_.field)) {
+                    if (propertyEdit_.restoreMeshRenderer &&
+                        object->meshRenderer.has_value()) {
+                        *object->meshRenderer = propertyEdit_.originalMeshRenderer;
                     }
                 } else if (SceneFieldValue(*object, propertyEdit_.field) !=
                            propertyEdit_.originalValue) {
@@ -1353,6 +1681,11 @@ void EditorWorkspace::ConfirmScenePropertyEdit(bool blur) {
             if (IsLightField(field)) {
                 changed = propertyEdit_.restoreLight && object->light.has_value() &&
                           !SameLightValues(*object->light, propertyEdit_.originalLight);
+            } else if (IsMeshRendererField(field)) {
+                changed = propertyEdit_.restoreMeshRenderer &&
+                          object->meshRenderer.has_value() &&
+                          !SameMeshRendererValues(*object->meshRenderer,
+                                                  propertyEdit_.originalMeshRenderer);
             } else {
                 changed = SceneFieldValue(*object, field) != propertyEdit_.originalValue;
             }
@@ -1608,6 +1941,16 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                                     SceneLightSwatchColor(*active->light));
             drawList.AddRoundedRectOutline(swatch, S(3.0f), std::max(1.0f, S(1.0f)),
                                            WithAlpha(theme_.textDim, 190));
+        } else if (fieldId == ScenePropertyField::MeshRendererColor &&
+                   active->meshRenderer.has_value()) {
+            const float swatchSize = std::min(S(14.0f), field.h - S(8.0f));
+            const Rect swatch{field.x + S(7.0f), field.y + (field.h - swatchSize) * 0.5f,
+                              swatchSize, swatchSize};
+            SceneLight swatchSource;
+            swatchSource.color = active->meshRenderer->materialColor;
+            drawList.AddRoundedRect(swatch, S(3.0f), SceneLightSwatchColor(swatchSource));
+            drawList.AddRoundedRectOutline(swatch, S(3.0f), std::max(1.0f, S(1.0f)),
+                                           WithAlpha(theme_.textDim, 190));
         }
         if (editing) {
             RefreshScenePropertyEditScroll();
@@ -1687,6 +2030,34 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
             drawList.AddPolyline(arrow, 3, std::max(1.0f, S(1.4f)),
                                  (hovered || popupOpenHere) ? theme_.text : theme_.textDim);
         }
+    };
+    auto drawToggleField = [&](const Rect& field, bool enabledValue) {
+        if (field.w <= 1.0f || field.h <= 1.0f) {
+            return;
+        }
+        const bool hovered = !overlayOpen && field.contains(mouseX_, mouseY_);
+        drawList.AddRoundedRect(field, S(5.0f),
+                                hovered ? Mix(theme_.fieldBg, theme_.accent, 0.10f)
+                                        : theme_.fieldBg);
+        drawList.AddRoundedRectOutline(field, S(5.0f), std::max(1.0f, S(1.0f)),
+                                       hovered ? theme_.fieldBorderFocus : theme_.fieldBorder);
+        const float boxSize = std::min(S(15.0f), field.h - S(8.0f));
+        const Rect box{field.x + S(8.0f), field.y + (field.h - boxSize) * 0.5f, boxSize,
+                       boxSize};
+        if (enabledValue) {
+            drawList.AddRoundedRect(box, S(3.5f), theme_.accent);
+            icons::Check(drawList, box.inset(S(1.0f)),
+                         theme_.dark ? Color{0x10, 0x18, 0x22, 255}
+                                     : Color{255, 255, 255, 255});
+        } else {
+            drawList.AddRoundedRect(box, S(3.5f), theme_.fieldBg);
+            drawList.AddRoundedRectOutline(box, S(3.5f), std::max(1.0f, S(1.25f)),
+                                           hovered ? theme_.fieldBorderFocus : theme_.fieldBorder);
+        }
+        drawList.AddText(fonts_, box.right() + S(9.0f),
+                         BaselineInRect(field, kFaceRegular, inputPx),
+                         enabledValue ? "开启" : "关闭", kFaceRegular, inputPx,
+                         enabledValue ? theme_.text : theme_.textDim);
     };
 
     // Object name: an object property, not a component.
@@ -1776,6 +2147,169 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                     drawList.AddText(fonts_, axisRect.x,
                                      BaselineInRect(axisRect, kFaceBold, axisPx), axisLabel,
                                      kFaceBold, axisPx, AxisColorForTheme(theme_, column));
+                }
+            }
+        }
+        if (active->mesh.has_value() && layout.meshCard.w > 1.0f) {
+            // Mesh component card: shows the stored geometry summary used by
+            // Edit Mode (counts are derived from the real vertex / index data).
+            const Rect meshCard = layout.meshCard;
+            drawList.AddRoundedRect(meshCard, S(7.0f), WithAlpha(theme_.navBg, 150));
+            drawList.AddRoundedRectOutline(meshCard, S(7.0f), std::max(1.0f, S(1.0f)),
+                                           theme_.divider);
+            const Rect header = layout.meshHeader;
+            if (header.w > 0.0f && header.h > 0.0f) {
+                const bool headerHover = !overlayOpen && header.contains(mouseX_, mouseY_);
+                const Rect chevron{header.x + S(2.0f), header.center().y - chevronSize * 0.5f,
+                                   chevronSize, chevronSize};
+                icons::Chevron(drawList, chevron, state.meshExpanded,
+                               headerHover ? theme_.text : theme_.textDim);
+                drawList.AddText(fonts_, header.x + S(22.0f),
+                                 BaselineInRect(header, kFaceBold, titlePx), "Mesh", kFaceBold,
+                                 titlePx, theme_.text);
+                const float titleWidth = fonts_.Measure("Mesh", kFaceBold, titlePx);
+                const float subX = header.x + S(22.0f) + titleWidth + S(8.0f);
+                const Rect removeButton = layout.meshRemoveButton;
+                const float subRight = removeButton.w > 1.0f ? removeButton.x - S(4.0f)
+                                                             : header.right();
+                const Rect subRect{subX, header.y, std::max(0.0f, subRight - subX), header.h};
+                if (subRect.w > 0.0f) {
+                    drawList.AddTextEllipsized(fonts_, subRect.x,
+                                               BaselineInRect(subRect, kFaceRegular, bodyPx),
+                                               "网格", kFaceRegular, bodyPx, theme_.textFaint,
+                                               subRect.w);
+                }
+                if (removeButton.w > 1.0f && removeButton.h > 1.0f) {
+                    const bool removeHover =
+                        !overlayOpen && removeButton.contains(mouseX_, mouseY_);
+                    if (removeHover) {
+                        drawList.AddRoundedRect(removeButton, S(5.0f),
+                                                WithAlpha(theme_.danger, 34));
+                    }
+                    icons::Close(drawList, removeButton.inset(S(5.0f)),
+                                 removeHover ? theme_.danger : theme_.textDim);
+                }
+            }
+            if (state.meshExpanded && layout.meshInfo.w > 1.0f) {
+                const SceneMesh& mesh = *active->mesh;
+                Vec3 minimum{};
+                Vec3 maximum{};
+                if (!mesh.vertices.empty()) {
+                    minimum = mesh.vertices.front();
+                    maximum = minimum;
+                    for (const Vec3& vertex : mesh.vertices) {
+                        minimum.x = std::min(minimum.x, vertex.x);
+                        minimum.y = std::min(minimum.y, vertex.y);
+                        minimum.z = std::min(minimum.z, vertex.z);
+                        maximum.x = std::max(maximum.x, vertex.x);
+                        maximum.y = std::max(maximum.y, vertex.y);
+                        maximum.z = std::max(maximum.z, vertex.z);
+                    }
+                }
+                struct MeshInfoRow {
+                    const char* label;
+                    std::string value;
+                };
+                const std::vector<MeshInfoRow> rows = {
+                    {"顶点", std::to_string(mesh.vertices.size())},
+                    {"三角面", std::to_string(SceneMeshValidTriangleCount(mesh))},
+                    {"边", std::to_string(SceneMeshEdges(mesh).size())},
+                    {"边界大小", FormatSceneNumber(maximum.x - minimum.x) + " × " +
+                                     FormatSceneNumber(maximum.y - minimum.y) + " × " +
+                                     FormatSceneNumber(maximum.z - minimum.z)},
+                };
+                const float infoStep = S(27.0f);
+                const Rect info = layout.meshInfo;
+                for (size_t row = 0; row < rows.size(); ++row) {
+                    const float rowY = info.y + static_cast<float>(row) * infoStep;
+                    if (rowY + S(24.0f) > info.bottom() + S(1.0f)) {
+                        break;
+                    }
+                    const Rect rowRect{info.x + S(4.0f), rowY, std::max(0.0f, info.w - S(8.0f)),
+                                       S(24.0f)};
+                    if (row > 0) {
+                        drawList.AddRect({rowRect.x, rowRect.y - S(1.5f), rowRect.w,
+                                          std::max(1.0f, S(1.0f))},
+                                         WithAlpha(theme_.divider, 120));
+                    }
+                    drawList.AddText(fonts_, rowRect.x + S(4.0f),
+                                     BaselineInRect(rowRect, kFaceRegular, bodyPx),
+                                     rows[row].label, kFaceRegular, bodyPx, theme_.textDim);
+                    const float valueWidth =
+                        fonts_.Measure(rows[row].value, kFaceRegular, inputPx);
+                    drawList.AddText(fonts_, std::max(rowRect.x + S(4.0f),
+                                                     rowRect.right() - S(5.0f) - valueWidth),
+                                     BaselineInRect(rowRect, kFaceRegular, inputPx),
+                                     rows[row].value, kFaceRegular, inputPx, theme_.text);
+                }
+            }
+        }
+        if (active->meshRenderer.has_value() && layout.meshRendererCard.w > 1.0f) {
+            // Mesh Renderer card: the basic material / visibility / shadow
+            // switches. Toggles apply immediately; numeric fields and colour
+            // use the same live-edit / Enter / Esc flow as the Light card.
+            const Rect rendererCard = layout.meshRendererCard;
+            drawList.AddRoundedRect(rendererCard, S(7.0f), WithAlpha(theme_.navBg, 150));
+            drawList.AddRoundedRectOutline(rendererCard, S(7.0f), std::max(1.0f, S(1.0f)),
+                                           theme_.divider);
+            const SceneMeshRenderer& renderer = *active->meshRenderer;
+            const Rect header = layout.meshRendererHeader;
+            if (header.w > 0.0f && header.h > 0.0f) {
+                const bool headerHover = !overlayOpen && header.contains(mouseX_, mouseY_);
+                const Rect chevron{header.x + S(2.0f), header.center().y - chevronSize * 0.5f,
+                                   chevronSize, chevronSize};
+                icons::Chevron(drawList, chevron, state.meshRendererExpanded,
+                               headerHover ? theme_.text : theme_.textDim);
+                const Color titleColor = renderer.enabled ? theme_.text : theme_.textDim;
+                drawList.AddText(fonts_, header.x + S(22.0f),
+                                 BaselineInRect(header, kFaceBold, titlePx), "Mesh Renderer",
+                                 kFaceBold, titlePx, titleColor);
+                const float titleWidth = fonts_.Measure("Mesh Renderer", kFaceBold, titlePx);
+                const float subX = header.x + S(22.0f) + titleWidth + S(8.0f);
+                const Rect removeButton = layout.meshRendererRemoveButton;
+                const float subRight = removeButton.w > 1.0f ? removeButton.x - S(4.0f)
+                                                             : header.right();
+                const Rect subRect{subX, header.y, std::max(0.0f, subRight - subX), header.h};
+                if (subRect.w > 0.0f) {
+                    drawList.AddTextEllipsized(fonts_, subRect.x,
+                                               BaselineInRect(subRect, kFaceRegular, bodyPx),
+                                               renderer.enabled ? "网格渲染器" : "已禁用",
+                                               kFaceRegular, bodyPx, theme_.textFaint, subRect.w);
+                }
+                if (removeButton.w > 1.0f && removeButton.h > 1.0f) {
+                    const bool removeHover =
+                        !overlayOpen && removeButton.contains(mouseX_, mouseY_);
+                    if (removeHover) {
+                        drawList.AddRoundedRect(removeButton, S(5.0f),
+                                                WithAlpha(theme_.danger, 34));
+                    }
+                    icons::Close(drawList, removeButton.inset(S(5.0f)),
+                                 removeHover ? theme_.danger : theme_.textDim);
+                }
+                if (state.meshRendererExpanded) {
+                    for (const SceneMeshRendererRow& row : BuildSceneMeshRendererRows()) {
+                        const Rect field = layout.fields[static_cast<int>(row.field)];
+                        if (field.w <= 1.0f || field.h <= 1.0f) {
+                            continue;
+                        }
+                        const Rect labelRect{
+                            prop.x + padX + S(8.0f), field.y,
+                            std::max(0.0f, field.x - (prop.x + padX + S(8.0f)) - S(4.0f)),
+                            field.h};
+                        if (labelRect.w > 0.0f) {
+                            drawList.AddTextEllipsized(
+                                fonts_, labelRect.x,
+                                BaselineInRect(labelRect, kFaceRegular, bodyPx), row.label,
+                                kFaceRegular, bodyPx, theme_.textDim, labelRect.w);
+                        }
+                        if (IsMeshRendererToggle(row.field)) {
+                            drawToggleField(
+                                field, SceneMeshRendererFieldValue(renderer, row.field) > 0.5f);
+                        } else {
+                            drawEditableField(field, row.field,
+                                              FormatMeshRendererFieldValue(renderer, row.field));
+                        }
+                    }
                 }
             }
         }

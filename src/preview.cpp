@@ -491,6 +491,39 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     auto setupPreviewScene = [&](EditorWorkspace& workspace) {
         previewScenePanel = workspace.OpenSceneEditor(previewScenePath);
     };
+    // Shape showcase: two cubes built from the real Mesh / Mesh Renderer
+    // components, used by the object-mode and Edit Mode preview frames.
+    const std::filesystem::path previewShapePath = workspaceProject / L"shapes.iscene";
+    int previewShapeCube = -1;
+    {
+        SceneDocument shapes;
+        std::string renameError;
+        previewShapeCube = shapes.AddCubeObject(shapes.RootCollection());
+        const int metalCube = shapes.AddCubeObject(shapes.RootCollection());
+        (void)shapes.RenameObject(metalCube, "金属方块", renameError);
+        if (SceneObject* first = shapes.FindObject(previewShapeCube)) {
+            first->transform.position = {-1.25f, 0.15f, 1.0f};
+            first->transform.rotation = {0.0f, 0.0f, -18.0f};
+            first->transform.scale = {2.0f, 2.0f, 2.0f};
+            first->meshRenderer->materialColor = {0.60f, 0.72f, 0.90f};
+            first->meshRenderer->metallic = 0.10f;
+            first->meshRenderer->smoothness = 0.42f;
+        }
+        if (SceneObject* second = shapes.FindObject(metalCube)) {
+            second->transform.position = {2.05f, -0.55f, 0.70f};
+            second->transform.rotation = {0.0f, 0.0f, 28.0f};
+            second->transform.scale = {1.4f, 1.4f, 1.4f};
+            second->meshRenderer->materialColor = {0.93f, 0.48f, 0.22f};
+            second->meshRenderer->metallic = 0.85f;
+            second->meshRenderer->smoothness = 0.80f;
+        }
+        (void)shapes.SaveToFile(previewShapePath);
+    }
+    int previewShapePanel = -1;
+    auto setupPreviewShapeScene = [&](EditorWorkspace& workspace) {
+        previewShapePanel = workspace.OpenSceneEditor(previewShapePath);
+        previewScenePanel = previewShapePanel;
+    };
     auto expandPreviewOutliner = [&](EditorPage& page, double baseTime,
                                      const std::vector<std::string>& names) {
         EditorWorkspace& workspace = page.Workspace();
@@ -1129,6 +1162,163 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         (void)page.Update(typed);
     };
     editorScenes.push_back(transformNumericPreview);
+
+    EditorSceneSpec shapeObjectPreview;
+    shapeObjectPreview.filename = "scene-editor-cube-dark.png";
+    shapeObjectPreview.dark = true;
+    shapeObjectPreview.mouseX = 900.0f;
+    shapeObjectPreview.mouseY = 300.0f;
+    shapeObjectPreview.panels = {PanelType::SceneEditor};
+    shapeObjectPreview.setup = setupPreviewShapeScene;
+    shapeObjectPreview.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        collapsePreviewTransformCard(page, 3.4);
+        const Rect meshHeader = workspace.SceneMeshHeaderRect(previewShapePanel);
+        if (meshHeader.w > 1.0f) {
+            ClickEditorPage(page, meshHeader.center().x, meshHeader.center().y, 3.55);
+        }
+        const Rect enabledField = workspace.ScenePropertyFieldRect(
+            previewShapePanel, ScenePropertyField::MeshRendererColor);
+        UiInput hover;
+        hover.time = 3.95;
+        hover.mouseX = enabledField.w > 1.0f ? enabledField.center().x : 1100.0f;
+        hover.mouseY = enabledField.w > 1.0f ? enabledField.center().y : 380.0f;
+        (void)page.Update(hover);
+    };
+    editorScenes.push_back(shapeObjectPreview);
+
+    EditorSceneSpec shapeMeshPropertiesPreview = shapeObjectPreview;
+    shapeMeshPropertiesPreview.filename = "scene-editor-mesh-renderer-dark.png";
+    shapeMeshPropertiesPreview.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        collapsePreviewTransformCard(page, 3.4);
+        scrollPreviewProperties(page, 2, 3.6);
+        const Rect metallicField = workspace.ScenePropertyFieldRect(
+            previewShapePanel, ScenePropertyField::MeshRendererSmoothness);
+        UiInput hover;
+        hover.time = 3.95;
+        hover.mouseX = metallicField.w > 1.0f ? metallicField.center().x : 1100.0f;
+        hover.mouseY = metallicField.w > 1.0f ? metallicField.center().y : 380.0f;
+        (void)page.Update(hover);
+    };
+    editorScenes.push_back(shapeMeshPropertiesPreview);
+
+    EditorSceneSpec shapeEditVerticesPreview = shapeObjectPreview;
+    shapeEditVerticesPreview.filename = "scene-editor-edit-mode-vertices-dark.png";
+    shapeEditVerticesPreview.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        const Rect panelRect = workspace.PanelRect(previewShapePanel);
+        const float moveX = panelRect.x + panelRect.w * 0.28f;
+        const float moveY = panelRect.y + 300.0f;
+        UiInput move;
+        move.time = 3.35;
+        move.mouseX = moveX;
+        move.mouseY = moveY;
+        (void)page.Update(move);
+        UiInput tab;
+        tab.time = 3.45;
+        tab.mouseX = moveX;
+        tab.mouseY = moveY;
+        tab.keys = {GLFW_KEY_TAB};
+        (void)page.Update(tab);
+        Vec2 v5{};
+        Vec2 v6{};
+        if (!workspace.SceneMeshVertexScreenPosition(previewShapePanel, previewShapeCube, 5, v5) ||
+            !workspace.SceneMeshVertexScreenPosition(previewShapePanel, previewShapeCube, 6, v6)) {
+            return;
+        }
+        auto clickVertex = [&](const Vec2& point, double time, bool shift) {
+            UiInput down;
+            down.time = time;
+            down.mouseX = point.x;
+            down.mouseY = point.y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            down.shift = shift;
+            (void)page.Update(down);
+            UiInput up = down;
+            up.time = time + 0.05;
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)page.Update(up);
+        };
+        clickVertex(v5, 3.55, false);
+        clickVertex(v6, 3.65, true);
+        UiInput hover;
+        hover.time = 3.8;
+        hover.mouseX = v6.x + 1.0f;
+        hover.mouseY = v6.y + 1.0f;
+        (void)page.Update(hover);
+    };
+    editorScenes.push_back(shapeEditVerticesPreview);
+
+    EditorSceneSpec shapeEditGrabPreview = shapeObjectPreview;
+    shapeEditGrabPreview.filename = "scene-editor-edit-mode-grab-dark.png";
+    shapeEditGrabPreview.mouseX = 620.0f;
+    shapeEditGrabPreview.mouseY = 360.0f;
+    shapeEditGrabPreview.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        const Rect panelRect = workspace.PanelRect(previewShapePanel);
+        const float moveX = panelRect.x + panelRect.w * 0.28f;
+        const float moveY = panelRect.y + 300.0f;
+        UiInput move;
+        move.time = 3.35;
+        move.mouseX = moveX;
+        move.mouseY = moveY;
+        (void)page.Update(move);
+        UiInput keys;
+        keys.time = 3.45;
+        keys.mouseX = moveX;
+        keys.mouseY = moveY;
+        keys.keys = {GLFW_KEY_TAB};
+        (void)page.Update(keys);
+        keys.time = 3.55;
+        keys.keys = {GLFW_KEY_3};
+        (void)page.Update(keys);
+        Vec2 face{};
+        if (!workspace.SceneMeshElementScreenPosition(previewShapePanel,
+                                                      SceneMeshSelectMode::Face, 2, face)) {
+            return;
+        }
+        move.time = 3.65;
+        move.mouseX = face.x;
+        move.mouseY = face.y;
+        (void)page.Update(move);
+        UiInput down = move;
+        down.time = 3.75;
+        down.mouseDown = true;
+        down.mousePressed = true;
+        (void)page.Update(down);
+        UiInput up = down;
+        up.time = 3.8;
+        up.mouseDown = false;
+        up.mousePressed = false;
+        up.mouseReleased = true;
+        (void)page.Update(up);
+        keys.time = 3.9;
+        keys.mouseX = face.x;
+        keys.mouseY = face.y;
+        keys.keys = {GLFW_KEY_G};
+        (void)page.Update(keys);
+        keys.time = 3.95;
+        keys.keys = {GLFW_KEY_X};
+        (void)page.Update(keys);
+        UiInput typed = keys;
+        typed.time = 4.05;
+        typed.keys.clear();
+        typed.chars.clear();
+        for (char c : std::string("0.5")) {
+            typed.chars.push_back(static_cast<unsigned char>(c));
+            typed.keys.push_back(c == '.' ? GLFW_KEY_PERIOD : GLFW_KEY_0 + (c - '0'));
+        }
+        (void)page.Update(typed);
+    };
+    editorScenes.push_back(shapeEditGrabPreview);
 
     for (const EditorSceneSpec& scene : editorScenes) {
         const Theme theme = MakeTheme(scene.dark);
@@ -4126,7 +4316,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 check(ws.ActionSubmenuOpen() &&
                           ws.ActionSubmenuLabelAt(0) == "空物体" &&
                           ws.ActionSubmenuLabelAt(1) == "光源" &&
-                          ws.ActionSubmenuLabelAt(2).empty() &&
+                          ws.ActionSubmenuLabelAt(2) == "形状" &&
+                          ws.ActionSubmenuLabelAt(3).empty() &&
                           ws.ActionSubmenuItemRect(0).w > 0.0f &&
                           ws.ActionSubmenuItemRect(1).w > 0.0f && !ws.ActionChildMenuOpen(),
                       "添加 opens the object chooser with 空物体 and the 光源 category on its first level");
@@ -4171,7 +4362,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             {
                 check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "空物体" &&
                           ws.ActionMenuLabelAt(1) == "光源" &&
-                          ws.ActionMenuLabelAt(2).empty() && !ws.ActionSubmenuOpen(),
+                          ws.ActionMenuLabelAt(2) == "形状" &&
+                          ws.ActionMenuLabelAt(3).empty() && !ws.ActionSubmenuOpen(),
                       "Ctrl+Alt+N opens the object chooser with 空物体 and the 光源 category");
                 const Rect categoryItem = ws.ActionMenuItemRect(1);
                 hoverAt(categoryItem.center().x, categoryItem.center().y);
@@ -4201,7 +4393,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             {
                 check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "空物体" &&
                           ws.ActionMenuLabelAt(1) == "光源" &&
-                          ws.ActionMenuLabelAt(2).empty() && !ws.ActionSubmenuOpen(),
+                          ws.ActionMenuLabelAt(2) == "形状" &&
+                          ws.ActionMenuLabelAt(3).empty() && !ws.ActionSubmenuOpen(),
                       "Ctrl+Alt+N opens the first-level object chooser with 空物体 and 光源");
                 const Rect categoryItem = ws.ActionMenuItemRect(1);
                 // The first level and its flyout must touch with no gap.
@@ -4735,10 +4928,12 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             const Rect addItem = ws.ActionMenuItemRect(0);
             hoverAt(addItem.center().x, addItem.center().y);
             const Rect subItem = ws.ActionSubmenuItemRect(0);
-            check(ws.ActionSubmenuOpen() && ws.ActionSubmenuLabelAt(0) == "空物体" &&
+                check(ws.ActionSubmenuOpen() && ws.ActionSubmenuLabelAt(0) == "空物体" &&
                       ws.ActionSubmenuLabelAt(1) == "光源" &&
-                      ws.ActionSubmenuLabelAt(2).empty() && subItem.w > 0.0f &&
-                      ws.ActionSubmenuItemRect(1).w > 0.0f && !ws.ActionChildMenuOpen() &&
+                      ws.ActionSubmenuLabelAt(2) == "形状" &&
+                      ws.ActionSubmenuLabelAt(3).empty() && subItem.w > 0.0f &&
+                      ws.ActionSubmenuItemRect(1).w > 0.0f &&
+                      ws.ActionSubmenuItemRect(2).w > 0.0f && !ws.ActionChildMenuOpen() &&
                       subItem.x >= ws.ActionMenuItemRect(0).right() - 0.5f,
                   "hovering 添加 opens a right-hand chooser submenu with 空物体 and the 光源 category");
             clickAt(subItem.center().x, subItem.center().y);
@@ -4898,8 +5093,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             const bool addMenuHasChoices =
                 addMenuOpened && ws.ActionMenuLabelAt(0) == "空物体" &&
                 ws.ActionMenuLabelAt(1) == "光源" &&
-                ws.ActionMenuLabelAt(2).empty() && addMenuItem.w > 0.0f &&
-                ws.ActionMenuItemRect(1).w > 0.0f && !ws.ActionSubmenuOpen();
+                ws.ActionMenuLabelAt(2) == "形状" && ws.ActionMenuLabelAt(3).empty() &&
+                addMenuItem.w > 0.0f && ws.ActionMenuItemRect(1).w > 0.0f &&
+                ws.ActionMenuItemRect(2).w > 0.0f && !ws.ActionSubmenuOpen();
             check(addMenuOpened && addMenuHasChoices && ws.SceneObjectCount(panel) == 1 &&
                       ws.ActiveObjectId(panel) < 0,
                   "Ctrl+Alt+N opens the object chooser with 空物体 and 光源 instead of creating one");
@@ -4917,7 +5113,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   "Shift+A no longer opens the object chooser or creates objects");
             sendKeys({GLFW_KEY_N}, true, false, true);
             check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "空物体" &&
-                      ws.ActionMenuLabelAt(1) == "光源" && ws.ActionMenuLabelAt(2).empty() &&
+                      ws.ActionMenuLabelAt(1) == "光源" &&
+                      ws.ActionMenuLabelAt(2) == "形状" && ws.ActionMenuLabelAt(3).empty() &&
                       ws.ActionMenuItemRect(0).w > 0.0f && !ws.ActionSubmenuOpen(),
                   "Ctrl+Alt+N opens a first-level menu with 空物体 and the 光源 category, with no lights listed yet");
             {
@@ -4975,7 +5172,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(ws.ActionMenuOpen() && ws.ActionSubmenuOpen() &&
                       ws.ActionSubmenuLabelAt(0) == "空物体" &&
                       ws.ActionSubmenuLabelAt(1) == "光源" &&
-                      ws.ActionSubmenuLabelAt(2).empty() &&
+                      ws.ActionSubmenuLabelAt(2) == "形状" &&
+                      ws.ActionSubmenuLabelAt(3).empty() &&
                       addSubItem.w > 0.0f &&
                       ws.SceneObjectCount(panel) == objectCountBeforeAddChoice,
                   "right-click 添加物体 opens the same object chooser without creating anything yet");
@@ -7179,7 +7377,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
               "Shift+A leaves the scene editor idle before the component tests");
         sendKeys({GLFW_KEY_N}, true, false, true);
         check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "空物体" &&
-                  ws.ActionMenuLabelAt(1) == "光源" && ws.ActionMenuLabelAt(2).empty(),
+                  ws.ActionMenuLabelAt(1) == "光源" && ws.ActionMenuLabelAt(2) == "形状" &&
+                  ws.ActionMenuLabelAt(3).empty(),
               "the Ctrl+Alt+N chooser is ready for component and transform tests");
         {
             const Rect emptyItem = ws.ActionMenuItemRect(0);
@@ -7195,12 +7394,15 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
 
         // ---- Add-component picker: Transform is disabled, Light is added --
         check(clickAddComponent() && ws.ComponentPickerOpen() &&
-                  ws.PropertyPopupItemCount() == 2 &&
+                  ws.PropertyPopupItemCount() == 4 &&
                   ws.PropertyPopupItemLabelAt(0) == "Transform" &&
                   ws.PropertyPopupItemLabelAt(1) == "Light" &&
+                  ws.PropertyPopupItemLabelAt(2) == "Mesh" &&
+                  ws.PropertyPopupItemLabelAt(3) == "Mesh Renderer" &&
                   !ws.PropertyPopupItemEnabled(0) && ws.PropertyPopupItemEnabled(1) &&
+                  ws.PropertyPopupItemEnabled(2) && ws.PropertyPopupItemEnabled(3) &&
                   !ws.PropertyPopupItemHintAt(0).empty(),
-              "添加组件 opens a picker where Transform is already owned and disabled while Light is available");
+              "添加组件 opens a picker where Transform is already owned and disabled while Light, Mesh and Mesh Renderer are available");
         {
             const Rect transformItem = ws.PropertyPopupItemRect(0);
             clickAt(transformItem.center().x, transformItem.center().y);
@@ -8157,6 +8359,693 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         check(!sws.SceneMarqueeActive() && sws.OutlinerSelectedCount(sp) == 1 &&
                   sws.ActiveObjectId(sp) == selB,
               "releasing the mouse after an Esc-cancelled marquee does not select anything");
+    }
+
+    // -------------------------------------------------------------------
+    // Shapes: 正方体 in the 形状 category, Mesh + Mesh Renderer data and
+    // Blender-style Edit Mode (vertex / edge / face selection, G / R / S).
+    // -------------------------------------------------------------------
+    {
+        SceneDocument shapes;
+        const int cube = shapes.AddCubeObject(shapes.RootCollection());
+        const int cube2 = shapes.AddCubeObject(shapes.RootCollection());
+        const SceneObject* cubeObject = shapes.FindObject(cube);
+        const SceneMesh cubeMesh = cubeObject && cubeObject->mesh ? *cubeObject->mesh : SceneMesh{};
+        const std::vector<SceneMeshEdge> cubeEdges = SceneMeshEdges(cubeMesh);
+        check(cubeObject && cube2 != cube && cubeObject->name == "正方体" &&
+                  shapes.FindObject(cube2)->name == "正方体.001" &&
+                  cubeObject->components.size() == 3 &&
+                  cubeObject->components[0] == SceneComponentType::Transform &&
+                  cubeObject->components[1] == SceneComponentType::Mesh &&
+                  cubeObject->components[2] == SceneComponentType::MeshRenderer &&
+                  cubeObject->mesh.has_value() && cubeObject->meshRenderer.has_value() &&
+                  !cubeObject->light.has_value(),
+              "adding 正方体 creates a uniquely named shape with Transform, Mesh and Mesh Renderer in canonical order");
+        check(cubeMesh.vertices.size() == 8 && cubeMesh.triangles.size() == 36 &&
+                  SceneMeshValidTriangleCount(cubeMesh) == 12 && cubeEdges.size() == 18 &&
+                  SceneMeshBoundaryEdgeCount(cubeMesh) == 0 &&
+                  cubeObject->meshRenderer->enabled &&
+                  cubeObject->meshRenderer->castShadows &&
+                  cubeObject->meshRenderer->receiveShadows &&
+                  std::fabs(cubeObject->meshRenderer->metallic) < 0.0001f &&
+                  std::fabs(cubeObject->meshRenderer->smoothness - 0.5f) < 0.0001f,
+              "the cube Mesh stores 8 vertices and 12 closed triangles (18 edges) and Mesh Renderer starts with Unity-style defaults");
+        check(std::string(SceneComponentDisplayName(SceneComponentType::MeshRenderer)) ==
+                      "Mesh Renderer" &&
+                  std::string(SceneComponentTypeName(SceneComponentType::MeshRenderer)) ==
+                      "MeshRenderer",
+              "Mesh Renderer has a localized display title while JSON keeps the compact component name");
+
+        if (SceneObject* edited = shapes.FindObject(cube)) {
+            edited->transform.position = {1.25f, -2.5f, 0.75f};
+            edited->meshRenderer->enabled = false;
+            edited->meshRenderer->materialColor = {0.95f, 0.42f, 0.18f};
+            edited->meshRenderer->metallic = 0.8f;
+            edited->meshRenderer->smoothness = 0.72f;
+            edited->meshRenderer->castShadows = false;
+            edited->mesh->vertices[0] = {-0.75f, -0.5f, -0.25f};
+        }
+        const std::string shapeJson = shapes.ToJson();
+        SceneDocument restored;
+        const bool restoredOk = restored.LoadFromJson(shapeJson);
+        const SceneObject* restoredCube = restored.FindObject(cube);
+        const SceneObject* restoredCube2 = restored.FindObject(cube2);
+        check(restoredOk && restoredCube && restoredCube->mesh.has_value() &&
+                  restoredCube->meshRenderer.has_value() &&
+                  restoredCube->components.size() == 3 &&
+                  restoredCube->components[1] == SceneComponentType::Mesh &&
+                  restoredCube->components[2] == SceneComponentType::MeshRenderer &&
+                  restoredCube->mesh->vertices.size() == 8 &&
+                  restoredCube->mesh->triangles == cubeMesh.triangles &&
+                  std::fabs(restoredCube->mesh->vertices[0].x + 0.75f) < 0.0001f &&
+                  !restoredCube->meshRenderer->enabled &&
+                  std::fabs(restoredCube->meshRenderer->metallic - 0.8f) < 0.0001f &&
+                  std::fabs(restoredCube->meshRenderer->smoothness - 0.72f) < 0.0001f &&
+                  !restoredCube->meshRenderer->castShadows &&
+                  restoredCube->meshRenderer->receiveShadows &&
+                  std::fabs(restoredCube->transform.position.y + 2.5f) < 0.0001f &&
+                  restoredCube2 && restoredCube2->mesh.has_value(),
+              "cube geometry, renderer parameters and Transform survive a .iscene JSON round trip");
+        check(shapeJson.find("\"type\": \"Cube\"") != std::string::npos &&
+                  shapeJson.find("\"components\": [\n        \"Transform\",\n        \"Mesh\",\n        \"MeshRenderer\"\n      ]") !=
+                      std::string::npos &&
+                  shapeJson.find("\"meshRenderer\"") != std::string::npos &&
+                  shapeJson.find("\"materialColor\"") != std::string::npos &&
+                  shapeJson.find("\"castShadows\"") != std::string::npos,
+              "serialized cube objects list Transform + Mesh + MeshRenderer and store vertices, triangles and renderer fields");
+
+        SceneDocument copyDoc;
+        const int copySource = copyDoc.AddCubeObject(copyDoc.RootCollection());
+        if (SceneObject* source = copyDoc.FindObject(copySource)) {
+            source->mesh->vertices[2] = {0.7f, 0.5f, -0.5f};
+            source->meshRenderer->materialColor = {0.2f, 0.8f, 0.4f};
+        }
+        SceneClipboard cubeClip;
+        copyDoc.CopySelectionToClipboard({copySource}, cubeClip);
+        const std::vector<int> pasted =
+            copyDoc.PasteClipboard(cubeClip, copyDoc.RootCollection(), -1);
+        const SceneObject* pastedCube = pasted.size() == 1 ? copyDoc.FindObject(pasted[0]) : nullptr;
+        check(pastedCube && pastedCube->mesh.has_value() && pastedCube->meshRenderer.has_value() &&
+                  pastedCube->mesh->vertices.size() == 8 &&
+                  std::fabs(pastedCube->mesh->vertices[2].x - 0.7f) < 0.0001f &&
+                  std::fabs(pastedCube->meshRenderer->materialColor.y - 0.8f) < 0.0001f &&
+                  pastedCube->components.size() == 3,
+              "copy / paste duplicates the cube together with its edited Mesh and Mesh Renderer settings");
+
+        SceneDocument componentDoc;
+        const int emptyId = componentDoc.AddEmptyObject(componentDoc.RootCollection());
+        std::string componentError;
+        const bool addedMesh =
+            componentDoc.AddComponent(emptyId, SceneComponentType::Mesh, componentError);
+        const bool duplicateMesh =
+            componentDoc.AddComponent(emptyId, SceneComponentType::Mesh, componentError);
+        const bool addedRenderer =
+            componentDoc.AddComponent(emptyId, SceneComponentType::MeshRenderer, componentError);
+        const SceneObject* grown = componentDoc.FindObject(emptyId);
+        check(addedMesh && !duplicateMesh && addedRenderer && grown &&
+                  grown->components.size() == 3 &&
+                  grown->components[0] == SceneComponentType::Transform &&
+                  grown->components[1] == SceneComponentType::Mesh &&
+                  grown->components[2] == SceneComponentType::MeshRenderer &&
+                  grown->mesh->vertices.size() == 8 &&
+                  componentDoc.RemoveComponent(emptyId, SceneComponentType::MeshRenderer,
+                                               componentError) &&
+                  componentDoc.RemoveComponent(emptyId, SceneComponentType::Mesh, componentError) &&
+                  !componentDoc.RemoveComponent(emptyId, SceneComponentType::Mesh, componentError) &&
+                  componentDoc.ComponentCount(emptyId) == 1 &&
+                  !componentDoc.RemoveComponent(emptyId, SceneComponentType::Transform,
+                                                componentError),
+              "Mesh and Mesh Renderer can each be added once and removed again while Transform stays mandatory");
+
+        SceneDocument handEdited;
+        const bool handEditedOk = handEdited.LoadFromJson(R"json({
+  "version": 1,
+  "rootCollection": 1,
+  "collections": [{"id": 1, "name": "场景集合", "parent": null}],
+  "objects": [{
+    "id": 2, "name": "修复的方块", "type": "Cube", "collection": 1, "parent": null,
+    "components": ["Transform"],
+    "transform": {"position": [0, 0, 1], "rotation": [0, 0, 0], "scale": [1, 1, 1]},
+    "mesh": {"vertices": [[0,0,0],[1,0,0],[0,1,0],[0,0,1]], "triangles": [0,1,2, 0,1,9, 0,0,1, 0,2,3]},
+    "meshRenderer": {"enabled": false, "metallic": 9.0, "smoothness": -3.0, "materialColor": [2, -1, 0.5]}
+  }]
+})json");
+        const SceneObject* repaired = handEdited.FindObject(2);
+        check(handEditedOk && repaired && repaired->mesh.has_value() &&
+                  repaired->meshRenderer.has_value() &&
+                  repaired->mesh->vertices.size() == 4 && repaired->mesh->triangles.size() == 6 &&
+                  SceneMeshValidTriangleCount(*repaired->mesh) == 2 &&
+                  !repaired->meshRenderer->enabled &&
+                  std::fabs(repaired->meshRenderer->metallic - 1.0f) < 0.0001f &&
+                  std::fabs(repaired->meshRenderer->smoothness) < 0.0001f &&
+                  std::fabs(repaired->meshRenderer->materialColor.x - 1.0f) < 0.0001f &&
+                  std::fabs(repaired->meshRenderer->materialColor.y) < 0.0001f &&
+                  repaired->components.size() == 3,
+              "hand-edited scene data is repaired: invalid triangles dropped, renderer values clamped and missing components restored");
+    }
+    {
+        const std::filesystem::path shapeUiScene = workRoot / L"shape-components.iscene";
+        {
+            std::ofstream out(shapeUiScene, std::ios::binary | std::ios::trunc);
+            out << "{}\n";
+        }
+        EditorWorkspace ws(fonts, workRoot);
+        ws.SetViewport(1280.0f, 800.0f, 1.0f);
+        ws.SetTheme(MakeTheme(true));
+        const int panel = ws.OpenSceneEditor(shapeUiScene);
+        UiInput idle;
+        idle.time = 500.0;
+        idle.mouseX = 640.0f;
+        idle.mouseY = 400.0f;
+        (void)ws.Update(idle);
+        auto advance = [&]() {
+            idle.time += 0.05;
+            return idle.time;
+        };
+        auto moveTo = [&](float x, float y) {
+            idle.mouseX = x;
+            idle.mouseY = y;
+            UiInput hover;
+            hover.time = advance();
+            hover.mouseX = x;
+            hover.mouseY = y;
+            (void)ws.Update(hover);
+        };
+        auto clickAt = [&](float x, float y, bool shift = false, bool ctrl = false) {
+            idle.mouseX = x;
+            idle.mouseY = y;
+            UiInput down;
+            down.time = advance();
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            down.shift = shift;
+            down.ctrl = ctrl;
+            (void)ws.Update(down);
+            UiInput up = down;
+            up.time = advance();
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)ws.Update(up);
+        };
+        auto sendKeys = [&](std::vector<int> keys, bool ctrl = false, bool shift = false,
+                            bool alt = false) {
+            UiInput in;
+            in.time = advance();
+            in.mouseX = idle.mouseX;
+            in.mouseY = idle.mouseY;
+            in.ctrl = ctrl;
+            in.shift = shift;
+            in.alt = alt;
+            in.keys = std::move(keys);
+            (void)ws.Update(in);
+        };
+        auto sendTyped = [&](const std::string& text) {
+            UiInput in;
+            in.time = advance();
+            in.mouseX = idle.mouseX;
+            in.mouseY = idle.mouseY;
+            for (char c : text) {
+                in.chars.push_back(static_cast<unsigned char>(c));
+                if (c >= '0' && c <= '9') {
+                    in.keys.push_back(GLFW_KEY_0 + (c - '0'));
+                } else if (c == '.') {
+                    in.keys.push_back(GLFW_KEY_PERIOD);
+                } else if (c == '-') {
+                    in.keys.push_back(GLFW_KEY_MINUS);
+                }
+            }
+            (void)ws.Update(in);
+        };
+        auto sendText = [&](const std::string& text) {
+            UiInput in;
+            in.time = advance();
+            in.mouseX = idle.mouseX;
+            in.mouseY = idle.mouseY;
+            size_t index = 0;
+            while (index < text.size()) {
+                const uint32_t cp = Utf8Decode(text, index);
+                if (cp >= 0x20 && cp != 0x7F) {
+                    in.chars.push_back(cp);
+                }
+            }
+            (void)ws.Update(in);
+        };
+        const Rect panelRect = ws.PanelRect(panel);
+        const float viewX = panelRect.x + panelRect.w * 0.27f;
+        const float viewY = panelRect.y + 280.0f;
+        moveTo(viewX, viewY);
+        sendKeys({GLFW_KEY_N}, true, false, true);
+        check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "空物体" &&
+                  ws.ActionMenuLabelAt(1) == "光源" && ws.ActionMenuLabelAt(2) == "形状" &&
+                  ws.ActionMenuLabelAt(3).empty() && !ws.ActionSubmenuOpen(),
+              "Ctrl+Alt+N opens a three-entry object chooser with a 形状 category");
+        moveTo(ws.ActionMenuItemRect(2).center().x, ws.ActionMenuItemRect(2).center().y);
+        check(ws.ActionSubmenuOpen() && ws.ActionSubmenuLabelAt(0) == "正方体" &&
+                  ws.ActionSubmenuLabelAt(1).empty() && !ws.ActionChildMenuOpen(),
+              "hovering 形状 opens a flyout listing 正方体");
+        clickAt(ws.ActionSubmenuItemRect(0).center().x, ws.ActionSubmenuItemRect(0).center().y);
+        const int cubeId = ws.ActiveObjectId(panel);
+        check(cubeId >= 0 && ws.SceneObjectName(panel, cubeId) == "正方体" &&
+                  ws.SceneObjectComponentCount(panel, cubeId) == 3 &&
+                  ws.SceneObjectHasComponent(panel, cubeId, SceneComponentType::Transform) &&
+                  ws.SceneObjectHasComponent(panel, cubeId, SceneComponentType::Mesh) &&
+                  ws.SceneObjectHasComponent(panel, cubeId, SceneComponentType::MeshRenderer) &&
+                  !ws.SceneObjectHasComponent(panel, cubeId, SceneComponentType::Light) &&
+                  ws.SceneObjectHasMesh(panel, cubeId) &&
+                  ws.SceneObjectMesh(panel, cubeId).vertices.size() == 8 &&
+                  ws.SceneObjectMeshRenderer(panel, cubeId).enabled &&
+                  ws.SceneDirty(panel) && ws.PanelTitleAt(0) == "*shape-components.iscene" &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "添加正方体",
+              "choosing 正方体 creates the shape with Transform + Mesh + Mesh Renderer, selects it, marks dirty and records history");
+        moveTo(viewX, viewY);
+        sendKeys({GLFW_KEY_S}, true, false, false);
+        check(!ws.SceneDirty(panel) && ws.PanelTitleAt(0) == "shape-components.iscene" &&
+                  ws.SceneObjectMeshRenderer(panel, cubeId).smoothness > 0.49f,
+              "Ctrl+S saves the newly added cube scene and clears the dirty marker");
+        check(ws.ScenePropertyFieldRect(panel, ScenePropertyField::MeshRendererEnabled).w > 1.0f &&
+                  ws.ScenePropertyFieldRect(panel, ScenePropertyField::MeshRendererColor).w > 1.0f &&
+                  ws.ScenePropertyFieldRect(panel, ScenePropertyField::MeshRendererMetallic).w > 1.0f &&
+                  ws.ScenePropertyFieldRect(panel, ScenePropertyField::MeshRendererSmoothness).w > 1.0f &&
+                  ws.ScenePropertyFieldRect(panel, ScenePropertyField::MeshRendererCastShadows).w > 1.0f &&
+                  ws.ScenePropertyFieldRect(panel, ScenePropertyField::MeshRendererReceiveShadows).w > 1.0f &&
+                  ws.SceneMeshHeaderRect(panel).w > 1.0f &&
+                  ws.SceneMeshRendererHeaderRect(panel).w > 1.0f,
+              "the properties panel lays out the Mesh and Mesh Renderer cards with toggle, colour, metallic and smoothness controls");
+
+        // Object-mode shaded geometry picking.
+        Vec2 facePoint{};
+        check(ws.SceneMeshElementScreenPosition(panel, SceneMeshSelectMode::Face, 2, facePoint),
+              "the selected cube exposes a projected face centre for picking");
+        clickAt(panelRect.x + 55.0f, panelRect.y + 180.0f);
+        check(ws.ActiveObjectId(panel) < 0 && !ws.SceneDirty(panel),
+              "clicking blank viewport space clears the cube selection without dirtying the scene");
+        moveTo(facePoint.x, facePoint.y);
+        check(ws.HoverSceneObjectId() == cubeId, "hovering a shaded cube face targets the cube mesh");
+        clickAt(facePoint.x, facePoint.y);
+        check(ws.ActiveObjectId(panel) == cubeId && ws.OutlinerSelectedCount(panel) == 1 &&
+                  !ws.SceneDirty(panel),
+              "clicking the shaded cube surface selects the cube without changing the document");
+
+        // ---- Enter Edit Mode with Tab ---------------------------------
+        const int historyBeforeEdit = ws.SceneHistoryIndex(panel);
+        const size_t historyCountBeforeEdit = static_cast<size_t>(ws.SceneHistoryCount(panel));
+        moveTo(viewX, viewY);
+        sendKeys({GLFW_KEY_TAB});
+        check(ws.SceneEditModeActive(panel) && ws.SceneEditObjectId(panel) == cubeId &&
+                  ws.SceneMeshEditSelectionMode(panel) == SceneMeshSelectMode::Vertex &&
+                  ws.SceneMeshEditSelectedCount(panel) == 0 && !ws.SceneDirty(panel) &&
+                  ws.SceneHistoryIndex(panel) == historyBeforeEdit &&
+                  static_cast<size_t>(ws.SceneHistoryCount(panel)) == historyCountBeforeEdit &&
+                  ws.SceneModeButtonRect(panel).w > 1.0f,
+              "Tab enters Edit Mode on the active mesh without dirtying the scene or adding history");
+        Vec2 v5{};
+        Vec2 v6{};
+        check(ws.SceneMeshVertexScreenPosition(panel, cubeId, 5, v5) &&
+                  ws.SceneMeshVertexScreenPosition(panel, cubeId, 6, v6),
+              "Edit Mode projects the cube's editable vertices onto the viewport");
+        moveTo(v5.x, v5.y);
+        check(ws.SceneEditHoveredElement(panel) == 5,
+              "hovering a vertex highlights it as the Edit Mode pick target");
+        clickAt(v5.x, v5.y);
+        check(ws.SceneMeshEditSelectedCount(panel) == 1 &&
+                  ws.SceneMeshEditVertexSelected(panel, 5) &&
+                  ws.SceneMeshEditSelectedVertexCount(panel) == 1 &&
+                  ws.SceneEditHoveredElement(panel) == 5 && !ws.SceneDirty(panel),
+              "clicking a vertex selects exactly that vertex and leaves the document unchanged");
+        clickAt(v6.x, v6.y, true, false);
+        check(ws.SceneMeshEditSelectedCount(panel) == 2 &&
+                  ws.SceneMeshEditSelectedVertexCount(panel) == 2 &&
+                  ws.SceneMeshEditVertexSelected(panel, 5) &&
+                  ws.SceneMeshEditVertexSelected(panel, 6) &&
+                  !ws.SceneDirty(panel),
+              "Shift+click adds the neighboring vertex to the Edit Mode selection");
+        {
+            UiInput boxDown;
+            boxDown.time = advance();
+            boxDown.mouseX = v5.x - 8.0f;
+            boxDown.mouseY = v5.y - 8.0f;
+            boxDown.mouseDown = true;
+            boxDown.mousePressed = true;
+            (void)ws.Update(boxDown);
+            UiInput boxMove = boxDown;
+            boxMove.time = advance();
+            boxMove.mouseX = v5.x + 8.0f;
+            boxMove.mouseY = v5.y + 8.0f;
+            boxMove.mousePressed = false;
+            (void)ws.Update(boxMove);
+            check(ws.SceneMarqueeActive(), "dragging from a vertex in Edit Mode draws a mesh selection box");
+            UiInput boxUp = boxMove;
+            boxUp.time = advance();
+            boxUp.mouseDown = false;
+            boxUp.mouseReleased = true;
+            (void)ws.Update(boxUp);
+        }
+        check(!ws.SceneMarqueeActive() && ws.SceneMeshEditSelectedCount(panel) == 1 &&
+                  ws.SceneMeshEditVertexSelected(panel, 5) &&
+                  !ws.SceneMeshEditVertexSelected(panel, 6) && !ws.SceneDirty(panel),
+              "releasing a plain Edit Mode drag box replaces the selection with the enclosed vertex");
+        clickAt(v6.x, v6.y, true, false);
+        check(ws.SceneMeshEditSelectedCount(panel) == 2 &&
+                  ws.SceneMeshEditVertexSelected(panel, 6),
+              "Shift+click restores the two-vertex selection for element-mode conversion");
+        sendKeys({GLFW_KEY_2});
+        check(ws.SceneMeshEditSelectionMode(panel) == SceneMeshSelectMode::Edge &&
+                  ws.SceneMeshEditSelectedCount(panel) == 1 &&
+                  ws.SceneMeshEditSelectedVertexCount(panel) == 2,
+              "pressing 2 switches to Edge select and converts the two selected vertices into their shared edge");
+        sendKeys({GLFW_KEY_A});
+        check(ws.SceneMeshEditSelectedCount(panel) == 18,
+              "A selects all 18 cube edges in Edge select");
+        sendKeys({GLFW_KEY_3});
+        check(ws.SceneMeshEditSelectionMode(panel) == SceneMeshSelectMode::Face &&
+                  ws.SceneMeshEditSelectedCount(panel) == 12,
+              "pressing 3 switches to Face select and converts all edges into all 12 triangles");
+        sendKeys({GLFW_KEY_A}, false, false, true);
+        check(ws.SceneMeshEditSelectedCount(panel) == 0 && !ws.SceneDirty(panel),
+              "Alt+A deselects every mesh element");
+        Vec2 topFace{};
+        check(ws.SceneMeshElementScreenPosition(panel, SceneMeshSelectMode::Face, 2, topFace),
+              "a front-facing triangle can be located for face picking");
+        clickAt(topFace.x, topFace.y);
+        check(ws.SceneMeshEditSelectedCount(panel) == 1 &&
+                  ws.SceneMeshEditSelectedVertexCount(panel) == 3 &&
+                  ws.SceneMeshEditVertexSelected(panel, 4) &&
+                  ws.SceneMeshEditVertexSelected(panel, 5) &&
+                  ws.SceneMeshEditVertexSelected(panel, 6) &&
+                  !ws.SceneMeshEditVertexSelected(panel, 0) && !ws.SceneDirty(panel),
+              "clicking the top face selects that triangle and its three corner vertices");
+
+        // ---- G / R / S on selected mesh vertices ----------------------
+        const SceneMesh beforeMove = ws.SceneObjectMesh(panel, cubeId);
+        const Vec3 transformBeforeMove = ws.SceneObjectPosition(panel, cubeId);
+        moveTo(topFace.x, topFace.y);
+        sendKeys({GLFW_KEY_G});
+        check(ws.SceneTransformModalActive() &&
+                  ws.SceneTransformModalMode() == SceneTransformMode::Grab &&
+                  ws.SceneObjectMesh(panel, cubeId).vertices[4].x == beforeMove.vertices[4].x,
+              "G with selected face vertices starts a mesh grab modal without changing data yet");
+        moveTo(topFace.x + 70.0f, topFace.y - 25.0f);
+        SceneMesh movedPreview = ws.SceneObjectMesh(panel, cubeId);
+        check(ws.SceneDirty(panel) && ws.PanelTitleAt(0) == "*shape-components.iscene" &&
+                  std::fabs(movedPreview.vertices[4].x - beforeMove.vertices[4].x) > 0.1f &&
+                  std::fabs(movedPreview.vertices[0].x - beforeMove.vertices[0].x) < 0.00001f &&
+                  ws.SceneObjectPosition(panel, cubeId).x == transformBeforeMove.x,
+              "dragging during Edit Mode G moves only the selected vertices live while the object Transform stays put");
+        sendKeys({GLFW_KEY_ESCAPE});
+        const SceneMesh cancelled = ws.SceneObjectMesh(panel, cubeId);
+        bool cancelExact = true;
+        for (size_t i = 0; i < cancelled.vertices.size(); ++i) {
+            cancelExact = cancelExact && cancelled.vertices[i].x == beforeMove.vertices[i].x &&
+                          cancelled.vertices[i].y == beforeMove.vertices[i].y &&
+                          cancelled.vertices[i].z == beforeMove.vertices[i].z;
+        }
+        check(!ws.SceneTransformModalActive() && cancelExact && !ws.SceneDirty(panel) &&
+                  ws.PanelTitleAt(0) == "shape-components.iscene" &&
+                  static_cast<size_t>(ws.SceneHistoryCount(panel)) == historyCountBeforeEdit,
+              "Esc cancels Edit Mode G, restores the exact original vertices and clears the dirty marker");
+        moveTo(topFace.x, topFace.y);
+        sendKeys({GLFW_KEY_G});
+        sendKeys({GLFW_KEY_X});
+        sendTyped("0.5");
+        const SceneMesh typedMove = ws.SceneObjectMesh(panel, cubeId);
+        check(ws.SceneTransformModalActive() && ws.SceneTransformModalNumericInput() &&
+                  ws.SceneTransformModalNumericText() == "0.5" &&
+                  std::fabs(typedMove.vertices[4].x - (beforeMove.vertices[4].x + 0.5f)) < 0.0001f &&
+                  std::fabs(typedMove.vertices[5].x - (beforeMove.vertices[5].x + 0.5f)) < 0.0001f &&
+                  std::fabs(typedMove.vertices[6].x - (beforeMove.vertices[6].x + 0.5f)) < 0.0001f &&
+                  std::fabs(typedMove.vertices[4].y - beforeMove.vertices[4].y) < 0.0001f &&
+                  std::fabs(typedMove.vertices[0].x - beforeMove.vertices[0].x) < 0.0001f,
+              "G + X + 0.5 constrains the mesh edit to world X and moves exactly the three selected face vertices");
+        sendKeys({GLFW_KEY_ENTER});
+        check(!ws.SceneTransformModalActive() && ws.SceneEditModeActive(panel) &&
+                  ws.SceneDirty(panel) &&
+                  ws.SceneHistoryIndex(panel) == historyBeforeEdit + 1 &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "移动 3 个顶点",
+              "Enter confirms the mesh edit, stays in Edit Mode and records 移动 3 个顶点 in history");
+        const SceneMesh afterConfirmedMove = ws.SceneObjectMesh(panel, cubeId);
+        sendKeys({GLFW_KEY_Z}, true, false, false);
+        const SceneMesh afterUndoMesh = ws.SceneObjectMesh(panel, cubeId);
+        check(!ws.SceneEditModeActive(panel) && !ws.SceneDirty(panel) &&
+                  ws.SceneHistoryIndex(panel) == historyBeforeEdit &&
+                  afterUndoMesh.vertices[4].x == beforeMove.vertices[4].x,
+              "Ctrl+Z undoes the vertex edit, restores the mesh and returns to Object Mode");
+        sendKeys({GLFW_KEY_Y}, true, false, false);
+        const SceneMesh afterRedoMesh = ws.SceneObjectMesh(panel, cubeId);
+        check(!ws.SceneEditModeActive(panel) && ws.SceneDirty(panel) &&
+                  ws.SceneHistoryIndex(panel) == historyBeforeEdit + 1 &&
+                  std::fabs(afterRedoMesh.vertices[4].x - afterConfirmedMove.vertices[4].x) < 0.0001f,
+              "Ctrl+Y redoes the vertex edit and restores the moved mesh");
+        sendKeys({GLFW_KEY_Z}, true, false, false);
+
+        moveTo(viewX, viewY);
+        sendKeys({GLFW_KEY_TAB});
+        check(ws.SceneEditModeActive(panel) && ws.SceneMeshEditSelectedCount(panel) == 0,
+              "Tab re-enters Edit Mode with an empty element selection");
+        sendKeys({GLFW_KEY_1});
+        sendKeys({GLFW_KEY_A});
+        check(ws.SceneMeshEditSelectionMode(panel) == SceneMeshSelectMode::Vertex &&
+                  ws.SceneMeshEditSelectedCount(panel) == 8,
+              "1 returns to Vertex select and A selects all eight corners");
+        sendKeys({GLFW_KEY_S});
+        sendTyped("2");
+        sendKeys({GLFW_KEY_ENTER});
+        const SceneMesh scaledMesh = ws.SceneObjectMesh(panel, cubeId);
+        bool scaledDouble = scaledMesh.vertices.size() == 8;
+        for (size_t i = 0; i < scaledMesh.vertices.size() && i < beforeMove.vertices.size(); ++i) {
+            scaledDouble = scaledDouble &&
+                           std::fabs(scaledMesh.vertices[i].x - beforeMove.vertices[i].x * 2.0f) < 0.0001f &&
+                           std::fabs(scaledMesh.vertices[i].y - beforeMove.vertices[i].y * 2.0f) < 0.0001f &&
+                           std::fabs(scaledMesh.vertices[i].z - beforeMove.vertices[i].z * 2.0f) < 0.0001f;
+        }
+        check(scaledDouble && ws.SceneEditModeActive(panel) && ws.SceneDirty(panel) &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "缩放 8 个顶点",
+              "S followed by 2 doubles every cube vertex around their median pivot and records 缩放 8 个顶点");
+        sendKeys({GLFW_KEY_R});
+        sendKeys({GLFW_KEY_Y});
+        sendTyped("90");
+        const SceneMesh rotatedPreview = ws.SceneObjectMesh(panel, cubeId);
+        check(ws.SceneTransformModalMode() == SceneTransformMode::Rotate &&
+                  ws.SceneTransformModalAxis() == SceneTransformAxis::Y &&
+                  std::fabs(rotatedPreview.vertices[4].x - 1.0f) < 0.0001f &&
+                  std::fabs(rotatedPreview.vertices[4].y + 1.0f) < 0.0001f &&
+                  std::fabs(rotatedPreview.vertices[4].z - 1.0f) < 0.0001f,
+              "R + Y + 90 rotates the scaled vertices 90 degrees around world Y through the pivot");
+        sendKeys({GLFW_KEY_ENTER});
+        check(!ws.SceneTransformModalActive() && ws.SceneEditModeActive(panel) &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "旋转 8 个顶点",
+              "Enter confirms the rotated mesh and records 旋转 8 个顶点");
+        const SceneMesh finalMesh = ws.SceneObjectMesh(panel, cubeId);
+        sendKeys({GLFW_KEY_TAB});
+        check(!ws.SceneEditModeActive(panel) && ws.SceneEditObjectId(panel) < 0,
+              "Tab leaves Edit Mode and clears the element selection");
+        moveTo(viewX, viewY);
+        sendKeys({GLFW_KEY_S}, true, false, false);
+        check(!ws.SceneDirty(panel) && ws.PanelTitleAt(0) == "shape-components.iscene",
+              "Ctrl+S saves the edited mesh data from Object Mode");
+        SceneDocument reloaded;
+        const SceneObject* savedCube = reloaded.LoadFromFile(shapeUiScene)
+                                           ? reloaded.Objects().empty()
+                                                 ? nullptr
+                                                 : &reloaded.Objects().front()
+                                           : nullptr;
+        check(savedCube && savedCube->mesh.has_value() &&
+                  std::fabs(savedCube->mesh->vertices[4].x - finalMesh.vertices[4].x) < 0.0001f &&
+                  std::fabs(savedCube->mesh->vertices[4].y - finalMesh.vertices[4].y) < 0.0001f &&
+                  std::fabs(savedCube->mesh->vertices[4].z - finalMesh.vertices[4].z) < 0.0001f,
+              "vertex edits made in Edit Mode are persisted to the .iscene Mesh data and reload exactly");
+
+        // ---- Mesh Renderer controls in the properties panel -----------
+        auto revealRect = [&](const std::function<Rect()>& getRect) {
+            for (int attempt = 0; attempt < 80; ++attempt) {
+                const Rect prop = ws.ScenePropertiesRect(panel);
+                const Rect target = getRect();
+                if (target.w <= 1.0f || target.h <= 1.0f) {
+                    return false;
+                }
+                if (target.y >= prop.y + 34.0f && target.bottom() <= prop.bottom() - 1.0f) {
+                    return true;
+                }
+                UiInput scroll;
+                scroll.time = advance();
+                scroll.mouseX = prop.center().x;
+                scroll.mouseY = prop.center().y;
+                scroll.scrollY = target.y < prop.y + 34.0f ? 1.0f : -1.0f;
+                (void)ws.Update(scroll);
+            }
+            return false;
+        };
+        auto fieldRect = [&](ScenePropertyField field) {
+            return ws.ScenePropertyFieldRect(panel, field);
+        };
+        auto clickCubeRow = [&]() {
+            for (int i = 0; i < ws.OutlinerRowCount(panel); ++i) {
+                if (!ws.OutlinerRowIsCollection(panel, i) &&
+                    ws.OutlinerRowName(panel, i) == "正方体") {
+                    const Rect rowRect = ws.OutlinerRowRect(panel, i);
+                    clickAt(rowRect.center().x, rowRect.center().y);
+                    return true;
+                }
+            }
+            return false;
+        };
+        check(clickCubeRow() && ws.ActiveObjectId(panel) == cubeId,
+              "the cube can be selected again from the outliner for renderer inspector tests");
+        const bool revealEnabled =
+            revealRect([&]() { return fieldRect(ScenePropertyField::MeshRendererEnabled); });
+        if (revealEnabled) {
+            const Rect toggle = fieldRect(ScenePropertyField::MeshRendererEnabled);
+            clickAt(toggle.center().x, toggle.center().y);
+        }
+        check(revealEnabled && !ws.SceneObjectMeshRenderer(panel, cubeId).enabled &&
+                  ws.SceneDirty(panel) &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) ==
+                      "切换网格渲染器启用",
+              "clicking the 启用 checkbox disables Mesh Renderer drawing, marks dirty and records history");
+        Vec2 editedFacePoint{};
+        const bool projectedEditedFace =
+            ws.SceneMeshElementScreenPosition(panel, SceneMeshSelectMode::Face, 4,
+                                              editedFacePoint);
+        clickAt(viewX + 30.0f, viewY + 100.0f);
+        moveTo(editedFacePoint.x, editedFacePoint.y);
+        check(projectedEditedFace && ws.ActiveObjectId(panel) < 0 &&
+                  ws.HoverSceneObjectId() != cubeId,
+              "a disabled Mesh Renderer hides the cube from viewport hover picking");
+        check(clickCubeRow() && ws.ActiveObjectId(panel) == cubeId,
+              "a hidden-renderer cube stays selectable from the outliner");
+        clickAt(ws.SceneModeButtonRect(panel).center().x, ws.SceneModeButtonRect(panel).center().y);
+        check(ws.SceneEditModeActive(panel) && ws.SceneEditObjectId(panel) == cubeId,
+              "the mode button enters Edit Mode and keeps editing available even when the renderer is disabled");
+        clickAt(ws.SceneModeButtonRect(panel).center().x, ws.SceneModeButtonRect(panel).center().y);
+        check(!ws.SceneEditModeActive(panel),
+              "clicking the mode button again returns to Object Mode");
+        check(ws.ActiveObjectId(panel) == cubeId,
+              "leaving Edit Mode keeps the hidden-renderer cube active for the next renderer check");
+        if (revealRect([&]() { return fieldRect(ScenePropertyField::MeshRendererEnabled); })) {
+            const Rect toggle = fieldRect(ScenePropertyField::MeshRendererEnabled);
+            clickAt(toggle.center().x, toggle.center().y);
+        }
+        check(ws.SceneObjectMeshRenderer(panel, cubeId).enabled && !ws.SceneDirty(panel),
+              "re-enabling Mesh Renderer shows the mesh again and returns to the saved state");
+
+        const bool revealColor =
+            revealRect([&]() { return fieldRect(ScenePropertyField::MeshRendererColor); });
+        if (revealColor) {
+            const Rect colorField = fieldRect(ScenePropertyField::MeshRendererColor);
+            clickAt(colorField.center().x, colorField.center().y);
+        }
+        check(revealColor && ws.ScenePropertyEditActive() &&
+                  ws.ScenePropertyEditText() == "#D6DBE6",
+              "clicking 材质颜色 opens the hex input with the default material colour selected");
+        sendText("#FF8000");
+        const SceneMeshRenderer orangeRenderer = ws.SceneObjectMeshRenderer(panel, cubeId);
+        check(std::fabs(orangeRenderer.materialColor.x - 1.0f) < 0.001f &&
+                  std::fabs(orangeRenderer.materialColor.y - 128.0f / 255.0f) < 0.001f &&
+                  orangeRenderer.materialColor.z < 0.001f && ws.SceneDirty(panel),
+              "typing a valid hex colour updates Mesh Renderer material color live");
+        sendKeys({GLFW_KEY_ENTER});
+        check(!ws.ScenePropertyEditActive() &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "修改材质颜色",
+              "Enter commits the material colour and records 修改材质颜色");
+        const Vec3 committedColor = ws.SceneObjectMeshRenderer(panel, cubeId).materialColor;
+        if (revealRect([&]() { return fieldRect(ScenePropertyField::MeshRendererColor); })) {
+            const Rect colorField = fieldRect(ScenePropertyField::MeshRendererColor);
+            clickAt(colorField.center().x, colorField.center().y);
+        }
+        sendText("#000000");
+        check(ws.ScenePropertyEditActive() &&
+                  ws.SceneObjectMeshRenderer(panel, cubeId).materialColor.x < 0.001f,
+              "material colour edits preview live before confirmation");
+        sendKeys({GLFW_KEY_ESCAPE});
+        check(!ws.ScenePropertyEditActive() &&
+                  std::fabs(ws.SceneObjectMeshRenderer(panel, cubeId).materialColor.x -
+                            committedColor.x) < 0.0001f &&
+                  std::fabs(ws.SceneObjectMeshRenderer(panel, cubeId).materialColor.y -
+                            committedColor.y) < 0.0001f,
+              "Esc cancels the colour edit and restores the previously committed material");
+
+        if (revealRect([&]() { return fieldRect(ScenePropertyField::MeshRendererMetallic); })) {
+            const Rect metallicField = fieldRect(ScenePropertyField::MeshRendererMetallic);
+            clickAt(metallicField.center().x, metallicField.center().y);
+            sendText("0.8");
+            sendKeys({GLFW_KEY_ENTER});
+        }
+        check(std::fabs(ws.SceneObjectMeshRenderer(panel, cubeId).metallic - 0.8f) < 0.0001f &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "修改金属度",
+              "金属度 accepts a value in 0..1, updates the renderer and records history");
+        if (revealRect([&]() { return fieldRect(ScenePropertyField::MeshRendererSmoothness); })) {
+            const Rect smoothField = fieldRect(ScenePropertyField::MeshRendererSmoothness);
+            clickAt(smoothField.center().x, smoothField.center().y);
+            sendText("0.25");
+            sendKeys({GLFW_KEY_ENTER});
+        }
+        check(std::fabs(ws.SceneObjectMeshRenderer(panel, cubeId).smoothness - 0.25f) < 0.0001f &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "修改光滑度",
+              "光滑度 accepts a value in 0..1 and records history");
+        if (revealRect([&]() { return fieldRect(ScenePropertyField::MeshRendererCastShadows); })) {
+            Rect toggle = fieldRect(ScenePropertyField::MeshRendererCastShadows);
+            clickAt(toggle.center().x, toggle.center().y);
+        }
+        check(!ws.SceneObjectMeshRenderer(panel, cubeId).castShadows &&
+                  ws.SceneObjectMeshRenderer(panel, cubeId).receiveShadows &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "切换投射阴影",
+              "the 投射阴影 checkbox toggles castShadows independently");
+        if (revealRect([&]() { return fieldRect(ScenePropertyField::MeshRendererReceiveShadows); })) {
+            const Rect toggle = fieldRect(ScenePropertyField::MeshRendererReceiveShadows);
+            clickAt(toggle.center().x, toggle.center().y);
+        }
+        check(ws.SceneObjectMeshRenderer(panel, cubeId).receiveShadows == false &&
+                  !ws.SceneObjectMeshRenderer(panel, cubeId).castShadows &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "切换接收阴影",
+              "the 接收阴影 checkbox toggles receiveShadows independently");
+
+        const bool revealRendererRemove =
+            revealRect([&]() { return ws.SceneMeshRendererRemoveRect(panel); });
+        if (revealRendererRemove) {
+            const Rect remove = ws.SceneMeshRendererRemoveRect(panel);
+            clickAt(remove.center().x, remove.center().y);
+        }
+        check(revealRendererRemove &&
+                  !ws.SceneObjectHasMeshRenderer(panel, cubeId) &&
+                  ws.SceneObjectHasMesh(panel, cubeId) &&
+                  ws.SceneObjectComponentCount(panel, cubeId) == 2 &&
+                  ws.SceneMeshRendererHeaderRect(panel).w <= 1.0f &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) ==
+                      "移除 Mesh Renderer 组件",
+              "the Mesh Renderer header × removes only that component and leaves Transform + Mesh");
+        const bool revealAdd =
+            revealRect([&]() { return ws.SceneAddComponentRect(panel); });
+        if (revealAdd) {
+            const Rect add = ws.SceneAddComponentRect(panel);
+            clickAt(add.center().x, add.center().y);
+        }
+        check(revealAdd && ws.ComponentPickerOpen() && ws.PropertyPopupItemCount() == 4 &&
+                  ws.PropertyPopupItemLabelAt(0) == "Transform" &&
+                  ws.PropertyPopupItemLabelAt(1) == "Light" &&
+                  ws.PropertyPopupItemLabelAt(2) == "Mesh" &&
+                  ws.PropertyPopupItemLabelAt(3) == "Mesh Renderer" &&
+                  !ws.PropertyPopupItemEnabled(0) && !ws.PropertyPopupItemEnabled(2) &&
+                  ws.PropertyPopupItemEnabled(3) &&
+                  ws.PropertyPopupItemHintAt(2) == "已有",
+              "the add-component picker disables the already owned Mesh and offers Mesh Renderer again");
+        if (ws.ComponentPickerOpen()) {
+            const Rect rendererOption = ws.PropertyPopupItemRect(3);
+            clickAt(rendererOption.center().x, rendererOption.center().y);
+        }
+        check(!ws.PropertyPopupOpen() && ws.SceneObjectHasMeshRenderer(panel, cubeId) &&
+                  ws.SceneObjectComponentCount(panel, cubeId) == 3 &&
+                  ws.SceneObjectMeshRenderer(panel, cubeId).enabled &&
+                  ws.SceneObjectMeshRenderer(panel, cubeId).smoothness > 0.49f &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) ==
+                      "添加 Mesh Renderer 组件",
+              "adding Mesh Renderer back appends one default renderer after Transform + Mesh");
+        moveTo(viewX, viewY);
+        sendKeys({GLFW_KEY_G});
+        check(ws.SceneTransformModalActive() && !ws.ScenePropertyEditActive(),
+              "object-mode G still works on the cube after mesh editing");
+        sendKeys({GLFW_KEY_ESCAPE});
     }
 
     platform::SetClipboardUtf8(originalClipboard);

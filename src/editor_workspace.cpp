@@ -1430,7 +1430,87 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y) const
     int bestId = -1;
     float bestDistanceSq = 1.0e30f;
     float bestDepth = 1.0e30f;
+    auto better = [&](float distanceSq, float depth, int id) {
+        if (distanceSq < bestDistanceSq - 0.01f ||
+            (std::fabs(distanceSq - bestDistanceSq) <= 0.01f && depth < bestDepth - 0.0001f)) {
+            bestDistanceSq = distanceSq;
+            bestDepth = depth;
+            bestId = id;
+        }
+    };
+    auto insideTriangle = [](float px, float py, const Vec2& a, const Vec2& b, const Vec2& c) {
+        auto edge = [&](const Vec2& u, const Vec2& v) {
+            return (px - u.x) * (v.y - u.y) - (py - u.y) * (v.x - u.x);
+        };
+        const float e0 = edge(a, b);
+        const float e1 = edge(b, c);
+        const float e2 = edge(c, a);
+        const bool negative = e0 < -1.0e-4f || e1 < -1.0e-4f || e2 < -1.0e-4f;
+        const bool positive = e0 > 1.0e-4f || e1 > 1.0e-4f || e2 > 1.0e-4f;
+        return !(negative && positive);
+    };
     for (const SceneObject& object : doc.Objects()) {
+        // Shaded meshes are picked against their actual projected triangles,
+        // not just a marker at the pivot.
+        if (object.mesh.has_value() && object.meshRenderer.has_value() &&
+            object.meshRenderer->enabled &&
+            SceneMeshValidTriangleCount(*object.mesh) > 0) {
+            const SceneMesh& mesh = *object.mesh;
+            const Mat4 world = doc.WorldMatrix(object.id);
+            const auto determinant = [&]() {
+                return world.m[0][0] * (world.m[1][1] * world.m[2][2] -
+                                        world.m[1][2] * world.m[2][1]) -
+                       world.m[0][1] * (world.m[1][0] * world.m[2][2] -
+                                        world.m[1][2] * world.m[2][0]) +
+                       world.m[0][2] * (world.m[1][0] * world.m[2][1] -
+                                        world.m[1][1] * world.m[2][0]);
+            };
+            const float determinantSign = determinant() < 0.0f ? -1.0f : 1.0f;
+            for (size_t t = 0; t * 3 + 2 < mesh.triangles.size(); ++t) {
+                const uint32_t ia = mesh.triangles[t * 3];
+                const uint32_t ib = mesh.triangles[t * 3 + 1];
+                const uint32_t ic = mesh.triangles[t * 3 + 2];
+                if (ia >= mesh.vertices.size() || ib >= mesh.vertices.size() ||
+                    ic >= mesh.vertices.size() || ia == ib || ib == ic || ia == ic) {
+                    continue;
+                }
+                const Mat4& m = world;
+                auto transformPoint = [&](const Vec3& p) {
+                    return Vec3{m.m[0][0] * p.x + m.m[0][1] * p.y + m.m[0][2] * p.z + m.m[0][3],
+                                m.m[1][0] * p.x + m.m[1][1] * p.y + m.m[1][2] * p.z + m.m[1][3],
+                                m.m[2][0] * p.x + m.m[2][1] * p.y + m.m[2][2] * p.z + m.m[2][3]};
+                };
+                const Vec3 wa = transformPoint(mesh.vertices[ia]);
+                const Vec3 wb = transformPoint(mesh.vertices[ib]);
+                const Vec3 wc = transformPoint(mesh.vertices[ic]);
+                Vec3 normal = Cross(wb - wa, wc - wa);
+                const float normalLength = std::sqrt(Dot(normal, normal));
+                if (normalLength < 1.0e-8f) {
+                    continue;
+                }
+                normal = normal * (determinantSign / normalLength);
+                const Vec3 centroid = (wa + wb + wc) * (1.0f / 3.0f);
+                Vec3 toEye = camera.eye - centroid;
+                const float eyeLength = std::sqrt(Dot(toEye, toEye));
+                if (eyeLength < 1.0e-8f || Dot(normal, toEye) <= 0.0f) {
+                    continue;
+                }
+                const Vec3 ca = ToCameraSpace(camera, wa);
+                const Vec3 cb = ToCameraSpace(camera, wb);
+                const Vec3 cc = ToCameraSpace(camera, wc);
+                if (camera.perspective &&
+                    (ca.z < 0.05f || cb.z < 0.05f || cc.z < 0.05f)) {
+                    continue;
+                }
+                const Vec2 pa = ProjectCameraPoint(camera, ca);
+                const Vec2 pb = ProjectCameraPoint(camera, cb);
+                const Vec2 pc = ProjectCameraPoint(camera, cc);
+                if (insideTriangle(x, y, pa, pb, pc)) {
+                    better(0.0f, (ca.z + cb.z + cc.z) / 3.0f, object.id);
+                }
+            }
+            continue;
+        }
         const Mat4 world = doc.WorldMatrix(object.id);
         const Vec3 position{world.m[0][3], world.m[1][3], world.m[2][3]};
         const Vec3 cameraPoint = ToCameraSpace(camera, position);
@@ -1448,13 +1528,7 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y) const
         }
         // Nearest marker to the pointer wins; overlapping markers fall back
         // to the one closest to the camera (the visually front-most icon).
-        if (distanceSq < bestDistanceSq - 0.01f ||
-            (std::fabs(distanceSq - bestDistanceSq) <= 0.01f &&
-             cameraPoint.z < bestDepth - 0.0001f)) {
-            bestDistanceSq = distanceSq;
-            bestDepth = cameraPoint.z;
-            bestId = object.id;
-        }
+        better(distanceSq, cameraPoint.z, object.id);
     }
     return bestId;
 }
@@ -1474,6 +1548,25 @@ void EditorWorkspace::UpdateSceneViewportHover() {
     }
     Vec3 gizmoDir;
     if (SceneGizmoHit(*panel, mouseX_, mouseY_, gizmoDir)) {
+        return;
+    }
+    if (panel->scene.editMode) {
+        const Rect modeButton = SceneModeButtonRect(panel->id);
+        if (modeButton.w > 0.0f && modeButton.contains(mouseX_, mouseY_)) {
+            return;
+        }
+        for (int i = 0; i < 3; ++i) {
+            const Rect tab =
+                SceneEditSelectModeRect(panel->id, static_cast<SceneMeshSelectMode>(i));
+            if (tab.w > 0.0f && tab.contains(mouseX_, mouseY_)) {
+                return;
+            }
+        }
+        panel->scene.editHover = PickSceneMeshEditElement(
+            *panel, mouseX_, mouseY_, panel->scene.editSelectMode);
+        if (panel->scene.editHover >= 0) {
+            hoverSceneObjectId_ = panel->scene.editObjectId;
+        }
         return;
     }
     hoverSceneObjectId_ = PickSceneObject(*panel, mouseX_, mouseY_);
@@ -1533,6 +1626,26 @@ void EditorWorkspace::FinishSceneViewportSelection(const UiInput& input) {
     sceneMarquee_ = SceneMarqueeState{};
     Panel* panel = FindPanel(finished.panelId);
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return;
+    }
+    if (finished.meshEdit) {
+        if (!panel->scene.editMode) {
+            return;
+        }
+        if (finished.dragging) {
+            const Rect body = SceneBodyRect(*panel);
+            finished.currentX = std::clamp(input.mouseX, body.x, body.right());
+            finished.currentY = std::clamp(input.mouseY, body.y, body.bottom());
+            const float left = std::min(finished.startX, finished.currentX);
+            const float right = std::max(finished.startX, finished.currentX);
+            const float top = std::min(finished.startY, finished.currentY);
+            const float bottom = std::max(finished.startY, finished.currentY);
+            ApplySceneMeshEditBox(*panel, {left, top, right - left, bottom - top},
+                                  finished.shift, finished.ctrl);
+        } else {
+            ApplySceneMeshEditClick(*panel, finished.currentX, finished.currentY,
+                                    finished.shift, finished.ctrl);
+        }
         return;
     }
     if (finished.dragging) {
@@ -1983,6 +2096,63 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
     }
     SceneUiState& state = panel->scene;
     SceneDocument& doc = state.doc;
+    if (state.editMode) {
+        // Edit Mode G / R / S acts on the selected mesh elements in world
+        // space around their median pivot, then stores the result back in
+        // the object's local mesh vertices.
+        const SceneObject* object = doc.FindObject(state.editObjectId);
+        const std::vector<int> vertices = SceneMeshEditAffectedVertices(*panel);
+        if (!object || !object->mesh.has_value() || vertices.empty()) {
+            return false;
+        }
+        const Mat4 world = doc.WorldMatrix(object->id);
+        Mat4 worldInverse = IdentityMat4();
+        if (!InvertMat4(world, worldInverse)) {
+            return false;
+        }
+        auto transformPoint = [](const Mat4& matrix, const Vec3& p) {
+            return Vec3{matrix.m[0][0] * p.x + matrix.m[0][1] * p.y + matrix.m[0][2] * p.z +
+                            matrix.m[0][3],
+                        matrix.m[1][0] * p.x + matrix.m[1][1] * p.y + matrix.m[1][2] * p.z +
+                            matrix.m[1][3],
+                        matrix.m[2][0] * p.x + matrix.m[2][1] * p.y + matrix.m[2][2] * p.z +
+                            matrix.m[2][3]};
+        };
+        Vec3 pivot{};
+        for (int index : vertices) {
+            pivot = pivot + transformPoint(world, object->mesh->vertices[static_cast<size_t>(index)]);
+        }
+        pivot = pivot * (1.0f / static_cast<float>(vertices.size()));
+        const SceneCamera camera = BuildSceneCamera(panel->view, body);
+        SceneTransformModalState modal;
+        modal.active = true;
+        modal.panelId = panel->id;
+        modal.target = SceneTransformTarget::MeshVertices;
+        modal.mode = mode;
+        modal.axis = SceneTransformAxis::None;
+        modal.startMouseX = mouseX_;
+        modal.startMouseY = mouseY_;
+        modal.pivot = pivot;
+        modal.cameraRight = camera.right;
+        modal.cameraUp = camera.up;
+        modal.cameraForward = camera.forward;
+        if (camera.perspective) {
+            const float depth = std::max(0.05f, Dot(pivot - camera.eye, camera.forward));
+            modal.unitsPerPixel = depth / std::max(camera.focal, 1.0f);
+        } else {
+            modal.unitsPerPixel = 1.0f / std::max(camera.orthoScale, 1.0e-6f);
+        }
+        modal.dirtyBefore = state.dirty;
+        modal.meshObjectId = object->id;
+        modal.meshWorld = world;
+        modal.meshWorldInverse = worldInverse;
+        modal.meshVertexIndices = vertices;
+        for (int index : vertices) {
+            modal.meshVerticesOriginal.push_back(object->mesh->vertices[static_cast<size_t>(index)]);
+        }
+        transformModal_ = std::move(modal);
+        return true;
+    }
     // Transform selected objects; a selected parent already moves its
     // children, so only top-level selected roots are transformed directly.
     std::vector<int> ids;
@@ -2114,6 +2284,53 @@ void EditorWorkspace::ApplySceneTransformModalDelta(const Vec3& delta, float ang
     transformModal_.lastDelta = appliedDelta;
     transformModal_.lastAngle = appliedAngle;
     transformModal_.lastFactor = appliedFactor;
+    if (transformModal_.target == SceneTransformTarget::MeshVertices) {
+        SceneObject* object = doc.FindObject(transformModal_.meshObjectId);
+        bool changed = false;
+        if (object && object->mesh.has_value()) {
+            auto transformPoint = [](const Mat4& matrix, const Vec3& p) {
+                return Vec3{
+                    matrix.m[0][0] * p.x + matrix.m[0][1] * p.y + matrix.m[0][2] * p.z +
+                        matrix.m[0][3],
+                    matrix.m[1][0] * p.x + matrix.m[1][1] * p.y + matrix.m[1][2] * p.z +
+                        matrix.m[1][3],
+                    matrix.m[2][0] * p.x + matrix.m[2][1] * p.y + matrix.m[2][2] * p.z +
+                        matrix.m[2][3]};
+            };
+            for (size_t i = 0; i < transformModal_.meshVertexIndices.size(); ++i) {
+                const int index = transformModal_.meshVertexIndices[i];
+                if (index < 0 ||
+                    static_cast<size_t>(index) >= object->mesh->vertices.size()) {
+                    continue;
+                }
+                const Vec3& original = transformModal_.meshVerticesOriginal[i];
+                Vec3 next = original;
+                if (!identityDelta) {
+                    const Vec3 worldOriginal =
+                        transformPoint(transformModal_.meshWorld, original);
+                    const Vec3 worldNext = transformPoint(deltaMatrix, worldOriginal);
+                    next = transformPoint(transformModal_.meshWorldInverse, worldNext);
+                    if (!std::isfinite(next.x) || !std::isfinite(next.y) ||
+                        !std::isfinite(next.z)) {
+                        next = original;
+                    }
+                }
+                object->mesh->vertices[static_cast<size_t>(index)] = next;
+                if (std::fabs(next.x - original.x) > 1.0e-6f ||
+                    std::fabs(next.y - original.y) > 1.0e-6f ||
+                    std::fabs(next.z - original.z) > 1.0e-6f) {
+                    changed = true;
+                }
+            }
+        }
+        transformModal_.changed = changed;
+        const bool dirty = transformModal_.dirtyBefore || changed;
+        if (state.dirty != dirty) {
+            state.dirty = dirty;
+            RefreshSceneTitle(*panel);
+        }
+        return;
+    }
     bool changed = false;
     for (size_t i = 0; i < transformModal_.objectIds.size(); ++i) {
         SceneObject* object = doc.FindObject(transformModal_.objectIds[i]);
@@ -2276,16 +2493,31 @@ void EditorWorkspace::ConfirmSceneTransformModal() {
     const bool changed = transformModal_.changed;
     const SceneTransformMode mode = transformModal_.mode;
     const size_t objectCount = transformModal_.objectIds.size();
+    const bool meshTarget = transformModal_.target == SceneTransformTarget::MeshVertices;
+    const size_t vertexCount = transformModal_.meshVertexIndices.size();
     transformModal_ = SceneTransformModalState{};
     if (panel && changed) {
         MarkSceneDirty(*panel);
-        std::string historyLabel = mode == SceneTransformMode::Grab
-                                       ? "移动"
-                                       : (mode == SceneTransformMode::Rotate ? "旋转" : "缩放");
-        if (objectCount > 1) {
-            historyLabel += " " + std::to_string(objectCount) + " 个物体";
+        std::string historyLabel;
+        if (meshTarget) {
+            historyLabel = mode == SceneTransformMode::Grab
+                               ? "移动顶点"
+                               : (mode == SceneTransformMode::Rotate ? "旋转顶点" : "缩放顶点");
+            if (vertexCount > 1) {
+                historyLabel = (mode == SceneTransformMode::Grab
+                                    ? "移动 "
+                                    : (mode == SceneTransformMode::Rotate ? "旋转 " : "缩放 ")) +
+                               std::to_string(vertexCount) + " 个顶点";
+            }
         } else {
-            historyLabel += "物体";
+            historyLabel = mode == SceneTransformMode::Grab
+                               ? "移动"
+                               : (mode == SceneTransformMode::Rotate ? "旋转" : "缩放");
+            if (objectCount > 1) {
+                historyLabel += " " + std::to_string(objectCount) + " 个物体";
+            } else {
+                historyLabel += "物体";
+            }
         }
         CommitSceneHistory(*panel, historyLabel);
     }
@@ -2301,6 +2533,20 @@ void EditorWorkspace::CancelSceneTransformModal() {
             for (size_t i = 0; i < transformModal_.objectIds.size(); ++i) {
                 if (SceneObject* object = state.doc.FindObject(transformModal_.objectIds[i])) {
                     object->transform = transformModal_.originals[i];
+                }
+            }
+            if (transformModal_.target == SceneTransformTarget::MeshVertices) {
+                if (SceneObject* object = state.doc.FindObject(transformModal_.meshObjectId)) {
+                    if (object->mesh.has_value()) {
+                        for (size_t i = 0; i < transformModal_.meshVertexIndices.size(); ++i) {
+                            const int index = transformModal_.meshVertexIndices[i];
+                            if (index >= 0 &&
+                                static_cast<size_t>(index) < object->mesh->vertices.size()) {
+                                object->mesh->vertices[static_cast<size_t>(index)] =
+                                    transformModal_.meshVerticesOriginal[i];
+                            }
+                        }
+                    }
                 }
             }
             if (state.dirty != transformModal_.dirtyBefore) {
@@ -2473,10 +2719,17 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
         drawList.AddRing(pivotScreen, S(7.5f), S(5.5f), WithAlpha(theme_.accent, 240), 24);
     }
     char buffer[256]{};
-    const char* title = transformModal_.mode == SceneTransformMode::Grab
-                            ? "移动 (G)"
-                            : (transformModal_.mode == SceneTransformMode::Rotate ? "旋转 (R)"
-                                                                                 : "缩放 (S)");
+    const bool meshTarget = transformModal_.target == SceneTransformTarget::MeshVertices;
+    const char* title =
+        meshTarget
+            ? (transformModal_.mode == SceneTransformMode::Grab
+                   ? "移动顶点 (G)"
+                   : (transformModal_.mode == SceneTransformMode::Rotate ? "旋转顶点 (R)"
+                                                                        : "缩放顶点 (S)"))
+            : (transformModal_.mode == SceneTransformMode::Grab
+                   ? "移动 (G)"
+                   : (transformModal_.mode == SceneTransformMode::Rotate ? "旋转 (R)"
+                                                                        : "缩放 (S)"));
     if (transformModal_.mode == SceneTransformMode::Grab) {
         std::snprintf(buffer, sizeof(buffer), "%s   轴: %s   ΔX %.3f  ΔY %.3f  ΔZ %.3f",
                       title, axisName, static_cast<double>(transformModal_.lastDelta.x),
@@ -3034,7 +3287,7 @@ int EditorWorkspace::ContextMenuItemCount() const {
     case ContextMenuKind::SceneDrop:
         return 2;
     case ContextMenuKind::SceneAdd:
-        return 2;
+        return 3;
     case ContextMenuKind::OutlinerParent:
         return 4;
     case ContextMenuKind::Outliner:
@@ -4136,6 +4389,21 @@ void EditorWorkspace::UpdateCursor() {
             return;
         }
         if (panel->scene.loaded) {
+            const Rect modeButton = SceneModeButtonRect(panel->id);
+            if (modeButton.w > 0.0f && modeButton.contains(mouseX_, mouseY_)) {
+                cursor_ = CursorType::Hand;
+                return;
+            }
+            if (panel->scene.editMode) {
+                for (int i = 0; i < 3; ++i) {
+                    const Rect tab =
+                        SceneEditSelectModeRect(panel->id, static_cast<SceneMeshSelectMode>(i));
+                    if (tab.w > 0.0f && tab.contains(mouseX_, mouseY_)) {
+                        cursor_ = CursorType::Hand;
+                        return;
+                    }
+                }
+            }
             if (SceneBodyRect(*panel).contains(mouseX_, mouseY_) &&
                 hoverSceneObjectId_ >= 0) {
                 cursor_ = CursorType::Hand;
@@ -5263,13 +5531,16 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
         if (pressedChildItem >= 0 && pressedChildItem < ContextMenuChildCount() &&
             actionMenu_.childItems[pressedChildItem].contains(mx, my) &&
             actionMenu_.childEnabled[pressedChildItem]) {
-            // Child menu entries are the four light types: 1..4 for
-            // Directional / Point / Spot / Area.
-            const int choice = 1 + pressedChildItem;
+            // Child menu entries: 光源 lists the four lights (choices 1..4),
+            // 形状 lists 正方体 (choice 5).
+            const int choice =
+                actionMenu_.childParentSubItem == 2
+                    ? (pressedChildItem == 0 ? 5 : -1)
+                    : 1 + pressedChildItem;
             const int targetCollection = actionMenu_.contextCollectionId;
             Panel* targetPanel = FindPanel(actionMenu_.panelId);
             DismissActionMenu();
-            if (targetPanel) {
+            if (targetPanel && choice >= 0) {
                 ExecuteSceneAdd(*targetPanel, targetCollection, choice);
             }
             return;
@@ -5280,23 +5551,26 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             const ContextMenuKind kind = actionMenu_.kind;
             const int parentItem = actionMenu_.submenuParentItem;
             if (kind == ContextMenuKind::SceneAdd) {
-                // Object chooser opened from the outliner (Ctrl+Alt+N): the
-                // submenu directly lists the four lights under 光源.
+                // Ctrl+Alt+N opens the object chooser: 光源 directly lists the
+                // four lights and 形状 directly lists 正方体.
                 const int targetCollection = actionMenu_.contextCollectionId;
                 Panel* targetPanel = FindPanel(actionMenu_.panelId);
+                const int choice =
+                    parentItem == 2 ? (pressedSubmenuItem == 0 ? 5 : -1)
+                                    : 1 + pressedSubmenuItem;
                 DismissActionMenu();
-                if (targetPanel) {
-                    ExecuteSceneAdd(*targetPanel, targetCollection, 1 + pressedSubmenuItem);
+                if (targetPanel && choice >= 0) {
+                    ExecuteSceneAdd(*targetPanel, targetCollection, choice);
                 }
             } else if (kind == ContextMenuKind::Scene ||
                        (kind == ContextMenuKind::Outliner &&
                         parentItem == static_cast<int>(OutlinerAction::AddObject))) {
-                // Object chooser submenu: entry 0 is 空物体. Entry 1 (光源) is
-                // handled by the child flyout above.
+                // Object chooser submenu: entry 0 is 空物体. Entries 1 (光源)
+                // and 2 (形状) are handled by the child flyout above.
                 const int targetCollection = actionMenu_.contextCollectionId;
                 Panel* targetPanel = FindPanel(actionMenu_.panelId);
                 DismissActionMenu();
-                if (targetPanel) {
+                if (targetPanel && pressedSubmenuItem == 0) {
                     ExecuteSceneAdd(*targetPanel, targetCollection, pressedSubmenuItem);
                 }
             } else if ((kind == ContextMenuKind::Outliner &&
@@ -6409,6 +6683,11 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     mouseX_ = input.mouseX;
     mouseY_ = input.mouseY;
     hoverSceneObjectId_ = -1;
+    for (auto& panel : panels_) {
+        if (panel->type == PanelType::SceneEditor) {
+            panel->scene.editHover = -1;
+        }
+    }
     time_ = input.time;
     if (lastFpsTime_ >= 0.0) {
         const double dt = input.time - lastFpsTime_;
@@ -6425,6 +6704,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         if (panel->type == PanelType::FileExplorer && panel->explorer.rowsDirty) {
             RebuildExplorerRows(*panel);
         } else if (panel->type == PanelType::SceneEditor && panel->scene.loaded) {
+            NormalizeSceneMeshEditState(*panel);
             if (panel->scene.rowsDirty) {
                 RebuildOutlinerRows(*panel);
             }
@@ -6505,6 +6785,15 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     }
 
     if (TryStartSceneTransformModal(input)) {
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
+    }
+
+    if (HandleSceneMeshEditInput(input)) {
         ComputeLayout();
         LayoutActionMenu();
         LayoutModal();
@@ -7380,11 +7669,16 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     drawFadedLine({0.0f, -extent, 0.0f}, {0.0f, extent, 0.0f}, axisThickness,
                   kSceneAxisYColor);
 
+    // Unity-style shape objects: MeshRenderer surfaces shaded from the
+    // stored mesh data, drawn before the editor markers and gizmos.
+    DrawSceneMeshObjects(drawList, panel);
+
     // -----------------------------------------------------------------------
     // Object markers. Empties draw a compact plain-axes marker; each light
     // draws the icon of its Unity type at its world position in the light's
-    // own colour. Selected lights also show their influence shape (range
-    // circles / spot cone / area emitter) and hovering any marker brightens it.
+    // own colour. Meshes without an active renderer fall back to a muted cube
+    // marker. Selected lights also show their influence shape (range circles
+    // / spot cone / area emitter) and hovering any marker brightens it.
     // -----------------------------------------------------------------------
     {
         const SceneDocument& doc = panel.scene.doc;
@@ -7443,6 +7737,15 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
 
         for (const SceneObject& object : doc.Objects()) {
             if (!object.light.has_value()) {
+                const bool editing = panel.scene.editMode &&
+                                     panel.scene.editObjectId == object.id;
+                const bool renderedMesh =
+                    object.mesh.has_value() && object.meshRenderer.has_value() &&
+                    object.meshRenderer->enabled &&
+                    SceneMeshValidTriangleCount(*object.mesh) > 0;
+                if ((renderedMesh || editing) && object.IsMeshLike()) {
+                    continue; // Drawn as shaded geometry (and overlay in Edit Mode).
+                }
                 const Mat4 world = doc.WorldMatrix(object.id);
                 const Vec3 position{world.m[0][3], world.m[1][3], world.m[2][3]};
                 Vec2 screenCenter;
@@ -7465,7 +7768,11 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
                 }
                 const Rect iconBox{screenCenter.x - iconSize * 0.5f,
                                    screenCenter.y - iconSize * 0.5f, iconSize, iconSize};
-                icons::Empty(drawList, iconBox, emptyColor);
+                if (object.IsMeshLike()) {
+                    icons::Cube(drawList, iconBox, emptyColor);
+                } else {
+                    icons::Empty(drawList, iconBox, emptyColor);
+                }
                 continue;
             }
             const SceneLight& light = *object.light;
@@ -7614,12 +7921,22 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
             sceneMarquee_.panelId == panel.id) {
             const Rect box = SceneMarqueeRect();
             if (box.w > 0.0f || box.h > 0.0f) {
-                drawList.AddRect(box, Color{0x4C, 0x9A, 0xFF, 42});
-                drawList.AddRoundedRectOutline(box, S(1.5f), std::max(1.0f, S(1.4f)),
-                                               Color{0x6A, 0xB0, 0xFF, 235});
+                if (sceneMarquee_.meshEdit) {
+                    drawList.AddRect(box, Color{0xFF, 0x99, 0x2E, 34});
+                    drawList.AddRoundedRectOutline(box, S(1.5f), std::max(1.0f, S(1.4f)),
+                                                   Color{0xFF, 0xB4, 0x5C, 245});
+                } else {
+                    drawList.AddRect(box, Color{0x4C, 0x9A, 0xFF, 42});
+                    drawList.AddRoundedRectOutline(box, S(1.5f), std::max(1.0f, S(1.4f)),
+                                                   Color{0x6A, 0xB0, 0xFF, 235});
+                }
             }
         }
     }
+
+    // Edit Mode draws its wireframe and orange element selection above the
+    // shaded surfaces, then the mode toolbar / status sits above the scene.
+    DrawSceneMeshEditOverlay(drawList, panel);
 
     // Blender-style orientation gizmo in the top-right corner: coloured X/Y/Z
     // handles plus darker opposite handles, sorted back to front.
@@ -7706,6 +8023,8 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
                          BaselineInRect(fpsRect, kFaceBold, fpsPx), fpsText,
                          kFaceBold, fpsPx, Color{255, 255, 255, 255});
     }
+    DrawSceneMeshModeBar(drawList, panel);
+    DrawSceneMeshHud(drawList, panel);
     DrawSceneTransformHud(drawList, panel);
     drawList.ResetScissor();
 }

@@ -93,7 +93,13 @@ enum class ScenePropertyField : int {
     ShadowBias = 24,
     ShadowNormalBias = 25,
     ShadowNearPlane = 26,
-    Count = 27,
+    MeshRendererEnabled = 27,
+    MeshRendererColor = 28,
+    MeshRendererMetallic = 29,
+    MeshRendererSmoothness = 30,
+    MeshRendererCastShadows = 31,
+    MeshRendererReceiveShadows = 32,
+    Count = 33,
 };
 
 // Orbit camera state of a scene editor viewport.
@@ -127,6 +133,18 @@ enum class SceneTransformAxis {
     X = 1,
     Y = 2,
     Z = 3,
+};
+
+// Blender-style mesh element selection in Edit Mode (keys 1 / 2 / 3).
+enum class SceneMeshSelectMode {
+    Vertex = 0,
+    Edge = 1,
+    Face = 2,
+};
+
+enum class SceneTransformTarget {
+    Objects,
+    MeshVertices,
 };
 
 // The dockable panel area below the editor menu bar.
@@ -260,14 +278,24 @@ public:
     // for missing ids; Light falls back to a default Point light in that case.
     bool SceneObjectHasLight(int panelId, int objectId) const;
     SceneLight SceneObjectLight(int panelId, int objectId) const;
+    // Mesh / MeshRenderer introspection. Missing components yield false /
+    // default data, just like the Light helpers above.
+    bool SceneObjectHasMesh(int panelId, int objectId) const;
+    SceneMesh SceneObjectMesh(int panelId, int objectId) const;
+    bool SceneObjectHasMeshRenderer(int panelId, int objectId) const;
+    SceneMeshRenderer SceneObjectMeshRenderer(int panelId, int objectId) const;
     // Component introspection and editing widgets.
     bool SceneObjectHasComponent(int panelId, int objectId, SceneComponentType type) const;
     int SceneObjectComponentCount(int panelId, int objectId) const;
     Rect ScenePropertyFieldRect(int panelId, ScenePropertyField field);
     Rect SceneTransformHeaderRect(int panelId);
     Rect SceneLightHeaderRect(int panelId);
+    Rect SceneMeshHeaderRect(int panelId);
+    Rect SceneMeshRendererHeaderRect(int panelId);
     Rect SceneAddComponentRect(int panelId);
     Rect SceneLightRemoveRect(int panelId);
+    Rect SceneMeshRemoveRect(int panelId);
+    Rect SceneMeshRendererRemoveRect(int panelId);
     // Properties popup (enum dropdown or the add-component picker).
     bool PropertyPopupOpen() const { return propertyPopup_.kind != PropertyPopupKind::None; }
     bool PropertyDropdownOpen() const { return propertyPopup_.kind == PropertyPopupKind::Dropdown; }
@@ -307,6 +335,21 @@ public:
     }
     std::string ScenePropertyEditText() const { return propertyEdit_.text; }
     std::string ScenePropertyError() const { return propertyEdit_.error; }
+    // Blender-style Edit Mode (Tab). All helpers are transient view state and
+    // never mark the scene dirty by themselves.
+    bool SceneEditModeActive(int panelId) const;
+    int SceneEditObjectId(int panelId) const;
+    SceneMeshSelectMode SceneMeshEditSelectionMode(int panelId) const;
+    int SceneMeshEditSelectedCount(int panelId) const;
+    int SceneMeshEditSelectedVertexCount(int panelId) const;
+    bool SceneMeshEditVertexSelected(int panelId, int vertexIndex) const;
+    int SceneEditHoveredElement(int panelId) const;
+    Rect SceneModeButtonRect(int panelId) const;
+    Rect SceneEditSelectModeRect(int panelId, SceneMeshSelectMode mode) const;
+    bool SceneMeshVertexScreenPosition(int panelId, int objectId, int vertexIndex,
+                                       Vec2& out) const;
+    bool SceneMeshElementScreenPosition(int panelId, SceneMeshSelectMode mode, int index,
+                                        Vec2& out) const;
     int OutlinerClipboardCount() const { return static_cast<int>(outlinerClipboard_.roots.size()); }
     bool OutlinerClipboardCut() const { return outlinerClipboard_.cut; }
     std::vector<Rect> SplitterRects() const;
@@ -463,6 +506,13 @@ private:
         Rect componentsHeader{};
         Rect transformCard{};
         Rect transformHeader{};
+        Rect meshCard{};
+        Rect meshHeader{};
+        Rect meshInfo{};
+        Rect meshRemoveButton{};
+        Rect meshRendererCard{};
+        Rect meshRendererHeader{};
+        Rect meshRendererRemoveButton{};
         Rect lightCard{};
         Rect lightHeader{};
         Rect lightRemoveButton{};
@@ -516,7 +566,15 @@ private:
         float propertiesScroll = 0.0f;
         bool componentsExpanded = true;
         bool transformExpanded = true;
+        bool meshExpanded = true;
+        bool meshRendererExpanded = true;
         bool lightExpanded = true;
+        // Blender-style Edit Mode state. Transient, per scene-editor panel.
+        bool editMode = false;
+        int editObjectId = -1;
+        SceneMeshSelectMode editSelectMode = SceneMeshSelectMode::Vertex;
+        std::set<int> editSelected;
+        int editHover = -1;
         ScenePropertyLayout propertyLayout;
         SceneHistory history;
     };
@@ -529,6 +587,8 @@ private:
         std::string originalText;
         SceneLight originalLight;
         bool restoreLight = false;
+        SceneMeshRenderer originalMeshRenderer;
+        bool restoreMeshRenderer = false;
         std::string error;
         bool dirtyBefore = false;
         float scrollX = 0.0f;
@@ -560,6 +620,7 @@ private:
     struct SceneTransformModalState {
         bool active = false;
         int panelId = -1;
+        SceneTransformTarget target = SceneTransformTarget::Objects;
         SceneTransformMode mode = SceneTransformMode::None;
         SceneTransformAxis axis = SceneTransformAxis::None;
         float startMouseX = 0.0f;
@@ -571,6 +632,12 @@ private:
         float unitsPerPixel = 1.0f;
         std::vector<int> objectIds;
         std::vector<SceneTransform> originals;
+        // Mesh-vertex editing target (Edit Mode G / R / S).
+        int meshObjectId = -1;
+        Mat4 meshWorld = IdentityMat4();
+        Mat4 meshWorldInverse = IdentityMat4();
+        std::vector<int> meshVertexIndices;
+        std::vector<Vec3> meshVerticesOriginal;
         bool dirtyBefore = false;
         bool changed = false;
         Vec3 lastDelta{};
@@ -593,6 +660,7 @@ private:
         float currentY = 0.0f;
         bool shift = false;
         bool ctrl = false;
+        bool meshEdit = false;
     };
 
     struct Panel {
@@ -900,6 +968,30 @@ private:
     void ConfirmSceneTransformModal();
     void CancelSceneTransformModal();
     void DrawSceneTransformHud(DrawList& drawList, const Panel& panel);
+    // Blender-style Edit Mode on the active mesh object.
+    bool ToggleSceneMeshEditMode(Panel& panel);
+    bool EnterSceneMeshEditMode(Panel& panel);
+    void ExitSceneMeshEditMode(Panel& panel);
+    void NormalizeSceneMeshEditState(Panel& panel);
+    void SetSceneMeshEditSelectionMode(Panel& panel, SceneMeshSelectMode mode);
+    void ConvertSceneMeshEditSelection(Panel& panel, SceneMeshSelectMode from,
+                                       SceneMeshSelectMode to);
+    std::vector<int> SceneMeshEditAffectedVertices(const Panel& panel) const;
+    bool SceneMeshEditElementSelected(const Panel& panel, SceneMeshSelectMode mode,
+                                      int index) const;
+    bool HandleSceneMeshEditInput(const UiInput& input);
+    bool TryBeginSceneMeshEditDrag(Panel& panel, const UiInput& input);
+    void ApplySceneMeshEditClick(Panel& panel, float x, float y, bool shift, bool ctrl);
+    void ApplySceneMeshEditBox(Panel& panel, const Rect& box, bool shift, bool ctrl);
+    int PickSceneMeshEditElement(const Panel& panel, float x, float y,
+                                 SceneMeshSelectMode mode) const;
+    bool ProjectSceneMeshVertex(const Panel& panel, const SceneMesh& mesh,
+                                const Mat4& world, int vertexIndex, Vec2& out,
+                                float* depth = nullptr) const;
+    void DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& panel);
+    void DrawSceneMeshModeBar(DrawList& drawList, const Panel& panel);
+    void DrawSceneMeshHud(DrawList& drawList, const Panel& panel);
+    void DrawSceneMeshObjects(DrawList& drawList, const Panel& panel) const;
 
     // Scene document / title / layout
     std::string ScenePanelTitle(const Panel& panel) const;
@@ -1009,7 +1101,9 @@ private:
     void UpdatePropertyPopupInput(const UiInput& input);
     bool SetScenePropertyEnum(Panel& panel, ScenePropertyField field, int optionIndex);
     bool AddComponentToActiveObject(Panel& panel, SceneComponentType type);
+    bool RemoveSceneComponentFromActiveObject(Panel& panel, SceneComponentType type);
     bool RemoveLightFromActiveObject(Panel& panel);
+    bool ToggleSceneMeshRendererFlag(Panel& panel, ScenePropertyField field);
 
     void DrawSceneOutliner(DrawList& drawList, Panel& panel);
     void DrawOutlinerRow(DrawList& drawList, const Panel& panel, int rowIndex,
