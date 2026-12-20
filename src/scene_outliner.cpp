@@ -1865,6 +1865,7 @@ void EditorWorkspace::OpenOutlinerContextMenu(Panel& panel, float x, float y, in
         !panel.scene.loaded) {
         return;
     }
+    activePanelId_ = panel.id;
     actionMenu_ = ActionMenuState{};
     actionMenu_.open = true;
     actionMenu_.kind = ContextMenuKind::Outliner;
@@ -1918,6 +1919,7 @@ void EditorWorkspace::OpenOutlinerObjectMenu(Panel& panel, float x, float y) {
         !panel.scene.loaded) {
         return;
     }
+    activePanelId_ = panel.id;
     actionMenu_ = ActionMenuState{};
     actionMenu_.open = true;
     actionMenu_.kind = ContextMenuKind::SceneAdd;

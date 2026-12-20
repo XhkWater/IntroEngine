@@ -4473,7 +4473,10 @@ void EditorWorkspace::LayoutActionMenu() {
         }
         subX = std::clamp(subX, area.x + S(4.0f),
                           std::max(area.x + S(4.0f), area.right() - subWidth - S(6.0f)));
-        float subY = actionMenu_.items[actionMenu_.submenuParentItem].y;
+        // Line the submenu's first row up with the parent item's row. The
+        // panel frame has its own top padding, so subtract it from the
+        // anchor row instead of aligning the two frames.
+        float subY = actionMenu_.items[actionMenu_.submenuParentItem].y - padding;
         subY = std::clamp(subY, area.y + S(4.0f),
                           std::max(area.y + S(4.0f), area.bottom() - subHeight - S(6.0f)));
         actionMenu_.submenuRect = {subX, subY, subWidth, subHeight};
@@ -4499,14 +4502,26 @@ void EditorWorkspace::LayoutActionMenu() {
                 std::min(desiredChildWidth, std::max(S(100.0f), width_ - S(12.0f)));
             const float childHeight =
                 padding * 2.0f + itemHeight * static_cast<float>(childCount);
-            float childX = actionMenu_.submenuRect.right() + S(2.0f);
-            if (childX + childWidth > area.right() - S(6.0f)) {
+            // Keep the third-level flyout on the far side of the submenu
+            // from the primary menu. When the submenu had to open to the
+            // left, opening the child to the right would draw it on top of
+            // the primary menu instead of continuing outward to the left.
+            const bool submenuLeftOfPrimary =
+                actionMenu_.submenuRect.right() <= actionMenu_.rect.x + S(0.5f);
+            float childX = S(0.0f);
+            if (submenuLeftOfPrimary) {
                 childX = actionMenu_.submenuRect.x - childWidth - S(2.0f);
+            } else {
+                childX = actionMenu_.submenuRect.right() + S(2.0f);
+                if (childX + childWidth > area.right() - S(6.0f)) {
+                    childX = actionMenu_.submenuRect.x - childWidth - S(2.0f);
+                }
             }
             childX = std::clamp(childX, area.x + S(4.0f),
                                 std::max(area.x + S(4.0f),
                                          area.right() - childWidth - S(6.0f)));
-            float childY = actionMenu_.submenuItems[actionMenu_.childParentSubItem].y;
+            float childY =
+                actionMenu_.submenuItems[actionMenu_.childParentSubItem].y - padding;
             childY = std::clamp(childY, area.y + S(4.0f),
                                 std::max(area.y + S(4.0f),
                                          area.bottom() - childHeight - S(6.0f)));
@@ -4592,6 +4607,42 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
     if (!actionMenu_.open) {
         return;
     }
+    // Keyboard shortcuts keep working while their context menu is still on
+    // screen (for example pressing Ctrl+Alt+M right after opening the
+    // outliner menu instead of clicking the entry).
+    if (actionMenu_.kind == ContextMenuKind::Outliner) {
+        if (MatchesShortcut(input, ShortcutAction::OutlinerNewCollection)) {
+            Panel* target = panel;
+            const int targetCollection = actionMenu_.contextCollectionId;
+            DismissActionMenu();
+            if (target) {
+                (void)AddOutlinerNewCollection(*target, targetCollection);
+            }
+            return;
+        }
+        if (MatchesShortcut(input, ShortcutAction::OutlinerAddObject)) {
+            Panel* target = panel;
+            const float x = mouseX_;
+            const float y = mouseY_;
+            DismissActionMenu();
+            if (target) {
+                OpenOutlinerObjectMenu(*target, x, y);
+            }
+            return;
+        }
+    } else if (actionMenu_.kind == ContextMenuKind::Explorer) {
+        if (MatchesShortcut(input, ShortcutAction::ExplorerNewFile) ||
+            MatchesShortcut(input, ShortcutAction::ExplorerNewFolder)) {
+            const bool newFile = MatchesShortcut(input, ShortcutAction::ExplorerNewFile);
+            Panel* target = panel;
+            DismissActionMenu();
+            if (target) {
+                (void)StartExplorerAction(*target, newFile ? ExplorerAction::NewFile
+                                                           : ExplorerAction::NewFolder);
+            }
+            return;
+        }
+    }
     if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
         DismissActionMenu();
         return;
@@ -4615,12 +4666,29 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
         if (actionMenu_.submenuOpen && actionMenu_.submenuParentItem >= 0 &&
             actionMenu_.submenuParentItem < ContextMenuItemCount()) {
             const Rect anchor = actionMenu_.items[actionMenu_.submenuParentItem];
-            const bool overSub = inside(actionMenu_.submenuRect);
-            const bool overBridge =
-                mx >= actionMenu_.rect.right() - S(6.0f) &&
-                mx <= actionMenu_.submenuRect.right() + S(2.0f) &&
-                my >= std::min(anchor.y, actionMenu_.submenuRect.y) - S(4.0f) &&
-                my <= std::max(anchor.bottom(), actionMenu_.submenuRect.bottom()) + S(4.0f);
+            const Rect submenu = actionMenu_.submenuRect;
+            const bool overSub = inside(submenu);
+            // Corridor between the hovered primary row and the submenu.
+            // The submenu may open on either side of the primary menu, so
+            // the bridge has to start at the submenu's real edge instead of
+            // assuming it is always on the right. Otherwise the gap between
+            // a left-hand submenu and the primary menu belongs to neither
+            // rect, and the submenu closes just before the pointer reaches it.
+            bool overBridge = false;
+            if (submenu.w > 0.0f && submenu.h > 0.0f && anchor.w > 0.0f) {
+                const float yMin = std::min(anchor.y, submenu.y) - S(4.0f);
+                const float yMax =
+                    std::max(anchor.bottom(), submenu.bottom()) + S(4.0f);
+                if (submenu.x >= anchor.right() - S(1.0f)) {
+                    overBridge = mx >= anchor.right() - S(6.0f) &&
+                                 mx <= submenu.x + S(2.0f) &&
+                                 my >= yMin && my <= yMax;
+                } else if (submenu.right() <= anchor.x + S(1.0f)) {
+                    overBridge = mx >= submenu.right() - S(2.0f) &&
+                                 mx <= anchor.x + S(6.0f) &&
+                                 my >= yMin && my <= yMax;
+                }
+            }
             const bool overChild =
                 actionMenu_.childOpen && inside(actionMenu_.childRect);
             if (overSub || overBridge || overChild) {
@@ -5889,6 +5957,21 @@ bool EditorWorkspace::ExpandExplorerPathForPreview(int panelId,
     return true;
 }
 
+EditorWorkspace::Panel* EditorWorkspace::ShortcutTargetPanel() {
+    // Keyboard shortcuts act on the panel under the pointer first (like
+    // Blender editors), falling back to the focused panel. This keeps scene
+    // outliner shortcuts working after clicking or right-clicking in another
+    // panel (for example an explorer beside the scene editor) without
+    // requiring an extra click inside the outliner first.
+    if (Panel* hovered = PanelAt(mouseX_, mouseY_)) {
+        if (hovered->type == PanelType::FileExplorer ||
+            hovered->type == PanelType::SceneEditor) {
+            return hovered;
+        }
+    }
+    return FindPanel(activePanelId_);
+}
+
 CursorType EditorWorkspace::Update(const UiInput& input) {
     mouseX_ = input.mouseX;
     mouseY_ = input.mouseY;
@@ -6045,7 +6128,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
 
     if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
         activeSplitter_.node == nullptr) {
-        Panel* panel = FindPanel(activePanelId_);
+        Panel* panel = ShortcutTargetPanel();
         if (panel && panel->type == PanelType::FileExplorer) {
             bool handled = false;
             if (MatchesShortcut(input, ShortcutAction::ExplorerNewFile)) {
@@ -6070,7 +6153,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
         outlinerDragPanelId_ < 0 && activeSplitter_.node == nullptr &&
         activeSceneSplitter_.panelId < 0 && activeSceneSideSplitter_.panelId < 0) {
-        Panel* panel = FindPanel(activePanelId_);
+        Panel* panel = ShortcutTargetPanel();
         if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
             panel->scene.loaded) {
             bool handled = false;
@@ -6105,7 +6188,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
 
     if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
         activeSplitter_.node == nullptr) {
-        Panel* panel = FindPanel(activePanelId_);
+        Panel* panel = ShortcutTargetPanel();
         if (panel && panel->type == PanelType::FileExplorer) {
             if (MatchesShortcut(input, ShortcutAction::ExplorerSelectAll)) {
                 panel->explorer.typeAheadPrefix.clear();
@@ -6130,7 +6213,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
         outlinerDragPanelId_ < 0 && activeSplitter_.node == nullptr &&
         activeSceneSplitter_.panelId < 0 && activeSceneSideSplitter_.panelId < 0) {
-        Panel* panel = FindPanel(activePanelId_);
+        Panel* panel = ShortcutTargetPanel();
         if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
             panel->scene.loaded) {
             bool handled = false;
@@ -6160,7 +6243,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
 
     if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
         activeSplitter_.node == nullptr) {
-        Panel* panel = FindPanel(activePanelId_);
+        Panel* panel = ShortcutTargetPanel();
         if (panel && panel->type == PanelType::FileExplorer) {
             bool handled = false;
             if (MatchesShortcut(input, ShortcutAction::ExplorerRename)) {
@@ -6197,7 +6280,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
         outlinerDragPanelId_ < 0 && activeSplitter_.node == nullptr &&
         activeSceneSplitter_.panelId < 0 && activeSceneSideSplitter_.panelId < 0) {
-        Panel* panel = FindPanel(activePanelId_);
+        Panel* panel = ShortcutTargetPanel();
         if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
             panel->scene.loaded) {
             bool handled = false;

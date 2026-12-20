@@ -311,14 +311,17 @@ public:
     bool ActionMenuOpen() const { return actionMenu_.open; }
     bool ActionMenuVisible() const { return actionMenu_.open || actionMenu_.anim > 0.0f; }
     float ActionMenuAnimation() const { return actionMenu_.anim; }
+    Rect ActionMenuRect() const { return actionMenu_.open ? actionMenu_.rect : Rect{}; }
     Rect ActionMenuItemRect(int index) const;
     bool ActionMenuItemEnabled(int index) const;
     std::string ActionMenuLabelAt(int index) const;
     std::string ActionMenuShortcutAt(int index) const;
     bool ActionSubmenuOpen() const { return actionMenu_.open && actionMenu_.submenuOpen; }
+    Rect ActionSubmenuRect() const { return ActionSubmenuOpen() ? actionMenu_.submenuRect : Rect{}; }
     Rect ActionSubmenuItemRect(int index) const;
     std::string ActionSubmenuLabelAt(int index) const;
     bool ActionChildMenuOpen() const { return actionMenu_.open && actionMenu_.childOpen; }
+    Rect ActionChildMenuRect() const { return ActionChildMenuOpen() ? actionMenu_.childRect : Rect{}; }
     Rect ActionChildItemRect(int index) const;
     std::string ActionChildLabelAt(int index) const;
     void DismissActionMenu();
@@ -735,6 +738,7 @@ private:
     bool ContextMenuHasSeparatorAfter(int index) const;
     void LayoutActionMenu();
     void UpdateActionMenuInput(const UiInput& input);
+    Panel* ShortcutTargetPanel();
     void ExecuteExplorerAction(Panel& panel, ExplorerAction action);
     bool StartExplorerAction(Panel& panel, ExplorerAction action);
     bool StartInlineNewEntry(Panel& panel, InlineEditKind kind);

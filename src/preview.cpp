@@ -5193,6 +5193,140 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                               0.0001f,
                       "loading a hand-edited scene repairs invalid parents and collections");
             }
+
+            {
+                // Left-hand flyouts: rows line up with the parent row, the
+                // pointer can travel into them without dismissing the menu,
+                // and third-level flyouts continue outward instead of
+                // covering the primary menu.
+                const std::filesystem::path menuScene = sceneProject / L"submenu.iscene";
+                {
+                    std::ofstream out(menuScene, std::ios::binary | std::ios::trunc);
+                    out << "{}\n";
+                }
+                EditorWorkspace menuWs(fonts, sceneProject);
+                menuWs.SetViewport(1280.0f, 800.0f, 1.0f);
+                menuWs.SetTheme(MakeTheme(true));
+                const int menuPanel = menuWs.OpenSceneEditor(menuScene);
+                double menuTime = 10.0;
+                auto menuHover = [&](float x, float y, bool pressedRight = false,
+                                     bool releasedRight = false) {
+                    UiInput in;
+                    menuTime += 0.05;
+                    in.time = menuTime;
+                    in.mouseX = x;
+                    in.mouseY = y;
+                    in.mousePressedRight = pressedRight;
+                    in.mouseReleasedRight = releasedRight;
+                    (void)menuWs.Update(in);
+                };
+                const Rect rootRow = menuWs.OutlinerRowRect(menuPanel, 0);
+                const float menuX = rootRow.x + rootRow.w * 0.5f;
+                const float menuY = rootRow.center().y;
+                menuHover(menuX, menuY, true);
+                menuHover(menuX, menuY, false, true);
+                const Rect primary = menuWs.ActionMenuRect();
+                const Rect addItem = menuWs.ActionMenuItemRect(0);
+                check(menuWs.ActionMenuOpen() && primary.w > 0.0f && addItem.w > 0.0f,
+                      "right-clicking the outliner opens the outliner menu near the right edge");
+                menuHover(addItem.center().x, addItem.center().y);
+                const Rect submenu = menuWs.ActionSubmenuRect();
+                const Rect firstSubItem = menuWs.ActionSubmenuItemRect(0);
+                check(menuWs.ActionSubmenuOpen() && submenu.w > 0.0f &&
+                          submenu.right() <= primary.x + 0.5f &&
+                          std::fabs(firstSubItem.y - addItem.y) < 0.6f &&
+                          menuWs.ActionSubmenuLabelAt(0) == "空物体",
+                      "a left-hand submenu's first row lines up with the parent row");
+                bool submenuStayedOpen = true;
+                const float submenuStartX = addItem.center().x;
+                const float submenuTargetX = firstSubItem.center().x;
+                for (int step = 1; step <= 24; ++step) {
+                    const float t = static_cast<float>(step) / 24.0f;
+                    menuHover(submenuStartX + (submenuTargetX - submenuStartX) * t,
+                              addItem.center().y +
+                                  (firstSubItem.center().y - addItem.center().y) * t);
+                    submenuStayedOpen = submenuStayedOpen && menuWs.ActionSubmenuOpen();
+                }
+                check(submenuStayedOpen && menuWs.ActionSubmenuOpen(),
+                      "moving the pointer from the parent row into a left-hand submenu keeps it open across the gap");
+
+                const Rect lightItem = menuWs.ActionSubmenuItemRect(1);
+                menuHover(lightItem.center().x, lightItem.center().y);
+                const Rect submenuForChild = menuWs.ActionSubmenuRect();
+                const Rect child = menuWs.ActionChildMenuRect();
+                const Rect firstChild = menuWs.ActionChildItemRect(0);
+                const Rect lightRowAfter = menuWs.ActionSubmenuItemRect(1);
+                check(menuWs.ActionChildMenuOpen() && child.w > 0.0f &&
+                          child.right() <= submenuForChild.x + 0.5f &&
+                          child.right() <= primary.x + 0.5f &&
+                          std::fabs(firstChild.y - lightRowAfter.y) < 0.6f,
+                      "a third-level flyout of a left-hand submenu opens further left, clears the primary menu and lines up its first row");
+                bool childStayedOpen = true;
+                const float childStartX = lightRowAfter.center().x;
+                const float childTargetX = firstChild.center().x;
+                for (int step = 1; step <= 24; ++step) {
+                    const float t = static_cast<float>(step) / 24.0f;
+                    menuHover(childStartX + (childTargetX - childStartX) * t,
+                              lightRowAfter.center().y +
+                                  (firstChild.center().y - lightRowAfter.center().y) * t);
+                    childStayedOpen = childStayedOpen && menuWs.ActionChildMenuOpen() &&
+                                      menuWs.ActionSubmenuOpen();
+                }
+                check(childStayedOpen && menuWs.ActionChildMenuOpen(),
+                      "moving the pointer across the gap from a left-hand submenu into its child flyout keeps both menus open");
+            }
+
+            {
+                // Ctrl+Alt+M belongs to the scene outliner under the pointer
+                // even when another panel (an explorer) is the focused one,
+                // and keeps working while the outliner context menu is open.
+                const std::filesystem::path shortcutScene = sceneProject / L"shortcut.iscene";
+                {
+                    std::ofstream out(shortcutScene, std::ios::binary | std::ios::trunc);
+                    out << "{}\n";
+                }
+                EditorWorkspace keyWs(fonts, sceneProject);
+                keyWs.SetViewport(1280.0f, 800.0f, 1.0f);
+                keyWs.SetTheme(MakeTheme(true));
+                const int keyScene = keyWs.OpenSceneEditor(shortcutScene);
+                const int keyExplorer = keyWs.OpenPanel(PanelType::FileExplorer);
+                double keyTime = 20.0;
+                auto keyInput = [&](float x, float y, bool ctrl, bool alt, bool shift,
+                                    std::vector<int> keys, bool pressedRight = false,
+                                    bool releasedRight = false) {
+                    UiInput in;
+                    keyTime += 0.05;
+                    in.time = keyTime;
+                    in.mouseX = x;
+                    in.mouseY = y;
+                    in.ctrl = ctrl;
+                    in.alt = alt;
+                    in.shift = shift;
+                    in.keys = std::move(keys);
+                    in.mousePressedRight = pressedRight;
+                    in.mouseReleasedRight = releasedRight;
+                    (void)keyWs.Update(in);
+                };
+                const Rect keyRow = keyWs.OutlinerRowRect(keyScene, 0);
+                const float keyX = keyRow.x + keyRow.w * 0.5f;
+                const float keyY = keyRow.center().y;
+                const int collectionsBefore = keyWs.SceneCollectionCount(keyScene);
+                check(keyWs.ActivePanelId() == keyExplorer,
+                      "opening an explorer panel below the scene editor makes the explorer the focused panel");
+                keyInput(keyX, keyY, true, true, false, {GLFW_KEY_M});
+                check(keyWs.SceneCollectionCount(keyScene) == collectionsBefore + 1,
+                      "Ctrl+Alt+M with the pointer over the scene outliner creates a collection even when the explorer is focused");
+                keyInput(keyX, keyY, false, false, false, {}, true);
+                keyInput(keyX, keyY, false, false, false, {}, false, true);
+                const int collectionsBeforeMenuShortcut = keyWs.SceneCollectionCount(keyScene);
+                check(keyWs.ActionMenuOpen(),
+                      "right-clicking a scene outliner row opens its context menu");
+                keyInput(keyX, keyY, true, true, false, {GLFW_KEY_M});
+                check(!keyWs.ActionMenuOpen() &&
+                          keyWs.SceneCollectionCount(keyScene) ==
+                              collectionsBeforeMenuShortcut + 1,
+                      "Ctrl+Alt+M pressed while the outliner context menu is open closes the menu and creates the collection");
+            }
         }
 
         {

@@ -24,6 +24,52 @@
 #include <shellapi.h>
 
 namespace intro {
+namespace {
+
+bool IsVirtualKeyDown(int virtualKey) {
+    return (GetKeyState(virtualKey) & 0x8000) != 0 ||
+           (GetAsyncKeyState(virtualKey) & 0x8000) != 0;
+}
+
+// GLFW key codes for the keys the editor shortcuts and numeric transform
+// input use. Letter and digit virtual-key codes equal their GLFW values.
+int GlfwKeyFromVirtualKey(UINT vk) {
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
+        return static_cast<int>(vk);
+    }
+    switch (vk) {
+    case VK_SPACE: return GLFW_KEY_SPACE;
+    case VK_OEM_COMMA: return GLFW_KEY_COMMA;
+    case VK_OEM_MINUS: return GLFW_KEY_MINUS;
+    case VK_OEM_PERIOD: return GLFW_KEY_PERIOD;
+    case VK_OEM_2: return GLFW_KEY_SLASH;
+    case VK_OEM_1: return GLFW_KEY_SEMICOLON;
+    case VK_OEM_PLUS: return GLFW_KEY_EQUAL;
+    case VK_OEM_4: return GLFW_KEY_LEFT_BRACKET;
+    case VK_OEM_5: return GLFW_KEY_BACKSLASH;
+    case VK_OEM_6: return GLFW_KEY_RIGHT_BRACKET;
+    case VK_OEM_3: return GLFW_KEY_GRAVE_ACCENT;
+    case VK_OEM_7: return GLFW_KEY_APOSTROPHE;
+    case VK_ESCAPE: return GLFW_KEY_ESCAPE;
+    case VK_RETURN: return GLFW_KEY_ENTER;
+    case VK_TAB: return GLFW_KEY_TAB;
+    case VK_BACK: return GLFW_KEY_BACKSPACE;
+    case VK_INSERT: return GLFW_KEY_INSERT;
+    case VK_DELETE: return GLFW_KEY_DELETE;
+    case VK_RIGHT: return GLFW_KEY_RIGHT;
+    case VK_LEFT: return GLFW_KEY_LEFT;
+    case VK_DOWN: return GLFW_KEY_DOWN;
+    case VK_UP: return GLFW_KEY_UP;
+    case VK_PRIOR: return GLFW_KEY_PAGE_UP;
+    case VK_NEXT: return GLFW_KEY_PAGE_DOWN;
+    case VK_HOME: return GLFW_KEY_HOME;
+    case VK_END: return GLFW_KEY_END;
+    default:
+        return 0;
+    }
+}
+
+} // namespace
 
 EditorWindow::EditorWindow() = default;
 
@@ -346,9 +392,12 @@ UiInput EditorWindow::BuildInput(int framebufferWidth, int framebufferHeight, in
         input.ctrl = down(GLFW_KEY_LEFT_CONTROL) || down(GLFW_KEY_RIGHT_CONTROL);
         input.shift = down(GLFW_KEY_LEFT_SHIFT) || down(GLFW_KEY_RIGHT_SHIFT);
         input.alt = down(GLFW_KEY_LEFT_ALT) || down(GLFW_KEY_RIGHT_ALT);
-        input.ctrl = input.ctrl || pendingCtrl_;
-        input.shift = input.shift || pendingShift_;
-        input.alt = input.alt || pendingAlt_;
+        // Modifier polling through GLFW can lag a frame behind the key event
+        // (or miss Alt on AltGr-like chords); fold in the raw queue state and
+        // the physical key state captured with the key message.
+        input.ctrl = input.ctrl || pendingCtrl_ || IsVirtualKeyDown(VK_CONTROL);
+        input.shift = input.shift || pendingShift_ || IsVirtualKeyDown(VK_SHIFT);
+        input.alt = input.alt || pendingAlt_ || IsVirtualKeyDown(VK_MENU);
         input.time = glfwGetTime();
     }
     return input;
@@ -624,25 +673,29 @@ LRESULT EditorWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) 
     }
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN: {
-        // Catch explorer shortcuts from the raw key message as well. This
-        // keeps Ctrl+Alt+N/M working when GLFW filters a key (for example
-        // VK_PROCESSKEY from an active IME) or when the modifiers are
-        // released before the next frame samples glfwGetKey.
-        const bool ctrlDown = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-        const bool altDown = (GetKeyState(VK_MENU) & 0x8000) != 0;
-        if (ctrlDown && altDown) {
-            UINT vk = static_cast<UINT>(wParam);
-            if (vk == VK_PROCESSKEY) {
-                vk = static_cast<UINT>(ImmGetVirtualKey(hwnd_));
-            }
-            if (vk == 'N' || vk == 'M') {
-                const int key = vk == 'N' ? GLFW_KEY_N : GLFW_KEY_M;
-                if (std::find(pendingKeys_.begin(), pendingKeys_.end(), key) ==
+        // Catch shortcut chords from the raw key message as well. This keeps
+        // Ctrl+Alt+N/M and Ctrl+Shift+N working when GLFW filters a key (for
+        // example VK_PROCESSKEY from an active IME), when Alt arrives as
+        // WM_SYSKEYDOWN, or when the modifiers are released before the next
+        // frame samples glfwGetKey. Both the queue key state and the physical
+        // async key state are consulted so the chord is never lost.
+        UINT vk = static_cast<UINT>(wParam);
+        if (vk == VK_PROCESSKEY) {
+            vk = static_cast<UINT>(ImmGetVirtualKey(hwnd_));
+        }
+        const int glfwKey = GlfwKeyFromVirtualKey(vk);
+        if (glfwKey != 0) {
+            const bool ctrlDown = IsVirtualKeyDown(VK_CONTROL);
+            const bool altDown = IsVirtualKeyDown(VK_MENU);
+            const bool shiftDown = IsVirtualKeyDown(VK_SHIFT);
+            if (ctrlDown || altDown || shiftDown) {
+                if (std::find(pendingKeys_.begin(), pendingKeys_.end(), glfwKey) ==
                     pendingKeys_.end()) {
-                    pendingKeys_.push_back(key);
+                    pendingKeys_.push_back(glfwKey);
                 }
-                pendingCtrl_ = true;
-                pendingAlt_ = true;
+                pendingCtrl_ = pendingCtrl_ || ctrlDown;
+                pendingAlt_ = pendingAlt_ || altDown;
+                pendingShift_ = pendingShift_ || shiftDown;
             }
         }
         break;
@@ -665,7 +718,12 @@ void EditorWindow::KeyCallback(GLFWwindow* window, int key, int scancode, int ac
         return;
     }
     if (action == GLFW_PRESS || action == GLFW_REPEAT) {
-        self->pendingKeys_.push_back(key);
+        // The raw window-proc hook may already have recorded this key for the
+        // same frame; one entry per key per frame is enough.
+        if (std::find(self->pendingKeys_.begin(), self->pendingKeys_.end(), key) ==
+            self->pendingKeys_.end()) {
+            self->pendingKeys_.push_back(key);
+        }
         if ((mods & GLFW_MOD_CONTROL) != 0) {
             self->pendingCtrl_ = true;
         }
