@@ -230,7 +230,116 @@ std::string NumberedName(const std::string& base, int index) {
     return base + suffix;
 }
 
+int ParseEnumValue(const json& value, const char* const* names, int count, int fallback) {
+    if (value.is_number_integer()) {
+        const int number = value.get<int>();
+        return number >= 0 && number < count ? number : fallback;
+    }
+    if (value.is_string()) {
+        const std::string text = value.get<std::string>();
+        for (int i = 0; i < count; ++i) {
+            if (EqualsIgnoreCase(text, names[i])) {
+                return i;
+            }
+        }
+        // Also accept the compact Unity-style names ("NoShadows").
+        std::string compact;
+        for (char c : text) {
+            if (c != ' ' && c != '_') {
+                compact.push_back(c);
+            }
+        }
+        for (int i = 0; i < count; ++i) {
+            std::string candidate;
+            for (const char* p = names[i]; *p != '\0'; ++p) {
+                if (*p != ' ' && *p != '_') {
+                    candidate.push_back(*p);
+                }
+            }
+            if (EqualsIgnoreCase(compact, candidate)) {
+                return i;
+            }
+        }
+    }
+    return fallback;
+}
+
 } // namespace
+
+SceneLight MakeDefaultSceneLight(SceneLightType type) {
+    SceneLight light;
+    light.type = type;
+    light.color = {1.0f, 0.95686275f, 0.83921570f};
+    light.mode = SceneLightMode::Realtime;
+    light.intensity = type == SceneLightType::Directional ? 0.5f : 1.0f;
+    light.indirectMultiplier = 1.0f;
+    light.range = 10.0f;
+    light.spotAngle = 30.0f;
+    light.innerSpotAngle = 21.80208f;
+    light.areaShape = SceneAreaLightShape::Rectangle;
+    light.areaWidth = 1.0f;
+    light.areaHeight = 1.0f;
+    light.areaRadius = 1.0f;
+    light.shadowType = SceneShadowType::SoftShadows;
+    light.shadowStrength = 1.0f;
+    light.shadowBias = 0.05f;
+    light.shadowNormalBias = 0.4f;
+    light.shadowNearPlane = 0.2f;
+    if (type == SceneLightType::Area) {
+        // Unity's Light Inspector fixes Area lights to Baked (Mode is not
+        // editable for them).
+        light.mode = SceneLightMode::Baked;
+    }
+    return light;
+}
+
+const char* SceneLightTypeName(SceneLightType type) {
+    switch (type) {
+    case SceneLightType::Directional:
+        return "Directional";
+    case SceneLightType::Point:
+        return "Point";
+    case SceneLightType::Spot:
+        return "Spot";
+    case SceneLightType::Area:
+        return "Area";
+    }
+    return "Point";
+}
+
+const char* SceneLightModeName(SceneLightMode mode) {
+    switch (mode) {
+    case SceneLightMode::Realtime:
+        return "Realtime";
+    case SceneLightMode::Mixed:
+        return "Mixed";
+    case SceneLightMode::Baked:
+        return "Baked";
+    }
+    return "Realtime";
+}
+
+const char* SceneAreaLightShapeName(SceneAreaLightShape shape) {
+    switch (shape) {
+    case SceneAreaLightShape::Rectangle:
+        return "Rectangle";
+    case SceneAreaLightShape::Disc:
+        return "Disc";
+    }
+    return "Rectangle";
+}
+
+const char* SceneShadowTypeName(SceneShadowType type) {
+    switch (type) {
+    case SceneShadowType::NoShadows:
+        return "No Shadows";
+    case SceneShadowType::HardShadows:
+        return "Hard Shadows";
+    case SceneShadowType::SoftShadows:
+        return "Soft Shadows";
+    }
+    return "Soft Shadows";
+}
 
 Mat4 MultiplyMat4(const Mat4& a, const Mat4& b) {
     Mat4 result{};
@@ -476,6 +585,36 @@ int SceneDocument::AddEmptyObject(int collectionId) {
     object.name = UniqueObjectName(kDefaultObjectName);
     object.collectionId = collectionId;
     object.parentObjectId = -1;
+    objects_.push_back(std::move(object));
+    return objects_.back().id;
+}
+
+int SceneDocument::AddLightObject(int collectionId, SceneLightType type) {
+    if (!IsCollection(collectionId)) {
+        collectionId = rootId_;
+    }
+    const SceneLight light = MakeDefaultSceneLight(type);
+    std::string baseName = "点光源";
+    switch (type) {
+    case SceneLightType::Directional:
+        baseName = "平行光";
+        break;
+    case SceneLightType::Point:
+        baseName = "点光源";
+        break;
+    case SceneLightType::Spot:
+        baseName = "聚光灯";
+        break;
+    case SceneLightType::Area:
+        baseName = "区域光";
+        break;
+    }
+    SceneObject object;
+    object.id = AllocateId();
+    object.name = UniqueObjectName(baseName);
+    object.collectionId = collectionId;
+    object.parentObjectId = -1;
+    object.light = light;
     objects_.push_back(std::move(object));
     return objects_.back().id;
 }
@@ -1158,7 +1297,7 @@ std::string SceneDocument::ToJson() const {
         json item;
         item["id"] = object.id;
         item["name"] = object.name;
-        item["type"] = "Empty";
+        item["type"] = object.light.has_value() ? "Light" : "Empty";
         item["collection"] = object.collectionId;
         if (object.parentObjectId >= 0) {
             item["parent"] = object.parentObjectId;
@@ -1170,14 +1309,38 @@ std::string SceneDocument::ToJson() const {
         if (!Mat4IsIdentity(object.parentInverse)) {
             item["parentInverse"] = Mat4Json(object.parentInverse);
         }
-        // An Empty owns exactly one component. The name is an object property,
-        // not a component.
-        item["components"] = json::array({"Transform"});
+        // An Empty owns exactly one component; lights add Unity's Light
+        // component. The name is an object property, not a component.
+        item["components"] =
+            object.light.has_value() ? json::array({"Transform", "Light"})
+                                     : json::array({"Transform"});
         json transform;
         transform["position"] = Vec3Json(object.transform.position);
         transform["rotation"] = Vec3Json(object.transform.rotation);
         transform["scale"] = Vec3Json(object.transform.scale);
         item["transform"] = std::move(transform);
+        if (object.light.has_value()) {
+            const SceneLight& light = *object.light;
+            json data;
+            data["type"] = SceneLightTypeName(light.type);
+            data["color"] = Vec3Json(light.color);
+            data["mode"] = SceneLightModeName(light.mode);
+            data["intensity"] = light.intensity;
+            data["indirectMultiplier"] = light.indirectMultiplier;
+            data["range"] = light.range;
+            data["spotAngle"] = light.spotAngle;
+            data["innerSpotAngle"] = light.innerSpotAngle;
+            data["shape"] = SceneAreaLightShapeName(light.areaShape);
+            data["width"] = light.areaWidth;
+            data["height"] = light.areaHeight;
+            data["radius"] = light.areaRadius;
+            data["shadowType"] = SceneShadowTypeName(light.shadowType);
+            data["shadowStrength"] = light.shadowStrength;
+            data["shadowBias"] = light.shadowBias;
+            data["shadowNormalBias"] = light.shadowNormalBias;
+            data["shadowNearPlane"] = light.shadowNearPlane;
+            item["light"] = std::move(data);
+        }
         objects.push_back(std::move(item));
     }
     document["objects"] = std::move(objects);
@@ -1339,6 +1502,76 @@ bool SceneDocument::LoadFromJson(const std::string& text) {
                 if (ParseMat4(item["parentInverse"], inverse)) {
                     object.parentInverse = inverse;
                 }
+            }
+            if (item.contains("light") && item["light"].is_object()) {
+                const json& data = item["light"];
+                static const char* const kTypes[] = {"Directional", "Point", "Spot", "Area"};
+                static const char* const kModes[] = {"Realtime", "Mixed", "Baked"};
+                static const char* const kShapes[] = {"Rectangle", "Disc"};
+                static const char* const kShadows[] = {"No Shadows", "Hard Shadows",
+                                                       "Soft Shadows"};
+                const auto type = static_cast<SceneLightType>(ParseEnumValue(
+                    data.value("type", json("Point")), kTypes, 4,
+                    static_cast<int>(SceneLightType::Point)));
+                SceneLight light = MakeDefaultSceneLight(type);
+                light.type = type;
+                if (data.contains("color")) {
+                    const Vec3 color = ParseVec3(data, "color", light.color);
+                    light.color = {std::clamp(color.x, 0.0f, 1.0f),
+                                   std::clamp(color.y, 0.0f, 1.0f),
+                                   std::clamp(color.z, 0.0f, 1.0f)};
+                }
+                light.mode = static_cast<SceneLightMode>(ParseEnumValue(
+                    data.value("mode", json(SceneLightModeName(light.mode))), kModes, 3,
+                    static_cast<int>(light.mode)));
+                light.intensity = std::max(0.0f, JsonNumber(data.value("intensity", json(light.intensity)), light.intensity));
+                light.indirectMultiplier = std::max(
+                    0.0f, JsonNumber(data.value("indirectMultiplier", json(light.indirectMultiplier)),
+                                     light.indirectMultiplier));
+                const float range =
+                    JsonNumber(data.value("range", json(light.range)), light.range);
+                light.range = range > 0.0001f ? range : 10.0f;
+                light.spotAngle = std::clamp(
+                    JsonNumber(data.value("spotAngle", json(light.spotAngle)), light.spotAngle),
+                    1.0f, 179.0f);
+                light.innerSpotAngle = std::clamp(
+                    JsonNumber(data.value("innerSpotAngle", json(light.innerSpotAngle)),
+                               light.innerSpotAngle),
+                    0.0f, light.spotAngle);
+                light.areaShape = static_cast<SceneAreaLightShape>(ParseEnumValue(
+                    data.value("shape", json(SceneAreaLightShapeName(light.areaShape))), kShapes,
+                    2, static_cast<int>(light.areaShape)));
+                const float width =
+                    JsonNumber(data.value("width", json(light.areaWidth)), light.areaWidth);
+                const float height =
+                    JsonNumber(data.value("height", json(light.areaHeight)), light.areaHeight);
+                const float radius =
+                    JsonNumber(data.value("radius", json(light.areaRadius)), light.areaRadius);
+                light.areaWidth = width > 0.0001f ? width : 1.0f;
+                light.areaHeight = height > 0.0001f ? height : 1.0f;
+                light.areaRadius = radius > 0.0001f ? radius : 1.0f;
+                light.shadowType = static_cast<SceneShadowType>(ParseEnumValue(
+                    data.value("shadowType", json(SceneShadowTypeName(light.shadowType))),
+                    kShadows, 3, static_cast<int>(light.shadowType)));
+                light.shadowStrength = std::clamp(
+                    JsonNumber(data.value("shadowStrength", json(light.shadowStrength)),
+                               light.shadowStrength),
+                    0.0f, 1.0f);
+                light.shadowBias = std::clamp(
+                    JsonNumber(data.value("shadowBias", json(light.shadowBias)), light.shadowBias),
+                    0.0f, 2.0f);
+                light.shadowNormalBias = std::clamp(
+                    JsonNumber(data.value("shadowNormalBias", json(light.shadowNormalBias)),
+                               light.shadowNormalBias),
+                    0.0f, 3.0f);
+                light.shadowNearPlane = std::clamp(
+                    JsonNumber(data.value("shadowNearPlane", json(light.shadowNearPlane)),
+                               light.shadowNearPlane),
+                    0.1f, 10.0f);
+                if (type == SceneLightType::Area) {
+                    light.mode = SceneLightMode::Baked;
+                }
+                object.light = light;
             }
             objects_.push_back(std::move(object));
             usedIds.insert(id);

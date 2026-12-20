@@ -430,8 +430,10 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         const int arm = demo.AddEmptyObject(roles);
         const int weapon = demo.AddEmptyObject(roles);
         const int camera = demo.AddEmptyObject(roles);
-        const int keyLight = demo.AddEmptyObject(lights);
-        const int fillLight = demo.AddEmptyObject(lights);
+        const int keyLight = demo.AddLightObject(lights, SceneLightType::Spot);
+        const int fillLight = demo.AddLightObject(lights, SceneLightType::Point);
+        const int sunLight = demo.AddLightObject(lights, SceneLightType::Directional);
+        const int windowLight = demo.AddLightObject(lights, SceneLightType::Area);
         const int prop = demo.AddEmptyObject(props);
         (void)demo.RenameObject(hero, "主角", renameError);
         (void)demo.RenameObject(arm, "手臂", renameError);
@@ -439,6 +441,8 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         (void)demo.RenameObject(camera, "摄像机", renameError);
         (void)demo.RenameObject(keyLight, "主光", renameError);
         (void)demo.RenameObject(fillLight, "补光", renameError);
+        (void)demo.RenameObject(sunLight, "太阳光", renameError);
+        (void)demo.RenameObject(windowLight, "窗户光", renameError);
         (void)demo.RenameObject(prop, "参考物", renameError);
         (void)demo.MoveObjectToObject(arm, hero);
         (void)demo.MoveObjectToObject(weapon, arm);
@@ -451,7 +455,34 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
             cameraObject->transform.rotation = {60.0f, 0.0f, 30.0f};
         }
         if (SceneObject* lightObject = demo.FindObject(keyLight)) {
-            lightObject->transform.position = {2.0f, 1.0f, 5.0f};
+            lightObject->transform.position = {-3.0f, 2.5f, 5.5f};
+            lightObject->transform.rotation = {48.0f, 0.0f, -22.0f};
+            lightObject->light->color = {1.0f, 0.86f, 0.66f};
+            lightObject->light->intensity = 2.0f;
+            lightObject->light->range = 10.5f;
+            lightObject->light->spotAngle = 40.0f;
+            lightObject->light->innerSpotAngle = 24.0f;
+        }
+        if (SceneObject* lightObject = demo.FindObject(fillLight)) {
+            lightObject->transform.position = {4.0f, -2.5f, 3.5f};
+            lightObject->light->color = {0.55f, 0.72f, 1.0f};
+            lightObject->light->intensity = 0.8f;
+            lightObject->light->range = 9.0f;
+            lightObject->light->shadowType = SceneShadowType::NoShadows;
+        }
+        if (SceneObject* lightObject = demo.FindObject(sunLight)) {
+            lightObject->transform.position = {-5.0f, -5.0f, 7.0f};
+            lightObject->transform.rotation = {28.0f, 0.0f, 24.0f};
+            lightObject->light->color = {1.0f, 0.90f, 0.74f};
+            lightObject->light->intensity = 0.85f;
+        }
+        if (SceneObject* lightObject = demo.FindObject(windowLight)) {
+            lightObject->transform.position = {3.5f, 3.5f, 3.0f};
+            lightObject->transform.rotation = {62.0f, 0.0f, 28.0f};
+            lightObject->light->color = {0.64f, 0.82f, 1.0f};
+            lightObject->light->areaWidth = 3.0f;
+            lightObject->light->areaHeight = 2.0f;
+            lightObject->light->intensity = 1.4f;
         }
         (void)demo.SaveToFile(previewScenePath);
         (void)error;
@@ -491,6 +522,25 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
                 ClickEditorPage(page, rowRect.x + rowRect.w * 0.5f, rowRect.center().y, time);
                 return;
             }
+        }
+    };
+    auto collapsePreviewTransformCard = [&](EditorPage& page, double time) {
+        EditorWorkspace& workspace = page.Workspace();
+        const Rect header = workspace.SceneTransformHeaderRect(previewScenePanel);
+        if (header.w > 1.0f && header.h > 1.0f) {
+            ClickEditorPage(page, header.center().x, header.center().y, time);
+        }
+    };
+    auto scrollPreviewProperties = [&](EditorPage& page, int steps, double time) {
+        EditorWorkspace& workspace = page.Workspace();
+        const Rect prop = workspace.ScenePropertiesRect(previewScenePanel);
+        for (int i = 0; i < steps; ++i) {
+            UiInput scroll;
+            scroll.time = time + 0.05 * static_cast<double>(i);
+            scroll.mouseX = prop.center().x;
+            scroll.mouseY = prop.center().y;
+            scroll.scrollY = -1.0f;
+            (void)page.Update(scroll);
         }
     };
     std::vector<EditorSceneSpec> editorScenes = {
@@ -790,6 +840,43 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         }
     };
     editorScenes.push_back(sceneOutlinerMenu);
+
+    EditorSceneSpec lightSpotPreview;
+    lightSpotPreview.filename = "scene-editor-light-spot-dark.png";
+    lightSpotPreview.dark = true;
+    lightSpotPreview.mouseX = 900.0f;
+    lightSpotPreview.mouseY = 300.0f;
+    lightSpotPreview.panels = {PanelType::SceneEditor};
+    lightSpotPreview.setup = setupPreviewScene;
+    lightSpotPreview.beforeRender = [&](EditorPage& page) {
+        expandPreviewOutliner(page, 2.0, {"环境", "角色组", "主角", "手臂", "灯光"});
+        selectPreviewOutlinerRow(page, "主光", 3.2);
+        collapsePreviewTransformCard(page, 3.4);
+    };
+    editorScenes.push_back(lightSpotPreview);
+
+    EditorSceneSpec lightSpotScrolledPreview = lightSpotPreview;
+    lightSpotScrolledPreview.filename = "scene-editor-light-spot-scrolled-dark.png";
+    lightSpotScrolledPreview.beforeRender = [&](EditorPage& page) {
+        expandPreviewOutliner(page, 2.0, {"环境", "角色组", "主角", "手臂", "灯光"});
+        selectPreviewOutlinerRow(page, "主光", 3.2);
+        collapsePreviewTransformCard(page, 3.4);
+        scrollPreviewProperties(page, 4, 3.6);
+    };
+    editorScenes.push_back(lightSpotScrolledPreview);
+
+    EditorSceneSpec lightAreaPreview = lightSpotPreview;
+    lightAreaPreview.filename = "scene-editor-light-area-light.png";
+    lightAreaPreview.dark = false;
+    lightAreaPreview.mouseX = 1210.0f;
+    lightAreaPreview.mouseY = 640.0f;
+    lightAreaPreview.beforeRender = [&](EditorPage& page) {
+        expandPreviewOutliner(page, 2.0, {"环境", "角色组", "主角", "手臂", "灯光"});
+        selectPreviewOutlinerRow(page, "窗户光", 3.2);
+        collapsePreviewTransformCard(page, 3.4);
+        scrollPreviewProperties(page, 1, 3.6);
+    };
+    editorScenes.push_back(lightAreaPreview);
 
     for (const EditorSceneSpec& scene : editorScenes) {
         const Theme theme = MakeTheme(scene.dark);
@@ -3599,6 +3686,527 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
 
         {
             // ---------------------------------------------------------------
+            // Unity Light component: four light types, chooser, component
+            // fields, live editing / validation and save round-trip.
+            // ---------------------------------------------------------------
+            const std::filesystem::path lightScene = sceneProject / L"lights.iscene";
+            {
+                std::ofstream out(lightScene, std::ios::binary | std::ios::trunc);
+                out << "{}\n";
+            }
+            EditorWorkspace ws(fonts, sceneProject);
+            ws.SetViewport(1280.0f, 800.0f, 1.0f);
+            ws.SetTheme(MakeTheme(true));
+            const int panel = ws.OpenSceneEditor(lightScene);
+            UiInput idle;
+            idle.time = 100.0;
+            idle.mouseX = 640.0f;
+            idle.mouseY = 400.0f;
+            (void)ws.Update(idle);
+            const Rect panelRect = ws.PanelRect(panel);
+            auto advance = [&]() {
+                idle.time += 0.05;
+                return idle.time;
+            };
+            auto clickAt = [&](float x, float y, bool shift = false) {
+                UiInput down;
+                down.time = advance();
+                down.mouseX = x;
+                down.mouseY = y;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                down.shift = shift;
+                (void)ws.Update(down);
+                UiInput up = down;
+                up.time = advance();
+                up.mouseDown = false;
+                up.mousePressed = false;
+                up.mouseReleased = true;
+                (void)ws.Update(up);
+            };
+            auto rightClickAt = [&](float x, float y) {
+                UiInput down;
+                down.time = advance();
+                down.mouseX = x;
+                down.mouseY = y;
+                down.mousePressedRight = true;
+                (void)ws.Update(down);
+                UiInput up = down;
+                up.time = advance();
+                up.mousePressedRight = false;
+                up.mouseReleasedRight = true;
+                (void)ws.Update(up);
+            };
+            auto hoverAt = [&](float x, float y) {
+                UiInput hover;
+                hover.time = advance();
+                hover.mouseX = x;
+                hover.mouseY = y;
+                (void)ws.Update(hover);
+            };
+            auto sendKeys = [&](std::vector<int> keys, bool ctrl = false, bool shift = false,
+                                bool alt = false) {
+                UiInput in;
+                in.time = advance();
+                in.mouseX = idle.mouseX;
+                in.mouseY = idle.mouseY;
+                in.ctrl = ctrl;
+                in.shift = shift;
+                in.alt = alt;
+                in.keys = std::move(keys);
+                (void)ws.Update(in);
+            };
+            auto sendText = [&](const std::string& text) {
+                UiInput in;
+                in.time = advance();
+                in.mouseX = idle.mouseX;
+                in.mouseY = idle.mouseY;
+                size_t index = 0;
+                while (index < text.size()) {
+                    const uint32_t cp = Utf8Decode(text, index);
+                    if (cp >= 0x20 && cp != 0x7F) {
+                        in.chars.push_back(cp);
+                    }
+                }
+                (void)ws.Update(in);
+            };
+            auto findRow = [&](const std::string& name) {
+                for (int i = 0; i < ws.OutlinerRowCount(panel); ++i) {
+                    if (ws.OutlinerRowName(panel, i) == name) {
+                        return i;
+                    }
+                }
+                return -1;
+            };
+            auto clickRow = [&](const std::string& name) {
+                const int row = findRow(name);
+                if (row < 0) {
+                    return false;
+                }
+                const Rect rowRect = ws.OutlinerRowRect(panel, row);
+                clickAt(rowRect.x + rowRect.w * 0.45f, rowRect.center().y);
+                return true;
+            };
+            // Scroll the properties panel until `field` lies inside its visible
+            // content area, then click it.
+            auto clickField = [&](ScenePropertyField field) {
+                for (int attempt = 0; attempt < 48; ++attempt) {
+                    const Rect prop = ws.ScenePropertiesRect(panel);
+                    const Rect rect = ws.ScenePropertyFieldRect(panel, field);
+                    if (rect.w <= 1.0f || rect.h <= 1.0f) {
+                        return false;
+                    }
+                    if (rect.y >= prop.y + 34.0f && rect.bottom() <= prop.bottom() - 1.0f) {
+                        clickAt(rect.center().x, rect.center().y);
+                        return true;
+                    }
+                    UiInput scroll;
+                    scroll.time = advance();
+                    scroll.mouseX = prop.center().x;
+                    scroll.mouseY = prop.center().y;
+                    scroll.scrollY = rect.y < prop.y + 34.0f ? 1.0f : -1.0f;
+                    (void)ws.Update(scroll);
+                }
+                return false;
+            };
+            auto setLightNumber = [&](ScenePropertyField field, const std::string& text) {
+                if (!clickField(field) || !ws.ScenePropertyEditActive()) {
+                    return false;
+                }
+                sendText(text);
+                sendKeys({GLFW_KEY_ENTER});
+                return !ws.ScenePropertyEditActive();
+            };
+            auto nearly = [](float a, float b, float epsilon = 0.001f) {
+                return std::fabs(a - b) < epsilon;
+            };
+            auto rgb = [&](const Vec3& c) {
+                return nearly(c.x, 1.0f) && nearly(c.y, 0.95686275f) &&
+                       nearly(c.z, 0.83921570f);
+            };
+
+            const float viewportX = panelRect.x + panelRect.w * 0.3f;
+            const float viewportY = panelRect.y + 260.0f;
+            hoverAt(viewportX, viewportY);
+            rightClickAt(viewportX, viewportY);
+            check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "添加",
+                  "the viewport context menu opens for adding lights");
+            {
+                const Rect addItem = ws.ActionMenuItemRect(0);
+                hoverAt(addItem.center().x, addItem.center().y);
+                check(ws.ActionSubmenuOpen() &&
+                          ws.ActionSubmenuLabelAt(0) == "空物体" &&
+                          ws.ActionSubmenuLabelAt(1) == "平行光" &&
+                          ws.ActionSubmenuLabelAt(2) == "点光源" &&
+                          ws.ActionSubmenuLabelAt(3) == "聚光灯" &&
+                          ws.ActionSubmenuLabelAt(4) == "区域光" &&
+                          ws.ActionSubmenuLabelAt(5).empty(),
+                      "添加 lists 空物体 plus Unity's four light types");
+                const Rect sunItem = ws.ActionSubmenuItemRect(1);
+                clickAt(sunItem.center().x, sunItem.center().y);
+            }
+            const int sunId = ws.ActiveObjectId(panel);
+            const SceneLight sunDefault = ws.SceneObjectLight(panel, sunId);
+            check(sunId >= 0 && ws.SceneObjectCount(panel) == 1 &&
+                      ws.SceneObjectName(panel, sunId) == "平行光" &&
+                      findRow("平行光") == 1 && ws.OutlinerRowSelected(panel, 1) &&
+                      ws.OutlinerRowActive(panel, 1) && ws.SceneObjectHasLight(panel, sunId) &&
+                      ws.SceneDirty(panel) && ws.PanelTitleAt(0) == "*lights.iscene" &&
+                      ws.SceneObjectParent(panel, sunId) == -1,
+                  "choosing 平行光 creates a selected Directional Light object and marks the scene dirty");
+            check(sunDefault.type == SceneLightType::Directional &&
+                      rgb(sunDefault.color) && sunDefault.mode == SceneLightMode::Realtime &&
+                      nearly(sunDefault.intensity, 0.5f) &&
+                      nearly(sunDefault.indirectMultiplier, 1.0f) &&
+                      nearly(sunDefault.range, 10.0f) && nearly(sunDefault.spotAngle, 30.0f) &&
+                      nearly(sunDefault.innerSpotAngle, 21.80208f) &&
+                      sunDefault.shadowType == SceneShadowType::SoftShadows &&
+                      nearly(sunDefault.shadowStrength, 1.0f) &&
+                      nearly(sunDefault.shadowBias, 0.05f) &&
+                      nearly(sunDefault.shadowNormalBias, 0.4f) &&
+                      nearly(sunDefault.shadowNearPlane, 0.2f),
+                  "a new Directional light uses Unity's Light defaults (warm colour, intensity 0.5, soft shadows)");
+
+            hoverAt(viewportX, viewportY);
+            sendKeys({GLFW_KEY_N}, true, true, false);
+            int pointId = -1;
+            {
+                check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "空物体" &&
+                          ws.ActionMenuLabelAt(1) == "平行光" &&
+                          ws.ActionMenuLabelAt(2) == "点光源" &&
+                          ws.ActionMenuLabelAt(3) == "聚光灯" &&
+                          ws.ActionMenuLabelAt(4) == "区域光",
+                      "Ctrl+Shift+N opens the object chooser with all light entries");
+                const Rect item = ws.ActionMenuItemRect(2);
+                clickAt(item.center().x, item.center().y);
+                pointId = ws.ActiveObjectId(panel);
+            }
+            const SceneLight pointDefault = ws.SceneObjectLight(panel, pointId);
+            check(pointId >= 0 && pointId != sunId &&
+                      ws.SceneObjectName(panel, pointId) == "点光源" &&
+                      pointDefault.type == SceneLightType::Point &&
+                      nearly(pointDefault.intensity, 1.0f) && rgb(pointDefault.color) &&
+                      nearly(pointDefault.range, 10.0f) &&
+                      pointDefault.mode == SceneLightMode::Realtime,
+                  "choosing 点光源 creates a Point light at intensity 1 and range 10");
+
+            hoverAt(viewportX, viewportY);
+            sendKeys({GLFW_KEY_A}, false, true, false);
+            int spotId = -1;
+            {
+                const Rect item = ws.ActionMenuItemRect(3);
+                clickAt(item.center().x, item.center().y);
+                spotId = ws.ActiveObjectId(panel);
+            }
+            SceneLight spotDefault = ws.SceneObjectLight(panel, spotId);
+            check(spotId >= 0 && ws.SceneObjectName(panel, spotId) == "聚光灯" &&
+                      spotDefault.type == SceneLightType::Spot &&
+                      nearly(spotDefault.spotAngle, 30.0f) &&
+                      nearly(spotDefault.innerSpotAngle, 21.80208f),
+                  "choosing 聚光灯 creates a Spot light with 30° outer / 21.8° inner angle");
+
+            hoverAt(viewportX, viewportY);
+            sendKeys({GLFW_KEY_A}, false, true, false);
+            int areaId = -1;
+            {
+                const Rect item = ws.ActionMenuItemRect(4);
+                clickAt(item.center().x, item.center().y);
+                areaId = ws.ActiveObjectId(panel);
+            }
+            SceneLight areaDefault = ws.SceneObjectLight(panel, areaId);
+            check(areaId >= 0 && ws.SceneObjectName(panel, areaId) == "区域光" &&
+                      areaDefault.type == SceneLightType::Area &&
+                      areaDefault.mode == SceneLightMode::Baked &&
+                      areaDefault.areaShape == SceneAreaLightShape::Rectangle &&
+                      nearly(areaDefault.areaWidth, 1.0f) &&
+                      nearly(areaDefault.areaHeight, 1.0f) &&
+                      nearly(areaDefault.areaRadius, 1.0f) && nearly(areaDefault.intensity, 1.0f),
+                  "choosing 区域光 creates a baked Rectangle Area light sized 1 x 1");
+            check(ws.SceneObjectCount(panel) == 4 && ws.OutlinerRowCount(panel) == 5 &&
+                      findRow("平行光") >= 0 && findRow("点光源") >= 0 &&
+                      findRow("聚光灯") >= 0 && findRow("区域光") >= 0,
+                  "all four lights live in the active collection and appear in the outliner");
+
+            // ---- Light component fields of the Spot light ------------------
+            check(clickRow("聚光灯") && ws.ActiveObjectId(panel) == spotId,
+                  "selecting the spot light shows its Light component in properties");
+            check(ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightType).w > 1.0f &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightColor).w > 1.0f &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightMode).w > 1.0f &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightIntensity).w > 1.0f &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightIndirectMultiplier).w > 1.0f &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightRange).w > 1.0f &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightSpotAngle).w > 1.0f &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightInnerSpotAngle).w > 1.0f &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::ShadowType).w > 1.0f &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::ShadowStrength).w > 1.0f &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::ShadowBias).w > 1.0f &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::ShadowNormalBias).w > 1.0f &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::ShadowNearPlane).w > 1.0f &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightAreaShape).empty() &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightWidth).empty() &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightRadius).empty(),
+                  "a Spot light shows Type/Color/Mode/Intensity/Indirect Multiplier/Range/Spot Angle/Inner Spot Angle and shadow fields, but no Area shape fields");
+            {
+                const Rect transformHeader = ws.SceneTransformHeaderRect(panel);
+                check(transformHeader.w > 1.0f, "the Transform card header is exposed");
+                clickAt(transformHeader.center().x, transformHeader.center().y);
+                const Rect lightHeader = ws.SceneLightHeaderRect(panel);
+                check(lightHeader.w > 1.0f &&
+                          lightHeader.y < ws.ScenePropertiesRect(panel).bottom(),
+                      "collapsing Transform moves the Light card up under 组件");
+                clickAt(lightHeader.center().x, lightHeader.center().y);
+                check(ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightType).empty() &&
+                          ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightColor).empty(),
+                      "clicking the Light header collapses all of its fields");
+                clickAt(ws.SceneLightHeaderRect(panel).center().x,
+                        ws.SceneLightHeaderRect(panel).center().y);
+                check(ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightType).w > 1.0f,
+                      "clicking the Light header again expands its fields");
+            }
+
+            // Type cycles Spot -> Area -> Directional -> Point -> Spot.
+            check(clickField(ScenePropertyField::LightType),
+                  "the Light Type option field is clickable");
+            SceneLight light = ws.SceneObjectLight(panel, spotId);
+            check(light.type == SceneLightType::Area && light.mode == SceneLightMode::Baked &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightRange).empty() &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightAreaShape).w > 1.0f &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightWidth).w > 1.0f &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightHeight).w > 1.0f &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightRadius).empty(),
+                  "switching Type to Area fixes Mode to Baked and swaps spot fields for Rectangle area fields");
+            check(clickField(ScenePropertyField::LightMode),
+                  "the locked Area Mode field can be clicked");
+            check(ws.SceneObjectLight(panel, spotId).mode == SceneLightMode::Baked,
+                  "Area lights keep Mode locked to Baked like Unity's Light Inspector");
+            check(clickField(ScenePropertyField::LightType),
+                  "the Area light can switch back to another type");
+            light = ws.SceneObjectLight(panel, spotId);
+            check(light.type == SceneLightType::Directional &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightSpotAngle).empty() &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightRange).empty() &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightWidth).empty(),
+                  "Directional lights hide Range, Spot Angle and area fields");
+            check(clickField(ScenePropertyField::LightType) &&
+                      ws.SceneObjectLight(panel, spotId).type == SceneLightType::Point &&
+                      clickField(ScenePropertyField::LightType) &&
+                      ws.SceneObjectLight(panel, spotId).type == SceneLightType::Spot &&
+                      clickField(ScenePropertyField::LightMode) &&
+                      ws.SceneObjectLight(panel, spotId).mode == SceneLightMode::Realtime,
+                  "clicking Type cycles through Point and back to Spot; Mode cycles Baked to Realtime");
+
+            // ---- Color: #RRGGBB editing, live apply and Esc restore --------
+            check(clickField(ScenePropertyField::LightColor) &&
+                      ws.ScenePropertyEditActive() &&
+                      ws.ScenePropertyEditText() == "#FFF4D6",
+                  "clicking the Color field edits its hex value (#FFF4D6 default)");
+            sendText("#3366CC");
+            sendKeys({GLFW_KEY_ENTER});
+            light = ws.SceneObjectLight(panel, spotId);
+            check(!ws.ScenePropertyEditActive() &&
+                      nearly(light.color.x, 0x33 / 255.0f) &&
+                      nearly(light.color.y, 0x66 / 255.0f) &&
+                      nearly(light.color.z, 0xCC / 255.0f),
+                  "typing #3366CC and pressing Enter recolours the light");
+            check(clickField(ScenePropertyField::LightColor),
+                  "the Color field can be edited again");
+            sendText("#FF0000");
+            check(nearly(ws.SceneObjectLight(panel, spotId).color.x, 1.0f) &&
+                      nearly(ws.SceneObjectLight(panel, spotId).color.y, 0.0f),
+                  "a valid colour applies live while typing");
+            sendKeys({GLFW_KEY_ESCAPE});
+            light = ws.SceneObjectLight(panel, spotId);
+            check(!ws.ScenePropertyEditActive() && nearly(light.color.x, 0x33 / 255.0f) &&
+                      nearly(light.color.y, 0x66 / 255.0f) &&
+                      nearly(light.color.z, 0xCC / 255.0f),
+                  "Esc cancels a colour edit and restores the previous colour");
+            check(clickField(ScenePropertyField::LightColor),
+                  "the Color field accepts another edit");
+            sendText("#12");
+            sendKeys({GLFW_KEY_ENTER});
+            check(!ws.ScenePropertyEditActive() &&
+                      nearly(ws.SceneObjectLight(panel, spotId).color.x, 0x33 / 255.0f),
+                  "an incomplete hex colour is rejected and restores the previous colour");
+
+            // ---- Numeric Light fields --------------------------------------
+            check(setLightNumber(ScenePropertyField::LightIntensity, "2.5") &&
+                      nearly(ws.SceneObjectLight(panel, spotId).intensity, 2.5f) &&
+                      setLightNumber(ScenePropertyField::LightIndirectMultiplier, "1.8") &&
+                      nearly(ws.SceneObjectLight(panel, spotId).indirectMultiplier, 1.8f) &&
+                      setLightNumber(ScenePropertyField::LightRange, "12.5") &&
+                      nearly(ws.SceneObjectLight(panel, spotId).range, 12.5f) &&
+                      setLightNumber(ScenePropertyField::LightSpotAngle, "50") &&
+                      nearly(ws.SceneObjectLight(panel, spotId).spotAngle, 50.0f) &&
+                      setLightNumber(ScenePropertyField::LightInnerSpotAngle, "25") &&
+                      nearly(ws.SceneObjectLight(panel, spotId).innerSpotAngle, 25.0f),
+                  "Intensity / Indirect Multiplier / Range / Spot Angle / Inner Spot Angle are editable numeric fields");
+            check(setLightNumber(ScenePropertyField::LightSpotAngle, "20") &&
+                      nearly(ws.SceneObjectLight(panel, spotId).spotAngle, 20.0f) &&
+                      nearly(ws.SceneObjectLight(panel, spotId).innerSpotAngle, 20.0f),
+                  "lowering Spot Angle below Inner Spot Angle clamps the inner angle");
+            check(setLightNumber(ScenePropertyField::LightInnerSpotAngle, "25") &&
+                      nearly(ws.SceneObjectLight(panel, spotId).innerSpotAngle, 20.0f) &&
+                      nearly(ws.SceneObjectLight(panel, spotId).spotAngle, 20.0f),
+                  "an Inner Spot Angle larger than Spot Angle is rejected");
+            check(setLightNumber(ScenePropertyField::LightSpotAngle, "200") &&
+                      nearly(ws.SceneObjectLight(panel, spotId).spotAngle, 20.0f),
+                  "a Spot Angle outside 1..179 is rejected");
+            check(setLightNumber(ScenePropertyField::LightIntensity, "-1") &&
+                      nearly(ws.SceneObjectLight(panel, spotId).intensity, 2.5f),
+                  "a negative Intensity is rejected and restores the previous value");
+            {
+                const bool opened = clickField(ScenePropertyField::LightRange) &&
+                                    ws.ScenePropertyEditActive();
+                sendText("99");
+                const bool live = nearly(ws.SceneObjectLight(panel, spotId).range, 99.0f);
+                sendKeys({GLFW_KEY_ESCAPE});
+                check(opened && live && !ws.ScenePropertyEditActive() &&
+                          nearly(ws.SceneObjectLight(panel, spotId).range, 12.5f),
+                      "Range applies live and Esc restores its previous value");
+            }
+
+            // ---- Shadow Type and realtime shadow fields --------------------
+            check(clickField(ScenePropertyField::ShadowType),
+                  "the Shadow Type option field is clickable");
+            check(ws.SceneObjectLight(panel, spotId).shadowType ==
+                          SceneShadowType::NoShadows &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::ShadowStrength).empty() &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::ShadowBias).empty(),
+                  "No Shadows hides Strength / Bias / Normal Bias / Near Plane");
+            check(clickField(ScenePropertyField::ShadowType) &&
+                      ws.SceneObjectLight(panel, spotId).shadowType ==
+                          SceneShadowType::HardShadows &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::ShadowStrength).w > 1.0f,
+                  "cycling Shadow Type to Hard Shadows reveals the shadow fields");
+            check(setLightNumber(ScenePropertyField::ShadowStrength, "0.6") &&
+                      nearly(ws.SceneObjectLight(panel, spotId).shadowStrength, 0.6f) &&
+                      setLightNumber(ScenePropertyField::ShadowBias, "0.25") &&
+                      nearly(ws.SceneObjectLight(panel, spotId).shadowBias, 0.25f) &&
+                      setLightNumber(ScenePropertyField::ShadowNormalBias, "0.8") &&
+                      nearly(ws.SceneObjectLight(panel, spotId).shadowNormalBias, 0.8f) &&
+                      setLightNumber(ScenePropertyField::ShadowNearPlane, "0.5") &&
+                      nearly(ws.SceneObjectLight(panel, spotId).shadowNearPlane, 0.5f),
+                  "Shadow Strength / Bias / Normal Bias / Near Plane are editable numeric fields");
+            check(setLightNumber(ScenePropertyField::ShadowStrength, "1.5") &&
+                      nearly(ws.SceneObjectLight(panel, spotId).shadowStrength, 0.6f) &&
+                      setLightNumber(ScenePropertyField::ShadowBias, "2.5") &&
+                      nearly(ws.SceneObjectLight(panel, spotId).shadowBias, 0.25f) &&
+                      setLightNumber(ScenePropertyField::ShadowNearPlane, "0.05") &&
+                      nearly(ws.SceneObjectLight(panel, spotId).shadowNearPlane, 0.5f),
+                  "shadow values outside Strength 0..1 / Bias 0..2 / Near Plane 0.1..10 are rejected");
+
+            // ---- Area light shape fields -----------------------------------
+            check(clickRow("区域光") && ws.ActiveObjectId(panel) == areaId,
+                  "the area light can be selected for shape editing");
+            check(ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightAreaShape).w > 1.0f &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightWidth).w > 1.0f &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightHeight).w > 1.0f &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightRadius).empty() &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightRange).empty() &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::ShadowType).empty(),
+                  "an Area light exposes Shape + Width/Height (Rectangle), hides Radius and shadow fields");
+            check(clickField(ScenePropertyField::LightAreaShape),
+                  "the Area Shape field is clickable");
+            check(ws.SceneObjectLight(panel, areaId).areaShape == SceneAreaLightShape::Disc &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightWidth).empty() &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightHeight).empty() &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightRadius).w > 1.0f,
+                  "Shape Disc hides Width/Height and shows Radius");
+            check(setLightNumber(ScenePropertyField::LightRadius, "1.75") &&
+                      nearly(ws.SceneObjectLight(panel, areaId).areaRadius, 1.75f) &&
+                      clickField(ScenePropertyField::LightAreaShape) &&
+                      ws.SceneObjectLight(panel, areaId).areaShape ==
+                          SceneAreaLightShape::Rectangle &&
+                      ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightRadius).empty() &&
+                      setLightNumber(ScenePropertyField::LightWidth, "3") &&
+                      nearly(ws.SceneObjectLight(panel, areaId).areaWidth, 3.0f) &&
+                      setLightNumber(ScenePropertyField::LightHeight, "2") &&
+                      nearly(ws.SceneObjectLight(panel, areaId).areaHeight, 2.0f) &&
+                      setLightNumber(ScenePropertyField::LightWidth, "0") &&
+                      nearly(ws.SceneObjectLight(panel, areaId).areaWidth, 3.0f),
+                  "Radius is editable for Disc; switching back to Rectangle restores Width/Height, and zero width is rejected");
+            check(clickField(ScenePropertyField::LightMode) &&
+                      ws.SceneObjectLight(panel, areaId).mode == SceneLightMode::Baked,
+                  "the Area light Mode stays locked to Baked");
+
+            // ---- Save and reload the Light components ----------------------
+            sendKeys({GLFW_KEY_S}, true, false, false);
+            check(!ws.SceneDirty(panel) && ws.PanelTitleAt(0) == "lights.iscene",
+                  "Ctrl+S saves the lights scene and clears the dirty marker");
+            {
+                std::ifstream saved(lightScene, std::ios::binary);
+                std::string savedText((std::istreambuf_iterator<char>(saved)),
+                                      std::istreambuf_iterator<char>());
+                check(savedText.find("\"type\": \"Light\"") != std::string::npos &&
+                          savedText.find("\"components\": [\n        \"Transform\",\n        \"Light\"\n      ]") !=
+                              std::string::npos &&
+                          savedText.find("\"type\": \"Directional\"") != std::string::npos &&
+                          savedText.find("\"type\": \"Point\"") != std::string::npos &&
+                          savedText.find("\"type\": \"Spot\"") != std::string::npos &&
+                          savedText.find("\"type\": \"Area\"") != std::string::npos &&
+                          savedText.find("\"shape\": \"Rectangle\"") != std::string::npos &&
+                          savedText.find("\"mode\": \"Baked\"") != std::string::npos &&
+                          savedText.find("\"radius\": 1.75") != std::string::npos,
+                      "the .iscene JSON lists Transform + Light and Unity light property names for all four lights");
+                SceneDocument reloaded;
+                const bool loaded = reloaded.LoadFromFile(lightScene);
+                auto loadLight = [&](const std::string& name, SceneLight& out) {
+                    for (const SceneObject& object : reloaded.Objects()) {
+                        if (object.name == name && object.light.has_value()) {
+                            out = *object.light;
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                SceneLight rSun;
+                SceneLight rPoint;
+                SceneLight rSpot;
+                SceneLight rArea;
+                check(loaded && reloaded.Objects().size() == 4 &&
+                          loadLight("平行光", rSun) && loadLight("点光源", rPoint) &&
+                          loadLight("聚光灯", rSpot) && loadLight("区域光", rArea) &&
+                          rSun.type == SceneLightType::Directional && rgb(rSun.color) &&
+                          nearly(rSun.intensity, 0.5f) &&
+                          rPoint.type == SceneLightType::Point && nearly(rPoint.range, 10.0f) &&
+                          rSpot.type == SceneLightType::Spot && nearly(rSpot.intensity, 2.5f) &&
+                          nearly(rSpot.indirectMultiplier, 1.8f) && nearly(rSpot.range, 12.5f) &&
+                          nearly(rSpot.spotAngle, 20.0f) && nearly(rSpot.innerSpotAngle, 20.0f) &&
+                          rSpot.mode == SceneLightMode::Realtime &&
+                          nearly(rSpot.color.x, 0x33 / 255.0f) &&
+                          nearly(rSpot.color.y, 0x66 / 255.0f) &&
+                          nearly(rSpot.color.z, 0xCC / 255.0f) &&
+                          rSpot.shadowType == SceneShadowType::HardShadows &&
+                          nearly(rSpot.shadowStrength, 0.6f) && nearly(rSpot.shadowBias, 0.25f) &&
+                          nearly(rSpot.shadowNormalBias, 0.8f) && nearly(rSpot.shadowNearPlane, 0.5f) &&
+                          rArea.type == SceneLightType::Area && rArea.mode == SceneLightMode::Baked &&
+                          rArea.areaShape == SceneAreaLightShape::Rectangle &&
+                          nearly(rArea.areaWidth, 3.0f) && nearly(rArea.areaHeight, 2.0f) &&
+                          nearly(rArea.areaRadius, 1.75f) && nearly(rArea.intensity, 1.0f),
+                      "reloading the scene restores every edited Light property of all four light types");
+                SceneClipboard lightClip;
+                int areaDocumentId = -1;
+                for (const SceneObject& object : reloaded.Objects()) {
+                    if (object.name == "区域光") {
+                        areaDocumentId = object.id;
+                    }
+                }
+                reloaded.CopySelectionToClipboard({areaDocumentId}, lightClip);
+                const std::vector<int> pasted = reloaded.PasteClipboard(lightClip, reloaded.RootCollection(), -1);
+                const SceneObject* pastedObject =
+                    pasted.size() == 1 ? reloaded.FindObject(pasted.front()) : nullptr;
+                check(pastedObject && pastedObject->light.has_value() &&
+                          pastedObject->light->type == SceneLightType::Area &&
+                          nearly(pastedObject->light->areaWidth, 3.0f) &&
+                          nearly(pastedObject->light->areaHeight, 2.0f) &&
+                          reloaded.Objects().size() == 5,
+                      "copy/paste duplicates a light together with its Transform + Light component");
+            }
+        }
+
+        {
+            // ---------------------------------------------------------------
             // Scene outliner / properties / empty objects / save round-trip
             // ---------------------------------------------------------------
             const std::filesystem::path emptyScene = sceneProject / L"outliner.iscene";
@@ -3755,9 +4363,13 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             hoverAt(addItem.center().x, addItem.center().y);
             const Rect subItem = ws.ActionSubmenuItemRect(0);
             check(ws.ActionSubmenuOpen() && ws.ActionSubmenuLabelAt(0) == "空物体" &&
-                      ws.ActionSubmenuLabelAt(1).empty() && subItem.w > 0.0f &&
+                      ws.ActionSubmenuLabelAt(1) == "平行光" &&
+                      ws.ActionSubmenuLabelAt(2) == "点光源" &&
+                      ws.ActionSubmenuLabelAt(3) == "聚光灯" &&
+                      ws.ActionSubmenuLabelAt(4) == "区域光" &&
+                      ws.ActionSubmenuLabelAt(5).empty() && subItem.w > 0.0f &&
                       subItem.x >= ws.ActionMenuItemRect(0).right() - 0.5f,
-                  "hovering 添加 opens a right-hand submenu containing only 空物体");
+                  "hovering 添加 opens a right-hand submenu with 空物体 and the four lights");
             clickAt(subItem.center().x, subItem.center().y);
             const int heroId = ws.ActiveObjectId(panel);
             check(heroId >= 0 && ws.SceneObjectCount(panel) == 1 &&
@@ -3912,12 +4524,16 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             sendKeys({GLFW_KEY_N}, true, true, false);
             const bool addMenuOpened = ws.ActionMenuOpen();
             const Rect addMenuItem = ws.ActionMenuItemRect(0);
-            const bool addMenuOnlyEmpty =
+            const bool addMenuHasChoices =
                 addMenuOpened && ws.ActionMenuLabelAt(0) == "空物体" &&
-                ws.ActionMenuLabelAt(1).empty() && addMenuItem.w > 0.0f;
-            check(addMenuOpened && addMenuOnlyEmpty && ws.SceneObjectCount(panel) == 1 &&
+                ws.ActionMenuLabelAt(1) == "平行光" &&
+                ws.ActionMenuLabelAt(2) == "点光源" &&
+                ws.ActionMenuLabelAt(3) == "聚光灯" &&
+                ws.ActionMenuLabelAt(4) == "区域光" &&
+                ws.ActionMenuLabelAt(5).empty() && addMenuItem.w > 0.0f;
+            check(addMenuOpened && addMenuHasChoices && ws.SceneObjectCount(panel) == 1 &&
                       ws.ActiveObjectId(panel) < 0,
-                  "Ctrl+Shift+N opens an object chooser containing only 空物体 instead of creating one");
+                  "Ctrl+Shift+N opens the object chooser with 空物体 and the four lights instead of creating one");
             clickAt(addMenuItem.center().x, addMenuItem.center().y);
             const int emptyA = ws.ActiveObjectId(panel);
             check(emptyA >= 0 && ws.SceneObjectName(panel, emptyA) == "空物体" &&
@@ -3928,9 +4544,12 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             hoverAt(viewportX, viewportY);
             sendKeys({GLFW_KEY_A}, false, true, false);
             check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "空物体" &&
-                      ws.ActionMenuLabelAt(1).empty() && ws.ActionMenuItemRect(0).w > 0.0f &&
-                      !ws.ActionSubmenuOpen(),
-                  "Shift+A opens a single-level menu containing only 空物体");
+                      ws.ActionMenuLabelAt(1) == "平行光" &&
+                      ws.ActionMenuLabelAt(2) == "点光源" &&
+                      ws.ActionMenuLabelAt(3) == "聚光灯" &&
+                      ws.ActionMenuLabelAt(4) == "区域光" && ws.ActionMenuLabelAt(5).empty() &&
+                      ws.ActionMenuItemRect(0).w > 0.0f && !ws.ActionSubmenuOpen(),
+                  "Shift+A opens a single-level object chooser with 空物体 and the four lights");
             {
                 const Rect item = ws.ActionMenuItemRect(0);
                 clickAt(item.center().x, item.center().y);
@@ -3973,9 +4592,14 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             const Rect addSubItem = ws.ActionSubmenuItemRect(0);
             check(ws.ActionMenuOpen() && ws.ActionSubmenuOpen() &&
                       ws.ActionSubmenuLabelAt(0) == "空物体" &&
+                      ws.ActionSubmenuLabelAt(1) == "平行光" &&
+                      ws.ActionSubmenuLabelAt(2) == "点光源" &&
+                      ws.ActionSubmenuLabelAt(3) == "聚光灯" &&
+                      ws.ActionSubmenuLabelAt(4) == "区域光" &&
+                      ws.ActionSubmenuLabelAt(5).empty() &&
                       addSubItem.w > 0.0f &&
                       ws.SceneObjectCount(panel) == objectCountBeforeAddChoice,
-                  "right-click 添加物体 opens the object chooser without creating anything yet");
+                  "right-click 添加物体 opens the same object chooser without creating anything yet");
             clickAt(addSubItem.center().x, addSubItem.center().y);
             const int emptyC = ws.ActiveObjectId(panel);
             check(emptyC >= 0 && ws.SceneObjectName(panel, emptyC) == "空物体.002" &&

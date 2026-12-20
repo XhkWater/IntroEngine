@@ -62,7 +62,8 @@ enum class OutlinerAction {
 };
 
 // Editable fields of the scene properties panel. Name is an object property
-// rather than a component; the other nine fields belong to Transform.
+// rather than a component; Position..Scale belong to Transform and the
+// Light... / Shadow... fields belong to the Unity-style Light component.
 enum class ScenePropertyField : int {
     None = -1,
     Name = 0,
@@ -75,7 +76,24 @@ enum class ScenePropertyField : int {
     ScaleX = 7,
     ScaleY = 8,
     ScaleZ = 9,
-    Count = 10,
+    LightType = 10,
+    LightColor = 11,
+    LightMode = 12,
+    LightIntensity = 13,
+    LightIndirectMultiplier = 14,
+    LightRange = 15,
+    LightSpotAngle = 16,
+    LightInnerSpotAngle = 17,
+    LightAreaShape = 18,
+    LightWidth = 19,
+    LightHeight = 20,
+    LightRadius = 21,
+    ShadowType = 22,
+    ShadowStrength = 23,
+    ShadowBias = 24,
+    ShadowNormalBias = 25,
+    ShadowNearPlane = 26,
+    Count = 27,
 };
 
 // Orbit camera state of a scene editor viewport.
@@ -205,7 +223,13 @@ public:
     Vec3 SceneObjectScale(int panelId, int objectId) const;
     Mat4 SceneObjectParentInverse(int panelId, int objectId) const;
     Mat4 SceneObjectWorldMatrix(int panelId, int objectId) const;
+    // Light component introspection. HasLight is false for Empty objects and
+    // for missing ids; Light falls back to a default Point light in that case.
+    bool SceneObjectHasLight(int panelId, int objectId) const;
+    SceneLight SceneObjectLight(int panelId, int objectId) const;
     Rect ScenePropertyFieldRect(int panelId, ScenePropertyField field);
+    Rect SceneTransformHeaderRect(int panelId);
+    Rect SceneLightHeaderRect(int panelId);
     bool ScenePropertyEditActive() const {
         return propertyEdit_.field != ScenePropertyField::None;
     }
@@ -355,6 +379,8 @@ private:
         Rect componentsHeader{};
         Rect transformCard{};
         Rect transformHeader{};
+        Rect lightCard{};
+        Rect lightHeader{};
         Rect fields[static_cast<int>(ScenePropertyField::Count)]{};
         float contentHeight = 0.0f;
     };
@@ -378,6 +404,7 @@ private:
         float propertiesScroll = 0.0f;
         bool componentsExpanded = true;
         bool transformExpanded = true;
+        bool lightExpanded = true;
         ScenePropertyLayout propertyLayout;
     };
 
@@ -387,6 +414,8 @@ private:
         int objectId = -1;
         float originalValue = 0.0f;
         std::string originalText;
+        SceneLight originalLight;
+        bool restoreLight = false;
         std::string error;
         bool dirtyBefore = false;
         float scrollX = 0.0f;
@@ -712,7 +741,9 @@ private:
     void HandleOutlinerArrowKey(Panel& panel, bool down, bool shift);
 
     // Scene outliner actions, clipboard and drag / drop
-    int AddOutlinerEmptyObject(Panel& panel, int collectionId);
+    // Adds the object chosen in the shared object chooser: 0 = Empty,
+    // 1..4 = Directional / Point / Spot / Area light.
+    int AddOutlinerObject(Panel& panel, int collectionId, int choice);
     int AddOutlinerNewCollection(Panel& panel, int parentCollectionId);
     void ExecuteOutlinerAction(Panel& panel, OutlinerAction action);
     bool OutlinerCanEditSelection(const Panel& panel) const;
@@ -732,7 +763,8 @@ private:
     void OpenSceneAddMenu(Panel& panel, float x, float y);
     void OpenOutlinerObjectMenu(Panel& panel, float x, float y);
     bool TryOpenSceneAddMenu(const UiInput& input);
-    void ExecuteSceneAdd(Panel& panel, int targetCollectionId);
+    void ExecuteSceneAdd(Panel& panel, int targetCollectionId, int choice);
+    const char* SceneAddChoiceLabel(int index) const;
     bool CollectOutlinerParentAssignment(const Panel& panel, int& parentId,
                                          std::vector<int>& childIds) const;
     void OpenOutlinerParentMenu(Panel& panel, float x, float y, int parentId,
@@ -756,6 +788,7 @@ private:
     void RefreshScenePropertyEditScroll();
     size_t ScenePropertyEditCaretFromMouse(float mouseX) const;
     bool ApplyScenePropertyText(Panel& panel, const std::string& text, bool reportError);
+    bool CycleScenePropertyEnum(Panel& panel, ScenePropertyField field, int direction);
     Rect ScenePropertyFieldRect(const Panel& panel, ScenePropertyField field) const;
 
     void DrawSceneOutliner(DrawList& drawList, Panel& panel);

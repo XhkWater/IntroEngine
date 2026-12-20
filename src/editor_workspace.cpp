@@ -1986,7 +1986,7 @@ int EditorWorkspace::ContextMenuItemCount() const {
     case ContextMenuKind::SceneDrop:
         return 2;
     case ContextMenuKind::SceneAdd:
-        return 1;
+        return 5;
     case ContextMenuKind::OutlinerParent:
         return 4;
     case ContextMenuKind::Outliner:
@@ -2025,7 +2025,7 @@ const char* EditorWorkspace::ContextMenuLabel(int index) const {
         return "";
     }
     if (actionMenu_.kind == ContextMenuKind::SceneAdd) {
-        return index == 0 ? "空物体" : "";
+        return SceneAddChoiceLabel(index);
     }
     if (actionMenu_.kind == ContextMenuKind::OutlinerParent) {
         switch (index) {
@@ -4026,7 +4026,7 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
                 Panel* targetPanel = FindPanel(actionMenu_.panelId);
                 DismissActionMenu();
                 if (targetPanel) {
-                    ExecuteSceneAdd(*targetPanel, targetCollection);
+                    ExecuteSceneAdd(*targetPanel, targetCollection, pressedSubmenuItem);
                 }
             } else if ((kind == ContextMenuKind::Outliner &&
                         parentItem == static_cast<int>(OutlinerAction::SetChildObject)) ||
@@ -4060,7 +4060,7 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
                 Panel* targetPanel = FindPanel(actionMenu_.panelId);
                 DismissActionMenu();
                 if (targetPanel) {
-                    ExecuteSceneAdd(*targetPanel, targetCollection);
+                    ExecuteSceneAdd(*targetPanel, targetCollection, pressedItem);
                 }
             }
             return;
@@ -6032,6 +6032,209 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
                   kSceneAxisXColor);
     drawFadedLine({0.0f, -extent, 0.0f}, {0.0f, extent, 0.0f}, axisThickness,
                   kSceneAxisYColor);
+
+    // -----------------------------------------------------------------------
+    // Light gizmos. Each light object draws the icon of its Unity light type
+    // at its world position in the light's own colour; selected lights also
+    // show their influence shape (range circles / spot cone / area emitter).
+    // -----------------------------------------------------------------------
+    {
+        const SceneDocument& doc = panel.scene.doc;
+        auto liftChannel = [](float value) {
+            const float channel = std::clamp(value, 0.0f, 1.0f);
+            return static_cast<uint8_t>(
+                std::lround((channel * 0.76f + 0.24f) * 255.0f));
+        };
+        auto gizmoColor = [&](const SceneLight& light, bool selected) -> Color {
+            return {liftChannel(light.color.x), liftChannel(light.color.y),
+                    liftChannel(light.color.z), static_cast<uint8_t>(selected ? 245 : 175)};
+        };
+        auto colorWithAlpha = [](Color color, uint8_t alpha) {
+            color.a = alpha;
+            return color;
+        };
+        auto projectPoint = [&](const Vec3& point, Vec2& out) {
+            const Vec3 cameraPoint = ToCameraSpace(camera, point);
+            if (camera.perspective && cameraPoint.z < 0.05f) {
+                return false;
+            }
+            out = ProjectCameraPoint(camera, cameraPoint);
+            return true;
+        };
+        auto drawSegment = [&](const Vec3& a, const Vec3& b, float thickness, Color color) {
+            Vec2 pa;
+            Vec2 pb;
+            if (ProjectSceneSegment(camera, a, b, pa, pb)) {
+                drawList.AddLine(pa, pb, thickness, color);
+            }
+        };
+        auto drawLoop = [&](const std::vector<Vec3>& points, float thickness, Color color) {
+            const size_t count = points.size();
+            if (count < 2) {
+                return;
+            }
+            for (size_t i = 0; i < count; ++i) {
+                drawSegment(points[i], points[(i + 1) % count], thickness, color);
+            }
+        };
+        auto drawArrow = [&](const Vec3& origin, const Vec3& direction, float length,
+                             float thickness, Color color) {
+            const Vec3 tip = origin + direction * length;
+            drawSegment(origin, tip, thickness, color);
+            const float head = std::min(length * 0.24f, std::max(length * 0.6f, 0.15f));
+            const Vec3 back = direction * (-head);
+            const Vec3 wing = camera.right * (head * 0.42f);
+            drawSegment(tip, tip + back + wing, thickness, color);
+            drawSegment(tip, tip + back - wing, thickness, color);
+        };
+        auto unitOr = [](const Vec3& value, const Vec3& fallback) {
+            const float length = std::sqrt(Dot(value, value));
+            return length > 1.0e-6f ? value * (1.0f / length) : fallback;
+        };
+
+        for (const SceneObject& object : doc.Objects()) {
+            if (!object.light.has_value()) {
+                continue;
+            }
+            const SceneLight& light = *object.light;
+            const bool selected = panel.scene.selected.count(object.id) > 0 ||
+                                  panel.scene.activeObject == object.id;
+            const Mat4 world = doc.WorldMatrix(object.id);
+            const Vec3 position{world.m[0][3], world.m[1][3], world.m[2][3]};
+            const Vec3 localRight =
+                unitOr({world.m[0][0], world.m[1][0], world.m[2][0]}, {1.0f, 0.0f, 0.0f});
+            const Vec3 localUp =
+                unitOr({world.m[0][1], world.m[1][1], world.m[2][1]}, {0.0f, 1.0f, 0.0f});
+            // Like Unity lights, these are oriented by their Transform. In
+            // this Z-up scene the emission axis is the object's local -Z
+            // (which points straight down at identity rotation); the same
+            // axis orients spot cones, area emitters and direction arrows.
+            const Vec3 forward =
+                unitOr({-world.m[0][2], -world.m[1][2], -world.m[2][2]}, {0.0f, 0.0f, -1.0f});
+            Vec2 screenCenter;
+            if (!projectPoint(position, screenCenter)) {
+                continue;
+            }
+            const Color color = gizmoColor(light, selected);
+            const Color softColor = colorWithAlpha(color, static_cast<uint8_t>(selected ? 95 : 60));
+            const float thickness = std::max(1.0f, S(selected ? 1.55f : 1.2f));
+            const float iconSize = selected ? S(26.0f) : S(21.0f);
+            const Rect iconBox{screenCenter.x - iconSize * 0.5f,
+                               screenCenter.y - iconSize * 0.5f, iconSize, iconSize};
+
+            if (light.type == SceneLightType::Point && selected) {
+                // Selected point light: its Range as three great circles
+                // through the light's world position.
+                const float radius = std::max(light.range, 0.01f);
+                const Vec3 axes[3][2] = {{{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}},
+                                         {{1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}},
+                                         {{0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f}}};
+                std::vector<Vec3> circle;
+                circle.reserve(48);
+                for (const auto& pair : axes) {
+                    circle.clear();
+                    for (int i = 0; i < 48; ++i) {
+                        const float angle = static_cast<float>(i) * (2.0f * kPi / 48.0f);
+                        circle.push_back(position +
+                                         pair[0] * (std::cos(angle) * radius) +
+                                         pair[1] * (std::sin(angle) * radius));
+                    }
+                    drawLoop(circle, std::max(1.0f, S(1.1f)), softColor);
+                }
+            } else if (light.type == SceneLightType::Spot) {
+                // Spot cone: apex at the light, base disc at Range with the
+                // half-angle taken from Spot Angle (degrees).
+                const float range = std::max(light.range, 0.01f);
+                const float halfAngle =
+                    std::clamp(light.spotAngle, 1.0f, 179.0f) * 0.5f * kPi / 180.0f;
+                const float baseRadius = std::min(range * std::tan(halfAngle), range * 4.0f);
+                const Vec3 baseCenter = position + forward * range;
+                std::vector<Vec3> base;
+                base.reserve(40);
+                for (int i = 0; i < 40; ++i) {
+                    const float angle = static_cast<float>(i) * (2.0f * kPi / 40.0f);
+                    base.push_back(baseCenter + localRight * (std::cos(angle) * baseRadius) +
+                                   localUp * (std::sin(angle) * baseRadius));
+                }
+                drawLoop(base, thickness, colorWithAlpha(color, static_cast<uint8_t>(selected ? 210 : 120)));
+                const uint8_t edgeAlpha = static_cast<uint8_t>(selected ? 210 : 110);
+                for (int i = 0; i < 4; ++i) {
+                    drawSegment(position, base[static_cast<size_t>(i * 10)], thickness,
+                                colorWithAlpha(color, edgeAlpha));
+                }
+                if (selected) {
+                    drawArrow(position, forward, std::min(range, std::max(1.0f, panel.view.distance * 0.18f)),
+                              thickness, softColor);
+                }
+            } else if (light.type == SceneLightType::Area) {
+                // Area emitter: Rectangle (Width x Height) or Disc (Radius),
+                // lying in the light's local XY plane.
+                std::vector<Vec3> outline;
+                if (light.areaShape == SceneAreaLightShape::Rectangle) {
+                    const Vec3 halfWidth = localRight * (std::max(light.areaWidth, 0.001f) * 0.5f);
+                    const Vec3 halfHeight = localUp * (std::max(light.areaHeight, 0.001f) * 0.5f);
+                    outline = {position - halfWidth - halfHeight, position + halfWidth - halfHeight,
+                               position + halfWidth + halfHeight, position - halfWidth + halfHeight};
+                } else {
+                    const float radius = std::max(light.areaRadius, 0.001f);
+                    for (int i = 0; i < 48; ++i) {
+                        const float angle = static_cast<float>(i) * (2.0f * kPi / 48.0f);
+                        outline.push_back(position +
+                                          localRight * (std::cos(angle) * radius) +
+                                          localUp * (std::sin(angle) * radius));
+                    }
+                }
+                const Color outlineColor =
+                    colorWithAlpha(color, static_cast<uint8_t>(selected ? 235 : 150));
+                if (selected && outline.size() >= 3) {
+                    std::vector<Vec2> projected;
+                    projected.reserve(outline.size());
+                    bool visible = true;
+                    for (const Vec3& point : outline) {
+                        Vec2 screen;
+                        if (!projectPoint(point, screen)) {
+                            visible = false;
+                            break;
+                        }
+                        projected.push_back(screen);
+                    }
+                    if (visible) {
+                        drawList.AddPolygonFan(projected.data(),
+                                               static_cast<int>(projected.size()),
+                                               colorWithAlpha(color, 32));
+                    }
+                }
+                drawLoop(outline, thickness, outlineColor);
+                if (selected) {
+                    const float extent = light.areaShape == SceneAreaLightShape::Rectangle
+                                             ? std::max(light.areaWidth, light.areaHeight)
+                                             : light.areaRadius * 2.0f;
+                    drawArrow(position, forward,
+                              std::max(0.75f, std::min(extent * 0.75f, 2.5f)), thickness,
+                              softColor);
+                }
+            } else if (selected) {
+                // Selected directional light: emission direction arrow.
+                drawArrow(position, forward, std::max(1.5f, panel.view.distance * 0.22f),
+                          thickness, colorWithAlpha(color, 200));
+            }
+
+            switch (light.type) {
+            case SceneLightType::Directional:
+                icons::Sun(drawList, iconBox, color);
+                break;
+            case SceneLightType::Point:
+                icons::LightBulb(drawList, iconBox, color);
+                break;
+            case SceneLightType::Spot:
+                icons::SpotLight(drawList, iconBox, color);
+                break;
+            case SceneLightType::Area:
+                icons::AreaLight(drawList, iconBox, color);
+                break;
+            }
+        }
+    }
 
     // Blender-style orientation gizmo in the top-right corner: coloured X/Y/Z
     // handles plus darker opposite handles, sorted back to front.

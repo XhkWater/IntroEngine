@@ -219,4 +219,53 @@ void Empty(DrawList& draw, const Rect& box, Color color) {
     draw.AddCircle(center, std::max(1.2f, std::min(box.w, box.h) * 0.075f), color, 12);
 }
 
+void Sun(DrawList& draw, const Rect& box, Color color) {
+    const float size = std::min(box.w, box.h);
+    const float t = std::max(1.3f, size * 0.085f);
+    const Vec2 center = box.center();
+    draw.AddCircle(center, size * 0.18f, color, 20);
+    for (int i = 0; i < 8; ++i) {
+        const float angle = static_cast<float>(i) * (kPi * 0.25f);
+        const float c = std::cos(angle);
+        const float s = std::sin(angle);
+        draw.AddLine({center.x + c * size * 0.32f, center.y + s * size * 0.32f},
+                     {center.x + c * size * 0.47f, center.y + s * size * 0.47f}, t, color);
+    }
+}
+
+void LightBulb(DrawList& draw, const Rect& box, Color color) {
+    const float size = std::min(box.w, box.h);
+    const float t = StrokeWidth(box, 0.082f);
+    const Vec2 center = PointAt(box, 0.50f, 0.38f);
+    const float radius = size * 0.245f;
+    draw.AddRing(center, radius, radius - t, color, 28);
+    draw.AddLine(PointAt(box, 0.38f, 0.59f), PointAt(box, 0.415f, 0.79f), t, color);
+    draw.AddLine(PointAt(box, 0.62f, 0.59f), PointAt(box, 0.585f, 0.79f), t, color);
+    draw.AddLine(PointAt(box, 0.415f, 0.79f), PointAt(box, 0.585f, 0.79f), t, color);
+    draw.AddLine(PointAt(box, 0.43f, 0.90f), PointAt(box, 0.57f, 0.90f), t, color);
+}
+
+void SpotLight(DrawList& draw, const Rect& box, Color color) {
+    const float size = std::min(box.w, box.h);
+    const float t = std::max(1.3f, size * 0.080f);
+    const Vec2 apex = PointAt(box, 0.24f, 0.26f);
+    const Vec2 first = PointAt(box, 0.67f, 0.88f);
+    const Vec2 second = PointAt(box, 0.92f, 0.56f);
+    draw.AddCircle(apex, size * 0.105f, color, 16);
+    draw.AddLine(apex, first, t, color);
+    draw.AddLine(apex, second, t, color);
+    draw.AddLine(first, second, t, color);
+}
+
+void AreaLight(DrawList& draw, const Rect& box, Color color) {
+    const float size = std::min(box.w, box.h);
+    const float t = std::max(1.3f, size * 0.080f);
+    const Rect panel{box.x + box.w * 0.16f, box.y + box.h * 0.16f, box.w * 0.68f,
+                     box.h * 0.38f};
+    draw.AddRoundedRectOutline(panel, size * 0.07f, t, color);
+    draw.AddLine(PointAt(box, 0.34f, 0.66f), PointAt(box, 0.24f, 0.88f), t, color);
+    draw.AddLine(PointAt(box, 0.50f, 0.66f), PointAt(box, 0.50f, 0.92f), t, color);
+    draw.AddLine(PointAt(box, 0.66f, 0.66f), PointAt(box, 0.76f, 0.88f), t, color);
+}
+
 } // namespace intro::icons

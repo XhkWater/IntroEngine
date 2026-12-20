@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -50,6 +51,62 @@ enum class SceneParentMode : int {
     KeepTransformWithoutInverse = 3,
 };
 
+// Unity's Light component. An Empty object owns only a Transform; a light
+// object owns Transform + Light. The four light types share one component
+// layout and Unity's serialized property names, units and inspector defaults.
+enum class SceneLightType : int {
+    Directional = 0,
+    Point = 1,
+    Spot = 2,
+    Area = 3,
+};
+
+enum class SceneLightMode : int {
+    Realtime = 0,
+    Mixed = 1,
+    Baked = 2,
+};
+
+enum class SceneAreaLightShape : int {
+    Rectangle = 0,
+    Disc = 1,
+};
+
+enum class SceneShadowType : int {
+    NoShadows = 0,
+    HardShadows = 1,
+    SoftShadows = 2,
+};
+
+struct SceneLight {
+    SceneLightType type = SceneLightType::Point;
+    Vec3 color{1.0f, 0.95686275f, 0.83921570f}; // sRGB, like Unity Color
+    SceneLightMode mode = SceneLightMode::Realtime;
+    float intensity = 1.0f;
+    float indirectMultiplier = 1.0f;
+    float range = 10.0f;          // Point / Spot
+    float spotAngle = 30.0f;      // Spot (outer cone angle in degrees)
+    float innerSpotAngle = 21.80208f; // Spot, URP inner cone angle
+    SceneAreaLightShape areaShape = SceneAreaLightShape::Rectangle; // Area
+    float areaWidth = 1.0f;       // Area, Rectangle
+    float areaHeight = 1.0f;      // Area, Rectangle
+    float areaRadius = 1.0f;      // Area, Disc
+    SceneShadowType shadowType = SceneShadowType::SoftShadows;
+    float shadowStrength = 1.0f;  // 0..1
+    float shadowBias = 0.05f;     // 0..2
+    float shadowNormalBias = 0.4f; // 0..3
+    float shadowNearPlane = 0.2f; // 0.1..10
+};
+
+// Light defaults for a newly created object of the given type. Directional
+// lights start at half intensity; Point, Spot and Area at 1. Area lights use
+// the Baked mode (their Mode dropdown is fixed, as in Unity's Light Inspector).
+SceneLight MakeDefaultSceneLight(SceneLightType type);
+const char* SceneLightTypeName(SceneLightType type);
+const char* SceneLightModeName(SceneLightMode mode);
+const char* SceneAreaLightShapeName(SceneAreaLightShape shape);
+const char* SceneShadowTypeName(SceneShadowType type);
+
 struct SceneObject {
     int id = 0;
     std::string name;
@@ -57,6 +114,8 @@ struct SceneObject {
     int parentObjectId = -1;
     SceneTransform transform;
     Mat4 parentInverse = IdentityMat4();
+    // Present on light objects only; Empty objects leave this disengaged.
+    std::optional<SceneLight> light;
 };
 
 struct SceneCollection {
@@ -118,6 +177,9 @@ public:
 
     // Creates an Empty object with default Transform in the given collection.
     int AddEmptyObject(int collectionId);
+    // Creates an object owning Transform + Light with Unity's defaults for
+    // the requested light type in the given collection.
+    int AddLightObject(int collectionId, SceneLightType type);
     // Creates a collection nested inside the given collection.
     int AddCollection(int parentCollectionId);
     bool RenameObject(int id, const std::string& newName, std::string& error);

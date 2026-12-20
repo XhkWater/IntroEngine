@@ -75,7 +75,275 @@ bool IsTransformField(ScenePropertyField field) {
            static_cast<int>(field) <= static_cast<int>(ScenePropertyField::ScaleZ);
 }
 
+bool IsLightField(ScenePropertyField field) {
+    return static_cast<int>(field) >= static_cast<int>(ScenePropertyField::LightType) &&
+           static_cast<int>(field) <= static_cast<int>(ScenePropertyField::ShadowNearPlane);
+}
+
+bool IsLightEnumField(ScenePropertyField field) {
+    return field == ScenePropertyField::LightType || field == ScenePropertyField::LightMode ||
+           field == ScenePropertyField::LightAreaShape ||
+           field == ScenePropertyField::ShadowType;
+}
+
+bool IsSceneEnumField(ScenePropertyField field) { return IsLightEnumField(field); }
+
+float SceneLightFieldValue(const SceneLight& light, ScenePropertyField field) {
+    switch (field) {
+    case ScenePropertyField::LightIntensity:
+        return light.intensity;
+    case ScenePropertyField::LightIndirectMultiplier:
+        return light.indirectMultiplier;
+    case ScenePropertyField::LightRange:
+        return light.range;
+    case ScenePropertyField::LightSpotAngle:
+        return light.spotAngle;
+    case ScenePropertyField::LightInnerSpotAngle:
+        return light.innerSpotAngle;
+    case ScenePropertyField::LightWidth:
+        return light.areaWidth;
+    case ScenePropertyField::LightHeight:
+        return light.areaHeight;
+    case ScenePropertyField::LightRadius:
+        return light.areaRadius;
+    case ScenePropertyField::ShadowStrength:
+        return light.shadowStrength;
+    case ScenePropertyField::ShadowBias:
+        return light.shadowBias;
+    case ScenePropertyField::ShadowNormalBias:
+        return light.shadowNormalBias;
+    case ScenePropertyField::ShadowNearPlane:
+        return light.shadowNearPlane;
+    default:
+        return 0.0f;
+    }
+}
+
+// Applies a Unity Light range/limit rule. Returns false without touching the
+// light when the value is outside the inspector's allowed range.
+bool SetSceneLightFieldValue(SceneLight& light, ScenePropertyField field, float value,
+                             std::string& error) {
+    auto reject = [&](const char* message) {
+        error = message;
+        return false;
+    };
+    switch (field) {
+    case ScenePropertyField::LightIntensity:
+        if (value < 0.0f) {
+            return reject("强度不能小于 0");
+        }
+        light.intensity = value;
+        break;
+    case ScenePropertyField::LightIndirectMultiplier:
+        if (value < 0.0f) {
+            return reject("间接乘数不能小于 0");
+        }
+        light.indirectMultiplier = value;
+        break;
+    case ScenePropertyField::LightRange:
+        if (value <= 0.0f) {
+            return reject("范围必须大于 0");
+        }
+        light.range = value;
+        break;
+    case ScenePropertyField::LightSpotAngle:
+        if (value < 1.0f || value > 179.0f) {
+            return reject("聚光角度需在 1 到 179 之间");
+        }
+        light.spotAngle = value;
+        if (light.innerSpotAngle > value) {
+            light.innerSpotAngle = value;
+        }
+        break;
+    case ScenePropertyField::LightInnerSpotAngle:
+        if (value <= 0.0f || value > light.spotAngle) {
+            return reject("内聚角度需在 0 到聚光角度之间");
+        }
+        light.innerSpotAngle = value;
+        break;
+    case ScenePropertyField::LightWidth:
+        if (value <= 0.0f) {
+            return reject("宽度必须大于 0");
+        }
+        light.areaWidth = value;
+        break;
+    case ScenePropertyField::LightHeight:
+        if (value <= 0.0f) {
+            return reject("高度必须大于 0");
+        }
+        light.areaHeight = value;
+        break;
+    case ScenePropertyField::LightRadius:
+        if (value <= 0.0f) {
+            return reject("半径必须大于 0");
+        }
+        light.areaRadius = value;
+        break;
+    case ScenePropertyField::ShadowStrength:
+        if (value < 0.0f || value > 1.0f) {
+            return reject("阴影强度需在 0 到 1 之间");
+        }
+        light.shadowStrength = value;
+        break;
+    case ScenePropertyField::ShadowBias:
+        if (value < 0.0f || value > 2.0f) {
+            return reject("偏移需在 0 到 2 之间");
+        }
+        light.shadowBias = value;
+        break;
+    case ScenePropertyField::ShadowNormalBias:
+        if (value < 0.0f || value > 3.0f) {
+            return reject("法线偏移需在 0 到 3 之间");
+        }
+        light.shadowNormalBias = value;
+        break;
+    case ScenePropertyField::ShadowNearPlane:
+        if (value < 0.1f || value > 10.0f) {
+            return reject("近裁剪面需在 0.1 到 10 之间");
+        }
+        light.shadowNearPlane = value;
+        break;
+    default:
+        return false;
+    }
+    return true;
+}
+
+bool SameLightValues(const SceneLight& a, const SceneLight& b) {
+    auto same = [](float x, float y) { return std::fabs(x - y) < 1.0e-6f; };
+    return a.type == b.type && same(a.color.x, b.color.x) && same(a.color.y, b.color.y) &&
+           same(a.color.z, b.color.z) && a.mode == b.mode && same(a.intensity, b.intensity) &&
+           same(a.indirectMultiplier, b.indirectMultiplier) && same(a.range, b.range) &&
+           same(a.spotAngle, b.spotAngle) && same(a.innerSpotAngle, b.innerSpotAngle) &&
+           a.areaShape == b.areaShape && same(a.areaWidth, b.areaWidth) &&
+           same(a.areaHeight, b.areaHeight) && same(a.areaRadius, b.areaRadius) &&
+           a.shadowType == b.shadowType && same(a.shadowStrength, b.shadowStrength) &&
+           same(a.shadowBias, b.shadowBias) && same(a.shadowNormalBias, b.shadowNormalBias) &&
+           same(a.shadowNearPlane, b.shadowNearPlane);
+}
+
+Color SceneLightSwatchColor(const SceneLight& light) {
+    auto channel = [](float value) {
+        return static_cast<uint8_t>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f));
+    };
+    return {channel(light.color.x), channel(light.color.y), channel(light.color.z), 255};
+}
+
+std::string FormatLightHexColor(const Vec3& color) {
+    SceneLight temp;
+    temp.color = color;
+    const Color rgb = SceneLightSwatchColor(temp);
+    char buffer[16]{};
+    std::snprintf(buffer, sizeof(buffer), "#%02X%02X%02X", rgb.r, rgb.g, rgb.b);
+    return std::string(buffer);
+}
+
+int HexDigit(char c) {
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+// Inspector color field syntax: #RRGGBB (the leading # is optional).
+bool ParseLightHexColor(const std::string& raw, Vec3& out) {
+    std::string text = TrimNumberText(raw);
+    if (!text.empty() && text.front() == '#') {
+        text.erase(text.begin());
+    }
+    if (text.size() != 6) {
+        return false;
+    }
+    int channels[3]{};
+    for (int i = 0; i < 3; ++i) {
+        const int high = HexDigit(text[static_cast<size_t>(i * 2)]);
+        const int low = HexDigit(text[static_cast<size_t>(i * 2 + 1)]);
+        if (high < 0 || low < 0) {
+            return false;
+        }
+        channels[i] = high * 16 + low;
+    }
+    out = {static_cast<float>(channels[0]) / 255.0f,
+           static_cast<float>(channels[1]) / 255.0f,
+           static_cast<float>(channels[2]) / 255.0f};
+    return true;
+}
+
+struct SceneLightRow {
+    ScenePropertyField field = ScenePropertyField::None;
+    const char* label = "";
+};
+
+// Rows of the Light component follow Unity's Light Inspector: properties that
+// do not apply to the current type / shape / shadow setting are hidden.
+std::vector<SceneLightRow> BuildSceneLightRows(const SceneObject& object) {
+    std::vector<SceneLightRow> rows;
+    if (!object.light) {
+        return rows;
+    }
+    const SceneLight& light = *object.light;
+    rows.push_back({ScenePropertyField::LightType, "类型"});
+    rows.push_back({ScenePropertyField::LightColor, "颜色"});
+    rows.push_back({ScenePropertyField::LightMode, "模式"});
+    rows.push_back({ScenePropertyField::LightIntensity, "强度"});
+    rows.push_back({ScenePropertyField::LightIndirectMultiplier, "间接乘数"});
+    if (light.type == SceneLightType::Point || light.type == SceneLightType::Spot) {
+        rows.push_back({ScenePropertyField::LightRange, "范围"});
+    }
+    if (light.type == SceneLightType::Spot) {
+        rows.push_back({ScenePropertyField::LightSpotAngle, "聚光角度"});
+        rows.push_back({ScenePropertyField::LightInnerSpotAngle, "内聚角度"});
+    }
+    if (light.type == SceneLightType::Area) {
+        rows.push_back({ScenePropertyField::LightAreaShape, "形状"});
+        if (light.areaShape == SceneAreaLightShape::Rectangle) {
+            rows.push_back({ScenePropertyField::LightWidth, "宽度"});
+            rows.push_back({ScenePropertyField::LightHeight, "高度"});
+        } else {
+            rows.push_back({ScenePropertyField::LightRadius, "半径"});
+        }
+    } else {
+        rows.push_back({ScenePropertyField::ShadowType, "阴影类型"});
+        if (light.shadowType != SceneShadowType::NoShadows) {
+            rows.push_back({ScenePropertyField::ShadowStrength, "阴影强度"});
+            rows.push_back({ScenePropertyField::ShadowBias, "偏移"});
+            rows.push_back({ScenePropertyField::ShadowNormalBias, "法线偏移"});
+            rows.push_back({ScenePropertyField::ShadowNearPlane, "近裁剪面"});
+        }
+    }
+    return rows;
+}
+
+std::string FormatLightFieldValue(const SceneLight& light, ScenePropertyField field) {
+    switch (field) {
+    case ScenePropertyField::LightType:
+        return SceneLightTypeName(light.type);
+    case ScenePropertyField::LightColor:
+        return FormatLightHexColor(light.color);
+    case ScenePropertyField::LightMode:
+        return light.type == SceneLightType::Area ? SceneLightModeName(SceneLightMode::Baked)
+                                                  : SceneLightModeName(light.mode);
+    case ScenePropertyField::LightAreaShape:
+        return SceneAreaLightShapeName(light.areaShape);
+    case ScenePropertyField::ShadowType:
+        return SceneShadowTypeName(light.shadowType);
+    case ScenePropertyField::Name:
+        return {};
+    default:
+        return FormatSceneNumber(SceneLightFieldValue(light, field));
+    }
+}
+
 float SceneFieldValue(const SceneObject& object, ScenePropertyField field) {
+    if (IsLightField(field)) {
+        return object.light ? SceneLightFieldValue(*object.light, field) : 0.0f;
+    }
     const Vec3* vector = &object.transform.position;
     int axis = 0;
     switch (field) {
@@ -104,6 +372,9 @@ float SceneFieldValue(const SceneObject& object, ScenePropertyField field) {
 }
 
 void SetSceneFieldValue(SceneObject& object, ScenePropertyField field, float value) {
+    if (IsLightField(field)) {
+        return;
+    }
     Vec3* vector = &object.transform.position;
     int axis = 0;
     switch (field) {
@@ -139,7 +410,13 @@ void SetSceneFieldValue(SceneObject& object, ScenePropertyField field, float val
 
 float TextInsetForField(const EditorWorkspace& workspace, ScenePropertyField field) {
     (void)workspace;
-    return field == ScenePropertyField::Name ? 7.0f : 20.0f;
+    if (field == ScenePropertyField::Name) {
+        return 7.0f;
+    }
+    if (field == ScenePropertyField::LightColor) {
+        return 28.0f;
+    }
+    return 20.0f;
 }
 
 Color AxisColorForTheme(const Theme& theme, int axis) {
@@ -210,6 +487,29 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
             }
             layout.transformCard = {prop.x + padX, y, contentW, std::max(headerH, bottom - y)};
             y = bottom;
+            if (active->light.has_value()) {
+                // Light: a second component card right below Transform using
+                // the same header / collapsible-card geometry.
+                y += S(8.0f);
+                layout.lightHeader = {innerLeft, y + S(6.0f), innerW, S(24.0f)};
+                float lightBottom = y + headerH;
+                if (state.lightExpanded) {
+                    float rowY = layout.lightHeader.bottom() + S(4.0f);
+                    const float rowH = S(24.0f);
+                    const float step = S(29.0f);
+                    const float fieldW = std::max(S(24.0f), innerRight - fieldsX);
+                    for (const SceneLightRow& row : BuildSceneLightRows(*active)) {
+                        layout.fields[static_cast<int>(row.field)] = {fieldsX, rowY, fieldW, rowH};
+                        rowY += step;
+                    }
+                    lightBottom = rowY - step + rowH + S(8.0f);
+                } else {
+                    lightBottom = layout.lightHeader.bottom() + S(8.0f);
+                }
+                layout.lightCard = {prop.x + padX, y, contentW,
+                                    std::max(headerH, lightBottom - y)};
+                y = lightBottom;
+            }
         }
     }
     const float used = y - baseTop;
@@ -249,9 +549,27 @@ Rect EditorWorkspace::ScenePropertyFieldRect(int panelId, ScenePropertyField fie
     return panel->scene.propertyLayout.fields[index];
 }
 
+Rect EditorWorkspace::SceneTransformHeaderRect(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    return panel->scene.propertyLayout.transformHeader;
+}
+
+Rect EditorWorkspace::SceneLightHeaderRect(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    return panel->scene.propertyLayout.lightHeader;
+}
+
 void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField field) {
     if (panel.type != PanelType::SceneEditor || !panel.scene.loaded ||
-        field == ScenePropertyField::None) {
+        field == ScenePropertyField::None || IsSceneEnumField(field)) {
         return;
     }
     SceneUiState& state = panel.scene;
@@ -272,9 +590,22 @@ void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField fi
     propertyEdit_.blinkStart = time_;
     propertyEdit_.mouseSelecting = false;
     propertyEdit_.scrollX = 0.0f;
+    if (IsLightField(field)) {
+        if (!object->light.has_value()) {
+            propertyEdit_ = PropertyEditState{};
+            return;
+        }
+        // Light edits remember the whole component so Esc (or a rejected
+        // value) restores it exactly, including inner-angle clamping.
+        propertyEdit_.restoreLight = true;
+        propertyEdit_.originalLight = *object->light;
+    }
     if (field == ScenePropertyField::Name) {
         propertyEdit_.text = object->name;
         propertyEdit_.originalText = object->name;
+    } else if (field == ScenePropertyField::LightColor) {
+        propertyEdit_.text = FormatLightHexColor(object->light->color);
+        propertyEdit_.originalText = propertyEdit_.text;
     } else {
         const float value = SceneFieldValue(*object, field);
         propertyEdit_.originalValue = value;
@@ -316,14 +647,104 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
         ClampScenePropertiesScroll(panel);
         return;
     }
+    if (state.componentsExpanded && state.propertyLayout.lightHeader.w > 0.0f &&
+        state.propertyLayout.lightHeader.contains(input.mouseX, input.mouseY)) {
+        state.lightExpanded = !state.lightExpanded;
+        state.lastClickId = -1;
+        state.lastClickTime = -10000.0;
+        ClampScenePropertiesScroll(panel);
+        return;
+    }
     for (int index = 0; index < static_cast<int>(ScenePropertyField::Count); ++index) {
         const Rect fieldRect = state.propertyLayout.fields[index];
         if (fieldRect.w > 1.0f && fieldRect.h > 1.0f &&
             fieldRect.contains(input.mouseX, input.mouseY)) {
-            StartScenePropertyEdit(panel, static_cast<ScenePropertyField>(index));
+            const ScenePropertyField field = static_cast<ScenePropertyField>(index);
+            if (IsSceneEnumField(field)) {
+                // Click cycles forward, Shift+click cycles backwards (for
+                // example Soft Shadows -> No Shadows).
+                (void)CycleScenePropertyEnum(panel, field, input.shift ? -1 : 1);
+            } else {
+                StartScenePropertyEdit(panel, field);
+            }
             return;
         }
     }
+}
+
+bool EditorWorkspace::CycleScenePropertyEnum(Panel& panel, ScenePropertyField field,
+                                             int direction) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded) {
+        return false;
+    }
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || !object->light.has_value()) {
+        return false;
+    }
+    SceneLight& light = *object->light;
+    int current = 0;
+    int count = 1;
+    switch (field) {
+    case ScenePropertyField::LightType:
+        current = static_cast<int>(light.type);
+        count = 4;
+        break;
+    case ScenePropertyField::LightMode:
+        if (light.type == SceneLightType::Area) {
+            return false; // Area lights are fixed to Baked, like Unity's Inspector.
+        }
+        current = static_cast<int>(light.mode);
+        count = 3;
+        break;
+    case ScenePropertyField::LightAreaShape:
+        if (light.type != SceneLightType::Area) {
+            return false;
+        }
+        current = static_cast<int>(light.areaShape);
+        count = 2;
+        break;
+    case ScenePropertyField::ShadowType:
+        if (light.type == SceneLightType::Area) {
+            return false;
+        }
+        current = static_cast<int>(light.shadowType);
+        count = 3;
+        break;
+    default:
+        return false;
+    }
+    const int step = direction < 0 ? -1 : 1;
+    const int next = ((current + step) % count + count) % count;
+    if (next == current) {
+        return false;
+    }
+    switch (field) {
+    case ScenePropertyField::LightType: {
+        light.type = static_cast<SceneLightType>(next);
+        if (light.type == SceneLightType::Area) {
+            light.mode = SceneLightMode::Baked;
+        }
+        break;
+    }
+    case ScenePropertyField::LightMode:
+        light.mode = static_cast<SceneLightMode>(next);
+        break;
+    case ScenePropertyField::LightAreaShape:
+        light.areaShape = static_cast<SceneAreaLightShape>(next);
+        break;
+    case ScenePropertyField::ShadowType:
+        light.shadowType = static_cast<SceneShadowType>(next);
+        break;
+    default:
+        return false;
+    }
+    MarkSceneDirty(panel);
+    LayoutSceneProperties(panel);
+    ClampScenePropertiesScroll(panel);
+    state.typeAheadPrefix.clear();
+    return true;
 }
 
 bool EditorWorkspace::ApplyScenePropertyText(Panel& panel, const std::string& text,
@@ -356,6 +777,48 @@ bool EditorWorkspace::ApplyScenePropertyText(Panel& panel, const std::string& te
         }
         return true;
     }
+    if (IsLightField(propertyEdit_.field)) {
+        if (!object->light.has_value()) {
+            return false;
+        }
+        SceneLight& light = *object->light;
+        if (propertyEdit_.field == ScenePropertyField::LightColor) {
+            Vec3 color;
+            if (!ParseLightHexColor(text, color)) {
+                if (reportError) {
+                    propertyEdit_.error = "请输入 #RRGGBB 颜色";
+                }
+                return false;
+            }
+            propertyEdit_.error.clear();
+            light.color = color;
+        } else {
+            float value = 0.0f;
+            if (!ParseSceneNumber(text, value)) {
+                if (reportError) {
+                    propertyEdit_.error = "请输入有效数字";
+                }
+                return false;
+            }
+            std::string validationError;
+            if (!SetSceneLightFieldValue(light, propertyEdit_.field, value, validationError)) {
+                if (reportError) {
+                    propertyEdit_.error = validationError.empty() ? "数值超出允许范围"
+                                                                  : validationError;
+                }
+                return false;
+            }
+            propertyEdit_.error.clear();
+        }
+        const bool changed =
+            propertyEdit_.restoreLight && !SameLightValues(light, propertyEdit_.originalLight);
+        const bool shouldDirty = propertyEdit_.dirtyBefore || changed;
+        if (state.dirty != shouldDirty) {
+            state.dirty = shouldDirty;
+            RefreshSceneTitle(panel);
+        }
+        return true;
+    }
     float value = 0.0f;
     if (!ParseSceneNumber(text, value)) {
         if (reportError) {
@@ -384,9 +847,14 @@ void EditorWorkspace::CancelScenePropertyEdit() {
     }
     if (Panel* panel = FindPanel(propertyEdit_.panelId)) {
         if (panel->type == PanelType::SceneEditor && panel->scene.loaded &&
-            IsTransformField(propertyEdit_.field)) {
+            (IsTransformField(propertyEdit_.field) || IsLightField(propertyEdit_.field))) {
             if (SceneObject* object = panel->scene.doc.FindObject(propertyEdit_.objectId)) {
-                if (SceneFieldValue(*object, propertyEdit_.field) != propertyEdit_.originalValue) {
+                if (IsLightField(propertyEdit_.field)) {
+                    if (propertyEdit_.restoreLight && object->light.has_value()) {
+                        *object->light = propertyEdit_.originalLight;
+                    }
+                } else if (SceneFieldValue(*object, propertyEdit_.field) !=
+                           propertyEdit_.originalValue) {
                     SetSceneFieldValue(*object, propertyEdit_.field, propertyEdit_.originalValue);
                 }
             }
@@ -656,6 +1124,17 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
         drawList.AddRoundedRect(field, S(5.0f), theme_.fieldBg);
         drawList.AddRoundedRectOutline(field, S(5.0f), std::max(1.0f, S(1.0f)), border);
         const float inset = S(TextInsetForField(*this, fieldId));
+        if (fieldId == ScenePropertyField::LightColor && active->light.has_value()) {
+            // Unity-style Color swatch: the editable value beside it is the
+            // hex colour (#RRGGBB) and updates the swatch live.
+            const float swatchSize = std::min(S(14.0f), field.h - S(8.0f));
+            const Rect swatch{field.x + S(7.0f), field.y + (field.h - swatchSize) * 0.5f,
+                              swatchSize, swatchSize};
+            drawList.AddRoundedRect(swatch, S(3.0f),
+                                    SceneLightSwatchColor(*active->light));
+            drawList.AddRoundedRectOutline(swatch, S(3.0f), std::max(1.0f, S(1.0f)),
+                                           WithAlpha(theme_.textDim, 190));
+        }
         if (editing) {
             RefreshScenePropertyEditScroll();
             const float textStart = field.x + inset - propertyEdit_.scrollX;
@@ -700,6 +1179,34 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
             }
         }
     };
+    auto drawOptionField = [&](const Rect& field, const std::string& displayText, bool locked) {
+        if (field.w <= 1.0f || field.h <= 1.0f) {
+            return;
+        }
+        const bool hovered = !locked && !overlayOpen && field.contains(mouseX_, mouseY_);
+        drawList.AddRoundedRect(field, S(5.0f),
+                                hovered ? Mix(theme_.fieldBg, theme_.accent, 0.10f)
+                                        : theme_.fieldBg);
+        drawList.AddRoundedRectOutline(field, S(5.0f), std::max(1.0f, S(1.0f)),
+                                       hovered ? theme_.fieldBorderFocus : theme_.fieldBorder);
+        const float inset = S(9.0f);
+        const float reservedRight = locked ? S(8.0f) : S(24.0f);
+        const float maxWidth = std::max(0.0f, field.w - inset - reservedRight);
+        if (maxWidth > 0.0f) {
+            drawList.AddTextEllipsized(fonts_, field.x + inset,
+                                       BaselineInRect(field, kFaceRegular, inputPx), displayText,
+                                       kFaceRegular, inputPx,
+                                       locked ? theme_.textDim : theme_.text, maxWidth);
+        }
+        if (!locked) {
+            const Vec2 center{field.right() - S(13.0f), field.center().y};
+            const Vec2 arrow[3] = {{center.x - S(3.5f), center.y - S(2.0f)},
+                                   {center.x, center.y + S(2.0f)},
+                                   {center.x + S(3.5f), center.y - S(2.0f)}};
+            drawList.AddPolyline(arrow, 3, std::max(1.0f, S(1.4f)),
+                                 hovered ? theme_.text : theme_.textDim);
+        }
+    };
 
     // Object name: an object property, not a component.
     const Rect nameRowLabel{prop.x + padX, layout.nameField.y, std::max(0.0f, layout.nameField.x - prop.x - padX),
@@ -725,7 +1232,7 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                      BaselineInRect(componentsHeader, kFaceBold, bodyPx), "组件", kFaceBold,
                      bodyPx, theme_.text);
     {
-        const std::string countText = "1";
+        const std::string countText = active->light.has_value() ? "2" : "1";
         const float countWidth = fonts_.Measure(countText, kFaceRegular, bodyPx);
         drawList.AddText(fonts_, componentsHeader.right() - S(8.0f) - countWidth,
                          BaselineInRect(componentsHeader, kFaceRegular, bodyPx), countText,
@@ -791,12 +1298,72 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                 }
             }
         }
+        if (active->light.has_value() && layout.lightCard.w > 1.0f) {
+            // Light component card: same chrome as Transform, followed by
+            // the Unity Light Inspector fields that apply to this light.
+            const Rect lightCard = layout.lightCard;
+            drawList.AddRoundedRect(lightCard, S(7.0f), WithAlpha(theme_.navBg, 150));
+            drawList.AddRoundedRectOutline(lightCard, S(7.0f), std::max(1.0f, S(1.0f)),
+                                           theme_.divider);
+            const Rect lightHeader = layout.lightHeader;
+            if (lightHeader.w > 0.0f && lightHeader.h > 0.0f) {
+                const bool lightHeaderHover =
+                    !overlayOpen && lightHeader.contains(mouseX_, mouseY_);
+                const Rect lightChevron{lightHeader.x + S(2.0f),
+                                        lightHeader.center().y - chevronSize * 0.5f,
+                                        chevronSize, chevronSize};
+                icons::Chevron(drawList, lightChevron, state.lightExpanded,
+                               lightHeaderHover ? theme_.text : theme_.textDim);
+                drawList.AddText(fonts_, lightHeader.x + S(22.0f),
+                                 BaselineInRect(lightHeader, kFaceBold, titlePx), "Light",
+                                 kFaceBold, titlePx, theme_.text);
+                const float lightTitleWidth = fonts_.Measure("Light", kFaceBold, titlePx);
+                const float lightSubX = lightHeader.x + S(22.0f) + lightTitleWidth + S(8.0f);
+                const Rect lightSubRect{lightSubX, lightHeader.y,
+                                        std::max(0.0f, lightHeader.right() - lightSubX),
+                                        lightHeader.h};
+                if (lightSubRect.w > 0.0f) {
+                    drawList.AddTextEllipsized(fonts_, lightSubRect.x,
+                                               BaselineInRect(lightSubRect, kFaceRegular, bodyPx),
+                                               "光源", kFaceRegular, bodyPx, theme_.textFaint,
+                                               lightSubRect.w);
+                }
+                if (state.lightExpanded) {
+                    for (const SceneLightRow& row : BuildSceneLightRows(*active)) {
+                        const Rect field = layout.fields[static_cast<int>(row.field)];
+                        if (field.w <= 1.0f || field.h <= 1.0f) {
+                            continue;
+                        }
+                        const Rect labelRect{
+                            prop.x + padX + S(8.0f), field.y,
+                            std::max(0.0f, field.x - (prop.x + padX + S(8.0f)) - S(4.0f)),
+                            field.h};
+                        if (labelRect.w > 0.0f) {
+                            drawList.AddTextEllipsized(
+                                fonts_, labelRect.x,
+                                BaselineInRect(labelRect, kFaceRegular, bodyPx), row.label,
+                                kFaceRegular, bodyPx, theme_.textDim, labelRect.w);
+                        }
+                        const std::string display =
+                            FormatLightFieldValue(*active->light, row.field);
+                        if (IsLightEnumField(row.field)) {
+                            const bool locked = row.field == ScenePropertyField::LightMode &&
+                                                active->light->type == SceneLightType::Area;
+                            drawOptionField(field, display, locked);
+                        } else {
+                            drawEditableField(field, row.field, display);
+                        }
+                    }
+                }
+            }
+        }
     }
     drawList.ResetScissor();
 
-    if (fieldEditing(ScenePropertyField::Name) && !propertyEdit_.error.empty()) {
+    if (propertyEdit_.field != ScenePropertyField::None && propertyEdit_.panelId == panel.id &&
+        propertyEdit_.objectId == active->id && !propertyEdit_.error.empty()) {
         const int errorPx = Px(12.0f);
-        const Rect field = layout.nameField;
+        const Rect field = layout.fields[static_cast<int>(propertyEdit_.field)];
         const float errorWidth = fonts_.Measure(propertyEdit_.error, kFaceRegular, errorPx);
         const float boxWidth =
             std::min(std::max(S(48.0f), errorWidth + S(14.0f)),

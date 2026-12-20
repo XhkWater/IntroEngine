@@ -28,6 +28,12 @@ void Code(DrawList& draw, const Rect& box, Color color);
 void Cube(DrawList& draw, const Rect& box, Color color);
 // Blender-like "Empty" object icon: a small three-axis triad.
 void Empty(DrawList& draw, const Rect& box, Color color);
+// Unity-style light object icons: Directional (sun), Point (bulb),
+// Spot (cone) and Area (emitting rectangle).
+void Sun(DrawList& draw, const Rect& box, Color color);
+void LightBulb(DrawList& draw, const Rect& box, Color color);
+void SpotLight(DrawList& draw, const Rect& box, Color color);
+void AreaLight(DrawList& draw, const Rect& box, Color color);
 
 } // namespace icons
 } // namespace intro

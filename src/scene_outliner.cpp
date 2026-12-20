@@ -789,6 +789,26 @@ Mat4 EditorWorkspace::SceneObjectWorldMatrix(int panelId, int objectId) const {
     return panel->scene.doc.WorldMatrix(objectId);
 }
 
+bool EditorWorkspace::SceneObjectHasLight(int panelId, int objectId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return false;
+    }
+    const SceneObject* object = panel->scene.doc.FindObject(objectId);
+    return object && object->light.has_value();
+}
+
+SceneLight EditorWorkspace::SceneObjectLight(int panelId, int objectId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (panel && panel->type == PanelType::SceneEditor && panel->scene.loaded) {
+        const SceneObject* object = panel->scene.doc.FindObject(objectId);
+        if (object && object->light.has_value()) {
+            return *object->light;
+        }
+    }
+    return MakeDefaultSceneLight(SceneLightType::Point);
+}
+
 void EditorWorkspace::ExpandOutlinerAncestors(Panel& panel, int id) {
     SceneUiState& state = panel.scene;
     SceneDocument& doc = state.doc;
@@ -1219,7 +1239,7 @@ bool EditorWorkspace::StartOutlinerRename(Panel& panel, int targetId) {
     return true;
 }
 
-int EditorWorkspace::AddOutlinerEmptyObject(Panel& panel, int collectionId) {
+int EditorWorkspace::AddOutlinerObject(Panel& panel, int collectionId, int choice) {
     if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
         !panel.scene.loaded) {
         return -1;
@@ -1231,7 +1251,15 @@ int EditorWorkspace::AddOutlinerEmptyObject(Panel& panel, int collectionId) {
     if (!state.doc.IsCollection(collectionId)) {
         collectionId = state.doc.RootCollection();
     }
-    const int id = state.doc.AddEmptyObject(collectionId);
+    int id = -1;
+    if (choice == 0) {
+        id = state.doc.AddEmptyObject(collectionId);
+    } else if (choice >= 1 && choice <= 4) {
+        id = state.doc.AddLightObject(collectionId, static_cast<SceneLightType>(choice - 1));
+    }
+    if (id < 0) {
+        return -1;
+    }
     state.expanded.insert(collectionId);
     state.selected.clear();
     state.selected.insert(id);
@@ -1281,8 +1309,8 @@ int EditorWorkspace::AddOutlinerNewCollection(Panel& panel, int parentCollection
     return id;
 }
 
-void EditorWorkspace::ExecuteSceneAdd(Panel& panel, int targetCollectionId) {
-    (void)AddOutlinerEmptyObject(panel, targetCollectionId);
+void EditorWorkspace::ExecuteSceneAdd(Panel& panel, int targetCollectionId, int choice) {
+    (void)AddOutlinerObject(panel, targetCollectionId, choice);
 }
 
 bool EditorWorkspace::OutlinerCanEditSelection(const Panel& panel) const {
@@ -1451,9 +1479,10 @@ void EditorWorkspace::ExecuteOutlinerAction(Panel& panel, OutlinerAction action)
                                       : -1;
     switch (action) {
     case OutlinerAction::AddObject:
-        (void)AddOutlinerEmptyObject(panel, contextCollection >= 0
-                                                 ? contextCollection
-                                                 : OutlinerAddTargetCollection(panel));
+        (void)AddOutlinerObject(panel, contextCollection >= 0
+                                           ? contextCollection
+                                           : OutlinerAddTargetCollection(panel),
+                                0);
         break;
     case OutlinerAction::NewCollection:
         (void)AddOutlinerNewCollection(panel, contextCollection >= 0
@@ -1690,17 +1719,34 @@ bool EditorWorkspace::ContextMenuItemHasSubmenu(int index) const {
 
 int EditorWorkspace::ContextMenuSubmenuCount() const {
     if (actionMenu_.kind == ContextMenuKind::Scene && actionMenu_.submenuParentItem == 0) {
-        return 1;
+        return 5;
     }
     if (actionMenu_.kind == ContextMenuKind::Outliner) {
         if (actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::AddObject)) {
-            return 1;
+            return 5;
         }
         if (actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::SetChildObject)) {
             return 4;
         }
     }
     return 0;
+}
+
+const char* EditorWorkspace::SceneAddChoiceLabel(int index) const {
+    switch (index) {
+    case 0:
+        return "空物体";
+    case 1:
+        return "平行光";
+    case 2:
+        return "点光源";
+    case 3:
+        return "聚光灯";
+    case 4:
+        return "区域光";
+    default:
+        return "";
+    }
 }
 
 const char* EditorWorkspace::ContextMenuSubmenuLabel(int index) const {
@@ -1719,7 +1765,7 @@ const char* EditorWorkspace::ContextMenuSubmenuLabel(int index) const {
             return "";
         }
     }
-    return index == 0 ? "空物体" : "";
+    return SceneAddChoiceLabel(index);
 }
 
 Rect EditorWorkspace::ActionSubmenuItemRect(int index) const {
@@ -2161,9 +2207,32 @@ void EditorWorkspace::DrawOutlinerRow(DrawList& drawList, const Panel& panel, in
             icons::Folder(drawList, iconBox,
                           selected ? theme_.navSelectedIcon : theme_.accent);
         } else {
-            icons::Empty(drawList, iconBox,
-                         cutPending ? theme_.textFaint
-                                    : (selected ? theme_.navSelectedText : theme_.textDim));
+            const SceneObject* object = state.doc.FindObject(row.id);
+            if (object && object->light.has_value()) {
+                const Color lightIconColor =
+                    cutPending ? theme_.textFaint
+                               : (theme_.dark ? (selected ? Color{0xFF, 0xD9, 0x66, 255}
+                                                          : Color{0xE8, 0xC2, 0x5A, 255})
+                                              : Color{0xC9, 0x8A, 0x16, 255});
+                switch (object->light->type) {
+                case SceneLightType::Directional:
+                    icons::Sun(drawList, iconBox, lightIconColor);
+                    break;
+                case SceneLightType::Point:
+                    icons::LightBulb(drawList, iconBox, lightIconColor);
+                    break;
+                case SceneLightType::Spot:
+                    icons::SpotLight(drawList, iconBox, lightIconColor);
+                    break;
+                case SceneLightType::Area:
+                    icons::AreaLight(drawList, iconBox, lightIconColor);
+                    break;
+                }
+            } else {
+                icons::Empty(drawList, iconBox,
+                             cutPending ? theme_.textFaint
+                                        : (selected ? theme_.navSelectedText : theme_.textDim));
+            }
         }
     }
 
