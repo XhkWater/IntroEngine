@@ -184,11 +184,11 @@ void EditorWorkspace::RestoreSceneHistoryEntry(Panel& panel, int index) {
     if (actionMenu_.panelId == panel.id) {
         DismissActionMenu();
     }
-    if (state.editMode) {
-        // Mesh edits belong to Edit Mode; leaving the current history state
-        // returns to Object Mode so stale element selections never survive.
-        ExitSceneMeshEditMode(panel);
-    }
+    // Edit Mode is a transient view state, not a history entry. Remember the
+    // object being edited so undo / redo does not drop the user back into
+    // Object Mode when that object still exists in the restored document.
+    const bool wasEditingMesh = state.editMode;
+    const int editedObjectId = state.editObjectId;
 
     const SceneHistoryEntry& entry = history.entries[static_cast<size_t>(index)];
     state.doc = entry.state.doc;
@@ -203,6 +203,27 @@ void EditorWorkspace::RestoreSceneHistoryEntry(Panel& panel, int index) {
     state.lastClickTime = -10000.0;
     state.typeAheadPrefix.clear();
     state.typeAheadTime = -10000.0;
+    if (wasEditingMesh) {
+        const SceneObject* editedObject = state.doc.FindObject(editedObjectId);
+        if (editedObject && editedObject->mesh.has_value() &&
+            !editedObject->mesh->polygons.empty()) {
+            // Stay in Edit Mode on the same object. The element selection is
+            // kept too (for example the quad selected before G), then clamped
+            // or pruned below if the restored mesh has fewer elements.
+            state.editMode = true;
+            state.editObjectId = editedObjectId;
+            if (state.activeObject != editedObjectId) {
+                state.activeObject = editedObjectId;
+                state.selected.insert(editedObjectId);
+            }
+            state.editHover = -1;
+            NormalizeSceneMeshEditState(panel);
+        } else {
+            // Undo stepped past the edited mesh itself; Edit Mode cannot stay
+            // active without an editable object, so leave it cleanly.
+            ExitSceneMeshEditMode(panel);
+        }
+    }
     state.expanded.insert(state.doc.RootCollection());
     for (auto it = state.expanded.begin(); it != state.expanded.end();) {
         if (!state.doc.IsCollection(*it) && !state.doc.IsObject(*it)) {

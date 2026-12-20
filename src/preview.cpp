@@ -8859,19 +8859,39 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         const SceneMesh afterConfirmedMove = ws.SceneObjectMesh(panel, cubeId);
         sendKeys({GLFW_KEY_Z}, true, false, false);
         const SceneMesh afterUndoMesh = ws.SceneObjectMesh(panel, cubeId);
-        check(!ws.SceneEditModeActive(panel) && !ws.SceneDirty(panel) &&
+        check(ws.SceneEditModeActive(panel) && ws.SceneEditObjectId(panel) == cubeId &&
+                  !ws.SceneDirty(panel) &&
                   ws.SceneHistoryIndex(panel) == historyBeforeEdit &&
-                  afterUndoMesh.vertices[4].x == beforeMove.vertices[4].x,
-              "Ctrl+Z undoes the vertex edit, restores the mesh and returns to Object Mode");
+                  afterUndoMesh.vertices[4].x == beforeMove.vertices[4].x &&
+                  ws.SceneMeshEditSelectionMode(panel) == SceneMeshSelectMode::Face &&
+                  ws.SceneMeshEditSelectedCount(panel) == 1 &&
+                  ws.SceneMeshEditSelectedVertexCount(panel) == 4 &&
+                  ws.SceneMeshEditVertexSelected(panel, 4) &&
+                  ws.SceneMeshEditVertexSelected(panel, 7) &&
+                  ws.SceneEditHoveredElement(panel) < 0,
+              "Ctrl+Z undoes the vertex edit, restores the mesh and stays in Edit Mode with the selected quad kept");
         sendKeys({GLFW_KEY_Y}, true, false, false);
         const SceneMesh afterRedoMesh = ws.SceneObjectMesh(panel, cubeId);
-        check(!ws.SceneEditModeActive(panel) && ws.SceneDirty(panel) &&
+        check(ws.SceneEditModeActive(panel) && ws.SceneEditObjectId(panel) == cubeId &&
+                  ws.SceneDirty(panel) &&
                   ws.SceneHistoryIndex(panel) == historyBeforeEdit + 1 &&
-                  std::fabs(afterRedoMesh.vertices[4].x - afterConfirmedMove.vertices[4].x) < 0.0001f,
-              "Ctrl+Y redoes the vertex edit and restores the moved mesh");
+                  std::fabs(afterRedoMesh.vertices[4].x - afterConfirmedMove.vertices[4].x) < 0.0001f &&
+                  ws.SceneMeshEditSelectionMode(panel) == SceneMeshSelectMode::Face &&
+                  ws.SceneMeshEditSelectedCount(panel) == 1,
+              "Ctrl+Y redoes the vertex edit without leaving Edit Mode and keeps the quad selected");
         sendKeys({GLFW_KEY_Z}, true, false, false);
+        check(ws.SceneEditModeActive(panel) && ws.SceneEditObjectId(panel) == cubeId &&
+                  !ws.SceneDirty(panel) &&
+                  ws.SceneHistoryIndex(panel) == historyBeforeEdit &&
+                  ws.SceneMeshEditSelectedCount(panel) == 1 &&
+                  ws.SceneObjectMesh(panel, cubeId).vertices[4].x == beforeMove.vertices[4].x,
+              "repeated Ctrl+Z in Edit Mode also stays in Edit Mode and restores the original mesh again");
 
         moveTo(viewX, viewY);
+        sendKeys({GLFW_KEY_TAB});
+        check(!ws.SceneEditModeActive(panel) && ws.SceneEditObjectId(panel) < 0 &&
+                  ws.SceneMeshEditSelectedCount(panel) == 0,
+              "Tab still leaves Edit Mode explicitly and clears the kept element selection");
         sendKeys({GLFW_KEY_TAB});
         check(ws.SceneEditModeActive(panel) && ws.SceneMeshEditSelectedCount(panel) == 0,
               "Tab re-enters Edit Mode with an empty element selection");
