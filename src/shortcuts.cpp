@@ -597,7 +597,7 @@ KeyBinding ShortcutManager::DefaultBinding(ShortcutAction action) {
     case ShortcutAction::OutlinerAddObject:
         binding.key = GLFW_KEY_N;
         binding.ctrl = true;
-        binding.shift = true;
+        binding.alt = true;
         break;
     case ShortcutAction::OutlinerNewCollection:
         binding.key = GLFW_KEY_M;
@@ -705,14 +705,24 @@ bool ShortcutManager::Load(const std::filesystem::path& path) {
                 SetBinding(ShortcutAction::Run, DefaultBinding(ShortcutAction::Run));
             }
         }
-        // Version 2 stored 添加物体 as Ctrl+Alt+N. It now opens the object
-        // chooser and uses Ctrl+Shift+N, while Ctrl+Alt+N still creates
-        // files/folders in the file explorer. Migrate only that exact value.
+        // Version 2 stored 添加物体 as Ctrl+Alt+N. Version 3 used
+        // Ctrl+Shift+N. Both now map back to the current default Ctrl+Alt+N;
+        // migrate only those exact default values.
         if (version < 3) {
             KeyBinding oldAddDefault;
             oldAddDefault.key = GLFW_KEY_N;
             oldAddDefault.ctrl = true;
             oldAddDefault.alt = true;
+            if (Binding(ShortcutAction::OutlinerAddObject) == oldAddDefault) {
+                SetBinding(ShortcutAction::OutlinerAddObject,
+                           DefaultBinding(ShortcutAction::OutlinerAddObject));
+            }
+        }
+        if (version < 4) {
+            KeyBinding oldAddDefault;
+            oldAddDefault.key = GLFW_KEY_N;
+            oldAddDefault.ctrl = true;
+            oldAddDefault.shift = true;
             if (Binding(ShortcutAction::OutlinerAddObject) == oldAddDefault) {
                 SetBinding(ShortcutAction::OutlinerAddObject,
                            DefaultBinding(ShortcutAction::OutlinerAddObject));
@@ -736,7 +746,7 @@ bool ShortcutManager::Save(const std::filesystem::path& path) const {
         }
     }
     json root;
-    root["version"] = 3;
+    root["version"] = 4;
     json shortcuts = json::object();
     for (int i = 0; i < kShortcutActionCount; ++i) {
         const auto action = static_cast<ShortcutAction>(i);

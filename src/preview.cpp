@@ -1769,7 +1769,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   manager.Display(ShortcutAction::SceneZoomIn) == "Num+" &&
                   manager.Display(ShortcutAction::SceneResetView) == "Num.",
               "scene editor shortcuts have default bindings");
-        check(manager.Display(ShortcutAction::OutlinerAddObject) == "Ctrl+Shift+N" &&
+        check(manager.Display(ShortcutAction::OutlinerAddObject) == "Ctrl+Alt+N" &&
                   manager.Display(ShortcutAction::OutlinerNewCollection) == "Ctrl+Alt+M" &&
                   manager.Display(ShortcutAction::OutlinerSetChildObject) == "Ctrl+P",
               "outliner shortcuts open the object chooser and parenting menu");
@@ -1818,6 +1818,17 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         check(customRun.Load(customPath) &&
                   customRun.Display(ShortcutAction::Run) == "Ctrl+Shift+F5",
               "version 2 explicit run binding is preserved");
+
+        const std::filesystem::path v3Path = workRoot / L"shortcuts-v3.json";
+        {
+            std::ofstream v3File(v3Path, std::ios::binary | std::ios::trunc);
+            v3File << R"({"version":3,"shortcuts":{"outliner.add_object":"Ctrl+Shift+N","outliner.new_collection":"Ctrl+Alt+M"}})";
+        }
+        ShortcutManager v3;
+        check(v3.Load(v3Path) &&
+                  v3.Display(ShortcutAction::OutlinerAddObject) == "Ctrl+Alt+N" &&
+                  v3.Display(ShortcutAction::OutlinerNewCollection) == "Ctrl+Alt+M",
+              "version 3 outliner add-object default migrates to Ctrl+Alt+N");
     }
 
     if (fontOk) {
@@ -4031,13 +4042,13 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   "a new Directional light uses Unity's Light defaults (warm colour, intensity 0.5, soft shadows)");
 
             hoverAt(viewportX, viewportY);
-            sendKeys({GLFW_KEY_N}, true, true, false);
+            sendKeys({GLFW_KEY_N}, true, false, true);
             int pointId = -1;
             {
                 check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "空物体" &&
                           ws.ActionMenuLabelAt(1) == "光源" &&
                           ws.ActionMenuLabelAt(2).empty() && !ws.ActionSubmenuOpen(),
-                      "Ctrl+Shift+N opens the object chooser with 空物体 and the 光源 category");
+                      "Ctrl+Alt+N opens the object chooser with 空物体 and the 光源 category");
                 const Rect categoryItem = ws.ActionMenuItemRect(1);
                 hoverAt(categoryItem.center().x, categoryItem.center().y);
                 check(ws.ActionSubmenuOpen() &&
@@ -4742,9 +4753,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(clickRow("集合") && ws.ActiveObjectId(panel) < 0 &&
                       ws.OutlinerActiveCollectionId(panel) == firstCollection,
                   "clicking a collection selects it as the active collection");
-            // Ctrl+Shift+N opens the object chooser; it must not create an
+            // Ctrl+Alt+N opens the object chooser; it must not create an
             // empty object until the 空物体 entry is chosen.
-            sendKeys({GLFW_KEY_N}, true, true, false);
+            sendKeys({GLFW_KEY_N}, true, false, true);
             const bool addMenuOpened = ws.ActionMenuOpen();
             const Rect addMenuItem = ws.ActionMenuItemRect(0);
             const bool addMenuHasChoices =
@@ -4754,13 +4765,13 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 ws.ActionMenuItemRect(1).w > 0.0f && !ws.ActionSubmenuOpen();
             check(addMenuOpened && addMenuHasChoices && ws.SceneObjectCount(panel) == 1 &&
                       ws.ActiveObjectId(panel) < 0,
-                  "Ctrl+Shift+N opens the object chooser with 空物体 and 光源 instead of creating one");
+                  "Ctrl+Alt+N opens the object chooser with 空物体 and 光源 instead of creating one");
             clickAt(addMenuItem.center().x, addMenuItem.center().y);
             const int emptyA = ws.ActiveObjectId(panel);
             check(emptyA >= 0 && ws.SceneObjectName(panel, emptyA) == "空物体" &&
                       ws.SceneObjectCollection(panel, emptyA) == firstCollection &&
                       ws.SceneObjectCount(panel) == 2 && ws.SceneObjectParent(panel, emptyA) == -1,
-                  "choosing 空物体 from the Ctrl+Shift+N menu adds it into the active collection");
+                  "choosing 空物体 from the Ctrl+Alt+N menu adds it into the active collection");
 
             hoverAt(viewportX, viewportY);
             sendKeys({GLFW_KEY_A}, false, true, false);
@@ -4799,7 +4810,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       ws.ActionMenuLabelAt(5) == "粘贴" &&
                       ws.ActionMenuLabelAt(6) == "重命名" &&
                       ws.ActionMenuLabelAt(7) == "删除" &&
-                      ws.ActionMenuShortcutAt(0) == "Ctrl+Shift+N" &&
+                      ws.ActionMenuShortcutAt(0) == "Ctrl+Alt+N" &&
                       ws.ActionMenuShortcutAt(1) == "Ctrl+Alt+M" &&
                       ws.ActionMenuShortcutAt(2) == "Ctrl+P" &&
                       ws.ActionMenuShortcutAt(3) == "Ctrl+C" &&
@@ -5597,11 +5608,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 warm.mouseX = 640.0f;
                 warm.mouseY = 400.0f;
                 (void)ws.Update(warm);
-                sendKeys({GLFW_KEY_N}, true, true, false);
+                sendKeys({GLFW_KEY_N}, true, false, true);
                 Rect addItem = ws.ActionMenuItemRect(0);
                 clickAt(addItem.center().x, addItem.center().y);
                 const int childId = ws.ActiveObjectId(scenePanel);
-                sendKeys({GLFW_KEY_N}, true, true, false);
+                sendKeys({GLFW_KEY_N}, true, false, true);
                 addItem = ws.ActionMenuItemRect(0);
                 clickAt(addItem.center().x, addItem.center().y);
                 const int parentId = ws.ActiveObjectId(scenePanel);
@@ -5686,7 +5697,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 (void)ws.Update(up);
             };
             auto createEmptyForTest = [&](EditorWorkspace& ws, double& now) {
-                sendWorkspaceKeys(ws, now, {GLFW_KEY_N}, true, true, false);
+                sendWorkspaceKeys(ws, now, {GLFW_KEY_N}, true, false, true);
                 const Rect item = ws.ActionMenuItemRect(0);
                 sendWorkspaceClick(ws, now, item.center().x, item.center().y);
             };

@@ -721,7 +721,7 @@ LRESULT EditorWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) 
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN: {
         // Catch shortcut chords from the raw key message as well. This keeps
-        // Ctrl+Alt+N/M and Ctrl+Shift+N working when GLFW filters a key (for
+        // Ctrl+Alt+N/M working when GLFW filters a key (for
         // example VK_PROCESSKEY from an active IME), when Alt arrives as
         // WM_SYSKEYDOWN, or when the modifiers are released before the next
         // frame samples glfwGetKey. Both the queue key state and the physical
