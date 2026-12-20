@@ -550,6 +550,51 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     auto setupPreviewLightingScene = [&](EditorWorkspace& workspace) {
         (void)workspace.OpenSceneEditor(previewLightingPath);
     };
+    // Projected-shadow showcase: a warm directional key casts the floating
+    // orange cube's soft shadow onto the wide receiver platform below, while
+    // a cool point fill keeps the unshadowed sides readable.
+    const std::filesystem::path previewShadowPath = workspaceProject / L"shadows.iscene";
+    {
+        SceneDocument shadowed;
+        const int platform = shadowed.AddCubeObject(shadowed.RootCollection());
+        if (SceneObject* object = shadowed.FindObject(platform)) {
+            object->transform.scale = {3.2f, 3.4f, 0.35f};
+            object->meshRenderer->materialColor = {0.56f, 0.64f, 0.75f};
+            object->meshRenderer->metallic = 0.05f;
+            object->meshRenderer->smoothness = 0.28f;
+        }
+        const int caster = shadowed.AddCubeObject(shadowed.RootCollection());
+        if (SceneObject* object = shadowed.FindObject(caster)) {
+            object->transform.position = {-0.55f, 0.35f, 1.75f};
+            object->transform.rotation = {0.0f, 0.0f, 24.0f};
+            object->transform.scale = {1.05f, 1.05f, 1.05f};
+            object->meshRenderer->materialColor = {0.95f, 0.55f, 0.28f};
+            object->meshRenderer->metallic = 0.15f;
+            object->meshRenderer->smoothness = 0.5f;
+        }
+        const int key = shadowed.AddLightObject(shadowed.RootCollection(),
+                                                SceneLightType::Directional);
+        if (SceneObject* object = shadowed.FindObject(key)) {
+            object->light->color = {1.0f, 0.90f, 0.78f};
+            object->light->intensity = 1.1f;
+            object->light->indirectMultiplier = 0.15f;
+            object->light->shadowType = SceneShadowType::SoftShadows;
+            object->light->shadowStrength = 0.92f;
+        }
+        const int fill = shadowed.AddLightObject(shadowed.RootCollection(), SceneLightType::Point);
+        if (SceneObject* object = shadowed.FindObject(fill)) {
+            object->transform.position = {3.2f, -4.5f, 4.5f};
+            object->light->color = {0.55f, 0.72f, 1.0f};
+            object->light->intensity = 3.5f;
+            object->light->range = 16.0f;
+            object->light->indirectMultiplier = 0.5f;
+            object->light->shadowType = SceneShadowType::NoShadows;
+        }
+        (void)shadowed.SaveToFile(previewShadowPath);
+    }
+    auto setupPreviewShadowScene = [&](EditorWorkspace& workspace) {
+        (void)workspace.OpenSceneEditor(previewShadowPath);
+    };
     auto expandPreviewOutliner = [&](EditorPage& page, double baseTime,
                                      const std::vector<std::string>& names) {
         EditorWorkspace& workspace = page.Workspace();
@@ -1228,6 +1273,21 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         collapsePreviewTransformCard(page, 3.4);
     };
     editorScenes.push_back(lightingPreview);
+
+    EditorSceneSpec shadowPreview;
+    shadowPreview.filename = "scene-editor-shadows-dark.png";
+    shadowPreview.dark = true;
+    shadowPreview.mouseX = 900.0f;
+    shadowPreview.mouseY = 300.0f;
+    shadowPreview.panels = {PanelType::SceneEditor};
+    shadowPreview.setup = [&](EditorWorkspace& workspace) {
+        setupPreviewShadowScene(workspace);
+    };
+    shadowPreview.beforeRender = [&](EditorPage& page) {
+        selectPreviewOutlinerRow(page, "平行光", 3.2);
+        collapsePreviewTransformCard(page, 3.4);
+    };
+    editorScenes.push_back(shadowPreview);
 
     EditorSceneSpec shapeMeshPropertiesPreview = shapeObjectPreview;
     shapeMeshPropertiesPreview.filename = "scene-editor-mesh-renderer-dark.png";
@@ -9965,6 +10025,90 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   (areaRect.top.r != areaDisc.top.r || areaRect.top.g != areaDisc.top.g ||
                    areaRect.top.b != areaDisc.top.b || changed(areaRect.right, areaDisc.right)),
               "a baked area light still contributes soft direct light shaped by its rectangle or disc emitter");
+
+        // ---- Projected shadows from another mesh --------------------------
+        // The caster sits on the line from the receiver's top centre to a
+        // point light, but off to the upper right in the camera view, so the
+        // receiver's top-centre sample is visibly covered without the caster
+        // hiding that sample from the camera.
+        auto configureShadowScene = [&](SceneDocument& doc, int receiverId,
+                                         SceneShadowType shadowType, float strength,
+                                         float nearPlane, bool casterCasts,
+                                         bool receiverReceives) {
+            const int lightId =
+                addPoint(doc, {3.0f, 3.0f, 3.0f}, {1.0f, 1.0f, 1.0f}, 4.0f, 12.0f, 0.0f);
+            if (SceneObject* lightObject = doc.FindObject(lightId)) {
+                lightObject->light->shadowType = shadowType;
+                lightObject->light->shadowStrength = strength;
+                lightObject->light->shadowBias = 0.05f;
+                lightObject->light->shadowNormalBias = 0.4f;
+                lightObject->light->shadowNearPlane = nearPlane;
+            }
+            const int casterId = doc.AddCubeObject(doc.RootCollection());
+            if (SceneObject* caster = doc.FindObject(casterId)) {
+                caster->transform.position = {1.2f, 1.2f, 1.5f};
+                caster->meshRenderer->castShadows = casterCasts;
+                caster->meshRenderer->materialColor = {0.9f, 0.35f, 0.2f};
+            }
+            if (SceneObject* receiver = doc.FindObject(receiverId)) {
+                receiver->meshRenderer->receiveShadows = receiverReceives;
+            }
+        };
+        const LitFaces shadowOff = renderLitCube(
+            "shadow-off.iscene", [&](SceneDocument& doc, int cubeId) {
+                configureShadowScene(doc, cubeId, SceneShadowType::NoShadows, 1.0f, 0.2f,
+                                     true, true);
+            });
+        const LitFaces shadowHard = renderLitCube(
+            "shadow-hard.iscene", [&](SceneDocument& doc, int cubeId) {
+                configureShadowScene(doc, cubeId, SceneShadowType::HardShadows, 1.0f, 0.2f,
+                                     true, true);
+            });
+        const LitFaces shadowSoft = renderLitCube(
+            "shadow-soft.iscene", [&](SceneDocument& doc, int cubeId) {
+                configureShadowScene(doc, cubeId, SceneShadowType::SoftShadows, 1.0f, 0.2f,
+                                     true, true);
+            });
+        const LitFaces shadowHalf = renderLitCube(
+            "shadow-half.iscene", [&](SceneDocument& doc, int cubeId) {
+                configureShadowScene(doc, cubeId, SceneShadowType::HardShadows, 0.5f, 0.2f,
+                                     true, true);
+            });
+        const LitFaces shadowZero = renderLitCube(
+            "shadow-zero-strength.iscene", [&](SceneDocument& doc, int cubeId) {
+                configureShadowScene(doc, cubeId, SceneShadowType::HardShadows, 0.0f, 0.2f,
+                                     true, true);
+            });
+        check(shadowOff.valid && shadowHard.valid && shadowSoft.valid &&
+                  luma(shadowOff.top) > luma(shadowHard.top) + 30.0f &&
+                  luma(shadowOff.top) > luma(shadowSoft.top) + 30.0f,
+              "another mesh blocks a point light and casts a hard or soft projected shadow onto the receiver");
+        check(shadowHalf.valid && shadowZero.valid &&
+                  luma(shadowOff.top) > luma(shadowHalf.top) + 10.0f &&
+                  luma(shadowHalf.top) > luma(shadowHard.top) + 10.0f &&
+                  !changed(shadowZero.top, shadowOff.top),
+              "Shadow Strength darkens the cast shadow continuously from no shadow at 0 to full direct-light removal at 1");
+        const LitFaces shadowCasterDisabled = renderLitCube(
+            "shadow-caster-off.iscene", [&](SceneDocument& doc, int cubeId) {
+                configureShadowScene(doc, cubeId, SceneShadowType::HardShadows, 1.0f, 0.2f,
+                                     false, true);
+            });
+        const LitFaces shadowReceiverDisabled = renderLitCube(
+            "shadow-receiver-off.iscene", [&](SceneDocument& doc, int cubeId) {
+                configureShadowScene(doc, cubeId, SceneShadowType::HardShadows, 1.0f, 0.2f,
+                                     true, false);
+            });
+        check(shadowCasterDisabled.valid && shadowReceiverDisabled.valid &&
+                  !changed(shadowCasterDisabled.top, shadowOff.top) &&
+                  !changed(shadowReceiverDisabled.top, shadowOff.top),
+              "投射阴影 off removes the caster from the shadow pass and 接收阴影 off leaves the receiver fully lit");
+        const LitFaces shadowNearClip = renderLitCube(
+            "shadow-near-clip.iscene", [&](SceneDocument& doc, int cubeId) {
+                configureShadowScene(doc, cubeId, SceneShadowType::HardShadows, 1.0f, 5.0f,
+                                     true, true);
+            });
+        check(shadowNearClip.valid && !changed(shadowNearClip.top, shadowOff.top),
+              "geometry closer to a local light than its Shadow Near Plane is clipped and casts no shadow");
     }
 
     platform::SetClipboardUtf8(originalClipboard);

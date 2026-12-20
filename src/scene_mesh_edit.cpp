@@ -385,46 +385,262 @@ Color MeshShadeFallback(const Vec3& normal, const Vec3& viewDirection, const Vec
     return out;
 }
 
-Color MeshShade(const Vec3& worldPosition, const Vec3& normal, const Vec3& viewDirection,
-                const Vec3& base, const SceneMeshRenderer& renderer,
-                const std::vector<MeshShadeLight>& lights) {
-    if (lights.empty()) {
-        return MeshShadeFallback(normal, viewDirection, base, renderer);
+// ---------------------------------------------------------------------------
+// Projected shadows (software ray casting)
+//
+// Every visible surface sample traces one ray (hard shadows) or a small cone
+// of rays (soft shadows) towards each light. Any enabled Mesh Renderer whose
+// 投射阴影 flag is on contributes world-space triangles as occluders. The
+// receiver's 接收阴影 flag, per-light Shadow Type / Strength / Bias /
+// Normal Bias / Near Plane are all honoured.
+// ---------------------------------------------------------------------------
+
+constexpr int kSoftShadowRayCount = 12;
+constexpr float kSoftShadowAngularRadius = 0.06f;
+
+struct MeshShadowTriangle {
+    Vec3 a{};
+    Vec3 b{};
+    Vec3 c{};
+};
+
+bool MeshRayIntersectsTriangle(const Vec3& origin, const Vec3& direction,
+                               const MeshShadowTriangle& triangle, float maxDistance,
+                               float& hitDistance) {
+    // Two-sided Moller-Trumbore test: open meshes and the back side of a
+    // surface still block light.
+    const Vec3 edge1 = MeshSub(triangle.b, triangle.a);
+    const Vec3 edge2 = MeshSub(triangle.c, triangle.a);
+    const Vec3 pvec = MeshCross(direction, edge2);
+    const float determinant = MeshDot(edge1, pvec);
+    if (std::fabs(determinant) < 1.0e-8f) {
+        return false;
     }
-    const float metallic = std::clamp(renderer.metallic, 0.0f, 1.0f);
+    const float inverseDeterminant = 1.0f / determinant;
+    const Vec3 tvec = MeshSub(origin, triangle.a);
+    const float u = MeshDot(tvec, pvec) * inverseDeterminant;
+    if (u < -1.0e-5f || u > 1.0f + 1.0e-5f) {
+        return false;
+    }
+    const Vec3 qvec = MeshCross(tvec, edge1);
+    const float v = MeshDot(direction, qvec) * inverseDeterminant;
+    if (v < -1.0e-5f || u + v > 1.0f + 1.0e-5f) {
+        return false;
+    }
+    const float t = MeshDot(edge2, qvec) * inverseDeterminant;
+    if (!(t > 0.0f) || t >= maxDistance) {
+        return false;
+    }
+    hitDistance = t;
+    return true;
+}
+
+bool MeshRayOccluded(const std::vector<MeshShadowTriangle>& casters, const Vec3& origin,
+                     const Vec3& direction, float maxDistance, float tMin,
+                     float nearPlane, bool clipNearPlane) {
+    for (const MeshShadowTriangle& triangle : casters) {
+        float hitDistance = 0.0f;
+        if (!MeshRayIntersectsTriangle(origin, direction, triangle, maxDistance, hitDistance)) {
+            continue;
+        }
+        if (hitDistance <= tMin) {
+            continue;
+        }
+        if (clipNearPlane && maxDistance - hitDistance < nearPlane) {
+            // Geometry closer to a local light than its Near Plane is clipped
+            // from the light's point of view and cannot cast a shadow.
+            continue;
+        }
+        return true;
+    }
+    return false;
+}
+
+float MeshLightVisibility(const MeshShadeLight& item,
+                          const std::vector<MeshShadowTriangle>& casters,
+                          const Vec3& worldPosition, const Vec3& surfaceNormal) {
+    const SceneLight& light = item.light;
+    if (casters.empty() || light.type == SceneLightType::Area ||
+        light.shadowType == SceneShadowType::NoShadows || !(light.intensity > 0.0f) ||
+        !(light.shadowStrength > 0.0f)) {
+        return 1.0f;
+    }
+    const bool directional = light.type == SceneLightType::Directional;
+    // Bias values are small world-space nudges: move the ray origin out along
+    // the normal, then ignore intersections closer to it than the depth bias.
+    const float normalOffset = std::max(0.0f, light.shadowNormalBias) * 0.01f;
+    const float tMin = std::max(0.0005f, std::max(0.0f, light.shadowBias) * 0.01f);
+    const Vec3 origin = MeshAdd(worldPosition, MeshScale(surfaceNormal, normalOffset));
+    Vec3 centerRay{};
+    float centerDistance = 0.0f;
+    if (directional) {
+        centerRay = MeshUnitOr(MeshScale(item.forward, -1.0f), {0.0f, 0.0f, 1.0f});
+        centerDistance = 1.0e30f;
+    } else {
+        const Vec3 offset = MeshSub(item.position, origin);
+        const float distanceSq = MeshDot(offset, offset);
+        if (!(distanceSq > 1.0e-12f)) {
+            return 1.0f;
+        }
+        centerDistance = std::sqrt(distanceSq);
+        if (centerDistance <= tMin) {
+            return 1.0f;
+        }
+        centerRay = MeshScale(offset, 1.0f / centerDistance);
+    }
+    const float nearPlane = directional ? 0.0f : std::max(0.0f, light.shadowNearPlane);
+    if (light.shadowType == SceneShadowType::HardShadows) {
+        return MeshRayOccluded(casters, origin, centerRay, centerDistance, tMin, nearPlane,
+                               !directional)
+                   ? 0.0f
+                   : 1.0f;
+    }
+    // Soft shadows: spread sample rays over a small virtual emitter disc
+    // around the light. A blocker near the shadow edge covers only part of
+    // the samples, producing a fractional penumbra instead of a hard step.
+    const Vec3 helper = std::fabs(centerRay.z) < 0.9f ? Vec3{0.0f, 0.0f, 1.0f}
+                                                       : Vec3{0.0f, 1.0f, 0.0f};
+    const Vec3 tangentU = MeshNormalize(MeshCross(helper, centerRay));
+    const Vec3 tangentV = MeshNormalize(MeshCross(centerRay, tangentU));
+    int blocked = 0;
+    for (int i = 0; i < kSoftShadowRayCount; ++i) {
+        const float radiusTerm =
+            std::sqrt((static_cast<float>(i) + 0.5f) / static_cast<float>(kSoftShadowRayCount));
+        const float angle = static_cast<float>(i) * 2.39996323f;
+        const float ox = std::cos(angle) * radiusTerm;
+        const float oy = std::sin(angle) * radiusTerm;
+        Vec3 ray = centerRay;
+        float rayDistance = centerDistance;
+        if (directional) {
+            ray = MeshNormalize(MeshAdd(
+                centerRay, MeshAdd(MeshScale(tangentU, ox * kSoftShadowAngularRadius),
+                                   MeshScale(tangentV, oy * kSoftShadowAngularRadius))));
+        } else {
+            const float emitterRadius = std::max(centerDistance * kSoftShadowAngularRadius, 0.0005f);
+            const Vec3 samplePosition =
+                MeshAdd(item.position, MeshAdd(MeshScale(tangentU, ox * emitterRadius),
+                                               MeshScale(tangentV, oy * emitterRadius)));
+            const Vec3 sampleOffset = MeshSub(samplePosition, origin);
+            const float sampleDistanceSq = MeshDot(sampleOffset, sampleOffset);
+            if (!(sampleDistanceSq > 1.0e-12f)) {
+                ++blocked;
+                continue;
+            }
+            rayDistance = std::sqrt(sampleDistanceSq);
+            ray = MeshScale(sampleOffset, 1.0f / rayDistance);
+        }
+        if (MeshRayOccluded(casters, origin, ray, rayDistance, tMin, nearPlane, !directional)) {
+            ++blocked;
+        }
+    }
+    return 1.0f - static_cast<float>(blocked) / static_cast<float>(kSoftShadowRayCount);
+}
+
+struct MeshFaceShadeLight {
+    MeshLightAccum contribution{};
+    // This light contributes direct light to the face and has a shadow mode
+    // that can darken it.
+    bool shadowCapable = false;
+};
+
+// Per-face lighting terms. Direct light is kept per scene light so projected
+// shadow rays can attenuate each light independently per visible pixel, while
+// the face's diffuse/specular response itself stays flat-shaded as before.
+struct MeshFaceShade {
+    bool fallback = false;
+    Color fallbackColor{};
+    Vec3 base{};
+    Vec3 normal{};
+    float metallic = 0.0f;
+    float diffuseScale = 0.0f;
+    float specularScale = 0.0f;
+    float ambient = 0.0f;
+    float rim = 0.0f;
+    Vec3 indirectFill{};
+    std::vector<MeshFaceShadeLight> lights;
+
+    Color Evaluate(const float* visibility) const {
+        if (fallback) {
+            return fallbackColor;
+        }
+        MeshLightAccum accum;
+        for (size_t i = 0; i < lights.size(); ++i) {
+            const float factor = visibility != nullptr ? visibility[i] : 1.0f;
+            if (factor <= 0.0f) {
+                continue;
+            }
+            accum.diffuse =
+                MeshAdd(accum.diffuse, MeshScale(lights[i].contribution.diffuse, factor));
+            accum.specular =
+                MeshAdd(accum.specular, MeshScale(lights[i].contribution.specular, factor));
+        }
+        Color out;
+        auto channel = [&](float baseChannel, float diffuseLight, float specularLight,
+                           float fillLight) {
+            return baseChannel *
+                       (ambient + rim + fillLight + diffuseLight * diffuseScale) +
+                   specularLight * specularScale *
+                       (baseChannel * metallic + (1.0f - metallic));
+        };
+        out.r = MeshChannel(channel(base.x, accum.diffuse.x, accum.specular.x, indirectFill.x));
+        out.g = MeshChannel(channel(base.y, accum.diffuse.y, accum.specular.y, indirectFill.y));
+        out.b = MeshChannel(channel(base.z, accum.diffuse.z, accum.specular.z, indirectFill.z));
+        out.a = 255;
+        return out;
+    }
+};
+
+MeshFaceShade BuildMeshFaceShade(const Vec3& worldPosition, const Vec3& normal,
+                                 const Vec3& viewDirection, const Vec3& base,
+                                 const SceneMeshRenderer& renderer,
+                                 const std::vector<MeshShadeLight>& lights) {
+    MeshFaceShade shade;
+    if (lights.empty()) {
+        shade.fallback = true;
+        shade.fallbackColor = MeshShadeFallback(normal, viewDirection, base, renderer);
+        return shade;
+    }
+    shade.base = base;
+    shade.normal = normal;
     const float smoothness = std::clamp(renderer.smoothness, 0.0f, 1.0f);
     const float shininess = 4.0f + smoothness * smoothness * 150.0f;
-    MeshLightAccum accum;
-    Vec3 indirectFill{};
-    for (const MeshShadeLight& item : lights) {
+    shade.metallic = std::clamp(renderer.metallic, 0.0f, 1.0f);
+    shade.ambient = 0.12f + 0.035f * std::max(0.0f, normal.z);
+    shade.diffuseScale = 0.66f * (1.0f - 0.24f * shade.metallic);
+    shade.specularScale =
+        (0.10f + 0.62f * smoothness) * (0.40f + 0.60f * shade.metallic);
+    shade.rim = std::pow(1.0f - std::max(0.0f, MeshDot(normal, viewDirection)), 3.0f) *
+                (0.045f + 0.075f * smoothness);
+    shade.lights.resize(lights.size());
+    for (size_t i = 0; i < lights.size(); ++i) {
+        const MeshShadeLight& item = lights[i];
         const SceneLight& light = item.light;
-        MeshAccumulateShadeLight(item, worldPosition, normal, viewDirection, shininess, accum);
+        MeshFaceShadeLight& entry = shade.lights[i];
+        MeshAccumulateShadeLight(item, worldPosition, normal, viewDirection, shininess,
+                                 entry.contribution);
+        const Vec3& diffuse = entry.contribution.diffuse;
+        const Vec3& specular = entry.contribution.specular;
+        const float directPower = diffuse.x + diffuse.y + diffuse.z + specular.x + specular.y +
+                                  specular.z;
+        entry.shadowCapable = directPower > 1.0e-8f && light.type != SceneLightType::Area &&
+                              light.shadowType != SceneShadowType::NoShadows &&
+                              light.shadowStrength > 0.0f;
         if (light.indirectMultiplier > 0.0f) {
             // No baked lightmaps in the viewport: approximate the light's
             // bounced contribution with a soft omnidirectional fill.
-            indirectFill = MeshAdd(
-                indirectFill,
+            shade.indirectFill = MeshAdd(
+                shade.indirectFill,
                 MeshScale(light.color, light.intensity * light.indirectMultiplier * 0.025f));
         }
     }
-    const float ambient = 0.12f + 0.035f * std::max(0.0f, normal.z);
-    const float diffuseScale = 0.66f * (1.0f - 0.24f * metallic);
-    const float specularScale =
-        (0.10f + 0.62f * smoothness) * (0.40f + 0.60f * metallic);
-    const float rim = std::pow(1.0f - std::max(0.0f, MeshDot(normal, viewDirection)), 3.0f) *
-                      (0.045f + 0.075f * smoothness);
-    Color out;
-    auto channel = [&](float baseChannel, float diffuseLight, float specularLight,
-                       float fillLight) {
-        return baseChannel *
-                   (ambient + rim + fillLight + diffuseLight * diffuseScale) +
-               specularLight * specularScale * (baseChannel * metallic + (1.0f - metallic));
-    };
-    out.r = MeshChannel(channel(base.x, accum.diffuse.x, accum.specular.x, indirectFill.x));
-    out.g = MeshChannel(channel(base.y, accum.diffuse.y, accum.specular.y, indirectFill.y));
-    out.b = MeshChannel(channel(base.z, accum.diffuse.z, accum.specular.z, indirectFill.z));
-    out.a = 255;
-    return out;
+    return shade;
+}
+
+Color MeshShade(const Vec3& worldPosition, const Vec3& normal, const Vec3& viewDirection,
+                const Vec3& base, const SceneMeshRenderer& renderer,
+                const std::vector<MeshShadeLight>& lights) {
+    return BuildMeshFaceShade(worldPosition, normal, viewDirection, base, renderer, lights)
+        .Evaluate(nullptr);
 }
 
 bool PointInTriangle2D(const Vec2& p, const Vec2& a, const Vec2& b, const Vec2& c) {
@@ -595,10 +811,12 @@ void MeshEditRasterizeDepth(MeshEditDepthMap& map, const Vec2& a, const Vec2& b,
 // Painter's sorting of whole triangles cannot resolve faces whose depth ranges
 // interleave (for example the inside walls and bottom of an open mesh seen
 // through a removed face), so occlusion is decided per pixel here instead.
-void MeshEditRasterizeSolid(std::vector<float>& depths, std::vector<Color>& colors, int width,
-                            int height, float cell, const Rect& body, const Vec2& a, const Vec2& b,
-                            const Vec2& c, float za, float zb, float zc, bool perspective,
-                            Color color) {
+void MeshEditRasterizeSolid(std::vector<float>& depths, std::vector<Color>& colors,
+                            std::vector<uint32_t>& surfaceIds, std::vector<Vec3>& worldPositions,
+                            int width, int height, float cell, const Rect& body, const Vec2& a,
+                            const Vec2& b, const Vec2& c, float za, float zb, float zc,
+                            bool perspective, Color color, const Vec3& wa, const Vec3& wb,
+                            const Vec3& wc, uint32_t surfaceId) {
     if (width <= 0 || height <= 0) {
         return;
     }
@@ -655,6 +873,17 @@ void MeshEditRasterizeSolid(std::vector<float>& depths, std::vector<Color>& colo
             if (z < depths[index]) {
                 depths[index] = z;
                 colors[index] = color;
+                surfaceIds[index] = surfaceId;
+                if (perspective) {
+                    // Perspective-correct world position for shadow rays.
+                    const Vec3 weighted = MeshAdd(
+                        MeshAdd(MeshScale(wa, w0 / za), MeshScale(wb, w1 / zb)),
+                        MeshScale(wc, w2 / zc));
+                    worldPositions[index] = MeshScale(weighted, z);
+                } else {
+                    worldPositions[index] =
+                        MeshAdd(MeshAdd(MeshScale(wa, w0), MeshScale(wb, w1)), MeshScale(wc, w2));
+                }
             }
         }
     }
@@ -2082,10 +2311,58 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                              solidHeight <= 8192;
     const size_t solidCells =
         rasterValid ? static_cast<size_t>(solidWidth) * static_cast<size_t>(solidHeight) : 0;
+    constexpr uint32_t kNoShadedSurface = 0xFFFFFFFFu;
     std::vector<float> solidDepth(solidCells, std::numeric_limits<float>::infinity());
     std::vector<Color> solidColors(solidCells, Color{0, 0, 0, 0});
+    std::vector<uint32_t> solidSurfaces(solidCells, kNoShadedSurface);
+    std::vector<Vec3> solidWorldPositions(solidCells);
     std::vector<OutlineDraw> outlines;
     const std::vector<MeshShadeLight> shadeLights = CollectMeshShadeLights(doc);
+    struct ShadedSurface {
+        MeshFaceShade shade;
+        bool needsShadows = false;
+        Color tintColor{};
+        float tintAmount = 0.0f;
+    };
+    std::vector<ShadedSurface> shadedSurfaces;
+    // Occluders for projected shadows: only enabled renderers that opted into
+    // casting shadows contribute their world-space triangles.
+    std::vector<MeshShadowTriangle> shadowCasters;
+    if (!shadeLights.empty()) {
+        for (const SceneObject& object : doc.Objects()) {
+            if (!object.mesh.has_value() || object.mesh->polygons.empty() ||
+                !object.meshRenderer.has_value() || !object.meshRenderer->enabled ||
+                !object.meshRenderer->castShadows) {
+                continue;
+            }
+            const SceneMesh& mesh = *object.mesh;
+            const Mat4 world = doc.WorldMatrix(object.id);
+            for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+                if (polygon.size() < 3) {
+                    continue;
+                }
+                const std::vector<uint32_t> triangles =
+                    SceneMeshTriangulatePolygon(mesh.vertices, polygon);
+                for (size_t t = 0; t + 2 < triangles.size(); t += 3) {
+                    const uint32_t ia = triangles[t];
+                    const uint32_t ib = triangles[t + 1];
+                    const uint32_t ic = triangles[t + 2];
+                    if (ia == ib || ib == ic || ia == ic || ia >= mesh.vertices.size() ||
+                        ib >= mesh.vertices.size() || ic >= mesh.vertices.size()) {
+                        continue;
+                    }
+                    const Vec3 wa = MeshTransformPoint(world, mesh.vertices[ia]);
+                    const Vec3 wb = MeshTransformPoint(world, mesh.vertices[ib]);
+                    const Vec3 wc = MeshTransformPoint(world, mesh.vertices[ic]);
+                    const Vec3 normal = MeshCross(MeshSub(wb, wa), MeshSub(wc, wa));
+                    if (MeshDot(normal, normal) < 1.0e-16f) {
+                        continue;
+                    }
+                    shadowCasters.push_back({wa, wb, wc});
+                }
+            }
+        }
+    }
     for (const SceneObject& object : doc.Objects()) {
         if (!object.mesh.has_value() || object.mesh->polygons.empty()) {
             continue;
@@ -2160,9 +2437,31 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             // front-to-back ordering still lets nearer faces cover it.
             const bool frontFacing = MeshDot(outwardNormal, view) > 0.0001f;
             const Vec3 shadingNormal = frontFacing ? outwardNormal : MeshScale(outwardNormal, -1.0f);
-            Color faceColor = MeshShade(centroid, shadingNormal, view, base, renderer, shadeLights);
+            MeshFaceShade faceShade =
+                BuildMeshFaceShade(centroid, shadingNormal, view, base, renderer, shadeLights);
+            Color faceColor = faceShade.Evaluate(nullptr);
+            Color tintColor{0x6F, 0xAE, 0xFF, 255};
+            float tintAmount = 0.0f;
             if (!editing && selected) {
-                faceColor = Mix(faceColor, Color{0x6F, 0xAE, 0xFF, 255}, 0.055f);
+                tintAmount = 0.055f;
+                faceColor = Mix(faceColor, tintColor, tintAmount);
+            }
+            uint32_t surfaceIndex = kNoShadedSurface;
+            if (rasterValid) {
+                ShadedSurface surface;
+                surface.tintColor = tintColor;
+                surface.tintAmount = tintAmount;
+                if (renderer.receiveShadows && !shadowCasters.empty()) {
+                    for (const MeshFaceShadeLight& entry : faceShade.lights) {
+                        if (entry.shadowCapable) {
+                            surface.needsShadows = true;
+                            break;
+                        }
+                    }
+                }
+                surface.shade = std::move(faceShade);
+                surfaceIndex = static_cast<uint32_t>(shadedSurfaces.size());
+                shadedSurfaces.push_back(std::move(surface));
             }
             const std::vector<uint32_t> triangles =
                 SceneMeshTriangulatePolygon(mesh.vertices, polygon);
@@ -2192,9 +2491,10 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                     continue;
                 }
                 if (rasterValid) {
-                    MeshEditRasterizeSolid(solidDepth, solidColors, solidWidth, solidHeight,
-                                           solidCell, body, pa, pb, pc, da, db, dc,
-                                           camera.perspective, faceColor);
+                    MeshEditRasterizeSolid(solidDepth, solidColors, solidSurfaces,
+                                           solidWorldPositions, solidWidth, solidHeight, solidCell,
+                                           body, pa, pb, pc, da, db, dc, camera.perspective,
+                                           faceColor, wa, wb, wc, surfaceIndex);
                 }
                 if (frontFacing) {
                     frontTriangles.push_back({ia, ib, ic});
@@ -2218,6 +2518,53 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                         {MeshTransformPoint(world, mesh.vertices[entry.first.first]),
                          MeshTransformPoint(world, mesh.vertices[entry.first.second]), outlineColor});
                 }
+            }
+        }
+    }
+    // Projected shadows: each visible pixel of a shadow-receiving face tests
+    // visibility towards every contributing light. Only the direct light of a
+    // blocked light is removed; ambient, rim and the indirect fill stay.
+    if (rasterValid && !shadedSurfaces.empty() && !shadowCasters.empty() &&
+        !shadeLights.empty()) {
+        std::vector<float> visibility(shadeLights.size(), 1.0f);
+        for (int iy = 0; iy < solidHeight; ++iy) {
+            for (int ix = 0; ix < solidWidth; ++ix) {
+                const size_t index = static_cast<size_t>(iy) * static_cast<size_t>(solidWidth) +
+                                     static_cast<size_t>(ix);
+                const uint32_t surfaceId = solidSurfaces[index];
+                if (surfaceId == kNoShadedSurface || surfaceId >= shadedSurfaces.size()) {
+                    continue;
+                }
+                const ShadedSurface& surface = shadedSurfaces[surfaceId];
+                if (!surface.needsShadows) {
+                    continue;
+                }
+                std::fill(visibility.begin(), visibility.end(), 1.0f);
+                bool darkened = false;
+                for (size_t lightIndex = 0; lightIndex < shadeLights.size(); ++lightIndex) {
+                    const MeshFaceShadeLight& entry = surface.shade.lights[lightIndex];
+                    if (!entry.shadowCapable) {
+                        continue;
+                    }
+                    const SceneLight& light = shadeLights[lightIndex].light;
+                    const float geometric = MeshLightVisibility(
+                        shadeLights[lightIndex], shadowCasters, solidWorldPositions[index],
+                        surface.shade.normal);
+                    const float strength = std::clamp(light.shadowStrength, 0.0f, 1.0f);
+                    const float factor = 1.0f - (1.0f - geometric) * strength;
+                    visibility[lightIndex] = factor;
+                    if (factor < 0.9999f) {
+                        darkened = true;
+                    }
+                }
+                if (!darkened) {
+                    continue;
+                }
+                Color color = surface.shade.Evaluate(visibility.data());
+                if (surface.tintAmount > 0.0f) {
+                    color = Mix(color, surface.tintColor, surface.tintAmount);
+                }
+                solidColors[index] = color;
             }
         }
     }
