@@ -130,10 +130,16 @@ void EditorWorkspace::ResetSceneState(Panel& panel) {
     panel.scene = SceneUiState{};
     panel.scene.doc.Reset();
     panel.scene.activeCollection = panel.scene.doc.RootCollection();
+    propertyEdit_ = PropertyEditState{};
+    propertyPopup_ = PropertyPopupState{};
+    transformModal_ = SceneTransformModalState{};
 }
 
 void EditorWorkspace::LoadSceneDocument(Panel& panel) {
     panel.scene = SceneUiState{};
+    propertyEdit_ = PropertyEditState{};
+    propertyPopup_ = PropertyPopupState{};
+    transformModal_ = SceneTransformModalState{};
     if (!panel.scenePath.empty()) {
         std::error_code ec;
         if (std::filesystem::is_regular_file(panel.scenePath, ec)) {
@@ -807,6 +813,23 @@ SceneLight EditorWorkspace::SceneObjectLight(int panelId, int objectId) const {
         }
     }
     return MakeDefaultSceneLight(SceneLightType::Point);
+}
+
+bool EditorWorkspace::SceneObjectHasComponent(int panelId, int objectId,
+                                              SceneComponentType type) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return false;
+    }
+    return panel->scene.doc.HasComponent(objectId, type);
+}
+
+int EditorWorkspace::SceneObjectComponentCount(int panelId, int objectId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return 0;
+    }
+    return panel->scene.doc.ComponentCount(objectId);
 }
 
 void EditorWorkspace::ExpandOutlinerAncestors(Panel& panel, int id) {
@@ -1710,6 +1733,11 @@ bool EditorWorkspace::ContextMenuItemHasSubmenu(int index) const {
     if (actionMenu_.kind == ContextMenuKind::Scene) {
         return index == 0;
     }
+    if (actionMenu_.kind == ContextMenuKind::SceneAdd) {
+        // Level 1: 空物体 and the 光源 category. The category opens the
+        // second-level flyout with the four light types.
+        return index == 1;
+    }
     if (actionMenu_.kind == ContextMenuKind::Outliner) {
         return index == static_cast<int>(OutlinerAction::AddObject) ||
                index == static_cast<int>(OutlinerAction::SetChildObject);
@@ -1718,12 +1746,16 @@ bool EditorWorkspace::ContextMenuItemHasSubmenu(int index) const {
 }
 
 int EditorWorkspace::ContextMenuSubmenuCount() const {
+    if (actionMenu_.kind == ContextMenuKind::SceneAdd &&
+        actionMenu_.submenuParentItem == 1) {
+        return 4;
+    }
     if (actionMenu_.kind == ContextMenuKind::Scene && actionMenu_.submenuParentItem == 0) {
-        return 5;
+        return 2;
     }
     if (actionMenu_.kind == ContextMenuKind::Outliner) {
         if (actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::AddObject)) {
-            return 5;
+            return 2;
         }
         if (actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::SetChildObject)) {
             return 4;
@@ -1737,12 +1769,21 @@ const char* EditorWorkspace::SceneAddChoiceLabel(int index) const {
     case 0:
         return "空物体";
     case 1:
+        return "光源";
+    default:
+        return "";
+    }
+}
+
+const char* EditorWorkspace::ContextMenuChildLabel(int index) const {
+    switch (index) {
+    case 0:
         return "平行光";
-    case 2:
+    case 1:
         return "点光源";
-    case 3:
+    case 2:
         return "聚光灯";
-    case 4:
+    case 3:
         return "区域光";
     default:
         return "";
@@ -1750,6 +1791,10 @@ const char* EditorWorkspace::SceneAddChoiceLabel(int index) const {
 }
 
 const char* EditorWorkspace::ContextMenuSubmenuLabel(int index) const {
+    if (actionMenu_.kind == ContextMenuKind::SceneAdd &&
+        actionMenu_.submenuParentItem == 1) {
+        return ContextMenuChildLabel(index);
+    }
     if (actionMenu_.kind == ContextMenuKind::Outliner &&
         actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::SetChildObject)) {
         switch (index) {
@@ -1768,6 +1813,23 @@ const char* EditorWorkspace::ContextMenuSubmenuLabel(int index) const {
     return SceneAddChoiceLabel(index);
 }
 
+bool EditorWorkspace::ContextMenuSubmenuItemHasChild(int index) const {
+    const bool chooserSubmenu =
+        (actionMenu_.kind == ContextMenuKind::Scene && actionMenu_.submenuParentItem == 0) ||
+        (actionMenu_.kind == ContextMenuKind::Outliner &&
+         actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::AddObject));
+    // Submenu entry 1 is the 光源 category; the four lights are its children.
+    return chooserSubmenu && index == 1;
+}
+
+int EditorWorkspace::ContextMenuChildCount() const {
+    if (!actionMenu_.submenuOpen || actionMenu_.childParentSubItem < 0 ||
+        !ContextMenuSubmenuItemHasChild(actionMenu_.childParentSubItem)) {
+        return 0;
+    }
+    return 4;
+}
+
 Rect EditorWorkspace::ActionSubmenuItemRect(int index) const {
     if (!ActionSubmenuOpen() || index < 0 || index >= ContextMenuSubmenuCount()) {
         return {};
@@ -1780,6 +1842,20 @@ std::string EditorWorkspace::ActionSubmenuLabelAt(int index) const {
         return {};
     }
     return ContextMenuSubmenuLabel(index);
+}
+
+Rect EditorWorkspace::ActionChildItemRect(int index) const {
+    if (!ActionChildMenuOpen() || index < 0 || index >= ContextMenuChildCount()) {
+        return {};
+    }
+    return actionMenu_.childItems[index];
+}
+
+std::string EditorWorkspace::ActionChildLabelAt(int index) const {
+    if (!ActionChildMenuOpen() || index < 0 || index >= ContextMenuChildCount()) {
+        return {};
+    }
+    return ContextMenuChildLabel(index);
 }
 
 void EditorWorkspace::OpenOutlinerContextMenu(Panel& panel, float x, float y, int rowId,

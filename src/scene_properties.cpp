@@ -88,6 +88,69 @@ bool IsLightEnumField(ScenePropertyField field) {
 
 bool IsSceneEnumField(ScenePropertyField field) { return IsLightEnumField(field); }
 
+int SceneEnumOptionCount(ScenePropertyField field) {
+    switch (field) {
+    case ScenePropertyField::LightType:
+        return 4;
+    case ScenePropertyField::LightMode:
+        return 3;
+    case ScenePropertyField::LightAreaShape:
+        return 2;
+    case ScenePropertyField::ShadowType:
+        return 3;
+    default:
+        return 0;
+    }
+}
+
+std::string SceneEnumOptionLabel(ScenePropertyField field, int optionIndex) {
+    switch (field) {
+    case ScenePropertyField::LightType:
+        if (optionIndex >= 0 && optionIndex < 4) {
+            return SceneLightTypeName(static_cast<SceneLightType>(optionIndex));
+        }
+        break;
+    case ScenePropertyField::LightMode:
+        if (optionIndex >= 0 && optionIndex < 3) {
+            return SceneLightModeName(static_cast<SceneLightMode>(optionIndex));
+        }
+        break;
+    case ScenePropertyField::LightAreaShape:
+        if (optionIndex >= 0 && optionIndex < 2) {
+            return SceneAreaLightShapeName(static_cast<SceneAreaLightShape>(optionIndex));
+        }
+        break;
+    case ScenePropertyField::ShadowType:
+        if (optionIndex >= 0 && optionIndex < 3) {
+            return SceneShadowTypeName(static_cast<SceneShadowType>(optionIndex));
+        }
+        break;
+    default:
+        break;
+    }
+    return {};
+}
+
+int SceneEnumCurrentIndex(const SceneObject& object, ScenePropertyField field) {
+    if (!object.light.has_value()) {
+        return -1;
+    }
+    const SceneLight& light = *object.light;
+    switch (field) {
+    case ScenePropertyField::LightType:
+        return static_cast<int>(light.type);
+    case ScenePropertyField::LightMode:
+        return light.type == SceneLightType::Area ? static_cast<int>(SceneLightMode::Baked)
+                                                  : static_cast<int>(light.mode);
+    case ScenePropertyField::LightAreaShape:
+        return static_cast<int>(light.areaShape);
+    case ScenePropertyField::ShadowType:
+        return static_cast<int>(light.shadowType);
+    default:
+        return -1;
+    }
+}
+
 float SceneLightFieldValue(const SceneLight& light, ScenePropertyField field) {
     switch (field) {
     case ScenePropertyField::LightIntensity:
@@ -492,6 +555,12 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
                 // the same header / collapsible-card geometry.
                 y += S(8.0f);
                 layout.lightHeader = {innerLeft, y + S(6.0f), innerW, S(24.0f)};
+                // The remove button lives in the component header. Transform
+                // has none: it can never be removed.
+                const float removeSize = S(22.0f);
+                layout.lightRemoveButton = {
+                    layout.lightHeader.right() - removeSize - S(2.0f),
+                    layout.lightHeader.center().y - removeSize * 0.5f, removeSize, removeSize};
                 float lightBottom = y + headerH;
                 if (state.lightExpanded) {
                     float rowY = layout.lightHeader.bottom() + S(4.0f);
@@ -510,6 +579,10 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
                                     std::max(headerH, lightBottom - y)};
                 y = lightBottom;
             }
+            // Add-component button sits under the last component card.
+            y += S(10.0f);
+            layout.addComponentButton = {innerLeft, y, innerW, S(30.0f)};
+            y = layout.addComponentButton.bottom() + S(8.0f);
         }
     }
     const float used = y - baseTop;
@@ -565,6 +638,24 @@ Rect EditorWorkspace::SceneLightHeaderRect(int panelId) {
     }
     ClampScenePropertiesScroll(*panel);
     return panel->scene.propertyLayout.lightHeader;
+}
+
+Rect EditorWorkspace::SceneAddComponentRect(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    return panel->scene.propertyLayout.addComponentButton;
+}
+
+Rect EditorWorkspace::SceneLightRemoveRect(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    return panel->scene.propertyLayout.lightRemoveButton;
 }
 
 void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField field) {
@@ -632,6 +723,16 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
     if (!state.doc.FindObject(state.activeObject)) {
         return;
     }
+    if (state.componentsExpanded && state.propertyLayout.lightRemoveButton.w > 1.0f &&
+        state.propertyLayout.lightRemoveButton.contains(input.mouseX, input.mouseY)) {
+        (void)RemoveLightFromActiveObject(panel);
+        return;
+    }
+    if (state.componentsExpanded && state.propertyLayout.addComponentButton.w > 1.0f &&
+        state.propertyLayout.addComponentButton.contains(input.mouseX, input.mouseY)) {
+        OpenComponentPicker(panel);
+        return;
+    }
     if (state.propertyLayout.componentsHeader.contains(input.mouseX, input.mouseY)) {
         state.componentsExpanded = !state.componentsExpanded;
         state.lastClickId = -1;
@@ -661,9 +762,10 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
             fieldRect.contains(input.mouseX, input.mouseY)) {
             const ScenePropertyField field = static_cast<ScenePropertyField>(index);
             if (IsSceneEnumField(field)) {
-                // Click cycles forward, Shift+click cycles backwards (for
-                // example Soft Shadows -> No Shadows).
-                (void)CycleScenePropertyEnum(panel, field, input.shift ? -1 : 1);
+                // A real dropdown: clicking opens the list of choices anchored
+                // below the field. The value only changes when an option is
+                // picked.
+                OpenPropertyDropdown(panel, field);
             } else {
                 StartScenePropertyEdit(panel, field);
             }
@@ -672,10 +774,91 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
     }
 }
 
-bool EditorWorkspace::CycleScenePropertyEnum(Panel& panel, ScenePropertyField field,
-                                             int direction) {
+void EditorWorkspace::ClosePropertyPopup() { propertyPopup_ = PropertyPopupState{}; }
+
+void EditorWorkspace::OpenPropertyDropdown(Panel& panel, ScenePropertyField field) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded || !IsSceneEnumField(field)) {
+        return;
+    }
+    SceneUiState& state = panel.scene;
+    const SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || !object->light.has_value()) {
+        return;
+    }
+    const int index = static_cast<int>(field);
+    if (index < 0 || index >= static_cast<int>(ScenePropertyField::Count)) {
+        return;
+    }
+    const Rect fieldRect = state.propertyLayout.fields[index];
+    if (fieldRect.w <= 1.0f || fieldRect.h <= 1.0f) {
+        return;
+    }
+    const SceneLight& light = *object->light;
+    if (field == ScenePropertyField::LightMode && light.type == SceneLightType::Area) {
+        return; // Area lights are fixed to Baked, like Unity's Inspector.
+    }
+    if (field == ScenePropertyField::LightAreaShape && light.type != SceneLightType::Area) {
+        return;
+    }
+    if (field == ScenePropertyField::ShadowType && light.type == SceneLightType::Area) {
+        return;
+    }
+    const int count = SceneEnumOptionCount(field);
+    if (count <= 0 || count > kMaxPropertyPopupItems) {
+        return;
+    }
+    propertyPopup_ = PropertyPopupState{};
+    propertyPopup_.kind = PropertyPopupKind::Dropdown;
+    propertyPopup_.panelId = panel.id;
+    propertyPopup_.objectId = state.activeObject;
+    propertyPopup_.field = field;
+    propertyPopup_.anchor = fieldRect;
+    propertyPopup_.selectedIndex = SceneEnumCurrentIndex(*object, field);
+    propertyPopup_.itemCount = count;
+    for (int i = 0; i < count; ++i) {
+        propertyPopup_.labels[i] = SceneEnumOptionLabel(field, i);
+        propertyPopup_.enabled[i] = true;
+    }
+    LayoutPropertyPopup();
+}
+
+void EditorWorkspace::OpenComponentPicker(Panel& panel) {
     if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
         !panel.scene.loaded) {
+        return;
+    }
+    SceneUiState& state = panel.scene;
+    const SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object) {
+        return;
+    }
+    const Rect anchor = state.propertyLayout.addComponentButton;
+    if (anchor.w <= 1.0f || anchor.h <= 1.0f) {
+        return;
+    }
+    propertyPopup_ = PropertyPopupState{};
+    propertyPopup_.kind = PropertyPopupKind::ComponentPicker;
+    propertyPopup_.panelId = panel.id;
+    propertyPopup_.objectId = state.activeObject;
+    propertyPopup_.field = ScenePropertyField::None;
+    propertyPopup_.anchor = anchor;
+    propertyPopup_.itemCount = 2;
+    propertyPopup_.labels[0] = SceneComponentTypeName(SceneComponentType::Transform);
+    propertyPopup_.hints[0] = "已有（唯一）";
+    propertyPopup_.enabled[0] = false; // every object always owns its Transform
+    propertyPopup_.labels[1] = SceneComponentTypeName(SceneComponentType::Light);
+    const bool hasLight = state.doc.HasComponent(state.activeObject, SceneComponentType::Light);
+    propertyPopup_.hints[1] = hasLight ? "已有" : "";
+    propertyPopup_.enabled[1] = !hasLight;
+    propertyPopup_.selectedIndex = -1;
+    LayoutPropertyPopup();
+}
+
+bool EditorWorkspace::SetScenePropertyEnum(Panel& panel, ScenePropertyField field,
+                                           int optionIndex) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded || !IsSceneEnumField(field)) {
         return false;
     }
     SceneUiState& state = panel.scene;
@@ -683,59 +866,39 @@ bool EditorWorkspace::CycleScenePropertyEnum(Panel& panel, ScenePropertyField fi
     if (!object || !object->light.has_value()) {
         return false;
     }
+    const int count = SceneEnumOptionCount(field);
+    if (optionIndex < 0 || optionIndex >= count) {
+        return false;
+    }
     SceneLight& light = *object->light;
-    int current = 0;
-    int count = 1;
+    const int current = SceneEnumCurrentIndex(*object, field);
+    if (optionIndex == current) {
+        return true;
+    }
     switch (field) {
     case ScenePropertyField::LightType:
-        current = static_cast<int>(light.type);
-        count = 4;
+        light.type = static_cast<SceneLightType>(optionIndex);
+        if (light.type == SceneLightType::Area) {
+            light.mode = SceneLightMode::Baked;
+        }
         break;
     case ScenePropertyField::LightMode:
         if (light.type == SceneLightType::Area) {
-            return false; // Area lights are fixed to Baked, like Unity's Inspector.
+            return false;
         }
-        current = static_cast<int>(light.mode);
-        count = 3;
+        light.mode = static_cast<SceneLightMode>(optionIndex);
         break;
     case ScenePropertyField::LightAreaShape:
         if (light.type != SceneLightType::Area) {
             return false;
         }
-        current = static_cast<int>(light.areaShape);
-        count = 2;
+        light.areaShape = static_cast<SceneAreaLightShape>(optionIndex);
         break;
     case ScenePropertyField::ShadowType:
         if (light.type == SceneLightType::Area) {
             return false;
         }
-        current = static_cast<int>(light.shadowType);
-        count = 3;
-        break;
-    default:
-        return false;
-    }
-    const int step = direction < 0 ? -1 : 1;
-    const int next = ((current + step) % count + count) % count;
-    if (next == current) {
-        return false;
-    }
-    switch (field) {
-    case ScenePropertyField::LightType: {
-        light.type = static_cast<SceneLightType>(next);
-        if (light.type == SceneLightType::Area) {
-            light.mode = SceneLightMode::Baked;
-        }
-        break;
-    }
-    case ScenePropertyField::LightMode:
-        light.mode = static_cast<SceneLightMode>(next);
-        break;
-    case ScenePropertyField::LightAreaShape:
-        light.areaShape = static_cast<SceneAreaLightShape>(next);
-        break;
-    case ScenePropertyField::ShadowType:
-        light.shadowType = static_cast<SceneShadowType>(next);
+        light.shadowType = static_cast<SceneShadowType>(optionIndex);
         break;
     default:
         return false;
@@ -745,6 +908,219 @@ bool EditorWorkspace::CycleScenePropertyEnum(Panel& panel, ScenePropertyField fi
     ClampScenePropertiesScroll(panel);
     state.typeAheadPrefix.clear();
     return true;
+}
+
+bool EditorWorkspace::AddComponentToActiveObject(Panel& panel, SceneComponentType type) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded) {
+        return false;
+    }
+    SceneUiState& state = panel.scene;
+    std::string error;
+    if (!state.doc.AddComponent(state.activeObject, type, error)) {
+        return false;
+    }
+    state.componentsExpanded = true;
+    if (type == SceneComponentType::Light) {
+        state.lightExpanded = true;
+    }
+    MarkSceneDirty(panel);
+    LayoutSceneProperties(panel);
+    ClampScenePropertiesScroll(panel);
+    return true;
+}
+
+bool EditorWorkspace::RemoveLightFromActiveObject(Panel& panel) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded) {
+        return false;
+    }
+    SceneUiState& state = panel.scene;
+    std::string error;
+    if (!state.doc.RemoveComponent(state.activeObject, SceneComponentType::Light, error)) {
+        return false;
+    }
+    state.componentsExpanded = true;
+    MarkSceneDirty(panel);
+    LayoutSceneProperties(panel);
+    ClampScenePropertiesScroll(panel);
+    return true;
+}
+
+void EditorWorkspace::LayoutPropertyPopup() {
+    if (propertyPopup_.kind == PropertyPopupKind::None) {
+        return;
+    }
+    Panel* panel = FindPanel(propertyPopup_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded) {
+        ClosePropertyPopup();
+        return;
+    }
+    SceneUiState& state = panel->scene;
+    const SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || state.activeObject != propertyPopup_.objectId) {
+        ClosePropertyPopup();
+        return;
+    }
+    Rect anchor{};
+    if (propertyPopup_.kind == PropertyPopupKind::Dropdown) {
+        const int index = static_cast<int>(propertyPopup_.field);
+        if (index < 0 || index >= static_cast<int>(ScenePropertyField::Count) ||
+            !IsSceneEnumField(propertyPopup_.field) || !object->light.has_value()) {
+            ClosePropertyPopup();
+            return;
+        }
+        anchor = state.propertyLayout.fields[index];
+        propertyPopup_.selectedIndex = SceneEnumCurrentIndex(*object, propertyPopup_.field);
+    } else {
+        anchor = state.propertyLayout.addComponentButton;
+        const bool hasLight =
+            state.doc.HasComponent(propertyPopup_.objectId, SceneComponentType::Light);
+        propertyPopup_.enabled[0] = false;
+        propertyPopup_.hints[0] = "已有（唯一）";
+        propertyPopup_.enabled[1] = !hasLight;
+        propertyPopup_.hints[1] = hasLight ? "已有" : "";
+    }
+    if (anchor.w <= 1.0f || anchor.h <= 1.0f) {
+        ClosePropertyPopup();
+        return;
+    }
+    propertyPopup_.anchor = anchor;
+    const int count = std::clamp(propertyPopup_.itemCount, 0, kMaxPropertyPopupItems);
+    const float itemHeight = S(30.0f);
+    const float padding = S(5.0f);
+    const float gap = S(2.0f);
+    const float labelPxSize = 13.0f;
+    const int labelPx = Px(labelPxSize);
+    const int hintPx = Px(11.0f);
+    float desiredWidth = std::max(anchor.w, S(132.0f));
+    for (int i = 0; i < count; ++i) {
+        const float labelWidth =
+            fonts_.Measure(propertyPopup_.labels[i], kFaceRegular, labelPx);
+        float hintWidth = 0.0f;
+        if (!propertyPopup_.hints[i].empty()) {
+            hintWidth = fonts_.Measure(propertyPopup_.hints[i], kFaceRegular, hintPx) + S(14.0f);
+        }
+        const float checkWidth =
+            propertyPopup_.kind == PropertyPopupKind::Dropdown ? S(26.0f) : 0.0f;
+        desiredWidth = std::max(desiredWidth, labelWidth + hintWidth + checkWidth + S(30.0f));
+    }
+    const Rect area = WorkArea();
+    const float maxWidth = std::max(S(100.0f), area.w - S(12.0f));
+    const float popupWidth = std::min(desiredWidth, maxWidth);
+    const float popupHeight = padding * 2.0f + itemHeight * static_cast<float>(count);
+    float x = anchor.x;
+    x = std::clamp(x, area.x + S(6.0f),
+                   std::max(area.x + S(6.0f), area.right() - popupWidth - S(6.0f)));
+    float y = anchor.bottom() + gap;
+    if (y + popupHeight > area.bottom() - S(6.0f)) {
+        y = anchor.y - popupHeight - gap;
+    }
+    y = std::clamp(y, area.y + S(4.0f),
+                   std::max(area.y + S(4.0f), area.bottom() - popupHeight - S(6.0f)));
+    propertyPopup_.rect = {x, y, popupWidth, popupHeight};
+    for (int i = 0; i < kMaxPropertyPopupItems; ++i) {
+        propertyPopup_.items[i] = {};
+    }
+    for (int i = 0; i < count; ++i) {
+        propertyPopup_.items[i] = {x + padding, y + padding + itemHeight * static_cast<float>(i),
+                                   popupWidth - padding * 2.0f, itemHeight};
+    }
+}
+
+void EditorWorkspace::UpdatePropertyPopupInput(const UiInput& input) {
+    if (propertyPopup_.kind == PropertyPopupKind::None) {
+        return;
+    }
+    LayoutPropertyPopup();
+    if (propertyPopup_.kind == PropertyPopupKind::None) {
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        ClosePropertyPopup();
+        return;
+    }
+    if (input.mousePressedRight) {
+        ClosePropertyPopup();
+        return;
+    }
+    if (std::fabs(input.scrollX) > 0.0001f || std::fabs(input.scrollY) > 0.0001f) {
+        ClosePropertyPopup();
+        return;
+    }
+    const float mx = input.mouseX;
+    const float my = input.mouseY;
+    if (input.mousePressed) {
+        propertyPopup_.pressedItem = -1;
+        if (!propertyPopup_.rect.contains(mx, my)) {
+            ClosePropertyPopup();
+            return;
+        }
+        for (int i = 0; i < propertyPopup_.itemCount; ++i) {
+            if (propertyPopup_.items[i].contains(mx, my)) {
+                if (propertyPopup_.enabled[i]) {
+                    propertyPopup_.pressedItem = i;
+                }
+                break;
+            }
+        }
+    }
+    if (input.mouseReleased) {
+        const int item = propertyPopup_.pressedItem;
+        propertyPopup_.pressedItem = -1;
+        if (item < 0 || item >= propertyPopup_.itemCount ||
+            !propertyPopup_.items[item].contains(mx, my) ||
+            !propertyPopup_.enabled[item]) {
+            return;
+        }
+        const PropertyPopupKind kind = propertyPopup_.kind;
+        const ScenePropertyField field = propertyPopup_.field;
+        Panel* panel = FindPanel(propertyPopup_.panelId);
+        ClosePropertyPopup();
+        if (!panel || panel->type != PanelType::SceneEditor) {
+            return;
+        }
+        if (kind == PropertyPopupKind::Dropdown) {
+            (void)SetScenePropertyEnum(*panel, field, item);
+        } else if (kind == PropertyPopupKind::ComponentPicker) {
+            const SceneComponentType type =
+                item == 1 ? SceneComponentType::Light : SceneComponentType::Transform;
+            (void)AddComponentToActiveObject(*panel, type);
+        }
+    }
+}
+
+Rect EditorWorkspace::PropertyPopupItemRect(int index) const {
+    if (propertyPopup_.kind == PropertyPopupKind::None || index < 0 ||
+        index >= propertyPopup_.itemCount || index >= kMaxPropertyPopupItems) {
+        return {};
+    }
+    return propertyPopup_.items[index];
+}
+
+std::string EditorWorkspace::PropertyPopupItemLabelAt(int index) const {
+    if (propertyPopup_.kind == PropertyPopupKind::None || index < 0 ||
+        index >= propertyPopup_.itemCount || index >= kMaxPropertyPopupItems) {
+        return {};
+    }
+    return propertyPopup_.labels[index];
+}
+
+std::string EditorWorkspace::PropertyPopupItemHintAt(int index) const {
+    if (propertyPopup_.kind == PropertyPopupKind::None || index < 0 ||
+        index >= propertyPopup_.itemCount || index >= kMaxPropertyPopupItems) {
+        return {};
+    }
+    return propertyPopup_.hints[index];
+}
+
+bool EditorWorkspace::PropertyPopupItemEnabled(int index) const {
+    if (propertyPopup_.kind == PropertyPopupKind::None || index < 0 ||
+        index >= propertyPopup_.itemCount || index >= kMaxPropertyPopupItems) {
+        return false;
+    }
+    return propertyPopup_.enabled[index];
 }
 
 bool EditorWorkspace::ApplyScenePropertyText(Panel& panel, const std::string& text,
@@ -1106,7 +1482,8 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
     const bool overlayOpen = actionMenu_.open || draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 ||
                              outlinerDragPanelId_ >= 0 || modal_.kind != ModalKind::None ||
                              inlineEdit_.kind != InlineEditKind::None ||
-                             propertyEdit_.field != ScenePropertyField::None;
+                             propertyEdit_.field != ScenePropertyField::None ||
+                             propertyPopup_.kind != PropertyPopupKind::None;
 
     auto fieldEditing = [&](ScenePropertyField field) {
         return propertyEdit_.field == field && propertyEdit_.panelId == panel.id &&
@@ -1179,16 +1556,23 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
             }
         }
     };
-    auto drawOptionField = [&](const Rect& field, const std::string& displayText, bool locked) {
+    auto drawOptionField = [&](const Rect& field, const std::string& displayText, bool locked,
+                               ScenePropertyField fieldId = ScenePropertyField::None) {
         if (field.w <= 1.0f || field.h <= 1.0f) {
             return;
         }
+        const bool popupOpenHere = propertyPopup_.kind == PropertyPopupKind::Dropdown &&
+                                   propertyPopup_.panelId == panel.id &&
+                                   propertyPopup_.field == fieldId;
         const bool hovered = !locked && !overlayOpen && field.contains(mouseX_, mouseY_);
         drawList.AddRoundedRect(field, S(5.0f),
-                                hovered ? Mix(theme_.fieldBg, theme_.accent, 0.10f)
-                                        : theme_.fieldBg);
+                                popupOpenHere
+                                    ? Mix(theme_.fieldBg, theme_.accent, 0.16f)
+                                    : (hovered ? Mix(theme_.fieldBg, theme_.accent, 0.10f)
+                                               : theme_.fieldBg));
         drawList.AddRoundedRectOutline(field, S(5.0f), std::max(1.0f, S(1.0f)),
-                                       hovered ? theme_.fieldBorderFocus : theme_.fieldBorder);
+                                       (hovered || popupOpenHere) ? theme_.fieldBorderFocus
+                                                                  : theme_.fieldBorder);
         const float inset = S(9.0f);
         const float reservedRight = locked ? S(8.0f) : S(24.0f);
         const float maxWidth = std::max(0.0f, field.w - inset - reservedRight);
@@ -1204,7 +1588,7 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                                    {center.x, center.y + S(2.0f)},
                                    {center.x + S(3.5f), center.y - S(2.0f)}};
             drawList.AddPolyline(arrow, 3, std::max(1.0f, S(1.4f)),
-                                 hovered ? theme_.text : theme_.textDim);
+                                 (hovered || popupOpenHere) ? theme_.text : theme_.textDim);
         }
     };
 
@@ -1232,7 +1616,7 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                      BaselineInRect(componentsHeader, kFaceBold, bodyPx), "组件", kFaceBold,
                      bodyPx, theme_.text);
     {
-        const std::string countText = active->light.has_value() ? "2" : "1";
+        const std::string countText = std::to_string(active->components.size());
         const float countWidth = fonts_.Measure(countText, kFaceRegular, bodyPx);
         drawList.AddText(fonts_, componentsHeader.right() - S(8.0f) - countWidth,
                          BaselineInRect(componentsHeader, kFaceRegular, bodyPx), countText,
@@ -1319,14 +1703,27 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                                  kFaceBold, titlePx, theme_.text);
                 const float lightTitleWidth = fonts_.Measure("Light", kFaceBold, titlePx);
                 const float lightSubX = lightHeader.x + S(22.0f) + lightTitleWidth + S(8.0f);
+                const Rect removeButton = layout.lightRemoveButton;
+                const float subRight =
+                    removeButton.w > 1.0f ? removeButton.x - S(4.0f) : lightHeader.right();
                 const Rect lightSubRect{lightSubX, lightHeader.y,
-                                        std::max(0.0f, lightHeader.right() - lightSubX),
+                                        std::max(0.0f, subRight - lightSubX),
                                         lightHeader.h};
                 if (lightSubRect.w > 0.0f) {
                     drawList.AddTextEllipsized(fonts_, lightSubRect.x,
                                                BaselineInRect(lightSubRect, kFaceRegular, bodyPx),
                                                "光源", kFaceRegular, bodyPx, theme_.textFaint,
                                                lightSubRect.w);
+                }
+                if (removeButton.w > 1.0f && removeButton.h > 1.0f) {
+                    const bool removeHover = !overlayOpen &&
+                                             removeButton.contains(mouseX_, mouseY_);
+                    if (removeHover) {
+                        drawList.AddRoundedRect(removeButton, S(5.0f),
+                                                WithAlpha(theme_.danger, 34));
+                    }
+                    icons::Close(drawList, removeButton.inset(S(5.0f)),
+                                 removeHover ? theme_.danger : theme_.textDim);
                 }
                 if (state.lightExpanded) {
                     for (const SceneLightRow& row : BuildSceneLightRows(*active)) {
@@ -1349,13 +1746,31 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                         if (IsLightEnumField(row.field)) {
                             const bool locked = row.field == ScenePropertyField::LightMode &&
                                                 active->light->type == SceneLightType::Area;
-                            drawOptionField(field, display, locked);
+                            drawOptionField(field, display, locked, row.field);
                         } else {
                             drawEditableField(field, row.field, display);
                         }
                     }
                 }
             }
+        }
+        // Add-component affordance below the last component card.
+        const Rect addButton = layout.addComponentButton;
+        if (addButton.w > 1.0f && addButton.h > 1.0f) {
+            const bool addHover = !overlayOpen && addButton.contains(mouseX_, mouseY_);
+            drawList.AddRoundedRect(addButton, S(6.0f),
+                                    addHover ? Mix(theme_.fieldBg, theme_.accent, 0.12f)
+                                             : WithAlpha(theme_.fieldBg, 170));
+            drawList.AddRoundedRectOutline(addButton, S(6.0f), std::max(1.0f, S(1.0f)),
+                                           addHover ? theme_.fieldBorderFocus
+                                                    : theme_.fieldBorder);
+            const float plusSize = S(13.0f);
+            const Rect plusRect{addButton.x + S(10.0f),
+                                addButton.center().y - plusSize * 0.5f, plusSize, plusSize};
+            icons::Plus(drawList, plusRect, addHover ? theme_.accent : theme_.textDim);
+            drawList.AddText(fonts_, addButton.x + S(30.0f),
+                             BaselineInRect(addButton, kFaceRegular, bodyPx), "添加组件",
+                             kFaceRegular, bodyPx, addHover ? theme_.text : theme_.textDim);
         }
     }
     drawList.ResetScissor();
@@ -1379,6 +1794,63 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
         drawList.AddTextEllipsized(fonts_, box.x + S(7.0f),
                                    BaselineInRect(box, kFaceRegular, errorPx), propertyEdit_.error,
                                    kFaceRegular, errorPx, theme_.danger, box.w - S(14.0f));
+    }
+    DrawPropertyPopup(drawList, panel);
+}
+
+void EditorWorkspace::DrawPropertyPopup(DrawList& drawList, const Panel& panel) {
+    if (propertyPopup_.kind == PropertyPopupKind::None || propertyPopup_.panelId != panel.id) {
+        return;
+    }
+    const Rect popup = propertyPopup_.rect;
+    if (popup.w <= 0.0f || popup.h <= 0.0f) {
+        return;
+    }
+    const float radius = S(9.0f);
+    const float border = std::max(1.0f, S(1.0f));
+    // Soft drop shadow, then the menu surface.
+    drawList.AddRoundedRect({popup.x + S(1.0f), popup.y + S(3.0f), popup.w, popup.h}, radius,
+                            theme_.shadow);
+    drawList.AddRoundedRect(popup, radius, theme_.menuBg);
+    drawList.AddRoundedRectOutline(popup, radius, border, theme_.menuBorder);
+    const int itemPx = Px(13.0f);
+    const int hintPx = Px(11.0f);
+    for (int i = 0; i < propertyPopup_.itemCount && i < kMaxPropertyPopupItems; ++i) {
+        const Rect item = propertyPopup_.items[i];
+        if (item.w <= 0.0f || item.h <= 0.0f) {
+            continue;
+        }
+        const bool enabled = propertyPopup_.enabled[i];
+        const bool hovered = enabled && item.contains(mouseX_, mouseY_);
+        const bool pressed = hovered && propertyPopup_.pressedItem == i;
+        const bool selected = propertyPopup_.kind == PropertyPopupKind::Dropdown &&
+                              propertyPopup_.selectedIndex == i;
+        if (pressed) {
+            drawList.AddRoundedRect(item, S(6.0f), WithAlpha(theme_.accent, 80));
+        } else if (hovered) {
+            drawList.AddRoundedRect(item, S(6.0f),
+                                    WithAlpha(theme_.menuHover, 235));
+        } else if (selected) {
+            drawList.AddRoundedRect(item, S(6.0f), WithAlpha(theme_.accent, 24));
+        }
+        const Color textColor =
+            enabled ? (selected ? theme_.accent : theme_.text) : theme_.textFaint;
+        drawList.AddText(fonts_, item.x + S(11.0f),
+                         BaselineInRect(item, kFaceRegular, itemPx), propertyPopup_.labels[i],
+                         kFaceRegular, itemPx, textColor);
+        const std::string& hint = propertyPopup_.hints[i];
+        if (!hint.empty()) {
+            const float hintWidth = fonts_.Measure(hint, kFaceRegular, hintPx);
+            drawList.AddText(fonts_, item.right() - S(10.0f) - hintWidth,
+                             BaselineInRect(item, kFaceRegular, hintPx), hint, kFaceRegular,
+                             hintPx, theme_.textFaint);
+        }
+        if (selected) {
+            const float checkSize = S(14.0f);
+            const Rect checkRect{item.right() - checkSize - S(10.0f),
+                                 item.center().y - checkSize * 0.5f, checkSize, checkSize};
+            icons::Check(drawList, checkRect, theme_.accent);
+        }
     }
 }
 
@@ -1419,6 +1891,56 @@ void EditorWorkspace::DrawActionSubmenu(DrawList& drawList, float alpha, float s
         drawList.AddText(fonts_, item.x + S(12.0f),
                          BaselineInRect(item, kFaceRegular, itemPx), ContextMenuSubmenuLabel(i),
                          kFaceRegular, itemPx, WithOpacity(textColor, subAlpha));
+        if (ContextMenuSubmenuItemHasChild(i)) {
+            const std::string arrow = ">";
+            const float arrowWidth = fonts_.Measure(arrow, kFaceBold, Px(12.0f));
+            drawList.AddText(fonts_, item.right() - S(12.0f) - arrowWidth,
+                             BaselineInRect(item, kFaceBold, Px(12.0f)), arrow, kFaceBold,
+                             Px(12.0f), WithOpacity(theme_.textDim, subAlpha));
+        }
+    }
+}
+
+void EditorWorkspace::DrawActionChildSubmenu(DrawList& drawList, float alpha, float slide) {
+    if (!actionMenu_.open || !actionMenu_.childOpen || ContextMenuChildCount() <= 0) {
+        return;
+    }
+    const float childAnimation = EaseOutCubic(actionMenu_.childAnim);
+    if (childAnimation <= 0.001f) {
+        return;
+    }
+    Rect menu = actionMenu_.childRect;
+    if (menu.w <= 0.0f || menu.h <= 0.0f) {
+        return;
+    }
+    menu.y -= slide;
+    const float childAlpha = alpha * childAnimation;
+    const float radius = S(10.0f);
+    const float border = std::max(1.0f, S(1.0f));
+    drawList.AddRoundedRect(menu, radius, WithOpacity(theme_.menuBg, childAlpha));
+    drawList.AddRoundedRectOutline(menu, radius, border,
+                                   WithOpacity(theme_.menuBorder, childAlpha));
+    const int itemPx = Px(13.0f);
+    const int childCount = ContextMenuChildCount();
+    for (int i = 0; i < childCount; ++i) {
+        Rect item = actionMenu_.childItems[i];
+        if (item.w <= 0.0f || item.h <= 0.0f) {
+            continue;
+        }
+        item.y -= slide;
+        const bool enabled = actionMenu_.childEnabled[i];
+        const bool pressed = enabled && actionMenu_.pressedChildItem == i;
+        const float hover = pressed ? 1.0f : EaseOutCubic(actionMenu_.childItemHover[i]);
+        if (hover > 0.001f) {
+            drawList.AddRoundedRect(item, S(7.0f),
+                                    WithOpacity(WithAlpha(theme_.menuHover, 230),
+                                                hover * childAlpha));
+        }
+        const Color textColor = enabled ? theme_.text : theme_.textFaint;
+        drawList.AddText(fonts_, item.x + S(12.0f),
+                         BaselineInRect(item, kFaceRegular, itemPx),
+                         ContextMenuChildLabel(i), kFaceRegular, itemPx,
+                         WithOpacity(textColor, childAlpha));
     }
 }
 

@@ -381,6 +381,59 @@ void ZoomSceneViewDistance(SceneViewState& view, float amount) {
     view.distance = std::clamp(std::exp(u), kMinDistance, kMaxDistance);
 }
 
+// ---- Matrices used by the modal G / R / S transform -----------------------
+Mat4 TranslationMat4(const Vec3& translation) {
+    Mat4 result = IdentityMat4();
+    result.m[0][3] = translation.x;
+    result.m[1][3] = translation.y;
+    result.m[2][3] = translation.z;
+    return result;
+}
+
+Mat4 ScaleMat4(const Vec3& scale) {
+    Mat4 result = IdentityMat4();
+    result.m[0][0] = scale.x;
+    result.m[1][1] = scale.y;
+    result.m[2][2] = scale.z;
+    return result;
+}
+
+// Right-handed rotation about an arbitrary axis (Rodrigues' formula).
+Mat4 RotationAxisAngleMat4(Vec3 axis, float radians) {
+    const float length = std::sqrt(Dot(axis, axis));
+    if (length > 1.0e-8f) {
+        axis = axis * (1.0f / length);
+    } else {
+        axis = {0.0f, 0.0f, 1.0f};
+    }
+    const float c = std::cos(radians);
+    const float s = std::sin(radians);
+    const float t = 1.0f - c;
+    const float x = axis.x;
+    const float y = axis.y;
+    const float z = axis.z;
+    Mat4 result = IdentityMat4();
+    result.m[0][0] = t * x * x + c;
+    result.m[0][1] = t * x * y - s * z;
+    result.m[0][2] = t * x * z + s * y;
+    result.m[1][0] = t * x * y + s * z;
+    result.m[1][1] = t * y * y + c;
+    result.m[1][2] = t * y * z - s * x;
+    result.m[2][0] = t * x * z - s * y;
+    result.m[2][1] = t * y * z + s * x;
+    result.m[2][2] = t * z * z + c;
+    return result;
+}
+
+bool SameSceneTransform(const SceneTransform& a, const SceneTransform& b, float epsilon = 1.0e-5f) {
+    auto differs = [epsilon](float x, float y) { return std::fabs(x - y) > epsilon; };
+    return !differs(a.position.x, b.position.x) && !differs(a.position.y, b.position.y) &&
+           !differs(a.position.z, b.position.z) && !differs(a.rotation.x, b.rotation.x) &&
+           !differs(a.rotation.y, b.rotation.y) && !differs(a.rotation.z, b.rotation.z) &&
+           !differs(a.scale.x, b.scale.x) && !differs(a.scale.y, b.scale.y) &&
+           !differs(a.scale.z, b.scale.z);
+}
+
 bool PathIsInsideOrEqualIgnoringCase(const std::filesystem::path& candidate,
                                      const std::filesystem::path& directory) {
     const std::wstring candidateKey = candidate.lexically_normal().wstring();
@@ -1486,6 +1539,394 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Blender-style modal transform: G (grab / move), R (rotate) and S (scale).
+// The operator starts on the key press, previews live while the mouse moves,
+// confirms on LMB / Enter and cancels (restoring the exact starting local
+// Transforms) on RMB / Esc. X / Y / Z constrain the operation to a world axis.
+// ---------------------------------------------------------------------------
+
+bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
+    if (input.ctrl || input.alt || input.shift || input.mousePressed ||
+        input.mousePressedRight || input.mousePressedMiddle) {
+        return false;
+    }
+    SceneTransformMode mode = SceneTransformMode::None;
+    for (int key : input.keys) {
+        if (key == GLFW_KEY_G) {
+            mode = SceneTransformMode::Grab;
+            break;
+        }
+        if (key == GLFW_KEY_R) {
+            mode = SceneTransformMode::Rotate;
+            break;
+        }
+        if (key == GLFW_KEY_S) {
+            mode = SceneTransformMode::Scale;
+            break;
+        }
+    }
+    if (mode == SceneTransformMode::None) {
+        return false;
+    }
+    Panel* panel = PanelAt(mouseX_, mouseY_);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded) {
+        return false;
+    }
+    const Rect body = SceneBodyRect(*panel);
+    if (!body.contains(mouseX_, mouseY_)) {
+        return false;
+    }
+    SceneUiState& state = panel->scene;
+    SceneDocument& doc = state.doc;
+    // Transform selected objects; a selected parent already moves its
+    // children, so only top-level selected roots are transformed directly.
+    std::vector<int> ids;
+    for (const SceneObject& object : doc.Objects()) {
+        if (state.selected.count(object.id) == 0) {
+            continue;
+        }
+        bool ancestorSelected = false;
+        for (int parent = object.parentObjectId; parent != -1;) {
+            if (state.selected.count(parent) > 0) {
+                ancestorSelected = true;
+                break;
+            }
+            const SceneObject* parentObject = doc.FindObject(parent);
+            parent = parentObject ? parentObject->parentObjectId : -1;
+        }
+        if (!ancestorSelected) {
+            ids.push_back(object.id);
+        }
+    }
+    if (ids.empty() && state.activeObject >= 0 && doc.IsObject(state.activeObject)) {
+        ids.push_back(state.activeObject);
+    }
+    if (ids.empty()) {
+        return false;
+    }
+    // Pivot: median of the transformed objects' world origins (Blender's
+    // default Median Point pivot).
+    Vec3 pivot{};
+    for (int id : ids) {
+        const Mat4 world = doc.WorldMatrix(id);
+        pivot = pivot + Vec3{world.m[0][3], world.m[1][3], world.m[2][3]};
+    }
+    pivot = pivot * (1.0f / static_cast<float>(ids.size()));
+    const SceneCamera camera = BuildSceneCamera(panel->view, body);
+    SceneTransformModalState modal;
+    modal.active = true;
+    modal.panelId = panel->id;
+    modal.mode = mode;
+    modal.axis = SceneTransformAxis::None;
+    modal.startMouseX = mouseX_;
+    modal.startMouseY = mouseY_;
+    modal.pivot = pivot;
+    modal.cameraRight = camera.right;
+    modal.cameraUp = camera.up;
+    modal.cameraForward = camera.forward;
+    if (camera.perspective) {
+        const float depth = std::max(0.05f, Dot(pivot - camera.eye, camera.forward));
+        modal.unitsPerPixel = depth / std::max(camera.focal, 1.0f);
+    } else {
+        modal.unitsPerPixel = 1.0f / std::max(camera.orthoScale, 1.0e-6f);
+    }
+    modal.dirtyBefore = state.dirty;
+    for (int id : ids) {
+        const SceneObject* object = doc.FindObject(id);
+        if (!object) {
+            continue;
+        }
+        modal.objectIds.push_back(id);
+        modal.originals.push_back(object->transform);
+    }
+    if (modal.objectIds.empty()) {
+        return false;
+    }
+    transformModal_ = std::move(modal);
+    return true;
+}
+
+void EditorWorkspace::ApplySceneTransformModalAt(float mouseX, float mouseY) {
+    if (!transformModal_.active) {
+        return;
+    }
+    Panel* panel = FindPanel(transformModal_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        transformModal_ = SceneTransformModalState{};
+        return;
+    }
+    SceneUiState& state = panel->scene;
+    SceneDocument& doc = state.doc;
+    const float dx = mouseX - transformModal_.startMouseX;
+    const float dy = mouseY - transformModal_.startMouseY;
+    const float units = transformModal_.unitsPerPixel;
+    const Vec3 axisVector = transformModal_.axis == SceneTransformAxis::X
+                                ? Vec3{1.0f, 0.0f, 0.0f}
+                                : (transformModal_.axis == SceneTransformAxis::Y
+                                       ? Vec3{0.0f, 1.0f, 0.0f}
+                                       : (transformModal_.axis == SceneTransformAxis::Z
+                                              ? Vec3{0.0f, 0.0f, 1.0f}
+                                              : Vec3{}));
+    Vec3 delta{};
+    float angle = 0.0f;
+    float factor = 1.0f;
+    bool identityDelta = true;
+    Mat4 deltaMatrix = IdentityMat4();
+    if (transformModal_.mode == SceneTransformMode::Grab) {
+        if (transformModal_.axis == SceneTransformAxis::None) {
+            // Translation parallel to the view plane through the pivot.
+            delta = transformModal_.cameraRight * (dx * units) +
+                    transformModal_.cameraUp * (-dy * units);
+        } else {
+            // Project the world axis onto the screen and move along it so the
+            // pivot follows the mouse as closely as possible.
+            const Vec3& a = axisVector;
+            const float sx = Dot(a, transformModal_.cameraRight) / std::max(units, 1.0e-8f);
+            const float sy = -Dot(a, transformModal_.cameraUp) / std::max(units, 1.0e-8f);
+            const float lengthSq = sx * sx + sy * sy;
+            float t = 0.0f;
+            if (lengthSq > 1.0e-6f) {
+                t = (dx * sx + dy * sy) / lengthSq;
+            } else {
+                // The axis points straight at the camera: fall back to
+                // horizontal mouse movement.
+                t = dx * units;
+            }
+            delta = a * t;
+        }
+        identityDelta = Dot(delta, delta) < 1.0e-16f;
+        deltaMatrix = TranslationMat4(delta);
+        angle = 0.0f;
+        factor = 1.0f;
+    } else if (transformModal_.mode == SceneTransformMode::Rotate) {
+        const Vec3 axisWorld = transformModal_.axis == SceneTransformAxis::None
+                                   ? transformModal_.cameraForward
+                                   : axisVector;
+        angle = dx * (kPi / 360.0f); // 0.5 degree per horizontal pixel
+        identityDelta = std::fabs(angle) < 1.0e-9f;
+        const Mat4 rotation = RotationAxisAngleMat4(axisWorld, angle);
+        deltaMatrix = MultiplyMat4(
+            TranslationMat4(transformModal_.pivot),
+            MultiplyMat4(rotation, TranslationMat4(transformModal_.pivot * -1.0f)));
+        delta = {};
+        factor = 1.0f;
+    } else {
+        factor = std::max(0.001f, 1.0f + dx * 0.01f);
+        identityDelta = std::fabs(factor - 1.0f) < 1.0e-9f;
+        Vec3 scale{1.0f, 1.0f, 1.0f};
+        if (transformModal_.axis == SceneTransformAxis::None) {
+            scale = {factor, factor, factor};
+        } else if (transformModal_.axis == SceneTransformAxis::X) {
+            scale.x = factor;
+        } else if (transformModal_.axis == SceneTransformAxis::Y) {
+            scale.y = factor;
+        } else {
+            scale.z = factor;
+        }
+        deltaMatrix = MultiplyMat4(
+            TranslationMat4(transformModal_.pivot),
+            MultiplyMat4(ScaleMat4(scale), TranslationMat4(transformModal_.pivot * -1.0f)));
+        delta = {};
+        angle = 0.0f;
+    }
+    transformModal_.lastDelta = delta;
+    transformModal_.lastAngle = angle;
+    transformModal_.lastFactor = factor;
+    bool changed = false;
+    for (size_t i = 0; i < transformModal_.objectIds.size(); ++i) {
+        SceneObject* object = doc.FindObject(transformModal_.objectIds[i]);
+        if (!object) {
+            continue;
+        }
+        const SceneTransform& original = transformModal_.originals[i];
+        if (identityDelta) {
+            object->transform = original;
+            continue;
+        }
+        SceneTransform next;
+        if (transformModal_.mode == SceneTransformMode::Grab &&
+            object->parentObjectId < 0) {
+            // Root objects translate directly in world space.
+            next = original;
+            next.position = original.position + delta;
+        } else {
+            // world = parentWorld * parentInverse * local. The object's world
+            // transform is moved by deltaMatrix around the pivot; convert that
+            // back into a local Transform. Parents are not transformed
+            // themselves here (selected ancestors are excluded above), so the
+            // basis between local and world stays constant during the drag.
+            Mat4 basis = IdentityMat4();
+            if (object->parentObjectId >= 0 && doc.IsObject(object->parentObjectId)) {
+                basis = MultiplyMat4(doc.WorldMatrix(object->parentObjectId),
+                                     object->parentInverse);
+            }
+            Mat4 basisInverse = IdentityMat4();
+            if (!InvertMat4(basis, basisInverse)) {
+                basisInverse = IdentityMat4();
+            }
+            const Mat4 local = SceneLocalMatrix(original);
+            const Mat4 localNext = MultiplyMat4(
+                MultiplyMat4(MultiplyMat4(basisInverse, deltaMatrix), basis), local);
+            next = DecomposeSceneMatrix(localNext);
+            const auto finite = [](float v) { return std::isfinite(v); };
+            if (!finite(next.position.x) || !finite(next.position.y) ||
+                !finite(next.position.z) || !finite(next.rotation.x) ||
+                !finite(next.rotation.y) || !finite(next.rotation.z) ||
+                !finite(next.scale.x) || !finite(next.scale.y) || !finite(next.scale.z)) {
+                next = original;
+            }
+        }
+        object->transform = next;
+        if (!SameSceneTransform(next, original)) {
+            changed = true;
+        }
+    }
+    transformModal_.changed = changed;
+    const bool dirty = transformModal_.dirtyBefore || changed;
+    if (state.dirty != dirty) {
+        state.dirty = dirty;
+        RefreshSceneTitle(*panel);
+    }
+}
+
+void EditorWorkspace::ConfirmSceneTransformModal() {
+    if (!transformModal_.active) {
+        return;
+    }
+    Panel* panel = FindPanel(transformModal_.panelId);
+    const bool changed = transformModal_.changed;
+    transformModal_ = SceneTransformModalState{};
+    if (panel && changed) {
+        MarkSceneDirty(*panel);
+    }
+}
+
+void EditorWorkspace::CancelSceneTransformModal() {
+    if (!transformModal_.active) {
+        return;
+    }
+    if (Panel* panel = FindPanel(transformModal_.panelId)) {
+        if (panel->type == PanelType::SceneEditor && panel->scene.loaded) {
+            SceneUiState& state = panel->scene;
+            for (size_t i = 0; i < transformModal_.objectIds.size(); ++i) {
+                if (SceneObject* object = state.doc.FindObject(transformModal_.objectIds[i])) {
+                    object->transform = transformModal_.originals[i];
+                }
+            }
+            if (state.dirty != transformModal_.dirtyBefore) {
+                state.dirty = transformModal_.dirtyBefore;
+                RefreshSceneTitle(*panel);
+            }
+        }
+    }
+    transformModal_ = SceneTransformModalState{};
+}
+
+void EditorWorkspace::UpdateSceneTransformModal(const UiInput& input) {
+    if (!transformModal_.active) {
+        return;
+    }
+    Panel* panel = FindPanel(transformModal_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded) {
+        transformModal_ = SceneTransformModalState{};
+        return;
+    }
+    if (input.mousePressedRight || ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        CancelSceneTransformModal();
+        return;
+    }
+    if (!input.ctrl && !input.alt) {
+        for (int key : input.keys) {
+            if (key == GLFW_KEY_X) {
+                transformModal_.axis = SceneTransformAxis::X;
+            } else if (key == GLFW_KEY_Y) {
+                transformModal_.axis = SceneTransformAxis::Y;
+            } else if (key == GLFW_KEY_Z) {
+                transformModal_.axis = SceneTransformAxis::Z;
+            }
+        }
+    }
+    const bool confirm = input.mousePressed || ContainsKey(input, GLFW_KEY_ENTER) ||
+                         ContainsKey(input, GLFW_KEY_KP_ENTER);
+    ApplySceneTransformModalAt(input.mouseX, input.mouseY);
+    if (confirm) {
+        ConfirmSceneTransformModal();
+    }
+}
+
+void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& panel) {
+    if (!transformModal_.active || transformModal_.panelId != panel.id) {
+        return;
+    }
+    const Rect body = SceneBodyRect(panel);
+    const SceneCamera camera = BuildSceneCamera(panel.view, body);
+    const char* axisName = transformModal_.axis == SceneTransformAxis::X
+                               ? "X"
+                               : (transformModal_.axis == SceneTransformAxis::Y
+                                      ? "Y"
+                                      : (transformModal_.axis == SceneTransformAxis::Z ? "Z"
+                                                                                        : "视图"));
+    // Constraint guide through the pivot, coloured like the viewport axes.
+    if (transformModal_.axis != SceneTransformAxis::None) {
+        const Vec3 axisVector = transformModal_.axis == SceneTransformAxis::X
+                                    ? Vec3{1.0f, 0.0f, 0.0f}
+                                    : (transformModal_.axis == SceneTransformAxis::Y
+                                           ? Vec3{0.0f, 1.0f, 0.0f}
+                                           : Vec3{0.0f, 0.0f, 1.0f});
+        const Color axisColor = transformModal_.axis == SceneTransformAxis::X
+                                    ? kSceneAxisXColor
+                                    : (transformModal_.axis == SceneTransformAxis::Y
+                                           ? kSceneAxisYColor
+                                           : kSceneAxisZColor);
+        const float extent = std::max(panel.view.distance * 3.0f, 8.0f);
+        Vec2 a;
+        Vec2 b;
+        if (ProjectSceneSegment(camera, transformModal_.pivot - axisVector * extent,
+                                transformModal_.pivot + axisVector * extent, a, b)) {
+            drawList.AddLine(a, b, std::max(1.5f, S(1.8f)), WithAlpha(axisColor, 230));
+        }
+    }
+    // Pivot marker.
+    const Vec3 pivotCamera = ToCameraSpace(camera, transformModal_.pivot);
+    if (!camera.perspective || pivotCamera.z > 0.05f) {
+        const Vec2 pivotScreen = ProjectCameraPoint(camera, pivotCamera);
+        drawList.AddCircle(pivotScreen, S(4.5f), Color{255, 255, 255, 240}, 24);
+        drawList.AddRing(pivotScreen, S(7.5f), S(5.5f), WithAlpha(theme_.accent, 240), 24);
+    }
+    char buffer[256]{};
+    const char* title = transformModal_.mode == SceneTransformMode::Grab
+                            ? "移动 (G)"
+                            : (transformModal_.mode == SceneTransformMode::Rotate ? "旋转 (R)"
+                                                                                 : "缩放 (S)");
+    if (transformModal_.mode == SceneTransformMode::Grab) {
+        std::snprintf(buffer, sizeof(buffer), "%s   轴: %s   ΔX %.3f  ΔY %.3f  ΔZ %.3f",
+                      title, axisName, static_cast<double>(transformModal_.lastDelta.x),
+                      static_cast<double>(transformModal_.lastDelta.y),
+                      static_cast<double>(transformModal_.lastDelta.z));
+    } else if (transformModal_.mode == SceneTransformMode::Rotate) {
+        std::snprintf(buffer, sizeof(buffer), "%s   轴: %s   %.1f°", title, axisName,
+                      static_cast<double>(transformModal_.lastAngle * 180.0f / kPi));
+    } else {
+        std::snprintf(buffer, sizeof(buffer), "%s   轴: %s   倍率 %.3f", title, axisName,
+                      static_cast<double>(transformModal_.lastFactor));
+    }
+    const std::string status = std::string(buffer) + "    Enter/LMB 确认 · Esc/RMB 取消 · X/Y/Z 约束轴";
+    const int hudPx = Px(13.0f);
+    const float textWidth = fonts_.Measure(status, kFaceRegular, hudPx);
+    const Rect hud{body.x + S(12.0f), body.bottom() - S(46.0f),
+                   std::min(textWidth + S(24.0f), std::max(S(40.0f), body.w - S(24.0f))),
+                   S(32.0f)};
+    drawList.AddRoundedRect(hud, S(7.0f), Color{0x1C, 0x1C, 0x22, 235});
+    drawList.AddRoundedRectOutline(hud, S(7.0f), std::max(1.0f, S(1.0f)),
+                                   WithAlpha(theme_.accent, 220));
+    drawList.AddTextEllipsized(fonts_, hud.x + S(12.0f),
+                               BaselineInRect(hud, kFaceRegular, hudPx), status, kFaceRegular,
+                               hudPx, Color{0xF4, 0xF5, 0xF8, 255}, hud.w - S(24.0f));
+}
+
 int EditorWorkspace::OpenPanel(PanelType type) {
     ComputeLayout();
 
@@ -1633,6 +2074,8 @@ void EditorWorkspace::ResetPanelsForPreview() {
     clipboardCut_ = false;
     outlinerClipboard_ = SceneClipboard{};
     propertyEdit_ = PropertyEditState{};
+    propertyPopup_ = PropertyPopupState{};
+    transformModal_ = SceneTransformModalState{};
     outlinerDragPanelId_ = -1;
     outlinerDragIds_.clear();
     outlinerDropTargetId_ = -1;
@@ -1917,6 +2360,21 @@ void EditorWorkspace::AdvanceAnimations(double time) {
             Approach(actionMenu_.submenuItemHover[i], hovered ? 1.0f : 0.0f, dt,
                      kMenuHoverSeconds);
     }
+    const bool childShown =
+        actionMenu_.open && actionMenu_.submenuOpen && actionMenu_.childOpen &&
+        ContextMenuChildCount() > 0;
+    actionMenu_.childAnim =
+        Approach(actionMenu_.childAnim, childShown ? 1.0f : 0.0f, dt,
+                 childShown ? kMenuOpenSeconds : kMenuCloseSeconds);
+    const int childCount = ContextMenuChildCount();
+    for (int i = 0; i < childCount; ++i) {
+        const bool hovered = childShown && actionMenu_.childEnabled[i] &&
+                             actionMenu_.childItems[i].contains(mouseX_, mouseY_) &&
+                             modal_.kind == ModalKind::None;
+        actionMenu_.childItemHover[i] =
+            Approach(actionMenu_.childItemHover[i], hovered ? 1.0f : 0.0f, dt,
+                     kMenuHoverSeconds);
+    }
     if (!actionMenu_.open && actionMenu_.anim <= 0.001f) {
         actionMenu_ = ActionMenuState{};
     }
@@ -1986,7 +2444,7 @@ int EditorWorkspace::ContextMenuItemCount() const {
     case ContextMenuKind::SceneDrop:
         return 2;
     case ContextMenuKind::SceneAdd:
-        return 5;
+        return 2;
     case ContextMenuKind::OutlinerParent:
         return 4;
     case ContextMenuKind::Outliner:
@@ -3815,6 +4273,8 @@ void EditorWorkspace::LayoutActionMenu() {
     for (int i = 0; i < kMaxSubmenuItems; ++i) {
         actionMenu_.submenuItems[i] = {};
         actionMenu_.submenuEnabled[i] = false;
+        actionMenu_.childItems[i] = {};
+        actionMenu_.childEnabled[i] = false;
     }
     for (int i = 0; i < count; ++i) {
         actionMenu_.items[i] = {x + padding, itemY, menuWidth - padding * 2.0f, itemHeight};
@@ -3853,8 +4313,46 @@ void EditorWorkspace::LayoutActionMenu() {
             actionMenu_.submenuEnabled[i] = true;
             subItemY += itemHeight;
         }
+        const int childCount = ContextMenuChildCount();
+        if (actionMenu_.childOpen && childCount > 0 &&
+            actionMenu_.childParentSubItem >= 0 &&
+            actionMenu_.childParentSubItem < subCount) {
+            float desiredChildWidth = S(148.0f);
+            for (int i = 0; i < childCount; ++i) {
+                desiredChildWidth =
+                    std::max(desiredChildWidth,
+                             fonts_.Measure(ContextMenuChildLabel(i), kFaceRegular, Px(13.0f)) +
+                                 S(34.0f));
+            }
+            const float childWidth =
+                std::min(desiredChildWidth, std::max(S(100.0f), width_ - S(12.0f)));
+            const float childHeight =
+                padding * 2.0f + itemHeight * static_cast<float>(childCount);
+            float childX = actionMenu_.submenuRect.right() + S(2.0f);
+            if (childX + childWidth > area.right() - S(6.0f)) {
+                childX = actionMenu_.submenuRect.x - childWidth - S(2.0f);
+            }
+            childX = std::clamp(childX, area.x + S(4.0f),
+                                std::max(area.x + S(4.0f),
+                                         area.right() - childWidth - S(6.0f)));
+            float childY = actionMenu_.submenuItems[actionMenu_.childParentSubItem].y;
+            childY = std::clamp(childY, area.y + S(4.0f),
+                                std::max(area.y + S(4.0f),
+                                         area.bottom() - childHeight - S(6.0f)));
+            actionMenu_.childRect = {childX, childY, childWidth, childHeight};
+            float childItemY = childY + padding;
+            for (int i = 0; i < childCount; ++i) {
+                actionMenu_.childItems[i] = {childX + padding, childItemY,
+                                             childWidth - padding * 2.0f, itemHeight};
+                actionMenu_.childEnabled[i] = true;
+                childItemY += itemHeight;
+            }
+        } else {
+            actionMenu_.childRect = {};
+        }
     } else {
         actionMenu_.submenuRect = {};
+        actionMenu_.childRect = {};
     }
     if (outlinerMenu) {
         SceneUiState& state = panel->scene;
@@ -3927,29 +4425,34 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
         DismissActionMenu();
         return;
     }
+    const float mx = input.mouseX;
+    const float my = input.mouseY;
+    auto inside = [&](const Rect& rect) {
+        return rect.w > 0.0f && rect.h > 0.0f && rect.contains(mx, my);
+    };
     const bool hasSubmenus = actionMenu_.kind == ContextMenuKind::Scene ||
+                             actionMenu_.kind == ContextMenuKind::SceneAdd ||
                              actionMenu_.kind == ContextMenuKind::Outliner;
     if (hasSubmenus) {
         int desiredParent = -1;
         for (int i = 0; i < ContextMenuItemCount(); ++i) {
-            if (ContextMenuItemHasSubmenu(i) &&
-                actionMenu_.items[i].contains(input.mouseX, input.mouseY)) {
+            if (ContextMenuItemHasSubmenu(i) && inside(actionMenu_.items[i])) {
                 desiredParent = i;
                 break;
             }
         }
-        bool overSub = false;
         if (actionMenu_.submenuOpen && actionMenu_.submenuParentItem >= 0 &&
             actionMenu_.submenuParentItem < ContextMenuItemCount()) {
-            overSub = actionMenu_.submenuRect.contains(input.mouseX, input.mouseY);
             const Rect anchor = actionMenu_.items[actionMenu_.submenuParentItem];
+            const bool overSub = inside(actionMenu_.submenuRect);
             const bool overBridge =
-                input.mouseX >= actionMenu_.rect.right() - S(6.0f) &&
-                input.mouseX <= actionMenu_.submenuRect.right() &&
-                input.mouseY >= std::min(anchor.y, actionMenu_.submenuRect.y) - S(4.0f) &&
-                input.mouseY <= std::max(anchor.bottom(), actionMenu_.submenuRect.bottom()) +
-                                     S(4.0f);
-            if (overSub || overBridge) {
+                mx >= actionMenu_.rect.right() - S(6.0f) &&
+                mx <= actionMenu_.submenuRect.right() + S(2.0f) &&
+                my >= std::min(anchor.y, actionMenu_.submenuRect.y) - S(4.0f) &&
+                my <= std::max(anchor.bottom(), actionMenu_.submenuRect.bottom()) + S(4.0f);
+            const bool overChild =
+                actionMenu_.childOpen && inside(actionMenu_.childRect);
+            if (overSub || overBridge || overChild) {
                 desiredParent = actionMenu_.submenuParentItem;
             }
         }
@@ -3959,37 +4462,109 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
                 actionMenu_.submenuOpen = true;
                 actionMenu_.submenuParentItem = desiredParent;
                 actionMenu_.pressedSubmenuItem = -1;
+                actionMenu_.childOpen = false;
+                actionMenu_.childParentSubItem = -1;
+                actionMenu_.pressedChildItem = -1;
                 LayoutActionMenu();
             }
         } else if (actionMenu_.submenuOpen) {
             actionMenu_.submenuOpen = false;
             actionMenu_.submenuParentItem = -1;
             actionMenu_.pressedSubmenuItem = -1;
+            actionMenu_.childOpen = false;
+            actionMenu_.childParentSubItem = -1;
+            actionMenu_.pressedChildItem = -1;
+            LayoutActionMenu();
+        }
+        // Third level: the four light types under the 光源 category entry of
+        // the object chooser.
+        if (actionMenu_.submenuOpen && ContextMenuSubmenuCount() > 0) {
+            int desiredChildParent = -1;
+            if (actionMenu_.childOpen && actionMenu_.childParentSubItem >= 0 &&
+                actionMenu_.childParentSubItem < ContextMenuSubmenuCount()) {
+                const Rect anchor = actionMenu_.submenuItems[actionMenu_.childParentSubItem];
+                const bool overChild = inside(actionMenu_.childRect);
+                const bool verticalOverlap =
+                    my >= std::min(anchor.y, actionMenu_.childRect.y) - S(4.0f) &&
+                    my <= std::max(anchor.bottom(), actionMenu_.childRect.bottom()) + S(4.0f);
+                const bool horizontalBridge =
+                    actionMenu_.childRect.x >= actionMenu_.submenuRect.right() - S(1.0f)
+                        ? (mx >= actionMenu_.submenuRect.right() - S(6.0f) &&
+                           mx <= actionMenu_.childRect.x + S(2.0f))
+                        : (mx <= actionMenu_.submenuRect.x + S(6.0f) &&
+                           mx >= actionMenu_.childRect.right() - S(2.0f));
+                if (overChild || (verticalOverlap && horizontalBridge)) {
+                    desiredChildParent = actionMenu_.childParentSubItem;
+                }
+            }
+            for (int i = 0; i < ContextMenuSubmenuCount(); ++i) {
+                if (ContextMenuSubmenuItemHasChild(i) && inside(actionMenu_.submenuItems[i])) {
+                    desiredChildParent = i;
+                    break;
+                }
+            }
+            if (desiredChildParent >= 0) {
+                if (!actionMenu_.childOpen ||
+                    actionMenu_.childParentSubItem != desiredChildParent) {
+                    actionMenu_.childOpen = true;
+                    actionMenu_.childParentSubItem = desiredChildParent;
+                    actionMenu_.pressedChildItem = -1;
+                    LayoutActionMenu();
+                }
+            } else if (actionMenu_.childOpen) {
+                actionMenu_.childOpen = false;
+                actionMenu_.childParentSubItem = -1;
+                actionMenu_.pressedChildItem = -1;
+                LayoutActionMenu();
+            }
+        } else if (actionMenu_.childOpen) {
+            actionMenu_.childOpen = false;
+            actionMenu_.childParentSubItem = -1;
+            actionMenu_.pressedChildItem = -1;
             LayoutActionMenu();
         }
     }
     if (input.mousePressed) {
-        const bool inPrimary = actionMenu_.rect.contains(input.mouseX, input.mouseY);
-        const bool inSubmenu =
-            actionMenu_.submenuOpen &&
-            actionMenu_.submenuRect.contains(input.mouseX, input.mouseY);
-        actionMenu_.dismissPressed = !inPrimary && !inSubmenu;
+        const bool inPrimary = inside(actionMenu_.rect);
+        const bool inSubmenu = actionMenu_.submenuOpen && inside(actionMenu_.submenuRect);
+        const bool inChild = actionMenu_.childOpen && inside(actionMenu_.childRect);
+        actionMenu_.dismissPressed = !inPrimary && !inSubmenu && !inChild;
         actionMenu_.pressedItem = -1;
         actionMenu_.pressedSubmenuItem = -1;
-        if (inSubmenu) {
+        actionMenu_.pressedChildItem = -1;
+        if (inChild) {
+            for (int i = 0; i < ContextMenuChildCount(); ++i) {
+                if (inside(actionMenu_.childItems[i])) {
+                    actionMenu_.pressedChildItem = i;
+                    break;
+                }
+            }
+        } else if (inSubmenu) {
             for (int i = 0; i < ContextMenuSubmenuCount(); ++i) {
-                if (actionMenu_.submenuItems[i].contains(input.mouseX, input.mouseY)) {
-                    actionMenu_.pressedSubmenuItem = i;
+                if (inside(actionMenu_.submenuItems[i])) {
+                    if (ContextMenuSubmenuItemHasChild(i)) {
+                        // Clicking 光源 opens its right-hand light flyout.
+                        actionMenu_.childOpen = true;
+                        actionMenu_.childParentSubItem = i;
+                        actionMenu_.pressedChildItem = -1;
+                        LayoutActionMenu();
+                    } else {
+                        actionMenu_.pressedSubmenuItem = i;
+                    }
                     break;
                 }
             }
         } else if (inPrimary) {
             for (int i = 0; i < ContextMenuItemCount(); ++i) {
-                if (actionMenu_.items[i].contains(input.mouseX, input.mouseY)) {
+                if (inside(actionMenu_.items[i])) {
                     if (ContextMenuItemHasSubmenu(i)) {
                         // Clicking a submenu entry opens its right-hand flyout.
                         actionMenu_.submenuOpen = true;
                         actionMenu_.submenuParentItem = i;
+                        actionMenu_.pressedSubmenuItem = -1;
+                        actionMenu_.childOpen = false;
+                        actionMenu_.childParentSubItem = -1;
+                        actionMenu_.pressedChildItem = -1;
                         LayoutActionMenu();
                     } else {
                         actionMenu_.pressedItem = i;
@@ -4003,25 +4578,50 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
         const bool dismissPressed = actionMenu_.dismissPressed;
         const int pressedItem = actionMenu_.pressedItem;
         const int pressedSubmenuItem = actionMenu_.pressedSubmenuItem;
+        const int pressedChildItem = actionMenu_.pressedChildItem;
         actionMenu_.dismissPressed = false;
         actionMenu_.pressedItem = -1;
         actionMenu_.pressedSubmenuItem = -1;
-        const bool inPrimary = actionMenu_.rect.contains(input.mouseX, input.mouseY);
-        const bool inSubmenu =
-            actionMenu_.submenuOpen &&
-            actionMenu_.submenuRect.contains(input.mouseX, input.mouseY);
-        if (dismissPressed && !inPrimary && !inSubmenu) {
+        actionMenu_.pressedChildItem = -1;
+        const bool inPrimary = inside(actionMenu_.rect);
+        const bool inSubmenu = actionMenu_.submenuOpen && inside(actionMenu_.submenuRect);
+        const bool inChild = actionMenu_.childOpen && inside(actionMenu_.childRect);
+        if (dismissPressed && !inPrimary && !inSubmenu && !inChild) {
             DismissActionMenu();
             return;
         }
+        if (pressedChildItem >= 0 && pressedChildItem < ContextMenuChildCount() &&
+            actionMenu_.childItems[pressedChildItem].contains(mx, my) &&
+            actionMenu_.childEnabled[pressedChildItem]) {
+            // Child menu entries are the four light types: 1..4 for
+            // Directional / Point / Spot / Area.
+            const int choice = 1 + pressedChildItem;
+            const int targetCollection = actionMenu_.contextCollectionId;
+            Panel* targetPanel = FindPanel(actionMenu_.panelId);
+            DismissActionMenu();
+            if (targetPanel) {
+                ExecuteSceneAdd(*targetPanel, targetCollection, choice);
+            }
+            return;
+        }
         if (pressedSubmenuItem >= 0 && pressedSubmenuItem < ContextMenuSubmenuCount() &&
-            actionMenu_.submenuItems[pressedSubmenuItem].contains(input.mouseX, input.mouseY) &&
+            actionMenu_.submenuItems[pressedSubmenuItem].contains(mx, my) &&
             actionMenu_.submenuEnabled[pressedSubmenuItem]) {
             const ContextMenuKind kind = actionMenu_.kind;
             const int parentItem = actionMenu_.submenuParentItem;
-            if (kind == ContextMenuKind::Scene ||
-                (kind == ContextMenuKind::Outliner &&
-                 parentItem == static_cast<int>(OutlinerAction::AddObject))) {
+            if (kind == ContextMenuKind::SceneAdd) {
+                // Shift+A chooser: the submenu directly lists the four lights.
+                const int targetCollection = actionMenu_.contextCollectionId;
+                Panel* targetPanel = FindPanel(actionMenu_.panelId);
+                DismissActionMenu();
+                if (targetPanel) {
+                    ExecuteSceneAdd(*targetPanel, targetCollection, 1 + pressedSubmenuItem);
+                }
+            } else if (kind == ContextMenuKind::Scene ||
+                       (kind == ContextMenuKind::Outliner &&
+                        parentItem == static_cast<int>(OutlinerAction::AddObject))) {
+                // Object chooser submenu: entry 0 is 空物体. Entry 1 (光源) is
+                // handled by the child flyout above.
                 const int targetCollection = actionMenu_.contextCollectionId;
                 Panel* targetPanel = FindPanel(actionMenu_.panelId);
                 DismissActionMenu();
@@ -4045,7 +4645,7 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
         switch (actionMenu_.kind) {
         case ContextMenuKind::Scene: {
             if (pressedItem > 0 && pressedItem < ContextMenuItemCount() &&
-                actionMenu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
+                actionMenu_.items[pressedItem].contains(mx, my) &&
                 actionMenu_.enabled[pressedItem]) {
                 // "追加" and "关联" remain placeholders.
                 DismissActionMenu();
@@ -4053,21 +4653,20 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             return;
         }
         case ContextMenuKind::SceneAdd: {
-            if (pressedItem >= 0 && pressedItem < ContextMenuItemCount() &&
-                actionMenu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
-                actionMenu_.enabled[pressedItem]) {
+            if (pressedItem == 0 && actionMenu_.items[0].contains(mx, my) &&
+                actionMenu_.enabled[0]) {
                 const int targetCollection = actionMenu_.contextCollectionId;
                 Panel* targetPanel = FindPanel(actionMenu_.panelId);
                 DismissActionMenu();
                 if (targetPanel) {
-                    ExecuteSceneAdd(*targetPanel, targetCollection, pressedItem);
+                    ExecuteSceneAdd(*targetPanel, targetCollection, 0);
                 }
             }
             return;
         }
         case ContextMenuKind::Outliner: {
             if (pressedItem >= 0 && pressedItem < ContextMenuItemCount() &&
-                actionMenu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
+                actionMenu_.items[pressedItem].contains(mx, my) &&
                 actionMenu_.enabled[pressedItem]) {
                 const OutlinerAction action = static_cast<OutlinerAction>(pressedItem);
                 DismissActionMenu();
@@ -4079,7 +4678,7 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
         }
         case ContextMenuKind::OutlinerParent: {
             if (pressedItem >= 0 && pressedItem < ContextMenuItemCount() &&
-                actionMenu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
+                actionMenu_.items[pressedItem].contains(mx, my) &&
                 actionMenu_.enabled[pressedItem]) {
                 const SceneParentMode mode = static_cast<SceneParentMode>(pressedItem);
                 const int parentId = actionMenu_.parentTargetId;
@@ -4094,7 +4693,7 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
         }
         case ContextMenuKind::SceneDrop: {
             if (pressedItem >= 0 && pressedItem < ContextMenuItemCount() &&
-                actionMenu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
+                actionMenu_.items[pressedItem].contains(mx, my) &&
                 actionMenu_.enabled[pressedItem]) {
                 DismissActionMenu();
             }
@@ -4104,7 +4703,7 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             break;
         }
         if (pressedItem >= 0 && pressedItem < ContextMenuItemCount() &&
-            actionMenu_.items[pressedItem].contains(input.mouseX, input.mouseY) &&
+            actionMenu_.items[pressedItem].contains(mx, my) &&
             actionMenu_.enabled[pressedItem]) {
             const ExplorerAction action = static_cast<ExplorerAction>(pressedItem);
             DismissActionMenu();
@@ -5169,6 +5768,16 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
+    if (propertyPopup_.kind != PropertyPopupKind::None) {
+        UpdatePropertyPopupInput(input);
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
+    }
+
     if (modal_.kind != ModalKind::None) {
         UpdateModalInput(input);
         ComputeLayout();
@@ -5189,6 +5798,25 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         } else {
             UpdateActionMenuInput(input);
         }
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
+    }
+
+    if (transformModal_.active) {
+        UpdateSceneTransformModal(input);
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
+    }
+
+    if (TryStartSceneTransformModal(input)) {
         ComputeLayout();
         LayoutActionMenu();
         LayoutModal();
@@ -6321,6 +6949,7 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
                          BaselineInRect(fpsRect, kFaceBold, fpsPx), fpsText,
                          kFaceBold, fpsPx, Color{255, 255, 255, 255});
     }
+    DrawSceneTransformHud(drawList, panel);
     drawList.ResetScissor();
 }
 
@@ -6967,6 +7596,7 @@ void EditorWorkspace::DrawActionOverlay(DrawList& drawList) {
         }
     }
     DrawActionSubmenu(drawList, alpha, slide);
+    DrawActionChildSubmenu(drawList, alpha, slide);
 }
 
 void EditorWorkspace::DrawModal(DrawList& drawList) {

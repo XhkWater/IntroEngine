@@ -776,6 +776,16 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
                 hover.mouseY = addItem.center().y;
                 (void)page.Update(hover);
             }
+            if (workspace.ActionSubmenuOpen()) {
+                const Rect category = workspace.ActionSubmenuItemRect(1);
+                for (int i = 0; i < 4; ++i) {
+                    UiInput hover;
+                    hover.time = 4.0 + 0.08 * static_cast<double>(i);
+                    hover.mouseX = category.center().x;
+                    hover.mouseY = category.center().y;
+                    (void)page.Update(hover);
+                }
+            }
         }
     };
     editorScenes.push_back(sceneContextMenu);
@@ -798,11 +808,12 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         open.shift = true;
         open.keys = {GLFW_KEY_A};
         (void)page.Update(open);
-        for (int i = 0; i < 3; ++i) {
+        const Rect category = workspace.ActionMenuItemRect(1);
+        for (int i = 0; i < 4; ++i) {
             UiInput hover;
-            hover.time = 3.65 + 0.1 * static_cast<double>(i);
-            hover.mouseX = 520.0f;
-            hover.mouseY = 330.0f;
+            hover.time = 3.65 + 0.09 * static_cast<double>(i);
+            hover.mouseX = category.center().x;
+            hover.mouseY = category.center().y;
             (void)page.Update(hover);
         }
     };
@@ -877,6 +888,95 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         scrollPreviewProperties(page, 1, 3.6);
     };
     editorScenes.push_back(lightAreaPreview);
+
+    EditorSceneSpec lightDropdownPreview;
+    lightDropdownPreview.filename = "scene-editor-light-dropdown-dark.png";
+    lightDropdownPreview.dark = true;
+    lightDropdownPreview.mouseX = 900.0f;
+    lightDropdownPreview.mouseY = 300.0f;
+    lightDropdownPreview.panels = {PanelType::SceneEditor};
+    lightDropdownPreview.setup = setupPreviewScene;
+    lightDropdownPreview.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        expandPreviewOutliner(page, 2.0, {"环境", "角色组", "主角", "手臂", "灯光"});
+        selectPreviewOutlinerRow(page, "主光", 3.2);
+        collapsePreviewTransformCard(page, 3.4);
+        const Rect typeField = workspace.ScenePropertyFieldRect(
+            previewScenePanel, ScenePropertyField::LightType);
+        if (typeField.w > 1.0f) {
+            ClickEditorPage(page, typeField.center().x, typeField.center().y, 3.6);
+        }
+        if (workspace.PropertyDropdownOpen()) {
+            const Rect option = workspace.PropertyPopupItemRect(1);
+            for (int i = 0; i < 3; ++i) {
+                UiInput hover;
+                hover.time = 3.8 + 0.05 * static_cast<double>(i);
+                hover.mouseX = option.center().x;
+                hover.mouseY = option.center().y;
+                (void)page.Update(hover);
+            }
+        }
+    };
+    editorScenes.push_back(lightDropdownPreview);
+
+    EditorSceneSpec addComponentPreview;
+    addComponentPreview.filename = "scene-editor-add-component-dark.png";
+    addComponentPreview.dark = true;
+    addComponentPreview.mouseX = 620.0f;
+    addComponentPreview.mouseY = 360.0f;
+    addComponentPreview.panels = {PanelType::SceneEditor};
+    addComponentPreview.setup = setupPreviewScene;
+    addComponentPreview.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        expandPreviewOutliner(page, 2.0, {"环境", "角色组", "主角", "手臂", "灯光"});
+        selectPreviewOutlinerRow(page, "主角", 3.2);
+        collapsePreviewTransformCard(page, 3.4);
+        const Rect addButton = workspace.SceneAddComponentRect(previewScenePanel);
+        if (addButton.w > 1.0f) {
+            ClickEditorPage(page, addButton.center().x, addButton.center().y, 3.6);
+        }
+        if (workspace.ComponentPickerOpen()) {
+            const Rect lightOption = workspace.PropertyPopupItemRect(1);
+            for (int i = 0; i < 3; ++i) {
+                UiInput hover;
+                hover.time = 3.8 + 0.05 * static_cast<double>(i);
+                hover.mouseX = lightOption.center().x;
+                hover.mouseY = lightOption.center().y;
+                (void)page.Update(hover);
+            }
+        }
+    };
+    editorScenes.push_back(addComponentPreview);
+
+    EditorSceneSpec transformGrabPreview;
+    transformGrabPreview.filename = "scene-editor-transform-grab-dark.png";
+    transformGrabPreview.dark = true;
+    transformGrabPreview.mouseX = 500.0f;
+    transformGrabPreview.mouseY = 360.0f;
+    transformGrabPreview.panels = {PanelType::SceneEditor};
+    transformGrabPreview.setup = setupPreviewScene;
+    transformGrabPreview.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        expandPreviewOutliner(page, 2.0, {"环境", "角色组", "主角", "手臂", "灯光"});
+        selectPreviewOutlinerRow(page, "主角", 3.2);
+        const Rect panelRect = workspace.PanelRect(previewScenePanel);
+        const float x = panelRect.x + panelRect.w * 0.30f;
+        const float y = panelRect.y + panelRect.h * 0.55f;
+        auto send = [&](double time, float mx, float my, std::vector<int> keys) {
+            UiInput in;
+            in.time = time;
+            in.mouseX = mx;
+            in.mouseY = my;
+            in.keys = std::move(keys);
+            (void)page.Update(in);
+        };
+        send(3.5, x, y, {});
+        send(3.6, x, y, {GLFW_KEY_G});
+        send(3.7, x + 110.0f, y + 20.0f, {});
+        send(3.8, x + 110.0f, y + 20.0f, {GLFW_KEY_X});
+        send(3.9, x + 110.0f, y + 20.0f, {});
+    };
+    editorScenes.push_back(transformGrabPreview);
 
     for (const EditorSceneSpec& scene : editorScenes) {
         const Theme theme = MakeTheme(scene.dark);
@@ -3817,6 +3917,27 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 sendKeys({GLFW_KEY_ENTER});
                 return !ws.ScenePropertyEditActive();
             };
+            // Picks one entry of a real properties dropdown. If the dropdown
+            // is already open on that field it clicks the option directly;
+            // otherwise it first opens the dropdown by clicking the field.
+            auto chooseOption = [&](ScenePropertyField field, int optionIndex) {
+                if (!(ws.PropertyDropdownOpen() && ws.PropertyDropdownField() == field)) {
+                    if (!clickField(field)) {
+                        return false;
+                    }
+                }
+                if (!ws.PropertyDropdownOpen() || ws.PropertyDropdownField() != field ||
+                    optionIndex < 0 || optionIndex >= ws.PropertyPopupItemCount() ||
+                    !ws.PropertyPopupItemEnabled(optionIndex)) {
+                    return false;
+                }
+                const Rect item = ws.PropertyPopupItemRect(optionIndex);
+                if (item.w <= 1.0f || item.h <= 1.0f) {
+                    return false;
+                }
+                clickAt(item.center().x, item.center().y);
+                return !ws.PropertyPopupOpen();
+            };
             auto nearly = [](float a, float b, float epsilon = 0.001f) {
                 return std::fabs(a - b) < epsilon;
             };
@@ -3836,13 +3957,22 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 hoverAt(addItem.center().x, addItem.center().y);
                 check(ws.ActionSubmenuOpen() &&
                           ws.ActionSubmenuLabelAt(0) == "空物体" &&
-                          ws.ActionSubmenuLabelAt(1) == "平行光" &&
-                          ws.ActionSubmenuLabelAt(2) == "点光源" &&
-                          ws.ActionSubmenuLabelAt(3) == "聚光灯" &&
-                          ws.ActionSubmenuLabelAt(4) == "区域光" &&
-                          ws.ActionSubmenuLabelAt(5).empty(),
-                      "添加 lists 空物体 plus Unity's four light types");
-                const Rect sunItem = ws.ActionSubmenuItemRect(1);
+                          ws.ActionSubmenuLabelAt(1) == "光源" &&
+                          ws.ActionSubmenuLabelAt(2).empty() &&
+                          ws.ActionSubmenuItemRect(0).w > 0.0f &&
+                          ws.ActionSubmenuItemRect(1).w > 0.0f && !ws.ActionChildMenuOpen(),
+                      "添加 opens the object chooser with 空物体 and the 光源 category on its first level");
+                const Rect categoryItem = ws.ActionSubmenuItemRect(1);
+                hoverAt(categoryItem.center().x, categoryItem.center().y);
+                check(ws.ActionChildMenuOpen() &&
+                          ws.ActionChildLabelAt(0) == "平行光" &&
+                          ws.ActionChildLabelAt(1) == "点光源" &&
+                          ws.ActionChildLabelAt(2) == "聚光灯" &&
+                          ws.ActionChildLabelAt(3) == "区域光" &&
+                          ws.ActionChildLabelAt(4).empty() &&
+                          ws.ActionChildItemRect(0).x >= categoryItem.right() - 0.5f,
+                      "hovering 光源 opens the second-level menu with Unity's four light types");
+                const Rect sunItem = ws.ActionChildItemRect(0);
                 clickAt(sunItem.center().x, sunItem.center().y);
             }
             const int sunId = ws.ActiveObjectId(panel);
@@ -3872,12 +4002,19 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             int pointId = -1;
             {
                 check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "空物体" &&
-                          ws.ActionMenuLabelAt(1) == "平行光" &&
-                          ws.ActionMenuLabelAt(2) == "点光源" &&
-                          ws.ActionMenuLabelAt(3) == "聚光灯" &&
-                          ws.ActionMenuLabelAt(4) == "区域光",
-                      "Ctrl+Shift+N opens the object chooser with all light entries");
-                const Rect item = ws.ActionMenuItemRect(2);
+                          ws.ActionMenuLabelAt(1) == "光源" &&
+                          ws.ActionMenuLabelAt(2).empty() && !ws.ActionSubmenuOpen(),
+                      "Ctrl+Shift+N opens the object chooser with 空物体 and the 光源 category");
+                const Rect categoryItem = ws.ActionMenuItemRect(1);
+                hoverAt(categoryItem.center().x, categoryItem.center().y);
+                check(ws.ActionSubmenuOpen() &&
+                          ws.ActionSubmenuLabelAt(0) == "平行光" &&
+                          ws.ActionSubmenuLabelAt(1) == "点光源" &&
+                          ws.ActionSubmenuLabelAt(2) == "聚光灯" &&
+                          ws.ActionSubmenuLabelAt(3) == "区域光" &&
+                          ws.ActionSubmenuLabelAt(4).empty() && !ws.ActionChildMenuOpen(),
+                      "the 光源 category shows its four light types in a second-level menu");
+                const Rect item = ws.ActionSubmenuItemRect(1);
                 clickAt(item.center().x, item.center().y);
                 pointId = ws.ActiveObjectId(panel);
             }
@@ -3894,7 +4031,19 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             sendKeys({GLFW_KEY_A}, false, true, false);
             int spotId = -1;
             {
-                const Rect item = ws.ActionMenuItemRect(3);
+                check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "空物体" &&
+                          ws.ActionMenuLabelAt(1) == "光源" &&
+                          ws.ActionMenuLabelAt(2).empty() && !ws.ActionSubmenuOpen(),
+                      "Shift+A opens a first-level menu with 空物体 and 光源");
+                const Rect categoryItem = ws.ActionMenuItemRect(1);
+                hoverAt(categoryItem.center().x, categoryItem.center().y);
+                check(ws.ActionSubmenuOpen() && ws.ActionSubmenuLabelAt(0) == "平行光" &&
+                          ws.ActionSubmenuLabelAt(1) == "点光源" &&
+                          ws.ActionSubmenuLabelAt(2) == "聚光灯" &&
+                          ws.ActionSubmenuLabelAt(3) == "区域光" &&
+                          ws.ActionSubmenuLabelAt(4).empty() && !ws.ActionChildMenuOpen(),
+                      "hovering 光源 in the Shift+A menu opens the second-level light menu");
+                const Rect item = ws.ActionSubmenuItemRect(2);
                 clickAt(item.center().x, item.center().y);
                 spotId = ws.ActiveObjectId(panel);
             }
@@ -3909,7 +4058,12 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             sendKeys({GLFW_KEY_A}, false, true, false);
             int areaId = -1;
             {
-                const Rect item = ws.ActionMenuItemRect(4);
+                const Rect categoryItem = ws.ActionMenuItemRect(1);
+                hoverAt(categoryItem.center().x, categoryItem.center().y);
+                check(ws.ActionSubmenuOpen() && ws.ActionSubmenuLabelAt(3) == "区域光" &&
+                          ws.ActionSubmenuLabelAt(4).empty(),
+                      "Shift+A -> 光源 again offers the four light types");
+                const Rect item = ws.ActionSubmenuItemRect(3);
                 clickAt(item.center().x, item.center().y);
                 areaId = ws.ActiveObjectId(panel);
             }
@@ -3965,9 +4119,27 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       "clicking the Light header again expands its fields");
             }
 
-            // Type cycles Spot -> Area -> Directional -> Point -> Spot.
-            check(clickField(ScenePropertyField::LightType),
-                  "the Light Type option field is clickable");
+            // Real dropdowns: a click opens the list and never changes the
+            // value by itself; the value changes only when an option is picked.
+            check(clickField(ScenePropertyField::LightType) && ws.PropertyDropdownOpen() &&
+                      ws.PropertyDropdownField() == ScenePropertyField::LightType &&
+                      ws.PropertyPopupItemCount() == 4 &&
+                      ws.PropertyPopupItemLabelAt(0) == "Directional" &&
+                      ws.PropertyPopupItemLabelAt(1) == "Point" &&
+                      ws.PropertyPopupItemLabelAt(2) == "Spot" &&
+                      ws.PropertyPopupItemLabelAt(3) == "Area" &&
+                      ws.PropertyPopupItemLabelAt(4).empty() &&
+                      ws.PropertyPopupSelectedIndex() == 2 &&
+                      ws.PropertyPopupItemRect(0).w > 0.0f &&
+                      ws.PropertyPopupItemRect(3).w > 0.0f &&
+                      ws.SceneObjectLight(panel, spotId).type == SceneLightType::Spot,
+                  "clicking Light.Type opens a real dropdown listing all four types, with Spot marked current and the value unchanged");
+            sendKeys({GLFW_KEY_ESCAPE});
+            check(!ws.PropertyPopupOpen() && !ws.PropertyDropdownOpen() &&
+                      ws.SceneObjectLight(panel, spotId).type == SceneLightType::Spot,
+                  "Esc closes the Light.Type dropdown without changing the value");
+            check(chooseOption(ScenePropertyField::LightType, 3),
+                  "Area can be chosen directly from the Light.Type dropdown");
             SceneLight light = ws.SceneObjectLight(panel, spotId);
             check(light.type == SceneLightType::Area && light.mode == SceneLightMode::Baked &&
                       ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightRange).empty() &&
@@ -3975,26 +4147,29 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightWidth).w > 1.0f &&
                       ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightHeight).w > 1.0f &&
                       ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightRadius).empty(),
-                  "switching Type to Area fixes Mode to Baked and swaps spot fields for Rectangle area fields");
-            check(clickField(ScenePropertyField::LightMode),
-                  "the locked Area Mode field can be clicked");
+                  "choosing Area from the dropdown fixes Mode to Baked and swaps spot fields for Rectangle area fields");
+            check(clickField(ScenePropertyField::LightMode) && !ws.PropertyDropdownOpen() &&
+                      !ws.PropertyPopupOpen(),
+                  "the locked Area Mode field does not open a dropdown");
             check(ws.SceneObjectLight(panel, spotId).mode == SceneLightMode::Baked,
                   "Area lights keep Mode locked to Baked like Unity's Light Inspector");
-            check(clickField(ScenePropertyField::LightType),
-                  "the Area light can switch back to another type");
+            check(chooseOption(ScenePropertyField::LightType, 0),
+                  "the Area light can switch directly back to Directional from the dropdown");
             light = ws.SceneObjectLight(panel, spotId);
             check(light.type == SceneLightType::Directional &&
                       ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightSpotAngle).empty() &&
                       ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightRange).empty() &&
                       ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightWidth).empty(),
                   "Directional lights hide Range, Spot Angle and area fields");
-            check(clickField(ScenePropertyField::LightType) &&
-                      ws.SceneObjectLight(panel, spotId).type == SceneLightType::Point &&
-                      clickField(ScenePropertyField::LightType) &&
-                      ws.SceneObjectLight(panel, spotId).type == SceneLightType::Spot &&
-                      clickField(ScenePropertyField::LightMode) &&
+            check(chooseOption(ScenePropertyField::LightType, 1) &&
+                      ws.SceneObjectLight(panel, spotId).type == SceneLightType::Point,
+                  "Point can be picked directly from the Light.Type dropdown");
+            check(chooseOption(ScenePropertyField::LightType, 2) &&
+                      ws.SceneObjectLight(panel, spotId).type == SceneLightType::Spot,
+                  "Spot can be picked directly from the Light.Type dropdown");
+            check(chooseOption(ScenePropertyField::LightMode, 0) &&
                       ws.SceneObjectLight(panel, spotId).mode == SceneLightMode::Realtime,
-                  "clicking Type cycles through Point and back to Spot; Mode cycles Baked to Realtime");
+                  "Mode can be picked directly from its dropdown (Baked -> Realtime)");
 
             // ---- Color: #RRGGBB editing, live apply and Esc restore --------
             check(clickField(ScenePropertyField::LightColor) &&
@@ -4067,18 +4242,27 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             }
 
             // ---- Shadow Type and realtime shadow fields --------------------
-            check(clickField(ScenePropertyField::ShadowType),
-                  "the Shadow Type option field is clickable");
-            check(ws.SceneObjectLight(panel, spotId).shadowType ==
+            check(clickField(ScenePropertyField::ShadowType) && ws.PropertyDropdownOpen() &&
+                      ws.PropertyDropdownField() == ScenePropertyField::ShadowType &&
+                      ws.PropertyPopupItemCount() == 3 &&
+                      ws.PropertyPopupItemLabelAt(0) == "No Shadows" &&
+                      ws.PropertyPopupItemLabelAt(1) == "Hard Shadows" &&
+                      ws.PropertyPopupItemLabelAt(2) == "Soft Shadows" &&
+                      ws.PropertyPopupSelectedIndex() == 2 &&
+                      ws.SceneObjectLight(panel, spotId).shadowType ==
+                          SceneShadowType::SoftShadows,
+                  "Shadow Type opens a dropdown listing No Shadows / Hard Shadows / Soft Shadows with Soft Shadows current");
+            check(chooseOption(ScenePropertyField::ShadowType, 0) &&
+                      ws.SceneObjectLight(panel, spotId).shadowType ==
                           SceneShadowType::NoShadows &&
                       ws.ScenePropertyFieldRect(panel, ScenePropertyField::ShadowStrength).empty() &&
                       ws.ScenePropertyFieldRect(panel, ScenePropertyField::ShadowBias).empty(),
                   "No Shadows hides Strength / Bias / Normal Bias / Near Plane");
-            check(clickField(ScenePropertyField::ShadowType) &&
+            check(chooseOption(ScenePropertyField::ShadowType, 1) &&
                       ws.SceneObjectLight(panel, spotId).shadowType ==
                           SceneShadowType::HardShadows &&
                       ws.ScenePropertyFieldRect(panel, ScenePropertyField::ShadowStrength).w > 1.0f,
-                  "cycling Shadow Type to Hard Shadows reveals the shadow fields");
+                  "choosing Hard Shadows from the dropdown reveals the shadow fields");
             check(setLightNumber(ScenePropertyField::ShadowStrength, "0.6") &&
                       nearly(ws.SceneObjectLight(panel, spotId).shadowStrength, 0.6f) &&
                       setLightNumber(ScenePropertyField::ShadowBias, "0.25") &&
@@ -4106,16 +4290,24 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightRange).empty() &&
                       ws.ScenePropertyFieldRect(panel, ScenePropertyField::ShadowType).empty(),
                   "an Area light exposes Shape + Width/Height (Rectangle), hides Radius and shadow fields");
-            check(clickField(ScenePropertyField::LightAreaShape),
-                  "the Area Shape field is clickable");
-            check(ws.SceneObjectLight(panel, areaId).areaShape == SceneAreaLightShape::Disc &&
+            check(clickField(ScenePropertyField::LightAreaShape) && ws.PropertyDropdownOpen() &&
+                      ws.PropertyDropdownField() == ScenePropertyField::LightAreaShape &&
+                      ws.PropertyPopupItemCount() == 2 &&
+                      ws.PropertyPopupItemLabelAt(0) == "Rectangle" &&
+                      ws.PropertyPopupItemLabelAt(1) == "Disc" &&
+                      ws.PropertyPopupSelectedIndex() == 0 &&
+                      ws.SceneObjectLight(panel, areaId).areaShape ==
+                          SceneAreaLightShape::Rectangle,
+                  "Area Shape opens a dropdown listing Rectangle and Disc with Rectangle current");
+            check(chooseOption(ScenePropertyField::LightAreaShape, 1) &&
+                      ws.SceneObjectLight(panel, areaId).areaShape == SceneAreaLightShape::Disc &&
                       ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightWidth).empty() &&
                       ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightHeight).empty() &&
                       ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightRadius).w > 1.0f,
                   "Shape Disc hides Width/Height and shows Radius");
             check(setLightNumber(ScenePropertyField::LightRadius, "1.75") &&
                       nearly(ws.SceneObjectLight(panel, areaId).areaRadius, 1.75f) &&
-                      clickField(ScenePropertyField::LightAreaShape) &&
+                      chooseOption(ScenePropertyField::LightAreaShape, 0) &&
                       ws.SceneObjectLight(panel, areaId).areaShape ==
                           SceneAreaLightShape::Rectangle &&
                       ws.ScenePropertyFieldRect(panel, ScenePropertyField::LightRadius).empty() &&
@@ -4125,8 +4317,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       nearly(ws.SceneObjectLight(panel, areaId).areaHeight, 2.0f) &&
                       setLightNumber(ScenePropertyField::LightWidth, "0") &&
                       nearly(ws.SceneObjectLight(panel, areaId).areaWidth, 3.0f),
-                  "Radius is editable for Disc; switching back to Rectangle restores Width/Height, and zero width is rejected");
-            check(clickField(ScenePropertyField::LightMode) &&
+                  "Radius is editable for Disc; choosing Rectangle from the dropdown restores Width/Height, and zero width is rejected");
+            check(clickField(ScenePropertyField::LightMode) && !ws.PropertyPopupOpen() &&
                       ws.SceneObjectLight(panel, areaId).mode == SceneLightMode::Baked,
                   "the Area light Mode stays locked to Baked");
 
@@ -4363,13 +4555,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             hoverAt(addItem.center().x, addItem.center().y);
             const Rect subItem = ws.ActionSubmenuItemRect(0);
             check(ws.ActionSubmenuOpen() && ws.ActionSubmenuLabelAt(0) == "空物体" &&
-                      ws.ActionSubmenuLabelAt(1) == "平行光" &&
-                      ws.ActionSubmenuLabelAt(2) == "点光源" &&
-                      ws.ActionSubmenuLabelAt(3) == "聚光灯" &&
-                      ws.ActionSubmenuLabelAt(4) == "区域光" &&
-                      ws.ActionSubmenuLabelAt(5).empty() && subItem.w > 0.0f &&
+                      ws.ActionSubmenuLabelAt(1) == "光源" &&
+                      ws.ActionSubmenuLabelAt(2).empty() && subItem.w > 0.0f &&
+                      ws.ActionSubmenuItemRect(1).w > 0.0f && !ws.ActionChildMenuOpen() &&
                       subItem.x >= ws.ActionMenuItemRect(0).right() - 0.5f,
-                  "hovering 添加 opens a right-hand submenu with 空物体 and the four lights");
+                  "hovering 添加 opens a right-hand chooser submenu with 空物体 and the 光源 category");
             clickAt(subItem.center().x, subItem.center().y);
             const int heroId = ws.ActiveObjectId(panel);
             check(heroId >= 0 && ws.SceneObjectCount(panel) == 1 &&
@@ -4526,14 +4716,12 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             const Rect addMenuItem = ws.ActionMenuItemRect(0);
             const bool addMenuHasChoices =
                 addMenuOpened && ws.ActionMenuLabelAt(0) == "空物体" &&
-                ws.ActionMenuLabelAt(1) == "平行光" &&
-                ws.ActionMenuLabelAt(2) == "点光源" &&
-                ws.ActionMenuLabelAt(3) == "聚光灯" &&
-                ws.ActionMenuLabelAt(4) == "区域光" &&
-                ws.ActionMenuLabelAt(5).empty() && addMenuItem.w > 0.0f;
+                ws.ActionMenuLabelAt(1) == "光源" &&
+                ws.ActionMenuLabelAt(2).empty() && addMenuItem.w > 0.0f &&
+                ws.ActionMenuItemRect(1).w > 0.0f && !ws.ActionSubmenuOpen();
             check(addMenuOpened && addMenuHasChoices && ws.SceneObjectCount(panel) == 1 &&
                       ws.ActiveObjectId(panel) < 0,
-                  "Ctrl+Shift+N opens the object chooser with 空物体 and the four lights instead of creating one");
+                  "Ctrl+Shift+N opens the object chooser with 空物体 and 光源 instead of creating one");
             clickAt(addMenuItem.center().x, addMenuItem.center().y);
             const int emptyA = ws.ActiveObjectId(panel);
             check(emptyA >= 0 && ws.SceneObjectName(panel, emptyA) == "空物体" &&
@@ -4544,12 +4732,21 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             hoverAt(viewportX, viewportY);
             sendKeys({GLFW_KEY_A}, false, true, false);
             check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "空物体" &&
-                      ws.ActionMenuLabelAt(1) == "平行光" &&
-                      ws.ActionMenuLabelAt(2) == "点光源" &&
-                      ws.ActionMenuLabelAt(3) == "聚光灯" &&
-                      ws.ActionMenuLabelAt(4) == "区域光" && ws.ActionMenuLabelAt(5).empty() &&
+                      ws.ActionMenuLabelAt(1) == "光源" && ws.ActionMenuLabelAt(2).empty() &&
                       ws.ActionMenuItemRect(0).w > 0.0f && !ws.ActionSubmenuOpen(),
-                  "Shift+A opens a single-level object chooser with 空物体 and the four lights");
+                  "Shift+A opens a first-level menu with 空物体 and the 光源 category, with no lights listed yet");
+            {
+                const Rect categoryItem = ws.ActionMenuItemRect(1);
+                hoverAt(categoryItem.center().x, categoryItem.center().y);
+                check(ws.ActionSubmenuOpen() &&
+                          ws.ActionSubmenuLabelAt(0) == "平行光" &&
+                          ws.ActionSubmenuLabelAt(1) == "点光源" &&
+                          ws.ActionSubmenuLabelAt(2) == "聚光灯" &&
+                          ws.ActionSubmenuLabelAt(3) == "区域光" &&
+                          ws.ActionSubmenuLabelAt(4).empty() && !ws.ActionChildMenuOpen() &&
+                          ws.ActionSubmenuItemRect(0).w > 0.0f,
+                      "hovering 光源 in the Shift+A menu opens its second-level menu with the four lights");
+            }
             {
                 const Rect item = ws.ActionMenuItemRect(0);
                 clickAt(item.center().x, item.center().y);
@@ -4592,11 +4789,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             const Rect addSubItem = ws.ActionSubmenuItemRect(0);
             check(ws.ActionMenuOpen() && ws.ActionSubmenuOpen() &&
                       ws.ActionSubmenuLabelAt(0) == "空物体" &&
-                      ws.ActionSubmenuLabelAt(1) == "平行光" &&
-                      ws.ActionSubmenuLabelAt(2) == "点光源" &&
-                      ws.ActionSubmenuLabelAt(3) == "聚光灯" &&
-                      ws.ActionSubmenuLabelAt(4) == "区域光" &&
-                      ws.ActionSubmenuLabelAt(5).empty() &&
+                      ws.ActionSubmenuLabelAt(1) == "光源" &&
+                      ws.ActionSubmenuLabelAt(2).empty() &&
                       addSubItem.w > 0.0f &&
                       ws.SceneObjectCount(panel) == objectCountBeforeAddChoice,
                   "right-click 添加物体 opens the same object chooser without creating anything yet");
@@ -6445,6 +6639,388 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         closeEscape.keys = {GLFW_KEY_ESCAPE};
         (void)settings.Update(closeEscape);
         check(closeRequests == 1, "Esc requests closing the settings window");
+    }
+
+    // -------------------------------------------------------------------
+    // Component add/remove invariants, real property dropdowns and the
+    // Blender-style G / R / S modal transform.
+    // -------------------------------------------------------------------
+    {
+        SceneDocument doc;
+        const int objectId = doc.AddEmptyObject(doc.RootCollection());
+        const SceneObject* object = doc.FindObject(objectId);
+        std::string error;
+        check(object && doc.ComponentCount(objectId) == 1 &&
+                  object->components.size() == 1 &&
+                  object->components[0] == SceneComponentType::Transform &&
+                  doc.HasComponent(objectId, SceneComponentType::Transform) &&
+                  !doc.HasComponent(objectId, SceneComponentType::Light) &&
+                  !object->light.has_value(),
+              "a new object owns exactly one Transform component and no Light");
+        const bool duplicateTransform = doc.AddComponent(objectId, SceneComponentType::Transform, error);
+        object = doc.FindObject(objectId);
+        check(!duplicateTransform && !error.empty() && object &&
+                  object->components.size() == 1 && doc.ComponentCount(objectId) == 1,
+              "adding a second Transform is rejected so every object keeps exactly one");
+        error.clear();
+        const bool addedLight = doc.AddComponent(objectId, SceneComponentType::Light, error);
+        object = doc.FindObject(objectId);
+        check(addedLight && error.empty() && object && object->light.has_value() &&
+                  object->light->type == SceneLightType::Point &&
+                  object->components.size() == 2 &&
+                  object->components[0] == SceneComponentType::Transform &&
+                  object->components[1] == SceneComponentType::Light &&
+                  doc.ComponentCount(objectId) == 2,
+              "AddComponent(Light) appends one default Point Light after the existing Transform");
+        std::string duplicateError;
+        const bool duplicateLight = doc.AddComponent(objectId, SceneComponentType::Light, duplicateError);
+        check(!duplicateLight && !duplicateError.empty() && doc.ComponentCount(objectId) == 2,
+              "a second Light component on the same object is rejected");
+        std::string removeTransformError;
+        const bool removedTransform =
+            doc.RemoveComponent(objectId, SceneComponentType::Transform, removeTransformError);
+        check(!removedTransform && !removeTransformError.empty() &&
+                  doc.HasComponent(objectId, SceneComponentType::Transform) &&
+                  doc.ComponentCount(objectId) == 2,
+              "RemoveComponent(Transform) is rejected and the Transform stays");
+        error.clear();
+        const bool removedLight = doc.RemoveComponent(objectId, SceneComponentType::Light, error);
+        object = doc.FindObject(objectId);
+        check(removedLight && error.empty() && object && !object->light.has_value() &&
+                  object->components.size() == 1 &&
+                  object->components[0] == SceneComponentType::Transform &&
+                  !doc.HasComponent(objectId, SceneComponentType::Light) &&
+                  doc.ComponentCount(objectId) == 1,
+              "RemoveComponent(Light) removes only Light and leaves exactly one Transform");
+        std::string removeAgainError;
+        check(!doc.RemoveComponent(objectId, SceneComponentType::Light, removeAgainError) &&
+                  !removeAgainError.empty() && doc.ComponentCount(objectId) == 1,
+              "removing a Light that is not owned is rejected without touching Transform");
+        error.clear();
+        (void)doc.AddComponent(objectId, SceneComponentType::Light, error);
+        if (SceneObject* saved = doc.FindObject(objectId)) {
+            if (saved->light.has_value()) {
+                saved->light->type = SceneLightType::Spot;
+                saved->light->intensity = 2.0f;
+            }
+        }
+        SceneDocument twin;
+        const bool twinLoaded = twin.LoadFromJson(doc.ToJson());
+        const SceneObject* twinObject = twin.Objects().empty() ? nullptr : &twin.Objects().front();
+        check(twinLoaded && twinObject && twinObject->light.has_value() &&
+                  twinObject->light->type == SceneLightType::Spot &&
+                  std::fabs(twinObject->light->intensity - 2.0f) < 0.0001f &&
+                  twinObject->components.size() == 2 &&
+                  twinObject->components[0] == SceneComponentType::Transform &&
+                  twinObject->components[1] == SceneComponentType::Light,
+              "components and Light data survive a JSON save / load round trip in canonical order");
+
+        SceneDocument legacy;
+        const bool legacyLoaded = legacy.LoadFromJson(R"json({
+  "version": 1,
+  "rootCollection": 1,
+  "collections": [{"id": 1, "name": "场景集合", "parent": null}],
+  "objects": [{
+    "id": 2, "name": "旧灯", "type": "Light", "collection": 1, "parent": null,
+    "components": ["Light", "Transform", "Transform"],
+    "transform": {"position": [1, 2, 3], "rotation": [0, 0, 0], "scale": [1, 1, 1]},
+    "light": {"type": "Spot", "intensity": 1.5}
+  }]
+})json");
+        const SceneObject* legacyObject = legacy.Objects().empty() ? nullptr : &legacy.Objects().front();
+        check(legacyLoaded && legacyObject && legacyObject->components.size() == 2 &&
+                  legacyObject->components[0] == SceneComponentType::Transform &&
+                  legacyObject->components[1] == SceneComponentType::Light &&
+                  legacyObject->light.has_value() &&
+                  legacyObject->light->type == SceneLightType::Spot,
+              "loading a hand-edited scene with duplicate or reordered Transform entries repairs it to exactly one Transform followed by Light");
+    }
+    {
+        const std::filesystem::path transformScene = workRoot / L"transform-components.iscene";
+        {
+            std::ofstream out(transformScene, std::ios::binary | std::ios::trunc);
+            out << "{}\n";
+        }
+        EditorWorkspace ws(fonts, workRoot);
+        ws.SetViewport(1280.0f, 800.0f, 1.0f);
+        ws.SetTheme(MakeTheme(true));
+        const int panel = ws.OpenSceneEditor(transformScene);
+        UiInput idle;
+        idle.time = 300.0;
+        idle.mouseX = 640.0f;
+        idle.mouseY = 400.0f;
+        (void)ws.Update(idle);
+        auto advance = [&]() {
+            idle.time += 0.05;
+            return idle.time;
+        };
+        auto moveTo = [&](float x, float y) {
+            idle.mouseX = x;
+            idle.mouseY = y;
+            UiInput hover;
+            hover.time = advance();
+            hover.mouseX = x;
+            hover.mouseY = y;
+            (void)ws.Update(hover);
+        };
+        auto clickAt = [&](float x, float y) {
+            idle.mouseX = x;
+            idle.mouseY = y;
+            UiInput down;
+            down.time = advance();
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)ws.Update(down);
+            UiInput up = down;
+            up.time = advance();
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)ws.Update(up);
+        };
+        auto rightClickAt = [&](float x, float y) {
+            idle.mouseX = x;
+            idle.mouseY = y;
+            UiInput down;
+            down.time = advance();
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mousePressedRight = true;
+            (void)ws.Update(down);
+            UiInput up = down;
+            up.time = advance();
+            up.mousePressedRight = false;
+            up.mouseReleasedRight = true;
+            (void)ws.Update(up);
+        };
+        auto sendKeys = [&](std::vector<int> keys, bool ctrl = false, bool shift = false,
+                            bool alt = false) {
+            UiInput in;
+            in.time = advance();
+            in.mouseX = idle.mouseX;
+            in.mouseY = idle.mouseY;
+            in.ctrl = ctrl;
+            in.shift = shift;
+            in.alt = alt;
+            in.keys = std::move(keys);
+            (void)ws.Update(in);
+        };
+        auto nearly = [](float a, float b, float epsilon = 0.001f) {
+            return std::fabs(a - b) < epsilon;
+        };
+        auto clickAddComponent = [&]() {
+            for (int attempt = 0; attempt < 64; ++attempt) {
+                const Rect prop = ws.ScenePropertiesRect(panel);
+                const Rect button = ws.SceneAddComponentRect(panel);
+                if (button.w <= 1.0f || button.h <= 1.0f) {
+                    return false;
+                }
+                if (button.y >= prop.y + 34.0f && button.bottom() <= prop.bottom() - 1.0f) {
+                    clickAt(button.center().x, button.center().y);
+                    return true;
+                }
+                UiInput scroll;
+                scroll.time = advance();
+                scroll.mouseX = prop.center().x;
+                scroll.mouseY = prop.center().y;
+                scroll.scrollY = button.y < prop.y + 34.0f ? 1.0f : -1.0f;
+                (void)ws.Update(scroll);
+            }
+            return false;
+        };
+        auto clickLightRemove = [&]() {
+            for (int attempt = 0; attempt < 64; ++attempt) {
+                const Rect prop = ws.ScenePropertiesRect(panel);
+                const Rect button = ws.SceneLightRemoveRect(panel);
+                if (button.w <= 1.0f || button.h <= 1.0f) {
+                    return false;
+                }
+                if (button.y >= prop.y + 34.0f && button.bottom() <= prop.bottom() - 1.0f) {
+                    clickAt(button.center().x, button.center().y);
+                    return true;
+                }
+                UiInput scroll;
+                scroll.time = advance();
+                scroll.mouseX = prop.center().x;
+                scroll.mouseY = prop.center().y;
+                scroll.scrollY = button.y < prop.y + 34.0f ? 1.0f : -1.0f;
+                (void)ws.Update(scroll);
+            }
+            return false;
+        };
+
+        const Rect panelRect = ws.PanelRect(panel);
+        const float viewX = panelRect.x + panelRect.w * 0.27f;
+        const float viewY = panelRect.y + 300.0f;
+        moveTo(viewX, viewY);
+        sendKeys({GLFW_KEY_A}, false, true, false);
+        check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "空物体" &&
+                  ws.ActionMenuLabelAt(1) == "光源" && ws.ActionMenuLabelAt(2).empty(),
+              "the Shift+A chooser is ready for component and transform tests");
+        {
+            const Rect emptyItem = ws.ActionMenuItemRect(0);
+            clickAt(emptyItem.center().x, emptyItem.center().y);
+        }
+        const int heroId = ws.ActiveObjectId(panel);
+        check(heroId >= 0 && ws.SceneObjectName(panel, heroId) == "空物体" &&
+                  ws.SceneObjectComponentCount(panel, heroId) == 1 &&
+                  ws.SceneObjectHasComponent(panel, heroId, SceneComponentType::Transform) &&
+                  !ws.SceneObjectHasComponent(panel, heroId, SceneComponentType::Light) &&
+                  ws.SceneLightRemoveRect(panel).w <= 1.0f,
+              "a newly created Empty exposes one Transform, no remove button and no Light component");
+
+        // ---- Add-component picker: Transform is disabled, Light is added --
+        check(clickAddComponent() && ws.ComponentPickerOpen() &&
+                  ws.PropertyPopupItemCount() == 2 &&
+                  ws.PropertyPopupItemLabelAt(0) == "Transform" &&
+                  ws.PropertyPopupItemLabelAt(1) == "Light" &&
+                  !ws.PropertyPopupItemEnabled(0) && ws.PropertyPopupItemEnabled(1) &&
+                  !ws.PropertyPopupItemHintAt(0).empty(),
+              "添加组件 opens a picker where Transform is already owned and disabled while Light is available");
+        {
+            const Rect transformItem = ws.PropertyPopupItemRect(0);
+            clickAt(transformItem.center().x, transformItem.center().y);
+            check(ws.ComponentPickerOpen() && ws.SceneObjectComponentCount(panel, heroId) == 1 &&
+                      ws.SceneObjectHasComponent(panel, heroId, SceneComponentType::Transform),
+                  "clicking the disabled Transform entry does not create a second Transform");
+            const Rect lightItem = ws.PropertyPopupItemRect(1);
+            clickAt(lightItem.center().x, lightItem.center().y);
+        }
+        check(!ws.PropertyPopupOpen() && ws.SceneObjectComponentCount(panel, heroId) == 2 &&
+                  ws.SceneObjectHasComponent(panel, heroId, SceneComponentType::Transform) &&
+                  ws.SceneObjectHasComponent(panel, heroId, SceneComponentType::Light) &&
+                  ws.SceneObjectHasLight(panel, heroId) &&
+                  ws.SceneObjectLight(panel, heroId).type == SceneLightType::Point &&
+                  ws.SceneDirty(panel) && ws.PanelTitleAt(0) == "*transform-components.iscene" &&
+                  ws.SceneLightRemoveRect(panel).w > 1.0f,
+              "choosing Light adds exactly one default Point Light to the Empty, shows its card and remove button, and marks the scene dirty");
+        check(clickAddComponent() && ws.ComponentPickerOpen() &&
+                  !ws.PropertyPopupItemEnabled(1) && !ws.PropertyPopupItemHintAt(1).empty(),
+              "once Light is owned it is disabled in the picker, so it cannot be added twice");
+        sendKeys({GLFW_KEY_ESCAPE});
+        check(!ws.PropertyPopupOpen(), "Esc dismisses the add-component picker");
+        check(clickLightRemove() && ws.SceneObjectComponentCount(panel, heroId) == 1 &&
+                  ws.SceneObjectHasComponent(panel, heroId, SceneComponentType::Transform) &&
+                  !ws.SceneObjectHasComponent(panel, heroId, SceneComponentType::Light) &&
+                  !ws.SceneObjectHasLight(panel, heroId) &&
+                  ws.SceneLightRemoveRect(panel).w <= 1.0f,
+              "the Light header's remove button deletes the Light component and leaves exactly one Transform");
+        check(clickAddComponent() && ws.ComponentPickerOpen() &&
+                  ws.PropertyPopupItemEnabled(1) && ws.PropertyPopupItemHintAt(1).empty() &&
+                  !ws.PropertyPopupItemEnabled(0),
+              "after removal Light becomes available in the picker again while Transform stays protected");
+        sendKeys({GLFW_KEY_ESCAPE});
+        sendKeys({GLFW_KEY_S}, true, false, false);
+        check(!ws.SceneDirty(panel) && ws.PanelTitleAt(0) == "transform-components.iscene",
+              "Ctrl+S saves the component edits and clears the dirty marker");
+
+        // ---- G: grab, live move, axis constraint, Esc cancels exactly ------
+        moveTo(viewX, viewY);
+        sendKeys({GLFW_KEY_G});
+        check(ws.SceneTransformModalActive() &&
+                  ws.SceneTransformModalMode() == SceneTransformMode::Grab &&
+                  ws.SceneTransformModalAxis() == SceneTransformAxis::None &&
+                  nearly(ws.SceneObjectPosition(panel, heroId).x, 0.0f) &&
+                  !ws.SceneDirty(panel),
+              "G starts a grab modal for the selected object without changing it before the mouse moves");
+        moveTo(viewX + 120.0f, viewY - 40.0f);
+        const Vec3 grabDelta = ws.SceneTransformModalDelta();
+        const Vec3 grabPos = ws.SceneObjectPosition(panel, heroId);
+        const float grabLength = std::sqrt(grabDelta.x * grabDelta.x + grabDelta.y * grabDelta.y +
+                                           grabDelta.z * grabDelta.z);
+        check(ws.SceneTransformModalActive() && grabLength > 0.1f &&
+                  nearly(grabPos.x, grabDelta.x) && nearly(grabPos.y, grabDelta.y) &&
+                  nearly(grabPos.z, grabDelta.z) &&
+                  nearly(ws.SceneObjectScale(panel, heroId).x, 1.0f) &&
+                  ws.SceneDirty(panel) && ws.PanelTitleAt(0) == "*transform-components.iscene",
+              "moving the mouse during G translates the object live in the view plane and marks the scene dirty");
+        sendKeys({GLFW_KEY_ESCAPE});
+        const Vec3 afterGrabCancel = ws.SceneObjectPosition(panel, heroId);
+        check(!ws.SceneTransformModalActive() && nearly(afterGrabCancel.x, 0.0f) &&
+                  nearly(afterGrabCancel.y, 0.0f) && nearly(afterGrabCancel.z, 0.0f) &&
+                  !ws.SceneDirty(panel) && ws.PanelTitleAt(0) == "transform-components.iscene",
+              "Esc cancels G, restores the exact Transform and clears the dirty marker it introduced");
+        moveTo(viewX, viewY);
+        sendKeys({GLFW_KEY_G});
+        moveTo(viewX + 120.0f, viewY - 40.0f);
+        sendKeys({GLFW_KEY_X});
+        const Vec3 xDelta = ws.SceneTransformModalDelta();
+        const Vec3 xPos = ws.SceneObjectPosition(panel, heroId);
+        check(ws.SceneTransformModalAxis() == SceneTransformAxis::X &&
+                  std::fabs(xDelta.x) > 0.1f && nearly(xDelta.y, 0.0f) && nearly(xDelta.z, 0.0f) &&
+                  nearly(xPos.x, xDelta.x) && nearly(xPos.y, 0.0f) && nearly(xPos.z, 0.0f),
+              "pressing X while grabbing constrains the move to the world X axis");
+        clickAt(viewX + 120.0f, viewY - 40.0f);
+        const Vec3 confirmedGrab = ws.SceneObjectPosition(panel, heroId);
+        check(!ws.SceneTransformModalActive() && nearly(confirmedGrab.x, xPos.x) &&
+                  nearly(confirmedGrab.y, 0.0f) && nearly(confirmedGrab.z, 0.0f) &&
+                  ws.SceneDirty(panel) && ws.PanelTitleAt(0) == "*transform-components.iscene",
+              "left click confirms G and keeps the constrained translation");
+
+        // ---- S: uniform scale, axis-constrained scale, Enter confirms ------
+        moveTo(viewX, viewY);
+        sendKeys({GLFW_KEY_S});
+        check(ws.SceneTransformModalMode() == SceneTransformMode::Scale,
+              "S starts a scale modal");
+        moveTo(viewX + 100.0f, viewY);
+        const Vec3 uniformScale = ws.SceneObjectScale(panel, heroId);
+        check(nearly(ws.SceneTransformModalFactor(), 2.0f) && nearly(uniformScale.x, 2.0f) &&
+                  nearly(uniformScale.y, 2.0f) && nearly(uniformScale.z, 2.0f) &&
+                  nearly(ws.SceneObjectRotation(panel, heroId).y, 0.0f) &&
+                  nearly(ws.SceneObjectPosition(panel, heroId).x, confirmedGrab.x),
+              "dragging right while scaling grows all three local scale axes around the pivot");
+        sendKeys({GLFW_KEY_Z});
+        const Vec3 zScale = ws.SceneObjectScale(panel, heroId);
+        check(ws.SceneTransformModalAxis() == SceneTransformAxis::Z &&
+                  nearly(ws.SceneTransformModalFactor(), 2.0f) && nearly(zScale.x, 1.0f) &&
+                  nearly(zScale.y, 1.0f) && nearly(zScale.z, 2.0f),
+              "pressing Z while scaling constrains the factor to the world Z axis only");
+        sendKeys({GLFW_KEY_ENTER});
+        check(!ws.SceneTransformModalActive() &&
+                  nearly(ws.SceneObjectScale(panel, heroId).z, 2.0f) &&
+                  nearly(ws.SceneObjectScale(panel, heroId).x, 1.0f),
+              "Enter confirms the axis-constrained scale");
+
+        // ---- R: view-axis rotation, Y constraint, right click cancels -----
+        moveTo(viewX, viewY);
+        sendKeys({GLFW_KEY_R});
+        check(ws.SceneTransformModalMode() == SceneTransformMode::Rotate,
+              "R starts a rotate modal");
+        moveTo(viewX + 90.0f, viewY);
+        const Vec3 viewRot = ws.SceneObjectRotation(panel, heroId);
+        check(nearly(ws.SceneTransformModalAngle(), kPi * 0.25f) &&
+                  (std::fabs(viewRot.x) > 1.0f || std::fabs(viewRot.y) > 1.0f ||
+                   std::fabs(viewRot.z) > 1.0f) &&
+                  nearly(ws.SceneObjectScale(panel, heroId).z, 2.0f) &&
+                  nearly(ws.SceneObjectPosition(panel, heroId).x, confirmedGrab.x),
+              "dragging during R rotates around the view axis through the object's pivot without moving or rescaling it");
+        sendKeys({GLFW_KEY_Y});
+        const Vec3 yRot = ws.SceneObjectRotation(panel, heroId);
+        check(ws.SceneTransformModalAxis() == SceneTransformAxis::Y && nearly(yRot.x, 0.0f) &&
+                  nearly(yRot.y, 45.0f) && nearly(yRot.z, 0.0f) &&
+                  nearly(ws.SceneObjectScale(panel, heroId).z, 2.0f),
+              "pressing Y while rotating constrains rotation to the world Y axis (+45 degrees for 90 px)");
+        sendKeys({GLFW_KEY_ENTER});
+        check(!ws.SceneTransformModalActive() &&
+                  nearly(ws.SceneObjectRotation(panel, heroId).y, 45.0f),
+              "Enter confirms rotation around Y");
+        const Vec3 beforeRightCancel = ws.SceneObjectRotation(panel, heroId);
+        moveTo(viewX, viewY);
+        sendKeys({GLFW_KEY_R});
+        moveTo(viewX + 60.0f, viewY);
+        const Vec3 midRotate = ws.SceneObjectRotation(panel, heroId);
+        check(std::fabs(midRotate.x - beforeRightCancel.x) > 0.5f ||
+                  std::fabs(midRotate.y - beforeRightCancel.y) > 0.5f,
+              "a second rotation previews live before being cancelled");
+        rightClickAt(viewX + 60.0f, viewY);
+        const Vec3 afterRightCancel = ws.SceneObjectRotation(panel, heroId);
+        check(!ws.SceneTransformModalActive() && !ws.ActionMenuOpen() &&
+                  nearly(afterRightCancel.x, beforeRightCancel.x) &&
+                  nearly(afterRightCancel.y, beforeRightCancel.y) &&
+                  nearly(afterRightCancel.z, beforeRightCancel.z),
+              "right click cancels R, restores the previous rotation and does not open the scene context menu");
     }
 
     platform::SetClipboardUtf8(originalClipboard);

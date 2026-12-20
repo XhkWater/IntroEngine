@@ -264,7 +264,28 @@ int ParseEnumValue(const json& value, const char* const* names, int count, int f
     return fallback;
 }
 
+// Restores the canonical component list from the owned data. Transform is
+// always exactly one entry at the front; Light follows only when the object
+// actually owns a Light component.
+void CanonicalizeComponents(SceneObject& object) {
+    object.components.clear();
+    object.components.push_back(SceneComponentType::Transform);
+    if (object.light.has_value()) {
+        object.components.push_back(SceneComponentType::Light);
+    }
+}
+
 } // namespace
+
+const char* SceneComponentTypeName(SceneComponentType type) {
+    switch (type) {
+    case SceneComponentType::Transform:
+        return "Transform";
+    case SceneComponentType::Light:
+        return "Light";
+    }
+    return "Transform";
+}
 
 SceneLight MakeDefaultSceneLight(SceneLightType type) {
     SceneLight light;
@@ -576,6 +597,72 @@ std::string SceneDocument::UniqueCollectionName(const std::string& base) const {
     return stem;
 }
 
+bool SceneDocument::HasComponent(int objectId, SceneComponentType type) const {
+    const SceneObject* object = FindObject(objectId);
+    if (!object) {
+        return false;
+    }
+    return std::find(object->components.begin(), object->components.end(), type) !=
+           object->components.end();
+}
+
+int SceneDocument::ComponentCount(int objectId) const {
+    const SceneObject* object = FindObject(objectId);
+    return object ? static_cast<int>(object->components.size()) : 0;
+}
+
+bool SceneDocument::AddComponent(int objectId, SceneComponentType type, std::string& error) {
+    SceneObject* object = FindObject(objectId);
+    if (!object) {
+        error = "物体不存在";
+        return false;
+    }
+    if (type == SceneComponentType::Transform) {
+        // Every object is born with one Transform, so adding it again can
+        // never succeed. This keeps exactly one Transform per object.
+        error = "每个物体必须有且仅有一个 Transform 组件";
+        return false;
+    }
+    if (type == SceneComponentType::Light) {
+        if (object->light.has_value() ||
+            std::find(object->components.begin(), object->components.end(),
+                      SceneComponentType::Light) != object->components.end()) {
+            error = "该物体已拥有 Light 组件";
+            return false;
+        }
+        object->light = MakeDefaultSceneLight(SceneLightType::Point);
+        CanonicalizeComponents(*object);
+        error.clear();
+        return true;
+    }
+    error = "未知组件";
+    return false;
+}
+
+bool SceneDocument::RemoveComponent(int objectId, SceneComponentType type, std::string& error) {
+    SceneObject* object = FindObject(objectId);
+    if (!object) {
+        error = "物体不存在";
+        return false;
+    }
+    if (type == SceneComponentType::Transform) {
+        error = "Transform 组件是每个物体必需的，不能删除";
+        return false;
+    }
+    if (type == SceneComponentType::Light) {
+        if (!object->light.has_value()) {
+            error = "物体没有 Light 组件";
+            return false;
+        }
+        object->light.reset();
+        CanonicalizeComponents(*object);
+        error.clear();
+        return true;
+    }
+    error = "未知组件";
+    return false;
+}
+
 int SceneDocument::AddEmptyObject(int collectionId) {
     if (!IsCollection(collectionId)) {
         collectionId = rootId_;
@@ -585,6 +672,7 @@ int SceneDocument::AddEmptyObject(int collectionId) {
     object.name = UniqueObjectName(kDefaultObjectName);
     object.collectionId = collectionId;
     object.parentObjectId = -1;
+    CanonicalizeComponents(object);
     objects_.push_back(std::move(object));
     return objects_.back().id;
 }
@@ -615,6 +703,7 @@ int SceneDocument::AddLightObject(int collectionId, SceneLightType type) {
     object.collectionId = collectionId;
     object.parentObjectId = -1;
     object.light = light;
+    CanonicalizeComponents(object);
     objects_.push_back(std::move(object));
     return objects_.back().id;
 }
@@ -1127,6 +1216,7 @@ std::vector<int> SceneDocument::PasteClipboard(SceneClipboard& clip, int targetC
         SceneObject created = *found->second;
         created.id = AllocateId();
         created.name = UniqueObjectName(found->second->name);
+        CanonicalizeComponents(created);
         created.parentObjectId = newParent;
         created.collectionId = newCollection;
         if (newParent < 0) {
@@ -1309,11 +1399,13 @@ std::string SceneDocument::ToJson() const {
         if (!Mat4IsIdentity(object.parentInverse)) {
             item["parentInverse"] = Mat4Json(object.parentInverse);
         }
-        // An Empty owns exactly one component; lights add Unity's Light
+        // Every object owns exactly one Transform; lights add Unity's Light
         // component. The name is an object property, not a component.
-        item["components"] =
-            object.light.has_value() ? json::array({"Transform", "Light"})
-                                     : json::array({"Transform"});
+        json components = json::array();
+        for (SceneComponentType component : object.components) {
+            components.push_back(SceneComponentTypeName(component));
+        }
+        item["components"] = std::move(components);
         json transform;
         transform["position"] = Vec3Json(object.transform.position);
         transform["rotation"] = Vec3Json(object.transform.rotation);
@@ -1503,6 +1595,21 @@ bool SceneDocument::LoadFromJson(const std::string& text) {
                     object.parentInverse = inverse;
                 }
             }
+            // Legacy / hand-edited scenes may list components in any order,
+            // duplicate Transform or omit the list entirely. Remember whether
+            // Light was requested; the physical data below decides what is
+            // owned, and CanonicalizeComponents restores the invariant.
+            bool listedLight = false;
+            if (item.contains("components") && item["components"].is_array()) {
+                for (const json& component : item["components"]) {
+                    if (component.is_string() &&
+                        component.get<std::string>() == "Light") {
+                        listedLight = true;
+                    }
+                }
+            }
+            const std::string declaredType =
+                item.value("type", std::string(object.light ? "Light" : "Empty"));
             if (item.contains("light") && item["light"].is_object()) {
                 const json& data = item["light"];
                 static const char* const kTypes[] = {"Directional", "Point", "Spot", "Area"};
@@ -1572,7 +1679,12 @@ bool SceneDocument::LoadFromJson(const std::string& text) {
                     light.mode = SceneLightMode::Baked;
                 }
                 object.light = light;
+            } else if (listedLight || declaredType == "Light") {
+                // A Light component without stored data (or a bare "Light"
+                // object) receives Unity's default Point light.
+                object.light = MakeDefaultSceneLight(SceneLightType::Point);
             }
+            CanonicalizeComponents(object);
             objects_.push_back(std::move(object));
             usedIds.insert(id);
             maxId = std::max(maxId, id);

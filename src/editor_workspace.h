@@ -114,6 +114,21 @@ struct SceneViewState {
     double animLastTime = 0.0;
 };
 
+// Blender-style modal transform of the selected objects in the 3D viewport.
+enum class SceneTransformMode {
+    None,
+    Grab,    // G
+    Rotate,  // R
+    Scale,   // S
+};
+
+enum class SceneTransformAxis {
+    None = 0,
+    X = 1,
+    Y = 2,
+    Z = 3,
+};
+
 // The dockable panel area below the editor menu bar.
 //
 // Layout is a binary split tree. Every leaf owns exactly one panel, so the
@@ -227,9 +242,42 @@ public:
     // for missing ids; Light falls back to a default Point light in that case.
     bool SceneObjectHasLight(int panelId, int objectId) const;
     SceneLight SceneObjectLight(int panelId, int objectId) const;
+    // Component introspection and editing widgets.
+    bool SceneObjectHasComponent(int panelId, int objectId, SceneComponentType type) const;
+    int SceneObjectComponentCount(int panelId, int objectId) const;
     Rect ScenePropertyFieldRect(int panelId, ScenePropertyField field);
     Rect SceneTransformHeaderRect(int panelId);
     Rect SceneLightHeaderRect(int panelId);
+    Rect SceneAddComponentRect(int panelId);
+    Rect SceneLightRemoveRect(int panelId);
+    // Properties popup (enum dropdown or the add-component picker).
+    bool PropertyPopupOpen() const { return propertyPopup_.kind != PropertyPopupKind::None; }
+    bool PropertyDropdownOpen() const { return propertyPopup_.kind == PropertyPopupKind::Dropdown; }
+    bool ComponentPickerOpen() const {
+        return propertyPopup_.kind == PropertyPopupKind::ComponentPicker;
+    }
+    ScenePropertyField PropertyDropdownField() const {
+        return propertyPopup_.kind == PropertyPopupKind::Dropdown ? propertyPopup_.field
+                                                                  : ScenePropertyField::None;
+    }
+    int PropertyPopupItemCount() const { return propertyPopup_.itemCount; }
+    Rect PropertyPopupItemRect(int index) const;
+    std::string PropertyPopupItemLabelAt(int index) const;
+    std::string PropertyPopupItemHintAt(int index) const;
+    bool PropertyPopupItemEnabled(int index) const;
+    int PropertyPopupSelectedIndex() const { return propertyPopup_.selectedIndex; }
+    Rect PropertyPopupRect() const { return propertyPopup_.rect; }
+    // Modal G / R / S transform state.
+    bool SceneTransformModalActive() const { return transformModal_.active; }
+    SceneTransformMode SceneTransformModalMode() const {
+        return transformModal_.active ? transformModal_.mode : SceneTransformMode::None;
+    }
+    SceneTransformAxis SceneTransformModalAxis() const {
+        return transformModal_.active ? transformModal_.axis : SceneTransformAxis::None;
+    }
+    Vec3 SceneTransformModalDelta() const { return transformModal_.lastDelta; }
+    float SceneTransformModalAngle() const { return transformModal_.lastAngle; }
+    float SceneTransformModalFactor() const { return transformModal_.lastFactor; }
     bool ScenePropertyEditActive() const {
         return propertyEdit_.field != ScenePropertyField::None;
     }
@@ -264,6 +312,9 @@ public:
     bool ActionSubmenuOpen() const { return actionMenu_.open && actionMenu_.submenuOpen; }
     Rect ActionSubmenuItemRect(int index) const;
     std::string ActionSubmenuLabelAt(int index) const;
+    bool ActionChildMenuOpen() const { return actionMenu_.open && actionMenu_.childOpen; }
+    Rect ActionChildItemRect(int index) const;
+    std::string ActionChildLabelAt(int index) const;
     void DismissActionMenu();
     bool InlineEditActive() const { return inlineEdit_.kind != InlineEditKind::None; }
     std::string InlineEditText() const { return inlineEdit_.text; }
@@ -314,6 +365,12 @@ private:
         Discard,
         Outside,
         Checkbox,
+    };
+
+    enum class PropertyPopupKind {
+        None,
+        Dropdown,
+        ComponentPicker,
     };
 
     struct PressState {
@@ -381,6 +438,8 @@ private:
         Rect transformHeader{};
         Rect lightCard{};
         Rect lightHeader{};
+        Rect lightRemoveButton{};
+        Rect addComponentButton{};
         Rect fields[static_cast<int>(ScenePropertyField::Count)]{};
         float contentHeight = 0.0f;
     };
@@ -420,6 +479,49 @@ private:
         bool dirtyBefore = false;
         float scrollX = 0.0f;
         bool mouseSelecting = false;
+    };
+
+    static constexpr int kMaxPropertyPopupItems = 8;
+
+    // A real dropdown / component picker floating above the properties panel.
+    // It is modal like a menu: Esc or a press outside dismisses it.
+    struct PropertyPopupState {
+        PropertyPopupKind kind = PropertyPopupKind::None;
+        int panelId = -1;
+        int objectId = -1;
+        ScenePropertyField field = ScenePropertyField::None;
+        Rect anchor{};
+        Rect rect{};
+        Rect items[kMaxPropertyPopupItems]{};
+        std::string labels[kMaxPropertyPopupItems];
+        std::string hints[kMaxPropertyPopupItems];
+        bool enabled[kMaxPropertyPopupItems]{};
+        int itemCount = 0;
+        int selectedIndex = -1;
+        int pressedItem = -1;
+    };
+
+    // Snapshot of the modal viewport transform. Every moved object keeps its
+    // starting local Transform so Esc / right click can restore it exactly.
+    struct SceneTransformModalState {
+        bool active = false;
+        int panelId = -1;
+        SceneTransformMode mode = SceneTransformMode::None;
+        SceneTransformAxis axis = SceneTransformAxis::None;
+        float startMouseX = 0.0f;
+        float startMouseY = 0.0f;
+        Vec3 pivot{};
+        Vec3 cameraRight{};
+        Vec3 cameraUp{};
+        Vec3 cameraForward{};
+        float unitsPerPixel = 1.0f;
+        std::vector<int> objectIds;
+        std::vector<SceneTransform> originals;
+        bool dirtyBefore = false;
+        bool changed = false;
+        Vec3 lastDelta{};
+        float lastAngle = 0.0f; // radians
+        float lastFactor = 1.0f;
     };
 
     struct Panel {
@@ -471,6 +573,15 @@ private:
         int pressedSubmenuItem = -1;
         float submenuAnim = 0.0f;
         float submenuItemHover[kMaxSubmenuItems]{};
+        // Third-level flyout (the four lights under 光源 in the chooser).
+        bool childOpen = false;
+        int childParentSubItem = -1;
+        Rect childRect{};
+        Rect childItems[kMaxSubmenuItems]{};
+        bool childEnabled[kMaxSubmenuItems]{};
+        int pressedChildItem = -1;
+        float childAnim = 0.0f;
+        float childItemHover[kMaxSubmenuItems]{};
         int contextRowId = -1;
         int contextCollectionId = -1;
         // Pending Blender-style parenting: the parent target and the child
@@ -694,6 +805,13 @@ private:
     void AdvanceSceneViewAnimations(double time);
     void HandleSceneViewportInput(const UiInput& input);
     void ApplySceneViewKeys(Panel& panel, const UiInput& input);
+    // Blender-style G / R / S modal transform in the 3D viewport.
+    bool TryStartSceneTransformModal(const UiInput& input);
+    void UpdateSceneTransformModal(const UiInput& input);
+    void ApplySceneTransformModalAt(float mouseX, float mouseY);
+    void ConfirmSceneTransformModal();
+    void CancelSceneTransformModal();
+    void DrawSceneTransformHud(DrawList& drawList, const Panel& panel);
 
     // Scene document / title / layout
     std::string ScenePanelTitle(const Panel& panel) const;
@@ -775,6 +893,9 @@ private:
     bool ContextMenuItemHasSubmenu(int index) const;
     int ContextMenuSubmenuCount() const;
     const char* ContextMenuSubmenuLabel(int index) const;
+    bool ContextMenuSubmenuItemHasChild(int index) const;
+    int ContextMenuChildCount() const;
+    const char* ContextMenuChildLabel(int index) const;
 
     // Scene properties panel
     void LayoutSceneProperties(Panel& panel);
@@ -788,14 +909,24 @@ private:
     void RefreshScenePropertyEditScroll();
     size_t ScenePropertyEditCaretFromMouse(float mouseX) const;
     bool ApplyScenePropertyText(Panel& panel, const std::string& text, bool reportError);
-    bool CycleScenePropertyEnum(Panel& panel, ScenePropertyField field, int direction);
     Rect ScenePropertyFieldRect(const Panel& panel, ScenePropertyField field) const;
+    // Enum dropdowns and the add-component picker.
+    void OpenPropertyDropdown(Panel& panel, ScenePropertyField field);
+    void OpenComponentPicker(Panel& panel);
+    void ClosePropertyPopup();
+    void LayoutPropertyPopup();
+    void UpdatePropertyPopupInput(const UiInput& input);
+    bool SetScenePropertyEnum(Panel& panel, ScenePropertyField field, int optionIndex);
+    bool AddComponentToActiveObject(Panel& panel, SceneComponentType type);
+    bool RemoveLightFromActiveObject(Panel& panel);
 
     void DrawSceneOutliner(DrawList& drawList, Panel& panel);
     void DrawOutlinerRow(DrawList& drawList, const Panel& panel, int rowIndex,
                          const Rect& listRect);
     void DrawScenePropertiesPanel(DrawList& drawList, Panel& panel);
+    void DrawPropertyPopup(DrawList& drawList, const Panel& panel);
     void DrawActionSubmenu(DrawList& drawList, float alpha, float slide);
+    void DrawActionChildSubmenu(DrawList& drawList, float alpha, float slide);
 
     FontAtlas& fonts_;
     const ShortcutManager* shortcuts_ = nullptr;
@@ -863,6 +994,8 @@ private:
 
     SceneClipboard outlinerClipboard_;
     PropertyEditState propertyEdit_;
+    PropertyPopupState propertyPopup_;
+    SceneTransformModalState transformModal_;
     int outlinerDragPanelId_ = -1;
     std::vector<int> outlinerDragIds_;
     int outlinerDropTargetId_ = -1;

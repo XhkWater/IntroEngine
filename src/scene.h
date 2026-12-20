@@ -17,6 +17,16 @@ struct SceneTransform {
     Vec3 scale{1.0f, 1.0f, 1.0f};
 };
 
+// Components an object can own. Every object owns exactly one Transform and
+// may optionally own one Light. The list is kept in canonical order:
+// Transform first, then Light when present.
+enum class SceneComponentType : int {
+    Transform = 0,
+    Light = 1,
+};
+
+const char* SceneComponentTypeName(SceneComponentType type);
+
 // Row-major 4x4 matrix. Translation lives in m[0..2][3], matching Blender's
 // column-vector convention: world = parentWorld * parentInverse * local.
 struct Mat4 {
@@ -114,6 +124,9 @@ struct SceneObject {
     int parentObjectId = -1;
     SceneTransform transform;
     Mat4 parentInverse = IdentityMat4();
+    // Ordered component list. Always contains exactly one Transform; Light is
+    // present only when `light` holds the component's data.
+    std::vector<SceneComponentType> components{SceneComponentType::Transform};
     // Present on light objects only; Empty objects leave this disengaged.
     std::optional<SceneLight> light;
 };
@@ -218,6 +231,14 @@ public:
     std::vector<int> ObjectSubtreeIds(int objectId) const;
 
     std::vector<int> TopLevelIds(const std::vector<int>& ids) const;
+
+    // Component management. AddComponent / RemoveComponent validate the
+    // invariants: Transform can neither be added twice nor removed, and Light
+    // can be owned at most once. `error` receives a user-facing reason.
+    bool HasComponent(int objectId, SceneComponentType type) const;
+    int ComponentCount(int objectId) const;
+    bool AddComponent(int objectId, SceneComponentType type, std::string& error);
+    bool RemoveComponent(int objectId, SceneComponentType type, std::string& error);
 
     void CopySelectionToClipboard(const std::vector<int>& ids, SceneClipboard& out) const;
     // Pastes the snapshot into a collection, or parents pasted objects to
