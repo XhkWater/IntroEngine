@@ -595,6 +595,46 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     auto setupPreviewShadowScene = [&](EditorWorkspace& workspace) {
         (void)workspace.OpenSceneEditor(previewShadowPath);
     };
+    // Wide-penumbra showcase: a point light hovers just above a floating cube
+    // and casts a large soft shadow onto the slab below. The broad penumbra
+    // makes discrete sampling rings obvious if soft-shadow filtering regresses.
+    const std::filesystem::path previewPenumbraPath =
+        workspaceProject / L"shadow-penumbra.iscene";
+    {
+        SceneDocument penumbra;
+        const int slab = penumbra.AddCubeObject(penumbra.RootCollection());
+        if (SceneObject* object = penumbra.FindObject(slab)) {
+            object->transform.position = {0.0f, 0.0f, -1.402307f};
+            object->transform.scale = {8.7192f, 8.9544f, 1.68f};
+            object->meshRenderer->materialColor = {0.84f, 0.86f, 0.90f};
+            object->meshRenderer->metallic = 1.0f;
+            object->meshRenderer->smoothness = 0.5f;
+        }
+        const int caster = penumbra.AddCubeObject(penumbra.RootCollection());
+        if (SceneObject* object = penumbra.FindObject(caster)) {
+            object->transform.scale = {1.77f, 1.0f, 1.0f};
+            object->meshRenderer->materialColor = {0.84f, 0.86f, 0.90f};
+            object->meshRenderer->metallic = 1.0f;
+            object->meshRenderer->smoothness = 0.5f;
+        }
+        const int key = penumbra.AddLightObject(penumbra.RootCollection(), SceneLightType::Point);
+        if (SceneObject* object = penumbra.FindObject(key)) {
+            object->transform.position = {0.115598f, -0.227638f, 1.034399f};
+            object->light->color = {1.0f, 0.956863f, 0.839216f};
+            object->light->intensity = 1.0f;
+            object->light->range = 10.0f;
+            object->light->indirectMultiplier = 1.0f;
+            object->light->shadowType = SceneShadowType::SoftShadows;
+            object->light->shadowStrength = 1.0f;
+            object->light->shadowBias = 0.05f;
+            object->light->shadowNormalBias = 0.4f;
+            object->light->shadowNearPlane = 0.2f;
+        }
+        (void)penumbra.SaveToFile(previewPenumbraPath);
+    }
+    auto setupPreviewPenumbraScene = [&](EditorWorkspace& workspace) {
+        (void)workspace.OpenSceneEditor(previewPenumbraPath);
+    };
     auto expandPreviewOutliner = [&](EditorPage& page, double baseTime,
                                      const std::vector<std::string>& names) {
         EditorWorkspace& workspace = page.Workspace();
@@ -1288,6 +1328,21 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         collapsePreviewTransformCard(page, 3.4);
     };
     editorScenes.push_back(shadowPreview);
+
+    EditorSceneSpec penumbraPreview;
+    penumbraPreview.filename = "scene-editor-soft-penumbra-dark.png";
+    penumbraPreview.dark = true;
+    penumbraPreview.mouseX = 900.0f;
+    penumbraPreview.mouseY = 300.0f;
+    penumbraPreview.panels = {PanelType::SceneEditor};
+    penumbraPreview.setup = [&](EditorWorkspace& workspace) {
+        setupPreviewPenumbraScene(workspace);
+    };
+    penumbraPreview.beforeRender = [&](EditorPage& page) {
+        selectPreviewOutlinerRow(page, "点光源", 3.2);
+        collapsePreviewTransformCard(page, 3.4);
+    };
+    editorScenes.push_back(penumbraPreview);
 
     EditorSceneSpec shapeMeshPropertiesPreview = shapeObjectPreview;
     shapeMeshPropertiesPreview.filename = "scene-editor-mesh-renderer-dark.png";
@@ -10109,6 +10164,71 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             });
         check(shadowNearClip.valid && !changed(shadowNearClip.top, shadowOff.top),
               "geometry closer to a local light than its Shadow Near Plane is clipped and casts no shadow");
+
+        // ---- Soft-shadow penumbra smoothness ------------------------------
+        // A point light just above a floating cube throws a wide penumbra onto
+        // the slab below. With a shared low-count ray pattern that penumbra
+        // collapses into a handful of concentric brightness bands; per-pixel
+        // rotated sampling plus filtering/quantisation restores a smooth ramp.
+        {
+            SceneDocument penumbraDoc;
+            const int slab = penumbraDoc.AddCubeObject(penumbraDoc.RootCollection());
+            if (SceneObject* object = penumbraDoc.FindObject(slab)) {
+                object->transform.position = {0.0f, 0.0f, -1.402307f};
+                object->transform.scale = {8.7192f, 8.9544f, 1.68f};
+                object->meshRenderer->materialColor = {0.84f, 0.86f, 0.90f};
+                object->meshRenderer->metallic = 1.0f;
+                object->meshRenderer->smoothness = 0.5f;
+            }
+            const int caster = penumbraDoc.AddCubeObject(penumbraDoc.RootCollection());
+            if (SceneObject* object = penumbraDoc.FindObject(caster)) {
+                object->transform.scale = {1.77f, 1.0f, 1.0f};
+                object->meshRenderer->materialColor = {0.84f, 0.86f, 0.90f};
+                object->meshRenderer->metallic = 1.0f;
+                object->meshRenderer->smoothness = 0.5f;
+            }
+            const int key =
+                penumbraDoc.AddLightObject(penumbraDoc.RootCollection(), SceneLightType::Point);
+            if (SceneObject* object = penumbraDoc.FindObject(key)) {
+                object->transform.position = {0.115598f, -0.227638f, 1.034399f};
+                object->light->color = {1.0f, 0.956863f, 0.839216f};
+                object->light->intensity = 1.0f;
+                object->light->range = 10.0f;
+                object->light->indirectMultiplier = 1.0f;
+                object->light->shadowType = SceneShadowType::SoftShadows;
+                object->light->shadowStrength = 1.0f;
+                object->light->shadowBias = 0.05f;
+                object->light->shadowNormalBias = 0.4f;
+                object->light->shadowNearPlane = 0.2f;
+            }
+            const std::filesystem::path penumbraPath = workRoot / "shadow-penumbra.iscene";
+            bool penumbraValid = penumbraDoc.SaveToFile(penumbraPath);
+            DrawList penumbraDraw;
+            if (penumbraValid) {
+                EditorWorkspace pw(fonts, workRoot);
+                pw.SetViewport(1280.0f, 800.0f, 1.0f);
+                pw.SetTheme(MakeTheme(true));
+                const int pp = pw.OpenSceneEditor(penumbraPath);
+                penumbraValid = pp >= 0;
+                if (penumbraValid) {
+                    pw.Draw(penumbraDraw);
+                }
+            }
+            std::set<int> penumbraLevels;
+            int penumbraSamples = 0;
+            if (penumbraValid) {
+                for (int x = 240; x < 740; ++x) {
+                    Color sample{};
+                    if (faceColorAt(penumbraDraw, {static_cast<float>(x) + 0.5f, 520.5f},
+                                    sample)) {
+                        ++penumbraSamples;
+                        penumbraLevels.insert(static_cast<int>(std::lround(luma(sample))));
+                    }
+                }
+            }
+            check(penumbraValid && penumbraSamples == 500 && penumbraLevels.size() >= 24,
+                  "a wide soft-shadow penumbra is a smooth brightness ramp, not a handful of banded rings");
+        }
     }
 
     platform::SetClipboardUtf8(originalClipboard);

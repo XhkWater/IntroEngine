@@ -556,8 +556,15 @@ Color MeshShadeFallback(const Vec3& normal, const Vec3& viewDirection, const Vec
 // Normal Bias / Near Plane are all honoured.
 // ---------------------------------------------------------------------------
 
-constexpr int kSoftShadowRayCount = 12;
+constexpr int kSoftShadowRayCount = 24;
 constexpr float kSoftShadowAngularRadius = 0.06f;
+// A stochastic soft-shadow estimate is still only a fraction of blocked rays.
+// The ray pass is therefore followed by a small spatial filter and a fine
+// visibility quantisation: the filter removes the per-pixel sampling noise
+// while the quantisation keeps the shaded result run-length friendly for the
+// flat-colour draw list instead of turning every penumbra pixel into a quad.
+constexpr int kShadowFilterRadius = 2;
+constexpr float kShadowVisibilityLevels = 64.0f;
 
 struct MeshShadowDiscSample {
     float x = 0.0f;
@@ -579,6 +586,23 @@ const std::array<MeshShadowDiscSample, kSoftShadowRayCount>& MeshSoftShadowSampl
         return result;
     }();
     return samples;
+}
+
+// Each shaded pixel gets its own rotation of the fixed emitter pattern. A
+// shared pattern turns the discrete blocked-ray counts into concentric
+// iso-contours (visible rings in wide penumbras); rotating it per pixel
+// converts that structured banding into low-amplitude noise that the spatial
+// filter below can average away.
+float MeshShadowSampleRotation(int x, int y, size_t lightIndex) {
+    uint32_t hash = static_cast<uint32_t>(x) * 0x9E3779B1u ^
+                    static_cast<uint32_t>(y) * 0x85EBCA77u ^
+                    (static_cast<uint32_t>(lightIndex) + 1u) * 0xC2B2AE3Du;
+    hash ^= hash >> 15;
+    hash *= 0x2C1B3C6Du;
+    hash ^= hash >> 12;
+    hash *= 0x297A2D39u;
+    hash ^= hash >> 15;
+    return static_cast<float>(hash >> 8) * (6.28318530718f / 16777216.0f);
 }
 
 struct MeshShadowTriangle {
@@ -709,7 +733,7 @@ bool MeshRayOccluded(const std::vector<MeshShadowObject>& casters, const Vec3& o
 float MeshLightVisibility(const MeshShadeLight& item,
                           const std::vector<MeshShadowObject>& casters,
                           const Vec3& worldPosition, const Vec3& surfaceNormal,
-                          int skipCaster) {
+                          int skipCaster, float sampleRotation) {
     const SceneLight& light = item.light;
     if (casters.empty() || light.type == SceneLightType::Area ||
         light.shadowType == SceneShadowType::NoShadows || !(light.intensity > 0.0f) ||
@@ -754,11 +778,13 @@ float MeshLightVisibility(const MeshShadeLight& item,
     const Vec3 tangentU = MeshNormalize(MeshCross(helper, centerRay));
     const Vec3 tangentV = MeshNormalize(MeshCross(centerRay, tangentU));
     const auto& samples = MeshSoftShadowSamples();
+    const float cosRotation = std::cos(sampleRotation);
+    const float sinRotation = std::sin(sampleRotation);
     int blocked = 0;
     for (int i = 0; i < kSoftShadowRayCount; ++i) {
         const MeshShadowDiscSample& sample = samples[static_cast<size_t>(i)];
-        const float ox = sample.x;
-        const float oy = sample.y;
+        const float ox = sample.x * cosRotation - sample.y * sinRotation;
+        const float oy = sample.x * sinRotation + sample.y * cosRotation;
         Vec3 ray = centerRay;
         float rayDistance = centerDistance;
         if (directional) {
@@ -2843,12 +2869,53 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     // blocked light is removed; ambient, rim and the indirect fill stay.
     if (rasterValid && anySurfaceNeedsShadows && !shadowCasters.empty() &&
         !shadeLights.empty()) {
+        const size_t lightCount = shadeLights.size();
+        std::vector<float> shadowVisibility(solidCells * lightCount, 1.0f);
         // Shadow rays are independent per pixel. Split scanlines dynamically
         // across worker threads so large receivers with soft shadows do not
         // stall the frame on one CPU core. Each row writes only its own pixels.
         std::atomic<int> nextRow{0};
-        const auto shadowWorker = [&]() {
-            std::vector<float> visibility(shadeLights.size(), 1.0f);
+        const auto shadowRayWorker = [&]() {
+            for (;;) {
+                const int iy = nextRow.fetch_add(1, std::memory_order_relaxed);
+                if (iy >= solidHeight) {
+                    return;
+                }
+                for (int ix = 0; ix < solidWidth; ++ix) {
+                    const size_t index =
+                        static_cast<size_t>(iy) * static_cast<size_t>(solidWidth) +
+                        static_cast<size_t>(ix);
+                    const uint32_t surfaceId = solidSurfaces[index];
+                    if (surfaceId == kNoShadedSurface || surfaceId >= shadedSurfaces.size()) {
+                        continue;
+                    }
+                    const ShadedSurface& surface = shadedSurfaces[surfaceId];
+                    if (!surface.needsShadows) {
+                        continue;
+                    }
+                    for (size_t lightIndex = 0; lightIndex < lightCount; ++lightIndex) {
+                        const MeshFaceShadeLight& entry = surface.shade.lights[lightIndex];
+                        if (!entry.shadowCapable) {
+                            continue;
+                        }
+                        const SceneLight& light = shadeLights[lightIndex].light;
+                        const float geometric = MeshLightVisibility(
+                            shadeLights[lightIndex], shadowCasters, solidWorldPositions[index],
+                            surface.shade.normal, surface.skipCasterIndex,
+                            MeshShadowSampleRotation(ix, iy, lightIndex));
+                        const float strength = std::clamp(light.shadowStrength, 0.0f, 1.0f);
+                        const float factor = 1.0f - (1.0f - geometric) * strength;
+                        shadowVisibility[index * lightCount + lightIndex] = factor;
+                    }
+                }
+            }
+        };
+        // A 5x5 binomial kernel over the same face averages the per-pixel
+        // stochastic estimates into a smooth penumbra. Pixels of other faces
+        // are ignored so shadows never bleed across a geometric edge.
+        static constexpr int kFilterWeights[5] = {1, 4, 6, 4, 1};
+        const auto shadowShadeWorker = [&]() {
+            std::vector<float> visibility(lightCount, 1.0f);
             for (;;) {
                 const int iy = nextRow.fetch_add(1, std::memory_order_relaxed);
                 if (iy >= solidHeight) {
@@ -2868,19 +2935,60 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                     }
                     std::fill(visibility.begin(), visibility.end(), 1.0f);
                     bool darkened = false;
-                    for (size_t lightIndex = 0; lightIndex < shadeLights.size(); ++lightIndex) {
+                    for (size_t lightIndex = 0; lightIndex < lightCount; ++lightIndex) {
                         const MeshFaceShadeLight& entry = surface.shade.lights[lightIndex];
                         if (!entry.shadowCapable) {
                             continue;
                         }
-                        const SceneLight& light = shadeLights[lightIndex].light;
-                        const float geometric = MeshLightVisibility(
-                            shadeLights[lightIndex], shadowCasters, solidWorldPositions[index],
-                            surface.shade.normal, surface.skipCasterIndex);
-                        const float strength = std::clamp(light.shadowStrength, 0.0f, 1.0f);
-                        const float factor = 1.0f - (1.0f - geometric) * strength;
-                        visibility[lightIndex] = factor;
-                        if (factor < 0.9999f) {
+                        if (shadeLights[lightIndex].light.shadowType !=
+                            SceneShadowType::SoftShadows) {
+                            // Hard shadows are already exact (one ray, 0 or 1);
+                            // keep their crisp edge and full strength precision.
+                            const float factor =
+                                shadowVisibility[index * lightCount + lightIndex];
+                            visibility[lightIndex] = factor;
+                            if (factor < 0.9999f) {
+                                darkened = true;
+                            }
+                            continue;
+                        }
+                        float weightedSum = 0.0f;
+                        float weightTotal = 0.0f;
+                        for (int dy = -kShadowFilterRadius; dy <= kShadowFilterRadius; ++dy) {
+                            const int ny = iy + dy;
+                            if (ny < 0 || ny >= solidHeight) {
+                                continue;
+                            }
+                            const int wy = kFilterWeights[dy + kShadowFilterRadius];
+                            for (int dx = -kShadowFilterRadius; dx <= kShadowFilterRadius; ++dx) {
+                                const int nx = ix + dx;
+                                if (nx < 0 || nx >= solidWidth) {
+                                    continue;
+                                }
+                                const size_t neighborIndex =
+                                    static_cast<size_t>(ny) * static_cast<size_t>(solidWidth) +
+                                    static_cast<size_t>(nx);
+                                if (solidSurfaces[neighborIndex] != surfaceId) {
+                                    continue;
+                                }
+                                const float weight =
+                                    static_cast<float>(wy * kFilterWeights[dx + kShadowFilterRadius]);
+                                weightedSum += weight *
+                                               shadowVisibility[neighborIndex * lightCount +
+                                                                lightIndex];
+                                weightTotal += weight;
+                            }
+                        }
+                        const float filtered =
+                            weightTotal > 0.0f
+                                ? weightedSum / weightTotal
+                                : shadowVisibility[index * lightCount + lightIndex];
+                        const float quantized =
+                            std::clamp(std::round(filtered * kShadowVisibilityLevels) /
+                                           kShadowVisibilityLevels,
+                                       0.0f, 1.0f);
+                        visibility[lightIndex] = quantized;
+                        if (quantized < 0.9999f) {
                             darkened = true;
                         }
                     }
@@ -2896,9 +3004,13 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             }
         };
         if (solidCells < 180000u) {
-            shadowWorker();
+            shadowRayWorker();
+            nextRow.store(0, std::memory_order_relaxed);
+            shadowShadeWorker();
         } else {
-            GlobalShadowWorkerPool().Run(shadowWorker);
+            GlobalShadowWorkerPool().Run(shadowRayWorker);
+            nextRow.store(0, std::memory_order_relaxed);
+            GlobalShadowWorkerPool().Run(shadowShadeWorker);
         }
     }
     // Emit the z-buffered surface as horizontal runs of identical colour.
