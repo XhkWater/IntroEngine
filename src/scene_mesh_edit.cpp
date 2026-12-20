@@ -8,12 +8,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -34,6 +39,95 @@ const Color kMeshVertexRim{0xEC, 0xEF, 0xF4, 225};
 const Color kMeshBarGlass{0x1B, 0x1C, 0x21, 244};
 const Color kMeshBarGlassBorder{0x49, 0x4C, 0x56, 228};
 const Color kMeshSegmentHover{0x30, 0x33, 0x3B, 240};
+
+// Persistent workers for the pixel-parallel shadow pass. Reusing the threads
+// avoids paying OS thread-creation cost on every viewport frame.
+class ShadowWorkerPool {
+public:
+    ShadowWorkerPool() {
+        const unsigned hardware = std::thread::hardware_concurrency();
+        const int totalThreads =
+            hardware > 1u ? std::min(18, static_cast<int>(hardware)) : 1;
+        for (int i = 1; i < totalThreads; ++i) {
+            workers_.emplace_back([this]() { WorkerLoop(); });
+        }
+    }
+
+    ~ShadowWorkerPool() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping_ = true;
+            ++generation_;
+        }
+        wake_.notify_all();
+        for (std::thread& worker : workers_) {
+            worker.join();
+        }
+    }
+
+    ShadowWorkerPool(const ShadowWorkerPool&) = delete;
+    ShadowWorkerPool& operator=(const ShadowWorkerPool&) = delete;
+
+    void Run(const std::function<void()>& task) {
+        if (workers_.empty()) {
+            task();
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            task_ = &task;
+            pendingWorkers_ = workers_.size();
+            ++generation_;
+        }
+        wake_.notify_all();
+        task();
+        std::unique_lock<std::mutex> lock(mutex_);
+        finished_.wait(lock, [this]() { return pendingWorkers_ == 0; });
+        task_ = nullptr;
+    }
+
+private:
+    void WorkerLoop() {
+        uint64_t seenGeneration = 0;
+        for (;;) {
+            const std::function<void()>* task = nullptr;
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                wake_.wait(lock, [&]() {
+                    return stopping_ || generation_ != seenGeneration;
+                });
+                if (stopping_) {
+                    return;
+                }
+                seenGeneration = generation_;
+                task = task_;
+            }
+            if (task != nullptr) {
+                (*task)();
+            }
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (--pendingWorkers_ == 0) {
+                    finished_.notify_one();
+                }
+            }
+        }
+    }
+
+    std::vector<std::thread> workers_;
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    std::condition_variable finished_;
+    const std::function<void()>* task_ = nullptr;
+    size_t pendingWorkers_ = 0;
+    uint64_t generation_ = 0;
+    bool stopping_ = false;
+};
+
+ShadowWorkerPool& GlobalShadowWorkerPool() {
+    static ShadowWorkerPool pool;
+    return pool;
+}
 
 struct MeshEditCamera {
     Vec3 eye{};
@@ -186,6 +280,73 @@ std::vector<MeshShadeLight> CollectMeshShadeLights(const SceneDocument& doc) {
         lights.push_back(item);
     }
     return lights;
+}
+
+bool MeshIsClosedManifold(const SceneMesh& mesh) {
+    std::map<std::pair<uint32_t, uint32_t>, int> edgeUse;
+    for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+        if (polygon.size() < 3) {
+            return false;
+        }
+        for (size_t corner = 0; corner < polygon.size(); ++corner) {
+            const uint32_t a = polygon[corner];
+            const uint32_t b = polygon[(corner + 1) % polygon.size()];
+            if (a == b || a >= mesh.vertices.size() || b >= mesh.vertices.size()) {
+                return false;
+            }
+            ++edgeUse[{std::min(a, b), std::max(a, b)}];
+        }
+    }
+    if (edgeUse.empty()) {
+        return false;
+    }
+    for (const auto& entry : edgeUse) {
+        if (entry.second != 2) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A closed convex solid never shows its back-facing polygons from outside.
+// Detecting that case lets the software rasterizer skip hidden back faces,
+// which matters for large cube receivers. Open, concave or non-manifold
+// meshes keep the full two-sided rasterisation path.
+bool MeshIsConvexClosed(const SceneMesh& mesh) {
+    if (mesh.vertices.size() < 4 || mesh.vertices.size() > 256 || mesh.polygons.size() < 4 ||
+        !MeshIsClosedManifold(mesh)) {
+        return false;
+    }
+    for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+        Vec3 rawNormal{};
+        for (size_t corner = 0; corner < polygon.size(); ++corner) {
+            const Vec3& a = mesh.vertices[polygon[corner]];
+            const Vec3& b = mesh.vertices[polygon[(corner + 1) % polygon.size()]];
+            rawNormal.x += (a.y - b.y) * (a.z + b.z);
+            rawNormal.y += (a.z - b.z) * (a.x + b.x);
+            rawNormal.z += (a.x - b.x) * (a.y + b.y);
+        }
+        const Vec3 normal = MeshNormalize(rawNormal);
+        if (MeshDot(normal, normal) < 0.5f) {
+            return false;
+        }
+        const Vec3& origin = mesh.vertices[polygon.front()];
+        bool negative = false;
+        for (const Vec3& vertex : mesh.vertices) {
+            const float side = MeshDot(normal, MeshSub(vertex, origin));
+            if (side > 1.0e-4f) {
+                // Allow only outward-wound faces; an inside-out mesh keeps
+                // the safe two-sided path instead of being culled incorrectly.
+                return false;
+            } else if (side < -1.0e-4f) {
+                negative = true;
+            }
+        }
+        if (!negative) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // Unity-style finite range falloff: inverse-square-like near the light with a
@@ -398,11 +559,88 @@ Color MeshShadeFallback(const Vec3& normal, const Vec3& viewDirection, const Vec
 constexpr int kSoftShadowRayCount = 12;
 constexpr float kSoftShadowAngularRadius = 0.06f;
 
+struct MeshShadowDiscSample {
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+// The soft-shadow emitter pattern is fixed, so its square-root / sine / cosine
+// work is done once instead of for every shaded pixel and every frame.
+const std::array<MeshShadowDiscSample, kSoftShadowRayCount>& MeshSoftShadowSamples() {
+    static const std::array<MeshShadowDiscSample, kSoftShadowRayCount> samples = [] {
+        std::array<MeshShadowDiscSample, kSoftShadowRayCount> result{};
+        for (int i = 0; i < kSoftShadowRayCount; ++i) {
+            const float radius = std::sqrt((static_cast<float>(i) + 0.5f) /
+                                           static_cast<float>(kSoftShadowRayCount));
+            const float angle = static_cast<float>(i) * 2.39996323f;
+            result[static_cast<size_t>(i)] = {std::cos(angle) * radius,
+                                              std::sin(angle) * radius};
+        }
+        return result;
+    }();
+    return samples;
+}
+
 struct MeshShadowTriangle {
     Vec3 a{};
     Vec3 b{};
     Vec3 c{};
 };
+
+// One shadow-casting mesh object with its world-space AABB. Rays reject whole
+// objects with a cheap slab test before touching any triangle; this keeps the
+// per-pixel shadow pass fast now that large receivers can cover most of the
+// viewport.
+struct MeshShadowObject {
+    Vec3 boundsMin{std::numeric_limits<float>::infinity(),
+                   std::numeric_limits<float>::infinity(),
+                   std::numeric_limits<float>::infinity()};
+    Vec3 boundsMax{-std::numeric_limits<float>::infinity(),
+                   -std::numeric_limits<float>::infinity(),
+                   -std::numeric_limits<float>::infinity()};
+    std::vector<MeshShadowTriangle> triangles;
+};
+
+void MeshShadowObjectAddPoint(MeshShadowObject& object, const Vec3& point) {
+    object.boundsMin.x = std::min(object.boundsMin.x, point.x);
+    object.boundsMin.y = std::min(object.boundsMin.y, point.y);
+    object.boundsMin.z = std::min(object.boundsMin.z, point.z);
+    object.boundsMax.x = std::max(object.boundsMax.x, point.x);
+    object.boundsMax.y = std::max(object.boundsMax.y, point.y);
+    object.boundsMax.z = std::max(object.boundsMax.z, point.z);
+}
+
+bool MeshRayIntersectsBounds(const Vec3& origin, const Vec3& direction, const Vec3& boundsMin,
+                             const Vec3& boundsMax, float maxDistance, float tMin) {
+    float nearDistance = 0.0f;
+    float farDistance = maxDistance;
+    const float originValues[3] = {origin.x, origin.y, origin.z};
+    const float directionValues[3] = {direction.x, direction.y, direction.z};
+    const float minValues[3] = {boundsMin.x, boundsMin.y, boundsMin.z};
+    const float maxValues[3] = {boundsMax.x, boundsMax.y, boundsMax.z};
+    for (int axis = 0; axis < 3; ++axis) {
+        const float dir = directionValues[axis];
+        const float start = originValues[axis];
+        if (std::fabs(dir) < 1.0e-9f) {
+            if (start < minValues[axis] || start > maxValues[axis]) {
+                return false;
+            }
+            continue;
+        }
+        const float inverse = 1.0f / dir;
+        float first = (minValues[axis] - start) * inverse;
+        float second = (maxValues[axis] - start) * inverse;
+        if (first > second) {
+            std::swap(first, second);
+        }
+        nearDistance = std::max(nearDistance, first);
+        farDistance = std::min(farDistance, second);
+        if (nearDistance > farDistance) {
+            return false;
+        }
+    }
+    return farDistance >= tMin && nearDistance < maxDistance;
+}
 
 bool MeshRayIntersectsTriangle(const Vec3& origin, const Vec3& direction,
                                const MeshShadowTriangle& triangle, float maxDistance,
@@ -435,30 +673,43 @@ bool MeshRayIntersectsTriangle(const Vec3& origin, const Vec3& direction,
     return true;
 }
 
-bool MeshRayOccluded(const std::vector<MeshShadowTriangle>& casters, const Vec3& origin,
+bool MeshRayOccluded(const std::vector<MeshShadowObject>& casters, const Vec3& origin,
                      const Vec3& direction, float maxDistance, float tMin,
-                     float nearPlane, bool clipNearPlane) {
-    for (const MeshShadowTriangle& triangle : casters) {
-        float hitDistance = 0.0f;
-        if (!MeshRayIntersectsTriangle(origin, direction, triangle, maxDistance, hitDistance)) {
+                     float nearPlane, bool clipNearPlane, int skipCaster) {
+    const float paddedTMin = std::max(0.0f, tMin);
+    for (size_t casterIndex = 0; casterIndex < casters.size(); ++casterIndex) {
+        if (static_cast<int>(casterIndex) == skipCaster) {
             continue;
         }
-        if (hitDistance <= tMin) {
+        const MeshShadowObject& object = casters[casterIndex];
+        if (!MeshRayIntersectsBounds(origin, direction, object.boundsMin, object.boundsMax,
+                                     maxDistance, paddedTMin)) {
             continue;
         }
-        if (clipNearPlane && maxDistance - hitDistance < nearPlane) {
-            // Geometry closer to a local light than its Near Plane is clipped
-            // from the light's point of view and cannot cast a shadow.
-            continue;
+        for (const MeshShadowTriangle& triangle : object.triangles) {
+            float hitDistance = 0.0f;
+            if (!MeshRayIntersectsTriangle(origin, direction, triangle, maxDistance,
+                                           hitDistance)) {
+                continue;
+            }
+            if (hitDistance <= tMin) {
+                continue;
+            }
+            if (clipNearPlane && maxDistance - hitDistance < nearPlane) {
+                // Geometry closer to a local light than its Near Plane is
+                // clipped from the light's point of view and cannot cast.
+                continue;
+            }
+            return true;
         }
-        return true;
     }
     return false;
 }
 
 float MeshLightVisibility(const MeshShadeLight& item,
-                          const std::vector<MeshShadowTriangle>& casters,
-                          const Vec3& worldPosition, const Vec3& surfaceNormal) {
+                          const std::vector<MeshShadowObject>& casters,
+                          const Vec3& worldPosition, const Vec3& surfaceNormal,
+                          int skipCaster) {
     const SceneLight& light = item.light;
     if (casters.empty() || light.type == SceneLightType::Area ||
         light.shadowType == SceneShadowType::NoShadows || !(light.intensity > 0.0f) ||
@@ -491,7 +742,7 @@ float MeshLightVisibility(const MeshShadeLight& item,
     const float nearPlane = directional ? 0.0f : std::max(0.0f, light.shadowNearPlane);
     if (light.shadowType == SceneShadowType::HardShadows) {
         return MeshRayOccluded(casters, origin, centerRay, centerDistance, tMin, nearPlane,
-                               !directional)
+                               !directional, skipCaster)
                    ? 0.0f
                    : 1.0f;
     }
@@ -502,13 +753,12 @@ float MeshLightVisibility(const MeshShadeLight& item,
                                                        : Vec3{0.0f, 1.0f, 0.0f};
     const Vec3 tangentU = MeshNormalize(MeshCross(helper, centerRay));
     const Vec3 tangentV = MeshNormalize(MeshCross(centerRay, tangentU));
+    const auto& samples = MeshSoftShadowSamples();
     int blocked = 0;
     for (int i = 0; i < kSoftShadowRayCount; ++i) {
-        const float radiusTerm =
-            std::sqrt((static_cast<float>(i) + 0.5f) / static_cast<float>(kSoftShadowRayCount));
-        const float angle = static_cast<float>(i) * 2.39996323f;
-        const float ox = std::cos(angle) * radiusTerm;
-        const float oy = std::sin(angle) * radiusTerm;
+        const MeshShadowDiscSample& sample = samples[static_cast<size_t>(i)];
+        const float ox = sample.x;
+        const float oy = sample.y;
         Vec3 ray = centerRay;
         float rayDistance = centerDistance;
         if (directional) {
@@ -529,7 +779,8 @@ float MeshLightVisibility(const MeshShadeLight& item,
             rayDistance = std::sqrt(sampleDistanceSq);
             ray = MeshScale(sampleOffset, 1.0f / rayDistance);
         }
-        if (MeshRayOccluded(casters, origin, ray, rayDistance, tMin, nearPlane, !directional)) {
+        if (MeshRayOccluded(casters, origin, ray, rayDistance, tMin, nearPlane, !directional,
+                            skipCaster)) {
             ++blocked;
         }
     }
@@ -842,47 +1093,62 @@ void MeshEditRasterizeSolid(std::vector<float>& depths, std::vector<Color>& colo
         return;
     }
     const float inverseArea = 1.0f / area;
+    // Barycentric weights are linear along a scanline, so step them instead
+    // of evaluating three edge functions at every pixel.
+    const float stepX0 = -(lc.y - lb.y) * inverseArea;
+    const float stepX1 = -(la.y - lc.y) * inverseArea;
+    const float stepX2 = -(lb.y - la.y) * inverseArea;
+    const float inverseZa = 1.0f / za;
+    const float inverseZb = 1.0f / zb;
+    const float inverseZc = 1.0f / zc;
+    const float firstPx = static_cast<float>(minX) + 0.5f;
     for (int iy = minY; iy <= maxY; ++iy) {
         const float py = static_cast<float>(iy) + 0.5f;
-        for (int ix = minX; ix <= maxX; ++ix) {
-            const float px = static_cast<float>(ix) + 0.5f;
-            const Vec2 p{px, py};
-            float w0 = MeshEditScreenEdge(lb, lc, p) * inverseArea;
-            float w1 = MeshEditScreenEdge(lc, la, p) * inverseArea;
-            float w2 = MeshEditScreenEdge(la, lb, p) * inverseArea;
+        const Vec2 rowStart{firstPx, py};
+        float w0 = MeshEditScreenEdge(lb, lc, rowStart) * inverseArea;
+        float w1 = MeshEditScreenEdge(lc, la, rowStart) * inverseArea;
+        float w2 = MeshEditScreenEdge(la, lb, rowStart) * inverseArea;
+        size_t index = static_cast<size_t>(iy) * static_cast<size_t>(width) +
+                       static_cast<size_t>(minX);
+        for (int ix = minX; ix <= maxX; ++ix, ++index, w0 += stepX0, w1 += stepX1,
+                 w2 += stepX2) {
             // Shared edges belong to both triangles; the depth test resolves
             // the overlap so neighbouring faces never leave a background seam.
             if (w0 < -1.0e-4f || w1 < -1.0e-4f || w2 < -1.0e-4f) {
                 continue;
             }
-            w0 = std::max(w0, 0.0f);
-            w1 = std::max(w1, 0.0f);
-            w2 = std::max(w2, 0.0f);
+            const float c0 = std::max(w0, 0.0f);
+            const float c1 = std::max(w1, 0.0f);
+            const float c2 = std::max(w2, 0.0f);
             float z = 0.0f;
+            float a0 = 0.0f;
+            float a1 = 0.0f;
+            float a2 = 0.0f;
             if (perspective) {
-                const float inverseZ = w0 / za + w1 / zb + w2 / zc;
+                a0 = c0 * inverseZa;
+                a1 = c1 * inverseZb;
+                a2 = c2 * inverseZc;
+                const float inverseZ = a0 + a1 + a2;
                 if (inverseZ <= 0.0f) {
                     continue;
                 }
                 z = 1.0f / inverseZ;
             } else {
-                z = w0 * za + w1 * zb + w2 * zc;
+                z = c0 * za + c1 * zb + c2 * zc;
             }
-            const size_t index = static_cast<size_t>(iy) * static_cast<size_t>(width) +
-                                 static_cast<size_t>(ix);
             if (z < depths[index]) {
                 depths[index] = z;
                 colors[index] = color;
                 surfaceIds[index] = surfaceId;
                 if (perspective) {
                     // Perspective-correct world position for shadow rays.
-                    const Vec3 weighted = MeshAdd(
-                        MeshAdd(MeshScale(wa, w0 / za), MeshScale(wb, w1 / zb)),
-                        MeshScale(wc, w2 / zc));
-                    worldPositions[index] = MeshScale(weighted, z);
+                    worldPositions[index] = {
+                        (wa.x * a0 + wb.x * a1 + wc.x * a2) * z,
+                        (wa.y * a0 + wb.y * a1 + wc.y * a2) * z,
+                        (wa.z * a0 + wb.z * a1 + wc.z * a2) * z};
                 } else {
                     worldPositions[index] =
-                        MeshAdd(MeshAdd(MeshScale(wa, w0), MeshScale(wb, w1)), MeshScale(wc, w2));
+                        MeshAdd(MeshAdd(MeshScale(wa, c0), MeshScale(wb, c1)), MeshScale(wc, c2));
                 }
             }
         }
@@ -2321,13 +2587,16 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     struct ShadedSurface {
         MeshFaceShade shade;
         bool needsShadows = false;
+        int skipCasterIndex = -1;
         Color tintColor{};
         float tintAmount = 0.0f;
     };
     std::vector<ShadedSurface> shadedSurfaces;
+    bool anySurfaceNeedsShadows = false;
     // Occluders for projected shadows: only enabled renderers that opted into
     // casting shadows contribute their world-space triangles.
-    std::vector<MeshShadowTriangle> shadowCasters;
+    std::vector<MeshShadowObject> shadowCasters;
+    std::unordered_map<int, int> shadowCasterIndexByObject;
     if (!shadeLights.empty()) {
         for (const SceneObject& object : doc.Objects()) {
             if (!object.mesh.has_value() || object.mesh->polygons.empty() ||
@@ -2337,6 +2606,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             }
             const SceneMesh& mesh = *object.mesh;
             const Mat4 world = doc.WorldMatrix(object.id);
+            MeshShadowObject caster;
             for (const std::vector<uint32_t>& polygon : mesh.polygons) {
                 if (polygon.size() < 3) {
                     continue;
@@ -2358,8 +2628,21 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                     if (MeshDot(normal, normal) < 1.0e-16f) {
                         continue;
                     }
-                    shadowCasters.push_back({wa, wb, wc});
+                    caster.triangles.push_back({wa, wb, wc});
+                    MeshShadowObjectAddPoint(caster, wa);
+                    MeshShadowObjectAddPoint(caster, wb);
+                    MeshShadowObjectAddPoint(caster, wc);
                 }
+            }
+            if (!caster.triangles.empty()) {
+                constexpr float kBoundsPadding = 1.0e-4f;
+                caster.boundsMin = MeshSub(caster.boundsMin,
+                                           {kBoundsPadding, kBoundsPadding, kBoundsPadding});
+                caster.boundsMax = MeshAdd(caster.boundsMax,
+                                           {kBoundsPadding, kBoundsPadding, kBoundsPadding});
+                shadowCasterIndexByObject[object.id] =
+                    static_cast<int>(shadowCasters.size());
+                shadowCasters.push_back(std::move(caster));
             }
         }
     }
@@ -2378,6 +2661,30 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         const SceneMesh& mesh = *object.mesh;
         const Mat4 world = doc.WorldMatrix(object.id);
         const float determinantSign = MeshDet3(world) < 0.0f ? -1.0f : 1.0f;
+        const bool convexClosed = MeshIsConvexClosed(mesh);
+        bool cullBackFaces = false;
+        if (convexClosed) {
+            Vec3 boundsMin{std::numeric_limits<float>::infinity(),
+                           std::numeric_limits<float>::infinity(),
+                           std::numeric_limits<float>::infinity()};
+            Vec3 boundsMax{-std::numeric_limits<float>::infinity(),
+                           -std::numeric_limits<float>::infinity(),
+                           -std::numeric_limits<float>::infinity()};
+            for (const Vec3& vertex : mesh.vertices) {
+                const Vec3 point = MeshTransformPoint(world, vertex);
+                boundsMin.x = std::min(boundsMin.x, point.x);
+                boundsMin.y = std::min(boundsMin.y, point.y);
+                boundsMin.z = std::min(boundsMin.z, point.z);
+                boundsMax.x = std::max(boundsMax.x, point.x);
+                boundsMax.y = std::max(boundsMax.y, point.y);
+                boundsMax.z = std::max(boundsMax.z, point.z);
+            }
+            const bool eyeInsideBounds =
+                camera.eye.x >= boundsMin.x && camera.eye.x <= boundsMax.x &&
+                camera.eye.y >= boundsMin.y && camera.eye.y <= boundsMax.y &&
+                camera.eye.z >= boundsMin.z && camera.eye.z <= boundsMax.z;
+            cullBackFaces = !eyeInsideBounds;
+        }
         const bool selected = state.selected.count(object.id) > 0 || state.activeObject == object.id;
         const bool hovered = hoverSceneObjectId_ == object.id && !editing;
         Vec3 base = renderer.materialColor;
@@ -2436,6 +2743,9 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             // toward the viewer instead of being dropped by back-face culling;
             // front-to-back ordering still lets nearer faces cover it.
             const bool frontFacing = MeshDot(outwardNormal, view) > 0.0001f;
+            if (cullBackFaces && !frontFacing) {
+                continue;
+            }
             const Vec3 shadingNormal = frontFacing ? outwardNormal : MeshScale(outwardNormal, -1.0f);
             MeshFaceShade faceShade =
                 BuildMeshFaceShade(centroid, shadingNormal, view, base, renderer, shadeLights);
@@ -2451,10 +2761,17 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 ShadedSurface surface;
                 surface.tintColor = tintColor;
                 surface.tintAmount = tintAmount;
+                if (convexClosed) {
+                    const auto found = shadowCasterIndexByObject.find(object.id);
+                    if (found != shadowCasterIndexByObject.end()) {
+                        surface.skipCasterIndex = found->second;
+                    }
+                }
                 if (renderer.receiveShadows && !shadowCasters.empty()) {
                     for (const MeshFaceShadeLight& entry : faceShade.lights) {
                         if (entry.shadowCapable) {
                             surface.needsShadows = true;
+                            anySurfaceNeedsShadows = true;
                             break;
                         }
                     }
@@ -2524,48 +2841,64 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     // Projected shadows: each visible pixel of a shadow-receiving face tests
     // visibility towards every contributing light. Only the direct light of a
     // blocked light is removed; ambient, rim and the indirect fill stay.
-    if (rasterValid && !shadedSurfaces.empty() && !shadowCasters.empty() &&
+    if (rasterValid && anySurfaceNeedsShadows && !shadowCasters.empty() &&
         !shadeLights.empty()) {
-        std::vector<float> visibility(shadeLights.size(), 1.0f);
-        for (int iy = 0; iy < solidHeight; ++iy) {
-            for (int ix = 0; ix < solidWidth; ++ix) {
-                const size_t index = static_cast<size_t>(iy) * static_cast<size_t>(solidWidth) +
-                                     static_cast<size_t>(ix);
-                const uint32_t surfaceId = solidSurfaces[index];
-                if (surfaceId == kNoShadedSurface || surfaceId >= shadedSurfaces.size()) {
-                    continue;
+        // Shadow rays are independent per pixel. Split scanlines dynamically
+        // across worker threads so large receivers with soft shadows do not
+        // stall the frame on one CPU core. Each row writes only its own pixels.
+        std::atomic<int> nextRow{0};
+        const auto shadowWorker = [&]() {
+            std::vector<float> visibility(shadeLights.size(), 1.0f);
+            for (;;) {
+                const int iy = nextRow.fetch_add(1, std::memory_order_relaxed);
+                if (iy >= solidHeight) {
+                    return;
                 }
-                const ShadedSurface& surface = shadedSurfaces[surfaceId];
-                if (!surface.needsShadows) {
-                    continue;
-                }
-                std::fill(visibility.begin(), visibility.end(), 1.0f);
-                bool darkened = false;
-                for (size_t lightIndex = 0; lightIndex < shadeLights.size(); ++lightIndex) {
-                    const MeshFaceShadeLight& entry = surface.shade.lights[lightIndex];
-                    if (!entry.shadowCapable) {
+                for (int ix = 0; ix < solidWidth; ++ix) {
+                    const size_t index =
+                        static_cast<size_t>(iy) * static_cast<size_t>(solidWidth) +
+                        static_cast<size_t>(ix);
+                    const uint32_t surfaceId = solidSurfaces[index];
+                    if (surfaceId == kNoShadedSurface || surfaceId >= shadedSurfaces.size()) {
                         continue;
                     }
-                    const SceneLight& light = shadeLights[lightIndex].light;
-                    const float geometric = MeshLightVisibility(
-                        shadeLights[lightIndex], shadowCasters, solidWorldPositions[index],
-                        surface.shade.normal);
-                    const float strength = std::clamp(light.shadowStrength, 0.0f, 1.0f);
-                    const float factor = 1.0f - (1.0f - geometric) * strength;
-                    visibility[lightIndex] = factor;
-                    if (factor < 0.9999f) {
-                        darkened = true;
+                    const ShadedSurface& surface = shadedSurfaces[surfaceId];
+                    if (!surface.needsShadows) {
+                        continue;
                     }
+                    std::fill(visibility.begin(), visibility.end(), 1.0f);
+                    bool darkened = false;
+                    for (size_t lightIndex = 0; lightIndex < shadeLights.size(); ++lightIndex) {
+                        const MeshFaceShadeLight& entry = surface.shade.lights[lightIndex];
+                        if (!entry.shadowCapable) {
+                            continue;
+                        }
+                        const SceneLight& light = shadeLights[lightIndex].light;
+                        const float geometric = MeshLightVisibility(
+                            shadeLights[lightIndex], shadowCasters, solidWorldPositions[index],
+                            surface.shade.normal, surface.skipCasterIndex);
+                        const float strength = std::clamp(light.shadowStrength, 0.0f, 1.0f);
+                        const float factor = 1.0f - (1.0f - geometric) * strength;
+                        visibility[lightIndex] = factor;
+                        if (factor < 0.9999f) {
+                            darkened = true;
+                        }
+                    }
+                    if (!darkened) {
+                        continue;
+                    }
+                    Color color = surface.shade.Evaluate(visibility.data());
+                    if (surface.tintAmount > 0.0f) {
+                        color = Mix(color, surface.tintColor, surface.tintAmount);
+                    }
+                    solidColors[index] = color;
                 }
-                if (!darkened) {
-                    continue;
-                }
-                Color color = surface.shade.Evaluate(visibility.data());
-                if (surface.tintAmount > 0.0f) {
-                    color = Mix(color, surface.tintColor, surface.tintAmount);
-                }
-                solidColors[index] = color;
             }
+        };
+        if (solidCells < 180000u) {
+            shadowWorker();
+        } else {
+            GlobalShadowWorkerPool().Run(shadowWorker);
         }
     }
     // Emit the z-buffered surface as horizontal runs of identical colour.
