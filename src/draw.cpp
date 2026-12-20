@@ -87,6 +87,49 @@ void DrawList::AddRect(const Rect& rect, Color color) {
             {rect.x, rect.bottom()}, color);
 }
 
+void DrawList::AddSolidRects(const SolidRect* rects, size_t count) {
+    if (rects == nullptr || count == 0) {
+        return;
+    }
+    size_t valid = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (rects[i].rect.w > 0.0f && rects[i].rect.h > 0.0f && rects[i].color.a != 0) {
+            ++valid;
+        }
+    }
+    if (valid == 0) {
+        return;
+    }
+    Ensure(PrimitiveKind::Solid);
+    const size_t start = vertices_.size();
+    vertices_.resize(start + valid * 6);
+    UiVertex* out = vertices_.data() + start;
+    for (size_t i = 0; i < count; ++i) {
+        const SolidRect& item = rects[i];
+        const Rect& rect = item.rect;
+        if (rect.w <= 0.0f || rect.h <= 0.0f || item.color.a == 0) {
+            continue;
+        }
+        const uint32_t packed = PackColor(item.color);
+        const float x0 = rect.x;
+        const float y0 = rect.y;
+        const float x1 = rect.right();
+        const float y1 = rect.bottom();
+        const UiVertex a{x0, y0, packed, 0.0f, 0.0f};
+        const UiVertex b{x1, y0, packed, 0.0f, 0.0f};
+        const UiVertex c{x1, y1, packed, 0.0f, 0.0f};
+        const UiVertex d{x0, y1, packed, 0.0f, 0.0f};
+        out[0] = a;
+        out[1] = b;
+        out[2] = c;
+        out[3] = a;
+        out[4] = c;
+        out[5] = d;
+        out += 6;
+    }
+    commands_.back().count += static_cast<uint32_t>(valid * 6);
+}
+
 void DrawList::AddRoundedRect(const Rect& rect, float radius, Color color) {
     if (rect.w <= 0.0f || rect.h <= 0.0f || color.a == 0) {
         return;

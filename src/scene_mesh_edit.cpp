@@ -556,7 +556,7 @@ Color MeshShadeFallback(const Vec3& normal, const Vec3& viewDirection, const Vec
 // Normal Bias / Near Plane are all honoured.
 // ---------------------------------------------------------------------------
 
-constexpr int kSoftShadowRayCount = 24;
+constexpr int kSoftShadowRayCount = 12;
 constexpr float kSoftShadowAngularRadius = 0.06f;
 // A stochastic soft-shadow estimate is still only a fraction of blocked rays.
 // The ray pass is therefore followed by a small spatial filter and a fine
@@ -571,29 +571,44 @@ struct MeshShadowDiscSample {
     float y = 0.0f;
 };
 
-// The soft-shadow emitter pattern is fixed, so its square-root / sine / cosine
-// work is done once instead of for every shaded pixel and every frame.
-const std::array<MeshShadowDiscSample, kSoftShadowRayCount>& MeshSoftShadowSamples() {
-    static const std::array<MeshShadowDiscSample, kSoftShadowRayCount> samples = [] {
-        std::array<MeshShadowDiscSample, kSoftShadowRayCount> result{};
+// The emitter pattern is rotated per pixel. A shared pattern turns the
+// discrete blocked-ray counts into concentric iso-contours (visible rings in
+// wide penumbras); rotating it converts that structured banding into
+// low-amplitude noise that the spatial filter below can average away.
+// A small table of pre-rotated patterns keeps sin/cos out of the inner pixel
+// loop, where the rotation is only needed to decorrelate neighbours.
+constexpr int kShadowRotationCount = 128;
+using MeshShadowSampleSet = std::array<MeshShadowDiscSample, kSoftShadowRayCount>;
+
+const std::array<MeshShadowSampleSet, kShadowRotationCount>& MeshSoftShadowSampleSets() {
+    static const std::array<MeshShadowSampleSet, kShadowRotationCount> sets = [] {
+        MeshShadowSampleSet base{};
         for (int i = 0; i < kSoftShadowRayCount; ++i) {
             const float radius = std::sqrt((static_cast<float>(i) + 0.5f) /
                                            static_cast<float>(kSoftShadowRayCount));
             const float angle = static_cast<float>(i) * 2.39996323f;
-            result[static_cast<size_t>(i)] = {std::cos(angle) * radius,
-                                              std::sin(angle) * radius};
+            base[static_cast<size_t>(i)] = {std::cos(angle) * radius,
+                                            std::sin(angle) * radius};
+        }
+        std::array<MeshShadowSampleSet, kShadowRotationCount> result{};
+        for (int rotation = 0; rotation < kShadowRotationCount; ++rotation) {
+            const float angle = static_cast<float>(rotation) *
+                                (6.28318530718f / static_cast<float>(kShadowRotationCount));
+            const float cosRotation = std::cos(angle);
+            const float sinRotation = std::sin(angle);
+            for (int i = 0; i < kSoftShadowRayCount; ++i) {
+                const MeshShadowDiscSample& sample = base[static_cast<size_t>(i)];
+                result[static_cast<size_t>(rotation)][static_cast<size_t>(i)] = {
+                    sample.x * cosRotation - sample.y * sinRotation,
+                    sample.x * sinRotation + sample.y * cosRotation};
+            }
         }
         return result;
     }();
-    return samples;
+    return sets;
 }
 
-// Each shaded pixel gets its own rotation of the fixed emitter pattern. A
-// shared pattern turns the discrete blocked-ray counts into concentric
-// iso-contours (visible rings in wide penumbras); rotating it per pixel
-// converts that structured banding into low-amplitude noise that the spatial
-// filter below can average away.
-float MeshShadowSampleRotation(int x, int y, size_t lightIndex) {
+uint32_t MeshShadowSampleRotation(int x, int y, size_t lightIndex) {
     uint32_t hash = static_cast<uint32_t>(x) * 0x9E3779B1u ^
                     static_cast<uint32_t>(y) * 0x85EBCA77u ^
                     (static_cast<uint32_t>(lightIndex) + 1u) * 0xC2B2AE3Du;
@@ -602,7 +617,7 @@ float MeshShadowSampleRotation(int x, int y, size_t lightIndex) {
     hash ^= hash >> 12;
     hash *= 0x297A2D39u;
     hash ^= hash >> 15;
-    return static_cast<float>(hash >> 8) * (6.28318530718f / 16777216.0f);
+    return hash >> 25;
 }
 
 struct MeshShadowTriangle {
@@ -623,6 +638,10 @@ struct MeshShadowObject {
                    -std::numeric_limits<float>::infinity(),
                    -std::numeric_limits<float>::infinity()};
     std::vector<MeshShadowTriangle> triangles;
+    // A closed cuboid whose world-space corners are its axis-aligned bounds
+    // can be tested with the slab intersection alone; hitting the box is
+    // hitting the mesh, so the triangle loop is skipped for every shadow ray.
+    bool solidBounds = false;
 };
 
 void MeshShadowObjectAddPoint(MeshShadowObject& object, const Vec3& point) {
@@ -635,7 +654,8 @@ void MeshShadowObjectAddPoint(MeshShadowObject& object, const Vec3& point) {
 }
 
 bool MeshRayIntersectsBounds(const Vec3& origin, const Vec3& direction, const Vec3& boundsMin,
-                             const Vec3& boundsMax, float maxDistance, float tMin) {
+                             const Vec3& boundsMax, float maxDistance, float tMin,
+                             float* firstHitDistance = nullptr) {
     float nearDistance = 0.0f;
     float farDistance = maxDistance;
     const float originValues[3] = {origin.x, origin.y, origin.z};
@@ -663,7 +683,15 @@ bool MeshRayIntersectsBounds(const Vec3& origin, const Vec3& direction, const Ve
             return false;
         }
     }
-    return farDistance >= tMin && nearDistance < maxDistance;
+    if (farDistance < tMin || nearDistance >= maxDistance) {
+        return false;
+    }
+    if (firstHitDistance != nullptr) {
+        // When the origin is inside the box the near plane clamps to zero, so
+        // the first surface the ray can actually meet is the exit plane.
+        *firstHitDistance = nearDistance > 0.0f ? nearDistance : farDistance;
+    }
+    return true;
 }
 
 bool MeshRayIntersectsTriangle(const Vec3& origin, const Vec3& direction,
@@ -706,9 +734,16 @@ bool MeshRayOccluded(const std::vector<MeshShadowObject>& casters, const Vec3& o
             continue;
         }
         const MeshShadowObject& object = casters[casterIndex];
+        float firstHit = 0.0f;
         if (!MeshRayIntersectsBounds(origin, direction, object.boundsMin, object.boundsMax,
-                                     maxDistance, paddedTMin)) {
+                                     maxDistance, paddedTMin, &firstHit)) {
             continue;
+        }
+        if (object.solidBounds) {
+            if (clipNearPlane && maxDistance - firstHit < nearPlane) {
+                continue;
+            }
+            return true;
         }
         for (const MeshShadowTriangle& triangle : object.triangles) {
             float hitDistance = 0.0f;
@@ -733,7 +768,7 @@ bool MeshRayOccluded(const std::vector<MeshShadowObject>& casters, const Vec3& o
 float MeshLightVisibility(const MeshShadeLight& item,
                           const std::vector<MeshShadowObject>& casters,
                           const Vec3& worldPosition, const Vec3& surfaceNormal,
-                          int skipCaster, float sampleRotation) {
+                          int skipCaster, uint32_t sampleRotation) {
     const SceneLight& light = item.light;
     if (casters.empty() || light.type == SceneLightType::Area ||
         light.shadowType == SceneShadowType::NoShadows || !(light.intensity > 0.0f) ||
@@ -773,18 +808,59 @@ float MeshLightVisibility(const MeshShadeLight& item,
     // Soft shadows: spread sample rays over a small virtual emitter disc
     // around the light. A blocker near the shadow edge covers only part of
     // the samples, producing a fractional penumbra instead of a hard step.
+    // Every sample ray stays inside a cone around the centre ray, so casters
+    // whose bounds (grown by the cone radius at their distance) miss that
+    // centre ray cannot affect any sample. Fully lit pixels reject here after
+    // one slab test per caster instead of tracing the whole sample pattern.
+    const float emitterRadius = directional
+                                    ? 0.0f
+                                    : std::max(centerDistance * kSoftShadowAngularRadius,
+                                               0.0005f);
+    const float tanHalfAngle =
+        directional ? kSoftShadowAngularRadius /
+                          std::sqrt(1.0f - kSoftShadowAngularRadius * kSoftShadowAngularRadius)
+                    : std::max(kSoftShadowAngularRadius, 0.0005f / centerDistance);
+    bool anyCasterInCone = false;
+    for (size_t casterIndex = 0; casterIndex < casters.size(); ++casterIndex) {
+        if (static_cast<int>(casterIndex) == skipCaster) {
+            continue;
+        }
+        const MeshShadowObject& object = casters[casterIndex];
+        float maxReach = 0.0f;
+        if (directional) {
+            const float dx = std::max(std::fabs(object.boundsMin.x - origin.x),
+                                      std::fabs(object.boundsMax.x - origin.x));
+            const float dy = std::max(std::fabs(object.boundsMin.y - origin.y),
+                                      std::fabs(object.boundsMax.y - origin.y));
+            const float dz = std::max(std::fabs(object.boundsMin.z - origin.z),
+                                      std::fabs(object.boundsMax.z - origin.z));
+            maxReach = std::sqrt(dx * dx + dy * dy + dz * dz);
+        } else {
+            maxReach = centerDistance + emitterRadius;
+        }
+        const float coneRadius = maxReach * tanHalfAngle;
+        const Vec3 expand{coneRadius, coneRadius, coneRadius};
+        const float cullMaxDistance =
+            directional ? 1.0e30f : centerDistance + emitterRadius + coneRadius;
+        if (MeshRayIntersectsBounds(origin, centerRay, MeshSub(object.boundsMin, expand),
+                                    MeshAdd(object.boundsMax, expand), cullMaxDistance, 0.0f)) {
+            anyCasterInCone = true;
+            break;
+        }
+    }
+    if (!anyCasterInCone) {
+        return 1.0f;
+    }
     const Vec3 helper = std::fabs(centerRay.z) < 0.9f ? Vec3{0.0f, 0.0f, 1.0f}
                                                        : Vec3{0.0f, 1.0f, 0.0f};
     const Vec3 tangentU = MeshNormalize(MeshCross(helper, centerRay));
     const Vec3 tangentV = MeshNormalize(MeshCross(centerRay, tangentU));
-    const auto& samples = MeshSoftShadowSamples();
-    const float cosRotation = std::cos(sampleRotation);
-    const float sinRotation = std::sin(sampleRotation);
+    const MeshShadowSampleSet& samples = MeshSoftShadowSampleSets()[sampleRotation];
     int blocked = 0;
     for (int i = 0; i < kSoftShadowRayCount; ++i) {
         const MeshShadowDiscSample& sample = samples[static_cast<size_t>(i)];
-        const float ox = sample.x * cosRotation - sample.y * sinRotation;
-        const float oy = sample.x * sinRotation + sample.y * cosRotation;
+        const float ox = sample.x;
+        const float oy = sample.y;
         Vec3 ray = centerRay;
         float rayDistance = centerDistance;
         if (directional) {
@@ -792,7 +868,6 @@ float MeshLightVisibility(const MeshShadeLight& item,
                 centerRay, MeshAdd(MeshScale(tangentU, ox * kSoftShadowAngularRadius),
                                    MeshScale(tangentV, oy * kSoftShadowAngularRadius))));
         } else {
-            const float emitterRadius = std::max(centerDistance * kSoftShadowAngularRadius, 0.0005f);
             const Vec3 samplePosition =
                 MeshAdd(item.position, MeshAdd(MeshScale(tangentU, ox * emitterRadius),
                                                MeshScale(tangentV, oy * emitterRadius)));
@@ -2604,12 +2679,6 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     const size_t solidCells =
         rasterValid ? static_cast<size_t>(solidWidth) * static_cast<size_t>(solidHeight) : 0;
     constexpr uint32_t kNoShadedSurface = 0xFFFFFFFFu;
-    std::vector<float> solidDepth(solidCells, std::numeric_limits<float>::infinity());
-    std::vector<Color> solidColors(solidCells, Color{0, 0, 0, 0});
-    std::vector<uint32_t> solidSurfaces(solidCells, kNoShadedSurface);
-    std::vector<Vec3> solidWorldPositions(solidCells);
-    std::vector<OutlineDraw> outlines;
-    const std::vector<MeshShadeLight> shadeLights = CollectMeshShadeLights(doc);
     struct ShadedSurface {
         MeshFaceShade shade;
         bool needsShadows = false;
@@ -2617,12 +2686,43 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         Color tintColor{};
         float tintAmount = 0.0f;
     };
-    std::vector<ShadedSurface> shadedSurfaces;
+    // The software rasteriser owns several megabytes of per-pixel buffers.
+    // Reusing them across frames keeps their pages mapped and avoids paying
+    // allocation / first-touch faults every time the viewport is drawn.
+    struct MeshDrawScratch {
+        std::vector<float> solidDepth;
+        std::vector<Color> solidColors;
+        std::vector<uint32_t> solidSurfaces;
+        std::vector<Vec3> solidWorldPositions;
+        std::vector<OutlineDraw> outlines;
+        std::vector<ShadedSurface> shadedSurfaces;
+        std::vector<MeshShadowObject> shadowCasters;
+        std::unordered_map<int, int> shadowCasterIndexByObject;
+        std::vector<float> shadowVisibility;
+        std::vector<SolidRect> solidRects;
+    };
+    static thread_local MeshDrawScratch scratch;
+    std::vector<float>& solidDepth = scratch.solidDepth;
+    std::vector<Color>& solidColors = scratch.solidColors;
+    std::vector<uint32_t>& solidSurfaces = scratch.solidSurfaces;
+    std::vector<Vec3>& solidWorldPositions = scratch.solidWorldPositions;
+    solidDepth.assign(solidCells, std::numeric_limits<float>::infinity());
+    solidColors.assign(solidCells, Color{0, 0, 0, 0});
+    solidSurfaces.assign(solidCells, kNoShadedSurface);
+    solidWorldPositions.resize(solidCells);
+    std::vector<OutlineDraw>& outlines = scratch.outlines;
+    outlines.clear();
+    scratch.solidRects.clear();
+    const std::vector<MeshShadeLight> shadeLights = CollectMeshShadeLights(doc);
+    std::vector<ShadedSurface>& shadedSurfaces = scratch.shadedSurfaces;
+    shadedSurfaces.clear();
     bool anySurfaceNeedsShadows = false;
     // Occluders for projected shadows: only enabled renderers that opted into
     // casting shadows contribute their world-space triangles.
-    std::vector<MeshShadowObject> shadowCasters;
-    std::unordered_map<int, int> shadowCasterIndexByObject;
+    std::vector<MeshShadowObject>& shadowCasters = scratch.shadowCasters;
+    shadowCasters.clear();
+    std::unordered_map<int, int>& shadowCasterIndexByObject = scratch.shadowCasterIndexByObject;
+    shadowCasterIndexByObject.clear();
     if (!shadeLights.empty()) {
         for (const SceneObject& object : doc.Objects()) {
             if (!object.mesh.has_value() || object.mesh->polygons.empty() ||
@@ -2661,6 +2761,49 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 }
             }
             if (!caster.triangles.empty()) {
+                if (MeshIsConvexClosed(mesh) && caster.triangles.size() == 12) {
+                    const Vec3 extent = MeshSub(caster.boundsMax, caster.boundsMin);
+                    const float epsilon =
+                        1.0e-4f * std::max({1.0f, extent.x, extent.y, extent.z});
+                    const auto cornerMask = [&](const Vec3& point, int& mask) {
+                        mask = 0;
+                        const float coordinates[3] = {point.x, point.y, point.z};
+                        const float minimums[3] = {caster.boundsMin.x, caster.boundsMin.y,
+                                                   caster.boundsMin.z};
+                        const float maximums[3] = {caster.boundsMax.x, caster.boundsMax.y,
+                                                   caster.boundsMax.z};
+                        for (int axis = 0; axis < 3; ++axis) {
+                            if (std::fabs(coordinates[axis] - minimums[axis]) <= epsilon) {
+                                mask |= 1 << (axis * 2);
+                            } else if (std::fabs(coordinates[axis] - maximums[axis]) <= epsilon) {
+                                mask |= 2 << (axis * 2);
+                            } else {
+                                return false;
+                            }
+                        }
+                        return true;
+                    };
+                    bool cornersUsed[64] = {};
+                    bool isBox = true;
+                    for (const MeshShadowTriangle& triangle : caster.triangles) {
+                        int masks[3] = {};
+                        isBox = isBox && cornerMask(triangle.a, masks[0]) &&
+                                cornerMask(triangle.b, masks[1]) &&
+                                cornerMask(triangle.c, masks[2]);
+                        if (!isBox) {
+                            break;
+                        }
+                        for (int mask : masks) {
+                            cornersUsed[mask] = true;
+                        }
+                    }
+                    for (int corner = 0; corner < 8 && isBox; ++corner) {
+                        const int mask = ((corner & 1) ? 2 : 1) | ((corner & 2) ? 8 : 4) |
+                                         ((corner & 4) ? 32 : 16);
+                        isBox = cornersUsed[mask];
+                    }
+                    caster.solidBounds = isBox;
+                }
                 constexpr float kBoundsPadding = 1.0e-4f;
                 caster.boundsMin = MeshSub(caster.boundsMin,
                                            {kBoundsPadding, kBoundsPadding, kBoundsPadding});
@@ -2870,7 +3013,8 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     if (rasterValid && anySurfaceNeedsShadows && !shadowCasters.empty() &&
         !shadeLights.empty()) {
         const size_t lightCount = shadeLights.size();
-        std::vector<float> shadowVisibility(solidCells * lightCount, 1.0f);
+        std::vector<float>& shadowVisibility = scratch.shadowVisibility;
+        shadowVisibility.resize(solidCells * lightCount);
         // Shadow rays are independent per pixel. Split scanlines dynamically
         // across worker threads so large receivers with soft shadows do not
         // stall the frame on one CPU core. Each row writes only its own pixels.
@@ -3033,7 +3177,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             const float x1 =
                 std::min(body.right(), body.x + static_cast<float>(endX) * solidCell);
             if (x1 > x0) {
-                drawList.AddRect({x0, y0, x1 - x0, y1 - y0}, runColor);
+                scratch.solidRects.push_back({{x0, y0, x1 - x0, y1 - y0}, runColor});
             }
         };
         for (int ix = 0; ix <= solidWidth; ++ix) {
@@ -3057,6 +3201,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             }
         }
     }
+    drawList.AddSolidRects(scratch.solidRects.data(), scratch.solidRects.size());
     for (const OutlineDraw& outline : outlines) {
         Vec2 a;
         Vec2 b;

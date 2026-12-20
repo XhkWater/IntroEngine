@@ -31,6 +31,14 @@ struct DrawCommand {
     uint32_t count = 0;
 };
 
+// One flat-coloured axis-aligned rectangle for AddSolidRects. Batching many
+// rectangles appends their vertices in one go, which keeps per-pixel software
+// shading (thousands of tiny colour runs) cheap to submit to the draw list.
+struct SolidRect {
+    Rect rect{};
+    Color color{};
+};
+
 class DrawList {
 public:
     void Clear();
@@ -38,6 +46,7 @@ public:
     void ResetScissor();
 
     void AddRect(const Rect& rect, Color color);
+    void AddSolidRects(const SolidRect* rects, size_t count);
     void AddRoundedRect(const Rect& rect, float radius, Color color);
     void AddRoundedRectOutline(const Rect& rect, float radius, float thickness, Color color);
     void AddCircle(Vec2 center, float radius, Color color, int segments = 48);
