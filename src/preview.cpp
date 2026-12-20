@@ -8800,14 +8800,14 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         {
             Vec2 hiddenVertex{};
             const bool hiddenProjected =
-                ws.SceneMeshVertexScreenPosition(panel, cubeId, 0, hiddenVertex);
+                ws.SceneMeshVertexScreenPosition(panel, cubeId, 3, hiddenVertex);
             check(ws.SceneMeshEditVertexVisible(panel, 5) &&
                       ws.SceneMeshEditVertexVisible(panel, 6) &&
-                      !ws.SceneMeshEditVertexVisible(panel, 0) &&
+                      ws.SceneMeshEditVertexVisible(panel, 0) &&
                       !ws.SceneMeshEditVertexVisible(panel, 3),
-                  "Edit Mode depth-tests vertices: front corners stay visible while back corners are hidden by the cube surfaces");
+                  "Edit Mode depth-tests vertices: the silhouette corners and the nearest front corner stay visible while the far back corner is hidden by the cube surfaces");
             moveTo(hiddenVertex.x, hiddenVertex.y);
-            check(hiddenProjected && ws.SceneEditHoveredElement(panel) != 0,
+            check(hiddenProjected && ws.SceneEditHoveredElement(panel) != 3,
                   "hovering where a hidden back vertex projects does not X-ray pick it through the cube");
         }
         moveTo(v5.x, v5.y);
@@ -9340,6 +9340,165 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         check(ws.SceneTransformModalActive() && !ws.ScenePropertyEditActive(),
               "object-mode G still works on the cube after mesh editing");
         sendKeys({GLFW_KEY_ESCAPE});
+    }
+
+    // -------------------------------------------------------------------
+    // Edit Mode face occlusion: a nearer rendered face hides only the part
+    // of a highlighted face it actually covers.
+    // -------------------------------------------------------------------
+    {
+        const std::filesystem::path occlusionScene = workRoot / L"face-occlusion.iscene";
+        SceneDocument occlusionDoc;
+        const int occluderId = occlusionDoc.AddCubeObject(occlusionDoc.RootCollection());
+        const int targetId = occlusionDoc.AddCubeObject(occlusionDoc.RootCollection());
+        if (SceneObject* occluder = occlusionDoc.FindObject(occluderId)) {
+            // A smaller cube sits on the ray from the default camera to the
+            // target's top-face centre: it covers both triangulation anchors
+            // and the face centre, but leaves the outer part of the face visible.
+            occluder->transform.position = {2.5719642f, -2.5719642f, 2.45f};
+            occluder->transform.scale = {0.45f, 0.45f, 0.45f};
+        }
+        check(occlusionDoc.SaveToFile(occlusionScene),
+              "the partial-face-occlusion scene is written for the viewport test");
+        EditorWorkspace w(fonts, workRoot);
+        w.SetViewport(1280.0f, 800.0f, 1.0f);
+        w.SetTheme(MakeTheme(true));
+        const int panel = w.OpenSceneEditor(occlusionScene);
+        double time = 10.0;
+        Vec2 lastMouse{};
+        auto movePointer = [&](float x, float y) {
+            lastMouse = {x, y};
+            UiInput in;
+            in.time = time;
+            time += 0.05;
+            in.mouseX = x;
+            in.mouseY = y;
+            (void)w.Update(in);
+        };
+        auto pressKeys = [&](std::vector<int> keys) {
+            UiInput in;
+            in.time = time;
+            time += 0.05;
+            in.mouseX = lastMouse.x;
+            in.mouseY = lastMouse.y;
+            in.keys = std::move(keys);
+            (void)w.Update(in);
+        };
+        Vec2 corner4{};
+        Vec2 corner5{};
+        Vec2 corner6{};
+        Vec2 corner7{};
+        const bool projected =
+            w.SceneMeshVertexScreenPosition(panel, targetId, 4, corner4) &&
+            w.SceneMeshVertexScreenPosition(panel, targetId, 5, corner5) &&
+            w.SceneMeshVertexScreenPosition(panel, targetId, 6, corner6) &&
+            w.SceneMeshVertexScreenPosition(panel, targetId, 7, corner7);
+        // The occluder hides the central area; this point near the top-left
+        // corner is inside the face's first triangle but outside the occluder.
+        const Vec2 topCentre{(corner4.x + corner5.x + corner6.x + corner7.x) * 0.25f,
+                             (corner4.y + corner5.y + corner6.y + corner7.y) * 0.25f};
+        const Vec2 visiblePoint{corner4.x * 0.7f + topCentre.x * 0.3f,
+                                corner4.y * 0.7f + topCentre.y * 0.3f};
+        float topArea = 0.0f;
+        {
+            const Vec2 corners[4] = {corner4, corner5, corner6, corner7};
+            for (int i = 0; i < 4; ++i) {
+                const Vec2& a = corners[i];
+                const Vec2& b = corners[(i + 1) % 4];
+                topArea += a.x * b.y - b.x * a.y;
+            }
+            topArea = std::fabs(topArea) * 0.5f;
+        }
+        check(projected && topArea > 100.0f &&
+                  (corner4.x - topCentre.x) * (corner4.x - topCentre.x) +
+                          (corner4.y - topCentre.y) * (corner4.y - topCentre.y) >
+                      0.0f,
+              "the occlusion scene projects the target's top face and its occluder into the viewport");
+        movePointer(visiblePoint.x, visiblePoint.y);
+        const bool hoveredTarget = w.HoverSceneObjectId() == targetId;
+        auto clickPointer = [&](float x, float y) {
+            UiInput down;
+            down.time = time;
+            time += 0.05;
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)w.Update(down);
+            UiInput up = down;
+            up.time = time;
+            time += 0.05;
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)w.Update(up);
+        };
+        clickPointer(visiblePoint.x, visiblePoint.y);
+        check(hoveredTarget && w.ActiveObjectId(panel) == targetId,
+              "clicking the visible part of the partly covered target selects it, not the occluder in front");
+        pressKeys({GLFW_KEY_TAB});
+        pressKeys({GLFW_KEY_3});
+        movePointer(visiblePoint.x, visiblePoint.y);
+        check(w.SceneEditModeActive(panel) && w.SceneEditObjectId(panel) == targetId &&
+                  w.SceneMeshEditSelectionMode(panel) == SceneMeshSelectMode::Face &&
+                  w.SceneEditHoveredElement(panel) == 1,
+              "hovering the visible sliver of the partly covered top face still targets that face");
+        auto measureFill = [&](DrawList& list, Color fill, int& triangles, float& area,
+                               bool& touchesCentre) {
+            const uint32_t packed = PackColor(fill);
+            triangles = 0;
+            area = 0.0f;
+            touchesCentre = false;
+            const std::vector<UiVertex>& vertices = list.Vertices();
+            for (size_t i = 0; i + 2 < vertices.size(); i += 3) {
+                const UiVertex& a = vertices[i];
+                const UiVertex& b = vertices[i + 1];
+                const UiVertex& c = vertices[i + 2];
+                if (a.color != packed || b.color != packed || c.color != packed) {
+                    continue;
+                }
+                ++triangles;
+                const float cross =
+                    (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+                area += std::fabs(cross) * 0.5f;
+                const auto edge = [](float ax, float ay, float bx, float by, float px,
+                                     float py) {
+                    return (px - ax) * (by - ay) - (py - ay) * (bx - ax);
+                };
+                const float e0 = edge(a.x, a.y, b.x, b.y, topCentre.x, topCentre.y);
+                const float e1 = edge(b.x, b.y, c.x, c.y, topCentre.x, topCentre.y);
+                const float e2 = edge(c.x, c.y, a.x, a.y, topCentre.x, topCentre.y);
+                const bool hasNegative = e0 < -0.001f || e1 < -0.001f || e2 < -0.001f;
+                const bool hasPositive = e0 > 0.001f || e1 > 0.001f || e2 > 0.001f;
+                if (!(hasNegative && hasPositive)) {
+                    touchesCentre = true;
+                }
+            }
+        };
+        DrawList hoverDraw;
+        w.Draw(hoverDraw);
+        int hoverTriangles = 0;
+        float hoverArea = 0.0f;
+        bool hoverTouchesCentre = false;
+        measureFill(hoverDraw, Color{0xFF, 0xC4, 0x78, 58}, hoverTriangles, hoverArea,
+                    hoverTouchesCentre);
+        check(hoverTriangles > 0 && hoverArea > 1.0f && hoverArea < topArea * 0.9f &&
+                  !hoverTouchesCentre,
+              "a partly occluded hovered face keeps its visible orange tint, and the tint does not bleed over the nearer face");
+        clickPointer(visiblePoint.x, visiblePoint.y);
+        movePointer(visiblePoint.x, visiblePoint.y);
+        check(w.SceneMeshEditSelectedCount(panel) == 1,
+              "clicking the visible sliver selects the partly occluded top face");
+        DrawList selectedDraw;
+        w.Draw(selectedDraw);
+        int selectedTriangles = 0;
+        float selectedArea = 0.0f;
+        bool selectedTouchesCentre = false;
+        measureFill(selectedDraw, Color{0xFF, 0x99, 0x2E, 96}, selectedTriangles, selectedArea,
+                    selectedTouchesCentre);
+        check(selectedTriangles > 0 && selectedArea > 1.0f && selectedArea < topArea * 0.9f &&
+                  !selectedTouchesCentre,
+              "a partly occluded selected face is filled only where it is visible instead of disappearing or tinting the occluder");
     }
 
     platform::SetClipboardUtf8(originalClipboard);

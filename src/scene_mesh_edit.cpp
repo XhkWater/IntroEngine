@@ -428,9 +428,50 @@ MeshEditDepthMap BuildMeshEditDepthMap(const SceneDocument& doc, int editObjectI
         const float determinantSign = MeshDet3(world) < 0.0f ? -1.0f : 1.0f;
         for (size_t p = 0; p < mesh.polygons.size(); ++p) {
             // Each polygon is rasterised separately so its pixels carry the
-            // owning face id for the incidence-aware occlusion test.
+            // owning face id for the incidence-aware occlusion test and for
+            // visible-only Edit Mode face fills.
+            const std::vector<uint32_t>& polygon = mesh.polygons[p];
+            if (polygon.size() < 3) {
+                continue;
+            }
+            bool valid = true;
+            for (uint32_t corner : polygon) {
+                if (corner >= mesh.vertices.size()) {
+                    valid = false;
+                    break;
+                }
+            }
+            if (!valid) {
+                continue;
+            }
+            Vec3 rawFaceNormal{};
+            Vec3 centroid{};
+            for (size_t corner = 0; corner < polygon.size(); ++corner) {
+                const Vec3 a = MeshTransformPoint(world, mesh.vertices[polygon[corner]]);
+                const Vec3 b =
+                    MeshTransformPoint(world, mesh.vertices[polygon[(corner + 1) % polygon.size()]]);
+                rawFaceNormal.x += (a.y - b.y) * (a.z + b.z);
+                rawFaceNormal.y += (a.z - b.z) * (a.x + b.x);
+                rawFaceNormal.z += (a.x - b.x) * (a.y + b.y);
+                centroid = MeshAdd(centroid, a);
+            }
+            if (MeshDot(rawFaceNormal, rawFaceNormal) < 1.0e-16f) {
+                continue;
+            }
+            const Vec3 normal = MeshNormalize(MeshScale(rawFaceNormal, determinantSign));
+            centroid = MeshScale(centroid, 1.0f / static_cast<float>(polygon.size()));
+            const Vec3 viewDirection =
+                camera.perspective ? MeshNormalize(MeshSub(camera.eye, centroid))
+                                   : MeshScale(camera.forward, -1.0f);
+            // Match the shaded renderer's face-level back-face culling so the
+            // depth map owns exactly the pixels each face actually draws. A
+            // non-planar edited quad is still one face even when one of its
+            // ear-clipped triangles leans the other way.
+            if (MeshDot(normal, viewDirection) <= 0.0001f) {
+                continue;
+            }
             const std::vector<uint32_t> triangles =
-                SceneMeshTriangulatePolygon(mesh.vertices, mesh.polygons[p]);
+                SceneMeshTriangulatePolygon(mesh.vertices, polygon);
             if (triangles.empty()) {
                 continue;
             }
@@ -439,20 +480,6 @@ MeshEditDepthMap BuildMeshEditDepthMap(const SceneDocument& doc, int editObjectI
                 const Vec3 wa = MeshTransformPoint(world, mesh.vertices[triangles[t]]);
                 const Vec3 wb = MeshTransformPoint(world, mesh.vertices[triangles[t + 1]]);
                 const Vec3 wc = MeshTransformPoint(world, mesh.vertices[triangles[t + 2]]);
-                const Vec3 rawNormal = MeshCross(MeshSub(wb, wa), MeshSub(wc, wa));
-                if (MeshDot(rawNormal, rawNormal) < 1.0e-16f) {
-                    continue;
-                }
-                const Vec3 normal = MeshNormalize(MeshScale(rawNormal, determinantSign));
-                const Vec3 centroid = MeshScale(MeshAdd(MeshAdd(wa, wb), wc), 1.0f / 3.0f);
-                const Vec3 viewDirection =
-                    camera.perspective ? MeshNormalize(MeshSub(camera.eye, centroid))
-                                       : MeshScale(camera.forward, -1.0f);
-                // Match the shaded renderer's back-face culling: only surfaces
-                // that are actually visible can hide Edit Mode elements.
-                if (MeshDot(normal, viewDirection) <= 0.0001f) {
-                    continue;
-                }
                 Vec2 pa;
                 Vec2 pb;
                 Vec2 pc;
@@ -2022,66 +2049,71 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
             }
         }
     }
-    const float determinantSign = MeshDet3(world) < 0.0f ? -1.0f : 1.0f;
     // Translucent orange fills on selected / hovered faces sit directly over
-    // the shaded mesh, before the wire and vertex overlay. They are emitted
-    // per polygon and only for front-facing, unoccluded surface pieces.
-    for (size_t p = 0; p < mesh.polygons.size(); ++p) {
-        if (state.editSelectMode != SceneMeshSelectMode::Face) {
-            break;
-        }
-        const bool selected = state.editSelected.count(static_cast<int>(p)) > 0;
-        const bool hovered = state.editHover == static_cast<int>(p) && !selected;
-        if (!selected && !hovered) {
-            continue;
-        }
-        const std::vector<uint32_t> triangles =
-            SceneMeshTriangulatePolygon(mesh.vertices, mesh.polygons[p]);
-        for (size_t t = 0; t + 2 < triangles.size(); t += 3) {
-            const uint32_t a = triangles[t];
-            const uint32_t b = triangles[t + 1];
-            const uint32_t c = triangles[t + 2];
-            if (a >= vertexCount || b >= vertexCount || c >= vertexCount) {
+    // the shaded mesh, before the wire and vertex overlay. The depth map
+    // already knows which pixels each polygon won on screen, so tint only
+    // those owned cells: a face covered part-way keeps its visible remainder
+    // highlighted instead of switching its whole fill on or off from a single
+    // sample point, and a hidden face tints nothing.
+    if (state.editSelectMode == SceneMeshSelectMode::Face && depthMap.width > 0 &&
+        depthMap.height > 0) {
+        std::vector<Color> polygonFills(mesh.polygons.size(), Color{0, 0, 0, 0});
+        bool anyFill = false;
+        for (size_t p = 0; p < mesh.polygons.size(); ++p) {
+            const bool selected = state.editSelected.count(static_cast<int>(p)) > 0;
+            const bool hovered = state.editHover == static_cast<int>(p) && !selected;
+            if (!selected && !hovered) {
                 continue;
             }
-            const Vec3 wa = MeshTransformPoint(world, mesh.vertices[a]);
-            const Vec3 wb = MeshTransformPoint(world, mesh.vertices[b]);
-            const Vec3 wc = MeshTransformPoint(world, mesh.vertices[c]);
-            const Vec3 rawNormal = MeshCross(MeshSub(wb, wa), MeshSub(wc, wa));
-            if (MeshDot(rawNormal, rawNormal) < 1.0e-16f) {
-                continue;
-            }
-            const Vec3 normal = MeshNormalize(MeshScale(rawNormal, determinantSign));
-            const Vec3 centroid = MeshScale(MeshAdd(MeshAdd(wa, wb), wc), 1.0f / 3.0f);
-            const Vec3 viewDirection =
-                camera.perspective ? MeshNormalize(MeshSub(camera.eye, centroid))
-                                   : MeshScale(camera.forward, -1.0f);
-            if (MeshDot(normal, viewDirection) <= 0.0f) {
-                continue;
-            }
-            Vec2 pa;
-            Vec2 pb;
-            Vec2 pc;
-            float za = 0.0f;
-            float zb = 0.0f;
-            float zc = 0.0f;
-            if (!MeshProjectWorld(camera, wa, pa, &za) || !MeshProjectWorld(camera, wb, pb, &zb) ||
-                !MeshProjectWorld(camera, wc, pc, &zc)) {
-                continue;
-            }
-            const Vec2 anchor{(pa.x + pb.x + pc.x) / 3.0f, (pa.y + pb.y + pc.y) / 3.0f};
-            const float anchorDepth = MeshEditTriangleDepthAt(pa, pb, pc, za, zb, zc, anchor,
-                                                               camera.perspective);
-            // A face behind another object stays hidden instead of tinting
-            // the object in front of it.
-            const std::vector<int> ownFace{static_cast<int>(p)};
-            if (depthMap.Occluded(anchor.x, anchor.y, anchorDepth, 0.0f, objectKey, &ownFace)) {
-                continue;
-            }
-            const Vec2 points[3] = {pa, pb, pc};
             Color fill = selected ? kMeshSelectOrange : kMeshHoverOrange;
             fill.a = selected ? static_cast<uint8_t>(96) : static_cast<uint8_t>(58);
-            drawList.AddPolygonFan(points, 3, fill);
+            polygonFills[p] = fill;
+            anyFill = true;
+        }
+        if (anyFill) {
+            const uint64_t objectBits = objectKey >> 32;
+            for (int iy = 0; iy < depthMap.height; ++iy) {
+                const float y0 = depthMap.body.y + static_cast<float>(iy) * depthMap.cell;
+                const float y1 = std::min(depthMap.body.bottom(), y0 + depthMap.cell);
+                if (y1 <= y0) {
+                    continue;
+                }
+                int runPolygon = -1;
+                int runStart = 0;
+                const auto flushRun = [&](int endX) {
+                    if (runPolygon < 0 || endX <= runStart) {
+                        return;
+                    }
+                    const float x0 = depthMap.body.x + static_cast<float>(runStart) * depthMap.cell;
+                    const float x1 =
+                        std::min(depthMap.body.right(),
+                                 depthMap.body.x + static_cast<float>(endX) * depthMap.cell);
+                    if (x1 > x0) {
+                        drawList.AddRect({x0, y0, x1 - x0, y1 - y0},
+                                         polygonFills[static_cast<size_t>(runPolygon)]);
+                    }
+                };
+                for (int ix = 0; ix <= depthMap.width; ++ix) {
+                    int polygon = -1;
+                    if (ix < depthMap.width) {
+                        const uint64_t owner =
+                            depthMap.owner[static_cast<size_t>(iy) *
+                                               static_cast<size_t>(depthMap.width) +
+                                           static_cast<size_t>(ix)];
+                        if ((owner >> 32) == objectBits) {
+                            const size_t index = static_cast<size_t>(owner & 0xFFFFFFFFull);
+                            if (index < polygonFills.size() && polygonFills[index].a != 0) {
+                                polygon = static_cast<int>(index);
+                            }
+                        }
+                    }
+                    if (polygon != runPolygon) {
+                        flushRun(ix);
+                        runPolygon = polygon;
+                        runStart = ix;
+                    }
+                }
+            }
         }
     }
 
