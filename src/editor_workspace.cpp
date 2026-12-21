@@ -1434,17 +1434,24 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y) const
     }
     const SceneDocument& doc = panel.scene.doc;
     const SceneCamera camera = BuildSceneCamera(panel.view, body);
-    int bestId = -1;
-    float bestDistanceSq = 1.0e30f;
-    float bestDepth = 1.0e30f;
-    auto better = [&](float distanceSq, float depth, int id) {
-        if (distanceSq < bestDistanceSq - 0.01f ||
-            (std::fabs(distanceSq - bestDistanceSq) <= 0.01f && depth < bestDepth - 0.0001f)) {
-            bestDistanceSq = distanceSq;
-            bestDepth = depth;
-            bestId = id;
+    // Markers (lights, empties and unrendered meshes) are drawn after all
+    // shaded geometry and therefore sit on top of it, without a depth test.
+    // Keep marker and mesh hits separate so a visible marker always wins over
+    // a face behind it; within each group pick by on-screen distance / depth.
+    int bestMarkerId = -1;
+    float bestMarkerDistanceSq = 1.0e30f;
+    float bestMarkerDepth = 1.0e30f;
+    auto betterMarker = [&](float distanceSq, float depth, int id) {
+        if (distanceSq < bestMarkerDistanceSq - 0.01f ||
+            (std::fabs(distanceSq - bestMarkerDistanceSq) <= 0.01f &&
+             depth < bestMarkerDepth - 0.0001f)) {
+            bestMarkerDistanceSq = distanceSq;
+            bestMarkerDepth = depth;
+            bestMarkerId = id;
         }
     };
+    int bestMeshId = -1;
+    float bestMeshDepth = 1.0e30f;
     auto insideTriangle = [](float px, float py, const Vec2& a, const Vec2& b, const Vec2& c) {
         auto edge = [&](const Vec2& u, const Vec2& v) {
             return (px - u.x) * (v.y - u.y) - (py - u.y) * (v.x - u.x);
@@ -1516,7 +1523,11 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y) const
                 const Vec2 pb = ProjectCameraPoint(camera, cb);
                 const Vec2 pc = ProjectCameraPoint(camera, cc);
                 if (insideTriangle(x, y, pa, pb, pc)) {
-                    better(0.0f, (ca.z + cb.z + cc.z) / 3.0f, object.id);
+                    const float depth = (ca.z + cb.z + cc.z) / 3.0f;
+                    if (bestMeshId < 0 || depth < bestMeshDepth - 0.0001f) {
+                        bestMeshDepth = depth;
+                        bestMeshId = object.id;
+                    }
                 }
             }
             continue;
@@ -1538,9 +1549,9 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y) const
         }
         // Nearest marker to the pointer wins; overlapping markers fall back
         // to the one closest to the camera (the visually front-most icon).
-        better(distanceSq, cameraPoint.z, object.id);
+        betterMarker(distanceSq, cameraPoint.z, object.id);
     }
-    return bestId;
+    return bestMarkerId >= 0 ? bestMarkerId : bestMeshId;
 }
 
 void EditorWorkspace::UpdateSceneViewportHover() {

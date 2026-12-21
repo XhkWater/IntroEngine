@@ -8940,6 +8940,107 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   sws.ActiveObjectId(sp) == selB,
               "releasing the mouse after an Esc-cancelled marquee does not select anything");
     }
+    {
+        // -------------------------------------------------------------------
+        // Viewport marker precedence: light icons are drawn on top of shaded
+        // meshes, so clicking anywhere on a light marker in front of a cube
+        // must pick the light rather than the triangle behind the icon.
+        // -------------------------------------------------------------------
+        const std::filesystem::path markerScene = workRoot / L"light-marker-picking.iscene";
+        SceneDocument markerDoc;
+        const int cubeId = markerDoc.AddCubeObject(markerDoc.RootCollection());
+        const int pointId = markerDoc.AddLightObject(markerDoc.RootCollection(), SceneLightType::Point);
+        const Vec3 cameraForward{-std::cos(0.52359878f) * std::sin(0.78539816f),
+                                 std::cos(0.52359878f) * std::cos(0.78539816f),
+                                 -std::sin(0.52359878f)};
+        if (SceneObject* cube = markerDoc.FindObject(cubeId)) {
+            // Centre the cube on the default camera ray through the light at
+            // the origin, but further from the eye, so the cube is behind the
+            // point light while its faces cover the whole icon.
+            cube->transform.position = {cameraForward.x * 4.5f, cameraForward.y * 4.5f,
+                                        cameraForward.z * 4.5f};
+            cube->transform.scale = {2.4f, 2.4f, 2.4f};
+        }
+        if (SceneObject* light = markerDoc.FindObject(pointId)) {
+            light->transform.position = {};
+            light->light->type = SceneLightType::Point;
+        }
+        check(markerDoc.SaveToFile(markerScene),
+              "the marker-over-mesh picking fixture with a Point light in front of a cube is saved");
+
+        EditorWorkspace mws(fonts, workRoot);
+        mws.SetViewport(1280.0f, 800.0f, 1.0f);
+        mws.SetTheme(MakeTheme(true));
+        const int mp = mws.OpenSceneEditor(markerScene);
+        double mt = 500.0;
+        UiInput midle;
+        midle.time = mt;
+        midle.mouseX = 640.0f;
+        midle.mouseY = 400.0f;
+        (void)mws.Update(midle);
+        auto mNext = [&]() {
+            mt += 0.05;
+            midle.time = mt;
+            return mt;
+        };
+        auto mMove = [&](float x, float y) {
+            midle.mouseX = x;
+            midle.mouseY = y;
+            UiInput in;
+            in.time = mNext();
+            in.mouseX = x;
+            in.mouseY = y;
+            (void)mws.Update(in);
+        };
+        auto mClick = [&](float x, float y) {
+            midle.mouseX = x;
+            midle.mouseY = y;
+            UiInput down;
+            down.time = mNext();
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)mws.Update(down);
+            UiInput up = down;
+            up.time = mNext();
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)mws.Update(up);
+        };
+
+        const Rect iconRect = mws.SceneObjectViewportRect(mp, pointId);
+        const Vec2 iconCenter = iconRect.center();
+        check(iconRect.w > 1.0f && iconRect.h > 1.0f,
+              "the Point light in front of the cube projects a pickable viewport icon");
+
+        // Outside the icon's hit radius but still over a cube face: the mesh
+        // remains normally clickable.
+        const float meshX = iconCenter.x + 24.0f;
+        const float meshY = iconCenter.y + 4.0f;
+        mMove(meshX, meshY);
+        const int overCube = mws.HoverSceneObjectId();
+        mClick(meshX, meshY);
+        check(overCube == cubeId && mws.ActiveObjectId(mp) == cubeId &&
+                  mws.OutlinerSelectedCount(mp) == 1 && !mws.SceneObjectHasLight(mp, cubeId),
+              "clicking the cube face outside the light icon still selects the cube");
+
+        // Slightly off the icon's projected origin: this point is on the
+        // icon's drawn glyph and also inside a cube triangle. The icon is
+        // visibly on top, so both hover and click must report the light.
+        const float markerX = iconCenter.x + 4.0f;
+        const float markerY = iconCenter.y + 3.0f;
+        mMove(markerX, markerY);
+        check(mws.HoverSceneObjectId() == pointId,
+              "hovering an off-center part of a light icon over a cube highlights the light, not the cube behind it");
+        mClick(markerX, markerY);
+        check(mws.ActiveObjectId(mp) == pointId && mws.OutlinerSelectedCount(mp) == 1 &&
+                  mws.SceneObjectHasLight(mp, pointId) &&
+                  mws.ScenePropertyFieldRect(mp, ScenePropertyField::LightType).w > 1.0f &&
+                  !mws.SceneDirty(mp) && mws.SceneHistoryCount(mp) == 1,
+              "clicking the light icon in front of a cube selects the Point light and shows its Light properties");
+    }
 
     // -------------------------------------------------------------------
     // Shapes: 正方体 in the 形状 category, Mesh + Mesh Renderer data and
