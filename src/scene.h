@@ -17,6 +17,22 @@ struct SceneTransform {
     Vec3 scale{1.0f, 1.0f, 1.0f};
 };
 
+// Observation camera of the scene editor, stored alongside the scene objects
+// so reopening a scene restores the exact viewport position and facing. It is
+// editor metadata rather than a scene component and does not affect dirtiness.
+struct SceneEditorCamera {
+    Vec3 position{};
+    Vec3 direction{0.0f, 0.0f, -1.0f};
+    float distance = 14.0f;
+    // Orbit yaw / pitch keep the roll (up vector) well defined even when
+    // looking straight up or down. They are optional in hand-written files.
+    float yaw = 0.0f;
+    float pitch = 0.0f;
+    bool hasOrbitAngles = false;
+    bool perspective = true;
+    bool valid = false;
+};
+
 // Components an object can own. Every object owns exactly one Transform and
 // may optionally own one Mesh, any number of MeshRenderer components and one
 // Light. The list is kept in canonical order: Transform, Mesh, MeshRenderer...,
@@ -363,12 +379,18 @@ public:
     std::vector<int> PasteClipboard(SceneClipboard& clip, int targetCollectionId,
                                     int targetObjectId);
 
-    std::string ToJson() const;
+    // When editorCamera is non-null and valid, ToJson / SaveToFile embed an
+    // "editorCamera" object with the observation camera's position and facing.
+    std::string ToJson(const SceneEditorCamera* editorCamera = nullptr) const;
     // Invalid or empty documents are replaced by a fresh scene containing only
     // the root collection. Returns false when the input could not be parsed.
-    bool LoadFromJson(const std::string& text);
-    bool LoadFromFile(const std::filesystem::path& path);
-    bool SaveToFile(const std::filesystem::path& path) const;
+    // LoadFromJson / LoadFromFile fill editorCamera when the file carries a
+    // valid camera and clear it otherwise; the document itself is unaffected.
+    bool LoadFromJson(const std::string& text, SceneEditorCamera* editorCamera = nullptr);
+    bool LoadFromFile(const std::filesystem::path& path,
+                      SceneEditorCamera* editorCamera = nullptr);
+    bool SaveToFile(const std::filesystem::path& path,
+                    const SceneEditorCamera* editorCamera = nullptr) const;
 
 private:
     int AllocateId() { return nextId_++; }

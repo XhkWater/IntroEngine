@@ -27,6 +27,7 @@
 
 #include <fstream>
 #include <functional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -13023,6 +13024,184 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         }
         check(picksLocated && hiddenTopRejected && hiddenFrontRejected && visibleTopAccepted,
               "committed inward overlap: hidden interior edges cannot be hovered through the exterior while a visible silhouette edge still hovers");
+    }
+
+    {
+        // ---------------------------------------------------------------
+        // Observation camera persistence: .iscene files save the viewport's
+        // world-space camera position and facing direction, reopen with the
+        // exact same view, and stay compatible with legacy files without a
+        // camera record. Camera movement alone never marks the scene dirty.
+        // ---------------------------------------------------------------
+        const auto cameraVecNear = [](const Vec3& a, const Vec3& b, float epsilon = 2.0e-4f) {
+            return std::fabs(a.x - b.x) <= epsilon && std::fabs(a.y - b.y) <= epsilon &&
+                   std::fabs(a.z - b.z) <= epsilon;
+        };
+        const std::filesystem::path cameraScene = workRoot / L"camera-persistence.iscene";
+        const std::filesystem::path legacyCameraScene = workRoot / L"camera-legacy.iscene";
+        SceneDocument cameraDoc;
+        const int cameraCube = cameraDoc.AddCubeObject(cameraDoc.RootCollection());
+        SceneEditorCamera savedCamera;
+        savedCamera.position = {1.25f, -3.5f, 4.75f};
+        savedCamera.direction = {0.0f, 0.6f, -0.8f};
+        savedCamera.distance = 9.5f;
+        savedCamera.yaw = 0.9f;
+        savedCamera.pitch = -0.4f;
+        savedCamera.hasOrbitAngles = true;
+        savedCamera.perspective = false;
+        savedCamera.valid = true;
+        check(cameraDoc.SaveToFile(cameraScene, &savedCamera),
+              "scene with observation camera is written");
+        std::string cameraText;
+        {
+            std::ifstream cameraIn(cameraScene, std::ios::binary);
+            std::ostringstream cameraBuffer;
+            cameraBuffer << cameraIn.rdbuf();
+            cameraText = cameraBuffer.str();
+        }
+        bool cameraJsonOk = false;
+        try {
+            const nlohmann::json parsed = nlohmann::json::parse(cameraText);
+            if (parsed.contains("editorCamera") && parsed["editorCamera"].is_object()) {
+                const nlohmann::json& cameraJson = parsed["editorCamera"];
+                cameraJsonOk =
+                    cameraJson.contains("position") && cameraJson["position"].is_array() &&
+                    cameraJson["position"].size() == 3 &&
+                    cameraJson.contains("direction") && cameraJson["direction"].is_array() &&
+                    cameraJson["direction"].size() == 3 &&
+                    std::fabs(cameraJson["position"][0].get<float>() - 1.25f) < 1.0e-4f &&
+                    std::fabs(cameraJson["position"][1].get<float>() + 3.5f) < 1.0e-4f &&
+                    std::fabs(cameraJson["position"][2].get<float>() - 4.75f) < 1.0e-4f &&
+                    std::fabs(cameraJson["direction"][0].get<float>() - 0.0f) < 1.0e-4f &&
+                    std::fabs(cameraJson["direction"][1].get<float>() - 0.6f) < 1.0e-4f &&
+                    std::fabs(cameraJson["direction"][2].get<float>() + 0.8f) < 1.0e-4f &&
+                    std::fabs(cameraJson["distance"].get<float>() - 9.5f) < 1.0e-4f &&
+                    cameraJson["perspective"].is_boolean() &&
+                    cameraJson["perspective"].get<bool>() == false;
+            }
+        } catch (...) {
+            cameraJsonOk = false;
+        }
+        check(cameraJsonOk,
+              "the .iscene JSON stores the observation camera position and facing direction");
+
+        SceneDocument cameraReloaded;
+        SceneEditorCamera loadedCamera;
+        const bool cameraReloadOk = cameraReloaded.LoadFromFile(cameraScene, &loadedCamera);
+        check(cameraReloadOk && loadedCamera.valid &&
+                  cameraVecNear(loadedCamera.position, savedCamera.position) &&
+                  cameraVecNear(loadedCamera.direction, savedCamera.direction) &&
+                  std::fabs(loadedCamera.distance - savedCamera.distance) < 1.0e-4f &&
+                  loadedCamera.perspective == false && loadedCamera.hasOrbitAngles &&
+                  std::fabs(loadedCamera.yaw - savedCamera.yaw) < 1.0e-4f &&
+                  std::fabs(loadedCamera.pitch - savedCamera.pitch) < 1.0e-4f &&
+                  cameraReloaded.ToJson() == cameraDoc.ToJson(),
+              "the saved observation camera loads back without changing scene content or dirty snapshots");
+
+        check(cameraDoc.SaveToFile(legacyCameraScene) &&
+                  cameraText.find("\"editorCamera\"") != std::string::npos,
+              "legacy scene files without an observation camera still save");
+        SceneEditorCamera staleCamera;
+        staleCamera.valid = true;
+        SceneDocument legacyCameraDoc;
+        const bool legacyCameraLoad = legacyCameraDoc.LoadFromFile(legacyCameraScene, &staleCamera);
+        SceneEditorCamera malformedCamera;
+        malformedCamera.valid = true;
+        const bool malformedCameraLoad = legacyCameraDoc.LoadFromJson(
+            R"json({"version":1,"rootCollection":1,"collections":[{"id":1,"name":"场景集合","parent":null}],"objects":[],"editorCamera":{"position":[0,0,0],"direction":[0,0,0],"distance":14}})json",
+            &malformedCamera);
+        check(legacyCameraLoad && !staleCamera.valid && malformedCameraLoad &&
+                  !malformedCamera.valid && legacyCameraDoc.Objects().empty(),
+              "older scenes and invalid camera records load without inventing a camera");
+
+        EditorWorkspace cameraWs(fonts, workRoot);
+        cameraWs.SetViewport(1280.0f, 800.0f, 1.0f);
+        cameraWs.SetTheme(MakeTheme(true));
+        const int cameraPanel = cameraWs.OpenSceneEditor(legacyCameraScene);
+        UiInput cameraIdle;
+        cameraIdle.time = 3000.0;
+        cameraIdle.mouseX = 640.0f;
+        cameraIdle.mouseY = 400.0f;
+        (void)cameraWs.Update(cameraIdle);
+        const float cameraYaw = -1.15f;
+        const float cameraPitch = -0.37f;
+        const float cameraDistance = 6.25f;
+        const Vec3 cameraTarget{1.5f, -2.25f, 0.75f};
+        cameraWs.SetSceneViewForPreview(cameraPanel, cameraYaw, cameraPitch, cameraDistance,
+                                        cameraTarget, false);
+        const float savedCp = std::cos(cameraPitch);
+        const Vec3 savedOffset{savedCp * std::sin(cameraYaw), -savedCp * std::cos(cameraYaw),
+                               std::sin(cameraPitch)};
+        const Vec3 savedEye{cameraTarget.x + savedOffset.x * cameraDistance,
+                            cameraTarget.y + savedOffset.y * cameraDistance,
+                            cameraTarget.z + savedOffset.z * cameraDistance};
+        const Vec3 savedDirection{-savedOffset.x, -savedOffset.y, -savedOffset.z};
+        const bool movedWithoutDirty = !cameraWs.SceneDirty(cameraPanel) &&
+                                       cameraWs.PanelTitleAt(0) == "camera-legacy.iscene" &&
+                                       cameraWs.SceneHistoryCount(cameraPanel) == 1;
+        const bool cameraOnlySaved = cameraWs.SaveActiveScene() &&
+                                     !cameraWs.SceneDirty(cameraPanel) &&
+                                     cameraWs.PanelTitleAt(0) == "camera-legacy.iscene";
+        check(movedWithoutDirty && cameraOnlySaved && cameraCube > 0 &&
+                  cameraWs.SceneObjectCount(cameraPanel) == 1,
+              "moving only the observation camera keeps the scene clean, while Save writes the new view");
+
+        EditorWorkspace restoredCameraWs(fonts, workRoot);
+        restoredCameraWs.SetViewport(1280.0f, 800.0f, 1.0f);
+        restoredCameraWs.SetTheme(MakeTheme(true));
+        const int restoredCameraPanel = restoredCameraWs.OpenSceneEditor(legacyCameraScene);
+        (void)restoredCameraWs.Update(cameraIdle);
+        const float restoredYaw = restoredCameraWs.SceneViewYaw(restoredCameraPanel);
+        const float restoredPitch = restoredCameraWs.SceneViewPitch(restoredCameraPanel);
+        const float restoredDistance = restoredCameraWs.SceneViewDistance(restoredCameraPanel);
+        const Vec3 restoredTarget = restoredCameraWs.SceneViewTarget(restoredCameraPanel);
+        const float restoredCp = std::cos(restoredPitch);
+        const Vec3 restoredOffset{restoredCp * std::sin(restoredYaw),
+                                  -restoredCp * std::cos(restoredYaw), std::sin(restoredPitch)};
+        const Vec3 restoredEye{restoredTarget.x + restoredOffset.x * restoredDistance,
+                               restoredTarget.y + restoredOffset.y * restoredDistance,
+                               restoredTarget.z + restoredOffset.z * restoredDistance};
+        const Vec3 restoredDirection{-restoredOffset.x, -restoredOffset.y, -restoredOffset.z};
+        check(!restoredCameraWs.SceneDirty(restoredCameraPanel) &&
+                  !restoredCameraWs.SceneViewAnimating(restoredCameraPanel) &&
+                  !restoredCameraWs.SceneViewPerspective(restoredCameraPanel) &&
+                  std::fabs(restoredYaw - cameraYaw) < 1.0e-4f &&
+                  std::fabs(restoredPitch - cameraPitch) < 1.0e-4f &&
+                  std::fabs(restoredDistance - cameraDistance) < 1.0e-4f &&
+                  cameraVecNear(restoredTarget, cameraTarget) &&
+                  cameraVecNear(restoredEye, savedEye) &&
+                  cameraVecNear(restoredDirection, savedDirection) &&
+                  restoredCameraWs.SceneHistoryCount(restoredCameraPanel) == 1,
+              "reopening the scene restores the saved observation camera position, direction, orbit distance and projection");
+
+        SceneEditorCamera directionOnlyCamera;
+        directionOnlyCamera.position = {-2.0f, 1.0f, 3.0f};
+        directionOnlyCamera.direction = {0.0f, 0.0f, -1.0f};
+        directionOnlyCamera.distance = 5.0f;
+        directionOnlyCamera.perspective = true;
+        directionOnlyCamera.valid = true;
+        const std::filesystem::path directionOnlyPath = workRoot / L"camera-direction-only.iscene";
+        SceneDocument directionOnlyDoc;
+        (void)directionOnlyDoc.AddEmptyObject(directionOnlyDoc.RootCollection());
+        SceneDocument directionOnlyReloaded;
+        SceneEditorCamera directionOnlyLoaded;
+        const bool directionOnlyOk =
+            directionOnlyDoc.SaveToFile(directionOnlyPath, &directionOnlyCamera) &&
+            directionOnlyReloaded.LoadFromFile(directionOnlyPath, &directionOnlyLoaded) &&
+            directionOnlyLoaded.valid && !directionOnlyLoaded.hasOrbitAngles &&
+            cameraVecNear(directionOnlyLoaded.position, directionOnlyCamera.position) &&
+            cameraVecNear(directionOnlyLoaded.direction, directionOnlyCamera.direction);
+        EditorWorkspace directionOnlyWs(fonts, workRoot);
+        directionOnlyWs.SetViewport(1280.0f, 800.0f, 1.0f);
+        directionOnlyWs.SetTheme(MakeTheme(true));
+        const int directionOnlyPanel = directionOnlyWs.OpenSceneEditor(directionOnlyPath);
+        const float directionOnlyPitch = directionOnlyWs.SceneViewPitch(directionOnlyPanel);
+        const float directionOnlyDistance = directionOnlyWs.SceneViewDistance(directionOnlyPanel);
+        const Vec3 directionOnlyTarget = directionOnlyWs.SceneViewTarget(directionOnlyPanel);
+        check(directionOnlyOk && std::fabs(directionOnlyPitch - kPi * 0.5f) < 1.0e-4f &&
+                  std::fabs(directionOnlyDistance - 5.0f) < 1.0e-4f &&
+                  cameraVecNear(directionOnlyTarget, {-2.0f, 1.0f, -2.0f}),
+              "a hand-written camera with only position and direction restores its view");
     }
 
     platform::SetClipboardUtf8(originalClipboard);

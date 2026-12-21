@@ -1201,6 +1201,21 @@ bool EditorWorkspace::SceneViewAnimating(int panelId) const {
     return panel && panel->type == PanelType::SceneEditor && panel->view.animating;
 }
 
+void EditorWorkspace::SetSceneViewForPreview(int panelId, float yaw, float pitch, float distance,
+                                             const Vec3& target, bool perspective) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return;
+    }
+    SceneViewState& view = panel->view;
+    view.animating = false;
+    view.yaw = yaw;
+    view.pitch = std::clamp(pitch, -kPi * 0.5f, kPi * 0.5f);
+    view.distance = std::max(0.01f, distance);
+    view.target = target;
+    view.perspective = perspective;
+}
+
 void EditorWorkspace::AnimateSceneViewTo(Panel& panel, float targetYaw, float targetPitch) {
     SceneViewState& view = panel.view;
     float delta = targetYaw - view.yaw;

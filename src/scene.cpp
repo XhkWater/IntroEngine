@@ -2024,7 +2024,7 @@ std::vector<int> SceneDocument::PasteClipboard(SceneClipboard& clip, int targetC
     return newRoots;
 }
 
-std::string SceneDocument::ToJson() const {
+std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
     json document;
     document["version"] = 1;
     document["rootCollection"] = rootId_;
@@ -2138,11 +2138,26 @@ std::string SceneDocument::ToJson() const {
         objects.push_back(std::move(item));
     }
     document["objects"] = std::move(objects);
+    if (editorCamera != nullptr && editorCamera->valid) {
+        json camera;
+        camera["position"] = Vec3Json(editorCamera->position);
+        camera["direction"] = Vec3Json(editorCamera->direction);
+        camera["distance"] = editorCamera->distance;
+        if (editorCamera->hasOrbitAngles) {
+            camera["yaw"] = editorCamera->yaw;
+            camera["pitch"] = editorCamera->pitch;
+        }
+        camera["perspective"] = editorCamera->perspective;
+        document["editorCamera"] = std::move(camera);
+    }
     return document.dump(2) + "\n";
 }
 
-bool SceneDocument::LoadFromJson(const std::string& text) {
+bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* editorCamera) {
     Reset();
+    if (editorCamera != nullptr) {
+        *editorCamera = SceneEditorCamera{};
+    }
     bool blank = true;
     for (char c : text) {
         if (std::isspace(static_cast<unsigned char>(c)) == 0) {
@@ -2161,6 +2176,51 @@ bool SceneDocument::LoadFromJson(const std::string& text) {
     }
     if (!document.is_object()) {
         return false;
+    }
+    if (editorCamera != nullptr && document.contains("editorCamera") &&
+        document["editorCamera"].is_object()) {
+        const json& camera = document["editorCamera"];
+        const Vec3 invalid{std::numeric_limits<float>::quiet_NaN(),
+                           std::numeric_limits<float>::quiet_NaN(),
+                           std::numeric_limits<float>::quiet_NaN()};
+        const Vec3 position = ParseVec3(camera, "position", invalid);
+        const Vec3 rawDirection = ParseVec3(camera, "direction", invalid);
+        const Vec3 direction = Vec3Normalize(rawDirection);
+        const float distance = camera.contains("distance")
+                                   ? JsonNumber(camera["distance"],
+                                                std::numeric_limits<float>::quiet_NaN())
+                                   : std::numeric_limits<float>::quiet_NaN();
+        const bool positionFinite = std::isfinite(position.x) &&
+                                    std::isfinite(position.y) &&
+                                    std::isfinite(position.z);
+        const bool directionFinite = std::isfinite(direction.x) &&
+                                     std::isfinite(direction.y) &&
+                                     std::isfinite(direction.z) &&
+                                     Vec3LengthSquared(direction) > 0.25f;
+        if (positionFinite && directionFinite && std::isfinite(distance) &&
+            distance > 1.0e-4f) {
+            SceneEditorCamera parsed;
+            parsed.position = position;
+            parsed.direction = direction;
+            parsed.distance = distance;
+            if (camera.contains("yaw") && camera.contains("pitch")) {
+                const float yaw = JsonNumber(camera["yaw"],
+                                             std::numeric_limits<float>::quiet_NaN());
+                const float pitch = JsonNumber(camera["pitch"],
+                                               std::numeric_limits<float>::quiet_NaN());
+                if (std::isfinite(yaw) && std::isfinite(pitch)) {
+                    parsed.yaw = yaw;
+                    parsed.pitch = pitch;
+                    parsed.hasOrbitAngles = true;
+                }
+            }
+            parsed.perspective =
+                camera.contains("perspective") && camera["perspective"].is_boolean()
+                    ? camera["perspective"].get<bool>()
+                    : true;
+            parsed.valid = true;
+            *editorCamera = parsed;
+        }
     }
 
     collections_.clear();
@@ -2733,18 +2793,23 @@ bool SceneDocument::LoadFromJson(const std::string& text) {
     return true;
 }
 
-bool SceneDocument::LoadFromFile(const std::filesystem::path& path) {
+bool SceneDocument::LoadFromFile(const std::filesystem::path& path,
+                                 SceneEditorCamera* editorCamera) {
     Reset();
+    if (editorCamera != nullptr) {
+        *editorCamera = SceneEditorCamera{};
+    }
     std::ifstream stream(path, std::ios::binary);
     if (!stream) {
         return false;
     }
     std::ostringstream buffer;
     buffer << stream.rdbuf();
-    return LoadFromJson(buffer.str());
+    return LoadFromJson(buffer.str(), editorCamera);
 }
 
-bool SceneDocument::SaveToFile(const std::filesystem::path& path) const {
+bool SceneDocument::SaveToFile(const std::filesystem::path& path,
+                               const SceneEditorCamera* editorCamera) const {
     if (path.empty()) {
         return false;
     }
@@ -2752,7 +2817,7 @@ bool SceneDocument::SaveToFile(const std::filesystem::path& path) const {
     if (!stream) {
         return false;
     }
-    stream << ToJson();
+    stream << ToJson(editorCamera);
     stream.flush();
     return stream.good();
 }

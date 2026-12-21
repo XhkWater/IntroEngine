@@ -223,6 +223,9 @@ public:
     float SceneViewRatio(int panelId) const;
     Vec3 SceneViewTarget(int panelId) const;
     bool SceneViewAnimating(int panelId) const;
+    // Preview / self-test hook: place the observation camera directly.
+    void SetSceneViewForPreview(int panelId, float yaw, float pitch, float distance,
+                                const Vec3& target, bool perspective = true);
     // Blender-style fly navigation (Shift+` by default). While active the
     // window captures the pointer and feeds relative motion through UiInput;
     // the camera is only a view state and never dirties the scene.
@@ -638,6 +641,10 @@ private:
         int editHover = -1;
         ScenePropertyLayout propertyLayout;
         SceneHistory history;
+        // Observation camera last loaded from / written to the scene file.
+        // Moving the view never dirties the document, but Save still writes
+        // the file when only this saved camera is out of date.
+        SceneEditorCamera savedEditorCamera;
     };
 
     struct PropertyEditState : TextEditState {

@@ -628,6 +628,28 @@ struct MeshShadowTriangle {
     Vec3 a{};
     Vec3 b{};
     Vec3 c{};
+    // Cached edge vectors (b - a, c - a) for the ray/triangle test.
+    Vec3 edge1{};
+    Vec3 edge2{};
+    Vec3 boundsMin{};
+    Vec3 boundsMax{};
+    int polygonIndex = -1;
+};
+
+struct MeshShadowPolygon {
+    int firstVertex = 0;
+    int vertexCount = 0;
+    int firstTriangle = 0;
+    int triangleCount = 0;
+};
+
+struct MeshShadowBvhNode {
+    Vec3 boundsMin{};
+    Vec3 boundsMax{};
+    int left = -1;
+    int right = -1;
+    int first = 0;
+    int count = 0;
 };
 
 // One shadow-casting mesh object with its world-space AABB. Rays reject whole
@@ -646,6 +668,15 @@ struct MeshShadowObject {
     // can be tested with the slab intersection alone; hitting the box is
     // hitting the mesh, so the triangle loop is skipped for every shadow ray.
     bool solidBounds = false;
+    // BVH over the caster's triangles. Large extruded meshes can contain a
+    // hundred or more triangles, and a shadow ray only needs the first hit.
+    std::vector<MeshShadowBvhNode> bvhNodes;
+    // Triangle indices in BVH leaf order. Keeping the triangle array itself
+    // in source-polygon order lets a blocker reuse its whole convex polygon
+    // (a quad is split into two triangles for the ray test).
+    std::vector<int> bvhOrder;
+    std::vector<MeshShadowPolygon> polygons;
+    std::vector<Vec3> polygonVertices;
 };
 
 void MeshShadowObjectAddPoint(MeshShadowObject& object, const Vec3& point) {
@@ -655,6 +686,77 @@ void MeshShadowObjectAddPoint(MeshShadowObject& object, const Vec3& point) {
     object.boundsMax.x = std::max(object.boundsMax.x, point.x);
     object.boundsMax.y = std::max(object.boundsMax.y, point.y);
     object.boundsMax.z = std::max(object.boundsMax.z, point.z);
+}
+
+int BuildMeshShadowBvh(MeshShadowObject& object, int first, int count) {
+    const int nodeIndex = static_cast<int>(object.bvhNodes.size());
+    object.bvhNodes.emplace_back();
+    MeshShadowBvhNode& node = object.bvhNodes.back();
+    node.boundsMin = {std::numeric_limits<float>::infinity(),
+                      std::numeric_limits<float>::infinity(),
+                      std::numeric_limits<float>::infinity()};
+    node.boundsMax = {-std::numeric_limits<float>::infinity(),
+                      -std::numeric_limits<float>::infinity(),
+                      -std::numeric_limits<float>::infinity()};
+    Vec3 centroidMin = node.boundsMin;
+    Vec3 centroidMax = node.boundsMax;
+    for (int i = first; i < first + count; ++i) {
+        const MeshShadowTriangle& triangle =
+            object.triangles[static_cast<size_t>(object.bvhOrder[static_cast<size_t>(i)])];
+        const Vec3 points[3] = {triangle.a, triangle.b, triangle.c};
+        for (const Vec3& point : points) {
+            node.boundsMin.x = std::min(node.boundsMin.x, point.x);
+            node.boundsMin.y = std::min(node.boundsMin.y, point.y);
+            node.boundsMin.z = std::min(node.boundsMin.z, point.z);
+            node.boundsMax.x = std::max(node.boundsMax.x, point.x);
+            node.boundsMax.y = std::max(node.boundsMax.y, point.y);
+            node.boundsMax.z = std::max(node.boundsMax.z, point.z);
+        }
+        const Vec3 centroid{
+            (triangle.a.x + triangle.b.x + triangle.c.x) * (1.0f / 3.0f),
+            (triangle.a.y + triangle.b.y + triangle.c.y) * (1.0f / 3.0f),
+            (triangle.a.z + triangle.b.z + triangle.c.z) * (1.0f / 3.0f)};
+        centroidMin.x = std::min(centroidMin.x, centroid.x);
+        centroidMin.y = std::min(centroidMin.y, centroid.y);
+        centroidMin.z = std::min(centroidMin.z, centroid.z);
+        centroidMax.x = std::max(centroidMax.x, centroid.x);
+        centroidMax.y = std::max(centroidMax.y, centroid.y);
+        centroidMax.z = std::max(centroidMax.z, centroid.z);
+    }
+    constexpr int kLeafTriangleCount = 4;
+    if (count <= kLeafTriangleCount) {
+        node.first = first;
+        node.count = count;
+        return nodeIndex;
+    }
+    const Vec3 centroidExtent = MeshSub(centroidMax, centroidMin);
+    int axis = 0;
+    if (centroidExtent.y > centroidExtent.x) {
+        axis = 1;
+    }
+    if ((axis == 0 ? centroidExtent.x : centroidExtent.y) < centroidExtent.z) {
+        axis = 2;
+    }
+    const int middle = first + count / 2;
+    const auto centroidCoordinate = [axis, &object](int triangleIndex) {
+        const MeshShadowTriangle& triangle =
+            object.triangles[static_cast<size_t>(triangleIndex)];
+        return axis == 0 ? triangle.a.x + triangle.b.x + triangle.c.x
+                         : (axis == 1 ? triangle.a.y + triangle.b.y + triangle.c.y
+                                      : triangle.a.z + triangle.b.z + triangle.c.z);
+    };
+    std::nth_element(
+        object.bvhOrder.begin() + first, object.bvhOrder.begin() + middle,
+        object.bvhOrder.begin() + first + count,
+        [&centroidCoordinate](int a, int b) {
+            return centroidCoordinate(a) < centroidCoordinate(b);
+        });
+    const int left = BuildMeshShadowBvh(object, first, middle - first);
+    const int right = BuildMeshShadowBvh(object, middle, first + count - middle);
+    // Recursive calls may reallocate bvhNodes, so index it again here.
+    object.bvhNodes[static_cast<size_t>(nodeIndex)].left = left;
+    object.bvhNodes[static_cast<size_t>(nodeIndex)].right = right;
+    return nodeIndex;
 }
 
 bool MeshRayIntersectsBounds(const Vec3& origin, const Vec3& direction, const Vec3& boundsMin,
@@ -703,8 +805,8 @@ bool MeshRayIntersectsTriangle(const Vec3& origin, const Vec3& direction,
                                float& hitDistance) {
     // Two-sided Moller-Trumbore test: open meshes and the back side of a
     // surface still block light.
-    const Vec3 edge1 = MeshSub(triangle.b, triangle.a);
-    const Vec3 edge2 = MeshSub(triangle.c, triangle.a);
+    const Vec3& edge1 = triangle.edge1;
+    const Vec3& edge2 = triangle.edge2;
     const Vec3 pvec = MeshCross(direction, edge2);
     const float determinant = MeshDot(edge1, pvec);
     if (std::fabs(determinant) < 1.0e-8f) {
@@ -729,6 +831,498 @@ bool MeshRayIntersectsTriangle(const Vec3& origin, const Vec3& direction,
     return true;
 }
 
+// If the centre ray lands well inside a blocking polygon, every ray in the
+// small soft-shadow cone hits the same polygon. The bound below is the
+// maximum in-plane displacement between the centre hit point and the hit
+// point of any ray within atan(tanHalfAngle) of it. A blocker whose hit point
+// is farther than that from all polygon edges certifies a fully shadowed
+// sample without testing the other fifteen rays. Testing the whole polygon
+// instead of one triangulated half avoids treating the internal quad diagonal
+// as a shadow edge.
+bool MeshSoftBlockerCoversPattern(const MeshShadowObject& caster,
+                                  const MeshShadowTriangle& triangle, const Vec3& origin,
+                                  const Vec3& centerRay, float hitDistance,
+                                  float tanHalfAngle, float tMin) {
+    if (!(hitDistance > tMin)) {
+        return false;
+    }
+    const Vec3 trianglePoints[3] = {triangle.a, triangle.b, triangle.c};
+    const Vec3* points = trianglePoints;
+    int pointCount = 3;
+    Vec3 normal{};
+    const bool hasPolygon =
+        triangle.polygonIndex >= 0 &&
+        static_cast<size_t>(triangle.polygonIndex) < caster.polygons.size();
+    if (hasPolygon) {
+        const MeshShadowPolygon& polygon =
+            caster.polygons[static_cast<size_t>(triangle.polygonIndex)];
+        const bool validRange = polygon.vertexCount >= 3 &&
+                                polygon.firstVertex >= 0 &&
+                                static_cast<size_t>(polygon.firstVertex) +
+                                        static_cast<size_t>(polygon.vertexCount) <=
+                                    caster.polygonVertices.size();
+        if (validRange) {
+            const Vec3* polygonPoints =
+                caster.polygonVertices.data() + polygon.firstVertex;
+            Vec3 rawNormal{};
+            for (int i = 0; i < polygon.vertexCount; ++i) {
+                const Vec3& a = polygonPoints[i];
+                const Vec3& b = polygonPoints[(i + 1) % polygon.vertexCount];
+                rawNormal.x += (a.y - b.y) * (a.z + b.z);
+                rawNormal.y += (a.z - b.z) * (a.x + b.x);
+                rawNormal.z += (a.x - b.x) * (a.y + b.y);
+            }
+            const float area = std::sqrt(MeshDot(rawNormal, rawNormal));
+            if (area > 1.0e-12f) {
+                const Vec3 polygonNormal = MeshScale(rawNormal, 1.0f / area);
+                float maxExtent = 0.0f;
+                bool convexPlanar = true;
+                for (int i = 0; i < polygon.vertexCount; ++i) {
+                    const Vec3& a = polygonPoints[i];
+                    const Vec3& b = polygonPoints[(i + 1) % polygon.vertexCount];
+                    const Vec3& c = polygonPoints[(i + 2) % polygon.vertexCount];
+                    const Vec3 edgeA = MeshSub(b, a);
+                    const Vec3 edgeB = MeshSub(c, b);
+                    const float turn = MeshDot(polygonNormal, MeshCross(edgeA, edgeB));
+                    if (turn < -1.0e-5f) {
+                        convexPlanar = false;
+                        break;
+                    }
+                    maxExtent = std::max(maxExtent, std::sqrt(MeshDot(edgeA, edgeA)));
+                }
+                const float planarTolerance = 1.0e-4f * std::max(1.0f, maxExtent);
+                for (int i = 0; i < polygon.vertexCount && convexPlanar; ++i) {
+                    if (std::fabs(MeshDot(polygonNormal,
+                                          MeshSub(polygonPoints[i], polygonPoints[0]))) >
+                        planarTolerance) {
+                        convexPlanar = false;
+                    }
+                }
+                if (convexPlanar) {
+                    points = polygonPoints;
+                    pointCount = polygon.vertexCount;
+                    normal = polygonNormal;
+                }
+            }
+        }
+    }
+    if (normal.x == 0.0f && normal.y == 0.0f && normal.z == 0.0f) {
+        const Vec3 rawNormal = MeshCross(triangle.edge1, triangle.edge2);
+        const float area = std::sqrt(MeshDot(rawNormal, rawNormal));
+        if (!(area > 1.0e-12f)) {
+            return false;
+        }
+        normal = MeshScale(rawNormal, 1.0f / area);
+    }
+    const float cosIncidence = MeshDot(normal, centerRay);
+    const float absCos = std::fabs(cosIncidence);
+    const float coneAngle = std::atan(tanHalfAngle);
+    const float chord = 2.0f * std::sin(coneAngle * 0.5f);
+    if (absCos <= chord + 1.0e-4f) {
+        return false;
+    }
+    if (!(hitDistance * absCos / (absCos + chord) > tMin)) {
+        return false;
+    }
+    const float margin =
+        hitDistance * chord * (absCos + 1.0f) / (absCos - chord) + 1.0e-4f;
+    const Vec3 hitPoint = MeshAdd(origin, MeshScale(centerRay, hitDistance));
+    for (int i = 0; i < pointCount; ++i) {
+        const Vec3& a = points[i];
+        const Vec3& b = points[(i + 1) % pointCount];
+        const Vec3 edge = MeshSub(b, a);
+        const float edgeLength = std::sqrt(MeshDot(edge, edge));
+        if (!(edgeLength > 1.0e-12f)) {
+            return false;
+        }
+        const float signedDistance =
+            MeshDot(normal, MeshCross(edge, MeshSub(hitPoint, a))) / edgeLength;
+        if (signedDistance <= margin) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool MeshRayOccludedBvh(const MeshShadowObject& object, const Vec3& origin,
+                        const Vec3& direction, float maxDistance, float tMin, float nearPlane,
+                        bool clipNearPlane,
+                        const MeshShadowTriangle** blockerTriangle = nullptr,
+                        float* blockerDistance = nullptr) {
+    if (object.bvhNodes.empty()) {
+        return false;
+    }
+    int stack[64];
+    int stackSize = 0;
+    stack[stackSize++] = 0;
+    while (stackSize > 0) {
+        const MeshShadowBvhNode& node = object.bvhNodes[static_cast<size_t>(stack[--stackSize])];
+        if (node.count > 0) {
+            for (int i = node.first; i < node.first + node.count; ++i) {
+                const MeshShadowTriangle& triangle =
+                    object.triangles[static_cast<size_t>(
+                        object.bvhOrder[static_cast<size_t>(i)])];
+                float hitDistance = 0.0f;
+                if (!MeshRayIntersectsTriangle(origin, direction, triangle, maxDistance,
+                                               hitDistance)) {
+                    continue;
+                }
+                if (hitDistance <= tMin) {
+                    continue;
+                }
+                if (clipNearPlane && maxDistance - hitDistance < nearPlane) {
+                    continue;
+                }
+                if (blockerTriangle != nullptr) {
+                    *blockerTriangle = &triangle;
+                }
+                if (blockerDistance != nullptr) {
+                    *blockerDistance = hitDistance;
+                }
+                return true;
+            }
+            continue;
+        }
+        float leftHit = 0.0f;
+        float rightHit = 0.0f;
+        const MeshShadowBvhNode& leftNode =
+            object.bvhNodes[static_cast<size_t>(node.left)];
+        const MeshShadowBvhNode& rightNode =
+            object.bvhNodes[static_cast<size_t>(node.right)];
+        const bool hitLeft = MeshRayIntersectsBounds(origin, direction, leftNode.boundsMin,
+                                                     leftNode.boundsMax, maxDistance, tMin,
+                                                     &leftHit);
+        const bool hitRight = MeshRayIntersectsBounds(origin, direction, rightNode.boundsMin,
+                                                      rightNode.boundsMax, maxDistance, tMin,
+                                                      &rightHit);
+        if (hitLeft && hitRight) {
+            if (leftHit <= rightHit) {
+                stack[stackSize++] = node.right;
+                stack[stackSize++] = node.left;
+            } else {
+                stack[stackSize++] = node.left;
+                stack[stackSize++] = node.right;
+            }
+        } else if (hitLeft) {
+            stack[stackSize++] = node.left;
+        } else if (hitRight) {
+            stack[stackSize++] = node.right;
+        }
+    }
+    return false;
+}
+
+bool MeshRayFindBlocker(const std::vector<MeshShadowObject>& casters, const Vec3& origin,
+                        const Vec3& direction, float maxDistance, float tMin, float nearPlane,
+                        bool clipNearPlane, int skipCaster,
+                        const MeshShadowTriangle*& blockerTriangle, float& blockerDistance,
+                        int& blockerCasterIndex) {
+    blockerTriangle = nullptr;
+    blockerDistance = 0.0f;
+    blockerCasterIndex = -1;
+    const float paddedTMin = std::max(0.0f, tMin);
+    for (size_t casterIndex = 0; casterIndex < casters.size(); ++casterIndex) {
+        if (static_cast<int>(casterIndex) == skipCaster) {
+            continue;
+        }
+        const MeshShadowObject& object = casters[casterIndex];
+        float firstHit = 0.0f;
+        if (!MeshRayIntersectsBounds(origin, direction, object.boundsMin, object.boundsMax,
+                                     maxDistance, paddedTMin, &firstHit)) {
+            continue;
+        }
+        if (object.solidBounds) {
+            if (clipNearPlane && maxDistance - firstHit < nearPlane) {
+                continue;
+            }
+            // A solid box is occluding, but there is no single triangle to
+            // reuse for the rest of the soft-shadow pattern.
+            blockerCasterIndex = static_cast<int>(casterIndex);
+            return true;
+        }
+        if (!object.bvhNodes.empty()) {
+            if (MeshRayOccludedBvh(object, origin, direction, maxDistance, paddedTMin, nearPlane,
+                                   clipNearPlane, &blockerTriangle, &blockerDistance)) {
+                blockerCasterIndex = static_cast<int>(casterIndex);
+                return true;
+            }
+            continue;
+        }
+        for (const MeshShadowTriangle& triangle : object.triangles) {
+            float hitDistance = 0.0f;
+            if (!MeshRayIntersectsTriangle(origin, direction, triangle, maxDistance,
+                                           hitDistance) ||
+                hitDistance <= tMin ||
+                (clipNearPlane && maxDistance - hitDistance < nearPlane)) {
+                continue;
+            }
+            blockerTriangle = &triangle;
+            blockerDistance = hitDistance;
+            blockerCasterIndex = static_cast<int>(casterIndex);
+            return true;
+        }
+    }
+    return false;
+}
+
+// Conservative cone/bounds overlap for the soft-shadow sample rays. All rays
+// start at the same point and stay within tanHalfAngle of the centre ray. Any
+// point inside the cone is within tanHalfAngle * maxReach of the centre ray,
+// so if the box grown by that radius misses the centre ray, no sample ray can
+// reach the geometry inside the box. A false result therefore certifies a
+// fully lit sample without tracing the sixteen rays.
+bool MeshConeMayIntersectBounds(const Vec3& origin, const Vec3& centerRay, float tanHalfAngle,
+                                const Vec3& boundsMin, const Vec3& boundsMax) {
+    const float dx = std::max(std::fabs(boundsMin.x - origin.x),
+                              std::fabs(boundsMax.x - origin.x));
+    const float dy = std::max(std::fabs(boundsMin.y - origin.y),
+                              std::fabs(boundsMax.y - origin.y));
+    const float dz = std::max(std::fabs(boundsMin.z - origin.z),
+                              std::fabs(boundsMax.z - origin.z));
+    const float maxReach = std::sqrt(dx * dx + dy * dy + dz * dz);
+    const float radius = maxReach * tanHalfAngle + 1.0e-5f;
+    const Vec3 expand{radius, radius, radius};
+    return MeshRayIntersectsBounds(origin, centerRay, MeshSub(boundsMin, expand),
+                                   MeshAdd(boundsMax, expand), 1.0e30f, 0.0f);
+}
+
+bool MeshConeMayIntersectObject(const MeshShadowObject& object, const Vec3& origin,
+                                const Vec3& centerRay, float tanHalfAngle) {
+    if (!MeshConeMayIntersectBounds(origin, centerRay, tanHalfAngle, object.boundsMin,
+                                    object.boundsMax)) {
+        return false;
+    }
+    if (object.solidBounds || object.bvhNodes.empty()) {
+        for (const MeshShadowTriangle& triangle : object.triangles) {
+            if (MeshConeMayIntersectBounds(origin, centerRay, tanHalfAngle, triangle.boundsMin,
+                                           triangle.boundsMax)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    int stack[64];
+    int stackSize = 0;
+    stack[stackSize++] = 0;
+    while (stackSize > 0) {
+        const MeshShadowBvhNode& node =
+            object.bvhNodes[static_cast<size_t>(stack[--stackSize])];
+        if (node.count > 0) {
+            for (int i = node.first; i < node.first + node.count; ++i) {
+                const MeshShadowTriangle& triangle =
+                    object.triangles[static_cast<size_t>(
+                        object.bvhOrder[static_cast<size_t>(i)])];
+                if (MeshConeMayIntersectBounds(origin, centerRay, tanHalfAngle,
+                                               triangle.boundsMin, triangle.boundsMax)) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        const MeshShadowBvhNode& leftNode =
+            object.bvhNodes[static_cast<size_t>(node.left)];
+        const MeshShadowBvhNode& rightNode =
+            object.bvhNodes[static_cast<size_t>(node.right)];
+        if (MeshConeMayIntersectBounds(origin, centerRay, tanHalfAngle, leftNode.boundsMin,
+                                       leftNode.boundsMax)) {
+            stack[stackSize++] = node.left;
+        }
+        if (MeshConeMayIntersectBounds(origin, centerRay, tanHalfAngle, rightNode.boundsMin,
+                                       rightNode.boundsMax)) {
+            stack[stackSize++] = node.right;
+        }
+    }
+    return false;
+}
+
+bool MeshConeMayIntersectCasters(const std::vector<MeshShadowObject>& casters,
+                                 const Vec3& origin, const Vec3& centerRay, float tanHalfAngle,
+                                 int skipCaster) {
+    for (size_t casterIndex = 0; casterIndex < casters.size(); ++casterIndex) {
+        if (static_cast<int>(casterIndex) == skipCaster) {
+            continue;
+        }
+        if (MeshConeMayIntersectObject(casters[casterIndex], origin, centerRay, tanHalfAngle)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct MeshProjectedShadowTriangle {
+    float u[3]{};
+    float v[3]{};
+    float s[3]{};
+    float minU = 0.0f;
+    float maxU = 0.0f;
+    float minV = 0.0f;
+    float maxV = 0.0f;
+    float minS = 0.0f;
+    float maxS = 0.0f;
+    int casterIndex = -1;
+};
+
+// Per-frame directional light-space data for the exact cone/triangle test.
+// Vertices are projected onto the tangent plane around the centre light ray
+// once, so each shadow sample only subtracts its own origin coordinates.
+struct MeshDirectionalSoftTester {
+    bool valid = false;
+    Vec3 centerRay{};
+    Vec3 tangentU{};
+    Vec3 tangentV{};
+    float tanHalfAngle = 0.0f;
+    std::vector<MeshProjectedShadowTriangle> triangles;
+};
+
+MeshDirectionalSoftTester BuildMeshDirectionalSoftTester(
+    const MeshShadeLight& item, const std::vector<MeshShadowObject>& casters) {
+    MeshDirectionalSoftTester tester;
+    if (item.light.type != SceneLightType::Directional ||
+        item.light.shadowType != SceneShadowType::SoftShadows ||
+        !(item.light.intensity > 0.0f) || !(item.light.shadowStrength > 0.0f)) {
+        return tester;
+    }
+    tester.centerRay = MeshUnitOr(MeshScale(item.forward, -1.0f), {0.0f, 0.0f, 1.0f});
+    tester.tanHalfAngle =
+        kSoftShadowAngularRadius /
+        std::sqrt(1.0f - kSoftShadowAngularRadius * kSoftShadowAngularRadius);
+    const Vec3 helper = std::fabs(tester.centerRay.z) < 0.9f ? Vec3{0.0f, 0.0f, 1.0f}
+                                                              : Vec3{0.0f, 1.0f, 0.0f};
+    tester.tangentU = MeshNormalize(MeshCross(helper, tester.centerRay));
+    tester.tangentV = MeshNormalize(MeshCross(tester.centerRay, tester.tangentU));
+    size_t triangleCount = 0;
+    for (const MeshShadowObject& caster : casters) {
+        triangleCount += caster.triangles.size();
+    }
+    tester.triangles.reserve(triangleCount);
+    for (size_t casterIndex = 0; casterIndex < casters.size(); ++casterIndex) {
+        for (const MeshShadowTriangle& triangle : casters[casterIndex].triangles) {
+            MeshProjectedShadowTriangle projected;
+            projected.casterIndex = static_cast<int>(casterIndex);
+            const Vec3 points[3] = {triangle.a, triangle.b, triangle.c};
+            for (int i = 0; i < 3; ++i) {
+                projected.u[i] = MeshDot(points[i], tester.tangentU);
+                projected.v[i] = MeshDot(points[i], tester.tangentV);
+                projected.s[i] = MeshDot(points[i], tester.centerRay);
+            }
+            projected.minU = std::min({projected.u[0], projected.u[1], projected.u[2]});
+            projected.maxU = std::max({projected.u[0], projected.u[1], projected.u[2]});
+            projected.minV = std::min({projected.v[0], projected.v[1], projected.v[2]});
+            projected.maxV = std::max({projected.v[0], projected.v[1], projected.v[2]});
+            projected.minS = std::min({projected.s[0], projected.s[1], projected.s[2]});
+            projected.maxS = std::max({projected.s[0], projected.s[1], projected.s[2]});
+            tester.triangles.push_back(projected);
+        }
+    }
+    tester.valid = !tester.triangles.empty();
+    return tester;
+}
+
+// Exact (up to float rounding) test of whether the finite shadow-ray cone can
+// reach a triangle. In gnomonic coordinates a ray is (a, b) = (u/s, v/s), the
+// sample cone is the disc a^2 + b^2 <= tanHalfAngle^2, and a triangle becomes a
+// convex polygon. The cone misses the triangle when the polygon lies entirely
+// outside the disc. Returns true only when the cone may touch the triangle.
+bool MeshConeMayIntersectTriangle(const MeshProjectedShadowTriangle& triangle, float originU,
+                                  float originV, float originS, float tanHalfAngleSq) {
+    constexpr float kPlaneEps = 1.0e-5f;
+    Vec2 polygon[4]{};
+    int count = 0;
+    float u[3];
+    float v[3];
+    float s[3];
+    for (int i = 0; i < 3; ++i) {
+        u[i] = triangle.u[i] - originU;
+        v[i] = triangle.v[i] - originV;
+        s[i] = triangle.s[i] - originS;
+    }
+    for (int i = 0; i < 3; ++i) {
+        const int next = (i + 1) % 3;
+        const bool inside = s[i] > kPlaneEps;
+        const bool nextInside = s[next] > kPlaneEps;
+        if (inside) {
+            polygon[count++] = {u[i] / s[i], v[i] / s[i]};
+        }
+        if (inside != nextInside) {
+            const float t = (kPlaneEps - s[i]) / (s[next] - s[i]);
+            const float clipU = u[i] + (u[next] - u[i]) * t;
+            const float clipV = v[i] + (v[next] - v[i]) * t;
+            polygon[count++] = {clipU / kPlaneEps, clipV / kPlaneEps};
+        }
+    }
+    if (count < 3) {
+        return false;
+    }
+    bool hasPositive = false;
+    bool hasNegative = false;
+    for (int i = 0; i < count; ++i) {
+        const Vec2& a = polygon[i];
+        const Vec2& b = polygon[(i + 1) % count];
+        const float cross = a.x * b.y - a.y * b.x;
+        hasPositive = hasPositive || cross > 0.0f;
+        hasNegative = hasNegative || cross < 0.0f;
+    }
+    if (!(hasPositive && hasNegative)) {
+        return true; // The apex projects inside the triangle's shadow cone.
+    }
+    float minimumDistanceSq = std::numeric_limits<float>::infinity();
+    for (int i = 0; i < count; ++i) {
+        const Vec2& a = polygon[i];
+        const Vec2& b = polygon[(i + 1) % count];
+        const float dx = b.x - a.x;
+        const float dy = b.y - a.y;
+        const float lengthSq = dx * dx + dy * dy;
+        float t = 0.0f;
+        if (lengthSq > 1.0e-20f) {
+            t = std::clamp(-(a.x * dx + a.y * dy) / lengthSq, 0.0f, 1.0f);
+        }
+        const float px = a.x + dx * t;
+        const float py = a.y + dy * t;
+        minimumDistanceSq = std::min(minimumDistanceSq, px * px + py * py);
+    }
+    return minimumDistanceSq <= tanHalfAngleSq;
+}
+
+bool MeshConeMayIntersectTester(const MeshDirectionalSoftTester& tester, const Vec3& origin,
+                                int skipCaster) {
+    const float originU = MeshDot(origin, tester.tangentU);
+    const float originV = MeshDot(origin, tester.tangentV);
+    const float originS = MeshDot(origin, tester.centerRay);
+    const float tanHalfAngleSq = tester.tanHalfAngle * tester.tanHalfAngle;
+    for (const MeshProjectedShadowTriangle& triangle : tester.triangles) {
+        if (triangle.casterIndex == skipCaster) {
+            continue;
+        }
+        if (triangle.maxS <= originS + 1.0e-5f) {
+            continue;
+        }
+        // A cone point at depth s lies within tanHalfAngle * |s - originS|
+        // laterally from the sample origin. Reject triangles whose light-space
+        // bounding box cannot reach that footprint before doing the divisions
+        // of the exact projected-polygon test.
+        // Lower bound on the lateral distance from the sample origin to the
+        // triangle's light-space (u, v) bounding rectangle. Using the farthest
+        // corner here would over-estimate clearance and wrongly skip long
+        // triangles that pass close to the cone.
+        const float minAbsU = triangle.minU > originU
+                                  ? triangle.minU - originU
+                                  : (triangle.maxU < originU ? originU - triangle.maxU : 0.0f);
+        const float minAbsV = triangle.minV > originV
+                                  ? triangle.minV - originV
+                                  : (triangle.maxV < originV ? originV - triangle.maxV : 0.0f);
+        const float ds = std::max(std::fabs(triangle.minS - originS),
+                                  std::fabs(triangle.maxS - originS));
+        if (minAbsU * minAbsU + minAbsV * minAbsV > tanHalfAngleSq * ds * ds) {
+            continue;
+        }
+        if (MeshConeMayIntersectTriangle(triangle, originU, originV, originS,
+                                         tanHalfAngleSq)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool MeshRayOccluded(const std::vector<MeshShadowObject>& casters, const Vec3& origin,
                      const Vec3& direction, float maxDistance, float tMin,
                      float nearPlane, bool clipNearPlane, int skipCaster) {
@@ -748,6 +1342,13 @@ bool MeshRayOccluded(const std::vector<MeshShadowObject>& casters, const Vec3& o
                 continue;
             }
             return true;
+        }
+        if (!object.bvhNodes.empty()) {
+            if (MeshRayOccludedBvh(object, origin, direction, maxDistance, paddedTMin, nearPlane,
+                                   clipNearPlane)) {
+                return true;
+            }
+            continue;
         }
         for (const MeshShadowTriangle& triangle : object.triangles) {
             float hitDistance = 0.0f;
@@ -772,7 +1373,8 @@ bool MeshRayOccluded(const std::vector<MeshShadowObject>& casters, const Vec3& o
 float MeshLightVisibility(const MeshShadeLight& item,
                           const std::vector<MeshShadowObject>& casters,
                           const Vec3& worldPosition, const Vec3& surfaceNormal,
-                          int skipCaster, uint32_t sampleRotation) {
+                          int skipCaster, uint32_t sampleRotation,
+                          const MeshDirectionalSoftTester* directionalTester = nullptr) {
     const SceneLight& light = item.light;
     if (casters.empty() || light.type == SceneLightType::Area ||
         light.shadowType == SceneShadowType::NoShadows || !(light.intensity > 0.0f) ||
@@ -824,6 +1426,97 @@ float MeshLightVisibility(const MeshShadeLight& item,
         directional ? kSoftShadowAngularRadius /
                           std::sqrt(1.0f - kSoftShadowAngularRadius * kSoftShadowAngularRadius)
                     : std::max(kSoftShadowAngularRadius, 0.0005f / centerDistance);
+    // Most shadow samples are either completely lit or completely blocked.
+    // Certify those cases cheaply and only trace the full sixteen-ray pattern
+    // where the penumbra can actually change the result:
+    //  - If the centre ray is blocked well inside a convex source polygon, the
+    //    cone displacement bound proves every sample ray hits that polygon.
+    //    Otherwise each sample ray is first tested against that same polygon
+    //    (both triangles of a quad) and only full-scene BVH lookups are paid
+    //    for rays that escape it.
+    //  - If the centre ray misses and the finite sample cone misses every
+    //    triangle, the sample is fully lit.
+    // Both certificates return exactly the visibility the full pattern gives.
+    if (directional && light.shadowType == SceneShadowType::SoftShadows) {
+        const MeshShadowTriangle* blockerTriangle = nullptr;
+        float blockerDistance = 0.0f;
+        int blockerCasterIndex = -1;
+        const bool centerBlocked =
+            MeshRayFindBlocker(casters, origin, centerRay, centerDistance, tMin, nearPlane,
+                               false, skipCaster, blockerTriangle, blockerDistance,
+                               blockerCasterIndex);
+        if (!centerBlocked) {
+            const bool coneMayIntersect =
+                directionalTester != nullptr && directionalTester->valid
+                    ? MeshConeMayIntersectTester(*directionalTester, origin, skipCaster)
+                    : MeshConeMayIntersectCasters(casters, origin, centerRay, tanHalfAngle,
+                                                  skipCaster);
+            if (!coneMayIntersect) {
+                return 1.0f;
+            }
+        } else if (blockerTriangle != nullptr) {
+            const MeshShadowObject& blockerCaster =
+                casters[static_cast<size_t>(blockerCasterIndex)];
+            if (MeshSoftBlockerCoversPattern(blockerCaster, *blockerTriangle, origin, centerRay,
+                                             blockerDistance, tanHalfAngle, tMin)) {
+                return 0.0f;
+            }
+            const Vec3 helper = std::fabs(centerRay.z) < 0.9f ? Vec3{0.0f, 0.0f, 1.0f}
+                                                               : Vec3{0.0f, 1.0f, 0.0f};
+            const Vec3 tangentU = MeshNormalize(MeshCross(helper, centerRay));
+            const Vec3 tangentV = MeshNormalize(MeshCross(centerRay, tangentU));
+            const MeshShadowSampleSet& samples =
+                MeshSoftShadowSampleSets()[sampleRotation];
+            const MeshShadowPolygon* blockerPolygon = nullptr;
+            if (blockerTriangle->polygonIndex >= 0 &&
+                static_cast<size_t>(blockerTriangle->polygonIndex) <
+                    blockerCaster.polygons.size()) {
+                const MeshShadowPolygon& candidate =
+                    blockerCaster.polygons[static_cast<size_t>(blockerTriangle->polygonIndex)];
+                if (candidate.triangleCount > 0 && candidate.firstTriangle >= 0 &&
+                    static_cast<size_t>(candidate.firstTriangle) +
+                            static_cast<size_t>(candidate.triangleCount) <=
+                        blockerCaster.triangles.size()) {
+                    blockerPolygon = &candidate;
+                }
+            }
+            int blocked = 0;
+            for (int i = 0; i < kSoftShadowRayCount; ++i) {
+                const MeshShadowDiscSample& sample = samples[static_cast<size_t>(i)];
+                const Vec3 ray = MeshNormalize(MeshAdd(
+                    centerRay,
+                    MeshAdd(MeshScale(tangentU, sample.x * kSoftShadowAngularRadius),
+                            MeshScale(tangentV, sample.y * kSoftShadowAngularRadius))));
+                float hitDistance = 0.0f;
+                bool hitsBlocker = false;
+                if (blockerPolygon != nullptr) {
+                    for (int t = blockerPolygon->firstTriangle;
+                         t < blockerPolygon->firstTriangle + blockerPolygon->triangleCount; ++t) {
+                        if (MeshRayIntersectsTriangle(
+                                origin, ray,
+                                blockerCaster.triangles[static_cast<size_t>(t)], centerDistance,
+                                hitDistance) &&
+                            hitDistance > tMin) {
+                            hitsBlocker = true;
+                            break;
+                        }
+                    }
+                } else if (MeshRayIntersectsTriangle(origin, ray, *blockerTriangle,
+                                                     centerDistance, hitDistance) &&
+                           hitDistance > tMin) {
+                    hitsBlocker = true;
+                }
+                if (hitsBlocker) {
+                    ++blocked;
+                } else if (MeshRayOccluded(casters, origin, ray, centerDistance, tMin,
+                                           nearPlane, false, skipCaster)) {
+                    ++blocked;
+                }
+            }
+            return 1.0f - static_cast<float>(blocked) /
+                              static_cast<float>(kSoftShadowRayCount);
+        }
+    }
     bool anyCasterInCone = false;
     for (size_t casterIndex = 0; casterIndex < casters.size(); ++casterIndex) {
         if (static_cast<int>(casterIndex) == skipCaster) {
@@ -4252,6 +4945,26 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 if (polygon.size() < 3) {
                     continue;
                 }
+                bool polygonValid = true;
+                for (uint32_t corner : polygon) {
+                    if (corner >= mesh.vertices.size()) {
+                        polygonValid = false;
+                        break;
+                    }
+                }
+                if (!polygonValid) {
+                    continue;
+                }
+                const int shadowPolygonIndex = static_cast<int>(caster.polygons.size());
+                const int firstVertex = static_cast<int>(caster.polygonVertices.size());
+                for (uint32_t corner : polygon) {
+                    caster.polygonVertices.push_back(MeshTransformPoint(world, mesh.vertices[corner]));
+                }
+                MeshShadowPolygon shadowPolygon;
+                shadowPolygon.firstVertex = firstVertex;
+                shadowPolygon.vertexCount = static_cast<int>(polygon.size());
+                shadowPolygon.firstTriangle = static_cast<int>(caster.triangles.size());
+                caster.polygons.push_back(shadowPolygon);
                 const std::vector<uint32_t> triangles =
                     SceneMeshTriangulatePolygon(mesh.vertices, polygon);
                 for (size_t t = 0; t + 2 < triangles.size(); t += 3) {
@@ -4269,11 +4982,27 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                     if (MeshDot(normal, normal) < 1.0e-16f) {
                         continue;
                     }
-                    caster.triangles.push_back({wa, wb, wc});
+                    MeshShadowTriangle shadowTriangle;
+                    shadowTriangle.a = wa;
+                    shadowTriangle.b = wb;
+                    shadowTriangle.c = wc;
+                    shadowTriangle.edge1 = MeshSub(wb, wa);
+                    shadowTriangle.edge2 = MeshSub(wc, wa);
+                    shadowTriangle.boundsMin = {std::min({wa.x, wb.x, wc.x}),
+                                                std::min({wa.y, wb.y, wc.y}),
+                                                std::min({wa.z, wb.z, wc.z})};
+                    shadowTriangle.boundsMax = {std::max({wa.x, wb.x, wc.x}),
+                                                std::max({wa.y, wb.y, wc.y}),
+                                                std::max({wa.z, wb.z, wc.z})};
+                    shadowTriangle.polygonIndex = shadowPolygonIndex;
+                    caster.triangles.push_back(shadowTriangle);
                     MeshShadowObjectAddPoint(caster, wa);
                     MeshShadowObjectAddPoint(caster, wb);
                     MeshShadowObjectAddPoint(caster, wc);
                 }
+                caster.polygons[static_cast<size_t>(shadowPolygonIndex)].triangleCount =
+                    static_cast<int>(caster.triangles.size()) -
+                    caster.polygons[static_cast<size_t>(shadowPolygonIndex)].firstTriangle;
             }
             if (!caster.triangles.empty()) {
                 if (MeshIsConvexClosed(mesh) && caster.triangles.size() == 12) {
@@ -4317,7 +5046,15 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                                          ((corner & 4) ? 32 : 16);
                         isBox = cornersUsed[mask];
                     }
-                    caster.solidBounds = isBox;
+                caster.solidBounds = isBox;
+                }
+                if (!caster.solidBounds && caster.triangles.size() > 1) {
+                    caster.bvhNodes.reserve(caster.triangles.size() * 2);
+                    caster.bvhOrder.resize(caster.triangles.size());
+                    for (size_t i = 0; i < caster.bvhOrder.size(); ++i) {
+                        caster.bvhOrder[i] = static_cast<int>(i);
+                    }
+                    BuildMeshShadowBvh(caster, 0, static_cast<int>(caster.triangles.size()));
                 }
                 constexpr float kBoundsPadding = 1.0e-4f;
                 caster.boundsMin = MeshSub(caster.boundsMin,
@@ -4560,6 +5297,11 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     if (rasterValid && anySurfaceNeedsShadows && !shadowCasters.empty() &&
         !shadeLights.empty()) {
         const size_t lightCount = shadeLights.size();
+        std::vector<MeshDirectionalSoftTester> directionalTesters(lightCount);
+        for (size_t lightIndex = 0; lightIndex < lightCount; ++lightIndex) {
+            directionalTesters[lightIndex] =
+                BuildMeshDirectionalSoftTester(shadeLights[lightIndex], shadowCasters);
+        }
         std::vector<float>& shadowVisibility = scratch.shadowVisibility;
         shadowVisibility.resize(solidCells * lightCount);
         std::vector<float>& shadowFiltered = scratch.shadowFiltered;
@@ -4575,7 +5317,8 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             const float geometric = MeshLightVisibility(
                 shadeLights[lightIndex], shadowCasters, solidWorldPositions[index],
                 surface.shade.normal, surface.skipCasterIndex,
-                MeshShadowSampleRotation(ix, iy, lightIndex));
+                MeshShadowSampleRotation(ix, iy, lightIndex),
+                &directionalTesters[lightIndex]);
             const float strength = std::clamp(light.shadowStrength, 0.0f, 1.0f);
             return 1.0f - (1.0f - geometric) * strength;
         };

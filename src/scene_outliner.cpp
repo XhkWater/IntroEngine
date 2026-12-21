@@ -102,6 +102,85 @@ bool OutlinerHasSeparatorAfter(int index) {
            index == static_cast<int>(OutlinerAction::Paste);
 }
 
+SceneEditorCamera CaptureSceneEditorCamera(const SceneViewState& view) {
+    SceneEditorCamera camera;
+    const float cp = std::cos(view.pitch);
+    const float sp = std::sin(view.pitch);
+    const float cy = std::cos(view.yaw);
+    const float sy = std::sin(view.yaw);
+    const Vec3 offset{cp * sy, -cp * cy, sp};
+    camera.position = {view.target.x + offset.x * view.distance,
+                       view.target.y + offset.y * view.distance,
+                       view.target.z + offset.z * view.distance};
+    camera.direction = {-offset.x, -offset.y, -offset.z};
+    camera.distance = view.distance;
+    camera.yaw = view.yaw;
+    camera.pitch = view.pitch;
+    camera.hasOrbitAngles = true;
+    camera.perspective = view.perspective;
+    camera.valid = std::isfinite(camera.position.x) && std::isfinite(camera.position.y) &&
+                   std::isfinite(camera.position.z) && std::isfinite(camera.direction.x) &&
+                   std::isfinite(camera.direction.y) && std::isfinite(camera.direction.z) &&
+                   std::isfinite(camera.distance) && camera.distance > 0.0f;
+    return camera;
+}
+
+void ApplySceneEditorCamera(SceneViewState& view, const SceneEditorCamera& camera) {
+    if (!camera.valid) {
+        return;
+    }
+    float yaw = camera.yaw;
+    float pitch = camera.pitch;
+    if (!camera.hasOrbitAngles) {
+        // Hand-written files may provide only position + direction. Derive the
+        // equivalent orbit angles from the facing vector.
+        const Vec3 orbitOffset{-camera.direction.x, -camera.direction.y,
+                               -camera.direction.z};
+        const float horizontal = std::sqrt(orbitOffset.x * orbitOffset.x +
+                                           orbitOffset.y * orbitOffset.y);
+        yaw = std::atan2(orbitOffset.x, -orbitOffset.y);
+        pitch = std::atan2(orbitOffset.z, horizontal);
+    }
+    view.animating = false;
+    view.animFromYaw = 0.0f;
+    view.animFromPitch = 0.0f;
+    view.animToYaw = 0.0f;
+    view.animToPitch = 0.0f;
+    view.animFinalYaw = 0.0f;
+    view.animElapsed = 0.0f;
+    view.animLastTime = 0.0;
+    view.yaw = yaw;
+    view.pitch = std::clamp(pitch, -kPi * 0.5f, kPi * 0.5f);
+    view.distance = camera.distance;
+    view.perspective = camera.perspective;
+    // The orbit eye is target + viewOffset * distance and viewOffset is
+    // -direction, so target = eye + direction * distance.
+    view.target = {camera.position.x + camera.direction.x * camera.distance,
+                   camera.position.y + camera.direction.y * camera.distance,
+                   camera.position.z + camera.direction.z * camera.distance};
+}
+
+bool SameSceneEditorCamera(const SceneEditorCamera& a, const SceneEditorCamera& b) {
+    if (a.valid != b.valid || a.perspective != b.perspective) {
+        return false;
+    }
+    if (!a.valid) {
+        return true;
+    }
+    const auto closeEnough = [](float x, float y, float epsilon = 1.0e-4f) {
+        return std::fabs(x - y) <= epsilon;
+    };
+    return closeEnough(a.position.x, b.position.x) &&
+           closeEnough(a.position.y, b.position.y) &&
+           closeEnough(a.position.z, b.position.z) &&
+           closeEnough(a.direction.x, b.direction.x) &&
+           closeEnough(a.direction.y, b.direction.y) &&
+           closeEnough(a.direction.z, b.direction.z) &&
+           closeEnough(a.distance, b.distance) &&
+           (!a.hasOrbitAngles || !b.hasOrbitAngles ||
+            (closeEnough(a.yaw, b.yaw) && closeEnough(a.pitch, b.pitch)));
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -144,16 +223,21 @@ void EditorWorkspace::LoadSceneDocument(Panel& panel) {
     propertyEdit_ = PropertyEditState{};
     propertyPopup_ = PropertyPopupState{};
     transformModal_ = SceneTransformModalState{};
+    SceneEditorCamera loadedCamera;
     if (!panel.scenePath.empty()) {
         std::error_code ec;
         if (std::filesystem::is_regular_file(panel.scenePath, ec)) {
-            if (!panel.scene.doc.LoadFromFile(panel.scenePath)) {
+            if (!panel.scene.doc.LoadFromFile(panel.scenePath, &loadedCamera)) {
                 LogWarn("Scene '%s' is empty or unreadable; starting from a fresh scene",
                         platform::PathToUtf8(panel.scenePath).c_str());
             }
         } else {
             panel.scene.doc.Reset();
         }
+    }
+    if (loadedCamera.valid) {
+        ApplySceneEditorCamera(panel.view, loadedCamera);
+        panel.scene.savedEditorCamera = CaptureSceneEditorCamera(panel.view);
     }
     panel.scene.loaded = true;
     panel.scene.dirty = false;
@@ -184,14 +268,18 @@ bool EditorWorkspace::SaveScenePanel(Panel& panel) {
         !panel.scene.loaded) {
         return false;
     }
-    if (!panel.scene.dirty) {
+    const SceneEditorCamera camera = CaptureSceneEditorCamera(panel.view);
+    const bool cameraChanged =
+        !SameSceneEditorCamera(panel.scene.savedEditorCamera, camera);
+    if (!panel.scene.dirty && !cameraChanged) {
         return true;
     }
-    if (!panel.scene.doc.SaveToFile(panel.scenePath)) {
+    if (!panel.scene.doc.SaveToFile(panel.scenePath, &camera)) {
         LogWarn("Failed to save scene '%s'", platform::PathToUtf8(panel.scenePath).c_str());
         return false;
     }
     panel.scene.dirty = false;
+    panel.scene.savedEditorCamera = camera;
     panel.scene.history.savedSnapshot = panel.scene.doc.ToJson();
     RefreshSceneTitle(panel);
     LogInfo("Saved scene '%s'", platform::PathToUtf8(panel.scenePath).c_str());
