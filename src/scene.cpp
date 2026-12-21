@@ -24,6 +24,7 @@ constexpr const char* kRootCollectionName = "场景集合";
 constexpr const char* kDefaultObjectName = "空物体";
 constexpr const char* kDefaultCollectionName = "集合";
 constexpr size_t kMaxSceneNameCodepoints = 120;
+constexpr size_t kMaxMeshRendererIdCodepoints = 32;
 
 std::string LowerAscii(std::string value) {
     for (char& c : value) {
@@ -69,6 +70,36 @@ bool ValidateSceneName(const std::string& name, std::string& error) {
     }
     if (count > kMaxSceneNameCodepoints) {
         error = "名称过长";
+        return false;
+    }
+    error.clear();
+    return true;
+}
+
+// 编号 (Mesh Renderer id): a trimmed, non-empty string of at most 32 Unicode
+// characters without control characters. Uniqueness is checked by the caller
+// against the other renderers of the same object only.
+bool NormalizeMeshRendererId(const std::string& raw, std::string& normalized,
+                             std::string& error) {
+    normalized = TrimWhitespace(raw);
+    if (normalized.empty()) {
+        error = "编号不能为空";
+        return false;
+    }
+    for (unsigned char c : normalized) {
+        if (c < 0x20 || c == 0x7F) {
+            error = "编号不能包含控制字符";
+            return false;
+        }
+    }
+    size_t count = 0;
+    size_t index = 0;
+    while (index < normalized.size()) {
+        (void)Utf8Decode(normalized, index);
+        ++count;
+    }
+    if (count > kMaxMeshRendererIdCodepoints) {
+        error = "编号不能超过 32 个字符";
         return false;
     }
     error.clear();
@@ -274,7 +305,7 @@ void CanonicalizeComponents(SceneObject& object) {
     if (object.mesh.has_value()) {
         object.components.push_back(SceneComponentType::Mesh);
     }
-    if (object.meshRenderer.has_value()) {
+    for (size_t i = 0; i < object.meshRenderers.size(); ++i) {
         object.components.push_back(SceneComponentType::MeshRenderer);
     }
     if (object.light.has_value()) {
@@ -335,6 +366,89 @@ SceneMesh MakeCubeSceneMesh() {
 
 SceneMeshRenderer MakeDefaultSceneMeshRenderer() {
     return SceneMeshRenderer{};
+}
+
+std::string SceneObjectUniqueMeshRendererId(const SceneObject& object,
+                                            const std::string& preferred) {
+    const auto truncateCodepoints = [](const std::string& text, size_t maxCount) {
+        size_t index = 0;
+        size_t count = 0;
+        while (index < text.size() && count < maxCount) {
+            index = Utf8NextIndex(text, index);
+            ++count;
+        }
+        return text.substr(0, index);
+    };
+    const auto taken = [&](const std::string& candidate) {
+        for (const SceneMeshRenderer& renderer : object.meshRenderers) {
+            if (renderer.id == candidate) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const std::string base = truncateCodepoints(
+        preferred.empty() ? std::string("默认") : preferred, kMaxMeshRendererIdCodepoints);
+    if (!taken(base)) {
+        return base;
+    }
+    for (int suffix = 2;; ++suffix) {
+        const std::string tail = " " + std::to_string(suffix);
+        size_t tailCount = 0;
+        for (size_t index = 0; index < tail.size(); ++tailCount) {
+            index = Utf8NextIndex(tail, index);
+        }
+        const size_t budget = tailCount < kMaxMeshRendererIdCodepoints
+                                  ? kMaxMeshRendererIdCodepoints - tailCount
+                                  : 1;
+        const std::string candidate = truncateCodepoints(base, budget) + tail;
+        if (!taken(candidate)) {
+            return candidate;
+        }
+    }
+}
+
+int SceneMeshRendererIndexForFace(const SceneObject& object, size_t polygonIndex) {
+    if (object.meshRenderers.empty()) {
+        return -1;
+    }
+    for (size_t r = 0; r < object.meshRenderers.size(); ++r) {
+        const std::vector<uint32_t>& faces = object.meshRenderers[r].faces;
+        if (std::find(faces.begin(), faces.end(), static_cast<uint32_t>(polygonIndex)) !=
+            faces.end()) {
+            return static_cast<int>(r);
+        }
+    }
+    // Default: every face that is not listed in any renderer uses the first.
+    return 0;
+}
+
+bool SceneObjectHasEnabledMeshRenderer(const SceneObject& object) {
+    for (const SceneMeshRenderer& renderer : object.meshRenderers) {
+        if (renderer.enabled) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void RemapMeshRendererFaces(SceneObject& object, const std::vector<int>& oldToNewPolygon) {
+    for (SceneMeshRenderer& renderer : object.meshRenderers) {
+        std::vector<uint32_t> remapped;
+        remapped.reserve(renderer.faces.size());
+        for (uint32_t face : renderer.faces) {
+            if (face >= oldToNewPolygon.size()) {
+                continue;
+            }
+            const int next = oldToNewPolygon[face];
+            if (next >= 0) {
+                remapped.push_back(static_cast<uint32_t>(next));
+            }
+        }
+        std::sort(remapped.begin(), remapped.end());
+        remapped.erase(std::unique(remapped.begin(), remapped.end()), remapped.end());
+        renderer.faces = std::move(remapped);
+    }
 }
 
 namespace {
@@ -964,16 +1078,39 @@ bool SceneDocument::AddComponent(int objectId, SceneComponentType type, std::str
         // Adding a Mesh to an Empty (or a Light) gives it editable geometry:
         // the same unit cube used by the built-in 正方体 shape.
         object->mesh = MakeCubeSceneMesh();
+        // A fresh Mesh starts with every polygon on the first renderer; any
+        // older per-face assignment referred to geometry that no longer exists.
+        for (size_t r = 0; r < object->meshRenderers.size(); ++r) {
+            object->meshRenderers[r].faces.clear();
+            if (r == 0) {
+                const size_t count = object->mesh->polygons.size();
+                for (size_t p = 0; p < count; ++p) {
+                    object->meshRenderers[r].faces.push_back(static_cast<uint32_t>(p));
+                }
+            }
+        }
         CanonicalizeComponents(*object);
         error.clear();
         return true;
     }
     if (type == SceneComponentType::MeshRenderer) {
-        if (object->meshRenderer.has_value()) {
-            error = "该物体已拥有 Mesh Renderer 组件";
-            return false;
+        // Mesh Renderers are a list: every add appends one more renderer with
+        // a unique 编号. Only the first renderer owns all faces by default.
+        SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
+        if (object->meshRenderers.empty()) {
+            renderer.id = SceneObjectUniqueMeshRendererId(*object, "默认");
+            if (object->mesh.has_value()) {
+                const size_t count = object->mesh->polygons.size();
+                for (size_t p = 0; p < count; ++p) {
+                    renderer.faces.push_back(static_cast<uint32_t>(p));
+                }
+            }
+        } else {
+            const int ordinal = static_cast<int>(object->meshRenderers.size()) + 1;
+            renderer.id =
+                SceneObjectUniqueMeshRendererId(*object, "材质 " + std::to_string(ordinal));
         }
-        object->meshRenderer = MakeDefaultSceneMeshRenderer();
+        object->meshRenderers.push_back(std::move(renderer));
         CanonicalizeComponents(*object);
         error.clear();
         return true;
@@ -1010,19 +1147,20 @@ bool SceneDocument::RemoveComponent(int objectId, SceneComponentType type, std::
             return false;
         }
         object->mesh.reset();
+        for (SceneMeshRenderer& renderer : object->meshRenderers) {
+            renderer.faces.clear();
+        }
         CanonicalizeComponents(*object);
         error.clear();
         return true;
     }
     if (type == SceneComponentType::MeshRenderer) {
-        if (!object->meshRenderer.has_value()) {
+        if (object->meshRenderers.empty()) {
             error = "物体没有 Mesh Renderer 组件";
             return false;
         }
-        object->meshRenderer.reset();
-        CanonicalizeComponents(*object);
-        error.clear();
-        return true;
+        return RemoveMeshRenderer(objectId, static_cast<int>(object->meshRenderers.size()) - 1,
+                                  error);
     }
     if (type == SceneComponentType::Light) {
         if (!object->light.has_value()) {
@@ -1036,6 +1174,115 @@ bool SceneDocument::RemoveComponent(int objectId, SceneComponentType type, std::
     }
     error = "未知组件";
     return false;
+}
+
+bool SceneDocument::RenameMeshRenderer(int objectId, int rendererIndex, const std::string& newId,
+                                       std::string& error) {
+    SceneObject* object = FindObject(objectId);
+    if (!object) {
+        error = "物体不存在";
+        return false;
+    }
+    if (rendererIndex < 0 ||
+        static_cast<size_t>(rendererIndex) >= object->meshRenderers.size()) {
+        error = "Mesh Renderer 不存在";
+        return false;
+    }
+    std::string normalized;
+    if (!NormalizeMeshRendererId(newId, normalized, error)) {
+        return false;
+    }
+    for (size_t i = 0; i < object->meshRenderers.size(); ++i) {
+        if (static_cast<int>(i) != rendererIndex && object->meshRenderers[i].id == normalized) {
+            error = "同一物体上的编号不能重复";
+            return false;
+        }
+    }
+    object->meshRenderers[static_cast<size_t>(rendererIndex)].id = normalized;
+    error.clear();
+    return true;
+}
+
+bool SceneDocument::RemoveMeshRenderer(int objectId, int rendererIndex, std::string& error) {
+    SceneObject* object = FindObject(objectId);
+    if (!object) {
+        error = "物体不存在";
+        return false;
+    }
+    if (rendererIndex < 0 ||
+        static_cast<size_t>(rendererIndex) >= object->meshRenderers.size()) {
+        error = "物体没有 Mesh Renderer 组件";
+        return false;
+    }
+    std::vector<uint32_t> orphaned =
+        object->meshRenderers[static_cast<size_t>(rendererIndex)].faces;
+    object->meshRenderers.erase(object->meshRenderers.begin() + rendererIndex);
+    if (!object->meshRenderers.empty()) {
+        // Faces of the removed renderer become faces of the first remaining
+        // renderer, keeping the "first renderer is the default" invariant.
+        SceneMeshRenderer& fallback = object->meshRenderers.front();
+        fallback.faces.insert(fallback.faces.end(), orphaned.begin(), orphaned.end());
+        std::sort(fallback.faces.begin(), fallback.faces.end());
+        fallback.faces.erase(std::unique(fallback.faces.begin(), fallback.faces.end()),
+                             fallback.faces.end());
+    }
+    CanonicalizeComponents(*object);
+    error.clear();
+    return true;
+}
+
+bool SceneDocument::AssignFacesToMeshRenderer(int objectId, int rendererIndex,
+                                              const std::vector<int>& polygonIndices,
+                                              bool* changed) {
+    if (changed != nullptr) {
+        *changed = false;
+    }
+    SceneObject* object = FindObject(objectId);
+    if (!object || rendererIndex < 0 ||
+        static_cast<size_t>(rendererIndex) >= object->meshRenderers.size()) {
+        return false;
+    }
+    const size_t polygonCount = object->mesh.has_value() ? object->mesh->polygons.size() : 0;
+    std::vector<uint32_t> target;
+    target.reserve(polygonIndices.size());
+    for (int index : polygonIndices) {
+        if (index >= 0 && static_cast<size_t>(index) < polygonCount) {
+            target.push_back(static_cast<uint32_t>(index));
+        }
+    }
+    std::sort(target.begin(), target.end());
+    target.erase(std::unique(target.begin(), target.end()), target.end());
+    if (target.empty()) {
+        return true;
+    }
+    const auto contains = [&](const std::vector<uint32_t>& list, uint32_t face) {
+        return std::binary_search(list.begin(), list.end(), face);
+    };
+    bool modified = false;
+    for (size_t r = 0; r < object->meshRenderers.size(); ++r) {
+        std::vector<uint32_t>& faces = object->meshRenderers[r].faces;
+        if (static_cast<int>(r) == rendererIndex) {
+            const size_t before = faces.size();
+            faces.insert(faces.end(), target.begin(), target.end());
+            std::sort(faces.begin(), faces.end());
+            faces.erase(std::unique(faces.begin(), faces.end()), faces.end());
+            if (faces.size() != before) {
+                modified = true;
+            }
+            continue;
+        }
+        const size_t before = faces.size();
+        faces.erase(std::remove_if(faces.begin(), faces.end(),
+                                   [&](uint32_t face) { return contains(target, face); }),
+                    faces.end());
+        if (faces.size() != before) {
+            modified = true;
+        }
+    }
+    if (changed != nullptr) {
+        *changed = modified;
+    }
+    return true;
 }
 
 int SceneDocument::AddEmptyObject(int collectionId) {
@@ -1062,7 +1309,12 @@ int SceneDocument::AddCubeObject(int collectionId) {
     object.collectionId = collectionId;
     object.parentObjectId = -1;
     object.mesh = MakeCubeSceneMesh();
-    object.meshRenderer = MakeDefaultSceneMeshRenderer();
+    SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
+    renderer.id = "默认";
+    for (size_t p = 0; p < object.mesh->polygons.size(); ++p) {
+        renderer.faces.push_back(static_cast<uint32_t>(p));
+    }
+    object.meshRenderers.push_back(std::move(renderer));
     CanonicalizeComponents(object);
     objects_.push_back(std::move(object));
     return objects_.back().id;
@@ -1792,8 +2044,8 @@ std::string SceneDocument::ToJson() const {
             item["parentInverse"] = Mat4Json(object.parentInverse);
         }
         // Every object owns exactly one Transform; shape objects add Mesh and
-        // MeshRenderer, lights add Unity's Light component. The name is an
-        // object property, not a component.
+        // one or more MeshRenderer entries, lights add Unity's Light component.
+        // The name is an object property, not a component.
         json components = json::array();
         for (SceneComponentType component : object.components) {
             components.push_back(SceneComponentTypeName(component));
@@ -1819,16 +2071,23 @@ std::string SceneDocument::ToJson() const {
             data["polygons"] = std::move(polygons);
             item["mesh"] = std::move(data);
         }
-        if (object.meshRenderer.has_value()) {
-            const SceneMeshRenderer& renderer = *object.meshRenderer;
-            json data;
-            data["enabled"] = renderer.enabled;
-            data["materialColor"] = Vec3Json(renderer.materialColor);
-            data["metallic"] = renderer.metallic;
-            data["smoothness"] = renderer.smoothness;
-            data["castShadows"] = renderer.castShadows;
-            data["receiveShadows"] = renderer.receiveShadows;
-            item["meshRenderer"] = std::move(data);
+        if (!object.meshRenderers.empty()) {
+            json renderers = json::array();
+            for (const SceneMeshRenderer& renderer : object.meshRenderers) {
+                json data;
+                data["id"] = renderer.id;
+                data["enabled"] = renderer.enabled;
+                data["materialColor"] = Vec3Json(renderer.materialColor);
+                data["metallic"] = renderer.metallic;
+                data["smoothness"] = renderer.smoothness;
+                data["castShadows"] = renderer.castShadows;
+                data["receiveShadows"] = renderer.receiveShadows;
+                // Which faces this renderer draws lives here, in the renderer
+                // itself, never as a per-face renderer index on the mesh.
+                data["faces"] = renderer.faces;
+                renderers.push_back(std::move(data));
+            }
+            item["meshRenderers"] = std::move(renderers);
         }
         if (object.light.has_value()) {
             const SceneLight& light = *object.light;
@@ -2020,7 +2279,7 @@ bool SceneDocument::LoadFromJson(const std::string& text) {
             // below decides what is owned, and CanonicalizeComponents
             // restores the invariant.
             bool listedMesh = false;
-            bool listedMeshRenderer = false;
+            int listedMeshRendererCount = 0;
             bool listedLight = false;
             if (item.contains("components") && item["components"].is_array()) {
                 for (const json& component : item["components"]) {
@@ -2033,7 +2292,7 @@ bool SceneDocument::LoadFromJson(const std::string& text) {
                     } else if (name == "Mesh") {
                         listedMesh = true;
                     } else if (name == "MeshRenderer" || name == "Mesh Renderer") {
-                        listedMeshRenderer = true;
+                        ++listedMeshRendererCount;
                     }
                 }
             }
@@ -2163,9 +2422,21 @@ bool SceneDocument::LoadFromJson(const std::string& text) {
                     object.mesh = std::move(mesh);
                 }
             }
-            if (item.contains("meshRenderer") && item["meshRenderer"].is_object()) {
-                const json& data = item["meshRenderer"];
+            const bool declaredShape = declaredType == "Cube";
+            if (!object.mesh.has_value() && (listedMesh || declaredShape)) {
+                object.mesh = MakeCubeSceneMesh();
+            }
+            const size_t polygonCount =
+                object.mesh.has_value() ? object.mesh->polygons.size() : 0;
+            // Parses the shared renderer fields. Returns whether the entry
+            // carried an explicit "faces" list; the legacy single-renderer
+            // format has none and defaults to all polygons.
+            const auto parseRenderer = [&](const json& data, bool& hasFaces) {
                 SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
+                hasFaces = false;
+                if (data.contains("id") && data["id"].is_string()) {
+                    renderer.id = data["id"].get<std::string>();
+                }
                 if (data.contains("enabled") && data["enabled"].is_boolean()) {
                     renderer.enabled = data["enabled"].get<bool>();
                 }
@@ -2188,14 +2459,99 @@ bool SceneDocument::LoadFromJson(const std::string& text) {
                 if (data.contains("receiveShadows") && data["receiveShadows"].is_boolean()) {
                     renderer.receiveShadows = data["receiveShadows"].get<bool>();
                 }
-                object.meshRenderer = renderer;
+                if (data.contains("faces") && data["faces"].is_array()) {
+                    hasFaces = true;
+                    for (const json& entry : data["faces"]) {
+                        if (!entry.is_number_integer()) {
+                            continue;
+                        }
+                        const int64_t face = entry.get<int64_t>();
+                        if (face >= 0 && static_cast<uint64_t>(face) < polygonCount) {
+                            renderer.faces.push_back(static_cast<uint32_t>(face));
+                        }
+                    }
+                }
+                return renderer;
+            };
+            struct ParsedRenderer {
+                SceneMeshRenderer renderer;
+                bool hasFaces = false;
+            };
+            std::vector<ParsedRenderer> parsedRenderers;
+            if (item.contains("meshRenderers") && item["meshRenderers"].is_array()) {
+                constexpr size_t kMaxMeshRenderers = 256;
+                for (const json& entry : item["meshRenderers"]) {
+                    if (parsedRenderers.size() >= kMaxMeshRenderers) {
+                        break;
+                    }
+                    if (!entry.is_object()) {
+                        continue;
+                    }
+                    ParsedRenderer parsed;
+                    parsed.renderer = parseRenderer(entry, parsed.hasFaces);
+                    parsedRenderers.push_back(std::move(parsed));
+                }
+            } else if (item.contains("meshRenderer") && item["meshRenderer"].is_object()) {
+                ParsedRenderer parsed;
+                parsed.renderer = parseRenderer(item["meshRenderer"], parsed.hasFaces);
+                parsedRenderers.push_back(std::move(parsed));
             }
-            const bool declaredShape = declaredType == "Cube";
-            if (!object.mesh.has_value() && (listedMesh || declaredShape)) {
-                object.mesh = MakeCubeSceneMesh();
+            if (parsedRenderers.empty() && (listedMeshRendererCount > 0 || declaredShape)) {
+                const int count = std::max(listedMeshRendererCount, 1);
+                for (int i = 0; i < count; ++i) {
+                    ParsedRenderer parsed;
+                    parsed.renderer = MakeDefaultSceneMeshRenderer();
+                    parsedRenderers.push_back(std::move(parsed));
+                }
             }
-            if (!object.meshRenderer.has_value() && (listedMeshRenderer || declaredShape)) {
-                object.meshRenderer = MakeDefaultSceneMeshRenderer();
+            // Repair ids and face ownership: ids are trimmed, non-empty and
+            // unique per object; each polygon belongs to at most one renderer;
+            // a renderer without an explicit face list defaults to all faces
+            // only when it is the first one.
+            std::unordered_set<uint32_t> claimedFaces;
+            for (size_t r = 0; r < parsedRenderers.size(); ++r) {
+                SceneMeshRenderer renderer = std::move(parsedRenderers[r].renderer);
+                std::string normalized;
+                std::string ignored;
+                bool validId = NormalizeMeshRendererId(renderer.id, normalized, ignored);
+                bool duplicateId = false;
+                if (validId) {
+                    for (const SceneMeshRenderer& existing : object.meshRenderers) {
+                        if (existing.id == normalized) {
+                            duplicateId = true;
+                            break;
+                        }
+                    }
+                }
+                if (validId && !duplicateId) {
+                    renderer.id = normalized;
+                } else if (validId) {
+                    // A repeated 编号 is repaired with a numeric suffix that
+                    // keeps the user's original text.
+                    renderer.id = SceneObjectUniqueMeshRendererId(object, normalized);
+                } else {
+                    renderer.id = SceneObjectUniqueMeshRendererId(
+                        object, r == 0 ? std::string("默认")
+                                       : "材质 " + std::to_string(r + 1));
+                }
+                std::vector<uint32_t> faces;
+                if (parsedRenderers[r].hasFaces) {
+                    std::sort(renderer.faces.begin(), renderer.faces.end());
+                    renderer.faces.erase(std::unique(renderer.faces.begin(), renderer.faces.end()),
+                                         renderer.faces.end());
+                    for (uint32_t face : renderer.faces) {
+                        if (claimedFaces.insert(face).second) {
+                            faces.push_back(face);
+                        }
+                    }
+                } else if (r == 0) {
+                    for (size_t p = 0; p < polygonCount; ++p) {
+                        claimedFaces.insert(static_cast<uint32_t>(p));
+                        faces.push_back(static_cast<uint32_t>(p));
+                    }
+                }
+                renderer.faces = std::move(faces);
+                object.meshRenderers.push_back(std::move(renderer));
             }
             if (item.contains("light") && item["light"].is_object()) {
                 const json& data = item["light"];

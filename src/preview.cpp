@@ -23,6 +23,8 @@
 
 #include <GLFW/glfw3.h>
 
+#include <nlohmann/json.hpp>
+
 #include <fstream>
 #include <functional>
 #include <string>
@@ -505,17 +507,17 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
             first->transform.position = {-1.25f, 0.15f, 1.0f};
             first->transform.rotation = {0.0f, 0.0f, -18.0f};
             first->transform.scale = {2.0f, 2.0f, 2.0f};
-            first->meshRenderer->materialColor = {0.60f, 0.72f, 0.90f};
-            first->meshRenderer->metallic = 0.10f;
-            first->meshRenderer->smoothness = 0.42f;
+            first->meshRenderers.front().materialColor = {0.60f, 0.72f, 0.90f};
+            first->meshRenderers.front().metallic = 0.10f;
+            first->meshRenderers.front().smoothness = 0.42f;
         }
         if (SceneObject* second = shapes.FindObject(metalCube)) {
             second->transform.position = {2.05f, -0.55f, 0.70f};
             second->transform.rotation = {0.0f, 0.0f, 28.0f};
             second->transform.scale = {1.4f, 1.4f, 1.4f};
-            second->meshRenderer->materialColor = {0.93f, 0.48f, 0.22f};
-            second->meshRenderer->metallic = 0.85f;
-            second->meshRenderer->smoothness = 0.80f;
+            second->meshRenderers.front().materialColor = {0.93f, 0.48f, 0.22f};
+            second->meshRenderers.front().metallic = 0.85f;
+            second->meshRenderers.front().smoothness = 0.80f;
         }
         (void)shapes.SaveToFile(previewShapePath);
     }
@@ -532,9 +534,9 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         const int cube = lit.AddCubeObject(lit.RootCollection());
         if (SceneObject* object = lit.FindObject(cube)) {
             object->transform.scale = {2.2f, 2.2f, 2.2f};
-            object->meshRenderer->materialColor = {0.74f, 0.80f, 0.88f};
-            object->meshRenderer->metallic = 0.15f;
-            object->meshRenderer->smoothness = 0.55f;
+            object->meshRenderers.front().materialColor = {0.74f, 0.80f, 0.88f};
+            object->meshRenderers.front().metallic = 0.15f;
+            object->meshRenderers.front().smoothness = 0.55f;
         }
         const int point = lit.AddLightObject(lit.RootCollection(), SceneLightType::Point);
         if (SceneObject* object = lit.FindObject(point)) {
@@ -559,18 +561,18 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         const int platform = shadowed.AddCubeObject(shadowed.RootCollection());
         if (SceneObject* object = shadowed.FindObject(platform)) {
             object->transform.scale = {3.2f, 3.4f, 0.35f};
-            object->meshRenderer->materialColor = {0.56f, 0.64f, 0.75f};
-            object->meshRenderer->metallic = 0.05f;
-            object->meshRenderer->smoothness = 0.28f;
+            object->meshRenderers.front().materialColor = {0.56f, 0.64f, 0.75f};
+            object->meshRenderers.front().metallic = 0.05f;
+            object->meshRenderers.front().smoothness = 0.28f;
         }
         const int caster = shadowed.AddCubeObject(shadowed.RootCollection());
         if (SceneObject* object = shadowed.FindObject(caster)) {
             object->transform.position = {-0.55f, 0.35f, 1.75f};
             object->transform.rotation = {0.0f, 0.0f, 24.0f};
             object->transform.scale = {1.05f, 1.05f, 1.05f};
-            object->meshRenderer->materialColor = {0.95f, 0.55f, 0.28f};
-            object->meshRenderer->metallic = 0.15f;
-            object->meshRenderer->smoothness = 0.5f;
+            object->meshRenderers.front().materialColor = {0.95f, 0.55f, 0.28f};
+            object->meshRenderers.front().metallic = 0.15f;
+            object->meshRenderers.front().smoothness = 0.5f;
         }
         const int key = shadowed.AddLightObject(shadowed.RootCollection(),
                                                 SceneLightType::Directional);
@@ -606,16 +608,16 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         if (SceneObject* object = penumbra.FindObject(slab)) {
             object->transform.position = {0.0f, 0.0f, -1.402307f};
             object->transform.scale = {8.7192f, 8.9544f, 1.68f};
-            object->meshRenderer->materialColor = {0.84f, 0.86f, 0.90f};
-            object->meshRenderer->metallic = 1.0f;
-            object->meshRenderer->smoothness = 0.5f;
+            object->meshRenderers.front().materialColor = {0.84f, 0.86f, 0.90f};
+            object->meshRenderers.front().metallic = 1.0f;
+            object->meshRenderers.front().smoothness = 0.5f;
         }
         const int caster = penumbra.AddCubeObject(penumbra.RootCollection());
         if (SceneObject* object = penumbra.FindObject(caster)) {
             object->transform.scale = {1.77f, 1.0f, 1.0f};
-            object->meshRenderer->materialColor = {0.84f, 0.86f, 0.90f};
-            object->meshRenderer->metallic = 1.0f;
-            object->meshRenderer->smoothness = 0.5f;
+            object->meshRenderers.front().materialColor = {0.84f, 0.86f, 0.90f};
+            object->meshRenderers.front().metallic = 1.0f;
+            object->meshRenderers.front().smoothness = 0.5f;
         }
         const int key = penumbra.AddLightObject(penumbra.RootCollection(), SceneLightType::Point);
         if (SceneObject* object = penumbra.FindObject(key)) {
@@ -648,6 +650,35 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     }
     auto setupPreviewPenumbraScene = [&](EditorWorkspace& workspace) {
         (void)workspace.OpenSceneEditor(previewPenumbraPath);
+    };
+    // Material assignment showcase: one cube whose top and right faces are
+    // owned by the warm 木质 renderer while the remaining faces keep the cool
+    // 基础 renderer. Opening it in 材质设置 shows the palette and both colors.
+    const std::filesystem::path previewMaterialPath =
+        workspaceProject / L"material-mode.iscene";
+    {
+        SceneDocument material;
+        const int cube = material.AddCubeObject(material.RootCollection());
+        std::string materialError;
+        (void)material.AddComponent(cube, SceneComponentType::MeshRenderer, materialError);
+        if (SceneObject* object = material.FindObject(cube)) {
+            object->transform.scale = {2.4f, 2.4f, 2.4f};
+            SceneMeshRenderer& base = object->meshRenderers[0];
+            base.id = "基础";
+            base.materialColor = {0.32f, 0.52f, 0.84f};
+            base.metallic = 0.18f;
+            base.smoothness = 0.52f;
+            SceneMeshRenderer& wood = object->meshRenderers[1];
+            wood.id = "木质";
+            wood.materialColor = {0.95f, 0.56f, 0.24f};
+            wood.metallic = 0.08f;
+            wood.smoothness = 0.46f;
+        }
+        (void)material.AssignFacesToMeshRenderer(cube, 1, {1, 5});
+        (void)material.SaveToFile(previewMaterialPath);
+    }
+    auto setupPreviewMaterialScene = [&](EditorWorkspace& workspace) {
+        previewScenePanel = workspace.OpenSceneEditor(previewMaterialPath);
     };
     auto expandPreviewOutliner = [&](EditorPage& page, double baseTime,
                                      const std::vector<std::string>& names) {
@@ -1374,6 +1405,100 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         (void)page.Update(hover);
     };
     editorScenes.push_back(shapeMeshPropertiesPreview);
+
+    EditorSceneSpec materialModePreview;
+    materialModePreview.filename = "scene-editor-material-mode-dark.png";
+    materialModePreview.dark = true;
+    materialModePreview.mouseX = 900.0f;
+    materialModePreview.mouseY = 300.0f;
+    materialModePreview.panels = {PanelType::SceneEditor};
+    materialModePreview.setup = setupPreviewMaterialScene;
+    materialModePreview.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        collapsePreviewTransformCard(page, 3.4);
+        const Rect materialSegment =
+            workspace.SceneViewportModeRect(previewScenePanel, SceneViewportMode::Material);
+        if (materialSegment.w > 1.0f) {
+            ClickEditorPage(page, materialSegment.center().x, materialSegment.center().y, 3.55);
+        }
+        const Rect secondButton = workspace.SceneMaterialButtonRect(previewScenePanel, 1);
+        UiInput hover;
+        hover.time = 3.8;
+        hover.mouseX = secondButton.w > 1.0f ? secondButton.center().x : 620.0f;
+        hover.mouseY = secondButton.w > 1.0f ? secondButton.center().y : 260.0f;
+        (void)page.Update(hover);
+    };
+    editorScenes.push_back(materialModePreview);
+
+    EditorSceneSpec materialSelectionPreview = materialModePreview;
+    materialSelectionPreview.filename = "scene-editor-material-mode-selection-dark.png";
+    materialSelectionPreview.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        collapsePreviewTransformCard(page, 3.4);
+        const Rect materialSegment =
+            workspace.SceneViewportModeRect(previewScenePanel, SceneViewportMode::Material);
+        if (materialSegment.w > 1.0f) {
+            ClickEditorPage(page, materialSegment.center().x, materialSegment.center().y, 3.5);
+        }
+        Vec2 topFace{};
+        Vec2 rightFace{};
+        Vec2 frontFace{};
+        if (workspace.SceneMeshElementScreenPosition(previewScenePanel, SceneMeshSelectMode::Face,
+                                                     1, topFace) &&
+            workspace.SceneMeshElementScreenPosition(previewScenePanel, SceneMeshSelectMode::Face,
+                                                     5, rightFace) &&
+            workspace.SceneMeshElementScreenPosition(previewScenePanel, SceneMeshSelectMode::Face,
+                                                     2, frontFace)) {
+            ClickEditorPage(page, topFace.x, topFace.y, 3.6);
+            UiInput down;
+            down.time = 3.68;
+            down.mouseX = rightFace.x;
+            down.mouseY = rightFace.y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            down.shift = true;
+            (void)page.Update(down);
+            UiInput up = down;
+            up.time = 3.72;
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)page.Update(up);
+            UiInput hover;
+            hover.time = 3.85;
+            hover.mouseX = frontFace.x;
+            hover.mouseY = frontFace.y;
+            (void)page.Update(hover);
+        }
+    };
+    editorScenes.push_back(materialSelectionPreview);
+
+    EditorSceneSpec multiRendererPreview = materialModePreview;
+    multiRendererPreview.filename = "scene-editor-multi-renderer-dark.png";
+    multiRendererPreview.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        collapsePreviewTransformCard(page, 3.4);
+        const Rect meshHeader = workspace.SceneMeshHeaderRect(previewScenePanel);
+        if (meshHeader.w > 1.0f) {
+            ClickEditorPage(page, meshHeader.center().x, meshHeader.center().y, 3.5);
+        }
+        const Rect firstHeader = workspace.SceneMeshRendererHeaderRect(previewScenePanel, 0);
+        if (firstHeader.w > 1.0f) {
+            ClickEditorPage(page, firstHeader.center().x, firstHeader.center().y, 3.62);
+        }
+        scrollPreviewProperties(page, 3, 3.78);
+        const Rect idField = workspace.ScenePropertyFieldRect(
+            previewScenePanel, ScenePropertyField::MeshRendererId, 1);
+        UiInput hover;
+        hover.time = 3.98;
+        hover.mouseX = idField.w > 1.0f ? idField.center().x : 1100.0f;
+        hover.mouseY = idField.w > 1.0f ? idField.center().y : 380.0f;
+        (void)page.Update(hover);
+    };
+    editorScenes.push_back(multiRendererPreview);
 
     EditorSceneSpec shapeEditVerticesPreview = shapeObjectPreview;
     shapeEditVerticesPreview.filename = "scene-editor-edit-mode-vertices-dark.png";
@@ -9064,18 +9189,18 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   cubeObject->components[0] == SceneComponentType::Transform &&
                   cubeObject->components[1] == SceneComponentType::Mesh &&
                   cubeObject->components[2] == SceneComponentType::MeshRenderer &&
-                  cubeObject->mesh.has_value() && cubeObject->meshRenderer.has_value() &&
+                  cubeObject->mesh.has_value() && !cubeObject->meshRenderers.empty() &&
                   !cubeObject->light.has_value(),
               "adding 正方体 creates a uniquely named shape with Transform, Mesh and Mesh Renderer in canonical order");
         check(cubeMesh.vertices.size() == 8 && cubeQuads &&
                   SceneMeshValidPolygonCount(cubeMesh) == 6 && cubeTriangles.size() == 36 &&
                   SceneMeshValidTriangleCount(cubeMesh) == 12 && cubeEdges.size() == 12 &&
                   SceneMeshBoundaryEdgeCount(cubeMesh) == 0 &&
-                  cubeObject->meshRenderer->enabled &&
-                  cubeObject->meshRenderer->castShadows &&
-                  cubeObject->meshRenderer->receiveShadows &&
-                  std::fabs(cubeObject->meshRenderer->metallic) < 0.0001f &&
-                  std::fabs(cubeObject->meshRenderer->smoothness - 0.5f) < 0.0001f,
+                  cubeObject->meshRenderers.front().enabled &&
+                  cubeObject->meshRenderers.front().castShadows &&
+                  cubeObject->meshRenderers.front().receiveShadows &&
+                  std::fabs(cubeObject->meshRenderers.front().metallic) < 0.0001f &&
+                  std::fabs(cubeObject->meshRenderers.front().smoothness - 0.5f) < 0.0001f,
               "the cube Mesh stores 8 vertices and 6 quad polygons (12 edges, triangulated to 12 triangles only on demand) and Mesh Renderer starts with Unity-style defaults");
         check(std::string(SceneComponentDisplayName(SceneComponentType::MeshRenderer)) ==
                       "Mesh Renderer" &&
@@ -9085,11 +9210,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
 
         if (SceneObject* edited = shapes.FindObject(cube)) {
             edited->transform.position = {1.25f, -2.5f, 0.75f};
-            edited->meshRenderer->enabled = false;
-            edited->meshRenderer->materialColor = {0.95f, 0.42f, 0.18f};
-            edited->meshRenderer->metallic = 0.8f;
-            edited->meshRenderer->smoothness = 0.72f;
-            edited->meshRenderer->castShadows = false;
+            edited->meshRenderers.front().enabled = false;
+            edited->meshRenderers.front().materialColor = {0.95f, 0.42f, 0.18f};
+            edited->meshRenderers.front().metallic = 0.8f;
+            edited->meshRenderers.front().smoothness = 0.72f;
+            edited->meshRenderers.front().castShadows = false;
             edited->mesh->vertices[0] = {-0.75f, -0.5f, -0.25f};
         }
         const std::string shapeJson = shapes.ToJson();
@@ -9098,7 +9223,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         const SceneObject* restoredCube = restored.FindObject(cube);
         const SceneObject* restoredCube2 = restored.FindObject(cube2);
         check(restoredOk && restoredCube && restoredCube->mesh.has_value() &&
-                  restoredCube->meshRenderer.has_value() &&
+                  !restoredCube->meshRenderers.empty() &&
                   restoredCube->components.size() == 3 &&
                   restoredCube->components[1] == SceneComponentType::Mesh &&
                   restoredCube->components[2] == SceneComponentType::MeshRenderer &&
@@ -9106,18 +9231,21 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   restoredCube->mesh->polygons == cubeMesh.polygons &&
                   SceneMeshTriangles(*restoredCube->mesh).size() == 36 &&
                   std::fabs(restoredCube->mesh->vertices[0].x + 0.75f) < 0.0001f &&
-                  !restoredCube->meshRenderer->enabled &&
-                  std::fabs(restoredCube->meshRenderer->metallic - 0.8f) < 0.0001f &&
-                  std::fabs(restoredCube->meshRenderer->smoothness - 0.72f) < 0.0001f &&
-                  !restoredCube->meshRenderer->castShadows &&
-                  restoredCube->meshRenderer->receiveShadows &&
+                  !restoredCube->meshRenderers.front().enabled &&
+                  std::fabs(restoredCube->meshRenderers.front().metallic - 0.8f) < 0.0001f &&
+                  std::fabs(restoredCube->meshRenderers.front().smoothness - 0.72f) < 0.0001f &&
+                  !restoredCube->meshRenderers.front().castShadows &&
+                  restoredCube->meshRenderers.front().receiveShadows &&
                   std::fabs(restoredCube->transform.position.y + 2.5f) < 0.0001f &&
                   restoredCube2 && restoredCube2->mesh.has_value(),
               "cube geometry, renderer parameters and Transform survive a .iscene JSON round trip");
         check(shapeJson.find("\"type\": \"Cube\"") != std::string::npos &&
                   shapeJson.find("\"components\": [\n        \"Transform\",\n        \"Mesh\",\n        \"MeshRenderer\"\n      ]") !=
                       std::string::npos &&
-                  shapeJson.find("\"meshRenderer\"") != std::string::npos &&
+                  shapeJson.find("\"meshRenderers\": [") != std::string::npos &&
+                  shapeJson.find("\"id\": \"默认\"") != std::string::npos &&
+                  shapeJson.find("\"faces\": [") != std::string::npos &&
+                  shapeJson.find("\"meshRenderer\"") == std::string::npos &&
                   shapeJson.find("\"polygons\"") != std::string::npos &&
                   shapeJson.find("\"triangles\"") == std::string::npos &&
                   shapeJson.find("\"materialColor\"") != std::string::npos &&
@@ -9128,17 +9256,17 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         const int copySource = copyDoc.AddCubeObject(copyDoc.RootCollection());
         if (SceneObject* source = copyDoc.FindObject(copySource)) {
             source->mesh->vertices[2] = {0.7f, 0.5f, -0.5f};
-            source->meshRenderer->materialColor = {0.2f, 0.8f, 0.4f};
+            source->meshRenderers.front().materialColor = {0.2f, 0.8f, 0.4f};
         }
         SceneClipboard cubeClip;
         copyDoc.CopySelectionToClipboard({copySource}, cubeClip);
         const std::vector<int> pasted =
             copyDoc.PasteClipboard(cubeClip, copyDoc.RootCollection(), -1);
         const SceneObject* pastedCube = pasted.size() == 1 ? copyDoc.FindObject(pasted[0]) : nullptr;
-        check(pastedCube && pastedCube->mesh.has_value() && pastedCube->meshRenderer.has_value() &&
+        check(pastedCube && pastedCube->mesh.has_value() && !pastedCube->meshRenderers.empty() &&
                   pastedCube->mesh->vertices.size() == 8 &&
                   std::fabs(pastedCube->mesh->vertices[2].x - 0.7f) < 0.0001f &&
-                  std::fabs(pastedCube->meshRenderer->materialColor.y - 0.8f) < 0.0001f &&
+                  std::fabs(pastedCube->meshRenderers.front().materialColor.y - 0.8f) < 0.0001f &&
                   pastedCube->components.size() == 3,
               "copy / paste duplicates the cube together with its edited Mesh and Mesh Renderer settings");
 
@@ -9182,15 +9310,15 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
 })json");
         const SceneObject* repaired = handEdited.FindObject(2);
         check(handEditedOk && repaired && repaired->mesh.has_value() &&
-                  repaired->meshRenderer.has_value() &&
+                  !repaired->meshRenderers.empty() &&
                   repaired->mesh->vertices.size() == 4 && repaired->mesh->polygons.size() == 2 &&
                   SceneMeshValidPolygonCount(*repaired->mesh) == 2 &&
                   SceneMeshTriangles(*repaired->mesh).size() == 6 &&
-                  !repaired->meshRenderer->enabled &&
-                  std::fabs(repaired->meshRenderer->metallic - 1.0f) < 0.0001f &&
-                  std::fabs(repaired->meshRenderer->smoothness) < 0.0001f &&
-                  std::fabs(repaired->meshRenderer->materialColor.x - 1.0f) < 0.0001f &&
-                  std::fabs(repaired->meshRenderer->materialColor.y) < 0.0001f &&
+                  !repaired->meshRenderers.front().enabled &&
+                  std::fabs(repaired->meshRenderers.front().metallic - 1.0f) < 0.0001f &&
+                  std::fabs(repaired->meshRenderers.front().smoothness) < 0.0001f &&
+                  std::fabs(repaired->meshRenderers.front().materialColor.x - 1.0f) < 0.0001f &&
+                  std::fabs(repaired->meshRenderers.front().materialColor.y) < 0.0001f &&
                   repaired->components.size() == 3,
               "hand-edited scene data is repaired: invalid polygons dropped, renderer values clamped and missing components restored");
 
@@ -9216,6 +9344,187 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   legacyCube->mesh->polygons == MakeCubeSceneMesh().polygons &&
                   SceneMeshEdges(*legacyCube->mesh).size() == 12,
               "legacy triangle-list .iscene files still load and the old cube topology is restored as six quad polygons");
+
+        // ---- Multiple Mesh Renderers: 编号, per-renderer face lists -----
+        {
+            SceneDocument rendererDoc;
+            const int rendererCube = rendererDoc.AddCubeObject(rendererDoc.RootCollection());
+            const SceneObject* firstState = rendererDoc.FindObject(rendererCube);
+            const std::vector<uint32_t> allCubeFaces{0, 1, 2, 3, 4, 5};
+            check(firstState && firstState->meshRenderers.size() == 1 &&
+                      firstState->meshRenderers[0].id == "默认" &&
+                      firstState->meshRenderers[0].faces == allCubeFaces &&
+                      SceneMeshRendererIndexForFace(*firstState, 4) == 0,
+                  "a new cube owns one Mesh Renderer with 编号 默认 that draws all six faces by default");
+            std::string rendererError;
+            const bool addedSecond =
+                rendererDoc.AddComponent(rendererCube, SceneComponentType::MeshRenderer,
+                                         rendererError);
+            const SceneObject* twoRenderers = rendererDoc.FindObject(rendererCube);
+            check(addedSecond && twoRenderers && twoRenderers->meshRenderers.size() == 2 &&
+                      twoRenderers->components.size() == 4 &&
+                      twoRenderers->components[2] == SceneComponentType::MeshRenderer &&
+                      twoRenderers->components[3] == SceneComponentType::MeshRenderer &&
+                      twoRenderers->meshRenderers[1].id == "材质 2" &&
+                      twoRenderers->meshRenderers[1].faces.empty() &&
+                      rendererDoc.ComponentCount(rendererCube) == 4,
+                  "a second Mesh Renderer can be added to the same object: it gets a unique 编号, an extra component entry and no faces yet");
+
+            const bool renamed =
+                rendererDoc.RenameMeshRenderer(rendererCube, 1, "木质", rendererError);
+            const bool duplicateIdRejected =
+                !rendererDoc.RenameMeshRenderer(rendererCube, 1, "默认", rendererError) &&
+                rendererError == "同一物体上的编号不能重复";
+            const bool emptyIdRejected =
+                !rendererDoc.RenameMeshRenderer(rendererCube, 1, "   ", rendererError);
+            const bool longIdRejected =
+                !rendererDoc.RenameMeshRenderer(rendererCube, 1, std::string(33, 'x'),
+                                                rendererError);
+            const bool trimmedIdAccepted =
+                rendererDoc.RenameMeshRenderer(rendererCube, 1, "  木质  ", rendererError) &&
+                rendererDoc.FindObject(rendererCube)->meshRenderers[1].id == "木质";
+            check(renamed && duplicateIdRejected && emptyIdRejected && longIdRejected &&
+                      trimmedIdAccepted,
+                  "Mesh Renderer 编号 accepts trimmed strings, rejects duplicates within the same object, empty ids and ids over 32 characters");
+
+            bool assignChanged = false;
+            const bool assigned = rendererDoc.AssignFacesToMeshRenderer(
+                rendererCube, 1, {5, 1, 1, 99, -1}, &assignChanged);
+            const SceneObject* assignedObject = rendererDoc.FindObject(rendererCube);
+            check(assigned && assignChanged && assignedObject &&
+                      assignedObject->meshRenderers[0].faces ==
+                          std::vector<uint32_t>{0, 2, 3, 4} &&
+                      assignedObject->meshRenderers[1].faces ==
+                          std::vector<uint32_t>{1, 5} &&
+                      SceneMeshRendererIndexForFace(*assignedObject, 1) == 1 &&
+                      SceneMeshRendererIndexForFace(*assignedObject, 5) == 1 &&
+                      SceneMeshRendererIndexForFace(*assignedObject, 0) == 0,
+                  "assigning faces stores them in the target Mesh Renderer and removes them from every other renderer of that object");
+            bool reassignChanged = false;
+            (void)rendererDoc.AssignFacesToMeshRenderer(rendererCube, 1, {1, 5},
+                                                        &reassignChanged);
+            check(!reassignChanged,
+                  "assigning already-owned faces to the same renderer is a no-op");
+            // A polygon not listed in any renderer still falls back to the first.
+            if (SceneObject* partial = rendererDoc.FindObject(rendererCube)) {
+                partial->meshRenderers[0].faces = {0};
+                partial->meshRenderers[1].faces = {1};
+            }
+            check(SceneMeshRendererIndexForFace(*rendererDoc.FindObject(rendererCube), 4) == 0,
+                  "faces missing from every renderer list default to the first renderer");
+            (void)rendererDoc.AssignFacesToMeshRenderer(rendererCube, 1, {1, 5});
+            // Restore the earlier split for serialization checks.
+            (void)rendererDoc.AssignFacesToMeshRenderer(rendererCube, 0, {0, 2, 3, 4});
+            (void)rendererDoc.AssignFacesToMeshRenderer(rendererCube, 1, {1, 5});
+
+            const std::string rendererJson = rendererDoc.ToJson();
+            SceneDocument rendererReloaded;
+            const bool rendererReloadOk = rendererReloaded.LoadFromJson(rendererJson);
+            const SceneObject* reloadedCube = rendererReloaded.FindObject(rendererCube);
+            bool jsonHasPerRendererFaces = false;
+            try {
+                const nlohmann::json parsed = nlohmann::json::parse(rendererJson);
+                const nlohmann::json& stored = parsed["objects"][0]["meshRenderers"];
+                jsonHasPerRendererFaces =
+                    stored.is_array() && stored.size() == 2 &&
+                    stored[0]["id"] == "默认" && stored[1]["id"] == "木质" &&
+                    stored[0]["faces"] == nlohmann::json::array({0, 2, 3, 4}) &&
+                    stored[1]["faces"] == nlohmann::json::array({1, 5}) &&
+                    !parsed["objects"][0].contains("meshRenderer") &&
+                    !parsed["objects"][0]["mesh"].contains("renderer");
+            } catch (...) {
+                jsonHasPerRendererFaces = false;
+            }
+            check(rendererReloadOk && reloadedCube &&
+                      reloadedCube->meshRenderers.size() == 2 &&
+                      reloadedCube->meshRenderers[0].id == "默认" &&
+                      reloadedCube->meshRenderers[0].faces ==
+                          std::vector<uint32_t>{0, 2, 3, 4} &&
+                      reloadedCube->meshRenderers[1].id == "木质" &&
+                      reloadedCube->meshRenderers[1].faces ==
+                          std::vector<uint32_t>{1, 5} &&
+                      reloadedCube->components.size() == 4 && jsonHasPerRendererFaces,
+                  "编号 and face ownership are serialized inside each Mesh Renderer as a meshRenderers array and survive reload; the mesh stores no per-face renderer data");
+
+            if (SceneObject* remapObject = rendererDoc.FindObject(rendererCube)) {
+                // Simulate removing polygon 0: old 1..5 become 0..4.
+                RemapMeshRendererFaces(*remapObject, {-1, 0, 1, 2, 3, 4});
+            }
+            const SceneObject* remapped = rendererDoc.FindObject(rendererCube);
+            check(remapped && remapped->meshRenderers[0].faces ==
+                                  std::vector<uint32_t>{1, 2, 3} &&
+                      remapped->meshRenderers[1].faces == std::vector<uint32_t>{0, 4},
+                  "renderer face lists are re-indexed when mesh topology edits remove polygons");
+
+            std::string removeError;
+            const bool removedSecond =
+                rendererDoc.RemoveMeshRenderer(rendererCube, 1, removeError);
+            const SceneObject* oneLeft = rendererDoc.FindObject(rendererCube);
+            check(removedSecond && oneLeft && oneLeft->meshRenderers.size() == 1 &&
+                      oneLeft->meshRenderers[0].faces ==
+                          std::vector<uint32_t>{0, 1, 2, 3, 4} &&
+                      oneLeft->components.size() == 3,
+                  "removing a Mesh Renderer hands its faces back to the first remaining renderer");
+            (void)rendererDoc.AddComponent(rendererCube, SceneComponentType::MeshRenderer,
+                                           rendererError);
+            (void)rendererDoc.AssignFacesToMeshRenderer(rendererCube, 1, {2, 3});
+            const bool removedFirst =
+                rendererDoc.RemoveMeshRenderer(rendererCube, 0, removeError);
+            const SceneObject* newFirst = rendererDoc.FindObject(rendererCube);
+            check(removedFirst && newFirst && newFirst->meshRenderers.size() == 1 &&
+                      newFirst->meshRenderers[0].faces ==
+                          std::vector<uint32_t>{0, 1, 2, 3, 4},
+                  "removing the first Mesh Renderer promotes the next renderer and lets it take over all faces");
+        }
+        {
+            SceneDocument repairedRenderers;
+            const bool repairedOk = repairedRenderers.LoadFromJson(R"json({
+  "version": 1, "rootCollection": 1,
+  "collections": [{"id": 1, "name": "场景集合", "parent": null}],
+  "objects": [{
+    "id": 2, "name": "修复材质", "type": "Cube", "collection": 1, "parent": null,
+    "components": ["Transform", "Mesh", "MeshRenderer", "MeshRenderer", "MeshRenderer"],
+    "transform": {"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]},
+    "meshRenderers": [
+      {"id": "同名", "faces": [0, 1, 99, 1]},
+      {"id": "同名", "faces": [1, 2]},
+      {"id": "   ", "faces": [3, -2, "x"]}
+    ]
+  }]
+})json");
+            const SceneObject* fixed = repairedRenderers.FindObject(2);
+            check(repairedOk && fixed && fixed->meshRenderers.size() == 3 &&
+                      fixed->mesh->polygons.size() == 6 &&
+                      fixed->meshRenderers[0].id == "同名" &&
+                      fixed->meshRenderers[1].id == "同名 2" &&
+                      fixed->meshRenderers[2].id == "材质 3" &&
+                      fixed->meshRenderers[0].faces == std::vector<uint32_t>{0, 1} &&
+                      fixed->meshRenderers[1].faces == std::vector<uint32_t>{2} &&
+                      fixed->meshRenderers[2].faces == std::vector<uint32_t>{3} &&
+                      fixed->components.size() == 5,
+                  "hand-edited meshRenderers data is repaired: unique ids, disjoint sorted face lists, invalid faces dropped and missing cube geometry restored");
+            SceneDocument explicitEmpty;
+            const bool explicitOk = explicitEmpty.LoadFromJson(R"json({
+  "version": 1, "rootCollection": 1,
+  "collections": [{"id": 1, "name": "场景集合", "parent": null}],
+  "objects": [{
+    "id": 2, "name": "空首个", "type": "Cube", "collection": 1, "parent": null,
+    "components": ["Transform", "Mesh", "MeshRenderer", "MeshRenderer"],
+    "transform": {"position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1]},
+    "meshRenderers": [
+      {"id": "空", "faces": []},
+      {"id": "全", "faces": [0, 1, 2, 3, 4, 5]}
+    ]
+  }]
+})json");
+            const SceneObject* explicitObject = explicitEmpty.FindObject(2);
+            check(explicitOk && explicitObject && explicitObject->meshRenderers.size() == 2 &&
+                      explicitObject->meshRenderers[0].faces.empty() &&
+                      explicitObject->meshRenderers[1].faces.size() == 6 &&
+                      SceneMeshRendererIndexForFace(*explicitObject, 0) == 1 &&
+                      SceneMeshRendererIndexForFace(*explicitObject, 5) == 1,
+                  "an explicit empty faces list stays empty on load, so all faces can belong to a later renderer");
+        }
 
         // Concave n-gons are ear-clipped without losing area: an arrow-head
         // pentagon yields three triangles whose XY areas add up to the whole.
@@ -9815,12 +10124,16 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
               "a disabled Mesh Renderer hides the cube from viewport hover picking");
         check(clickCubeRow() && ws.ActiveObjectId(panel) == cubeId,
               "a hidden-renderer cube stays selectable from the outliner");
-        clickAt(ws.SceneModeButtonRect(panel).center().x, ws.SceneModeButtonRect(panel).center().y);
+        const Rect editModeSegment =
+            ws.SceneViewportModeRect(panel, SceneViewportMode::Edit);
+        clickAt(editModeSegment.center().x, editModeSegment.center().y);
         check(ws.SceneEditModeActive(panel) && ws.SceneEditObjectId(panel) == cubeId,
               "the mode button enters Edit Mode and keeps editing available even when the renderer is disabled");
-        clickAt(ws.SceneModeButtonRect(panel).center().x, ws.SceneModeButtonRect(panel).center().y);
+        const Rect objectModeSegment =
+            ws.SceneViewportModeRect(panel, SceneViewportMode::Object);
+        clickAt(objectModeSegment.center().x, objectModeSegment.center().y);
         check(!ws.SceneEditModeActive(panel),
-              "clicking the mode button again returns to Object Mode");
+              "clicking 物体模式 in the mode capsule returns to Object Mode");
         check(ws.ActiveObjectId(panel) == cubeId,
               "leaving Edit Mode keeps the hidden-renderer cube active for the next renderer check");
         if (revealRect([&]() { return fieldRect(ScenePropertyField::MeshRendererEnabled); })) {
@@ -9946,6 +10259,399 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         check(ws.SceneTransformModalActive() && !ws.ScenePropertyEditActive(),
               "object-mode G still works on the cube after mesh editing");
         sendKeys({GLFW_KEY_ESCAPE});
+    }
+
+    // -------------------------------------------------------------------
+    // Material Mode (材质设置) and multiple Mesh Renderers in the inspector.
+    // -------------------------------------------------------------------
+    {
+        const std::filesystem::path materialUiScene = workRoot / L"material-mode.iscene";
+        SceneDocument materialDoc;
+        const int materialCube = materialDoc.AddCubeObject(materialDoc.RootCollection());
+        check(materialDoc.SaveToFile(materialUiScene),
+              "the material-mode test scene is written");
+        EditorWorkspace ws(fonts, workRoot);
+        ws.SetViewport(1280.0f, 800.0f, 1.0f);
+        ws.SetTheme(MakeTheme(true));
+        const int panel = ws.OpenSceneEditor(materialUiScene);
+        UiInput idle;
+        idle.time = 900.0;
+        idle.mouseX = 640.0f;
+        idle.mouseY = 400.0f;
+        (void)ws.Update(idle);
+        auto advance = [&]() {
+            idle.time += 0.05;
+            return idle.time;
+        };
+        auto moveTo = [&](float x, float y) {
+            idle.mouseX = x;
+            idle.mouseY = y;
+            UiInput hover;
+            hover.time = advance();
+            hover.mouseX = x;
+            hover.mouseY = y;
+            (void)ws.Update(hover);
+        };
+        auto clickAt = [&](float x, float y, bool shift = false, bool ctrl = false) {
+            idle.mouseX = x;
+            idle.mouseY = y;
+            UiInput down;
+            down.time = advance();
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            down.shift = shift;
+            down.ctrl = ctrl;
+            (void)ws.Update(down);
+            UiInput up = down;
+            up.time = advance();
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)ws.Update(up);
+        };
+        auto sendKeys = [&](std::vector<int> keys, bool ctrl = false, bool shift = false,
+                            bool alt = false) {
+            UiInput in;
+            in.time = advance();
+            in.mouseX = idle.mouseX;
+            in.mouseY = idle.mouseY;
+            in.ctrl = ctrl;
+            in.shift = shift;
+            in.alt = alt;
+            in.keys = std::move(keys);
+            (void)ws.Update(in);
+        };
+        auto sendText = [&](const std::string& text) {
+            UiInput in;
+            in.time = advance();
+            in.mouseX = idle.mouseX;
+            in.mouseY = idle.mouseY;
+            size_t index = 0;
+            while (index < text.size()) {
+                const uint32_t cp = Utf8Decode(text, index);
+                if (cp >= 0x20 && cp != 0x7F) {
+                    in.chars.push_back(cp);
+                }
+            }
+            (void)ws.Update(in);
+        };
+        auto revealRect = [&](const std::function<Rect()>& getRect) {
+            for (int attempt = 0; attempt < 100; ++attempt) {
+                const Rect prop = ws.ScenePropertiesRect(panel);
+                const Rect target = getRect();
+                if (target.w <= 1.0f || target.h <= 1.0f) {
+                    return false;
+                }
+                if (target.y >= prop.y + 34.0f && target.bottom() <= prop.bottom() - 1.0f) {
+                    return true;
+                }
+                UiInput scroll;
+                scroll.time = advance();
+                scroll.mouseX = prop.center().x;
+                scroll.mouseY = prop.center().y;
+                scroll.scrollY = target.y < prop.y + 34.0f ? 1.0f : -1.0f;
+                (void)ws.Update(scroll);
+            }
+            return false;
+        };
+        auto clickOutliner = [&](const std::string& name) {
+            for (int i = 0; i < ws.OutlinerRowCount(panel); ++i) {
+                if (!ws.OutlinerRowIsCollection(panel, i) && ws.OutlinerRowName(panel, i) == name) {
+                    const Rect row = ws.OutlinerRowRect(panel, i);
+                    clickAt(row.center().x, row.center().y);
+                    return true;
+                }
+            }
+            return false;
+        };
+        check(clickOutliner("正方体") && ws.ActiveObjectId(panel) == materialCube,
+              "material-mode test: the cube is selected from the outliner");
+
+        // ---- 编号 field on the first Mesh Renderer ----------------------
+        const bool revealFirstId =
+            revealRect([&]() { return ws.ScenePropertyFieldRect(panel, ScenePropertyField::MeshRendererId, 0); });
+        if (revealFirstId) {
+            const Rect idField = ws.ScenePropertyFieldRect(panel, ScenePropertyField::MeshRendererId, 0);
+            clickAt(idField.center().x, idField.center().y);
+        }
+        check(revealFirstId && ws.ScenePropertyEditActive() &&
+                  ws.ScenePropertyEditText() == "默认",
+              "clicking 编号 opens the renderer id as an editable string selected for replacement");
+        sendText("基础");
+        check(ws.SceneObjectMeshRendererAt(panel, materialCube, 0).id == "基础" &&
+                  ws.SceneDirty(panel),
+              "typing a new 编号 updates the Mesh Renderer live and marks the scene dirty");
+        sendKeys({GLFW_KEY_ENTER});
+        check(!ws.ScenePropertyEditActive() && ws.SceneDirty(panel) &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "修改编号",
+              "Enter commits 编号 and records 修改编号 in history");
+
+        // ---- Add a second Mesh Renderer through the component picker -----
+        const bool revealAdd =
+            revealRect([&]() { return ws.SceneAddComponentRect(panel); });
+        if (revealAdd) {
+            const Rect add = ws.SceneAddComponentRect(panel);
+            clickAt(add.center().x, add.center().y);
+        }
+        check(revealAdd && ws.ComponentPickerOpen() && ws.PropertyPopupItemCount() == 4 &&
+                  ws.PropertyPopupItemEnabled(3) && ws.PropertyPopupItemHintAt(3) == "可添加多个",
+              "the add-component picker keeps Mesh Renderer enabled on an object that already owns one and labels it 可添加多个");
+        if (ws.ComponentPickerOpen()) {
+            const Rect option = ws.PropertyPopupItemRect(3);
+            clickAt(option.center().x, option.center().y);
+        }
+        check(ws.SceneObjectMeshRendererCount(panel, materialCube) == 2 &&
+                  ws.SceneObjectMeshRendererAt(panel, materialCube, 1).id == "材质 2" &&
+                  ws.SceneObjectMeshRendererAt(panel, materialCube, 1).faces.empty() &&
+                  ws.SceneObjectComponentCount(panel, materialCube) == 4 &&
+                  ws.SceneMeshRendererHeaderRect(panel, 0).w > 1.0f &&
+                  ws.SceneMeshRendererHeaderRect(panel, 1).w > 1.0f &&
+                  ws.ScenePropertyFieldRect(panel, ScenePropertyField::MeshRendererId, 1).w > 1.0f &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) ==
+                      "添加 Mesh Renderer 组件",
+              "adding Mesh Renderer appends a second inspector card with its own 编号 field and a unique default id");
+
+        // ---- Rename the second renderer, reject duplicate ids -----------
+        bool revealSecondId =
+            revealRect([&]() { return ws.ScenePropertyFieldRect(panel, ScenePropertyField::MeshRendererId, 1); });
+        if (revealSecondId) {
+            const Rect idField = ws.ScenePropertyFieldRect(panel, ScenePropertyField::MeshRendererId, 1);
+            clickAt(idField.center().x, idField.center().y);
+        }
+        sendText("木质");
+        sendKeys({GLFW_KEY_ENTER});
+        check(revealSecondId && ws.SceneObjectMeshRendererAt(panel, materialCube, 1).id == "木质" &&
+                  ws.SceneObjectMeshRendererAt(panel, materialCube, 0).id == "基础" &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "修改编号",
+              "the second Mesh Renderer card edits its own 编号 independently");
+        revealSecondId =
+            revealRect([&]() { return ws.ScenePropertyFieldRect(panel, ScenePropertyField::MeshRendererId, 1); });
+        if (revealSecondId) {
+            const Rect idField = ws.ScenePropertyFieldRect(panel, ScenePropertyField::MeshRendererId, 1);
+            clickAt(idField.center().x, idField.center().y);
+        }
+        sendText("基础");
+        check(ws.ScenePropertyEditActive() && !ws.ScenePropertyError().empty() &&
+                  ws.SceneObjectMeshRendererAt(panel, materialCube, 1).id == "木质",
+              "typing a 编号 that already exists on the same object shows an inline error and keeps the previous id");
+        sendKeys({GLFW_KEY_ENTER});
+        check(ws.ScenePropertyEditActive() && !ws.ScenePropertyError().empty(),
+              "confirming a duplicate 编号 keeps the field open with its error");
+        sendKeys({GLFW_KEY_ESCAPE});
+        check(!ws.ScenePropertyEditActive() &&
+                  ws.SceneObjectMeshRendererAt(panel, materialCube, 1).id == "木质",
+              "Esc cancels the duplicate 编号 edit and keeps 木质");
+
+        // ---- Material Mode: only faces, palette buttons and 1..9 keys ----
+        const Rect materialSegment =
+            ws.SceneViewportModeRect(panel, SceneViewportMode::Material);
+        clickAt(materialSegment.center().x, materialSegment.center().y);
+        check(ws.SceneMaterialModeActive(panel) &&
+                  ws.SceneMaterialModeObjectId(panel) == materialCube &&
+                  !ws.SceneEditModeActive(panel) &&
+                  ws.SceneMeshEditSelectionMode(panel) == SceneMeshSelectMode::Face &&
+                  ws.SceneMaterialButtonCount(panel) == 2 &&
+                  ws.SceneMaterialButtonLabel(panel, 0) == "基础" &&
+                  ws.SceneMaterialButtonLabel(panel, 1) == "木质" &&
+                  ws.SceneMaterialButtonRect(panel, 0).w > 1.0f &&
+                  ws.SceneMaterialButtonRect(panel, 1).w > 1.0f &&
+                  ws.SceneMaterialHighlightedRenderer(panel) == 0 &&
+                  ws.SceneEditSelectModeRect(panel, SceneMeshSelectMode::Vertex).w <= 0.0f,
+              "材质设置 sits beside 物体模式 / 编辑模式, selects only faces and lists one numbered button per Mesh Renderer 编号");
+        Vec2 topFace{};
+        Vec2 rightFace{};
+        Vec2 frontFace{};
+        const bool projectedFaces =
+            ws.SceneMeshElementScreenPosition(panel, SceneMeshSelectMode::Face, 1, topFace) &&
+            ws.SceneMeshElementScreenPosition(panel, SceneMeshSelectMode::Face, 5, rightFace) &&
+            ws.SceneMeshElementScreenPosition(panel, SceneMeshSelectMode::Face, 2, frontFace);
+        clickAt(topFace.x, topFace.y);
+        clickAt(rightFace.x, rightFace.y, true);
+        check(projectedFaces && ws.SceneMaterialModeActive(panel) &&
+                  ws.SceneMeshEditSelectedCount(panel) == 2 &&
+                  ws.SceneMaterialHighlightedRenderer(panel) == 0,
+              "clicking and Shift+clicking faces in 材质设置 selects polygons only, without dirtying the scene");
+        sendKeys({GLFW_KEY_2});
+        const SceneMeshRenderer materialFirst =
+            ws.SceneObjectMeshRendererAt(panel, materialCube, 0);
+        const SceneMeshRenderer materialSecond =
+            ws.SceneObjectMeshRendererAt(panel, materialCube, 1);
+        check(materialFirst.faces == std::vector<uint32_t>{0, 2, 3, 4} &&
+                  materialSecond.faces == std::vector<uint32_t>{1, 5} &&
+                  ws.SceneMaterialModeActive(panel) &&
+                  ws.SceneMaterialHighlightedRenderer(panel) == 1 && ws.SceneDirty(panel) &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) ==
+                      "分配面材质：木质",
+              "pressing main-row 2 assigns the selected faces to the second Mesh Renderer, updates the view immediately and records history");
+        sendKeys({GLFW_KEY_Z}, true, false, false);
+        const SceneMeshRenderer undoFirst = ws.SceneObjectMeshRendererAt(panel, materialCube, 0);
+        const SceneMeshRenderer undoSecond = ws.SceneObjectMeshRendererAt(panel, materialCube, 1);
+        check(undoFirst.faces == std::vector<uint32_t>{0, 1, 2, 3, 4, 5} &&
+                  undoSecond.faces.empty() && ws.SceneMaterialModeActive(panel) &&
+                  ws.SceneMeshEditSelectedCount(panel) == 2 &&
+                  ws.SceneMaterialHighlightedRenderer(panel) == 0,
+              "Ctrl+Z undoes the face assignment, keeps 材质设置 active and preserves the face selection");
+        sendKeys({GLFW_KEY_Y}, true, false, false);
+        check(ws.SceneObjectMeshRendererAt(panel, materialCube, 1).faces ==
+                      std::vector<uint32_t>{1, 5} &&
+                  ws.SceneMaterialModeActive(panel) && ws.SceneDirty(panel),
+              "Ctrl+Y reapplies the face assignment without leaving 材质设置");
+        const Rect secondMaterialButton = ws.SceneMaterialButtonRect(panel, 0);
+        clickAt(secondMaterialButton.center().x, secondMaterialButton.center().y);
+        check(ws.SceneObjectMeshRendererAt(panel, materialCube, 0).faces ==
+                      std::vector<uint32_t>{0, 1, 2, 3, 4, 5} &&
+                  ws.SceneObjectMeshRendererAt(panel, materialCube, 1).faces.empty() &&
+                  ws.SceneMaterialHighlightedRenderer(panel) == 0 &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) ==
+                      "分配面材质：基础",
+              "clicking the first palette button assigns the selected faces back to the first Mesh Renderer and highlights it");
+        sendKeys({GLFW_KEY_Z}, true, false, false);
+        check(ws.SceneObjectMeshRendererAt(panel, materialCube, 1).faces ==
+                      std::vector<uint32_t>{1, 5} &&
+                  ws.SceneMeshEditSelectedCount(panel) == 2 &&
+                  ws.SceneMaterialHighlightedRenderer(panel) == 1,
+              "undoing the button assignment restores the split face ownership and keeps the selection");
+        sendKeys({GLFW_KEY_KP_1});
+        check(ws.SceneObjectMeshRendererAt(panel, materialCube, 0).faces ==
+                      std::vector<uint32_t>{0, 2, 3, 4} &&
+                  ws.SceneObjectMeshRendererAt(panel, materialCube, 1).faces ==
+                      std::vector<uint32_t>{1, 5} &&
+                  ws.SceneMeshEditSelectedCount(panel) == 2,
+              "keypad digits (GLFW_KEY_KP_1) never assign faces; only main-row 1..9 do");
+        sendKeys({GLFW_KEY_S}, true, false, false);
+        SceneDocument materialReloaded;
+        const bool materialReloadOk = materialReloaded.LoadFromFile(materialUiScene);
+        const SceneObject* savedMaterialCube = materialReloaded.FindObject(materialCube);
+        check(materialReloadOk && savedMaterialCube &&
+                  savedMaterialCube->meshRenderers.size() == 2 &&
+                  savedMaterialCube->meshRenderers[0].id == "基础" &&
+                  savedMaterialCube->meshRenderers[0].faces ==
+                      std::vector<uint32_t>{0, 2, 3, 4} &&
+                  savedMaterialCube->meshRenderers[1].id == "木质" &&
+                  savedMaterialCube->meshRenderers[1].faces ==
+                      std::vector<uint32_t>{1, 5} &&
+                  !ws.SceneDirty(panel),
+              "Ctrl+S persists 编号 and per-renderer face lists from Material Mode to the .iscene file");
+
+        // ---- Mode switching and removing one of several renderers -------
+        const Rect editSegment = ws.SceneViewportModeRect(panel, SceneViewportMode::Edit);
+        clickAt(editSegment.center().x, editSegment.center().y);
+        check(ws.SceneEditModeActive(panel) && !ws.SceneMaterialModeActive(panel),
+              "clicking 编辑模式 switches from 材质设置 to geometry Edit Mode");
+        const Rect objectSegment = ws.SceneViewportModeRect(panel, SceneViewportMode::Object);
+        clickAt(objectSegment.center().x, objectSegment.center().y);
+        check(!ws.SceneEditModeActive(panel) && !ws.SceneMaterialModeActive(panel) &&
+                  ws.SceneMaterialButtonCount(panel) == 0,
+              "clicking 物体模式 leaves both mesh modes and hides the material palette");
+        bool revealSecondRemove =
+            revealRect([&]() { return ws.SceneMeshRendererRemoveRect(panel, 1); });
+        if (revealSecondRemove) {
+            const Rect remove = ws.SceneMeshRendererRemoveRect(panel, 1);
+            clickAt(remove.center().x, remove.center().y);
+        }
+        check(revealSecondRemove &&
+                  ws.SceneObjectMeshRendererCount(panel, materialCube) == 1 &&
+                  ws.SceneObjectMeshRendererAt(panel, materialCube, 0).id == "基础" &&
+                  ws.SceneObjectMeshRendererAt(panel, materialCube, 0).faces ==
+                      std::vector<uint32_t>{0, 1, 2, 3, 4, 5} &&
+                  ws.SceneObjectComponentCount(panel, materialCube) == 3 &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) ==
+                      "移除 Mesh Renderer 组件",
+              "the × on the second Mesh Renderer card removes only that renderer and returns its faces to the first");
+    }
+    // More than nine Mesh Renderers: the first nine carry 1..9 shortcuts, the
+    // rest stay clickable palette buttons without a number.
+    {
+        const std::filesystem::path manyScene = workRoot / L"many-renderers.iscene";
+        SceneDocument manyDoc;
+        const int manyCube = manyDoc.AddCubeObject(manyDoc.RootCollection());
+        std::string manyError;
+        for (int i = 1; i < 10; ++i) {
+            (void)manyDoc.AddComponent(manyCube, SceneComponentType::MeshRenderer, manyError);
+        }
+        check(manyDoc.SaveToFile(manyScene), "the ten-renderer test scene is written");
+        EditorWorkspace ws(fonts, workRoot);
+        ws.SetViewport(1280.0f, 800.0f, 1.0f);
+        ws.SetTheme(MakeTheme(true));
+        const int panel = ws.OpenSceneEditor(manyScene);
+        UiInput idle;
+        idle.time = 1200.0;
+        idle.mouseX = 640.0f;
+        idle.mouseY = 400.0f;
+        (void)ws.Update(idle);
+        auto advance = [&]() {
+            idle.time += 0.05;
+            return idle.time;
+        };
+        auto clickAt = [&](float x, float y) {
+            idle.mouseX = x;
+            idle.mouseY = y;
+            UiInput down;
+            down.time = advance();
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)ws.Update(down);
+            UiInput up = down;
+            up.time = advance();
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)ws.Update(up);
+        };
+        auto sendKeys = [&](std::vector<int> keys) {
+            UiInput in;
+            in.time = advance();
+            in.mouseX = idle.mouseX;
+            in.mouseY = idle.mouseY;
+            in.keys = std::move(keys);
+            (void)ws.Update(in);
+        };
+        for (int i = 0; i < ws.OutlinerRowCount(panel); ++i) {
+            if (!ws.OutlinerRowIsCollection(panel, i) && ws.OutlinerRowName(panel, i) == "正方体") {
+                const Rect row = ws.OutlinerRowRect(panel, i);
+                clickAt(row.center().x, row.center().y);
+                break;
+            }
+        }
+        const Rect materialSegment =
+            ws.SceneViewportModeRect(panel, SceneViewportMode::Material);
+        clickAt(materialSegment.center().x, materialSegment.center().y);
+        bool allButtonsValid = ws.SceneMaterialButtonCount(panel) == 10;
+        for (int i = 0; i < 10; ++i) {
+            allButtonsValid = allButtonsValid &&
+                              ws.SceneMaterialButtonRect(panel, i).w > 1.0f &&
+                              ws.SceneMaterialButtonLabel(panel, i) ==
+                                  (i == 0 ? std::string("默认")
+                                          : "材质 " + std::to_string(i + 1));
+        }
+        check(ws.SceneMaterialModeActive(panel) && allButtonsValid &&
+                  ws.SceneObjectMeshRendererCount(panel, manyCube) == 10,
+              "ten Mesh Renderers all appear as palette buttons; renderers after the ninth stay usable without a number");
+        Vec2 frontFace{};
+        (void)ws.SceneMeshElementScreenPosition(panel, SceneMeshSelectMode::Face, 2, frontFace);
+        clickAt(frontFace.x, frontFace.y);
+        sendKeys({GLFW_KEY_9});
+        const SceneMeshRenderer ninth = ws.SceneObjectMeshRendererAt(panel, manyCube, 8);
+        const SceneMeshRenderer tenth = ws.SceneObjectMeshRendererAt(panel, manyCube, 9);
+        check(ninth.faces == std::vector<uint32_t>{2} && tenth.faces.empty() &&
+                  ws.SceneMaterialHighlightedRenderer(panel) == 8,
+              "main-row 9 assigns the selected face to the ninth Mesh Renderer (index 8)");
+        sendKeys({GLFW_KEY_0});
+        const SceneMeshRenderer afterZero = ws.SceneObjectMeshRendererAt(panel, manyCube, 8);
+        check(afterZero.faces == std::vector<uint32_t>{2} &&
+                  ws.SceneMaterialHighlightedRenderer(panel) == 8,
+              "0 has no renderer button and leaves the face ownership untouched");
+        const Rect tenthButton = ws.SceneMaterialButtonRect(panel, 9);
+        clickAt(tenthButton.center().x, tenthButton.center().y);
+        check(ws.SceneObjectMeshRendererAt(panel, manyCube, 9).faces ==
+                      std::vector<uint32_t>{2} &&
+                  ws.SceneObjectMeshRendererAt(panel, manyCube, 8).faces.empty() &&
+                  ws.SceneMaterialHighlightedRenderer(panel) == 9,
+              "the tenth renderer has no digit shortcut but its palette button still assigns the selected face");
     }
 
     // -------------------------------------------------------------------
@@ -10126,9 +10832,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             }
             // Opaque metallic magenta keeps the shaded faces easy to isolate
             // from the UI palette in the recorded DrawList.
-            cube->meshRenderer->materialColor = {1.0f, 0.0f, 1.0f};
-            cube->meshRenderer->metallic = 1.0f;
-            cube->meshRenderer->smoothness = 0.0f;
+            cube->meshRenderers.front().materialColor = {1.0f, 0.0f, 1.0f};
+            cube->meshRenderers.front().metallic = 1.0f;
+            cube->meshRenderers.front().smoothness = 0.0f;
         }
         check(openDoc.SaveToFile(openCubeScene),
               "the five-face open-top cube scene is written for rendering and picking tests");
@@ -10311,9 +11017,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             SceneDocument doc;
             const int cubeId = doc.AddCubeObject(doc.RootCollection());
             if (SceneObject* cube = doc.FindObject(cubeId)) {
-                cube->meshRenderer->materialColor = {0.80f, 0.80f, 0.80f};
-                cube->meshRenderer->metallic = 0.25f;
-                cube->meshRenderer->smoothness = 0.5f;
+                cube->meshRenderers.front().materialColor = {0.80f, 0.80f, 0.80f};
+                cube->meshRenderers.front().metallic = 0.25f;
+                cube->meshRenderers.front().smoothness = 0.5f;
             }
             if (configure) {
                 configure(doc, cubeId);
@@ -10552,11 +11258,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             const int casterId = doc.AddCubeObject(doc.RootCollection());
             if (SceneObject* caster = doc.FindObject(casterId)) {
                 caster->transform.position = {1.2f, 1.2f, 1.5f};
-                caster->meshRenderer->castShadows = casterCasts;
-                caster->meshRenderer->materialColor = {0.9f, 0.35f, 0.2f};
+                caster->meshRenderers.front().castShadows = casterCasts;
+                caster->meshRenderers.front().materialColor = {0.9f, 0.35f, 0.2f};
             }
             if (SceneObject* receiver = doc.FindObject(receiverId)) {
-                receiver->meshRenderer->receiveShadows = receiverReceives;
+                receiver->meshRenderers.front().receiveShadows = receiverReceives;
             }
         };
         const LitFaces shadowOff = renderLitCube(
@@ -10626,16 +11332,16 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             if (SceneObject* object = penumbraDoc.FindObject(slab)) {
                 object->transform.position = {0.0f, 0.0f, -1.402307f};
                 object->transform.scale = {8.7192f, 8.9544f, 1.68f};
-                object->meshRenderer->materialColor = {0.84f, 0.86f, 0.90f};
-                object->meshRenderer->metallic = 1.0f;
-                object->meshRenderer->smoothness = 0.5f;
+                object->meshRenderers.front().materialColor = {0.84f, 0.86f, 0.90f};
+                object->meshRenderers.front().metallic = 1.0f;
+                object->meshRenderers.front().smoothness = 0.5f;
             }
             const int caster = penumbraDoc.AddCubeObject(penumbraDoc.RootCollection());
             if (SceneObject* object = penumbraDoc.FindObject(caster)) {
                 object->transform.scale = {1.77f, 1.0f, 1.0f};
-                object->meshRenderer->materialColor = {0.84f, 0.86f, 0.90f};
-                object->meshRenderer->metallic = 1.0f;
-                object->meshRenderer->smoothness = 0.5f;
+                object->meshRenderers.front().materialColor = {0.84f, 0.86f, 0.90f};
+                object->meshRenderers.front().metallic = 1.0f;
+                object->meshRenderers.front().smoothness = 0.5f;
             }
             const int key =
                 penumbraDoc.AddLightObject(penumbraDoc.RootCollection(), SceneLightType::Point);

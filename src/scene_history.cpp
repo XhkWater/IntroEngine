@@ -188,6 +188,7 @@ void EditorWorkspace::RestoreSceneHistoryEntry(Panel& panel, int index) {
     // object being edited so undo / redo does not drop the user back into
     // Object Mode when that object still exists in the restored document.
     const bool wasEditingMesh = state.editMode;
+    const bool wasSettingMaterials = state.materialMode;
     const int editedObjectId = state.editObjectId;
 
     const SceneHistoryEntry& entry = history.entries[static_cast<size_t>(index)];
@@ -224,6 +225,25 @@ void EditorWorkspace::RestoreSceneHistoryEntry(Panel& panel, int index) {
             // Undo stepped past the edited mesh itself; Edit Mode cannot stay
             // active without an editable object, so leave it cleanly.
             ExitSceneMeshEditMode(panel);
+        }
+    } else if (wasSettingMaterials) {
+        const SceneObject* editedObject = state.doc.FindObject(editedObjectId);
+        if (editedObject && editedObject->mesh.has_value() &&
+            !editedObject->mesh->polygons.empty() && !editedObject->meshRenderers.empty()) {
+            // Material Mode is transient like Edit Mode: undo / redo keeps the
+            // user in 材质设置 on the same object with its face selection.
+            state.editMode = false;
+            state.materialMode = true;
+            state.editObjectId = editedObjectId;
+            state.editSelectMode = SceneMeshSelectMode::Face;
+            if (state.activeObject != editedObjectId) {
+                state.activeObject = editedObjectId;
+                state.selected.insert(editedObjectId);
+            }
+            state.editHover = -1;
+            NormalizeSceneMeshEditState(panel);
+        } else {
+            ExitSceneMaterialMode(panel);
         }
     }
     state.expanded.insert(state.doc.RootCollection());

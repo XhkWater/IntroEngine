@@ -39,6 +39,11 @@ const Color kMeshVertexRim{0xEC, 0xEF, 0xF4, 225};
 const Color kMeshBarGlass{0x1B, 0x1C, 0x21, 244};
 const Color kMeshBarGlassBorder{0x49, 0x4C, 0x56, 228};
 const Color kMeshSegmentHover{0x30, 0x33, 0x3B, 240};
+// 材质设置 mode uses a cool blue accent so it is never confused with the warm
+// orange geometry-edit selection or with the material colours themselves.
+const Color kMaterialAccent{0x4D, 0x9F, 0xFF, 255};
+const Color kMaterialAccentBright{0x8C, 0xC4, 0xFF, 255};
+const Color kMaterialWire{0xE6, 0xEB, 0xF3, 86};
 
 // Persistent workers for the pixel-parallel shadow pass. Reusing the threads
 // avoids paying OS thread-creation cost on every viewport frame.
@@ -1309,6 +1314,26 @@ uint64_t MeshEditObjectKey(int objectId) {
     return static_cast<uint64_t>(static_cast<uint32_t>(objectId)) << 32;
 }
 
+// Owner renderer of every polygon, derived once per object from the face lists
+// stored inside the renderers. Unlisted polygons fall back to the first.
+std::vector<int> BuildFaceRendererOwners(const SceneObject& object) {
+    if (!object.mesh.has_value() || object.meshRenderers.empty()) {
+        return {};
+    }
+    const size_t polygonCount = object.mesh->polygons.size();
+    std::vector<int> owners(polygonCount, 0);
+    std::vector<bool> claimed(polygonCount, false);
+    for (size_t r = 0; r < object.meshRenderers.size(); ++r) {
+        for (uint32_t face : object.meshRenderers[r].faces) {
+            if (face < polygonCount && !claimed[face]) {
+                claimed[face] = true;
+                owners[face] = static_cast<int>(r);
+            }
+        }
+    }
+    return owners;
+}
+
 MeshEditDepthMap BuildMeshEditDepthMap(const SceneDocument& doc, int editObjectId,
                                        const SceneViewState& view, const Rect& body, float cell) {
     MeshEditDepthMap map;
@@ -1331,7 +1356,7 @@ MeshEditDepthMap BuildMeshEditDepthMap(const SceneDocument& doc, int editObjectI
             continue;
         }
         const bool editing = editObjectId >= 0 && editObjectId == object.id;
-        const bool rendered = object.meshRenderer.has_value() && object.meshRenderer->enabled;
+        const bool rendered = SceneObjectHasEnabledMeshRenderer(object);
         if (!editing && !rendered) {
             continue;
         }
@@ -1592,6 +1617,56 @@ void DrawMeshSelectGlyph(DrawList& drawList, const Rect& box, SceneMeshSelectMod
     }
 }
 
+// Compact floating capsule at the top-left of the 3D view. It always lists the
+// three viewport modes (物体模式 / 编辑模式 / 材质设置); in Edit Mode the three
+// icon-only vertex / edge / face segments follow after a hairline divider.
+struct ModeCapsuleGeometry {
+    Rect bar{};
+    Rect segments[3]{};
+    Rect tabs[3]{};
+    float dividerX = 0.0f;
+};
+
+ModeCapsuleGeometry ComputeModeCapsule(const FontAtlas& fonts, float scale, const Rect& body,
+                                       bool editing) {
+    ModeCapsuleGeometry geometry;
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return geometry;
+    }
+    const auto scaled = [scale](float value) { return std::round(value * scale); };
+    const int px = std::max(1, static_cast<int>(std::lround(12.0f * scale)));
+    static const char* const kLabels[3] = {"物体模式", "编辑模式", "材质设置"};
+    const float height = scaled(30.0f);
+    const float pad = scaled(3.0f);
+    const float insetX = scaled(10.0f);
+    const float icon = scaled(14.0f);
+    const float iconGap = scaled(6.0f);
+    const float sidePad = scaled(10.0f);
+    float x = body.x + insetX;
+    const float barX = x;
+    const float y = body.y + scaled(36.0f);
+    x += pad;
+    for (int i = 0; i < 3; ++i) {
+        const float textWidth = fonts.Measure(kLabels[i], kMeshFaceBold, px);
+        const float width = sidePad * 2.0f + icon + iconGap + textWidth;
+        geometry.segments[i] = {x, y + pad, width, height - pad * 2.0f};
+        x += width;
+    }
+    if (editing) {
+        geometry.dividerX = x + scaled(4.0f);
+        x = geometry.dividerX + scaled(7.0f);
+        const float tabWidth = scaled(32.0f);
+        const float stride = scaled(34.0f);
+        for (int i = 0; i < 3; ++i) {
+            geometry.tabs[i] = {x + static_cast<float>(i) * stride, y + pad, tabWidth,
+                                height - pad * 2.0f};
+        }
+        x += stride * 3.0f - scaled(2.0f);
+    }
+    geometry.bar = {barX, y, x + pad - barX, height};
+    return geometry;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -1609,7 +1684,14 @@ bool EditorWorkspace::EnterSceneMeshEditMode(Panel& panel) {
         object->mesh->polygons.empty()) {
         return false;
     }
+    if (state.materialMode) {
+        ExitSceneMaterialMode(panel);
+        // Material Mode only works on faces; entering geometry Edit Mode from
+        // there starts with the regular vertex select.
+        state.editSelectMode = SceneMeshSelectMode::Vertex;
+    }
     state.editMode = true;
+    state.materialMode = false;
     state.editObjectId = state.activeObject;
     state.editSelected.clear();
     state.editHover = -1;
@@ -1631,6 +1713,69 @@ void EditorWorkspace::ExitSceneMeshEditMode(Panel& panel) {
         CancelSceneTransformModal();
     }
     state.editMode = false;
+    if (!state.materialMode) {
+        state.editObjectId = -1;
+        state.editSelected.clear();
+        state.editHover = -1;
+        hoverSceneObjectId_ = -1;
+        if (sceneMarquee_.meshEdit && sceneMarquee_.panelId == panel.id) {
+            sceneMarquee_ = SceneMarqueeState{};
+        }
+    }
+}
+
+bool EditorWorkspace::ToggleSceneMeshEditMode(Panel& panel) {
+    if (panel.scene.editMode) {
+        ExitSceneMeshEditMode(panel);
+        return false;
+    }
+    if (panel.scene.materialMode) {
+        ExitSceneMaterialMode(panel);
+    }
+    return EnterSceneMeshEditMode(panel);
+}
+
+bool EditorWorkspace::SceneMeshInteractionActive(const Panel& panel) const {
+    return panel.scene.editMode || panel.scene.materialMode;
+}
+
+bool EditorWorkspace::EnterSceneMaterialMode(Panel& panel) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded) {
+        return false;
+    }
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || !object->mesh.has_value() || object->mesh->polygons.empty() ||
+        object->meshRenderers.empty()) {
+        return false;
+    }
+    if (state.editMode) {
+        ExitSceneMeshEditMode(panel);
+    }
+    if (state.materialMode && state.editObjectId != state.activeObject) {
+        ExitSceneMaterialMode(panel);
+    }
+    state.editMode = false;
+    state.materialMode = true;
+    state.editObjectId = state.activeObject;
+    // 材质设置 can only select faces, never vertices or edges.
+    state.editSelectMode = SceneMeshSelectMode::Face;
+    state.editSelected.clear();
+    state.editHover = -1;
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    state.typeAheadPrefix.clear();
+    state.typeAheadTime = -10000.0;
+    return true;
+}
+
+void EditorWorkspace::ExitSceneMaterialMode(Panel& panel) {
+    SceneUiState& state = panel.scene;
+    if (!state.materialMode) {
+        return;
+    }
+    state.materialMode = false;
     state.editObjectId = -1;
     state.editSelected.clear();
     state.editHover = -1;
@@ -1640,16 +1785,58 @@ void EditorWorkspace::ExitSceneMeshEditMode(Panel& panel) {
     }
 }
 
-bool EditorWorkspace::ToggleSceneMeshEditMode(Panel& panel) {
-    if (panel.scene.editMode) {
-        ExitSceneMeshEditMode(panel);
-        return false;
+bool EditorWorkspace::SetSceneViewportMode(Panel& panel, SceneViewportMode mode) {
+    SceneUiState& state = panel.scene;
+    switch (mode) {
+    case SceneViewportMode::Object:
+        if (state.editMode) {
+            ExitSceneMeshEditMode(panel);
+        }
+        if (state.materialMode) {
+            ExitSceneMaterialMode(panel);
+        }
+        return !state.editMode && !state.materialMode;
+    case SceneViewportMode::Edit:
+        if (state.editMode) {
+            return true;
+        }
+        if (state.materialMode) {
+            ExitSceneMaterialMode(panel);
+        }
+        return EnterSceneMeshEditMode(panel);
+    case SceneViewportMode::Material:
+        if (state.materialMode) {
+            return true;
+        }
+        return EnterSceneMaterialMode(panel);
     }
-    return EnterSceneMeshEditMode(panel);
+    return false;
 }
 
 void EditorWorkspace::NormalizeSceneMeshEditState(Panel& panel) {
     SceneUiState& state = panel.scene;
+    if (state.materialMode) {
+        SceneObject* object = state.doc.FindObject(state.editObjectId);
+        if (!object || !object->mesh.has_value() || object->mesh->polygons.empty() ||
+            object->meshRenderers.empty() || state.activeObject != state.editObjectId ||
+            state.doc.FindObject(state.activeObject) == nullptr) {
+            ExitSceneMaterialMode(panel);
+            return;
+        }
+        state.editSelectMode = SceneMeshSelectMode::Face;
+        const size_t count = object->mesh->polygons.size();
+        for (auto it = state.editSelected.begin(); it != state.editSelected.end();) {
+            if (*it < 0 || static_cast<size_t>(*it) >= count) {
+                it = state.editSelected.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (state.editHover < 0 || static_cast<size_t>(state.editHover) >= count) {
+            state.editHover = -1;
+        }
+        return;
+    }
     if (!state.editMode) {
         state.editHover = -1;
         return;
@@ -1806,7 +1993,7 @@ void EditorWorkspace::SetSceneMeshEditSelectionMode(Panel& panel, SceneMeshSelec
 std::vector<int> EditorWorkspace::SceneMeshEditAffectedVertices(const Panel& panel) const {
     const SceneUiState& state = panel.scene;
     std::set<int> vertices;
-    if (!state.editMode) {
+    if (!state.editMode && !state.materialMode) {
         return {};
     }
     const SceneObject* object = state.doc.FindObject(state.editObjectId);
@@ -1847,7 +2034,8 @@ std::vector<int> EditorWorkspace::SceneMeshEditAffectedVertices(const Panel& pan
 bool EditorWorkspace::SceneMeshEditElementSelected(const Panel& panel, SceneMeshSelectMode mode,
                                                    int index) const {
     const SceneUiState& state = panel.scene;
-    return state.editMode && state.editSelectMode == mode && state.editSelected.count(index) > 0;
+    return (state.editMode || state.materialMode) && state.editSelectMode == mode &&
+           state.editSelected.count(index) > 0;
 }
 
 bool EditorWorkspace::SceneEditModeActive(int panelId) const {
@@ -1864,9 +2052,29 @@ int EditorWorkspace::SceneEditObjectId(int panelId) const {
     return panel->scene.editObjectId;
 }
 
+bool EditorWorkspace::SceneMaterialModeActive(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::SceneEditor && panel->scene.loaded &&
+           panel->scene.materialMode;
+}
+
+int EditorWorkspace::SceneMaterialModeObjectId(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.materialMode) {
+        return -1;
+    }
+    return panel->scene.editObjectId;
+}
+
 SceneMeshSelectMode EditorWorkspace::SceneMeshEditSelectionMode(int panelId) const {
     const Panel* panel = FindPanel(panelId);
-    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.editMode) {
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return SceneMeshSelectMode::Vertex;
+    }
+    if (panel->scene.materialMode) {
+        return SceneMeshSelectMode::Face;
+    }
+    if (!panel->scene.editMode) {
         return SceneMeshSelectMode::Vertex;
     }
     return panel->scene.editSelectMode;
@@ -1874,7 +2082,8 @@ SceneMeshSelectMode EditorWorkspace::SceneMeshEditSelectionMode(int panelId) con
 
 int EditorWorkspace::SceneMeshEditSelectedCount(int panelId) const {
     const Panel* panel = FindPanel(panelId);
-    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.editMode) {
+    if (!panel || panel->type != PanelType::SceneEditor ||
+        (!panel->scene.editMode && !panel->scene.materialMode)) {
         return 0;
     }
     return static_cast<int>(panel->scene.editSelected.size());
@@ -1896,7 +2105,8 @@ bool EditorWorkspace::SceneMeshEditVertexSelected(int panelId, int vertexIndex) 
 
 int EditorWorkspace::SceneEditHoveredElement(int panelId) const {
     const Panel* panel = FindPanel(panelId);
-    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.editMode) {
+    if (!panel || panel->type != PanelType::SceneEditor ||
+        (!panel->scene.editMode && !panel->scene.materialMode)) {
         return -1;
     }
     return panel->scene.editHover;
@@ -1930,17 +2140,23 @@ bool EditorWorkspace::SceneMeshEditVertexVisible(int panelId, int vertexIndex) c
 }
 
 Rect EditorWorkspace::SceneModeButtonRect(int panelId) const {
+    return SceneViewportModeRect(panelId, SceneViewportMode::Object);
+}
+
+Rect EditorWorkspace::SceneViewportModeRect(int panelId, SceneViewportMode mode) const {
     const Panel* panel = FindPanel(panelId);
     if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
         !panel->scene.loaded) {
         return {};
     }
     const Rect body = SceneBodyRect(*panel);
-    if (body.w <= 1.0f || body.h <= 1.0f) {
+    const int index = static_cast<int>(mode);
+    if (index < 0 || index > 2) {
         return {};
     }
-    // Left-hand label segment of the compact floating mode capsule.
-    return {body.x + S(10.0f), body.y + S(36.0f), S(96.0f), S(30.0f)};
+    const ModeCapsuleGeometry capsule =
+        ComputeModeCapsule(fonts_, scale_, body, panel->scene.editMode);
+    return capsule.segments[index];
 }
 
 Rect EditorWorkspace::SceneEditSelectModeRect(int panelId, SceneMeshSelectMode mode) const {
@@ -1948,20 +2164,152 @@ Rect EditorWorkspace::SceneEditSelectModeRect(int panelId, SceneMeshSelectMode m
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.editMode) {
         return {};
     }
-    const Rect base = SceneModeButtonRect(panelId);
-    if (base.w <= 0.0f) {
-        return {};
-    }
+    const Rect body = SceneBodyRect(*panel);
     const int index = static_cast<int>(mode);
     if (index < 0 || index > 2) {
         return {};
     }
-    // Three icon-only segments share one capsule with the mode label.
-    const float inset = S(3.0f);
-    const float width = S(32.0f);
-    const float stride = S(34.0f);
-    const float x = base.right() + S(13.0f) + static_cast<float>(index) * stride;
-    return {x, base.y + inset, width, base.h - inset * 2.0f};
+    const ModeCapsuleGeometry capsule = ComputeModeCapsule(fonts_, scale_, body, true);
+    return capsule.tabs[index];
+}
+
+std::vector<Rect> EditorWorkspace::SceneMaterialButtonRects(const Panel& panel) const {
+    std::vector<Rect> rects;
+    const SceneUiState& state = panel.scene;
+    if (!state.materialMode || !state.loaded) {
+        return rects;
+    }
+    const SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!object || object->meshRenderers.empty()) {
+        return rects;
+    }
+    const Rect body = SceneBodyRect(panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return rects;
+    }
+    const ModeCapsuleGeometry capsule = ComputeModeCapsule(fonts_, scale_, body, false);
+    const auto scaled = [this](float value) { return S(value); };
+    const int px = Px(12.0f);
+    const float height = scaled(30.0f);
+    const float padX = scaled(10.0f);
+    const float gap = scaled(7.0f);
+    const float keySize = scaled(19.0f);
+    const float swatch = scaled(10.0f);
+    const float innerGap = scaled(6.0f);
+    const float maxTextWidth = scaled(150.0f);
+    const float startX = capsule.bar.x;
+    const float maxRight = body.right() - scaled(10.0f);
+    float x = startX;
+    float y = capsule.bar.bottom() + scaled(8.0f);
+    rects.reserve(object->meshRenderers.size());
+    for (size_t i = 0; i < object->meshRenderers.size(); ++i) {
+        const SceneMeshRenderer& renderer = object->meshRenderers[i];
+        const bool numbered = i < 9;
+        const float textWidth =
+            std::min(fonts_.Measure(renderer.id, kMeshFaceRegular, px), maxTextWidth);
+        float width = padX * 2.0f + swatch + innerGap + textWidth;
+        if (numbered) {
+            width += keySize + innerGap;
+        }
+        if (x > startX && x + width > maxRight) {
+            x = startX;
+            y += height + gap;
+        }
+        rects.push_back({x, y, width, height});
+        x += width + gap;
+    }
+    return rects;
+}
+
+Rect EditorWorkspace::SceneMaterialButtonRect(int panelId, int rendererIndex) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || rendererIndex < 0) {
+        return {};
+    }
+    const std::vector<Rect> rects = SceneMaterialButtonRects(*panel);
+    if (static_cast<size_t>(rendererIndex) >= rects.size()) {
+        return {};
+    }
+    return rects[static_cast<size_t>(rendererIndex)];
+}
+
+int EditorWorkspace::SceneMaterialButtonCount(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel) {
+        return 0;
+    }
+    return static_cast<int>(SceneMaterialButtonRects(*panel).size());
+}
+
+std::string EditorWorkspace::SceneMaterialButtonLabel(int panelId, int rendererIndex) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || rendererIndex < 0) {
+        return {};
+    }
+    const SceneObject* object = panel->scene.doc.FindObject(panel->scene.editObjectId);
+    if (!panel->scene.materialMode || !object ||
+        static_cast<size_t>(rendererIndex) >= object->meshRenderers.size()) {
+        return {};
+    }
+    return object->meshRenderers[static_cast<size_t>(rendererIndex)].id;
+}
+
+int EditorWorkspace::SceneMaterialHighlightedRenderer(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.materialMode) {
+        return -1;
+    }
+    const SceneUiState& state = panel->scene;
+    const SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!object || object->meshRenderers.empty()) {
+        return -1;
+    }
+    if (state.editSelected.empty()) {
+        return 0;
+    }
+    const std::vector<int> owners = BuildFaceRendererOwners(*object);
+    int common = -1;
+    for (int face : state.editSelected) {
+        if (face < 0 || static_cast<size_t>(face) >= owners.size()) {
+            return -1;
+        }
+        if (common < 0) {
+            common = owners[static_cast<size_t>(face)];
+        } else if (common != owners[static_cast<size_t>(face)]) {
+            return -1;
+        }
+    }
+    return common;
+}
+
+bool EditorWorkspace::AssignSelectedFacesToMaterialRenderer(int panelId, int rendererIndex) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded || !panel->scene.materialMode) {
+        return false;
+    }
+    SceneUiState& state = panel->scene;
+    SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!object || rendererIndex < 0 ||
+        static_cast<size_t>(rendererIndex) >= object->meshRenderers.size() ||
+        state.editSelected.empty()) {
+        return false;
+    }
+    std::vector<int> faces(state.editSelected.begin(), state.editSelected.end());
+    bool changed = false;
+    if (!state.doc.AssignFacesToMeshRenderer(object->id, rendererIndex, faces, &changed)) {
+        return false;
+    }
+    if (!changed) {
+        return true;
+    }
+    const std::string rendererId =
+        state.doc.FindObject(state.editObjectId)->meshRenderers[static_cast<size_t>(rendererIndex)].id;
+    MarkSceneDirty(*panel);
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    CommitSceneHistory(*panel, "分配面材质：" + rendererId);
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -2004,8 +2352,9 @@ bool EditorWorkspace::SceneMeshElementScreenPosition(int panelId, SceneMeshSelec
         index < 0) {
         return false;
     }
-    const int targetObjectId =
-        panel->scene.editMode ? panel->scene.editObjectId : panel->scene.activeObject;
+    const int targetObjectId = (panel->scene.editMode || panel->scene.materialMode)
+                                   ? panel->scene.editObjectId
+                                   : panel->scene.activeObject;
     const SceneObject* object = panel->scene.doc.FindObject(targetObjectId);
     if (!object || !object->mesh.has_value()) {
         return false;
@@ -2254,7 +2603,7 @@ int EditorWorkspace::PickSceneMeshEditElement(const Panel& panel, float x, float
 void EditorWorkspace::ApplySceneMeshEditClick(Panel& panel, float x, float y, bool shift,
                                               bool ctrl) {
     SceneUiState& state = panel.scene;
-    if (!state.editMode) {
+    if (!state.editMode && !state.materialMode) {
         return;
     }
     const int hit = PickSceneMeshEditElement(panel, x, y, state.editSelectMode);
@@ -2282,7 +2631,7 @@ void EditorWorkspace::ApplySceneMeshEditBox(Panel& panel, const Rect& box, bool 
                                             bool ctrl) {
     SceneUiState& state = panel.scene;
     const SceneObject* object = state.doc.FindObject(state.editObjectId);
-    if (!state.editMode || !object || !object->mesh.has_value()) {
+    if ((!state.editMode && !state.materialMode) || !object || !object->mesh.has_value()) {
         return;
     }
     const SceneMesh& mesh = *object->mesh;
@@ -2361,7 +2710,7 @@ void EditorWorkspace::ApplySceneMeshEditBox(Panel& panel, const Rect& box, bool 
 }
 
 bool EditorWorkspace::TryBeginSceneMeshEditDrag(Panel& panel, const UiInput& input) {
-    if (!panel.scene.editMode || input.mouseReleased) {
+    if ((!panel.scene.editMode && !panel.scene.materialMode) || input.mouseReleased) {
         return false;
     }
     BeginSceneViewportSelection(panel, input);
@@ -2480,6 +2829,7 @@ bool EditorWorkspace::DeleteSceneMeshEditSelection(Panel& panel) {
 
     SceneMesh next;
     std::vector<int> remap(old.vertices.size(), -1);
+    std::vector<int> oldToNewPolygon(old.polygons.size(), -1);
     for (size_t i = 0; i < old.vertices.size(); ++i) {
         if (keepVertex[i]) {
             remap[i] = static_cast<int>(next.vertices.size());
@@ -2501,10 +2851,14 @@ bool EditorWorkspace::DeleteSceneMeshEditSelection(Panel& panel) {
             polygon.push_back(static_cast<uint32_t>(remap[corner]));
         }
         if (valid) {
+            oldToNewPolygon[p] = static_cast<int>(next.polygons.size());
             next.polygons.push_back(std::move(polygon));
         }
     }
     *object->mesh = std::move(next);
+    // Renderer face lists store polygon indices; keep them pointing at the
+    // same surviving faces after vertices / edges / faces were deleted.
+    RemapMeshRendererFaces(*object, oldToNewPolygon);
     state.editSelected.clear();
     state.editHover = -1;
     state.lastClickId = -1;
@@ -2549,12 +2903,18 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
     bool handled = false;
 
     if (input.mousePressed && overBody) {
-        const Rect modeButton = SceneModeButtonRect(panel->id);
-        if (modeButton.w > 0.0f && modeButton.contains(input.mouseX, input.mouseY)) {
-            (void)ToggleSceneMeshEditMode(*panel);
-            state.lastClickId = -1;
-            state.lastClickTime = -10000.0;
-            return true;
+        // Mode capsule: 物体模式 | 编辑模式 | 材质设置.
+        for (int i = 0; i < 3; ++i) {
+            const Rect segment =
+                SceneViewportModeRect(panel->id, static_cast<SceneViewportMode>(i));
+            if (segment.w > 0.0f && segment.contains(input.mouseX, input.mouseY)) {
+                (void)SetSceneViewportMode(*panel, static_cast<SceneViewportMode>(i));
+                state.lastClickId = -1;
+                state.lastClickTime = -10000.0;
+                ComputeLayout();
+                UpdateCursor();
+                return true;
+            }
         }
         if (state.editMode) {
             for (int i = 0; i < 3; ++i) {
@@ -2569,6 +2929,21 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
             if (TryBeginSceneMeshEditDrag(*panel, input)) {
                 return true;
             }
+        } else if (state.materialMode) {
+            const std::vector<Rect> buttons = SceneMaterialButtonRects(*panel);
+            for (size_t i = 0; i < buttons.size(); ++i) {
+                if (buttons[i].contains(input.mouseX, input.mouseY)) {
+                    (void)AssignSelectedFacesToMaterialRenderer(panel->id,
+                                                                static_cast<int>(i));
+                    ComputeLayout();
+                    UpdateCursor();
+                    return true;
+                }
+            }
+            state.editHover = -1;
+            if (TryBeginSceneMeshEditDrag(*panel, input)) {
+                return true;
+            }
         }
     }
 
@@ -2576,11 +2951,64 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
         if (key == GLFW_KEY_TAB && !input.ctrl && !input.alt) {
             if (state.editMode) {
                 ExitSceneMeshEditMode(*panel);
+            } else if (state.materialMode) {
+                ExitSceneMaterialMode(*panel);
             } else {
                 (void)EnterSceneMeshEditMode(*panel);
             }
             handled = true;
             break;
+        }
+        if (state.materialMode) {
+            if (input.ctrl && key != GLFW_KEY_A) {
+                continue;
+            }
+            // Main-row digits only: GLFW_KEY_KP_1..KP_9 (keypad) are distinct
+            // key codes and deliberately never assign a material.
+            if (!input.ctrl && !input.alt && key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
+                (void)AssignSelectedFacesToMaterialRenderer(panel->id, key - GLFW_KEY_1);
+                handled = true;
+                break;
+            }
+            if (!input.ctrl && !input.alt && overBody &&
+                (key == GLFW_KEY_DELETE || key == GLFW_KEY_X || key == GLFW_KEY_G ||
+                 key == GLFW_KEY_R || key == GLFW_KEY_S)) {
+                // Material Mode never edits geometry or objects; consume these
+                // keys as no-ops so they cannot fall through to the outliner.
+                handled = true;
+                break;
+            }
+            if (key == GLFW_KEY_A) {
+                state.editSelected.clear();
+                state.editHover = -1;
+                if (!input.alt) {
+                    const SceneObject* object = state.doc.FindObject(state.editObjectId);
+                    if (object && object->mesh.has_value()) {
+                        for (size_t i = 0; i < object->mesh->polygons.size(); ++i) {
+                            state.editSelected.insert(static_cast<int>(i));
+                        }
+                    }
+                }
+                handled = true;
+                break;
+            }
+            if (key == GLFW_KEY_I && input.alt) {
+                const SceneObject* object = state.doc.FindObject(state.editObjectId);
+                if (object && object->mesh.has_value()) {
+                    for (size_t i = 0; i < object->mesh->polygons.size(); ++i) {
+                        const int index = static_cast<int>(i);
+                        if (state.editSelected.count(index) > 0) {
+                            state.editSelected.erase(index);
+                        } else {
+                            state.editSelected.insert(index);
+                        }
+                    }
+                }
+                state.editHover = -1;
+                handled = true;
+                break;
+            }
+            continue;
         }
         if (!state.editMode || (input.ctrl && key != GLFW_KEY_A)) {
             continue;
@@ -2725,14 +3153,26 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     if (!shadeLights.empty()) {
         for (const SceneObject& object : doc.Objects()) {
             if (!object.mesh.has_value() || object.mesh->polygons.empty() ||
-                !object.meshRenderer.has_value() || !object.meshRenderer->enabled ||
-                !object.meshRenderer->castShadows) {
+                object.meshRenderers.empty()) {
                 continue;
             }
             const SceneMesh& mesh = *object.mesh;
             const Mat4 world = doc.WorldMatrix(object.id);
+            const std::vector<int> owners = BuildFaceRendererOwners(object);
             MeshShadowObject caster;
-            for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+            for (size_t polygonIndex = 0; polygonIndex < mesh.polygons.size(); ++polygonIndex) {
+                // Shadow casting is decided per face by the renderer that owns
+                // it: a disabled or non-casting renderer contributes nothing.
+                const int owner = polygonIndex < owners.size() ? owners[polygonIndex] : -1;
+                if (owner < 0 || static_cast<size_t>(owner) >= object.meshRenderers.size()) {
+                    continue;
+                }
+                const SceneMeshRenderer& ownerRenderer =
+                    object.meshRenderers[static_cast<size_t>(owner)];
+                if (!ownerRenderer.enabled || !ownerRenderer.castShadows) {
+                    continue;
+                }
+                const std::vector<uint32_t>& polygon = mesh.polygons[polygonIndex];
                 if (polygon.size() < 3) {
                     continue;
                 }
@@ -2819,13 +3259,13 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             continue;
         }
         const bool editing = state.editMode && state.editObjectId == object.id;
-        const bool rendered = object.meshRenderer.has_value() && object.meshRenderer->enabled;
-        if (!editing && !rendered) {
+        const bool material = state.materialMode && state.editObjectId == object.id;
+        const bool rendered = SceneObjectHasEnabledMeshRenderer(object);
+        if (!editing && !material && !rendered) {
             continue;
         }
         const SceneMeshRenderer defaultRenderer = MakeDefaultSceneMeshRenderer();
-        const SceneMeshRenderer& renderer =
-            object.meshRenderer.has_value() ? *object.meshRenderer : defaultRenderer;
+        const std::vector<int> owners = BuildFaceRendererOwners(object);
         const SceneMesh& mesh = *object.mesh;
         const Mat4 world = doc.WorldMatrix(object.id);
         const float determinantSign = MeshDet3(world) < 0.0f ? -1.0f : 1.0f;
@@ -2854,18 +3294,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             cullBackFaces = !eyeInsideBounds;
         }
         const bool selected = state.selected.count(object.id) > 0 || state.activeObject == object.id;
-        const bool hovered = hoverSceneObjectId_ == object.id && !editing;
-        Vec3 base = renderer.materialColor;
-        if (editing) {
-            // Edit Mode keeps the object's material hue but pulls very dark
-            // materials toward Blender's neutral grey so the wire overlay and
-            // orange selection remain readable.
-            base = {base.x * 0.72f + 0.16f, base.y * 0.72f + 0.16f, base.z * 0.72f + 0.16f};
-        } else if (selected) {
-            base = {base.x * 0.90f + 0.055f, base.y * 0.90f + 0.055f, base.z * 0.90f + 0.055f};
-        } else if (hovered) {
-            base = {base.x * 0.97f + 0.035f, base.y * 0.97f + 0.035f, base.z * 0.97f + 0.035f};
-        }
+        const bool hovered = hoverSceneObjectId_ == object.id && !editing && !material;
         std::vector<std::array<uint32_t, 3>> frontTriangles;
         // Shade one polygon as one face. Triangulation is only a rasterisation
         // detail: after editing, a quad can become non-planar, and shading its
@@ -2873,9 +3302,40 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         // diagonal edge through the middle of the face. Use the n-gon's own
         // (Newell) normal and colour for every triangle instead, so a face
         // stays visibly one face just like Blender's flat-shaded solid mode.
-        for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+        for (size_t polygonIndex = 0; polygonIndex < mesh.polygons.size(); ++polygonIndex) {
+            const int owner = polygonIndex < owners.size() ? owners[polygonIndex] : -1;
+            const SceneMeshRenderer& renderer =
+                owner >= 0 && static_cast<size_t>(owner) < object.meshRenderers.size()
+                    ? object.meshRenderers[static_cast<size_t>(owner)]
+                    : defaultRenderer;
+            if (!editing && !material && !renderer.enabled) {
+                continue; // faces owned by a disabled renderer are not drawn
+            }
+            const std::vector<uint32_t>& polygon = mesh.polygons[polygonIndex];
             if (polygon.size() < 3) {
                 continue;
+            }
+            Vec3 base = renderer.materialColor;
+            if (editing) {
+                // Edit Mode keeps the material hue but pulls very dark colours
+                // toward Blender's neutral grey so wire and orange selection
+                // stay readable.
+                base = {base.x * 0.72f + 0.16f, base.y * 0.72f + 0.16f,
+                        base.z * 0.72f + 0.16f};
+            } else if (material) {
+                // 材质设置 shows the real material colours so assignments are
+                // immediately visible. Faces of a disabled renderer stay
+                // selectable but are drawn dimmed.
+                if (!renderer.enabled) {
+                    base = {base.x * 0.42f + 0.10f, base.y * 0.42f + 0.10f,
+                            base.z * 0.42f + 0.10f};
+                }
+            } else if (selected) {
+                base = {base.x * 0.90f + 0.055f, base.y * 0.90f + 0.055f,
+                        base.z * 0.90f + 0.055f};
+            } else if (hovered) {
+                base = {base.x * 0.97f + 0.035f, base.y * 0.97f + 0.035f,
+                        base.z * 0.97f + 0.035f};
             }
             bool valid = true;
             for (uint32_t corner : polygon) {
@@ -2920,7 +3380,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             Color faceColor = faceShade.Evaluate(nullptr);
             Color tintColor{0x6F, 0xAE, 0xFF, 255};
             float tintAmount = 0.0f;
-            if (!editing && selected) {
+            if (!editing && !material && selected) {
                 tintAmount = 0.055f;
                 faceColor = Mix(faceColor, tintColor, tintAmount);
             }
@@ -2986,7 +3446,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 }
             }
         }
-        if (!editing && selected && !frontTriangles.empty()) {
+        if (!editing && !material && selected && !frontTriangles.empty()) {
             std::map<std::pair<uint32_t, uint32_t>, int> edgeUse;
             for (const auto& triangle : frontTriangles) {
                 const uint32_t v[3] = {triangle[0], triangle[1], triangle[2]};
@@ -3331,7 +3791,9 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
 
 void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& panel) {
     const SceneUiState& state = panel.scene;
-    if (!state.editMode) {
+    const bool editing = state.editMode;
+    const bool material = state.materialMode;
+    if (!editing && !material) {
         return;
     }
     const SceneObject* object = state.doc.FindObject(state.editObjectId);
@@ -3433,8 +3895,12 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
             if (!selected && !hovered) {
                 continue;
             }
-            Color fill = selected ? kMeshSelectOrange : kMeshHoverOrange;
-            fill.a = selected ? static_cast<uint8_t>(96) : static_cast<uint8_t>(58);
+            Color fill = material ? (selected ? kMaterialAccent : kMaterialAccentBright)
+                                  : (selected ? kMeshSelectOrange : kMeshHoverOrange);
+            // Material Mode keeps the tint light so the renderer colours being
+            // assigned stay clearly visible under the selection outline.
+            fill.a = selected ? static_cast<uint8_t>(material ? 58 : 96)
+                              : static_cast<uint8_t>(material ? 32 : 58);
             polygonFills[p] = fill;
             anyFill = true;
         }
@@ -3529,13 +3995,29 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
         OverlayLine style;
         style.thickness = selected ? selectedThickness : wireThickness;
         if (selected) {
-            style.color = hovered ? kMeshHoverOrange : kMeshSelectOrange;
+            style.color = material ? (hovered ? kMaterialAccentBright : kMaterialAccent)
+                                   : (hovered ? kMeshHoverOrange : kMeshSelectOrange);
             style.glowWidth = S(6.0f);
-            style.glow = WithAlpha(kMeshSelectOrange, 44);
+            style.glow = WithAlpha(material ? kMaterialAccent : kMeshSelectOrange, 44);
         } else if (hovered) {
             style.color = kMeshHoverOrange;
             style.glowWidth = S(5.5f);
             style.glow = WithAlpha(kMeshHoverOrange, 46);
+        } else if (material) {
+            const bool hoveredFaceEdge =
+                state.editHover >= 0 &&
+                std::find(incidence.polygonsByEdge[i].begin(),
+                          incidence.polygonsByEdge[i].end(), state.editHover) !=
+                    incidence.polygonsByEdge[i].end();
+            if (hoveredFaceEdge) {
+                style.thickness = std::max(1.6f, S(1.9f));
+                style.color = kMaterialAccentBright;
+                style.glowWidth = S(5.0f);
+                style.glow = WithAlpha(kMaterialAccent, 40);
+            } else {
+                style.thickness = std::max(1.0f, S(1.1f));
+                style.color = kMaterialWire;
+            }
         } else {
             style.color = kMeshWireColor;
         }
@@ -3572,7 +4054,7 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
         primitive.line = line;
         primitives.push_back(primitive);
     }
-    for (size_t i = 0; i < vertexCount; ++i) {
+    for (size_t i = 0; i < vertexCount && !material; ++i) {
         if (!visible[i]) {
             continue;
         }
@@ -3624,77 +4106,113 @@ void EditorWorkspace::DrawSceneMeshModeBar(DrawList& drawList, const Panel& pane
     if (!panel.scenePath.empty() && !panel.scene.loaded) {
         return;
     }
-    const Rect modeButton = SceneModeButtonRect(panel.id);
-    if (modeButton.w <= 1.0f || modeButton.h <= 1.0f) {
+    const Rect body = SceneBodyRect(panel);
+    const ModeCapsuleGeometry capsule = ComputeModeCapsule(fonts_, scale_, body, state.editMode);
+    if (capsule.bar.w <= 1.0f || capsule.bar.h <= 1.0f) {
         return;
     }
-    const bool edit = state.editMode;
     const bool interactive = !actionMenu_.open && modal_.kind == ModalKind::None &&
-                             propertyPopup_.kind == PropertyPopupKind::None;
-    const bool modeHovered =
-        interactive && modeButton.contains(mouseX_, mouseY_);
+                             propertyPopup_.kind == PropertyPopupKind::None &&
+                             propertyEdit_.field == ScenePropertyField::None;
+    const SceneViewportMode activeMode = state.materialMode
+                                             ? SceneViewportMode::Material
+                                             : (state.editMode ? SceneViewportMode::Edit
+                                                               : SceneViewportMode::Object);
     const SceneObject* active = state.doc.FindObject(state.activeObject);
     const bool canEdit = active && active->mesh.has_value() && !active->mesh->polygons.empty();
-    const int keyPx = Px(10.5f);
-    const Rect faceTab =
-        edit ? SceneEditSelectModeRect(panel.id, SceneMeshSelectMode::Face) : Rect{};
-    const float keyLabelWidth = fonts_.Measure("Tab", kMeshFaceRegular, keyPx);
-    const float keyWidth = std::max(S(30.0f), keyLabelWidth + S(13.0f));
-    // One floating capsule replaces the old row of separate buttons: the
-    // mode label on the left, and either a subtle Tab keycap (Object Mode) or
-    // the three glyph segments (Edit Mode) inside the same glass surface.
-    Rect bar = modeButton;
-    if (edit && faceTab.w > 1.0f) {
-        bar.w = faceTab.right() + S(5.0f) - bar.x;
-    } else if (!edit && canEdit) {
-        bar.w = modeButton.w + S(8.0f) + keyWidth + S(7.0f);
-    }
-    const bool roomForHint = bar.right() <= panel.rect.right() - S(4.0f);
-    if (!edit && !roomForHint) {
-        bar = modeButton;
-    }
-    const int buttonPx = Px(12.0f);
+    const bool canMaterial = canEdit && !active->meshRenderers.empty();
+    const bool edit = activeMode == SceneViewportMode::Edit;
+    const bool material = activeMode == SceneViewportMode::Material;
     const float radius = S(9.0f);
     const float hairline = std::max(1.0f, S(1.0f));
-    const Color barFill =
-        edit ? (modeHovered ? Color{0x32, 0x29, 0x21, 248} : Color{0x25, 0x21, 0x1E, 246})
-             : (modeHovered ? Color{0x2A, 0x2C, 0x32, 248} : kMeshBarGlass);
-    const Color barBorder =
-        edit ? (modeHovered ? Color{0xC5, 0x7A, 0x35, 235} : Color{0x88, 0x58, 0x30, 225})
-             : (modeHovered ? Color{0x74, 0x79, 0x86, 235} : kMeshBarGlassBorder);
-    drawList.AddRoundedRect(bar, radius, barFill);
-    drawList.AddRoundedRectOutline(bar, radius, hairline, barBorder);
+    // One glass capsule holds all three viewport modes. Its tint follows the
+    // active mode: neutral for objects, warm orange for geometry editing and
+    // cool blue for material assignment.
+    const Color barFill = edit ? Color{0x27, 0x21, 0x1C, 247}
+                               : (material ? Color{0x18, 0x22, 0x31, 247}
+                                           : Color{0x1F, 0x22, 0x29, 246});
+    const Color barBorder = edit ? Color{0x8A, 0x59, 0x30, 228}
+                                 : (material ? Color{0x2F, 0x5F, 0x96, 235}
+                                             : Color{0x4B, 0x50, 0x5C, 228});
+    drawList.AddRoundedRect(capsule.bar, radius, barFill);
+    drawList.AddRoundedRectOutline(capsule.bar, radius, hairline, barBorder);
 
-    // Left segment: mode glyph + label.
-    const float iconSize = S(15.0f);
-    const Rect iconBox{modeButton.x + S(10.0f), modeButton.center().y - iconSize * 0.5f,
-                       iconSize, iconSize};
-    icons::Cube(drawList, iconBox,
-                edit ? Color{0xFF, 0x9F, 0x3F, 255}
-                     : (modeHovered ? Color{0xF5, 0xF7, 0xFA, 255}
-                                    : Color{0xC9, 0xCE, 0xD8, 240}));
-    const std::string modeLabel = edit ? "编辑模式" : "物体模式";
-    drawList.AddText(fonts_, modeButton.x + S(31.0f),
-                     BaselineInRect(modeButton, kMeshFaceBold, buttonPx), modeLabel,
-                     kMeshFaceBold, buttonPx,
-                     edit ? Color{0xFF, 0xF2, 0xE4, 255} : Color{0xFF, 0xFF, 0xFF, 255});
+    static const char* const kLabels[3] = {"物体模式", "编辑模式", "材质设置"};
+    const int buttonPx = Px(12.0f);
+    const float iconSize = S(14.0f);
+    for (int i = 0; i < 3; ++i) {
+        const Rect segment = capsule.segments[i];
+        if (segment.w <= 1.0f) {
+            continue;
+        }
+        const bool activeSegment = static_cast<int>(activeMode) == i;
+        const bool enabled = i == 0 || (i == 1 && canEdit) || (i == 2 && canMaterial);
+        const bool hovered = interactive && enabled && segment.contains(mouseX_, mouseY_);
+        const float segmentRadius = S(7.0f);
+        if (activeSegment) {
+            const Color activeFill = i == 1   ? Color{0xE8, 0x82, 0x22, 255}
+                                     : (i == 2 ? Color{0x2F, 0x7F, 0xE0, 255}
+                                               : Color{0x3A, 0x3F, 0x4B, 255});
+            drawList.AddRoundedRect(segment, segmentRadius, activeFill);
+            const Color activeEdge = i == 1   ? Color{0xFF, 0xD4, 0xA4, 130}
+                                     : (i == 2 ? Color{0xB8, 0xDA, 0xFF, 130}
+                                               : Color{0x9A, 0xA3, 0xB4, 110});
+            drawList.AddRoundedRectOutline(segment, segmentRadius, hairline, activeEdge);
+        } else if (hovered) {
+            drawList.AddRoundedRect(segment, segmentRadius, kMeshSegmentHover);
+            drawList.AddRoundedRectOutline(segment, segmentRadius, hairline,
+                                           Color{0x69, 0x6E, 0x7A, 205});
+        }
+        const Color glyphColor =
+            activeSegment ? Color{255, 255, 255, 255}
+                          : (enabled ? (hovered ? Color{0xF5, 0xF7, 0xFA, 255}
+                                                : Color{0xC4, 0xCA, 0xD5, 238})
+                                     : Color{0x74, 0x7A, 0x86, 170});
+        const Rect iconBox{segment.x + S(10.0f), segment.center().y - iconSize * 0.5f,
+                           iconSize, iconSize};
+        if (i == 0) {
+            icons::Cube(drawList, iconBox, glyphColor);
+        } else if (i == 1) {
+            DrawMeshSelectGlyph(drawList, iconBox, SceneMeshSelectMode::Vertex, glyphColor);
+        } else {
+            // Material glyph: three overlapping paint swatches.
+            const Color palette[3] = {Color{0xF2, 0x7A, 0x6B, 255},
+                                      Color{0xF5, 0xC5, 0x5A, 255},
+                                      Color{0x5B, 0xB8, 0xFF, 255}};
+            const Vec2 center = iconBox.center();
+            const float alpha = enabled || activeSegment ? 1.0f : 0.45f;
+            const Vec2 points[3] = {{center.x - S(3.4f), center.y + S(2.2f)},
+                                    {center.x, center.y - S(3.0f)},
+                                    {center.x + S(3.4f), center.y + S(2.2f)}};
+            for (int c = 0; c < 3; ++c) {
+                Color color = palette[c];
+                color.a = static_cast<uint8_t>(std::lround(255.0f * alpha));
+                drawList.AddCircle(points[c], S(3.9f), color, 20);
+            }
+        }
+        drawList.AddText(fonts_, segment.x + S(10.0f) + iconSize + S(6.0f),
+                         BaselineInRect(segment, kMeshFaceBold, buttonPx), kLabels[i],
+                         kMeshFaceBold, buttonPx,
+                         activeSegment ? Color{255, 255, 255, 255}
+                                       : (enabled ? glyphColor
+                                                  : Color{0x78, 0x7E, 0x8A, 185}));
+    }
 
-    if (edit) {
-        // Hairline divider between the mode label and the glyph segments.
-        const float dividerX = modeButton.right() + S(6.0f);
-        drawList.AddRect({dividerX, modeButton.y + S(8.0f), hairline,
-                          modeButton.h - S(16.0f)},
+    if (state.editMode) {
+        // Hairline divider between the mode segments and the vertex / edge /
+        // face select tabs.
+        drawList.AddRect({capsule.dividerX, capsule.bar.y + S(8.0f), hairline,
+                          capsule.bar.h - S(16.0f)},
                          Color{0x6B, 0x5A, 0x4C, 150});
         for (int i = 0; i < 3; ++i) {
-            const Rect tab =
-                SceneEditSelectModeRect(panel.id, static_cast<SceneMeshSelectMode>(i));
+            const Rect tab = capsule.tabs[i];
             if (tab.w <= 1.0f) {
                 continue;
             }
-            const bool active = static_cast<int>(state.editSelectMode) == i;
+            const bool activeTab = static_cast<int>(state.editSelectMode) == i;
             const bool hovered = interactive && tab.contains(mouseX_, mouseY_);
             const float tabRadius = S(7.0f);
-            if (active) {
+            if (activeTab) {
                 drawList.AddRoundedRect(tab, tabRadius,
                                         hovered ? Color{0xFF, 0x9D, 0x3D, 255}
                                                 : Color{0xE8, 0x82, 0x22, 255});
@@ -3706,29 +4224,99 @@ void EditorWorkspace::DrawSceneMeshModeBar(DrawList& drawList, const Panel& pane
                                                Color{0x69, 0x6E, 0x7A, 210});
             }
             const Color glyphColor =
-                active ? Color{255, 255, 255, 255}
-                       : (hovered ? Color{0xF5, 0xF7, 0xFA, 255}
-                                  : Color{0xC2, 0xC8, 0xD3, 235});
+                activeTab ? Color{255, 255, 255, 255}
+                          : (hovered ? Color{0xF5, 0xF7, 0xFA, 255}
+                                     : Color{0xC2, 0xC8, 0xD3, 235});
             DrawMeshSelectGlyph(drawList, tab, static_cast<SceneMeshSelectMode>(i),
                                 glyphColor);
         }
-    } else if (canEdit && roomForHint) {
-        // The Tab hint lives inside the capsule as a quiet keycap instead of
-        // a second pill competing with the mode button.
-        const float keyHeight = S(20.0f);
-        const Rect keyRect{modeButton.right() + S(8.0f), bar.center().y - keyHeight * 0.5f,
-                           keyWidth, keyHeight};
-        drawList.AddRoundedRect(keyRect, S(5.0f), Color{0x2B, 0x2D, 0x33, 245});
-        drawList.AddRoundedRectOutline(keyRect, S(5.0f), hairline, Color{0x55, 0x59, 0x63, 220});
-        drawList.AddText(fonts_, keyRect.center().x - keyLabelWidth * 0.5f,
-                         BaselineInRect(keyRect, kMeshFaceRegular, keyPx), "Tab",
-                         kMeshFaceRegular, keyPx, Color{0xBB, 0xC2, 0xCE, 245});
+    }
+}
+
+void EditorWorkspace::DrawSceneMaterialPalette(DrawList& drawList, const Panel& panel) {
+    const SceneUiState& state = panel.scene;
+    if (!state.materialMode) {
+        return;
+    }
+    const SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!object || object->meshRenderers.empty()) {
+        return;
+    }
+    const std::vector<Rect> buttons = SceneMaterialButtonRects(panel);
+    if (buttons.empty()) {
+        return;
+    }
+    const bool interactive = !actionMenu_.open && modal_.kind == ModalKind::None &&
+                             propertyPopup_.kind == PropertyPopupKind::None &&
+                             propertyEdit_.field == ScenePropertyField::None;
+    const int highlighted = SceneMaterialHighlightedRenderer(panel.id);
+    const int px = Px(12.0f);
+    const int keyPx = Px(10.5f);
+    const float hairline = std::max(1.0f, S(1.0f));
+    for (size_t i = 0; i < buttons.size() && i < object->meshRenderers.size(); ++i) {
+        const Rect button = buttons[i];
+        const SceneMeshRenderer& renderer = object->meshRenderers[i];
+        const bool active = static_cast<int>(i) == highlighted;
+        const bool hovered = interactive && button.contains(mouseX_, mouseY_);
+        const float radius = S(8.0f);
+        const Color fill = active ? (hovered ? Color{0x24, 0x42, 0x66, 249}
+                                             : Color{0x1D, 0x35, 0x53, 247})
+                                  : (hovered ? Color{0x2C, 0x31, 0x3A, 247}
+                                             : Color{0x21, 0x24, 0x2B, 242});
+        const Color border = active ? (hovered ? kMaterialAccentBright : kMaterialAccent)
+                                    : (hovered ? Color{0x7D, 0x86, 0x96, 235}
+                                               : Color{0x49, 0x4E, 0x5A, 228});
+        drawList.AddRoundedRect(button, radius, fill);
+        drawList.AddRoundedRectOutline(button, radius, hairline, border);
+        float x = button.x + S(10.0f);
+        if (i < 9) {
+            // Only the first nine renderers get a main-row digit shortcut.
+            const float keySize = S(19.0f);
+            const Rect keyRect{x, button.center().y - keySize * 0.5f, keySize, keySize};
+            drawList.AddRoundedRect(keyRect, S(5.0f),
+                                    active ? Color{0x12, 0x28, 0x42, 250}
+                                           : Color{0x15, 0x18, 0x1E, 248});
+            drawList.AddRoundedRectOutline(keyRect, S(5.0f), hairline,
+                                           active ? WithAlpha(kMaterialAccent, 220)
+                                                  : Color{0x58, 0x5F, 0x6C, 225});
+            const std::string number = std::to_string(i + 1);
+            const float numberWidth = fonts_.Measure(number, kMeshFaceBold, keyPx);
+            drawList.AddText(fonts_, keyRect.center().x - numberWidth * 0.5f,
+                             BaselineInRect(keyRect, kMeshFaceBold, keyPx), number,
+                             kMeshFaceBold, keyPx,
+                             active ? Color{0xEA, 0xF4, 0xFF, 255}
+                                    : Color{0xC5, 0xCC, 0xD8, 245});
+            x += keySize + S(6.0f);
+        }
+        const Vec2 swatchCenter{x + S(5.0f), button.center().y};
+        Color swatch{static_cast<uint8_t>(std::lround(std::clamp(renderer.materialColor.x, 0.0f, 1.0f) * 255.0f)),
+                     static_cast<uint8_t>(std::lround(std::clamp(renderer.materialColor.y, 0.0f, 1.0f) * 255.0f)),
+                     static_cast<uint8_t>(std::lround(std::clamp(renderer.materialColor.z, 0.0f, 1.0f) * 255.0f)),
+                     255};
+        if (!renderer.enabled) {
+            swatch.r = static_cast<uint8_t>(swatch.r * 0.48f);
+            swatch.g = static_cast<uint8_t>(swatch.g * 0.48f);
+            swatch.b = static_cast<uint8_t>(swatch.b * 0.48f);
+        }
+        drawList.AddCircle(swatchCenter, S(6.0f), Color{0x10, 0x12, 0x17, 235}, 22);
+        drawList.AddCircle(swatchCenter, S(4.6f), swatch, 22);
+        x += S(10.0f) + S(6.0f);
+        const Rect textRect{x, button.y, std::max(0.0f, button.right() - S(10.0f) - x), button.h};
+        if (textRect.w > 1.0f) {
+            const Color textColor = active ? Color{0xF3, 0xF8, 0xFF, 255}
+                                           : (renderer.enabled ? Color{0xDD, 0xE2, 0xEA, 245}
+                                                               : Color{0x8E, 0x96, 0xA3, 230});
+            drawList.AddTextEllipsized(fonts_, textRect.x,
+                                       BaselineInRect(textRect, kMeshFaceRegular, px),
+                                       renderer.id, kMeshFaceRegular, px, textColor, textRect.w);
+        }
     }
 }
 
 void EditorWorkspace::DrawSceneMeshHud(DrawList& drawList, const Panel& panel) {
     const SceneUiState& state = panel.scene;
-    if (!state.editMode || transformModal_.active) {
+    if ((!state.editMode && !state.materialMode) ||
+        (state.editMode && transformModal_.active)) {
         return;
     }
     const SceneObject* object = state.doc.FindObject(state.editObjectId);
@@ -3741,6 +4329,32 @@ void EditorWorkspace::DrawSceneMeshHud(DrawList& drawList, const Panel& panel) {
     }
     const size_t total = EditElementCount(*object->mesh, state.editSelectMode);
     const size_t selected = state.editSelected.size();
+    if (state.materialMode) {
+        std::string status = "材质设置   已选面 " + std::to_string(selected) + " / " +
+                             std::to_string(object->mesh->polygons.size());
+        const int highlighted = SceneMaterialHighlightedRenderer(panel.id);
+        if (highlighted >= 0 &&
+            static_cast<size_t>(highlighted) < object->meshRenderers.size()) {
+            status += "   当前：" +
+                      object->meshRenderers[static_cast<size_t>(highlighted)].id;
+        } else if (selected > 0) {
+            status += "   当前：多个材质";
+        }
+        status += "   点击 1–9 或上方按钮分配 · Shift 加选 · 拖拽框选 · A 全选 · Tab 返回物体";
+        const int hudPx = Px(12.0f);
+        const float textWidth = fonts_.Measure(status, kMeshFaceRegular, hudPx);
+        const Rect hud{body.x + S(12.0f), body.bottom() - S(42.0f),
+                       std::min(textWidth + S(24.0f), std::max(S(40.0f), body.w - S(24.0f))),
+                       S(29.0f)};
+        drawList.AddRoundedRect(hud, S(7.0f), Color{0x18, 0x1E, 0x28, 238});
+        drawList.AddRoundedRectOutline(hud, S(7.0f), std::max(1.0f, S(1.0f)),
+                                       WithAlpha(kMaterialAccent, 195));
+        drawList.AddTextEllipsized(fonts_, hud.x + S(12.0f),
+                                   BaselineInRect(hud, kMeshFaceRegular, hudPx), status,
+                                   kMeshFaceRegular, hudPx, Color{0xF4, 0xF7, 0xFB, 255},
+                                   hud.w - S(24.0f));
+        return;
+    }
     std::string status = std::string("已选") + SelectModeName(state.editSelectMode) + " " +
                          std::to_string(selected) + " / " + std::to_string(total);
     status += "   Shift 加选 · 拖拽框选 · A 全选 · Alt+A 取消 · G/R/S 变换 · X/Delete 删除 · Tab 退出编辑";

@@ -847,15 +847,32 @@ bool EditorWorkspace::SceneObjectHasMeshRenderer(int panelId, int objectId) cons
         return false;
     }
     const SceneObject* object = panel->scene.doc.FindObject(objectId);
-    return object && object->meshRenderer.has_value();
+    return object && !object->meshRenderers.empty();
 }
 
 SceneMeshRenderer EditorWorkspace::SceneObjectMeshRenderer(int panelId, int objectId) const {
+    return SceneObjectMeshRendererAt(panelId, objectId, 0);
+}
+
+int EditorWorkspace::SceneObjectMeshRendererCount(int panelId, int objectId) const {
     const Panel* panel = FindPanel(panelId);
     if (panel && panel->type == PanelType::SceneEditor && panel->scene.loaded) {
         const SceneObject* object = panel->scene.doc.FindObject(objectId);
-        if (object && object->meshRenderer.has_value()) {
-            return *object->meshRenderer;
+        if (object) {
+            return static_cast<int>(object->meshRenderers.size());
+        }
+    }
+    return 0;
+}
+
+SceneMeshRenderer EditorWorkspace::SceneObjectMeshRendererAt(int panelId, int objectId,
+                                                             int rendererIndex) const {
+    const Panel* panel = FindPanel(panelId);
+    if (panel && panel->type == PanelType::SceneEditor && panel->scene.loaded) {
+        const SceneObject* object = panel->scene.doc.FindObject(objectId);
+        if (object && rendererIndex >= 0 &&
+            static_cast<size_t>(rendererIndex) < object->meshRenderers.size()) {
+            return object->meshRenderers[static_cast<size_t>(rendererIndex)];
         }
     }
     return MakeDefaultSceneMeshRenderer();

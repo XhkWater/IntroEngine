@@ -99,7 +99,16 @@ enum class ScenePropertyField : int {
     MeshRendererSmoothness = 30,
     MeshRendererCastShadows = 31,
     MeshRendererReceiveShadows = 32,
-    Count = 33,
+    MeshRendererId = 33,
+    Count = 34,
+};
+
+// Top-left mode capsule of the 3D viewport. Object Mode selects whole objects,
+// Edit Mode edits geometry and Material Mode assigns faces to Mesh Renderers.
+enum class SceneViewportMode {
+    Object = 0,
+    Edit = 1,
+    Material = 2,
 };
 
 // Orbit camera state of a scene editor viewport.
@@ -287,18 +296,21 @@ public:
     SceneMesh SceneObjectMesh(int panelId, int objectId) const;
     bool SceneObjectHasMeshRenderer(int panelId, int objectId) const;
     SceneMeshRenderer SceneObjectMeshRenderer(int panelId, int objectId) const;
+    int SceneObjectMeshRendererCount(int panelId, int objectId) const;
+    SceneMeshRenderer SceneObjectMeshRendererAt(int panelId, int objectId,
+                                                int rendererIndex) const;
     // Component introspection and editing widgets.
     bool SceneObjectHasComponent(int panelId, int objectId, SceneComponentType type) const;
     int SceneObjectComponentCount(int panelId, int objectId) const;
-    Rect ScenePropertyFieldRect(int panelId, ScenePropertyField field);
+    Rect ScenePropertyFieldRect(int panelId, ScenePropertyField field, int rendererIndex = 0);
     Rect SceneTransformHeaderRect(int panelId);
     Rect SceneLightHeaderRect(int panelId);
     Rect SceneMeshHeaderRect(int panelId);
-    Rect SceneMeshRendererHeaderRect(int panelId);
+    Rect SceneMeshRendererHeaderRect(int panelId, int rendererIndex = 0);
     Rect SceneAddComponentRect(int panelId);
     Rect SceneLightRemoveRect(int panelId);
     Rect SceneMeshRemoveRect(int panelId);
-    Rect SceneMeshRendererRemoveRect(int panelId);
+    Rect SceneMeshRendererRemoveRect(int panelId, int rendererIndex = 0);
     // Properties popup (enum dropdown or the add-component picker).
     bool PropertyPopupOpen() const { return propertyPopup_.kind != PropertyPopupKind::None; }
     bool PropertyDropdownOpen() const { return propertyPopup_.kind == PropertyPopupKind::Dropdown; }
@@ -351,7 +363,25 @@ public:
     // covered by a nearer vertex marker (the same depth test the overlay uses).
     bool SceneMeshEditVertexVisible(int panelId, int vertexIndex) const;
     Rect SceneModeButtonRect(int panelId) const;
+    // Mode capsule segments (物体模式 / 编辑模式 / 材质设置). A segment is
+    // empty when that mode cannot be entered for the active object.
+    Rect SceneViewportModeRect(int panelId, SceneViewportMode mode) const;
     Rect SceneEditSelectModeRect(int panelId, SceneMeshSelectMode mode) const;
+    // Material Mode (材质设置): only polygon faces are selectable and the
+    // floating palette lists one button per Mesh Renderer with its 编号.
+    // The first nine renderers carry a 1..9 shortcut badge, later ones none.
+    bool SceneMaterialModeActive(int panelId) const;
+    int SceneMaterialModeObjectId(int panelId) const;
+    int SceneMaterialButtonCount(int panelId) const;
+    Rect SceneMaterialButtonRect(int panelId, int rendererIndex) const;
+    std::string SceneMaterialButtonLabel(int panelId, int rendererIndex) const;
+    // Renderer index currently highlighted by the palette: the common owner
+    // of all selected faces, or 0 when nothing is selected. -1 for a mixed
+    // selection.
+    int SceneMaterialHighlightedRenderer(int panelId) const;
+    // Assigns the selected faces to the renderer (or to rendererIndex - 1
+    // when the argument is omitted) and commits one history entry.
+    bool AssignSelectedFacesToMaterialRenderer(int panelId, int rendererIndex);
     bool SceneMeshVertexScreenPosition(int panelId, int objectId, int vertexIndex,
                                        Vec2& out) const;
     bool SceneMeshElementScreenPosition(int panelId, SceneMeshSelectMode mode, int index,
@@ -507,6 +537,13 @@ private:
         int depth = 0;
     };
 
+    struct SceneMeshRendererLayout {
+        Rect card{};
+        Rect header{};
+        Rect removeButton{};
+        Rect fields[static_cast<int>(ScenePropertyField::Count)]{};
+    };
+
     struct ScenePropertyLayout {
         Rect nameField{};
         Rect componentsHeader{};
@@ -516,9 +553,8 @@ private:
         Rect meshHeader{};
         Rect meshInfo{};
         Rect meshRemoveButton{};
-        Rect meshRendererCard{};
-        Rect meshRendererHeader{};
-        Rect meshRendererRemoveButton{};
+        // One card per Mesh Renderer, in renderer order.
+        std::vector<SceneMeshRendererLayout> meshRenderers;
         Rect lightCard{};
         Rect lightHeader{};
         Rect lightRemoveButton{};
@@ -573,10 +609,15 @@ private:
         bool componentsExpanded = true;
         bool transformExpanded = true;
         bool meshExpanded = true;
-        bool meshRendererExpanded = true;
+        // One expanded flag per Mesh Renderer card; resized by Layout.
+        std::vector<bool> meshRendererExpanded;
         bool lightExpanded = true;
         // Blender-style Edit Mode state. Transient, per scene-editor panel.
         bool editMode = false;
+        // 材质设置 mode. Shares editObjectId / editSelected / editHover with
+        // Edit Mode, but is always in Face select and never edits geometry.
+        // editMode and materialMode are mutually exclusive.
+        bool materialMode = false;
         int editObjectId = -1;
         SceneMeshSelectMode editSelectMode = SceneMeshSelectMode::Vertex;
         std::set<int> editSelected;
@@ -595,6 +636,8 @@ private:
         bool restoreLight = false;
         SceneMeshRenderer originalMeshRenderer;
         bool restoreMeshRenderer = false;
+        // Which Mesh Renderer card the edited field belongs to.
+        int rendererIndex = 0;
         std::string error;
         bool dirtyBefore = false;
         float scrollX = 0.0f;
@@ -981,6 +1024,12 @@ private:
     bool ToggleSceneMeshEditMode(Panel& panel);
     bool EnterSceneMeshEditMode(Panel& panel);
     void ExitSceneMeshEditMode(Panel& panel);
+    // Mode capsule: switches between Object / Edit / Material, exiting the
+    // previous mode cleanly. Returns true when the requested mode is active.
+    bool SetSceneViewportMode(Panel& panel, SceneViewportMode mode);
+    bool EnterSceneMaterialMode(Panel& panel);
+    void ExitSceneMaterialMode(Panel& panel);
+    bool SceneMeshInteractionActive(const Panel& panel) const;
     void NormalizeSceneMeshEditState(Panel& panel);
     void SetSceneMeshEditSelectionMode(Panel& panel, SceneMeshSelectMode mode);
     void ConvertSceneMeshEditSelection(Panel& panel, SceneMeshSelectMode from,
@@ -1000,6 +1049,8 @@ private:
                                 float* depth = nullptr) const;
     void DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& panel);
     void DrawSceneMeshModeBar(DrawList& drawList, const Panel& panel);
+    std::vector<Rect> SceneMaterialButtonRects(const Panel& panel) const;
+    void DrawSceneMaterialPalette(DrawList& drawList, const Panel& panel);
     void DrawSceneMeshHud(DrawList& drawList, const Panel& panel);
     void DrawSceneMeshObjects(DrawList& drawList, const Panel& panel) const;
 
@@ -1095,14 +1146,16 @@ private:
     void ClampScenePropertiesScroll(Panel& panel);
     void ScrollSceneProperties(Panel& panel, float delta);
     void HandleScenePropertiesPress(Panel& panel, const UiInput& input);
-    void StartScenePropertyEdit(Panel& panel, ScenePropertyField field);
+    void StartScenePropertyEdit(Panel& panel, ScenePropertyField field,
+                                int rendererIndex = 0);
     void UpdateScenePropertyEditInput(const UiInput& input);
     void ConfirmScenePropertyEdit(bool blur);
     void CancelScenePropertyEdit();
     void RefreshScenePropertyEditScroll();
     size_t ScenePropertyEditCaretFromMouse(float mouseX) const;
     bool ApplyScenePropertyText(Panel& panel, const std::string& text, bool reportError);
-    Rect ScenePropertyFieldRect(const Panel& panel, ScenePropertyField field) const;
+    Rect ScenePropertyFieldRect(const Panel& panel, ScenePropertyField field,
+                                int rendererIndex = 0) const;
     // Enum dropdowns and the add-component picker.
     void OpenPropertyDropdown(Panel& panel, ScenePropertyField field);
     void OpenComponentPicker(Panel& panel);
@@ -1113,7 +1166,9 @@ private:
     bool AddComponentToActiveObject(Panel& panel, SceneComponentType type);
     bool RemoveSceneComponentFromActiveObject(Panel& panel, SceneComponentType type);
     bool RemoveLightFromActiveObject(Panel& panel);
-    bool ToggleSceneMeshRendererFlag(Panel& panel, ScenePropertyField field);
+    bool ToggleSceneMeshRendererFlag(Panel& panel, ScenePropertyField field,
+                                     int rendererIndex = 0);
+    bool RemoveMeshRendererFromActiveObject(Panel& panel, int rendererIndex);
 
     void DrawSceneOutliner(DrawList& drawList, Panel& panel);
     void DrawOutlinerRow(DrawList& drawList, const Panel& panel, int rowIndex,

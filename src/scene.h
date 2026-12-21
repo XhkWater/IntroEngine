@@ -18,8 +18,9 @@ struct SceneTransform {
 };
 
 // Components an object can own. Every object owns exactly one Transform and
-// may optionally own one Mesh, MeshRenderer and Light. The list is kept in
-// canonical order: Transform, Mesh, MeshRenderer, Light.
+// may optionally own one Mesh, any number of MeshRenderer components and one
+// Light. The list is kept in canonical order: Transform, Mesh, MeshRenderer...,
+// Light (one MeshRenderer entry per renderer, in renderer order).
 enum class SceneComponentType : int {
     Transform = 0,
     Mesh = 1,
@@ -115,13 +116,21 @@ struct SceneMeshEdge {
 // Mesh Renderer settings. Material properties live here as the basic surface
 // parameters of the mesh renderer; enabled controls viewport drawing, while
 // the shadow flags are stored Unity-style renderer options.
+//
+// `id` is the user-visible 编号 (unique among the renderers of one object) and
+// is also the name shown on the material-mode buttons. `faces` lists the
+// polygon indices this renderer draws. The assignment lives in each renderer,
+// never on the faces / mesh itself; the first renderer draws every face by
+// default and also acts as the fallback for a face not listed anywhere.
 struct SceneMeshRenderer {
+    std::string id = "默认";
     bool enabled = true;
     Vec3 materialColor{0.84f, 0.86f, 0.90f}; // sRGB, like Unity material Color
     float metallic = 0.0f;                    // 0..1
     float smoothness = 0.5f;                  // 0..1
     bool castShadows = true;
     bool receiveShadows = true;
+    std::vector<uint32_t> faces;
 };
 
 // A unit cube centred on its local origin (side length 1, Z up), wound
@@ -189,13 +198,31 @@ struct SceneObject {
     std::vector<SceneComponentType> components{SceneComponentType::Transform};
     // Present on shape objects (the built-in 正方体 starts with both).
     std::optional<SceneMesh> mesh;
-    std::optional<SceneMeshRenderer> meshRenderer;
+    // Zero or more renderers, in property-card / shortcut-number order. The
+    // first renderer is the default one for every polygon of the mesh.
+    std::vector<SceneMeshRenderer> meshRenderers;
     // Present on light objects only; objects without a Light leave this
     // disengaged.
     std::optional<SceneLight> light;
 
-    bool IsMeshLike() const { return mesh.has_value() || meshRenderer.has_value(); }
+    bool IsMeshLike() const { return mesh.has_value() || !meshRenderers.empty(); }
 };
+
+// A unique default 编号 for a new renderer on `object`: "默认" for the first
+// renderer, "材质 2", "材质 3", ... for later ones (skipping taken ids).
+std::string SceneObjectUniqueMeshRendererId(const SceneObject& object,
+                                            const std::string& preferred);
+// Index of the renderer that draws the given polygon, or -1 when the object
+// has no renderer at all. Faces not listed in any renderer belong to the first
+// renderer, which is the "all faces use the first renderer" default.
+int SceneMeshRendererIndexForFace(const SceneObject& object, size_t polygonIndex);
+// True when at least one renderer is enabled (used for object picking and the
+// fallback cube marker in the viewport).
+bool SceneObjectHasEnabledMeshRenderer(const SceneObject& object);
+// Re-indexes every renderer's face list after mesh topology edits. Entries of
+// oldToNewPolygon are the new polygon index, or a negative value when that
+// polygon was removed.
+void RemapMeshRendererFaces(SceneObject& object, const std::vector<int>& oldToNewPolygon);
 
 struct SceneCollection {
     int id = 0;
@@ -301,14 +328,29 @@ public:
     std::vector<int> TopLevelIds(const std::vector<int>& ids) const;
 
     // Component management. AddComponent / RemoveComponent validate the
-    // invariants: Transform can neither be added twice nor removed, and Mesh,
-    // MeshRenderer and Light can each be owned at most once. Adding Mesh to
-    // an object without geometry assigns the default unit cube. `error`
-    // receives a user-facing reason.
+    // invariants: Transform can neither be added twice nor removed, Mesh and
+    // Light can each be owned at most once, while MeshRenderer may be added
+    // any number of times. Adding Mesh to an object without geometry assigns
+    // the default unit cube. RemoveComponent(MeshRenderer) removes the last
+    // renderer; RemoveMeshRenderer removes a specific one. `error` receives a
+    // user-facing reason.
     bool HasComponent(int objectId, SceneComponentType type) const;
     int ComponentCount(int objectId) const;
     bool AddComponent(int objectId, SceneComponentType type, std::string& error);
     bool RemoveComponent(int objectId, SceneComponentType type, std::string& error);
+    // Mesh Renderer list editing. Renderer ids are trimmed strings of 1..32
+    // characters and must be unique within the owning object.
+    bool RenameMeshRenderer(int objectId, int rendererIndex, const std::string& newId,
+                            std::string& error);
+    // Removes one renderer. The faces it drew fall back to the first remaining
+    // renderer so no geometry silently disappears while a renderer exists.
+    bool RemoveMeshRenderer(int objectId, int rendererIndex, std::string& error);
+    // Assigns the given polygon indices to one renderer: they are removed from
+    // every other renderer of the object and stored, sorted, in the target.
+    // `changed` (optional) reports whether any face list actually changed.
+    bool AssignFacesToMeshRenderer(int objectId, int rendererIndex,
+                                   const std::vector<int>& polygonIndices,
+                                   bool* changed = nullptr);
 
     void CopySelectionToClipboard(const std::vector<int>& ids, SceneClipboard& out) const;
     // Pastes the snapshot into a collection, or parents pasted objects to

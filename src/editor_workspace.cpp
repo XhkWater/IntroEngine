@@ -1466,8 +1466,7 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y) const
     for (const SceneObject& object : doc.Objects()) {
         // Shaded meshes are picked against their actual projected triangles,
         // not just a marker at the pivot.
-        if (object.mesh.has_value() && object.meshRenderer.has_value() &&
-            object.meshRenderer->enabled &&
+        if (object.mesh.has_value() && SceneObjectHasEnabledMeshRenderer(object) &&
             SceneMeshValidTriangleCount(*object.mesh) > 0) {
             const SceneMesh& mesh = *object.mesh;
             const Mat4 world = doc.WorldMatrix(object.id);
@@ -1571,11 +1570,14 @@ void EditorWorkspace::UpdateSceneViewportHover() {
     if (SceneGizmoHit(*panel, mouseX_, mouseY_, gizmoDir)) {
         return;
     }
-    if (panel->scene.editMode) {
-        const Rect modeButton = SceneModeButtonRect(panel->id);
-        if (modeButton.w > 0.0f && modeButton.contains(mouseX_, mouseY_)) {
+    for (int i = 0; i < 3; ++i) {
+        const Rect segment =
+            SceneViewportModeRect(panel->id, static_cast<SceneViewportMode>(i));
+        if (segment.w > 0.0f && segment.contains(mouseX_, mouseY_)) {
             return;
         }
+    }
+    if (panel->scene.editMode || panel->scene.materialMode) {
         for (int i = 0; i < 3; ++i) {
             const Rect tab =
                 SceneEditSelectModeRect(panel->id, static_cast<SceneMeshSelectMode>(i));
@@ -1583,8 +1585,22 @@ void EditorWorkspace::UpdateSceneViewportHover() {
                 return;
             }
         }
+        if (panel->scene.materialMode) {
+            for (int i = 0;; ++i) {
+                const Rect button = SceneMaterialButtonRect(panel->id, i);
+                if (button.w <= 0.0f || button.h <= 0.0f) {
+                    break;
+                }
+                if (button.contains(mouseX_, mouseY_)) {
+                    return;
+                }
+            }
+        }
+        const SceneMeshSelectMode selectMode =
+            panel->scene.materialMode ? SceneMeshSelectMode::Face
+                                      : panel->scene.editSelectMode;
         panel->scene.editHover = PickSceneMeshEditElement(
-            *panel, mouseX_, mouseY_, panel->scene.editSelectMode);
+            *panel, mouseX_, mouseY_, selectMode);
         if (panel->scene.editHover >= 0) {
             hoverSceneObjectId_ = panel->scene.editObjectId;
         }
@@ -1650,7 +1666,7 @@ void EditorWorkspace::FinishSceneViewportSelection(const UiInput& input) {
         return;
     }
     if (finished.meshEdit) {
-        if (!panel->scene.editMode) {
+        if (!panel->scene.editMode && !panel->scene.materialMode) {
             return;
         }
         if (finished.dragging) {
@@ -2117,6 +2133,10 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
     }
     SceneUiState& state = panel->scene;
     SceneDocument& doc = state.doc;
+    if (state.materialMode) {
+        // Material Mode only assigns faces; G / R / S never transforms there.
+        return false;
+    }
     if (state.editMode) {
         // Edit Mode G / R / S acts on the selected mesh elements in world
         // space around the bounding-box center of the affected vertices,
@@ -4423,10 +4443,8 @@ void EditorWorkspace::UpdateCursor() {
         const Panel* editPanel = FindPanel(propertyEdit_.panelId);
         Rect field;
         if (editPanel && editPanel->type == PanelType::SceneEditor) {
-            const int index = static_cast<int>(propertyEdit_.field);
-            if (index >= 0 && index < static_cast<int>(ScenePropertyField::Count)) {
-                field = editPanel->scene.propertyLayout.fields[index];
-            }
+            field = ScenePropertyFieldRect(propertyEdit_.panelId, propertyEdit_.field,
+                                           propertyEdit_.rendererIndex);
         }
         cursor_ = (field.w > 0.0f && field.h > 0.0f && field.contains(mouseX_, mouseY_))
                       ? CursorType::IBeam
@@ -4519,16 +4537,31 @@ void EditorWorkspace::UpdateCursor() {
             return;
         }
         if (panel->scene.loaded) {
-            const Rect modeButton = SceneModeButtonRect(panel->id);
-            if (modeButton.w > 0.0f && modeButton.contains(mouseX_, mouseY_)) {
-                cursor_ = CursorType::Hand;
-                return;
+            for (int i = 0; i < 3; ++i) {
+                const Rect segment =
+                    SceneViewportModeRect(panel->id, static_cast<SceneViewportMode>(i));
+                if (segment.w > 0.0f && segment.contains(mouseX_, mouseY_)) {
+                    cursor_ = CursorType::Hand;
+                    return;
+                }
             }
             if (panel->scene.editMode) {
                 for (int i = 0; i < 3; ++i) {
                     const Rect tab =
                         SceneEditSelectModeRect(panel->id, static_cast<SceneMeshSelectMode>(i));
                     if (tab.w > 0.0f && tab.contains(mouseX_, mouseY_)) {
+                        cursor_ = CursorType::Hand;
+                        return;
+                    }
+                }
+            }
+            if (panel->scene.materialMode) {
+                for (int i = 0;; ++i) {
+                    const Rect button = SceneMaterialButtonRect(panel->id, i);
+                    if (button.w <= 0.0f || button.h <= 0.0f) {
+                        break;
+                    }
+                    if (button.contains(mouseX_, mouseY_)) {
                         cursor_ = CursorType::Hand;
                         return;
                     }
@@ -4554,6 +4587,26 @@ void EditorWorkspace::UpdateCursor() {
                     if (field.w > 1.0f && field.h > 1.0f &&
                         field.contains(mouseX_, mouseY_)) {
                         interactive = true;
+                    }
+                }
+                for (size_t r = 0; !interactive &&
+                                   r < state.propertyLayout.meshRenderers.size(); ++r) {
+                    const SceneMeshRendererLayout& layout =
+                        state.propertyLayout.meshRenderers[r];
+                    if ((layout.header.w > 1.0f &&
+                         layout.header.contains(mouseX_, mouseY_)) ||
+                        (layout.removeButton.w > 1.0f &&
+                         layout.removeButton.contains(mouseX_, mouseY_))) {
+                        interactive = true;
+                        break;
+                    }
+                    for (int i = 0; i < static_cast<int>(ScenePropertyField::Count); ++i) {
+                        const Rect& field = layout.fields[i];
+                        if (field.w > 1.0f && field.h > 1.0f &&
+                            field.contains(mouseX_, mouseY_)) {
+                            interactive = true;
+                            break;
+                        }
                     }
                 }
                 cursor_ = interactive ? CursorType::Hand : CursorType::Arrow;
@@ -7867,11 +7920,10 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
 
         for (const SceneObject& object : doc.Objects()) {
             if (!object.light.has_value()) {
-                const bool editing = panel.scene.editMode &&
+                const bool editing = (panel.scene.editMode || panel.scene.materialMode) &&
                                      panel.scene.editObjectId == object.id;
                 const bool renderedMesh =
-                    object.mesh.has_value() && object.meshRenderer.has_value() &&
-                    object.meshRenderer->enabled &&
+                    object.mesh.has_value() && SceneObjectHasEnabledMeshRenderer(object) &&
                     SceneMeshValidTriangleCount(*object.mesh) > 0;
                 if ((renderedMesh || editing) && object.IsMeshLike()) {
                     continue; // Drawn as shaded geometry (and overlay in Edit Mode).
@@ -8154,6 +8206,7 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
                          kFaceBold, fpsPx, Color{255, 255, 255, 255});
     }
     DrawSceneMeshModeBar(drawList, panel);
+    DrawSceneMaterialPalette(drawList, panel);
     DrawSceneMeshHud(drawList, panel);
     DrawSceneTransformHud(drawList, panel);
     drawList.ResetScissor();
