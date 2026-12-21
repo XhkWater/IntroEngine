@@ -64,9 +64,10 @@ private:
     static void ContentScaleCallback(GLFWwindow* window, float xscale, float yscale);
 
     UiInput BuildInput(int framebufferWidth, int framebufferHeight, int windowWidth,
-                       int windowHeight) const;
+                       int windowHeight);
     void ResetInputEdges();
     void ApplyCursor(CursorType cursor);
+    void SyncFlyPointerCapture();
     void OpenAdd();
     void OpenSettings();
     void OpenScenePicker(int panelId, const std::filesystem::path& initial);
@@ -117,6 +118,14 @@ private:
     bool pendingShift_ = false;
     std::vector<int> pendingKeys_;
     std::vector<uint32_t> pendingChars_;
+    // Fly navigation pointer capture. While captured GLFW hides and locks the
+    // physical pointer; glfwGetCursorPos reports an unbounded virtual cursor
+    // whose frame-to-frame delta steers the camera.
+    bool flyCursorCaptured_ = false;
+    bool flyRawMouseMotion_ = false;
+    bool flyPointerTracking_ = false;
+    double flyPointerPrevX_ = 0.0;
+    double flyPointerPrevY_ = 0.0;
     std::vector<std::filesystem::path> pendingDropFiles_;
     int pendingDropX_ = 0;
     int pendingDropY_ = 0;

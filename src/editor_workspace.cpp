@@ -36,6 +36,17 @@ constexpr float kExplorerIndent = 14.0f;
 constexpr float kMinPanelWidth = 160.0f;
 constexpr float kMinPanelHeight = 110.0f;
 constexpr float kPanelDragThreshold = 5.0f;
+// Fly navigation tuning. Speeds are scene units per second; look sensitivity
+// is radians per logical (DPI-independent) pixel of pointer travel.
+constexpr float kSceneFlyDefaultSpeed = 4.0f;
+constexpr float kSceneFlyMinSpeed = 0.25f;
+constexpr float kSceneFlyMaxSpeed = 200.0f;
+constexpr float kSceneFlyWheelFactor = 1.2f;
+constexpr float kSceneFlyLookSensitivity = 0.0025f;
+constexpr float kSceneFlyBoost = 4.0f;
+constexpr float kSceneFlySlow = 0.2f;
+constexpr float kSceneFlyMaxPitch = kPi * 0.5f - 0.001f;
+constexpr float kSceneFlyMaxStepSeconds = 0.25f;
 constexpr double kDoubleClickSeconds = 0.45;
 constexpr double kExplorerTypeAheadSeconds = 1.0;
 constexpr size_t kExplorerTypeAheadMaxCodepoints = 64;
@@ -48,6 +59,11 @@ constexpr const wchar_t* kPendingEntryKey = L"\x0001inline-new-entry";
 
 bool ContainsKey(const UiInput& input, int key) {
     return std::find(input.keys.begin(), input.keys.end(), key) != input.keys.end();
+}
+
+bool ContainsHeldKey(const UiInput& input, int key) {
+    return std::find(input.keysHeld.begin(), input.keysHeld.end(), key) !=
+           input.keysHeld.end();
 }
 
 bool StartsWithIgnoreCase(const std::string& name, const std::string& prefix) {
@@ -2102,6 +2118,152 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
 }
 
 // ---------------------------------------------------------------------------
+// Blender-style Fly Navigation (Shift+` by default).
+//
+// While the mode is active the host window hides and captures the pointer and
+// feeds relative motion through UiInput::pointerDeltaX/Y. The pointer steers
+// the camera's facing direction (yaw / pitch), W / S travel along that facing
+// direction, A / D strafe horizontally, E / Q rise and descend along world Z,
+// and the wheel changes travel speed. Only the observation camera changes:
+// nothing is selected, transformed, or written to the scene document.
+// ---------------------------------------------------------------------------
+
+void EditorWorkspace::FinishSceneFlyNavigation(bool keepView) {
+    if (!sceneFly_.active) {
+        return;
+    }
+    Panel* panel = FindPanel(sceneFly_.panelId);
+    if (panel && panel->type == PanelType::SceneEditor) {
+        SceneViewState& view = panel->view;
+        view.animating = false;
+        if (!keepView) {
+            view.yaw = sceneFly_.viewBefore.yaw;
+            view.pitch = sceneFly_.viewBefore.pitch;
+            view.distance = sceneFly_.viewBefore.distance;
+            view.target = sceneFly_.viewBefore.target;
+            view.perspective = sceneFly_.viewBefore.perspective;
+        }
+    }
+    sceneFly_ = SceneFlyState{};
+}
+
+void EditorWorkspace::CancelSceneFlyNavigation() { FinishSceneFlyNavigation(false); }
+
+bool EditorWorkspace::TryStartSceneFlyNavigation(const UiInput& input) {
+    if (!MatchesShortcut(input, ShortcutAction::SceneFlyNavigation)) {
+        return false;
+    }
+    // Only start from an idle viewport: never steal the keys from a drag,
+    // menu, modal operator or text field.
+    if (press_.kind != PressKind::None || draggingPanelId_ >= 0 ||
+        draggingFilesPanelId_ >= 0 || outlinerDragPanelId_ >= 0 ||
+        sceneDragPanelId_ >= 0 || activeSplitter_.node != nullptr ||
+        activeSceneSplitter_.panelId >= 0 || activeSceneSideSplitter_.panelId >= 0 ||
+        sceneMarquee_.pressed) {
+        return false;
+    }
+    Panel* panel = PanelAt(mouseX_, mouseY_);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty()) {
+        return false;
+    }
+    if (!SceneBodyRect(*panel).contains(mouseX_, mouseY_)) {
+        return false;
+    }
+    panel->view.animating = false;
+    sceneFly_ = SceneFlyState{};
+    sceneFly_.active = true;
+    sceneFly_.chordHeld = true;
+    sceneFly_.panelId = panel->id;
+    sceneFly_.lastTime = input.time;
+    sceneFly_.speed = kSceneFlyDefaultSpeed;
+    sceneFly_.anchorMouseX = mouseX_;
+    sceneFly_.anchorMouseY = mouseY_;
+    sceneFly_.viewBefore = panel->view;
+    activePanelId_ = panel->id;
+    hoverSceneObjectId_ = -1;
+    panel->scene.editHover = -1;
+    return true;
+}
+
+void EditorWorkspace::UpdateSceneFlyNavigation(const UiInput& input) {
+    Panel* panel = FindPanel(sceneFly_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty()) {
+        FinishSceneFlyNavigation(false);
+        return;
+    }
+
+    const KeyBinding binding = Shortcuts().Binding(ShortcutAction::SceneFlyNavigation);
+    const int chordKey = binding.Valid() ? binding.key : 0;
+    const bool chordDown = MatchesShortcut(input, ShortcutAction::SceneFlyNavigation);
+    const bool toggleConfirm = chordDown && !sceneFly_.chordHeld;
+    if (chordKey != 0 && !chordDown && !ContainsKey(input, chordKey) &&
+        !ContainsHeldKey(input, chordKey)) {
+        // The shortcut confirms the view only on a fresh press after release;
+        // key auto-repeat while it is still held never toggles the mode.
+        sceneFly_.chordHeld = false;
+    }
+
+    if (ContainsKey(input, GLFW_KEY_ESCAPE) || input.mousePressedRight) {
+        CancelSceneFlyNavigation();
+        return;
+    }
+    if (input.mousePressed || toggleConfirm || ContainsKey(input, GLFW_KEY_ENTER) ||
+        ContainsKey(input, GLFW_KEY_KP_ENTER)) {
+        FinishSceneFlyNavigation(true);
+        return;
+    }
+
+    SceneViewState& view = panel->view;
+    const float dpiScale = std::max(scale_, 0.5f);
+    const float lookX = input.pointerDeltaX / dpiScale;
+    const float lookY = input.pointerDeltaY / dpiScale;
+    // Moving the mouse right turns right (clockwise yaw), moving it down
+    // lowers the gaze; the two axes never couple, like a first-person camera.
+    view.yaw -= lookX * kSceneFlyLookSensitivity;
+    view.pitch = std::clamp(view.pitch + lookY * kSceneFlyLookSensitivity,
+                            -kSceneFlyMaxPitch, kSceneFlyMaxPitch);
+
+    if (std::fabs(input.scrollY) > 0.0001f) {
+        const float steps = std::clamp(input.scrollY, -10.0f, 10.0f);
+        sceneFly_.speed = std::clamp(sceneFly_.speed * std::pow(kSceneFlyWheelFactor, steps),
+                                     kSceneFlyMinSpeed, kSceneFlyMaxSpeed);
+    }
+
+    float dt = static_cast<float>(input.time - sceneFly_.lastTime);
+    sceneFly_.lastTime = input.time;
+    if (!(dt > 0.0f)) {
+        dt = 0.0f;
+    }
+    dt = std::min(dt, kSceneFlyMaxStepSeconds);
+
+    auto held = [&](int key) { return ContainsKey(input, key) || ContainsHeldKey(input, key); };
+    const float forward = (held(GLFW_KEY_W) ? 1.0f : 0.0f) - (held(GLFW_KEY_S) ? 1.0f : 0.0f);
+    const float strafe = (held(GLFW_KEY_D) ? 1.0f : 0.0f) - (held(GLFW_KEY_A) ? 1.0f : 0.0f);
+    const float lift = (held(GLFW_KEY_E) ? 1.0f : 0.0f) - (held(GLFW_KEY_Q) ? 1.0f : 0.0f);
+    if (dt > 0.0f && (forward != 0.0f || strafe != 0.0f || lift != 0.0f)) {
+        const SceneCamera camera = BuildSceneCamera(view, SceneBodyRect(*panel));
+        Vec3 direction = camera.forward * forward + camera.right * strafe +
+                         Vec3{0.0f, 0.0f, 1.0f} * lift;
+        const float length = std::sqrt(Dot(direction, direction));
+        if (length > 1.0e-6f) {
+            direction = direction * (1.0f / length);
+            float speed = sceneFly_.speed;
+            if (input.shift) {
+                speed *= kSceneFlyBoost;
+            }
+            if (input.ctrl) {
+                speed *= kSceneFlySlow;
+            }
+            // The orbit camera looks at target from target + dir * distance.
+            // Translating the target translates the eye by the same vector
+            // while the facing direction and distance stay untouched.
+            view.target = view.target + direction * (speed * dt);
+        }
+    }
+    view.animating = false;
+}
+
+// ---------------------------------------------------------------------------
 // Blender-style modal transform: G (grab / move), R (rotate) and S (scale).
 // The operator starts on the key press, previews live while the mouse moves,
 // confirms on LMB / Enter and cancels (restoring the exact starting local
@@ -3020,6 +3182,49 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
     drawList.AddTextEllipsized(fonts_, hud.x + S(12.0f),
                                BaselineInRect(hud, kFaceRegular, hudPx), status, kFaceRegular,
                                hudPx, Color{0xF4, 0xF5, 0xF8, 255}, hud.w - S(24.0f));
+}
+
+void EditorWorkspace::DrawSceneFlyHud(DrawList& drawList, const Panel& panel) {
+    if (!sceneFly_.active || sceneFly_.panelId != panel.id) {
+        return;
+    }
+    const Rect body = SceneBodyRect(panel);
+    if (body.w <= S(40.0f) || body.h <= S(40.0f)) {
+        return;
+    }
+    char speedText[32]{};
+    std::snprintf(speedText, sizeof(speedText), "%.1f",
+                  static_cast<double>(sceneFly_.speed));
+    const std::string title = std::string("飞行导航   速度 ") + speedText +
+                              " 单位/秒 · Shift 加速 · Ctrl 减速";
+    const std::string hint =
+        "W/A/S/D 移动 · E/Q 升降 · 鼠标 转向 · 滚轮 调速 · 左键/Enter 确认 · "
+        "右键/Esc 取消";
+    const int titlePx = Px(12.0f);
+    const int hintPx = Px(11.0f);
+    const float titleWidth = fonts_.Measure(title, kFaceBold, titlePx);
+    const float hintWidth = fonts_.Measure(hint, kFaceRegular, hintPx);
+    const float hudWidth =
+        std::min(std::max(titleWidth, hintWidth) + S(24.0f),
+                 std::max(S(40.0f), body.w - S(24.0f)));
+    const Rect hud{body.x + S(12.0f), body.bottom() - S(58.0f), hudWidth, S(46.0f)};
+    drawList.AddRoundedRect(hud, S(8.0f), Color{0x18, 0x1E, 0x28, 240});
+    drawList.AddRoundedRectOutline(hud, S(8.0f), std::max(1.0f, S(1.0f)),
+                                   WithAlpha(theme_.accent, 230));
+    const Rect titleRect{hud.x + S(12.0f), hud.y + S(5.0f), hud.w - S(24.0f), S(18.0f)};
+    const Rect hintRect{hud.x + S(12.0f), hud.y + S(23.0f), hud.w - S(24.0f), S(17.0f)};
+    if (titleRect.w > 1.0f) {
+        drawList.AddTextEllipsized(fonts_, titleRect.x,
+                                   BaselineInRect(titleRect, kFaceBold, titlePx), title,
+                                   kFaceBold, titlePx, Color{0xEA, 0xF3, 0xFF, 255},
+                                   titleRect.w);
+    }
+    if (hintRect.w > 1.0f) {
+        drawList.AddTextEllipsized(fonts_, hintRect.x,
+                                   BaselineInRect(hintRect, kFaceRegular, hintPx), hint,
+                                   kFaceRegular, hintPx, Color{0xC5, 0xD0, 0xDE, 255},
+                                   hintRect.w);
+    }
 }
 
 int EditorWorkspace::OpenPanel(PanelType type) {
@@ -6996,6 +7201,26 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
     lastFpsTime_ = input.time;
+    if (sceneFly_.active) {
+        // The pointer is captured while flying, so absolute cursor coordinates
+        // are virtual and unrelated to the UI. Keep the UI anchored where the
+        // mode started and consume every event in the navigation handler.
+        mouseX_ = sceneFly_.anchorMouseX;
+        mouseY_ = sceneFly_.anchorMouseY;
+        hoverSceneObjectId_ = -1;
+        for (auto& panel : panels_) {
+            if (panel->type == PanelType::SceneEditor) {
+                panel->scene.editHover = -1;
+            }
+        }
+        UpdateSceneFlyNavigation(input);
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        cursor_ = CursorType::Arrow;
+        return cursor_;
+    }
     AdvanceSceneViewAnimations(input.time);
     PruneMissingScenes();
     ComputeLayout();
@@ -7098,6 +7323,15 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         LayoutModal();
         hoverSplitterIndex_ = -1;
         UpdateCursor();
+        return cursor_;
+    }
+
+    if (TryStartSceneFlyNavigation(input)) {
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        cursor_ = CursorType::Arrow;
         return cursor_;
     }
 
@@ -8283,7 +8517,8 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
             return Dot(axes[a].dir, camera.forward) > Dot(axes[b].dir, camera.forward);
         });
         Vec3 hoveredDir{};
-        const bool gizmoHovered = SceneGizmoHit(panel, mouseX_, mouseY_, hoveredDir);
+        const bool gizmoHovered =
+            !sceneFly_.active && SceneGizmoHit(panel, mouseX_, mouseY_, hoveredDir);
         for (int index : order) {
             const GizmoAxis& axis = axes[index];
             const Vec2 pos = handlePosition(axis.dir);
@@ -8333,8 +8568,11 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     DrawSceneMeshModeBar(drawList, panel);
     DrawSceneEditToolbar(drawList, panel);
     DrawSceneMaterialPalette(drawList, panel);
-    DrawSceneMeshHud(drawList, panel);
+    if (!sceneFly_.active) {
+        DrawSceneMeshHud(drawList, panel);
+    }
     DrawSceneTransformHud(drawList, panel);
+    DrawSceneFlyHud(drawList, panel);
     drawList.ResetScissor();
 }
 

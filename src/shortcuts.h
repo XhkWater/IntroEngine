@@ -53,6 +53,8 @@ enum class ShortcutAction : int {
     SceneZoomOut,
     ScenePerspective,
     SceneResetView,
+    // Blender-style fly navigation: WASD / QE + pointer look in the 3D view.
+    SceneFlyNavigation,
     // Scene viewport modal transforms (Object Mode and Edit Mode)
     SceneGrab,
     SceneRotate,

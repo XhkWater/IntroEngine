@@ -318,6 +318,9 @@ void EditorWindow::Destroy() {
         brush_ = nullptr;
     }
     currentCursor_ = CursorType::Arrow;
+    flyCursorCaptured_ = false;
+    flyRawMouseMotion_ = false;
+    flyPointerTracking_ = false;
 }
 
 void EditorWindow::RestoreLayoutFromStore() {
@@ -407,18 +410,32 @@ bool EditorWindow::IsIconified() const {
 }
 
 UiInput EditorWindow::BuildInput(int framebufferWidth, int framebufferHeight, int windowWidth,
-                                 int windowHeight) const {
+                                 int windowHeight) {
     UiInput input;
     double mouseX = 0.0;
     double mouseY = 0.0;
     if (window_) {
         glfwGetCursorPos(window_, &mouseX, &mouseY);
     }
+    const float pixelScaleX =
+        (windowWidth > 0 && windowHeight > 0)
+            ? static_cast<float>(framebufferWidth) / static_cast<float>(windowWidth)
+            : 1.0f;
+    const float pixelScaleY =
+        (windowWidth > 0 && windowHeight > 0)
+            ? static_cast<float>(framebufferHeight) / static_cast<float>(windowHeight)
+            : 1.0f;
+    if (window_ && flyCursorCaptured_ && flyPointerTracking_) {
+        input.pointerDeltaX = static_cast<float>(mouseX - flyPointerPrevX_) * pixelScaleX;
+        input.pointerDeltaY = static_cast<float>(mouseY - flyPointerPrevY_) * pixelScaleY;
+    }
+    flyPointerPrevX_ = mouseX;
+    flyPointerPrevY_ = mouseY;
     if (windowWidth > 0 && windowHeight > 0) {
         input.mouseX =
-            static_cast<float>(mouseX) * static_cast<float>(framebufferWidth) / windowWidth;
+            static_cast<float>(mouseX) * pixelScaleX;
         input.mouseY =
-            static_cast<float>(mouseY) * static_cast<float>(framebufferHeight) / windowHeight;
+            static_cast<float>(mouseY) * pixelScaleY;
     }
     input.mouseDown = mouseDown_;
     input.mousePressed = mousePressed_;
@@ -446,6 +463,12 @@ UiInput EditorWindow::BuildInput(int framebufferWidth, int framebufferHeight, in
         input.shift = input.shift || pendingShift_ || IsVirtualKeyDown(VK_SHIFT);
         input.alt = input.alt || pendingAlt_ || IsVirtualKeyDown(VK_MENU);
         input.time = glfwGetTime();
+        input.keysHeld.reserve(64);
+        for (int key = GLFW_KEY_SPACE; key <= GLFW_KEY_LAST; ++key) {
+            if (glfwGetKey(window_, key) == GLFW_PRESS) {
+                input.keysHeld.push_back(key);
+            }
+        }
     }
     return input;
 }
@@ -496,6 +519,41 @@ void EditorWindow::ApplyCursor(CursorType cursor) {
     glfwSetCursor(window_, native);
 }
 
+void EditorWindow::SyncFlyPointerCapture() {
+    if (!window_ || !page_) {
+        return;
+    }
+    const bool wantCapture = page_->Workspace().SceneFlyActive();
+    if (wantCapture == flyCursorCaptured_) {
+        return;
+    }
+    if (wantCapture) {
+        // Start from the current pointer position: GLFW keeps the virtual
+        // cursor at this position while it hides and centers the real one, so
+        // the first captured frame reports only real motion after the chord.
+        double cursorX = 0.0;
+        double cursorY = 0.0;
+        glfwGetCursorPos(window_, &cursorX, &cursorY);
+        flyPointerPrevX_ = cursorX;
+        flyPointerPrevY_ = cursorY;
+        flyPointerTracking_ = true;
+        flyCursorCaptured_ = true;
+        glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+        if (glfwRawMouseMotionSupported()) {
+            glfwSetInputMode(window_, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
+            flyRawMouseMotion_ = true;
+        }
+    } else {
+        if (flyRawMouseMotion_) {
+            glfwSetInputMode(window_, GLFW_RAW_MOUSE_MOTION, GLFW_FALSE);
+            flyRawMouseMotion_ = false;
+        }
+        glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+        flyCursorCaptured_ = false;
+        flyPointerTracking_ = false;
+    }
+}
+
 bool EditorWindow::RenderFrame() {
     if (!window_) {
         return false;
@@ -513,6 +571,16 @@ bool EditorWindow::RenderFrame() {
     bool editorRendered = true;
     const bool iconified =
         glfwGetWindowAttrib(window_, GLFW_ICONIFIED) == GLFW_TRUE;
+    const bool focused =
+        glfwGetWindowAttrib(window_, GLFW_FOCUSED) == GLFW_TRUE;
+    // Losing focus must never leave the pointer captured or the camera flying
+    // on stale key state; cancel the navigation and put the view back.
+    if (flyCursorCaptured_ && (!focused || iconified)) {
+        if (page_) {
+            page_->Workspace().CancelSceneFlyNavigation();
+        }
+        SyncFlyPointerCapture();
+    }
     if (!iconified && page_ && renderer_ && drawList_) {
         int framebufferWidth = 0;
         int framebufferHeight = 0;
@@ -548,6 +616,7 @@ bool EditorWindow::RenderFrame() {
             const CursorType cursor = page_->Update(input);
             ResetInputEdges();
             ApplyCursor(cursor);
+            SyncFlyPointerCapture();
             if (page_->Workspace().ExitApproved()) {
                 // Resolved by 保存 or 不保存 in the exit prompt; the next
                 // ShouldClose() call consumes this kept close request.

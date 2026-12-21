@@ -223,6 +223,16 @@ public:
     float SceneViewRatio(int panelId) const;
     Vec3 SceneViewTarget(int panelId) const;
     bool SceneViewAnimating(int panelId) const;
+    // Blender-style fly navigation (Shift+` by default). While active the
+    // window captures the pointer and feeds relative motion through UiInput;
+    // the camera is only a view state and never dirties the scene.
+    bool SceneFlyActive() const { return sceneFly_.active; }
+    bool SceneFlyActiveForPanel(int panelId) const {
+        return sceneFly_.active && sceneFly_.panelId == panelId;
+    }
+    float SceneFlySpeed() const { return sceneFly_.speed; }
+    // Restores the view from before fly navigation started and ends it.
+    void CancelSceneFlyNavigation();
     // 3D viewport object picking / marquee selection introspection.
     bool SceneMarqueeActive() const;
     Rect SceneMarqueeRect() const;
@@ -728,6 +738,20 @@ private:
         bool meshEdit = false;
     };
 
+    // Fly Navigation: the observation camera moves through the scene while the
+    // pointer steers yaw / pitch. The original view is kept so Esc / RMB can
+    // cancel exactly; LMB / Enter / the shortcut again confirms the new view.
+    struct SceneFlyState {
+        bool active = false;
+        bool chordHeld = true;
+        int panelId = -1;
+        double lastTime = 0.0;
+        float speed = 4.0f;
+        float anchorMouseX = 0.0f;
+        float anchorMouseY = 0.0f;
+        SceneViewState viewBefore{};
+    };
+
     struct Panel {
         int id = 0;
         PanelType type = PanelType::FileExplorer;
@@ -1010,6 +1034,10 @@ private:
     void AdvanceSceneViewAnimations(double time);
     void HandleSceneViewportInput(const UiInput& input);
     void ApplySceneViewKeys(Panel& panel, const UiInput& input);
+    bool TryStartSceneFlyNavigation(const UiInput& input);
+    void UpdateSceneFlyNavigation(const UiInput& input);
+    void FinishSceneFlyNavigation(bool keepView);
+    void DrawSceneFlyHud(DrawList& drawList, const Panel& panel);
     // Click picking and marquee box selection in the 3D viewport.
     bool SceneObjectScreenPosition(const Panel& panel, int objectId, Vec2& out,
                                    float& depth) const;
@@ -1237,6 +1265,7 @@ private:
     SceneDragMode sceneDragMode_ = SceneDragMode::None;
     float sceneDragLastX_ = 0.0f;
     float sceneDragLastY_ = 0.0f;
+    SceneFlyState sceneFly_;
     double lastScrollEventTime_ = -1000.0;
     bool scrollGestureTrackpad_ = false;
     struct SceneSplitterState {

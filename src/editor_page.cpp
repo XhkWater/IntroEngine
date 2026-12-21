@@ -723,6 +723,15 @@ CursorType EditorPage::Update(const UiInput& input) {
     ComputeLayout();
     AdvanceAnimations(input);
 
+    // Fly navigation owns the pointer and every key until it is confirmed or
+    // cancelled, so menu shortcuts and title presses must not run meanwhile.
+    if (workspace_.SceneFlyActive()) {
+        workspaceCursor_ = workspace_.Update(input);
+        ComputeLayout();
+        cursor_ = CursorType::Arrow;
+        return cursor_;
+    }
+
     if (openMenu_ >= 0) {
         HandleMenuInput(input);
         ComputeLayout();
@@ -746,6 +755,9 @@ CursorType EditorPage::Update(const UiInput& input) {
 
 void EditorPage::UpdateCursor() {
     cursor_ = CursorType::Arrow;
+    if (workspace_.SceneFlyActive()) {
+        return;
+    }
     if (openMenu_ < 0 && (workspace_.ModalOpen() || workspace_.InlineEditActive())) {
         cursor_ = workspaceCursor_;
         return;

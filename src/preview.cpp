@@ -1752,6 +1752,48 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     };
     editorScenes.push_back(shapeEditExtrudePreview);
 
+    EditorSceneSpec flyNavigationPreview = shapeObjectPreview;
+    flyNavigationPreview.filename = "scene-editor-fly-navigation-dark.png";
+    flyNavigationPreview.mouseX = 560.0f;
+    flyNavigationPreview.mouseY = 340.0f;
+    flyNavigationPreview.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        const Rect panelRect = workspace.PanelRect(previewShapePanel);
+        const float viewX = panelRect.x + panelRect.w * 0.43f;
+        const float viewY = panelRect.y + panelRect.h * 0.46f;
+        // Enter fly navigation over the cube, steer a little right and down,
+        // raise the travel speed with the wheel and glide forward. The frame
+        // shows the moved observation camera and the navigation HUD.
+        UiInput start;
+        start.time = 2.0;
+        start.mouseX = viewX;
+        start.mouseY = viewY;
+        start.shift = true;
+        start.keys = {GLFW_KEY_GRAVE_ACCENT};
+        start.keysHeld = {GLFW_KEY_LEFT_SHIFT, GLFW_KEY_GRAVE_ACCENT};
+        (void)page.Update(start);
+        UiInput look;
+        look.time = 2.05;
+        look.mouseX = viewX;
+        look.mouseY = viewY;
+        look.pointerDeltaX = 70.0f;
+        look.pointerDeltaY = 12.0f;
+        (void)page.Update(look);
+        UiInput wheel;
+        wheel.time = 2.1;
+        wheel.mouseX = viewX;
+        wheel.mouseY = viewY;
+        wheel.scrollY = 1.0f;
+        (void)page.Update(wheel);
+        UiInput glide;
+        glide.time = 2.35;
+        glide.mouseX = viewX;
+        glide.mouseY = viewY;
+        glide.keysHeld = {GLFW_KEY_W};
+        (void)page.Update(glide);
+    };
+    editorScenes.push_back(flyNavigationPreview);
+
     for (const EditorSceneSpec& scene : editorScenes) {
         const Theme theme = MakeTheme(scene.dark);
         if (!RenderEditorScene(renderer, editorFonts, editorPage, theme, scene,
@@ -4572,6 +4614,322 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       std::fabs(unboundWs.SceneViewPitch(unboundViewPanel) - unboundPitch) <
                           0.0001f,
                   "an unbound scene editor keeps the placeholder instead of the 3D viewport");
+        }
+
+        {
+            // ---------------------------------------------------------------
+            // Blender-style fly navigation (Shift+`): pointer look, WASD/QE
+            // travel along the facing direction, speed modifiers, confirm and
+            // cancel. It only moves the observation camera.
+            // ---------------------------------------------------------------
+            ShortcutManager flyDefaults;
+            KeyBinding parsedFly;
+            check(flyDefaults.Display(ShortcutAction::SceneFlyNavigation) == "Shift+`" &&
+                      ShortcutActionCategory(ShortcutAction::SceneFlyNavigation) ==
+                          ShortcutCategory::Scene &&
+                      std::string(ShortcutActionLabel(ShortcutAction::SceneFlyNavigation)) ==
+                          "飞行导航" &&
+                      ParseKeyBinding("Shift+`", parsedFly) &&
+                      parsedFly.key == GLFW_KEY_GRAVE_ACCENT && parsedFly.shift &&
+                      !parsedFly.ctrl && !parsedFly.alt,
+                  "fly navigation defaults to Shift+` and is a customizable scene shortcut");
+
+            EditorWorkspace flyWs(fonts, sceneProject);
+            flyWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            flyWs.SetTheme(MakeTheme(true));
+            const int flyPanel = flyWs.OpenSceneEditor(sceneProject / L"level.iscene");
+            UiInput flyIdle;
+            flyIdle.time = 60.0;
+            flyIdle.mouseX = 640.0f;
+            flyIdle.mouseY = 400.0f;
+            (void)flyWs.Update(flyIdle);
+            const int flyHistoryBefore = flyWs.SceneHistoryIndex(flyPanel);
+            auto flyNear = [](float a, float b, float epsilon = 0.001f) {
+                return std::fabs(a - b) < epsilon;
+            };
+            auto flyNearVec = [&](const Vec3& a, const Vec3& b, float epsilon = 0.001f) {
+                return flyNear(a.x, b.x, epsilon) && flyNear(a.y, b.y, epsilon) &&
+                       flyNear(a.z, b.z, epsilon);
+            };
+            auto flyForwardFrom = [](float yaw, float pitch) {
+                const float cp = std::cos(pitch);
+                return Vec3{-cp * std::sin(yaw), cp * std::cos(yaw), -std::sin(pitch)};
+            };
+            auto flyRightFrom = [](float yaw) {
+                return Vec3{std::cos(yaw), std::sin(yaw), 0.0f};
+            };
+            auto flyScaled = [](const Vec3& v, float scale) {
+                return Vec3{v.x * scale, v.y * scale, v.z * scale};
+            };
+            auto flyAdded = [](const Vec3& a, const Vec3& b) {
+                return Vec3{a.x + b.x, a.y + b.y, a.z + b.z};
+            };
+            auto flySubtracted = [](const Vec3& a, const Vec3& b) {
+                return Vec3{a.x - b.x, a.y - b.y, a.z - b.z};
+            };
+
+            UiInput flyStart = flyIdle;
+            flyStart.time = 60.1;
+            flyStart.shift = true;
+            flyStart.keys = {GLFW_KEY_GRAVE_ACCENT};
+            flyStart.keysHeld = {GLFW_KEY_LEFT_SHIFT, GLFW_KEY_GRAVE_ACCENT};
+            (void)flyWs.Update(flyStart);
+            const bool flyStarted =
+                flyWs.SceneFlyActive() && flyWs.SceneFlyActiveForPanel(flyPanel) &&
+                !flyWs.SceneFlyActiveForPanel(flyPanel + 999) &&
+                flyWs.ActivePanelId() == flyPanel && flyNear(flyWs.SceneFlySpeed(), 4.0f);
+            check(flyStarted, "Shift+` over the 3D view starts fly navigation at the default speed");
+
+            const float flyYaw0 = flyWs.SceneViewYaw(flyPanel);
+            const float flyPitch0 = flyWs.SceneViewPitch(flyPanel);
+            const float flyDistance0 = flyWs.SceneViewDistance(flyPanel);
+            const Vec3 flyTarget0 = flyWs.SceneViewTarget(flyPanel);
+
+            UiInput flyLook = flyIdle;
+            flyLook.time = 60.2;
+            flyLook.pointerDeltaX = 100.0f;
+            flyLook.pointerDeltaY = 40.0f;
+            (void)flyWs.Update(flyLook);
+            const float flyYaw1 = flyWs.SceneViewYaw(flyPanel);
+            const float flyPitch1 = flyWs.SceneViewPitch(flyPanel);
+            check(flyNear(flyYaw1, flyYaw0 - 0.25f) && flyNear(flyPitch1, flyPitch0 + 0.10f) &&
+                      flyNear(flyWs.SceneViewDistance(flyPanel), flyDistance0) &&
+                      flyNearVec(flyWs.SceneViewTarget(flyPanel), flyTarget0) &&
+                      flyWs.SceneFlyActive(),
+                  "fly navigation mouse look turns right for rightward motion, looks down for downward motion and leaves the eye position unchanged");
+
+            const Vec3 flyForward = flyForwardFrom(flyYaw1, flyPitch1);
+            const Vec3 flyRight = flyRightFrom(flyYaw1);
+            const Vec3 flyUp{0.0f, 0.0f, 1.0f};
+            double flyTime = 60.2;
+            struct FlyDirectionCase {
+                int key;
+                Vec3 direction;
+            };
+            const FlyDirectionCase flyCases[] = {
+                {GLFW_KEY_W, flyForward},   {GLFW_KEY_S, flyScaled(flyForward, -1.0f)},
+                {GLFW_KEY_D, flyRight},     {GLFW_KEY_A, flyScaled(flyRight, -1.0f)},
+                {GLFW_KEY_E, flyUp},        {GLFW_KEY_Q, flyScaled(flyUp, -1.0f)},
+            };
+            bool flyAxesOk = true;
+            for (const FlyDirectionCase& testCase : flyCases) {
+                const Vec3 before = flyWs.SceneViewTarget(flyPanel);
+                UiInput flyStep = flyIdle;
+                flyTime += 0.1;
+                flyStep.time = flyTime;
+                flyStep.keysHeld = {testCase.key};
+                (void)flyWs.Update(flyStep);
+                const Vec3 moved = flySubtracted(flyWs.SceneViewTarget(flyPanel), before);
+                flyAxesOk = flyAxesOk &&
+                            flyNearVec(moved, flyScaled(testCase.direction, 4.0f * 0.1f), 0.0005f);
+            }
+            check(flyAxesOk && flyNear(flyWs.SceneViewYaw(flyPanel), flyYaw1) &&
+                      flyNear(flyWs.SceneViewPitch(flyPanel), flyPitch1) &&
+                      flyNear(flyWs.SceneViewDistance(flyPanel), flyDistance0),
+                  "W/S move along the faced direction, A/D strafe left/right and E/Q rise/descend without changing yaw, pitch or orbit distance");
+
+            {
+                const Vec3 before = flyWs.SceneViewTarget(flyPanel);
+                UiInput flyDiagonal = flyIdle;
+                flyTime += 0.1;
+                flyDiagonal.time = flyTime;
+                flyDiagonal.keysHeld = {GLFW_KEY_W, GLFW_KEY_D};
+                (void)flyWs.Update(flyDiagonal);
+                const Vec3 moved = flySubtracted(flyWs.SceneViewTarget(flyPanel), before);
+                const float invSqrt2 = 0.70710678f;
+                const Vec3 expected =
+                    flyScaled(flyAdded(flyForward, flyRight), invSqrt2 * 4.0f * 0.1f);
+                check(flyNearVec(moved, expected, 0.0005f),
+                      "diagonal fly movement is normalized so it is not faster than a single axis");
+            }
+            {
+                const Vec3 before = flyWs.SceneViewTarget(flyPanel);
+                UiInput flyBoost = flyIdle;
+                flyTime += 0.1;
+                flyBoost.time = flyTime;
+                flyBoost.shift = true;
+                flyBoost.keysHeld = {GLFW_KEY_LEFT_SHIFT, GLFW_KEY_W};
+                (void)flyWs.Update(flyBoost);
+                const Vec3 moved = flySubtracted(flyWs.SceneViewTarget(flyPanel), before);
+                check(flyNearVec(moved, flyScaled(flyForward, 4.0f * 4.0f * 0.1f), 0.0005f),
+                      "holding Shift boosts fly speed");
+                const Vec3 beforeSlow = flyWs.SceneViewTarget(flyPanel);
+                UiInput flySlow = flyIdle;
+                flyTime += 0.1;
+                flySlow.time = flyTime;
+                flySlow.ctrl = true;
+                flySlow.keysHeld = {GLFW_KEY_LEFT_CONTROL, GLFW_KEY_W};
+                (void)flyWs.Update(flySlow);
+                const Vec3 slowMoved = flySubtracted(flyWs.SceneViewTarget(flyPanel), beforeSlow);
+                check(flyNearVec(slowMoved, flyScaled(flyForward, 4.0f * 0.2f * 0.1f), 0.0005f),
+                      "holding Ctrl slows fly navigation down");
+            }
+            {
+                const Vec3 beforeWheel = flyWs.SceneViewTarget(flyPanel);
+                UiInput flyWheel = flyIdle;
+                flyTime += 0.1;
+                flyWheel.time = flyTime;
+                flyWheel.scrollY = 1.0f;
+                (void)flyWs.Update(flyWheel);
+                const float spedUp = flyWs.SceneFlySpeed();
+                const bool wheelOnlyChangedSpeed =
+                    flyNear(spedUp, 4.8f) && flyNearVec(flyWs.SceneViewTarget(flyPanel), beforeWheel) &&
+                    flyNear(flyWs.SceneViewDistance(flyPanel), flyDistance0);
+                UiInput flySpeedyMove = flyIdle;
+                flyTime += 0.1;
+                flySpeedyMove.time = flyTime;
+                flySpeedyMove.keysHeld = {GLFW_KEY_W};
+                (void)flyWs.Update(flySpeedyMove);
+                const Vec3 moved = flySubtracted(flyWs.SceneViewTarget(flyPanel), beforeWheel);
+                check(wheelOnlyChangedSpeed &&
+                          flyNearVec(moved, flyScaled(flyForward, spedUp * 0.1f), 0.0005f),
+                      "the wheel adjusts fly speed instead of zooming, and the new speed drives movement");
+            }
+            check(!flyWs.SceneDirty(flyPanel) &&
+                      flyWs.SceneHistoryIndex(flyPanel) == flyHistoryBefore,
+                  "fly navigation only moves the observation camera and never dirties or edits the scene");
+
+            UiInput flyCancel = flyIdle;
+            flyTime += 0.1;
+            flyCancel.time = flyTime;
+            flyCancel.mousePressedRight = true;
+            (void)flyWs.Update(flyCancel);
+            check(!flyWs.SceneFlyActive() && !flyWs.ActionMenuOpen() &&
+                      flyNear(flyWs.SceneViewYaw(flyPanel), flyYaw0) &&
+                      flyNear(flyWs.SceneViewPitch(flyPanel), flyPitch0) &&
+                      flyNear(flyWs.SceneViewDistance(flyPanel), flyDistance0) &&
+                      flyNearVec(flyWs.SceneViewTarget(flyPanel), flyTarget0) &&
+                      flyNear(flyWs.SceneFlySpeed(), 4.0f),
+                  "right click cancels fly navigation, restores the original view and does not open the context menu");
+            UiInput flyIgnored = flyIdle;
+            flyTime += 0.1;
+            flyIgnored.time = flyTime;
+            flyIgnored.pointerDeltaX = 150.0f;
+            flyIgnored.keysHeld = {GLFW_KEY_W};
+            (void)flyWs.Update(flyIgnored);
+            check(flyNear(flyWs.SceneViewYaw(flyPanel), flyYaw0) &&
+                      flyNearVec(flyWs.SceneViewTarget(flyPanel), flyTarget0),
+                  "after fly navigation ends, pointer deltas and old movement keys no longer steer the camera");
+
+            // Re-enter, fly with the keyboard, then confirm with the left mouse
+            // button: the new view stays and the click is not a viewport pick.
+            UiInput flyAgain = flyIdle;
+            flyTime += 0.1;
+            flyAgain.time = flyTime;
+            flyAgain.shift = true;
+            flyAgain.keys = {GLFW_KEY_GRAVE_ACCENT};
+            flyAgain.keysHeld = {GLFW_KEY_LEFT_SHIFT, GLFW_KEY_GRAVE_ACCENT};
+            (void)flyWs.Update(flyAgain);
+            const bool flyAgainActive = flyWs.SceneFlyActive();
+            const float flyNewYaw = flyWs.SceneViewYaw(flyPanel);
+            const float flyNewPitch = flyWs.SceneViewPitch(flyPanel);
+            const Vec3 flyNewForward = flyForwardFrom(flyNewYaw, flyNewPitch);
+            UiInput flyTravel = flyIdle;
+            flyTime += 0.1;
+            flyTravel.time = flyTime;
+            flyTravel.keysHeld = {GLFW_KEY_W};
+            (void)flyWs.Update(flyTravel);
+            const Vec3 flyTravelledTo = flyWs.SceneViewTarget(flyPanel);
+            const bool flyTravelOk =
+                flyNearVec(flySubtracted(flyTravelledTo, flyTarget0),
+                           flyScaled(flyNewForward, 4.0f * 0.1f), 0.0005f);
+            UiInput flyConfirm = flyIdle;
+            flyTime += 0.1;
+            flyConfirm.time = flyTime;
+            flyConfirm.mouseDown = true;
+            flyConfirm.mousePressed = true;
+            (void)flyWs.Update(flyConfirm);
+            check(flyAgainActive && flyTravelOk && !flyWs.SceneFlyActive() &&
+                      !flyWs.SceneMarqueeActive() && !flyWs.ActionMenuOpen() &&
+                      flyNearVec(flyWs.SceneViewTarget(flyPanel), flyTravelledTo) &&
+                      flyNear(flyWs.SceneViewYaw(flyPanel), flyNewYaw) &&
+                      flyNear(flyWs.SceneViewPitch(flyPanel), flyNewPitch),
+                  "left click confirms fly navigation, keeps the new view and does not start a viewport selection");
+
+            // Re-enter and cancel with Escape, then confirm by pressing the
+            // shortcut again after releasing it; auto-repeat must not exit.
+            UiInput flyThird = flyIdle;
+            flyTime += 0.1;
+            flyThird.time = flyTime;
+            flyThird.shift = true;
+            flyThird.keys = {GLFW_KEY_GRAVE_ACCENT};
+            flyThird.keysHeld = {GLFW_KEY_LEFT_SHIFT, GLFW_KEY_GRAVE_ACCENT};
+            (void)flyWs.Update(flyThird);
+            UiInput flyRepeat = flyThird;
+            flyTime += 0.1;
+            flyRepeat.time = flyTime;
+            (void)flyWs.Update(flyRepeat);
+            const bool flyStillActiveOnRepeat = flyWs.SceneFlyActive();
+            UiInput flyEscape = flyIdle;
+            flyTime += 0.1;
+            flyEscape.time = flyTime;
+            flyEscape.keys = {GLFW_KEY_ESCAPE};
+            (void)flyWs.Update(flyEscape);
+            check(flyStillActiveOnRepeat && !flyWs.SceneFlyActive() &&
+                      flyNearVec(flyWs.SceneViewTarget(flyPanel), flyTravelledTo) &&
+                      flyNear(flyWs.SceneViewYaw(flyPanel), flyNewYaw),
+                  "holding the fly shortcut down auto-repeats without exiting, and Escape cancels back to the confirmed view");
+
+            UiInput flyRelease = flyIdle;
+            flyTime += 0.1;
+            flyRelease.time = flyTime;
+            (void)flyWs.Update(flyRelease);
+            UiInput flyFourth = flyIdle;
+            flyTime += 0.1;
+            flyFourth.time = flyTime;
+            flyFourth.shift = true;
+            flyFourth.keys = {GLFW_KEY_GRAVE_ACCENT};
+            flyFourth.keysHeld = {GLFW_KEY_LEFT_SHIFT, GLFW_KEY_GRAVE_ACCENT};
+            (void)flyWs.Update(flyFourth);
+            const bool flyFourthActive = flyWs.SceneFlyActive();
+            UiInput flyChordRepeat = flyFourth;
+            flyTime += 0.1;
+            flyChordRepeat.time = flyTime;
+            (void)flyWs.Update(flyChordRepeat);
+            const bool flyStillActiveOnChordRepeat = flyWs.SceneFlyActive();
+            UiInput flyChordRelease = flyIdle;
+            flyTime += 0.1;
+            flyChordRelease.time = flyTime;
+            (void)flyWs.Update(flyChordRelease);
+            UiInput flyToggle = flyIdle;
+            flyTime += 0.1;
+            flyToggle.time = flyTime;
+            flyToggle.shift = true;
+            flyToggle.keys = {GLFW_KEY_GRAVE_ACCENT};
+            flyToggle.keysHeld = {GLFW_KEY_LEFT_SHIFT, GLFW_KEY_GRAVE_ACCENT};
+            (void)flyWs.Update(flyToggle);
+            check(flyFourthActive && flyStillActiveOnChordRepeat && !flyWs.SceneFlyActive() &&
+                      flyNearVec(flyWs.SceneViewTarget(flyPanel), flyTravelledTo),
+                  "pressing Shift+` again after releasing it confirms fly navigation and keeps the new view");
+
+            // The shortcut is scoped to the 3D view body, not the properties
+            // column beside it or an unbound placeholder.
+            const Rect flyPanelRect = flyWs.PanelRect(flyPanel);
+            UiInput flyOverProperties = flyIdle;
+            flyTime += 0.1;
+            flyOverProperties.time = flyTime;
+            flyOverProperties.mouseX = flyPanelRect.right() - 20.0f;
+            flyOverProperties.mouseY = flyPanelRect.y + flyPanelRect.h * 0.6f;
+            flyOverProperties.shift = true;
+            flyOverProperties.keys = {GLFW_KEY_GRAVE_ACCENT};
+            flyOverProperties.keysHeld = {GLFW_KEY_LEFT_SHIFT, GLFW_KEY_GRAVE_ACCENT};
+            (void)flyWs.Update(flyOverProperties);
+            const bool flyIgnoredOutside = !flyWs.SceneFlyActive();
+            EditorWorkspace flyUnboundWs(fonts, sceneProject);
+            flyUnboundWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            flyUnboundWs.SetTheme(MakeTheme(true));
+            const int flyPlaceholderPanel = flyUnboundWs.OpenPanel(PanelType::SceneEditor);
+            UiInput flyPlaceholder = flyIdle;
+            flyPlaceholder.time = 70.1;
+            flyPlaceholder.mouseX = 640.0f;
+            flyPlaceholder.mouseY = 400.0f;
+            flyPlaceholder.shift = true;
+            flyPlaceholder.keys = {GLFW_KEY_GRAVE_ACCENT};
+            flyPlaceholder.keysHeld = {GLFW_KEY_LEFT_SHIFT, GLFW_KEY_GRAVE_ACCENT};
+            (void)flyUnboundWs.Update(flyPlaceholder);
+            check(flyIgnoredOutside && !flyUnboundWs.SceneFlyActive() &&
+                      flyUnboundWs.SceneViewTarget(flyPlaceholderPanel).y == 0.0f,
+                  "fly navigation only starts over a bound scene's 3D view, not over the properties column or an unbound placeholder");
         }
 
         {
