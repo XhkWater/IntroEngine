@@ -45,11 +45,12 @@ const Color kMaterialAccent{0x4D, 0x9F, 0xFF, 255};
 const Color kMaterialAccentBright{0x8C, 0xC4, 0xFF, 255};
 const Color kMaterialWire{0xE6, 0xEB, 0xF3, 86};
 
-// Persistent workers for the pixel-parallel shadow pass. Reusing the threads
-// avoids paying OS thread-creation cost on every viewport frame.
-class ShadowWorkerPool {
+// Persistent workers for pixel-parallel software rendering (solid rasterising,
+// shadow rays and surface emission). Reusing the threads avoids paying OS
+// thread-creation cost on every viewport frame.
+class SceneWorkerPool {
 public:
-    ShadowWorkerPool() {
+    SceneWorkerPool() {
         const unsigned hardware = std::thread::hardware_concurrency();
         const int totalThreads =
             hardware > 1u ? std::min(18, static_cast<int>(hardware)) : 1;
@@ -58,7 +59,7 @@ public:
         }
     }
 
-    ~ShadowWorkerPool() {
+    ~SceneWorkerPool() {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             stopping_ = true;
@@ -70,8 +71,8 @@ public:
         }
     }
 
-    ShadowWorkerPool(const ShadowWorkerPool&) = delete;
-    ShadowWorkerPool& operator=(const ShadowWorkerPool&) = delete;
+    SceneWorkerPool(const SceneWorkerPool&) = delete;
+    SceneWorkerPool& operator=(const SceneWorkerPool&) = delete;
 
     void Run(const std::function<void()>& task) {
         if (workers_.empty()) {
@@ -129,8 +130,8 @@ private:
     bool stopping_ = false;
 };
 
-ShadowWorkerPool& GlobalShadowWorkerPool() {
-    static ShadowWorkerPool pool;
+SceneWorkerPool& GlobalSceneWorkerPool() {
+    static SceneWorkerPool pool;
     return pool;
 }
 
@@ -1252,15 +1253,43 @@ void MeshEditRasterizeDepth(MeshEditDepthMap& map, const Vec2& a, const Vec2& b,
 // Painter's sorting of whole triangles cannot resolve faces whose depth ranges
 // interleave (for example the inside walls and bottom of an open mesh seen
 // through a removed face), so occlusion is decided per pixel here instead.
-void MeshEditRasterizeSolid(std::vector<float>& depths, std::vector<Color>& colors,
-                            std::vector<uint32_t>& surfaceIds, std::vector<uint8_t>& frontFaces,
-                            std::vector<Vec3>& worldPositions, int width, int height, float cell,
-                            const Rect& body, const Vec2& a, const Vec2& b, const Vec2& c,
-                            float za, float zb, float zc, bool perspective, Color color,
-                            const Vec3& wa, const Vec3& wb, const Vec3& wc, uint32_t surfaceId,
-                            bool frontFacing) {
+struct MeshEditSolidTriangle {
+    Vec2 la{};
+    Vec2 lb{};
+    Vec2 lc{};
+    Vec3 wa{};
+    Vec3 wb{};
+    Vec3 wc{};
+    float inverseArea = 0.0f;
+    float stepX0 = 0.0f;
+    float stepX1 = 0.0f;
+    float stepX2 = 0.0f;
+    float za = 0.0f;
+    float zb = 0.0f;
+    float zc = 0.0f;
+    float inverseZa = 0.0f;
+    float inverseZb = 0.0f;
+    float inverseZc = 0.0f;
+    int minX = 0;
+    int maxX = -1;
+    int minY = 0;
+    int maxY = -1;
+    uint32_t surfaceId = 0;
+    Color color{};
+    bool perspective = false;
+    bool frontFacing = false;
+};
+
+// Projects one clipped triangle into the solid renderer's logical grid and
+// precomputes the row-invariant terms. Returns false for degenerate triangles
+// or triangles completely outside the viewport.
+bool MeshEditPrepareSolidTriangle(MeshEditSolidTriangle& out, int width, int height, float cell,
+                                  const Rect& body, const Vec2& a, const Vec2& b, const Vec2& c,
+                                  float za, float zb, float zc, bool perspective, Color color,
+                                  const Vec3& wa, const Vec3& wb, const Vec3& wc,
+                                  uint32_t surfaceId, bool frontFacing) {
     if (width <= 0 || height <= 0) {
-        return;
+        return false;
     }
     const auto local = [&](const Vec2& p) {
         return Vec2{(p.x - body.x) / cell, (p.y - body.y) / cell};
@@ -1270,7 +1299,7 @@ void MeshEditRasterizeSolid(std::vector<float>& depths, std::vector<Color>& colo
     const Vec2 lc = local(c);
     const float area = MeshEditScreenEdge(la, lb, lc);
     if (std::fabs(area) < 1.0e-6f) {
-        return;
+        return false;
     }
     const int minX = std::max(
         0, static_cast<int>(std::floor(std::min({la.x, lb.x, lc.x}) - 0.5f)));
@@ -1281,83 +1310,189 @@ void MeshEditRasterizeSolid(std::vector<float>& depths, std::vector<Color>& colo
     const int maxY = std::min(
         height - 1, static_cast<int>(std::ceil(std::max({la.y, lb.y, lc.y}) - 0.5f)));
     if (minX > maxX || minY > maxY) {
-        return;
+        return false;
     }
-    const float inverseArea = 1.0f / area;
-    // Barycentric weights are linear along a scanline, so step them instead
-    // of evaluating three edge functions at every pixel.
-    const float stepX0 = -(lc.y - lb.y) * inverseArea;
-    const float stepX1 = -(la.y - lc.y) * inverseArea;
-    const float stepX2 = -(lb.y - la.y) * inverseArea;
-    const float inverseZa = 1.0f / za;
-    const float inverseZb = 1.0f / zb;
-    const float inverseZc = 1.0f / zc;
-    const float firstPx = static_cast<float>(minX) + 0.5f;
-    for (int iy = minY; iy <= maxY; ++iy) {
-        const float py = static_cast<float>(iy) + 0.5f;
-        const Vec2 rowStart{firstPx, py};
-        float w0 = MeshEditScreenEdge(lb, lc, rowStart) * inverseArea;
-        float w1 = MeshEditScreenEdge(lc, la, rowStart) * inverseArea;
-        float w2 = MeshEditScreenEdge(la, lb, rowStart) * inverseArea;
-        size_t index = static_cast<size_t>(iy) * static_cast<size_t>(width) +
-                       static_cast<size_t>(minX);
-        for (int ix = minX; ix <= maxX; ++ix, ++index, w0 += stepX0, w1 += stepX1,
-                 w2 += stepX2) {
-            // Shared edges belong to both triangles; the depth test resolves
-            // the overlap so neighbouring faces never leave a background seam.
-            if (w0 < -1.0e-4f || w1 < -1.0e-4f || w2 < -1.0e-4f) {
+    out.la = la;
+    out.lb = lb;
+    out.lc = lc;
+    out.wa = wa;
+    out.wb = wb;
+    out.wc = wc;
+    out.inverseArea = 1.0f / area;
+    out.stepX0 = -(lc.y - lb.y) * out.inverseArea;
+    out.stepX1 = -(la.y - lc.y) * out.inverseArea;
+    out.stepX2 = -(lb.y - la.y) * out.inverseArea;
+    out.za = za;
+    out.zb = zb;
+    out.zc = zc;
+    out.inverseZa = 1.0f / za;
+    out.inverseZb = 1.0f / zb;
+    out.inverseZc = 1.0f / zc;
+    out.minX = minX;
+    out.maxX = maxX;
+    out.minY = minY;
+    out.maxY = maxY;
+    out.surfaceId = surfaceId;
+    out.color = color;
+    out.perspective = perspective;
+    out.frontFacing = frontFacing;
+    return true;
+}
+
+// Rasterises one prepared triangle into a single scanline. Rows never share
+// pixels, so different rows (and chunks of rows) can run concurrently and
+// still produce exactly the same buffer as the original top-to-bottom,
+// triangle-ordered loop: every pixel sees the same triangles in the same order
+// with the same incremental barycentric arithmetic.
+template <bool TrackShadows>
+void MeshEditRasterizeSolidRow(const MeshEditSolidTriangle& tri, int iy, int width,
+                               float* depths, Color* colors, uint32_t* surfaceIds,
+                               uint8_t* frontFaces, Vec3* worldPositions) {
+    const float py = static_cast<float>(iy) + 0.5f;
+    const Vec2 rowStart{static_cast<float>(tri.minX) + 0.5f, py};
+    float w0 = MeshEditScreenEdge(tri.lb, tri.lc, rowStart) * tri.inverseArea;
+    float w1 = MeshEditScreenEdge(tri.lc, tri.la, rowStart) * tri.inverseArea;
+    float w2 = MeshEditScreenEdge(tri.la, tri.lb, rowStart) * tri.inverseArea;
+    size_t index = static_cast<size_t>(iy) * static_cast<size_t>(width) +
+                   static_cast<size_t>(tri.minX);
+    for (int ix = tri.minX; ix <= tri.maxX;
+         ++ix, ++index, w0 += tri.stepX0, w1 += tri.stepX1, w2 += tri.stepX2) {
+        // Shared edges belong to both triangles; the depth test resolves
+        // the overlap so neighbouring faces never leave a background seam.
+        if (w0 < -1.0e-4f || w1 < -1.0e-4f || w2 < -1.0e-4f) {
+            continue;
+        }
+        const float c0 = std::max(w0, 0.0f);
+        const float c1 = std::max(w1, 0.0f);
+        const float c2 = std::max(w2, 0.0f);
+        float z = 0.0f;
+        float a0 = 0.0f;
+        float a1 = 0.0f;
+        float a2 = 0.0f;
+        if (tri.perspective) {
+            a0 = c0 * tri.inverseZa;
+            a1 = c1 * tri.inverseZb;
+            a2 = c2 * tri.inverseZc;
+            const float inverseZ = a0 + a1 + a2;
+            if (inverseZ <= 0.0f) {
                 continue;
             }
-            const float c0 = std::max(w0, 0.0f);
-            const float c1 = std::max(w1, 0.0f);
-            const float c2 = std::max(w2, 0.0f);
-            float z = 0.0f;
-            float a0 = 0.0f;
-            float a1 = 0.0f;
-            float a2 = 0.0f;
-            if (perspective) {
-                a0 = c0 * inverseZa;
-                a1 = c1 * inverseZb;
-                a2 = c2 * inverseZc;
-                const float inverseZ = a0 + a1 + a2;
-                if (inverseZ <= 0.0f) {
-                    continue;
-                }
-                z = 1.0f / inverseZ;
-            } else {
-                z = c0 * za + c1 * zb + c2 * zc;
-            }
-            const float current = depths[index];
-            bool replace = !std::isfinite(current);
-            if (!replace) {
-                // Resolve touching surfaces like a depth buffer with a small
-                // slope-independent guard band: a camera-facing exterior face
-                // wins an equal-depth tie, otherwise the first face stays.
-                // Without this, a hidden inner wall that crosses an outer
-                // face at a shallow angle wins stray pixels through float
-                // round-off and shows up as dark dots along the intersection.
-                const float tie = MeshEditDepthTieTolerance(current);
-                replace = z < current - tie ||
-                          (frontFacing && frontFaces[index] == 0 && z <= current + tie);
-            }
-            if (replace) {
-                depths[index] = z;
-                colors[index] = color;
-                surfaceIds[index] = surfaceId;
-                frontFaces[index] = frontFacing ? 1u : 0u;
-                if (perspective) {
+            z = 1.0f / inverseZ;
+        } else {
+            z = c0 * tri.za + c1 * tri.zb + c2 * tri.zc;
+        }
+        const float current = depths[index];
+        bool replace = !std::isfinite(current);
+        if (!replace) {
+            // Resolve touching surfaces like a depth buffer with a small
+            // slope-independent guard band: a camera-facing exterior face
+            // wins an equal-depth tie, otherwise the first face stays.
+            // Without this, a hidden inner wall that crosses an outer
+            // face at a shallow angle wins stray pixels through float
+            // round-off and shows up as dark dots along the intersection.
+            const float tie = MeshEditDepthTieTolerance(current);
+            replace = z < current - tie ||
+                      (tri.frontFacing && frontFaces[index] == 0 && z <= current + tie);
+        }
+        if (replace) {
+            depths[index] = z;
+            colors[index] = tri.color;
+            frontFaces[index] = tri.frontFacing ? 1u : 0u;
+            if constexpr (TrackShadows) {
+                surfaceIds[index] = tri.surfaceId;
+                if (tri.perspective) {
                     // Perspective-correct world position for shadow rays.
                     worldPositions[index] = {
-                        (wa.x * a0 + wb.x * a1 + wc.x * a2) * z,
-                        (wa.y * a0 + wb.y * a1 + wc.y * a2) * z,
-                        (wa.z * a0 + wb.z * a1 + wc.z * a2) * z};
+                        (tri.wa.x * a0 + tri.wb.x * a1 + tri.wc.x * a2) * z,
+                        (tri.wa.y * a0 + tri.wb.y * a1 + tri.wc.y * a2) * z,
+                        (tri.wa.z * a0 + tri.wb.z * a1 + tri.wc.z * a2) * z};
                 } else {
                     worldPositions[index] =
-                        MeshAdd(MeshAdd(MeshScale(wa, c0), MeshScale(wb, c1)), MeshScale(wc, c2));
+                        MeshAdd(MeshAdd(MeshScale(tri.wa, c0), MeshScale(tri.wb, c1)),
+                                MeshScale(tri.wc, c2));
                 }
             }
         }
     }
+}
+
+void MeshEditClearSolidRows(std::vector<float>& depths, std::vector<Color>& colors,
+                            std::vector<uint32_t>& surfaceIds, std::vector<uint8_t>& frontFaces,
+                            int width, int yBegin, int yEnd, bool trackShadows) {
+    const size_t rowBegin = static_cast<size_t>(yBegin) * static_cast<size_t>(width);
+    const size_t rowEnd = static_cast<size_t>(yEnd) * static_cast<size_t>(width);
+    std::fill(depths.begin() + static_cast<std::ptrdiff_t>(rowBegin),
+              depths.begin() + static_cast<std::ptrdiff_t>(rowEnd),
+              std::numeric_limits<float>::infinity());
+    std::fill(colors.begin() + static_cast<std::ptrdiff_t>(rowBegin),
+              colors.begin() + static_cast<std::ptrdiff_t>(rowEnd), Color{0, 0, 0, 0});
+    std::fill(frontFaces.begin() + static_cast<std::ptrdiff_t>(rowBegin),
+              frontFaces.begin() + static_cast<std::ptrdiff_t>(rowEnd),
+              static_cast<uint8_t>(0));
+    if (trackShadows) {
+        std::fill(surfaceIds.begin() + static_cast<std::ptrdiff_t>(rowBegin),
+                  surfaceIds.begin() + static_cast<std::ptrdiff_t>(rowEnd), 0xFFFFFFFFu);
+    }
+}
+
+void MeshEditRasterizeSolidTriangles(std::vector<float>& depths, std::vector<Color>& colors,
+                                     std::vector<uint32_t>& surfaceIds,
+                                     std::vector<uint8_t>& frontFaces,
+                                     std::vector<Vec3>& worldPositions, int width, int height,
+                                     const std::vector<MeshEditSolidTriangle>& triangles,
+                                     bool trackShadows, bool parallel) {
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+    const size_t cells = static_cast<size_t>(width) * static_cast<size_t>(height);
+    depths.resize(cells);
+    colors.resize(cells);
+    frontFaces.resize(cells);
+    if (trackShadows) {
+        surfaceIds.resize(cells);
+        worldPositions.resize(cells);
+    }
+    const auto rasterRows = [&](int yBegin, int yEnd) {
+        for (int iy = yBegin; iy < yEnd; ++iy) {
+            for (const MeshEditSolidTriangle& tri : triangles) {
+                if (iy < tri.minY || iy > tri.maxY) {
+                    continue;
+                }
+                if (trackShadows) {
+                    MeshEditRasterizeSolidRow<true>(
+                        tri, iy, width, depths.data(), colors.data(), surfaceIds.data(),
+                        frontFaces.data(), worldPositions.data());
+                } else {
+                    MeshEditRasterizeSolidRow<false>(
+                        tri, iy, width, depths.data(), colors.data(), nullptr,
+                        frontFaces.data(), nullptr);
+                }
+            }
+        }
+    };
+    if (!parallel) {
+        MeshEditClearSolidRows(depths, colors, surfaceIds, frontFaces, width, 0, height,
+                               trackShadows);
+        rasterRows(0, height);
+        return;
+    }
+    // Dynamic row chunks keep every worker busy even when one part of the
+    // viewport is covered by far more overlapping faces than another.
+    constexpr int kRowsPerChunk = 8;
+    std::atomic<int> nextRow{0};
+    const auto worker = [&]() {
+        for (;;) {
+            const int yBegin = nextRow.fetch_add(kRowsPerChunk, std::memory_order_relaxed);
+            if (yBegin >= height) {
+                return;
+            }
+            const int yEnd = std::min(height, yBegin + kRowsPerChunk);
+            MeshEditClearSolidRows(depths, colors, surfaceIds, frontFaces, width, yBegin, yEnd,
+                                   trackShadows);
+            rasterRows(yBegin, yEnd);
+        }
+    };
+    GlobalSceneWorkerPool().Run(worker);
 }
 
 // Which polygons touch each edge / vertex of the edited mesh. The depth map
@@ -4034,6 +4169,8 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         std::vector<float> shadowVisibility;
         std::vector<float> shadowFiltered;
         std::vector<SolidRect> solidRects;
+        std::vector<std::vector<SolidRect>> solidRectChunks;
+        std::vector<MeshEditSolidTriangle> solidTriangles;
     };
     static thread_local MeshDrawScratch scratch;
     std::vector<float>& solidDepth = scratch.solidDepth;
@@ -4041,14 +4178,16 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     std::vector<uint32_t>& solidSurfaces = scratch.solidSurfaces;
     std::vector<uint8_t>& solidFrontFaces = scratch.solidFrontFaces;
     std::vector<Vec3>& solidWorldPositions = scratch.solidWorldPositions;
-    solidDepth.assign(solidCells, std::numeric_limits<float>::infinity());
-    solidColors.assign(solidCells, Color{0, 0, 0, 0});
-    solidSurfaces.assign(solidCells, kNoShadedSurface);
-    solidFrontFaces.assign(solidCells, 0);
-    solidWorldPositions.resize(solidCells);
+    // The rasteriser fills (and clears) these buffers row by row so the clear
+    // pass runs on all workers and stays cache-warm for the triangles that
+    // follow. Only resize here; contents are produced inside the rasteriser.
+    solidDepth.resize(solidCells);
+    solidColors.resize(solidCells);
+    solidFrontFaces.resize(solidCells);
     std::vector<OutlineDraw>& outlines = scratch.outlines;
     outlines.clear();
     scratch.solidRects.clear();
+    scratch.solidTriangles.clear();
     const std::vector<MeshShadeLight> shadeLights = CollectMeshShadeLights(doc);
     std::vector<ShadedSurface>& shadedSurfaces = scratch.shadedSurfaces;
     shadedSurfaces.clear();
@@ -4345,11 +4484,13 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                     continue;
                 }
                 if (rasterValid) {
-                    MeshEditRasterizeSolid(solidDepth, solidColors, solidSurfaces,
-                                           solidFrontFaces, solidWorldPositions, solidWidth,
-                                           solidHeight, solidCell, body, pa, pb, pc, da, db, dc,
-                                           camera.perspective, faceColor, wa, wb, wc, surfaceIndex,
-                                           frontFacing);
+                    MeshEditSolidTriangle prepared;
+                    if (MeshEditPrepareSolidTriangle(
+                            prepared, solidWidth, solidHeight, solidCell, body, pa, pb, pc, da,
+                            db, dc, camera.perspective, faceColor, wa, wb, wc, surfaceIndex,
+                            frontFacing)) {
+                        scratch.solidTriangles.push_back(prepared);
+                    }
                 }
                 if (frontFacing) {
                     frontTriangles.push_back({ia, ib, ic});
@@ -4375,6 +4516,12 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 }
             }
         }
+    }
+    if (rasterValid) {
+        MeshEditRasterizeSolidTriangles(solidDepth, solidColors, solidSurfaces, solidFrontFaces,
+                                        solidWorldPositions, solidWidth, solidHeight,
+                                        scratch.solidTriangles, anySurfaceNeedsShadows,
+                                        solidCells >= 180000u);
     }
     // Projected shadows: each visible pixel of a shadow-receiving face tests
     // visibility towards every contributing light. Only the direct light of a
@@ -4631,21 +4778,24 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             }
             shadowShadeWorker();
         } else {
-            GlobalShadowWorkerPool().Run(shadowRayWorker);
+            GlobalSceneWorkerPool().Run(shadowRayWorker);
             nextRow.store(0, std::memory_order_relaxed);
             if (anySoftShadowLight) {
-                GlobalShadowWorkerPool().Run(shadowCoarseWorker);
+                GlobalSceneWorkerPool().Run(shadowCoarseWorker);
                 nextRow.store(0, std::memory_order_relaxed);
             }
-            GlobalShadowWorkerPool().Run(shadowShadeWorker);
+            GlobalSceneWorkerPool().Run(shadowShadeWorker);
         }
     }
     // Emit the z-buffered surface as horizontal runs of identical colour.
-    for (int iy = 0; iy < solidHeight; ++iy) {
+    // Every scanline is independent; large viewports split the rows into
+    // chunks processed by the worker pool and concatenate the runs in row
+    // order, so the emitted geometry is identical to the serial pass.
+    const auto emitRow = [&](int iy, std::vector<SolidRect>& out) {
         const float y0 = body.y + static_cast<float>(iy) * solidCell;
         const float y1 = std::min(body.bottom(), y0 + solidCell);
         if (y1 <= y0) {
-            continue;
+            return;
         }
         int runStart = -1;
         Color runColor{};
@@ -4660,7 +4810,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             const float x1 =
                 std::min(body.right(), body.x + static_cast<float>(endX) * solidCell);
             if (x1 > x0) {
-                scratch.solidRects.push_back({{x0, y0, x1 - x0, y1 - y0}, runColor});
+                out.push_back({{x0, y0, x1 - x0, y1 - y0}, runColor});
             }
         };
         for (int ix = 0; ix <= solidWidth; ++ix) {
@@ -4682,6 +4832,43 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 runStart = color.a != 0 ? ix : -1;
                 runColor = color;
             }
+        }
+    };
+    if (solidCells >= 180000u && solidHeight >= 32) {
+        constexpr int kEmitRowsPerChunk = 16;
+        const int chunkCount = (solidHeight + kEmitRowsPerChunk - 1) / kEmitRowsPerChunk;
+        std::vector<std::vector<SolidRect>>& chunks = scratch.solidRectChunks;
+        chunks.resize(static_cast<size_t>(chunkCount));
+        for (std::vector<SolidRect>& chunk : chunks) {
+            chunk.clear();
+        }
+        std::atomic<int> nextChunk{0};
+        const auto emitWorker = [&]() {
+            for (;;) {
+                const int chunk = nextChunk.fetch_add(1, std::memory_order_relaxed);
+                if (chunk >= chunkCount) {
+                    return;
+                }
+                const int yBegin = chunk * kEmitRowsPerChunk;
+                const int yEnd = std::min(solidHeight, yBegin + kEmitRowsPerChunk);
+                std::vector<SolidRect>& out = chunks[static_cast<size_t>(chunk)];
+                for (int iy = yBegin; iy < yEnd; ++iy) {
+                    emitRow(iy, out);
+                }
+            }
+        };
+        GlobalSceneWorkerPool().Run(emitWorker);
+        size_t total = 0;
+        for (const std::vector<SolidRect>& chunk : chunks) {
+            total += chunk.size();
+        }
+        scratch.solidRects.reserve(total);
+        for (const std::vector<SolidRect>& chunk : chunks) {
+            scratch.solidRects.insert(scratch.solidRects.end(), chunk.begin(), chunk.end());
+        }
+    } else {
+        for (int iy = 0; iy < solidHeight; ++iy) {
+            emitRow(iy, scratch.solidRects);
         }
     }
     drawList.AddSolidRects(scratch.solidRects.data(), scratch.solidRects.size());
