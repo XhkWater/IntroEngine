@@ -11705,9 +11705,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         const Rect objectModeSegment =
             ws.SceneViewportModeRect(panel, SceneViewportMode::Object);
         check(extrudeButton.w > 1.0f && extrudeButton.h > 1.0f &&
+                  extrudeButton.w <= 56.5f && extrudeButton.h <= 50.5f &&
+                  extrudeButton.w >= 48.0f && extrudeButton.h >= 42.0f &&
                   extrudeButton.x <= objectModeSegment.x + 1.0f &&
                   extrudeButton.y >= objectModeSegment.bottom() + 5.0f,
-              "编辑模式 shows the 挤出 tool in a column on the left edge below the mode capsule");
+              "编辑模式 shows a compact 挤出 tool (56x50 logical pixels instead of the oversized 72x64 button) in a column on the left edge below the mode capsule");
         sendKeys({GLFW_KEY_3});
         Vec2 topFace{};
         check(ws.SceneMeshElementScreenPosition(panel, SceneMeshSelectMode::Face, 1, topFace),
@@ -11749,6 +11751,75 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         }
         check(numericOk,
               "typing 0.75 extrudes the new top face 0.75 units along its +Z normal while the original ring stays put");
+        {
+            // The orange extrusion guide must be an opaque foreground overlay:
+            // its triangles are emitted after the shaded surfaces, the
+            // selected face tint and the selected orange wire, with a dark
+            // casing underneath so it stays readable where it crosses a face.
+            DrawList extrudeDraw;
+            ws.Draw(extrudeDraw);
+            const uint32_t guideColor = PackColor(Color{0xFF, 0x8C, 0x26, 255});
+            const uint32_t casingColor = PackColor(Color{0x16, 0x12, 0x0E, 205});
+            const uint32_t selectedWireColor = PackColor(Color{0xFF, 0x99, 0x2E, 255});
+            const uint32_t selectedFillColor = PackColor(Color{0xFF, 0x99, 0x2E, 96});
+            const std::vector<UiVertex>& vertices = extrudeDraw.Vertices();
+            int guideTriangles = 0;
+            int casingTriangles = 0;
+            int selectedWireTriangles = 0;
+            int selectedFillTriangles = 0;
+            size_t firstGuideVertex = vertices.size();
+            size_t lastCasingVertex = 0;
+            size_t lastSelectedVertex = 0;
+            double fillArea = 0.0;
+            double fillCenterX = 0.0;
+            double fillCenterY = 0.0;
+            for (size_t i = 0; i + 2 < vertices.size(); i += 3) {
+                const UiVertex& a = vertices[i];
+                const UiVertex& b = vertices[i + 1];
+                const UiVertex& c = vertices[i + 2];
+                if (a.color == guideColor && b.color == guideColor &&
+                    c.color == guideColor) {
+                    ++guideTriangles;
+                    firstGuideVertex = std::min(firstGuideVertex, i);
+                } else if (a.color == casingColor && b.color == casingColor &&
+                           c.color == casingColor) {
+                    ++casingTriangles;
+                    lastCasingVertex = std::max(lastCasingVertex, i + 3);
+                } else if (a.color == selectedWireColor && b.color == selectedWireColor &&
+                           c.color == selectedWireColor) {
+                    ++selectedWireTriangles;
+                    lastSelectedVertex = std::max(lastSelectedVertex, i + 3);
+                } else if (a.color == selectedFillColor && b.color == selectedFillColor &&
+                           c.color == selectedFillColor) {
+                    ++selectedFillTriangles;
+                    lastSelectedVertex = std::max(lastSelectedVertex, i + 3);
+                    const double area = static_cast<double>(b.x - a.x) * (c.y - a.y) -
+                                        static_cast<double>(c.x - a.x) * (b.y - a.y);
+                    const double weight = std::fabs(area) * 0.5;
+                    fillArea += weight;
+                    fillCenterX += weight * static_cast<double>(a.x + b.x + c.x) / 3.0;
+                    fillCenterY += weight * static_cast<double>(a.y + b.y + c.y) / 3.0;
+                }
+            }
+            check(guideTriangles >= 4 && casingTriangles >= 4 &&
+                      selectedWireTriangles > 0 && selectedFillTriangles > 0 &&
+                      lastCasingVertex <= firstGuideVertex &&
+                      firstGuideVertex >= lastSelectedVertex,
+                  "the extrusion guide is an opaque orange overlay emitted after the selected face fill and wire (with its dark casing underneath), so it stays in front where it overlaps the cube faces");
+            Vec2 movedTop{};
+            const bool movedProjected =
+                ws.SceneMeshElementScreenPosition(panel, SceneMeshSelectMode::Face, 1, movedTop);
+            const double fillCentroidX = fillArea > 0.0 ? fillCenterX / fillArea : 0.0;
+            const double fillCentroidY = fillArea > 0.0 ? fillCenterY / fillArea : 0.0;
+            const double fillOffset =
+                std::hypot(fillCentroidX - static_cast<double>(movedTop.x),
+                           fillCentroidY - static_cast<double>(movedTop.y));
+            const double movedDistance =
+                std::hypot(static_cast<double>(movedTop.x - topFace.x),
+                           static_cast<double>(movedTop.y - topFace.y));
+            check(movedProjected && fillArea > 1.0 && movedDistance > 3.0 && fillOffset < 3.0,
+                  "the cached depth-tested face fill follows the extruded top face to its new position instead of reusing stale geometry");
+        }
         sendKeys({GLFW_KEY_ENTER});
         const SceneMeshRenderer rendererAfterExtrude =
             ws.SceneObjectMeshRendererAt(panel, cubeId, 0);

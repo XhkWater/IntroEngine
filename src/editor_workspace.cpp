@@ -2915,7 +2915,23 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
         Vec2 b;
         if (ProjectSceneSegment(camera, transformModal_.pivot - axisVector * extent,
                                 transformModal_.pivot + axisVector * extent, a, b)) {
-            drawList.AddLine(a, b, std::max(1.5f, S(1.8f)), WithAlpha(axisColor, 230));
+            if (extrude) {
+                // The extrusion guide is an editor overlay, not scene geometry:
+                // it is emitted after every shaded mesh surface (including the
+                // faces it crosses or lies on), with an opaque orange core over
+                // a dark casing so a selected face can never hide or wash it out.
+                Color core = axisColor;
+                core.a = 255;
+                if (guideAxis == SceneTransformAxis::None) {
+                    core = Color{0xFF, 0x8C, 0x26, 255};
+                }
+                const float coreThickness = std::max(2.2f, S(2.4f));
+                const float casingThickness = coreThickness + std::max(2.0f, S(2.2f));
+                drawList.AddLine(a, b, casingThickness, Color{0x16, 0x12, 0x0E, 205});
+                drawList.AddLine(a, b, coreThickness, core);
+            } else {
+                drawList.AddLine(a, b, std::max(1.5f, S(1.8f)), WithAlpha(axisColor, 230));
+            }
         }
     }
     // Pivot marker.

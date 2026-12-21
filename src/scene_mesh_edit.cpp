@@ -1045,8 +1045,13 @@ struct MeshEditDepthMap {
     float cell = 1.0f;
     int width = 0;
     int height = 0;
-    // Camera-space distance of the nearest rendered surface per sample, or
-    // +infinity where nothing has been drawn.
+    // Every cell written during the current frame carries stamp == epoch.
+    // Cells from older epochs are untouched and read as empty. This keeps
+    // Reset() O(1) instead of clearing the whole viewport bitmap each time an
+    // edit-mode overlay or a hover pick rebuilds the map.
+    uint32_t epoch = 0;
+    // Camera-space distance of the nearest rendered surface per sample.
+    // Meaningful only for cells whose stamp matches the current epoch.
     std::vector<float> depth;
     // Which polygon produced that nearest surface: object id in the high 32
     // bits, polygon index in the low 32 bits. A vertex or edge ignores the
@@ -1054,6 +1059,39 @@ struct MeshEditDepthMap {
     // a real occluder, which keeps silhouettes crisp without letting hidden
     // geometry show through.
     std::vector<uint64_t> owner;
+    std::vector<uint32_t> stamp;
+
+    void Reset(const Rect& newBody, float newCell) {
+        body = newBody;
+        cell = std::max(0.5f, newCell);
+        const int newWidth = std::max(0, static_cast<int>(std::ceil(body.w / cell)));
+        const int newHeight = std::max(0, static_cast<int>(std::ceil(body.h / cell)));
+        if (body.w <= 0.0f || body.h <= 0.0f || newWidth <= 0 || newHeight <= 0 ||
+            newWidth > 8192 || newHeight > 8192) {
+            width = 0;
+            height = 0;
+            return;
+        }
+        width = newWidth;
+        height = newHeight;
+        const size_t cells = static_cast<size_t>(width) * static_cast<size_t>(height);
+        if (depth.size() < cells) {
+            depth.resize(cells);
+        }
+        if (owner.size() < cells) {
+            owner.resize(cells);
+        }
+        if (stamp.size() < cells) {
+            stamp.resize(cells, 0);
+        }
+        ++epoch;
+        if (epoch == 0) {
+            std::fill(stamp.begin(), stamp.end(), 0);
+            epoch = 1;
+        }
+    }
+
+    bool HasCell(size_t index) const { return stamp[index] == epoch; }
 
     bool Occluded(float x, float y, float elementDepth, float radius,
                   uint64_t ignoredObjectKey = 0,
@@ -1077,7 +1115,7 @@ struct MeshEditDepthMap {
                 }
                 const size_t index = static_cast<size_t>(iy) * static_cast<size_t>(width) +
                                      static_cast<size_t>(ix);
-                if (depth[index] >= limit) {
+                if (!HasCell(index) || depth[index] >= limit) {
                     continue;
                 }
                 if (ignoredPolygons != nullptr && !ignoredPolygons->empty() &&
@@ -1149,13 +1187,18 @@ void MeshEditRasterizeDepth(MeshEditDepthMap& map, const Vec2& a, const Vec2& b,
             } else {
                 z = w0 * za + w1 * zb + w2 * zc;
             }
-            float& target =
-                map.depth[static_cast<size_t>(iy) * static_cast<size_t>(map.width) +
-                          static_cast<size_t>(ix)];
-            if (z < target) {
-                target = z;
-                map.owner[static_cast<size_t>(iy) * static_cast<size_t>(map.width) +
-                          static_cast<size_t>(ix)] = ownerKey;
+            const size_t index =
+                static_cast<size_t>(iy) * static_cast<size_t>(map.width) +
+                static_cast<size_t>(ix);
+            if (map.stamp[index] != map.epoch) {
+                map.stamp[index] = map.epoch;
+                map.depth[index] = z;
+                map.owner[index] = ownerKey;
+                continue;
+            }
+            if (z < map.depth[index]) {
+                map.depth[index] = z;
+                map.owner[index] = ownerKey;
             }
         }
     }
@@ -1334,22 +1377,13 @@ std::vector<int> BuildFaceRendererOwners(const SceneObject& object) {
     return owners;
 }
 
-MeshEditDepthMap BuildMeshEditDepthMap(const SceneDocument& doc, int editObjectId,
-                                       const SceneViewState& view, const Rect& body, float cell) {
-    MeshEditDepthMap map;
-    map.body = body;
-    map.cell = std::max(0.5f, cell);
-    map.width = std::max(0, static_cast<int>(std::ceil(body.w / map.cell)));
-    map.height = std::max(0, static_cast<int>(std::ceil(body.h / map.cell)));
-    if (map.width <= 0 || map.height <= 0 || map.width > 8192 || map.height > 8192) {
-        map.width = 0;
-        map.height = 0;
-        return map;
+void BuildMeshEditDepthMapInto(MeshEditDepthMap& map, const SceneDocument& doc,
+                               int editObjectId, const SceneViewState& view, const Rect& body,
+                               float cell) {
+    map.Reset(body, cell);
+    if (map.width <= 0 || map.height <= 0) {
+        return;
     }
-    map.depth.assign(static_cast<size_t>(map.width) * static_cast<size_t>(map.height),
-                     std::numeric_limits<float>::infinity());
-    map.owner.assign(static_cast<size_t>(map.width) * static_cast<size_t>(map.height),
-                     std::numeric_limits<uint64_t>::max());
     const MeshEditCamera camera = BuildMeshEditCamera(view, body);
     for (const SceneObject& object : doc.Objects()) {
         if (!object.mesh.has_value()) {
@@ -1413,7 +1447,6 @@ MeshEditDepthMap BuildMeshEditDepthMap(const SceneDocument& doc, int editObjectI
             }
         }
     }
-    return map;
 }
 
 bool MeshEditProjectSegment(const MeshEditCamera& camera, const Vec3& a, const Vec3& b,
@@ -2040,7 +2073,9 @@ Rect ComputeEditExtrudeButton(const Rect& body, float scale) {
     const auto scaled = [scale](float value) { return std::round(value * scale); };
     const float x = body.x + scaled(10.0f);
     const float y = body.y + scaled(36.0f) + scaled(30.0f) + scaled(10.0f);
-    return {x, y, scaled(72.0f), scaled(64.0f)};
+    // Compact tool button: the mode capsule already carries the primary
+    // actions, so the extrude shortcut stays a small secondary tool.
+    return {x, y, scaled(56.0f), scaled(50.0f)};
 }
 
 // Compact floating capsule at the top-left of the 3D view. It always lists the
@@ -2094,6 +2129,188 @@ ModeCapsuleGeometry ComputeModeCapsule(const FontAtlas& fonts, float scale, cons
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// Per-panel Edit Mode overlay cache
+//
+// Hover picking and the overlay used to rasterise the same depth map and
+// re-project every wire strand twice per frame, even while nothing changed.
+// The cache keeps the depth-tested geometry of the edited object and rebuilds
+// it only when the camera, the viewport or the rendered geometry changes.
+// Colours, hover highlights, selection fills and shortcuts stay immediate
+// per-frame data and are never baked into the cache.
+// ---------------------------------------------------------------------------
+
+struct MeshEditCachedEdge {
+    Vec2 a{};
+    Vec2 b{};
+    float depthA = 0.0f;
+    float depthB = 0.0f;
+    bool projected = false;
+    std::vector<std::pair<float, float>> spans;
+};
+
+struct EditorWorkspace::SceneMeshEditOverlayCache {
+    bool valid = false;
+    int editObjectId = -1;
+    Rect body{};
+    float cell = 0.0f;
+    float markerScale = 0.0f;
+    float yaw = 0.0f;
+    float pitch = 0.0f;
+    float distance = 0.0f;
+    Vec3 target{};
+    bool perspective = true;
+    uint64_t geometryFingerprint = 0;
+    MeshEditCamera camera{};
+    Mat4 world{};
+    uint64_t objectKey = 0;
+    MeshEditDepthMap depthMap;
+    MeshEditIncidence incidence;
+    MeshEditVertexView vertexView;
+    std::vector<SceneMeshEdge> edges;
+    std::vector<MeshEditCachedEdge> edgeViews;
+};
+
+namespace {
+
+void MeshEditFingerprintBytes(uint64_t& hash, const void* data, size_t size) {
+    const auto* bytes = static_cast<const unsigned char*>(data);
+    for (size_t i = 0; i < size; ++i) {
+        hash ^= static_cast<uint64_t>(bytes[i]);
+        hash *= 1099511628211ull;
+    }
+}
+
+template <typename T>
+void MeshEditFingerprintValue(uint64_t& hash, const T& value) {
+    MeshEditFingerprintBytes(hash, &value, sizeof(T));
+}
+
+// Content fingerprint of everything the depth map and wire overlay read from
+// the document: world matrices, vertices, polygon loops and wire edges. Any
+// edit, undo / redo, transform drag or material-mode geometry change alters
+// it, so the cache never serves stale pixels after a mutation.
+uint64_t MeshEditGeometryFingerprint(const SceneDocument& doc, int editObjectId) {
+    uint64_t hash = 1469598103934665603ull;
+    const std::vector<SceneObject>& objects = doc.Objects();
+    const size_t objectCount = objects.size();
+    MeshEditFingerprintValue(hash, objectCount);
+    for (const SceneObject& object : objects) {
+        const bool hasMesh = object.mesh.has_value();
+        const bool editing = hasMesh && editObjectId >= 0 && object.id == editObjectId;
+        const bool rendered = hasMesh && SceneObjectHasEnabledMeshRenderer(object);
+        MeshEditFingerprintValue(hash, object.id);
+        const unsigned flags = (hasMesh ? 1u : 0u) | (editing ? 2u : 0u) |
+                               (rendered ? 4u : 0u);
+        MeshEditFingerprintValue(hash, flags);
+        if (!hasMesh) {
+            continue;
+        }
+        const Mat4 world = doc.WorldMatrix(object.id);
+        MeshEditFingerprintValue(hash, world);
+        const SceneMesh& mesh = *object.mesh;
+        const size_t vertexCount = mesh.vertices.size();
+        MeshEditFingerprintValue(hash, vertexCount);
+        for (const Vec3& vertex : mesh.vertices) {
+            MeshEditFingerprintValue(hash, vertex.x);
+            MeshEditFingerprintValue(hash, vertex.y);
+            MeshEditFingerprintValue(hash, vertex.z);
+        }
+        const size_t polygonCount = mesh.polygons.size();
+        MeshEditFingerprintValue(hash, polygonCount);
+        for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+            const size_t cornerCount = polygon.size();
+            MeshEditFingerprintValue(hash, cornerCount);
+            for (uint32_t corner : polygon) {
+                MeshEditFingerprintValue(hash, corner);
+            }
+        }
+        const size_t wireCount = mesh.wireEdges.size();
+        MeshEditFingerprintValue(hash, wireCount);
+        for (const SceneMeshEdge& wire : mesh.wireEdges) {
+            MeshEditFingerprintValue(hash, wire.a);
+            MeshEditFingerprintValue(hash, wire.b);
+        }
+    }
+    return hash;
+}
+
+bool SameRectExact(const Rect& a, const Rect& b) {
+    return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+}
+
+} // namespace
+
+const EditorWorkspace::SceneMeshEditOverlayCache&
+EditorWorkspace::EnsureSceneMeshEditOverlayCache(const Panel& panel) const {
+    if (!meshEditCache_) {
+        meshEditCache_ = std::make_shared<SceneMeshEditOverlayCache>();
+    }
+    SceneMeshEditOverlayCache& cache = *meshEditCache_;
+    const SceneUiState& state = panel.scene;
+    const SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!object || !object->mesh.has_value()) {
+        cache.valid = false;
+        return cache;
+    }
+    const Rect body = SceneBodyRect(panel);
+    const float cell = std::max(1.0f, scale_);
+    const uint64_t fingerprint = MeshEditGeometryFingerprint(state.doc, state.editObjectId);
+    if (cache.valid && cache.editObjectId == state.editObjectId &&
+        cache.cell == cell && cache.markerScale == scale_ &&
+        SameRectExact(cache.body, body) && cache.yaw == panel.view.yaw &&
+        cache.pitch == panel.view.pitch && cache.distance == panel.view.distance &&
+        cache.target.x == panel.view.target.x && cache.target.y == panel.view.target.y &&
+        cache.target.z == panel.view.target.z &&
+        cache.perspective == panel.view.perspective &&
+        cache.geometryFingerprint == fingerprint) {
+        return cache;
+    }
+    cache.valid = false;
+    cache.editObjectId = state.editObjectId;
+    cache.body = body;
+    cache.cell = cell;
+    cache.markerScale = scale_;
+    cache.yaw = panel.view.yaw;
+    cache.pitch = panel.view.pitch;
+    cache.distance = panel.view.distance;
+    cache.target = panel.view.target;
+    cache.perspective = panel.view.perspective;
+    cache.geometryFingerprint = fingerprint;
+    const SceneMesh& mesh = *object->mesh;
+    cache.camera = BuildMeshEditCamera(panel.view, body);
+    cache.world = state.doc.WorldMatrix(object->id);
+    cache.objectKey = MeshEditObjectKey(object->id);
+    BuildMeshEditDepthMapInto(cache.depthMap, state.doc, state.editObjectId, panel.view, body,
+                              cell);
+    cache.incidence = BuildMeshEditIncidence(mesh);
+    cache.vertexView =
+        BuildMeshEditVertexView(mesh, cache.world, cache.camera, cache.depthMap, S(6.0f),
+                                cache.incidence, cache.objectKey);
+    cache.edges = SceneMeshEdges(mesh);
+    cache.edgeViews.resize(cache.edges.size());
+    for (size_t i = 0; i < cache.edges.size(); ++i) {
+        MeshEditCachedEdge& view = cache.edgeViews[i];
+        view.projected = false;
+        view.spans.clear();
+        const SceneMeshEdge& edge = cache.edges[i];
+        if (edge.a >= mesh.vertices.size() || edge.b >= mesh.vertices.size()) {
+            continue;
+        }
+        const Vec3 worldA = MeshTransformPoint(cache.world, mesh.vertices[edge.a]);
+        const Vec3 worldB = MeshTransformPoint(cache.world, mesh.vertices[edge.b]);
+        view.projected = MeshEditProjectSegment(cache.camera, worldA, worldB, view.a, view.b,
+                                               view.depthA, view.depthB);
+        if (view.projected) {
+            view.spans = MeshEditVisibleSpans(cache.depthMap, cache.camera, view.a, view.b,
+                                              view.depthA, view.depthB, cache.objectKey,
+                                              cache.incidence.polygonsByEdge[i]);
+        }
+    }
+    cache.valid = true;
+    return cache;
+}
 
 // ---------------------------------------------------------------------------
 // Edit Mode lifecycle and selection conversion
@@ -2554,15 +2771,9 @@ bool EditorWorkspace::SceneMeshEditVertexVisible(int panelId, int vertexIndex) c
     if (body.w <= 0.0f || body.h <= 0.0f) {
         return false;
     }
-    const MeshEditCamera camera = BuildMeshEditCamera(panel->view, body);
-    const MeshEditDepthMap depthMap =
-        BuildMeshEditDepthMap(state.doc, state.editObjectId, panel->view, body,
-                              std::max(1.0f, scale_));
-    const MeshEditIncidence incidence = BuildMeshEditIncidence(*object->mesh);
-    const MeshEditVertexView view =
-        BuildMeshEditVertexView(*object->mesh, state.doc.WorldMatrix(object->id), camera,
-                                depthMap, S(6.0f), incidence, MeshEditObjectKey(object->id));
-    return view.visible[static_cast<size_t>(vertexIndex)];
+    const SceneMeshEditOverlayCache& cache = EnsureSceneMeshEditOverlayCache(*panel);
+    const size_t index = static_cast<size_t>(vertexIndex);
+    return index < cache.vertexView.visible.size() && cache.vertexView.visible[index];
 }
 
 Rect EditorWorkspace::SceneModeButtonRect(int panelId) const {
@@ -2855,16 +3066,15 @@ int EditorWorkspace::PickSceneMeshEditElement(const Panel& panel, float x, float
         return -1;
     }
     const SceneMesh& mesh = *object->mesh;
-    const Mat4 world = state.doc.WorldMatrix(object->id);
-    const Rect body = SceneBodyRect(panel);
-    const MeshEditCamera camera = BuildMeshEditCamera(panel.view, body);
-    const float cell = std::max(1.0f, scale_);
-    const MeshEditDepthMap depthMap =
-        BuildMeshEditDepthMap(state.doc, state.editObjectId, panel.view, body, cell);
-    const MeshEditIncidence incidence = BuildMeshEditIncidence(mesh);
-    const uint64_t objectKey = MeshEditObjectKey(object->id);
-    const MeshEditVertexView vertexView =
-        BuildMeshEditVertexView(mesh, world, camera, depthMap, S(6.0f), incidence, objectKey);
+    // Hover picking shares the overlay's cached depth map, visibility and
+    // depth-clipped wire spans instead of rebuilding them on every mouse move.
+    const SceneMeshEditOverlayCache& cache = EnsureSceneMeshEditOverlayCache(panel);
+    const Mat4& world = cache.world;
+    const MeshEditCamera& camera = cache.camera;
+    const MeshEditDepthMap& depthMap = cache.depthMap;
+    const MeshEditIncidence& incidence = cache.incidence;
+    const uint64_t objectKey = cache.objectKey;
+    const MeshEditVertexView& vertexView = cache.vertexView;
     const Vec2 mouse{x, y};
 
     if (mode == SceneMeshSelectMode::Vertex) {
@@ -2892,29 +3102,9 @@ int EditorWorkspace::PickSceneMeshEditElement(const Panel& panel, float x, float
         return best;
     }
     if (mode == SceneMeshSelectMode::Edge) {
-        const std::vector<SceneMeshEdge> edges = SceneMeshEdges(mesh);
-        struct PickEdge {
-            Vec2 a{};
-            Vec2 b{};
-            float depthA = 0.0f;
-            float depthB = 0.0f;
-            bool projected = false;
-            std::vector<std::pair<float, float>> spans;
-        };
-        std::vector<PickEdge> projected(edges.size());
-        for (size_t i = 0; i < edges.size(); ++i) {
-            const Vec3 a = MeshTransformPoint(world, mesh.vertices[edges[i].a]);
-            const Vec3 b = MeshTransformPoint(world, mesh.vertices[edges[i].b]);
-            PickEdge& edge = projected[i];
-            edge.projected = MeshEditProjectSegment(camera, a, b, edge.a, edge.b, edge.depthA,
-                                                    edge.depthB);
-            if (edge.projected) {
-                edge.spans = MeshEditVisibleSpans(depthMap, camera, edge.a, edge.b, edge.depthA,
-                                                  edge.depthB, objectKey,
-                                                  incidence.polygonsByEdge[i]);
-            }
-        }
-        const auto pointAt = [](const PickEdge& edge, float t) {
+        const std::vector<SceneMeshEdge>& edges = cache.edges;
+        const std::vector<MeshEditCachedEdge>& projected = cache.edgeViews;
+        const auto pointAt = [](const MeshEditCachedEdge& edge, float t) {
             return Vec2{edge.a.x + (edge.b.x - edge.a.x) * t,
                         edge.a.y + (edge.b.y - edge.a.y) * t};
         };
@@ -2931,7 +3121,7 @@ int EditorWorkspace::PickSceneMeshEditElement(const Panel& panel, float x, float
         float bestDistance = S(7.5f);
         float bestDepth = std::numeric_limits<float>::max();
         for (size_t i = 0; i < edges.size(); ++i) {
-            const PickEdge& edge = projected[i];
+            const MeshEditCachedEdge& edge = projected[i];
             if (!edge.projected) {
                 continue;
             }
@@ -2967,7 +3157,7 @@ int EditorWorkspace::PickSceneMeshEditElement(const Panel& panel, float x, float
                         continue;
                     }
                     for (const auto& otherSpan : projected[k].spans) {
-                        const PickEdge& other = projected[k];
+                        const MeshEditCachedEdge& other = projected[k];
                         const Vec2 oa = pointAt(other, otherSpan.first);
                         const Vec2 ob = pointAt(other, otherSpan.second);
                         if (DistanceToSegment(hit, oa, ob) > S(1.1f)) {
@@ -4422,22 +4612,22 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
         return;
     }
     const SceneMesh& mesh = *object->mesh;
-    const Mat4 world = state.doc.WorldMatrix(object->id);
-    const MeshEditCamera camera = BuildMeshEditCamera(panel.view, body);
+    // Shared, camera- and geometry-keyed cache: the overlay and hover picking
+    // read the same depth-tested geometry instead of rebuilding it per frame.
+    const SceneMeshEditOverlayCache& cache = EnsureSceneMeshEditOverlayCache(panel);
+    const Mat4& world = cache.world;
+    const MeshEditCamera& camera = cache.camera;
     const size_t vertexCount = mesh.vertices.size();
-    const float cell = std::max(1.0f, scale_);
-    const MeshEditDepthMap depthMap =
-        BuildMeshEditDepthMap(state.doc, state.editObjectId, panel.view, body, cell);
-    const MeshEditIncidence incidence = BuildMeshEditIncidence(mesh);
-    const uint64_t objectKey = MeshEditObjectKey(object->id);
+    const MeshEditDepthMap& depthMap = cache.depthMap;
+    const MeshEditIncidence& incidence = cache.incidence;
+    const uint64_t objectKey = cache.objectKey;
     // Vertices and edges are depth-tested: hidden geometry is not drawn as an
     // X-ray ghost, and a nearer vertex marker hides farther ones.
-    const MeshEditVertexView vertexView =
-        BuildMeshEditVertexView(mesh, world, camera, depthMap, S(6.0f), incidence, objectKey);
+    const MeshEditVertexView& vertexView = cache.vertexView;
     const std::vector<Vec2>& screen = vertexView.screen;
     const std::vector<bool>& visible = vertexView.visible;
     std::vector<bool> selectedVertices(vertexCount, false);
-    const std::vector<SceneMeshEdge> edges = SceneMeshEdges(mesh);
+    const std::vector<SceneMeshEdge>& edges = cache.edges;
     std::vector<bool> selectedEdges(edges.size(), false);
     std::unordered_map<uint64_t, int> edgeLookup;
     edgeLookup.reserve(edges.size() * 2);
@@ -4523,14 +4713,46 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
         }
         if (anyFill) {
             const uint64_t objectBits = objectKey >> 32;
-            for (int iy = 0; iy < depthMap.height; ++iy) {
+            // Only selected / hovered faces can own tint pixels. Bound the
+            // scan by their projected boxes instead of walking the whole
+            // viewport depth map every frame (the common case is one face).
+            int minCellX = depthMap.width;
+            int maxCellX = -1;
+            int minCellY = depthMap.height;
+            int maxCellY = -1;
+            for (size_t p = 0; p < mesh.polygons.size(); ++p) {
+                if (polygonFills[p].a == 0) {
+                    continue;
+                }
+                for (uint32_t corner : mesh.polygons[p]) {
+                    if (corner >= mesh.vertices.size()) {
+                        continue;
+                    }
+                    Vec2 projected;
+                    if (!MeshProjectWorld(camera, MeshTransformPoint(world, mesh.vertices[corner]),
+                                          projected)) {
+                        continue;
+                    }
+                    const float gx = (projected.x - depthMap.body.x) / depthMap.cell;
+                    const float gy = (projected.y - depthMap.body.y) / depthMap.cell;
+                    minCellX = std::min(minCellX, static_cast<int>(std::floor(gx)) - 1);
+                    maxCellX = std::max(maxCellX, static_cast<int>(std::ceil(gx)) + 1);
+                    minCellY = std::min(minCellY, static_cast<int>(std::floor(gy)) - 1);
+                    maxCellY = std::max(maxCellY, static_cast<int>(std::ceil(gy)) + 1);
+                }
+            }
+            minCellX = std::max(0, minCellX);
+            minCellY = std::max(0, minCellY);
+            maxCellX = std::min(depthMap.width - 1, maxCellX);
+            maxCellY = std::min(depthMap.height - 1, maxCellY);
+            for (int iy = minCellY; iy <= maxCellY; ++iy) {
                 const float y0 = depthMap.body.y + static_cast<float>(iy) * depthMap.cell;
                 const float y1 = std::min(depthMap.body.bottom(), y0 + depthMap.cell);
                 if (y1 <= y0) {
                     continue;
                 }
                 int runPolygon = -1;
-                int runStart = 0;
+                int runStart = minCellX;
                 const auto flushRun = [&](int endX) {
                     if (runPolygon < 0 || endX <= runStart) {
                         return;
@@ -4544,17 +4766,21 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
                                          polygonFills[static_cast<size_t>(runPolygon)]);
                     }
                 };
-                for (int ix = 0; ix <= depthMap.width; ++ix) {
+                for (int ix = minCellX; ix <= maxCellX + 1; ++ix) {
                     int polygon = -1;
-                    if (ix < depthMap.width) {
-                        const uint64_t owner =
-                            depthMap.owner[static_cast<size_t>(iy) *
-                                               static_cast<size_t>(depthMap.width) +
-                                           static_cast<size_t>(ix)];
-                        if ((owner >> 32) == objectBits) {
-                            const size_t index = static_cast<size_t>(owner & 0xFFFFFFFFull);
-                            if (index < polygonFills.size() && polygonFills[index].a != 0) {
-                                polygon = static_cast<int>(index);
+                    if (ix <= maxCellX) {
+                        const size_t cellIndex =
+                            static_cast<size_t>(iy) * static_cast<size_t>(depthMap.width) +
+                            static_cast<size_t>(ix);
+                        if (depthMap.HasCell(cellIndex)) {
+                            const uint64_t owner = depthMap.owner[cellIndex];
+                            if ((owner >> 32) == objectBits) {
+                                const size_t index =
+                                    static_cast<size_t>(owner & 0xFFFFFFFFull);
+                                if (index < polygonFills.size() &&
+                                    polygonFills[index].a != 0) {
+                                    polygon = static_cast<int>(index);
+                                }
                             }
                         }
                     }
@@ -4594,21 +4820,14 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
         const bool selected = selectedEdges[i];
         const bool hovered = state.editSelectMode == SceneMeshSelectMode::Edge &&
                              state.editHover == static_cast<int>(i);
-        const Vec3 worldA = MeshTransformPoint(world, mesh.vertices[edges[i].a]);
-        const Vec3 worldB = MeshTransformPoint(world, mesh.vertices[edges[i].b]);
-        Vec2 pa;
-        Vec2 pb;
-        float depthA = 0.0f;
-        float depthB = 0.0f;
-        if (!MeshEditProjectSegment(camera, worldA, worldB, pa, pb, depthA, depthB)) {
+        const MeshEditCachedEdge& view = cache.edgeViews[i];
+        if (!view.projected || view.spans.empty()) {
             continue;
         }
-        const std::vector<std::pair<float, float>> spans =
-            MeshEditVisibleSpans(depthMap, camera, pa, pb, depthA, depthB, objectKey,
-                                 incidence.polygonsByEdge[i]);
-        if (spans.empty()) {
-            continue;
-        }
+        const Vec2& pa = view.a;
+        const Vec2& pb = view.b;
+        const float depthA = view.depthA;
+        const float depthB = view.depthB;
         OverlayLine style;
         style.thickness = selected ? selectedThickness : wireThickness;
         if (selected) {
@@ -4641,7 +4860,7 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
         const float dx = pb.x - pa.x;
         const float dy = pb.y - pa.y;
         const float length = std::sqrt(dx * dx + dy * dy);
-        for (const auto& span : spans) {
+        for (const auto& span : view.spans) {
             const bool pointSpan = span.second - span.first < 1.0e-6f;
             const float spanLength = length * (span.second - span.first);
             // Short chunks keep the painter's depth order accurate where two
@@ -4976,22 +5195,22 @@ void EditorWorkspace::DrawSceneEditToolbar(DrawList& drawList, const Panel& pane
     drawList.AddRoundedRect(button, radius, fill);
     drawList.AddRoundedRectOutline(button, radius, hairline, border);
 
-    const float iconSize = S(22.0f);
-    const Rect iconBox{button.center().x - iconSize * 0.5f, button.y + S(7.0f), iconSize,
+    const float iconSize = S(18.0f);
+    const Rect iconBox{button.center().x - iconSize * 0.5f, button.y + S(5.0f), iconSize,
                        iconSize};
     DrawExtrudeGlyph(drawList, iconBox, content);
 
-    const int labelPx = Px(12.0f);
+    const int labelPx = Px(11.0f);
     const std::string label = "挤出";
     const float labelWidth = fonts_.Measure(label, kMeshFaceBold, labelPx);
-    const Rect labelRect{button.x, button.y + S(31.0f), button.w, S(17.0f)};
+    const Rect labelRect{button.x, button.y + S(23.0f), button.w, S(15.0f)};
     drawList.AddText(fonts_, button.center().x - labelWidth * 0.5f,
                      BaselineInRect(labelRect, kMeshFaceBold, labelPx), label, kMeshFaceBold,
                      labelPx, content);
 
-    const int keyPx = Px(10.0f);
+    const int keyPx = Px(9.0f);
     const std::string keyText = Shortcuts().Display(ShortcutAction::MeshEditExtrude);
-    const Rect keyRect{button.x + S(4.0f), button.y + S(47.0f), button.w - S(8.0f), S(14.0f)};
+    const Rect keyRect{button.x + S(4.0f), button.y + S(37.0f), button.w - S(8.0f), S(11.0f)};
     const float keyWidth = std::min(fonts_.Measure(keyText, kMeshFaceRegular, keyPx), keyRect.w);
     if (keyWidth > 0.0f) {
         drawList.AddTextEllipsized(fonts_, keyRect.center().x - keyWidth * 0.5f,

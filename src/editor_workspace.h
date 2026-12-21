@@ -1071,6 +1071,12 @@ private:
     void DrawSceneMaterialPalette(DrawList& drawList, const Panel& panel);
     void DrawSceneMeshHud(DrawList& drawList, const Panel& panel);
     void DrawSceneMeshObjects(DrawList& drawList, const Panel& panel) const;
+    // Depth map, visibility and wire geometry of the edited mesh, shared by
+    // hover picking and the overlay draw. Rebuilt only when the camera, the
+    // viewport or the rendered geometry changes.
+    struct SceneMeshEditOverlayCache;
+    const SceneMeshEditOverlayCache& EnsureSceneMeshEditOverlayCache(
+        const Panel& panel) const;
 
     // Scene document / title / layout
     std::string ScenePanelTitle(const Panel& panel) const;
@@ -1264,6 +1270,7 @@ private:
     PropertyEditState propertyEdit_;
     PropertyPopupState propertyPopup_;
     SceneTransformModalState transformModal_;
+    mutable std::shared_ptr<SceneMeshEditOverlayCache> meshEditCache_;
     SceneMarqueeState sceneMarquee_;
     int hoverSceneObjectId_ = -1;
     int outlinerDragPanelId_ = -1;
