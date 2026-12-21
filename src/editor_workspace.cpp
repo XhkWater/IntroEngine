@@ -5,6 +5,7 @@
 #include "icons.h"
 #include "log.h"
 #include "platform.h"
+#include "scene_projection.h"
 
 #include <GLFW/glfw3.h>
 
@@ -1488,6 +1489,24 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y) const
         const bool positive = e0 > 1.0e-4f || e1 > 1.0e-4f || e2 > 1.0e-4f;
         return !(negative && positive);
     };
+    auto hitDepth = [](const Vec2& p, const Vec2& a, const Vec2& b, const Vec2& c, float za,
+                       float zb, float zc, bool perspective) {
+        const auto edge = [](const Vec2& u, const Vec2& v, const Vec2& q) {
+            return (v.x - u.x) * (q.y - u.y) - (v.y - u.y) * (q.x - u.x);
+        };
+        const float area = edge(a, b, c);
+        if (std::fabs(area) < 1.0e-8f) {
+            return std::numeric_limits<float>::max();
+        }
+        const float w0 = std::max(0.0f, edge(b, c, p) / area);
+        const float w1 = std::max(0.0f, edge(c, a, p) / area);
+        const float w2 = std::max(0.0f, edge(a, b, p) / area);
+        if (!perspective) {
+            return w0 * za + w1 * zb + w2 * zc;
+        }
+        const float inverse = w0 / za + w1 / zb + w2 / zc;
+        return inverse > 0.0f ? 1.0f / inverse : std::numeric_limits<float>::max();
+    };
     for (const SceneObject& object : doc.Objects()) {
         // Shaded meshes are picked against their actual projected triangles,
         // not just a marker at the pivot.
@@ -1536,18 +1555,23 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y) const
                 if (eyeLength < 1.0e-8f || Dot(normal, toEye) <= 0.0f) {
                     continue;
                 }
-                const Vec3 ca = ToCameraSpace(camera, wa);
-                const Vec3 cb = ToCameraSpace(camera, wb);
-                const Vec3 cc = ToCameraSpace(camera, wc);
-                if (camera.perspective &&
-                    (ca.z < 0.05f || cb.z < 0.05f || cc.z < 0.05f)) {
-                    continue;
-                }
-                const Vec2 pa = ProjectCameraPoint(camera, ca);
-                const Vec2 pb = ProjectCameraPoint(camera, cb);
-                const Vec2 pc = ProjectCameraPoint(camera, cc);
-                if (insideTriangle(x, y, pa, pb, pc)) {
-                    const float depth = (ca.z + cb.z + cc.z) / 3.0f;
+                // Clip against the near plane before hit-testing: the visible
+                // part of a wall that extends behind the camera is still part
+                // of the object under the pointer.
+                SceneClippedVertex clipped[4];
+                const int count = SceneClipTriangleNear(camera, wa, wb, wc, clipped);
+                for (int k = 1; k + 1 < count; ++k) {
+                    const SceneClippedVertex& ca = clipped[0];
+                    const SceneClippedVertex& cb = clipped[k];
+                    const SceneClippedVertex& cc = clipped[k + 1];
+                    const Vec2 pa = ProjectCameraPoint(camera, ca.camera);
+                    const Vec2 pb = ProjectCameraPoint(camera, cb.camera);
+                    const Vec2 pc = ProjectCameraPoint(camera, cc.camera);
+                    if (!insideTriangle(x, y, pa, pb, pc)) {
+                        continue;
+                    }
+                    const float depth = hitDepth({x, y}, pa, pb, pc, ca.camera.z, cb.camera.z,
+                                                 cc.camera.z, camera.perspective);
                     if (bestMeshId < 0 || depth < bestMeshDepth - 0.0001f) {
                         bestMeshDepth = depth;
                         bestMeshId = object.id;

@@ -11402,6 +11402,183 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
     }
 
     // -------------------------------------------------------------------
+    // Near-plane clipping. A wall that reaches behind the camera still has
+    // a visible region in front of the near plane. Dropping every triangle
+    // with a corner behind the camera made exactly that region vanish when
+    // flying close to or inside an edited mesh.
+    // -------------------------------------------------------------------
+    {
+        const std::filesystem::path nearClipScene = workRoot / L"near-plane-wall.iscene";
+        SceneDocument nearClipDoc;
+        const int wallId = nearClipDoc.AddCubeObject(nearClipDoc.RootCollection());
+        if (SceneObject* wall = nearClipDoc.FindObject(wallId)) {
+            // Default orbit camera of the 1280x800 workspace.
+            const float cp = std::cos(kPi / 6.0f);
+            const float sp = std::sin(kPi / 6.0f);
+            const float cy = std::cos(kPi / 4.0f);
+            const float sy = std::sin(kPi / 4.0f);
+            const float dirX = cp * sy;
+            const float dirY = -cp * cy;
+            const float dirZ = sp;
+            const float eyeX = dirX * 14.0f;
+            const float eyeY = dirY * 14.0f;
+            const float eyeZ = dirZ * 14.0f;
+            const float forwardX = -dirX;
+            const float forwardY = -dirY;
+            const float forwardZ = -dirZ;
+            const float rightX = cy;
+            const float rightY = sy;
+            const float upX = -sy * sp;
+            const float upY = cy * sp;
+            const float upZ = cp;
+            // Camera-space corners: one corner sits behind the near plane
+            // while the triangle still covers the centre of the viewport.
+            auto cameraPoint = [&](float cameraX, float cameraY, float cameraZ) {
+                return Vec3{eyeX + rightX * cameraX + upX * cameraY + forwardX * cameraZ,
+                            eyeY + rightY * cameraX + upY * cameraY + forwardY * cameraZ,
+                            eyeZ + upZ * cameraY + forwardZ * cameraZ};
+            };
+            // The camera basis is left-handed in world space, so this winding
+            // becomes a camera-facing world normal that object picking keeps.
+            wall->mesh->vertices = {cameraPoint(-6.0f, -4.0f, 10.0f),
+                                    cameraPoint(8.0f, -4.0f, -5.0f),
+                                    cameraPoint(0.0f, 6.0f, 10.0f)};
+            wall->mesh->polygons = {{0, 1, 2}};
+            wall->mesh->wireEdges.clear();
+            wall->meshRenderers.front().faces = {0};
+            wall->meshRenderers.front().materialColor = {1.0f, 0.0f, 1.0f};
+            wall->meshRenderers.front().metallic = 1.0f;
+            wall->meshRenderers.front().smoothness = 0.0f;
+            wall->meshRenderers.front().castShadows = false;
+            wall->meshRenderers.front().receiveShadows = false;
+        }
+        check(nearClipDoc.SaveToFile(nearClipScene),
+              "the near-plane test wall scene is written for rendering and picking tests");
+        EditorWorkspace w(fonts, workRoot);
+        w.SetViewport(1280.0f, 800.0f, 1.0f);
+        w.SetTheme(MakeTheme(true));
+        const int panel = w.OpenSceneEditor(nearClipScene);
+        double time = 20.0;
+        Vec2 lastMouse{};
+        auto movePointer = [&](float x, float y) {
+            lastMouse = {x, y};
+            UiInput in;
+            in.time = time;
+            time += 0.05;
+            in.mouseX = x;
+            in.mouseY = y;
+            (void)w.Update(in);
+        };
+        auto pressKeys = [&](std::vector<int> keys) {
+            UiInput in;
+            in.time = time;
+            time += 0.05;
+            in.mouseX = lastMouse.x;
+            in.mouseY = lastMouse.y;
+            in.keys = std::move(keys);
+            (void)w.Update(in);
+        };
+        auto clickPointer = [&](float x, float y) {
+            UiInput down;
+            down.time = time;
+            time += 0.05;
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)w.Update(down);
+            UiInput up = down;
+            up.time = time;
+            time += 0.05;
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)w.Update(up);
+        };
+        auto insideTriangle = [](const Vec2& p, const Vec2& a, const Vec2& b, const Vec2& c) {
+            const auto edge = [](const Vec2& u, const Vec2& v, const Vec2& q) {
+                return (q.x - u.x) * (v.y - u.y) - (q.y - u.y) * (v.x - u.x);
+            };
+            const float e0 = edge(a, b, p);
+            const float e1 = edge(b, c, p);
+            const float e2 = edge(c, a, p);
+            const bool negative = e0 < -0.001f || e1 < -0.001f || e2 < -0.001f;
+            const bool positive = e0 > 0.001f || e1 > 0.001f || e2 > 0.001f;
+            return !(negative && positive);
+        };
+        const Rect pivotRect = w.SceneObjectViewportRect(panel, wallId);
+        const Vec2 centre = pivotRect.center();
+        auto magentaCoverage = [&](const DrawList& list, float& area, bool& coversCentre) {
+            area = 0.0f;
+            coversCentre = false;
+            const std::vector<UiVertex>& vertices = list.Vertices();
+            for (size_t i = 0; i + 2 < vertices.size(); i += 3) {
+                const UiVertex& a = vertices[i];
+                const UiVertex& b = vertices[i + 1];
+                const UiVertex& c = vertices[i + 2];
+                const auto magenta = [](const UiVertex& v) {
+                    const uint32_t colour = v.color;
+                    const uint32_t r = colour & 0xFFu;
+                    const uint32_t g = (colour >> 8) & 0xFFu;
+                    const uint32_t bl = (colour >> 16) & 0xFFu;
+                    const uint32_t alpha = (colour >> 24) & 0xFFu;
+                    return alpha == 255u && g == 0u && r > 8u && bl > 8u;
+                };
+                if (!magenta(a) || !magenta(b) || !magenta(c)) {
+                    continue;
+                }
+                const Vec2 pa{a.x, a.y};
+                const Vec2 pb{b.x, b.y};
+                const Vec2 pc{c.x, c.y};
+                area += std::fabs((pb.x - pa.x) * (pc.y - pa.y) -
+                                  (pc.x - pa.x) * (pb.y - pa.y)) * 0.5f;
+                coversCentre = coversCentre || insideTriangle(centre, pa, pb, pc);
+            }
+        };
+        auto countFill = [](const DrawList& list, Color fill) {
+            const uint32_t packed = PackColor(fill);
+            int count = 0;
+            const std::vector<UiVertex>& vertices = list.Vertices();
+            for (size_t i = 0; i + 2 < vertices.size(); i += 3) {
+                if (vertices[i].color == packed && vertices[i + 1].color == packed &&
+                    vertices[i + 2].color == packed) {
+                    ++count;
+                }
+            }
+            return count;
+        };
+        movePointer(5.0f, 5.0f);
+        DrawList nearClipDraw;
+        w.Draw(nearClipDraw);
+        float visibleArea = 0.0f;
+        bool centreCovered = false;
+        magentaCoverage(nearClipDraw, visibleArea, centreCovered);
+        check(pivotRect.w > 1.0f && visibleArea > 10000.0f && centreCovered,
+              "a triangle with one corner behind the camera still draws its visible part in front of the near plane");
+        movePointer(centre.x, centre.y);
+        check(w.HoverSceneObjectId() == wallId,
+              "the visible part of the near-plane-crossing wall is hover-pickable in Object Mode");
+        clickPointer(centre.x, centre.y);
+        check(w.ActiveObjectId(panel) == wallId,
+              "clicking the near-plane-crossing wall selects its object");
+        pressKeys({GLFW_KEY_TAB});
+        pressKeys({GLFW_KEY_3});
+        movePointer(centre.x, centre.y);
+        check(w.SceneEditModeActive(panel) && w.SceneEditObjectId(panel) == wallId &&
+                  w.SceneEditHoveredElement(panel) == 0,
+              "Edit Mode clips the same wall into its depth map so the visible face can be hovered");
+        DrawList nearClipHoverDraw;
+        w.Draw(nearClipHoverDraw);
+        const int hoverFill = countFill(nearClipHoverDraw, Color{0xFF, 0xC4, 0x78, 58});
+        clickPointer(centre.x, centre.y);
+        DrawList nearClipSelectedDraw;
+        w.Draw(nearClipSelectedDraw);
+        const int selectedFill = countFill(nearClipSelectedDraw, Color{0xFF, 0x99, 0x2E, 96});
+        check(hoverFill > 0 && w.SceneMeshEditSelectedCount(panel) == 1 && selectedFill > 0,
+              "the clipped visible face keeps its Edit Mode hover tint and can be selected");
+    }
+
+    // -------------------------------------------------------------------
     // Scene lighting in the software mesh renderer. Every editable Light
     // component feeds the shaded faces instead of being ignored by a fixed
     // key light.

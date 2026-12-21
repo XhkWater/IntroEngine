@@ -3,6 +3,7 @@
 #include "draw.h"
 #include "font.h"
 #include "icons.h"
+#include "scene_projection.h"
 
 #include <GLFW/glfw3.h>
 
@@ -213,7 +214,7 @@ Vec2 MeshProjectCamera(const MeshEditCamera& camera, const Vec3& p) {
 bool MeshProjectWorld(const MeshEditCamera& camera, const Vec3& world, Vec2& out,
                       float* depth = nullptr) {
     const Vec3 cameraPoint = MeshToCamera(camera, world);
-    if (camera.perspective && cameraPoint.z < 0.05f) {
+    if (camera.perspective && cameraPoint.z < kSceneNearPlane) {
         return false;
     }
     out = MeshProjectCamera(camera, cameraPoint);
@@ -228,16 +229,15 @@ bool MeshProjectSegment(const MeshEditCamera& camera, const Vec3& a, const Vec3&
     Vec3 ca = MeshToCamera(camera, a);
     Vec3 cb = MeshToCamera(camera, b);
     if (camera.perspective) {
-        constexpr float kNear = 0.05f;
-        if (ca.z < kNear && cb.z < kNear) {
+        if (ca.z < kSceneNearPlane && cb.z < kSceneNearPlane) {
             return false;
         }
-        if (ca.z < kNear) {
-            const float t = (kNear - ca.z) / (cb.z - ca.z);
+        if (ca.z < kSceneNearPlane) {
+            const float t = (kSceneNearPlane - ca.z) / (cb.z - ca.z);
             ca = MeshAdd(ca, MeshScale(MeshSub(cb, ca), t));
         }
-        if (cb.z < kNear) {
-            const float t = (kNear - cb.z) / (ca.z - cb.z);
+        if (cb.z < kSceneNearPlane) {
+            const float t = (kSceneNearPlane - cb.z) / (ca.z - cb.z);
             cb = MeshAdd(cb, MeshScale(MeshSub(ca, cb), t));
         }
     }
@@ -1183,17 +1183,33 @@ void MeshEditRasterizeDepth(MeshEditDepthMap& map, const Vec2& a, const Vec2& b,
     const Vec2 lb = local(b);
     const Vec2 lc = local(c);
     const float area = MeshEditScreenEdge(la, lb, lc);
-    if (std::fabs(area) < 1.0e-6f) {
+    if (!std::isfinite(area) || std::fabs(area) < 1.0e-6f) {
         return;
     }
-    const int minX = std::max(
-        0, static_cast<int>(std::floor(std::min({la.x, lb.x, lc.x}) - 0.5f)));
-    const int maxX = std::min(
-        map.width - 1, static_cast<int>(std::ceil(std::max({la.x, lb.x, lc.x}) - 0.5f)));
-    const int minY = std::max(
-        0, static_cast<int>(std::floor(std::min({la.y, lb.y, lc.y}) - 0.5f)));
-    const int maxY = std::min(
-        map.height - 1, static_cast<int>(std::ceil(std::max({la.y, lb.y, lc.y}) - 0.5f)));
+    // Clipping against the near plane can leave a vertex far outside the
+    // viewport. Clamp in floating point before converting to int: converting
+    // an out-of-range float to int is undefined behaviour.
+    const float minLx = std::min({la.x, lb.x, lc.x});
+    const float maxLx = std::max({la.x, lb.x, lc.x});
+    const float minLy = std::min({la.y, lb.y, lc.y});
+    const float maxLy = std::max({la.y, lb.y, lc.y});
+    if (!std::isfinite(minLx) || !std::isfinite(maxLx) || !std::isfinite(minLy) ||
+        !std::isfinite(maxLy)) {
+        return;
+    }
+    const float firstX = std::max(0.0f, std::floor(minLx - 0.5f));
+    const float lastX =
+        std::min(static_cast<float>(map.width - 1), std::ceil(maxLx - 0.5f));
+    const float firstY = std::max(0.0f, std::floor(minLy - 0.5f));
+    const float lastY =
+        std::min(static_cast<float>(map.height - 1), std::ceil(maxLy - 0.5f));
+    if (!(firstX <= lastX) || !(firstY <= lastY)) {
+        return;
+    }
+    const int minX = static_cast<int>(firstX);
+    const int maxX = static_cast<int>(lastX);
+    const int minY = static_cast<int>(firstY);
+    const int maxY = static_cast<int>(lastY);
     if (minX > maxX || minY > maxY) {
         return;
     }
@@ -1298,20 +1314,31 @@ bool MeshEditPrepareSolidTriangle(MeshEditSolidTriangle& out, int width, int hei
     const Vec2 lb = local(b);
     const Vec2 lc = local(c);
     const float area = MeshEditScreenEdge(la, lb, lc);
-    if (std::fabs(area) < 1.0e-6f) {
+    if (!std::isfinite(area) || std::fabs(area) < 1.0e-6f) {
         return false;
     }
-    const int minX = std::max(
-        0, static_cast<int>(std::floor(std::min({la.x, lb.x, lc.x}) - 0.5f)));
-    const int maxX = std::min(
-        width - 1, static_cast<int>(std::ceil(std::max({la.x, lb.x, lc.x}) - 0.5f)));
-    const int minY = std::max(
-        0, static_cast<int>(std::floor(std::min({la.y, lb.y, lc.y}) - 0.5f)));
-    const int maxY = std::min(
-        height - 1, static_cast<int>(std::ceil(std::max({la.y, lb.y, lc.y}) - 0.5f)));
-    if (minX > maxX || minY > maxY) {
+    // A clipped triangle may project far past the viewport. Clamp its
+    // bounding box in floating point so the int conversions below stay
+    // defined even for vertices almost on the near plane.
+    const float minLx = std::min({la.x, lb.x, lc.x});
+    const float maxLx = std::max({la.x, lb.x, lc.x});
+    const float minLy = std::min({la.y, lb.y, lc.y});
+    const float maxLy = std::max({la.y, lb.y, lc.y});
+    if (!std::isfinite(minLx) || !std::isfinite(maxLx) || !std::isfinite(minLy) ||
+        !std::isfinite(maxLy)) {
         return false;
     }
+    const float firstX = std::max(0.0f, std::floor(minLx - 0.5f));
+    const float lastX = std::min(static_cast<float>(width - 1), std::ceil(maxLx - 0.5f));
+    const float firstY = std::max(0.0f, std::floor(minLy - 0.5f));
+    const float lastY = std::min(static_cast<float>(height - 1), std::ceil(maxLy - 0.5f));
+    if (!(firstX <= lastX) || !(firstY <= lastY)) {
+        return false;
+    }
+    const int minX = static_cast<int>(firstX);
+    const int maxX = static_cast<int>(lastX);
+    const int minY = static_cast<int>(firstY);
+    const int maxY = static_cast<int>(lastY);
     out.la = la;
     out.lb = lb;
     out.lc = lc;
@@ -1660,22 +1687,18 @@ void BuildMeshEditDepthMapInto(MeshEditDepthMap& map, const SceneDocument& doc,
                 const Vec3 wa = MeshTransformPoint(world, mesh.vertices[triangles[t]]);
                 const Vec3 wb = MeshTransformPoint(world, mesh.vertices[triangles[t + 1]]);
                 const Vec3 wc = MeshTransformPoint(world, mesh.vertices[triangles[t + 2]]);
-                Vec2 pa;
-                Vec2 pb;
-                Vec2 pc;
-                float za = 0.0f;
-                float zb = 0.0f;
-                float zc = 0.0f;
-                if (!MeshProjectWorld(camera, wa, pa, &za) ||
-                    !MeshProjectWorld(camera, wb, pb, &zb) ||
-                    !MeshProjectWorld(camera, wc, pc, &zc)) {
-                    continue;
+                SceneClippedVertex clipped[4];
+                const int count = SceneClipTriangleNear(camera, wa, wb, wc, clipped);
+                for (int k = 1; k + 1 < count; ++k) {
+                    const SceneClippedVertex& a = clipped[0];
+                    const SceneClippedVertex& b = clipped[k];
+                    const SceneClippedVertex& c = clipped[k + 1];
+                    MeshEditRasterizeDepth(map, MeshProjectCamera(camera, a.camera),
+                                           MeshProjectCamera(camera, b.camera),
+                                           MeshProjectCamera(camera, c.camera), a.camera.z,
+                                           b.camera.z, c.camera.z, camera.perspective, ownerKey,
+                                           frontFacing);
                 }
-                if (camera.perspective && (za < 0.05f || zb < 0.05f || zc < 0.05f)) {
-                    continue;
-                }
-                MeshEditRasterizeDepth(map, pa, pb, pc, za, zb, zc, camera.perspective,
-                                       ownerKey, frontFacing);
             }
         }
     }
@@ -1686,16 +1709,15 @@ bool MeshEditProjectSegment(const MeshEditCamera& camera, const Vec3& a, const V
     Vec3 ca = MeshToCamera(camera, a);
     Vec3 cb = MeshToCamera(camera, b);
     if (camera.perspective) {
-        constexpr float kNear = 0.05f;
-        if (ca.z < kNear && cb.z < kNear) {
+        if (ca.z < kSceneNearPlane && cb.z < kSceneNearPlane) {
             return false;
         }
-        if (ca.z < kNear) {
-            const float t = (kNear - ca.z) / (cb.z - ca.z);
+        if (ca.z < kSceneNearPlane) {
+            const float t = (kSceneNearPlane - ca.z) / (cb.z - ca.z);
             ca = MeshAdd(ca, MeshScale(MeshSub(cb, ca), t));
         }
-        if (cb.z < kNear) {
-            const float t = (kNear - cb.z) / (ca.z - cb.z);
+        if (cb.z < kSceneNearPlane) {
+            const float t = (kSceneNearPlane - cb.z) / (ca.z - cb.z);
             cb = MeshAdd(cb, MeshScale(MeshSub(ca, cb), t));
         }
     }
@@ -3436,22 +3458,28 @@ int EditorWorkspace::PickSceneMeshEditElement(const Panel& panel, float x, float
             const Vec3 wa = MeshTransformPoint(world, mesh.vertices[triangles[t]]);
             const Vec3 wb = MeshTransformPoint(world, mesh.vertices[triangles[t + 1]]);
             const Vec3 wc = MeshTransformPoint(world, mesh.vertices[triangles[t + 2]]);
-            Vec2 pa;
-            Vec2 pb;
-            Vec2 pc;
-            float za = 0.0f;
-            float zb = 0.0f;
-            float zc = 0.0f;
-            if (!MeshProjectWorld(camera, wa, pa, &za) || !MeshProjectWorld(camera, wb, pb, &zb) ||
-                !MeshProjectWorld(camera, wc, pc, &zc) ||
-                !PointInTriangle2D(mouse, pa, pb, pc)) {
-                continue;
-            }
-            const float depth = MeshEditTriangleDepthAt(pa, pb, pc, za, zb, zc, mouse,
-                                                        camera.perspective);
-            if (depth < bestDepth) {
-                bestDepth = depth;
-                best = static_cast<int>(p);
+            // Clip against the near plane just like the surface rasteriser so
+            // the visible part of a face that passes behind the camera stays
+            // hoverable and selectable.
+            SceneClippedVertex clipped[4];
+            const int count = SceneClipTriangleNear(camera, wa, wb, wc, clipped);
+            for (int k = 1; k + 1 < count; ++k) {
+                const SceneClippedVertex& ca = clipped[0];
+                const SceneClippedVertex& cb = clipped[k];
+                const SceneClippedVertex& cc = clipped[k + 1];
+                const Vec2 pa = MeshProjectCamera(camera, ca.camera);
+                const Vec2 pb = MeshProjectCamera(camera, cb.camera);
+                const Vec2 pc = MeshProjectCamera(camera, cc.camera);
+                if (!PointInTriangle2D(mouse, pa, pb, pc)) {
+                    continue;
+                }
+                const float depth =
+                    MeshEditTriangleDepthAt(pa, pb, pc, ca.camera.z, cb.camera.z, cc.camera.z,
+                                            mouse, camera.perspective);
+                if (depth < bestDepth) {
+                    bestDepth = depth;
+                    best = static_cast<int>(p);
+                }
             }
         }
     }
@@ -4472,24 +4500,27 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 if (MeshDot(rawTriangleNormal, rawTriangleNormal) < 1.0e-16f) {
                     continue;
                 }
-                Vec2 pa;
-                Vec2 pb;
-                Vec2 pc;
-                float da = 0.0f;
-                float db = 0.0f;
-                float dc = 0.0f;
-                if (!MeshProjectWorld(camera, wa, pa, &da) ||
-                    !MeshProjectWorld(camera, wb, pb, &db) ||
-                    !MeshProjectWorld(camera, wc, pc, &dc)) {
-                    continue;
-                }
-                if (rasterValid) {
-                    MeshEditSolidTriangle prepared;
-                    if (MeshEditPrepareSolidTriangle(
-                            prepared, solidWidth, solidHeight, solidCell, body, pa, pb, pc, da,
-                            db, dc, camera.perspective, faceColor, wa, wb, wc, surfaceIndex,
-                            frontFacing)) {
-                        scratch.solidTriangles.push_back(prepared);
+                // Keep the part of a triangle in front of the near plane. A
+                // first-person camera inside a mesh has every surrounding wall
+                // crossing this plane; dropping the whole triangle would leave
+                // only the few faces whose corners all stay in front.
+                SceneClippedVertex clipped[4];
+                const int count = SceneClipTriangleNear(camera, wa, wb, wc, clipped);
+                for (int k = 1; k + 1 < count; ++k) {
+                    const SceneClippedVertex& ca = clipped[0];
+                    const SceneClippedVertex& cb = clipped[k];
+                    const SceneClippedVertex& cc = clipped[k + 1];
+                    if (rasterValid) {
+                        MeshEditSolidTriangle prepared;
+                        if (MeshEditPrepareSolidTriangle(
+                                prepared, solidWidth, solidHeight, solidCell, body,
+                                MeshProjectCamera(camera, ca.camera),
+                                MeshProjectCamera(camera, cb.camera),
+                                MeshProjectCamera(camera, cc.camera), ca.camera.z, cb.camera.z,
+                                cc.camera.z, camera.perspective, faceColor, ca.world, cb.world,
+                                cc.world, surfaceIndex, frontFacing)) {
+                            scratch.solidTriangles.push_back(prepared);
+                        }
                     }
                 }
                 if (frontFacing) {
@@ -5015,21 +5046,46 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
                 if (polygonFills[p].a == 0) {
                     continue;
                 }
-                for (uint32_t corner : mesh.polygons[p]) {
-                    if (corner >= mesh.vertices.size()) {
+                // Clip corners against the near plane exactly like the depth
+                // map: a partly clipped face can extend beyond the projection
+                // of its original in-front corners, and its tint must cover
+                // every depth-map cell it owns.
+                const std::vector<uint32_t>& polygon = mesh.polygons[p];
+                const std::vector<uint32_t> triangles =
+                    SceneMeshTriangulatePolygon(mesh.vertices, polygon);
+                for (size_t t = 0; t + 2 < triangles.size(); t += 3) {
+                    const uint32_t ia = triangles[t];
+                    const uint32_t ib = triangles[t + 1];
+                    const uint32_t ic = triangles[t + 2];
+                    if (ia >= mesh.vertices.size() || ib >= mesh.vertices.size() ||
+                        ic >= mesh.vertices.size()) {
                         continue;
                     }
-                    Vec2 projected;
-                    if (!MeshProjectWorld(camera, MeshTransformPoint(world, mesh.vertices[corner]),
-                                          projected)) {
-                        continue;
+                    SceneClippedVertex clipped[4];
+                    const int count = SceneClipTriangleNear(
+                        camera, MeshTransformPoint(world, mesh.vertices[ia]),
+                        MeshTransformPoint(world, mesh.vertices[ib]),
+                        MeshTransformPoint(world, mesh.vertices[ic]), clipped);
+                    for (int k = 0; k < count; ++k) {
+                        const Vec2 projected = MeshProjectCamera(camera, clipped[k].camera);
+                        const float gx = (projected.x - depthMap.body.x) / depthMap.cell;
+                        const float gy = (projected.y - depthMap.body.y) / depthMap.cell;
+                        if (!std::isfinite(gx) || !std::isfinite(gy)) {
+                            continue;
+                        }
+                        const float lowX = std::clamp(std::floor(gx) - 1.0f, 0.0f,
+                                                      static_cast<float>(depthMap.width));
+                        const float highX = std::clamp(std::ceil(gx) + 1.0f, 0.0f,
+                                                       static_cast<float>(depthMap.width));
+                        const float lowY = std::clamp(std::floor(gy) - 1.0f, 0.0f,
+                                                      static_cast<float>(depthMap.height));
+                        const float highY = std::clamp(std::ceil(gy) + 1.0f, 0.0f,
+                                                       static_cast<float>(depthMap.height));
+                        minCellX = std::min(minCellX, static_cast<int>(lowX));
+                        maxCellX = std::max(maxCellX, static_cast<int>(highX));
+                        minCellY = std::min(minCellY, static_cast<int>(lowY));
+                        maxCellY = std::max(maxCellY, static_cast<int>(highY));
                     }
-                    const float gx = (projected.x - depthMap.body.x) / depthMap.cell;
-                    const float gy = (projected.y - depthMap.body.y) / depthMap.cell;
-                    minCellX = std::min(minCellX, static_cast<int>(std::floor(gx)) - 1);
-                    maxCellX = std::max(maxCellX, static_cast<int>(std::ceil(gx)) + 1);
-                    minCellY = std::min(minCellY, static_cast<int>(std::floor(gy)) - 1);
-                    maxCellY = std::max(maxCellY, static_cast<int>(std::ceil(gy)) + 1);
                 }
             }
             minCellX = std::max(0, minCellX);
