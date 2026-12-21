@@ -4621,8 +4621,9 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
     const MeshEditDepthMap& depthMap = cache.depthMap;
     const MeshEditIncidence& incidence = cache.incidence;
     const uint64_t objectKey = cache.objectKey;
-    // Vertices and edges are depth-tested: hidden geometry is not drawn as an
-    // X-ray ghost, and a nearer vertex marker hides farther ones.
+    // Unselected vertices and wire edges stay depth-tested: hidden geometry
+    // is not drawn as an X-ray ghost, and a nearer vertex marker hides farther
+    // ones. Selected orange elements are promoted to the foreground pass below.
     const MeshEditVertexView& vertexView = cache.vertexView;
     const std::vector<Vec2>& screen = vertexView.screen;
     const std::vector<bool>& visible = vertexView.visible;
@@ -4808,9 +4809,13 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
         float glowWidth = 0.0f;
         Color color{};
         Color glow{};
+        // Selected orange geometry is an editor overlay, not shaded scene
+        // geometry: it is drawn after every depth-tested wire and marker.
+        bool foreground = false;
     };
     struct OverlayPrimitive {
         float depth = 0.0f;
+        bool foreground = false;
         bool isVertex = false;
         int vertexIndex = -1;
         OverlayLine line{};
@@ -4821,7 +4826,12 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
         const bool hovered = state.editSelectMode == SceneMeshSelectMode::Edge &&
                              state.editHover == static_cast<int>(i);
         const MeshEditCachedEdge& view = cache.edgeViews[i];
-        if (!view.projected || view.spans.empty()) {
+        // Unselected wire stays depth-tested (hidden geometry is not an X-ray
+        // ghost). The selected orange outline of an extrusion, however, must
+        // stay readable where it coincides with, or sinks beneath, cube
+        // faces: forcing it in front prevents z-fighting dotted fragments.
+        const bool foreground = editing && !material && selected;
+        if (!view.projected || (!foreground && view.spans.empty())) {
             continue;
         }
         const Vec2& pa = view.a;
@@ -4829,6 +4839,7 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
         const float depthA = view.depthA;
         const float depthB = view.depthB;
         OverlayLine style;
+        style.foreground = foreground;
         style.thickness = selected ? selectedThickness : wireThickness;
         if (selected) {
             style.color = material ? (hovered ? kMaterialAccentBright : kMaterialAccent)
@@ -4860,7 +4871,7 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
         const float dx = pb.x - pa.x;
         const float dy = pb.y - pa.y;
         const float length = std::sqrt(dx * dx + dy * dy);
-        for (const auto& span : view.spans) {
+        const auto appendSpan = [&](const std::pair<float, float>& span) {
             const bool pointSpan = span.second - span.first < 1.0e-6f;
             const float spanLength = length * (span.second - span.first);
             // Short chunks keep the painter's depth order accurate where two
@@ -4880,6 +4891,13 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
                     MeshEditDepthAlong(depthA, depthB, (t0 + t1) * 0.5f, camera.perspective);
                 lines.push_back(line);
             }
+        };
+        if (foreground) {
+            appendSpan({0.0f, 1.0f});
+        } else {
+            for (const auto& span : view.spans) {
+                appendSpan(span);
+            }
         }
     }
     std::vector<OverlayPrimitive> primitives;
@@ -4887,25 +4905,33 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
     for (const OverlayLine& line : lines) {
         OverlayPrimitive primitive;
         primitive.depth = line.depth;
+        primitive.foreground = line.foreground;
         primitive.line = line;
         primitives.push_back(primitive);
     }
     for (size_t i = 0; i < vertexCount && !material; ++i) {
-        if (!visible[i]) {
+        const bool foreground = editing && selectedVertices[i];
+        if (!visible[i] && !foreground) {
             continue;
         }
         OverlayPrimitive primitive;
         primitive.depth = vertexView.depth[i];
+        primitive.foreground = foreground;
         primitive.isVertex = true;
         primitive.vertexIndex = static_cast<int>(i);
         primitives.push_back(primitive);
     }
     std::stable_sort(primitives.begin(), primitives.end(),
                      [](const OverlayPrimitive& a, const OverlayPrimitive& b) {
+                         if (a.foreground != b.foreground) {
+                             return !a.foreground;
+                         }
                          return a.depth > b.depth;
                      });
-    // Painter's order, far to near. Vertices are charcoal dots with a light
-    // rim when idle, orange when selected, bright orange-white when hovered.
+    // Painter's order: depth-tested wires and markers far to near first, then
+    // the foreground selected orange outline and its vertex handles. Vertices
+    // are charcoal dots with a light rim when idle, orange when selected,
+    // bright orange-white when hovered.
     for (const OverlayPrimitive& primitive : primitives) {
         if (!primitive.isVertex) {
             const OverlayLine& line = primitive.line;

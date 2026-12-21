@@ -12070,6 +12070,173 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
               "the custom material shortcut (F8) assigns the selected new top face to Mesh Renderer 2");
     }
 
+    // -------------------------------------------------------------------
+    // Inward extrusion: the selected orange outline is a foreground overlay.
+    // A negative distance pushes the new face beneath the cube's outer faces;
+    // depth-testing its border used to leave dashed, z-fighting orange
+    // fragments. Every border segment and selected corner must now be drawn.
+    // -------------------------------------------------------------------
+    if (fontOk) {
+        const std::filesystem::path inwardScene = workRoot / L"inward-extrude.iscene";
+        SceneDocument inwardDoc;
+        const int inwardCube = inwardDoc.AddCubeObject(inwardDoc.RootCollection());
+        const bool inwardSaved = inwardDoc.SaveToFile(inwardScene);
+        EditorWorkspace ws(fonts, workRoot);
+        ws.SetViewport(1280.0f, 800.0f, 1.0f);
+        ws.SetTheme(MakeTheme(true));
+        const int panel = ws.OpenSceneEditor(inwardScene);
+        UiInput idle;
+        idle.time = 1300.0;
+        idle.mouseX = 640.0f;
+        idle.mouseY = 400.0f;
+        (void)ws.Update(idle);
+        double time = 1300.0;
+        auto advance = [&]() {
+            idle.time += 0.05;
+            return idle.time;
+        };
+        auto moveTo = [&](float x, float y) {
+            idle.mouseX = x;
+            idle.mouseY = y;
+            UiInput hover;
+            hover.time = advance();
+            hover.mouseX = x;
+            hover.mouseY = y;
+            (void)ws.Update(hover);
+        };
+        auto clickAt = [&](float x, float y) {
+            idle.mouseX = x;
+            idle.mouseY = y;
+            UiInput down;
+            down.time = advance();
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)ws.Update(down);
+            UiInput up = down;
+            up.time = advance();
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)ws.Update(up);
+        };
+        auto sendKeys = [&](std::vector<int> keys) {
+            UiInput in;
+            in.time = advance();
+            in.mouseX = idle.mouseX;
+            in.mouseY = idle.mouseY;
+            in.keys = std::move(keys);
+            (void)ws.Update(in);
+        };
+        auto sendTyped = [&](const std::string& text) {
+            UiInput in;
+            in.time = advance();
+            in.mouseX = idle.mouseX;
+            in.mouseY = idle.mouseY;
+            for (char c : text) {
+                in.chars.push_back(static_cast<unsigned char>(c));
+                if (c >= '0' && c <= '9') {
+                    in.keys.push_back(GLFW_KEY_0 + (c - '0'));
+                } else if (c == '.') {
+                    in.keys.push_back(GLFW_KEY_PERIOD);
+                } else if (c == '-') {
+                    in.keys.push_back(GLFW_KEY_MINUS);
+                }
+            }
+            (void)ws.Update(in);
+        };
+        for (int i = 0; i < ws.OutlinerRowCount(panel); ++i) {
+            if (!ws.OutlinerRowIsCollection(panel, i) &&
+                ws.OutlinerRowName(panel, i) == "正方体") {
+                const Rect row = ws.OutlinerRowRect(panel, i);
+                clickAt(row.center().x, row.center().y);
+                break;
+            }
+        }
+        const int cubeId = ws.ActiveObjectId(panel);
+        const Rect panelRect = ws.PanelRect(panel);
+        moveTo(panelRect.x + panelRect.w * 0.27f, panelRect.y + 280.0f);
+        sendKeys({GLFW_KEY_TAB});
+        sendKeys({GLFW_KEY_3});
+        Vec2 topFace{};
+        const bool topLocated =
+            ws.SceneMeshElementScreenPosition(panel, SceneMeshSelectMode::Face, 1, topFace);
+        if (topLocated) {
+            moveTo(topFace.x, topFace.y);
+            clickAt(topFace.x, topFace.y);
+        }
+        const bool facePicked = ws.SceneMeshEditSelectedCount(panel) == 1 &&
+                                ws.SceneMeshEditSelectionMode(panel) ==
+                                    SceneMeshSelectMode::Face;
+        moveTo(topFace.x, topFace.y);
+        sendKeys({GLFW_KEY_E});
+        sendTyped("-0.358");
+        DrawList inwardDraw;
+        ws.Draw(inwardDraw);
+        const uint32_t orangeWire = PackColor(Color{0xFF, 0x99, 0x2E, 255});
+        const auto coveredByOrange = [&](const Vec2& p) {
+            const std::vector<UiVertex>& vertices = inwardDraw.Vertices();
+            const auto side = [](const UiVertex& a, const UiVertex& b, const Vec2& q) {
+                return (b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x);
+            };
+            for (size_t i = 0; i + 2 < vertices.size(); i += 3) {
+                const UiVertex& a = vertices[i];
+                const UiVertex& b = vertices[i + 1];
+                const UiVertex& c = vertices[i + 2];
+                if (a.color != orangeWire || b.color != orangeWire ||
+                    c.color != orangeWire) {
+                    continue;
+                }
+                const float d0 = side(a, b, p);
+                const float d1 = side(b, c, p);
+                const float d2 = side(c, a, p);
+                const bool negative = d0 < -0.03f || d1 < -0.03f || d2 < -0.03f;
+                const bool positive = d0 > 0.03f || d1 > 0.03f || d2 > 0.03f;
+                if (!(negative && positive)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        const SceneMesh inwardMesh = ws.SceneObjectMesh(panel, cubeId);
+        Vec2 corners[4]{};
+        bool cornersProjected = inwardMesh.vertices.size() == 12 &&
+                                inwardMesh.vertices[8].z < inwardMesh.vertices[4].z - 0.3f;
+        int coveredCorners = 0;
+        for (int i = 0; i < 4 && cornersProjected; ++i) {
+            cornersProjected = ws.SceneMeshVertexScreenPosition(panel, cubeId, 8 + i,
+                                                                corners[i]);
+            if (cornersProjected && coveredByOrange(corners[i])) {
+                ++coveredCorners;
+            }
+        }
+        int coveredSamples = 0;
+        int totalSamples = 0;
+        if (cornersProjected) {
+            static const float kEdgeFractions[] = {0.2f, 0.4f, 0.6f, 0.8f};
+            for (int edge = 0; edge < 4; ++edge) {
+                const Vec2& a = corners[edge];
+                const Vec2& b = corners[(edge + 1) % 4];
+                for (float t : kEdgeFractions) {
+                    const Vec2 p{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
+                    ++totalSamples;
+                    if (coveredByOrange(p)) {
+                        ++coveredSamples;
+                    }
+                }
+            }
+        }
+        check(inwardSaved && topLocated && facePicked &&
+                  ws.SceneTransformModalActive() &&
+                  ws.SceneTransformModalMode() == SceneTransformMode::Extrude &&
+                  ws.SceneTransformModalNumericText() == "-0.358" &&
+                  inwardMesh.vertices.size() == 12 && cornersProjected &&
+                  coveredCorners == 4 && totalSamples == 16 &&
+                  coveredSamples == totalSamples,
+              "during an inward extrude the recessed selected face and its corners stay fully outlined: all four orange border edges and vertex handles are drawn in the foreground instead of breaking into depth-fighting fragments");
+    }
+
     platform::SetClipboardUtf8(originalClipboard);
 
     const Theme dark = MakeTheme(true);
