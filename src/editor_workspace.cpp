@@ -2219,9 +2219,20 @@ void EditorWorkspace::UpdateSceneFlyNavigation(const UiInput& input) {
     const float lookY = input.pointerDeltaY / dpiScale;
     // Moving the mouse right turns right (clockwise yaw), moving it down
     // lowers the gaze; the two axes never couple, like a first-person camera.
-    view.yaw -= lookX * kSceneFlyLookSensitivity;
-    view.pitch = std::clamp(view.pitch + lookY * kSceneFlyLookSensitivity,
-                            -kSceneFlyMaxPitch, kSceneFlyMaxPitch);
+    // The eye stays fixed while the head turns: changing yaw / pitch in the
+    // orbit representation would otherwise circle the eye around the target
+    // like a middle-mouse orbit. Re-anchor the target on the same view ray so
+    // the camera really rotates in place.
+    if (lookX != 0.0f || lookY != 0.0f) {
+        const Vec3 eyeBefore = BuildSceneCamera(view, SceneBodyRect(*panel)).eye;
+        view.yaw -= lookX * kSceneFlyLookSensitivity;
+        view.pitch = std::clamp(view.pitch + lookY * kSceneFlyLookSensitivity,
+                                -kSceneFlyMaxPitch, kSceneFlyMaxPitch);
+        const float cp = std::cos(view.pitch);
+        const Vec3 viewOffset{cp * std::sin(view.yaw), -cp * std::cos(view.yaw),
+                              std::sin(view.pitch)};
+        view.target = eyeBefore - viewOffset * view.distance;
+    }
 
     if (std::fabs(input.scrollY) > 0.0001f) {
         const float steps = std::clamp(input.scrollY, -10.0f, 10.0f);

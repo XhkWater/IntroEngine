@@ -4667,6 +4667,12 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             auto flySubtracted = [](const Vec3& a, const Vec3& b) {
                 return Vec3{a.x - b.x, a.y - b.y, a.z - b.z};
             };
+            auto flyEyeFrom = [&](float yaw, float pitch, const Vec3& target, float distance) {
+                const float cp = std::cos(pitch);
+                const Vec3 viewOffset{cp * std::sin(yaw), -cp * std::cos(yaw),
+                                      std::sin(pitch)};
+                return flyAdded(target, flyScaled(viewOffset, distance));
+            };
 
             UiInput flyStart = flyIdle;
             flyStart.time = 60.1;
@@ -4684,6 +4690,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             const float flyPitch0 = flyWs.SceneViewPitch(flyPanel);
             const float flyDistance0 = flyWs.SceneViewDistance(flyPanel);
             const Vec3 flyTarget0 = flyWs.SceneViewTarget(flyPanel);
+            const Vec3 flyEye0 = flyEyeFrom(flyYaw0, flyPitch0, flyTarget0, flyDistance0);
 
             UiInput flyLook = flyIdle;
             flyLook.time = 60.2;
@@ -4692,11 +4699,15 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             (void)flyWs.Update(flyLook);
             const float flyYaw1 = flyWs.SceneViewYaw(flyPanel);
             const float flyPitch1 = flyWs.SceneViewPitch(flyPanel);
+            const float flyDistance1 = flyWs.SceneViewDistance(flyPanel);
+            const Vec3 flyTarget1 = flyWs.SceneViewTarget(flyPanel);
+            const Vec3 flyEye1 = flyEyeFrom(flyYaw1, flyPitch1, flyTarget1, flyDistance1);
             check(flyNear(flyYaw1, flyYaw0 - 0.25f) && flyNear(flyPitch1, flyPitch0 + 0.10f) &&
-                      flyNear(flyWs.SceneViewDistance(flyPanel), flyDistance0) &&
-                      flyNearVec(flyWs.SceneViewTarget(flyPanel), flyTarget0) &&
+                      flyNear(flyDistance1, flyDistance0) &&
+                      flyNearVec(flyEye1, flyEye0) &&
+                      !flyNearVec(flyTarget1, flyTarget0, 0.05f) &&
                       flyWs.SceneFlyActive(),
-                  "fly navigation mouse look turns right for rightward motion, looks down for downward motion and leaves the eye position unchanged");
+                  "fly navigation mouse look turns right for rightward motion, looks down for downward motion and rotates in place around the eye instead of orbiting a fixed pivot");
 
             const Vec3 flyForward = flyForwardFrom(flyYaw1, flyPitch1);
             const Vec3 flyRight = flyRightFrom(flyYaw1);
