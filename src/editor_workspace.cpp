@@ -437,6 +437,13 @@ bool SameSceneTransform(const SceneTransform& a, const SceneTransform& b, float 
            !differs(a.scale.z, b.scale.z);
 }
 
+bool SameSceneAreaLightDimensions(const SceneLight& a, const SceneLight& b,
+                                  float epsilon = 1.0e-6f) {
+    return std::fabs(a.areaWidth - b.areaWidth) <= epsilon &&
+           std::fabs(a.areaHeight - b.areaHeight) <= epsilon &&
+           std::fabs(a.areaRadius - b.areaRadius) <= epsilon;
+}
+
 bool PathIsInsideOrEqualIgnoringCase(const std::filesystem::path& candidate,
                                      const std::filesystem::path& directory) {
     const std::wstring candidateKey = candidate.lexically_normal().wstring();
@@ -2201,6 +2208,22 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
     if (ids.empty()) {
         return false;
     }
+    // S on a selection made up only of area lights scales what the light
+    // emits (Rectangle Width / Height, Disc Radius). The object's Transform
+    // stays untouched, so moving or rotating the light afterwards still
+    // works exactly as before. Other lights, meshes and mixed selections keep
+    // the regular Transform scale below.
+    bool areaEmitterScale = mode == SceneTransformMode::Scale && !ids.empty();
+    if (areaEmitterScale) {
+        for (int id : ids) {
+            const SceneObject* object = doc.FindObject(id);
+            if (!object || !object->light.has_value() ||
+                object->light->type != SceneLightType::Area) {
+                areaEmitterScale = false;
+                break;
+            }
+        }
+    }
     // Pivot: median of the transformed objects' world origins (Blender's
     // default Median Point pivot).
     Vec3 pivot{};
@@ -2213,6 +2236,8 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
     SceneTransformModalState modal;
     modal.active = true;
     modal.panelId = panel->id;
+    modal.target = areaEmitterScale ? SceneTransformTarget::AreaLightEmitter
+                                    : SceneTransformTarget::Objects;
     modal.mode = mode;
     modal.axis = SceneTransformAxis::None;
     modal.startMouseX = mouseX_;
@@ -2235,6 +2260,9 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
         }
         modal.objectIds.push_back(id);
         modal.originals.push_back(object->transform);
+        if (areaEmitterScale && object->light.has_value()) {
+            modal.lightOriginals.push_back(*object->light);
+        }
     }
     if (modal.objectIds.empty()) {
         return false;
@@ -2289,6 +2317,13 @@ void EditorWorkspace::ApplySceneTransformModalDelta(const Vec3& delta, float ang
         appliedAngle = 0.0f;
         appliedFactor = factor;
         identityDelta = std::fabs(factor - 1.0f) < 1.0e-9f;
+        if (transformModal_.target == SceneTransformTarget::AreaLightEmitter) {
+            // Emitter dimensions must stay positive like the Light Inspector
+            // fields. The mouse path already clamps to the same minimum;
+            // numeric input such as "0" or a negative value is clamped too.
+            appliedFactor = std::isfinite(factor) ? std::max(factor, 0.001f) : 1.0f;
+            identityDelta = std::fabs(appliedFactor - 1.0f) < 1.0e-9f;
+        }
         Vec3 scale{1.0f, 1.0f, 1.0f};
         if (transformModal_.axis == SceneTransformAxis::None) {
             scale = {factor, factor, factor};
@@ -2343,6 +2378,53 @@ void EditorWorkspace::ApplySceneTransformModalDelta(const Vec3& delta, float ang
                     std::fabs(next.z - original.z) > 1.0e-6f) {
                     changed = true;
                 }
+            }
+        }
+        transformModal_.changed = changed;
+        const bool dirty = transformModal_.dirtyBefore || changed;
+        if (state.dirty != dirty) {
+            state.dirty = dirty;
+            RefreshSceneTitle(*panel);
+        }
+        return;
+    }
+    if (transformModal_.target == SceneTransformTarget::AreaLightEmitter) {
+        bool changed = false;
+        const size_t count =
+            std::min(transformModal_.objectIds.size(), transformModal_.lightOriginals.size());
+        for (size_t i = 0; i < count; ++i) {
+            SceneObject* object = doc.FindObject(transformModal_.objectIds[i]);
+            if (!object || !object->light.has_value()) {
+                continue;
+            }
+            const SceneLight& original = transformModal_.lightOriginals[i];
+            SceneLight next = original;
+            if (!identityDelta && transformModal_.mode == SceneTransformMode::Scale) {
+                // The emitter lies in local XY: X / Y constrain a Rectangle's
+                // Width / Height. A Disc has one Radius, so either in-plane
+                // axis scales it uniformly. Z adds no thickness and is a
+                // no-op, just like scaling an infinitely thin surface along
+                // its normal.
+                auto scaled = [&](float value) {
+                    const float result = value * appliedFactor;
+                    return std::isfinite(result) && result > 0.0f ? result : value;
+                };
+                if (original.areaShape == SceneAreaLightShape::Rectangle) {
+                    if (transformModal_.axis == SceneTransformAxis::None ||
+                        transformModal_.axis == SceneTransformAxis::X) {
+                        next.areaWidth = scaled(original.areaWidth);
+                    }
+                    if (transformModal_.axis == SceneTransformAxis::None ||
+                        transformModal_.axis == SceneTransformAxis::Y) {
+                        next.areaHeight = scaled(original.areaHeight);
+                    }
+                } else if (transformModal_.axis != SceneTransformAxis::Z) {
+                    next.areaRadius = scaled(original.areaRadius);
+                }
+            }
+            *object->light = next;
+            if (!SameSceneAreaLightDimensions(next, original)) {
+                changed = true;
             }
         }
         transformModal_.changed = changed;
@@ -2516,12 +2598,17 @@ void EditorWorkspace::ConfirmSceneTransformModal() {
     const SceneTransformMode mode = transformModal_.mode;
     const size_t objectCount = transformModal_.objectIds.size();
     const bool meshTarget = transformModal_.target == SceneTransformTarget::MeshVertices;
+    const bool areaLightTarget =
+        transformModal_.target == SceneTransformTarget::AreaLightEmitter;
     const size_t vertexCount = transformModal_.meshVertexIndices.size();
     transformModal_ = SceneTransformModalState{};
     if (panel && changed) {
         MarkSceneDirty(*panel);
         std::string historyLabel;
-        if (meshTarget) {
+        if (areaLightTarget) {
+            historyLabel = objectCount > 1 ? "缩放 " + std::to_string(objectCount) + " 个区域光"
+                                           : "缩放发光区域";
+        } else if (meshTarget) {
             historyLabel = mode == SceneTransformMode::Grab
                                ? "移动顶点"
                                : (mode == SceneTransformMode::Rotate ? "旋转顶点" : "缩放顶点");
@@ -2555,6 +2642,12 @@ void EditorWorkspace::CancelSceneTransformModal() {
             for (size_t i = 0; i < transformModal_.objectIds.size(); ++i) {
                 if (SceneObject* object = state.doc.FindObject(transformModal_.objectIds[i])) {
                     object->transform = transformModal_.originals[i];
+                    if (i < transformModal_.lightOriginals.size()) {
+                        // Area-light S leaves the Transform alone and edits
+                        // the Light component, so restore its exact emitter
+                        // dimensions here.
+                        object->light = transformModal_.lightOriginals[i];
+                    }
                 }
             }
             if (transformModal_.target == SceneTransformTarget::MeshVertices) {
@@ -2742,8 +2835,12 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
     }
     char buffer[256]{};
     const bool meshTarget = transformModal_.target == SceneTransformTarget::MeshVertices;
+    const bool areaLightTarget =
+        transformModal_.target == SceneTransformTarget::AreaLightEmitter;
     const char* title =
-        meshTarget
+        areaLightTarget
+            ? "缩放发光区域 (S)"
+            : meshTarget
             ? (transformModal_.mode == SceneTransformMode::Grab
                    ? "移动顶点 (G)"
                    : (transformModal_.mode == SceneTransformMode::Rotate ? "旋转顶点 (R)"

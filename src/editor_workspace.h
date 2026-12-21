@@ -145,6 +145,9 @@ enum class SceneMeshSelectMode {
 enum class SceneTransformTarget {
     Objects,
     MeshVertices,
+    // S on area lights resizes the emitting surface (Width / Height or
+    // Radius) instead of scaling the object's Transform.
+    AreaLightEmitter,
 };
 
 // The dockable panel area below the editor menu bar.
@@ -635,6 +638,9 @@ private:
         float unitsPerPixel = 1.0f;
         std::vector<int> objectIds;
         std::vector<SceneTransform> originals;
+        // Area-light emitter scaling snapshots the Light components instead of
+        // the Transforms so Esc / right click restores the exact dimensions.
+        std::vector<SceneLight> lightOriginals;
         // Mesh-vertex editing target (Edit Mode G / R / S).
         int meshObjectId = -1;
         Mat4 meshWorld = IdentityMat4();

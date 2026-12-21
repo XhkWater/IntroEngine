@@ -7978,6 +7978,341 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   nearly(ws.SceneObjectScale(panel, heroId).x, 1.25f),
               "Enter confirms the axis-constrained typed scale increment");
     }
+    {
+        // -------------------------------------------------------------------
+        // Area lights: S scales the emitting surface (Rectangle Width /
+        // Height or Disc Radius) through the Light component. Transform,
+        // other lights and cancellation / history behave like G / R / S.
+        // -------------------------------------------------------------------
+        const std::filesystem::path areaScene = workRoot / L"area-light-scale.iscene";
+        SceneDocument areaDoc;
+        const int rectId = areaDoc.AddLightObject(areaDoc.RootCollection(), SceneLightType::Area);
+        const int discId = areaDoc.AddLightObject(areaDoc.RootCollection(), SceneLightType::Area);
+        if (SceneObject* rect = areaDoc.FindObject(rectId); rect && rect->light.has_value()) {
+            rect->transform.position = {1.0f, 2.0f, 3.0f};
+            rect->light->areaShape = SceneAreaLightShape::Rectangle;
+            rect->light->areaWidth = 2.0f;
+            rect->light->areaHeight = 1.0f;
+            rect->light->areaRadius = 0.75f;
+            rect->light->intensity = 2.0f;
+        }
+        if (SceneObject* disc = areaDoc.FindObject(discId); disc && disc->light.has_value()) {
+            disc->transform.position = {-1.0f, 0.5f, 2.0f};
+            disc->light->areaShape = SceneAreaLightShape::Disc;
+            disc->light->areaRadius = 1.25f;
+            disc->light->areaWidth = 7.0f;
+            disc->light->areaHeight = 8.0f;
+        }
+        check(areaDoc.SaveToFile(areaScene),
+              "the area-light scaling fixture with one Rectangle and one Disc is saved");
+
+        EditorWorkspace aws(fonts, workRoot);
+        aws.SetViewport(1280.0f, 800.0f, 1.0f);
+        aws.SetTheme(MakeTheme(true));
+        const int ap = aws.OpenSceneEditor(areaScene);
+        double at = 600.0;
+        UiInput aidle;
+        aidle.time = at;
+        aidle.mouseX = 640.0f;
+        aidle.mouseY = 400.0f;
+        (void)aws.Update(aidle);
+        auto aAdvance = [&]() {
+            at += 0.05;
+            aidle.time = at;
+            return at;
+        };
+        auto aMoveTo = [&](float x, float y) {
+            aidle.mouseX = x;
+            aidle.mouseY = y;
+            UiInput hover;
+            hover.time = aAdvance();
+            hover.mouseX = x;
+            hover.mouseY = y;
+            (void)aws.Update(hover);
+        };
+        auto aClickAt = [&](float x, float y) {
+            aidle.mouseX = x;
+            aidle.mouseY = y;
+            UiInput down;
+            down.time = aAdvance();
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)aws.Update(down);
+            UiInput up = down;
+            up.time = aAdvance();
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)aws.Update(up);
+        };
+        auto aKeys = [&](std::vector<int> keys, bool ctrl = false) {
+            UiInput in;
+            in.time = aAdvance();
+            in.mouseX = aidle.mouseX;
+            in.mouseY = aidle.mouseY;
+            in.ctrl = ctrl;
+            in.keys = std::move(keys);
+            (void)aws.Update(in);
+        };
+        auto aTyped = [&](const std::string& text) {
+            UiInput in;
+            in.time = aAdvance();
+            in.mouseX = aidle.mouseX;
+            in.mouseY = aidle.mouseY;
+            for (char c : text) {
+                in.chars.push_back(static_cast<unsigned char>(c));
+                int key = 0;
+                if (c >= '0' && c <= '9') {
+                    key = GLFW_KEY_0 + (c - '0');
+                } else if (c == '.') {
+                    key = GLFW_KEY_PERIOD;
+                } else if (c == '-') {
+                    key = GLFW_KEY_MINUS;
+                }
+                if (key != 0) {
+                    in.keys.push_back(key);
+                }
+            }
+            (void)aws.Update(in);
+        };
+        auto aNearly = [](float a, float b, float epsilon = 0.001f) {
+            return std::fabs(a - b) < epsilon;
+        };
+        auto selectRow = [&](int objectId) {
+            for (int i = 0; i < aws.OutlinerRowCount(ap); ++i) {
+                if (!aws.OutlinerRowIsCollection(ap, i) && aws.OutlinerRowId(ap, i) == objectId) {
+                    const Rect row = aws.OutlinerRowRect(ap, i);
+                    aClickAt(row.x + row.w * 0.45f, row.center().y);
+                    return true;
+                }
+            }
+            return false;
+        };
+        auto ctrlClickRow = [&](int objectId) {
+            for (int i = 0; i < aws.OutlinerRowCount(ap); ++i) {
+                if (!aws.OutlinerRowIsCollection(ap, i) && aws.OutlinerRowId(ap, i) == objectId) {
+                    const Rect row = aws.OutlinerRowRect(ap, i);
+                    const float x = row.x + row.w * 0.45f;
+                    const float y = row.center().y;
+                    aidle.mouseX = x;
+                    aidle.mouseY = y;
+                    UiInput down;
+                    down.time = aAdvance();
+                    down.mouseX = x;
+                    down.mouseY = y;
+                    down.ctrl = true;
+                    down.mouseDown = true;
+                    down.mousePressed = true;
+                    (void)aws.Update(down);
+                    UiInput up = down;
+                    up.time = aAdvance();
+                    up.mouseDown = false;
+                    up.mousePressed = false;
+                    up.mouseReleased = true;
+                    (void)aws.Update(up);
+                    return true;
+                }
+            }
+            return false;
+        };
+        const Rect aPanel = aws.PanelRect(ap);
+        const float ax = aPanel.x + aPanel.w * 0.27f;
+        const float ay = aPanel.y + 300.0f;
+
+        check(selectRow(rectId) && aws.ActiveObjectId(ap) == rectId,
+              "the Rectangle area light can be selected for emitter scaling");
+        const Vec3 rectPosition{1.0f, 2.0f, 3.0f};
+        aMoveTo(ax, ay);
+        aKeys({GLFW_KEY_S});
+        check(aws.SceneTransformModalActive() &&
+                  aws.SceneTransformModalMode() == SceneTransformMode::Scale &&
+                  !aws.SceneDirty(ap) && aNearly(aws.SceneObjectLight(ap, rectId).areaWidth, 2.0f),
+              "S on a selected area light starts a scale modal without changing it before the mouse moves");
+        aMoveTo(ax + 50.0f, ay);
+        {
+            const SceneLight previewLight = aws.SceneObjectLight(ap, rectId);
+            const Vec3 previewScale = aws.SceneObjectScale(ap, rectId);
+            check(aNearly(aws.SceneTransformModalFactor(), 1.5f) &&
+                      aNearly(previewLight.areaWidth, 3.0f) &&
+                      aNearly(previewLight.areaHeight, 1.5f) &&
+                      aNearly(previewLight.areaRadius, 0.75f) &&
+                      aNearly(previewLight.intensity, 2.0f) &&
+                      aNearly(aws.SceneObjectPosition(ap, rectId).x, rectPosition.x) &&
+                      aNearly(aws.SceneObjectPosition(ap, rectId).y, rectPosition.y) &&
+                      aNearly(aws.SceneObjectPosition(ap, rectId).z, rectPosition.z) &&
+                      aNearly(previewScale.x, 1.0f) && aNearly(previewScale.y, 1.0f) &&
+                      aNearly(previewScale.z, 1.0f) && aws.SceneDirty(ap) &&
+                      aws.PanelTitleAt(0) == "*area-light-scale.iscene",
+                  "dragging S on an area light live-scales only the Rectangle emitter Width and Height");
+        }
+        aKeys({GLFW_KEY_ESCAPE});
+        {
+            const SceneLight cancelled = aws.SceneObjectLight(ap, rectId);
+            check(!aws.SceneTransformModalActive() && aNearly(cancelled.areaWidth, 2.0f) &&
+                      aNearly(cancelled.areaHeight, 1.0f) && !aws.SceneDirty(ap) &&
+                      aws.PanelTitleAt(0) == "area-light-scale.iscene" &&
+                      aws.SceneHistoryCount(ap) == 1,
+                  "Esc cancels area-light S, restores the exact emitter dimensions and leaves no history entry");
+        }
+
+        aMoveTo(ax, ay);
+        aKeys({GLFW_KEY_S});
+        aKeys({GLFW_KEY_X});
+        aTyped("3");
+        {
+            const SceneLight typed = aws.SceneObjectLight(ap, rectId);
+            check(aws.SceneTransformModalAxis() == SceneTransformAxis::X &&
+                      aws.SceneTransformModalNumericInput() &&
+                      aws.SceneTransformModalNumericText() == "3" &&
+                      aNearly(aws.SceneTransformModalFactor(), 3.0f) &&
+                      aNearly(typed.areaWidth, 6.0f) && aNearly(typed.areaHeight, 1.0f) &&
+                      aNearly(typed.areaRadius, 0.75f) &&
+                      aNearly(aws.SceneObjectPosition(ap, rectId).x, rectPosition.x),
+                  "S X 3 scales only the Rectangle Width to three times its original size");
+        }
+        aKeys({GLFW_KEY_ENTER});
+        {
+            const SceneLight confirmed = aws.SceneObjectLight(ap, rectId);
+            const Vec3 after = aws.SceneObjectScale(ap, rectId);
+            check(!aws.SceneTransformModalActive() && aNearly(confirmed.areaWidth, 6.0f) &&
+                      aNearly(confirmed.areaHeight, 1.0f) &&
+                      aNearly(confirmed.areaRadius, 0.75f) &&
+                      aNearly(confirmed.intensity, 2.0f) &&
+                      aNearly(aws.SceneObjectPosition(ap, rectId).x, rectPosition.x) &&
+                      aNearly(aws.SceneObjectPosition(ap, rectId).y, rectPosition.y) &&
+                      aNearly(aws.SceneObjectPosition(ap, rectId).z, rectPosition.z) &&
+                      aNearly(after.x, 1.0f) && aNearly(after.y, 1.0f) &&
+                      aNearly(after.z, 1.0f) && aws.SceneDirty(ap) &&
+                      aws.SceneHistoryCount(ap) == 2 &&
+                      aws.SceneHistoryLabelAt(ap, 1) == "缩放发光区域",
+                  "Enter confirms the emitter scale, keeps Transform and intensity untouched and records 缩放发光区域");
+        }
+        aKeys({GLFW_KEY_Z}, true);
+        check(aNearly(aws.SceneObjectLight(ap, rectId).areaWidth, 2.0f) &&
+                  aNearly(aws.SceneObjectLight(ap, rectId).areaHeight, 1.0f),
+              "Ctrl+Z undoes an area-light S edit and restores the previous emitter size");
+        aKeys({GLFW_KEY_Y}, true);
+        check(aNearly(aws.SceneObjectLight(ap, rectId).areaWidth, 6.0f) &&
+                  aNearly(aws.SceneObjectLight(ap, rectId).areaHeight, 1.0f),
+              "Ctrl+Y redoes the area-light emitter scale");
+
+        aMoveTo(ax, ay);
+        aKeys({GLFW_KEY_S});
+        aKeys({GLFW_KEY_Y});
+        aTyped("0.5");
+        check(aNearly(aws.SceneObjectLight(ap, rectId).areaWidth, 6.0f) &&
+                  aNearly(aws.SceneObjectLight(ap, rectId).areaHeight, 0.5f),
+              "S Y 0.5 halves only the Rectangle Height");
+        aKeys({GLFW_KEY_ENTER});
+        check(!aws.SceneTransformModalActive() &&
+                  aNearly(aws.SceneObjectLight(ap, rectId).areaWidth, 6.0f) &&
+                  aNearly(aws.SceneObjectLight(ap, rectId).areaHeight, 0.5f) &&
+                  aws.SceneHistoryCount(ap) == 3,
+              "Enter confirms the height-only emitter scale as one history entry");
+
+        aKeys({GLFW_KEY_S});
+        aKeys({GLFW_KEY_Z});
+        aTyped("2");
+        check(aNearly(aws.SceneTransformModalFactor(), 2.0f) &&
+                  aNearly(aws.SceneObjectLight(ap, rectId).areaWidth, 6.0f) &&
+                  aNearly(aws.SceneObjectLight(ap, rectId).areaHeight, 0.5f),
+              "Z adds no thickness to the flat emitter, so it leaves an area light's dimensions unchanged");
+        aKeys({GLFW_KEY_ENTER});
+        check(!aws.SceneTransformModalActive() && aws.SceneHistoryCount(ap) == 3,
+              "confirming a no-op emitter scale does not create a history entry");
+
+        aKeys({GLFW_KEY_S});
+        aTyped("-2");
+        check(aws.SceneTransformModalActive() &&
+                  aNearly(aws.SceneTransformModalFactor(), 0.001f) &&
+                  aws.SceneObjectLight(ap, rectId).areaWidth > 0.0f &&
+                  aws.SceneObjectLight(ap, rectId).areaHeight > 0.0f,
+              "a zero or negative typed factor is clamped so emitter dimensions always stay positive");
+        aKeys({GLFW_KEY_ESCAPE});
+        check(aNearly(aws.SceneObjectLight(ap, rectId).areaWidth, 6.0f) &&
+                  aNearly(aws.SceneObjectLight(ap, rectId).areaHeight, 0.5f) &&
+                  aws.SceneHistoryCount(ap) == 3,
+              "cancelling a clamped emitter scale restores the previous positive dimensions");
+
+        const Vec3 rectPosBeforeGrab = aws.SceneObjectPosition(ap, rectId);
+        aMoveTo(ax, ay);
+        aKeys({GLFW_KEY_G});
+        aMoveTo(ax + 70.0f, ay + 25.0f);
+        {
+            const Vec3 moved = aws.SceneObjectPosition(ap, rectId);
+            const SceneLight duringGrab = aws.SceneObjectLight(ap, rectId);
+            check(aws.SceneTransformModalMode() == SceneTransformMode::Grab &&
+                      (aNearly(moved.x, rectPosBeforeGrab.x, 0.0001f) == false ||
+                       aNearly(moved.y, rectPosBeforeGrab.y, 0.0001f) == false) &&
+                      aNearly(duringGrab.areaWidth, 6.0f) &&
+                      aNearly(duringGrab.areaHeight, 0.5f) &&
+                      aNearly(aws.SceneObjectScale(ap, rectId).x, 1.0f),
+                  "G on an area light still moves the object without touching its emitter dimensions");
+        }
+        aKeys({GLFW_KEY_ESCAPE});
+        check(aNearly(aws.SceneObjectPosition(ap, rectId).x, rectPosBeforeGrab.x) &&
+                  aNearly(aws.SceneObjectPosition(ap, rectId).y, rectPosBeforeGrab.y) &&
+                  aws.SceneHistoryCount(ap) == 3,
+              "cancelling G restores the area light's position without adding history");
+
+        check(selectRow(discId) && aws.ActiveObjectId(ap) == discId,
+              "the Disc area light can be selected for emitter scaling");
+        aMoveTo(ax, ay);
+        aKeys({GLFW_KEY_S});
+        aTyped("2");
+        {
+            const SceneLight previewDisc = aws.SceneObjectLight(ap, discId);
+            check(aNearly(aws.SceneTransformModalFactor(), 2.0f) &&
+                      aNearly(previewDisc.areaRadius, 2.5f) &&
+                      aNearly(previewDisc.areaWidth, 7.0f) &&
+                      aNearly(previewDisc.areaHeight, 8.0f) &&
+                      aNearly(aws.SceneObjectPosition(ap, discId).x, -1.0f) &&
+                      aNearly(aws.SceneObjectScale(ap, discId).x, 1.0f),
+                  "S on a Disc area light scales only Radius and leaves unused Rectangle fields and Transform untouched");
+        }
+        aKeys({GLFW_KEY_ENTER});
+        check(aNearly(aws.SceneObjectLight(ap, discId).areaRadius, 2.5f) &&
+                  aws.SceneHistoryCount(ap) == 4 &&
+                  aws.SceneHistoryLabelAt(ap, 3) == "缩放发光区域",
+              "Enter confirms Disc radius scaling and records one 缩放发光区域 history entry");
+
+        aKeys({GLFW_KEY_S});
+        aKeys({GLFW_KEY_X});
+        aTyped("0.5");
+        check(aNearly(aws.SceneObjectLight(ap, discId).areaRadius, 1.25f),
+              "an in-plane axis constraint scales a Disc's single Radius");
+        aKeys({GLFW_KEY_ENTER});
+        check(aNearly(aws.SceneObjectLight(ap, discId).areaRadius, 1.25f) &&
+                  aNearly(aws.SceneObjectLight(ap, discId).areaWidth, 7.0f) &&
+                  aNearly(aws.SceneObjectLight(ap, discId).areaHeight, 8.0f) &&
+                  aws.SceneHistoryCount(ap) == 5,
+              "the Disc axis-constrained scale is confirmed as one edit");
+
+        // Selecting every area light in the scene scales each emitter by the
+        // same factor while leaving both Transforms untouched.
+        check(ctrlClickRow(rectId) && aws.OutlinerSelectedCount(ap) == 2,
+              "Ctrl+click adds the other area light for a multi-emitter scale");
+        aMoveTo(ax, ay);
+        aKeys({GLFW_KEY_S});
+        aTyped("2");
+        check(aNearly(aws.SceneObjectLight(ap, rectId).areaWidth, 12.0f) &&
+                  aNearly(aws.SceneObjectLight(ap, rectId).areaHeight, 1.0f) &&
+                  aNearly(aws.SceneObjectLight(ap, discId).areaRadius, 2.5f) &&
+                  aNearly(aws.SceneObjectPosition(ap, rectId).x, rectPosition.x) &&
+                  aNearly(aws.SceneObjectScale(ap, discId).x, 1.0f),
+              "S with several area lights selected scales every emitter's own shape fields");
+        aKeys({GLFW_KEY_ENTER});
+        check(!aws.SceneTransformModalActive() && aws.SceneHistoryCount(ap) == 6 &&
+                  aws.SceneHistoryLabelAt(ap, 5) == "缩放 2 个区域光",
+              "the multi-area-light scale is recorded as one history entry naming both lights");
+        aKeys({GLFW_KEY_Z}, true);
+        check(aNearly(aws.SceneObjectLight(ap, rectId).areaWidth, 6.0f) &&
+                  aNearly(aws.SceneObjectLight(ap, rectId).areaHeight, 0.5f) &&
+                  aNearly(aws.SceneObjectLight(ap, discId).areaRadius, 1.25f),
+              "one Ctrl+Z restores both emitters from a multi-area-light scale");
+    }
 
     if (fontOk) {
         // -------------------------------------------------------------------
