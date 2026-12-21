@@ -616,19 +616,28 @@ const ShortcutManager& EditorWorkspace::Shortcuts() const {
 }
 
 bool EditorWorkspace::MatchesShortcut(const UiInput& input, ShortcutAction action,
-                                      bool allowExtraShift) const {
+                                      bool allowExtraShift, bool allowExtraCtrl) const {
     const KeyBinding binding = Shortcuts().Binding(action);
     if (!binding.Valid()) {
         return false;
     }
-    if (input.ctrl != binding.ctrl || input.alt != binding.alt ||
-        !ContainsKey(input, binding.key)) {
+    if (input.alt != binding.alt || !ContainsKey(input, binding.key)) {
         return false;
     }
-    if (input.shift == binding.shift) {
+    if (input.ctrl != binding.ctrl) {
+        if (!(allowExtraCtrl && input.ctrl && !binding.ctrl)) {
+            return false;
+        }
+    }
+    if (input.shift != binding.shift) {
+        if (!(allowExtraShift && input.shift && !binding.shift)) {
+            return false;
+        }
+    }
+    if (input.shift == binding.shift || (allowExtraShift && input.shift && !binding.shift)) {
         return true;
     }
-    return allowExtraShift && input.shift && !binding.shift;
+    return false;
 }
 
 void EditorWorkspace::SetViewport(float width, float height, float scale) {
@@ -1946,7 +1955,7 @@ void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
         ZoomSceneViewDistance(view, -1.0f);
     }
     if (MatchesShortcut(input, ShortcutAction::SceneResetView, true) ||
-        ContainsKey(input, GLFW_KEY_HOME)) {
+        MatchesShortcut(input, ShortcutAction::SceneResetViewHome, true)) {
         view.animating = false;
         view.target = {};
         view.distance = 14.0f;
@@ -2100,24 +2109,16 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
 // ---------------------------------------------------------------------------
 
 bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
-    if (input.ctrl || input.alt || input.shift || input.mousePressed ||
-        input.mousePressedRight || input.mousePressedMiddle) {
+    if (input.mousePressed || input.mousePressedRight || input.mousePressedMiddle) {
         return false;
     }
     SceneTransformMode mode = SceneTransformMode::None;
-    for (int key : input.keys) {
-        if (key == GLFW_KEY_G) {
-            mode = SceneTransformMode::Grab;
-            break;
-        }
-        if (key == GLFW_KEY_R) {
-            mode = SceneTransformMode::Rotate;
-            break;
-        }
-        if (key == GLFW_KEY_S) {
-            mode = SceneTransformMode::Scale;
-            break;
-        }
+    if (MatchesShortcut(input, ShortcutAction::SceneGrab)) {
+        mode = SceneTransformMode::Grab;
+    } else if (MatchesShortcut(input, ShortcutAction::SceneRotate)) {
+        mode = SceneTransformMode::Rotate;
+    } else if (MatchesShortcut(input, ShortcutAction::SceneScale)) {
+        mode = SceneTransformMode::Scale;
     }
     if (mode == SceneTransformMode::None) {
         return false;
@@ -2325,7 +2326,8 @@ void EditorWorkspace::ApplySceneTransformModalDelta(const Vec3& delta, float ang
     Vec3 appliedDelta{};
     float appliedAngle = 0.0f;
     float appliedFactor = 1.0f;
-    if (transformModal_.mode == SceneTransformMode::Grab) {
+    if (transformModal_.mode == SceneTransformMode::Grab ||
+        transformModal_.mode == SceneTransformMode::Extrude) {
         appliedDelta = delta;
         appliedAngle = 0.0f;
         appliedFactor = 1.0f;
@@ -2411,8 +2413,10 @@ void EditorWorkspace::ApplySceneTransformModalDelta(const Vec3& delta, float ang
                 }
             }
         }
-        transformModal_.changed = changed;
-        const bool dirty = transformModal_.dirtyBefore || changed;
+        // Extrude already changed the topology when it started, so even a
+        // zero distance confirmation is a real, undoable edit.
+        transformModal_.changed = changed || transformModal_.mode == SceneTransformMode::Extrude;
+        const bool dirty = transformModal_.dirtyBefore || transformModal_.changed;
         if (state.dirty != dirty) {
             state.dirty = dirty;
             RefreshSceneTitle(*panel);
@@ -2533,7 +2537,33 @@ void EditorWorkspace::ApplySceneTransformModalAt(float mouseX, float mouseY) {
     Vec3 delta{};
     float angle = 0.0f;
     float factor = 1.0f;
-    if (transformModal_.mode == SceneTransformMode::Grab) {
+    if (transformModal_.mode == SceneTransformMode::Extrude) {
+        // Extrude moves the new region along its averaged normal. Moving the
+        // mouse along that direction on screen pushes the region outward;
+        // typing a number or locking X / Y / Z uses the same direction vector.
+        const Vec3 direction =
+            transformModal_.axis == SceneTransformAxis::X
+                ? Vec3{1.0f, 0.0f, 0.0f}
+                : (transformModal_.axis == SceneTransformAxis::Y
+                       ? Vec3{0.0f, 1.0f, 0.0f}
+                       : (transformModal_.axis == SceneTransformAxis::Z
+                              ? Vec3{0.0f, 0.0f, 1.0f}
+                              : transformModal_.extrudeNormal));
+        const float sx = Dot(direction, transformModal_.cameraRight) / std::max(units, 1.0e-8f);
+        const float sy = -Dot(direction, transformModal_.cameraUp) / std::max(units, 1.0e-8f);
+        const float lengthSq = sx * sx + sy * sy;
+        float distance = 0.0f;
+        if (lengthSq > 1.0e-6f) {
+            distance = (dx * sx + dy * sy) / lengthSq;
+        } else {
+            // The extrude direction points straight at or away from the
+            // camera. Fall back to vertical mouse travel so dragging up still
+            // extrudes positively.
+            distance = -dy * units;
+        }
+        delta = direction * distance;
+        ApplySceneTransformModalDelta(delta, 0.0f, 1.0f, Dot(delta, delta) < 1.0e-16f);
+    } else if (transformModal_.mode == SceneTransformMode::Grab) {
         if (transformModal_.axis == SceneTransformAxis::None) {
             // Translation parallel to the view plane through the pivot.
             delta = transformModal_.cameraRight * (dx * units) +
@@ -2594,7 +2624,18 @@ void EditorWorkspace::ApplySceneTransformModalNumeric() {
     float angle = 0.0f;
     float factor = 1.0f;
     bool identityDelta = true;
-    if (transformModal_.mode == SceneTransformMode::Grab) {
+    if (transformModal_.mode == SceneTransformMode::Extrude) {
+        const Vec3 direction =
+            transformModal_.axis == SceneTransformAxis::X
+                ? Vec3{1.0f, 0.0f, 0.0f}
+                : (transformModal_.axis == SceneTransformAxis::Y
+                       ? Vec3{0.0f, 1.0f, 0.0f}
+                       : (transformModal_.axis == SceneTransformAxis::Z
+                              ? Vec3{0.0f, 0.0f, 1.0f}
+                              : transformModal_.extrudeNormal));
+        delta = direction * value;
+        identityDelta = Dot(delta, delta) < 1.0e-16f;
+    } else if (transformModal_.mode == SceneTransformMode::Grab) {
         if (transformModal_.axis == SceneTransformAxis::None) {
             // Numeric grab without an explicit axis uses world X, like
             // typing G <number> Enter in Blender.
@@ -2632,11 +2673,14 @@ void EditorWorkspace::ConfirmSceneTransformModal() {
     const bool areaLightTarget =
         transformModal_.target == SceneTransformTarget::AreaLightEmitter;
     const size_t vertexCount = transformModal_.meshVertexIndices.size();
+    const std::string extrudeLabel = transformModal_.extrudeLabel;
     transformModal_ = SceneTransformModalState{};
     if (panel && changed) {
         MarkSceneDirty(*panel);
         std::string historyLabel;
-        if (areaLightTarget) {
+        if (mode == SceneTransformMode::Extrude && !extrudeLabel.empty()) {
+            historyLabel = extrudeLabel;
+        } else if (areaLightTarget) {
             historyLabel = objectCount > 1 ? "缩放 " + std::to_string(objectCount) + " 个区域光"
                                            : "缩放发光区域";
         } else if (meshTarget) {
@@ -2683,7 +2727,17 @@ void EditorWorkspace::CancelSceneTransformModal() {
             }
             if (transformModal_.target == SceneTransformTarget::MeshVertices) {
                 if (SceneObject* object = state.doc.FindObject(transformModal_.meshObjectId)) {
-                    if (object->mesh.has_value()) {
+                    if (transformModal_.mode == SceneTransformMode::Extrude) {
+                        // Undo the topology itself: vertices, faces, wire
+                        // edges, renderer ownership and the element selection
+                        // all return to their exact pre-extrude state.
+                        if (object->mesh.has_value()) {
+                            *object->mesh = transformModal_.extrudeOriginalMesh;
+                            object->meshRenderers = transformModal_.extrudeOriginalRenderers;
+                        }
+                        state.editSelected = transformModal_.extrudeOriginalSelection;
+                        state.editHover = transformModal_.extrudeOriginalHover;
+                    } else if (object->mesh.has_value()) {
                         for (size_t i = 0; i < transformModal_.meshVertexIndices.size(); ++i) {
                             const int index = transformModal_.meshVertexIndices[i];
                             if (index >= 0 &&
@@ -2720,16 +2774,14 @@ void EditorWorkspace::UpdateSceneTransformModal(const UiInput& input) {
     }
     const bool confirm = input.mousePressed || ContainsKey(input, GLFW_KEY_ENTER) ||
                          ContainsKey(input, GLFW_KEY_KP_ENTER);
+    if (MatchesShortcut(input, ShortcutAction::SceneAxisX)) {
+        transformModal_.axis = SceneTransformAxis::X;
+    } else if (MatchesShortcut(input, ShortcutAction::SceneAxisY)) {
+        transformModal_.axis = SceneTransformAxis::Y;
+    } else if (MatchesShortcut(input, ShortcutAction::SceneAxisZ)) {
+        transformModal_.axis = SceneTransformAxis::Z;
+    }
     if (!input.ctrl && !input.alt) {
-        for (int key : input.keys) {
-            if (key == GLFW_KEY_X) {
-                transformModal_.axis = SceneTransformAxis::X;
-            } else if (key == GLFW_KEY_Y) {
-                transformModal_.axis = SceneTransformAxis::Y;
-            } else if (key == GLFW_KEY_Z) {
-                transformModal_.axis = SceneTransformAxis::Z;
-            }
-        }
         // Escape already cancelled above; Enter confirms after applying.
         // Backspace edits the keyboard increment one character at a time.
         for (int key : input.keys) {
@@ -2820,6 +2872,7 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
     const Rect body = SceneBodyRect(panel);
     const SceneCamera camera = BuildSceneCamera(panel.view, body);
     const bool numericInput = !transformModal_.numericText.empty();
+    const bool extrude = transformModal_.mode == SceneTransformMode::Extrude;
     // Typing a number for an unconstrained Grab moves along world X, so show
     // the X guide even though the user did not press X explicitly.
     SceneTransformAxis guideAxis = transformModal_.axis;
@@ -2835,20 +2888,28 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
                    ? "Y"
                    : (guideAxis == SceneTransformAxis::Z
                           ? "Z"
-                          : (transformModal_.mode == SceneTransformMode::Scale ? "均匀"
-                                                                              : "视图")));
+                          : (extrude ? "法线"
+                                     : (transformModal_.mode == SceneTransformMode::Scale
+                                            ? "均匀"
+                                            : "视图"))));
     // Constraint guide through the pivot, coloured like the viewport axes.
-    if (guideAxis != SceneTransformAxis::None) {
-        const Vec3 axisVector = guideAxis == SceneTransformAxis::X
-                                    ? Vec3{1.0f, 0.0f, 0.0f}
-                                    : (guideAxis == SceneTransformAxis::Y
-                                           ? Vec3{0.0f, 1.0f, 0.0f}
-                                           : Vec3{0.0f, 0.0f, 1.0f});
-        const Color axisColor = guideAxis == SceneTransformAxis::X
-                                    ? kSceneAxisXColor
-                                    : (guideAxis == SceneTransformAxis::Y
-                                           ? kSceneAxisYColor
-                                           : kSceneAxisZColor);
+    if (guideAxis != SceneTransformAxis::None || extrude) {
+        const Vec3 axisVector =
+            guideAxis == SceneTransformAxis::X
+                ? Vec3{1.0f, 0.0f, 0.0f}
+                : (guideAxis == SceneTransformAxis::Y
+                       ? Vec3{0.0f, 1.0f, 0.0f}
+                       : (guideAxis == SceneTransformAxis::Z
+                              ? Vec3{0.0f, 0.0f, 1.0f}
+                              : transformModal_.extrudeNormal));
+        const Color axisColor =
+            guideAxis == SceneTransformAxis::X
+                ? kSceneAxisXColor
+                : (guideAxis == SceneTransformAxis::Y
+                       ? kSceneAxisYColor
+                       : (guideAxis == SceneTransformAxis::Z
+                              ? kSceneAxisZColor
+                              : Color{0xE8, 0x82, 0x22, 235}));
         const float extent = std::max(panel.view.distance * 3.0f, 8.0f);
         Vec2 a;
         Vec2 b;
@@ -2868,36 +2929,69 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
     const bool meshTarget = transformModal_.target == SceneTransformTarget::MeshVertices;
     const bool areaLightTarget =
         transformModal_.target == SceneTransformTarget::AreaLightEmitter;
-    const char* title =
-        areaLightTarget
-            ? "缩放发光区域 (S)"
-            : meshTarget
-            ? (transformModal_.mode == SceneTransformMode::Grab
-                   ? "移动顶点 (G)"
-                   : (transformModal_.mode == SceneTransformMode::Rotate ? "旋转顶点 (R)"
-                                                                        : "缩放顶点 (S)"))
-            : (transformModal_.mode == SceneTransformMode::Grab
-                   ? "移动 (G)"
-                   : (transformModal_.mode == SceneTransformMode::Rotate ? "旋转 (R)"
-                                                                        : "缩放 (S)"));
-    if (transformModal_.mode == SceneTransformMode::Grab) {
+    const auto withKey = [this](const std::string& name, ShortcutAction action) {
+        return name + " (" + Shortcuts().Display(action) + ")";
+    };
+    std::string title;
+    if (areaLightTarget) {
+        title = withKey("缩放发光区域", ShortcutAction::SceneScale);
+    } else if (extrude) {
+        title = withKey(transformModal_.extrudeLabel, ShortcutAction::MeshEditExtrude);
+    } else if (meshTarget) {
+        title = withKey(transformModal_.mode == SceneTransformMode::Grab
+                            ? "移动顶点"
+                            : (transformModal_.mode == SceneTransformMode::Rotate ? "旋转顶点"
+                                                                                 : "缩放顶点"),
+                        transformModal_.mode == SceneTransformMode::Grab
+                            ? ShortcutAction::SceneGrab
+                            : (transformModal_.mode == SceneTransformMode::Rotate
+                                   ? ShortcutAction::SceneRotate
+                                   : ShortcutAction::SceneScale));
+    } else {
+        title = withKey(transformModal_.mode == SceneTransformMode::Grab
+                            ? "移动"
+                            : (transformModal_.mode == SceneTransformMode::Rotate ? "旋转"
+                                                                                 : "缩放"),
+                        transformModal_.mode == SceneTransformMode::Grab
+                            ? ShortcutAction::SceneGrab
+                            : (transformModal_.mode == SceneTransformMode::Rotate
+                                   ? ShortcutAction::SceneRotate
+                                   : ShortcutAction::SceneScale));
+    }
+    if (extrude) {
+        const Vec3 direction =
+            transformModal_.axis == SceneTransformAxis::X
+                ? Vec3{1.0f, 0.0f, 0.0f}
+                : (transformModal_.axis == SceneTransformAxis::Y
+                       ? Vec3{0.0f, 1.0f, 0.0f}
+                       : (transformModal_.axis == SceneTransformAxis::Z
+                              ? Vec3{0.0f, 0.0f, 1.0f}
+                              : transformModal_.extrudeNormal));
+        const float distance = Dot(transformModal_.lastDelta, direction);
+        std::snprintf(buffer, sizeof(buffer), "%s   方向: %s   距离 %.3f", title.c_str(),
+                      axisName, static_cast<double>(distance));
+    } else if (transformModal_.mode == SceneTransformMode::Grab) {
         std::snprintf(buffer, sizeof(buffer), "%s   轴: %s   ΔX %.3f  ΔY %.3f  ΔZ %.3f",
-                      title, axisName, static_cast<double>(transformModal_.lastDelta.x),
+                      title.c_str(), axisName, static_cast<double>(transformModal_.lastDelta.x),
                       static_cast<double>(transformModal_.lastDelta.y),
                       static_cast<double>(transformModal_.lastDelta.z));
     } else if (transformModal_.mode == SceneTransformMode::Rotate) {
-        std::snprintf(buffer, sizeof(buffer), "%s   轴: %s   %.1f°", title, axisName,
+        std::snprintf(buffer, sizeof(buffer), "%s   轴: %s   %.1f°", title.c_str(), axisName,
                       static_cast<double>(transformModal_.lastAngle * 180.0f / kPi));
     } else {
-        std::snprintf(buffer, sizeof(buffer), "%s   轴: %s   倍率 %.3f", title, axisName,
+        std::snprintf(buffer, sizeof(buffer), "%s   轴: %s   倍率 %.3f", title.c_str(), axisName,
                       static_cast<double>(transformModal_.lastFactor));
     }
     std::string status = buffer;
+    const std::string axisHint = Shortcuts().Display(ShortcutAction::SceneAxisX) + "/" +
+                                 Shortcuts().Display(ShortcutAction::SceneAxisY) + "/" +
+                                 Shortcuts().Display(ShortcutAction::SceneAxisZ);
     if (numericInput) {
         status += "   键盘输入: " + transformModal_.numericText;
-        status += "   Enter/LMB 确认 · Esc/RMB 取消 · Backspace 删除 · X/Y/Z 轴";
+        status += "   Enter/LMB 确认 · Esc/RMB 取消 · Backspace 删除 · " + axisHint + " 轴";
     } else {
-        status += "   Enter/LMB 确认 · Esc/RMB 取消 · X/Y/Z 约束轴 · 数字键输入增量";
+        status += "   Enter/LMB 确认 · Esc/RMB 取消 · " + axisHint +
+                  " 约束轴 · 数字键输入增量";
     }
     const int hudPx = Px(13.0f);
     const float textWidth = fonts_.Measure(status, kFaceRegular, hudPx);
@@ -4553,6 +4647,12 @@ void EditorWorkspace::UpdateCursor() {
                         cursor_ = CursorType::Hand;
                         return;
                     }
+                }
+                const Rect extrude = SceneEditExtrudeButtonRect(panel->id);
+                if (extrude.w > 0.0f && extrude.contains(mouseX_, mouseY_) &&
+                    !panel->scene.editSelected.empty()) {
+                    cursor_ = CursorType::Hand;
+                    return;
                 }
             }
             if (panel->scene.materialMode) {
@@ -6976,6 +7076,15 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
+    if (TryStartSceneExtrudeModal(input)) {
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
+    }
+
     if (HandleSceneMeshEditInput(input)) {
         ComputeLayout();
         LayoutActionMenu();
@@ -8206,6 +8315,7 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
                          kFaceBold, fpsPx, Color{255, 255, 255, 255});
     }
     DrawSceneMeshModeBar(drawList, panel);
+    DrawSceneEditToolbar(drawList, panel);
     DrawSceneMaterialPalette(drawList, panel);
     DrawSceneMeshHud(drawList, panel);
     DrawSceneTransformHud(drawList, panel);

@@ -527,6 +527,23 @@ std::vector<SceneMeshEdge> CollectMeshEdges(const SceneMesh& mesh, bool boundary
             addEdge(polygon[i], polygon[(i + 1) % polygon.size()]);
         }
     }
+    // Wire-only edges created by extruding vertices (or left behind by other
+    // topology edits) are real mesh edges too. They never duplicate a polygon
+    // border; an unexpected duplicate is ignored.
+    for (const SceneMeshEdge& wire : mesh.wireEdges) {
+        if (wire.a == wire.b || wire.a >= mesh.vertices.size() ||
+            wire.b >= mesh.vertices.size()) {
+            continue;
+        }
+        const uint32_t low = std::min(wire.a, wire.b);
+        const uint32_t high = std::max(wire.a, wire.b);
+        const uint64_t key = (static_cast<uint64_t>(low) << 32) | high;
+        if (lookup.find(key) != lookup.end()) {
+            continue;
+        }
+        lookup.emplace(key, edges.size());
+        edges.push_back({{low, high}, 1});
+    }
     std::vector<SceneMeshEdge> result;
     result.reserve(edges.size());
     for (const EdgeUse& use : edges) {
@@ -2069,6 +2086,13 @@ std::string SceneDocument::ToJson() const {
                 polygons.push_back(polygon);
             }
             data["polygons"] = std::move(polygons);
+            if (!mesh.wireEdges.empty()) {
+                json edges = json::array();
+                for (const SceneMeshEdge& edge : mesh.wireEdges) {
+                    edges.push_back({edge.a, edge.b});
+                }
+                data["edges"] = std::move(edges);
+            }
             item["mesh"] = std::move(data);
         }
         if (!object.meshRenderers.empty()) {
@@ -2418,7 +2442,31 @@ bool SceneDocument::LoadFromJson(const std::string& text) {
                         mesh.polygons = MakeCubeSceneMesh().polygons;
                     }
                 }
-                if (mesh.vertices.size() >= 3 && !mesh.polygons.empty()) {
+                if (data.contains("edges") && data["edges"].is_array()) {
+                    // Wire-only edges (for example from extruding single
+                    // vertices) are stored as index pairs above the polygons.
+                    constexpr size_t kMaxWireEdges = 200000;
+                    for (const json& entry : data["edges"]) {
+                        if (mesh.wireEdges.size() >= kMaxWireEdges) {
+                            break;
+                        }
+                        if (!entry.is_array() || entry.size() != 2) {
+                            continue;
+                        }
+                        uint32_t a = 0;
+                        uint32_t b = 0;
+                        if (!parseIndex(entry[0], a) || !parseIndex(entry[1], b) || a == b ||
+                            a >= mesh.vertices.size() || b >= mesh.vertices.size()) {
+                            continue;
+                        }
+                        if (a > b) {
+                            std::swap(a, b);
+                        }
+                        mesh.wireEdges.push_back({a, b});
+                    }
+                }
+                if (!mesh.vertices.empty() &&
+                    (!mesh.polygons.empty() || !mesh.wireEdges.empty())) {
                     object.mesh = std::move(mesh);
                 }
             }

@@ -11,6 +11,8 @@ enum class ShortcutCategory : int {
     Explorer,
     Scene,
     Outliner,
+    MeshEdit,
+    Material,
     Count,
 };
 
@@ -51,6 +53,14 @@ enum class ShortcutAction : int {
     SceneZoomOut,
     ScenePerspective,
     SceneResetView,
+    // Scene viewport modal transforms (Object Mode and Edit Mode)
+    SceneGrab,
+    SceneRotate,
+    SceneScale,
+    SceneAxisX,
+    SceneAxisY,
+    SceneAxisZ,
+    SceneResetViewHome,
     // Scene outliner
     OutlinerAddObject,
     OutlinerNewCollection,
@@ -61,10 +71,38 @@ enum class ShortcutAction : int {
     OutlinerSelectAll,
     OutlinerRename,
     OutlinerDelete,
+    // Edit Mode (mesh geometry)
+    MeshEditToggle,
+    MeshEditSelectVertex,
+    MeshEditSelectEdge,
+    MeshEditSelectFace,
+    MeshEditSelectAll,
+    MeshEditDeselectAll,
+    MeshEditInvertSelection,
+    MeshEditExtrude,
+    MeshEditDelete,
+    MeshEditDeleteAlt,
+    // Material Mode (the first nine Mesh Renderers carry a shortcut)
+    MaterialAssign1,
+    MaterialAssign2,
+    MaterialAssign3,
+    MaterialAssign4,
+    MaterialAssign5,
+    MaterialAssign6,
+    MaterialAssign7,
+    MaterialAssign8,
+    MaterialAssign9,
     Count,
 };
 
 constexpr int kShortcutActionCount = static_cast<int>(ShortcutAction::Count);
+
+// The action assigned to Mesh Renderer `index` in Material Mode. Only the
+// first nine renderers (index 0..8) carry a shortcut.
+inline ShortcutAction MaterialAssignAction(int index) {
+    return static_cast<ShortcutAction>(static_cast<int>(ShortcutAction::MaterialAssign1) +
+                                       index);
+}
 
 struct KeyBinding {
     int key = 0;
@@ -85,6 +123,10 @@ const char* ShortcutCategoryLabel(ShortcutCategory category);
 const char* ShortcutActionId(ShortcutAction action);
 const char* ShortcutActionLabel(ShortcutAction action);
 int ShortcutIndex(ShortcutAction action);
+// True when two actions can receive input in the same context. Handlers that
+// never run together (for example the file explorer and Edit Mode) may share
+// a key without one shadowing the other.
+bool ShortcutCategoriesConflict(ShortcutCategory a, ShortcutCategory b);
 
 bool IsModifierKey(int key);
 std::string FormatKeyBinding(const KeyBinding& binding);

@@ -1587,6 +1587,398 @@ const char* SelectModeName(SceneMeshSelectMode mode) {
     return "顶点";
 }
 
+// ---------------------------------------------------------------------------
+// Blender-style Extrude Region
+//
+// Face selection duplicates the selected polygon region along its averaged
+// normal and builds side walls on the region boundary. Edges extrude into
+// quads and single vertices extrude into wire edges. The original geometry
+// stays in place and the newly created elements become the selection; the
+// caller then runs the usual modal move (mouse, numeric input, X/Y/Z axes).
+// ---------------------------------------------------------------------------
+
+enum class MeshExtrudeKind {
+    Face,
+    Edge,
+    Vertex,
+};
+
+struct MeshExtrudeBuild {
+    bool ok = false;
+    MeshExtrudeKind kind = MeshExtrudeKind::Vertex;
+    int count = 0;
+    SceneMesh mesh;
+    std::vector<SceneMeshRenderer> renderers;
+    std::set<int> selection;
+    std::vector<int> movedVertices;
+    Vec3 worldNormal{};
+};
+
+uint64_t MeshEdgeKey(uint32_t a, uint32_t b) {
+    const uint32_t low = std::min(a, b);
+    const uint32_t high = std::max(a, b);
+    return (static_cast<uint64_t>(low) << 32) | high;
+}
+
+Vec3 MeshPolygonNormalLocal(const std::vector<Vec3>& vertices,
+                            const std::vector<uint32_t>& polygon) {
+    Vec3 normal{};
+    const size_t count = polygon.size();
+    for (size_t i = 0; i < count; ++i) {
+        const Vec3& current = vertices[polygon[i]];
+        const Vec3& next = vertices[polygon[(i + 1) % count]];
+        normal.x += (current.y - next.y) * (current.z + next.z);
+        normal.y += (current.z - next.z) * (current.x + next.x);
+        normal.z += (current.x - next.x) * (current.y + next.y);
+    }
+    return normal;
+}
+
+Vec3 MeshTransformDirection(const Mat4& matrix, const Vec3& v) {
+    return {matrix.m[0][0] * v.x + matrix.m[0][1] * v.y + matrix.m[0][2] * v.z,
+            matrix.m[1][0] * v.x + matrix.m[1][1] * v.y + matrix.m[1][2] * v.z,
+            matrix.m[2][0] * v.x + matrix.m[2][1] * v.y + matrix.m[2][2] * v.z};
+}
+
+Vec3 MeshExtrudeFallbackNormal(const Mat4& world) {
+    Vec3 up = MeshNormalize(MeshTransformDirection(world, Vec3{0.0f, 0.0f, 1.0f}));
+    if (MeshDot(up, up) < 0.5f) {
+        up = Vec3{0.0f, 0.0f, 1.0f};
+    }
+    return up;
+}
+
+void MeshAssignNewPolygonToRenderer(std::vector<SceneMeshRenderer>& renderers, int rendererIndex,
+                                    uint32_t polygonIndex) {
+    if (renderers.empty()) {
+        return;
+    }
+    const int index =
+        std::clamp(rendererIndex, 0, static_cast<int>(renderers.size()) - 1);
+    std::vector<uint32_t>& faces = renderers[static_cast<size_t>(index)].faces;
+    if (std::find(faces.begin(), faces.end(), polygonIndex) == faces.end()) {
+        faces.push_back(polygonIndex);
+        std::sort(faces.begin(), faces.end());
+    }
+}
+
+MeshExtrudeBuild BuildMeshExtrude(const SceneObject& object, SceneMeshSelectMode mode,
+                                  const std::set<int>& selected, const Mat4& world) {
+    MeshExtrudeBuild result;
+    if (!object.mesh.has_value()) {
+        return result;
+    }
+    const SceneMesh& old = *object.mesh;
+    result.mesh = old;
+    result.renderers = object.meshRenderers;
+    const std::vector<int> owners = BuildFaceRendererOwners(object);
+    const auto ownerOf = [&owners](size_t polygon) {
+        return polygon < owners.size() ? owners[polygon] : 0;
+    };
+    const auto finishNormal = [&](const Vec3& accumulated) {
+        Vec3 normal = MeshNormalize(accumulated);
+        result.worldNormal =
+            MeshDot(normal, normal) < 0.5f ? MeshExtrudeFallbackNormal(world) : normal;
+    };
+
+    if (mode == SceneMeshSelectMode::Face) {
+        std::vector<size_t> faces;
+        for (int index : selected) {
+            if (index >= 0 && static_cast<size_t>(index) < old.polygons.size() &&
+                old.polygons[static_cast<size_t>(index)].size() >= 3) {
+                faces.push_back(static_cast<size_t>(index));
+            }
+        }
+        if (faces.empty()) {
+            return result;
+        }
+        std::unordered_map<uint32_t, uint32_t> duplicate;
+        std::vector<uint32_t> newVertices;
+        Vec3 normal{};
+        for (size_t p : faces) {
+            const std::vector<uint32_t>& polygon = old.polygons[p];
+            normal = MeshAdd(
+                normal, MeshTransformDirection(world, MeshPolygonNormalLocal(old.vertices,
+                                                                            polygon)));
+            for (uint32_t corner : polygon) {
+                if (corner >= old.vertices.size() || duplicate.count(corner) > 0) {
+                    continue;
+                }
+                const uint32_t created = static_cast<uint32_t>(result.mesh.vertices.size());
+                duplicate.emplace(corner, created);
+                result.mesh.vertices.push_back(old.vertices[corner]);
+                newVertices.push_back(created);
+            }
+        }
+        finishNormal(normal);
+        // Count how many selected polygons use each border edge. An edge used
+        // once is on the region boundary (or the open border of the mesh) and
+        // receives a side wall; an edge shared by two selected polygons is an
+        // interior hinge and stays welded.
+        std::unordered_map<uint64_t, int> edgeUse;
+        for (size_t p : faces) {
+            const std::vector<uint32_t>& polygon = old.polygons[p];
+            for (size_t i = 0; i < polygon.size(); ++i) {
+                ++edgeUse[MeshEdgeKey(polygon[i], polygon[(i + 1) % polygon.size()])];
+            }
+        }
+        size_t boundaryEdges = 0;
+        for (const auto& entry : edgeUse) {
+            if (entry.second == 1) {
+                ++boundaryEdges;
+            }
+        }
+        std::vector<size_t> newFaceIndices;
+        if (boundaryEdges == 0) {
+            // A closed shell (the whole cube, for example) has no border to
+            // grow walls from: the original faces stay as the base shell and
+            // the duplicated faces form the new extruded shell.
+            for (size_t p : faces) {
+                std::vector<uint32_t> polygon;
+                polygon.reserve(old.polygons[p].size());
+                for (uint32_t corner : old.polygons[p]) {
+                    polygon.push_back(duplicate[corner]);
+                }
+                const size_t appended = result.mesh.polygons.size();
+                result.mesh.polygons.push_back(std::move(polygon));
+                MeshAssignNewPolygonToRenderer(result.renderers, ownerOf(p),
+                                               static_cast<uint32_t>(appended));
+                newFaceIndices.push_back(appended);
+            }
+        } else {
+            // The extruded copy takes over the selected face slots so face
+            // materials / renderer assignments follow the moving region.
+            for (size_t p : faces) {
+                std::vector<uint32_t>& polygon = result.mesh.polygons[p];
+                for (uint32_t& corner : polygon) {
+                    corner = duplicate[corner];
+                }
+                newFaceIndices.push_back(p);
+            }
+            for (size_t p : faces) {
+                const std::vector<uint32_t>& polygon = old.polygons[p];
+                const int owner = ownerOf(p);
+                for (size_t i = 0; i < polygon.size(); ++i) {
+                    const uint32_t a = polygon[i];
+                    const uint32_t b = polygon[(i + 1) % polygon.size()];
+                    if (a >= old.vertices.size() || b >= old.vertices.size() ||
+                        edgeUse[MeshEdgeKey(a, b)] != 1) {
+                        continue;
+                    }
+                    // Winding matches the source polygon, so the wall faces
+                    // outward exactly like Blender's extruded side quads.
+                    std::vector<uint32_t> wall{a, b, duplicate[b], duplicate[a]};
+                    const uint32_t appended =
+                        static_cast<uint32_t>(result.mesh.polygons.size());
+                    result.mesh.polygons.push_back(std::move(wall));
+                    MeshAssignNewPolygonToRenderer(result.renderers, owner, appended);
+                }
+            }
+        }
+        result.movedVertices.assign(newVertices.begin(), newVertices.end());
+        if (mode == SceneMeshSelectMode::Vertex) {
+            for (uint32_t vertex : newVertices) {
+                result.selection.insert(static_cast<int>(vertex));
+            }
+        } else {
+            for (size_t index : newFaceIndices) {
+                result.selection.insert(static_cast<int>(index));
+            }
+        }
+        result.kind = MeshExtrudeKind::Face;
+        result.count = static_cast<int>(faces.size());
+        result.ok = true;
+        return result;
+    }
+
+    if (mode == SceneMeshSelectMode::Edge) {
+        const std::vector<SceneMeshEdge> edges = SceneMeshEdges(old);
+        std::vector<size_t> chosen;
+        for (int index : selected) {
+            if (index >= 0 && static_cast<size_t>(index) < edges.size()) {
+                chosen.push_back(static_cast<size_t>(index));
+            }
+        }
+        if (chosen.empty()) {
+            return result;
+        }
+        std::unordered_map<uint32_t, uint32_t> duplicate;
+        auto duplicateVertex = [&](uint32_t vertex) {
+            const auto found = duplicate.find(vertex);
+            if (found != duplicate.end()) {
+                return found->second;
+            }
+            const uint32_t created = static_cast<uint32_t>(result.mesh.vertices.size());
+            duplicate.emplace(vertex, created);
+            result.mesh.vertices.push_back(old.vertices[vertex]);
+            return created;
+        };
+        Vec3 normal{};
+        std::vector<std::pair<uint32_t, uint32_t>> topEdges;
+        for (size_t edgeIndex : chosen) {
+            const SceneMeshEdge& edge = edges[edgeIndex];
+            if (edge.a >= old.vertices.size() || edge.b >= old.vertices.size()) {
+                continue;
+            }
+            // Recover the direction the adjacent polygon walks along this
+            // edge so the new quad inherits its outward winding.
+            uint32_t a = edge.a;
+            uint32_t b = edge.b;
+            int owner = 0;
+            int orientedPolygon = -1;
+            for (size_t p = 0; p < old.polygons.size() && orientedPolygon < 0; ++p) {
+                const std::vector<uint32_t>& polygon = old.polygons[p];
+                if (polygon.size() < 3) {
+                    continue;
+                }
+                for (size_t i = 0; i < polygon.size(); ++i) {
+                    const uint32_t x = polygon[i];
+                    const uint32_t y = polygon[(i + 1) % polygon.size()];
+                    if ((x == edge.a && y == edge.b) || (x == edge.b && y == edge.a)) {
+                        a = x;
+                        b = y;
+                        owner = ownerOf(p);
+                        orientedPolygon = static_cast<int>(p);
+                        break;
+                    }
+                }
+            }
+            if (orientedPolygon >= 0) {
+                normal = MeshAdd(
+                    normal, MeshTransformDirection(
+                                world, MeshPolygonNormalLocal(
+                                           old.vertices,
+                                           old.polygons[static_cast<size_t>(orientedPolygon)])));
+            }
+            const uint32_t newA = duplicateVertex(a);
+            const uint32_t newB = duplicateVertex(b);
+            std::vector<uint32_t> quad{a, b, newB, newA};
+            const uint32_t appended = static_cast<uint32_t>(result.mesh.polygons.size());
+            result.mesh.polygons.push_back(std::move(quad));
+            MeshAssignNewPolygonToRenderer(result.renderers, owner, appended);
+            topEdges.emplace_back(newA, newB);
+        }
+        if (topEdges.empty()) {
+            return result;
+        }
+        finishNormal(normal);
+        const std::vector<SceneMeshEdge> grown = SceneMeshEdges(result.mesh);
+        for (const auto& top : topEdges) {
+            const uint64_t key = MeshEdgeKey(top.first, top.second);
+            for (size_t i = 0; i < grown.size(); ++i) {
+                if (MeshEdgeKey(grown[i].a, grown[i].b) == key) {
+                    result.selection.insert(static_cast<int>(i));
+                    break;
+                }
+            }
+        }
+        for (const auto& entry : duplicate) {
+            result.movedVertices.push_back(static_cast<int>(entry.second));
+        }
+        std::sort(result.movedVertices.begin(), result.movedVertices.end());
+        result.kind = MeshExtrudeKind::Edge;
+        result.count = static_cast<int>(topEdges.size());
+        result.ok = !result.movedVertices.empty();
+        return result;
+    }
+
+    // Vertex select: a complete face whose every corner is selected extrudes
+    // as a solid face region (Blender flushes such a selection to the region).
+    std::vector<size_t> completeFaces;
+    for (size_t p = 0; p < old.polygons.size(); ++p) {
+        const std::vector<uint32_t>& polygon = old.polygons[p];
+        if (polygon.size() < 3) {
+            continue;
+        }
+        bool all = true;
+        for (uint32_t corner : polygon) {
+            if (corner >= old.vertices.size() || selected.count(static_cast<int>(corner)) == 0) {
+                all = false;
+                break;
+            }
+        }
+        if (all) {
+            completeFaces.push_back(p);
+        }
+    }
+    if (!completeFaces.empty()) {
+        std::set<int> faceSelection;
+        for (size_t p : completeFaces) {
+            faceSelection.insert(static_cast<int>(p));
+        }
+        MeshExtrudeBuild faceResult =
+            BuildMeshExtrude(object, SceneMeshSelectMode::Face, faceSelection, world);
+        if (faceResult.ok) {
+            // Back in Vertex select the freshly extruded corners stay selected.
+            faceResult.selection.clear();
+            for (int vertex : faceResult.movedVertices) {
+                faceResult.selection.insert(vertex);
+            }
+        }
+        return faceResult;
+    }
+
+    // Partial selections extrude as wire geometry: each selected vertex is
+    // duplicated and joined to its original, and edges between two selected
+    // vertices are duplicated as well.
+    std::vector<uint32_t> selectedVertices;
+    for (int index : selected) {
+        if (index >= 0 && static_cast<size_t>(index) < old.vertices.size()) {
+            selectedVertices.push_back(static_cast<uint32_t>(index));
+        }
+    }
+    if (selectedVertices.empty()) {
+        return result;
+    }
+    std::unordered_map<uint32_t, uint32_t> duplicate;
+    Vec3 normal{};
+    for (uint32_t vertex : selectedVertices) {
+        const uint32_t created = static_cast<uint32_t>(result.mesh.vertices.size());
+        duplicate.emplace(vertex, created);
+        result.mesh.vertices.push_back(old.vertices[vertex]);
+        result.movedVertices.push_back(static_cast<int>(created));
+    }
+    for (size_t p = 0; p < old.polygons.size(); ++p) {
+        const std::vector<uint32_t>& polygon = old.polygons[p];
+        if (polygon.size() < 3) {
+            continue;
+        }
+        bool touches = false;
+        for (uint32_t corner : polygon) {
+            if (duplicate.count(corner) > 0) {
+                touches = true;
+                break;
+            }
+        }
+        if (touches) {
+            normal = MeshAdd(
+                normal, MeshTransformDirection(world, MeshPolygonNormalLocal(old.vertices,
+                                                                            polygon)));
+        }
+    }
+    finishNormal(normal);
+    for (uint32_t vertex : selectedVertices) {
+        const uint32_t created = duplicate[vertex];
+        result.mesh.wireEdges.push_back({std::min(vertex, created), std::max(vertex, created)});
+    }
+    for (const SceneMeshEdge& edge : SceneMeshEdges(old)) {
+        const auto a = duplicate.find(edge.a);
+        const auto b = duplicate.find(edge.b);
+        if (a == duplicate.end() || b == duplicate.end() || a->second == b->second) {
+            continue;
+        }
+        result.mesh.wireEdges.push_back(
+            {std::min(a->second, b->second), std::max(a->second, b->second)});
+    }
+    for (uint32_t vertex : selectedVertices) {
+        result.selection.insert(static_cast<int>(duplicate[vertex]));
+    }
+    result.kind = MeshExtrudeKind::Vertex;
+    result.count = static_cast<int>(selectedVertices.size());
+    result.ok = true;
+    return result;
+}
+
 // Compact geometric glyphs for the vertex / edge / face segments. Drawing
 // them from primitives keeps the toolbar sharp at every DPI without labels.
 void DrawMeshSelectGlyph(DrawList& drawList, const Rect& box, SceneMeshSelectMode mode,
@@ -1615,6 +2007,40 @@ void DrawMeshSelectGlyph(DrawList& drawList, const Rect& box, SceneMeshSelectMod
         const Rect face{center.x - half, center.y - half, half * 2.0f, half * 2.0f};
         drawList.AddRoundedRect(face, std::max(1.5f, size * 0.12f), color);
     }
+}
+
+// Edit tool glyph: two offset outlines joined corner to corner, the familiar
+// "push a face out" picture used by Extrude Region tools.
+void DrawExtrudeGlyph(DrawList& drawList, const Rect& box, Color color) {
+    const float size = std::min(box.w, box.h);
+    const Vec2 center = box.center();
+    const float thickness = std::max(1.3f, size * 0.075f);
+    const float side = size * 0.50f;
+    const Rect lower{center.x - size * 0.46f, center.y - size * 0.02f, side, side};
+    const Rect upper{center.x - size * 0.06f, center.y - size * 0.42f, side, side};
+    auto corner = [](const Rect& rect, int index) {
+        switch (index) {
+        case 0: return Vec2{rect.x, rect.y};
+        case 1: return Vec2{rect.right(), rect.y};
+        case 2: return Vec2{rect.right(), rect.bottom()};
+        default: return Vec2{rect.x, rect.bottom()};
+        }
+    };
+    for (int i = 0; i < 4; ++i) {
+        drawList.AddLine(corner(lower, i), corner(upper, i), thickness, color);
+    }
+    const float radius = std::max(1.2f, size * 0.06f);
+    drawList.AddRoundedRectOutline(lower, radius, thickness, WithAlpha(color, 230));
+    drawList.AddRoundedRectOutline(upper, radius, thickness, color);
+}
+
+// Geometry of the Edit Mode tool column on the left edge of the viewport.
+// The column starts below the mode capsule so both stay easy to reach.
+Rect ComputeEditExtrudeButton(const Rect& body, float scale) {
+    const auto scaled = [scale](float value) { return std::round(value * scale); };
+    const float x = body.x + scaled(10.0f);
+    const float y = body.y + scaled(36.0f) + scaled(30.0f) + scaled(10.0f);
+    return {x, y, scaled(72.0f), scaled(64.0f)};
 }
 
 // Compact floating capsule at the top-left of the 3D view. It always lists the
@@ -2173,6 +2599,19 @@ Rect EditorWorkspace::SceneEditSelectModeRect(int panelId, SceneMeshSelectMode m
     return capsule.tabs[index];
 }
 
+Rect EditorWorkspace::SceneEditExtrudeButtonRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        !panel->scene.editMode) {
+        return {};
+    }
+    const Rect body = SceneBodyRect(*panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return {};
+    }
+    return ComputeEditExtrudeButton(body, scale_);
+}
+
 std::vector<Rect> EditorWorkspace::SceneMaterialButtonRects(const Panel& panel) const {
     std::vector<Rect> rects;
     const SceneUiState& state = panel.scene;
@@ -2194,6 +2633,7 @@ std::vector<Rect> EditorWorkspace::SceneMaterialButtonRects(const Panel& panel) 
     const float padX = scaled(10.0f);
     const float gap = scaled(7.0f);
     const float keySize = scaled(19.0f);
+    const int keyPx = Px(10.5f);
     const float swatch = scaled(10.0f);
     const float innerGap = scaled(6.0f);
     const float maxTextWidth = scaled(150.0f);
@@ -2209,7 +2649,13 @@ std::vector<Rect> EditorWorkspace::SceneMaterialButtonRects(const Panel& panel) 
             std::min(fonts_.Measure(renderer.id, kMeshFaceRegular, px), maxTextWidth);
         float width = padX * 2.0f + swatch + innerGap + textWidth;
         if (numbered) {
-            width += keySize + innerGap;
+            const std::string keyText =
+                Shortcuts().Display(MaterialAssignAction(static_cast<int>(i)));
+            const float keyWidth =
+                std::min(scaled(76.0f),
+                         std::max(keySize, fonts_.Measure(keyText, kMeshFaceBold, keyPx) +
+                                               scaled(8.0f)));
+            width += keyWidth + innerGap;
         }
         if (x > startX && x + width > maxRight) {
             x = startX;
@@ -2797,6 +3243,17 @@ bool EditorWorkspace::DeleteSceneMeshEditSelection(Panel& panel) {
                 }
             }
         }
+        // Wire-only edges that were not selected survive with their vertices.
+        for (const SceneMeshEdge& wire : old.wireEdges) {
+            if (wire.a >= keepVertex.size() || wire.b >= keepVertex.size()) {
+                continue;
+            }
+            if (removedEdges.count({wire.a, wire.b}) > 0) {
+                continue;
+            }
+            keepVertex[wire.a] = true;
+            keepVertex[wire.b] = true;
+        }
     } else {
         // Faces: remove only the chosen polygons. Corners still shared with
         // another face stay; corners used exclusively by deleted faces go.
@@ -2823,6 +3280,13 @@ bool EditorWorkspace::DeleteSceneMeshEditSelection(Panel& panel) {
                 if (corner < keepVertex.size()) {
                     keepVertex[corner] = true;
                 }
+            }
+        }
+        // Deleting faces never deletes wire-only edges; keep their endpoints.
+        for (const SceneMeshEdge& wire : old.wireEdges) {
+            if (wire.a < keepVertex.size() && wire.b < keepVertex.size()) {
+                keepVertex[wire.a] = true;
+                keepVertex[wire.b] = true;
             }
         }
     }
@@ -2855,6 +3319,18 @@ bool EditorWorkspace::DeleteSceneMeshEditSelection(Panel& panel) {
             next.polygons.push_back(std::move(polygon));
         }
     }
+    for (const SceneMeshEdge& wire : old.wireEdges) {
+        if (wire.a >= remap.size() || wire.b >= remap.size() || remap[wire.a] < 0 ||
+            remap[wire.b] < 0) {
+            continue;
+        }
+        const uint32_t a = static_cast<uint32_t>(remap[wire.a]);
+        const uint32_t b = static_cast<uint32_t>(remap[wire.b]);
+        if (a == b) {
+            continue;
+        }
+        next.wireEdges.push_back({std::min(a, b), std::max(a, b)});
+    }
     *object->mesh = std::move(next);
     // Renderer face lists store polygon indices; keep them pointing at the
     // same surviving faces after vertices / edges / faces were deleted.
@@ -2883,6 +3359,152 @@ bool EditorWorkspace::DeleteSceneMeshEditSelection(Panel& panel) {
     }
     CommitSceneHistory(panel, label);
     NormalizeSceneMeshEditState(panel);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Extrude tool (E): topology is created immediately, then the usual modal
+// transform moves only the freshly extruded vertices. Mouse travel along the
+// averaged normal, numeric input and X / Y / Z axis locks all work exactly
+// like the Grab / Rotate / Scale modal; Enter or LMB confirms and Esc / RMB
+// restores the original mesh and renderers.
+// ---------------------------------------------------------------------------
+
+bool EditorWorkspace::TryStartSceneExtrudeModal(const UiInput& input) {
+    if (input.mousePressed || input.mousePressedRight || input.mousePressedMiddle) {
+        return false;
+    }
+    if (!MatchesShortcut(input, ShortcutAction::MeshEditExtrude)) {
+        return false;
+    }
+    Panel* panel = PanelAt(mouseX_, mouseY_);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded) {
+        return false;
+    }
+    const Rect body = SceneBodyRect(*panel);
+    if (!body.contains(mouseX_, mouseY_)) {
+        return false;
+    }
+    return StartSceneExtrudeModal(*panel);
+}
+
+bool EditorWorkspace::StartSceneExtrudeModal(Panel& panel) {
+    SceneUiState& state = panel.scene;
+    if (!state.editMode || state.materialMode) {
+        return false;
+    }
+    SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!object || !object->mesh.has_value()) {
+        return false;
+    }
+    const Mat4 world = state.doc.WorldMatrix(object->id);
+    MeshExtrudeBuild built =
+        BuildMeshExtrude(*object, state.editSelectMode, state.editSelected, world);
+    if (!built.ok || built.movedVertices.empty()) {
+        return false;
+    }
+    const Rect body = SceneBodyRect(panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return false;
+    }
+    const MeshEditCamera camera = BuildMeshEditCamera(panel.view, body);
+    Mat4 worldInverse = IdentityMat4();
+    if (!InvertMat4(world, worldInverse)) {
+        return false;
+    }
+
+    // Midpoint of the new region's world-space bounding box, like the pivot
+    // used by Edit Mode G / R / S.
+    bool haveBounds = false;
+    Vec3 boundsMin{};
+    Vec3 boundsMax{};
+    for (int index : built.movedVertices) {
+        if (index < 0 || static_cast<size_t>(index) >= built.mesh.vertices.size()) {
+            continue;
+        }
+        const Vec3 point =
+            MeshTransformPoint(world, built.mesh.vertices[static_cast<size_t>(index)]);
+        if (!haveBounds) {
+            boundsMin = point;
+            boundsMax = point;
+            haveBounds = true;
+        } else {
+            boundsMin = {std::min(boundsMin.x, point.x), std::min(boundsMin.y, point.y),
+                         std::min(boundsMin.z, point.z)};
+            boundsMax = {std::max(boundsMax.x, point.x), std::max(boundsMax.y, point.y),
+                         std::max(boundsMax.z, point.z)};
+        }
+    }
+    if (!haveBounds) {
+        return false;
+    }
+    const Vec3 pivot = MeshScale(MeshAdd(boundsMin, boundsMax), 0.5f);
+    Vec3 normal = MeshNormalize(built.worldNormal);
+    if (MeshDot(normal, normal) < 0.5f) {
+        normal = MeshExtrudeFallbackNormal(world);
+    }
+
+    std::string label;
+    switch (built.kind) {
+    case MeshExtrudeKind::Face:
+        label = built.count > 1 ? "挤出 " + std::to_string(built.count) + " 个面" : "挤出面";
+        break;
+    case MeshExtrudeKind::Edge:
+        label = built.count > 1 ? "挤出 " + std::to_string(built.count) + " 条边" : "挤出边";
+        break;
+    case MeshExtrudeKind::Vertex:
+        label = built.count > 1 ? "挤出 " + std::to_string(built.count) + " 个顶点"
+                                : "挤出顶点";
+        break;
+    }
+
+    SceneTransformModalState modal;
+    modal.active = true;
+    modal.panelId = panel.id;
+    modal.target = SceneTransformTarget::MeshVertices;
+    modal.mode = SceneTransformMode::Extrude;
+    modal.axis = SceneTransformAxis::None;
+    modal.startMouseX = mouseX_;
+    modal.startMouseY = mouseY_;
+    modal.pivot = pivot;
+    modal.cameraRight = camera.right;
+    modal.cameraUp = camera.up;
+    modal.cameraForward = camera.forward;
+    if (camera.perspective) {
+        const float depth = std::max(0.05f, MeshDot(MeshSub(pivot, camera.eye), camera.forward));
+        modal.unitsPerPixel = depth / std::max(camera.focal, 1.0f);
+    } else {
+        modal.unitsPerPixel = 1.0f / std::max(camera.orthoScale, 1.0e-6f);
+    }
+    modal.dirtyBefore = state.dirty;
+    modal.changed = true;
+    modal.meshObjectId = object->id;
+    modal.meshWorld = world;
+    modal.meshWorldInverse = worldInverse;
+    modal.meshVertexIndices = built.movedVertices;
+    for (int index : built.movedVertices) {
+        modal.meshVerticesOriginal.push_back(
+            built.mesh.vertices[static_cast<size_t>(index)]);
+    }
+    modal.extrudeNormal = normal;
+    modal.extrudeOriginalMesh = *object->mesh;
+    modal.extrudeOriginalRenderers = object->meshRenderers;
+    modal.extrudeOriginalSelection = state.editSelected;
+    modal.extrudeOriginalHover = state.editHover;
+    modal.extrudeLabel = std::move(label);
+
+    // Commit the new topology to the live document. The modal's snapshots
+    // above let Esc / RMB restore it exactly.
+    *object->mesh = std::move(built.mesh);
+    object->meshRenderers = std::move(built.renderers);
+    state.editSelected = std::move(built.selection);
+    state.editHover = -1;
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    state.dirty = true;
+    RefreshSceneTitle(panel);
+    transformModal_ = std::move(modal);
     return true;
 }
 
@@ -2925,6 +3547,15 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
                     return true;
                 }
             }
+            const Rect extrudeButton = SceneEditExtrudeButtonRect(panel->id);
+            if (extrudeButton.w > 0.0f &&
+                extrudeButton.contains(input.mouseX, input.mouseY)) {
+                // Left-column tool button: same operation as the E shortcut.
+                (void)StartSceneExtrudeModal(*panel);
+                ComputeLayout();
+                UpdateCursor();
+                return true;
+            }
             state.editHover = -1;
             if (TryBeginSceneMeshEditDrag(*panel, input)) {
                 return true;
@@ -2947,118 +3578,43 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
         }
     }
 
-    for (int key : input.keys) {
-        if (key == GLFW_KEY_TAB && !input.ctrl && !input.alt) {
-            if (state.editMode) {
-                ExitSceneMeshEditMode(*panel);
-            } else if (state.materialMode) {
-                ExitSceneMaterialMode(*panel);
-            } else {
-                (void)EnterSceneMeshEditMode(*panel);
-            }
-            handled = true;
-            break;
+    // Every key below comes from the ShortcutManager, so rebinding an action
+    // in 个性设置 takes effect immediately in Edit Mode and Material Mode.
+    if (MatchesShortcut(input, ShortcutAction::MeshEditToggle)) {
+        if (state.editMode) {
+            ExitSceneMeshEditMode(*panel);
+        } else if (state.materialMode) {
+            ExitSceneMaterialMode(*panel);
+        } else {
+            (void)EnterSceneMeshEditMode(*panel);
         }
-        if (state.materialMode) {
-            if (input.ctrl && key != GLFW_KEY_A) {
-                continue;
-            }
-            // Main-row digits only: GLFW_KEY_KP_1..KP_9 (keypad) are distinct
-            // key codes and deliberately never assign a material.
-            if (!input.ctrl && !input.alt && key >= GLFW_KEY_1 && key <= GLFW_KEY_9) {
-                (void)AssignSelectedFacesToMaterialRenderer(panel->id, key - GLFW_KEY_1);
+        handled = true;
+    } else if (state.materialMode) {
+        // Material Mode: 1..9 (main row only) assign the selected faces.
+        for (int i = 0; i < 9; ++i) {
+            if (MatchesShortcut(input, MaterialAssignAction(i))) {
+                (void)AssignSelectedFacesToMaterialRenderer(panel->id, i);
                 handled = true;
                 break;
             }
-            if (!input.ctrl && !input.alt && overBody &&
-                (key == GLFW_KEY_DELETE || key == GLFW_KEY_X || key == GLFW_KEY_G ||
-                 key == GLFW_KEY_R || key == GLFW_KEY_S)) {
-                // Material Mode never edits geometry or objects; consume these
-                // keys as no-ops so they cannot fall through to the outliner.
+        }
+        if (!handled) {
+            const SceneObject* object = state.doc.FindObject(state.editObjectId);
+            const size_t faces =
+                object && object->mesh.has_value() ? object->mesh->polygons.size() : 0;
+            if (MatchesShortcut(input, ShortcutAction::MeshEditSelectAll, false, true)) {
+                state.editSelected.clear();
+                for (size_t i = 0; i < faces; ++i) {
+                    state.editSelected.insert(static_cast<int>(i));
+                }
+                state.editHover = -1;
                 handled = true;
-                break;
-            }
-            if (key == GLFW_KEY_A) {
+            } else if (MatchesShortcut(input, ShortcutAction::MeshEditDeselectAll)) {
                 state.editSelected.clear();
                 state.editHover = -1;
-                if (!input.alt) {
-                    const SceneObject* object = state.doc.FindObject(state.editObjectId);
-                    if (object && object->mesh.has_value()) {
-                        for (size_t i = 0; i < object->mesh->polygons.size(); ++i) {
-                            state.editSelected.insert(static_cast<int>(i));
-                        }
-                    }
-                }
                 handled = true;
-                break;
-            }
-            if (key == GLFW_KEY_I && input.alt) {
-                const SceneObject* object = state.doc.FindObject(state.editObjectId);
-                if (object && object->mesh.has_value()) {
-                    for (size_t i = 0; i < object->mesh->polygons.size(); ++i) {
-                        const int index = static_cast<int>(i);
-                        if (state.editSelected.count(index) > 0) {
-                            state.editSelected.erase(index);
-                        } else {
-                            state.editSelected.insert(index);
-                        }
-                    }
-                }
-                state.editHover = -1;
-                handled = true;
-                break;
-            }
-            continue;
-        }
-        if (!state.editMode || (input.ctrl && key != GLFW_KEY_A)) {
-            continue;
-        }
-        if (!input.ctrl && !input.alt && overBody &&
-            (key == GLFW_KEY_DELETE || key == GLFW_KEY_X)) {
-            // Editing deleting removes mesh elements, never the active object.
-            // With an empty selection this is still consumed as a no-op so
-            // the outliner's object-delete shortcut cannot fire by accident.
-            (void)DeleteSceneMeshEditSelection(*panel);
-            handled = true;
-            break;
-        }
-        if (!input.ctrl && !input.alt) {
-            if (key == GLFW_KEY_1 || key == GLFW_KEY_2 || key == GLFW_KEY_3) {
-                SetSceneMeshEditSelectionMode(
-                    *panel, key == GLFW_KEY_1 ? SceneMeshSelectMode::Vertex
-                                              : (key == GLFW_KEY_2 ? SceneMeshSelectMode::Edge
-                                                                   : SceneMeshSelectMode::Face));
-                handled = true;
-                break;
-            }
-            if (key == GLFW_KEY_G || key == GLFW_KEY_R || key == GLFW_KEY_S) {
-                // TryStartSceneTransformModal already had the first chance.
-                // With nothing selected these are a harmless no-op instead of
-                // leaking into the outliner's type-ahead search.
-                handled = true;
-                break;
-            }
-        }
-        if (key == GLFW_KEY_A) {
-            state.editSelected.clear();
-            state.editHover = -1;
-            if (!input.alt) {
-                const SceneObject* object = state.doc.FindObject(state.editObjectId);
-                if (object && object->mesh.has_value()) {
-                    const size_t count = EditElementCount(*object->mesh, state.editSelectMode);
-                    for (size_t i = 0; i < count; ++i) {
-                        state.editSelected.insert(static_cast<int>(i));
-                    }
-                }
-            }
-            handled = true;
-            break;
-        }
-        if (key == GLFW_KEY_I && input.alt) {
-            const SceneObject* object = state.doc.FindObject(state.editObjectId);
-            if (object && object->mesh.has_value()) {
-                const size_t count = EditElementCount(*object->mesh, state.editSelectMode);
-                for (size_t i = 0; i < count; ++i) {
+            } else if (MatchesShortcut(input, ShortcutAction::MeshEditInvertSelection)) {
+                for (size_t i = 0; i < faces; ++i) {
                     const int index = static_cast<int>(i);
                     if (state.editSelected.count(index) > 0) {
                         state.editSelected.erase(index);
@@ -3066,10 +3622,71 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
                         state.editSelected.insert(index);
                     }
                 }
+                state.editHover = -1;
+                handled = true;
+            } else if (overBody &&
+                       (MatchesShortcut(input, ShortcutAction::SceneGrab) ||
+                        MatchesShortcut(input, ShortcutAction::SceneRotate) ||
+                        MatchesShortcut(input, ShortcutAction::SceneScale) ||
+                        MatchesShortcut(input, ShortcutAction::MeshEditExtrude) ||
+                        MatchesShortcut(input, ShortcutAction::MeshEditDelete) ||
+                        MatchesShortcut(input, ShortcutAction::MeshEditDeleteAlt))) {
+                // Material Mode never edits geometry or objects; consume these
+                // keys as no-ops so they cannot fall through to the outliner.
+                handled = true;
+            }
+        }
+    } else if (state.editMode) {
+        const SceneObject* object = state.doc.FindObject(state.editObjectId);
+        const bool hasMesh = object && object->mesh.has_value();
+        const size_t count =
+            hasMesh ? EditElementCount(*object->mesh, state.editSelectMode) : 0;
+        if (overBody && (MatchesShortcut(input, ShortcutAction::MeshEditDelete) ||
+                         MatchesShortcut(input, ShortcutAction::MeshEditDeleteAlt))) {
+            // Editing deleting removes mesh elements, never the active object.
+            // With an empty selection this is still consumed as a no-op so
+            // the outliner's object-delete shortcut cannot fire by accident.
+            (void)DeleteSceneMeshEditSelection(*panel);
+            handled = true;
+        } else if (MatchesShortcut(input, ShortcutAction::MeshEditSelectVertex)) {
+            SetSceneMeshEditSelectionMode(*panel, SceneMeshSelectMode::Vertex);
+            handled = true;
+        } else if (MatchesShortcut(input, ShortcutAction::MeshEditSelectEdge)) {
+            SetSceneMeshEditSelectionMode(*panel, SceneMeshSelectMode::Edge);
+            handled = true;
+        } else if (MatchesShortcut(input, ShortcutAction::MeshEditSelectFace)) {
+            SetSceneMeshEditSelectionMode(*panel, SceneMeshSelectMode::Face);
+            handled = true;
+        } else if (MatchesShortcut(input, ShortcutAction::MeshEditSelectAll, false, true)) {
+            state.editSelected.clear();
+            for (size_t i = 0; i < count; ++i) {
+                state.editSelected.insert(static_cast<int>(i));
             }
             state.editHover = -1;
             handled = true;
-            break;
+        } else if (MatchesShortcut(input, ShortcutAction::MeshEditDeselectAll)) {
+            state.editSelected.clear();
+            state.editHover = -1;
+            handled = true;
+        } else if (MatchesShortcut(input, ShortcutAction::MeshEditInvertSelection)) {
+            for (size_t i = 0; i < count; ++i) {
+                const int index = static_cast<int>(i);
+                if (state.editSelected.count(index) > 0) {
+                    state.editSelected.erase(index);
+                } else {
+                    state.editSelected.insert(index);
+                }
+            }
+            state.editHover = -1;
+            handled = true;
+        } else if (MatchesShortcut(input, ShortcutAction::SceneGrab) ||
+                   MatchesShortcut(input, ShortcutAction::SceneRotate) ||
+                   MatchesShortcut(input, ShortcutAction::SceneScale) ||
+                   MatchesShortcut(input, ShortcutAction::MeshEditExtrude)) {
+            // TryStartSceneTransformModal and TryStartSceneExtrudeModal already
+            // had the first chance. With nothing selected these are a harmless
+            // no-op instead of leaking into the outliner's type-ahead search.
+            handled = true;
         }
     }
     if (handled) {
@@ -4270,23 +4887,31 @@ void EditorWorkspace::DrawSceneMaterialPalette(DrawList& drawList, const Panel& 
         drawList.AddRoundedRectOutline(button, radius, hairline, border);
         float x = button.x + S(10.0f);
         if (i < 9) {
-            // Only the first nine renderers get a main-row digit shortcut.
+            // Only the first nine renderers carry a shortcut; the badge shows
+            // the live binding (1..9 by default, customizable in 个性设置).
             const float keySize = S(19.0f);
-            const Rect keyRect{x, button.center().y - keySize * 0.5f, keySize, keySize};
+            const std::string keyText =
+                Shortcuts().Display(MaterialAssignAction(static_cast<int>(i)));
+            const float keyWidth =
+                std::min(S(76.0f), std::max(keySize, fonts_.Measure(keyText, kMeshFaceBold,
+                                                                     keyPx) +
+                                                       S(8.0f)));
+            const Rect keyRect{x, button.center().y - keySize * 0.5f, keyWidth, keySize};
             drawList.AddRoundedRect(keyRect, S(5.0f),
                                     active ? Color{0x12, 0x28, 0x42, 250}
                                            : Color{0x15, 0x18, 0x1E, 248});
             drawList.AddRoundedRectOutline(keyRect, S(5.0f), hairline,
                                            active ? WithAlpha(kMaterialAccent, 220)
                                                   : Color{0x58, 0x5F, 0x6C, 225});
-            const std::string number = std::to_string(i + 1);
-            const float numberWidth = fonts_.Measure(number, kMeshFaceBold, keyPx);
-            drawList.AddText(fonts_, keyRect.center().x - numberWidth * 0.5f,
-                             BaselineInRect(keyRect, kMeshFaceBold, keyPx), number,
-                             kMeshFaceBold, keyPx,
-                             active ? Color{0xEA, 0xF4, 0xFF, 255}
-                                    : Color{0xC5, 0xCC, 0xD8, 245});
-            x += keySize + S(6.0f);
+            const float available = std::max(0.0f, keyWidth - S(8.0f));
+            const float textWidth =
+                std::min(fonts_.Measure(keyText, kMeshFaceBold, keyPx), available);
+            drawList.AddTextEllipsized(
+                fonts_, keyRect.center().x - textWidth * 0.5f,
+                BaselineInRect(keyRect, kMeshFaceBold, keyPx), keyText, kMeshFaceBold, keyPx,
+                active ? Color{0xEA, 0xF4, 0xFF, 255} : Color{0xC5, 0xCC, 0xD8, 245},
+                available);
+            x += keyWidth + S(6.0f);
         }
         const Vec2 swatchCenter{x + S(5.0f), button.center().y};
         Color swatch{static_cast<uint8_t>(std::lround(std::clamp(renderer.materialColor.x, 0.0f, 1.0f) * 255.0f)),
@@ -4310,6 +4935,68 @@ void EditorWorkspace::DrawSceneMaterialPalette(DrawList& drawList, const Panel& 
                                        BaselineInRect(textRect, kMeshFaceRegular, px),
                                        renderer.id, kMeshFaceRegular, px, textColor, textRect.w);
         }
+    }
+}
+
+void EditorWorkspace::DrawSceneEditToolbar(DrawList& drawList, const Panel& panel) {
+    const SceneUiState& state = panel.scene;
+    if (!state.editMode) {
+        return;
+    }
+    const Rect button = SceneEditExtrudeButtonRect(panel.id);
+    if (button.w <= 1.0f || button.h <= 1.0f) {
+        return;
+    }
+    const SceneObject* object = state.doc.FindObject(state.editObjectId);
+    const bool hasGeometry = object && object->mesh.has_value();
+    const bool hasSelection = hasGeometry && !state.editSelected.empty();
+    const bool extruding = transformModal_.active && transformModal_.panelId == panel.id &&
+                           transformModal_.mode == SceneTransformMode::Extrude;
+    const bool interactive = !actionMenu_.open && modal_.kind == ModalKind::None &&
+                             propertyPopup_.kind == PropertyPopupKind::None &&
+                             propertyEdit_.field == ScenePropertyField::None;
+    const bool hovered = interactive && hasSelection && button.contains(mouseX_, mouseY_);
+    const float radius = S(9.0f);
+    const float hairline = std::max(1.0f, S(1.0f));
+    Color fill = Color{0x27, 0x21, 0x1C, 247};
+    Color border = Color{0x8A, 0x59, 0x30, 228};
+    Color content = hasSelection ? Color{0xF4, 0xEA, 0xDF, 248} : Color{0x8E, 0x82, 0x78, 180};
+    Color keyColor = hasSelection ? Color{0xF2, 0xA6, 0x5D, 245} : Color{0x8E, 0x82, 0x78, 165};
+    if (extruding) {
+        fill = Color{0xE8, 0x82, 0x22, 255};
+        border = WithAlpha(Color{0xFF, 0xD4, 0xA4, 255}, 170);
+        content = Color{255, 255, 255, 255};
+        keyColor = Color{255, 238, 220, 255};
+    } else if (hovered) {
+        fill = Color{0x35, 0x2A, 0x22, 250};
+        border = Color{0xC9, 0x7C, 0x3F, 240};
+        content = Color{255, 246, 236, 255};
+        keyColor = Color{0xFF, 0xC0, 0x82, 255};
+    }
+    drawList.AddRoundedRect(button, radius, fill);
+    drawList.AddRoundedRectOutline(button, radius, hairline, border);
+
+    const float iconSize = S(22.0f);
+    const Rect iconBox{button.center().x - iconSize * 0.5f, button.y + S(7.0f), iconSize,
+                       iconSize};
+    DrawExtrudeGlyph(drawList, iconBox, content);
+
+    const int labelPx = Px(12.0f);
+    const std::string label = "挤出";
+    const float labelWidth = fonts_.Measure(label, kMeshFaceBold, labelPx);
+    const Rect labelRect{button.x, button.y + S(31.0f), button.w, S(17.0f)};
+    drawList.AddText(fonts_, button.center().x - labelWidth * 0.5f,
+                     BaselineInRect(labelRect, kMeshFaceBold, labelPx), label, kMeshFaceBold,
+                     labelPx, content);
+
+    const int keyPx = Px(10.0f);
+    const std::string keyText = Shortcuts().Display(ShortcutAction::MeshEditExtrude);
+    const Rect keyRect{button.x + S(4.0f), button.y + S(47.0f), button.w - S(8.0f), S(14.0f)};
+    const float keyWidth = std::min(fonts_.Measure(keyText, kMeshFaceRegular, keyPx), keyRect.w);
+    if (keyWidth > 0.0f) {
+        drawList.AddTextEllipsized(fonts_, keyRect.center().x - keyWidth * 0.5f,
+                                   BaselineInRect(keyRect, kMeshFaceRegular, keyPx), keyText,
+                                   kMeshFaceRegular, keyPx, keyColor, keyRect.w);
     }
 }
 
@@ -4340,7 +5027,17 @@ void EditorWorkspace::DrawSceneMeshHud(DrawList& drawList, const Panel& panel) {
         } else if (selected > 0) {
             status += "   当前：多个材质";
         }
-        status += "   点击 1–9 或上方按钮分配 · Shift 加选 · 拖拽框选 · A 全选 · Tab 返回物体";
+        std::string assignKeys;
+        const size_t numbered = std::min<size_t>(9, object->meshRenderers.size());
+        for (size_t i = 0; i < numbered; ++i) {
+            if (!assignKeys.empty()) {
+                assignKeys += "/";
+            }
+            assignKeys += Shortcuts().Display(MaterialAssignAction(static_cast<int>(i)));
+        }
+        status += "   快捷键 " + assignKeys + " 或点击上方按钮分配 · Shift 加选 · 拖拽框选 · " +
+                  Shortcuts().Display(ShortcutAction::MeshEditSelectAll) + " 全选 · " +
+                  Shortcuts().Display(ShortcutAction::MeshEditToggle) + " 返回物体";
         const int hudPx = Px(12.0f);
         const float textWidth = fonts_.Measure(status, kMeshFaceRegular, hudPx);
         const Rect hud{body.x + S(12.0f), body.bottom() - S(42.0f),
@@ -4357,7 +5054,16 @@ void EditorWorkspace::DrawSceneMeshHud(DrawList& drawList, const Panel& panel) {
     }
     std::string status = std::string("已选") + SelectModeName(state.editSelectMode) + " " +
                          std::to_string(selected) + " / " + std::to_string(total);
-    status += "   Shift 加选 · 拖拽框选 · A 全选 · Alt+A 取消 · G/R/S 变换 · X/Delete 删除 · Tab 退出编辑";
+    status += "   Shift 加选 · 拖拽框选 · " +
+              Shortcuts().Display(ShortcutAction::MeshEditSelectAll) + " 全选 · " +
+              Shortcuts().Display(ShortcutAction::MeshEditDeselectAll) + " 取消 · " +
+              Shortcuts().Display(ShortcutAction::SceneGrab) + "/" +
+              Shortcuts().Display(ShortcutAction::SceneRotate) + "/" +
+              Shortcuts().Display(ShortcutAction::SceneScale) + " 变换 · " +
+              Shortcuts().Display(ShortcutAction::MeshEditExtrude) + " 挤出 · " +
+              Shortcuts().Display(ShortcutAction::MeshEditDelete) + "/" +
+              Shortcuts().Display(ShortcutAction::MeshEditDeleteAlt) + " 删除 · " +
+              Shortcuts().Display(ShortcutAction::MeshEditToggle) + " 退出编辑";
     const int hudPx = Px(12.0f);
     const float textWidth = fonts_.Measure(status, kMeshFaceRegular, hudPx);
     const Rect hud{body.x + S(12.0f), body.bottom() - S(42.0f),

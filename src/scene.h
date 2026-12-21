@@ -103,14 +103,19 @@ enum class SceneShadowType : int {
 // six quads, not twelve triangles; triangles are produced only on demand for
 // rasterisation (SceneMeshTriangles) so a face is selected, highlighted and
 // transformed as one polygon.
-struct SceneMesh {
-    std::vector<Vec3> vertices;
-    std::vector<std::vector<uint32_t>> polygons;
-};
-
 struct SceneMeshEdge {
     uint32_t a = 0;
     uint32_t b = 0;
+};
+
+struct SceneMesh {
+    std::vector<Vec3> vertices;
+    std::vector<std::vector<uint32_t>> polygons;
+    // Optional wire-only edges (a < b). Extruding single vertices creates
+    // Blender-style edges that do not belong to a face yet; they are drawn,
+    // picked and selected in Edit Mode just like polygon border edges.
+    // SceneMeshEdges() returns these together with all polygon borders.
+    std::vector<SceneMeshEdge> wireEdges;
 };
 
 // Mesh Renderer settings. Material properties live here as the basic surface

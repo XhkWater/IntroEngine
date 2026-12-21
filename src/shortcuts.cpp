@@ -192,6 +192,13 @@ ShortcutCategory ShortcutActionCategory(ShortcutAction action) {
     case ShortcutAction::SceneZoomOut:
     case ShortcutAction::ScenePerspective:
     case ShortcutAction::SceneResetView:
+    case ShortcutAction::SceneGrab:
+    case ShortcutAction::SceneRotate:
+    case ShortcutAction::SceneScale:
+    case ShortcutAction::SceneAxisX:
+    case ShortcutAction::SceneAxisY:
+    case ShortcutAction::SceneAxisZ:
+    case ShortcutAction::SceneResetViewHome:
         return ShortcutCategory::Scene;
     case ShortcutAction::OutlinerAddObject:
     case ShortcutAction::OutlinerNewCollection:
@@ -203,6 +210,27 @@ ShortcutCategory ShortcutActionCategory(ShortcutAction action) {
     case ShortcutAction::OutlinerRename:
     case ShortcutAction::OutlinerDelete:
         return ShortcutCategory::Outliner;
+    case ShortcutAction::MeshEditToggle:
+    case ShortcutAction::MeshEditSelectVertex:
+    case ShortcutAction::MeshEditSelectEdge:
+    case ShortcutAction::MeshEditSelectFace:
+    case ShortcutAction::MeshEditSelectAll:
+    case ShortcutAction::MeshEditDeselectAll:
+    case ShortcutAction::MeshEditInvertSelection:
+    case ShortcutAction::MeshEditExtrude:
+    case ShortcutAction::MeshEditDelete:
+    case ShortcutAction::MeshEditDeleteAlt:
+        return ShortcutCategory::MeshEdit;
+    case ShortcutAction::MaterialAssign1:
+    case ShortcutAction::MaterialAssign2:
+    case ShortcutAction::MaterialAssign3:
+    case ShortcutAction::MaterialAssign4:
+    case ShortcutAction::MaterialAssign5:
+    case ShortcutAction::MaterialAssign6:
+    case ShortcutAction::MaterialAssign7:
+    case ShortcutAction::MaterialAssign8:
+    case ShortcutAction::MaterialAssign9:
+        return ShortcutCategory::Material;
     default:
         return ShortcutCategory::Editor;
     }
@@ -218,6 +246,10 @@ const char* ShortcutCategoryLabel(ShortcutCategory category) {
         return "场景编辑器";
     case ShortcutCategory::Outliner:
         return "场景大纲";
+    case ShortcutCategory::MeshEdit:
+        return "编辑模式";
+    case ShortcutCategory::Material:
+        return "材质设置";
     case ShortcutCategory::Count:
         break;
     }
@@ -290,6 +322,20 @@ const char* ShortcutActionId(ShortcutAction action) {
         return "scene.perspective";
     case ShortcutAction::SceneResetView:
         return "scene.reset_view";
+    case ShortcutAction::SceneGrab:
+        return "scene.grab";
+    case ShortcutAction::SceneRotate:
+        return "scene.rotate";
+    case ShortcutAction::SceneScale:
+        return "scene.scale";
+    case ShortcutAction::SceneAxisX:
+        return "scene.axis_x";
+    case ShortcutAction::SceneAxisY:
+        return "scene.axis_y";
+    case ShortcutAction::SceneAxisZ:
+        return "scene.axis_z";
+    case ShortcutAction::SceneResetViewHome:
+        return "scene.reset_view_home";
     case ShortcutAction::OutlinerAddObject:
         return "outliner.add_object";
     case ShortcutAction::OutlinerNewCollection:
@@ -308,6 +354,44 @@ const char* ShortcutActionId(ShortcutAction action) {
         return "outliner.rename";
     case ShortcutAction::OutlinerDelete:
         return "outliner.delete";
+    case ShortcutAction::MeshEditToggle:
+        return "mesh_edit.toggle";
+    case ShortcutAction::MeshEditSelectVertex:
+        return "mesh_edit.select_vertex";
+    case ShortcutAction::MeshEditSelectEdge:
+        return "mesh_edit.select_edge";
+    case ShortcutAction::MeshEditSelectFace:
+        return "mesh_edit.select_face";
+    case ShortcutAction::MeshEditSelectAll:
+        return "mesh_edit.select_all";
+    case ShortcutAction::MeshEditDeselectAll:
+        return "mesh_edit.deselect_all";
+    case ShortcutAction::MeshEditInvertSelection:
+        return "mesh_edit.invert_selection";
+    case ShortcutAction::MeshEditExtrude:
+        return "mesh_edit.extrude";
+    case ShortcutAction::MeshEditDelete:
+        return "mesh_edit.delete";
+    case ShortcutAction::MeshEditDeleteAlt:
+        return "mesh_edit.delete_alt";
+    case ShortcutAction::MaterialAssign1:
+        return "material.assign_1";
+    case ShortcutAction::MaterialAssign2:
+        return "material.assign_2";
+    case ShortcutAction::MaterialAssign3:
+        return "material.assign_3";
+    case ShortcutAction::MaterialAssign4:
+        return "material.assign_4";
+    case ShortcutAction::MaterialAssign5:
+        return "material.assign_5";
+    case ShortcutAction::MaterialAssign6:
+        return "material.assign_6";
+    case ShortcutAction::MaterialAssign7:
+        return "material.assign_7";
+    case ShortcutAction::MaterialAssign8:
+        return "material.assign_8";
+    case ShortcutAction::MaterialAssign9:
+        return "material.assign_9";
     default:
         return "";
     }
@@ -379,6 +463,20 @@ const char* ShortcutActionLabel(ShortcutAction action) {
         return "切换透视 / 正交";
     case ShortcutAction::SceneResetView:
         return "复位视角";
+    case ShortcutAction::SceneGrab:
+        return "移动";
+    case ShortcutAction::SceneRotate:
+        return "旋转";
+    case ShortcutAction::SceneScale:
+        return "缩放";
+    case ShortcutAction::SceneAxisX:
+        return "约束到 X 轴";
+    case ShortcutAction::SceneAxisY:
+        return "约束到 Y 轴";
+    case ShortcutAction::SceneAxisZ:
+        return "约束到 Z 轴";
+    case ShortcutAction::SceneResetViewHome:
+        return "复位视角（Home）";
     case ShortcutAction::OutlinerAddObject:
         return "添加物体";
     case ShortcutAction::OutlinerNewCollection:
@@ -397,6 +495,44 @@ const char* ShortcutActionLabel(ShortcutAction action) {
         return "重命名";
     case ShortcutAction::OutlinerDelete:
         return "删除";
+    case ShortcutAction::MeshEditToggle:
+        return "进入 / 退出编辑模式";
+    case ShortcutAction::MeshEditSelectVertex:
+        return "顶点选择";
+    case ShortcutAction::MeshEditSelectEdge:
+        return "边选择";
+    case ShortcutAction::MeshEditSelectFace:
+        return "面选择";
+    case ShortcutAction::MeshEditSelectAll:
+        return "全选元素";
+    case ShortcutAction::MeshEditDeselectAll:
+        return "取消选择全部元素";
+    case ShortcutAction::MeshEditInvertSelection:
+        return "反选元素";
+    case ShortcutAction::MeshEditExtrude:
+        return "挤出";
+    case ShortcutAction::MeshEditDelete:
+        return "删除所选元素";
+    case ShortcutAction::MeshEditDeleteAlt:
+        return "删除所选元素（Delete）";
+    case ShortcutAction::MaterialAssign1:
+        return "分配给材质 1";
+    case ShortcutAction::MaterialAssign2:
+        return "分配给材质 2";
+    case ShortcutAction::MaterialAssign3:
+        return "分配给材质 3";
+    case ShortcutAction::MaterialAssign4:
+        return "分配给材质 4";
+    case ShortcutAction::MaterialAssign5:
+        return "分配给材质 5";
+    case ShortcutAction::MaterialAssign6:
+        return "分配给材质 6";
+    case ShortcutAction::MaterialAssign7:
+        return "分配给材质 7";
+    case ShortcutAction::MaterialAssign8:
+        return "分配给材质 8";
+    case ShortcutAction::MaterialAssign9:
+        return "分配给材质 9";
     default:
         return "";
     }
@@ -405,6 +541,35 @@ const char* ShortcutActionLabel(ShortcutAction action) {
 int ShortcutIndex(ShortcutAction action) {
     const int index = static_cast<int>(action);
     return index >= 0 && index < kShortcutActionCount ? index : -1;
+}
+
+bool ShortcutCategoriesConflict(ShortcutCategory a, ShortcutCategory b) {
+    if (a == b) {
+        return true;
+    }
+    // Editor menu commands are global. Every other group belongs to a panel
+    // or viewport mode that owns its own key presses.
+    if (a == ShortcutCategory::Editor || b == ShortcutCategory::Editor) {
+        return true;
+    }
+    // The file explorer is a separate panel and never competes with the
+    // scene editor or the outliner for a key.
+    if (a == ShortcutCategory::Explorer || b == ShortcutCategory::Explorer) {
+        return false;
+    }
+    const auto pair = [a, b](ShortcutCategory x, ShortcutCategory y) {
+        return (a == x && b == y) || (a == y && b == x);
+    };
+    // Edit Mode, Material Mode and the outliner deliberately share keys such
+    // as Delete and 1..9 because only one of those contexts is active.
+    if (pair(ShortcutCategory::Outliner, ShortcutCategory::MeshEdit) ||
+        pair(ShortcutCategory::Outliner, ShortcutCategory::Material) ||
+        pair(ShortcutCategory::MeshEdit, ShortcutCategory::Material)) {
+        return false;
+    }
+    // Scene viewport actions (orbit, transforms, axis locks) stay live in
+    // Object, Edit and Material modes, so they conflict with those contexts.
+    return true;
 }
 
 bool IsModifierKey(int key) {
@@ -610,6 +775,27 @@ KeyBinding ShortcutManager::DefaultBinding(ShortcutAction action) {
     case ShortcutAction::SceneResetView:
         binding.key = GLFW_KEY_KP_DECIMAL;
         break;
+    case ShortcutAction::SceneGrab:
+        binding.key = GLFW_KEY_G;
+        break;
+    case ShortcutAction::SceneRotate:
+        binding.key = GLFW_KEY_R;
+        break;
+    case ShortcutAction::SceneScale:
+        binding.key = GLFW_KEY_S;
+        break;
+    case ShortcutAction::SceneAxisX:
+        binding.key = GLFW_KEY_X;
+        break;
+    case ShortcutAction::SceneAxisY:
+        binding.key = GLFW_KEY_Y;
+        break;
+    case ShortcutAction::SceneAxisZ:
+        binding.key = GLFW_KEY_Z;
+        break;
+    case ShortcutAction::SceneResetViewHome:
+        binding.key = GLFW_KEY_HOME;
+        break;
     case ShortcutAction::OutlinerAddObject:
         binding.key = GLFW_KEY_N;
         binding.ctrl = true;
@@ -645,6 +831,50 @@ KeyBinding ShortcutManager::DefaultBinding(ShortcutAction action) {
         break;
     case ShortcutAction::OutlinerDelete:
         binding.key = GLFW_KEY_DELETE;
+        break;
+    case ShortcutAction::MeshEditToggle:
+        binding.key = GLFW_KEY_TAB;
+        break;
+    case ShortcutAction::MeshEditSelectVertex:
+        binding.key = GLFW_KEY_1;
+        break;
+    case ShortcutAction::MeshEditSelectEdge:
+        binding.key = GLFW_KEY_2;
+        break;
+    case ShortcutAction::MeshEditSelectFace:
+        binding.key = GLFW_KEY_3;
+        break;
+    case ShortcutAction::MeshEditSelectAll:
+        binding.key = GLFW_KEY_A;
+        break;
+    case ShortcutAction::MeshEditDeselectAll:
+        binding.key = GLFW_KEY_A;
+        binding.alt = true;
+        break;
+    case ShortcutAction::MeshEditInvertSelection:
+        binding.key = GLFW_KEY_I;
+        binding.alt = true;
+        break;
+    case ShortcutAction::MeshEditExtrude:
+        binding.key = GLFW_KEY_E;
+        break;
+    case ShortcutAction::MeshEditDelete:
+        binding.key = GLFW_KEY_X;
+        break;
+    case ShortcutAction::MeshEditDeleteAlt:
+        binding.key = GLFW_KEY_DELETE;
+        break;
+    case ShortcutAction::MaterialAssign1:
+    case ShortcutAction::MaterialAssign2:
+    case ShortcutAction::MaterialAssign3:
+    case ShortcutAction::MaterialAssign4:
+    case ShortcutAction::MaterialAssign5:
+    case ShortcutAction::MaterialAssign6:
+    case ShortcutAction::MaterialAssign7:
+    case ShortcutAction::MaterialAssign8:
+    case ShortcutAction::MaterialAssign9:
+        binding.key = GLFW_KEY_1 + (static_cast<int>(action) -
+                                    static_cast<int>(ShortcutAction::MaterialAssign1));
         break;
     default:
         break;
@@ -762,7 +992,7 @@ bool ShortcutManager::Save(const std::filesystem::path& path) const {
         }
     }
     json root;
-    root["version"] = 4;
+    root["version"] = 5;
     json shortcuts = json::object();
     for (int i = 0; i < kShortcutActionCount; ++i) {
         const auto action = static_cast<ShortcutAction>(i);

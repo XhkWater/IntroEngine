@@ -135,6 +135,7 @@ enum class SceneTransformMode {
     Grab,    // G
     Rotate,  // R
     Scale,   // S
+    Extrude, // E in Edit Mode: move freshly extruded geometry
 };
 
 enum class SceneTransformAxis {
@@ -367,6 +368,9 @@ public:
     // empty when that mode cannot be entered for the active object.
     Rect SceneViewportModeRect(int panelId, SceneViewportMode mode) const;
     Rect SceneEditSelectModeRect(int panelId, SceneMeshSelectMode mode) const;
+    // Edit Mode tool column on the left edge of the viewport: the 挤出 (E)
+    // button. Empty outside Edit Mode.
+    Rect SceneEditExtrudeButtonRect(int panelId) const;
     // Material Mode (材质设置): only polygon faces are selectable and the
     // floating palette lists one button per Mesh Renderer with its 编号.
     // The first nine renderers carry a 1..9 shortcut badge, later ones none.
@@ -698,6 +702,15 @@ private:
         // Keyboard increment typed during the modal transform, for example
         // "2", "-0.5" or "1.25". Empty means the mouse drives the preview.
         std::string numericText;
+        // Extrude modal: the mesh / renderers / selection before the topology
+        // edit, restored exactly on Esc or right click. Fresh geometry moves
+        // along the averaged world-space normal unless an axis locks it.
+        Vec3 extrudeNormal{};
+        SceneMesh extrudeOriginalMesh;
+        std::vector<SceneMeshRenderer> extrudeOriginalRenderers;
+        std::set<int> extrudeOriginalSelection;
+        int extrudeOriginalHover = -1;
+        std::string extrudeLabel;
     };
 
     // Left-button press / drag in the 3D view. A press that never crosses the
@@ -838,7 +851,7 @@ private:
     float BaselineInRect(const Rect& rect, int face, int pixelSize) const;
     const ShortcutManager& Shortcuts() const;
     bool MatchesShortcut(const UiInput& input, ShortcutAction action,
-                         bool allowExtraShift = false) const;
+                         bool allowExtraShift = false, bool allowExtraCtrl = false) const;
 
     Panel* FindPanel(int panelId);
     const Panel* FindPanel(int panelId) const;
@@ -1012,6 +1025,10 @@ private:
                                         int activeObject);
     // Blender-style G / R / S modal transform in the 3D viewport.
     bool TryStartSceneTransformModal(const UiInput& input);
+    // Blender-style E: extrude the selected mesh region, then move the new
+    // geometry in a modal transform with numeric input and X/Y/Z constraints.
+    bool TryStartSceneExtrudeModal(const UiInput& input);
+    bool StartSceneExtrudeModal(Panel& panel);
     void UpdateSceneTransformModal(const UiInput& input);
     void ApplySceneTransformModalAt(float mouseX, float mouseY);
     void ApplySceneTransformModalNumeric();
@@ -1049,6 +1066,7 @@ private:
                                 float* depth = nullptr) const;
     void DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& panel);
     void DrawSceneMeshModeBar(DrawList& drawList, const Panel& panel);
+    void DrawSceneEditToolbar(DrawList& drawList, const Panel& panel);
     std::vector<Rect> SceneMaterialButtonRects(const Panel& panel) const;
     void DrawSceneMaterialPalette(DrawList& drawList, const Panel& panel);
     void DrawSceneMeshHud(DrawList& drawList, const Panel& panel);
