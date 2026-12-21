@@ -1040,6 +1040,14 @@ float MeshEditDepthBias(float depth) {
     return std::max(0.0012f, std::fabs(depth) * 0.0018f);
 }
 
+// Two surfaces whose camera depths differ by less than this are treated as
+// touching the same point. A strict float comparison lets round-off decide
+// which one wins along a shared edge, which makes hidden interior faces bleed
+// through as dark single-pixel speckles and makes coplanar wires flicker.
+float MeshEditDepthTieTolerance(float depth) {
+    return std::max(1.0e-4f, std::fabs(depth) * 5.0e-4f);
+}
+
 struct MeshEditDepthMap {
     Rect body{};
     float cell = 1.0f;
@@ -1060,6 +1068,10 @@ struct MeshEditDepthMap {
     // geometry show through.
     std::vector<uint64_t> owner;
     std::vector<uint32_t> stamp;
+    // Whether the owning polygon faces the camera. On equal depths a
+    // camera-facing exterior surface wins over the reverse side of a folded
+    // or inward-extruded face, matching the shaded surface that is visible.
+    std::vector<uint8_t> frontFacing;
 
     void Reset(const Rect& newBody, float newCell) {
         body = newBody;
@@ -1084,6 +1096,9 @@ struct MeshEditDepthMap {
         if (stamp.size() < cells) {
             stamp.resize(cells, 0);
         }
+        if (frontFacing.size() < cells) {
+            frontFacing.resize(cells, 0);
+        }
         ++epoch;
         if (epoch == 0) {
             std::fill(stamp.begin(), stamp.end(), 0);
@@ -1095,7 +1110,8 @@ struct MeshEditDepthMap {
 
     bool Occluded(float x, float y, float elementDepth, float radius,
                   uint64_t ignoredObjectKey = 0,
-                  const std::vector<int>* ignoredPolygons = nullptr) const {
+                  const std::vector<int>* ignoredPolygons = nullptr,
+                  const std::vector<int>* coincidentIgnoredPolygons = nullptr) const {
         if (width <= 0 || height <= 0 || depth.empty()) {
             return false;
         }
@@ -1104,7 +1120,9 @@ struct MeshEditDepthMap {
         const int reach = std::max(0, static_cast<int>(std::ceil(radius / cell)));
         const int cx = static_cast<int>(std::floor(fx));
         const int cy = static_cast<int>(std::floor(fy));
-        const float limit = elementDepth - MeshEditDepthBias(elementDepth);
+        const float bias = MeshEditDepthBias(elementDepth);
+        const float nearLimit = elementDepth - bias;
+        const float equalLimit = elementDepth + bias;
         for (int iy = cy - reach; iy <= cy + reach; ++iy) {
             if (iy < 0 || iy >= height) {
                 continue;
@@ -1115,14 +1133,32 @@ struct MeshEditDepthMap {
                 }
                 const size_t index = static_cast<size_t>(iy) * static_cast<size_t>(width) +
                                      static_cast<size_t>(ix);
-                if (!HasCell(index) || depth[index] >= limit) {
+                if (!HasCell(index)) {
                     continue;
                 }
-                if (ignoredPolygons != nullptr && !ignoredPolygons->empty() &&
-                    (owner[index] >> 32) == (ignoredObjectKey >> 32)) {
+                const float surfaceDepth = depth[index];
+                const bool strictlyNearer = surfaceDepth < nearLimit;
+                // Surfaces clearly behind the element cannot hide it. Anything
+                // in front, or sharing its depth inside the tolerance band, is
+                // an occluder unless it is one of the element's own faces.
+                if (!strictlyNearer && surfaceDepth > equalLimit) {
+                    continue;
+                }
+                if ((owner[index] >> 32) == (ignoredObjectKey >> 32)) {
                     const int polygon = static_cast<int>(owner[index] & 0xFFFFFFFFull);
-                    if (std::find(ignoredPolygons->begin(), ignoredPolygons->end(), polygon) !=
-                        ignoredPolygons->end()) {
+                    if (ignoredPolygons != nullptr &&
+                        std::find(ignoredPolygons->begin(), ignoredPolygons->end(), polygon) !=
+                            ignoredPolygons->end()) {
+                        continue;
+                    }
+                    // A polygon merely touching one endpoint may leave a
+                    // single-pixel sliver along a silhouette. Such a sliver is
+                    // not a real occluder for the wire that runs past it, but
+                    // a face that is genuinely nearer still hides the wire.
+                    if (!strictlyNearer && coincidentIgnoredPolygons != nullptr &&
+                        std::find(coincidentIgnoredPolygons->begin(),
+                                  coincidentIgnoredPolygons->end(), polygon) !=
+                            coincidentIgnoredPolygons->end()) {
                         continue;
                     }
                 }
@@ -1135,7 +1171,7 @@ struct MeshEditDepthMap {
 
 void MeshEditRasterizeDepth(MeshEditDepthMap& map, const Vec2& a, const Vec2& b,
                             const Vec2& c, float za, float zb, float zc, bool perspective,
-                            uint64_t ownerKey) {
+                            uint64_t ownerKey, bool frontFacing) {
     if (map.width <= 0 || map.height <= 0) {
         return;
     }
@@ -1194,11 +1230,18 @@ void MeshEditRasterizeDepth(MeshEditDepthMap& map, const Vec2& a, const Vec2& b,
                 map.stamp[index] = map.epoch;
                 map.depth[index] = z;
                 map.owner[index] = ownerKey;
+                map.frontFacing[index] = frontFacing ? 1u : 0u;
                 continue;
             }
-            if (z < map.depth[index]) {
+            const float current = map.depth[index];
+            const float tie = MeshEditDepthTieTolerance(current);
+            const bool strictlyNearer = z < current - tie;
+            const bool facingWinsTie = frontFacing && map.frontFacing[index] == 0 &&
+                                       z <= current + tie;
+            if (strictlyNearer || facingWinsTie) {
                 map.depth[index] = z;
                 map.owner[index] = ownerKey;
+                map.frontFacing[index] = frontFacing ? 1u : 0u;
             }
         }
     }
@@ -1210,11 +1253,12 @@ void MeshEditRasterizeDepth(MeshEditDepthMap& map, const Vec2& a, const Vec2& b,
 // interleave (for example the inside walls and bottom of an open mesh seen
 // through a removed face), so occlusion is decided per pixel here instead.
 void MeshEditRasterizeSolid(std::vector<float>& depths, std::vector<Color>& colors,
-                            std::vector<uint32_t>& surfaceIds, std::vector<Vec3>& worldPositions,
-                            int width, int height, float cell, const Rect& body, const Vec2& a,
-                            const Vec2& b, const Vec2& c, float za, float zb, float zc,
-                            bool perspective, Color color, const Vec3& wa, const Vec3& wb,
-                            const Vec3& wc, uint32_t surfaceId) {
+                            std::vector<uint32_t>& surfaceIds, std::vector<uint8_t>& frontFaces,
+                            std::vector<Vec3>& worldPositions, int width, int height, float cell,
+                            const Rect& body, const Vec2& a, const Vec2& b, const Vec2& c,
+                            float za, float zb, float zc, bool perspective, Color color,
+                            const Vec3& wa, const Vec3& wb, const Vec3& wc, uint32_t surfaceId,
+                            bool frontFacing) {
     if (width <= 0 || height <= 0) {
         return;
     }
@@ -1283,10 +1327,24 @@ void MeshEditRasterizeSolid(std::vector<float>& depths, std::vector<Color>& colo
             } else {
                 z = c0 * za + c1 * zb + c2 * zc;
             }
-            if (z < depths[index]) {
+            const float current = depths[index];
+            bool replace = !std::isfinite(current);
+            if (!replace) {
+                // Resolve touching surfaces like a depth buffer with a small
+                // slope-independent guard band: a camera-facing exterior face
+                // wins an equal-depth tie, otherwise the first face stays.
+                // Without this, a hidden inner wall that crosses an outer
+                // face at a shallow angle wins stray pixels through float
+                // round-off and shows up as dark dots along the intersection.
+                const float tie = MeshEditDepthTieTolerance(current);
+                replace = z < current - tie ||
+                          (frontFacing && frontFaces[index] == 0 && z <= current + tie);
+            }
+            if (replace) {
                 depths[index] = z;
                 colors[index] = color;
                 surfaceIds[index] = surfaceId;
+                frontFaces[index] = frontFacing ? 1u : 0u;
                 if (perspective) {
                     // Perspective-correct world position for shadow rays.
                     worldPositions[index] = {
@@ -1308,6 +1366,10 @@ void MeshEditRasterizeSolid(std::vector<float>& depths, std::vector<Color>& colo
 struct MeshEditIncidence {
     std::vector<std::vector<int>> polygonsByEdge;
     std::vector<std::vector<int>> polygonsByVertex;
+    // Every polygon containing either endpoint of an edge. These are ignored
+    // only for coincident-depth ownership at silhouette slivers, never for a
+    // face that is genuinely in front of the edge.
+    std::vector<std::vector<int>> polygonsTouchingEdgeEnds;
 };
 
 MeshEditIncidence BuildMeshEditIncidence(const SceneMesh& mesh) {
@@ -1315,6 +1377,7 @@ MeshEditIncidence BuildMeshEditIncidence(const SceneMesh& mesh) {
     const std::vector<SceneMeshEdge> edges = SceneMeshEdges(mesh);
     incidence.polygonsByEdge.resize(edges.size());
     incidence.polygonsByVertex.resize(mesh.vertices.size());
+    incidence.polygonsTouchingEdgeEnds.resize(edges.size());
     std::unordered_map<uint64_t, int> edgeLookup;
     edgeLookup.reserve(edges.size() * 2);
     for (size_t i = 0; i < edges.size(); ++i) {
@@ -1349,6 +1412,19 @@ MeshEditIncidence BuildMeshEditIncidence(const SceneMesh& mesh) {
                     static_cast<int>(p));
             }
         }
+    }
+    for (size_t i = 0; i < edges.size(); ++i) {
+        std::vector<int>& touching = incidence.polygonsTouchingEdgeEnds[i];
+        if (edges[i].a < incidence.polygonsByVertex.size()) {
+            touching.insert(touching.end(), incidence.polygonsByVertex[edges[i].a].begin(),
+                            incidence.polygonsByVertex[edges[i].a].end());
+        }
+        if (edges[i].b < incidence.polygonsByVertex.size()) {
+            touching.insert(touching.end(), incidence.polygonsByVertex[edges[i].b].begin(),
+                            incidence.polygonsByVertex[edges[i].b].end());
+        }
+        std::sort(touching.begin(), touching.end());
+        touching.erase(std::unique(touching.begin(), touching.end()), touching.end());
     }
     return incidence;
 }
@@ -1396,6 +1472,7 @@ void BuildMeshEditDepthMapInto(MeshEditDepthMap& map, const SceneDocument& doc,
         }
         const SceneMesh& mesh = *object.mesh;
         const Mat4 world = doc.WorldMatrix(object.id);
+        const float determinantSign = MeshDet3(world) < 0.0f ? -1.0f : 1.0f;
         for (size_t p = 0; p < mesh.polygons.size(); ++p) {
             // Each polygon is rasterised separately so its pixels carry the
             // owning face id for the incidence-aware occlusion test and for
@@ -1423,6 +1500,26 @@ void BuildMeshEditDepthMapInto(MeshEditDepthMap& map, const SceneDocument& doc,
             if (triangles.empty()) {
                 continue;
             }
+            // Geometric facing of the whole polygon, matching the shaded
+            // surface. At an equal depth the exterior side owns the pixel, so
+            // the hidden reverse side of a dent or folded face cannot steal it.
+            Vec3 rawNormal{};
+            Vec3 centroid{};
+            for (size_t corner = 0; corner < polygon.size(); ++corner) {
+                const Vec3 a = MeshTransformPoint(world, mesh.vertices[polygon[corner]]);
+                const Vec3 b =
+                    MeshTransformPoint(world, mesh.vertices[polygon[(corner + 1) % polygon.size()]]);
+                rawNormal.x += (a.y - b.y) * (a.z + b.z);
+                rawNormal.y += (a.z - b.z) * (a.x + b.x);
+                rawNormal.z += (a.x - b.x) * (a.y + b.y);
+                centroid = MeshAdd(centroid, a);
+            }
+            const Vec3 outwardNormal = MeshNormalize(MeshScale(rawNormal, determinantSign));
+            centroid = MeshScale(centroid, 1.0f / static_cast<float>(polygon.size()));
+            const Vec3 viewDirection =
+                camera.perspective ? MeshNormalize(MeshSub(camera.eye, centroid))
+                                   : MeshScale(camera.forward, -1.0f);
+            const bool frontFacing = MeshDot(outwardNormal, viewDirection) > 0.0001f;
             const uint64_t ownerKey = MeshEditObjectKey(object.id) | static_cast<uint32_t>(p);
             for (size_t t = 0; t + 2 < triangles.size(); t += 3) {
                 const Vec3 wa = MeshTransformPoint(world, mesh.vertices[triangles[t]]);
@@ -1443,7 +1540,7 @@ void BuildMeshEditDepthMapInto(MeshEditDepthMap& map, const SceneDocument& doc,
                     continue;
                 }
                 MeshEditRasterizeDepth(map, pa, pb, pc, za, zb, zc, camera.perspective,
-                                       ownerKey);
+                                       ownerKey, frontFacing);
             }
         }
     }
@@ -1488,7 +1585,8 @@ float MeshEditDepthAlong(float depthA, float depthB, float t, bool perspective) 
 std::vector<std::pair<float, float>> MeshEditVisibleSpans(
     const MeshEditDepthMap& map, const MeshEditCamera& camera, const Vec2& a, const Vec2& b,
     float depthA, float depthB, uint64_t ignoredObjectKey,
-    const std::vector<int>& ignoredPolygons) {
+    const std::vector<int>& ignoredPolygons,
+    const std::vector<int>& coincidentIgnoredPolygons) {
     std::vector<std::pair<float, float>> spans;
     const float dx = b.x - a.x;
     const float dy = b.y - a.y;
@@ -1502,8 +1600,8 @@ std::vector<std::pair<float, float>> MeshEditVisibleSpans(
         const float t = static_cast<float>(i) / static_cast<float>(samples);
         const Vec2 p{a.x + dx * t, a.y + dy * t};
         const float z = MeshEditDepthAlong(depthA, depthB, t, camera.perspective);
-        const bool visible =
-            !map.Occluded(p.x, p.y, z, radius, ignoredObjectKey, &ignoredPolygons);
+        const bool visible = !map.Occluded(p.x, p.y, z, radius, ignoredObjectKey,
+                                           &ignoredPolygons, &coincidentIgnoredPolygons);
         if (visible && !inSpan) {
             inSpan = true;
             spanStart = i;
@@ -2305,7 +2403,8 @@ EditorWorkspace::EnsureSceneMeshEditOverlayCache(const Panel& panel) const {
         if (view.projected) {
             view.spans = MeshEditVisibleSpans(cache.depthMap, cache.camera, view.a, view.b,
                                               view.depthA, view.depthB, cache.objectKey,
-                                              cache.incidence.polygonsByEdge[i]);
+                                              cache.incidence.polygonsByEdge[i],
+                                              cache.incidence.polygonsTouchingEdgeEnds[i]);
         }
     }
     cache.valid = true;
@@ -3926,6 +4025,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         std::vector<float> solidDepth;
         std::vector<Color> solidColors;
         std::vector<uint32_t> solidSurfaces;
+        std::vector<uint8_t> solidFrontFaces;
         std::vector<Vec3> solidWorldPositions;
         std::vector<OutlineDraw> outlines;
         std::vector<ShadedSurface> shadedSurfaces;
@@ -3939,10 +4039,12 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     std::vector<float>& solidDepth = scratch.solidDepth;
     std::vector<Color>& solidColors = scratch.solidColors;
     std::vector<uint32_t>& solidSurfaces = scratch.solidSurfaces;
+    std::vector<uint8_t>& solidFrontFaces = scratch.solidFrontFaces;
     std::vector<Vec3>& solidWorldPositions = scratch.solidWorldPositions;
     solidDepth.assign(solidCells, std::numeric_limits<float>::infinity());
     solidColors.assign(solidCells, Color{0, 0, 0, 0});
     solidSurfaces.assign(solidCells, kNoShadedSurface);
+    solidFrontFaces.assign(solidCells, 0);
     solidWorldPositions.resize(solidCells);
     std::vector<OutlineDraw>& outlines = scratch.outlines;
     outlines.clear();
@@ -4244,9 +4346,10 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 }
                 if (rasterValid) {
                     MeshEditRasterizeSolid(solidDepth, solidColors, solidSurfaces,
-                                           solidWorldPositions, solidWidth, solidHeight, solidCell,
-                                           body, pa, pb, pc, da, db, dc, camera.perspective,
-                                           faceColor, wa, wb, wc, surfaceIndex);
+                                           solidFrontFaces, solidWorldPositions, solidWidth,
+                                           solidHeight, solidCell, body, pa, pb, pc, da, db, dc,
+                                           camera.perspective, faceColor, wa, wb, wc, surfaceIndex,
+                                           frontFacing);
                 }
                 if (frontFacing) {
                     frontTriangles.push_back({ia, ib, ic});

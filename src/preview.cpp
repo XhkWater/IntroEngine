@@ -12237,6 +12237,248 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
               "during an inward extrude the recessed selected face and its corners stay fully outlined: all four orange border edges and vertex handles are drawn in the foreground instead of breaking into depth-fighting fragments");
     }
 
+    // -------------------------------------------------------------------
+    // Committed inward extrusion seen from the closed exterior side.
+    // Extruding the hidden -X face of a cube towards its centre leaves the
+    // dent's side walls and border ring lying exactly on the outer faces.
+    // The exterior must stay a clean, uniformly shaded block: hidden inner
+    // vertices/wires are not drawn, coincident rings do not dash through the
+    // top/left faces, and the shaded z-buffer does not let the dark inner
+    // face poke single pixels through the exterior at the shared borders.
+    // -------------------------------------------------------------------
+    if (fontOk) {
+        const std::filesystem::path overlapScene = workRoot / L"inward-overlap.iscene";
+        SceneDocument overlapDoc;
+        const int overlapCube = overlapDoc.AddCubeObject(overlapDoc.RootCollection());
+        bool overlapBuilt = false;
+        if (SceneObject* object = overlapDoc.FindObject(overlapCube);
+            object && object->mesh.has_value() && !object->meshRenderers.empty()) {
+            SceneMesh mesh;
+            mesh.vertices = {
+                {-0.5f, -0.5f, -0.5f}, {0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, -0.5f},
+                {-0.5f, 0.5f, -0.5f},  {-0.5f, -0.5f, 0.5f}, {0.5f, -0.5f, 0.5f},
+                {0.5f, 0.5f, 0.5f},    {-0.5f, 0.5f, 0.5f},
+                {-0.0221713f, -0.5f, -0.5f}, {-0.0221713f, -0.5f, 0.5f},
+                {-0.0221713f, 0.5f, 0.5f},   {-0.0221713f, 0.5f, -0.5f},
+            };
+            mesh.polygons = {
+                {0, 3, 2, 1}, {4, 5, 6, 7},   {0, 1, 5, 4},   {3, 7, 6, 2}, {8, 9, 10, 11},
+                {1, 2, 6, 5}, {0, 4, 9, 8},   {4, 7, 10, 9},  {7, 3, 11, 10}, {3, 0, 8, 11},
+            };
+            object->mesh = mesh;
+            object->meshRenderers[0].faces = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+            overlapBuilt = true;
+        }
+        const bool overlapSaved = overlapBuilt && overlapDoc.SaveToFile(overlapScene);
+        EditorWorkspace ws(fonts, workRoot);
+        ws.SetViewport(1280.0f, 800.0f, 1.0f);
+        ws.SetTheme(MakeTheme(true));
+        const int panel = ws.OpenSceneEditor(overlapScene);
+        UiInput idle;
+        idle.time = 1500.0;
+        idle.mouseX = 640.0f;
+        idle.mouseY = 400.0f;
+        (void)ws.Update(idle);
+        auto advance = [&]() {
+            idle.time += 0.1;
+            return idle.time;
+        };
+        auto sendKeys = [&](std::vector<int> keys) {
+            UiInput in;
+            in.time = advance();
+            in.mouseX = idle.mouseX;
+            in.mouseY = idle.mouseY;
+            in.keys = std::move(keys);
+            (void)ws.Update(in);
+        };
+        auto clickAt = [&](float x, float y) {
+            UiInput down;
+            down.time = advance();
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)ws.Update(down);
+            UiInput up = down;
+            up.time = advance();
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)ws.Update(up);
+        };
+        auto moveTo = [&](float x, float y) {
+            UiInput hover;
+            hover.time = advance();
+            hover.mouseX = x;
+            hover.mouseY = y;
+            (void)ws.Update(hover);
+        };
+        for (int i = 0; i < ws.OutlinerRowCount(panel); ++i) {
+            if (!ws.OutlinerRowIsCollection(panel, i) &&
+                ws.OutlinerRowName(panel, i) == "正方体") {
+                const Rect row = ws.OutlinerRowRect(panel, i);
+                clickAt(row.center().x, row.center().y);
+                break;
+            }
+        }
+        const int cubeId = ws.ActiveObjectId(panel);
+        // A close zoom makes the touching borders cross pixel centres and is
+        // where round-off used to win the depth test along the dent's ring.
+        moveTo(240.0f, 700.0f);
+        for (int i = 0; i < 16; ++i) {
+            UiInput wheel;
+            wheel.time = advance();
+            wheel.mouseX = 240.0f;
+            wheel.mouseY = 700.0f;
+            wheel.scrollY = 1.0f;
+            (void)ws.Update(wheel);
+        }
+        UiInput settle;
+        settle.time = idle.time + 0.2;
+        idle.time = settle.time;
+        settle.mouseX = 240.0f;
+        settle.mouseY = 700.0f;
+        (void)ws.Update(settle);
+        moveTo(240.0f, 700.0f);
+        sendKeys({GLFW_KEY_TAB});
+        sendKeys({GLFW_KEY_3});
+        const SceneMesh overlapMesh = ws.SceneObjectMesh(panel, cubeId);
+        bool interiorHidden = overlapMesh.vertices.size() == 12;
+        int visibleVertices = 0;
+        for (int vertex = 0; vertex < 12 && interiorHidden; ++vertex) {
+            const bool visible = ws.SceneMeshEditVertexVisible(panel, vertex);
+            if (visible) {
+                ++visibleVertices;
+            }
+            if (vertex >= 8 && visible) {
+                interiorHidden = false;
+            }
+        }
+        check(overlapSaved && ws.SceneEditModeActive(panel) && cubeId == overlapCube &&
+                  interiorHidden && visibleVertices == 7 &&
+                  !ws.SceneMeshEditVertexVisible(panel, 3),
+              "committed inward overlap: only the seven exposed exterior corners are visible; no inner dent corner draws its marker through the outer faces at close zoom");
+
+        DrawList overlapDraw;
+        ws.Draw(overlapDraw);
+        const std::vector<UiVertex>& overlapVertices = overlapDraw.Vertices();
+        const auto colorAt = [&](float x, float y) {
+            uint32_t result = 0;
+            const float epsilon = 1.0e-4f;
+            for (const DrawCommand& command : overlapDraw.Commands()) {
+                if (command.kind != PrimitiveKind::Solid) {
+                    continue;
+                }
+                const uint32_t end = command.first + command.count;
+                for (uint32_t i = command.first; i + 2 < end; i += 3) {
+                    const UiVertex& a = overlapVertices[i];
+                    const UiVertex& b = overlapVertices[i + 1];
+                    const UiVertex& c = overlapVertices[i + 2];
+                    if (a.color != b.color || a.color != c.color) {
+                        continue;
+                    }
+                    const float d0 = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+                    const float d1 = (c.x - b.x) * (y - b.y) - (c.y - b.y) * (x - b.x);
+                    const float d2 = (a.x - c.x) * (y - c.y) - (a.y - c.y) * (x - c.x);
+                    const bool negative = d0 < -epsilon || d1 < -epsilon || d2 < -epsilon;
+                    const bool positive = d0 > epsilon || d1 > epsilon || d2 > epsilon;
+                    if (!(negative && positive)) {
+                        result = a.color;
+                    }
+                }
+            }
+            return result;
+        };
+        // Pixel centre in the draw list coordinates chosen by the GPU.
+        const auto pixelColor = [&](const Vec2& point) {
+            return colorAt(std::floor(point.x) + 0.5f, std::floor(point.y) + 0.5f);
+        };
+        Vec2 corners[12]{};
+        bool cornersProjected = overlapMesh.vertices.size() == 12;
+        for (int i = 0; i < 12 && cornersProjected; ++i) {
+            cornersProjected = ws.SceneMeshVertexScreenPosition(panel, cubeId, i, corners[i]);
+        }
+        const Vec2 topCenter{(corners[4].x + corners[5].x + corners[6].x + corners[7].x) * 0.25f,
+                             (corners[4].y + corners[5].y + corners[6].y + corners[7].y) * 0.25f};
+        const Vec2 leftCenter{
+            (corners[0].x + corners[1].x + corners[5].x + corners[4].x) * 0.25f,
+            (corners[0].y + corners[1].y + corners[5].y + corners[4].y) * 0.25f};
+        const uint32_t topColor = pixelColor(topCenter);
+        const uint32_t leftColor = pixelColor(leftCenter);
+        const auto opaque = [](uint32_t packed) {
+            const uint8_t r = static_cast<uint8_t>(packed & 0xFFu);
+            const uint8_t g = static_cast<uint8_t>((packed >> 8) & 0xFFu);
+            const uint8_t b = static_cast<uint8_t>((packed >> 16) & 0xFFu);
+            return ((packed >> 24) & 0xFFu) == 255u && r > 100 && g > 100 && b > 100;
+        };
+        int topFragments = 0;
+        int leftFragments = 0;
+        if (cornersProjected && opaque(topColor) && opaque(leftColor) && topColor != leftColor) {
+            // The dent's top edge (vertices 9-10) lies on the outer top face
+            // and its front edge (8-9) on the outer left face. Neither is a
+            // visible wire nor a shaded surface from this side.
+            for (int sample = 0; sample <= 240; ++sample) {
+                const float t = 0.01f + 0.98f * static_cast<float>(sample) / 240.0f;
+                const Vec2 topPoint{corners[9].x + (corners[10].x - corners[9].x) * t,
+                                    corners[9].y + (corners[10].y - corners[9].y) * t};
+                const Vec2 leftPoint{corners[8].x + (corners[9].x - corners[8].x) * t,
+                                     corners[8].y + (corners[9].y - corners[8].y) * t};
+                if (pixelColor(topPoint) != topColor) {
+                    ++topFragments;
+                }
+                if (pixelColor(leftPoint) != leftColor) {
+                    ++leftFragments;
+                }
+            }
+        } else {
+            topFragments = -1;
+            leftFragments = -1;
+        }
+        check(topFragments == 0 && leftFragments == 0,
+              "committed inward overlap: the hidden ring's top and front edges are fully occluded by the outer top/left faces with no dark z-fighting dots or dashed wire fragments");
+
+        // Hover picking shares the same visibility: the hidden interior edges
+        // cannot be hovered through the faces, while a silhouette edge can.
+        sendKeys({GLFW_KEY_2});
+        const std::vector<SceneMeshEdge> overlapEdges = SceneMeshEdges(overlapMesh);
+        auto findEdge = [&](uint32_t a, uint32_t b) {
+            for (size_t i = 0; i < overlapEdges.size(); ++i) {
+                if ((overlapEdges[i].a == a && overlapEdges[i].b == b) ||
+                    (overlapEdges[i].a == b && overlapEdges[i].b == a)) {
+                    return static_cast<int>(i);
+                }
+            }
+            return -1;
+        };
+        const int hiddenTopEdge = findEdge(9, 10);
+        const int hiddenFrontEdge = findEdge(8, 9);
+        const int visibleTopEdge = findEdge(5, 6);
+        Vec2 hiddenTopPoint{};
+        Vec2 hiddenFrontPoint{};
+        Vec2 visibleTopPoint{};
+        const bool picksLocated =
+            hiddenTopEdge >= 0 && hiddenFrontEdge >= 0 && visibleTopEdge >= 0 &&
+            ws.SceneMeshElementScreenPosition(panel, SceneMeshSelectMode::Edge, hiddenTopEdge,
+                                              hiddenTopPoint) &&
+            ws.SceneMeshElementScreenPosition(panel, SceneMeshSelectMode::Edge, hiddenFrontEdge,
+                                              hiddenFrontPoint) &&
+            ws.SceneMeshElementScreenPosition(panel, SceneMeshSelectMode::Edge, visibleTopEdge,
+                                              visibleTopPoint);
+        bool hiddenTopRejected = false;
+        bool hiddenFrontRejected = false;
+        bool visibleTopAccepted = false;
+        if (picksLocated) {
+            moveTo(hiddenTopPoint.x, hiddenTopPoint.y);
+            hiddenTopRejected = ws.SceneEditHoveredElement(panel) != hiddenTopEdge;
+            moveTo(hiddenFrontPoint.x, hiddenFrontPoint.y);
+            hiddenFrontRejected = ws.SceneEditHoveredElement(panel) != hiddenFrontEdge;
+            moveTo(visibleTopPoint.x, visibleTopPoint.y);
+            visibleTopAccepted = ws.SceneEditHoveredElement(panel) == visibleTopEdge;
+        }
+        check(picksLocated && hiddenTopRejected && hiddenFrontRejected && visibleTopAccepted,
+              "committed inward overlap: hidden interior edges cannot be hovered through the exterior while a visible silhouette edge still hovers");
+    }
+
     platform::SetClipboardUtf8(originalClipboard);
 
     const Theme dark = MakeTheme(true);
