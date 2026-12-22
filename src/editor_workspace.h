@@ -67,6 +67,7 @@ enum class OutlinerAction {
 // Editable fields of the scene properties panel. Name is an object property
 // rather than a component; Position..Scale belong to Transform and the
 // Light... / Shadow... fields belong to the Unity-style Light component.
+// Camera... fields belong to Unity's Camera component.
 enum class ScenePropertyField : int {
     None = -1,
     Name = 0,
@@ -99,7 +100,24 @@ enum class ScenePropertyField : int {
     MeshRendererId = 27,
     MeshRendererMaterialFile = 28,
     MeshRendererMaterialMode = 29,
-    Count = 30,
+    CameraClearFlags = 30,
+    CameraBackgroundColor = 31,
+    CameraCullingMask = 32,
+    CameraProjection = 33,
+    CameraFieldOfView = 34,
+    CameraOrthographicSize = 35,
+    CameraNearClipPlane = 36,
+    CameraFarClipPlane = 37,
+    CameraViewportX = 38,
+    CameraViewportY = 39,
+    CameraViewportWidth = 40,
+    CameraViewportHeight = 41,
+    CameraDepth = 42,
+    CameraRenderingPath = 43,
+    CameraAllowHDR = 44,
+    CameraAllowMSAA = 45,
+    CameraOcclusionCulling = 46,
+    Count = 47,
 };
 
 // Top-left mode capsule of the 3D viewport. Object Mode selects whole objects,
@@ -325,6 +343,10 @@ public:
     // for missing ids; Light falls back to a default Point light in that case.
     bool SceneObjectHasLight(int panelId, int objectId) const;
     SceneLight SceneObjectLight(int panelId, int objectId) const;
+    // Camera component introspection. HasCamera is false for objects without
+    // a Camera; Camera falls back to Unity's default camera in that case.
+    bool SceneObjectHasCamera(int panelId, int objectId) const;
+    SceneCamera SceneObjectCamera(int panelId, int objectId) const;
     // Mesh / MeshRenderer introspection. Missing components yield false /
     // default data, just like the Light helpers above.
     bool SceneObjectHasMesh(int panelId, int objectId) const;
@@ -344,6 +366,8 @@ public:
     Rect SceneMeshRendererHeaderRect(int panelId, int rendererIndex = 0);
     Rect SceneAddComponentRect(int panelId);
     Rect SceneLightRemoveRect(int panelId);
+    Rect SceneCameraHeaderRect(int panelId);
+    Rect SceneCameraRemoveRect(int panelId);
     Rect SceneMeshRemoveRect(int panelId);
     Rect SceneMeshRendererRemoveRect(int panelId, int rendererIndex = 0);
     // Loads the current material runtime of a renderer (for inspector status
@@ -631,6 +655,9 @@ private:
         Rect lightCard{};
         Rect lightHeader{};
         Rect lightRemoveButton{};
+        Rect cameraCard{};
+        Rect cameraHeader{};
+        Rect cameraRemoveButton{};
         Rect addComponentButton{};
         Rect fields[static_cast<int>(ScenePropertyField::Count)]{};
         float contentHeight = 0.0f;
@@ -685,6 +712,7 @@ private:
         // One expanded flag per Mesh Renderer card; resized by Layout.
         std::vector<bool> meshRendererExpanded;
         bool lightExpanded = true;
+        bool cameraExpanded = true;
         // Blender-style Edit Mode state. Transient, per scene-editor panel.
         bool editMode = false;
         // 材质设置 mode. Shares editObjectId / editSelected / editHover with
@@ -719,6 +747,8 @@ private:
         std::string originalText;
         SceneLight originalLight;
         bool restoreLight = false;
+        SceneCamera originalCamera;
+        bool restoreCamera = false;
         SceneMeshRenderer originalMeshRenderer;
         bool restoreMeshRenderer = false;
         // Which Mesh Renderer card the edited field belongs to.
@@ -1280,7 +1310,8 @@ private:
 
     // Scene outliner actions, clipboard and drag / drop
     // Adds the object chosen in the shared object chooser: 0 = Empty,
-    // 1..4 = Directional / Point / Spot / Area light.
+    // 1..4 = Directional / Point / Spot / Area light, 5 = Cube, 6 = Sphere,
+    // 7 = Camera.
     int AddOutlinerObject(Panel& panel, int collectionId, int choice);
     int AddOutlinerNewCollection(Panel& panel, int parentCollectionId);
     void ExecuteOutlinerAction(Panel& panel, OutlinerAction action);
@@ -1344,6 +1375,7 @@ private:
     bool ToggleSceneMeshRendererFlag(Panel& panel, ScenePropertyField field,
                                      int rendererIndex = 0);
     bool RemoveMeshRendererFromActiveObject(Panel& panel, int rendererIndex);
+    bool RemoveCameraFromActiveObject(Panel& panel);
 
     void DrawSceneOutliner(DrawList& drawList, Panel& panel);
     void DrawOutlinerRow(DrawList& drawList, const Panel& panel, int rowIndex,

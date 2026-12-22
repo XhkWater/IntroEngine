@@ -367,7 +367,7 @@ int ParseEnumValue(const json& value, const char* const* names, int count, int f
 
 // Restores the canonical component list from the owned data. Transform is
 // always exactly one entry at the front; optional components follow in the
-// order Mesh, MeshRenderer, Light when the object actually owns them.
+// order Mesh, MeshRenderer, Light, Camera when the object actually owns them.
 void CanonicalizeComponents(SceneObject& object) {
     object.components.clear();
     object.components.push_back(SceneComponentType::Transform);
@@ -379,6 +379,9 @@ void CanonicalizeComponents(SceneObject& object) {
     }
     if (object.light.has_value()) {
         object.components.push_back(SceneComponentType::Light);
+    }
+    if (object.camera.has_value()) {
+        object.components.push_back(SceneComponentType::Camera);
     }
 }
 
@@ -394,6 +397,8 @@ const char* SceneComponentTypeName(SceneComponentType type) {
         return "MeshRenderer";
     case SceneComponentType::Light:
         return "Light";
+    case SceneComponentType::Camera:
+        return "Camera";
     }
     return "Transform";
 }
@@ -408,6 +413,8 @@ const char* SceneComponentDisplayName(SceneComponentType type) {
         return "Mesh Renderer";
     case SceneComponentType::Light:
         return "Light";
+    case SceneComponentType::Camera:
+        return "Camera";
     }
     return "Transform";
 }
@@ -579,6 +586,80 @@ SceneMesh MakeCubeSceneMesh() {
         {1, 2, 6, 5}, // +X right
     };
     SceneMeshResetUVs(mesh);
+    return mesh;
+}
+
+SceneMesh MakeSphereSceneMesh(int segments, int stacks) {
+    segments = std::clamp(segments, 3, 512);
+    stacks = std::clamp(stacks, 2, 512);
+    SceneMesh mesh;
+    constexpr float kRadius = 0.5f;
+    const size_t ringCount = static_cast<size_t>(stacks - 1);
+    mesh.vertices.reserve(2 + ringCount * static_cast<size_t>(segments));
+    // 0: +Z pole, 1: -Z pole, then latitude rings from top to bottom.
+    mesh.vertices.push_back({0.0f, 0.0f, kRadius});
+    mesh.vertices.push_back({0.0f, 0.0f, -kRadius});
+    for (int row = 1; row < stacks; ++row) {
+        const float phi = kPi * static_cast<float>(row) / static_cast<float>(stacks);
+        const float ringRadius = kRadius * std::sin(phi);
+        const float z = kRadius * std::cos(phi);
+        for (int column = 0; column < segments; ++column) {
+            const float theta = 2.0f * kPi * static_cast<float>(column) /
+                                static_cast<float>(segments);
+            mesh.vertices.push_back({ringRadius * std::cos(theta),
+                                     ringRadius * std::sin(theta), z});
+        }
+    }
+    const size_t triangleCount =
+        2 * static_cast<size_t>(segments) * static_cast<size_t>(stacks - 1);
+    mesh.polygons.reserve(triangleCount);
+    mesh.polygonUVs.reserve(triangleCount);
+    const auto ringVertex = [segments](int row, int column) -> uint32_t {
+        return static_cast<uint32_t>(2 + row * segments + column);
+    };
+    const float invSegments = 1.0f / static_cast<float>(segments);
+    const float invStacks = 1.0f / static_cast<float>(stacks);
+    const auto u = [invSegments](int column) {
+        return static_cast<float>(column) * invSegments;
+    };
+    const auto v = [invStacks](int row) {
+        return 1.0f - static_cast<float>(row) * invStacks;
+    };
+    // Top fan: +Z pole to the first ring, CCW seen from above.
+    const float firstRingV = v(1);
+    for (int i = 0; i < segments; ++i) {
+        const int next = (i + 1) % segments;
+        mesh.polygons.push_back({0u, ringVertex(0, i), ringVertex(0, next)});
+        mesh.polygonUVs.push_back({{(static_cast<float>(i) + 0.5f) * invSegments, 1.0f},
+                                   {u(i), firstRingV}, {u(i + 1), firstRingV}});
+    }
+    // Latitude bands between neighbouring rings: two CCW triangles per
+    // segment. The shared diagonal makes every edge belong to two triangles.
+    for (int row = 0; row + 1 < stacks - 1; ++row) {
+        const float upperV = v(row + 1);
+        const float lowerV = v(row + 2);
+        for (int i = 0; i < segments; ++i) {
+            const int next = (i + 1) % segments;
+            const uint32_t upper = ringVertex(row, i);
+            const uint32_t upperNext = ringVertex(row, next);
+            const uint32_t lower = ringVertex(row + 1, i);
+            const uint32_t lowerNext = ringVertex(row + 1, next);
+            mesh.polygons.push_back({upper, lower, lowerNext});
+            mesh.polygonUVs.push_back({{u(i), upperV}, {u(i), lowerV}, {u(i + 1), lowerV}});
+            mesh.polygons.push_back({upper, lowerNext, upperNext});
+            mesh.polygonUVs.push_back({{u(i), upperV}, {u(i + 1), lowerV}, {u(i + 1), upperV}});
+        }
+    }
+    // Bottom fan: -Z pole to the last ring, CCW seen from below.
+    const int lastRow = stacks - 2;
+    const float lastRingV = v(stacks - 1);
+    for (int i = 0; i < segments; ++i) {
+        const int next = (i + 1) % segments;
+        mesh.polygons.push_back(
+            {1u, ringVertex(lastRow, next), ringVertex(lastRow, i)});
+        mesh.polygonUVs.push_back({{(static_cast<float>(i) + 0.5f) * invSegments, 0.0f},
+                                   {u(i + 1), lastRingV}, {u(i), lastRingV}});
+    }
     return mesh;
 }
 
@@ -1041,6 +1122,86 @@ const char* SceneShadowTypeDisplayName(SceneShadowType type) {
     return "软阴影";
 }
 
+SceneCamera MakeDefaultSceneCamera() {
+    return SceneCamera{};
+}
+
+const char* SceneCameraClearFlagsName(SceneCameraClearFlags flags) {
+    switch (flags) {
+    case SceneCameraClearFlags::Skybox:
+        return "Skybox";
+    case SceneCameraClearFlags::SolidColor:
+        return "Solid Color";
+    case SceneCameraClearFlags::DepthOnly:
+        return "Depth Only";
+    case SceneCameraClearFlags::DontClear:
+        return "Don't Clear";
+    }
+    return "Skybox";
+}
+
+const char* SceneCameraProjectionName(SceneCameraProjection projection) {
+    switch (projection) {
+    case SceneCameraProjection::Perspective:
+        return "Perspective";
+    case SceneCameraProjection::Orthographic:
+        return "Orthographic";
+    }
+    return "Perspective";
+}
+
+const char* SceneCameraRenderingPathName(SceneCameraRenderingPath path) {
+    switch (path) {
+    case SceneCameraRenderingPath::UseGraphicsSettings:
+        return "Use Graphics Settings";
+    case SceneCameraRenderingPath::VertexLit:
+        return "Vertex Lit";
+    case SceneCameraRenderingPath::Forward:
+        return "Forward";
+    case SceneCameraRenderingPath::Deferred:
+        return "Deferred";
+    }
+    return "Use Graphics Settings";
+}
+
+const char* SceneCameraClearFlagsDisplayName(SceneCameraClearFlags flags) {
+    switch (flags) {
+    case SceneCameraClearFlags::Skybox:
+        return "天空盒";
+    case SceneCameraClearFlags::SolidColor:
+        return "纯色";
+    case SceneCameraClearFlags::DepthOnly:
+        return "仅深度";
+    case SceneCameraClearFlags::DontClear:
+        return "不清除";
+    }
+    return "天空盒";
+}
+
+const char* SceneCameraProjectionDisplayName(SceneCameraProjection projection) {
+    switch (projection) {
+    case SceneCameraProjection::Perspective:
+        return "透视";
+    case SceneCameraProjection::Orthographic:
+        return "正交";
+    }
+    return "透视";
+}
+
+const char* SceneCameraRenderingPathDisplayName(SceneCameraRenderingPath path) {
+    switch (path) {
+    case SceneCameraRenderingPath::UseGraphicsSettings:
+        return "使用图形设置";
+    case SceneCameraRenderingPath::VertexLit:
+        return "顶点光照";
+    case SceneCameraRenderingPath::Forward:
+        return "前向渲染";
+    case SceneCameraRenderingPath::Deferred:
+        return "延迟渲染";
+    }
+    return "使用图形设置";
+}
+
 Mat4 MultiplyMat4(const Mat4& a, const Mat4& b) {
     Mat4 result{};
     for (int row = 0; row < 4; ++row) {
@@ -1310,6 +1471,7 @@ bool SceneDocument::AddComponent(int objectId, SceneComponentType type, std::str
         // Adding a Mesh to an Empty (or a Light) gives it editable geometry:
         // the same unit cube used by the built-in 正方体 shape.
         object->mesh = MakeCubeSceneMesh();
+        object->shapeKind = SceneShapeKind::Cube;
         // A fresh Mesh starts with every polygon on the first renderer; any
         // older per-face assignment referred to geometry that no longer exists.
         for (size_t r = 0; r < object->meshRenderers.size(); ++r) {
@@ -1359,6 +1521,18 @@ bool SceneDocument::AddComponent(int objectId, SceneComponentType type, std::str
         error.clear();
         return true;
     }
+    if (type == SceneComponentType::Camera) {
+        if (object->camera.has_value() ||
+            std::find(object->components.begin(), object->components.end(),
+                      SceneComponentType::Camera) != object->components.end()) {
+            error = "该物体已拥有 Camera 组件";
+            return false;
+        }
+        object->camera = MakeDefaultSceneCamera();
+        CanonicalizeComponents(*object);
+        error.clear();
+        return true;
+    }
     error = "未知组件";
     return false;
 }
@@ -1379,6 +1553,7 @@ bool SceneDocument::RemoveComponent(int objectId, SceneComponentType type, std::
             return false;
         }
         object->mesh.reset();
+        object->shapeKind.reset();
         for (SceneMeshRenderer& renderer : object->meshRenderers) {
             renderer.faces.clear();
         }
@@ -1400,6 +1575,16 @@ bool SceneDocument::RemoveComponent(int objectId, SceneComponentType type, std::
             return false;
         }
         object->light.reset();
+        CanonicalizeComponents(*object);
+        error.clear();
+        return true;
+    }
+    if (type == SceneComponentType::Camera) {
+        if (!object->camera.has_value()) {
+            error = "物体没有 Camera 组件";
+            return false;
+        }
+        object->camera.reset();
         CanonicalizeComponents(*object);
         error.clear();
         return true;
@@ -1541,8 +1726,32 @@ int SceneDocument::AddCubeObject(int collectionId) {
     object.collectionId = collectionId;
     object.parentObjectId = -1;
     object.mesh = MakeCubeSceneMesh();
+    object.shapeKind = SceneShapeKind::Cube;
     SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
     renderer.id = "默认";
+    for (size_t p = 0; p < object.mesh->polygons.size(); ++p) {
+        renderer.faces.push_back(static_cast<uint32_t>(p));
+    }
+    object.meshRenderers.push_back(std::move(renderer));
+    CanonicalizeComponents(object);
+    objects_.push_back(std::move(object));
+    return objects_.back().id;
+}
+
+int SceneDocument::AddSphereObject(int collectionId) {
+    if (!IsCollection(collectionId)) {
+        collectionId = rootId_;
+    }
+    SceneObject object;
+    object.id = AllocateId();
+    object.name = UniqueObjectName("球体");
+    object.collectionId = collectionId;
+    object.parentObjectId = -1;
+    object.mesh = MakeSphereSceneMesh();
+    object.shapeKind = SceneShapeKind::Sphere;
+    SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
+    renderer.id = "默认";
+    renderer.faces.reserve(object.mesh->polygons.size());
     for (size_t p = 0; p < object.mesh->polygons.size(); ++p) {
         renderer.faces.push_back(static_cast<uint32_t>(p));
     }
@@ -1578,6 +1787,21 @@ int SceneDocument::AddLightObject(int collectionId, SceneLightType type) {
     object.collectionId = collectionId;
     object.parentObjectId = -1;
     object.light = light;
+    CanonicalizeComponents(object);
+    objects_.push_back(std::move(object));
+    return objects_.back().id;
+}
+
+int SceneDocument::AddCameraObject(int collectionId) {
+    if (!IsCollection(collectionId)) {
+        collectionId = rootId_;
+    }
+    SceneObject object;
+    object.id = AllocateId();
+    object.name = UniqueObjectName("相机");
+    object.collectionId = collectionId;
+    object.parentObjectId = -1;
+    object.camera = MakeDefaultSceneCamera();
     CanonicalizeComponents(object);
     objects_.push_back(std::move(object));
     return objects_.back().id;
@@ -2262,8 +2486,18 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
         json item;
         item["id"] = object.id;
         item["name"] = object.name;
-        item["type"] = object.IsMeshLike() ? "Cube"
-                                           : (object.light.has_value() ? "Light" : "Empty");
+        if (object.IsMeshLike()) {
+            item["type"] = object.shapeKind.has_value() &&
+                                   *object.shapeKind == SceneShapeKind::Sphere
+                               ? "Sphere"
+                               : "Cube";
+        } else if (object.light.has_value()) {
+            item["type"] = "Light";
+        } else if (object.camera.has_value()) {
+            item["type"] = "Camera";
+        } else {
+            item["type"] = "Empty";
+        }
         item["collection"] = object.collectionId;
         if (object.parentObjectId >= 0) {
             item["parent"] = object.parentObjectId;
@@ -2356,6 +2590,28 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
             data["shadowNormalBias"] = light.shadowNormalBias;
             data["shadowNearPlane"] = light.shadowNearPlane;
             item["light"] = std::move(data);
+        }
+        if (object.camera.has_value()) {
+            const SceneCamera& camera = *object.camera;
+            json data;
+            data["clearFlags"] = SceneCameraClearFlagsName(camera.clearFlags);
+            data["backgroundColor"] = Vec3Json(camera.backgroundColor);
+            data["cullingMask"] = camera.cullingMask;
+            data["projection"] = SceneCameraProjectionName(camera.projection);
+            data["fieldOfView"] = camera.fieldOfView;
+            data["orthographicSize"] = camera.orthographicSize;
+            data["nearClipPlane"] = camera.nearClipPlane;
+            data["farClipPlane"] = camera.farClipPlane;
+            data["rect"] = {{"x", camera.rect.x},
+                            {"y", camera.rect.y},
+                            {"width", camera.rect.width},
+                            {"height", camera.rect.height}};
+            data["depth"] = camera.depth;
+            data["renderingPath"] = SceneCameraRenderingPathName(camera.renderingPath);
+            data["allowHDR"] = camera.allowHDR;
+            data["allowMSAA"] = camera.allowMSAA;
+            data["occlusionCulling"] = camera.occlusionCulling;
+            item["camera"] = std::move(data);
         }
         objects.push_back(std::move(item));
     }
@@ -2578,6 +2834,7 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
             bool listedMesh = false;
             int listedMeshRendererCount = 0;
             bool listedLight = false;
+            bool listedCamera = false;
             if (item.contains("components") && item["components"].is_array()) {
                 for (const json& component : item["components"]) {
                     if (!component.is_string()) {
@@ -2586,6 +2843,8 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                     const std::string name = component.get<std::string>();
                     if (name == "Light") {
                         listedLight = true;
+                    } else if (name == "Camera") {
+                        listedCamera = true;
                     } else if (name == "Mesh") {
                         listedMesh = true;
                     } else if (name == "MeshRenderer" || name == "Mesh Renderer") {
@@ -2783,9 +3042,14 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                     object.mesh = std::move(mesh);
                 }
             }
-            const bool declaredShape = declaredType == "Cube";
+            const bool declaredSphere = declaredType == "Sphere";
+            const bool declaredShape = declaredType == "Cube" || declaredSphere;
             if (!object.mesh.has_value() && (listedMesh || declaredShape)) {
-                object.mesh = MakeCubeSceneMesh();
+                object.mesh = declaredSphere ? MakeSphereSceneMesh() : MakeCubeSceneMesh();
+            }
+            if (object.mesh.has_value()) {
+                object.shapeKind =
+                    declaredSphere ? SceneShapeKind::Sphere : SceneShapeKind::Cube;
             }
             const size_t polygonCount =
                 object.mesh.has_value() ? object.mesh->polygons.size() : 0;
@@ -2979,6 +3243,153 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                 // A Light component without stored data (or a bare "Light"
                 // object) receives Unity's default Point light.
                 object.light = MakeDefaultSceneLight(SceneLightType::Point);
+            }
+            if (item.contains("camera") && item["camera"].is_object()) {
+                const json& data = item["camera"];
+                SceneCamera camera = MakeDefaultSceneCamera();
+                const auto readBool = [&](const char* key, bool fallback) {
+                    return data.contains(key) && data[key].is_boolean()
+                               ? data[key].get<bool>()
+                               : fallback;
+                };
+                if (data.contains("clearFlags")) {
+                    const json& value = data["clearFlags"];
+                    static const char* const kFlags[] = {
+                        "skybox", "solidcolor", "depthonly", "dontclear"};
+                    if (value.is_number_integer()) {
+                        const int64_t raw = value.get<int64_t>();
+                        // Unity serializes CameraClearFlags as 1..4.
+                        if (raw >= 1 && raw <= 4) {
+                            camera.clearFlags =
+                                static_cast<SceneCameraClearFlags>(static_cast<int>(raw - 1));
+                        }
+                    } else if (value.is_string()) {
+                        std::string compact;
+                        for (char c : value.get<std::string>()) {
+                            if (std::isalnum(static_cast<unsigned char>(c)) != 0) {
+                                compact.push_back(static_cast<char>(
+                                    std::tolower(static_cast<unsigned char>(c))));
+                            }
+                        }
+                        if (compact == "color") {
+                            compact = "solidcolor";
+                        } else if (compact == "depth") {
+                            compact = "depthonly";
+                        } else if (compact == "nothing") {
+                            compact = "dontclear";
+                        }
+                        for (int i = 0; i < 4; ++i) {
+                            if (compact == kFlags[i]) {
+                                camera.clearFlags = static_cast<SceneCameraClearFlags>(i);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (data.contains("backgroundColor")) {
+                    const Vec3 color =
+                        ParseVec3(data, "backgroundColor", camera.backgroundColor);
+                    camera.backgroundColor = {std::clamp(color.x, 0.0f, 1.0f),
+                                              std::clamp(color.y, 0.0f, 1.0f),
+                                              std::clamp(color.z, 0.0f, 1.0f)};
+                }
+                if (data.contains("cullingMask")) {
+                    const json& value = data["cullingMask"];
+                    if (value.is_number_unsigned()) {
+                        const uint64_t bits = value.get<uint64_t>();
+                        const uint32_t low = static_cast<uint32_t>(bits & 0xFFFFFFFFull);
+                        camera.cullingMask = low <= 0x7FFFFFFFu
+                                                 ? static_cast<int32_t>(low)
+                                                 : static_cast<int32_t>(
+                                                       static_cast<int64_t>(low) -
+                                                       0x100000000ll);
+                    } else if (value.is_number_integer()) {
+                        const int64_t raw = value.get<int64_t>();
+                        camera.cullingMask = static_cast<int32_t>(std::clamp<int64_t>(
+                            raw, std::numeric_limits<int32_t>::min(),
+                            std::numeric_limits<int32_t>::max()));
+                    } else if (value.is_string()) {
+                        try {
+                            const std::string text = TrimWhitespace(value.get<std::string>());
+                            size_t used = 0;
+                            const long long parsed = std::stoll(text, &used, 0);
+                            if (used == text.size()) {
+                                camera.cullingMask = static_cast<int32_t>(
+                                    static_cast<uint32_t>(static_cast<uint64_t>(parsed)));
+                            }
+                        } catch (...) {
+                        }
+                    }
+                }
+                if (data.contains("projection")) {
+                    static const char* const kProjections[] = {"Perspective", "Orthographic"};
+                    camera.projection = static_cast<SceneCameraProjection>(ParseEnumValue(
+                        data["projection"], kProjections, 2,
+                        static_cast<int>(camera.projection)));
+                } else if (data.contains("orthographic") && data["orthographic"].is_boolean()) {
+                    camera.projection = data["orthographic"].get<bool>()
+                                            ? SceneCameraProjection::Orthographic
+                                            : SceneCameraProjection::Perspective;
+                }
+                camera.fieldOfView = std::clamp(
+                    JsonNumber(data.value("fieldOfView", json(camera.fieldOfView)),
+                               camera.fieldOfView),
+                    1.0f, 179.0f);
+                const float orthoSize =
+                    JsonNumber(data.value("orthographicSize", json(camera.orthographicSize)),
+                               camera.orthographicSize);
+                camera.orthographicSize = orthoSize > 0.0001f ? orthoSize : 5.0f;
+                const float nearPlane =
+                    JsonNumber(data.value("nearClipPlane", json(camera.nearClipPlane)),
+                               camera.nearClipPlane);
+                camera.nearClipPlane = nearPlane > 0.0001f ? nearPlane : 0.3f;
+                const float farPlane =
+                    JsonNumber(data.value("farClipPlane", json(camera.farClipPlane)),
+                               camera.farClipPlane);
+                camera.farClipPlane =
+                    farPlane > camera.nearClipPlane + 0.0001f
+                        ? farPlane
+                        : std::max(1000.0f, camera.nearClipPlane + 1.0f);
+                if (data.contains("rect")) {
+                    const json& rect = data["rect"];
+                    float x = camera.rect.x;
+                    float y = camera.rect.y;
+                    float width = camera.rect.width;
+                    float height = camera.rect.height;
+                    if (rect.is_object()) {
+                        x = JsonNumber(rect.value("x", json(x)), x);
+                        y = JsonNumber(rect.value("y", json(y)), y);
+                        width = JsonNumber(rect.value("width", json(width)), width);
+                        height = JsonNumber(rect.value("height", json(height)), height);
+                    } else if (rect.is_array() && rect.size() >= 4) {
+                        x = JsonNumber(rect[0], x);
+                        y = JsonNumber(rect[1], y);
+                        width = JsonNumber(rect[2], width);
+                        height = JsonNumber(rect[3], height);
+                    }
+                    camera.rect.x = std::clamp(x, 0.0f, 1.0f);
+                    camera.rect.y = std::clamp(y, 0.0f, 1.0f);
+                    camera.rect.width =
+                        width > 0.0f ? std::clamp(width, 1.0e-4f, 1.0f) : 1.0f;
+                    camera.rect.height =
+                        height > 0.0f ? std::clamp(height, 1.0e-4f, 1.0f) : 1.0f;
+                }
+                camera.depth =
+                    JsonNumber(data.value("depth", json(camera.depth)), camera.depth);
+                if (data.contains("renderingPath")) {
+                    static const char* const kPaths[] = {
+                        "Use Graphics Settings", "Vertex Lit", "Forward", "Deferred"};
+                    camera.renderingPath = static_cast<SceneCameraRenderingPath>(
+                        ParseEnumValue(data["renderingPath"], kPaths, 4,
+                                       static_cast<int>(camera.renderingPath)));
+                }
+                camera.allowHDR = readBool("allowHDR", camera.allowHDR);
+                camera.allowMSAA = readBool("allowMSAA", camera.allowMSAA);
+                camera.occlusionCulling =
+                    readBool("occlusionCulling", camera.occlusionCulling);
+                object.camera = camera;
+            } else if (listedCamera || declaredType == "Camera") {
+                object.camera = MakeDefaultSceneCamera();
             }
             CanonicalizeComponents(object);
             objects_.push_back(std::move(object));

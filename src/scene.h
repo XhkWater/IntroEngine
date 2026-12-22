@@ -36,14 +36,16 @@ struct SceneEditorCamera {
 };
 
 // Components an object can own. Every object owns exactly one Transform and
-// may optionally own one Mesh, any number of MeshRenderer components and one
-// Light. The list is kept in canonical order: Transform, Mesh, MeshRenderer...,
-// Light (one MeshRenderer entry per renderer, in renderer order).
+// may optionally own one Mesh, any number of MeshRenderer components, one
+// Light and one Camera. The list is kept in canonical order: Transform, Mesh,
+// MeshRenderer..., Light, Camera (one MeshRenderer entry per renderer, in
+// renderer order).
 enum class SceneComponentType : int {
     Transform = 0,
     Mesh = 1,
     MeshRenderer = 2,
     Light = 3,
+    Camera = 4,
 };
 
 const char* SceneComponentTypeName(SceneComponentType type);
@@ -142,6 +144,14 @@ struct SceneMesh {
     std::vector<SceneMeshEdge> wireEdges;
 };
 
+// Which built-in primitive a shape was created from. The geometry itself is
+// always stored in `SceneObject::mesh`; this only keeps the .iscene "type"
+// and the editor's shape identity (Cube / Sphere) intact across saves.
+enum class SceneShapeKind : int {
+    Cube = 0,
+    Sphere = 1,
+};
+
 // Where a Mesh Renderer obtains its material maps. Realtime evaluates the
 // node graph on the GPU when the material is first used and whenever the file
 // changes; Baked loads the PNGs produced by the material editor's bake tab.
@@ -166,6 +176,17 @@ struct SceneMeshRenderer {
 // A unit cube centred on its local origin (side length 1, Z up), wound
 // counter-clockwise when viewed from outside.
 SceneMesh MakeCubeSceneMesh();
+// Resolution of the built-in UV sphere: 32 longitude segments and 16 latitude
+// bands. Every stored polygon is a real triangle (960 in total, 482 shared
+// vertices), so the sphere is a closed triangle mesh rather than a quad mesh.
+constexpr int kSceneSphereSegments = 32;
+constexpr int kSceneSphereStacks = 16;
+// A unit-diameter UV sphere (radius 0.5) centred on its local origin, Z up.
+// The vertices are shared across neighbouring triangles; UVs are stored per
+// polygon corner and use Unity/Blender-style longitude/latitude projection.
+// All triangles are wound counter-clockwise when viewed from outside.
+SceneMesh MakeSphereSceneMesh(int segments = kSceneSphereSegments,
+                              int stacks = kSceneSphereStacks);
 SceneMeshRenderer MakeDefaultSceneMeshRenderer();
 // UV helpers. Default UVs use an upright per-face box projection normalised to
 // 0..1, so a newly created cube shows one whole texture per face.
@@ -224,6 +245,66 @@ const char* SceneLightModeDisplayName(SceneLightMode mode);
 const char* SceneAreaLightShapeDisplayName(SceneAreaLightShape shape);
 const char* SceneShadowTypeDisplayName(SceneShadowType type);
 
+// Unity's Camera component (Built-in Render Pipeline). The defaults mirror
+// Unity's newly added camera: Skybox clear flags, solid blue-gray background,
+// every layer visible, perspective 60° FOV, 0.3..1000 clipping planes, a full
+// normalized viewport rect, depth -1 and HDR / MSAA / occlusion culling on.
+enum class SceneCameraClearFlags : int {
+    Skybox = 0,
+    SolidColor = 1,
+    DepthOnly = 2,
+    DontClear = 3,
+};
+
+enum class SceneCameraProjection : int {
+    Perspective = 0,
+    Orthographic = 1,
+};
+
+enum class SceneCameraRenderingPath : int {
+    UseGraphicsSettings = 0,
+    VertexLit = 1,
+    Forward = 2,
+    Deferred = 3,
+};
+
+// Normalized viewport rectangle (Unity's Camera.rect).
+struct SceneCameraRect {
+    float x = 0.0f;
+    float y = 0.0f;
+    float width = 1.0f;
+    float height = 1.0f;
+};
+
+struct SceneCamera {
+    SceneCameraClearFlags clearFlags = SceneCameraClearFlags::Skybox;
+    // sRGB, like Unity's Camera.backgroundColor (RGB; alpha is not used here).
+    Vec3 backgroundColor{0.19215687f, 0.30196078f, 0.47450980f};
+    int32_t cullingMask = -1; // bit mask; -1 (all bits) means every layer
+    SceneCameraProjection projection = SceneCameraProjection::Perspective;
+    float fieldOfView = 60.0f;       // Perspective, vertical degrees
+    float orthographicSize = 5.0f;   // Orthographic, half the view height
+    float nearClipPlane = 0.3f;
+    float farClipPlane = 1000.0f;
+    SceneCameraRect rect;
+    float depth = -1.0f;
+    SceneCameraRenderingPath renderingPath =
+        SceneCameraRenderingPath::UseGraphicsSettings;
+    bool allowHDR = true;
+    bool allowMSAA = true;
+    bool occlusionCulling = true;
+};
+
+SceneCamera MakeDefaultSceneCamera();
+// Serialized English values written to .iscene files.
+const char* SceneCameraClearFlagsName(SceneCameraClearFlags flags);
+const char* SceneCameraProjectionName(SceneCameraProjection projection);
+const char* SceneCameraRenderingPathName(SceneCameraRenderingPath path);
+// Localized names shown by the editor UI.
+const char* SceneCameraClearFlagsDisplayName(SceneCameraClearFlags flags);
+const char* SceneCameraProjectionDisplayName(SceneCameraProjection projection);
+const char* SceneCameraRenderingPathDisplayName(SceneCameraRenderingPath path);
+
 struct SceneObject {
     int id = 0;
     std::string name;
@@ -242,6 +323,12 @@ struct SceneObject {
     // Present on light objects only; objects without a Light leave this
     // disengaged.
     std::optional<SceneLight> light;
+    // Present on camera objects (and on other objects the user adds a Camera
+    // component to); objects without a Camera leave this disengaged.
+    std::optional<SceneCamera> camera;
+    // Set on built-in shapes so serialization and the outliner know whether a
+    // mesh object was created as a Cube or a Sphere.
+    std::optional<SceneShapeKind> shapeKind;
 
     bool IsMeshLike() const { return mesh.has_value() || !meshRenderers.empty(); }
 };
@@ -323,9 +410,13 @@ public:
     int AddEmptyObject(int collectionId);
     // Creates a 正方体 shape: Transform + Mesh (unit cube) + MeshRenderer.
     int AddCubeObject(int collectionId);
+    // Creates a 球体 shape: Transform + Mesh (triangle sphere) + MeshRenderer.
+    int AddSphereObject(int collectionId);
     // Creates an object owning Transform + Light with Unity's defaults for
     // the requested light type in the given collection.
     int AddLightObject(int collectionId, SceneLightType type);
+    // Creates a 相机 object owning Transform + Camera with Unity's defaults.
+    int AddCameraObject(int collectionId);
     // Creates a collection nested inside the given collection.
     int AddCollection(int parentCollectionId);
     bool RenameObject(int id, const std::string& newName, std::string& error);
@@ -366,10 +457,10 @@ public:
     std::vector<int> TopLevelIds(const std::vector<int>& ids) const;
 
     // Component management. AddComponent / RemoveComponent validate the
-    // invariants: Transform can neither be added twice nor removed, Mesh and
-    // Light can each be owned at most once, while MeshRenderer may be added
-    // any number of times. Adding Mesh to an object without geometry assigns
-    // the default unit cube. RemoveComponent(MeshRenderer) removes the last
+    // invariants: Transform can neither be added twice nor removed, Mesh,
+    // Light and Camera can each be owned at most once, while MeshRenderer may
+    // be added any number of times. Adding Mesh to an object without geometry
+    // assigns the default unit cube. RemoveComponent(MeshRenderer) removes the last
     // renderer; RemoveMeshRenderer removes a specific one. `error` receives a
     // user-facing reason.
     bool HasComponent(int objectId, SceneComponentType type) const;

@@ -268,4 +268,24 @@ void AreaLight(DrawList& draw, const Rect& box, Color color) {
     draw.AddLine(PointAt(box, 0.66f, 0.66f), PointAt(box, 0.76f, 0.88f), t, color);
 }
 
+void Camera(DrawList& draw, const Rect& box, Color color) {
+    const float size = std::min(box.w, box.h);
+    const float t = std::max(1.3f, size * 0.080f);
+    // Two film reels sit on top of the camera body.
+    draw.AddRing(PointAt(box, 0.29f, 0.255f), size * 0.145f, size * 0.145f - t, color, 24);
+    draw.AddRing(PointAt(box, 0.635f, 0.225f), size * 0.120f, size * 0.120f - t, color, 20);
+    // Rounded body.
+    const Rect body{box.x + box.w * 0.08f, box.y + box.h * 0.37f, box.w * 0.61f,
+                    box.h * 0.46f};
+    draw.AddRoundedRectOutline(body, size * 0.09f, t, color);
+    // Lens barrel flaring out to the right.
+    const Vec2 lens[4] = {
+        PointAt(box, 0.69f, 0.48f), PointAt(box, 0.93f, 0.39f),
+        PointAt(box, 0.93f, 0.81f), PointAt(box, 0.69f, 0.72f),
+    };
+    draw.AddPolyline(lens, 4, t, color, true);
+    // A small recording light on the body.
+    draw.AddCircle(PointAt(box, 0.23f, 0.60f), std::max(1.0f, size * 0.045f), color, 12);
+}
+
 } // namespace intro::icons

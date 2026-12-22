@@ -34,6 +34,9 @@ void Sun(DrawList& draw, const Rect& box, Color color);
 void LightBulb(DrawList& draw, const Rect& box, Color color);
 void SpotLight(DrawList& draw, const Rect& box, Color color);
 void AreaLight(DrawList& draw, const Rect& box, Color color);
+// Unity-style Camera object icon: a film camera silhouette with two reels,
+// a rounded body and a lens barrel pointing right.
+void Camera(DrawList& draw, const Rect& box, Color color);
 
 } // namespace icons
 } // namespace intro

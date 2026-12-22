@@ -327,7 +327,7 @@ Vec3 Cross(const Vec3& a, const Vec3& b) {
     return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
 }
 
-struct SceneCamera {
+struct ViewportCamera {
     Vec3 eye{};
     Vec3 forward{};
     Vec3 right{};
@@ -338,8 +338,8 @@ struct SceneCamera {
     bool perspective = true;
 };
 
-SceneCamera BuildSceneCamera(const SceneViewState& view, const Rect& body) {
-    SceneCamera camera;
+ViewportCamera BuildViewportCamera(const SceneViewState& view, const Rect& body) {
+    ViewportCamera camera;
     camera.center = body.center();
     const float cp = std::cos(view.pitch);
     const float sp = std::sin(view.pitch);
@@ -357,12 +357,12 @@ SceneCamera BuildSceneCamera(const SceneViewState& view, const Rect& body) {
     return camera;
 }
 
-Vec3 ToCameraSpace(const SceneCamera& camera, const Vec3& p) {
+Vec3 ToCameraSpace(const ViewportCamera& camera, const Vec3& p) {
     const Vec3 rel = p - camera.eye;
     return {Dot(rel, camera.right), Dot(rel, camera.up), Dot(rel, camera.forward)};
 }
 
-Vec2 ProjectCameraPoint(const SceneCamera& camera, const Vec3& p) {
+Vec2 ProjectCameraPoint(const ViewportCamera& camera, const Vec3& p) {
     if (camera.perspective) {
         const float inv = 1.0f / p.z;
         return {camera.center.x + p.x * inv * camera.focal,
@@ -372,7 +372,7 @@ Vec2 ProjectCameraPoint(const SceneCamera& camera, const Vec3& p) {
             camera.center.y - p.y * camera.orthoScale};
 }
 
-bool ProjectSceneSegment(const SceneCamera& camera, const Vec3& a, const Vec3& b, Vec2& outA,
+bool ProjectSceneSegment(const ViewportCamera& camera, const Vec3& a, const Vec3& b, Vec2& outA,
                          Vec2& outB) {
     Vec3 ca = ToCameraSpace(camera, a);
     Vec3 cb = ToCameraSpace(camera, b);
@@ -1444,7 +1444,7 @@ bool EditorWorkspace::SceneGizmoHit(const Panel& panel, float x, float y, Vec3& 
         return false;
     }
     const Vec2 center{body.right() - S(12.0f) - radius, body.y + S(12.0f) + radius};
-    const SceneCamera camera = BuildSceneCamera(panel.view, body);
+    const ViewportCamera camera = BuildViewportCamera(panel.view, body);
     struct GizmoAxis {
         Vec3 dir;
         bool positive;
@@ -1527,7 +1527,7 @@ bool EditorWorkspace::SceneObjectScreenPosition(const Panel& panel, int objectId
     }
     const Mat4 world = doc.WorldMatrix(objectId);
     const Vec3 position{world.m[0][3], world.m[1][3], world.m[2][3]};
-    const SceneCamera camera = BuildSceneCamera(panel.view, body);
+    const ViewportCamera camera = BuildViewportCamera(panel.view, body);
     const Vec3 cameraPoint = ToCameraSpace(camera, position);
     if (camera.perspective && cameraPoint.z < 0.05f) {
         return false;
@@ -1543,7 +1543,7 @@ float EditorWorkspace::SceneObjectIconSize(const Panel& panel,
     const bool selected =
         state.selected.count(object.id) > 0 || state.activeObject == object.id;
     const bool hovered = hoverSceneObjectId_ == object.id;
-    if (object.light.has_value()) {
+    if (object.light.has_value() || object.camera.has_value()) {
         return selected ? S(26.0f) : (hovered ? S(23.0f) : S(21.0f));
     }
     // Empties get a compact Blender-like plain-axes marker so they can be
@@ -1578,7 +1578,7 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y) const
         return -1;
     }
     const SceneDocument& doc = panel.scene.doc;
-    const SceneCamera camera = BuildSceneCamera(panel.view, body);
+    const ViewportCamera camera = BuildViewportCamera(panel.view, body);
     // Markers (lights, empties and unrendered meshes) are drawn after all
     // shaded geometry and therefore sit on top of it, without a depth test.
     // Keep marker and mesh hits separate so a visible marker always wins over
@@ -1979,7 +1979,7 @@ void EditorWorkspace::ApplySceneViewportMarquee(Panel& panel, const Rect& box, b
     if (body.w <= 0.0f || body.h <= 0.0f) {
         return;
     }
-    const SceneCamera camera = BuildSceneCamera(panel.view, body);
+    const ViewportCamera camera = BuildViewportCamera(panel.view, body);
     struct Hit {
         int id = -1;
         float depth = 0.0f;
@@ -2057,7 +2057,7 @@ void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
     SceneViewState& view = panel.view;
     const float step = kPi / 12.0f; // 15 degrees per key, like Blender's numpad orbit.
     const Rect body = SceneBodyRect(panel);
-    const SceneCamera camera = BuildSceneCamera(view, body);
+    const ViewportCamera camera = BuildViewportCamera(view, body);
     const float panStep = std::max(0.1f, view.distance * 0.08f);
     if (MatchesShortcut(input, ShortcutAction::ScenePerspective, true)) {
         view.perspective = !view.perspective;
@@ -2200,8 +2200,8 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
                     panel->view.pitch =
                         std::clamp(panel->view.pitch + dy * 0.008f, -kPi * 0.5f, kPi * 0.5f);
                 } else if (sceneDragMode_ == SceneDragMode::Pan) {
-                    const SceneCamera camera =
-                        BuildSceneCamera(panel->view, SceneBodyRect(*panel));
+                    const ViewportCamera camera =
+                        BuildViewportCamera(panel->view, SceneBodyRect(*panel));
                     const float panScale =
                         panel->view.distance / std::max(camera.focal, 1.0f);
                     panel->view.target = panel->view.target -
@@ -2245,8 +2245,8 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
                 // Blender trackpad gestures: two-finger drag orbits, Shift
                 // + two-finger drag pans and Ctrl + two-finger drag zooms.
                 if (input.shift) {
-                    const SceneCamera camera =
-                        BuildSceneCamera(view, SceneBodyRect(*panel));
+                    const ViewportCamera camera =
+                        BuildViewportCamera(view, SceneBodyRect(*panel));
                     const float panScale =
                         view.distance / std::max(camera.focal, 1.0f);
                     const float panPixels = 28.0f;
@@ -2375,7 +2375,7 @@ void EditorWorkspace::UpdateSceneFlyNavigation(const UiInput& input) {
     // like a middle-mouse orbit. Re-anchor the target on the same view ray so
     // the camera really rotates in place.
     if (lookX != 0.0f || lookY != 0.0f) {
-        const Vec3 eyeBefore = BuildSceneCamera(view, SceneBodyRect(*panel)).eye;
+        const Vec3 eyeBefore = BuildViewportCamera(view, SceneBodyRect(*panel)).eye;
         view.yaw -= lookX * kSceneFlyLookSensitivity;
         view.pitch = std::clamp(view.pitch + lookY * kSceneFlyLookSensitivity,
                                 -kSceneFlyMaxPitch, kSceneFlyMaxPitch);
@@ -2403,7 +2403,7 @@ void EditorWorkspace::UpdateSceneFlyNavigation(const UiInput& input) {
     const float strafe = (held(GLFW_KEY_D) ? 1.0f : 0.0f) - (held(GLFW_KEY_A) ? 1.0f : 0.0f);
     const float lift = (held(GLFW_KEY_E) ? 1.0f : 0.0f) - (held(GLFW_KEY_Q) ? 1.0f : 0.0f);
     if (dt > 0.0f && (forward != 0.0f || strafe != 0.0f || lift != 0.0f)) {
-        const SceneCamera camera = BuildSceneCamera(view, SceneBodyRect(*panel));
+        const ViewportCamera camera = BuildViewportCamera(view, SceneBodyRect(*panel));
         Vec3 direction = camera.forward * forward + camera.right * strafe +
                          Vec3{0.0f, 0.0f, 1.0f} * lift;
         const float length = std::sqrt(Dot(direction, direction));
@@ -2514,7 +2514,7 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
             }
         }
         const Vec3 pivot = (boundsMin + boundsMax) * 0.5f;
-        const SceneCamera camera = BuildSceneCamera(panel->view, body);
+        const ViewportCamera camera = BuildViewportCamera(panel->view, body);
         SceneTransformModalState modal;
         modal.active = true;
         modal.panelId = panel->id;
@@ -2594,7 +2594,7 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
         pivot = pivot + Vec3{world.m[0][3], world.m[1][3], world.m[2][3]};
     }
     pivot = pivot * (1.0f / static_cast<float>(ids.size()));
-    const SceneCamera camera = BuildSceneCamera(panel->view, body);
+    const ViewportCamera camera = BuildViewportCamera(panel->view, body);
     SceneTransformModalState modal;
     modal.active = true;
     modal.panelId = panel->id;
@@ -3435,7 +3435,7 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
         return;
     }
     const Rect body = SceneBodyRect(panel);
-    const SceneCamera camera = BuildSceneCamera(panel.view, body);
+    const ViewportCamera camera = BuildViewportCamera(panel.view, body);
     const bool numericInput = !transformModal_.numericText.empty();
     const bool extrude = transformModal_.mode == SceneTransformMode::Extrude;
     // Typing a number for an unconstrained Grab moves along world X, so show
@@ -4232,7 +4232,7 @@ int EditorWorkspace::ContextMenuItemCount() const {
     case ContextMenuKind::SceneDrop:
         return 2;
     case ContextMenuKind::SceneAdd:
-        return 3;
+        return 4;
     case ContextMenuKind::OutlinerParent:
         return 4;
     case ContextMenuKind::Outliner:
@@ -6579,10 +6579,10 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             actionMenu_.childItems[pressedChildItem].contains(mx, my) &&
             actionMenu_.childEnabled[pressedChildItem]) {
             // Child menu entries: 光源 lists the four lights (choices 1..4),
-            // 形状 lists 正方体 (choice 5).
+            // 形状 lists 正方体 (choice 5) and 球体 (choice 6).
             const int choice =
                 actionMenu_.childParentSubItem == 2
-                    ? (pressedChildItem == 0 ? 5 : -1)
+                    ? (pressedChildItem == 0 ? 5 : (pressedChildItem == 1 ? 6 : -1))
                     : 1 + pressedChildItem;
             const int targetCollection = actionMenu_.contextCollectionId;
             Panel* targetPanel = FindPanel(actionMenu_.panelId);
@@ -6599,12 +6599,19 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             const int parentItem = actionMenu_.submenuParentItem;
             if (kind == ContextMenuKind::SceneAdd) {
                 // Ctrl+Alt+N opens the object chooser: 光源 directly lists the
-                // four lights and 形状 directly lists 正方体.
+                // four lights and 形状 directly lists 正方体 / 球体.
                 const int targetCollection = actionMenu_.contextCollectionId;
                 Panel* targetPanel = FindPanel(actionMenu_.panelId);
-                const int choice =
-                    parentItem == 2 ? (pressedSubmenuItem == 0 ? 5 : -1)
-                                    : 1 + pressedSubmenuItem;
+                int choice = -1;
+                if (parentItem == 1) {
+                    choice = pressedSubmenuItem >= 0 && pressedSubmenuItem < 4
+                                 ? 1 + pressedSubmenuItem
+                                 : -1;
+                } else if (parentItem == 2) {
+                    choice = pressedSubmenuItem == 0
+                                 ? 5
+                                 : (pressedSubmenuItem == 1 ? 6 : -1);
+                }
                 DismissActionMenu();
                 if (targetPanel && choice >= 0) {
                     ExecuteSceneAdd(*targetPanel, targetCollection, choice);
@@ -6612,13 +6619,15 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             } else if (kind == ContextMenuKind::Scene ||
                        (kind == ContextMenuKind::Outliner &&
                         parentItem == static_cast<int>(OutlinerAction::AddObject))) {
-                // Object chooser submenu: entry 0 is 空物体. Entries 1 (光源)
-                // and 2 (形状) are handled by the child flyout above.
+                // Object chooser submenu: entry 0 is 空物体 and entry 3 is the
+                // ungrouped 相机. Entries 1 (光源) and 2 (形状) are handled by
+                // the child flyout above.
                 const int targetCollection = actionMenu_.contextCollectionId;
                 Panel* targetPanel = FindPanel(actionMenu_.panelId);
                 DismissActionMenu();
-                if (targetPanel && pressedSubmenuItem == 0) {
-                    ExecuteSceneAdd(*targetPanel, targetCollection, pressedSubmenuItem);
+                if (targetPanel && (pressedSubmenuItem == 0 || pressedSubmenuItem == 3)) {
+                    ExecuteSceneAdd(*targetPanel, targetCollection,
+                                    pressedSubmenuItem == 0 ? 0 : 7);
                 }
             } else if ((kind == ContextMenuKind::Outliner &&
                         parentItem == static_cast<int>(OutlinerAction::SetChildObject)) ||
@@ -6645,13 +6654,14 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             return;
         }
         case ContextMenuKind::SceneAdd: {
-            if (pressedItem == 0 && actionMenu_.items[0].contains(mx, my) &&
-                actionMenu_.enabled[0]) {
+            if ((pressedItem == 0 || pressedItem == 3) && pressedItem < ContextMenuItemCount() &&
+                actionMenu_.items[pressedItem].contains(mx, my) &&
+                actionMenu_.enabled[pressedItem]) {
                 const int targetCollection = actionMenu_.contextCollectionId;
                 Panel* targetPanel = FindPanel(actionMenu_.panelId);
                 DismissActionMenu();
                 if (targetPanel) {
-                    ExecuteSceneAdd(*targetPanel, targetCollection, 0);
+                    ExecuteSceneAdd(*targetPanel, targetCollection, pressedItem == 0 ? 0 : 7);
                 }
             }
             return;
@@ -8792,7 +8802,7 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     const Rect body = SceneMeshViewportBody(panel);
     drawList.SetScissor(body);
 
-    const SceneCamera camera = BuildSceneCamera(panel.view, body);
+    const ViewportCamera camera = BuildViewportCamera(panel.view, body);
     auto smoothStep = [](float edge0, float edge1, float value) {
         const float t = Clamp01((value - edge0) / (edge1 - edge0));
         return t * t * (3.0f - 2.0f * t);
@@ -8970,6 +8980,63 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
                                                  : (hovered ? Color{0xEA, 0xF1, 0xFB, 245}
                                                             : Color{0xC6, 0xCB, 0xD4, 175});
                 const float iconSize = SceneObjectIconSize(panel, object);
+                if (object.camera.has_value() && selected && !object.IsMeshLike()) {
+                    // Selected camera: draw its view frustum in world space so
+                    // perspective / orthographic projection, FOV (or size),
+                    // clipping planes and aspect are visible in the editor.
+                    const SceneCamera& objectCamera = *object.camera;
+                    const Vec3 camRight =
+                        unitOr({world.m[0][0], world.m[1][0], world.m[2][0]},
+                               {1.0f, 0.0f, 0.0f});
+                    const Vec3 camUp =
+                        unitOr({world.m[0][1], world.m[1][1], world.m[2][1]},
+                               {0.0f, 1.0f, 0.0f});
+                    const Vec3 camForward =
+                        unitOr({-world.m[0][2], -world.m[1][2], -world.m[2][2]},
+                               {0.0f, 0.0f, -1.0f});
+                    float aspect = 1.0f;
+                    if (body.h > 1.0f && body.w > 1.0f) {
+                        aspect = body.w / body.h;
+                    }
+                    if (objectCamera.rect.height > 1.0e-4f) {
+                        aspect *= objectCamera.rect.width / objectCamera.rect.height;
+                    }
+                    const bool perspective =
+                        objectCamera.projection == SceneCameraProjection::Perspective;
+                    const float tanHalfFov =
+                        std::tan(std::clamp(objectCamera.fieldOfView, 1.0f, 179.0f) *
+                                 0.5f * kPi / 180.0f);
+                    const float nearDistance = objectCamera.nearClipPlane;
+                    // Keep the illustrated frustum readable in the editor; the
+                    // true clip planes remain untouched in the component data.
+                    const float farDistance =
+                        std::min(objectCamera.farClipPlane,
+                                 std::max(nearDistance + 0.25f, panel.view.distance * 0.8f));
+                    const auto cornersAt = [&](float distance) {
+                        const float halfHeight =
+                            perspective ? distance * tanHalfFov : objectCamera.orthographicSize;
+                        const float halfWidth = halfHeight * aspect;
+                        const Vec3 center = position + camForward * distance;
+                        return std::vector<Vec3>{
+                            center - camRight * halfWidth - camUp * halfHeight,
+                            center + camRight * halfWidth - camUp * halfHeight,
+                            center + camRight * halfWidth + camUp * halfHeight,
+                            center - camRight * halfWidth + camUp * halfHeight,
+                        };
+                    };
+                    if (nearDistance > 0.0f && farDistance > nearDistance) {
+                        const std::vector<Vec3> nearCorners = cornersAt(nearDistance);
+                        const std::vector<Vec3> farCorners = cornersAt(farDistance);
+                        const Color frustumColor = WithAlpha(emptyColor, 190);
+                        const float frustumThickness = std::max(1.0f, S(1.15f));
+                        drawLoop(nearCorners, frustumThickness, frustumColor);
+                        drawLoop(farCorners, frustumThickness, frustumColor);
+                        for (size_t i = 0; i < nearCorners.size(); ++i) {
+                            drawSegment(nearCorners[i], farCorners[i], frustumThickness,
+                                        frustumColor);
+                        }
+                    }
+                }
                 if (selected) {
                     drawList.AddCircle(screenCenter, S(11.0f), WithAlpha(emptyColor, 34), 24);
                     drawList.AddRing(screenCenter, S(15.0f), S(13.5f),
@@ -8979,7 +9046,9 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
                 }
                 const Rect iconBox{screenCenter.x - iconSize * 0.5f,
                                    screenCenter.y - iconSize * 0.5f, iconSize, iconSize};
-                if (object.IsMeshLike()) {
+                if (object.camera.has_value()) {
+                    icons::Camera(drawList, iconBox, emptyColor);
+                } else if (object.IsMeshLike()) {
                     icons::Cube(drawList, iconBox, emptyColor);
                 } else {
                     icons::Empty(drawList, iconBox, emptyColor);

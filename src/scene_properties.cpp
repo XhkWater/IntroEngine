@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <string>
 
 namespace intro {
@@ -24,6 +25,14 @@ constexpr int kFaceBold = 1;
 constexpr Color kAxisXColor{0xE5, 0x48, 0x4D, 255};
 constexpr Color kAxisYColor{0x5F, 0xBF, 0x4A, 255};
 constexpr Color kAxisZColor{0x4A, 0x80, 0xE0, 255};
+
+// Order of the ＋ 添加组件 picker. Camera is appended after the existing
+// entries so their positions stay stable.
+constexpr SceneComponentType kComponentPickerTypes[] = {
+    SceneComponentType::Transform, SceneComponentType::Light, SceneComponentType::Mesh,
+    SceneComponentType::MeshRenderer, SceneComponentType::Camera};
+constexpr int kComponentPickerCount =
+    static_cast<int>(sizeof(kComponentPickerTypes) / sizeof(kComponentPickerTypes[0]));
 
 bool ContainsKey(const UiInput& input, int key) {
     return std::find(input.keys.begin(), input.keys.end(), key) != input.keys.end();
@@ -84,7 +93,18 @@ bool IsLightField(ScenePropertyField field) {
 
 bool IsMeshRendererField(ScenePropertyField field) {
     return static_cast<int>(field) >= static_cast<int>(ScenePropertyField::MeshRendererId) &&
-           static_cast<int>(field) < static_cast<int>(ScenePropertyField::Count);
+           static_cast<int>(field) <= static_cast<int>(ScenePropertyField::MeshRendererMaterialMode);
+}
+
+bool IsCameraField(ScenePropertyField field) {
+    return static_cast<int>(field) >= static_cast<int>(ScenePropertyField::CameraClearFlags) &&
+           static_cast<int>(field) <= static_cast<int>(ScenePropertyField::CameraOcclusionCulling);
+}
+
+bool IsCameraToggle(ScenePropertyField field) {
+    return field == ScenePropertyField::CameraAllowHDR ||
+           field == ScenePropertyField::CameraAllowMSAA ||
+           field == ScenePropertyField::CameraOcclusionCulling;
 }
 
 bool IsMeshRendererToggle(ScenePropertyField field) {
@@ -98,8 +118,15 @@ bool IsLightEnumField(ScenePropertyField field) {
            field == ScenePropertyField::ShadowType;
 }
 
+bool IsCameraEnumField(ScenePropertyField field) {
+    return field == ScenePropertyField::CameraClearFlags ||
+           field == ScenePropertyField::CameraProjection ||
+           field == ScenePropertyField::CameraRenderingPath;
+}
+
 bool IsSceneEnumField(ScenePropertyField field) {
-    return IsLightEnumField(field) || field == ScenePropertyField::MeshRendererMaterialMode;
+    return IsLightEnumField(field) || IsCameraEnumField(field) ||
+           field == ScenePropertyField::MeshRendererMaterialMode;
 }
 
 int SceneEnumOptionCount(ScenePropertyField field) {
@@ -114,6 +141,12 @@ int SceneEnumOptionCount(ScenePropertyField field) {
         return 3;
     case ScenePropertyField::MeshRendererMaterialMode:
         return 2;
+    case ScenePropertyField::CameraClearFlags:
+        return 4;
+    case ScenePropertyField::CameraProjection:
+        return 2;
+    case ScenePropertyField::CameraRenderingPath:
+        return 4;
     default:
         return 0;
     }
@@ -148,6 +181,24 @@ std::string SceneEnumOptionLabel(ScenePropertyField field, int optionIndex) {
                                                            : SceneMaterialMode::Baked);
         }
         break;
+    case ScenePropertyField::CameraClearFlags:
+        if (optionIndex >= 0 && optionIndex < 4) {
+            return SceneCameraClearFlagsDisplayName(
+                static_cast<SceneCameraClearFlags>(optionIndex));
+        }
+        break;
+    case ScenePropertyField::CameraProjection:
+        if (optionIndex >= 0 && optionIndex < 2) {
+            return SceneCameraProjectionDisplayName(
+                static_cast<SceneCameraProjection>(optionIndex));
+        }
+        break;
+    case ScenePropertyField::CameraRenderingPath:
+        if (optionIndex >= 0 && optionIndex < 4) {
+            return SceneCameraRenderingPathDisplayName(
+                static_cast<SceneCameraRenderingPath>(optionIndex));
+        }
+        break;
     default:
         break;
     }
@@ -159,6 +210,22 @@ int SceneEnumCurrentIndex(const SceneObject& object, ScenePropertyField field) {
         return object.meshRenderers.empty()
                    ? -1
                    : static_cast<int>(object.meshRenderers.front().materialMode);
+    }
+    if (IsCameraField(field)) {
+        if (!object.camera.has_value()) {
+            return -1;
+        }
+        const SceneCamera& camera = *object.camera;
+        switch (field) {
+        case ScenePropertyField::CameraClearFlags:
+            return static_cast<int>(camera.clearFlags);
+        case ScenePropertyField::CameraProjection:
+            return static_cast<int>(camera.projection);
+        case ScenePropertyField::CameraRenderingPath:
+            return static_cast<int>(camera.renderingPath);
+        default:
+            return -1;
+        }
     }
     if (!object.light.has_value()) {
         return -1;
@@ -300,6 +367,103 @@ bool SetSceneLightFieldValue(SceneLight& light, ScenePropertyField field, float 
     return true;
 }
 
+float SceneCameraFieldValue(const SceneCamera& camera, ScenePropertyField field) {
+    switch (field) {
+    case ScenePropertyField::CameraFieldOfView:
+        return camera.fieldOfView;
+    case ScenePropertyField::CameraOrthographicSize:
+        return camera.orthographicSize;
+    case ScenePropertyField::CameraNearClipPlane:
+        return camera.nearClipPlane;
+    case ScenePropertyField::CameraFarClipPlane:
+        return camera.farClipPlane;
+    case ScenePropertyField::CameraViewportX:
+        return camera.rect.x;
+    case ScenePropertyField::CameraViewportY:
+        return camera.rect.y;
+    case ScenePropertyField::CameraViewportWidth:
+        return camera.rect.width;
+    case ScenePropertyField::CameraViewportHeight:
+        return camera.rect.height;
+    case ScenePropertyField::CameraDepth:
+        return camera.depth;
+    case ScenePropertyField::CameraCullingMask:
+        return static_cast<float>(camera.cullingMask);
+    default:
+        return 0.0f;
+    }
+}
+
+// Applies Unity Camera Inspector limits. Returns false without touching the
+// camera when a value is outside the allowed range or breaks the near/far or
+// normalized-viewport invariants.
+bool SetSceneCameraFieldValue(SceneCamera& camera, ScenePropertyField field, float value,
+                              std::string& error) {
+    auto reject = [&](const char* message) {
+        error = message;
+        return false;
+    };
+    switch (field) {
+    case ScenePropertyField::CameraFieldOfView:
+        if (value < 1.0f || value > 179.0f) {
+            return reject("视野需在 1 到 179 之间");
+        }
+        camera.fieldOfView = value;
+        break;
+    case ScenePropertyField::CameraOrthographicSize:
+        if (!(value > 0.0f)) {
+            return reject("正交大小必须大于 0");
+        }
+        camera.orthographicSize = value;
+        break;
+    case ScenePropertyField::CameraNearClipPlane:
+        if (!(value > 0.0f)) {
+            return reject("近裁剪面必须大于 0");
+        }
+        if (!(value < camera.farClipPlane)) {
+            return reject("近裁剪面必须小于远裁剪面");
+        }
+        camera.nearClipPlane = value;
+        break;
+    case ScenePropertyField::CameraFarClipPlane:
+        if (!(value > camera.nearClipPlane)) {
+            return reject("远裁剪面必须大于近裁剪面");
+        }
+        camera.farClipPlane = value;
+        break;
+    case ScenePropertyField::CameraViewportX:
+        if (value < 0.0f || value > 1.0f) {
+            return reject("视口 X 需在 0 到 1 之间");
+        }
+        camera.rect.x = value;
+        break;
+    case ScenePropertyField::CameraViewportY:
+        if (value < 0.0f || value > 1.0f) {
+            return reject("视口 Y 需在 0 到 1 之间");
+        }
+        camera.rect.y = value;
+        break;
+    case ScenePropertyField::CameraViewportWidth:
+        if (!(value > 0.0f) || value > 1.0f) {
+            return reject("视口宽度需大于 0 且不超过 1");
+        }
+        camera.rect.width = value;
+        break;
+    case ScenePropertyField::CameraViewportHeight:
+        if (!(value > 0.0f) || value > 1.0f) {
+            return reject("视口高度需大于 0 且不超过 1");
+        }
+        camera.rect.height = value;
+        break;
+    case ScenePropertyField::CameraDepth:
+        camera.depth = value;
+        break;
+    default:
+        return false;
+    }
+    return true;
+}
+
 bool SameLightValues(const SceneLight& a, const SceneLight& b) {
     auto same = [](float x, float y) { return std::fabs(x - y) < 1.0e-6f; };
     return a.type == b.type && same(a.color.x, b.color.x) && same(a.color.y, b.color.y) &&
@@ -311,6 +475,21 @@ bool SameLightValues(const SceneLight& a, const SceneLight& b) {
            a.shadowType == b.shadowType && same(a.shadowStrength, b.shadowStrength) &&
            same(a.shadowBias, b.shadowBias) && same(a.shadowNormalBias, b.shadowNormalBias) &&
            same(a.shadowNearPlane, b.shadowNearPlane);
+}
+
+bool SameCameraValues(const SceneCamera& a, const SceneCamera& b) {
+    auto same = [](float x, float y) { return std::fabs(x - y) < 1.0e-6f; };
+    return a.clearFlags == b.clearFlags && same(a.backgroundColor.x, b.backgroundColor.x) &&
+           same(a.backgroundColor.y, b.backgroundColor.y) &&
+           same(a.backgroundColor.z, b.backgroundColor.z) && a.cullingMask == b.cullingMask &&
+           a.projection == b.projection && same(a.fieldOfView, b.fieldOfView) &&
+           same(a.orthographicSize, b.orthographicSize) &&
+           same(a.nearClipPlane, b.nearClipPlane) &&
+           same(a.farClipPlane, b.farClipPlane) && same(a.rect.x, b.rect.x) &&
+           same(a.rect.y, b.rect.y) && same(a.rect.width, b.rect.width) &&
+           same(a.rect.height, b.rect.height) && same(a.depth, b.depth) &&
+           a.renderingPath == b.renderingPath && a.allowHDR == b.allowHDR &&
+           a.allowMSAA == b.allowMSAA && a.occlusionCulling == b.occlusionCulling;
 }
 
 bool SameMeshRendererValues(const SceneMeshRenderer& a, const SceneMeshRenderer& b) {
@@ -369,6 +548,37 @@ const char* ScenePropertyHistoryLabel(ScenePropertyField field) {
         return "修改法线偏移";
     case ScenePropertyField::ShadowNearPlane:
         return "修改近裁剪面";
+    case ScenePropertyField::CameraClearFlags:
+        return "切换清除标志";
+    case ScenePropertyField::CameraBackgroundColor:
+        return "修改背景颜色";
+    case ScenePropertyField::CameraCullingMask:
+        return "修改剔除遮罩";
+    case ScenePropertyField::CameraProjection:
+        return "切换相机投影";
+    case ScenePropertyField::CameraFieldOfView:
+        return "修改视野";
+    case ScenePropertyField::CameraOrthographicSize:
+        return "修改正交大小";
+    case ScenePropertyField::CameraNearClipPlane:
+        return "修改相机近裁剪面";
+    case ScenePropertyField::CameraFarClipPlane:
+        return "修改相机远裁剪面";
+    case ScenePropertyField::CameraViewportX:
+    case ScenePropertyField::CameraViewportY:
+    case ScenePropertyField::CameraViewportWidth:
+    case ScenePropertyField::CameraViewportHeight:
+        return "修改视口矩形";
+    case ScenePropertyField::CameraDepth:
+        return "修改相机深度";
+    case ScenePropertyField::CameraRenderingPath:
+        return "切换渲染路径";
+    case ScenePropertyField::CameraAllowHDR:
+        return "切换 HDR";
+    case ScenePropertyField::CameraAllowMSAA:
+        return "切换 MSAA";
+    case ScenePropertyField::CameraOcclusionCulling:
+        return "切换遮挡剔除";
     case ScenePropertyField::MeshRendererId:
         return "修改编号";
     case ScenePropertyField::MeshRendererMaterialFile:
@@ -380,11 +590,15 @@ const char* ScenePropertyHistoryLabel(ScenePropertyField field) {
     }
 }
 
-Color SceneLightSwatchColor(const SceneLight& light) {
+Color SceneRgbSwatchColor(const Vec3& color) {
     auto channel = [](float value) {
         return static_cast<uint8_t>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f));
     };
-    return {channel(light.color.x), channel(light.color.y), channel(light.color.z), 255};
+    return {channel(color.x), channel(color.y), channel(color.z), 255};
+}
+
+Color SceneLightSwatchColor(const SceneLight& light) {
+    return SceneRgbSwatchColor(light.color);
 }
 
 std::string FormatLightHexColor(const Vec3& color) {
@@ -442,6 +656,78 @@ struct SceneMeshRendererRow {
     ScenePropertyField field = ScenePropertyField::None;
     const char* label = "";
 };
+
+struct SceneCameraRow {
+    ScenePropertyField field = ScenePropertyField::None;
+    const char* label = "";
+};
+
+// Rows of the Camera component follow Unity's Built-in Render Pipeline Camera
+// Inspector. Perspective and orthographic cameras expose their own size field.
+std::vector<SceneCameraRow> BuildSceneCameraRows(const SceneObject& object) {
+    std::vector<SceneCameraRow> rows;
+    if (!object.camera) {
+        return rows;
+    }
+    const SceneCamera& camera = *object.camera;
+    rows.push_back({ScenePropertyField::CameraClearFlags, "清除标志"});
+    rows.push_back({ScenePropertyField::CameraBackgroundColor, "背景"});
+    rows.push_back({ScenePropertyField::CameraCullingMask, "剔除遮罩"});
+    rows.push_back({ScenePropertyField::CameraProjection, "投影"});
+    if (camera.projection == SceneCameraProjection::Perspective) {
+        rows.push_back({ScenePropertyField::CameraFieldOfView, "视野"});
+    } else {
+        rows.push_back({ScenePropertyField::CameraOrthographicSize, "正交大小"});
+    }
+    rows.push_back({ScenePropertyField::CameraNearClipPlane, "近裁剪面"});
+    rows.push_back({ScenePropertyField::CameraFarClipPlane, "远裁剪面"});
+    rows.push_back({ScenePropertyField::CameraViewportX, "视口 X"});
+    rows.push_back({ScenePropertyField::CameraViewportY, "视口 Y"});
+    rows.push_back({ScenePropertyField::CameraViewportWidth, "视口宽度"});
+    rows.push_back({ScenePropertyField::CameraViewportHeight, "视口高度"});
+    rows.push_back({ScenePropertyField::CameraDepth, "深度"});
+    rows.push_back({ScenePropertyField::CameraRenderingPath, "渲染路径"});
+    rows.push_back({ScenePropertyField::CameraAllowHDR, "允许 HDR"});
+    rows.push_back({ScenePropertyField::CameraAllowMSAA, "允许 MSAA"});
+    rows.push_back({ScenePropertyField::CameraOcclusionCulling, "遮挡剔除"});
+    return rows;
+}
+
+bool CameraToggleValue(const SceneCamera& camera, ScenePropertyField field) {
+    switch (field) {
+    case ScenePropertyField::CameraAllowHDR:
+        return camera.allowHDR;
+    case ScenePropertyField::CameraAllowMSAA:
+        return camera.allowMSAA;
+    case ScenePropertyField::CameraOcclusionCulling:
+        return camera.occlusionCulling;
+    default:
+        return false;
+    }
+}
+
+std::string FormatCameraFieldValue(const SceneCamera& camera, ScenePropertyField field) {
+    switch (field) {
+    case ScenePropertyField::CameraClearFlags:
+        return SceneCameraClearFlagsDisplayName(camera.clearFlags);
+    case ScenePropertyField::CameraBackgroundColor:
+        return FormatLightHexColor(camera.backgroundColor);
+    case ScenePropertyField::CameraCullingMask:
+        return std::to_string(camera.cullingMask);
+    case ScenePropertyField::CameraProjection:
+        return SceneCameraProjectionDisplayName(camera.projection);
+    case ScenePropertyField::CameraRenderingPath:
+        return SceneCameraRenderingPathDisplayName(camera.renderingPath);
+    case ScenePropertyField::CameraAllowHDR:
+        return camera.allowHDR ? "开启" : "关闭";
+    case ScenePropertyField::CameraAllowMSAA:
+        return camera.allowMSAA ? "开启" : "关闭";
+    case ScenePropertyField::CameraOcclusionCulling:
+        return camera.occlusionCulling ? "开启" : "关闭";
+    default:
+        return FormatSceneNumber(SceneCameraFieldValue(camera, field));
+    }
+}
 
 std::vector<SceneMeshRendererRow> BuildSceneMeshRendererRows() {
     return {
@@ -539,6 +825,9 @@ float SceneFieldValue(const SceneObject& object, ScenePropertyField field) {
     if (IsLightField(field)) {
         return object.light ? SceneLightFieldValue(*object.light, field) : 0.0f;
     }
+    if (IsCameraField(field)) {
+        return object.camera ? SceneCameraFieldValue(*object.camera, field) : 0.0f;
+    }
     if (IsMeshRendererField(field)) {
         return !object.meshRenderers.empty()
                    ? SceneMeshRendererFieldValue(object.meshRenderers.front(), field)
@@ -572,7 +861,7 @@ float SceneFieldValue(const SceneObject& object, ScenePropertyField field) {
 }
 
 void SetSceneFieldValue(SceneObject& object, ScenePropertyField field, float value) {
-    if (IsLightField(field) || IsMeshRendererField(field)) {
+    if (IsLightField(field) || IsMeshRendererField(field) || IsCameraField(field)) {
         return;
     }
     Vec3* vector = &object.transform.position;
@@ -614,7 +903,8 @@ float TextInsetForField(const EditorWorkspace& workspace, ScenePropertyField fie
         field == ScenePropertyField::MeshRendererMaterialFile) {
         return 7.0f;
     }
-    if (field == ScenePropertyField::LightColor) {
+    if (field == ScenePropertyField::LightColor ||
+        field == ScenePropertyField::CameraBackgroundColor) {
         return 28.0f;
     }
     return 20.0f;
@@ -795,6 +1085,26 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
                                     std::max(headerH, lightBottom - y)};
                 y = lightBottom;
             }
+            // ---- Camera (Unity-style Camera component) ----------------------
+            if (active->camera.has_value()) {
+                y += S(8.0f);
+                placeHeader(layout.cameraHeader, layout.cameraRemoveButton);
+                float cameraBottom = y + headerH;
+                if (state.cameraExpanded) {
+                    float rowY = layout.cameraHeader.bottom() + S(4.0f);
+                    const float fieldW = std::max(S(24.0f), innerRight - fieldsX);
+                    for (const SceneCameraRow& row : BuildSceneCameraRows(*active)) {
+                        layout.fields[static_cast<int>(row.field)] = {fieldsX, rowY, fieldW, rowH};
+                        rowY += step;
+                    }
+                    cameraBottom = rowY - step + rowH + S(8.0f);
+                } else {
+                    cameraBottom = layout.cameraHeader.bottom() + S(8.0f);
+                }
+                layout.cameraCard = {prop.x + padX, y, contentW,
+                                     std::max(headerH, cameraBottom - y)};
+                y = cameraBottom;
+            }
             // Add-component button sits under the last component card.
             y += S(10.0f);
             layout.addComponentButton = {innerLeft, y, innerW, S(30.0f)};
@@ -870,6 +1180,15 @@ Rect EditorWorkspace::SceneLightHeaderRect(int panelId) {
     return panel->scene.propertyLayout.lightHeader;
 }
 
+Rect EditorWorkspace::SceneCameraHeaderRect(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    return panel->scene.propertyLayout.cameraHeader;
+}
+
 Rect EditorWorkspace::SceneMeshHeaderRect(int panelId) {
     Panel* panel = FindPanel(panelId);
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
@@ -908,6 +1227,15 @@ Rect EditorWorkspace::SceneLightRemoveRect(int panelId) {
     }
     ClampScenePropertiesScroll(*panel);
     return panel->scene.propertyLayout.lightRemoveButton;
+}
+
+Rect EditorWorkspace::SceneCameraRemoveRect(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    return panel->scene.propertyLayout.cameraRemoveButton;
 }
 
 Rect EditorWorkspace::SceneMeshRemoveRect(int panelId) {
@@ -951,7 +1279,7 @@ void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField fi
                                              int rendererIndex) {
     if (panel.type != PanelType::SceneEditor || !panel.scene.loaded ||
         field == ScenePropertyField::None || IsSceneEnumField(field) ||
-        IsMeshRendererToggle(field)) {
+        IsMeshRendererToggle(field) || IsCameraToggle(field)) {
         return;
     }
     SceneUiState& state = panel.scene;
@@ -982,6 +1310,16 @@ void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField fi
         propertyEdit_.restoreLight = true;
         propertyEdit_.originalLight = *object->light;
     }
+    if (IsCameraField(field)) {
+        if (!object->camera.has_value()) {
+            propertyEdit_ = PropertyEditState{};
+            return;
+        }
+        // Camera edits snapshot the whole component so Esc / rejected values
+        // restore every field, including related near/far and rect values.
+        propertyEdit_.restoreCamera = true;
+        propertyEdit_.originalCamera = *object->camera;
+    }
     if (IsMeshRendererField(field)) {
         if (rendererIndex < 0 ||
             static_cast<size_t>(rendererIndex) >= object->meshRenderers.size()) {
@@ -997,6 +1335,12 @@ void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField fi
     } else if (field == ScenePropertyField::LightColor) {
         propertyEdit_.text = FormatLightHexColor(object->light->color);
         propertyEdit_.originalText = propertyEdit_.text;
+    } else if (field == ScenePropertyField::CameraBackgroundColor) {
+        propertyEdit_.text = FormatLightHexColor(object->camera->backgroundColor);
+        propertyEdit_.originalText = propertyEdit_.text;
+    } else if (field == ScenePropertyField::CameraCullingMask) {
+        propertyEdit_.text = std::to_string(object->camera->cullingMask);
+        propertyEdit_.originalText = propertyEdit_.text;
     } else if (field == ScenePropertyField::MeshRendererMaterialFile) {
         propertyEdit_.text =
             object->meshRenderers[static_cast<size_t>(rendererIndex)].materialFile;
@@ -1007,6 +1351,11 @@ void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField fi
     } else if (IsMeshRendererField(field)) {
         const float value = SceneMeshRendererFieldValue(
             object->meshRenderers[static_cast<size_t>(rendererIndex)], field);
+        propertyEdit_.originalValue = value;
+        propertyEdit_.text = FormatSceneNumber(value);
+        propertyEdit_.originalText = propertyEdit_.text;
+    } else if (IsCameraField(field)) {
+        const float value = SceneCameraFieldValue(*object->camera, field);
         propertyEdit_.originalValue = value;
         propertyEdit_.text = FormatSceneNumber(value);
         propertyEdit_.originalText = propertyEdit_.text;
@@ -1039,6 +1388,11 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
     if (state.componentsExpanded && state.propertyLayout.lightRemoveButton.w > 1.0f &&
         state.propertyLayout.lightRemoveButton.contains(input.mouseX, input.mouseY)) {
         (void)RemoveLightFromActiveObject(panel);
+        return;
+    }
+    if (state.componentsExpanded && state.propertyLayout.cameraRemoveButton.w > 1.0f &&
+        state.propertyLayout.cameraRemoveButton.contains(input.mouseX, input.mouseY)) {
+        (void)RemoveCameraFromActiveObject(panel);
         return;
     }
     if (state.componentsExpanded && state.propertyLayout.meshRemoveButton.w > 1.0f &&
@@ -1105,6 +1459,14 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
         ClampScenePropertiesScroll(panel);
         return;
     }
+    if (state.componentsExpanded && state.propertyLayout.cameraHeader.w > 0.0f &&
+        state.propertyLayout.cameraHeader.contains(input.mouseX, input.mouseY)) {
+        state.cameraExpanded = !state.cameraExpanded;
+        state.lastClickId = -1;
+        state.lastClickTime = -10000.0;
+        ClampScenePropertiesScroll(panel);
+        return;
+    }
     for (int index = 0; index < static_cast<int>(ScenePropertyField::Count); ++index) {
         const Rect fieldRect = state.propertyLayout.fields[index];
         if (fieldRect.w > 1.0f && fieldRect.h > 1.0f &&
@@ -1115,6 +1477,8 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
                 // below the field. The value only changes when an option is
                 // picked.
                 OpenPropertyDropdown(panel, field);
+            } else if (IsCameraToggle(field)) {
+                (void)ToggleSceneMeshRendererFlag(panel, field);
             } else if (IsMeshRendererToggle(field)) {
                 (void)ToggleSceneMeshRendererFlag(panel, field);
             } else {
@@ -1169,6 +1533,11 @@ void EditorWorkspace::OpenPropertyDropdown(Panel& panel, ScenePropertyField fiel
         }
         fieldRect = state.propertyLayout.meshRenderers[static_cast<size_t>(rendererIndex)]
                         .fields[index];
+    } else if (IsCameraField(field)) {
+        if (!object->camera.has_value() || !IsCameraEnumField(field)) {
+            return;
+        }
+        fieldRect = state.propertyLayout.fields[index];
     } else {
         if (!object->light.has_value()) {
             return;
@@ -1238,11 +1607,9 @@ void EditorWorkspace::OpenComponentPicker(Panel& panel) {
     propertyPopup_.objectId = state.activeObject;
     propertyPopup_.field = ScenePropertyField::None;
     propertyPopup_.anchor = anchor;
-    const SceneComponentType types[] = {SceneComponentType::Transform, SceneComponentType::Light,
-                                        SceneComponentType::Mesh,
-                                        SceneComponentType::MeshRenderer};
-    propertyPopup_.itemCount = 4;
-    for (int i = 0; i < 4; ++i) {
+    const SceneComponentType* types = kComponentPickerTypes;
+    propertyPopup_.itemCount = kComponentPickerCount;
+    for (int i = 0; i < kComponentPickerCount; ++i) {
         const bool owned = state.doc.HasComponent(state.activeObject, types[i]);
         propertyPopup_.labels[i] = SceneComponentDisplayName(types[i]);
         if (types[i] == SceneComponentType::MeshRenderer) {
@@ -1286,6 +1653,35 @@ bool EditorWorkspace::SetScenePropertyEnum(Panel& panel, ScenePropertyField fiel
             return true;
         }
         renderer.materialMode = mode;
+        MarkSceneDirty(panel);
+        LayoutSceneProperties(panel);
+        ClampScenePropertiesScroll(panel);
+        state.typeAheadPrefix.clear();
+        CommitSceneHistory(panel, ScenePropertyHistoryLabel(field));
+        return true;
+    }
+    if (IsCameraField(field)) {
+        if (!object->camera.has_value() || !IsCameraEnumField(field)) {
+            return false;
+        }
+        SceneCamera& camera = *object->camera;
+        const int current = SceneEnumCurrentIndex(*object, field);
+        if (optionIndex == current) {
+            return true;
+        }
+        switch (field) {
+        case ScenePropertyField::CameraClearFlags:
+            camera.clearFlags = static_cast<SceneCameraClearFlags>(optionIndex);
+            break;
+        case ScenePropertyField::CameraProjection:
+            camera.projection = static_cast<SceneCameraProjection>(optionIndex);
+            break;
+        case ScenePropertyField::CameraRenderingPath:
+            camera.renderingPath = static_cast<SceneCameraRenderingPath>(optionIndex);
+            break;
+        default:
+            return false;
+        }
         MarkSceneDirty(panel);
         LayoutSceneProperties(panel);
         ClampScenePropertiesScroll(panel);
@@ -1350,6 +1746,8 @@ bool EditorWorkspace::AddComponentToActiveObject(Panel& panel, SceneComponentTyp
     state.componentsExpanded = true;
     if (type == SceneComponentType::Light) {
         state.lightExpanded = true;
+    } else if (type == SceneComponentType::Camera) {
+        state.cameraExpanded = true;
     } else if (type == SceneComponentType::Mesh) {
         state.meshExpanded = true;
     } else if (type == SceneComponentType::MeshRenderer) {
@@ -1361,6 +1759,8 @@ bool EditorWorkspace::AddComponentToActiveObject(Panel& panel, SceneComponentTyp
     const char* label = "添加组件";
     if (type == SceneComponentType::Light) {
         label = "添加光源组件";
+    } else if (type == SceneComponentType::Camera) {
+        label = "添加相机组件";
     } else if (type == SceneComponentType::Mesh) {
         label = "添加 Mesh 组件";
     } else if (type == SceneComponentType::MeshRenderer) {
@@ -1397,11 +1797,15 @@ bool EditorWorkspace::RemoveSceneComponentFromActiveObject(Panel& panel,
     MarkSceneDirty(panel);
     LayoutSceneProperties(panel);
     ClampScenePropertiesScroll(panel);
-    CommitSceneHistory(panel, type == SceneComponentType::Light
-                                  ? "移除光源组件"
-                                  : (type == SceneComponentType::Mesh
-                                         ? "移除 Mesh 组件"
-                                         : "移除 Mesh Renderer 组件"));
+    const char* label = "移除 Mesh Renderer 组件";
+    if (type == SceneComponentType::Light) {
+        label = "移除光源组件";
+    } else if (type == SceneComponentType::Camera) {
+        label = "移除相机组件";
+    } else if (type == SceneComponentType::Mesh) {
+        label = "移除 Mesh 组件";
+    }
+    CommitSceneHistory(panel, label);
     return true;
 }
 
@@ -1435,12 +1839,38 @@ bool EditorWorkspace::RemoveLightFromActiveObject(Panel& panel) {
     return RemoveSceneComponentFromActiveObject(panel, SceneComponentType::Light);
 }
 
+bool EditorWorkspace::RemoveCameraFromActiveObject(Panel& panel) {
+    return RemoveSceneComponentFromActiveObject(panel, SceneComponentType::Camera);
+}
+
 bool EditorWorkspace::ToggleSceneMeshRendererFlag(Panel& panel, ScenePropertyField field,
                                                   int rendererIndex) {
-    (void)panel;
-    (void)field;
     (void)rendererIndex;
-    return false;
+    if (!IsCameraToggle(field) || panel.type != PanelType::SceneEditor ||
+        panel.scenePath.empty() || !panel.scene.loaded) {
+        return false;
+    }
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || !object->camera.has_value()) {
+        return false;
+    }
+    SceneCamera& camera = *object->camera;
+    if (field == ScenePropertyField::CameraAllowHDR) {
+        camera.allowHDR = !camera.allowHDR;
+    } else if (field == ScenePropertyField::CameraAllowMSAA) {
+        camera.allowMSAA = !camera.allowMSAA;
+    } else if (field == ScenePropertyField::CameraOcclusionCulling) {
+        camera.occlusionCulling = !camera.occlusionCulling;
+    } else {
+        return false;
+    }
+    MarkSceneDirty(panel);
+    LayoutSceneProperties(panel);
+    ClampScenePropertiesScroll(panel);
+    state.typeAheadPrefix.clear();
+    CommitSceneHistory(panel, ScenePropertyHistoryLabel(field));
+    return true;
 }
 
 void EditorWorkspace::LayoutPropertyPopup() {
@@ -1479,6 +1909,13 @@ void EditorWorkspace::LayoutPropertyPopup() {
                          .fields[index];
             propertyPopup_.selectedIndex = static_cast<int>(
                 object->meshRenderers[static_cast<size_t>(rendererIndex)].materialMode);
+        } else if (IsCameraField(propertyPopup_.field)) {
+            if (!object->camera.has_value() || !IsCameraEnumField(propertyPopup_.field)) {
+                ClosePropertyPopup();
+                return;
+            }
+            anchor = state.propertyLayout.fields[index];
+            propertyPopup_.selectedIndex = SceneEnumCurrentIndex(*object, propertyPopup_.field);
         } else {
             if (!object->light.has_value()) {
                 ClosePropertyPopup();
@@ -1489,11 +1926,8 @@ void EditorWorkspace::LayoutPropertyPopup() {
         }
     } else {
         anchor = state.propertyLayout.addComponentButton;
-        const SceneComponentType types[] = {SceneComponentType::Transform,
-                                            SceneComponentType::Light,
-                                            SceneComponentType::Mesh,
-                                            SceneComponentType::MeshRenderer};
-        for (int i = 0; i < 4; ++i) {
+        const SceneComponentType* types = kComponentPickerTypes;
+        for (int i = 0; i < kComponentPickerCount; ++i) {
             const bool owned = state.doc.HasComponent(propertyPopup_.objectId, types[i]);
             if (types[i] == SceneComponentType::MeshRenderer) {
                 // Keep the repeatable Mesh Renderer entry in sync every time
@@ -1612,14 +2046,10 @@ void EditorWorkspace::UpdatePropertyPopupInput(const UiInput& input) {
         if (kind == PropertyPopupKind::Dropdown) {
             (void)SetScenePropertyEnum(*panel, field, item, rendererIndex);
         } else if (kind == PropertyPopupKind::ComponentPicker) {
-            SceneComponentType type = SceneComponentType::Transform;
-            if (item == 1) {
-                type = SceneComponentType::Light;
-            } else if (item == 2) {
-                type = SceneComponentType::Mesh;
-            } else if (item == 3) {
-                type = SceneComponentType::MeshRenderer;
-            }
+            const SceneComponentType type =
+                item >= 0 && item < kComponentPickerCount
+                    ? kComponentPickerTypes[item]
+                    : SceneComponentType::Transform;
             (void)AddComponentToActiveObject(*panel, type);
         }
     }
@@ -1785,6 +2215,69 @@ bool EditorWorkspace::ApplyScenePropertyText(Panel& panel, const std::string& te
         }
         return true;
     }
+    if (IsCameraField(propertyEdit_.field)) {
+        if (!object->camera.has_value()) {
+            return false;
+        }
+        SceneCamera& camera = *object->camera;
+        if (propertyEdit_.field == ScenePropertyField::CameraBackgroundColor) {
+            Vec3 color;
+            if (!ParseLightHexColor(text, color)) {
+                if (reportError) {
+                    propertyEdit_.error = "请输入 #RRGGBB 颜色";
+                }
+                return false;
+            }
+            propertyEdit_.error.clear();
+            camera.backgroundColor = color;
+        } else if (propertyEdit_.field == ScenePropertyField::CameraCullingMask) {
+            const std::string trimmed = TrimNumberText(text);
+            errno = 0;
+            char* end = nullptr;
+            const long long parsed =
+                trimmed.empty() ? 0 : std::strtoll(trimmed.c_str(), &end, 10);
+            const bool validInteger =
+                !trimmed.empty() && end != trimmed.c_str() && *end == '\0' && errno != ERANGE;
+            constexpr long long kMinMask = std::numeric_limits<int32_t>::min();
+            constexpr long long kMaxMask = std::numeric_limits<uint32_t>::max();
+            if (!validInteger || parsed < kMinMask || parsed > kMaxMask) {
+                if (reportError) {
+                    propertyEdit_.error = "请输入有效整数遮罩（-2147483648 到 4294967295）";
+                }
+                return false;
+            }
+            propertyEdit_.error.clear();
+            camera.cullingMask =
+                parsed <= std::numeric_limits<int32_t>::max()
+                    ? static_cast<int32_t>(parsed)
+                    : static_cast<int32_t>(parsed - (kMaxMask + 1ll));
+        } else {
+            float value = 0.0f;
+            if (!ParseSceneNumber(text, value)) {
+                if (reportError) {
+                    propertyEdit_.error = "请输入有效数字";
+                }
+                return false;
+            }
+            std::string validationError;
+            if (!SetSceneCameraFieldValue(camera, propertyEdit_.field, value, validationError)) {
+                if (reportError) {
+                    propertyEdit_.error = validationError.empty() ? "数值超出允许范围"
+                                                                  : validationError;
+                }
+                return false;
+            }
+            propertyEdit_.error.clear();
+        }
+        const bool changed =
+            propertyEdit_.restoreCamera && !SameCameraValues(camera, propertyEdit_.originalCamera);
+        const bool shouldDirty = propertyEdit_.dirtyBefore || changed;
+        if (state.dirty != shouldDirty) {
+            state.dirty = shouldDirty;
+            RefreshSceneTitle(panel);
+        }
+        return true;
+    }
     float value = 0.0f;
     if (!ParseSceneNumber(text, value)) {
         if (reportError) {
@@ -1815,6 +2308,7 @@ void EditorWorkspace::CancelScenePropertyEdit() {
         if (panel->type == PanelType::SceneEditor && panel->scene.loaded &&
             (propertyEdit_.field == ScenePropertyField::Name ||
              IsTransformField(propertyEdit_.field) || IsLightField(propertyEdit_.field) ||
+             IsCameraField(propertyEdit_.field) ||
              IsMeshRendererField(propertyEdit_.field))) {
             if (SceneObject* object = panel->scene.doc.FindObject(propertyEdit_.objectId)) {
                 if (propertyEdit_.field == ScenePropertyField::Name) {
@@ -1832,6 +2326,10 @@ void EditorWorkspace::CancelScenePropertyEdit() {
                 } else if (IsLightField(propertyEdit_.field)) {
                     if (propertyEdit_.restoreLight && object->light.has_value()) {
                         *object->light = propertyEdit_.originalLight;
+                    }
+                } else if (IsCameraField(propertyEdit_.field)) {
+                    if (propertyEdit_.restoreCamera && object->camera.has_value()) {
+                        *object->camera = propertyEdit_.originalCamera;
                     }
                 } else if (IsMeshRendererField(propertyEdit_.field)) {
                     if (propertyEdit_.restoreMeshRenderer &&
@@ -1891,6 +2389,9 @@ void EditorWorkspace::ConfirmScenePropertyEdit(bool blur) {
             if (IsLightField(field)) {
                 changed = propertyEdit_.restoreLight && object->light.has_value() &&
                           !SameLightValues(*object->light, propertyEdit_.originalLight);
+            } else if (IsCameraField(field)) {
+                changed = propertyEdit_.restoreCamera && object->camera.has_value() &&
+                          !SameCameraValues(*object->camera, propertyEdit_.originalCamera);
             } else if (IsMeshRendererField(field)) {
                 changed = propertyEdit_.restoreMeshRenderer &&
                           propertyEdit_.rendererIndex >= 0 &&
@@ -2160,6 +2661,15 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                               swatchSize, swatchSize};
             drawList.AddRoundedRect(swatch, S(3.0f),
                                     SceneLightSwatchColor(*active->light));
+            drawList.AddRoundedRectOutline(swatch, S(3.0f), std::max(1.0f, S(1.0f)),
+                                           WithAlpha(theme_.textDim, 190));
+        } else if (fieldId == ScenePropertyField::CameraBackgroundColor &&
+                   active->camera.has_value()) {
+            const float swatchSize = std::min(S(14.0f), field.h - S(8.0f));
+            const Rect swatch{field.x + S(7.0f), field.y + (field.h - swatchSize) * 0.5f,
+                              swatchSize, swatchSize};
+            drawList.AddRoundedRect(swatch, S(3.0f),
+                                    SceneRgbSwatchColor(active->camera->backgroundColor));
             drawList.AddRoundedRectOutline(swatch, S(3.0f), std::max(1.0f, S(1.0f)),
                                            WithAlpha(theme_.textDim, 190));
         }
@@ -2627,6 +3137,80 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                             const bool locked = row.field == ScenePropertyField::LightMode &&
                                                 active->light->type == SceneLightType::Area;
                             drawOptionField(field, display, locked, row.field);
+                        } else {
+                            drawEditableField(field, row.field, display);
+                        }
+                    }
+                }
+            }
+        }
+        if (active->camera.has_value() && layout.cameraCard.w > 1.0f) {
+            // Camera component card: same chrome as Transform / Light, with
+            // the localized Unity Camera Inspector fields.
+            const Rect cameraCard = layout.cameraCard;
+            drawList.AddRoundedRect(cameraCard, S(7.0f), WithAlpha(theme_.navBg, 150));
+            drawList.AddRoundedRectOutline(cameraCard, S(7.0f), std::max(1.0f, S(1.0f)),
+                                           theme_.divider);
+            const Rect cameraHeader = layout.cameraHeader;
+            if (cameraHeader.w > 0.0f && cameraHeader.h > 0.0f) {
+                const bool cameraHeaderHover =
+                    !overlayOpen && cameraHeader.contains(mouseX_, mouseY_);
+                const Rect cameraChevron{cameraHeader.x + S(2.0f),
+                                         cameraHeader.center().y - chevronSize * 0.5f,
+                                         chevronSize, chevronSize};
+                icons::Chevron(drawList, cameraChevron, state.cameraExpanded,
+                               cameraHeaderHover ? theme_.text : theme_.textDim);
+                drawList.AddText(fonts_, cameraHeader.x + S(22.0f),
+                                 BaselineInRect(cameraHeader, kFaceBold, titlePx), "Camera",
+                                 kFaceBold, titlePx, theme_.text);
+                const float cameraTitleWidth =
+                    fonts_.Measure("Camera", kFaceBold, titlePx);
+                const float cameraSubX = cameraHeader.x + S(22.0f) + cameraTitleWidth + S(8.0f);
+                const Rect removeButton = layout.cameraRemoveButton;
+                const float subRight =
+                    removeButton.w > 1.0f ? removeButton.x - S(4.0f) : cameraHeader.right();
+                const Rect cameraSubRect{cameraSubX, cameraHeader.y,
+                                         std::max(0.0f, subRight - cameraSubX),
+                                         cameraHeader.h};
+                if (cameraSubRect.w > 0.0f) {
+                    drawList.AddTextEllipsized(fonts_, cameraSubRect.x,
+                                               BaselineInRect(cameraSubRect, kFaceRegular, bodyPx),
+                                               "相机", kFaceRegular, bodyPx, theme_.textFaint,
+                                               cameraSubRect.w);
+                }
+                if (removeButton.w > 1.0f && removeButton.h > 1.0f) {
+                    const bool removeHover = !overlayOpen &&
+                                             removeButton.contains(mouseX_, mouseY_);
+                    if (removeHover) {
+                        drawList.AddRoundedRect(removeButton, S(5.0f),
+                                                WithAlpha(theme_.danger, 34));
+                    }
+                    icons::Close(drawList, removeButton.inset(S(5.0f)),
+                                 removeHover ? theme_.danger : theme_.textDim);
+                }
+                if (state.cameraExpanded) {
+                    for (const SceneCameraRow& row : BuildSceneCameraRows(*active)) {
+                        const Rect field = layout.fields[static_cast<int>(row.field)];
+                        if (field.w <= 1.0f || field.h <= 1.0f) {
+                            continue;
+                        }
+                        const Rect labelRect{
+                            prop.x + padX + S(8.0f), field.y,
+                            std::max(0.0f, field.x - (prop.x + padX + S(8.0f)) - S(4.0f)),
+                            field.h};
+                        if (labelRect.w > 0.0f) {
+                            drawList.AddTextEllipsized(
+                                fonts_, labelRect.x,
+                                BaselineInRect(labelRect, kFaceRegular, bodyPx), row.label,
+                                kFaceRegular, bodyPx, theme_.textDim, labelRect.w);
+                        }
+                        const std::string display =
+                            FormatCameraFieldValue(*active->camera, row.field);
+                        if (IsCameraEnumField(row.field)) {
+                            drawOptionField(field, display, false, row.field);
+                        } else if (IsCameraToggle(row.field)) {
+                            drawToggleField(field,
+                                            CameraToggleValue(*active->camera, row.field));
                         } else {
                             drawEditableField(field, row.field, display);
                         }
