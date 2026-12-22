@@ -5470,7 +5470,16 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             if (!editing) {
                 if (materialValid) {
                     effectiveTexture = materialRuntime->baseColor;
-                } else if (material) {
+                } else if (material || !TrimSceneMaterialFile(renderer.materialFile).empty()) {
+                    // Material Mode previews an unusable material binding with
+                    // the built-in UV grid. A renderer that is bound to a
+                    // material file keeps that same textured preview in Object
+                    // Mode (for example a missing/unreadable .imaterial, an
+                    // invalid graph, a failed GPU evaluation or a Baked
+                    // renderer that has not been baked yet) instead of turning
+                    // into an untextured flat surface after leaving Material
+                    // Mode. Renderers with an intentionally empty material
+                    // file remain on the neutral studio fallback shading.
                     effectiveTexture = MakeBuiltinSceneTexture("uv_grid");
                     previewGrid = true;
                 }

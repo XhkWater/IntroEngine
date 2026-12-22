@@ -159,6 +159,11 @@ bool AddWindow::Create(const std::filesystem::path& projectRoot, bool darkTheme,
             onSceneCreated(scenePath);
         }
     };
+    page_->onMaterialCreated = [this](const std::filesystem::path& materialPath) {
+        if (onMaterialCreated) {
+            onMaterialCreated(materialPath);
+        }
+    };
     page_->onCancel = [this]() {
         if (window_) {
             glfwSetWindowShouldClose(window_, GLFW_TRUE);

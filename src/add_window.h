@@ -46,6 +46,8 @@ public:
     AddPage& Page() { return *page_; }
     // Forwarded from the page after a scene file was created.
     std::function<void(const std::filesystem::path&)> onSceneCreated;
+    // Forwarded from the page after a valid material blueprint was created.
+    std::function<void(const std::filesystem::path&)> onMaterialCreated;
 
 private:
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);

@@ -699,6 +699,16 @@ void EditorWindow::OpenAdd() {
             page_->Workspace().OpenSceneEditor(scenePath);
         }
     };
+    add->onMaterialCreated = [this](const std::filesystem::path& materialPath) {
+        if (!page_) {
+            return;
+        }
+        EditorWorkspace& workspace = page_->Workspace();
+        const int panelId = workspace.OpenPanel(PanelType::MaterialGraph);
+        if (panelId >= 0) {
+            workspace.BindMaterialFile(panelId, materialPath);
+        }
+    };
     addWindow_ = std::move(add);
 }
 

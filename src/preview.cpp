@@ -4150,6 +4150,151 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         }
 
         {
+            // File -> Add: the third type card creates a real .imaterial
+            // blueprint under <project>/Materials.
+            AddPage materialAddPage(fonts, sceneProject);
+            materialAddPage.SetTheme(MakeTheme(true));
+            materialAddPage.SetViewport(860.0f, 560.0f, 1.0f);
+            materialAddPage.PreloadFonts();
+            int materialConfirms = 0;
+            int materialCreatedCount = 0;
+            std::filesystem::path createdMaterial;
+            materialAddPage.onConfirm = [&]() { ++materialConfirms; };
+            materialAddPage.onMaterialCreated = [&](const std::filesystem::path& path) {
+                ++materialCreatedCount;
+                createdMaterial = path;
+            };
+            auto clickMaterialAdd = [](AddPage& page, float x, float y, double time) {
+                UiInput down;
+                down.time = time;
+                down.mouseX = x;
+                down.mouseY = y;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                (void)page.Update(down);
+                UiInput up = down;
+                up.time = time + 0.05;
+                up.mouseDown = false;
+                up.mousePressed = false;
+                up.mouseReleased = true;
+                (void)page.Update(up);
+            };
+            UiInput materialAddIdle;
+            materialAddIdle.time = 21.5;
+            (void)materialAddPage.Update(materialAddIdle);
+            const Rect sceneCard = materialAddPage.TypeCardRect(0);
+            const Rect scriptCard = materialAddPage.TypeCardRect(1);
+            const Rect materialCard = materialAddPage.TypeCardRect(2);
+            check(sceneCard.w > 1.0f && scriptCard.w > 1.0f && materialCard.w > 1.0f &&
+                      sceneCard.y < scriptCard.y && scriptCard.y < materialCard.y &&
+                      materialCard.bottom() <= 560.0f,
+                  "add dialog shows a third 材质 type card below 场景 and 脚本");
+            clickMaterialAdd(materialAddPage, materialCard.center().x, materialCard.center().y,
+                             21.6);
+            bool materialsRowSelected = false;
+            for (int i = 0; i < materialAddPage.FolderRowCount(); ++i) {
+                if (materialAddPage.FolderRowSelected(i) &&
+                    materialAddPage.FolderRowName(i) == "Materials") {
+                    materialsRowSelected = true;
+                }
+            }
+            check(materialAddPage.SelectedType() == 2 &&
+                      materialAddPage.FileName() == "新材质" &&
+                      materialAddPage.SelectedPath() == sceneProject / L"Materials" &&
+                      std::filesystem::is_directory(sceneProject / L"Materials", ec) &&
+                      materialsRowSelected,
+                  "selecting 材质 updates the default name and targets the project's Materials folder");
+            const Rect materialConfirm = materialAddPage.ConfirmButtonRect();
+            clickMaterialAdd(materialAddPage, materialConfirm.center().x,
+                             materialConfirm.center().y, 21.7);
+            const std::filesystem::path expectedMaterial =
+                sceneProject / L"Materials" / L"新材质.imaterial";
+            material::Graph createdGraph;
+            bool createdGraphParses = false;
+            if (std::filesystem::is_regular_file(expectedMaterial, ec)) {
+                std::ifstream in(expectedMaterial, std::ios::binary);
+                std::ostringstream buffer;
+                buffer << in.rdbuf();
+                createdGraphParses = material::DeserializeGraph(buffer.str(), createdGraph);
+            }
+            check(materialConfirms == 1 && materialCreatedCount == 1 &&
+                      createdMaterial == expectedMaterial && createdGraphParses &&
+                      createdGraph.nodes.size() == 6 && createdGraph.links.size() == 6,
+                  "confirming 材质 writes a valid six-node .imaterial blueprint into Materials and reports its path");
+
+            MaterialEditor createdEditor(fonts);
+            createdEditor.SetProjectRoot(sceneProject);
+            std::string createdOpenError;
+            check(createdEditor.OpenMaterialFile(expectedMaterial, &createdOpenError) &&
+                      createdOpenError.empty() && createdEditor.GraphSaved() &&
+                      createdEditor.NodeCount() == 6 && createdEditor.LinkCount() == 6,
+                  "the material blueprint created by File -> Add opens in the material editor");
+
+            AddPage materialDuplicatePage(fonts, sceneProject);
+            materialDuplicatePage.SetTheme(MakeTheme(true));
+            materialDuplicatePage.SetViewport(860.0f, 560.0f, 1.0f);
+            materialDuplicatePage.PreloadFonts();
+            int materialDuplicateConfirms = 0;
+            materialDuplicatePage.onConfirm = [&]() { ++materialDuplicateConfirms; };
+            UiInput materialDuplicateIdle;
+            materialDuplicateIdle.time = 22.0;
+            (void)materialDuplicatePage.Update(materialDuplicateIdle);
+            const Rect duplicateMaterialCard = materialDuplicatePage.TypeCardRect(2);
+            UiInput duplicateMaterialDown;
+            duplicateMaterialDown.time = 22.1;
+            duplicateMaterialDown.mouseX = duplicateMaterialCard.center().x;
+            duplicateMaterialDown.mouseY = duplicateMaterialCard.center().y;
+            duplicateMaterialDown.mouseDown = true;
+            duplicateMaterialDown.mousePressed = true;
+            (void)materialDuplicatePage.Update(duplicateMaterialDown);
+            UiInput duplicateMaterialUp = duplicateMaterialDown;
+            duplicateMaterialUp.time = 22.15;
+            duplicateMaterialUp.mouseDown = false;
+            duplicateMaterialUp.mousePressed = false;
+            duplicateMaterialUp.mouseReleased = true;
+            (void)materialDuplicatePage.Update(duplicateMaterialUp);
+            const Rect duplicateMaterialConfirm = materialDuplicatePage.ConfirmButtonRect();
+            clickMaterialAdd(materialDuplicatePage, duplicateMaterialConfirm.center().x,
+                             duplicateMaterialConfirm.center().y, 22.2);
+            check(materialDuplicateConfirms == 0 && !materialDuplicatePage.NameError().empty(),
+                  "creating a material with an existing name is rejected without overwriting it");
+
+            AddPage materialWrongFolderPage(fonts, sceneProject);
+            materialWrongFolderPage.SetTheme(MakeTheme(true));
+            materialWrongFolderPage.SetViewport(860.0f, 560.0f, 1.0f);
+            materialWrongFolderPage.PreloadFonts();
+            int wrongFolderConfirms = 0;
+            materialWrongFolderPage.onConfirm = [&]() { ++wrongFolderConfirms; };
+            UiInput wrongFolderIdle;
+            wrongFolderIdle.time = 22.3;
+            (void)materialWrongFolderPage.Update(wrongFolderIdle);
+            const Rect wrongMaterialCard = materialWrongFolderPage.TypeCardRect(2);
+            UiInput wrongCardDown;
+            wrongCardDown.time = 22.35;
+            wrongCardDown.mouseX = wrongMaterialCard.center().x;
+            wrongCardDown.mouseY = wrongMaterialCard.center().y;
+            wrongCardDown.mouseDown = true;
+            wrongCardDown.mousePressed = true;
+            (void)materialWrongFolderPage.Update(wrongCardDown);
+            UiInput wrongCardUp = wrongCardDown;
+            wrongCardUp.time = 22.4;
+            wrongCardUp.mouseDown = false;
+            wrongCardUp.mousePressed = false;
+            wrongCardUp.mouseReleased = true;
+            (void)materialWrongFolderPage.Update(wrongCardUp);
+            if (materialWrongFolderPage.FolderRowCount() > 0) {
+                const Rect wrongRow = materialWrongFolderPage.FolderRowRect(0);
+                clickMaterialAdd(materialWrongFolderPage, wrongRow.x + 80.0f,
+                                 wrongRow.center().y, 22.5);
+            }
+            const Rect wrongConfirm = materialWrongFolderPage.ConfirmButtonRect();
+            clickMaterialAdd(materialWrongFolderPage, wrongConfirm.center().x,
+                             wrongConfirm.center().y, 22.6);
+            check(wrongFolderConfirms == 0 && !materialWrongFolderPage.NameError().empty(),
+                  "a material target outside Materials is rejected with a clear name error");
+        }
+
+        {
             auto writeSceneFile = [](const std::filesystem::path& path) {
                 std::ofstream out(path, std::ios::binary | std::ios::trunc);
                 out << "{}\n";
@@ -16067,6 +16212,160 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   "Mesh Renderer in 实时计算 mode draws the red GPU-evaluated material in the scene viewport");
             check(bakedShot.second > 50 && bakedShot.first == 0,
                   "Mesh Renderer in 烘焙 mode draws the blue baked BaseColor PNG in the scene viewport");
+
+            // Regression: a configured renderer whose material runtime is not
+            // usable previews the UV grid in Material Mode. Returning to
+            // Object Mode must keep that same textured preview instead of
+            // dropping the faces to an untextured flat surface.
+            {
+                SceneDocument previewDoc;
+                const int previewCube = previewDoc.AddCubeObject(previewDoc.RootCollection());
+                if (SceneObject* cube = previewDoc.FindObject(previewCube)) {
+                    cube->meshRenderers.front().materialFile = "missing_material_preview.imaterial";
+                    cube->meshRenderers.front().materialMode = SceneMaterialMode::Realtime;
+                }
+                const std::filesystem::path previewScenePath =
+                    materialRoot / L"scene-material-fallback.iscene";
+                const bool previewSaved = previewDoc.SaveToFile(previewScenePath);
+                EditorWorkspace previewWs(fonts, materialRoot);
+                previewWs.SetViewport(1280.0f, 800.0f, 1.0f);
+                previewWs.SetTheme(MakeTheme(true));
+                const int previewPanel = previewWs.OpenSceneEditor(previewScenePath);
+                double previewTime = 80.0;
+                UiInput previewIdle;
+                previewIdle.time = previewTime;
+                previewIdle.mouseX = 0.0f;
+                previewIdle.mouseY = 0.0f;
+                (void)previewWs.Update(previewIdle);
+                auto previewClick = [&](float x, float y) {
+                    previewTime += 0.05;
+                    UiInput down = previewIdle;
+                    down.time = previewTime;
+                    down.mouseX = x;
+                    down.mouseY = y;
+                    down.mouseDown = true;
+                    down.mousePressed = true;
+                    (void)previewWs.Update(down);
+                    previewTime += 0.05;
+                    UiInput up = down;
+                    up.time = previewTime;
+                    up.mouseDown = false;
+                    up.mousePressed = false;
+                    up.mouseReleased = true;
+                    (void)previewWs.Update(up);
+                };
+                auto previewColorVariety = [](const DrawList& list) {
+                    std::set<uint32_t> colors;
+                    for (const DrawImage& image : list.Images()) {
+                        for (size_t i = 0; i < image.pixels.size(); i += 5) {
+                            const Color& p = image.pixels[i];
+                            if (p.a != 0) {
+                                colors.insert((static_cast<uint32_t>(p.r) << 16) |
+                                              (static_cast<uint32_t>(p.g) << 8) |
+                                              static_cast<uint32_t>(p.b));
+                            }
+                        }
+                    }
+                    return colors.size();
+                };
+                DrawList previewObjectDraw;
+                previewWs.Draw(previewObjectDraw);
+                const size_t previewObjectImages = previewObjectDraw.Images().size();
+                const size_t previewObjectColors = previewColorVariety(previewObjectDraw);
+                for (int row = 0; row < previewWs.OutlinerRowCount(previewPanel); ++row) {
+                    if (!previewWs.OutlinerRowIsCollection(previewPanel, row) &&
+                        previewWs.OutlinerRowName(previewPanel, row) == "正方体") {
+                        const Rect rowRect = previewWs.OutlinerRowRect(previewPanel, row);
+                        previewClick(rowRect.center().x, rowRect.center().y);
+                        break;
+                    }
+                }
+                const Rect previewMaterialSegment =
+                    previewWs.SceneViewportModeRect(previewPanel, SceneViewportMode::Material);
+                previewClick(previewMaterialSegment.center().x, previewMaterialSegment.center().y);
+                const bool previewEnteredMaterial = previewWs.SceneMaterialModeActive(previewPanel);
+                DrawList previewMaterialDraw;
+                previewWs.Draw(previewMaterialDraw);
+                const bool previewMaterialTextured = !previewMaterialDraw.Images().empty();
+                const Rect previewObjectSegment =
+                    previewWs.SceneViewportModeRect(previewPanel, SceneViewportMode::Object);
+                previewClick(previewObjectSegment.center().x, previewObjectSegment.center().y);
+                DrawList previewReturnDraw;
+                previewWs.Draw(previewReturnDraw);
+                const size_t previewReturnImages = previewReturnDraw.Images().size();
+                const size_t previewReturnColors = previewColorVariety(previewReturnDraw);
+                check(previewSaved && previewPanel >= 0 && previewEnteredMaterial &&
+                          previewMaterialTextured && previewObjectImages > 0 &&
+                          previewObjectColors > 24 && previewReturnImages == previewObjectImages &&
+                          previewReturnColors > 24 &&
+                          !previewWs.SceneMaterialModeActive(previewPanel),
+                      "switching from UV 材质 back to 物体模式 keeps the textured material preview on faces whose material cannot be evaluated");
+            }
+
+            // A valid custom material (the red realtime graph above) must also
+            // survive the Material Mode -> Object Mode transition.
+            {
+                EditorWorkspace redRoundTrip(fonts, materialRoot);
+                redRoundTrip.SetViewport(1280.0f, 800.0f, 1.0f);
+                redRoundTrip.SetTheme(MakeTheme(true));
+                const int redPanel =
+                    redRoundTrip.OpenSceneEditor(materialRoot / L"scene-realtime-red.iscene");
+                double redTime = 90.0;
+                UiInput redIdle;
+                redIdle.time = redTime;
+                redIdle.mouseX = 0.0f;
+                redIdle.mouseY = 0.0f;
+                (void)redRoundTrip.Update(redIdle);
+                auto redClick = [&](float x, float y) {
+                    redTime += 0.05;
+                    UiInput down = redIdle;
+                    down.time = redTime;
+                    down.mouseX = x;
+                    down.mouseY = y;
+                    down.mouseDown = true;
+                    down.mousePressed = true;
+                    (void)redRoundTrip.Update(down);
+                    redTime += 0.05;
+                    UiInput up = down;
+                    up.time = redTime;
+                    up.mouseDown = false;
+                    up.mousePressed = false;
+                    up.mouseReleased = true;
+                    (void)redRoundTrip.Update(up);
+                };
+                for (int row = 0; row < redRoundTrip.OutlinerRowCount(redPanel); ++row) {
+                    if (!redRoundTrip.OutlinerRowIsCollection(redPanel, row) &&
+                        redRoundTrip.OutlinerRowName(redPanel, row) == "正方体") {
+                        const Rect rowRect = redRoundTrip.OutlinerRowRect(redPanel, row);
+                        redClick(rowRect.center().x, rowRect.center().y);
+                        break;
+                    }
+                }
+                const Rect redMaterialSegment =
+                    redRoundTrip.SceneViewportModeRect(redPanel, SceneViewportMode::Material);
+                redClick(redMaterialSegment.center().x, redMaterialSegment.center().y);
+                const bool redInMaterialMode = redRoundTrip.SceneMaterialModeActive(redPanel);
+                const Rect redObjectSegment =
+                    redRoundTrip.SceneViewportModeRect(redPanel, SceneViewportMode::Object);
+                redClick(redObjectSegment.center().x, redObjectSegment.center().y);
+                DrawList redReturnDraw;
+                redRoundTrip.Draw(redReturnDraw);
+                int redReturnPixels = 0;
+                for (const DrawImage& image : redReturnDraw.Images()) {
+                    for (const Color& p : image.pixels) {
+                        if (p.a == 0) {
+                            continue;
+                        }
+                        if (p.r > p.g + 25 && p.r > p.b + 25) {
+                            ++redReturnPixels;
+                        }
+                    }
+                }
+                check(redPanel >= 0 && redInMaterialMode &&
+                          !redRoundTrip.SceneMaterialModeActive(redPanel) &&
+                          redReturnPixels > 50,
+                      "a valid realtime material still renders after returning from UV 材质 to 物体模式");
+            }
         }
     }
 

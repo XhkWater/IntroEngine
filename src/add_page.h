@@ -51,6 +51,8 @@ public:
     std::function<void()> onCancel;
     // Called after a scene file has been created on disk.
     std::function<void(const std::filesystem::path&)> onSceneCreated;
+    // Called after a valid .imaterial blueprint has been created on disk.
+    std::function<void(const std::filesystem::path&)> onMaterialCreated;
 
     // Test/preview hook: replace the Windows Recycle Bin move.
     void SetRecycleBinHandlerForPreview(
@@ -143,7 +145,7 @@ private:
     struct Layout {
         Rect sidebar;
         Rect sidebarTitle;
-        Rect typeCards[2];
+        Rect typeCards[3];
         Rect locationLabel;
         Rect pathBar;
         Rect explorer;

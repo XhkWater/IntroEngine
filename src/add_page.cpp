@@ -4,6 +4,7 @@
 #include "font.h"
 #include "icons.h"
 #include "log.h"
+#include "material_graph.h"
 #include "platform.h"
 
 #include <GLFW/glfw3.h>
@@ -22,9 +23,11 @@ constexpr int kFaceRegular = 0;
 constexpr int kFaceBold = 1;
 
 constexpr float kTypeCardWidth = 148.0f;
-constexpr float kTypeCardHeight = 148.0f;
+constexpr float kTypeCardHeight = 136.0f;
+constexpr float kTypeCardGap = 12.0f;
 constexpr float kFolderRowHeight = 28.0f;
-constexpr int kTypeCount = 2;
+constexpr int kTypeCount = 3;
+constexpr int kTypeMaterial = 2;
 constexpr int kActionCount = static_cast<int>(AddExplorerAction::Count);
 constexpr const wchar_t* kPendingEntryKey = L"\x0001add-inline-entry";
 
@@ -57,10 +60,30 @@ std::filesystem::path NormalizeRoot(const std::filesystem::path& root) {
     return normalized;
 }
 
-const char* TypeLabel(int index) { return index == 0 ? "场景" : "脚本"; }
+const char* TypeLabel(int index) {
+    switch (index) {
+    case 0:
+        return "场景";
+    case 1:
+        return "脚本";
+    case kTypeMaterial:
+        return "材质";
+    default:
+        return "";
+    }
+}
 
 const char* DefaultNameForType(int index) {
-    return index == 0 ? "新场景" : "新脚本";
+    switch (index) {
+    case 0:
+        return "新场景";
+    case 1:
+        return "新脚本";
+    case kTypeMaterial:
+        return "新材质";
+    default:
+        return "";
+    }
 }
 
 const char* ExplorerActionLabel(AddExplorerAction action) {
@@ -320,7 +343,7 @@ void AddPage::ComputeLayout() {
     const float cardX = (sidebarWidth - cardWidth) * 0.5f;
     for (int i = 0; i < kTypeCount; ++i) {
         layout.typeCards[i] = {cardX,
-                               S(58.0f) + static_cast<float>(i) * (cardHeight + S(16.0f)),
+                               S(58.0f) + static_cast<float>(i) * (cardHeight + S(kTypeCardGap)),
                                cardWidth, cardHeight};
     }
 
@@ -672,6 +695,18 @@ void AddPage::SelectType(int index) {
         name_.blinkStart = time_;
         nameScrollX_ = 0.0f;
     }
+    if (index == kTypeMaterial && rootValid_) {
+        // Materials belong in <project>/Materials so Mesh Renderer can bind
+        // the new file by its project-relative material name. Selecting the
+        // type prepares that folder and makes it the target shown on the right.
+        std::error_code ec;
+        const std::filesystem::path materials = root_ / L"Materials";
+        std::filesystem::create_directories(materials, ec);
+        if (std::filesystem::is_directory(materials, ec)) {
+            pathFocused_ = false;
+            RefreshTree(materials, true);
+        }
+    }
 }
 
 std::string AddPage::RelativeDisplayPath() const {
@@ -784,15 +819,32 @@ void AddPage::CancelPathEdit() {
 }
 
 void AddPage::ConfirmAdd() {
-    if (selectedType_ != 0) {
+    if (selectedType_ == 1) {
         if (onConfirm) {
             onConfirm();
         }
         return;
     }
+    const bool materialType = selectedType_ == kTypeMaterial;
     if (!rootValid_ || selectedPath_.empty()) {
         nameError_ = "目标文件夹不可用";
         return;
+    }
+    std::filesystem::path targetDirectory = selectedPath_;
+    if (materialType) {
+        // Material blueprints live under <project>/Materials so a Mesh
+        // Renderer can reference them by project-relative material name.
+        std::error_code dirEc;
+        const std::filesystem::path materials = root_ / L"Materials";
+        std::filesystem::create_directories(materials, dirEc);
+        if (dirEc || !std::filesystem::is_directory(materials, dirEc)) {
+            nameError_ = "无法创建 Materials 文件夹";
+            return;
+        }
+        if (!PathIsInsideOrEqualIgnoringCase(targetDirectory, materials)) {
+            nameError_ = "材质需保存在 Materials 文件夹中";
+            return;
+        }
     }
     const std::string base = TrimSpaces(name_.text);
     if (base.empty()) {
@@ -801,11 +853,12 @@ void AddPage::ConfirmAdd() {
     }
     std::string fileName = base;
     const std::string lowerName = ToLowerAscii(fileName);
-    const bool hasSceneExtension =
-        lowerName.size() >= 7 &&
-        lowerName.compare(lowerName.size() - 7, 7, ".iscene") == 0;
-    if (!hasSceneExtension) {
-        fileName += ".iscene";
+    const std::string suffix = materialType ? ".imaterial" : ".iscene";
+    const bool hasSuffix = lowerName.size() >= suffix.size() &&
+                           lowerName.compare(lowerName.size() - suffix.size(), suffix.size(),
+                                             suffix) == 0;
+    if (!hasSuffix) {
+        fileName += suffix;
     }
     std::string error;
     if (!ValidateEntryName(fileName, error)) {
@@ -813,7 +866,7 @@ void AddPage::ConfirmAdd() {
         return;
     }
     const std::filesystem::path target =
-        (selectedPath_ / platform::PathFromUtf8(fileName)).lexically_normal();
+        (targetDirectory / platform::PathFromUtf8(fileName)).lexically_normal();
     if (!PathIsInsideOrEqualIgnoringCase(target, root_)) {
         nameError_ = "路径不在项目内";
         return;
@@ -828,15 +881,28 @@ void AddPage::ConfirmAdd() {
         nameError_ = "无法创建文件";
         return;
     }
-    out << "{}\n";
+    if (materialType) {
+        // Real starting blueprint: the same six-node forge-copper example
+        // loaded by the material editor, so the new document renders at once.
+        const std::string text = material::SerializeGraph(material::MakeDefaultGraph());
+        out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    } else {
+        out << "{}\n";
+    }
     out.close();
     if (!out) {
         nameError_ = "无法创建文件";
         return;
     }
     nameError_.clear();
-    if (onSceneCreated) {
-        onSceneCreated(target);
+    if (materialType) {
+        if (onMaterialCreated) {
+            onMaterialCreated(target);
+        }
+    } else {
+        if (onSceneCreated) {
+            onSceneCreated(target);
+        }
     }
     if (onConfirm) {
         onConfirm();
@@ -1539,6 +1605,13 @@ void AddPage::HandleInput(const UiInput& input) {
 
     if (input.mousePressed) {
         press_ = PressState{};
+        int pressedCard = -1;
+        for (int i = 0; i < kTypeCount; ++i) {
+            if (layout_.typeCards[i].contains(input.mouseX, input.mouseY)) {
+                pressedCard = i;
+                break;
+            }
+        }
         if (pathFocused_ && !layout_.pathBar.contains(input.mouseX, input.mouseY)) {
             CommitPathEdit(false);
         }
@@ -1546,12 +1619,9 @@ void AddPage::HandleInput(const UiInput& input) {
             press_.kind = PressKind::Confirm;
         } else if (layout_.cancelButton.contains(input.mouseX, input.mouseY)) {
             press_.kind = PressKind::Cancel;
-        } else if (layout_.typeCards[0].contains(input.mouseX, input.mouseY)) {
+        } else if (pressedCard >= 0) {
             press_.kind = PressKind::TypeCard;
-            press_.index = 0;
-        } else if (layout_.typeCards[1].contains(input.mouseX, input.mouseY)) {
-            press_.kind = PressKind::TypeCard;
-            press_.index = 1;
+            press_.index = pressedCard;
         } else if (layout_.pathBar.contains(input.mouseX, input.mouseY)) {
             nameFocused_ = false;
             if (!pathFocused_) {
@@ -1667,10 +1737,12 @@ void AddPage::UpdateCursor() {
         cursor_ = CursorType::IBeam;
         return;
     }
+    bool overTypeCard = false;
+    for (const Rect& card : layout_.typeCards) {
+        overTypeCard = overTypeCard || card.contains(mouseX_, mouseY_);
+    }
     if (layout_.confirmButton.contains(mouseX_, mouseY_) ||
-        layout_.cancelButton.contains(mouseX_, mouseY_) ||
-        layout_.typeCards[0].contains(mouseX_, mouseY_) ||
-        layout_.typeCards[1].contains(mouseX_, mouseY_)) {
+        layout_.cancelButton.contains(mouseX_, mouseY_) || overTypeCard) {
         cursor_ = CursorType::Hand;
         return;
     }
@@ -1761,8 +1833,21 @@ void AddPage::Draw(DrawList& drawList) {
         const Color iconColor = selected ? theme_.accent : theme_.textDim;
         if (i == 0) {
             icons::Cube(drawList, iconBox, iconColor);
-        } else {
+        } else if (i == 1) {
             icons::Code(drawList, iconBox, iconColor);
+        } else {
+            // Material blueprint: the same three-port node glyph as the
+            // material panel's title bar.
+            const Vec2 a{iconBox.x + iconBox.w * 0.20f, iconBox.y + iconBox.h * 0.30f};
+            const Vec2 b{iconBox.x + iconBox.w * 0.78f, iconBox.y + iconBox.h * 0.22f};
+            const Vec2 c{iconBox.x + iconBox.w * 0.48f, iconBox.y + iconBox.h * 0.80f};
+            const float glyphLine = std::max(1.5f, S(1.8f));
+            const float glyphNode = std::max(2.2f, S(3.0f));
+            drawList.AddLine(a, b, glyphLine, iconColor);
+            drawList.AddLine(a, c, glyphLine, iconColor);
+            drawList.AddCircle(a, glyphNode, iconColor, 14);
+            drawList.AddCircle(b, glyphNode, iconColor, 14);
+            drawList.AddCircle(c, glyphNode, iconColor, 14);
         }
 
         const int labelPx = Px(15.0f);
