@@ -161,7 +161,9 @@ struct SceneMeshRenderer {
     bool receiveShadows = true;
     std::vector<uint32_t> faces;
     // UV albedo material. A null texture keeps the classic flat materialColor
-    // look; Material Mode still previews a generated UV grid on such faces.
+    // look; Material Mode previews a generated UV grid on such faces, and
+    // assigning faces to that renderer materialises the UV grid as its real
+    // texture so Object Mode keeps the material the user saw and assigned.
     SceneTexturePtr texture;
     Vec2 uvOffset{0.0f, 0.0f};
     Vec2 uvScale{1.0f, 1.0f};

@@ -23,7 +23,9 @@ namespace {
 
 constexpr VkDeviceSize kInitialVertexBytes = 4ull * 1024ull * 1024ull;
 constexpr VkDeviceSize kInitialStagingBytes = 16ull * 1024ull * 1024ull;
+constexpr VkDeviceSize kInitialBitmapStagingBytes = 2ull * 1024ull * 1024ull;
 constexpr uint32_t kFontAtlasSize = static_cast<uint32_t>(FontAtlas::kAtlasSize);
+constexpr size_t kMaxBitmapImagesPerFrame = 16;
 
 VkImageMemoryBarrier MakeImageBarrier(VkImage image, VkImageLayout oldLayout,
                                       VkImageLayout newLayout, VkAccessFlags srcAccess,
@@ -518,12 +520,15 @@ bool UiRenderer::CreatePipelines() {
         CreateShaderModule(context_.device, kUiSolidSpirv, sizeof(kUiSolidSpirv));
     VkShaderModule textModule =
         CreateShaderModule(context_.device, kUiTextSpirv, sizeof(kUiTextSpirv));
+    VkShaderModule imageModule =
+        CreateShaderModule(context_.device, kUiImageSpirv, sizeof(kUiImageSpirv));
     if (vertexModule == VK_NULL_HANDLE || solidModule == VK_NULL_HANDLE ||
-        textModule == VK_NULL_HANDLE) {
+        textModule == VK_NULL_HANDLE || imageModule == VK_NULL_HANDLE) {
         LogError("Could not create UI shader modules");
         if (vertexModule) vkDestroyShaderModule(context_.device, vertexModule, nullptr);
         if (solidModule) vkDestroyShaderModule(context_.device, solidModule, nullptr);
         if (textModule) vkDestroyShaderModule(context_.device, textModule, nullptr);
+        if (imageModule) vkDestroyShaderModule(context_.device, imageModule, nullptr);
         return false;
     }
 
@@ -544,6 +549,7 @@ bool UiRenderer::CreatePipelines() {
         vkDestroyShaderModule(context_.device, vertexModule, nullptr);
         vkDestroyShaderModule(context_.device, solidModule, nullptr);
         vkDestroyShaderModule(context_.device, textModule, nullptr);
+        vkDestroyShaderModule(context_.device, imageModule, nullptr);
         return false;
     }
 
@@ -665,9 +671,17 @@ bool UiRenderer::CreatePipelines() {
         success = false;
     }
 
+    stages[1].module = imageModule;
+    if (success && vkCreateGraphicsPipelines(context_.device, VK_NULL_HANDLE, 1, &pipelineInfo,
+                                             nullptr, &imagePipeline_) != VK_SUCCESS) {
+        LogError("Could not create the image UI pipeline");
+        success = false;
+    }
+
     vkDestroyShaderModule(context_.device, vertexModule, nullptr);
     vkDestroyShaderModule(context_.device, solidModule, nullptr);
     vkDestroyShaderModule(context_.device, textModule, nullptr);
+    vkDestroyShaderModule(context_.device, imageModule, nullptr);
     return success;
 }
 
@@ -702,6 +716,18 @@ bool UiRenderer::CreateCommonResources() {
     samplerInfo.unnormalizedCoordinates = VK_FALSE;
     if (vkCreateSampler(context_.device, &samplerInfo, nullptr, &sampler_) != VK_SUCCESS) {
         LogError("vkCreateSampler failed");
+        return false;
+    }
+
+    // Viewport bitmaps are software-rasterised at logical-cell resolution:
+    // nearest sampling keeps each cell a flat, crisp block like the earlier
+    // solid-rectangle path did, without blending neighbouring colours.
+    VkSamplerCreateInfo bitmapSamplerInfo = samplerInfo;
+    bitmapSamplerInfo.magFilter = VK_FILTER_NEAREST;
+    bitmapSamplerInfo.minFilter = VK_FILTER_NEAREST;
+    if (vkCreateSampler(context_.device, &bitmapSamplerInfo, nullptr, &bitmapSampler_) !=
+        VK_SUCCESS) {
+        LogError("vkCreateSampler (viewport bitmap) failed");
         return false;
     }
 
@@ -801,6 +827,20 @@ bool UiRenderer::CreateFrameResources() {
             return false;
         }
 
+        if (!CreateBuffer(kInitialBitmapStagingBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                          frame.bitmapStaging, frame.bitmapStagingMemory)) {
+            return false;
+        }
+        frame.bitmapStagingCapacity = kInitialBitmapStagingBytes;
+        if (vkMapMemory(context_.device, frame.bitmapStagingMemory, 0,
+                        frame.bitmapStagingCapacity, 0, &frame.bitmapStagingMapped) !=
+            VK_SUCCESS) {
+            LogError("Could not map the viewport bitmap staging buffer");
+            return false;
+        }
+
         VkFenceCreateInfo fenceInfo{};
         fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
@@ -820,11 +860,11 @@ bool UiRenderer::CreateFrameResources() {
 
     VkDescriptorPoolSize poolSize{};
     poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSize.descriptorCount = frameCount_;
+    poolSize.descriptorCount = frameCount_ * (1u + static_cast<uint32_t>(kMaxBitmapImagesPerFrame));
 
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    poolInfo.maxSets = frameCount_;
+    poolInfo.maxSets = frameCount_ * (1u + static_cast<uint32_t>(kMaxBitmapImagesPerFrame));
     poolInfo.poolSizeCount = 1;
     poolInfo.pPoolSizes = &poolSize;
     if (vkCreateDescriptorPool(context_.device, &poolInfo, nullptr, &descriptorPool_) !=
@@ -1138,8 +1178,200 @@ bool UiRenderer::UploadVertices(const DrawList& drawList) {
     return true;
 }
 
+bool UiRenderer::EnsureFrameBitmap(FrameResources& frame, size_t index, uint32_t width,
+                                   uint32_t height) {
+    if (index >= kMaxBitmapImagesPerFrame || width == 0 || height == 0) {
+        return false;
+    }
+    if (frame.bitmaps.size() <= index) {
+        frame.bitmaps.resize(index + 1);
+    }
+    FrameBitmap& bitmap = frame.bitmaps[index];
+    if (bitmap.image != VK_NULL_HANDLE && bitmap.descriptorSet != VK_NULL_HANDLE &&
+        bitmap.width == width && bitmap.height == height) {
+        return true;
+    }
+    // The caller waited on this frame's fence before uploading, so its
+    // previous bitmap is no longer sampled and can be replaced in place.
+    const VkDescriptorSet descriptorSet = bitmap.descriptorSet;
+    if (bitmap.view != VK_NULL_HANDLE) {
+        vkDestroyImageView(context_.device, bitmap.view, nullptr);
+    }
+    if (bitmap.image != VK_NULL_HANDLE) {
+        vkDestroyImage(context_.device, bitmap.image, nullptr);
+    }
+    if (bitmap.memory != VK_NULL_HANDLE) {
+        vkFreeMemory(context_.device, bitmap.memory, nullptr);
+    }
+    bitmap = FrameBitmap{};
+    bitmap.descriptorSet = descriptorSet;
+
+    const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+    if (!CreateImage2D(width, height, format, VK_SAMPLE_COUNT_1_BIT,
+                       VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                       bitmap.image, bitmap.memory)) {
+        return false;
+    }
+    bitmap.view = CreateImageView(bitmap.image, format);
+    if (bitmap.view == VK_NULL_HANDLE) {
+        vkDestroyImage(context_.device, bitmap.image, nullptr);
+        vkFreeMemory(context_.device, bitmap.memory, nullptr);
+        bitmap.image = VK_NULL_HANDLE;
+        bitmap.memory = VK_NULL_HANDLE;
+        return false;
+    }
+    bitmap.width = width;
+    bitmap.height = height;
+    bitmap.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+    if (bitmap.descriptorSet == VK_NULL_HANDLE) {
+        VkDescriptorSetAllocateInfo allocateInfo{};
+        allocateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        allocateInfo.descriptorPool = descriptorPool_;
+        allocateInfo.descriptorSetCount = 1;
+        allocateInfo.pSetLayouts = &descriptorSetLayout_;
+        if (vkAllocateDescriptorSets(context_.device, &allocateInfo, &bitmap.descriptorSet) !=
+            VK_SUCCESS) {
+            LogError("vkAllocateDescriptorSets (viewport bitmap) failed");
+            return false;
+        }
+    }
+    VkDescriptorImageInfo imageInfo{};
+    imageInfo.sampler = bitmapSampler_;
+    imageInfo.imageView = bitmap.view;
+    imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkWriteDescriptorSet write{};
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = bitmap.descriptorSet;
+    write.dstBinding = 0;
+    write.dstArrayElement = 0;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.descriptorCount = 1;
+    write.pImageInfo = &imageInfo;
+    vkUpdateDescriptorSets(context_.device, 1, &write, 0, nullptr);
+    return true;
+}
+
+bool UiRenderer::UploadBitmapImages(FrameResources& frame, const DrawList& drawList) {
+    const std::vector<DrawImage>& images = drawList.Images();
+    for (FrameBitmap& bitmap : frame.bitmaps) {
+        bitmap.pendingUpload = false;
+    }
+    if (images.empty()) {
+        return true;
+    }
+    if (images.size() > kMaxBitmapImagesPerFrame) {
+        LogError("Too many viewport bitmaps in one frame (%zu)", images.size());
+        return false;
+    }
+    std::vector<VkDeviceSize> offsets(images.size(), 0);
+    VkDeviceSize total = 0;
+    for (size_t i = 0; i < images.size(); ++i) {
+        const DrawImage& image = images[i];
+        const size_t expected =
+            static_cast<size_t>(image.width) * static_cast<size_t>(image.height);
+        if (expected == 0 || image.pixels.size() != expected ||
+            !EnsureFrameBitmap(frame, i, image.width, image.height)) {
+            return false;
+        }
+        offsets[i] = total;
+        total += static_cast<VkDeviceSize>(expected) * sizeof(Color);
+        total = (total + 3u) & ~static_cast<VkDeviceSize>(3u);
+    }
+    if (total > frame.bitmapStagingCapacity) {
+        if (frame.bitmapStagingMapped) {
+            vkUnmapMemory(context_.device, frame.bitmapStagingMemory);
+            frame.bitmapStagingMapped = nullptr;
+        }
+        if (frame.bitmapStaging != VK_NULL_HANDLE) {
+            vkDestroyBuffer(context_.device, frame.bitmapStaging, nullptr);
+            frame.bitmapStaging = VK_NULL_HANDLE;
+        }
+        if (frame.bitmapStagingMemory != VK_NULL_HANDLE) {
+            vkFreeMemory(context_.device, frame.bitmapStagingMemory, nullptr);
+            frame.bitmapStagingMemory = VK_NULL_HANDLE;
+        }
+        VkDeviceSize capacity =
+            std::max(total, kInitialBitmapStagingBytes);
+        capacity = (capacity + 1024 * 1024 - 1) & ~static_cast<VkDeviceSize>(1024 * 1024 - 1);
+        if (!CreateBuffer(capacity, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                          frame.bitmapStaging, frame.bitmapStagingMemory)) {
+            frame.bitmapStagingCapacity = 0;
+            return false;
+        }
+        frame.bitmapStagingCapacity = capacity;
+        if (vkMapMemory(context_.device, frame.bitmapStagingMemory, 0, capacity, 0,
+                        &frame.bitmapStagingMapped) != VK_SUCCESS) {
+            LogError("Could not map the resized viewport bitmap staging buffer");
+            frame.bitmapStagingMapped = nullptr;
+            vkDestroyBuffer(context_.device, frame.bitmapStaging, nullptr);
+            frame.bitmapStaging = VK_NULL_HANDLE;
+            vkFreeMemory(context_.device, frame.bitmapStagingMemory, nullptr);
+            frame.bitmapStagingMemory = VK_NULL_HANDLE;
+            frame.bitmapStagingCapacity = 0;
+            return false;
+        }
+    }
+    auto* destination = static_cast<uint8_t*>(frame.bitmapStagingMapped);
+    for (size_t i = 0; i < images.size(); ++i) {
+        const DrawImage& image = images[i];
+        const size_t bytes = image.pixels.size() * sizeof(Color);
+        std::memcpy(destination + offsets[i], image.pixels.data(), bytes);
+        frame.bitmaps[i].uploadOffset = offsets[i];
+        frame.bitmaps[i].pendingUpload = true;
+    }
+    VkMappedMemoryRange range{};
+    range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+    range.memory = frame.bitmapStagingMemory;
+    range.offset = 0;
+    range.size = VK_WHOLE_SIZE;
+    vkFlushMappedMemoryRanges(context_.device, 1, &range);
+    return true;
+}
+
 void UiRenderer::RecordDraw(VkCommandBuffer commandBuffer, VkFramebuffer framebuffer,
                             const DrawList& drawList, Color clearColor) {
+    FrameResources& frame = frames_[frameIndex_];
+    // Upload this frame's software-rendered bitmaps before opening the render
+    // pass. The copies read from this frame's own staging buffer, so another
+    // frame in flight never overwrites pixel data that is still being read.
+    for (FrameBitmap& bitmap : frame.bitmaps) {
+        if (!bitmap.pendingUpload) {
+            continue;
+        }
+        const bool firstUse = bitmap.layout == VK_IMAGE_LAYOUT_UNDEFINED;
+        VkImageMemoryBarrier toTransfer = MakeImageBarrier(
+            bitmap.image, bitmap.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            firstUse ? 0 : VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+        vkCmdPipelineBarrier(commandBuffer,
+                             firstUse ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
+                                      : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &toTransfer);
+        VkBufferImageCopy copy{};
+        copy.bufferOffset = bitmap.uploadOffset;
+        copy.bufferRowLength = 0;
+        copy.bufferImageHeight = 0;
+        copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        copy.imageSubresource.mipLevel = 0;
+        copy.imageSubresource.baseArrayLayer = 0;
+        copy.imageSubresource.layerCount = 1;
+        copy.imageOffset = {0, 0, 0};
+        copy.imageExtent = {bitmap.width, bitmap.height, 1};
+        vkCmdCopyBufferToImage(commandBuffer, frame.bitmapStaging, bitmap.image,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        VkImageMemoryBarrier toShader = MakeImageBarrier(
+            bitmap.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT);
+        vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &toShader);
+        bitmap.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+
     VkClearValue clear{};
     clear.color.float32[0] = static_cast<float>(clearColor.r) / 255.0f;
     clear.color.float32[1] = static_cast<float>(clearColor.g) / 255.0f;
@@ -1170,11 +1402,8 @@ void UiRenderer::RecordDraw(VkCommandBuffer commandBuffer, VkFramebuffer framebu
     fullScissor.extent = extent_;
     vkCmdSetScissor(commandBuffer, 0, 1, &fullScissor);
 
-    FrameResources& frame = frames_[frameIndex_];
     VkDeviceSize offset = 0;
     vkCmdBindVertexBuffers(commandBuffer, 0, 1, &frame.vertexBuffer, &offset);
-    vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1,
-                            &frame.descriptorSet, 0, nullptr);
 
     const float screen[2] = {static_cast<float>(extent_.width),
                              static_cast<float>(extent_.height)};
@@ -1189,9 +1418,20 @@ void UiRenderer::RecordDraw(VkCommandBuffer commandBuffer, VkFramebuffer framebu
         if (command.kind != boundKind) {
             boundKind = command.kind;
             VkPipeline pipeline =
-                boundKind == PrimitiveKind::Text ? textPipeline_ : solidPipeline_;
+                boundKind == PrimitiveKind::Text
+                    ? textPipeline_
+                    : (boundKind == PrimitiveKind::Image ? imagePipeline_ : solidPipeline_);
             vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         }
+        VkDescriptorSet descriptorSet = frame.descriptorSet;
+        if (command.kind == PrimitiveKind::Image) {
+            if (command.image >= frame.bitmaps.size()) {
+                continue;
+            }
+            descriptorSet = frame.bitmaps[command.image].descriptorSet;
+        }
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0,
+                                1, &descriptorSet, 0, nullptr);
 
         VkRect2D scissor = fullScissor;
         if (command.clip) {
@@ -1214,6 +1454,9 @@ void UiRenderer::RecordDraw(VkCommandBuffer commandBuffer, VkFramebuffer framebu
         }
         vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
         vkCmdDraw(commandBuffer, command.count, 1, command.first, 0);
+    }
+    for (FrameBitmap& bitmap : frame.bitmaps) {
+        bitmap.pendingUpload = false;
     }
 
     vkCmdEndRenderPass(commandBuffer);
@@ -1256,7 +1499,8 @@ bool UiRenderer::RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color 
         return false;
     }
 
-    if (!UploadGlyphs(fonts) || !UploadVertices(drawList)) {
+    if (!UploadGlyphs(fonts) || !UploadVertices(drawList) ||
+        !UploadBitmapImages(frame, drawList)) {
         return false;
     }
 
@@ -1316,7 +1560,8 @@ bool UiRenderer::RenderOffscreen(const DrawList& drawList, FontAtlas& fonts, Col
     }
     FrameResources& frame = frames_[frameIndex_];
     vkWaitForFences(context_.device, 1, &frame.fence, VK_TRUE, UINT64_MAX);
-    if (!UploadGlyphs(fonts) || !UploadVertices(drawList)) {
+    if (!UploadGlyphs(fonts) || !UploadVertices(drawList) ||
+        !UploadBitmapImages(frame, drawList)) {
         return false;
     }
 
@@ -1497,6 +1742,33 @@ void UiRenderer::Shutdown() {
     }
 
     for (FrameResources& frame : frames_) {
+        for (FrameBitmap& bitmap : frame.bitmaps) {
+            if (bitmap.view != VK_NULL_HANDLE) {
+                vkDestroyImageView(context_.device, bitmap.view, nullptr);
+                bitmap.view = VK_NULL_HANDLE;
+            }
+            if (bitmap.image != VK_NULL_HANDLE) {
+                vkDestroyImage(context_.device, bitmap.image, nullptr);
+                bitmap.image = VK_NULL_HANDLE;
+            }
+            if (bitmap.memory != VK_NULL_HANDLE) {
+                vkFreeMemory(context_.device, bitmap.memory, nullptr);
+                bitmap.memory = VK_NULL_HANDLE;
+            }
+        }
+        frame.bitmaps.clear();
+        if (frame.bitmapStagingMapped) {
+            vkUnmapMemory(context_.device, frame.bitmapStagingMemory);
+            frame.bitmapStagingMapped = nullptr;
+        }
+        if (frame.bitmapStaging != VK_NULL_HANDLE) {
+            vkDestroyBuffer(context_.device, frame.bitmapStaging, nullptr);
+            frame.bitmapStaging = VK_NULL_HANDLE;
+        }
+        if (frame.bitmapStagingMemory != VK_NULL_HANDLE) {
+            vkFreeMemory(context_.device, frame.bitmapStagingMemory, nullptr);
+            frame.bitmapStagingMemory = VK_NULL_HANDLE;
+        }
         if (frame.vertexMapped) {
             vkUnmapMemory(context_.device, frame.vertexMemory);
             frame.vertexMapped = nullptr;
@@ -1549,6 +1821,10 @@ void UiRenderer::Shutdown() {
         vkDestroyPipeline(context_.device, textPipeline_, nullptr);
         textPipeline_ = VK_NULL_HANDLE;
     }
+    if (imagePipeline_ != VK_NULL_HANDLE) {
+        vkDestroyPipeline(context_.device, imagePipeline_, nullptr);
+        imagePipeline_ = VK_NULL_HANDLE;
+    }
     if (pipelineLayout_ != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(context_.device, pipelineLayout_, nullptr);
         pipelineLayout_ = VK_NULL_HANDLE;
@@ -1560,6 +1836,10 @@ void UiRenderer::Shutdown() {
     if (sampler_ != VK_NULL_HANDLE) {
         vkDestroySampler(context_.device, sampler_, nullptr);
         sampler_ = VK_NULL_HANDLE;
+    }
+    if (bitmapSampler_ != VK_NULL_HANDLE) {
+        vkDestroySampler(context_.device, bitmapSampler_, nullptr);
+        bitmapSampler_ = VK_NULL_HANDLE;
     }
     if (fontView_ != VK_NULL_HANDLE) {
         vkDestroyImageView(context_.device, fontView_, nullptr);

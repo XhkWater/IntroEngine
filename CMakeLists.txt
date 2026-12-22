@@ -59,16 +59,19 @@ add_custom_command(
     COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/ui.vert" -o "${SPV_DIR}/ui.vert.spv"
     COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/ui_solid.frag" -o "${SPV_DIR}/ui_solid.frag.spv"
     COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/ui_text.frag" -o "${SPV_DIR}/ui_text.frag.spv"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/ui_image.frag" -o "${SPV_DIR}/ui_image.frag.spv"
     COMMAND ${CMAKE_COMMAND}
         -DVERT=${SPV_DIR}/ui.vert.spv
         -DSOLID=${SPV_DIR}/ui_solid.frag.spv
         -DTEXT=${SPV_DIR}/ui_text.frag.spv
+        -DIMAGE=${SPV_DIR}/ui_image.frag.spv
         -DOUT=${EMBEDDED_SHADERS}
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv.cmake"
     DEPENDS
         "${SHADER_DIR}/ui.vert"
         "${SHADER_DIR}/ui_solid.frag"
         "${SHADER_DIR}/ui_text.frag"
+        "${SHADER_DIR}/ui_image.frag"
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv.cmake"
     COMMENT "Compiling and embedding UI shaders"
     VERBATIM

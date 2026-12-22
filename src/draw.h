@@ -13,6 +13,7 @@ class FontAtlas;
 enum class PrimitiveKind : uint8_t {
     Solid,
     Text,
+    Image,
 };
 
 struct UiVertex {
@@ -29,6 +30,8 @@ struct DrawCommand {
     bool clip = false;
     uint32_t first = 0;
     uint32_t count = 0;
+    // Index into DrawList::Images() for PrimitiveKind::Image commands.
+    uint32_t image = 0;
 };
 
 // One flat-coloured axis-aligned rectangle for AddSolidRects. Batching many
@@ -39,6 +42,17 @@ struct SolidRect {
     Color color{};
 };
 
+// An RGBA8 bitmap drawn (nearest-sampled) into `rect`. Textured software
+// rasterised viewports submit their pixel buffer as one bitmap instead of
+// thousands of per-pixel SolidRects, which would otherwise flood the UI
+// vertex buffer and vertex shader as a textured face fills the viewport.
+struct DrawImage {
+    Rect rect{};
+    uint32_t width = 0;
+    uint32_t height = 0;
+    std::vector<Color> pixels; // width * height, row-major from the top-left
+};
+
 class DrawList {
 public:
     void Clear();
@@ -47,6 +61,7 @@ public:
 
     void AddRect(const Rect& rect, Color color);
     void AddSolidRects(const SolidRect* rects, size_t count);
+    void AddImage(const Rect& rect, uint32_t width, uint32_t height, const Color* pixels);
     void AddRoundedRect(const Rect& rect, float radius, Color color);
     void AddRoundedRectOutline(const Rect& rect, float radius, float thickness, Color color);
     void AddCircle(Vec2 center, float radius, Color color, int segments = 48);
@@ -69,9 +84,11 @@ public:
 
     const std::vector<UiVertex>& Vertices() const { return vertices_; }
     const std::vector<DrawCommand>& Commands() const { return commands_; }
+    const std::vector<DrawImage>& Images() const { return images_; }
 
 private:
     void Ensure(PrimitiveKind kind);
+    void EnsureImage();
     void AddTriangle(Vec2 a, Vec2 b, Vec2 c, Color color);
     void AddQuad(Vec2 a, Vec2 b, Vec2 c, Vec2 d, Color color);
     void AddTriangleRaw(const UiVertex& a, const UiVertex& b, const UiVertex& c);
@@ -80,6 +97,7 @@ private:
 
     std::vector<UiVertex> vertices_;
     std::vector<DrawCommand> commands_;
+    std::vector<DrawImage> images_;
     Rect scissor_{0.0f, 0.0f, 1.0e9f, 1.0e9f};
     bool clip_ = false;
 };

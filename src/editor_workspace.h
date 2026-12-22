@@ -431,6 +431,7 @@ public:
     // right of the viewport body, and the 3D area that remains on the left.
     Rect SceneMeshViewportRect(int panelId) const;
     Rect SceneMaterialUvPanelRect(int panelId) const;
+    Rect SceneMaterialUvSplitterRect(int panelId) const;
     Rect SceneMaterialUvCanvasRect(int panelId) const;
     Rect SceneMaterialUvResetRect(int panelId) const;
     Rect SceneMaterialUvFitRect(int panelId) const;
@@ -860,6 +861,9 @@ private:
         std::filesystem::path scenePath;
         float sceneViewRatio = 0.76f; // width fraction of the 3D view inside the scene editor
         float sceneOutlineRatio = 0.5f; // height fraction of the outliner in the right column
+        // Width fraction of the docked UV editor inside UV 材质. A negative
+        // value keeps the automatic width (clamped around 300..380 DIP).
+        float sceneMaterialUvRatio = -1.0f;
         double lastTitleClickTime = -10000.0;
         SceneViewState view;
         Rect rect{};
@@ -1205,6 +1209,10 @@ private:
     // excludes the docked UV editor on the right.
     Rect SceneMeshViewportBody(const Panel& panel) const;
     Rect SceneMaterialUvPanelRect(const Panel& panel) const;
+    float ClampSceneMaterialUvRatio(const Panel& panel, float ratio) const;
+    Rect SceneMaterialUvSplitterRect(const Panel& panel) const;
+    int SceneMaterialUvSplitterAt(float x, float y) const;
+    void UpdateSceneMaterialUvSplitterDrag(const UiInput& input);
     Rect SceneMaterialUvCanvasRect(const Panel& panel) const;
     Rect SceneMaterialUvButtonRect(const Panel& panel, int index) const;
     int SceneMaterialActiveRenderer(const Panel& panel) const;
@@ -1397,6 +1405,8 @@ private:
     };
     SceneSplitterState activeSceneSplitter_;
     int hoverSceneSplitterPanelId_ = -1;
+    SceneSplitterState activeSceneUvSplitter_;
+    int hoverSceneUvSplitterPanelId_ = -1;
     float fps_ = 0.0f;
     double lastFpsTime_ = -1.0;
 

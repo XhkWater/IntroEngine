@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace intro {
 namespace {
@@ -18,6 +19,7 @@ UiVertex MakeVertex(float x, float y, Color color, float u = 0.0f, float v = 0.0
 void DrawList::Clear() {
     vertices_.clear();
     commands_.clear();
+    images_.clear();
     scissor_ = {0.0f, 0.0f, 1.0e9f, 1.0e9f};
     clip_ = false;
 }
@@ -51,6 +53,15 @@ void DrawList::Ensure(PrimitiveKind kind) {
         command.first = static_cast<uint32_t>(vertices_.size());
         commands_.push_back(command);
     }
+}
+
+void DrawList::EnsureImage() {
+    DrawCommand command;
+    command.kind = PrimitiveKind::Image;
+    command.scissor = scissor_;
+    command.clip = clip_;
+    command.first = static_cast<uint32_t>(vertices_.size());
+    commands_.push_back(command);
 }
 
 void DrawList::AddTriangleRaw(const UiVertex& a, const UiVertex& b, const UiVertex& c) {
@@ -128,6 +139,39 @@ void DrawList::AddSolidRects(const SolidRect* rects, size_t count) {
         out += 6;
     }
     commands_.back().count += static_cast<uint32_t>(valid * 6);
+}
+
+void DrawList::AddImage(const Rect& rect, uint32_t width, uint32_t height,
+                        const Color* pixels) {
+    if (rect.w <= 0.0f || rect.h <= 0.0f || width == 0 || height == 0 || pixels == nullptr) {
+        return;
+    }
+    const size_t count = static_cast<size_t>(width) * static_cast<size_t>(height);
+    if (count > (std::numeric_limits<size_t>::max)() / sizeof(Color)) {
+        return;
+    }
+    DrawImage image;
+    image.rect = rect;
+    image.width = width;
+    image.height = height;
+    image.pixels.assign(pixels, pixels + count);
+    const uint32_t index = static_cast<uint32_t>(images_.size());
+    images_.push_back(std::move(image));
+    // Every bitmap is its own command: consecutive images can share scissor
+    // and kind but still need their own texture binding.
+    EnsureImage();
+    commands_.back().image = index;
+    const uint32_t white = PackColor(Color{255, 255, 255, 255});
+    const float x0 = rect.x;
+    const float y0 = rect.y;
+    const float x1 = rect.right();
+    const float y1 = rect.bottom();
+    const UiVertex a{x0, y0, white, 0.0f, 0.0f};
+    const UiVertex b{x1, y0, white, 1.0f, 0.0f};
+    const UiVertex c{x1, y1, white, 1.0f, 1.0f};
+    const UiVertex d{x0, y1, white, 0.0f, 1.0f};
+    AddTriangleRaw(a, b, c);
+    AddTriangleRaw(a, c, d);
 }
 
 void DrawList::AddRoundedRect(const Rect& rect, float radius, Color color) {

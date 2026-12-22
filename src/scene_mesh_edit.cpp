@@ -356,7 +356,9 @@ bool MeshProjectSegment(const MeshEditCamera& camera, const Vec3& a, const Vec3&
 }
 
 uint8_t MeshChannel(float value) {
-    return static_cast<uint8_t>(std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f));
+    // Non-negative round-half-up: unlike std::lround this stays inline and
+    // lets the per-pixel textured lighting loop auto-vectorise.
+    return static_cast<uint8_t>(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f);
 }
 
 // Scene lights as the software mesh renderer sees them: the editable Light
@@ -1723,6 +1725,62 @@ struct MeshFaceShade {
         return EvaluateBase(base, visibility);
     }
 
+    // Affine lighting response of a textured pixel: the per-pixel work is
+    //   colour = round(clamp(albedo * mul + add))
+    // where `mul` and `add` depend only on the face, not on the sampled
+    // texel. Computing them once per face keeps the textured raster pass free
+    // of per-pixel pow() calls for the fallback studio light and of repeated
+    // light accumulation when scene lights are present.
+    void TexturedAffine(Vec3& mul, Vec3& add) const {
+        Vec3 diffuseSum{};
+        Vec3 specularSum{};
+        float ambientTerm = 0.0f;
+        float rimTerm = 0.0f;
+        float specularGain = 0.0f;
+        Vec3 fill{};
+        if (fallback) {
+            const float ambient = 0.36f + 0.05f * std::max(0.0f, normal.z);
+            const Vec3 lightDirection = MeshNormalize({-0.35f, -0.55f, 0.78f});
+            const float diffuse = std::max(0.0f, MeshDot(normal, lightDirection));
+            const float diffuseAmount = 0.66f * diffuse * (1.0f - 0.24f * metallic);
+            const Vec3 halfVector = MeshNormalize(MeshAdd(lightDirection, viewDirection));
+            const float ndh = std::max(0.0f, MeshDot(normal, halfVector));
+            const float shininess = 4.0f + smoothness * smoothness * 150.0f;
+            const float specular = std::pow(ndh, shininess) * (0.10f + 0.62f * smoothness) *
+                                   (0.40f + 0.60f * metallic);
+            const float rim =
+                std::pow(1.0f - std::max(0.0f, MeshDot(normal, viewDirection)), 3.0f) *
+                (0.045f + 0.075f * smoothness);
+            ambientTerm = ambient + diffuseAmount + rim;
+            rimTerm = 0.0f;
+            fill = {};
+            specularSum = {specular, specular, specular};
+            // MeshShadeFallback applies the full studio highlight directly;
+            // the lit path scales its accumulated specular through this gain.
+            specularGain = 1.0f;
+        } else {
+            ambientTerm = ambient;
+            rimTerm = rim;
+            fill = indirectFill;
+            specularGain = specularScale;
+            for (const MeshFaceShadeLight& light : lights) {
+                diffuseSum = MeshAdd(diffuseSum, light.contribution.diffuse);
+                specularSum = MeshAdd(specularSum, light.contribution.specular);
+            }
+        }
+        const float indirect = 1.0f - metallic;
+        const auto channel = [&](float fillLight, float diffuse, float specular) {
+            return ambientTerm + rimTerm + fillLight + diffuse * diffuseScale +
+                   specular * specularGain * metallic;
+        };
+        mul = {channel(fill.x, diffuseSum.x, specularSum.x),
+               channel(fill.y, diffuseSum.y, specularSum.y),
+               channel(fill.z, diffuseSum.z, specularSum.z)};
+        add = {specularSum.x * specularGain * indirect,
+               specularSum.y * specularGain * indirect,
+               specularSum.z * specularGain * indirect};
+    }
+
     // Textured surfaces sample their albedo per pixel; the lighting response
     // stays the flat face response computed at the polygon centroid.
     Color EvaluateBase(const Vec3& albedo, const float* visibility) const {
@@ -2110,6 +2168,12 @@ struct MeshEditSolidTriangle {
     Vec2 uvc{};
     const SceneTexture* texture = nullptr;
     Vec3 albedoTint{1.0f, 1.0f, 1.0f};
+    // Affine lighting of a textured pixel (already includes the selection
+    // tint): final = MeshChannel(albedoByte / 255 * lightMul + lightAdd).
+    // Folding it into the parallel raster pass avoids a second full-viewport
+    // pass over every pixel after rasterisation.
+    Vec3 lightMul{1.0f, 1.0f, 1.0f};
+    Vec3 lightAdd{};
     bool uvRepeat = true;
     bool perspective = false;
     bool frontFacing = false;
@@ -2125,7 +2189,8 @@ bool MeshEditPrepareSolidTriangle(MeshEditSolidTriangle& out, int width, int hei
                                   uint32_t surfaceId, bool frontFacing, const Vec2& uva,
                                   const Vec2& uvb, const Vec2& uvc,
                                   const SceneTexture* texture, const Vec3& albedoTint,
-                                  bool uvRepeat) {
+                                  bool uvRepeat, const Vec3& lightMul,
+                                  const Vec3& lightAdd) {
     if (width <= 0 || height <= 0) {
         return false;
     }
@@ -2188,6 +2253,8 @@ bool MeshEditPrepareSolidTriangle(MeshEditSolidTriangle& out, int width, int hei
     out.uvc = uvc;
     out.texture = texture;
     out.albedoTint = albedoTint;
+    out.lightMul = lightMul;
+    out.lightAdd = lightAdd;
     out.uvRepeat = uvRepeat;
     out.perspective = perspective;
     out.frontFacing = frontFacing;
@@ -2270,6 +2337,16 @@ void MeshEditRasterizeSolidRow(const MeshEditSolidTriangle& tri, int iy, int wid
                 if (albedos != nullptr) {
                     albedos[index] = written;
                 }
+                // Apply this face's precomputed affine lighting while the
+                // sampled bytes are still in registers. `written` above is
+                // the raw tinted albedo kept for shadowed-pixel recomputation.
+                const Color albedoBytes = written;
+                written.r = MeshChannel(static_cast<float>(albedoBytes.r) / 255.0f *
+                                            tri.lightMul.x + tri.lightAdd.x);
+                written.g = MeshChannel(static_cast<float>(albedoBytes.g) / 255.0f *
+                                            tri.lightMul.y + tri.lightAdd.y);
+                written.b = MeshChannel(static_cast<float>(albedoBytes.b) / 255.0f *
+                                            tri.lightMul.z + tri.lightAdd.z);
             }
             colors[index] = written;
             frontFaces[index] = tri.frontFacing ? 1u : 0u;
@@ -3542,6 +3619,12 @@ void EditorWorkspace::ExitSceneMaterialMode(Panel& panel) {
         transformModal_.target == SceneTransformTarget::UvElements) {
         CancelSceneTransformModal();
     }
+    if (activeSceneUvSplitter_.panelId == panel.id) {
+        activeSceneUvSplitter_ = SceneSplitterState{};
+    }
+    if (hoverSceneUvSplitterPanelId_ == panel.id) {
+        hoverSceneUvSplitterPanelId_ = -1;
+    }
     state.materialMode = false;
     state.editObjectId = -1;
     state.editSelected.clear();
@@ -4092,11 +4175,23 @@ bool EditorWorkspace::AssignSelectedFacesToMaterialRenderer(int panelId, int ren
         return false;
     }
     std::vector<int> faces(state.editSelected.begin(), state.editSelected.end());
+    // The UV workspace previews an untextured renderer with the built-in UV
+    // grid. Materialise that preview when faces are assigned to it: otherwise
+    // the assignment looked textured in UV 材质 but reverted to a flat colour
+    // as soon as the viewport returned to 物体模式 (or the scene was reopened).
+    // Existing textures, colours and Mapping settings are left untouched.
+    SceneMeshRenderer& targetRenderer =
+        object->meshRenderers[static_cast<size_t>(rendererIndex)];
+    bool materializedTexture = false;
+    if (!targetRenderer.texture || !targetRenderer.texture->Valid()) {
+        targetRenderer.texture = MakeBuiltinSceneTexture("uv_grid");
+        materializedTexture = true;
+    }
     bool changed = false;
     if (!state.doc.AssignFacesToMeshRenderer(object->id, rendererIndex, faces, &changed)) {
         return false;
     }
-    if (!changed) {
+    if (!changed && !materializedTexture) {
         return true;
     }
     const std::string rendererId =
@@ -4857,6 +4952,15 @@ bool EditorWorkspace::StartSceneExtrudeModal(Panel& panel) {
 }
 
 bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
+    // The divider between the 3D view and the UV editor belongs to the
+    // workspace splitters: let the generic press / drag driver own it instead
+    // of starting a viewport marquee or a UV box on either side of its hit area.
+    if (activeSceneUvSplitter_.panelId >= 0) {
+        return false;
+    }
+    if (input.mousePressed && SceneMaterialUvSplitterAt(mouseX_, mouseY_) >= 0) {
+        return false;
+    }
     if (sceneUvBox_.active && HandleSceneMaterialUvInput(input)) {
         return true;
     }
@@ -5087,6 +5191,8 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         float tintAmount = 0.0f;
         bool textured = false;
         SceneTexturePtr texture;
+        Vec3 textureMul{1.0f, 1.0f, 1.0f};
+        Vec3 textureAdd{};
     };
     // The software rasteriser owns several megabytes of per-pixel buffers.
     // Reusing them across frames keeps their pages mapped and avoids paying
@@ -5450,6 +5556,8 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 faceColor = Mix(faceColor, tintColor, tintAmount);
             }
             uint32_t surfaceIndex = kNoShadedSurface;
+            Vec3 textureLightMul{1.0f, 1.0f, 1.0f};
+            Vec3 textureLightAdd{};
             if (rasterValid) {
                 ShadedSurface surface;
                 surface.tintColor = tintColor;
@@ -5473,6 +5581,22 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                     }
                 }
                 surface.shade = std::move(faceShade);
+                if (textured) {
+                    surface.shade.TexturedAffine(surface.textureMul, surface.textureAdd);
+                    // Fold the object-selection tint into the affine response
+                    // so the parallel raster pass writes the final colour.
+                    const float keep = 1.0f - tintAmount;
+                    textureLightMul = {surface.textureMul.x * keep,
+                                       surface.textureMul.y * keep,
+                                       surface.textureMul.z * keep};
+                    textureLightAdd = {
+                        surface.textureAdd.x * keep +
+                            (static_cast<float>(tintColor.r) / 255.0f) * tintAmount,
+                        surface.textureAdd.y * keep +
+                            (static_cast<float>(tintColor.g) / 255.0f) * tintAmount,
+                        surface.textureAdd.z * keep +
+                            (static_cast<float>(tintColor.b) / 255.0f) * tintAmount};
+                }
                 surfaceIndex = static_cast<uint32_t>(shadedSurfaces.size());
                 shadedSurfaces.push_back(std::move(surface));
             }
@@ -5534,7 +5658,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                                 cc.camera.z, camera.perspective, faceColor, ca.world, cb.world,
                                 cc.world, surfaceIndex, frontFacing, ca.uv, cb.uv, cc.uv,
                                 textured ? effectiveTexture.get() : nullptr, albedoTint,
-                                renderer.uvRepeat)) {
+                                renderer.uvRepeat, textureLightMul, textureLightAdd)) {
                             scratch.solidTriangles.push_back(prepared);
                         }
                     }
@@ -5571,33 +5695,9 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                                         scratch.solidTriangles, anySurfaceNeedsShadows,
                                         solidCells >= 180000u);
     }
-    // Textured pixels were rasterised with their sampled sRGB albedo. Apply
-    // the same per-face lighting response to each pixel before projected
-    // shadows overwrite the cells whose lights are occluded.
-    if (rasterValid && anyTexturedSurface) {
-        const auto relightTextured = [&]() {
-            for (size_t index = 0; index < solidCells; ++index) {
-                const uint32_t surfaceId = solidSurfaces[index];
-                if (surfaceId >= shadedSurfaces.size()) {
-                    continue;
-                }
-                const ShadedSurface& surface = shadedSurfaces[surfaceId];
-                if (!surface.textured) {
-                    continue;
-                }
-                const Color& albedo = solidAlbedos[index];
-                const Vec3 base{static_cast<float>(albedo.r) / 255.0f,
-                                static_cast<float>(albedo.g) / 255.0f,
-                                static_cast<float>(albedo.b) / 255.0f};
-                Color color = surface.shade.EvaluateBase(base, nullptr);
-                if (surface.tintAmount > 0.0f) {
-                    color = Mix(color, surface.tintColor, surface.tintAmount);
-                }
-                solidColors[index] = color;
-            }
-        };
-        relightTextured();
-    }
+    // Textured pixels were sampled and lit in the same parallel raster pass:
+    // the raw tinted albedo is kept in solidAlbedos for shadow recomputation,
+    // while solidColors already holds the final lit colour.
     // Projected shadows: each visible pixel of a shadow-receiving face tests
     // visibility towards every contributing light. Only the direct light of a
     // blocked light is removed; ambient, rim and the indirect fill stay.
@@ -6084,91 +6184,103 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             GlobalSceneWorkerPool().Run(shadowShadeWorker);
         }
     }
-    // Emit the z-buffered surface as horizontal runs of identical colour.
-    // Every scanline is independent; large viewports split the rows into
-    // chunks processed by the worker pool and concatenate the runs in row
-    // order, so the emitted geometry is identical to the serial pass.
-    const auto emitRow = [&](int iy, std::vector<SolidRect>& out) {
-        const float y0 = body.y + static_cast<float>(iy) * solidCell;
-        const float y1 = std::min(body.bottom(), y0 + solidCell);
-        if (y1 <= y0) {
-            return;
-        }
-        int runStart = -1;
-        Color runColor{};
-        const auto sameColor = [](const Color& a, const Color& b) {
-            return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
-        };
-        const auto flushRun = [&](int endX) {
-            if (runStart < 0 || endX <= runStart || runColor.a == 0) {
+    // Textured surfaces change colour almost every pixel. Emitting each
+    // pixel as a SolidRect would build millions of UI vertices per frame as
+    // soon as a textured face fills the viewport (the close-up frame-rate
+    // collapse). Submit the finished RGBA8 buffer as one sampled bitmap quad
+    // instead; flat-only frames keep the compact run-length rectangle path.
+    if (rasterValid && anyTexturedSurface) {
+        drawList.AddImage({body.x, body.y, static_cast<float>(solidWidth) * solidCell,
+                           static_cast<float>(solidHeight) * solidCell},
+                          static_cast<uint32_t>(solidWidth), static_cast<uint32_t>(solidHeight),
+                          solidColors.data());
+    } else {
+        // Emit the z-buffered surface as horizontal runs of identical colour.
+        // Every scanline is independent; large viewports split the rows into
+        // chunks processed by the worker pool and concatenate the runs in row
+        // order, so the emitted geometry is identical to the serial pass.
+        const auto emitRow = [&](int iy, std::vector<SolidRect>& out) {
+            const float y0 = body.y + static_cast<float>(iy) * solidCell;
+            const float y1 = std::min(body.bottom(), y0 + solidCell);
+            if (y1 <= y0) {
                 return;
             }
-            const float x0 = body.x + static_cast<float>(runStart) * solidCell;
-            const float x1 =
-                std::min(body.right(), body.x + static_cast<float>(endX) * solidCell);
-            if (x1 > x0) {
-                out.push_back({{x0, y0, x1 - x0, y1 - y0}, runColor});
-            }
-        };
-        for (int ix = 0; ix <= solidWidth; ++ix) {
-            Color color{0, 0, 0, 0};
-            if (ix < solidWidth) {
-                const size_t index = static_cast<size_t>(iy) * static_cast<size_t>(solidWidth) +
-                                     static_cast<size_t>(ix);
-                if (std::isfinite(solidDepth[index])) {
-                    color = solidColors[index];
-                }
-            }
-            if (runStart < 0) {
-                if (color.a != 0) {
-                    runStart = ix;
-                    runColor = color;
-                }
-            } else if (color.a == 0 || !sameColor(color, runColor)) {
-                flushRun(ix);
-                runStart = color.a != 0 ? ix : -1;
-                runColor = color;
-            }
-        }
-    };
-    if (solidCells >= 180000u && solidHeight >= 32) {
-        constexpr int kEmitRowsPerChunk = 16;
-        const int chunkCount = (solidHeight + kEmitRowsPerChunk - 1) / kEmitRowsPerChunk;
-        std::vector<std::vector<SolidRect>>& chunks = scratch.solidRectChunks;
-        chunks.resize(static_cast<size_t>(chunkCount));
-        for (std::vector<SolidRect>& chunk : chunks) {
-            chunk.clear();
-        }
-        std::atomic<int> nextChunk{0};
-        const auto emitWorker = [&]() {
-            for (;;) {
-                const int chunk = nextChunk.fetch_add(1, std::memory_order_relaxed);
-                if (chunk >= chunkCount) {
+            int runStart = -1;
+            Color runColor{};
+            const auto sameColor = [](const Color& a, const Color& b) {
+                return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+            };
+            const auto flushRun = [&](int endX) {
+                if (runStart < 0 || endX <= runStart || runColor.a == 0) {
                     return;
                 }
-                const int yBegin = chunk * kEmitRowsPerChunk;
-                const int yEnd = std::min(solidHeight, yBegin + kEmitRowsPerChunk);
-                std::vector<SolidRect>& out = chunks[static_cast<size_t>(chunk)];
-                for (int iy = yBegin; iy < yEnd; ++iy) {
-                    emitRow(iy, out);
+                const float x0 = body.x + static_cast<float>(runStart) * solidCell;
+                const float x1 =
+                    std::min(body.right(), body.x + static_cast<float>(endX) * solidCell);
+                if (x1 > x0) {
+                    out.push_back({{x0, y0, x1 - x0, y1 - y0}, runColor});
+                }
+            };
+            for (int ix = 0; ix <= solidWidth; ++ix) {
+                Color color{0, 0, 0, 0};
+                if (ix < solidWidth) {
+                    const size_t index = static_cast<size_t>(iy) * static_cast<size_t>(solidWidth) +
+                                         static_cast<size_t>(ix);
+                    if (std::isfinite(solidDepth[index])) {
+                        color = solidColors[index];
+                    }
+                }
+                if (runStart < 0) {
+                    if (color.a != 0) {
+                        runStart = ix;
+                        runColor = color;
+                    }
+                } else if (color.a == 0 || !sameColor(color, runColor)) {
+                    flushRun(ix);
+                    runStart = color.a != 0 ? ix : -1;
+                    runColor = color;
                 }
             }
         };
-        GlobalSceneWorkerPool().Run(emitWorker);
-        size_t total = 0;
-        for (const std::vector<SolidRect>& chunk : chunks) {
-            total += chunk.size();
+        if (solidCells >= 180000u && solidHeight >= 32) {
+            constexpr int kEmitRowsPerChunk = 16;
+            const int chunkCount = (solidHeight + kEmitRowsPerChunk - 1) / kEmitRowsPerChunk;
+            std::vector<std::vector<SolidRect>>& chunks = scratch.solidRectChunks;
+            chunks.resize(static_cast<size_t>(chunkCount));
+            for (std::vector<SolidRect>& chunk : chunks) {
+                chunk.clear();
+            }
+            std::atomic<int> nextChunk{0};
+            const auto emitWorker = [&]() {
+                for (;;) {
+                    const int chunk = nextChunk.fetch_add(1, std::memory_order_relaxed);
+                    if (chunk >= chunkCount) {
+                        return;
+                    }
+                    const int yBegin = chunk * kEmitRowsPerChunk;
+                    const int yEnd = std::min(solidHeight, yBegin + kEmitRowsPerChunk);
+                    std::vector<SolidRect>& out = chunks[static_cast<size_t>(chunk)];
+                    for (int iy = yBegin; iy < yEnd; ++iy) {
+                        emitRow(iy, out);
+                    }
+                }
+            };
+            GlobalSceneWorkerPool().Run(emitWorker);
+            size_t total = 0;
+            for (const std::vector<SolidRect>& chunk : chunks) {
+                total += chunk.size();
+            }
+            scratch.solidRects.reserve(total);
+            for (const std::vector<SolidRect>& chunk : chunks) {
+                scratch.solidRects.insert(scratch.solidRects.end(), chunk.begin(), chunk.end());
+            }
+        } else {
+            for (int iy = 0; iy < solidHeight; ++iy) {
+                emitRow(iy, scratch.solidRects);
+            }
         }
-        scratch.solidRects.reserve(total);
-        for (const std::vector<SolidRect>& chunk : chunks) {
-            scratch.solidRects.insert(scratch.solidRects.end(), chunk.begin(), chunk.end());
-        }
-    } else {
-        for (int iy = 0; iy < solidHeight; ++iy) {
-            emitRow(iy, scratch.solidRects);
-        }
+        drawList.AddSolidRects(scratch.solidRects.data(), scratch.solidRects.size());
     }
-    drawList.AddSolidRects(scratch.solidRects.data(), scratch.solidRects.size());
     for (const OutlineDraw& outline : outlines) {
         Vec2 a;
         Vec2 b;
@@ -6804,6 +6916,23 @@ void EditorWorkspace::DrawSceneMaterialPalette(DrawList& drawList, const Panel& 
 // Material Mode UV workspace: docked Blender-style UV editor and UV editing
 // ---------------------------------------------------------------------------
 
+float EditorWorkspace::ClampSceneMaterialUvRatio(const Panel& panel, float ratio) const {
+    const Rect body = SceneBodyRect(panel);
+    if (body.w <= 0.0f) {
+        return ratio;
+    }
+    // Both halves keep enough room for their controls: the 3D view for the
+    // camera / gizmo and the UV dock for its header, square canvas and tools.
+    const float minViewport = std::min(S(320.0f), body.w * 0.35f);
+    const float minDock = std::min(S(280.0f), body.w * 0.30f);
+    const float lo = minDock / body.w;
+    const float hi = 1.0f - minViewport / body.w;
+    if (lo >= hi) {
+        return 0.5f;
+    }
+    return std::clamp(ratio, lo, hi);
+}
+
 Rect EditorWorkspace::SceneMaterialUvPanelRect(const Panel& panel) const {
     if (!panel.scene.materialMode) {
         return {};
@@ -6812,8 +6941,13 @@ Rect EditorWorkspace::SceneMaterialUvPanelRect(const Panel& panel) const {
     if (body.w <= 1.0f || body.h <= 1.0f) {
         return {};
     }
-    float width = std::clamp(body.w * 0.36f, S(300.0f), S(380.0f));
-    width = std::min(width, body.w * 0.52f);
+    float width = 0.0f;
+    if (panel.sceneMaterialUvRatio > 0.0f) {
+        width = body.w * ClampSceneMaterialUvRatio(panel, panel.sceneMaterialUvRatio);
+    } else {
+        width = std::clamp(body.w * 0.36f, S(300.0f), S(380.0f));
+        width = std::min(width, body.w * 0.52f);
+    }
     return {body.right() - width, body.y, width, body.h};
 }
 
@@ -6823,6 +6957,58 @@ Rect EditorWorkspace::SceneMaterialUvPanelRect(int panelId) const {
         return {};
     }
     return SceneMaterialUvPanelRect(*panel);
+}
+
+Rect EditorWorkspace::SceneMaterialUvSplitterRect(const Panel& panel) const {
+    const Rect dock = SceneMaterialUvPanelRect(panel);
+    const Rect body = SceneBodyRect(panel);
+    if (dock.w <= 1.0f || body.w <= 1.0f) {
+        return {};
+    }
+    const float hitWidth = std::max(8.0f, S(8.0f));
+    const Rect rect{dock.x - hitWidth * 0.5f, body.y, hitWidth, body.h};
+    const float left = std::max(body.x, rect.x);
+    const float right = std::min(body.right(), rect.right());
+    if (right <= left) {
+        return {};
+    }
+    return {left, rect.y, right - left, rect.h};
+}
+
+Rect EditorWorkspace::SceneMaterialUvSplitterRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    return SceneMaterialUvSplitterRect(*panel);
+}
+
+int EditorWorkspace::SceneMaterialUvSplitterAt(float x, float y) const {
+    for (const auto& panel : panels_) {
+        if (panel->type != PanelType::SceneEditor || !panel->scene.materialMode) {
+            continue;
+        }
+        const Rect hit = SceneMaterialUvSplitterRect(*panel);
+        if (hit.w > 0.0f && hit.h > 0.0f && hit.contains(x, y)) {
+            return panel->id;
+        }
+    }
+    return -1;
+}
+
+void EditorWorkspace::UpdateSceneMaterialUvSplitterDrag(const UiInput& input) {
+    Panel* panel = FindPanel(activeSceneUvSplitter_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.materialMode) {
+        activeSceneUvSplitter_ = SceneSplitterState{};
+        return;
+    }
+    const Rect body = SceneBodyRect(*panel);
+    if (body.w <= 1.0f) {
+        return;
+    }
+    const float dividerX = input.mouseX - activeSceneUvSplitter_.grabOffset;
+    const float dockWidth = body.right() - dividerX;
+    panel->sceneMaterialUvRatio = ClampSceneMaterialUvRatio(*panel, dockWidth / body.w);
 }
 
 Rect EditorWorkspace::SceneMeshViewportBody(const Panel& panel) const {
@@ -8160,7 +8346,12 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
 
     drawList.SetScissor(dock);
     drawList.AddRect(dock, Color{0x15, 0x18, 0x1F, 255});
-    drawList.AddRect({dock.x, dock.y, S(1.0f), dock.h}, Color{0x36, 0x43, 0x59, 255});
+    // The 3D view / UV editor divider is draggable; highlight it while hovered
+    // or held like the other workspace splitters.
+    const bool dividerActive =
+        activeSceneUvSplitter_.panelId == panel.id || hoverSceneUvSplitterPanelId_ == panel.id;
+    drawList.AddRect({dock.x, dock.y, dividerActive ? std::max(2.0f, S(2.0f)) : S(1.0f), dock.h},
+                     dividerActive ? theme_.accent : Color{0x36, 0x43, 0x59, 255});
 
     // Header: title, active image name and a small UV badge.
     const Rect titleRect{dock.x + S(16.0f), dock.y + S(10.0f), dock.w - S(32.0f), S(22.0f)};
