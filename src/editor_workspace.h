@@ -161,6 +161,9 @@ enum class SceneMeshSelectMode {
 enum class SceneTransformTarget {
     Objects,
     MeshVertices,
+    // Modal G / R / S acting on the selected UV vertices / edges / faces /
+    // islands in the docked UV editor (2D UV space instead of world space).
+    UvElements,
     // S on area lights resizes the emitting surface (Width / Height or
     // Radius) instead of scaling the object's Transform.
     AreaLightEmitter,
@@ -432,6 +435,19 @@ public:
     Rect SceneMaterialUvResetRect(int panelId) const;
     Rect SceneMaterialUvFitRect(int panelId) const;
     Rect SceneMaterialUvRotateRect(int panelId) const;
+    // UV editor toolbar: selection mode tabs (0 顶点 / 1 边 / 2 面 / 3 UV 岛)
+    // and the modal transform buttons (0 移动 / 1 旋转 / 2 缩放).
+    Rect SceneMaterialUvModeRect(int panelId, int modeIndex) const;
+    Rect SceneMaterialUvToolRect(int panelId, int toolIndex) const;
+    // UV editor element selection. It is independent from the 3D viewport's
+    // face selection used for material assignment; face / island picks in the
+    // UV editor also select those faces for material assignment.
+    SceneMeshSelectMode SceneUvSelectionMode(int panelId) const;
+    bool SceneUvIslandSelectionMode(int panelId) const;
+    int SceneUvSelectedCount(int panelId) const;
+    bool SceneUvElementSelected(int panelId, SceneMeshSelectMode mode, int index) const;
+    int SceneUvHoveredElement(int panelId) const;
+    bool SceneUvTransformActive(int panelId) const;
     int SceneMaterialActiveRenderer(int panelId) const;
     SceneTexturePtr SceneMaterialActiveTexture(int panelId) const;
     bool SceneMaterialUvCornerScreenPosition(int panelId, int faceIndex, int cornerIndex,
@@ -689,6 +705,15 @@ private:
         SceneMeshSelectMode editSelectMode = SceneMeshSelectMode::Vertex;
         std::set<int> editSelected;
         int editHover = -1;
+        // Blender-style UV editor selection. Vertex ids index the welded UV
+        // vertex lattice, edge ids index UV edges and face / island ids are
+        // polygon indices. Kept separate from the material face selection
+        // above so vertex and edge picking never changes which faces receive
+        // a material; face / island picks explicitly mirror into it.
+        SceneMeshSelectMode uvSelectMode = SceneMeshSelectMode::Face;
+        bool uvIslandMode = false;
+        std::set<int> uvSelected;
+        int uvHover = -1;
         ScenePropertyLayout propertyLayout;
         SceneHistory history;
         // Observation camera last loaded from / written to the scene file.
@@ -761,6 +786,11 @@ private:
         Mat4 meshWorldInverse = IdentityMat4();
         std::vector<int> meshVertexIndices;
         std::vector<Vec3> meshVerticesOriginal;
+        // UV-editor G / R / S target: affected (face, corner) loops and their
+        // starting UVs. Esc / RMB restores them exactly.
+        Vec2 uvPivot{};
+        std::vector<std::pair<int, int>> uvCorners;
+        std::vector<Vec2> uvOriginals;
         bool dirtyBefore = false;
         bool changed = false;
         Vec3 lastDelta{};
@@ -795,19 +825,20 @@ private:
         bool meshEdit = false;
     };
 
-    // Dragging one orange UV corner in Material Mode's UV editor. The mesh
-    // before the drag is kept so Esc / RMB can cancel exactly and one history
-    // entry is committed on release.
-    struct SceneUvDragState {
+    // Left-button press / drag in Material Mode's UV editor. A click picks a
+    // UV vertex / edge / face / island; crossing the drag threshold turns it
+    // into a marquee box selection. G / R / S are handled by the modal
+    // transform, never by dragging handles directly.
+    struct SceneUvBoxState {
         bool active = false;
+        bool dragging = false;
         int panelId = -1;
-        int objectId = -1;
-        int faceIndex = -1;
-        int cornerIndex = -1;
-        Vec2 grabOffsetUV{};
-        SceneMesh originalMesh;
-        bool dirtyBefore = false;
-        bool moved = false;
+        float startX = 0.0f;
+        float startY = 0.0f;
+        float currentX = 0.0f;
+        float currentY = 0.0f;
+        bool shift = false;
+        bool ctrl = false;
     };
 
     // Fly Navigation: the observation camera moves through the scene while the
@@ -1180,9 +1211,14 @@ private:
     Rect SceneMaterialUvButtonRect(const Panel& panel, int index) const;
     int SceneMaterialActiveRenderer(const Panel& panel) const;
     bool HandleSceneMaterialUvInput(const UiInput& input);
-    bool SceneMaterialUvHandleAt(const Panel& panel, float x, float y, int& faceIndex,
-                                 int& cornerIndex) const;
-    void CancelSceneUvDrag(Panel& panel, bool restore);
+    void SetSceneUvSelectionMode(Panel& panel, SceneMeshSelectMode mode, bool island);
+    void ConvertSceneUvSelection(Panel& panel, SceneMeshSelectMode fromMode, bool fromIsland,
+                                 SceneMeshSelectMode toMode, bool toIsland);
+    void ApplySceneUvSelectionClick(Panel& panel, float x, float y, bool shift, bool ctrl);
+    void ApplySceneUvSelectionBox(Panel& panel, const Rect& box, bool shift, bool ctrl);
+    void SyncSceneUvFromMaterialSelection(Panel& panel);
+    bool StartSceneUvTransformModal(Panel& panel, SceneTransformMode mode);
+    void CancelSceneUvBox(Panel& panel, bool restore);
     bool ApplySceneMaterialUvOperation(Panel& panel, const char* label, int operation);
     bool ChangeMeshRendererTexture(Panel& panel, int rendererIndex, SceneTexturePtr texture,
                                    const std::string& label);
@@ -1349,7 +1385,7 @@ private:
     std::filesystem::path fileDropDir_;
     float rowDragStartX_ = 0.0f;
     float rowDragStartY_ = 0.0f;
-    SceneUvDragState sceneUvDrag_;
+    SceneUvBoxState sceneUvBox_;
     int sceneDragPanelId_ = -1;
     SceneDragMode sceneDragMode_ = SceneDragMode::None;
     float sceneDragLastX_ = 0.0f;

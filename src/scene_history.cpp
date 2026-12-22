@@ -181,8 +181,8 @@ void EditorWorkspace::RestoreSceneHistoryEntry(Panel& panel, int index) {
     if (transformModal_.panelId == panel.id) {
         transformModal_ = SceneTransformModalState{};
     }
-    if (sceneUvDrag_.active && sceneUvDrag_.panelId == panel.id) {
-        sceneUvDrag_ = SceneUvDragState{};
+    if (sceneUvBox_.active && sceneUvBox_.panelId == panel.id) {
+        sceneUvBox_ = SceneUvBoxState{};
     }
     if (actionMenu_.panelId == panel.id) {
         DismissActionMenu();

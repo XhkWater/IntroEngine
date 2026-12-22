@@ -25,6 +25,11 @@
 namespace intro {
 namespace {
 
+// Must match the UV editor's visible range in scene_mesh_edit.cpp: the modal
+// UV transform converts screen-pixel mouse travel into UV units with it.
+constexpr float kUvEditorModalSpan = 1.4f;
+constexpr float kUvEditorModalMin = -0.2f;
+
 using json = nlohmann::json;
 
 constexpr int kFaceRegular = 0;
@@ -2358,7 +2363,13 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
     SceneUiState& state = panel->scene;
     SceneDocument& doc = state.doc;
     if (state.materialMode) {
-        // Material Mode only assigns faces; G / R / S never transforms there.
+        // Material Mode: G / R / S transforms the UV selection when the
+        // pointer is over the docked UV editor. The 3D side still only
+        // assigns materials and never moves geometry.
+        const Rect uvDock = SceneMaterialUvPanelRect(*panel);
+        if (uvDock.w > 0.0f && uvDock.contains(mouseX_, mouseY_)) {
+            return StartSceneUvTransformModal(*panel, mode);
+        }
         return false;
     }
     if (state.editMode) {
@@ -2597,6 +2608,64 @@ void EditorWorkspace::ApplySceneTransformModalDelta(const Vec3& delta, float ang
     transformModal_.lastDelta = appliedDelta;
     transformModal_.lastAngle = appliedAngle;
     transformModal_.lastFactor = appliedFactor;
+    if (transformModal_.target == SceneTransformTarget::UvElements) {
+        SceneObject* object = doc.FindObject(transformModal_.meshObjectId);
+        bool changed = false;
+        if (object && object->mesh.has_value()) {
+            SceneMesh& mesh = *object->mesh;
+            const Vec2 pivot = transformModal_.uvPivot;
+            for (size_t i = 0; i < transformModal_.uvCorners.size(); ++i) {
+                const int face = transformModal_.uvCorners[i].first;
+                const int corner = transformModal_.uvCorners[i].second;
+                if (face < 0 || corner < 0 ||
+                    static_cast<size_t>(face) >= mesh.polygonUVs.size() ||
+                    static_cast<size_t>(corner) >=
+                        mesh.polygonUVs[static_cast<size_t>(face)].size() ||
+                    i >= transformModal_.uvOriginals.size()) {
+                    continue;
+                }
+                const Vec2 original = transformModal_.uvOriginals[i];
+                Vec2 next = original;
+                if (!identityDelta) {
+                    if (transformModal_.mode == SceneTransformMode::Grab) {
+                        next = {original.x + appliedDelta.x, original.y + appliedDelta.y};
+                    } else if (transformModal_.mode == SceneTransformMode::Rotate) {
+                        const float c = std::cos(appliedAngle);
+                        const float s = std::sin(appliedAngle);
+                        const float x = original.x - pivot.x;
+                        const float y = original.y - pivot.y;
+                        next = {pivot.x + x * c - y * s, pivot.y + x * s + y * c};
+                    } else {
+                        const float sx = (transformModal_.axis == SceneTransformAxis::None ||
+                                          transformModal_.axis == SceneTransformAxis::X)
+                                             ? appliedFactor
+                                             : 1.0f;
+                        const float sy = (transformModal_.axis == SceneTransformAxis::None ||
+                                          transformModal_.axis == SceneTransformAxis::Y)
+                                             ? appliedFactor
+                                             : 1.0f;
+                        next = {pivot.x + (original.x - pivot.x) * sx,
+                                pivot.y + (original.y - pivot.y) * sy};
+                    }
+                    if (!std::isfinite(next.x) || !std::isfinite(next.y)) {
+                        next = original;
+                    }
+                }
+                mesh.polygonUVs[static_cast<size_t>(face)][static_cast<size_t>(corner)] = next;
+                if (std::fabs(next.x - original.x) > 1.0e-6f ||
+                    std::fabs(next.y - original.y) > 1.0e-6f) {
+                    changed = true;
+                }
+            }
+        }
+        transformModal_.changed = changed;
+        const bool dirty = transformModal_.dirtyBefore || changed;
+        if (state.dirty != dirty) {
+            state.dirty = dirty;
+            RefreshSceneTitle(*panel);
+        }
+        return;
+    }
     if (transformModal_.target == SceneTransformTarget::MeshVertices) {
         SceneObject* object = doc.FindObject(transformModal_.meshObjectId);
         bool changed = false;
@@ -2757,6 +2826,35 @@ void EditorWorkspace::ApplySceneTransformModalAt(float mouseX, float mouseY) {
     const float dx = mouseX - transformModal_.startMouseX;
     const float dy = mouseY - transformModal_.startMouseY;
     const float units = transformModal_.unitsPerPixel;
+    if (transformModal_.target == SceneTransformTarget::UvElements) {
+        Panel* panel = FindPanel(transformModal_.panelId);
+        if (!panel || panel->type != PanelType::SceneEditor) {
+            return;
+        }
+        const Rect canvas = SceneMaterialUvCanvasRect(*panel);
+        const float du = dx / std::max(1.0f, canvas.w) * kUvEditorModalSpan;
+        const float dv = -dy / std::max(1.0f, canvas.h) * kUvEditorModalSpan;
+        if (transformModal_.mode == SceneTransformMode::Grab) {
+            Vec2 delta{du, dv};
+            if (transformModal_.axis == SceneTransformAxis::X) {
+                delta.y = 0.0f; // X locks to the horizontal U axis.
+            } else if (transformModal_.axis == SceneTransformAxis::Y) {
+                delta.x = 0.0f; // Y locks to the vertical V axis.
+            } else if (transformModal_.axis == SceneTransformAxis::Z) {
+                delta = {};
+            }
+            ApplySceneTransformModalDelta({delta.x, delta.y, 0.0f}, 0.0f, 1.0f,
+                                          std::fabs(delta.x) < 1.0e-9f &&
+                                              std::fabs(delta.y) < 1.0e-9f);
+        } else if (transformModal_.mode == SceneTransformMode::Rotate) {
+            const float angle = dx * (kPi / 360.0f);
+            ApplySceneTransformModalDelta({}, angle, 1.0f, std::fabs(angle) < 1.0e-9f);
+        } else {
+            const float factor = std::max(0.001f, 1.0f + dx * 0.01f);
+            ApplySceneTransformModalDelta({}, 0.0f, factor, std::fabs(factor - 1.0f) < 1.0e-9f);
+        }
+        return;
+    }
     Vec3 delta{};
     float angle = 0.0f;
     float factor = 1.0f;
@@ -2847,6 +2945,28 @@ void EditorWorkspace::ApplySceneTransformModalNumeric() {
     float angle = 0.0f;
     float factor = 1.0f;
     bool identityDelta = true;
+    if (transformModal_.target == SceneTransformTarget::UvElements) {
+        if (transformModal_.mode == SceneTransformMode::Grab) {
+            // Typing a number after G uses U unless Y (V) was pressed,
+            // mirroring the 3D view's default numeric X increment.
+            Vec2 delta{};
+            if (transformModal_.axis == SceneTransformAxis::None ||
+                transformModal_.axis == SceneTransformAxis::X) {
+                delta.x = value;
+            } else if (transformModal_.axis == SceneTransformAxis::Y) {
+                delta.y = value;
+            }
+            ApplySceneTransformModalDelta({delta.x, delta.y, 0.0f}, 0.0f, 1.0f,
+                                          std::fabs(delta.x) < 1.0e-9f &&
+                                              std::fabs(delta.y) < 1.0e-9f);
+        } else if (transformModal_.mode == SceneTransformMode::Rotate) {
+            const float angle = value * kPi / 180.0f;
+            ApplySceneTransformModalDelta({}, angle, 1.0f, std::fabs(angle) < 1.0e-9f);
+        } else {
+            ApplySceneTransformModalDelta({}, 0.0f, value, std::fabs(value - 1.0f) < 1.0e-9f);
+        }
+        return;
+    }
     if (transformModal_.mode == SceneTransformMode::Extrude) {
         const Vec3 direction =
             transformModal_.axis == SceneTransformAxis::X
@@ -2893,6 +3013,7 @@ void EditorWorkspace::ConfirmSceneTransformModal() {
     const SceneTransformMode mode = transformModal_.mode;
     const size_t objectCount = transformModal_.objectIds.size();
     const bool meshTarget = transformModal_.target == SceneTransformTarget::MeshVertices;
+    const bool uvTarget = transformModal_.target == SceneTransformTarget::UvElements;
     const bool areaLightTarget =
         transformModal_.target == SceneTransformTarget::AreaLightEmitter;
     const size_t vertexCount = transformModal_.meshVertexIndices.size();
@@ -2903,6 +3024,10 @@ void EditorWorkspace::ConfirmSceneTransformModal() {
         std::string historyLabel;
         if (mode == SceneTransformMode::Extrude && !extrudeLabel.empty()) {
             historyLabel = extrudeLabel;
+        } else if (uvTarget) {
+            historyLabel = mode == SceneTransformMode::Grab
+                               ? "移动 UV"
+                               : (mode == SceneTransformMode::Rotate ? "旋转 UV" : "缩放 UV");
         } else if (areaLightTarget) {
             historyLabel = objectCount > 1 ? "缩放 " + std::to_string(objectCount) + " 个区域光"
                                            : "缩放发光区域";
@@ -2945,6 +3070,26 @@ void EditorWorkspace::CancelSceneTransformModal() {
                         // the Light component, so restore its exact emitter
                         // dimensions here.
                         object->light = transformModal_.lightOriginals[i];
+                    }
+                }
+            }
+            if (transformModal_.target == SceneTransformTarget::UvElements) {
+                if (SceneObject* object = state.doc.FindObject(transformModal_.meshObjectId)) {
+                    if (object->mesh.has_value()) {
+                        SceneMesh& mesh = *object->mesh;
+                        for (size_t i = 0; i < transformModal_.uvCorners.size(); ++i) {
+                            const int face = transformModal_.uvCorners[i].first;
+                            const int corner = transformModal_.uvCorners[i].second;
+                            if (face >= 0 && corner >= 0 &&
+                                static_cast<size_t>(face) < mesh.polygonUVs.size() &&
+                                static_cast<size_t>(corner) <
+                                    mesh.polygonUVs[static_cast<size_t>(face)].size() &&
+                                i < transformModal_.uvOriginals.size()) {
+                                mesh.polygonUVs[static_cast<size_t>(face)]
+                                               [static_cast<size_t>(corner)] =
+                                    transformModal_.uvOriginals[i];
+                            }
+                        }
                     }
                 }
             }
@@ -3090,6 +3235,107 @@ void EditorWorkspace::UpdateSceneTransformModal(const UiInput& input) {
 
 void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& panel) {
     if (!transformModal_.active || transformModal_.panelId != panel.id) {
+        return;
+    }
+    if (transformModal_.target == SceneTransformTarget::UvElements) {
+        // UV editor modal transform HUD: 2D guides / pivot live inside the UV
+        // canvas instead of the 3D viewport.
+        const Rect dock = SceneMaterialUvPanelRect(panel);
+        const Rect canvas = SceneMaterialUvCanvasRect(panel);
+        if (dock.w <= 1.0f || canvas.w <= 1.0f) {
+            return;
+        }
+        drawList.SetScissor(dock);
+        const bool numericInput = !transformModal_.numericText.empty();
+        const bool grab = transformModal_.mode == SceneTransformMode::Grab;
+        const bool rotate = transformModal_.mode == SceneTransformMode::Rotate;
+        SceneTransformAxis guideAxis = transformModal_.axis;
+        if (numericInput && grab && guideAxis == SceneTransformAxis::None) {
+            guideAxis = SceneTransformAxis::X;
+        }
+        Vec2 pivot = transformModal_.uvPivot;
+        if (grab) {
+            pivot.x += transformModal_.lastDelta.x;
+            pivot.y += transformModal_.lastDelta.y;
+        }
+        const Vec2 pivotScreen{
+            canvas.x + (pivot.x - kUvEditorModalMin) / kUvEditorModalSpan * canvas.w,
+            canvas.bottom() - (pivot.y - kUvEditorModalMin) / kUvEditorModalSpan * canvas.h};
+        if (grab) {
+            if (guideAxis == SceneTransformAxis::X) {
+                drawList.AddLine({canvas.x, pivotScreen.y}, {canvas.right(), pivotScreen.y},
+                                 std::max(1.5f, S(1.8f)), Color{0xF5, 0xC5, 0x5A, 220});
+            } else if (guideAxis == SceneTransformAxis::Y) {
+                drawList.AddLine({pivotScreen.x, canvas.y}, {pivotScreen.x, canvas.bottom()},
+                                 std::max(1.5f, S(1.8f)), Color{0x7A, 0xD7, 0xA6, 220});
+            }
+        } else if (rotate) {
+            drawList.AddRing(pivotScreen, S(30.0f), std::max(1.0f, S(1.3f)),
+                             WithAlpha(theme_.accent, 210), 40);
+            const float c = std::cos(transformModal_.lastAngle);
+            const float s = std::sin(transformModal_.lastAngle);
+            const Vec2 start{pivotScreen.x + S(30.0f), pivotScreen.y};
+            const Vec2 end{pivotScreen.x + c * S(30.0f),
+                           pivotScreen.y - s * S(30.0f)};
+            drawList.AddLine(pivotScreen, start, std::max(1.0f, S(1.2f)),
+                             WithAlpha(theme_.accent, 140));
+            drawList.AddLine(pivotScreen, end, std::max(1.8f, S(2.0f)),
+                             Color{0xFF, 0xB2, 0x5C, 250});
+        } else {
+            const float factor = transformModal_.lastFactor;
+            const float sx = (guideAxis == SceneTransformAxis::Y) ? 1.0f : factor;
+            const float sy = (guideAxis == SceneTransformAxis::X) ? 1.0f : factor;
+            const float rw = S(30.0f) * std::clamp(sx, 0.05f, 8.0f);
+            const float rh = S(30.0f) * std::clamp(sy, 0.05f, 8.0f);
+            const Rect guide{pivotScreen.x - rw, pivotScreen.y - rh, rw * 2.0f, rh * 2.0f};
+            drawList.AddRoundedRectOutline(guide, S(3.0f), std::max(1.2f, S(1.5f)),
+                                           Color{0xFF, 0xB2, 0x5C, 235});
+        }
+        drawList.AddCircle(pivotScreen, S(4.5f), Color{255, 255, 255, 240}, 24);
+        drawList.AddRing(pivotScreen, S(7.5f), S(5.5f), WithAlpha(theme_.accent, 240), 24);
+        const std::string title =
+            std::string(grab ? "移动 UV" : (rotate ? "旋转 UV" : "缩放 UV")) + " (" +
+            Shortcuts().Display(grab ? ShortcutAction::SceneGrab
+                                     : (rotate ? ShortcutAction::SceneRotate
+                                               : ShortcutAction::SceneScale)) +
+            ")";
+        char buffer[256]{};
+        const char* axisName = guideAxis == SceneTransformAxis::X
+                                   ? "U"
+                                   : (guideAxis == SceneTransformAxis::Y ? "V" : "自由");
+        if (grab) {
+            std::snprintf(buffer, sizeof(buffer), "%s   轴: %s   \xCE\x94U %.3f  \xCE\x94V %.3f",
+                          title.c_str(), axisName, static_cast<double>(transformModal_.lastDelta.x),
+                          static_cast<double>(transformModal_.lastDelta.y));
+        } else if (rotate) {
+            std::snprintf(buffer, sizeof(buffer), "%s   %.1f\xC2\xB0", title.c_str(),
+                          static_cast<double>(transformModal_.lastAngle * 180.0f / kPi));
+        } else {
+            std::snprintf(buffer, sizeof(buffer), "%s   轴: %s   倍率 %.3f", title.c_str(),
+                          axisName, static_cast<double>(transformModal_.lastFactor));
+        }
+        std::string status = buffer;
+        if (numericInput) {
+            status += "   输入: " + transformModal_.numericText;
+        }
+        const std::string hint =
+            "Enter/LMB 确认 · Esc/RMB 取消 · X=U / Y=V 约束轴 · 数字键输入增量";
+        const int titlePx = Px(11.5f);
+        const int hintPx = Px(10.0f);
+        const Rect info{dock.x + S(10.0f), canvas.bottom() - S(56.0f), dock.w - S(20.0f),
+                        S(48.0f)};
+        drawList.AddRoundedRect(info, S(7.0f), Color{0x10, 0x18, 0x26, 238});
+        drawList.AddRoundedRectOutline(info, S(7.0f), std::max(1.0f, S(1.0f)),
+                                       WithAlpha(theme_.accent, 220));
+        const Rect statusRect{info.x + S(10.0f), info.y + S(5.0f), info.w - S(20.0f), S(18.0f)};
+        const Rect hintRect{info.x + S(10.0f), info.y + S(25.0f), info.w - S(20.0f), S(16.0f)};
+        drawList.AddTextEllipsized(fonts_, statusRect.x, BaselineInRect(statusRect, kFaceBold, titlePx),
+                                   status, kFaceBold, titlePx, Color{0xF4, 0xF7, 0xFB, 255},
+                                   statusRect.w);
+        drawList.AddTextEllipsized(fonts_, hintRect.x, BaselineInRect(hintRect, kFaceRegular, hintPx),
+                                   hint, kFaceRegular, hintPx, Color{0xBF, 0xCE, 0xE0, 255},
+                                   hintRect.w);
+        drawList.SetScissor(SceneMeshViewportBody(panel));
         return;
     }
     const Rect body = SceneBodyRect(panel);
@@ -4957,10 +5203,6 @@ void EditorWorkspace::UpdateCursor() {
                 }
                 const Rect uvPanel = SceneMaterialUvPanelRect(panel->id);
                 if (uvPanel.w > 0.0f && uvPanel.contains(mouseX_, mouseY_)) {
-                    int hoverFace = -1;
-                    int hoverCorner = -1;
-                    const bool overHandle = SceneMaterialUvHandleAt(
-                        *panel, mouseX_, mouseY_, hoverFace, hoverCorner);
                     bool overButton = false;
                     for (int index = 0; index < 3; ++index) {
                         const Rect button = index == 0   ? SceneMaterialUvResetRect(panel->id)
@@ -4971,7 +5213,15 @@ void EditorWorkspace::UpdateCursor() {
                             break;
                         }
                     }
-                    cursor_ = (overHandle || overButton) ? CursorType::Hand : CursorType::Arrow;
+                    for (int index = 0; index < 3 && !overButton; ++index) {
+                        const Rect button = SceneMaterialUvToolRect(panel->id, index);
+                        overButton = button.w > 1.0f && button.contains(mouseX_, mouseY_);
+                    }
+                    for (int index = 0; index < 4 && !overButton; ++index) {
+                        const Rect tab = SceneMaterialUvModeRect(panel->id, index);
+                        overButton = tab.w > 1.0f && tab.contains(mouseX_, mouseY_);
+                    }
+                    cursor_ = overButton ? CursorType::Hand : CursorType::Arrow;
                     return;
                 }
             }
@@ -7287,6 +7537,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     for (auto& panel : panels_) {
         if (panel->type == PanelType::SceneEditor) {
             panel->scene.editHover = -1;
+            panel->scene.uvHover = -1;
         }
     }
     time_ = input.time;
@@ -7308,6 +7559,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         for (auto& panel : panels_) {
             if (panel->type == PanelType::SceneEditor) {
                 panel->scene.editHover = -1;
+                panel->scene.uvHover = -1;
             }
         }
         UpdateSceneFlyNavigation(input);

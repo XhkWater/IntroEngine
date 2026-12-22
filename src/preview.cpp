@@ -11255,14 +11255,51 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         if (topProjected) {
             clickAt(topFace.x, topFace.y);
         }
+        auto movePointer = [&](float x, float y) {
+            idle.mouseX = x;
+            idle.mouseY = y;
+            UiInput in;
+            in.time = advance();
+            in.mouseX = x;
+            in.mouseY = y;
+            (void)ws.Update(in);
+        };
+        auto uvCenterOfFace = [&](int face, int corners, Vec2& out) {
+            Vec2 sum{};
+            for (int c = 0; c < corners; ++c) {
+                Vec2 point{};
+                if (!ws.SceneMaterialUvCornerScreenPosition(panel, face, c, point)) {
+                    return false;
+                }
+                sum.x += point.x;
+                sum.y += point.y;
+            }
+            out = {sum.x / static_cast<float>(corners), sum.y / static_cast<float>(corners)};
+            return true;
+        };
         Vec2 handle{};
         const bool handleLocated = topProjected && ws.SceneMeshEditSelectedCount(panel) == 1 &&
                                    ws.SceneMaterialUvCornerScreenPosition(panel, 1, 2, handle) &&
                                    canvas.inset(-1.0f).contains(handle.x, handle.y);
         check(handleLocated,
-              "selecting a face in UV 材质 exposes its orange UV corner handles in the docked editor");
+              "selecting a face in UV 材质 exposes its orange UV corners in the docked editor");
         const Vec2 originalCorner = ws.SceneObjectMesh(panel, uvCube).polygonUVs[1][2];
         if (handleLocated) {
+            check(ws.SceneUvSelectionMode(panel) == SceneMeshSelectMode::Face &&
+                      !ws.SceneUvIslandSelectionMode(panel) &&
+                      ws.SceneUvSelectedCount(panel) == 1 &&
+                      ws.SceneUvElementSelected(panel, SceneMeshSelectMode::Face, 1) &&
+                      ws.SceneMaterialUvModeRect(panel, 0).w > 1.0f &&
+                      ws.SceneMaterialUvModeRect(panel, 1).w > 1.0f &&
+                      ws.SceneMaterialUvModeRect(panel, 2).w > 1.0f &&
+                      ws.SceneMaterialUvModeRect(panel, 3).w > 1.0f &&
+                      ws.SceneMaterialUvToolRect(panel, 0).w > 1.0f &&
+                      ws.SceneMaterialUvToolRect(panel, 1).w > 1.0f &&
+                      ws.SceneMaterialUvToolRect(panel, 2).w > 1.0f,
+                  "the UV editor offers vertex / edge / face / island tabs and G / R / S transform tools");
+
+            // Pressing on a corner and moving no longer edits the UV directly:
+            // it starts a box marquee, so the mesh stays untouched while held.
             UiInput down;
             down.time = advance();
             down.mouseX = handle.x;
@@ -11276,18 +11313,37 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             move.mouseX = handle.x + 18.0f;
             move.mouseY = handle.y - 12.0f;
             (void)ws.Update(move);
-            const Vec2 movedCorner = ws.SceneObjectMesh(panel, uvCube).polygonUVs[1][2];
-            const bool liveMoved = std::fabs(movedCorner.x - originalCorner.x) > 0.02f &&
-                                   std::fabs(movedCorner.y - originalCorner.y) > 0.02f;
+            const Vec2 heldCorner = ws.SceneObjectMesh(panel, uvCube).polygonUVs[1][2];
+            const bool noDirectDrag =
+                std::fabs(heldCorner.x - originalCorner.x) < 1.0e-6f &&
+                std::fabs(heldCorner.y - originalCorner.y) < 1.0e-6f &&
+                !ws.SceneUvTransformActive(panel) && !ws.SceneDirty(panel);
             UiInput up = move;
             up.time = advance();
             up.mouseDown = false;
             up.mouseReleased = true;
             (void)ws.Update(up);
+            check(noDirectDrag,
+                  "dragging a UV corner no longer edits vertices directly; it is a marquee selection instead");
+
+            // Select the top face again in 3D, then press G over the UV dock.
+            clickAt(topFace.x, topFace.y);
+            sendKeys({GLFW_KEY_G});
+            check(ws.SceneUvTransformActive(panel) && ws.SceneTransformModalActive() &&
+                      ws.SceneTransformModalMode() == SceneTransformMode::Grab,
+                  "pressing G over the UV editor starts a modal UV grab just like the 3D view");
+            movePointer(handle.x + 35.0f, handle.y - 20.0f);
+            const Vec2 movedCorner = ws.SceneObjectMesh(panel, uvCube).polygonUVs[1][2];
+            const float expectedDU = 35.0f / canvas.w * 1.4f;
+            const float expectedDV = 20.0f / canvas.h * 1.4f;
+            const bool liveMoved =
+                std::fabs((movedCorner.x - originalCorner.x) - expectedDU) < 1.0e-3f &&
+                std::fabs((movedCorner.y - originalCorner.y) - expectedDV) < 1.0e-3f;
+            sendKeys({GLFW_KEY_ENTER});
             check(liveMoved && ws.SceneDirty(panel) && ws.SceneMaterialModeActive(panel) &&
-                      ws.SceneMeshEditSelectedCount(panel) == 1 &&
-                      ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "调整 UV",
-                  "dragging an orange UV corner updates the mesh UV live and commits one 调整 UV history entry");
+                      ws.SceneMeshEditSelectedCount(panel) == 1 && !ws.SceneUvTransformActive(panel) &&
+                      ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "移动 UV",
+                  "modal UV G previews live from mouse travel, confirms with Enter and commits one 移动 UV history entry");
             sendKeys({GLFW_KEY_Z}, true);
             const Vec2 undoneCorner = ws.SceneObjectMesh(panel, uvCube).polygonUVs[1][2];
             const bool undoOk = std::fabs(undoneCorner.x - originalCorner.x) < 1.0e-5f &&
@@ -11297,33 +11353,156 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             const Vec2 redoneCorner = ws.SceneObjectMesh(panel, uvCube).polygonUVs[1][2];
             check(undoOk && std::fabs(redoneCorner.x - movedCorner.x) < 1.0e-5f &&
                       std::fabs(redoneCorner.y - movedCorner.y) < 1.0e-5f,
-                  "Ctrl+Z / Ctrl+Y undo and redo UV corner edits while staying in UV 材质 with the face selected");
+                  "Ctrl+Z / Ctrl+Y undo and redo modal UV transforms while staying in UV 材质 with the face selected");
 
-            Vec2 movedHandle{};
-            if (ws.SceneMaterialUvCornerScreenPosition(panel, 1, 2, movedHandle)) {
-                UiInput down2;
-                down2.time = advance();
-                down2.mouseX = movedHandle.x;
-                down2.mouseY = movedHandle.y;
-                down2.mouseDown = true;
-                down2.mousePressed = true;
-                (void)ws.Update(down2);
-                UiInput move2 = down2;
-                move2.time = advance();
-                move2.mousePressed = false;
-                move2.mouseX = movedHandle.x - 14.0f;
-                move2.mouseY = movedHandle.y + 9.0f;
-                (void)ws.Update(move2);
-                UiInput esc = move2;
-                esc.time = advance();
-                esc.mouseDown = false;
-                esc.keys = {GLFW_KEY_ESCAPE};
-                (void)ws.Update(esc);
-                const Vec2 restored = ws.SceneObjectMesh(panel, uvCube).polygonUVs[1][2];
-                check(std::fabs(restored.x - movedCorner.x) < 1.0e-5f &&
-                          std::fabs(restored.y - movedCorner.y) < 1.0e-5f,
-                      "Esc cancels an in-progress UV corner drag and restores the exact previous UVs");
+            // Start another grab, move, then Esc cancels it exactly.
+            sendKeys({GLFW_KEY_G});
+            movePointer(idle.mouseX + 25.0f, idle.mouseY + 15.0f);
+            sendKeys({GLFW_KEY_ESCAPE});
+            const Vec2 restored = ws.SceneObjectMesh(panel, uvCube).polygonUVs[1][2];
+            check(std::fabs(restored.x - movedCorner.x) < 1.0e-5f &&
+                      std::fabs(restored.y - movedCorner.y) < 1.0e-5f &&
+                      !ws.SceneUvTransformActive(panel) &&
+                      ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "移动 UV",
+                  "Esc cancels an in-progress UV G and restores the exact previous UVs without a history entry");
+
+            // Click a face directly in the UV editor (not in the 3D view) and
+            // move its whole UV island with G.
+            Vec2 faceCenter{};
+            const bool faceCentered = uvCenterOfFace(0, 4, faceCenter);
+            if (faceCentered) {
+                clickAt(faceCenter.x, faceCenter.y);
             }
+            const SceneMesh beforeIsland = ws.SceneObjectMesh(panel, uvCube);
+            const bool clickedUvFace =
+                faceCentered && ws.SceneUvSelectedCount(panel) == 1 &&
+                ws.SceneUvElementSelected(panel, SceneMeshSelectMode::Face, 0) &&
+                ws.SceneMeshEditSelectedCount(panel) == 1;
+            sendKeys({GLFW_KEY_G});
+            movePointer(idle.mouseX + 20.0f, idle.mouseY + 10.0f);
+            sendKeys({GLFW_KEY_ENTER});
+            const SceneMesh afterIsland = ws.SceneObjectMesh(panel, uvCube);
+            const float islandDU = 20.0f / canvas.w * 1.4f;
+            const float islandDV = -10.0f / canvas.h * 1.4f;
+            bool islandMoved = clickedUvFace && afterIsland.polygonUVs.size() == 6;
+            for (int c = 0; islandMoved && c < 4; ++c) {
+                islandMoved = std::fabs((afterIsland.polygonUVs[0][c].x -
+                                         beforeIsland.polygonUVs[0][c].x) - islandDU) < 1.0e-3f &&
+                              std::fabs((afterIsland.polygonUVs[0][c].y -
+                                         beforeIsland.polygonUVs[0][c].y) - islandDV) < 1.0e-3f;
+            }
+            for (int p = 1; islandMoved && p < 6; ++p) {
+                for (int c = 0; c < 4; ++c) {
+                    islandMoved = std::fabs(afterIsland.polygonUVs[p][c].x -
+                                            beforeIsland.polygonUVs[p][c].x) < 1.0e-5f &&
+                                  std::fabs(afterIsland.polygonUVs[p][c].y -
+                                            beforeIsland.polygonUVs[p][c].y) < 1.0e-5f;
+                }
+            }
+            check(islandMoved &&
+                      ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "移动 UV",
+                  "clicking a face in the UV editor and pressing G moves that face's whole UV island and leaves other faces untouched");
+
+            // Restore the top face selection in the UV editor for the tools below.
+            Vec2 topCenter{};
+            if (uvCenterOfFace(1, 4, topCenter)) {
+                clickAt(topCenter.x, topCenter.y);
+            }
+            check(ws.SceneUvSelectedCount(panel) == 1 &&
+                      ws.SceneUvElementSelected(panel, SceneMeshSelectMode::Face, 1),
+                  "clicking the top face's UV island selects it in the UV editor");
+
+            // Vertex select (1): click one UV vertex and move it alone with a
+            // numeric G increment.
+            sendKeys({GLFW_KEY_1});
+            Vec2 vertexPoint{};
+            const bool vertexLocated =
+                ws.SceneMaterialUvCornerScreenPosition(panel, 1, 0, vertexPoint);
+            if (vertexLocated) {
+                clickAt(vertexPoint.x, vertexPoint.y);
+            }
+            const bool vertexPicked =
+                vertexLocated && ws.SceneUvSelectionMode(panel) == SceneMeshSelectMode::Vertex &&
+                ws.SceneUvSelectedCount(panel) == 1;
+            const SceneMesh beforeVertex = ws.SceneObjectMesh(panel, uvCube);
+            sendKeys({GLFW_KEY_G});
+            sendText("0.1");
+            sendKeys({GLFW_KEY_ENTER});
+            const SceneMesh afterVertex = ws.SceneObjectMesh(panel, uvCube);
+            int changedCorners = 0;
+            bool numericVertexOk = afterVertex.polygonUVs.size() == beforeVertex.polygonUVs.size();
+            const bool topCornerMoved =
+                numericVertexOk &&
+                std::fabs((afterVertex.polygonUVs[1][0].x - beforeVertex.polygonUVs[1][0].x) -
+                          0.1f) < 1.0e-4f &&
+                std::fabs(afterVertex.polygonUVs[1][0].y - beforeVertex.polygonUVs[1][0].y) <
+                    1.0e-4f;
+            for (size_t p = 0; numericVertexOk && p < beforeVertex.polygonUVs.size(); ++p) {
+                for (size_t c = 0; c < beforeVertex.polygonUVs[p].size(); ++c) {
+                    const Vec2 delta{afterVertex.polygonUVs[p][c].x - beforeVertex.polygonUVs[p][c].x,
+                                     afterVertex.polygonUVs[p][c].y - beforeVertex.polygonUVs[p][c].y};
+                    if (std::fabs(delta.x) > 1.0e-5f || std::fabs(delta.y) > 1.0e-5f) {
+                        ++changedCorners;
+                        if (std::fabs(delta.x - 0.1f) > 1.0e-4f || std::fabs(delta.y) > 1.0e-4f) {
+                            numericVertexOk = false;
+                        }
+                    }
+                }
+            }
+            check(vertexPicked && topCornerMoved && changedCorners >= 1 && numericVertexOk &&
+                      ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "移动 UV",
+                  "key 1 enters UV vertex select, clicking picks the top face's UV vertex and G with numeric input moves only its loops by ΔU 0.1");
+
+            // Edge select (2): click a UV edge and rotate it with numeric R.
+            sendKeys({GLFW_KEY_2});
+            Vec2 edgeA{};
+            Vec2 edgeB{};
+            const bool edgeLocatable =
+                ws.SceneMaterialUvCornerScreenPosition(panel, 1, 0, edgeA) &&
+                ws.SceneMaterialUvCornerScreenPosition(panel, 1, 1, edgeB);
+            if (edgeLocatable) {
+                clickAt((edgeA.x + edgeB.x) * 0.5f, (edgeA.y + edgeB.y) * 0.5f);
+            }
+            const bool edgePicked =
+                edgeLocatable && ws.SceneUvSelectionMode(panel) == SceneMeshSelectMode::Edge &&
+                ws.SceneUvSelectedCount(panel) == 1;
+            const SceneMesh beforeEdgeRotate = ws.SceneObjectMesh(panel, uvCube);
+            sendKeys({GLFW_KEY_R});
+            sendText("90");
+            sendKeys({GLFW_KEY_ENTER});
+            const SceneMesh afterEdgeRotate = ws.SceneObjectMesh(panel, uvCube);
+            bool edgeRotated = false;
+            for (size_t p = 0; edgeRotated == false && p < afterEdgeRotate.polygonUVs.size(); ++p) {
+                for (size_t c = 0; c < afterEdgeRotate.polygonUVs[p].size(); ++c) {
+                    if (std::fabs(afterEdgeRotate.polygonUVs[p][c].x - beforeEdgeRotate.polygonUVs[p][c].x) > 1.0e-4f ||
+                        std::fabs(afterEdgeRotate.polygonUVs[p][c].y - beforeEdgeRotate.polygonUVs[p][c].y) > 1.0e-4f) {
+                        edgeRotated = true;
+                        break;
+                    }
+                }
+            }
+            check(edgePicked && edgeRotated &&
+                      ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "旋转 UV",
+                  "key 2 enters UV edge select, clicking picks one UV edge and numeric R rotates it around the selection centre");
+
+            // Island select (4): the whole connected UV shell is selected.
+            sendKeys({GLFW_KEY_4});
+            Vec2 islandPoint{};
+            if (uvCenterOfFace(1, 4, islandPoint)) {
+                clickAt(islandPoint.x, islandPoint.y);
+            }
+            check(ws.SceneUvSelectionMode(panel) == SceneMeshSelectMode::Face &&
+                      ws.SceneUvIslandSelectionMode(panel) &&
+                      ws.SceneUvSelectedCount(panel) >= 1,
+                  "key 4 enters UV island mode and clicking a face selects its connected UV island");
+            sendKeys({GLFW_KEY_3});
+            if (uvCenterOfFace(1, 4, topCenter)) {
+                clickAt(topCenter.x, topCenter.y);
+            }
+            check(!ws.SceneUvIslandSelectionMode(panel) &&
+                      ws.SceneUvSelectedCount(panel) == 1 &&
+                      ws.SceneUvElementSelected(panel, SceneMeshSelectMode::Face, 1),
+                  "key 3 returns to UV face select with the top face selected");
         }
         const Rect fitRect = ws.SceneMaterialUvFitRect(panel);
         clickAt(fitRect.center().x, fitRect.center().y);
