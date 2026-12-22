@@ -17,8 +17,8 @@ namespace intro {
 namespace {
 
 constexpr int kRealtimeResolution = 512;
-constexpr const char* kDefaultMaterialFile = "forge_copper.imaterial.json";
-constexpr const char* kSuffix = ".imaterial.json";
+constexpr const char* kDefaultMaterialFile = "forge_copper.imaterial";
+constexpr const char* kSuffix = ".imaterial";
 constexpr const char* kBakeSuffixes[6] = {"BaseColor", "Roughness", "Metallic",
                                           "Normal", "Height", "Emission"};
 

@@ -156,7 +156,7 @@ enum class SceneMaterialMode : int {
 // from the material graph, never from per-renderer colour / PBR / UV fields.
 struct SceneMeshRenderer {
     std::string id = "默认";
-    std::string materialFile = "forge_copper.imaterial.json";
+    std::string materialFile = "forge_copper.imaterial";
     SceneMaterialMode materialMode = SceneMaterialMode::Realtime;
     // Face ownership data, assigned in UV 材质 mode. The first renderer also
     // draws every face not listed in any renderer.

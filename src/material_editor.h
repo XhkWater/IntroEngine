@@ -54,7 +54,7 @@ public:
     bool SetNodeImagePathForPreview(int nodeId, const std::string& storedPath);
     void OpenImagePickerForPreview(int nodeId);
     // Saves the current graph as <project>/Materials/<fileName> (the
-    // ".imaterial.json" suffix is added when omitted) and switches autosave to it.
+    // ".imaterial" suffix is added when omitted) and switches autosave to it.
     bool SaveMaterialAs(const std::string& fileName, std::string* error = nullptr);
     bool SaveMaterialAsForPreview(const std::string& fileName, std::string* error = nullptr) {
         return SaveMaterialAs(fileName, error);

@@ -45,11 +45,11 @@ using SceneMaterialRuntimePtr = std::shared_ptr<const SceneMaterialRuntime>;
 
 // Removes surrounding whitespace from a user-entered material file name.
 std::string TrimSceneMaterialFile(const std::string& text);
-// Applies the implicit ".imaterial.json" suffix and resolves relative names
+// Applies the implicit ".imaterial" suffix and resolves relative names
 // inside <projectRoot>/Materials. Returns an empty path for empty / unsafe input.
 std::filesystem::path ResolveSceneMaterialPath(const std::filesystem::path& projectRoot,
                                                const std::string& materialFile);
-// "forge_copper.imaterial.json" -> "forge_copper" (prefix of the baked PNGs).
+// "forge_copper.imaterial" -> "forge_copper" (prefix of the baked PNGs).
 std::string SceneMaterialFileStem(const std::string& materialFile);
 // Directory holding the baked maps of the project.
 std::filesystem::path SceneMaterialBakeDirectory(const std::filesystem::path& projectRoot);

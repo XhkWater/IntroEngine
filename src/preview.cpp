@@ -9867,7 +9867,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   SceneMeshValidPolygonCount(cubeMesh) == 6 && cubeTriangles.size() == 36 &&
                   SceneMeshValidTriangleCount(cubeMesh) == 12 && cubeEdges.size() == 12 &&
                   SceneMeshBoundaryEdgeCount(cubeMesh) == 0 &&
-                  cubeObject->meshRenderers.front().materialFile == "forge_copper.imaterial.json" &&
+                  cubeObject->meshRenderers.front().materialFile == "forge_copper.imaterial" &&
                   cubeObject->meshRenderers.front().materialMode == SceneMaterialMode::Realtime,
               "the cube Mesh stores 8 vertices and 6 quad polygons and Mesh Renderer starts bound to the sample material in realtime mode");
         check(std::string(SceneComponentDisplayName(SceneComponentType::MeshRenderer)) ==
@@ -9878,7 +9878,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
 
         if (SceneObject* edited = shapes.FindObject(cube)) {
             edited->transform.position = {1.25f, -2.5f, 0.75f};
-            edited->meshRenderers.front().materialFile = "custom-wood.imaterial.json";
+            edited->meshRenderers.front().materialFile = "custom-wood.imaterial";
             edited->meshRenderers.front().materialMode = SceneMaterialMode::Baked;
             edited->mesh->vertices[0] = {-0.75f, -0.5f, -0.25f};
         }
@@ -9896,7 +9896,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   restoredCube->mesh->polygons == cubeMesh.polygons &&
                   SceneMeshTriangles(*restoredCube->mesh).size() == 36 &&
                   std::fabs(restoredCube->mesh->vertices[0].x + 0.75f) < 0.0001f &&
-                  restoredCube->meshRenderers.front().materialFile == "custom-wood.imaterial.json" &&
+                  restoredCube->meshRenderers.front().materialFile == "custom-wood.imaterial" &&
                   restoredCube->meshRenderers.front().materialMode == SceneMaterialMode::Baked &&
                   std::fabs(restoredCube->transform.position.y + 2.5f) < 0.0001f &&
                   restoredCube2 && restoredCube2->mesh.has_value(),
@@ -9910,7 +9910,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   shapeJson.find("\"meshRenderer\"") == std::string::npos &&
                   shapeJson.find("\"polygons\"") != std::string::npos &&
                   shapeJson.find("\"triangles\"") == std::string::npos &&
-                  shapeJson.find("\"materialFile\": \"custom-wood.imaterial.json\"") != std::string::npos &&
+                  shapeJson.find("\"materialFile\": \"custom-wood.imaterial\"") != std::string::npos &&
                   shapeJson.find("\"materialMode\": \"Baked\"") != std::string::npos &&
                   shapeJson.find("\"materialColor\"") == std::string::npos &&
                   shapeJson.find("\"castShadows\"") == std::string::npos &&
@@ -9921,7 +9921,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         const int copySource = copyDoc.AddCubeObject(copyDoc.RootCollection());
         if (SceneObject* source = copyDoc.FindObject(copySource)) {
             source->mesh->vertices[2] = {0.7f, 0.5f, -0.5f};
-            source->meshRenderers.front().materialFile = "copied.imaterial.json";
+            source->meshRenderers.front().materialFile = "copied.imaterial";
             source->meshRenderers.front().materialMode = SceneMaterialMode::Baked;
         }
         SceneClipboard cubeClip;
@@ -9932,7 +9932,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         check(pastedCube && pastedCube->mesh.has_value() && !pastedCube->meshRenderers.empty() &&
                   pastedCube->mesh->vertices.size() == 8 &&
                   std::fabs(pastedCube->mesh->vertices[2].x - 0.7f) < 0.0001f &&
-                  pastedCube->meshRenderers.front().materialFile == "copied.imaterial.json" &&
+                  pastedCube->meshRenderers.front().materialFile == "copied.imaterial" &&
                   pastedCube->meshRenderers.front().materialMode == SceneMaterialMode::Baked &&
                   pastedCube->components.size() == 3,
               "copy / paste duplicates the cube together with its edited Mesh and material binding");
@@ -10327,7 +10327,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   ws.SceneObjectHasMesh(panel, cubeId) &&
                   ws.SceneObjectMesh(panel, cubeId).vertices.size() == 8 &&
                   ws.SceneObjectMeshRenderer(panel, cubeId).materialFile ==
-                      "forge_copper.imaterial.json" &&
+                      "forge_copper.imaterial" &&
                   ws.SceneDirty(panel) && ws.PanelTitleAt(0) == "*shape-components.iscene" &&
                   ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "添加正方体",
               "choosing 正方体 creates the shape with Transform + Mesh + Mesh Renderer, selects it, marks dirty and records history");
@@ -10776,18 +10776,18 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
               "Mesh Renderer inspector exposes 编号, 材质文件 and 模式");
         clickAt(materialFileField.center().x, materialFileField.center().y);
         check(ws.ScenePropertyEditActive() &&
-                  ws.ScenePropertyEditText() == "forge_copper.imaterial.json",
+                  ws.ScenePropertyEditText() == "forge_copper.imaterial",
               "clicking 材质文件 opens the path input with the current material selected");
-        sendText("custom_copper.imaterial.json");
+        sendText("custom_copper.imaterial");
         const SceneMeshRenderer liveRenderer = ws.SceneObjectMeshRenderer(panel, cubeId);
         check(ws.ScenePropertyEditActive() &&
-                  liveRenderer.materialFile == "custom_copper.imaterial.json" &&
+                  liveRenderer.materialFile == "custom_copper.imaterial" &&
                   ws.SceneDirty(panel),
               "typing a material file updates the Mesh Renderer live");
         sendKeys({GLFW_KEY_ENTER});
         check(!ws.ScenePropertyEditActive() &&
                   ws.SceneObjectMeshRenderer(panel, cubeId).materialFile ==
-                      "custom_copper.imaterial.json" &&
+                      "custom_copper.imaterial" &&
                   ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "修改材质文件",
               "Enter commits the material file and records 修改材质文件");
         clickAt(materialFileField.center().x, materialFileField.center().y);
@@ -10797,7 +10797,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         check(!ws.ScenePropertyEditActive() &&
                   draftRenderer.materialFile == "_draft" &&
                   ws.SceneObjectMeshRenderer(panel, cubeId).materialFile ==
-                      "custom_copper.imaterial.json",
+                      "custom_copper.imaterial",
               "Esc restores the previously committed material file");
         const Rect modeField =
             revealRect([&]() { return fieldRect(ScenePropertyField::MeshRendererMaterialMode); })
@@ -10861,7 +10861,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         check(!ws.PropertyPopupOpen() && ws.SceneObjectHasMeshRenderer(panel, cubeId) &&
                   ws.SceneObjectComponentCount(panel, cubeId) == 3 &&
                   ws.SceneObjectMeshRenderer(panel, cubeId).materialFile ==
-                      "forge_copper.imaterial.json" &&
+                      "forge_copper.imaterial" &&
                   ws.SceneObjectMeshRenderer(panel, cubeId).materialMode ==
                       SceneMaterialMode::Realtime &&
                   ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) ==
@@ -11200,7 +11200,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             }
             cubeObject->mesh->polygonUVs[1][2] = {0.78f, 0.84f};
         }
-        check(defaultRenderer.materialFile == "forge_copper.imaterial.json" &&
+        check(defaultRenderer.materialFile == "forge_copper.imaterial" &&
                   defaultRenderer.materialMode == SceneMaterialMode::Realtime &&
                   uvDefaultsValid && cubeNetValid,
               "new Mesh Renderers reference the sample material, the cube owns a valid per-corner UV layer and its default unwrap is a cross net of six non-overlapping islands");
@@ -11246,7 +11246,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   std::fabs(savedUVCube->mesh->polygonUVs[1][2].x - 0.78f) < 1.0e-5f &&
                   savedUVCube->meshRenderers.size() == 1 &&
                   savedUVCube->meshRenderers[0].materialFile ==
-                      "forge_copper.imaterial.json" &&
+                      "forge_copper.imaterial" &&
                   savedUVCube->meshRenderers[0].materialMode == SceneMaterialMode::Realtime,
               ".iscene round-trips per-corner UVs together with the renderer's material binding");
 
@@ -11639,7 +11639,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   ws.ScenePropertyFieldRect(panel, ScenePropertyField::MeshRendererId, 0).w > 1.0f &&
                   ws.ScenePropertyFieldRect(panel, ScenePropertyField::MeshRendererMaterialMode, 0).w > 1.0f &&
                   ws.SceneObjectMeshRendererAt(panel, uvCube, 0).materialFile ==
-                      "forge_copper.imaterial.json" &&
+                      "forge_copper.imaterial" &&
                   ws.SceneObjectMeshRendererAt(panel, uvCube, 0).materialMode ==
                       SceneMaterialMode::Realtime,
               "the Mesh Renderer inspector lays out 编号 / 材质文件 / 模式 only");
@@ -14371,7 +14371,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         const SceneMeshRenderer assigned =
             ws.SceneObjectMeshRendererAt(panel, materialCube, 1);
         check(assigned.faces == std::vector<uint32_t>{1} &&
-                  assigned.materialFile == "forge_copper.imaterial.json" &&
+                  assigned.materialFile == "forge_copper.imaterial" &&
                   assigned.materialMode == SceneMaterialMode::Realtime && ws.SceneDirty(panel) &&
                   ws.SceneMaterialModeActive(panel) &&
                   ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) ==
@@ -14386,7 +14386,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         const SceneMeshRenderer redone =
             ws.SceneObjectMeshRendererAt(panel, materialCube, 1);
         check(redone.faces == std::vector<uint32_t>{1} &&
-                  redone.materialFile == "forge_copper.imaterial.json" &&
+                  redone.materialFile == "forge_copper.imaterial" &&
                   ws.SceneMaterialModeActive(panel),
               "redo restores the assigned face and its material binding");
         const bool savedAfterAssign = ws.SaveScene(panel);
@@ -14397,7 +14397,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   savedCube->meshRenderers.size() == 2 &&
                   savedCube->meshRenderers[1].faces == std::vector<uint32_t>{1} &&
                   savedCube->meshRenderers[1].materialFile ==
-                      "forge_copper.imaterial.json",
+                      "forge_copper.imaterial",
               "Ctrl+S writes the assigned face and material binding so reopening the scene keeps the material");
 
         const Rect objectSegment =
@@ -14765,12 +14765,12 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                                    saved->imagePath == "Textures/quadrants.png";
                         }();
                     check(imagePersisted,
-                          "the wired image path is written into the saved .imaterial.json");
+                          "the wired image path is written into the saved .imaterial");
 
                     // The realtime scene runtime resolves the project-relative image.
                     ClearSceneMaterialCache();
                     const SceneMaterialRuntimePtr imageRuntime = AcquireSceneMaterialRuntime(
-                        imageRoot, "forge_copper.imaterial.json", SceneMaterialMode::Realtime);
+                        imageRoot, "forge_copper.imaterial", SceneMaterialMode::Realtime);
                     bool quadrantRuntimeOk = imageRuntime && imageRuntime->valid &&
                                              imageRuntime->width() == 512 &&
                                              imageRuntime->baseColor;
@@ -14811,7 +14811,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                     if (imageBaked) {
                         std::string loadError;
                         const SceneTexturePtr bakedImage = LoadSceneTextureFile(
-                            SceneMaterialBakedMapPath(imageRoot, "forge_copper.imaterial.json", 0),
+                            SceneMaterialBakedMapPath(imageRoot, "forge_copper.imaterial", 0),
                             loadError);
                         if (bakedImage && bakedImage->Valid() && bakedImage->width == 256) {
                             const auto at = [&](int x, int y) {
@@ -14852,7 +14852,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                     }
                     imageRedraw();
                     const SceneMaterialRuntimePtr editedImageRuntime = AcquireSceneMaterialRuntime(
-                        imageRoot, "forge_copper.imaterial.json", SceneMaterialMode::Realtime);
+                        imageRoot, "forge_copper.imaterial", SceneMaterialMode::Realtime);
                     bool editedImageColorOk = editedImageRuntime && editedImageRuntime->valid &&
                                               editedImageRuntime->baseColor &&
                                               editedImageRuntime->baseColor->rgba.size() >= 4u;
@@ -14890,7 +14890,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
               "view->material opens a single reusable 材质节点 panel");
         MaterialEditor* editor = materialWs.MaterialPanel(materialPanel);
         check(editor != nullptr && editor->NodeCount() == 6 && editor->LinkCount() == 6 &&
-                  editor->MaterialFilePath().filename() == L"forge_copper.imaterial.json",
+                  editor->MaterialFilePath().filename() == L"forge_copper.imaterial",
               "material blueprint starts with the six-node forge copper graph");
 
         double matTime = 40.0;
@@ -15679,7 +15679,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                           editor->SaveDialogConfirmRect().center().y);
             redrawMaterial();
             const std::filesystem::path customMaterialPath =
-                materialRoot / L"Materials" / L"copper_finish.imaterial.json";
+                materialRoot / L"Materials" / L"copper_finish.imaterial";
             material::Graph savedCustomGraph;
             std::string savedCustomText;
             {
@@ -15692,26 +15692,26 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 !savedCustomText.empty() && material::DeserializeGraph(savedCustomText, savedCustomGraph);
             check(!editor->SaveDialogOpen() && savedCustomParses &&
                       editor->MaterialFilePath() == customMaterialPath &&
-                      editor->MaterialFileLabel() == "Materials/copper_finish.imaterial.json" &&
+                      editor->MaterialFileLabel() == "Materials/copper_finish.imaterial" &&
                       editor->GraphSaved() && editor->SaveStatus() == "已保存",
-                  "保存到… appends .imaterial.json, writes the graph under Materials and switches autosave to it");
-            check(!std::filesystem::exists(materialRoot / L"Materials" / L"bad" / L"name.imaterial.json"),
+                  "保存到… appends .imaterial, writes the graph under Materials and switches autosave to it");
+            check(!std::filesystem::exists(materialRoot / L"Materials" / L"bad" / L"name.imaterial"),
                   "rejected material save names never create files or directories");
 
             // Realtime runtime: evaluates the graph on the GPU and caches maps.
             ClearSceneMaterialCache();
             const SceneMaterialRuntimePtr realtimeCustom = AcquireSceneMaterialRuntime(
-                materialRoot, "copper_finish.imaterial.json", SceneMaterialMode::Realtime);
+                materialRoot, "copper_finish.imaterial", SceneMaterialMode::Realtime);
             check(realtimeCustom && realtimeCustom->valid &&
                       realtimeCustom->mode == SceneMaterialMode::Realtime &&
                       realtimeCustom->width() == 512 && realtimeCustom->height() == 512 &&
                       realtimeCustom->baseColor && realtimeCustom->hasRoughnessMap &&
                       realtimeCustom->hasMetallicMap, "realtime scene material evaluates BaseColor, Roughness and Metallic on the GPU");
-            check(AcquireSceneMaterialRuntime(materialRoot, "copper_finish.imaterial.json",
+            check(AcquireSceneMaterialRuntime(materialRoot, "copper_finish.imaterial",
                                               SceneMaterialMode::Realtime) == realtimeCustom,
                   "realtime scene material runtime is cached until its file changes");
             const SceneMaterialRuntimePtr missingMaterial = AcquireSceneMaterialRuntime(
-                materialRoot, "does_not_exist.imaterial.json", SceneMaterialMode::Realtime);
+                materialRoot, "does_not_exist.imaterial", SceneMaterialMode::Realtime);
             check(missingMaterial && !missingMaterial->valid && !missingMaterial->status.empty(),
                   "a missing realtime material file reports an unavailable status instead of crashing");
 
@@ -15721,7 +15721,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             std::string customBakeError;
             const bool customBaked = editor->RunBakeForPreview(&customBakeError);
             const SceneMaterialRuntimePtr bakedCustom = AcquireSceneMaterialRuntime(
-                materialRoot, "copper_finish.imaterial.json", SceneMaterialMode::Baked);
+                materialRoot, "copper_finish.imaterial", SceneMaterialMode::Baked);
             check(customBaked && std::filesystem::exists(
                                      SceneMaterialBakedMapPath(materialRoot, "copper_finish", 0)) &&
                       bakedCustom && bakedCustom->valid &&
@@ -15729,7 +15729,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       bakedCustom->hasRoughnessMap && bakedCustom->hasMetallicMap,
                   "baked scene material loads Materials/Baked/copper_finish_BaseColor.png and its roughness / metallic maps");
             const SceneMaterialRuntimePtr bakedNoFile = AcquireSceneMaterialRuntime(
-                materialRoot, "never_baked.imaterial.json", SceneMaterialMode::Baked);
+                materialRoot, "never_baked.imaterial", SceneMaterialMode::Baked);
             check(bakedNoFile && !bakedNoFile->valid && bakedNoFile->status.find("BaseColor") != std::string::npos,
                   "baked mode without baked PNGs reports the missing BaseColor map");
 
@@ -15751,7 +15751,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 out.flush();
             }
             const SceneMaterialRuntimePtr redRealtime = AcquireSceneMaterialRuntime(
-                materialRoot, "copper_finish.imaterial.json", SceneMaterialMode::Realtime);
+                materialRoot, "copper_finish.imaterial", SceneMaterialMode::Realtime);
             bool redPixels = redRealtime && redRealtime->valid && redRealtime->baseColor;
             if (redPixels) {
                 for (size_t i = 0; i < redRealtime->baseColor->rgba.size(); i += 4 * 997) {
@@ -15791,7 +15791,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 }
             }
             const SceneMaterialRuntimePtr blueBaked = AcquireSceneMaterialRuntime(
-                materialRoot, "copper_finish.imaterial.json", SceneMaterialMode::Baked);
+                materialRoot, "copper_finish.imaterial", SceneMaterialMode::Baked);
             const bool bluePixels = blueEncoded && blueBaked && blueBaked->valid &&
                                     blueBaked->width() == 64 && blueBaked->baseColor &&
                                     blueBaked->baseColor->rgba[0] == 0 &&
@@ -15808,7 +15808,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 SceneDocument doc;
                 const int materialCube = doc.AddCubeObject(doc.RootCollection());
                 if (SceneObject* cube = doc.FindObject(materialCube)) {
-                    cube->meshRenderers.front().materialFile = "copper_finish.imaterial.json";
+                    cube->meshRenderers.front().materialFile = "copper_finish.imaterial";
                     cube->meshRenderers.front().materialMode = mode;
                 }
                 const std::filesystem::path scenePath = materialRoot / fileName;

@@ -774,7 +774,7 @@ void MaterialEditor::Impl::EnsureLoaded() {
     loaded = true;
     materialPath = projectRoot.empty()
                        ? std::filesystem::path{}
-                       : (projectRoot / L"Materials" / L"forge_copper.imaterial.json");
+                       : (projectRoot / L"Materials" / L"forge_copper.imaterial");
     bakeDir = projectRoot.empty() ? std::filesystem::path{}
                                   : (projectRoot / L"Materials" / L"Baked");
     graph = MakeDefaultGraph();
@@ -956,7 +956,7 @@ bool MaterialEditor::Impl::SaveMaterialAs(const std::string& fileName, std::stri
             return fail("材质文件名不能包含路径或 : * ? 等字符");
         }
     }
-    const std::string suffix = ".imaterial.json";
+    const std::string suffix = ".imaterial";
     if (name.size() <= suffix.size() ||
         name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) {
         name += suffix;
@@ -994,7 +994,7 @@ bool MaterialEditor::Impl::SaveMaterialAs(const std::string& fileName, std::stri
 void MaterialEditor::Impl::OpenSaveDialog() {
     saveDialogOpen = true;
     saveDialogText = TextEditState{};
-    saveDialogText.text = materialPath.empty() ? std::string("forge_copper.imaterial.json")
+    saveDialogText.text = materialPath.empty() ? std::string("forge_copper.imaterial")
                                                : platform::PathToUtf8(materialPath.filename());
     saveDialogText.SelectAll();
     saveDialogText.blinkStart = lastTime;
@@ -4418,7 +4418,7 @@ void MaterialEditor::Impl::DrawSaveDialog(DrawList& dl) {
         }
     }
     if (saveDialogText.text.empty()) {
-        dl.AddText(fonts, input.x + textInset, baseline, "例如 forge_copper.imaterial.json",
+        dl.AddText(fonts, input.x + textInset, baseline, "例如 forge_copper.imaterial",
                    kFaceRegular, inputPx, palette.textMuted);
     } else {
         dl.AddText(fonts, input.x + textInset, baseline, saveDialogText.text, kFaceRegular,
