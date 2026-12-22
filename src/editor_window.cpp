@@ -235,6 +235,10 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
         [this](int panelId, const std::filesystem::path& initial) {
             OpenScenePicker(panelId, initial);
         };
+    page_->Workspace().onBrowseMaterialFile =
+        [this](int panelId, const std::filesystem::path& initial) {
+            OpenMaterialPicker(panelId, initial);
+        };
     page_->PreloadFonts();
     RestoreLayoutFromStore();
     page_->onOpenSettings = [this]() { settingsRequested_ = true; };
@@ -281,6 +285,7 @@ void EditorWindow::Destroy() {
         g_keyboardHookOwner = nullptr;
     }
     scenePickerWindow_.reset();
+    materialPickerWindow_.reset();
     addWindow_.reset();
     settingsWindow_.reset();
     page_.reset();
@@ -572,6 +577,9 @@ bool EditorWindow::RenderFrame() {
     if (scenePickerWindow_ && scenePickerWindow_->ShouldClose()) {
         scenePickerWindow_.reset();
     }
+    if (materialPickerWindow_ && materialPickerWindow_->ShouldClose()) {
+        materialPickerWindow_.reset();
+    }
 
     bool editorRendered = true;
     const bool iconified =
@@ -610,7 +618,8 @@ bool EditorWindow::RenderFrame() {
                 const float dropX = static_cast<float>(pendingDropX_) * dropScaleX;
                 const float dropY = static_cast<float>(pendingDropY_) * dropScaleY;
                 for (const std::filesystem::path& file : pendingDropFiles_) {
-                    if (page_->Workspace().DropSceneFileAt(dropX, dropY, file)) {
+                    if (page_->Workspace().DropSceneFileAt(dropX, dropY, file) ||
+                        page_->Workspace().DropMaterialFileAt(dropX, dropY, file)) {
                         break;
                     }
                 }
@@ -656,6 +665,11 @@ bool EditorWindow::RenderFrame() {
     if (scenePickerWindow_ && scenePickerWindow_->Exists()) {
         if (!scenePickerWindow_->RenderFrame()) {
             LogWarn("Skipped a file picker frame while the swapchain was being updated");
+        }
+    }
+    if (materialPickerWindow_ && materialPickerWindow_->Exists()) {
+        if (!materialPickerWindow_->RenderFrame()) {
+            LogWarn("Skipped a material picker frame while the swapchain was being updated");
         }
     }
     return editorRendered;
@@ -707,6 +721,27 @@ void EditorWindow::OpenScenePicker(int panelId, const std::filesystem::path& ini
         }
     };
     scenePickerWindow_ = std::move(picker);
+}
+
+void EditorWindow::OpenMaterialPicker(int panelId, const std::filesystem::path& initial) {
+    if (!page_) {
+        return;
+    }
+    if (materialPickerWindow_ && materialPickerWindow_->Exists()) {
+        materialPickerWindow_.reset();
+    }
+    auto picker = std::make_unique<FilePickerWindow>();
+    if (!picker->Create(FilePicker::Mode::MaterialFile, page_->Workspace().Root(),
+                        initial, dark_, true, validationEnabled_, window_)) {
+        LogError("Could not open the material file picker");
+        return;
+    }
+    picker->onAccepted = [this, panelId](const std::filesystem::path& picked) {
+        if (page_) {
+            page_->Workspace().BindMaterialFile(panelId, picked);
+        }
+    };
+    materialPickerWindow_ = std::move(picker);
 }
 
 void EditorWindow::OpenSettings() {

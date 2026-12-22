@@ -17,8 +17,9 @@ class FontAtlas;
 
 // Self-drawn browser page in the style of the Add window's folder tree.
 // Hosted by FilePickerWindow (an independent, draggable native window). It
-// replaces the native Windows file/folder pickers for both the start page's
-// project path and the scene editor's .iscene selection.
+// replaces the native Windows file/folder pickers for the start page's
+// project path, the scene editor's .iscene selection and the material
+// blueprint's .imaterial selection.
 class FilePicker {
     struct PickerLayout;
 
@@ -27,6 +28,7 @@ public:
         Folder,
         SceneFile,
         TextureFile,
+        MaterialFile,
     };
 
     enum class Result {
@@ -121,6 +123,7 @@ private:
     Result Confirm();
     bool IsSceneFile(const std::filesystem::path& path) const;
     bool IsTextureFile(const std::filesystem::path& path) const;
+    bool IsMaterialFile(const std::filesystem::path& path) const;
     bool IsInsideRoot(const std::filesystem::path& path) const;
     int RowAt(float x, float y) const;
     Rect RowRectAt(int index, float scroll) const;

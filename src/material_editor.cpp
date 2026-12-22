@@ -392,7 +392,6 @@ enum class HitKind {
     ToolbarAdd,
     ToolbarFit,
     ToolbarBake,
-    ToolbarSave,
     TabInspector,
     TabBake,
     NodeDuplicate,
@@ -491,7 +490,6 @@ struct MaterialEditor::Impl {
     Rect addButtonRect{};
     Rect fitButtonRect{};
     Rect bakeButtonRect{};
-    Rect saveButtonRect{};
     bool saveDialogOpen = false;
     TextEditState saveDialogText;
     std::string saveDialogError;
@@ -663,6 +661,7 @@ struct MaterialEditor::Impl {
     void ResetToDefault();
     bool SaveGraph();
     bool SaveMaterialAs(const std::string& fileName, std::string* error);
+    bool OpenMaterialFile(const std::filesystem::path& path, std::string* error);
     void OpenSaveDialog();
     void CancelSaveDialog();
     bool CommitSaveDialog(std::string* error);
@@ -988,6 +987,85 @@ bool MaterialEditor::Impl::SaveMaterialAs(const std::string& fileName, std::stri
     saveError.clear();
     SetToast("已保存材质：" + name);
     LogInfo("Material saved as: %s", platform::PathToUtf8(target).c_str());
+    return true;
+}
+
+bool MaterialEditor::Impl::OpenMaterialFile(const std::filesystem::path& path, std::string* error) {
+    auto fail = [&](const std::string& message) {
+        SetToast(message);
+        LogWarn("Could not open material file: %s", message.c_str());
+        if (error) {
+            *error = message;
+        }
+        return false;
+    };
+    if (error) {
+        error->clear();
+    }
+    const std::filesystem::path normalized = path.lexically_normal();
+    if (normalized.empty() ||
+        LowerAscii(platform::PathToUtf8(normalized.extension())) != ".imaterial") {
+        return fail("请选择 .imaterial 材质文件");
+    }
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(normalized, ec)) {
+        return fail("找不到材质文件：" + platform::PathToUtf8(normalized.filename()));
+    }
+    std::ifstream file(normalized, std::ios::binary);
+    if (!file) {
+        return fail("无法读取材质文件：" + platform::PathToUtf8(normalized.filename()));
+    }
+    std::ostringstream buffer;
+    buffer << file.rdbuf();
+    Graph loaded;
+    if (!DeserializeGraph(buffer.str(), loaded)) {
+        return fail("材质文件无法解析：" + platform::PathToUtf8(normalized.filename()));
+    }
+
+    materialPath = normalized;
+    materialFileStem = SceneMaterialFileStem(platform::PathToUtf8(normalized.filename()));
+    materialName = materialFileStem == "forge_copper" ? "烤铜釉" : materialFileStem;
+    graph = std::move(loaded);
+    graphRevision = std::max(1, graphRevision + 1);
+    previewDirty = true;
+    persisted = true;
+    dirty = false;
+    saveError.clear();
+    selectedLink = -1;
+    selectedNodeId = -1;
+    for (const GraphNode& node : graph.nodes) {
+        if (node.type == NodeType::Noise) {
+            selectedNodeId = node.id;
+            break;
+        }
+    }
+    if (selectedNodeId < 0 && !graph.nodes.empty()) {
+        selectedNodeId = graph.nodes.front().id;
+    }
+    viewInitialized = false;
+    viewManual = false;
+    rightScroll = 0.0f;
+    rightTab = 0;
+    dragMode = DragMode::None;
+    editing = false;
+    popupKind = PopupKind::None;
+    wireDrag = WireDragState{};
+    packedRevision = -1;
+    packedValid = false;
+    gpuImages.clear();
+    gpuImageThumbs.clear();
+    gpuImageError.clear();
+    imageStamps.clear();
+    previewAvailable = false;
+    previewError.clear();
+    previewPixels.clear();
+    bakeJob = BakeJob{};
+    saveDialogOpen = false;
+    saveDialogError.clear();
+    saveDialogText = TextEditState{};
+    CancelImagePicker();
+    SetToast("已打开材质：" + platform::PathToUtf8(normalized.filename()));
+    LogInfo("Material opened: %s", platform::PathToUtf8(normalized).c_str());
     return true;
 }
 
@@ -1545,25 +1623,18 @@ void MaterialEditor::Impl::UpdateLayout(const Rect& body) {
     addButtonRect = {x, cy - buttonH * 0.5f, S(116.0f), buttonH};
     fitButtonRect = {addButtonRect.right() + S(8.0f), cy - buttonH * 0.5f, S(82.0f), buttonH};
     bakeButtonRect = {};
-    saveButtonRect = {toolbarRect.right() - S(16.0f) - S(86.0f), cy - buttonH * 0.5f, S(86.0f),
-                      buttonH};
     if (showRight) {
         bakeButtonRect = {toolbarRect.right() - S(16.0f) - S(110.0f), cy - buttonH * 0.5f,
                           S(110.0f), buttonH};
-        saveButtonRect = {bakeButtonRect.x - S(8.0f) - S(86.0f), cy - buttonH * 0.5f, S(86.0f),
-                          buttonH};
     }
     if (pillRect.right() + S(14.0f) > addButtonRect.x) {
         pillRect = {};
     }
-    if (fitButtonRect.right() + S(12.0f) > (saveButtonRect.w > 0.0f ? saveButtonRect.x : toolbarRect.right() - S(12.0f))) {
+    if (fitButtonRect.right() + S(12.0f) > toolbarRect.right() - S(12.0f)) {
         fitButtonRect = {};
     }
-    if (saveButtonRect.x < addButtonRect.x + S(8.0f)) {
-        saveButtonRect = {};
-    }
-    if (addButtonRect.right() > (saveButtonRect.w > 0.0f ? saveButtonRect.x : toolbarRect.right()) - S(8.0f)) {
-        addButtonRect.w = std::max(0.0f, (saveButtonRect.w > 0.0f ? saveButtonRect.x : toolbarRect.right()) - addButtonRect.x - S(8.0f));
+    if (addButtonRect.right() > toolbarRect.right() - S(8.0f)) {
+        addButtonRect.w = std::max(0.0f, toolbarRect.right() - addButtonRect.x - S(8.0f));
     }
 
     previewCardRect = {};
@@ -2125,9 +2196,6 @@ void MaterialEditor::Impl::HandleHitPress(const Hit& hit) {
             rightScroll = 0.0f;
             ClampRightScroll();
         }
-        break;
-    case HitKind::ToolbarSave:
-        OpenSaveDialog();
         break;
     case HitKind::TabInspector:
         rightTab = 0;
@@ -3219,7 +3287,6 @@ void MaterialEditor::Impl::DrawToolbar(DrawList& dl) {
     }
     DrawToolbarButton(dl, addButtonRect, "+ 添加节点", HitKind::ToolbarAdd, 0);
     DrawToolbarButton(dl, fitButtonRect, "适应画布", HitKind::ToolbarFit, 1);
-    DrawToolbarButton(dl, saveButtonRect, "保存到…", HitKind::ToolbarSave, 1);
     DrawToolbarButton(dl, bakeButtonRect, "烘焙贴图", HitKind::ToolbarBake, 2);
 }
 
@@ -4694,6 +4761,11 @@ bool MaterialEditor::SaveMaterialAs(const std::string& fileName, std::string* er
     return impl_->SaveMaterialAs(fileName, error);
 }
 
+bool MaterialEditor::OpenMaterialFile(const std::filesystem::path& path, std::string* error) {
+    impl_->EnsureLoaded();
+    return impl_->OpenMaterialFile(path, error);
+}
+
 void MaterialEditor::OpenSaveDialogForPreview() {
     impl_->EnsureLoaded();
     impl_->OpenSaveDialog();
@@ -4802,7 +4874,6 @@ Rect MaterialEditor::PinRect(int nodeId, bool output, int pin) const {
 Rect MaterialEditor::ToolbarAddRect() const { return impl_->addButtonRect; }
 Rect MaterialEditor::ToolbarFitRect() const { return impl_->fitButtonRect; }
 Rect MaterialEditor::ToolbarBakeRect() const { return impl_->bakeButtonRect; }
-Rect MaterialEditor::ToolbarSaveRect() const { return impl_->saveButtonRect; }
 Rect MaterialEditor::SaveDialogRect() const { return impl_->saveDialogRect; }
 Rect MaterialEditor::SaveDialogInputRect() const { return impl_->saveDialogInputRect; }
 Rect MaterialEditor::SaveDialogConfirmRect() const { return impl_->saveDialogConfirmRect; }
@@ -4855,7 +4926,10 @@ bool MaterialEditor::BakeHasError() const { return impl_->bakeJob.hasError; }
 float MaterialEditor::BakeProgress() const { return impl_->bakeJob.progress; }
 std::string MaterialEditor::BakeMessage() const { return impl_->bakeJob.message; }
 const std::vector<std::string>& MaterialEditor::BakeFiles() const { return impl_->bakeJob.files; }
-std::filesystem::path MaterialEditor::MaterialFilePath() const { return impl_->materialPath; }
+std::filesystem::path MaterialEditor::MaterialFilePath() const {
+    impl_->EnsureLoaded();
+    return impl_->materialPath;
+}
 std::string MaterialEditor::MaterialFileLabel() const { return impl_->MaterialRelativeLabel(); }
 std::filesystem::path MaterialEditor::BakeDirectory() const { return impl_->bakeDir; }
 

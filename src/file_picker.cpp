@@ -85,7 +85,11 @@ bool FilePicker::IsTextureFile(const std::filesystem::path& path) const {
     const std::string extension = LowerAscii(platform::PathToUtf8(path.extension()));
     return extension == ".png" || extension == ".jpg" || extension == ".jpeg" ||
            extension == ".bmp" || extension == ".gif" || extension == ".tif" ||
-           extension == ".tiff";
+            extension == ".tiff";
+}
+
+bool FilePicker::IsMaterialFile(const std::filesystem::path& path) const {
+    return LowerAscii(platform::PathToUtf8(path.extension())) == ".imaterial";
 }
 
 bool FilePicker::IsInsideRoot(const std::filesystem::path& path) const {
@@ -152,6 +156,8 @@ void FilePicker::Open(Mode mode, const std::filesystem::path& root,
                 selected_ = initialPath;
             } else if (mode_ == Mode::TextureFile && IsTextureFile(initialPath)) {
                 selected_ = initialPath;
+            } else if (mode_ == Mode::MaterialFile && IsMaterialFile(initialPath)) {
+                selected_ = initialPath;
             }
             initialPath = initialPath.parent_path();
         } else {
@@ -187,7 +193,8 @@ void FilePicker::EnsureDirectoryLoaded(const std::filesystem::path& directory) {
                 const bool allowed =
                     mode_ == Mode::Folder ||
                     (mode_ == Mode::SceneFile && IsSceneFile(item.path())) ||
-                    (mode_ == Mode::TextureFile && IsTextureFile(item.path()));
+                    (mode_ == Mode::TextureFile && IsTextureFile(item.path())) ||
+                    (mode_ == Mode::MaterialFile && IsMaterialFile(item.path()));
                 if (!allowed || !item.is_regular_file(entryEc)) {
                     continue;
                 }
@@ -420,6 +427,15 @@ FilePicker::Result FilePicker::Confirm() {
             error_ = "请选择 PNG / JPG / BMP / GIF / TIFF 图片";
             return Result::None;
         }
+    } else if (mode_ == Mode::MaterialFile) {
+        if (selected_.empty()) {
+            error_ = "请选择材质文件";
+            return Result::None;
+        }
+        if (!IsMaterialFile(selected_) || !std::filesystem::is_regular_file(selected_, ec)) {
+            error_ = "请选择 .imaterial 文件";
+            return Result::None;
+        }
     } else {
         if (selected_.empty()) {
             error_ = "请选择场景文件";
@@ -629,7 +645,7 @@ void FilePicker::Draw(DrawList& drawList) {
                                displayPath, kFaceRegular, pathPx, theme_.text,
                                std::max(0.0f, layout_.pathBar.w - S(24.0f)));
 
-    // Folder tree / scene file list.
+    // Folder tree / scene or material file list.
     drawList.AddRoundedRect(layout_.list, S(8.0f), theme_.fieldBg);
     drawList.AddRoundedRectOutline(layout_.list, S(8.0f), std::max(1.0f, S(1.0f)),
                                    theme_.fieldBorder);

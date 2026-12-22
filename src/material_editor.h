@@ -56,6 +56,10 @@ public:
     // Saves the current graph as <project>/Materials/<fileName> (the
     // ".imaterial" suffix is added when omitted) and switches autosave to it.
     bool SaveMaterialAs(const std::string& fileName, std::string* error = nullptr);
+    // Opens an existing .imaterial document and makes it the autosave target.
+    // On failure the currently open graph is left untouched and error explains
+    // why (wrong extension, missing/unreadable file or invalid document).
+    bool OpenMaterialFile(const std::filesystem::path& path, std::string* error = nullptr);
     bool SaveMaterialAsForPreview(const std::string& fileName, std::string* error = nullptr) {
         return SaveMaterialAs(fileName, error);
     }
@@ -98,7 +102,6 @@ public:
     Rect ToolbarAddRect() const;
     Rect ToolbarFitRect() const;
     Rect ToolbarBakeRect() const;
-    Rect ToolbarSaveRect() const;
     Rect SaveDialogRect() const;
     Rect SaveDialogInputRect() const;
     Rect SaveDialogConfirmRect() const;

@@ -204,6 +204,14 @@ public:
     // Request for the host window to open the independent scene picker window.
     std::function<void(int panelId, const std::filesystem::path& initial)> onBrowseSceneFile;
     bool BindSceneFile(int panelId, const std::filesystem::path& path);
+    // Binds an existing .imaterial document to the material panel with the
+    // given id. Returns false (leaving the previous graph/title untouched)
+    // when the path is not a readable material document.
+    bool BindMaterialFile(int panelId, const std::filesystem::path& path);
+    // Opens a dropped .imaterial file on the material panel title bar.
+    bool DropMaterialFileAt(float x, float y, const std::filesystem::path& path);
+    // Request for the host window to open the independent material picker.
+    std::function<void(int panelId, const std::filesystem::path& initial)> onBrowseMaterialFile;
     int PanelCount() const { return static_cast<int>(panels_.size()); }
     int ExplorerCount() const;
     int SplitterCount() const { return static_cast<int>(splitters_.size()); }
@@ -986,6 +994,7 @@ private:
     void RenumberTitles();
     void BindScene(Panel& panel, const std::filesystem::path& scenePath);
     void BrowseSceneFile(Panel& panel);
+    void BrowseMaterialFile(Panel& panel);
     void PruneMissingScenes();
     void ClosePanelInternal(int panelId);
     bool RequestClosePanel(int panelId);
@@ -1093,6 +1102,7 @@ private:
     void DrawPanel(DrawList& drawList, Panel& panel);
     void DrawPanelHeader(DrawList& drawList, Panel& panel);
     void DrawSceneTitleBar(DrawList& drawList, Panel& panel);
+    void DrawMaterialTitleBar(DrawList& drawList, Panel& panel);
     void DrawSceneViewport(DrawList& drawList, Panel& panel);
     void DrawSceneProperties(DrawList& drawList, Panel& panel);
     void DrawPanelCloseButton(DrawList& drawList, const Panel& panel);

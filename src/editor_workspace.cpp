@@ -309,6 +309,10 @@ bool IsSceneFilePath(const std::filesystem::path& path) {
     return ToLowerAscii(platform::PathToUtf8(path.extension())) == ".iscene";
 }
 
+bool IsMaterialFilePath(const std::filesystem::path& path) {
+    return ToLowerAscii(platform::PathToUtf8(path.extension())) == ".imaterial";
+}
+
 constexpr Color kSceneAxisXColor{0xE5, 0x48, 0x4D, 255};
 constexpr Color kSceneAxisYColor{0x5F, 0xBF, 0x4A, 255};
 constexpr Color kSceneAxisZColor{0x4A, 0x80, 0xE0, 255};
@@ -841,9 +845,10 @@ void EditorWorkspace::ComputeLayout() {
             }
             continue;
         }
-        if (panel->type == PanelType::SceneEditor) {
-            // The scene editor uses a pinned title row like the explorer's
-            // root row: an icon on the left, the bound scene on the right.
+        if (panel->type == PanelType::SceneEditor || panel->type == PanelType::MaterialGraph) {
+            // The scene editor and material blueprint use a short pinned
+            // title row like the explorer's root row: an icon on the left,
+            // the bound document name (with extension) on the right.
             const float titleHeight = std::min(S(kExplorerRowHeight), rect.h);
             panel->headerRect = {rect.x, rect.y, rect.w, std::max(0.0f, titleHeight)};
             const float closeSize =
@@ -1058,6 +1063,15 @@ void EditorWorkspace::RenumberTitles() {
             panel->title = ScenePanelTitle(*panel);
             continue;
         }
+        if (panel->type == PanelType::MaterialGraph) {
+            const std::filesystem::path materialPath =
+                panel->material ? panel->material->MaterialFilePath()
+                                : std::filesystem::path{};
+            panel->title = materialPath.empty()
+                               ? std::string(PanelBaseLabel(panel->type))
+                               : platform::PathToUtf8(materialPath.filename());
+            continue;
+        }
         std::string title = PanelBaseLabel(panel->type);
         if (counts[typeIndex] > 1) {
             title += " " + std::to_string(counts[typeIndex]);
@@ -1133,6 +1147,21 @@ void EditorWorkspace::BrowseSceneFile(Panel& panel) {
     onBrowseSceneFile(panel.id, initial);
 }
 
+void EditorWorkspace::BrowseMaterialFile(Panel& panel) {
+    if (panel.type != PanelType::MaterialGraph || !panel.material || !onBrowseMaterialFile) {
+        return;
+    }
+    std::filesystem::path initial = panel.material->MaterialFilePath();
+    std::error_code ec;
+    if (initial.empty()) {
+        initial = projectRoot_ / L"Materials";
+    } else if (!std::filesystem::is_regular_file(initial, ec)) {
+        // The built-in example is virtual until saved; start in Materials/.
+        initial = initial.parent_path();
+    }
+    onBrowseMaterialFile(panel.id, initial);
+}
+
 bool EditorWorkspace::BindSceneFile(int panelId, const std::filesystem::path& path) {
     Panel* panel = FindPanel(panelId);
     if (!panel || panel->type != PanelType::SceneEditor) {
@@ -1144,6 +1173,27 @@ bool EditorWorkspace::BindSceneFile(int panelId, const std::filesystem::path& pa
     }
     activePanelId_ = panel->id;
     BindScene(*panel, path);
+    return true;
+}
+
+bool EditorWorkspace::BindMaterialFile(int panelId, const std::filesystem::path& path) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::MaterialGraph || !panel->material) {
+        return false;
+    }
+    std::error_code ec;
+    if (!IsMaterialFilePath(path) || !std::filesystem::is_regular_file(path, ec)) {
+        return false;
+    }
+    std::string error;
+    if (!panel->material->OpenMaterialFile(path, &error)) {
+        return false;
+    }
+    activePanelId_ = panel->id;
+    // Clear any pending title double-click so opening via drag/dialog does not
+    // pair with an earlier single click on the title.
+    panel->lastTitleClickTime = -10000.0;
+    RenumberTitles();
     return true;
 }
 
@@ -1195,6 +1245,20 @@ bool EditorWorkspace::DropSceneFileAt(float x, float y, const std::filesystem::p
     BindScene(*panel, path);
     activePanelId_ = panel->id;
     return true;
+}
+
+bool EditorWorkspace::DropMaterialFileAt(float x, float y, const std::filesystem::path& path) {
+    ComputeLayout();
+    Panel* panel = PanelAt(x, y);
+    if (!panel || panel->type != PanelType::MaterialGraph ||
+        !panel->headerRect.contains(x, y)) {
+        return false;
+    }
+    std::error_code ec;
+    if (!IsMaterialFilePath(path) || !std::filesystem::is_regular_file(path, ec)) {
+        return false;
+    }
+    return BindMaterialFile(panel->id, path);
 }
 
 const std::filesystem::path& EditorWorkspace::ScenePath(int panelId) const {
@@ -3815,6 +3879,13 @@ std::string EditorWorkspace::SerializeLayout() const {
                 break;
             case PanelType::MaterialGraph:
                 leaf["panel"] = "material";
+                if (panel->material) {
+                    const std::filesystem::path materialPath =
+                        panel->material->MaterialFilePath();
+                    if (!materialPath.empty()) {
+                        leaf["material"] = platform::PathToUtf8(materialPath);
+                    }
+                }
                 break;
             }
             if (node->panelId == activePanelId_) {
@@ -3860,6 +3931,7 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
         bool leaf = false;
         PanelType type = PanelType::FileExplorer;
         std::filesystem::path scenePath;
+        std::filesystem::path materialPath;
         float viewRatio = 0.76f;
         float outlineRatio = 0.5f;
         float materialUvRatio = -1.0f;
@@ -3912,6 +3984,10 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
                 }
             } else if (type == "material") {
                 node->type = PanelType::MaterialGraph;
+                if (nodeJson.contains("material") && nodeJson["material"].is_string()) {
+                    node->materialPath =
+                        platform::PathFromUtf8(nodeJson["material"].get<std::string>());
+                }
             } else {
                 valid = false;
                 return nullptr;
@@ -3969,6 +4045,19 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
                 panel->material->SetTheme(theme_);
                 panel->material->SetScale(scale_);
                 panel->material->SetProjectRoot(projectRoot_);
+                if (!parsedNode->materialPath.empty()) {
+                    std::error_code materialEc;
+                    if (IsMaterialFilePath(parsedNode->materialPath) &&
+                        std::filesystem::is_regular_file(parsedNode->materialPath, materialEc)) {
+                        std::string materialError;
+                        if (!panel->material->OpenMaterialFile(parsedNode->materialPath,
+                                                               &materialError)) {
+                            LogWarn("Could not restore material panel document '%s': %s",
+                                    platform::PathToUtf8(parsedNode->materialPath).c_str(),
+                                    materialError.c_str());
+                        }
+                    }
+                }
             }
             if (panel->type == PanelType::SceneEditor) {
                 panel->sceneViewRatio = parsedNode->viewRatio;
@@ -4708,7 +4797,9 @@ void EditorWorkspace::HandleExplorerPress(Panel& panel, const UiInput& input) {
 void EditorWorkspace::CompletePress(const UiInput& input) {
     if (press_.kind == PressKind::Header) {
         Panel* headerPanel = FindPanel(press_.panelId);
-        if (headerPanel && headerPanel->type == PanelType::SceneEditor &&
+        if (headerPanel &&
+            (headerPanel->type == PanelType::SceneEditor ||
+             headerPanel->type == PanelType::MaterialGraph) &&
             headerPanel->headerRect.contains(input.mouseX, input.mouseY) &&
             !headerPanel->closeRect.contains(input.mouseX, input.mouseY)) {
             const bool doubleClick =
@@ -4716,7 +4807,11 @@ void EditorWorkspace::CompletePress(const UiInput& input) {
                 input.time - headerPanel->lastTitleClickTime <= kDoubleClickSeconds;
             if (doubleClick) {
                 headerPanel->lastTitleClickTime = -10000.0;
-                BrowseSceneFile(*headerPanel);
+                if (headerPanel->type == PanelType::SceneEditor) {
+                    BrowseSceneFile(*headerPanel);
+                } else {
+                    BrowseMaterialFile(*headerPanel);
+                }
             } else {
                 headerPanel->lastTitleClickTime = input.time;
             }
@@ -5032,6 +5127,21 @@ bool EditorWorkspace::UpdateFileDropTarget() {
         for (const std::filesystem::path& source : draggingFiles_) {
             std::error_code sourceEc;
             if (IsSceneFilePath(source) &&
+                std::filesystem::is_regular_file(source, sourceEc)) {
+                fileDropPanelId_ = panel->id;
+                return true;
+            }
+        }
+        return false;
+    }
+    if (panel->type == PanelType::MaterialGraph) {
+        // Opening a material only accepts drops on the blueprint title bar.
+        if (!panel->material || !panel->headerRect.contains(mouseX_, mouseY_)) {
+            return false;
+        }
+        for (const std::filesystem::path& source : draggingFiles_) {
+            std::error_code sourceEc;
+            if (IsMaterialFilePath(source) &&
                 std::filesystem::is_regular_file(source, sourceEc)) {
                 fileDropPanelId_ = panel->id;
                 return true;
@@ -8127,6 +8237,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             }
             const bool handled = materialPanel->material->Update(input, materialBody);
             if (handled) {
+                RenumberTitles();
                 ComputeLayout();
                 LayoutActionMenu();
                 LayoutModal();
@@ -8135,6 +8246,9 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                 return cursor_;
             }
         }
+        // Saving the blueprint under another file name switches its autosave
+        // target; keep the panel title (file name with extension) in sync.
+        RenumberTitles();
     }
 
     if (input.mousePressedRight) {
@@ -8415,6 +8529,15 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                                 break;
                             }
                         }
+                    } else if (targetPanel->type == PanelType::MaterialGraph) {
+                        for (const std::filesystem::path& source : draggingFiles_) {
+                            std::error_code sourceEc;
+                            if (IsMaterialFilePath(source) &&
+                                std::filesystem::is_regular_file(source, sourceEc)) {
+                                BindMaterialFile(targetPanel->id, source);
+                                break;
+                            }
+                        }
                     } else if (targetPanel->type == PanelType::FileExplorer &&
                                !targetDir.empty()) {
                         PerformFileDrop(*targetPanel, targetDir);
@@ -8535,7 +8658,7 @@ void EditorWorkspace::DrawPanel(DrawList& drawList, Panel& panel) {
         }
         DrawSceneProperties(drawList, panel);
     } else if (panel.type == PanelType::MaterialGraph && panel.material) {
-        DrawPanelHeader(drawList, panel);
+        DrawMaterialTitleBar(drawList, panel);
         drawList.ResetScissor();
         panel.material->Draw(drawList, MaterialBodyArea(panel.rect, panel.headerRect));
     } else {
@@ -8564,6 +8687,50 @@ void EditorWorkspace::DrawSceneTitleBar(DrawList& drawList, Panel& panel) {
     const Rect iconBox{title.x + S(10.0f), title.y + (title.h - iconSize) * 0.5f, iconSize,
                        iconSize};
     icons::Cube(drawList, iconBox, hovered ? theme_.accent : theme_.textDim);
+
+    const float textX = iconBox.right() + S(8.0f);
+    float titleRight = title.right() - S(8.0f);
+    if (panel.closeRect.w > 0.0f) {
+        titleRight = panel.closeRect.x - S(8.0f);
+    }
+    const float titleWidth = std::max(0.0f, titleRight - textX);
+    const int titlePx = Px(13.0f);
+    if (titleWidth > 0.0f) {
+        drawList.AddTextEllipsized(fonts_, textX,
+                                   BaselineInRect(title, kFaceBold, titlePx), panel.title,
+                                   kFaceBold, titlePx, theme_.text, titleWidth);
+    }
+}
+
+void EditorWorkspace::DrawMaterialTitleBar(DrawList& drawList, Panel& panel) {
+    const Rect& title = panel.headerRect;
+    if (title.w <= 0.0f || title.h <= 0.0f) {
+        return;
+    }
+    const bool overClose = panel.closeRect.w > 0.0f &&
+                           panel.closeRect.contains(mouseX_, mouseY_);
+    const bool hovered = draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
+                         modal_.kind == ModalKind::None && !actionMenu_.open &&
+                         inlineEdit_.kind == InlineEditKind::None && !overClose &&
+                         title.contains(mouseX_, mouseY_);
+    if (hovered) {
+        drawList.AddRect(title, theme_.rowHover);
+    }
+
+    // Same pinned title row as the scene editor: graph glyph, bold file name.
+    const float iconSize = std::min(S(16.0f), title.h);
+    const Rect iconBox{title.x + S(10.0f), title.y + (title.h - iconSize) * 0.5f, iconSize,
+                       iconSize};
+    const Color iconColor = hovered ? theme_.accent : theme_.textDim;
+    const Vec2 a{iconBox.x + iconBox.w * 0.20f, iconBox.y + iconBox.h * 0.30f};
+    const Vec2 b{iconBox.x + iconBox.w * 0.78f, iconBox.y + iconBox.h * 0.22f};
+    const Vec2 c{iconBox.x + iconBox.w * 0.48f, iconBox.y + iconBox.h * 0.80f};
+    const float line = std::max(1.2f, S(1.3f));
+    drawList.AddLine(a, b, line, iconColor);
+    drawList.AddLine(a, c, line, iconColor);
+    drawList.AddCircle(a, S(2.4f), iconColor, 12);
+    drawList.AddCircle(b, S(2.4f), iconColor, 12);
+    drawList.AddCircle(c, S(2.4f), iconColor, 12);
 
     const float textX = iconBox.right() + S(8.0f);
     float titleRight = title.right() - S(8.0f);
@@ -9597,10 +9764,13 @@ void EditorWorkspace::DrawFileDragOverlay(DrawList& drawList) {
         return;
     }
     bool dropTargetsScene = false;
+    bool dropTargetsMaterial = false;
     if (fileDropPanelId_ >= 0) {
         Panel* target = FindPanel(fileDropPanelId_);
-        if (target && target->type == PanelType::SceneEditor) {
-            dropTargetsScene = true;
+        if (target && (target->type == PanelType::SceneEditor ||
+                       target->type == PanelType::MaterialGraph)) {
+            dropTargetsScene = target->type == PanelType::SceneEditor;
+            dropTargetsMaterial = target->type == PanelType::MaterialGraph;
             const Rect highlight = target->headerRect.inset(S(2.0f));
             if (highlight.w > 1.0f && highlight.h > 1.0f) {
                 drawList.SetScissor(target->rect);
@@ -9635,12 +9805,18 @@ void EditorWorkspace::DrawFileDragOverlay(DrawList& drawList) {
     const int count = static_cast<int>(draggingFiles_.size());
     const bool sceneDrop = dropTargetsScene && count == 1 &&
                            IsSceneFilePath(draggingFiles_.front());
+    const bool materialDrop = dropTargetsMaterial && count == 1 &&
+                              IsMaterialFilePath(draggingFiles_.front());
     const std::string label =
         sceneDrop ? "绑定 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”"
-                  : (count > 1
-                         ? "移动 " + std::to_string(count) + " 个项目"
-                         : "移动 “" + platform::PathToUtf8(draggingFiles_.front().filename()) +
-                               "”");
+                  : (materialDrop
+                         ? "打开 “" + platform::PathToUtf8(draggingFiles_.front().filename()) +
+                               "”"
+                         : (count > 1
+                                ? "移动 " + std::to_string(count) + " 个项目"
+                                : "移动 “" +
+                                      platform::PathToUtf8(draggingFiles_.front().filename()) +
+                                      "”"));
     const int labelPx = Px(12.0f);
     const float maxLabelWidth = std::max(S(40.0f), width_ - S(12.0f) - S(24.0f));
     const std::string displayLabel =

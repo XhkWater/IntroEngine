@@ -14880,14 +14880,243 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             }
         }
 
+        // ---- Material panel document identity: title bar, open by picker /
+        // drag, and layout persistence of the opened .imaterial file. ---------
+        std::filesystem::create_directories(materialRoot / L"Materials", ec);
+        const std::filesystem::path openedMaterialPath =
+            materialRoot / L"Materials" / L"brushed_steel.imaterial";
+        const std::filesystem::path brokenMaterialPath =
+            materialRoot / L"Materials" / L"broken_material.imaterial";
+        {
+            material::Graph openedGraph = material::MakeDefaultGraph();
+            for (material::GraphNode& node : openedGraph.nodes) {
+                if (node.type == material::NodeType::Noise) {
+                    node.params[material::kSlotInput0] = 9.25f;
+                }
+            }
+            std::ofstream out(openedMaterialPath, std::ios::binary | std::ios::trunc);
+            const std::string text = material::SerializeGraph(openedGraph);
+            out.write(text.data(), static_cast<std::streamsize>(text.size()));
+        }
+        {
+            std::ofstream out(brokenMaterialPath, std::ios::binary | std::ios::trunc);
+            out << "{ this is not a material graph";
+        }
+        {
+            EditorWorkspace openWs(fonts, materialRoot);
+            openWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            openWs.SetTheme(MakeTheme(true));
+            const int openPanel = openWs.OpenPanel(PanelType::MaterialGraph);
+            MaterialEditor* openEditor = openWs.MaterialPanel(openPanel);
+            const Rect openHeader = openWs.PanelHeaderRect(openPanel);
+            check(openPanel >= 0 && openEditor != nullptr &&
+                      openWs.PanelTitleAt(0) == "forge_copper.imaterial" &&
+                      std::fabs(openHeader.h - 26.0f) < 0.01f,
+                  "material title bar uses the scene editor's compact height and shows forge_copper.imaterial with its extension");
+
+            std::string openError;
+            const bool opened = openWs.BindMaterialFile(openPanel, openedMaterialPath);
+            const material::GraphNode* noise = nullptr;
+            if (openEditor) {
+                for (const material::GraphNode& node : openEditor->GraphData().nodes) {
+                    if (node.type == material::NodeType::Noise) {
+                        noise = &node;
+                        break;
+                    }
+                }
+            }
+            check(opened && openEditor && openEditor->MaterialFilePath() == openedMaterialPath &&
+                      openWs.PanelTitleAt(0) == "brushed_steel.imaterial" &&
+                      openEditor->GraphSaved() && openEditor->LinkCount() == 6 &&
+                      noise != nullptr &&
+                      std::fabs(noise->params[material::kSlotInput0] - 9.25f) < 0.0001f,
+                  "opening an .imaterial document loads its node graph and shows the file name with extension in the title bar");
+            const int revisionBeforeBroken = openEditor ? openEditor->MaterialRevision() : -1;
+            check(!openWs.BindMaterialFile(openPanel, brokenMaterialPath) &&
+                      openWs.BindMaterialFile(openPanel, materialRoot / L"Materials" / L"note.txt") == false &&
+                      openWs.PanelTitleAt(0) == "brushed_steel.imaterial" &&
+                      openEditor->MaterialFilePath() == openedMaterialPath &&
+                      openEditor->MaterialRevision() == revisionBeforeBroken,
+                  "an invalid or non-material file is rejected without replacing the current graph or title");
+
+            int pickerPanel = -1;
+            int pickerRequests = 0;
+            std::filesystem::path pickerInitial;
+            openWs.onBrowseMaterialFile = [&](int panelId, const std::filesystem::path& initial) {
+                pickerPanel = panelId;
+                pickerInitial = initial;
+                ++pickerRequests;
+            };
+            auto clickMaterialTitle = [&](double time) {
+                UiInput down;
+                down.time = time;
+                down.mouseX = openHeader.x + 60.0f;
+                down.mouseY = openHeader.center().y;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                (void)openWs.Update(down);
+                UiInput up = down;
+                up.time = time + 0.05;
+                up.mouseDown = false;
+                up.mousePressed = false;
+                up.mouseReleased = true;
+                (void)openWs.Update(up);
+            };
+            clickMaterialTitle(60.1);
+            clickMaterialTitle(60.2);
+            check(pickerPanel == openPanel && pickerInitial == openedMaterialPath &&
+                      pickerRequests == 1,
+                  "double-clicking the material title bar requests the independent material picker");
+            clickMaterialTitle(61.1);
+            check(pickerPanel == openPanel && pickerInitial == openedMaterialPath &&
+                      pickerRequests == 1,
+                  "a single click on the material title bar does not open the picker");
+            clickMaterialTitle(61.2);
+            check(pickerPanel == openPanel && pickerInitial == openedMaterialPath &&
+                      pickerRequests == 2,
+                  "two clicks within the double-click threshold request the picker again");
+
+            FilePicker materialPicker(fonts);
+            materialPicker.SetViewport({0.0f, 0.0f, 760.0f, 540.0f}, 1.0f);
+            materialPicker.SetTheme(MakeTheme(true));
+            materialPicker.Open(FilePicker::Mode::MaterialFile, materialRoot,
+                                openedMaterialPath);
+            bool onlyMaterialFiles = true;
+            for (int i = 0; i < materialPicker.RowCount(); ++i) {
+                if (!materialPicker.RowIsDirectory(i) &&
+                    materialPicker.RowName(i).find(".imaterial") == std::string::npos) {
+                    onlyMaterialFiles = false;
+                    break;
+                }
+            }
+            UiInput pickerEnter;
+            pickerEnter.time = 62.0;
+            pickerEnter.keys = {GLFW_KEY_ENTER};
+            const FilePicker::Result materialPickResult = materialPicker.Update(pickerEnter);
+            check(materialPicker.CurrentMode() == FilePicker::Mode::MaterialFile &&
+                      onlyMaterialFiles && materialPickResult == FilePicker::Result::Accepted &&
+                      materialPicker.ResultPath() == openedMaterialPath &&
+                      !materialPicker.IsOpen(),
+                  "the self-drawn material picker lists .imaterial files and confirms the selected document");
+
+            const Rect openBody = openWs.PanelRect(openPanel);
+            check(!openWs.DropMaterialFileAt(openBody.center().x, openBody.center().y,
+                                             openedMaterialPath) &&
+                      openWs.PanelTitleAt(0) == "brushed_steel.imaterial",
+                  "dropping a material file on the graph body does not open it");
+            check(openWs.DropMaterialFileAt(openHeader.center().x, openHeader.center().y,
+                                            openedMaterialPath) &&
+                      openWs.PanelTitleAt(0) == "brushed_steel.imaterial" &&
+                      openEditor->MaterialFilePath() == openedMaterialPath,
+                  "dropping an .imaterial file on the material title bar opens it");
+            check(!openWs.DropMaterialFileAt(openHeader.center().x, openHeader.center().y,
+                                             brokenMaterialPath) &&
+                      openWs.PanelTitleAt(0) == "brushed_steel.imaterial" &&
+                      openEditor->MaterialFilePath() == openedMaterialPath,
+                  "dropping an unreadable .imaterial file keeps the current material open");
+
+            const std::string openLayout = openWs.SerializeLayout();
+            EditorWorkspace openRestored(fonts, materialRoot);
+            openRestored.SetViewport(1280.0f, 800.0f, 1.0f);
+            openRestored.SetTheme(MakeTheme(true));
+            MaterialEditor* restoredEditor = nullptr;
+            bool restoredNoiseOk = false;
+            if (openRestored.RestoreLayout(openLayout)) {
+                restoredEditor = openRestored.MaterialPanel(openRestored.PanelIdAt(0));
+            }
+            if (restoredEditor) {
+                for (const material::GraphNode& node : restoredEditor->GraphData().nodes) {
+                    if (node.type == material::NodeType::Noise) {
+                        restoredNoiseOk =
+                            std::fabs(node.params[material::kSlotInput0] - 9.25f) < 0.0001f;
+                        break;
+                    }
+                }
+            }
+            check(restoredEditor && restoredEditor->MaterialFilePath() == openedMaterialPath &&
+                      openRestored.PanelTitleAt(0) == "brushed_steel.imaterial" && restoredNoiseOk,
+                  "the opened material file and title survive layout persistence");
+        }
+        {
+            // Dragging the material row from the internal explorer onto the
+            // material panel's title bar opens that document.
+            EditorWorkspace materialDropWs(fonts, materialRoot);
+            materialDropWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            materialDropWs.SetTheme(MakeTheme(true));
+            const int dropExplorer = materialDropWs.OpenPanel(PanelType::FileExplorer);
+            const int dropMaterial = materialDropWs.OpenPanel(PanelType::MaterialGraph);
+            materialDropWs.ExpandExplorerPathForPreview(dropExplorer,
+                                                        materialRoot / L"Materials");
+            UiInput settle;
+            settle.time = 63.0;
+            settle.mouseX = 640.0f;
+            settle.mouseY = 400.0f;
+            (void)materialDropWs.Update(settle);
+            int materialRow = -1;
+            for (int i = 0; i < materialDropWs.ExplorerRowCount(dropExplorer); ++i) {
+                if (materialDropWs.ExplorerRowName(dropExplorer, i) ==
+                    "brushed_steel.imaterial") {
+                    materialRow = i;
+                    break;
+                }
+            }
+            const Rect materialRowRect = materialRow >= 0
+                                             ? materialDropWs.ExplorerRowRect(dropExplorer, materialRow)
+                                             : Rect{};
+            const Rect dropTitle = materialDropWs.PanelHeaderRect(dropMaterial);
+            check(materialRow >= 0 && materialRowRect.w > 1.0f && materialRowRect.h > 1.0f &&
+                      materialDropWs.PanelTitleAt(1) == "forge_copper.imaterial",
+                  "material file row exists for the explorer drag test");
+            bool dragOpened = false;
+            if (materialRow >= 0) {
+                UiInput down;
+                down.time = 63.1;
+                down.mouseX = materialRowRect.x + 80.0f;
+                down.mouseY = materialRowRect.center().y;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                (void)materialDropWs.Update(down);
+                UiInput move = down;
+                move.time = 63.15;
+                move.mousePressed = false;
+                move.mouseX = dropTitle.center().x;
+                move.mouseY = dropTitle.center().y;
+                (void)materialDropWs.Update(move);
+                const bool dragStarted = materialDropWs.IsDraggingFiles();
+                UiInput up = move;
+                up.time = 63.2;
+                up.mouseDown = false;
+                up.mouseReleased = true;
+                (void)materialDropWs.Update(up);
+                MaterialEditor* dropEditor = materialDropWs.MaterialPanel(dropMaterial);
+                bool dropNoiseOk = false;
+                if (dropEditor) {
+                    for (const material::GraphNode& node : dropEditor->GraphData().nodes) {
+                        if (node.type == material::NodeType::Noise) {
+                            dropNoiseOk = std::fabs(node.params[material::kSlotInput0] - 9.25f) <
+                                          0.0001f;
+                            break;
+                        }
+                    }
+                }
+                dragOpened = dragStarted && !materialDropWs.IsDraggingFiles() &&
+                             dropEditor != nullptr &&
+                             dropEditor->MaterialFilePath() == openedMaterialPath &&
+                             materialDropWs.PanelTitleAt(1) == "brushed_steel.imaterial" &&
+                             dropNoiseOk;
+            }
+            check(dragOpened,
+                  "dragging brushed_steel.imaterial from the explorer onto the material title bar opens that material file");
+        }
+
         EditorWorkspace materialWs(fonts, materialRoot);
         materialWs.SetViewport(1280.0f, 800.0f, 1.0f);
         materialWs.SetTheme(MakeTheme(true));
         const int materialPanel = materialWs.OpenPanel(PanelType::MaterialGraph);
         check(materialPanel >= 0 && materialWs.PanelTypeAt(0) == PanelType::MaterialGraph &&
-                  materialWs.PanelTitleAt(0) == "材质节点" &&
+                  materialWs.PanelTitleAt(0) == "forge_copper.imaterial" &&
                   materialWs.OpenPanel(PanelType::MaterialGraph) == materialPanel,
-              "view->material opens a single reusable 材质节点 panel");
+              "view->material opens a single reusable material panel titled with the material file name");
         MaterialEditor* editor = materialWs.MaterialPanel(materialPanel);
         check(editor != nullptr && editor->NodeCount() == 6 && editor->LinkCount() == 6 &&
                   editor->MaterialFilePath().filename() == L"forge_copper.imaterial",
@@ -15657,26 +15886,16 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             // ---- Save the blueprint to a chosen material file and consume it
             // from Mesh Renderer in realtime and baked modes. -----------------
             redrawMaterial();
-            const Rect saveButton = editor->ToolbarSaveRect();
-            check(saveButton.w > 1.0f && saveButton.h > 1.0f,
-                  "material toolbar lays out a 保存到… button");
-            materialClick(saveButton.center().x, saveButton.center().y);
-            redrawMaterial();
-            check(editor->SaveDialogOpen() && editor->SaveDialogRect().w > 1.0f &&
-                      editor->SaveDialogInputRect().w > 1.0f &&
-                      editor->SaveDialogConfirmRect().w > 1.0f &&
-                      editor->SaveDialogCancelRect().w > 1.0f,
-                  "clicking 保存到… opens the material file save dialog");
-            editor->SetSaveDialogTextForPreview("bad/name");
-            redrawMaterial();
-            materialClick(editor->SaveDialogConfirmRect().center().x,
-                          editor->SaveDialogConfirmRect().center().y);
-            check(editor->SaveDialogOpen() && !editor->SaveStatus().empty(),
-                  "save dialog rejects a material name containing path separators and stays open");
-            editor->SetSaveDialogTextForPreview("copper_finish");
-            redrawMaterial();
-            materialClick(editor->SaveDialogConfirmRect().center().x,
-                          editor->SaveDialogConfirmRect().center().y);
+            std::string materialSaveError;
+            check(!editor->SaveMaterialAsForPreview("bad/name", &materialSaveError) &&
+                      !materialSaveError.empty() && !editor->SaveDialogOpen() &&
+                      editor->MaterialFilePath().filename() == L"forge_copper.imaterial" &&
+                      materialWs.PanelTitleAt(0) == "forge_copper.imaterial",
+                  "material document saving rejects a name containing path separators and keeps the current file");
+            materialSaveError.clear();
+            check(editor->SaveMaterialAsForPreview("copper_finish", &materialSaveError) &&
+                      materialSaveError.empty() && materialWs.PanelTitleAt(0) == "forge_copper.imaterial",
+                  "saving the current blueprint under a new name returns success before the next frame syncs the title");
             redrawMaterial();
             const std::filesystem::path customMaterialPath =
                 materialRoot / L"Materials" / L"copper_finish.imaterial";
@@ -15691,10 +15910,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             const bool savedCustomParses =
                 !savedCustomText.empty() && material::DeserializeGraph(savedCustomText, savedCustomGraph);
             check(!editor->SaveDialogOpen() && savedCustomParses &&
+                      materialWs.PanelTitleAt(0) == "copper_finish.imaterial" &&
                       editor->MaterialFilePath() == customMaterialPath &&
                       editor->MaterialFileLabel() == "Materials/copper_finish.imaterial" &&
                       editor->GraphSaved() && editor->SaveStatus() == "已保存",
-                  "保存到… appends .imaterial, writes the graph under Materials and switches autosave to it");
+                  "saving a blueprint appends .imaterial, writes it under Materials, switches autosave and updates the title bar");
             check(!std::filesystem::exists(materialRoot / L"Materials" / L"bad" / L"name.imaterial"),
                   "rejected material save names never create files or directories");
 

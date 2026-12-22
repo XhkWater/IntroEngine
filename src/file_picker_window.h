@@ -24,8 +24,9 @@ class UiRenderer;
 class VulkanContext;
 
 // Independent, draggable native window hosting the self-drawn FilePicker page,
-// styled after the Add window. Used for both the start page's project folder
-// selection and the scene editor's .iscene selection.
+// styled after the Add window. Used for the start page's project folder
+// selection, the scene editor's .iscene selection and the material
+// blueprint's .imaterial selection.
 class FilePickerWindow {
 public:
     FilePickerWindow();
