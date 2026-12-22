@@ -22,7 +22,7 @@ Intro Engine 的起始页 / 启动器。使用 **C++17 + Vulkan + CMake + MSVC**
   另存为 Ctrl+Shift+S）、编辑（撤销 Ctrl+Z、重做 Ctrl+Y、重做历史 ▸、搜索 Ctrl+Shift+P、
   个性设置 Ctrl+,，其中历史相关项与“搜索”之间有一条细分隔线）、
   运行（编译 Ctrl+Shift+B、运行 Ctrl+F5）、项目（项目设置）、视图（文件资源管理器、代码编辑器、
-  场景编辑器）。目前“文件 → 添加”（或 `Ctrl+T`）打开添加窗口，“编辑 → 撤销 / 重做 / 重做历史”
+  场景编辑器、材质节点）。目前“文件 → 添加”（或 `Ctrl+T`）打开添加窗口，“编辑 → 撤销 / 重做 / 重做历史”
   操作当前场景编辑器的历史（见下方“场景编辑历史”），“编辑 → 个性设置”打开设置窗口，“视图”
   下的三项打开对应面板，其余菜单项点击后只关闭菜单；没有可撤销 / 可重做的步骤或没有已加载场景时，
   对应菜单项以淡色禁用显示。
@@ -450,6 +450,57 @@ Intro Engine 的起始页 / 启动器。使用 **C++17 + Vulkan + CMake + MSVC**
   GPU；若 GPU 试运行明显更慢、设备不可用或提交失败，会立即回到 CPU 并按 10/20/40/80 秒退避；
   持续使用 GPU 时每 120 帧做一次 CPU 探测，离开重负载场景后及时释放 GPU。正常模式不要求 GPU 可用，
   没有计算队列、驱动或显存不足时自动使用软件路径。
+- **材质节点蓝图（类似 Blender Shader Editor）**：从“视图 → 材质节点”打开可停靠、可拖拽分栏的材质面板
+  （重复打开会复用同一面板，避免多个编辑器写同一份文件）。面板采用深色/浅色自适应配色、点阵蓝图网格、
+  彩色圆角节点标题、按端口类型着色的 Bézier 连线、右侧实时预览与属性/烘焙卡片。内置示例材质“烤铜釉”
+  （`forge_copper.imaterial.json`）：纹理坐标 → 噪波纹理 → 颜色渐变 → 原理化 BSDF → 材质输出，
+  噪波系数同时驱动凹凸 → 法线，形成青绿铜锈到暖金铜面的斑驳釉色。节点库共 12 种：
+  **纹理坐标、映射、噪波纹理（分形多倍频）、沃罗诺伊（F1 距离与单元颜色）、波纹纹理（带状/环形）、
+  棋盘格、颜色渐变（2–4 个可增删色标，线性/缓动/阶梯插值）、混合颜色（混合/相乘/相加/滤色/叠加）、
+  运算（加减乘除、乘方、最值、正余弦、绝对值）、凹凸、原理化 BSDF、材质输出**。
+  画布交互：点击选中节点，按住标题或节点主体拖动，中键（或按住空格 + 左键）平移，滚轮以指针为中心缩放，
+  “适应画布”自动居中；右侧属性面板可滚动。拖动输出端口到兼容输入端口即可连接（反向从输入拖到输出同样可用，
+  从已连接的输入端口拖出会取下该连线），同类型端口才可连接，禁止自连与循环依赖；同一输入只保留一条连线，
+  新连线自动替换旧连线。从节点端口拖出时，所有可连接的目标端口会亮起铜色环提示；类型不匹配或成环会在底部
+  状态栏显示原因。点击一条连线后按 `Delete`/`Backspace` 可删除，点击空白处取消选择，`Esc` 取消拖线或选择。
+  点击“+ 添加节点”、在画布空白处右键或按 `Shift+A` 打开添加菜单，新节点落在指针附近/画布中央。
+  属性卡片顶部可复制或删除当前节点（材质输出节点不可删除，复制不会带走连线）；节点选中后也可用
+  `Delete`/`Backspace` 删除。节点参数行支持**拖动滑块**实时调节，或单击进入数值输入后按 `Enter` 提交、
+  `Esc` 取消；非数字或越界会以红色边框提示并保持编辑。颜色参数以 RGB 三个分量分别显示/编辑并带实时色板；
+  枚举参数（插值、混合模式、运算、波纹类型）是自绘下拉菜单。颜色渐变的属性卡包含实时色带预览、可拖动色标、
+  每个色标的 RGB 与位置字段、添加/删除色标按钮；断开已连接参数的输入时点击“已连接”胶囊即可。
+  所有图编辑自动保存到 `<项目>/Materials/forge_copper.imaterial.json`，状态栏显示保存状态与节点/连线统计；
+  重启项目或恢复编辑器布局后自动还原节点位置、参数和连线。
+- **材质实时预览使用 Vulkan Compute**：`shaders/material_eval.comp` 在构建时编译为 SPIR-V 并嵌入可执行文件。
+  编辑器把可达节点按拓扑顺序打包进 GPU 存储缓冲，每个输入引脚预解析为连线索引；每次节点参数、连线或拓扑
+  变化都立即提交 GPU 计算。预览并非静态贴图：GPU 在 640×400 上光线求交解析球体与摄影棚地面，逐像素评估
+  整张材质图得到基础色/金属度/粗糙度/自发光，并以 GGX 微表面 BRDF、三点工作室灯光、 Fresnel 环境反射和
+  解析软阴影着色；CPU 只将结果 2×2 降采样到 320×200 并显示（带圆角遮罩）。右侧“实时预览”卡片显示
+  `GPU 实时` 徽标、实际渲染尺寸和最近一次 Compute 提交耗时；若 Vulkan 计算设备不可用会明确显示
+  “GPU 预览不可用”及原因，不会静默伪装成 GPU 结果。纹理坐标、映射、噪波、沃罗诺伊、波纹、棋盘格、
+  颜色混合、渐变、数学运算、凹凸法线和 BSDF 全在着色器内求值。
+- **GPU 贴图烘焙**：右侧“烘焙”标签页提供 256 / 512 / 1024 / 2048 像素四档分辨率，以及
+  **基础色、粗糙度、金属度、法线、高度、自发光**六个通道开关（默认勾选前四项）。点击“开始烘焙”后，
+  每个通道使用同一 Vulkan Compute 管线以离屏 UV 模式逐像素求值，按帧逐个通道推进并显示进度条，最终将
+  8 位 PNG 写入 `<项目>/Materials/Baked/forge_copper_<通道>.png`（例如 `forge_copper_BaseColor.png`、
+  `forge_copper_Normal.png`）。基础色/自发光按材质的 sRGB 颜色输出（自发光乘以强度并钳制到 0..1），
+  粗糙度/金属度/高度为灰度 RGB，法线为切线空间 RGB（`n*0.5+0.5`，由连接到原理化 BSDF 法线输入的凹凸
+  节点高度梯度按分辨率求导，平直法线为 `(128,128,255)`）。高度贴图读取“材质输出 → 高度”，未连接时
+  使用输出节点的高度默认值（0.5）。烘焙完成后卡片显示“已烘焙 N 张贴图 · 毫秒数”及本次输出文件名列表；
+  修改任意节点后预览和下一次烘焙都会反映最新图。
+
+  ![材质节点蓝图 · 深色主题](docs/material-blueprint/scene-material-nodes-dark.png)
+
+  ![颜色渐变属性卡](docs/material-blueprint/scene-material-nodes-ramp-dark.png)
+
+  ![GPU 烘焙标签页](docs/material-blueprint/scene-material-nodes-bake-dark.png)
+
+  ![材质节点蓝图 · 浅色主题](docs/material-blueprint/scene-material-nodes-light.png)
+
+  示例图的 1024 像素烘焙结果：[基础色](docs/material-blueprint/forge_copper_BaseColor.png) ·
+  [法线](docs/material-blueprint/forge_copper_Normal.png) ·
+  [粗糙度](docs/material-blueprint/forge_copper_Roughness.png) ·
+  [金属度](docs/material-blueprint/forge_copper_Metallic.png)。
 
 ## 环境要求
 
@@ -571,6 +622,10 @@ build\IntroEngine.exe --preview previews --validation
 
 报告：`previews\preview-report.txt`。
 
+`--preview` 还会生成材质节点的深色/浅色/颜色渐变/烘焙四张截图、将 1024 像素示例烘焙结果复制到
+`previews\material-bake\`，并在报告末尾输出 `gpu material compute: ... dispatches/previews/bakes/pixels/device`。
+调试材质界面时可设置环境变量 `INTRO_MATERIAL_PREVIEW_ONLY=1` 只渲染材质相关预览场景。
+
 其他测试模式：
 
 ```bat
@@ -583,6 +638,10 @@ build\IntroEngine.exe --smoke-window --validation
 :: 隐藏的编辑器窗口生命周期与渲染测试（不显示窗口）
 build\IntroEngine.exe --smoke-editor --validation
 ```
+
+自测中的材质部分覆盖：图模型（端口类型、成环拒绝、输出保护、JSON 往返、色标增删与位置约束）、真实
+工作区面板内的滑块拖动/文字输入/非法输入撤销/端口拖线/删除节点/工具栏菜单/烘焙按钮与磁盘持久化，
+以及 Vulkan Compute 的预览像素、基础色/粗糙度/金属度/法线/高度/自发光通道与全部 12 种节点类型的 GPU 求值。
 
 ## 目录结构
 
@@ -612,8 +671,11 @@ src/
   scene_history.cpp     场景编辑的撤销 / 重做时间线
   scene_mesh_edit.cpp   网格软件渲染（含透视正确 UV 贴图采样）、Blender 风格编辑模式、UV 编辑器、顶点/边/面选择与变换
   gpu_shadow.*          Vulkan 阴影射线 Compute 管线、持久缓冲区与自适应调度支持
+  material_graph.*      材质图数据模型、12 种节点/端口/参数定义、校验、色标操作与 JSON 持久化
+  material_gpu.*        Vulkan Compute 材质求值与烘焙管线（持久缓冲、拓扑打包、统计）
+  material_editor.*     材质节点蓝图面板：自绘节点/连线、交互、实时预览卡片、属性与烘焙 UI
   preview.*             离屏 UI 预览、自测、编辑器 smoke test
-shaders/                UI GLSL 着色器与 shadow_visibility.comp（构建时编译并嵌入 exe）
+shaders/                UI GLSL 着色器、shadow_visibility.comp 与 material_eval.comp（构建时编译并嵌入 exe）
 cmake/, CMakeLists.txt  构建与 SPIR-V 嵌入
 third_party/            固定版本第三方源码
 ```
@@ -638,6 +700,13 @@ third_party/            固定版本第三方源码
   的精确回退。可用以下环境变量诊断：`INTRO_GPU_SHADOWS_ALWAYS=1` 强制所有需要阴影的帧走 GPU；
   `INTRO_ENGINE_DISABLE_GPU_SHADOWS=1` 强制软件路径。`--preview` 报告末尾会输出
   `gpu shadow compute: ...` 状态、调度次数、处理单元数和最近一次耗时。
+- GPU 材质求值：`shaders/material_eval.comp` 以 8×8 工作组在独立 Vulkan Compute 队列上运行，使用 3 个
+  std430 存储缓冲（拓扑排序节点、重映射连线、RGBA8 输出）和 32 字节推入常量，主线程以 fence 同步并读取
+  主机可见一致性内存。预览为每像素一次完整的球体/地面解析求交、程序化节点图求值和 PBR 着色（凹凸法线需要
+  时额外在 UV 邻域做两次图求值），2×2 降采样后交给自研 UI 位图四边形显示，单个预览仅产生一张 UI 纹理上传。
+  烘焙通过 `mode` 切换输出通道：基础色/粗糙度/金属度/法线/高度/自发光共享同一求值器；法线贴图对每个像素
+  在 U/V 方向做一次额外高度采样并按纹理尺寸求导，避免分辨率改变法线强度。PNG 先编码到内存再写入宽字符路径，
+  兼容含中文的项目目录。烘焙每 UI 帧只处理一个通道，因此进度可见且界面不长时间阻塞。
 - 画面：4x MSAA、三角形批量提交、按 scissor 分组；每帧重建绘制列表，文本使用 R8 字形图集。
 - 字体：优先 `Microsoft YaHei` / `Microsoft YaHei Bold`，回退到黑体 / Segoe UI；支持中文、英文和用户输入。
 - 主题：启动时及运行中读取系统注册表，原生标题栏使用 DWM 同步深色 / 浅色。

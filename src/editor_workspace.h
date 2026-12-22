@@ -20,11 +20,13 @@ namespace intro {
 
 class DrawList;
 class FontAtlas;
+class MaterialEditor;
 
 enum class PanelType {
     FileExplorer,
     CodeEditor,
     SceneEditor,
+    MaterialGraph,
 };
 
 enum class DropZone {
@@ -180,6 +182,7 @@ class EditorWorkspace {
 public:
     explicit EditorWorkspace(FontAtlas& fonts,
                              std::filesystem::path projectRoot = {});
+    ~EditorWorkspace();
 
     void SetViewport(float width, float height, float scale);
     void SetTheme(const Theme& theme);
@@ -228,6 +231,10 @@ public:
     int PanelIdAt(int index) const;
     PanelType PanelTypeAt(int index) const;
     std::string PanelTitleAt(int index) const;
+    // Material blueprint panel owned by the workspace. Returns nullptr when
+    // panelId does not refer to a material editor.
+    MaterialEditor* MaterialPanel(int panelId);
+    const MaterialEditor* MaterialPanel(int panelId) const;
     const std::filesystem::path& ScenePath(int panelId) const;
     float SceneViewYaw(int panelId) const;
     float SceneViewPitch(int panelId) const;
@@ -871,6 +878,7 @@ private:
         Rect closeRect{};
         ExplorerState explorer;
         SceneUiState scene;
+        std::unique_ptr<MaterialEditor> material;
     };
 
     enum class ContextMenuKind {

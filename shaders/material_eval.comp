@@ -1,0 +1,645 @@
+#version 450
+//
+// Intro Engine procedural material graph evaluator.
+//
+// A single Vulkan compute pipeline serves both paths:
+//   * mode 0 renders the realtime PBR studio preview (ray-traced sphere + floor)
+//   * modes 1..6 bake Base Color / Roughness / Metallic / Normal / Height / Emission
+//
+// Every invocation evaluates the node graph from packed, topologically sorted
+// buffers, so edits in the material blueprint are previewed and baked on the GPU.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+const int MAX_NODES = 32;
+const int MAX_LINKS = 64;
+
+const int NODE_TEXCOORD = 0;
+const int NODE_MAPPING = 1;
+const int NODE_NOISE = 2;
+const int NODE_VORONOI = 3;
+const int NODE_WAVE = 4;
+const int NODE_CHECKER = 5;
+const int NODE_COLOR_RAMP = 6;
+const int NODE_MIX_COLOR = 7;
+const int NODE_MATH = 8;
+const int NODE_BUMP = 9;
+const int NODE_PRINCIPLED = 10;
+const int NODE_OUTPUT = 11;
+
+const int P_IN0 = 0;
+const int P_IN1 = 1;
+const int P_IN2 = 2;
+const int P_IN3 = 3;
+const int P_IN4 = 4;
+const int P_COLOR_A = 5;
+const int P_COLOR_B = 8;
+const int P_COLOR_C = 11;
+const int P_MODE = 14;
+const int P_RAMP_MODE = 15;
+const int P_RAMP_STOPS = 16;
+const int P_RAMP_POS = 17;
+const int P_RAMP_COLOR = 21;
+
+const float PI = 3.14159265359;
+const float TAU = 6.28318530718;
+
+struct Node {
+    int type;
+    int pad0;
+    int pad1;
+    int pad2;
+    float params[36];
+    int inputLink[6];
+    int pad3;
+    int pad4;
+};
+
+struct Link {
+    int from;
+    int fromPin;
+    int to;
+    int toPin;
+    int pad0;
+    int pad1;
+    int pad2;
+    int pad3;
+};
+
+layout(std430, binding = 0) readonly buffer NodeBuffer { Node nodes[]; };
+layout(std430, binding = 1) readonly buffer LinkBuffer { Link links[]; };
+layout(std430, binding = 2) writeonly buffer OutputBuffer { uint pixels[]; };
+
+layout(push_constant) uniform PushConstants {
+    int width;
+    int height;
+    int mode;          // 0 preview, 1 base, 2 roughness, 3 metallic, 4 normal, 5 height, 6 emission
+    int nodeCount;
+    int linkCount;
+    int surfaceNode;   // Principled BSDF connected to Material Output, or -1
+    int bumpNode;      // Bump node feeding Principled.Normal, or -1
+    int pad;
+} pc;
+
+// ---------------------------------------------------------------------------
+// Small deterministic hash / noise toolkit
+// ---------------------------------------------------------------------------
+
+float hash21(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+vec2 hash22(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.xx + p3.yz) * p3.zy);
+}
+
+float valueNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float fbm(vec2 p, float detail, float roughness, float distortion) {
+    vec2 q = p;
+    if (distortion > 0.0001) {
+        vec2 warp = vec2(valueNoise(p * 1.73 + vec2(11.3, 5.1)),
+                         valueNoise(p * 1.73 + vec2(3.7, 37.9))) - 0.5;
+        q += warp * distortion;
+    }
+    float sum = 0.0;
+    float amplitude = 0.5;
+    float norm = 0.0;
+    for (int octave = 0; octave < 8; ++octave) {
+        float weight = clamp(detail - float(octave), 0.0, 1.0);
+        if (weight <= 0.0001) {
+            break;
+        }
+        sum += weight * amplitude * valueNoise(q);
+        norm += weight * amplitude;
+        q = q * 2.03 + vec2(17.3, 9.1);
+        amplitude *= roughness;
+    }
+    return norm > 0.0 ? sum / norm : 0.0;
+}
+
+vec3 cosinePalette(float t) {
+    return 0.5 + 0.5 * cos(TAU * (t + vec3(0.0, 0.33, 0.67)));
+}
+
+// ---------------------------------------------------------------------------
+// Graph evaluation (topological order packed by the CPU)
+// ---------------------------------------------------------------------------
+
+vec4 readInput(int nodeIndex, int pin, vec4 fallback, in vec4 outs[MAX_NODES * 2]) {
+    int linkIndex = nodes[nodeIndex].inputLink[pin];
+    if (linkIndex < 0 || linkIndex >= pc.linkCount) {
+        return fallback;
+    }
+    Link link = links[linkIndex];
+    return outs[link.from * 2 + link.fromPin];
+}
+
+vec4 colorFallback(int nodeIndex, int slot) {
+    return vec4(nodes[nodeIndex].params[slot], nodes[nodeIndex].params[slot + 1],
+                nodes[nodeIndex].params[slot + 2], 1.0);
+}
+
+vec3 evaluateRamp(int nodeIndex, float factor) {
+    int stops = clamp(int(nodes[nodeIndex].params[P_RAMP_STOPS] + 0.5), 2, 4);
+    int rampMode = int(nodes[nodeIndex].params[P_RAMP_MODE] + 0.5);
+    float positions[4];
+    vec3 colors[4];
+    for (int s = 0; s < 4; ++s) {
+        positions[s] = nodes[nodeIndex].params[P_RAMP_POS + s];
+        colors[s] = vec3(nodes[nodeIndex].params[P_RAMP_COLOR + s * 3],
+                         nodes[nodeIndex].params[P_RAMP_COLOR + s * 3 + 1],
+                         nodes[nodeIndex].params[P_RAMP_COLOR + s * 3 + 2]);
+    }
+    float f = clamp(factor, 0.0, 1.0);
+    if (f <= positions[0]) {
+        return colors[0];
+    }
+    if (f >= positions[stops - 1]) {
+        return colors[stops - 1];
+    }
+    for (int s = 1; s < stops; ++s) {
+        if (f < positions[s]) {
+            float span = max(positions[s] - positions[s - 1], 0.0001);
+            float t = clamp((f - positions[s - 1]) / span, 0.0, 1.0);
+            if (rampMode == 1) {
+                t = t * t * (3.0 - 2.0 * t);
+            } else if (rampMode == 2) {
+                t = 0.0;
+            }
+            return mix(colors[s - 1], colors[s], t);
+        }
+    }
+    return colors[stops - 1];
+}
+
+vec3 blendColor(vec3 a, vec3 b, float factor, int mixMode) {
+    vec3 blended = b;
+    if (mixMode == 1) {
+        blended = a * b;
+    } else if (mixMode == 2) {
+        blended = a + b;
+    } else if (mixMode == 3) {
+        blended = vec3(1.0) - (vec3(1.0) - a) * (vec3(1.0) - b);
+    } else if (mixMode == 4) {
+        blended = mix(2.0 * a * b, vec3(1.0) - 2.0 * (vec3(1.0) - a) * (vec3(1.0) - b),
+                      step(vec3(0.5), a));
+    }
+    return mix(a, blended, clamp(factor, 0.0, 1.0));
+}
+
+float evaluateMath(float a, float b, int mathMode) {
+    if (mathMode == 1) return a - b;
+    if (mathMode == 2) return a * b;
+    if (mathMode == 3) return abs(b) < 0.000001 ? 0.0 : a / b;
+    if (mathMode == 4) return pow(max(a, 0.0), b);
+    if (mathMode == 5) return min(a, b);
+    if (mathMode == 6) return max(a, b);
+    if (mathMode == 7) return sin(a);
+    if (mathMode == 8) return cos(a);
+    if (mathMode == 9) return abs(a);
+    return a + b;
+}
+
+void evalGraph(vec2 uv, out vec4 outs[MAX_NODES * 2]) {
+    for (int i = 0; i < MAX_NODES * 2; ++i) {
+        outs[i] = vec4(0.0);
+    }
+    vec4 surfaceVector = vec4(uv, 0.0, 1.0);
+    for (int i = 0; i < pc.nodeCount; ++i) {
+        int type = nodes[i].type;
+        float in0 = nodes[i].params[P_IN0];
+        float in1 = nodes[i].params[P_IN1];
+        float in2 = nodes[i].params[P_IN2];
+        float in3 = nodes[i].params[P_IN3];
+        float in4 = nodes[i].params[P_IN4];
+        if (type == NODE_TEXCOORD) {
+            outs[i * 2] = surfaceVector;
+            outs[i * 2 + 1] = surfaceVector;
+        } else if (type == NODE_MAPPING) {
+            vec3 v = readInput(i, 0, surfaceVector, outs).xyz;
+            vec2 q = v.xy - vec2(0.5);
+            float angle = radians(in0);
+            float cs = cos(angle);
+            float sn = sin(angle);
+            q = vec2(q.x * cs - q.y * sn, q.x * sn + q.y * cs);
+            q *= vec2(in1, in2);
+            q += vec2(0.5 + in3, 0.5 + in4);
+            outs[i * 2] = vec4(q, v.z, 1.0);
+            outs[i * 2 + 1] = outs[i * 2];
+        } else if (type == NODE_NOISE) {
+            vec2 v = readInput(i, 0, surfaceVector, outs).xy;
+            float scale = readInput(i, 1, vec4(in0), outs).x;
+            float detail = clamp(readInput(i, 2, vec4(in1), outs).x, 0.0, 8.0);
+            float roughness = clamp(readInput(i, 3, vec4(in2), outs).x, 0.0, 1.0);
+            float distortion = readInput(i, 4, vec4(in3), outs).x;
+            float fac = clamp(fbm(v * max(scale, 0.0001), detail, roughness, distortion), 0.0, 1.0);
+            outs[i * 2] = vec4(fac, fac, fac, 1.0);
+            outs[i * 2 + 1] = vec4(vec3(fac), 1.0);
+        } else if (type == NODE_VORONOI) {
+            vec2 v = readInput(i, 0, surfaceVector, outs).xy;
+            float scale = max(readInput(i, 1, vec4(in0), outs).x, 0.0001);
+            float randomness = clamp(readInput(i, 2, vec4(in1), outs).x, 0.0, 1.0);
+            vec2 x = v * scale;
+            vec2 base = floor(x);
+            vec2 f = fract(x);
+            float best = 8.0;
+            vec3 cellColor = vec3(0.5);
+            for (int oy = -1; oy <= 1; ++oy) {
+                for (int ox = -1; ox <= 1; ++ox) {
+                    vec2 g = base + vec2(float(ox), float(oy));
+                    vec2 feature = vec2(float(ox), float(oy)) + vec2(0.5) +
+                                   randomness * (hash22(g) - 0.5) - f;
+                    float d = dot(feature, feature);
+                    if (d < best) {
+                        best = d;
+                        cellColor = cosinePalette(hash21(g + vec2(19.7, 71.3)));
+                    }
+                }
+            }
+            float distanceValue = clamp(sqrt(best), 0.0, 1.0);
+            outs[i * 2] = vec4(distanceValue, distanceValue, distanceValue, 1.0);
+            outs[i * 2 + 1] = vec4(cellColor, 1.0);
+        } else if (type == NODE_WAVE) {
+            vec2 v = readInput(i, 0, surfaceVector, outs).xy;
+            float scale = max(readInput(i, 1, vec4(in0), outs).x, 0.0001);
+            float distortion = readInput(i, 2, vec4(in1), outs).x;
+            float detail = clamp(readInput(i, 3, vec4(in2), outs).x, 0.0, 8.0);
+            int waveMode = int(nodes[i].params[P_MODE] + 0.5);
+            float coord = waveMode == 1 ? length(v - vec2(0.5)) : (v.x + 0.35 * v.y);
+            float wobble = fbm(v * 2.3 + vec2(3.1, 7.7), 2.0 + detail * 0.5, 0.5, 0.0) - 0.5;
+            float phase = coord * scale * TAU + wobble * distortion * 4.0;
+            float fac = 0.5 + 0.5 * sin(phase);
+            fac = pow(clamp(fac, 0.0, 1.0), 1.0);
+            outs[i * 2] = vec4(fac, fac, fac, 1.0);
+            outs[i * 2 + 1] = vec4(vec3(fac), 1.0);
+        } else if (type == NODE_CHECKER) {
+            vec3 v = readInput(i, 0, surfaceVector, outs).xyz;
+            float scale = max(readInput(i, 1, vec4(in0), outs).x, 0.0001);
+            vec3 q = v * scale;
+            float sum = floor(q.x) + floor(q.y) + floor(q.z);
+            float parity = mod(abs(sum), 2.0);
+            vec3 colorA = readInput(i, 2, colorFallback(i, P_COLOR_A), outs).rgb;
+            vec3 colorB = readInput(i, 3, colorFallback(i, P_COLOR_B), outs).rgb;
+            vec3 c = parity < 0.5 ? colorA : colorB;
+            outs[i * 2] = vec4(c, 1.0);
+            outs[i * 2 + 1] = vec4(1.0 - parity, 1.0 - parity, 1.0 - parity, 1.0);
+        } else if (type == NODE_COLOR_RAMP) {
+            float fac = readInput(i, 0, vec4(in0), outs).x;
+            vec3 c = evaluateRamp(i, fac);
+            outs[i * 2] = vec4(c, 1.0);
+            outs[i * 2 + 1] = outs[i * 2];
+        } else if (type == NODE_MIX_COLOR) {
+            float factor = readInput(i, 0, vec4(in0), outs).x;
+            vec3 a = readInput(i, 1, colorFallback(i, P_COLOR_A), outs).rgb;
+            vec3 b = readInput(i, 2, colorFallback(i, P_COLOR_B), outs).rgb;
+            int mixMode = int(nodes[i].params[P_MODE] + 0.5);
+            vec3 c = blendColor(a, b, factor, mixMode);
+            outs[i * 2] = vec4(c, 1.0);
+            outs[i * 2 + 1] = outs[i * 2];
+        } else if (type == NODE_MATH) {
+            float a = readInput(i, 0, vec4(in0), outs).x;
+            float b = readInput(i, 1, vec4(in1), outs).x;
+            float result = evaluateMath(a, b, int(nodes[i].params[P_MODE] + 0.5));
+            outs[i * 2] = vec4(result, result, result, 1.0);
+            outs[i * 2 + 1] = outs[i * 2];
+        } else if (type == NODE_BUMP) {
+            // Bump perturbs the shading normal. The derivatives are sampled
+            // across neighbouring UV positions in the shading / bake stage.
+            outs[i * 2] = vec4(0.0, 0.0, 1.0, 1.0);
+            outs[i * 2 + 1] = outs[i * 2];
+        } else if (type == NODE_PRINCIPLED) {
+            outs[i * 2] = vec4(1.0);
+            outs[i * 2 + 1] = vec4(1.0);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Realtime PBR studio preview
+// ---------------------------------------------------------------------------
+
+vec3 fresnelSchlick(float cosine, vec3 f0) {
+    return f0 + (vec3(1.0) - f0) * pow(clamp(1.0 - cosine, 0.0, 1.0), 5.0);
+}
+
+float distributionGGX(float ndh, float alpha) {
+    float a2 = alpha * alpha;
+    float d = ndh * ndh * (a2 - 1.0) + 1.0;
+    return a2 / max(PI * d * d, 0.000001);
+}
+
+float geometrySchlickGGX(float ndx, float k) {
+    return ndx / max(ndx * (1.0 - k) + k, 0.00001);
+}
+
+float geometrySmith(float ndv, float ndl, float roughness) {
+    float k = (roughness + 1.0) * (roughness + 1.0) / 8.0;
+    return geometrySchlickGGX(ndv, k) * geometrySchlickGGX(ndl, k);
+}
+
+vec3 environmentColor(vec3 d) {
+    float horizon = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 c = mix(vec3(0.040, 0.052, 0.075), vec3(0.16, 0.21, 0.29), horizon);
+    vec3 keyDir = normalize(vec3(-0.55, 0.78, 0.62));
+    vec3 rimDir = normalize(vec3(0.80, 0.34, -0.32));
+    float key = smoothstep(0.70, 0.96, dot(d, keyDir));
+    c += vec3(1.0, 0.82, 0.65) * key * 3.1;
+    float rim = smoothstep(0.78, 0.985, dot(d, rimDir));
+    c += vec3(0.28, 0.54, 1.0) * rim * 2.1;
+    c += vec3(0.20, 0.11, 0.045) * pow(1.0 - abs(d.y), 5.0);
+    return c;
+}
+
+float sphereSoftShadow(vec3 p, vec3 lightDir) {
+    float t = dot(-p, lightDir);
+    if (t <= 0.0) {
+        return 1.0;
+    }
+    float distanceToCenter = length(p + lightDir * t);
+    float softness = 0.18 + t * 0.16;
+    return smoothstep(1.0 - softness, 1.0 + softness, distanceToCenter);
+}
+
+vec3 shadeFloor(vec3 p, vec3 bg) {
+    vec3 n = vec3(0.0, 1.0, 0.0);
+    vec3 keyDir = normalize(vec3(-0.55, 0.78, 0.62));
+    vec3 rimDir = normalize(vec3(0.80, 0.34, -0.32));
+    vec3 fillDir = normalize(vec3(0.55, 0.25, 0.80));
+    vec3 keyColor = vec3(1.0, 0.82, 0.66) * 4.2;
+    vec3 rimColor = vec3(0.36, 0.58, 1.0) * 2.8;
+    vec3 fillColor = vec3(0.72, 0.82, 1.0) * 1.0;
+    float shadow = sphereSoftShadow(p, keyDir);
+    // A glaze-like studio floor: dark, slightly cool, reads as a soft cyclorama.
+    float dist = length(p.xz);
+    vec3 albedo = mix(vec3(0.050, 0.060, 0.078), vec3(0.026, 0.032, 0.044),
+                      smoothstep(0.0, 4.5, dist));
+    float ring = smoothstep(0.90, 0.925, dist) * (1.0 - smoothstep(0.925, 0.95, dist));
+    albedo += vec3(0.03, 0.028, 0.025) * ring;
+    vec3 light = vec3(0.028, 0.038, 0.056);
+    light += keyColor * max(dot(n, keyDir), 0.0) * shadow * 0.125;
+    light += rimColor * max(dot(n, rimDir), 0.0) * 0.045;
+    light += fillColor * max(dot(n, fillDir), 0.0) * 0.08;
+    // Cheap glossy lobe of the key softbox.
+    vec3 view = normalize(vec3(0.0, 0.15, 3.6) - p);
+    vec3 halfDir = normalize(view + keyDir);
+    float glare = pow(max(dot(n, halfDir), 0.0), 90.0) * shadow;
+    vec3 color = albedo * light + keyColor * glare * 0.025;
+    // Faint coloured bounce from the hero sphere to ground it.
+    float bounce = exp(-dist * 1.15) * (1.0 - smoothstep(0.0, 1.4, dist));
+    color += vec3(0.11, 0.052, 0.024) * bounce * 0.18;
+    return color;
+}
+
+vec3 renderPreview(vec2 uvCoord) {
+    vec2 res = vec2(float(pc.width), float(pc.height));
+    float aspect = res.x / res.y;
+    vec2 pixelCoord = vec2(gl_GlobalInvocationID.xy) + vec2(0.5);
+    vec2 ndc = (pixelCoord / res) * 2.0 - 1.0;
+    ndc.x *= aspect;
+    vec3 ro = vec3(0.0, 0.18, 3.62);
+    vec3 target = vec3(0.0, -0.03, 0.0);
+    vec3 forward = normalize(target - ro);
+    vec3 right = normalize(cross(forward, vec3(0.0, 1.0, 0.0)));
+    vec3 up = cross(right, forward);
+    vec3 rd = normalize(forward * 2.56 + right * ndc.x + up * ndc.y);
+
+    // Studio backdrop with a warm glow behind the material ball.
+    float glow = exp(-dot(ndc - vec2(-0.08, 0.14), ndc - vec2(-0.08, 0.14)) * 1.5);
+    vec3 bg = mix(vec3(0.022, 0.030, 0.044), vec3(0.062, 0.082, 0.115),
+                  smoothstep(-0.95, 0.95, ndc.y));
+    bg += vec3(0.135, 0.072, 0.030) * glow;
+    bg *= 1.0 - 0.28 * clamp(dot(ndc, ndc) * 0.55, 0.0, 1.0);
+
+    vec3 color = bg;
+    float tFloor = rd.y < -0.0001 ? (-1.06 - ro.y) / rd.y : -1.0;
+    if (tFloor > 0.0) {
+        vec3 fp = ro + rd * tFloor;
+        vec3 shadedFloor = shadeFloor(fp, bg);
+        float fade = exp(-max(tFloor - 4.0, 0.0) * 0.095);
+        color = mix(bg, shadedFloor, fade);
+    }
+
+    float b = dot(ro, rd);
+    float c = dot(ro, ro) - 1.0;
+    float disc = b * b - c;
+    if (disc > 0.0) {
+        float t = -b - sqrt(disc);
+        if (t > 0.0) {
+            vec3 p = ro + rd * t;
+            vec3 geoN = normalize(p);
+            vec3 view = -rd;
+
+            vec4 outs[MAX_NODES * 2];
+            evalGraph(uvCoord, outs);
+
+            vec3 baseSrgb = vec3(0.16, 0.17, 0.20);
+            float metallic = 0.0;
+            float roughness = 0.45;
+            vec3 emissionSrgb = vec3(0.0);
+            float emissionStrength = 0.0;
+            if (pc.surfaceNode >= 0) {
+                int s = pc.surfaceNode;
+                baseSrgb = clamp(readInput(s, 0, colorFallback(s, P_COLOR_A), outs).rgb, 0.0, 1.0);
+                metallic = clamp(readInput(s, 1, vec4(nodes[s].params[P_IN0]), outs).x, 0.0, 1.0);
+                roughness = clamp(readInput(s, 2, vec4(nodes[s].params[P_IN1]), outs).x, 0.035, 1.0);
+                emissionSrgb = clamp(readInput(s, 3, colorFallback(s, P_COLOR_B), outs).rgb, 0.0, 1.0);
+                emissionStrength = max(readInput(s, 4, vec4(nodes[s].params[P_IN2]), outs).x, 0.0);
+            }
+            vec3 baseColor = pow(baseSrgb, vec3(2.2));
+
+            float theta = atan(p.x, -p.z);
+            float lat = asin(clamp(p.y, -1.0, 1.0));
+            vec3 N = geoN;
+            if (pc.surfaceNode >= 0 && pc.bumpNode >= 0) {
+                int bump = pc.bumpNode;
+                float strength = readInput(bump, 1, vec4(nodes[bump].params[P_IN1]), outs).x;
+                float distanceValue = readInput(bump, 2, vec4(nodes[bump].params[P_IN2]), outs).x;
+                float eps = 0.0018;
+                vec2 uvU = vec2(uvCoord.x + eps, uvCoord.y);
+                if (uvU.x > 1.0) {
+                    uvU.x -= 1.0;
+                }
+                vec2 uvV = vec2(uvCoord.x, uvCoord.y + eps);
+                vec4 outsU[MAX_NODES * 2];
+                vec4 outsV[MAX_NODES * 2];
+                evalGraph(uvU, outsU);
+                evalGraph(vec2(uvCoord.x, min(uvCoord.y + eps, 0.9995)), outsV);
+                vec4 fallback = vec4(nodes[bump].params[P_IN0]);
+                float h0 = readInput(bump, 0, fallback, outs).x;
+                float hU = readInput(bump, 0, fallback, outsU).x;
+                float hV = readInput(bump, 0, fallback, outsV).x;
+                float dhdu = (hU - h0) / eps;
+                float dhdv = (hV - h0) / eps;
+                float gain = strength * distanceValue * 6.0;
+                vec3 tangentNormal = normalize(vec3(-dhdu * gain, -dhdv * gain, 1.0));
+                vec3 T = normalize(vec3(cos(theta), 0.0, sin(theta)));
+                vec3 B = vec3(-sin(lat) * sin(theta), cos(lat), sin(lat) * cos(theta));
+                N = normalize(T * tangentNormal.x + B * tangentNormal.y + geoN * tangentNormal.z);
+                if (!(dot(N, N) > 0.0)) {
+                    N = geoN;
+                }
+            }
+
+            float ndv = max(dot(N, view), 0.0001);
+            vec3 f0 = mix(vec3(0.04), baseColor, metallic);
+            float alpha = max(roughness * roughness, 0.002);
+
+            vec3 keyDir = normalize(vec3(-0.55, 0.78, 0.62));
+            vec3 rimDir = normalize(vec3(0.80, 0.34, -0.32));
+            vec3 fillDir = normalize(vec3(0.55, 0.25, 0.80));
+            vec3 keyColor = vec3(1.0, 0.85, 0.70) * 4.4;
+            vec3 rimColor = vec3(0.34, 0.58, 1.0) * 3.1;
+            vec3 fillColor = vec3(0.76, 0.86, 1.0) * 1.15;
+
+            vec3 direct = vec3(0.0);
+            for (int li = 0; li < 3; ++li) {
+                vec3 l = li == 0 ? keyDir : (li == 1 ? rimDir : fillDir);
+                vec3 lightColor = li == 0 ? keyColor : (li == 1 ? rimColor : fillColor);
+                float ndl = max(dot(N, l), 0.0);
+                if (ndl <= 0.0) {
+                    continue;
+                }
+                vec3 h = normalize(view + l);
+                float ndh = max(dot(N, h), 0.0);
+                float vdh = max(dot(view, h), 0.0);
+                float D = distributionGGX(ndh, alpha);
+                float G = geometrySmith(ndv, ndl, roughness);
+                vec3 F = fresnelSchlick(vdh, f0);
+                vec3 specular = (D * G * F) / max(4.0 * ndv * ndl, 0.0001);
+                vec3 kd = (vec3(1.0) - F) * (1.0 - metallic);
+                direct += (kd * baseColor / PI + specular) * lightColor * ndl;
+            }
+
+            vec3 Fenv = fresnelSchlick(ndv, f0);
+            vec3 reflectionDir = reflect(-view, N);
+            vec3 env = environmentColor(reflectionDir);
+            vec3 envDiffuse = environmentColor(N);
+            vec3 studioAmbient = mix(vec3(0.11, 0.14, 0.20), vec3(0.34, 0.40, 0.50),
+                                     clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
+            vec3 ambientDiffuse = (vec3(1.0) - Fenv) * (1.0 - metallic) * baseColor *
+                                  (studioAmbient + envDiffuse * 0.38);
+            vec3 ambientSpecular = env * Fenv * mix(1.0, 0.62, roughness);
+            vec3 emission = pow(emissionSrgb, vec3(2.2)) * emissionStrength;
+
+            vec3 surfaceColor = direct + ambientDiffuse + ambientSpecular + emission;
+            // Soft luminous rim separating the sphere from the studio backdrop.
+            float fresnelRim = pow(1.0 - ndv, 4.0);
+            surfaceColor += vec3(0.22, 0.28, 0.40) * fresnelRim * 0.17 * (0.4 + 0.6 * (1.0 - metallic));
+            color = surfaceColor;
+        }
+    }
+
+    color = color * 1.08;
+    color = (color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14);
+    color = pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.2));
+    color += (hash21(pixelCoord) - 0.5) / 255.0;
+    return clamp(color, 0.0, 1.0);
+}
+
+// ---------------------------------------------------------------------------
+// Bake modes
+// ---------------------------------------------------------------------------
+
+vec3 bakedNormal(vec2 uvCoord, in vec4 outs[MAX_NODES * 2]) {
+    if (pc.surfaceNode < 0 || pc.bumpNode < 0) {
+        return vec3(0.5, 0.5, 1.0);
+    }
+    int bump = pc.bumpNode;
+    float strength = readInput(bump, 1, vec4(nodes[bump].params[P_IN1]), outs).x;
+    float distanceValue = readInput(bump, 2, vec4(nodes[bump].params[P_IN2]), outs).x;
+    float epsX = 1.0 / float(max(pc.width, 1));
+    float epsY = 1.0 / float(max(pc.height, 1));
+    vec2 uvU = vec2(uvCoord.x + epsX, uvCoord.y);
+    if (uvU.x > 1.0) {
+        uvU.x -= 1.0;
+    }
+    vec2 uvV = vec2(uvCoord.x, min(uvCoord.y + epsY, 1.0));
+    vec4 outsU[MAX_NODES * 2];
+    vec4 outsV[MAX_NODES * 2];
+    evalGraph(uvU, outsU);
+    evalGraph(uvV, outsV);
+    vec4 fallback = vec4(nodes[bump].params[P_IN0]);
+    float h0 = readInput(bump, 0, fallback, outs).x;
+    float hU = readInput(bump, 0, fallback, outsU).x;
+    float hV = readInput(bump, 0, fallback, outsV).x;
+    float gain = strength * distanceValue * 6.0;
+    vec2 slope = vec2((hU - h0) / epsX, (hV - h0) / epsY) * gain;
+    // Avoid texel-sized spikes when height jumps discontinuously.
+    slope = clamp(slope, vec2(-4.0), vec2(4.0));
+    vec3 n = normalize(vec3(-slope.x, -slope.y, 1.0));
+    return n * 0.5 + 0.5;
+}
+
+vec3 renderBake(vec2 uvCoord) {
+    vec4 outs[MAX_NODES * 2];
+    evalGraph(uvCoord, outs);
+    int s = pc.surfaceNode;
+    if (pc.mode == 5) {
+        int outputNode = -1;
+        for (int i = 0; i < pc.nodeCount; ++i) {
+            if (nodes[i].type == NODE_OUTPUT) {
+                outputNode = i;
+                break;
+            }
+        }
+        float h = 0.5;
+        if (outputNode >= 0) {
+            h = readInput(outputNode, 1, vec4(nodes[outputNode].params[P_IN0]), outs).x;
+        }
+        h = clamp(h, 0.0, 1.0);
+        return vec3(h);
+    }
+    if (pc.mode == 4) {
+        return bakedNormal(uvCoord, outs);
+    }
+    if (s < 0) {
+        return vec3(0.0);
+    }
+    if (pc.mode == 1) {
+        return clamp(readInput(s, 0, colorFallback(s, P_COLOR_A), outs).rgb, 0.0, 1.0);
+    }
+    if (pc.mode == 2) {
+        float r = clamp(readInput(s, 2, vec4(nodes[s].params[P_IN1]), outs).x, 0.0, 1.0);
+        return vec3(r);
+    }
+    if (pc.mode == 3) {
+        float m = clamp(readInput(s, 1, vec4(nodes[s].params[P_IN0]), outs).x, 0.0, 1.0);
+        return vec3(m);
+    }
+    if (pc.mode == 6) {
+        vec3 e = clamp(readInput(s, 3, colorFallback(s, P_COLOR_B), outs).rgb, 0.0, 1.0);
+        float strength = max(readInput(s, 4, vec4(nodes[s].params[P_IN2]), outs).x, 0.0);
+        return clamp(e * strength, 0.0, 1.0);
+    }
+    return vec3(0.0);
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= pc.width || px.y >= pc.height) {
+        return;
+    }
+    vec2 resolution = vec2(float(pc.width), float(pc.height));
+    // UV origin follows texture convention: v=0 at the bottom of the PNG.
+    vec2 uvCoord = vec2((float(px.x) + 0.5) / resolution.x,
+                        1.0 - (float(px.y) + 0.5) / resolution.y);
+    vec3 rgb = pc.mode == 0 ? renderPreview(uvCoord) : renderBake(uvCoord);
+    uint r = uint(clamp(rgb.r, 0.0, 1.0) * 255.0 + 0.5);
+    uint g = uint(clamp(rgb.g, 0.0, 1.0) * 255.0 + 0.5);
+    uint b = uint(clamp(rgb.b, 0.0, 1.0) * 255.0 + 0.5);
+    pixels[px.y * pc.width + px.x] = r | (g << 8) | (b << 16) | (255u << 24);
+}

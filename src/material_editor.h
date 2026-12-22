@@ -1,0 +1,97 @@
+#pragma once
+
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "common.h"
+#include "material_graph.h"
+#include "ui_types.h"
+
+namespace intro {
+
+class DrawList;
+class FontAtlas;
+struct Theme;
+
+// Self-contained Blender-style material blueprint panel. It owns the graph
+// document, GPU preview state, inspector widgets and the bake job. The
+// workspace only forwards input and draws the panel chrome.
+class MaterialEditor {
+public:
+    explicit MaterialEditor(FontAtlas& fonts);
+    ~MaterialEditor();
+    MaterialEditor(const MaterialEditor&) = delete;
+    MaterialEditor& operator=(const MaterialEditor&) = delete;
+
+    void SetTheme(const Theme& theme);
+    void SetScale(float scale);
+    void SetProjectRoot(const std::filesystem::path& root);
+
+    // Returns true when the editor consumed the pointer or keyboard event.
+    bool Update(const UiInput& input, const Rect& bodyRect);
+    void Draw(DrawList& drawList, const Rect& bodyRect);
+    CursorType Cursor() const;
+    bool HasActiveInteraction() const;
+
+    // Introspection / interaction hooks shared by previews and the self-test.
+    void ResetToDefaultForPreview();
+    void ResetViewForPreview();
+    bool SelectNodeForPreview(material::NodeType type);
+    bool SelectNodeById(int id);
+    void SetRightTabForPreview(int tab);
+    void SetBakeResolutionForPreview(int resolution);
+    void SetBakeMapEnabledForPreview(int mapIndex, bool enabled);
+    bool RecomputePreviewForPreview(std::string* error = nullptr);
+    bool StartBakeForPreview(std::string* error = nullptr);
+    bool AdvanceBakeOneMapForPreview(std::string* error = nullptr);
+    bool RunBakeForPreview(std::string* error = nullptr);
+    void SetSelectedLinkForPreview(int linkIndex);
+
+    const material::Graph& GraphData() const;
+    int NodeCount() const;
+    int LinkCount() const;
+    int SelectedNodeId() const;
+    int SelectedLinkIndex() const;
+    bool GraphSaved() const;
+    bool GraphDirty() const;
+    std::string SaveStatus() const;
+    bool PreviewAvailable() const;
+    std::string PreviewError() const;
+    double PreviewMilliseconds() const;
+    int PreviewPixelWidth() const;
+    int PreviewPixelHeight() const;
+    int MaterialRevision() const;
+
+    Rect CanvasRect() const;
+    Rect RightPaneRect() const;
+    Rect NodeRect(int nodeId) const;
+    Rect PinRect(int nodeId, bool output, int pin) const;
+    Rect ToolbarAddRect() const;
+    Rect ToolbarFitRect() const;
+    Rect ToolbarBakeRect() const;
+    Rect TabNodeRect() const;
+    Rect TabBakeRect() const;
+    Rect PreviewImageRect() const;
+    Rect BakeStartRect() const;
+    Rect BakeResolutionRect(int resolution) const;
+    Rect BakeMapRect(int mapIndex) const;
+    Rect InspectorControlRect(int slot, int component = -1) const;
+    Rect InspectorEnumRect(int slot) const;
+
+    bool BakeActive() const;
+    bool BakeHasResult() const;
+    bool BakeHasError() const;
+    float BakeProgress() const;
+    std::string BakeMessage() const;
+    const std::vector<std::string>& BakeFiles() const;
+    std::filesystem::path MaterialFilePath() const;
+    std::filesystem::path BakeDirectory() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace intro

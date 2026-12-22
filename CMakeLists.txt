@@ -98,6 +98,26 @@ add_custom_command(
 )
 add_custom_target(intro_gpu_shaders DEPENDS "${EMBEDDED_GPU_SHADOW}")
 
+# GPU material graph evaluator (realtime PBR preview + texture baking, embedded).
+set(MATERIAL_SPV "${SPV_DIR}/material_eval.comp.spv")
+set(EMBEDDED_MATERIAL "${GENERATED_DIR}/material_eval_shader.h")
+add_custom_command(
+    OUTPUT "${EMBEDDED_MATERIAL}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${SPV_DIR}"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/material_eval.comp" -o "${MATERIAL_SPV}"
+    COMMAND ${CMAKE_COMMAND}
+        -DIN=${MATERIAL_SPV}
+        -DARRAY_NAME=kMaterialEvalSpirv
+        -DOUT=${EMBEDDED_MATERIAL}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv_single.cmake"
+    DEPENDS
+        "${SHADER_DIR}/material_eval.comp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv_single.cmake"
+    COMMENT "Compiling and embedding GPU material evaluator"
+    VERBATIM
+)
+add_custom_target(intro_material_shaders DEPENDS "${EMBEDDED_MATERIAL}")
+
 # ---------------------------------------------------------------------------
 # Application
 # ---------------------------------------------------------------------------
@@ -166,11 +186,19 @@ add_executable(IntroEngine WIN32
     src/preview.h
     src/gpu_shadow.cpp
     src/gpu_shadow.h
+    src/material_graph.cpp
+    src/material_graph.h
+    src/material_gpu.cpp
+    src/material_gpu.h
+    src/material_editor.cpp
+    src/material_editor.h
     "${EMBEDDED_GPU_SHADOW}"
+    "${EMBEDDED_MATERIAL}"
     "${EMBEDDED_SHADERS}"
 )
 add_dependencies(IntroEngine intro_shaders)
 add_dependencies(IntroEngine intro_gpu_shaders)
+add_dependencies(IntroEngine intro_material_shaders)
 
 target_include_directories(IntroEngine PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"

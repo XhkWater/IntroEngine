@@ -12,6 +12,9 @@
 #include "font.h"
 #include "gpu_shadow.h"
 #include "log.h"
+#include "material_editor.h"
+#include "material_gpu.h"
+#include "material_graph.h"
 #include "platform.h"
 #include "project_store.h"
 #include "settings_page.h"
@@ -1855,7 +1858,76 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     };
     editorScenes.push_back(flyNavigationPreview);
 
+    // Material blueprint: GPU-rendered PBR preview, node inspector and bakes.
+    EditorSceneSpec materialGraphDark;
+    materialGraphDark.filename = "scene-material-nodes-dark.png";
+    materialGraphDark.panels = {PanelType::MaterialGraph};
+    materialGraphDark.mouseX = 0.0f;
+    materialGraphDark.mouseY = 0.0f;
+    editorScenes.push_back(materialGraphDark);
+
+    EditorSceneSpec materialGraphLight;
+    materialGraphLight.filename = "scene-material-nodes-light.png";
+    materialGraphLight.dark = false;
+    materialGraphLight.panels = {PanelType::MaterialGraph};
+    materialGraphLight.mouseX = 0.0f;
+    materialGraphLight.mouseY = 0.0f;
+    editorScenes.push_back(materialGraphLight);
+
+    EditorSceneSpec materialGraphRamp;
+    materialGraphRamp.filename = "scene-material-nodes-ramp-dark.png";
+    materialGraphRamp.panels = {PanelType::MaterialGraph};
+    materialGraphRamp.mouseX = 0.0f;
+    materialGraphRamp.mouseY = 0.0f;
+    materialGraphRamp.setup = [](EditorWorkspace& workspace) {
+        if (MaterialEditor* editor = workspace.MaterialPanel(workspace.PanelIdAt(0))) {
+            (void)editor->SelectNodeForPreview(material::NodeType::ColorRamp);
+        }
+    };
+    editorScenes.push_back(materialGraphRamp);
+
+    EditorSceneSpec materialGraphBake;
+    materialGraphBake.filename = "scene-material-nodes-bake-dark.png";
+    materialGraphBake.panels = {PanelType::MaterialGraph};
+    materialGraphBake.mouseX = 0.0f;
+    materialGraphBake.mouseY = 0.0f;
+    materialGraphBake.beforeRender = [&](EditorPage& page) {
+        MaterialEditor* editor = page.Workspace().MaterialPanel(page.Workspace().PanelIdAt(0));
+        if (!editor) {
+            report << "FAIL material bake preview: no material editor\n";
+            ++failures;
+            return;
+        }
+        editor->SetRightTabForPreview(1);
+        std::string bakeError;
+        if (!editor->RunBakeForPreview(&bakeError)) {
+            report << "FAIL material bake preview: " << bakeError << "\n";
+            ++failures;
+            return;
+        }
+        std::error_code bakeEc;
+        const std::filesystem::path bakeOut = outputDir / "material-bake";
+        std::filesystem::create_directories(bakeOut, bakeEc);
+        for (const std::string& file : editor->BakeFiles()) {
+            const std::filesystem::path source = platform::PathFromUtf8(file);
+            const std::filesystem::path target = bakeOut / source.filename();
+            std::filesystem::copy_file(source, target,
+                                       std::filesystem::copy_options::overwrite_existing, bakeEc);
+            if (bakeEc) {
+                report << "FAIL material bake output copy: " << file << "\n";
+                ++failures;
+            }
+        }
+        report << "material bake: " << editor->BakeFiles().size() << " PNG map(s), 1024 px, "
+               << editor->BakeMessage() << "\n";
+    };
+    editorScenes.push_back(materialGraphBake);
+
+    const bool materialOnlyPreview = std::getenv("INTRO_MATERIAL_PREVIEW_ONLY") != nullptr;
     for (const EditorSceneSpec& scene : editorScenes) {
+        if (materialOnlyPreview && scene.filename.rfind("scene-material", 0) != 0) {
+            continue;
+        }
         const Theme theme = MakeTheme(scene.dark);
         if (!RenderEditorScene(renderer, editorFonts, editorPage, theme, scene,
                                workspaceProject, outputDir, report)) {
@@ -2052,6 +2124,20 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         report << ", last_ms=" << gpuShadowStats.lastDispatchMilliseconds;
     } else if (!gpuShadowStats.unavailableReason.empty()) {
         report << ", reason=" << gpuShadowStats.unavailableReason;
+    }
+    report << "\n";
+    const MaterialGpuStats materialGpu = QueryMaterialGpuStats();
+    report << "gpu material compute: " << (materialGpu.available ? "active" : "unavailable")
+           << ", dispatches=" << materialGpu.dispatches
+           << ", previews=" << materialGpu.previewDispatches
+           << ", bakes=" << materialGpu.bakeDispatches
+           << ", pixels=" << materialGpu.pixels
+           << ", last_ms=" << materialGpu.lastDispatchMilliseconds;
+    if (!materialGpu.deviceName.empty()) {
+        report << ", device=" << materialGpu.deviceName;
+    }
+    if (!materialGpu.unavailableReason.empty()) {
+        report << ", reason=" << materialGpu.unavailableReason;
     }
     report << "\n";
     const int validationErrors = ValidationErrorCount();
@@ -14434,6 +14520,660 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   closeDistinctColors > 64 && closeDraw.Vertices().size() < 500000 &&
                   drawMs < 1000.0,
               closeLabel);
+    }
+
+    // ------------------------------------------------------------------
+    // Material node blueprint: graph model, GPU preview/bake, persistence,
+    // and pointer/keyboard editing through the real workspace UI.
+    // ------------------------------------------------------------------
+    if (fontOk) {
+        {
+            material::Graph model;
+            const int noiseId = material::AddNode(model, material::NodeType::Noise, 0.0f, 0.0f);
+            const int mathId = material::AddNode(model, material::NodeType::Math, 240.0f, 0.0f);
+            const int outputId = material::AddNode(model, material::NodeType::Output, 480.0f, 0.0f);
+            const int extraId = material::AddNode(model, material::NodeType::Checker, 0.0f, 260.0f);
+            const bool chain = material::Connect(model, noiseId, 0, mathId, 0) &&
+                               material::Connect(model, mathId, 0, outputId, 1);
+            std::string rejectReason;
+            const bool cycleRejected = !material::CanConnect(model, mathId, 0, noiseId, 1, &rejectReason) &&
+                                       rejectReason == "不能创建循环连接";
+            const bool typeRejected = !material::CanConnect(model, extraId, 0, noiseId, 0, &rejectReason) &&
+                                      rejectReason == "端口类型不匹配";
+            const bool outputProtected = !material::DeleteNode(model, outputId) &&
+                                         material::FindNode(model, outputId) != nullptr;
+            material::PruneUnusedNodes(model);
+            const bool pruned = material::FindNode(model, extraId) == nullptr &&
+                                material::FindNode(model, noiseId) != nullptr;
+            check(chain && cycleRejected && typeRejected && outputProtected && pruned,
+                  "material graph validates port types, blocks cycles and protects Material Output");
+
+            material::Graph roundTripSource = material::MakeDefaultGraph();
+            const std::string serialized = material::SerializeGraph(roundTripSource);
+            material::Graph roundTrip;
+            const bool roundTripOk = material::DeserializeGraph(serialized, roundTrip) &&
+                                     roundTrip.nodes.size() == roundTripSource.nodes.size() &&
+                                     roundTrip.links.size() == roundTripSource.links.size();
+            material::Graph invalidGraph;
+            const bool invalidRejected = !material::DeserializeGraph("{\"nodes\":[],\"links\":[]}", invalidGraph) &&
+                                         !material::DeserializeGraph("not json", invalidGraph);
+            check(roundTripOk && invalidRejected,
+                  "material graph JSON round-trips and rejects invalid documents");
+
+            material::Graph rampGraph;
+            const int rampNodeId = material::AddNode(rampGraph, material::NodeType::ColorRamp, 0.0f, 0.0f);
+            material::GraphNode* rampNode = material::FindNode(rampGraph, rampNodeId);
+            bool rampOk = rampNode && material::RampRemoveStop(rampGraph, rampNodeId, 1) &&
+                          rampNode->params[material::kSlotRampStops] == 3.0f &&
+                          material::RampAddStop(rampGraph, rampNodeId) &&
+                          rampNode->params[material::kSlotRampStops] == 4.0f;
+            if (rampOk) {
+                material::RampMoveStop(*rampNode, 1, 0.99f);
+                rampOk = rampNode->params[material::kSlotRampPosition0 + 1] <
+                         rampNode->params[material::kSlotRampPosition0 + 2];
+                const float firstPos = rampNode->params[material::kSlotRampPosition0];
+                const float lastPos = rampNode->params[material::kSlotRampPosition0 + 3];
+                const Vec3 low = material::RampSample(*rampNode, firstPos);
+                const Vec3 high = material::RampSample(*rampNode, lastPos);
+                rampOk = rampOk && std::fabs(low.x - 0.035f) < 0.01f &&
+                         std::fabs(high.x - 0.98f) < 0.01f;
+            }
+            check(rampOk, "color ramp adds/removes stops, clamps positions and evaluates endpoints");
+        }
+
+        const std::filesystem::path materialRoot = workRoot / L"material-blueprint";
+        std::filesystem::create_directories(materialRoot, ec);
+        EditorWorkspace materialWs(fonts, materialRoot);
+        materialWs.SetViewport(1280.0f, 800.0f, 1.0f);
+        materialWs.SetTheme(MakeTheme(true));
+        const int materialPanel = materialWs.OpenPanel(PanelType::MaterialGraph);
+        check(materialPanel >= 0 && materialWs.PanelTypeAt(0) == PanelType::MaterialGraph &&
+                  materialWs.PanelTitleAt(0) == "材质节点" &&
+                  materialWs.OpenPanel(PanelType::MaterialGraph) == materialPanel,
+              "view->material opens a single reusable 材质节点 panel");
+        MaterialEditor* editor = materialWs.MaterialPanel(materialPanel);
+        check(editor != nullptr && editor->NodeCount() == 6 && editor->LinkCount() == 6 &&
+                  editor->MaterialFilePath().filename() == L"forge_copper.imaterial.json",
+              "material blueprint starts with the six-node forge copper graph");
+
+        double matTime = 40.0;
+        UiInput matIdle;
+        matIdle.time = matTime;
+        matIdle.mouseX = 0.0f;
+        matIdle.mouseY = 0.0f;
+        (void)materialWs.Update(matIdle);
+        DrawList matDraw;
+        materialWs.Draw(matDraw);
+        check(editor->PreviewAvailable() && !editor->PreviewError().empty() == false &&
+                  editor->PreviewPixelWidth() == 320 && editor->PreviewPixelHeight() == 200 &&
+                  !matDraw.Images().empty(),
+              "material panel draws the GPU-rendered PBR preview as one bitmap");
+        const MaterialGpuStats gpuBefore = QueryMaterialGpuStats();
+        check(gpuBefore.available && gpuBefore.previewDispatches >= 1 &&
+                  !gpuBefore.deviceName.empty(),
+              "material realtime preview runs on Vulkan compute (" + gpuBefore.deviceName + ")");
+        {
+            bool previewHasDetail = false;
+            if (!matDraw.Images().empty()) {
+                const DrawImage& bitmap = matDraw.Images().back();
+                std::set<uint32_t> shades;
+                for (size_t i = 0; i < bitmap.pixels.size(); i += 7) {
+                    const Color& p = bitmap.pixels[i];
+                    shades.insert(static_cast<uint32_t>(p.r) << 16 |
+                                  static_cast<uint32_t>(p.g) << 8 | p.b);
+                }
+                previewHasDetail = shades.size() > 200;
+            }
+            check(previewHasDetail, "GPU preview bitmap contains a shaded, textured material sphere");
+        }
+
+        auto redrawMaterial = [&]() {
+            matTime += 0.02;
+            UiInput idle;
+            idle.time = matTime;
+            idle.mouseX = 0.0f;
+            idle.mouseY = 0.0f;
+            (void)materialWs.Update(idle);
+            DrawList draw;
+            materialWs.Draw(draw);
+        };
+        auto materialClick = [&](float x, float y) {
+            matTime += 0.02;
+            UiInput down;
+            down.time = matTime;
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)materialWs.Update(down);
+            matTime += 0.02;
+            UiInput up = down;
+            up.time = matTime;
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)materialWs.Update(up);
+        };
+
+        // Drag the Scale slider on the selected Noise Texture node.
+        const Rect scaleField = editor->InspectorControlRect(material::kSlotInput0, -1);
+        check(scaleField.w > 10.0f && scaleField.h > 10.0f,
+              "node inspector exposes the selected Noise Texture parameters");
+        if (scaleField.w > 10.0f) {
+            const float dragStartValue =
+                material::FindNode(editor->GraphData(), editor->SelectedNodeId())->params[material::kSlotInput0];
+            const int revisionBefore = editor->MaterialRevision();
+            matTime += 0.02;
+            UiInput down;
+            down.time = matTime;
+            down.mouseX = scaleField.center().x;
+            down.mouseY = scaleField.center().y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)materialWs.Update(down);
+            matTime += 0.03;
+            UiInput move = down;
+            move.time = matTime;
+            move.mousePressed = false;
+            move.mouseX += 36.0f;
+            (void)materialWs.Update(move);
+            matTime += 0.03;
+            UiInput up = move;
+            up.time = matTime;
+            up.mouseDown = false;
+            up.mouseReleased = true;
+            (void)materialWs.Update(up);
+            const material::GraphNode* noise = material::FindNode(editor->GraphData(), editor->SelectedNodeId());
+            const float draggedValue = noise ? noise->params[material::kSlotInput0] : 0.0f;
+            check(std::fabs(draggedValue - dragStartValue) > 0.5f &&
+                      editor->MaterialRevision() > revisionBefore && editor->GraphSaved() &&
+                      std::filesystem::exists(editor->MaterialFilePath()),
+                  "dragging an inspector slider updates the graph, recomputes preview and autosaves");
+            const MaterialGpuStats gpuAfterDrag = QueryMaterialGpuStats();
+            check(gpuAfterDrag.previewDispatches > gpuBefore.previewDispatches,
+                  "editing a material parameter dispatches a fresh GPU preview evaluation");
+
+            // Click without dragging enters text editing; Ctrl+A, type 5.5, Enter.
+            materialClick(scaleField.center().x, scaleField.center().y);
+            matTime += 0.02;
+            UiInput selectAll;
+            selectAll.time = matTime;
+            selectAll.mouseX = scaleField.center().x;
+            selectAll.mouseY = scaleField.center().y;
+            selectAll.ctrl = true;
+            selectAll.keys = {GLFW_KEY_A};
+            (void)materialWs.Update(selectAll);
+            matTime += 0.02;
+            UiInput typeValue;
+            typeValue.time = matTime;
+            typeValue.mouseX = scaleField.center().x;
+            typeValue.mouseY = scaleField.center().y;
+            typeValue.chars = {'5', '.', '5'};
+            (void)materialWs.Update(typeValue);
+            matTime += 0.02;
+            UiInput enter;
+            enter.time = matTime;
+            enter.mouseX = scaleField.center().x;
+            enter.mouseY = scaleField.center().y;
+            enter.keys = {GLFW_KEY_ENTER};
+            (void)materialWs.Update(enter);
+            noise = material::FindNode(editor->GraphData(), editor->SelectedNodeId());
+            check(noise && std::fabs(noise->params[material::kSlotInput0] - 5.5f) < 0.0001f &&
+                      !editor->HasActiveInteraction(),
+                  "numeric inspector field accepts keyboard entry and commits on Enter");
+
+            // Invalid text stays in edit mode with the previous value intact.
+            materialClick(scaleField.center().x, scaleField.center().y);
+            matTime += 0.02;
+            selectAll.time = matTime;
+            (void)materialWs.Update(selectAll);
+            matTime += 0.02;
+            typeValue.time = matTime;
+            typeValue.chars = {'9', '9', '9'};
+            (void)materialWs.Update(typeValue);
+            matTime += 0.02;
+            enter.time = matTime;
+            (void)materialWs.Update(enter);
+            noise = material::FindNode(editor->GraphData(), editor->SelectedNodeId());
+            const bool invalidHeld = editor->HasActiveInteraction() && noise &&
+                                     std::fabs(noise->params[material::kSlotInput0] - 5.5f) < 0.0001f;
+            matTime += 0.02;
+            UiInput escape;
+            escape.time = matTime;
+            escape.mouseX = scaleField.center().x;
+            escape.mouseY = scaleField.center().y;
+            escape.keys = {GLFW_KEY_ESCAPE};
+            (void)materialWs.Update(escape);
+            check(invalidHeld && !editor->HasActiveInteraction() &&
+                      std::fabs(material::FindNode(editor->GraphData(), editor->SelectedNodeId())
+                                    ->params[material::kSlotInput0] - 5.5f) < 0.0001f,
+                  "out-of-range material input is rejected and Esc restores editing");
+        }
+
+        // Enum parameters use a self-drawn dropdown in the inspector.
+        if (editor->SelectNodeForPreview(material::NodeType::ColorRamp)) {
+            int dropdownRampId = -1;
+            for (const material::GraphNode& node : editor->GraphData().nodes) {
+                if (node.type == material::NodeType::ColorRamp) {
+                    dropdownRampId = node.id;
+                }
+            }
+            redrawMaterial();
+            const Rect enumField = editor->InspectorEnumRect(material::kSlotRampMode);
+            check(enumField.w > 10.0f, "Color Ramp inspector exposes its interpolation dropdown");
+            if (enumField.w > 10.0f) {
+                materialClick(enumField.center().x, enumField.center().y);
+                matTime += 0.02;
+                UiInput hoverEnum;
+                hoverEnum.time = matTime;
+                hoverEnum.mouseX = enumField.x + 84.0f;
+                hoverEnum.mouseY = enumField.bottom() + 4.0f + 6.0f + 29.0f + 14.5f;
+                (void)materialWs.Update(hoverEnum);
+                DrawList enumDraw;
+                materialWs.Draw(enumDraw);
+                materialClick(hoverEnum.mouseX, hoverEnum.mouseY);
+                const material::GraphNode* rampNode =
+                    material::FindNode(editor->GraphData(), dropdownRampId);
+                check(rampNode &&
+                          std::fabs(rampNode->params[material::kSlotRampMode] - 1.0f) < 0.0001f &&
+                          editor->GraphSaved(),
+                      "choosing 缓动 in the dropdown changes the ramp interpolation and autosaves");
+            }
+            (void)editor->SelectNodeForPreview(material::NodeType::Noise);
+            redrawMaterial();
+        }
+
+        redrawMaterial();
+        int noiseId = -1;
+        int outputId = -1;
+        int rampId = -1;
+        int bumpId = -1;
+        int texId = -1;
+        for (const material::GraphNode& node : editor->GraphData().nodes) {
+            if (node.type == material::NodeType::Noise) noiseId = node.id;
+            if (node.type == material::NodeType::Output) outputId = node.id;
+            if (node.type == material::NodeType::ColorRamp) rampId = node.id;
+            if (node.type == material::NodeType::Bump) bumpId = node.id;
+            if (node.type == material::NodeType::TexCoord) texId = node.id;
+        }
+        check(noiseId >= 0 && outputId >= 0 && rampId >= 0 && bumpId >= 0 && texId >= 0,
+              "default material graph contains all expected blueprint nodes");
+
+        // Wire from Noise.Fac -> Material Output.Height through the real UI.
+        const Rect noiseFacPin = editor->PinRect(noiseId, true, 0);
+        const Rect outputHeightPin = editor->PinRect(outputId, false, 1);
+        auto dragWire = [&](Rect from, Rect to) {
+            matTime += 0.02;
+            UiInput pinDown;
+            pinDown.time = matTime;
+            pinDown.mouseX = from.center().x;
+            pinDown.mouseY = from.center().y;
+            pinDown.mouseDown = true;
+            pinDown.mousePressed = true;
+            (void)materialWs.Update(pinDown);
+            matTime += 0.02;
+            UiInput pinMove = pinDown;
+            pinMove.time = matTime;
+            pinMove.mousePressed = false;
+            pinMove.mouseX = to.center().x;
+            pinMove.mouseY = to.center().y;
+            (void)materialWs.Update(pinMove);
+            matTime += 0.02;
+            UiInput pinUp = pinMove;
+            pinUp.time = matTime;
+            pinUp.mouseDown = false;
+            pinUp.mouseReleased = true;
+            (void)materialWs.Update(pinUp);
+        };
+        if (noiseFacPin.w > 2.0f && outputHeightPin.w > 2.0f) {
+            dragWire(noiseFacPin, outputHeightPin);
+            const int addedLink = material::LinkAtInput(editor->GraphData(), outputId, 1);
+            check(addedLink >= 0 && editor->LinkCount() == 7 &&
+                      editor->GraphData().links[static_cast<size_t>(addedLink)].fromNode == noiseId,
+                  "dragging between compatible ports on the canvas creates a Float link");
+
+            // Color -> Float is rejected; the existing link stays untouched.
+            const Rect rampColorPin = editor->PinRect(rampId, true, 0);
+            dragWire(rampColorPin, outputHeightPin);
+            const int unchangedLink = material::LinkAtInput(editor->GraphData(), outputId, 1);
+            check(editor->LinkCount() == 7 && unchangedLink >= 0 &&
+                      editor->GraphData().links[static_cast<size_t>(unchangedLink)].fromNode == noiseId,
+                  "incompatible Color-to-Float wire is rejected with the original connection intact");
+
+            // Bump.Normal -> Noise.Vector would close a cycle; reject it.
+            const Rect bumpNormalPin = editor->PinRect(bumpId, true, 0);
+            const Rect noiseVectorPin = editor->PinRect(noiseId, false, 0);
+            dragWire(bumpNormalPin, noiseVectorPin);
+            const int vectorLink = material::LinkAtInput(editor->GraphData(), noiseId, 0);
+            check(editor->LinkCount() == 7 && vectorLink >= 0 &&
+                      editor->GraphData().links[static_cast<size_t>(vectorLink)].fromNode == texId,
+                  "canvas wire that would create a dependency cycle is rejected");
+        } else {
+            check(false, "material port rectangles are available after drawing");
+        }
+
+        // Drag the Bump node by its header.
+        redrawMaterial();
+        const material::GraphNode* bumpBefore = material::FindNode(editor->GraphData(), bumpId);
+        const float bumpStartX = bumpBefore ? bumpBefore->x : 0.0f;
+        const Rect bumpRect = editor->NodeRect(bumpId);
+        if (bumpRect.w > 10.0f) {
+            matTime += 0.02;
+            UiInput nodeDown;
+            nodeDown.time = matTime;
+            nodeDown.mouseX = bumpRect.x + bumpRect.w * 0.5f;
+            nodeDown.mouseY = bumpRect.y + bumpRect.h * 0.16f;
+            nodeDown.mouseDown = true;
+            nodeDown.mousePressed = true;
+            (void)materialWs.Update(nodeDown);
+            matTime += 0.03;
+            UiInput nodeMove = nodeDown;
+            nodeMove.time = matTime;
+            nodeMove.mousePressed = false;
+            nodeMove.mouseX += 28.0f;
+            nodeMove.mouseY += 14.0f;
+            (void)materialWs.Update(nodeMove);
+            matTime += 0.03;
+            UiInput nodeUp = nodeMove;
+            nodeUp.time = matTime;
+            nodeUp.mouseDown = false;
+            nodeUp.mouseReleased = true;
+            (void)materialWs.Update(nodeUp);
+            const material::GraphNode* bumpAfter = material::FindNode(editor->GraphData(), bumpId);
+            check(bumpAfter && bumpAfter->x > bumpStartX + 10.0f && editor->SelectedNodeId() == bumpId &&
+                      editor->GraphSaved(),
+                  "dragging a node header moves it and persists the new layout");
+        }
+        redrawMaterial();
+        const float movedBumpX = material::FindNode(editor->GraphData(), bumpId)->x;
+
+        // Add a Math node from the toolbar popup, then delete it with the keyboard.
+        const Rect addButton = editor->ToolbarAddRect();
+        materialClick(addButton.center().x, addButton.center().y);
+        const float mathItemX = addButton.x + 114.0f;
+        const float mathItemY = addButton.bottom() + 6.0f + 6.0f + 29.0f * 8.0f + 14.5f;
+        materialClick(mathItemX, mathItemY);
+        bool addedMath = false;
+        for (const material::GraphNode& node : editor->GraphData().nodes) {
+            if (node.type == material::NodeType::Math) addedMath = true;
+        }
+        check(editor->NodeCount() == 7 && addedMath && editor->SelectedNodeId() >= 0 &&
+                  material::FindNode(editor->GraphData(), editor->SelectedNodeId())->type == material::NodeType::Math,
+              "toolbar Add Node popup inserts and selects a new Math node");
+        redrawMaterial();
+        matTime += 0.02;
+        UiInput deleteKey;
+        deleteKey.time = matTime;
+        deleteKey.mouseX = editor->CanvasRect().center().x;
+        deleteKey.mouseY = editor->CanvasRect().center().y;
+        deleteKey.keys = {GLFW_KEY_DELETE};
+        (void)materialWs.Update(deleteKey);
+        check(editor->NodeCount() == 6 && editor->SelectedNodeId() < 0,
+              "Delete removes the selected material node and autosaves");
+
+        // Bake through the actual Bake tab controls at 256 px, with all six maps.
+        redrawMaterial();
+        materialClick(editor->TabBakeRect().center().x, editor->TabBakeRect().center().y);
+        redrawMaterial();
+        const Rect res256 = editor->BakeResolutionRect(256);
+        materialClick(res256.center().x, res256.center().y);
+        materialClick(editor->BakeMapRect(4).center().x, editor->BakeMapRect(4).center().y);
+        materialClick(editor->BakeMapRect(5).center().x, editor->BakeMapRect(5).center().y);
+        redrawMaterial();
+        const Rect bakeButtonRect = editor->BakeStartRect();
+        materialClick(bakeButtonRect.center().x, bakeButtonRect.center().y);
+        int bakeFrames = 0;
+        while (editor->BakeActive() && bakeFrames < 24) {
+            redrawMaterial();
+            ++bakeFrames;
+        }
+        const std::vector<std::string>& bakedFiles = editor->BakeFiles();
+        bool bakedFilesOk = editor->BakeHasResult() && !editor->BakeHasError() &&
+                            bakedFiles.size() == 6 && !editor->BakeMessage().empty();
+        for (const std::string& file : bakedFiles) {
+            const std::filesystem::path path = platform::PathFromUtf8(file);
+            std::error_code fileEc;
+            const auto bytes = std::filesystem::file_size(path, fileEc);
+            unsigned char signature[8]{};
+            std::ifstream in(path, std::ios::binary);
+            in.read(reinterpret_cast<char*>(signature), 8);
+            const bool signatureOk = in && signature[0] == 0x89 && signature[1] == 'P' &&
+                                     signature[2] == 'N' && signature[3] == 'G' &&
+                                     signature[4] == 0x0D && signature[5] == 0x0A &&
+                                     signature[6] == 0x1A && signature[7] == 0x0A;
+            bakedFilesOk = bakedFilesOk && !fileEc && bytes > 100 && signatureOk;
+        }
+        check(bakedFilesOk, "Bake tab writes all six 256 px PNG maps on the GPU (" +
+                                editor->BakeMessage() + ")");
+        const Rect progressRect = editor->TabBakeRect();
+        (void)progressRect;
+        editor->SetRightTabForPreview(0);
+
+        // Layout persistence and disk reload.
+        (void)materialWs.Update(matIdle);
+        const std::string materialLayout = materialWs.SerializeLayout();
+        EditorWorkspace materialReloaded(fonts, materialRoot);
+        materialReloaded.SetViewport(1280.0f, 800.0f, 1.0f);
+        materialReloaded.SetTheme(MakeTheme(true));
+        const bool layoutOk = materialReloaded.RestoreLayout(materialLayout);
+        MaterialEditor* reloadedEditor =
+            layoutOk ? materialReloaded.MaterialPanel(materialReloaded.PanelIdAt(0)) : nullptr;
+        bool reloadedValues = false;
+        if (reloadedEditor) {
+            UiInput reloadIdle;
+            reloadIdle.time = 50.0;
+            (void)materialReloaded.Update(reloadIdle);
+            DrawList reloadDraw;
+            materialReloaded.Draw(reloadDraw);
+            const material::GraphNode* loadNoise =
+                material::FindNode(reloadedEditor->GraphData(), noiseId);
+            const material::GraphNode* loadBump =
+                material::FindNode(reloadedEditor->GraphData(), bumpId);
+            reloadedValues = reloadedEditor->LinkCount() == 7 && loadNoise && loadBump &&
+                             std::fabs(loadNoise->params[material::kSlotInput0] - 5.5f) < 0.0001f &&
+                             std::fabs(loadBump->x - movedBumpX) < 0.05f &&
+                             reloadedEditor->PreviewAvailable();
+        }
+        check(layoutOk && reloadedEditor && reloadedValues,
+              "material blueprint, moved node layout and edits reload from disk and workspace layout JSON");
+
+        // Direct GPU compute validation: preview, bake channels, normal map.
+        {
+            material::Graph gpuGraph = material::MakeDefaultGraph();
+            int gNoise = -1;
+            int gRamp = -1;
+            int gOutput = -1;
+            int gSurface = -1;
+            for (const material::GraphNode& node : gpuGraph.nodes) {
+                if (node.type == material::NodeType::Noise) gNoise = node.id;
+                if (node.type == material::NodeType::ColorRamp) gRamp = node.id;
+                if (node.type == material::NodeType::Output) gOutput = node.id;
+                if (node.type == material::NodeType::Principled) gSurface = node.id;
+            }
+            (void)gRamp;
+            material::Connect(gpuGraph, gNoise, 0, gOutput, 1);
+            std::vector<MaterialGpuNode> nodes;
+            std::vector<MaterialGpuLink> links;
+            int surfaceNode = -1;
+            int bumpNode = -1;
+            const bool packed = BuildMaterialGpuGraph(gpuGraph, nodes, links, surfaceNode, bumpNode);
+            check(packed && surfaceNode >= 0 && bumpNode >= 0 && nodes.size() == 6 &&
+                      links.size() == 7,
+                  "material graph packs into topologically sorted GPU buffers with Bump normal");
+            std::string evalError;
+            std::vector<Color> color96;
+            const bool baseOk = EvaluateMaterialGpu(nodes, links, 96, 96,
+                                                     MaterialComputeMode::BaseColor, surfaceNode,
+                                                     bumpNode, color96, &evalError);
+            std::set<uint32_t> baseColors;
+            std::vector<Color> color96b;
+            const bool baseAgain = EvaluateMaterialGpu(nodes, links, 96, 96,
+                                                        MaterialComputeMode::BaseColor, surfaceNode,
+                                                        bumpNode, color96b, &evalError);
+            for (const Color& p : color96) {
+                baseColors.insert(static_cast<uint32_t>(p.r >> 3) << 16 |
+                                  static_cast<uint32_t>(p.g >> 3) << 8 | (p.b >> 3));
+            }
+            const bool deterministicPixels =
+                color96.size() == color96b.size() &&
+                std::equal(color96.begin(), color96.end(), color96b.begin(),
+                           [](const Color& a, const Color& b) {
+                               return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+                           });
+            check(baseOk && baseAgain && color96.size() == 96u * 96u && deterministicPixels &&
+                      baseColors.size() > 40,
+                  "GPU Base Color bake produces deterministic procedural copper patina pixels");
+
+            auto evaluateConstant = [&](MaterialComputeMode mode, int& redMean) -> bool {
+                std::vector<Color> pixels;
+                if (!EvaluateMaterialGpu(nodes, links, 16, 16, mode, surfaceNode, bumpNode, pixels,
+                                         &evalError) ||
+                    pixels.size() != 256) {
+                    return false;
+                }
+                long sum = 0;
+                for (const Color& p : pixels) {
+                    if (p.r != p.g || p.g != p.b || p.a != 255) return false;
+                    sum += p.r;
+                }
+                redMean = static_cast<int>(std::lround(static_cast<double>(sum) / 256.0));
+                return true;
+            };
+            int roughnessMean = -1;
+            int metallicMean = -1;
+            const bool roughnessOk =
+                evaluateConstant(MaterialComputeMode::Roughness, roughnessMean) &&
+                std::abs(roughnessMean - 92) <= 2;
+            const bool metallicOk =
+                evaluateConstant(MaterialComputeMode::Metallic, metallicMean) &&
+                std::abs(metallicMean - 112) <= 2;
+            check(roughnessOk && metallicOk,
+                  "GPU Roughness/Metallic bakes encode Principled values as grayscale (r=" +
+                      std::to_string(roughnessMean) + ", m=" + std::to_string(metallicMean) + ")");
+
+            std::vector<Color> normalPixels;
+            const bool normalOkCall = EvaluateMaterialGpu(nodes, links, 64, 64,
+                                                          MaterialComputeMode::Normal, surfaceNode,
+                                                          bumpNode, normalPixels, &evalError);
+            std::set<uint32_t> normalColors;
+            int maxNormalDelta = 0;
+            bool alphaOk = normalPixels.size() == 64u * 64u;
+            for (const Color& p : normalPixels) {
+                alphaOk = alphaOk && p.a == 255;
+                maxNormalDelta = std::max(maxNormalDelta, std::abs(static_cast<int>(p.r) - 128));
+                maxNormalDelta = std::max(maxNormalDelta, std::abs(static_cast<int>(p.g) - 128));
+                normalColors.insert(static_cast<uint32_t>(p.r >> 2) << 16 |
+                                    static_cast<uint32_t>(p.g >> 2) << 8 | (p.b >> 2));
+            }
+            check(normalOkCall && alphaOk && normalColors.size() > 40 && maxNormalDelta > 12,
+                  "GPU Normal bake derives a tangent-space normal map from Bump heights");
+
+            std::vector<Color> heightPixels;
+            const bool heightOk = EvaluateMaterialGpu(nodes, links, 64, 64,
+                                                      MaterialComputeMode::Height, surfaceNode,
+                                                      bumpNode, heightPixels, &evalError);
+            std::set<uint32_t> heightShades;
+            bool grayscale = heightPixels.size() == 64u * 64u;
+            for (const Color& p : heightPixels) {
+                grayscale = grayscale && p.r == p.g && p.g == p.b;
+                heightShades.insert(p.r >> 2);
+            }
+            check(heightOk && grayscale && heightShades.size() > 12,
+                  "GPU Height bake follows the Noise.Fac link into Material Output.Height");
+
+            material::Graph emissionGraph = gpuGraph;
+            if (material::GraphNode* surf = material::FindNode(emissionGraph, gSurface)) {
+                surf->params[material::kSlotColorB] = 1.0f;
+                surf->params[material::kSlotColorB + 1] = 0.5f;
+                surf->params[material::kSlotColorB + 2] = 0.25f;
+                surf->params[material::kSlotInput2] = 1.0f;
+            }
+            std::vector<MaterialGpuNode> emissionNodes;
+            std::vector<MaterialGpuLink> emissionLinks;
+            std::vector<Color> emissionPixels;
+            int eSurface = -1;
+            int eBump = -1;
+            const bool emissionPacked = BuildMaterialGpuGraph(emissionGraph, emissionNodes,
+                                                               emissionLinks, eSurface, eBump);
+            const bool emissionOk =
+                emissionPacked &&
+                EvaluateMaterialGpu(emissionNodes, emissionLinks, 16, 16,
+                                    MaterialComputeMode::Emission, eSurface, eBump, emissionPixels,
+                                    &evalError) &&
+                !emissionPixels.empty() && emissionPixels.front().r >= 250 &&
+                std::abs(static_cast<int>(emissionPixels.front().g) - 128) <= 2 &&
+                std::abs(static_cast<int>(emissionPixels.front().b) - 64) <= 2;
+            check(emissionOk, "GPU Emission bake multiplies emission colour by strength");
+
+            // A compact graph that touches every node type in the library.
+            material::Graph fullLibrary;
+            const int t = material::AddNode(fullLibrary, material::NodeType::TexCoord, 0.0f, 0.0f);
+            const int mapping = material::AddNode(fullLibrary, material::NodeType::Mapping, 0.0f, 0.0f);
+            const int noise = material::AddNode(fullLibrary, material::NodeType::Noise, 0.0f, 0.0f);
+            const int voronoi = material::AddNode(fullLibrary, material::NodeType::Voronoi, 0.0f, 0.0f);
+            const int wave = material::AddNode(fullLibrary, material::NodeType::Wave, 0.0f, 0.0f);
+            const int checker = material::AddNode(fullLibrary, material::NodeType::Checker, 0.0f, 0.0f);
+            const int mixNode = material::AddNode(fullLibrary, material::NodeType::MixColor, 0.0f, 0.0f);
+            const int mathNode = material::AddNode(fullLibrary, material::NodeType::Math, 0.0f, 0.0f);
+            const int rampNode = material::AddNode(fullLibrary, material::NodeType::ColorRamp, 0.0f, 0.0f);
+            const int bump = material::AddNode(fullLibrary, material::NodeType::Bump, 0.0f, 0.0f);
+            const int surface = material::AddNode(fullLibrary, material::NodeType::Principled, 0.0f, 0.0f);
+            const int out = material::AddNode(fullLibrary, material::NodeType::Output, 0.0f, 0.0f);
+            material::FindNode(fullLibrary, mathNode)->params[material::kSlotMode] = 2.0f;
+            material::FindNode(fullLibrary, mixNode)->params[material::kSlotMode] = 4.0f;
+            material::FindNode(fullLibrary, rampNode)->params[material::kSlotRampMode] = 1.0f;
+            material::FindNode(fullLibrary, wave)->params[material::kSlotMode] = 1.0f;
+            const bool allConnected =
+                material::Connect(fullLibrary, t, 0, mapping, 0) &&
+                material::Connect(fullLibrary, mapping, 0, noise, 0) &&
+                material::Connect(fullLibrary, mapping, 0, voronoi, 0) &&
+                material::Connect(fullLibrary, mapping, 0, wave, 0) &&
+                material::Connect(fullLibrary, mapping, 0, checker, 0) &&
+                material::Connect(fullLibrary, noise, 0, mixNode, 0) &&
+                material::Connect(fullLibrary, checker, 0, mixNode, 1) &&
+                material::Connect(fullLibrary, voronoi, 1, mixNode, 2) &&
+                material::Connect(fullLibrary, noise, 0, rampNode, 0) &&
+                material::Connect(fullLibrary, rampNode, 0, surface, 0) &&
+                material::Connect(fullLibrary, mixNode, 0, surface, 3) &&
+                material::Connect(fullLibrary, wave, 0, mathNode, 0) &&
+                material::Connect(fullLibrary, voronoi, 0, mathNode, 1) &&
+                material::Connect(fullLibrary, mathNode, 0, surface, 2) &&
+                material::Connect(fullLibrary, checker, 1, bump, 0) &&
+                material::Connect(fullLibrary, bump, 0, surface, 5) &&
+                material::Connect(fullLibrary, surface, 0, out, 0);
+            std::vector<MaterialGpuNode> libraryNodes;
+            std::vector<MaterialGpuLink> libraryLinks;
+            int librarySurface = -1;
+            int libraryBump = -1;
+            const bool libraryPacked =
+                BuildMaterialGpuGraph(fullLibrary, libraryNodes, libraryLinks, librarySurface,
+                                      libraryBump);
+            std::vector<Color> libraryPreview;
+            std::vector<Color> libraryColor;
+            const bool libraryPreviewOk =
+                allConnected && libraryPacked &&
+                EvaluateMaterialGpu(libraryNodes, libraryLinks, 96, 64,
+                                    MaterialComputeMode::Preview, librarySurface, libraryBump,
+                                    libraryPreview, &evalError);
+            const bool libraryColorOk =
+                libraryPreviewOk &&
+                EvaluateMaterialGpu(libraryNodes, libraryLinks, 64, 64,
+                                    MaterialComputeMode::BaseColor, librarySurface, libraryBump,
+                                    libraryColor, &evalError);
+            std::set<uint32_t> libraryShades;
+            for (const Color& px : libraryColor) {
+                libraryShades.insert(static_cast<uint32_t>(px.r >> 3) << 16 |
+                                     static_cast<uint32_t>(px.g >> 3) << 8 | (px.b >> 3));
+            }
+            check(allConnected && libraryPacked && libraryNodes.size() == 12 &&
+                      libraryPreviewOk && libraryPreview.size() == 96u * 64u && libraryColorOk &&
+                      libraryShades.size() > 20,
+                  "all 12 material node types evaluate on GPU (Mapping, Voronoi, Wave, Checker, Mix, Math, Ramp, Bump, Principled, Output)");
+            const MaterialGpuStats finalStats = QueryMaterialGpuStats();
+            check(finalStats.available && finalStats.bakeDispatches >= 4 &&
+                      finalStats.dispatches > gpuBefore.dispatches,
+                  "Vulkan compute stats confirm GPU preview and bake dispatches");
+        }
     }
 
     platform::SetClipboardUtf8(originalClipboard);

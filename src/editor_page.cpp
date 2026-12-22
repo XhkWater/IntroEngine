@@ -59,6 +59,7 @@ const MenuEntry kViewEntries[] = {
     {"文件资源管理器", ShortcutAction::Count},
     {"代码编辑器", ShortcutAction::Count},
     {"场景编辑器", ShortcutAction::Count},
+    {"材质节点", ShortcutAction::Count},
 };
 
 const MenuSpec kMenus[5] = {
@@ -66,7 +67,7 @@ const MenuSpec kMenus[5] = {
     {"编辑", kEditEntries, 5},
     {"运行", kRunEntries, 2},
     {"项目", kProjectEntries, 1},
-    {"视图", kViewEntries, 3},
+    {"视图", kViewEntries, 4},
 };
 
 constexpr int kMenuCount = 5;
@@ -581,6 +582,9 @@ void EditorPage::ExecuteMenuItem(int menu, int index) {
         break;
     case 2:
         workspace_.OpenPanel(PanelType::SceneEditor);
+        break;
+    case 3:
+        workspace_.OpenPanel(PanelType::MaterialGraph);
         break;
     default:
         break;

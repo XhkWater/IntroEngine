@@ -4,6 +4,7 @@
 #include "font.h"
 #include "icons.h"
 #include "log.h"
+#include "material_editor.h"
 #include "platform.h"
 #include "scene_projection.h"
 
@@ -63,6 +64,11 @@ constexpr size_t kMaxEntryNameCodepoints = 120;
 constexpr size_t kMaxRootPathCodepoints = 512;
 constexpr const wchar_t* kPendingEntryKey = L"\x0001inline-new-entry";
 
+Rect MaterialBodyArea(const Rect& panelRect, const Rect& headerRect) {
+    const float top = headerRect.h > 0.0f ? headerRect.bottom() : panelRect.y;
+    return {panelRect.x, top, panelRect.w, std::max(0.0f, panelRect.bottom() - top)};
+}
+
 bool ContainsKey(const UiInput& input, int key) {
     return std::find(input.keys.begin(), input.keys.end(), key) != input.keys.end();
 }
@@ -95,6 +101,8 @@ const char* PanelBaseLabel(PanelType type) {
         return "代码编辑器";
     case PanelType::SceneEditor:
         return "场景编辑器";
+    case PanelType::MaterialGraph:
+        return "材质节点";
     }
     return "";
 }
@@ -670,11 +678,20 @@ void EditorWorkspace::SetViewport(float width, float height, float scale) {
     for (auto& panel : panels_) {
         if (panel->type == PanelType::FileExplorer) {
             ClampExplorerScroll(*panel);
+        } else if (panel->type == PanelType::MaterialGraph && panel->material) {
+            panel->material->SetScale(scale_);
         }
     }
 }
 
-void EditorWorkspace::SetTheme(const Theme& theme) { theme_ = theme; }
+void EditorWorkspace::SetTheme(const Theme& theme) {
+    theme_ = theme;
+    for (auto& panel : panels_) {
+        if (panel->type == PanelType::MaterialGraph && panel->material) {
+            panel->material->SetTheme(theme_);
+        }
+    }
+}
 
 void EditorWorkspace::SetProjectRoot(const std::filesystem::path& root) {
     const std::filesystem::path normalized = NormalizeRoot(root);
@@ -689,8 +706,22 @@ void EditorWorkspace::SetProjectRoot(const std::filesystem::path& root) {
     for (auto& panel : panels_) {
         if (panel->type == PanelType::FileExplorer) {
             InitExplorer(*panel);
+        } else if (panel->type == PanelType::MaterialGraph && panel->material) {
+            panel->material->SetProjectRoot(projectRoot_);
         }
     }
+}
+
+EditorWorkspace::~EditorWorkspace() = default;
+
+MaterialEditor* EditorWorkspace::MaterialPanel(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::MaterialGraph ? panel->material.get() : nullptr;
+}
+
+const MaterialEditor* EditorWorkspace::MaterialPanel(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::MaterialGraph ? panel->material.get() : nullptr;
 }
 
 void EditorWorkspace::PreloadFonts() {
@@ -1019,7 +1050,7 @@ void EditorWorkspace::SurroundLeaf(LayoutNode* leaf, std::unique_ptr<LayoutNode>
 }
 
 void EditorWorkspace::RenumberTitles() {
-    int counts[3] = {0, 0, 0};
+    int counts[4] = {0, 0, 0, 0};
     for (auto& panel : panels_) {
         const int typeIndex = static_cast<int>(panel->type);
         ++counts[typeIndex];
@@ -3537,10 +3568,24 @@ void EditorWorkspace::DrawSceneFlyHud(DrawList& drawList, const Panel& panel) {
 
 int EditorWorkspace::OpenPanel(PanelType type) {
     ComputeLayout();
+    if (type == PanelType::MaterialGraph) {
+        for (const auto& existing : panels_) {
+            if (existing->type == PanelType::MaterialGraph) {
+                activePanelId_ = existing->id;
+                return existing->id;
+            }
+        }
+    }
 
     auto panel = std::make_unique<Panel>();
     panel->id = nextPanelId_++;
     panel->type = type;
+    if (type == PanelType::MaterialGraph) {
+        panel->material = std::make_unique<MaterialEditor>(fonts_);
+        panel->material->SetTheme(theme_);
+        panel->material->SetScale(scale_);
+        panel->material->SetProjectRoot(projectRoot_);
+    }
     const int newId = panel->id;
     panels_.push_back(std::move(panel));
     RenumberTitles();
@@ -3768,6 +3813,9 @@ std::string EditorWorkspace::SerializeLayout() const {
                 leaf["outlineRatio"] = panel->sceneOutlineRatio;
                 leaf["materialUvRatio"] = panel->sceneMaterialUvRatio;
                 break;
+            case PanelType::MaterialGraph:
+                leaf["panel"] = "material";
+                break;
             }
             if (node->panelId == activePanelId_) {
                 activeLeaf = leafIndex;
@@ -3862,6 +3910,8 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
                         node->materialUvRatio = std::clamp(ratio, 0.05f, 0.95f);
                     }
                 }
+            } else if (type == "material") {
+                node->type = PanelType::MaterialGraph;
             } else {
                 valid = false;
                 return nullptr;
@@ -3914,6 +3964,12 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
             auto panel = std::make_unique<Panel>();
             panel->id = nextPanelId_++;
             panel->type = parsedNode->type;
+            if (panel->type == PanelType::MaterialGraph) {
+                panel->material = std::make_unique<MaterialEditor>(fonts_);
+                panel->material->SetTheme(theme_);
+                panel->material->SetScale(scale_);
+                panel->material->SetProjectRoot(projectRoot_);
+            }
             if (panel->type == PanelType::SceneEditor) {
                 panel->sceneViewRatio = parsedNode->viewRatio;
                 panel->sceneOutlineRatio = parsedNode->outlineRatio;
@@ -5191,6 +5247,13 @@ void EditorWorkspace::UpdateCursor() {
     if (panel->closeRect.contains(mouseX_, mouseY_)) {
         cursor_ = CursorType::Hand;
         return;
+    }
+    if (panel->type == PanelType::MaterialGraph && panel->material) {
+        const Rect materialBody = MaterialBodyArea(panel->rect, panel->headerRect);
+        if (materialBody.contains(mouseX_, mouseY_)) {
+            cursor_ = panel->material->Cursor();
+            return;
+        }
     }
     if (panel->type == PanelType::SceneEditor && !panel->scenePath.empty()) {
         Vec3 gizmoDir;
@@ -8048,6 +8111,38 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
 
+    // Material blueprint panels own their pointer/keyboard editing (wires,
+    // sliders, text fields, popup menus). A handled event short-circuits the
+    // workspace handlers below so the two editors never react to one gesture.
+    const bool materialGestureFree =
+        draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 && outlinerDragPanelId_ < 0 &&
+        activeSplitter_.node == nullptr && activeSceneSplitter_.panelId < 0 &&
+        activeSceneSideSplitter_.panelId < 0 && activeSceneUvSplitter_.panelId < 0 &&
+        press_.kind == PressKind::None && inlineEdit_.kind == InlineEditKind::None &&
+        propertyEdit_.field == ScenePropertyField::None &&
+        propertyPopup_.kind == PropertyPopupKind::None && modal_.kind == ModalKind::None &&
+        !actionMenu_.open && !transformModal_.active;
+    if (materialGestureFree) {
+        for (auto& materialPanel : panels_) {
+            if (materialPanel->type != PanelType::MaterialGraph || !materialPanel->material) {
+                continue;
+            }
+            const Rect materialBody = MaterialBodyArea(materialPanel->rect, materialPanel->headerRect);
+            if (input.mousePressed && materialBody.contains(mouseX_, mouseY_)) {
+                activePanelId_ = materialPanel->id;
+            }
+            const bool handled = materialPanel->material->Update(input, materialBody);
+            if (handled) {
+                ComputeLayout();
+                LayoutActionMenu();
+                LayoutModal();
+                hoverSplitterIndex_ = -1;
+                cursor_ = materialPanel->material->Cursor();
+                return cursor_;
+            }
+        }
+    }
+
     if (input.mousePressedRight) {
         CancelDragState();
         for (auto& panel : panels_) {
@@ -8445,6 +8540,10 @@ void EditorWorkspace::DrawPanel(DrawList& drawList, Panel& panel) {
             DrawSceneViewport(drawList, panel);
         }
         DrawSceneProperties(drawList, panel);
+    } else if (panel.type == PanelType::MaterialGraph && panel.material) {
+        DrawPanelHeader(drawList, panel);
+        drawList.ResetScissor();
+        panel.material->Draw(drawList, MaterialBodyArea(panel.rect, panel.headerRect));
     } else {
         DrawPanelHeader(drawList, panel);
         DrawPlaceholder(drawList, panel);
@@ -9010,6 +9109,18 @@ void EditorWorkspace::DrawPanelHeader(DrawList& drawList, Panel& panel) {
     case PanelType::SceneEditor:
         icons::Cube(drawList, iconBox, iconColor);
         break;
+    case PanelType::MaterialGraph: {
+        const Vec2 a{iconBox.x + iconBox.w * 0.20f, iconBox.y + iconBox.h * 0.30f};
+        const Vec2 b{iconBox.x + iconBox.w * 0.78f, iconBox.y + iconBox.h * 0.22f};
+        const Vec2 c{iconBox.x + iconBox.w * 0.48f, iconBox.y + iconBox.h * 0.80f};
+        const float line = std::max(1.2f, S(1.3f));
+        drawList.AddLine(a, b, line, iconColor);
+        drawList.AddLine(a, c, line, iconColor);
+        drawList.AddCircle(a, S(2.4f), iconColor, 12);
+        drawList.AddCircle(b, S(2.4f), iconColor, 12);
+        drawList.AddCircle(c, S(2.4f), iconColor, 12);
+        break;
+    }
     }
 
     const float titleX = iconBox.right() + S(8.0f);
