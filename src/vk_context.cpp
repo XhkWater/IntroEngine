@@ -72,7 +72,7 @@ struct QueueFamilySelection {
 };
 
 QueueFamilySelection ChooseQueueFamilies(VkPhysicalDevice device, VkSurfaceKHR surface,
-                                         bool needPresent) {
+                                         bool needPresent, bool requireCompute) {
     uint32_t count = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(device, &count, nullptr);
     std::vector<VkQueueFamilyProperties> families(count);
@@ -83,6 +83,9 @@ QueueFamilySelection ChooseQueueFamilies(VkPhysicalDevice device, VkSurfaceKHR s
         // Prefer one family that can both render and present (avoids ownership transfers).
         for (uint32_t i = 0; i < count; ++i) {
             if ((families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) == 0) {
+                continue;
+            }
+            if (requireCompute && (families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) == 0) {
                 continue;
             }
             VkBool32 supported = VK_FALSE;
@@ -97,7 +100,9 @@ QueueFamilySelection ChooseQueueFamilies(VkPhysicalDevice device, VkSurfaceKHR s
 
     for (uint32_t i = 0; i < count; ++i) {
         const bool graphics = (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
-        if (graphics && selection.graphics == UINT32_MAX) {
+        const bool computeCapable =
+            !requireCompute || (families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0;
+        if (graphics && computeCapable && selection.graphics == UINT32_MAX) {
             selection.graphics = i;
         }
         if (needPresent && surface != VK_NULL_HANDLE) {
@@ -118,7 +123,7 @@ QueueFamilySelection ChooseQueueFamilies(VkPhysicalDevice device, VkSurfaceKHR s
 
 int ValidationErrorCount() { return g_validationErrors.load(std::memory_order_relaxed); }
 
-bool VulkanContext::Initialize(GLFWwindow* window, bool enableValidation) {
+bool VulkanContext::Initialize(GLFWwindow* window, bool enableValidation, bool requireCompute) {
     hasSurface = window != nullptr;
 
     uint32_t instanceVersion = VK_API_VERSION_1_2;
@@ -228,7 +233,8 @@ bool VulkanContext::Initialize(GLFWwindow* window, bool enableValidation) {
     for (VkPhysicalDevice device : devices) {
         VkPhysicalDeviceProperties properties{};
         vkGetPhysicalDeviceProperties(device, &properties);
-        QueueFamilySelection queues = ChooseQueueFamilies(device, surface, hasSurface);
+        QueueFamilySelection queues =
+            ChooseQueueFamilies(device, surface, hasSurface, requireCompute);
         if (queues.graphics == UINT32_MAX || (hasSurface && queues.present == UINT32_MAX)) {
             continue;
         }

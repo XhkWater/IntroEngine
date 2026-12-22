@@ -1,0 +1,394 @@
+#version 450
+//
+// Intro Engine scene viewport: GPU shadow-ray visibility.
+//
+// The CPU still prepares the camera, triangles, BVH and the coarse-pixel grid;
+// this shader takes over the per-sample lighting visibility. Each invocation
+// owns one screen cell and writes only raw visibility samples for that cell.
+// Soft shadows keep the exact 16-ray rotated disc pattern and the same 2x2
+// coarse grid as the software fallback; filtering, reconstruction and surface
+// shading remain in the existing renderer, so the image quality is unchanged.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+struct Surface {
+    vec3 normal;
+    float skipCaster;
+    int needsShadows;
+    int pad0;
+    int pad1;
+    int pad2;
+};
+
+struct Light {
+    vec3 position;
+    float type;          // SceneLightType: 0 Directional, 1 Point, 2 Spot, 3 Area
+    vec3 forward;
+    float shadowType;    // SceneShadowType: 0 None, 1 Hard, 2 Soft
+    vec4 params;         // strength, bias, normalBias, nearPlane
+    float intensity;
+    float pad0;
+    float pad1;
+    float pad2;
+};
+
+struct Triangle {
+    vec3 a;
+    float pad0;
+    vec3 edge1;
+    float pad1;
+    vec3 edge2;
+    float pad2;
+};
+
+struct Node {
+    vec3 boundsMin;
+    float pad0;
+    vec3 boundsMax;
+    float pad1;
+    int left;
+    int right;
+    int first;
+    int count;
+};
+
+struct Caster {
+    vec3 boundsMin;
+    float pad0;
+    vec3 boundsMax;
+    int solidBounds;
+    ivec4 triInfo;       // firstTriangle, triangleCount, firstOrder, orderCount
+    ivec4 nodeInfo;      // firstNode, nodeCount, pad, pad
+};
+
+layout(std430, binding = 0) readonly buffer PositionBuffer { float positions[]; };
+layout(std430, binding = 1) readonly buffer PixelSurfaceBuffer { uint pixelSurfaces[]; };
+layout(std430, binding = 2) readonly buffer SurfaceBuffer { Surface surfaces[]; };
+layout(std430, binding = 3) readonly buffer SurfaceShadowBuffer { uint surfaceShadow[]; };
+layout(std430, binding = 4) readonly buffer LightBuffer { Light lights[]; };
+layout(std430, binding = 5) readonly buffer CasterBuffer { Caster casters[]; };
+layout(std430, binding = 6) readonly buffer NodeBuffer { Node nodes[]; };
+layout(std430, binding = 7) readonly buffer OrderBuffer { int bvhOrder[]; };
+layout(std430, binding = 8) readonly buffer TriangleBuffer { Triangle triangles[]; };
+layout(std430, binding = 9) readonly buffer SampleBuffer { vec2 samples[]; };
+layout(std430, binding = 10) writeonly buffer RawVisibilityBuffer { float rawVisibility[]; };
+
+layout(push_constant) uniform Params {
+    uint width;
+    uint height;
+    uint lightCount;
+    uint surfaceCount;
+    uint casterCount;
+} params;
+
+const int kSoftShadowRayCount = 16;
+const float kSoftShadowAngularRadius = 0.06;
+
+bool RayIntersectsBounds(vec3 origin, vec3 direction, vec3 boundsMin, vec3 boundsMax,
+                         float maxDistance, float tMin, out float firstHitDistance) {
+    float nearDistance = 0.0;
+    float farDistance = maxDistance;
+    for (int axis = 0; axis < 3; ++axis) {
+        float dir = direction[axis];
+        float start = origin[axis];
+        if (abs(dir) < 1.0e-9) {
+            if (start < boundsMin[axis] || start > boundsMax[axis]) {
+                return false;
+            }
+            continue;
+        }
+        float inverse = 1.0 / dir;
+        float first = (boundsMin[axis] - start) * inverse;
+        float second = (boundsMax[axis] - start) * inverse;
+        if (first > second) {
+            float swapValue = first;
+            first = second;
+            second = swapValue;
+        }
+        nearDistance = max(nearDistance, first);
+        farDistance = min(farDistance, second);
+        if (nearDistance > farDistance) {
+            return false;
+        }
+    }
+    if (farDistance < tMin || nearDistance >= maxDistance) {
+        return false;
+    }
+    firstHitDistance = nearDistance > 0.0 ? nearDistance : farDistance;
+    return true;
+}
+
+bool RayIntersectsTriangle(vec3 origin, vec3 direction, Triangle triangle,
+                           float maxDistance, out float hitDistance) {
+    vec3 pvec = cross(direction, triangle.edge2);
+    float determinant = dot(triangle.edge1, pvec);
+    if (abs(determinant) < 1.0e-8) {
+        return false;
+    }
+    float inverseDeterminant = 1.0 / determinant;
+    vec3 tvec = origin - triangle.a;
+    float u = dot(tvec, pvec) * inverseDeterminant;
+    if (u < -1.0e-5 || u > 1.0 + 1.0e-5) {
+        return false;
+    }
+    vec3 qvec = cross(tvec, triangle.edge1);
+    float v = dot(direction, qvec) * inverseDeterminant;
+    if (v < -1.0e-5 || u + v > 1.0 + 1.0e-5) {
+        return false;
+    }
+    float t = dot(triangle.edge2, qvec) * inverseDeterminant;
+    if (!(t > 0.0) || t >= maxDistance) {
+        return false;
+    }
+    hitDistance = t;
+    return true;
+}
+
+bool RayOccludedBvh(Caster caster, vec3 origin, vec3 direction, float maxDistance,
+                    float tMin, float nearPlane, bool clipNearPlane) {
+    int stack[64];
+    int stackSize = 0;
+    stack[stackSize++] = caster.nodeInfo.x;
+    while (stackSize > 0) {
+        Node node = nodes[stack[--stackSize]];
+        if (node.count > 0) {
+            for (int i = node.first; i < node.first + node.count; ++i) {
+                int triangleIndex = bvhOrder[caster.triInfo.z + i];
+                float hitDistance;
+                if (!RayIntersectsTriangle(origin, direction, triangles[triangleIndex],
+                                           maxDistance, hitDistance)) {
+                    continue;
+                }
+                if (hitDistance <= tMin) {
+                    continue;
+                }
+                if (clipNearPlane && maxDistance - hitDistance < nearPlane) {
+                    continue;
+                }
+                return true;
+            }
+            continue;
+        }
+        float leftHit;
+        float rightHit;
+        Node leftNode = nodes[node.left];
+        Node rightNode = nodes[node.right];
+        bool hitLeft = RayIntersectsBounds(origin, direction, leftNode.boundsMin,
+                                           leftNode.boundsMax, maxDistance, tMin, leftHit);
+        bool hitRight = RayIntersectsBounds(origin, direction, rightNode.boundsMin,
+                                            rightNode.boundsMax, maxDistance, tMin, rightHit);
+        if (hitLeft && hitRight) {
+            if (leftHit <= rightHit) {
+                stack[stackSize++] = node.right;
+                stack[stackSize++] = node.left;
+            } else {
+                stack[stackSize++] = node.left;
+                stack[stackSize++] = node.right;
+            }
+        } else if (hitLeft) {
+            stack[stackSize++] = node.left;
+        } else if (hitRight) {
+            stack[stackSize++] = node.right;
+        }
+    }
+    return false;
+}
+
+bool RayOccluded(vec3 origin, vec3 direction, float maxDistance, float tMin,
+                 float nearPlane, bool clipNearPlane, int skipCaster) {
+    float paddedTMin = max(0.0, tMin);
+    for (int casterIndex = 0; casterIndex < int(params.casterCount); ++casterIndex) {
+        if (casterIndex == skipCaster) {
+            continue;
+        }
+        Caster caster = casters[casterIndex];
+        float firstHit;
+        if (!RayIntersectsBounds(origin, direction, caster.boundsMin, caster.boundsMax,
+                                 maxDistance, paddedTMin, firstHit)) {
+            continue;
+        }
+        if (caster.solidBounds != 0) {
+            if (clipNearPlane && maxDistance - firstHit < nearPlane) {
+                continue;
+            }
+            return true;
+        }
+        if (caster.nodeInfo.y > 0) {
+            if (RayOccludedBvh(caster, origin, direction, maxDistance, paddedTMin,
+                               nearPlane, clipNearPlane)) {
+                return true;
+            }
+            continue;
+        }
+        for (int i = caster.triInfo.x; i < caster.triInfo.x + caster.triInfo.y; ++i) {
+            float hitDistance;
+            if (!RayIntersectsTriangle(origin, direction, triangles[i], maxDistance,
+                                       hitDistance)) {
+                continue;
+            }
+            if (hitDistance <= tMin) {
+                continue;
+            }
+            if (clipNearPlane && maxDistance - hitDistance < nearPlane) {
+                continue;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+float LightVisibility(Light light, vec3 worldPosition, vec3 surfaceNormal,
+                      int skipCaster, uint sampleRotation) {
+    if (params.casterCount == 0u || light.type > 2.5 || light.shadowType < 0.5 ||
+        !(light.intensity > 0.0) || !(light.params.x > 0.0)) {
+        return 1.0;
+    }
+    bool directional = light.type < 0.5;
+    float normalOffset = max(0.0, light.params.z) * 0.01;
+    float tMin = max(0.0005, max(0.0, light.params.y) * 0.01);
+    vec3 origin = worldPosition + surfaceNormal * normalOffset;
+    vec3 centerRay;
+    float centerDistance;
+    if (directional) {
+        centerRay = -normalize(light.forward);
+        centerDistance = 1.0e30;
+    } else {
+        vec3 offset = light.position - origin;
+        float distanceSq = dot(offset, offset);
+        if (!(distanceSq > 1.0e-12)) {
+            return 1.0;
+        }
+        centerDistance = sqrt(distanceSq);
+        if (centerDistance <= tMin) {
+            return 1.0;
+        }
+        centerRay = offset * (1.0 / centerDistance);
+    }
+    float nearPlane = directional ? 0.0 : max(0.0, light.params.w);
+    if (light.shadowType < 1.5) {
+        return RayOccluded(origin, centerRay, centerDistance, tMin, nearPlane,
+                           !directional, skipCaster) ? 0.0 : 1.0;
+    }
+
+    float emitterRadius = directional
+                              ? 0.0
+                              : max(centerDistance * kSoftShadowAngularRadius, 0.0005);
+    float tanHalfAngle =
+        directional
+            ? kSoftShadowAngularRadius /
+                  sqrt(1.0 - kSoftShadowAngularRadius * kSoftShadowAngularRadius)
+            : max(kSoftShadowAngularRadius, 0.0005 / centerDistance);
+    bool anyCasterInCone = false;
+    for (int casterIndex = 0; casterIndex < int(params.casterCount); ++casterIndex) {
+        if (casterIndex == skipCaster) {
+            continue;
+        }
+        Caster caster = casters[casterIndex];
+        float maxReach;
+        if (directional) {
+            float dx = max(abs(caster.boundsMin.x - origin.x),
+                           abs(caster.boundsMax.x - origin.x));
+            float dy = max(abs(caster.boundsMin.y - origin.y),
+                           abs(caster.boundsMax.y - origin.y));
+            float dz = max(abs(caster.boundsMin.z - origin.z),
+                           abs(caster.boundsMax.z - origin.z));
+            maxReach = sqrt(dx * dx + dy * dy + dz * dz);
+        } else {
+            maxReach = centerDistance + emitterRadius;
+        }
+        float coneRadius = maxReach * tanHalfAngle;
+        vec3 expand = vec3(coneRadius, coneRadius, coneRadius);
+        float cullMaxDistance =
+            directional ? 1.0e30 : centerDistance + emitterRadius + coneRadius;
+        float ignoredHit;
+        if (RayIntersectsBounds(origin, centerRay, caster.boundsMin - expand,
+                                caster.boundsMax + expand, cullMaxDistance, 0.0,
+                                ignoredHit)) {
+            anyCasterInCone = true;
+            break;
+        }
+    }
+    if (!anyCasterInCone) {
+        return 1.0;
+    }
+
+    vec3 helper = abs(centerRay.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+    vec3 tangentU = normalize(cross(helper, centerRay));
+    vec3 tangentV = normalize(cross(centerRay, tangentU));
+    int blocked = 0;
+    for (int i = 0; i < kSoftShadowRayCount; ++i) {
+        vec2 discSample = samples[int(sampleRotation) * kSoftShadowRayCount + i];
+        vec3 ray;
+        float rayDistance;
+        if (directional) {
+            ray = normalize(centerRay +
+                            tangentU * (discSample.x * kSoftShadowAngularRadius) +
+                            tangentV * (discSample.y * kSoftShadowAngularRadius));
+            rayDistance = centerDistance;
+        } else {
+            vec3 samplePosition = light.position +
+                                  tangentU * (discSample.x * emitterRadius) +
+                                  tangentV * (discSample.y * emitterRadius);
+            vec3 sampleOffset = samplePosition - origin;
+            float sampleDistanceSq = dot(sampleOffset, sampleOffset);
+            if (!(sampleDistanceSq > 1.0e-12)) {
+                ++blocked;
+                continue;
+            }
+            rayDistance = sqrt(sampleDistanceSq);
+            ray = sampleOffset * (1.0 / rayDistance);
+        }
+        if (RayOccluded(origin, ray, rayDistance, tMin, nearPlane, !directional,
+                        skipCaster)) {
+            ++blocked;
+        }
+    }
+    return 1.0 - float(blocked) / float(kSoftShadowRayCount);
+}
+
+uint SampleRotation(uint x, uint y, uint lightIndex) {
+    uint hash = x * 0x9E3779B1u ^ y * 0x85EBCA77u ^ (lightIndex + 1u) * 0xC2B2AE3Du;
+    hash ^= hash >> 15;
+    hash *= 0x2C1B3C6Du;
+    hash ^= hash >> 12;
+    hash *= 0x297A2D39u;
+    hash ^= hash >> 15;
+    return hash >> 25;
+}
+
+void main() {
+    uvec3 invocation = gl_GlobalInvocationID;
+    if (invocation.x >= params.width || invocation.y >= params.height) {
+        return;
+    }
+    uint cell = invocation.y * params.width + invocation.x;
+    uint surfaceId = pixelSurfaces[cell];
+    if (surfaceId == 0xFFFFFFFFu || surfaceId >= params.surfaceCount) {
+        return;
+    }
+    Surface surface = surfaces[surfaceId];
+    if (surface.needsShadows == 0) {
+        return;
+    }
+    vec3 worldPosition =
+        vec3(positions[cell * 3u], positions[cell * 3u + 1u], positions[cell * 3u + 2u]);
+    for (uint lightIndex = 0u; lightIndex < params.lightCount; ++lightIndex) {
+        if (surfaceShadow[surfaceId * params.lightCount + lightIndex] == 0u) {
+            continue;
+        }
+        Light light = lights[lightIndex];
+        // Soft visibility is sampled on every second row and column, exactly
+        // like the CPU fallback. The remaining pixels are reconstructed later.
+        if (light.shadowType > 1.5 && ((invocation.x | invocation.y) & 1u) != 0u) {
+            continue;
+        }
+        uint rotation = SampleRotation(invocation.x, invocation.y, lightIndex);
+        float geometric =
+            LightVisibility(light, worldPosition, surface.normal, int(surface.skipCaster),
+                            rotation);
+        float strength = clamp(light.params.x, 0.0, 1.0);
+        rawVisibility[cell * params.lightCount + lightIndex] =
+            1.0 - (1.0 - geometric) * strength;
+    }
+}

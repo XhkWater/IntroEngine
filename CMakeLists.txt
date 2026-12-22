@@ -75,6 +75,26 @@ add_custom_command(
 )
 add_custom_target(intro_shaders DEPENDS "${EMBEDDED_SHADERS}")
 
+# GPU shadow visibility compute shader (Vulkan 1.2 SPIR-V, embedded in the exe).
+set(GPU_SHADOW_SPV "${SPV_DIR}/shadow_visibility.comp.spv")
+set(EMBEDDED_GPU_SHADOW "${GENERATED_DIR}/gpu_shadow_shader.h")
+add_custom_command(
+    OUTPUT "${EMBEDDED_GPU_SHADOW}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${SPV_DIR}"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/shadow_visibility.comp" -o "${GPU_SHADOW_SPV}"
+    COMMAND ${CMAKE_COMMAND}
+        -DIN=${GPU_SHADOW_SPV}
+        -DARRAY_NAME=kGpuShadowSpirv
+        -DOUT=${EMBEDDED_GPU_SHADOW}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv_single.cmake"
+    DEPENDS
+        "${SHADER_DIR}/shadow_visibility.comp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv_single.cmake"
+    COMMENT "Compiling and embedding GPU shadow compute shader"
+    VERBATIM
+)
+add_custom_target(intro_gpu_shaders DEPENDS "${EMBEDDED_GPU_SHADOW}")
+
 # ---------------------------------------------------------------------------
 # Application
 # ---------------------------------------------------------------------------
@@ -139,9 +159,13 @@ add_executable(IntroEngine WIN32
     src/editor_window.h
     src/preview.cpp
     src/preview.h
+    src/gpu_shadow.cpp
+    src/gpu_shadow.h
+    "${EMBEDDED_GPU_SHADOW}"
     "${EMBEDDED_SHADERS}"
 )
 add_dependencies(IntroEngine intro_shaders)
+add_dependencies(IntroEngine intro_gpu_shaders)
 
 target_include_directories(IntroEngine PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"

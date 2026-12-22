@@ -398,6 +398,13 @@ Intro Engine 的起始页 / 启动器。使用 **C++17 + Vulkan + CMake + MSVC**
 - 托盘菜单支持“显示起始页”和“退出 Intro Engine”。
 - 账户 / 帮助 / 设置页面显示“暂无内容”。
 - 项目数据持久化到 `%APPDATA%\IntroEngine\projects.json`。
+- GPU 阴影计算（自适应）：场景视口的硬 / 软阴影可见度由 Vulkan Compute Shader 在 GPU 上并行追踪。
+  软阴影保持与软件路径相同的 16 条旋转圆盘采样射线和 2×2 粗网格，GPU 只写入原始可见度；滤波、
+  重建、着色量化和绘制列表生成仍走原有 CPU 代码，因此不降低软阴影采样数、半影平滑度或取色精度。
+  调度器先走已经高度优化的 CPU 光线路径：只有原始可见度阶段连续两帧超过 12 ms 的密集场景才切换到
+  GPU；若 GPU 试运行明显更慢、设备不可用或提交失败，会立即回到 CPU 并按 10/20/40/80 秒退避；
+  持续使用 GPU 时每 120 帧做一次 CPU 探测，离开重负载场景后及时释放 GPU。正常模式不要求 GPU 可用，
+  没有计算队列、驱动或显存不足时自动使用软件路径。
 
 ## 环境要求
 
@@ -558,8 +565,9 @@ src/
   scene_properties.cpp  属性面板：Transform / Mesh / Mesh Renderer / Light 卡片
   scene_history.cpp     场景编辑的撤销 / 重做时间线
   scene_mesh_edit.cpp   网格软件渲染、Blender 风格编辑模式、顶点/边/面选择与顶点变换
+  gpu_shadow.*          Vulkan 阴影射线 Compute 管线、持久缓冲区与自适应调度支持
   preview.*             离屏 UI 预览、自测、编辑器 smoke test
-shaders/                UI SPIR-V 着色器源文件（构建时编译并嵌入 exe）
+shaders/                UI GLSL 着色器与 shadow_visibility.comp（构建时编译并嵌入 exe）
 cmake/, CMakeLists.txt  构建与 SPIR-V 嵌入
 third_party/            固定版本第三方源码
 ```
@@ -572,6 +580,13 @@ third_party/            固定版本第三方源码
   遮挡并剔除背面；非凸遮挡物用 BVH 与原始凸多边形复用加速，方向光软阴影用精确的投影锥体测试证明全亮样本、
   用锥体位移上界证明全暗样本，只对半影边缘的射线执行完整追踪；光栅化内层循环沿扫描线增量推进重心坐标，
   并只为通过深度测试的像素插值世界坐标。
+- GPU 阴影加速：`shaders/shadow_visibility.comp` 在构建时编译为 SPIR-V 并嵌入可执行文件。GPU 输入为
+  屏幕单元的世界坐标、表面法线 / 自遮挡索引、灯光和已构建好的 BVH；每个计算调用只负责一个屏幕单元，
+  输出与 CPU 相同布局的 `cell * lightCount + lightIndex` 原始可见度。显存使用可缓存的主机可见一致性内存，
+  配合显式着色器写入到主机读取的内存屏障和 fence，使中等网格的读回保持低延迟；CPU 仍保留逐单元记录
+  的精确回退。可用以下环境变量诊断：`INTRO_GPU_SHADOWS_ALWAYS=1` 强制所有需要阴影的帧走 GPU；
+  `INTRO_ENGINE_DISABLE_GPU_SHADOWS=1` 强制软件路径。`--preview` 报告末尾会输出
+  `gpu shadow compute: ...` 状态、调度次数、处理单元数和最近一次耗时。
 - 画面：4x MSAA、三角形批量提交、按 scissor 分组；每帧重建绘制列表，文本使用 R8 字形图集。
 - 字体：优先 `Microsoft YaHei` / `Microsoft YaHei Bold`，回退到黑体 / Segoe UI；支持中文、英文和用户输入。
 - 主题：启动时及运行中读取系统注册表，原生标题栏使用 DWM 同步深色 / 浅色。

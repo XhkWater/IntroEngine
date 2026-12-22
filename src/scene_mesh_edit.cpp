@@ -2,6 +2,7 @@
 
 #include "draw.h"
 #include "font.h"
+#include "gpu_shadow.h"
 #include "icons.h"
 #include "scene_projection.h"
 
@@ -10,8 +11,11 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdlib>
+#include <cstring>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -134,6 +138,30 @@ private:
 SceneWorkerPool& GlobalSceneWorkerPool() {
     static SceneWorkerPool pool;
     return pool;
+}
+
+// Chooses between the hand-optimised CPU ray caster and the Vulkan compute
+// path at runtime. The CPU path wins on small scenes because it avoids a
+// queue round trip; dense shadow-heavy scenes are sent to the GPU after two
+// consecutive slow CPU frames. If a GPU trial turns out slower, or a periodic
+// CPU probe is faster, the scheduler backs off for progressively longer
+// periods so it can never oscillate or repeatedly pay for a losing dispatch.
+struct ShadowGpuScheduler {
+    bool configured = false;
+    bool alwaysGpu = false;
+    bool preferGpu = false;
+    int heavyCpuFrames = 0;
+    int slowGpuFrames = 0;
+    int gpuFramesSinceProbe = 0;
+    int rejectedTrials = 0;
+    double lastCpuRawMs = 0.0;
+    double lastGpuRawMs = 0.0;
+    std::chrono::steady_clock::time_point cooldownUntil{};
+};
+
+ShadowGpuScheduler& SceneShadowGpuScheduler() {
+    static thread_local ShadowGpuScheduler scheduler;
+    return scheduler;
 }
 
 struct MeshEditCamera {
@@ -4892,6 +4920,16 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         std::vector<SolidRect> solidRects;
         std::vector<std::vector<SolidRect>> solidRectChunks;
         std::vector<MeshEditSolidTriangle> solidTriangles;
+        // Staging mirrors for the Vulkan shadow compute pass. Kept alongside
+        // the software buffers so switching between GPU and CPU never
+        // reallocates every frame.
+        std::vector<GpuShadowSurface> gpuSurfaces;
+        std::vector<uint32_t> gpuSurfaceShadowCapable;
+        std::vector<GpuShadowLight> gpuLights;
+        std::vector<GpuShadowCaster> gpuCasters;
+        std::vector<GpuShadowNode> gpuNodes;
+        std::vector<int> gpuOrder;
+        std::vector<GpuShadowTriangle> gpuTriangles;
     };
     static thread_local MeshDrawScratch scratch;
     std::vector<float>& solidDepth = scratch.solidDepth;
@@ -5306,6 +5344,146 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         shadowVisibility.resize(solidCells * lightCount);
         std::vector<float>& shadowFiltered = scratch.shadowFiltered;
         shadowFiltered.resize(solidCells * lightCount);
+        // Raw visibility samples are independent for every (cell, light).
+        // When the adaptive scheduler picks Vulkan compute, upload the coarse
+        // pixel grid, BVH and lights and trace those rays in parallel on the
+        // GPU.
+        // The CPU still filters soft visibility and applies the final shading,
+        // keeping colour quantisation and run-length emission bit-for-bit on
+        // the existing code path. Any GPU failure returns false and the full
+        // software ray pass below runs unchanged.
+        ShadowGpuScheduler& scheduler = SceneShadowGpuScheduler();
+        if (!scheduler.configured) {
+            scheduler.configured = true;
+            const char* force = std::getenv("INTRO_GPU_SHADOWS_ALWAYS");
+            scheduler.alwaysGpu = force != nullptr && force[0] != '\0' &&
+                                  std::strcmp(force, "0") != 0;
+        }
+        const auto rawStageStart = std::chrono::steady_clock::now();
+        const bool cooldownActive =
+            !scheduler.alwaysGpu && rawStageStart < scheduler.cooldownUntil;
+        bool probeCpuFrame = false;
+        if (!scheduler.alwaysGpu && scheduler.preferGpu && !cooldownActive) {
+            if (++scheduler.gpuFramesSinceProbe >= 120) {
+                // Periodically re-measure the CPU path so leaving a heavy
+                // scene also releases the GPU instead of keeping a stale
+                // heavy-workload decision.
+                probeCpuFrame = true;
+                scheduler.gpuFramesSinceProbe = 0;
+            }
+        }
+        const bool useGpu = scheduler.alwaysGpu ||
+                            (scheduler.preferGpu && !cooldownActive && !probeCpuFrame);
+        bool gpuRawVisibilityReady = false;
+        if (useGpu) {
+            std::vector<GpuShadowSurface>& gpuSurfaces = scratch.gpuSurfaces;
+            gpuSurfaces.assign(shadedSurfaces.size(), GpuShadowSurface{});
+            std::vector<uint32_t>& gpuShadowCapable = scratch.gpuSurfaceShadowCapable;
+            gpuShadowCapable.assign(shadedSurfaces.size() * lightCount, 0u);
+            for (size_t surfaceIndex = 0; surfaceIndex < shadedSurfaces.size();
+                 ++surfaceIndex) {
+                const ShadedSurface& surface = shadedSurfaces[surfaceIndex];
+                GpuShadowSurface& gpuSurface = gpuSurfaces[surfaceIndex];
+                gpuSurface.normal = surface.shade.normal;
+                gpuSurface.skipCaster = static_cast<float>(surface.skipCasterIndex);
+                gpuSurface.needsShadows = surface.needsShadows ? 1 : 0;
+                if (!surface.needsShadows) {
+                    continue;
+                }
+                for (size_t lightIndex = 0; lightIndex < lightCount; ++lightIndex) {
+                    const bool capable =
+                        lightIndex < surface.shade.lights.size() &&
+                        surface.shade.lights[lightIndex].shadowCapable;
+                    gpuShadowCapable[surfaceIndex * lightCount + lightIndex] =
+                        capable ? 1u : 0u;
+                }
+            }
+
+            std::vector<GpuShadowLight>& gpuLights = scratch.gpuLights;
+            gpuLights.resize(lightCount);
+            for (size_t lightIndex = 0; lightIndex < lightCount; ++lightIndex) {
+                const MeshShadeLight& source = shadeLights[lightIndex];
+                GpuShadowLight& target = gpuLights[lightIndex];
+                target = GpuShadowLight{};
+                target.position = source.position;
+                target.type = static_cast<float>(static_cast<int>(source.light.type));
+                target.forward = source.forward;
+                target.shadowType =
+                    static_cast<float>(static_cast<int>(source.light.shadowType));
+                target.shadowStrength = source.light.shadowStrength;
+                target.shadowBias = source.light.shadowBias;
+                target.shadowNormalBias = source.light.shadowNormalBias;
+                target.shadowNearPlane = source.light.shadowNearPlane;
+                target.intensity = source.light.intensity;
+            }
+
+            std::vector<GpuShadowTriangle>& gpuTriangles = scratch.gpuTriangles;
+            std::vector<GpuShadowNode>& gpuNodes = scratch.gpuNodes;
+            std::vector<int>& gpuOrder = scratch.gpuOrder;
+            std::vector<GpuShadowCaster>& gpuCasters = scratch.gpuCasters;
+            gpuTriangles.clear();
+            gpuNodes.clear();
+            gpuOrder.clear();
+            gpuCasters.clear();
+            gpuCasters.reserve(shadowCasters.size());
+            for (const MeshShadowObject& caster : shadowCasters) {
+                GpuShadowCaster& gpuCaster = gpuCasters.emplace_back();
+                gpuCaster = GpuShadowCaster{};
+                gpuCaster.boundsMin = caster.boundsMin;
+                gpuCaster.boundsMax = caster.boundsMax;
+                gpuCaster.solidBounds = caster.solidBounds ? 1 : 0;
+
+                gpuCaster.firstTriangle = static_cast<int>(gpuTriangles.size());
+                gpuCaster.triangleCount = static_cast<int>(caster.triangles.size());
+                for (const MeshShadowTriangle& triangle : caster.triangles) {
+                    GpuShadowTriangle gpuTriangle;
+                    gpuTriangle.a = triangle.a;
+                    gpuTriangle.edge1 = triangle.edge1;
+                    gpuTriangle.edge2 = triangle.edge2;
+                    gpuTriangles.push_back(gpuTriangle);
+                }
+                gpuCaster.firstOrder = static_cast<int>(gpuOrder.size());
+                gpuCaster.orderCount = static_cast<int>(caster.bvhOrder.size());
+                for (int triangleIndex : caster.bvhOrder) {
+                    gpuOrder.push_back(gpuCaster.firstTriangle + triangleIndex);
+                }
+                gpuCaster.firstNode = static_cast<int>(gpuNodes.size());
+                gpuCaster.nodeCount = static_cast<int>(caster.bvhNodes.size());
+                for (const MeshShadowBvhNode& node : caster.bvhNodes) {
+                    GpuShadowNode gpuNode;
+                    gpuNode.boundsMin = node.boundsMin;
+                    gpuNode.boundsMax = node.boundsMax;
+                    gpuNode.left =
+                        node.left >= 0 ? gpuCaster.firstNode + node.left : -1;
+                    gpuNode.right =
+                        node.right >= 0 ? gpuCaster.firstNode + node.right : -1;
+                    gpuNode.first = node.first;
+                    gpuNode.count = node.count;
+                    gpuNodes.push_back(gpuNode);
+                }
+            }
+
+            GpuShadowFrame gpuFrame;
+            gpuFrame.width = solidWidth;
+            gpuFrame.height = solidHeight;
+            gpuFrame.lightCount = static_cast<int>(lightCount);
+            gpuFrame.worldPositions = solidWorldPositions.data();
+            gpuFrame.pixelSurfaces = solidSurfaces.data();
+            gpuFrame.surfaces = gpuSurfaces.data();
+            gpuFrame.surfaceCount = static_cast<int>(gpuSurfaces.size());
+            gpuFrame.surfaceShadowCapable = gpuShadowCapable.data();
+            gpuFrame.lights = gpuLights.data();
+            gpuFrame.casters = gpuCasters.data();
+            gpuFrame.casterCount = static_cast<int>(gpuCasters.size());
+            gpuFrame.nodes = gpuNodes.data();
+            gpuFrame.nodeCount = static_cast<int>(gpuNodes.size());
+            gpuFrame.bvhOrder = gpuOrder.data();
+            gpuFrame.orderCount = static_cast<int>(gpuOrder.size());
+            gpuFrame.triangles = gpuTriangles.data();
+            gpuFrame.triangleCount = static_cast<int>(gpuTriangles.size());
+            gpuRawVisibilityReady = ComputeGpuShadowVisibility(
+                gpuFrame, shadowVisibility.data(), shadowVisibility.size());
+        }
         // Shadow rays are independent per pixel. Split scanlines dynamically
         // across worker threads so large receivers with soft shadows do not
         // stall the frame on one CPU core. Each row writes only its own pixels.
@@ -5543,21 +5721,88 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 }
             }
         };
-        if (solidCells < 180000u) {
-            shadowRayWorker();
-            nextRow.store(0, std::memory_order_relaxed);
-            if (anySoftShadowLight) {
-                shadowCoarseWorker();
-                nextRow.store(0, std::memory_order_relaxed);
+        if (!gpuRawVisibilityReady) {
+            // CPU fallback: hard and soft ray samples are traced here.
+            if (solidCells < 180000u) {
+                shadowRayWorker();
+            } else {
+                GlobalSceneWorkerPool().Run(shadowRayWorker);
             }
+        }
+        {
+            const auto rawStageEnd = std::chrono::steady_clock::now();
+            const double rawStageMs =
+                std::chrono::duration<double, std::milli>(rawStageEnd - rawStageStart).count();
+            const auto backoff = [](int rejectedTrials) {
+                const int shift = std::clamp(rejectedTrials, 0, 3);
+                return std::chrono::seconds(10 * (1 << shift));
+            };
+            if (useGpu && gpuRawVisibilityReady) {
+                scheduler.lastGpuRawMs = rawStageMs;
+                scheduler.heavyCpuFrames = 0;
+                if (!scheduler.alwaysGpu) {
+                    const bool slower =
+                        scheduler.lastCpuRawMs > 0.0 &&
+                        rawStageMs > scheduler.lastCpuRawMs * 1.15 + 0.5;
+                    scheduler.slowGpuFrames = slower ? scheduler.slowGpuFrames + 1 : 0;
+                    if (scheduler.slowGpuFrames >= 4) {
+                        // The GPU trial lost: return to the CPU path and do
+                        // not retry immediately.
+                        scheduler.preferGpu = false;
+                        scheduler.slowGpuFrames = 0;
+                        scheduler.cooldownUntil = rawStageEnd + backoff(scheduler.rejectedTrials);
+                        ++scheduler.rejectedTrials;
+                    } else if (!slower) {
+                        scheduler.rejectedTrials = 0;
+                    }
+                }
+            } else {
+                scheduler.lastCpuRawMs = rawStageMs;
+                scheduler.slowGpuFrames = 0;
+                if (useGpu) {
+                    // The compute device or submission failed; the CPU result
+                    // above is already complete, so only update the policy.
+                    if (!scheduler.alwaysGpu) {
+                        scheduler.preferGpu = false;
+                        scheduler.cooldownUntil = rawStageEnd + backoff(scheduler.rejectedTrials);
+                        ++scheduler.rejectedTrials;
+                    }
+                    scheduler.heavyCpuFrames = 0;
+                } else if (probeCpuFrame) {
+                    if (rawStageMs + 0.25 < scheduler.lastGpuRawMs) {
+                        scheduler.preferGpu = false;
+                        scheduler.cooldownUntil = rawStageEnd + backoff(scheduler.rejectedTrials);
+                        ++scheduler.rejectedTrials;
+                    } else {
+                        scheduler.rejectedTrials = 0;
+                    }
+                    scheduler.heavyCpuFrames = 0;
+                } else if (scheduler.alwaysGpu || cooldownActive) {
+                    scheduler.heavyCpuFrames = 0;
+                } else if (rawStageMs >= 12.0) {
+                    if (++scheduler.heavyCpuFrames >= 2) {
+                        scheduler.preferGpu = true;
+                        scheduler.heavyCpuFrames = 0;
+                        scheduler.gpuFramesSinceProbe = 0;
+                        scheduler.slowGpuFrames = 0;
+                    }
+                } else {
+                    scheduler.heavyCpuFrames = 0;
+                }
+            }
+        }
+        nextRow.store(0, std::memory_order_relaxed);
+        if (anySoftShadowLight) {
+            if (solidCells < 180000u) {
+                shadowCoarseWorker();
+            } else {
+                GlobalSceneWorkerPool().Run(shadowCoarseWorker);
+            }
+            nextRow.store(0, std::memory_order_relaxed);
+        }
+        if (solidCells < 180000u) {
             shadowShadeWorker();
         } else {
-            GlobalSceneWorkerPool().Run(shadowRayWorker);
-            nextRow.store(0, std::memory_order_relaxed);
-            if (anySoftShadowLight) {
-                GlobalSceneWorkerPool().Run(shadowCoarseWorker);
-                nextRow.store(0, std::memory_order_relaxed);
-            }
             GlobalSceneWorkerPool().Run(shadowShadeWorker);
         }
     }

@@ -10,6 +10,7 @@
 #include "editor_window.h"
 #include "file_picker.h"
 #include "font.h"
+#include "gpu_shadow.h"
 #include "log.h"
 #include "platform.h"
 #include "project_store.h"
@@ -1977,6 +1978,23 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         hiDpiRenderer.Shutdown();
     }
 
+    const GpuShadowStats gpuShadowStats = QueryGpuShadowStats();
+    const char* gpuShadowState =
+        gpuShadowStats.available
+            ? "active"
+            : (gpuShadowStats.dispatches > 0 || !gpuShadowStats.unavailableReason.empty()
+                   ? "software fallback"
+                   : "standby (adaptive selection is using the faster CPU path)");
+    report << "gpu shadow compute: "
+           << gpuShadowState
+           << ", dispatches=" << gpuShadowStats.dispatches
+           << ", cells=" << gpuShadowStats.cells;
+    if (gpuShadowStats.available) {
+        report << ", last_ms=" << gpuShadowStats.lastDispatchMilliseconds;
+    } else if (!gpuShadowStats.unavailableReason.empty()) {
+        report << ", reason=" << gpuShadowStats.unavailableReason;
+    }
+    report << "\n";
     const int validationErrors = ValidationErrorCount();
     report << "validation errors: " << validationErrors << "\n";
     report << (failures == 0 ? "RESULT PASS\n" : "RESULT FAIL\n");

@@ -12,7 +12,7 @@ int ValidationErrorCount();
 
 class VulkanContext {
 public:
-    bool Initialize(GLFWwindow* window, bool enableValidation);
+    bool Initialize(GLFWwindow* window, bool enableValidation, bool requireCompute = false);
     void Shutdown();
 
     uint32_t FindMemoryType(uint32_t typeFilter, VkMemoryPropertyFlags properties) const;
