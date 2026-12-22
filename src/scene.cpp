@@ -139,6 +139,19 @@ json Vec3Json(const Vec3& value) {
     return json::array({value.x, value.y, value.z});
 }
 
+json EditorCameraJson(const SceneEditorCamera& editorCamera) {
+    json camera;
+    camera["position"] = Vec3Json(editorCamera.position);
+    camera["direction"] = Vec3Json(editorCamera.direction);
+    camera["distance"] = editorCamera.distance;
+    if (editorCamera.hasOrbitAngles) {
+        camera["yaw"] = editorCamera.yaw;
+        camera["pitch"] = editorCamera.pitch;
+    }
+    camera["perspective"] = editorCamera.perspective;
+    return camera;
+}
+
 json Mat4Json(const Mat4& matrix) {
     json values = json::array();
     for (int row = 0; row < 4; ++row) {
@@ -2139,16 +2152,7 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
     }
     document["objects"] = std::move(objects);
     if (editorCamera != nullptr && editorCamera->valid) {
-        json camera;
-        camera["position"] = Vec3Json(editorCamera->position);
-        camera["direction"] = Vec3Json(editorCamera->direction);
-        camera["distance"] = editorCamera->distance;
-        if (editorCamera->hasOrbitAngles) {
-            camera["yaw"] = editorCamera->yaw;
-            camera["pitch"] = editorCamera->pitch;
-        }
-        camera["perspective"] = editorCamera->perspective;
-        document["editorCamera"] = std::move(camera);
+        document["editorCamera"] = EditorCameraJson(*editorCamera);
     }
     return document.dump(2) + "\n";
 }
@@ -2818,6 +2822,47 @@ bool SceneDocument::SaveToFile(const std::filesystem::path& path,
         return false;
     }
     stream << ToJson(editorCamera);
+    stream.flush();
+    return stream.good();
+}
+
+bool SceneDocument::SaveEditorCameraOnly(const std::filesystem::path& path,
+                                         const SceneEditorCamera& editorCamera) {
+    if (path.empty() || !editorCamera.valid) {
+        return false;
+    }
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        return false;
+    }
+    std::ostringstream buffer;
+    buffer << input.rdbuf();
+    input.close();
+    const std::string text = buffer.str();
+    bool blank = true;
+    for (char c : text) {
+        if (std::isspace(static_cast<unsigned char>(c)) == 0) {
+            blank = false;
+            break;
+        }
+    }
+    json document = json::object();
+    if (!blank) {
+        try {
+            document = json::parse(text);
+        } catch (...) {
+            return false;
+        }
+        if (!document.is_object()) {
+            return false;
+        }
+    }
+    document["editorCamera"] = EditorCameraJson(editorCamera);
+    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+    if (!stream) {
+        return false;
+    }
+    stream << document.dump(2) << '\n';
     stream.flush();
     return stream.good();
 }

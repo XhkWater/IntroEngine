@@ -1034,6 +1034,10 @@ void EditorWorkspace::BindScene(Panel& panel, const std::filesystem::path& scene
     if (panel.type != PanelType::SceneEditor || scenePath.empty()) {
         return;
     }
+    if (!panel.scenePath.empty()) {
+        // Binding another file leaves the previous scene editor view.
+        (void)PersistSceneEditorCamera(panel);
+    }
     panel.scenePath = scenePath.lexically_normal();
     CancelScenePropertyEdit();
     ClearInlineEdit();
@@ -3326,8 +3330,15 @@ int EditorWorkspace::OpenPanel(PanelType type) {
 }
 
 void EditorWorkspace::ClosePanelInternal(int panelId) {
-    if (!FindPanel(panelId)) {
+    Panel* closing = FindPanel(panelId);
+    if (!closing) {
         return;
+    }
+    if (closing->type == PanelType::SceneEditor) {
+        // Closing a scene editor keeps its observation camera for the next
+        // open. Only the camera record is written when the document itself
+        // is clean or its unsaved edits are being discarded.
+        (void)PersistSceneEditorCamera(*closing);
     }
     if (activeSceneSplitter_.panelId == panelId) {
         activeSceneSplitter_ = SceneSplitterState{};
@@ -6690,6 +6701,7 @@ void EditorWorkspace::ConfirmModal() {
         const int panelId = modal_.panelId;
         CloseModal();
         if (exitRequest) {
+            PersistSceneEditorCamerasOnExit();
             exitApproved_ = true;
         } else if (panelId >= 0) {
             ClosePanelInternal(panelId);
@@ -6729,6 +6741,9 @@ void EditorWorkspace::DiscardModal() {
     const int panelId = modal_.panelId;
     CloseModal();
     if (panelId < 0) {
+        // Unsaved document edits are discarded, but the observation camera
+        // is view state and is still stored for the next open.
+        PersistSceneEditorCamerasOnExit();
         exitApproved_ = true;
     } else {
         ClosePanelInternal(panelId);

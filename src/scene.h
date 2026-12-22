@@ -391,6 +391,13 @@ public:
                       SceneEditorCamera* editorCamera = nullptr);
     bool SaveToFile(const std::filesystem::path& path,
                     const SceneEditorCamera* editorCamera = nullptr) const;
+    // Updates only the "editorCamera" record of an existing scene file and
+    // leaves all on-disk objects / collections untouched. Used when a scene
+    // editor or the project closes: the observation camera is view state worth
+    // restoring even when unsaved document edits are being discarded. Returns
+    // false (without touching the file) when the file cannot be parsed.
+    static bool SaveEditorCameraOnly(const std::filesystem::path& path,
+                                     const SceneEditorCamera& editorCamera);
 
 private:
     int AllocateId() { return nextId_++; }

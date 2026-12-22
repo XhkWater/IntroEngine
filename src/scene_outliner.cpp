@@ -286,6 +286,34 @@ bool EditorWorkspace::SaveScenePanel(Panel& panel) {
     return true;
 }
 
+bool EditorWorkspace::PersistSceneEditorCamera(Panel& panel) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded) {
+        return false;
+    }
+    const SceneEditorCamera camera = CaptureSceneEditorCamera(panel.view);
+    if (SameSceneEditorCamera(panel.scene.savedEditorCamera, camera)) {
+        return true;
+    }
+    if (!SceneDocument::SaveEditorCameraOnly(panel.scenePath, camera)) {
+        LogWarn("Failed to save the observation camera of scene '%s'",
+                platform::PathToUtf8(panel.scenePath).c_str());
+        return false;
+    }
+    // The document is not rewritten, so its dirty flag and history stay as
+    // they were; only the camera last known to be on disk changes.
+    panel.scene.savedEditorCamera = camera;
+    return true;
+}
+
+void EditorWorkspace::PersistSceneEditorCamerasOnExit() {
+    for (auto& panel : panels_) {
+        if (panel->type == PanelType::SceneEditor) {
+            (void)PersistSceneEditorCamera(*panel);
+        }
+    }
+}
+
 bool EditorWorkspace::SceneDirty(int panelId) const {
     const Panel* panel = FindPanel(panelId);
     return panel && panel->type == PanelType::SceneEditor && panel->scene.dirty;
@@ -330,6 +358,8 @@ bool EditorWorkspace::RequestEditorExit() {
     }
     if (dirtyPanels.empty()) {
         CloseModal();
+        // Leaving the project also remembers every scene's current view.
+        PersistSceneEditorCamerasOnExit();
         exitApproved_ = true;
         return true;
     }

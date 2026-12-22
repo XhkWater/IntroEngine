@@ -267,6 +267,11 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
 }
 
 void EditorWindow::Destroy() {
+    if (page_) {
+        // Closing the project window always remembers the scene views, even
+        // on shutdown paths that do not pass through the exit prompt.
+        page_->Workspace().PersistSceneEditorCamerasOnExit();
+    }
     SaveLayoutToStore();
     if (g_keyboardHookOwner == this) {
         if (keyboardHook_) {

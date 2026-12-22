@@ -13220,6 +13220,204 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   std::fabs(directionOnlyDistance - 5.0f) < 1.0e-4f &&
                   cameraVecNear(directionOnlyTarget, {-2.0f, 1.0f, -2.0f}),
               "a hand-written camera with only position and direction restores its view");
+
+        auto sampleObservationCamera = [](EditorWorkspace& ws, int panel, Vec3& eye,
+                                          Vec3& direction) {
+            const float yaw = ws.SceneViewYaw(panel);
+            const float pitch = ws.SceneViewPitch(panel);
+            const float distance = ws.SceneViewDistance(panel);
+            const Vec3 target = ws.SceneViewTarget(panel);
+            const float cp = std::cos(pitch);
+            const Vec3 offset{cp * std::sin(yaw), -cp * std::cos(yaw), std::sin(pitch)};
+            eye = {target.x + offset.x * distance, target.y + offset.y * distance,
+                   target.z + offset.z * distance};
+            direction = {-offset.x, -offset.y, -offset.z};
+        };
+        auto sendCameraKeys = [](EditorWorkspace& ws, double& now, std::vector<int> keys) {
+            UiInput in;
+            now += 0.05;
+            in.time = now;
+            in.mouseX = 640.0f;
+            in.mouseY = 400.0f;
+            in.ctrl = true;
+            in.alt = true;
+            in.keys = std::move(keys);
+            (void)ws.Update(in);
+        };
+        auto sendCameraClick = [](EditorWorkspace& ws, double& now, float x, float y) {
+            UiInput down;
+            now += 0.05;
+            down.time = now;
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)ws.Update(down);
+            UiInput up = down;
+            now += 0.05;
+            up.time = now;
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)ws.Update(up);
+        };
+        auto createUnsavedEmpty = [&](EditorWorkspace& ws, double& now) {
+            sendCameraKeys(ws, now, {GLFW_KEY_N});
+            const Rect item = ws.ActionMenuItemRect(0);
+            sendCameraClick(ws, now, item.center().x, item.center().y);
+        };
+        auto fileHasText = [](const std::filesystem::path& path, const std::string& text) {
+            std::ifstream in(path, std::ios::binary);
+            const std::string contents((std::istreambuf_iterator<char>(in)),
+                                       std::istreambuf_iterator<char>());
+            return contents.find(text) != std::string::npos;
+        };
+
+        // Leaving the project or a scene editor is itself a viewport save:
+        // the camera is stored even when the scene is clean, and when unsaved
+        // edits are discarded only the camera record is written.
+        const std::filesystem::path cleanPanelCloseScene =
+            workRoot / L"camera-clean-panel-close.iscene";
+        SceneDocument cleanPanelDoc;
+        const int cleanPanelCube = cleanPanelDoc.AddCubeObject(cleanPanelDoc.RootCollection());
+        check(cleanPanelDoc.SaveToFile(cleanPanelCloseScene) && cleanPanelCube > 0,
+              "a clean scene without a camera record is prepared");
+        {
+            EditorWorkspace ws(fonts, workRoot);
+            ws.SetViewport(1280.0f, 800.0f, 1.0f);
+            ws.SetTheme(MakeTheme(true));
+            const int panel = ws.OpenSceneEditor(cleanPanelCloseScene);
+            double now = 3200.0;
+            UiInput warm;
+            warm.time = now;
+            warm.mouseX = 640.0f;
+            warm.mouseY = 400.0f;
+            (void)ws.Update(warm);
+            ws.SetSceneViewForPreview(panel, -0.82f, 0.31f, 8.4f, {2.0f, -1.0f, 0.5f}, true);
+            Vec3 eye{};
+            Vec3 direction{};
+            sampleObservationCamera(ws, panel, eye, direction);
+            const Rect closeRect = ws.PanelCloseRect(panel);
+            sendCameraClick(ws, now, closeRect.center().x, closeRect.center().y);
+            SceneDocument reloaded;
+            SceneEditorCamera camera;
+            const bool reloadedOk = reloaded.LoadFromFile(cleanPanelCloseScene, &camera);
+            check(ws.PanelCount() == 0 && ws.ExitApproved() == false &&
+                      reloadedOk && camera.valid &&
+                      cameraVecNear(camera.position, eye) &&
+                      cameraVecNear(camera.direction, direction) &&
+                      std::fabs(camera.distance - 8.4f) < 1.0e-4f && camera.perspective &&
+                      reloaded.Objects().size() == 1,
+                  "closing a clean scene editor panel saves its observation camera position and direction");
+        }
+
+        const std::filesystem::path cleanProjectExitScene =
+            workRoot / L"camera-project-exit.iscene";
+        SceneDocument cleanProjectDoc;
+        (void)cleanProjectDoc.AddCubeObject(cleanProjectDoc.RootCollection());
+        check(cleanProjectDoc.SaveToFile(cleanProjectExitScene),
+              "a clean project scene without a camera record is prepared");
+        {
+            EditorWorkspace ws(fonts, workRoot);
+            ws.SetViewport(1280.0f, 800.0f, 1.0f);
+            ws.SetTheme(MakeTheme(true));
+            const int panel = ws.OpenSceneEditor(cleanProjectExitScene);
+            double now = 3400.0;
+            UiInput warm;
+            warm.time = now;
+            warm.mouseX = 640.0f;
+            warm.mouseY = 400.0f;
+            (void)ws.Update(warm);
+            ws.SetSceneViewForPreview(panel, 1.07f, -0.24f, 11.2f, {-0.75f, 2.5f, -1.25f}, false);
+            Vec3 eye{};
+            Vec3 direction{};
+            sampleObservationCamera(ws, panel, eye, direction);
+            const bool exitApproved = ws.RequestEditorExit() && ws.ExitApproved();
+            SceneDocument reloaded;
+            SceneEditorCamera camera;
+            const bool reloadedOk = reloaded.LoadFromFile(cleanProjectExitScene, &camera);
+            check(exitApproved && !ws.ModalOpen() && reloadedOk && camera.valid &&
+                      cameraVecNear(camera.position, eye) &&
+                      cameraVecNear(camera.direction, direction) &&
+                      std::fabs(camera.distance - 11.2f) < 1.0e-4f && !camera.perspective &&
+                      reloaded.Objects().size() == 1,
+                  "exiting a project with clean scenes saves each observation camera position and direction");
+        }
+
+        const std::filesystem::path discardExitScene =
+            workRoot / L"camera-discard-exit.iscene";
+        SceneDocument discardDoc;
+        (void)discardDoc.AddCubeObject(discardDoc.RootCollection());
+        check(discardDoc.SaveToFile(discardExitScene), "a saved scene for discard-on-exit is prepared");
+        {
+            EditorWorkspace ws(fonts, workRoot);
+            ws.SetViewport(1280.0f, 800.0f, 1.0f);
+            ws.SetTheme(MakeTheme(true));
+            const int panel = ws.OpenSceneEditor(discardExitScene);
+            double now = 3600.0;
+            UiInput warm;
+            warm.time = now;
+            warm.mouseX = 640.0f;
+            warm.mouseY = 400.0f;
+            (void)ws.Update(warm);
+            createUnsavedEmpty(ws, now);
+            ws.SetSceneViewForPreview(panel, -2.05f, 0.18f, 7.3f, {0.4f, 0.8f, -2.2f}, true);
+            Vec3 eye{};
+            Vec3 direction{};
+            sampleObservationCamera(ws, panel, eye, direction);
+            const bool askedToSave = !ws.RequestEditorExit() && ws.ModalOpen();
+            sendCameraClick(ws, now, ws.ModalDiscardRect().center().x,
+                            ws.ModalDiscardRect().center().y);
+            SceneDocument reloaded;
+            SceneEditorCamera camera;
+            const bool reloadedOk = reloaded.LoadFromFile(discardExitScene, &camera);
+            check(askedToSave && ws.ExitApproved() && ws.SceneDirty(panel) &&
+                      !fileHasText(discardExitScene, u8"空物体") && reloadedOk &&
+                      reloaded.Objects().size() == 1 && camera.valid &&
+                      cameraVecNear(camera.position, eye) &&
+                      cameraVecNear(camera.direction, direction) &&
+                      std::fabs(camera.distance - 7.3f) < 1.0e-4f && camera.perspective,
+                  "discarding unsaved edits on project exit still saves only the observation camera");
+        }
+
+        const std::filesystem::path discardPanelScene =
+            workRoot / L"camera-discard-panel.iscene";
+        SceneDocument discardPanelDoc;
+        (void)discardPanelDoc.AddCubeObject(discardPanelDoc.RootCollection());
+        check(discardPanelDoc.SaveToFile(discardPanelScene),
+              "a saved scene for discard-on-panel-close is prepared");
+        {
+            EditorWorkspace ws(fonts, workRoot);
+            ws.SetViewport(1280.0f, 800.0f, 1.0f);
+            ws.SetTheme(MakeTheme(true));
+            const int panel = ws.OpenSceneEditor(discardPanelScene);
+            double now = 3800.0;
+            UiInput warm;
+            warm.time = now;
+            warm.mouseX = 640.0f;
+            warm.mouseY = 400.0f;
+            (void)ws.Update(warm);
+            createUnsavedEmpty(ws, now);
+            ws.SetSceneViewForPreview(panel, 0.64f, 0.42f, 9.75f, {-1.4f, 1.1f, 2.6f}, true);
+            Vec3 eye{};
+            Vec3 direction{};
+            sampleObservationCamera(ws, panel, eye, direction);
+            const Rect closeRect = ws.PanelCloseRect(panel);
+            sendCameraClick(ws, now, closeRect.center().x, closeRect.center().y);
+            const bool askedToSave = ws.ModalOpen() && ws.PanelCount() == 1;
+            sendCameraClick(ws, now, ws.ModalDiscardRect().center().x,
+                            ws.ModalDiscardRect().center().y);
+            SceneDocument reloaded;
+            SceneEditorCamera camera;
+            const bool reloadedOk = reloaded.LoadFromFile(discardPanelScene, &camera);
+            check(askedToSave && !ws.ModalOpen() && ws.PanelCount() == 0 &&
+                      !fileHasText(discardPanelScene, u8"空物体") && reloadedOk &&
+                      reloaded.Objects().size() == 1 && camera.valid &&
+                      cameraVecNear(camera.position, eye) &&
+                      cameraVecNear(camera.direction, direction) &&
+                      std::fabs(camera.distance - 9.75f) < 1.0e-4f && camera.perspective,
+                  "discarding unsaved edits on scene editor panel close still saves only the observation camera");
+        }
     }
 
     platform::SetClipboardUtf8(originalClipboard);

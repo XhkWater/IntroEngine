@@ -270,6 +270,12 @@ public:
     // save / discard / cancel prompt and returns false until it is resolved.
     bool RequestEditorExit();
     bool ExitApproved() const { return exitApproved_; }
+    // Writes each bound scene editor's current observation camera (position,
+    // direction, orbit distance / angles and projection) into its .iscene
+    // file. Only the editorCamera record is changed, so unsaved scene edits
+    // are never persisted by this call. Called when a scene editor panel or
+    // the project closes, and again when the editor window is destroyed.
+    void PersistSceneEditorCamerasOnExit();
     float SceneOutlineRatio(int panelId) const;
     Rect SceneOutlinerRect(int panelId) const;
     Rect ScenePropertiesRect(int panelId) const;
@@ -1119,6 +1125,7 @@ private:
     void ResetSceneState(Panel& panel);
     void LoadSceneDocument(Panel& panel);
     bool SaveScenePanel(Panel& panel);
+    bool PersistSceneEditorCamera(Panel& panel);
     void MarkSceneDirty(Panel& panel);
     SceneHistoryState CaptureSceneHistoryState(const Panel& panel) const;
     void ResetSceneHistory(Panel& panel, const std::string& baselineLabel);
