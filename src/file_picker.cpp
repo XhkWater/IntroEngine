@@ -81,6 +81,13 @@ bool FilePicker::IsSceneFile(const std::filesystem::path& path) const {
     return LowerAscii(platform::PathToUtf8(path.extension())) == ".iscene";
 }
 
+bool FilePicker::IsTextureFile(const std::filesystem::path& path) const {
+    const std::string extension = LowerAscii(platform::PathToUtf8(path.extension()));
+    return extension == ".png" || extension == ".jpg" || extension == ".jpeg" ||
+           extension == ".bmp" || extension == ".gif" || extension == ".tif" ||
+           extension == ".tiff";
+}
+
 bool FilePicker::IsInsideRoot(const std::filesystem::path& path) const {
     if (root_.empty() || path.empty()) {
         return false;
@@ -143,6 +150,8 @@ void FilePicker::Open(Mode mode, const std::filesystem::path& root,
         if (std::filesystem::is_regular_file(initialPath, ec)) {
             if (mode_ == Mode::SceneFile && IsSceneFile(initialPath)) {
                 selected_ = initialPath;
+            } else if (mode_ == Mode::TextureFile && IsTextureFile(initialPath)) {
+                selected_ = initialPath;
             }
             initialPath = initialPath.parent_path();
         } else {
@@ -175,8 +184,11 @@ void FilePicker::EnsureDirectoryLoaded(const std::filesystem::path& directory) {
             std::error_code entryEc;
             const bool isDirectory = item.is_directory(entryEc);
             if (!isDirectory) {
-                if (mode_ != Mode::SceneFile || !IsSceneFile(item.path()) ||
-                    !item.is_regular_file(entryEc)) {
+                const bool allowed =
+                    mode_ == Mode::Folder ||
+                    (mode_ == Mode::SceneFile && IsSceneFile(item.path())) ||
+                    (mode_ == Mode::TextureFile && IsTextureFile(item.path()));
+                if (!allowed || !item.is_regular_file(entryEc)) {
                     continue;
                 }
             }
@@ -399,13 +411,24 @@ FilePicker::Result FilePicker::Confirm() {
         return Result::Accepted;
     }
 
-    if (selected_.empty()) {
-        error_ = "请选择场景文件";
-        return Result::None;
-    }
-    if (!IsSceneFile(selected_) || !std::filesystem::is_regular_file(selected_, ec)) {
-        error_ = "请选择 .iscene 文件";
-        return Result::None;
+    if (mode_ == Mode::TextureFile) {
+        if (selected_.empty()) {
+            error_ = "请选择贴图文件";
+            return Result::None;
+        }
+        if (!IsTextureFile(selected_) || !std::filesystem::is_regular_file(selected_, ec)) {
+            error_ = "请选择 PNG / JPG / BMP / GIF / TIFF 图片";
+            return Result::None;
+        }
+    } else {
+        if (selected_.empty()) {
+            error_ = "请选择场景文件";
+            return Result::None;
+        }
+        if (!IsSceneFile(selected_) || !std::filesystem::is_regular_file(selected_, ec)) {
+            error_ = "请选择 .iscene 文件";
+            return Result::None;
+        }
     }
     resultPath_ = selected_.lexically_normal();
     Close();

@@ -653,9 +653,10 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     auto setupPreviewPenumbraScene = [&](EditorWorkspace& workspace) {
         (void)workspace.OpenSceneEditor(previewPenumbraPath);
     };
-    // Material assignment showcase: one cube whose top and right faces are
-    // owned by the warm 木质 renderer while the remaining faces keep the cool
-    // 基础 renderer. Opening it in 材质设置 shows the palette and both colors.
+    // UV material showcase: one cube whose top and right faces are owned by
+    // the warm 木质 renderer (wood texture) while the remaining faces keep
+    // the cool 基础 renderer (UV grid). Opening it in UV 材质 shows the
+    // textured cube, material thumbnails and the Blender-style UV editor.
     const std::filesystem::path previewMaterialPath =
         workspaceProject / L"material-mode.iscene";
     {
@@ -667,12 +668,17 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
             object->transform.scale = {2.4f, 2.4f, 2.4f};
             SceneMeshRenderer& base = object->meshRenderers[0];
             base.id = "基础";
-            base.materialColor = {0.32f, 0.52f, 0.84f};
+            base.materialColor = {0.92f, 0.96f, 1.0f};
+            base.texture = MakeBuiltinSceneTexture("uv_grid");
             base.metallic = 0.18f;
             base.smoothness = 0.52f;
             SceneMeshRenderer& wood = object->meshRenderers[1];
             wood.id = "木质";
-            wood.materialColor = {0.95f, 0.56f, 0.24f};
+            wood.materialColor = {1.0f, 0.94f, 0.86f};
+            wood.texture = MakeBuiltinSceneTexture("wood");
+            wood.uvScale = {1.6f, 1.6f};
+            wood.uvOffset = {0.0f, -0.02f};
+            wood.uvRotation = 0.0f;
             wood.metallic = 0.08f;
             wood.smoothness = 0.46f;
         }
@@ -681,6 +687,30 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     }
     auto setupPreviewMaterialScene = [&](EditorWorkspace& workspace) {
         previewScenePanel = workspace.OpenSceneEditor(previewMaterialPath);
+    };
+    // Textured Mesh Renderer inspector showcase: a wooden cube in Object Mode
+    // whose inspector is scrolled to the UV texture slot and Mapping fields.
+    const std::filesystem::path previewUvInspectorPath =
+        workspaceProject / L"uv-material-inspector.iscene";
+    {
+        SceneDocument showcase;
+        const int cube = showcase.AddCubeObject(showcase.RootCollection());
+        if (SceneObject* object = showcase.FindObject(cube)) {
+            object->transform.scale = {2.1f, 2.1f, 2.1f};
+            object->transform.rotation = {0.0f, 0.0f, 22.0f};
+            SceneMeshRenderer& renderer = object->meshRenderers.front();
+            renderer.texture = MakeBuiltinSceneTexture("wood");
+            renderer.materialColor = {1.0f, 0.95f, 0.88f};
+            renderer.uvOffset = {0.05f, -0.02f};
+            renderer.uvScale = {1.8f, 1.8f};
+            renderer.uvRotation = 12.0f;
+            renderer.metallic = 0.12f;
+            renderer.smoothness = 0.48f;
+        }
+        (void)showcase.SaveToFile(previewUvInspectorPath);
+    }
+    auto setupPreviewUvInspectorScene = [&](EditorWorkspace& workspace) {
+        previewScenePanel = workspace.OpenSceneEditor(previewUvInspectorPath);
     };
     auto expandPreviewOutliner = [&](EditorPage& page, double baseTime,
                                      const std::vector<std::string>& names) {
@@ -1408,6 +1438,33 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     };
     editorScenes.push_back(shapeMeshPropertiesPreview);
 
+    EditorSceneSpec uvInspectorPreview;
+    uvInspectorPreview.filename = "scene-editor-uv-material-inspector-dark.png";
+    uvInspectorPreview.dark = true;
+    uvInspectorPreview.mouseX = 900.0f;
+    uvInspectorPreview.mouseY = 300.0f;
+    uvInspectorPreview.panels = {PanelType::SceneEditor};
+    uvInspectorPreview.setup = setupPreviewUvInspectorScene;
+    uvInspectorPreview.beforeRender = [&](EditorPage& page) {
+        EditorWorkspace& workspace = page.Workspace();
+        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        collapsePreviewTransformCard(page, 3.4);
+        const Rect meshHeader = workspace.SceneMeshHeaderRect(previewScenePanel);
+        if (meshHeader.w > 1.0f) {
+            ClickEditorPage(page, meshHeader.center().x, meshHeader.center().y, 3.55);
+        }
+        // Scroll far enough that the texture slot and Mapping rows fill the
+        // inspector, then hover the texture switcher for an interactive cue.
+        scrollPreviewProperties(page, 4, 3.7);
+        const Rect cycle = workspace.SceneMeshRendererTextureCycleRect(previewScenePanel, 0);
+        UiInput hover;
+        hover.time = 4.15;
+        hover.mouseX = cycle.w > 1.0f ? cycle.center().x : 1100.0f;
+        hover.mouseY = cycle.w > 1.0f ? cycle.center().y : 600.0f;
+        (void)page.Update(hover);
+    };
+    editorScenes.push_back(uvInspectorPreview);
+
     EditorSceneSpec materialModePreview;
     materialModePreview.filename = "scene-editor-material-mode-dark.png";
     materialModePreview.dark = true;
@@ -2097,6 +2154,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
     int failures = 0;
     auto check = [&](bool condition, const std::string& label) {
         report << (condition ? "PASS " : "FAIL ") << label << "\n";
+        // Flush every result so a crash still leaves the last completed check
+        // in the report instead of losing the buffered tail.
+        report.flush();
         if (!condition) {
             ++failures;
         }
@@ -11010,6 +11070,381 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) ==
                       "移除 Mesh Renderer 组件",
               "the × on the second Mesh Renderer card removes only that renderer and returns its faces to the first");
+    }
+    // -------------------------------------------------------------------
+    // UV materials: default cube net, texture persistence / import, the
+    // docked Blender-style UV editor and inspector texture controls.
+    // -------------------------------------------------------------------
+    {
+        const std::filesystem::path uvScene = workRoot / L"uv-material.iscene";
+        const std::filesystem::path uvImportPng = workRoot / L"uv-test.png";
+        SceneDocument uvDoc;
+        const int uvCube = uvDoc.AddCubeObject(uvDoc.RootCollection());
+        const SceneMeshRenderer defaultRenderer = MakeDefaultSceneMeshRenderer();
+        bool uvDefaultsValid = false;
+        bool cubeNetValid = false;
+        if (SceneObject* cubeObject = uvDoc.FindObject(uvCube)) {
+            const SceneMesh& mesh = *cubeObject->mesh;
+            uvDefaultsValid = SceneMeshHasValidUVs(mesh) && mesh.polygonUVs.size() == 6 &&
+                              mesh.polygonUVs[1].size() == 4;
+            if (uvDefaultsValid) {
+                const std::vector<Vec2>& top = mesh.polygonUVs[1];
+                cubeNetValid =
+                    std::fabs(top[0].x - 0.25f) < 1.0e-5f &&
+                    std::fabs(top[0].y - 0.625f) < 1.0e-5f &&
+                    std::fabs(top[1].x - 0.50f) < 1.0e-5f &&
+                    std::fabs(top[2].y - 0.875f) < 1.0e-5f;
+            }
+            cubeObject->mesh->polygonUVs[1][2] = {0.78f, 0.84f};
+            SceneMeshRenderer& renderer = cubeObject->meshRenderers.front();
+            renderer.texture = MakeBuiltinSceneTexture("brick");
+            renderer.uvOffset = {0.10f, -0.20f};
+            renderer.uvScale = {2.0f, 1.5f};
+            renderer.uvRotation = 30.0f;
+            renderer.uvRepeat = false;
+        }
+        check(defaultRenderer.texture == nullptr && uvDefaultsValid && cubeNetValid,
+              "new Mesh Renderers keep a flat default material, the cube owns a valid per-corner UV layer and its default unwrap is a cross net of six non-overlapping islands");
+
+        SceneMeshRenderer rotationProbe;
+        rotationProbe.uvScale = {1.0f, 1.0f};
+        rotationProbe.uvRotation = 90.0f;
+        const Vec2 rotatedUV = TransformMeshRendererUV(rotationProbe, {1.0f, 0.5f});
+        const SceneTexturePtr gridTexture = MakeBuiltinSceneTexture("uv_grid");
+        const Vec3 sampledCenter =
+            gridTexture ? SampleSceneTexture(*gridTexture, 0.5f, 0.5f, true) : Vec3{};
+        check(gridTexture && gridTexture->Valid() && gridTexture->width == 256 &&
+                  std::fabs(rotatedUV.x - 0.5f) < 1.0e-4f &&
+                  std::fabs(rotatedUV.y - 1.0f) < 1.0e-4f &&
+                  sampledCenter.x >= 0.0f && sampledCenter.x <= 1.0f,
+              "built-in UV textures sample bilinearly and the Mapping transform rotates around the UV centre");
+
+        std::string pngError;
+        std::vector<uint8_t> pngBytes;
+        const bool encodedPng =
+            gridTexture && EncodeSceneTexturePng(*gridTexture, pngBytes, pngError);
+        const SceneTexturePtr decodedPng =
+            encodedPng ? DecodeSceneTexturePng(pngBytes.data(), pngBytes.size(), pngError)
+                       : nullptr;
+        bool wrotePng = false;
+        if (encodedPng) {
+            std::ofstream pngFile(uvImportPng, std::ios::binary | std::ios::trunc);
+            pngFile.write(reinterpret_cast<const char*>(pngBytes.data()),
+                          static_cast<std::streamsize>(pngBytes.size()));
+            wrotePng = pngFile.good();
+        }
+        std::string loadError;
+        const SceneTexturePtr loadedPng = wrotePng ? LoadSceneTextureFile(uvImportPng, loadError)
+                                                   : nullptr;
+        check(encodedPng && decodedPng && decodedPng->width == 256 &&
+                  decodedPng->rgba == gridTexture->rgba && loadedPng &&
+                  loadedPng->name == "uv-test.png" && loadedPng->rgba == gridTexture->rgba,
+              "textures round-trip losslessly through PNG and PNG files import through WIC as RGBA8");
+
+        const bool uvSaved = uvDoc.SaveToFile(uvScene);
+        SceneDocument uvReloaded;
+        const bool uvReloadedOk = uvReloaded.LoadFromFile(uvScene);
+        const SceneObject* savedUVCube = uvReloaded.FindObject(uvCube);
+        check(uvSaved && uvReloadedOk && savedUVCube &&
+                  savedUVCube->mesh && SceneMeshHasValidUVs(*savedUVCube->mesh) &&
+                  std::fabs(savedUVCube->mesh->polygonUVs[1][2].x - 0.78f) < 1.0e-5f &&
+                  savedUVCube->meshRenderers.size() == 1 &&
+                  savedUVCube->meshRenderers[0].texture &&
+                  savedUVCube->meshRenderers[0].texture->builtinId == "brick" &&
+                  std::fabs(savedUVCube->meshRenderers[0].uvOffset.x - 0.10f) < 1.0e-5f &&
+                  std::fabs(savedUVCube->meshRenderers[0].uvOffset.y + 0.20f) < 1.0e-5f &&
+                  std::fabs(savedUVCube->meshRenderers[0].uvScale.x - 2.0f) < 1.0e-5f &&
+                  std::fabs(savedUVCube->meshRenderers[0].uvRotation - 30.0f) < 1.0e-4f &&
+                  !savedUVCube->meshRenderers[0].uvRepeat,
+              ".iscene round-trips per-corner UVs, built-in textures, mapping offset / scale / rotation and the tiling flag");
+
+        EditorWorkspace ws(fonts, workRoot);
+        ws.SetViewport(1280.0f, 800.0f, 1.0f);
+        ws.SetTheme(MakeTheme(true));
+        const int panel = ws.OpenSceneEditor(uvScene);
+        UiInput idle;
+        idle.time = 1400.0;
+        idle.mouseX = 640.0f;
+        idle.mouseY = 400.0f;
+        (void)ws.Update(idle);
+        auto advance = [&]() {
+            idle.time += 0.05;
+            return idle.time;
+        };
+        auto clickAt = [&](float x, float y) {
+            idle.mouseX = x;
+            idle.mouseY = y;
+            UiInput down;
+            down.time = advance();
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)ws.Update(down);
+            UiInput up = down;
+            up.time = advance();
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)ws.Update(up);
+        };
+        auto sendKeys = [&](std::vector<int> keys, bool ctrl = false) {
+            UiInput in;
+            in.time = advance();
+            in.mouseX = idle.mouseX;
+            in.mouseY = idle.mouseY;
+            in.ctrl = ctrl;
+            in.keys = std::move(keys);
+            (void)ws.Update(in);
+        };
+        auto sendText = [&](const std::string& text) {
+            UiInput in;
+            in.time = advance();
+            in.mouseX = idle.mouseX;
+            in.mouseY = idle.mouseY;
+            size_t index = 0;
+            while (index < text.size()) {
+                const uint32_t cp = Utf8Decode(text, index);
+                if (cp >= 0x20 && cp != 0x7F) {
+                    in.chars.push_back(cp);
+                }
+            }
+            (void)ws.Update(in);
+        };
+        auto revealRect = [&](const std::function<Rect()>& getRect) {
+            for (int attempt = 0; attempt < 100; ++attempt) {
+                const Rect prop = ws.ScenePropertiesRect(panel);
+                const Rect target = getRect();
+                if (target.w <= 1.0f || target.h <= 1.0f) {
+                    return false;
+                }
+                if (target.y >= prop.y + 34.0f && target.bottom() <= prop.bottom() - 1.0f) {
+                    return true;
+                }
+                UiInput scroll;
+                scroll.time = advance();
+                scroll.mouseX = prop.center().x;
+                scroll.mouseY = prop.center().y;
+                scroll.scrollY = target.y < prop.y + 34.0f ? 1.0f : -1.0f;
+                (void)ws.Update(scroll);
+            }
+            return false;
+        };
+        for (int i = 0; i < ws.OutlinerRowCount(panel); ++i) {
+            if (!ws.OutlinerRowIsCollection(panel, i) && ws.OutlinerRowName(panel, i) == "正方体") {
+                const Rect row = ws.OutlinerRowRect(panel, i);
+                clickAt(row.center().x, row.center().y);
+                break;
+            }
+        }
+        const Rect materialSegment =
+            ws.SceneViewportModeRect(panel, SceneViewportMode::Material);
+        clickAt(materialSegment.center().x, materialSegment.center().y);
+        const Rect dock = ws.SceneMaterialUvPanelRect(panel);
+        const Rect canvas = ws.SceneMaterialUvCanvasRect(panel);
+        const Rect viewport = ws.SceneMeshViewportRect(panel);
+        const SceneTexturePtr activeTexture = ws.SceneMaterialActiveTexture(panel);
+        check(ws.SceneMaterialModeActive(panel) && dock.w > 200.0f && canvas.w > 100.0f &&
+                  viewport.right() <= dock.x + 0.5f && activeTexture &&
+                  activeTexture->builtinId == "brick" && ws.SceneMaterialActiveRenderer(panel) == 0,
+              "UV 材质 docks a Blender-style UV editor beside the 3D view and previews the active renderer's texture");
+
+        Vec2 topFace{};
+        const bool topProjected =
+            ws.SceneMeshElementScreenPosition(panel, SceneMeshSelectMode::Face, 1, topFace);
+        if (topProjected) {
+            clickAt(topFace.x, topFace.y);
+        }
+        Vec2 handle{};
+        const bool handleLocated = topProjected && ws.SceneMeshEditSelectedCount(panel) == 1 &&
+                                   ws.SceneMaterialUvCornerScreenPosition(panel, 1, 2, handle) &&
+                                   canvas.inset(-1.0f).contains(handle.x, handle.y);
+        check(handleLocated,
+              "selecting a face in UV 材质 exposes its orange UV corner handles in the docked editor");
+        const Vec2 originalCorner = ws.SceneObjectMesh(panel, uvCube).polygonUVs[1][2];
+        if (handleLocated) {
+            UiInput down;
+            down.time = advance();
+            down.mouseX = handle.x;
+            down.mouseY = handle.y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)ws.Update(down);
+            UiInput move = down;
+            move.time = advance();
+            move.mousePressed = false;
+            move.mouseX = handle.x + 18.0f;
+            move.mouseY = handle.y - 12.0f;
+            (void)ws.Update(move);
+            const Vec2 movedCorner = ws.SceneObjectMesh(panel, uvCube).polygonUVs[1][2];
+            const bool liveMoved = std::fabs(movedCorner.x - originalCorner.x) > 0.02f &&
+                                   std::fabs(movedCorner.y - originalCorner.y) > 0.02f;
+            UiInput up = move;
+            up.time = advance();
+            up.mouseDown = false;
+            up.mouseReleased = true;
+            (void)ws.Update(up);
+            check(liveMoved && ws.SceneDirty(panel) && ws.SceneMaterialModeActive(panel) &&
+                      ws.SceneMeshEditSelectedCount(panel) == 1 &&
+                      ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "调整 UV",
+                  "dragging an orange UV corner updates the mesh UV live and commits one 调整 UV history entry");
+            sendKeys({GLFW_KEY_Z}, true);
+            const Vec2 undoneCorner = ws.SceneObjectMesh(panel, uvCube).polygonUVs[1][2];
+            const bool undoOk = std::fabs(undoneCorner.x - originalCorner.x) < 1.0e-5f &&
+                                std::fabs(undoneCorner.y - originalCorner.y) < 1.0e-5f &&
+                                ws.SceneMaterialModeActive(panel);
+            sendKeys({GLFW_KEY_Y}, true);
+            const Vec2 redoneCorner = ws.SceneObjectMesh(panel, uvCube).polygonUVs[1][2];
+            check(undoOk && std::fabs(redoneCorner.x - movedCorner.x) < 1.0e-5f &&
+                      std::fabs(redoneCorner.y - movedCorner.y) < 1.0e-5f,
+                  "Ctrl+Z / Ctrl+Y undo and redo UV corner edits while staying in UV 材质 with the face selected");
+
+            Vec2 movedHandle{};
+            if (ws.SceneMaterialUvCornerScreenPosition(panel, 1, 2, movedHandle)) {
+                UiInput down2;
+                down2.time = advance();
+                down2.mouseX = movedHandle.x;
+                down2.mouseY = movedHandle.y;
+                down2.mouseDown = true;
+                down2.mousePressed = true;
+                (void)ws.Update(down2);
+                UiInput move2 = down2;
+                move2.time = advance();
+                move2.mousePressed = false;
+                move2.mouseX = movedHandle.x - 14.0f;
+                move2.mouseY = movedHandle.y + 9.0f;
+                (void)ws.Update(move2);
+                UiInput esc = move2;
+                esc.time = advance();
+                esc.mouseDown = false;
+                esc.keys = {GLFW_KEY_ESCAPE};
+                (void)ws.Update(esc);
+                const Vec2 restored = ws.SceneObjectMesh(panel, uvCube).polygonUVs[1][2];
+                check(std::fabs(restored.x - movedCorner.x) < 1.0e-5f &&
+                          std::fabs(restored.y - movedCorner.y) < 1.0e-5f,
+                      "Esc cancels an in-progress UV corner drag and restores the exact previous UVs");
+            }
+        }
+        const Rect fitRect = ws.SceneMaterialUvFitRect(panel);
+        clickAt(fitRect.center().x, fitRect.center().y);
+        const SceneMesh fittedMesh = ws.SceneObjectMesh(panel, uvCube);
+        float minU = 1.0e9f;
+        float maxU = -1.0e9f;
+        float minV = 1.0e9f;
+        float maxV = -1.0e9f;
+        for (const Vec2& uv : fittedMesh.polygonUVs[1]) {
+            minU = std::min(minU, uv.x);
+            maxU = std::max(maxU, uv.x);
+            minV = std::min(minV, uv.y);
+            maxV = std::max(maxV, uv.y);
+        }
+        check(ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "适配 UV 到 0–1" &&
+                  minU >= -1.0e-4f && maxU <= 1.0f + 1.0e-4f && minV >= -1.0e-4f &&
+                  maxV <= 1.0f + 1.0e-4f &&
+                  std::fabs(std::max(maxU - minU, maxV - minV) - 1.0f) < 1.0e-4f &&
+                  std::fabs((minU + maxU) * 0.5f - 0.5f) < 1.0e-4f &&
+                  std::fabs((minV + maxV) * 0.5f - 0.5f) < 1.0e-4f,
+              "the 适配 0–1 UV tool uniformly scales and centres the selected face's UV island inside the unit square");
+        const Rect rotateRect = ws.SceneMaterialUvRotateRect(panel);
+        clickAt(rotateRect.center().x, rotateRect.center().y);
+        check(ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "旋转 UV 90°",
+              "the 旋转 90° UV tool rotates the selected UV island around its bounds centre");
+        const Rect resetRect = ws.SceneMaterialUvResetRect(panel);
+        clickAt(resetRect.center().x, resetRect.center().y);
+        const std::vector<Vec2> resetTop = ws.SceneObjectMesh(panel, uvCube).polygonUVs[1];
+        const std::vector<Vec2> expectedTop =
+            SceneMeshDefaultUVs(MakeCubeSceneMesh())[1];
+        bool resetMatches = resetTop.size() == expectedTop.size();
+        for (size_t i = 0; resetMatches && i < resetTop.size(); ++i) {
+            resetMatches = std::fabs(resetTop[i].x - expectedTop[i].x) < 1.0e-5f &&
+                           std::fabs(resetTop[i].y - expectedTop[i].y) < 1.0e-5f;
+        }
+        check(ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "重置 UV" &&
+                  resetMatches,
+              "the 重置 UV tool restores the cube net cell for the selected face");
+
+        const Rect objectSegment =
+            ws.SceneViewportModeRect(panel, SceneViewportMode::Object);
+        clickAt(objectSegment.center().x, objectSegment.center().y);
+        const bool slotVisible =
+            revealRect([&]() { return ws.SceneMeshRendererTextureSlotRect(panel, 0); });
+        check(slotVisible && ws.SceneMeshRendererTextureCycleRect(panel, 0).w > 1.0f &&
+                  ws.SceneMeshRendererTextureImportRect(panel, 0).w > 1.0f &&
+                  ws.SceneMeshRendererTextureClearRect(panel, 0).w > 1.0f,
+              "the Mesh Renderer inspector lays out a UV texture slot with 切换 / 导入 / 移除 controls");
+        const bool offsetVisible =
+            revealRect([&]() { return ws.ScenePropertyFieldRect(
+                                      panel, ScenePropertyField::MeshRendererUvOffsetU, 0); });
+        if (offsetVisible) {
+            const Rect offsetField = ws.ScenePropertyFieldRect(
+                panel, ScenePropertyField::MeshRendererUvOffsetU, 0);
+            clickAt(offsetField.center().x, offsetField.center().y);
+        }
+        if (offsetVisible && ws.ScenePropertyEditActive()) {
+            sendText("0.25");
+            sendKeys({GLFW_KEY_ENTER});
+        }
+        check(offsetVisible &&
+                  std::fabs(ws.SceneObjectMeshRendererAt(panel, uvCube, 0).uvOffset.x - 0.25f) <
+                      1.0e-5f &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "修改 UV 偏移",
+              "editing 偏移 U in the inspector updates the renderer's UV mapping live and records 修改 UV 偏移");
+        const bool rotationVisible =
+            revealRect([&]() { return ws.ScenePropertyFieldRect(
+                                      panel, ScenePropertyField::MeshRendererUvRotation, 0); });
+        if (rotationVisible) {
+            const Rect rotationField = ws.ScenePropertyFieldRect(
+                panel, ScenePropertyField::MeshRendererUvRotation, 0);
+            clickAt(rotationField.center().x, rotationField.center().y);
+        }
+        if (rotationVisible && ws.ScenePropertyEditActive()) {
+            sendText("9999");
+            sendKeys({GLFW_KEY_ENTER});
+        }
+        const bool rotationRejected =
+            rotationVisible && !ws.ScenePropertyEditActive() &&
+            std::fabs(ws.SceneObjectMeshRendererAt(panel, uvCube, 0).uvRotation - 30.0f) < 1.0e-4f;
+        check(rotationRejected,
+              "an out-of-range UV rotation is rejected and restores the previous mapping");
+        const bool cycleVisible =
+            revealRect([&]() { return ws.SceneMeshRendererTextureCycleRect(panel, 0); });
+        const Rect cycleRect = ws.SceneMeshRendererTextureCycleRect(panel, 0);
+        clickAt(cycleRect.center().x, cycleRect.center().y);
+        SceneMeshRenderer cycled = ws.SceneObjectMeshRendererAt(panel, uvCube, 0);
+        check(cycleVisible && cycled.texture && cycled.texture->builtinId == "wood" &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) ==
+                      "设置 UV 贴图：木纹",
+              "clicking 切换 cycles the renderer through built-in UV textures and records history");
+        const bool clearVisible =
+            revealRect([&]() { return ws.SceneMeshRendererTextureClearRect(panel, 0); });
+        if (clearVisible) {
+            const Rect clearRect = ws.SceneMeshRendererTextureClearRect(panel, 0);
+            clickAt(clearRect.center().x, clearRect.center().y);
+        }
+        check(clearVisible && !ws.SceneObjectMeshRendererAt(panel, uvCube, 0).texture &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "移除 UV 贴图",
+              "clicking 移除 clears the texture and records 移除 UV 贴图");
+        std::string importError;
+        const bool imported =
+            ws.ImportMeshRendererTexture(panel, 0, uvImportPng, importError);
+        const SceneMeshRenderer importedRenderer =
+            ws.SceneObjectMeshRendererAt(panel, uvCube, 0);
+        check(imported && importError.empty() && importedRenderer.texture &&
+                  importedRenderer.texture->name == "uv-test.png" &&
+                  importedRenderer.texture->width == 256 &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) ==
+                      "导入 UV 贴图：uv-test.png",
+              "ImportMeshRendererTexture loads a PNG into the renderer's UV texture slot");
+        const bool savedAfterImport = ws.SaveScene(panel);
+        SceneDocument importedReload;
+        const bool importedReloadOk = importedReload.LoadFromFile(uvScene);
+        const SceneObject* embeddedCube = importedReload.FindObject(uvCube);
+        check(savedAfterImport && importedReloadOk && embeddedCube &&
+                  embeddedCube->meshRenderers.size() == 1 &&
+                  embeddedCube->meshRenderers[0].texture &&
+                  embeddedCube->meshRenderers[0].texture->builtinId.empty() &&
+                  embeddedCube->meshRenderers[0].texture->rgba == gridTexture->rgba,
+              "imported textures are embedded as PNG in the .iscene and reload pixel-identically");
     }
     // More than nine Mesh Renderers: the first nine carry 1..9 shortcuts, the
     // rest stay clickable palette buttons without a number.

@@ -14,6 +14,7 @@ constexpr float kSceneNearPlane = 0.05f;
 struct SceneClippedVertex {
     Vec3 camera{};
     Vec3 world{};
+    Vec2 uv{};
 };
 
 // Clips a world-space triangle against the perspective near plane.
@@ -26,7 +27,8 @@ struct SceneClippedVertex {
 // shading and shadow rays all see the original surface.
 template <typename Camera>
 int SceneClipTriangleNear(const Camera& camera, const Vec3& wa, const Vec3& wb, const Vec3& wc,
-                          SceneClippedVertex (&out)[4]) {
+                          SceneClippedVertex (&out)[4], const Vec2* uva = nullptr,
+                          const Vec2* uvb = nullptr, const Vec2* uvc = nullptr) {
     const auto dot = [](const Vec3& a, const Vec3& b) {
         return a.x * b.x + a.y * b.y + a.z * b.z;
     };
@@ -44,6 +46,8 @@ int SceneClipTriangleNear(const Camera& camera, const Vec3& wa, const Vec3& wb, 
         input[i].camera = {dot(rel, camera.right), dot(rel, camera.up),
                            dot(rel, camera.forward)};
         input[i].world = world[i];
+        const Vec2* uv = i == 0 ? uva : (i == 1 ? uvb : uvc);
+        input[i].uv = uv ? *uv : Vec2{};
     }
     if (!camera.perspective) {
         out[0] = input[0];
@@ -72,6 +76,8 @@ int SceneClipTriangleNear(const Camera& camera, const Vec3& wa, const Vec3& wb, 
                                current.camera.y + (next.camera.y - current.camera.y) * t,
                                kSceneNearPlane};
             crossing.world = lerp(current.world, next.world, t);
+            crossing.uv = {current.uv.x + (next.uv.x - current.uv.x) * t,
+                           current.uv.y + (next.uv.y - current.uv.y) * t};
             if (count < 4) {
                 out[count] = crossing;
             }

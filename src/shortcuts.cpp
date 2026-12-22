@@ -250,7 +250,7 @@ const char* ShortcutCategoryLabel(ShortcutCategory category) {
     case ShortcutCategory::MeshEdit:
         return "编辑模式";
     case ShortcutCategory::Material:
-        return "材质设置";
+        return "UV 材质";
     case ShortcutCategory::Count:
         break;
     }

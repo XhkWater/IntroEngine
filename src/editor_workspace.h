@@ -100,7 +100,13 @@ enum class ScenePropertyField : int {
     MeshRendererCastShadows = 31,
     MeshRendererReceiveShadows = 32,
     MeshRendererId = 33,
-    Count = 34,
+    MeshRendererUvOffsetU = 34,
+    MeshRendererUvOffsetV = 35,
+    MeshRendererUvScaleU = 36,
+    MeshRendererUvScaleV = 37,
+    MeshRendererUvRotation = 38,
+    MeshRendererUvRepeat = 39,
+    Count = 40,
 };
 
 // Top-left mode capsule of the 3D viewport. Object Mode selects whole objects,
@@ -200,6 +206,10 @@ public:
     bool DropSceneFileAt(float x, float y, const std::filesystem::path& path);
     // Request for the host window to open the independent scene picker window.
     std::function<void(int panelId, const std::filesystem::path& initial)> onBrowseSceneFile;
+    // Request for the host window to open the texture picker. When no host
+    // callback is installed (headless tests), ImportMeshRendererTexture can
+    // still be called directly with a path.
+    std::function<void(int panelId, int rendererIndex)> onBrowseMeshTexture;
     bool BindSceneFile(int panelId, const std::filesystem::path& path);
     int PanelCount() const { return static_cast<int>(panels_.size()); }
     int ExplorerCount() const;
@@ -331,6 +341,18 @@ public:
     Rect SceneLightRemoveRect(int panelId);
     Rect SceneMeshRemoveRect(int panelId);
     Rect SceneMeshRendererRemoveRect(int panelId, int rendererIndex = 0);
+    // Mesh Renderer UV material inspector controls.
+    Rect SceneMeshRendererTextureSlotRect(int panelId, int rendererIndex = 0);
+    Rect SceneMeshRendererTextureCycleRect(int panelId, int rendererIndex = 0);
+    Rect SceneMeshRendererTextureImportRect(int panelId, int rendererIndex = 0);
+    Rect SceneMeshRendererTextureClearRect(int panelId, int rendererIndex = 0);
+    // UV material operations (also used by the self-test without opening a
+    // native picker). Every successful change marks the scene dirty and adds
+    // one history entry.
+    bool CycleMeshRendererBuiltinTexture(int panelId, int rendererIndex);
+    bool ImportMeshRendererTexture(int panelId, int rendererIndex,
+                                   const std::filesystem::path& path, std::string& error);
+    bool ClearMeshRendererTexture(int panelId, int rendererIndex);
     // Properties popup (enum dropdown or the add-component picker).
     bool PropertyPopupOpen() const { return propertyPopup_.kind != PropertyPopupKind::None; }
     bool PropertyDropdownOpen() const { return propertyPopup_.kind == PropertyPopupKind::Dropdown; }
@@ -402,6 +424,23 @@ public:
     // of all selected faces, or 0 when nothing is selected. -1 for a mixed
     // selection.
     int SceneMaterialHighlightedRenderer(int panelId) const;
+    // Material Mode's Blender-style UV workspace: a docked UV editor on the
+    // right of the viewport body, and the 3D area that remains on the left.
+    Rect SceneMeshViewportRect(int panelId) const;
+    Rect SceneMaterialUvPanelRect(int panelId) const;
+    Rect SceneMaterialUvCanvasRect(int panelId) const;
+    Rect SceneMaterialUvResetRect(int panelId) const;
+    Rect SceneMaterialUvFitRect(int panelId) const;
+    Rect SceneMaterialUvRotateRect(int panelId) const;
+    int SceneMaterialActiveRenderer(int panelId) const;
+    SceneTexturePtr SceneMaterialActiveTexture(int panelId) const;
+    bool SceneMaterialUvCornerScreenPosition(int panelId, int faceIndex, int cornerIndex,
+                                             Vec2& out) const;
+    // UV edits on the selected faces (or the whole mesh when nothing is
+    // selected for reset). Each records one history entry.
+    bool ResetSelectedSceneUVs(int panelId);
+    bool FitSelectedSceneUVs(int panelId);
+    bool RotateSelectedSceneUVs90(int panelId);
     // Assigns the selected faces to the renderer (or to rendererIndex - 1
     // when the argument is omitted) and commits one history entry.
     bool AssignSelectedFacesToMaterialRenderer(int panelId, int rendererIndex);
@@ -564,6 +603,11 @@ private:
         Rect card{};
         Rect header{};
         Rect removeButton{};
+        Rect textureSlot{};
+        Rect texturePreview{};
+        Rect textureCycleButton{};
+        Rect textureImportButton{};
+        Rect textureClearButton{};
         Rect fields[static_cast<int>(ScenePropertyField::Count)]{};
     };
 
@@ -749,6 +793,21 @@ private:
         bool shift = false;
         bool ctrl = false;
         bool meshEdit = false;
+    };
+
+    // Dragging one orange UV corner in Material Mode's UV editor. The mesh
+    // before the drag is kept so Esc / RMB can cancel exactly and one history
+    // entry is committed on release.
+    struct SceneUvDragState {
+        bool active = false;
+        int panelId = -1;
+        int objectId = -1;
+        int faceIndex = -1;
+        int cornerIndex = -1;
+        Vec2 grabOffsetUV{};
+        SceneMesh originalMesh;
+        bool dirtyBefore = false;
+        bool moved = false;
     };
 
     // Fly Navigation: the observation camera moves through the scene while the
@@ -1110,8 +1169,23 @@ private:
     void DrawSceneEditToolbar(DrawList& drawList, const Panel& panel);
     std::vector<Rect> SceneMaterialButtonRects(const Panel& panel) const;
     void DrawSceneMaterialPalette(DrawList& drawList, const Panel& panel);
+    void DrawSceneMaterialUvEditor(DrawList& drawList, const Panel& panel) const;
     void DrawSceneMeshHud(DrawList& drawList, const Panel& panel);
     void DrawSceneMeshObjects(DrawList& drawList, const Panel& panel) const;
+    // Geometry viewport used for projection and picking. In Material Mode it
+    // excludes the docked UV editor on the right.
+    Rect SceneMeshViewportBody(const Panel& panel) const;
+    Rect SceneMaterialUvPanelRect(const Panel& panel) const;
+    Rect SceneMaterialUvCanvasRect(const Panel& panel) const;
+    Rect SceneMaterialUvButtonRect(const Panel& panel, int index) const;
+    int SceneMaterialActiveRenderer(const Panel& panel) const;
+    bool HandleSceneMaterialUvInput(const UiInput& input);
+    bool SceneMaterialUvHandleAt(const Panel& panel, float x, float y, int& faceIndex,
+                                 int& cornerIndex) const;
+    void CancelSceneUvDrag(Panel& panel, bool restore);
+    bool ApplySceneMaterialUvOperation(Panel& panel, const char* label, int operation);
+    bool ChangeMeshRendererTexture(Panel& panel, int rendererIndex, SceneTexturePtr texture,
+                                   const std::string& label);
     // Depth map, visibility and wire geometry of the edited mesh, shared by
     // hover picking and the overlay draw. Rebuilt only when the camera, the
     // viewport or the rendered geometry changes.
@@ -1275,6 +1349,7 @@ private:
     std::filesystem::path fileDropDir_;
     float rowDragStartX_ = 0.0f;
     float rowDragStartY_ = 0.0f;
+    SceneUvDragState sceneUvDrag_;
     int sceneDragPanelId_ = -1;
     SceneDragMode sceneDragMode_ = SceneDragMode::None;
     float sceneDragLastX_ = 0.0f;

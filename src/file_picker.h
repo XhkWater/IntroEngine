@@ -26,6 +26,7 @@ public:
     enum class Mode {
         Folder,
         SceneFile,
+        TextureFile,
     };
 
     enum class Result {
@@ -119,6 +120,7 @@ private:
     std::string RelativeDisplayPath(const std::filesystem::path& directory) const;
     Result Confirm();
     bool IsSceneFile(const std::filesystem::path& path) const;
+    bool IsTextureFile(const std::filesystem::path& path) const;
     bool IsInsideRoot(const std::filesystem::path& path) const;
     int RowAt(float x, float y) const;
     Rect RowRectAt(int index, float scroll) const;

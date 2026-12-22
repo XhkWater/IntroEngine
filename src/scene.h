@@ -1,11 +1,13 @@
 #pragma once
 
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "common.h"
+#include "scene_texture.h"
 
 namespace intro {
 
@@ -127,6 +129,12 @@ struct SceneMeshEdge {
 struct SceneMesh {
     std::vector<Vec3> vertices;
     std::vector<std::vector<uint32_t>> polygons;
+    // Per-corner UV coordinates, parallel to `polygons` and `polygonUVs[p]`
+    // has one (u, v) per polygon corner. This is Blender's UV loop layer: a
+    // vertex shared by three cube faces carries three different UVs, so every
+    // face can display the whole texture without seams. Empty layers are
+    // repaired with SceneMeshEnsureUVs() when an older file is loaded.
+    std::vector<std::vector<Vec2>> polygonUVs;
     // Optional wire-only edges (a < b). Extruding single vertices creates
     // Blender-style edges that do not belong to a face yet; they are drawn,
     // picked and selected in Edit Mode just like polygon border edges.
@@ -152,12 +160,27 @@ struct SceneMeshRenderer {
     bool castShadows = true;
     bool receiveShadows = true;
     std::vector<uint32_t> faces;
+    // UV albedo material. A null texture keeps the classic flat materialColor
+    // look; Material Mode still previews a generated UV grid on such faces.
+    SceneTexturePtr texture;
+    Vec2 uvOffset{0.0f, 0.0f};
+    Vec2 uvScale{1.0f, 1.0f};
+    float uvRotation = 0.0f; // degrees, counter-clockwise around UV (0.5, 0.5)
+    bool uvRepeat = true;    // repeat tiled UVs instead of clamping to the edge
 };
 
 // A unit cube centred on its local origin (side length 1, Z up), wound
 // counter-clockwise when viewed from outside.
 SceneMesh MakeCubeSceneMesh();
 SceneMeshRenderer MakeDefaultSceneMeshRenderer();
+// UV helpers. Default UVs use an upright per-face box projection normalised to
+// 0..1, so a newly created cube shows one whole texture per face.
+std::vector<Vec2> SceneMeshDefaultFaceUVs(const std::vector<Vec3>& vertices,
+                                          const std::vector<uint32_t>& polygon);
+std::vector<std::vector<Vec2>> SceneMeshDefaultUVs(const SceneMesh& mesh);
+bool SceneMeshHasValidUVs(const SceneMesh& mesh);
+void SceneMeshResetUVs(SceneMesh& mesh);
+void SceneMeshEnsureUVs(SceneMesh& mesh);
 std::vector<SceneMeshEdge> SceneMeshEdges(const SceneMesh& mesh);
 // Number of stored polygons that are valid loops (>= 3 distinct corners, all
 // indices inside `vertices`).

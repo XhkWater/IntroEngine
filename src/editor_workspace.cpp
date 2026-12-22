@@ -1338,7 +1338,7 @@ void EditorWorkspace::UpdateSceneSplitterDrag(const UiInput& input) {
 }
 
 bool EditorWorkspace::SceneGizmoHit(const Panel& panel, float x, float y, Vec3& dir) const {
-    const Rect body = SceneBodyRect(panel);
+    const Rect body = SceneMeshViewportBody(panel);
     const float radius = std::min(S(34.0f), std::min(body.w, body.h) * 0.12f);
     if (radius <= S(12.0f)) {
         return false;
@@ -1633,6 +1633,13 @@ void EditorWorkspace::UpdateSceneViewportHover() {
     }
     if (!SceneBodyRect(*panel).contains(mouseX_, mouseY_)) {
         return;
+    }
+    if (panel->scene.materialMode) {
+        const Rect uvPanel = SceneMaterialUvPanelRect(panel->id);
+        if (uvPanel.w > 0.0f && uvPanel.contains(mouseX_, mouseY_)) {
+            panel->scene.editHover = -1;
+            return;
+        }
     }
     Vec3 gizmoDir;
     if (SceneGizmoHit(*panel, mouseX_, mouseY_, gizmoDir)) {
@@ -4948,6 +4955,25 @@ void EditorWorkspace::UpdateCursor() {
                         return;
                     }
                 }
+                const Rect uvPanel = SceneMaterialUvPanelRect(panel->id);
+                if (uvPanel.w > 0.0f && uvPanel.contains(mouseX_, mouseY_)) {
+                    int hoverFace = -1;
+                    int hoverCorner = -1;
+                    const bool overHandle = SceneMaterialUvHandleAt(
+                        *panel, mouseX_, mouseY_, hoverFace, hoverCorner);
+                    bool overButton = false;
+                    for (int index = 0; index < 3; ++index) {
+                        const Rect button = index == 0   ? SceneMaterialUvResetRect(panel->id)
+                                             : index == 1 ? SceneMaterialUvFitRect(panel->id)
+                                                          : SceneMaterialUvRotateRect(panel->id);
+                        if (button.w > 1.0f && button.contains(mouseX_, mouseY_)) {
+                            overButton = true;
+                            break;
+                        }
+                    }
+                    cursor_ = (overHandle || overButton) ? CursorType::Hand : CursorType::Arrow;
+                    return;
+                }
             }
             if (SceneBodyRect(*panel).contains(mouseX_, mouseY_) &&
                 hoverSceneObjectId_ >= 0) {
@@ -4978,7 +5004,13 @@ void EditorWorkspace::UpdateCursor() {
                     if ((layout.header.w > 1.0f &&
                          layout.header.contains(mouseX_, mouseY_)) ||
                         (layout.removeButton.w > 1.0f &&
-                         layout.removeButton.contains(mouseX_, mouseY_))) {
+                         layout.removeButton.contains(mouseX_, mouseY_)) ||
+                        (layout.textureCycleButton.w > 1.0f &&
+                         layout.textureCycleButton.contains(mouseX_, mouseY_)) ||
+                        (layout.textureImportButton.w > 1.0f &&
+                         layout.textureImportButton.contains(mouseX_, mouseY_)) ||
+                        (layout.textureClearButton.w > 1.0f &&
+                         layout.textureClearButton.contains(mouseX_, mouseY_))) {
                         interactive = true;
                         break;
                     }
@@ -8179,13 +8211,17 @@ void EditorWorkspace::DrawSceneProperties(DrawList& drawList, Panel& panel) {
 }
 
 void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
-    const Rect body = SceneBodyRect(panel);
-    if (body.w <= 0.0f || body.h <= 0.0f) {
+    const Rect fullBody = SceneBodyRect(panel);
+    if (fullBody.w <= 0.0f || fullBody.h <= 0.0f) {
         return;
     }
-    drawList.SetScissor(body);
+    drawList.SetScissor(fullBody);
     // Blender's default 3D viewport grey, independent of the UI theme.
-    drawList.AddRect(body, Color{0x3D, 0x3D, 0x3D, 255});
+    drawList.AddRect(fullBody, Color{0x3D, 0x3D, 0x3D, 255});
+    // Material Mode docks a UV editor on the right; the 3D view above uses
+    // the remaining left area for its camera, grid, gizmo and overlays.
+    const Rect body = SceneMeshViewportBody(panel);
+    drawList.SetScissor(body);
 
     const SceneCamera camera = BuildSceneCamera(panel.view, body);
     auto smoothStep = [](float edge0, float edge1, float value) {
@@ -8636,6 +8672,7 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     if (!sceneFly_.active) {
         DrawSceneMeshHud(drawList, panel);
     }
+    DrawSceneMaterialUvEditor(drawList, panel);
     DrawSceneTransformHud(drawList, panel);
     DrawSceneFlyHud(drawList, panel);
     drawList.ResetScissor();

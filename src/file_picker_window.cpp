@@ -72,7 +72,10 @@ bool FilePickerWindow::Create(FilePicker::Mode mode, const std::filesystem::path
     glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
     glfwWindowHint(GLFW_DECORATED, GLFW_TRUE);
 
-    const std::string title = mode == FilePicker::Mode::Folder ? "选择项目路径" : "选择场景文件";
+    const std::string title = mode == FilePicker::Mode::Folder
+                                  ? "选择项目路径"
+                                  : (mode == FilePicker::Mode::TextureFile ? "选择 UV 贴图"
+                                                                          : "选择场景文件");
     window_ = glfwCreateWindow(width, height, title.c_str(), nullptr, nullptr);
     if (!window_) {
         LogError("Could not create the file picker window");

@@ -142,6 +142,8 @@ add_executable(IntroEngine WIN32
     src/editor_workspace.h
     src/scene.cpp
     src/scene.h
+    src/scene_texture.cpp
+    src/scene_texture.h
     src/scene_mesh_edit.cpp
     src/scene_history.cpp
     src/scene_outliner.cpp
@@ -195,6 +197,7 @@ target_link_libraries(IntroEngine PRIVATE
     shlwapi
     comctl32
     imm32
+    windowscodecs
 )
 
 set_property(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" PROPERTY VS_DPI_AWARE "PerMonitor")

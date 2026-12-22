@@ -235,6 +235,10 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
         [this](int panelId, const std::filesystem::path& initial) {
             OpenScenePicker(panelId, initial);
         };
+    page_->Workspace().onBrowseMeshTexture =
+        [this](int panelId, int rendererIndex) {
+            OpenTexturePicker(panelId, rendererIndex);
+        };
     page_->PreloadFonts();
     RestoreLayoutFromStore();
     page_->onOpenSettings = [this]() { settingsRequested_ = true; };
@@ -281,6 +285,7 @@ void EditorWindow::Destroy() {
         g_keyboardHookOwner = nullptr;
     }
     scenePickerWindow_.reset();
+    texturePickerWindow_.reset();
     addWindow_.reset();
     settingsWindow_.reset();
     page_.reset();
@@ -572,6 +577,9 @@ bool EditorWindow::RenderFrame() {
     if (scenePickerWindow_ && scenePickerWindow_->ShouldClose()) {
         scenePickerWindow_.reset();
     }
+    if (texturePickerWindow_ && texturePickerWindow_->ShouldClose()) {
+        texturePickerWindow_.reset();
+    }
 
     bool editorRendered = true;
     const bool iconified =
@@ -658,6 +666,11 @@ bool EditorWindow::RenderFrame() {
             LogWarn("Skipped a file picker frame while the swapchain was being updated");
         }
     }
+    if (texturePickerWindow_ && texturePickerWindow_->Exists()) {
+        if (!texturePickerWindow_->RenderFrame()) {
+            LogWarn("Skipped a texture picker frame while the swapchain was being updated");
+        }
+    }
     return editorRendered;
 }
 
@@ -707,6 +720,33 @@ void EditorWindow::OpenScenePicker(int panelId, const std::filesystem::path& ini
         }
     };
     scenePickerWindow_ = std::move(picker);
+}
+
+void EditorWindow::OpenTexturePicker(int panelId, int rendererIndex) {
+    if (!page_) {
+        return;
+    }
+    if (texturePickerWindow_ && texturePickerWindow_->Exists()) {
+        texturePickerWindow_.reset();
+    }
+    const std::filesystem::path initial = page_->Workspace().Root();
+    auto picker = std::make_unique<FilePickerWindow>();
+    if (!picker->Create(FilePicker::Mode::TextureFile, page_->Workspace().Root(), initial,
+                        dark_, true, validationEnabled_, window_)) {
+        LogError("Could not open the texture file picker");
+        return;
+    }
+    picker->onAccepted = [this, panelId, rendererIndex](const std::filesystem::path& picked) {
+        if (!page_) {
+            return;
+        }
+        std::string error;
+        if (!page_->Workspace().ImportMeshRendererTexture(panelId, rendererIndex, picked,
+                                                          error)) {
+            LogWarn("Texture import failed: %s", error.c_str());
+        }
+    };
+    texturePickerWindow_ = std::move(picker);
 }
 
 void EditorWindow::OpenSettings() {

@@ -34,6 +34,10 @@ namespace {
 constexpr int kMeshFaceRegular = 0;
 constexpr int kMeshFaceBold = 1;
 
+bool ContainsKey(const UiInput& input, int key) {
+    return std::find(input.keys.begin(), input.keys.end(), key) != input.keys.end();
+}
+
 // Blender's Edit Mode uses warm orange for selected mesh elements. The
 // viewport has a fixed dark background, so these colours deliberately do not
 // follow the light / dark application theme.
@@ -49,6 +53,82 @@ const Color kMeshSegmentHover{0x30, 0x33, 0x3B, 240};
 const Color kMaterialAccent{0x4D, 0x9F, 0xFF, 255};
 const Color kMaterialAccentBright{0x8C, 0xC4, 0xFF, 255};
 const Color kMaterialWire{0xE6, 0xEB, 0xF3, 86};
+// Material Mode's UV editor shows a margin around the 0..1 image so islands
+// pushed past the border remain visible and draggable.
+constexpr float kUvEditorMin = -0.2f;
+constexpr float kUvEditorSpan = 1.4f;
+
+Vec2 UvEditorToCanvas(const Rect& canvas, const Vec2& uv) {
+    return {canvas.x + (uv.x - kUvEditorMin) / kUvEditorSpan * canvas.w,
+            canvas.bottom() - (uv.y - kUvEditorMin) / kUvEditorSpan * canvas.h};
+}
+
+Vec2 UvCanvasToEditor(const Rect& canvas, float x, float y) {
+    return {kUvEditorMin + (x - canvas.x) / std::max(1.0f, canvas.w) * kUvEditorSpan,
+            kUvEditorMin + (canvas.bottom() - y) / std::max(1.0f, canvas.h) * kUvEditorSpan};
+}
+
+void AddUvEditorMosaic(DrawList& drawList, const SceneTexture& texture, const Rect& canvas,
+                       const SceneMeshRenderer& renderer, int columns, int rows) {
+    if (!texture.Valid() || canvas.w <= 1.0f || canvas.h <= 1.0f) {
+        return;
+    }
+    std::vector<SolidRect> cells;
+    cells.reserve(static_cast<size_t>(columns) * static_cast<size_t>(rows));
+    const float cellW = canvas.w / static_cast<float>(columns);
+    const float cellH = canvas.h / static_cast<float>(rows);
+    for (int row = 0; row < rows; ++row) {
+        const float v = kUvEditorMin +
+                        (1.0f - (static_cast<float>(row) + 0.5f) / static_cast<float>(rows)) *
+                            kUvEditorSpan;
+        for (int column = 0; column < columns; ++column) {
+            const float u = kUvEditorMin +
+                            ((static_cast<float>(column) + 0.5f) / static_cast<float>(columns)) *
+                                kUvEditorSpan;
+            const Vec3 sample = SampleSceneTexture(texture, u, v, renderer.uvRepeat);
+            SolidRect cell;
+            cell.rect = {canvas.x + static_cast<float>(column) * cellW,
+                         canvas.y + static_cast<float>(row) * cellH, cellW + 0.3f,
+                         cellH + 0.3f};
+            cell.color = {
+                static_cast<uint8_t>(std::lround(std::clamp(sample.x, 0.0f, 1.0f) * 255.0f)),
+                static_cast<uint8_t>(std::lround(std::clamp(sample.y, 0.0f, 1.0f) * 255.0f)),
+                static_cast<uint8_t>(std::lround(std::clamp(sample.z, 0.0f, 1.0f) * 255.0f)),
+                255};
+            cells.push_back(cell);
+        }
+    }
+    drawList.AddSolidRects(cells.data(), cells.size());
+}
+
+void AddMaterialThumbnail(DrawList& drawList, const SceneTexture& texture, const Rect& rect,
+                          int cells, uint8_t alpha = 255) {
+    if (!texture.Valid() || rect.w <= 1.0f || rect.h <= 1.0f || cells <= 0) {
+        return;
+    }
+    std::vector<SolidRect> pixels;
+    pixels.reserve(static_cast<size_t>(cells) * static_cast<size_t>(cells));
+    const float cellW = rect.w / static_cast<float>(cells);
+    const float cellH = rect.h / static_cast<float>(cells);
+    for (int row = 0; row < cells; ++row) {
+        const float v = 1.0f - (static_cast<float>(row) + 0.5f) / static_cast<float>(cells);
+        for (int column = 0; column < cells; ++column) {
+            const float u = (static_cast<float>(column) + 0.5f) / static_cast<float>(cells);
+            const Vec3 sample = SampleSceneTexture(texture, u, v, false);
+            SolidRect pixel;
+            pixel.rect = {rect.x + static_cast<float>(column) * cellW,
+                          rect.y + static_cast<float>(row) * cellH, cellW + 0.25f,
+                          cellH + 0.25f};
+            pixel.color = {
+                static_cast<uint8_t>(std::lround(std::clamp(sample.x, 0.0f, 1.0f) * 255.0f)),
+                static_cast<uint8_t>(std::lround(std::clamp(sample.y, 0.0f, 1.0f) * 255.0f)),
+                static_cast<uint8_t>(std::lround(std::clamp(sample.z, 0.0f, 1.0f) * 255.0f)),
+                alpha};
+            pixels.push_back(pixel);
+        }
+    }
+    drawList.AddSolidRects(pixels.data(), pixels.size());
+}
 
 // Persistent workers for pixel-parallel software rendering (solid rasterising,
 // shadow rays and surface emission). Reusing the threads avoids paying OS
@@ -553,13 +633,13 @@ void MeshAccumulateShadeLight(const MeshShadeLight& item, const Vec3& worldPosit
 }
 
 Color MeshShadeFallback(const Vec3& normal, const Vec3& viewDirection, const Vec3& base,
-                        const SceneMeshRenderer& renderer) {
+                        float metallicValue, float smoothnessValue) {
     // Without any scene lights the viewport keeps its neutral studio key light
     // so existing shape-only scenes stay readable.
     const Vec3 lightDirection = MeshNormalize({-0.35f, -0.55f, 0.78f});
     const float diffuse = std::max(0.0f, MeshDot(normal, lightDirection));
-    const float metallic = std::clamp(renderer.metallic, 0.0f, 1.0f);
-    const float smoothness = std::clamp(renderer.smoothness, 0.0f, 1.0f);
+    const float metallic = std::clamp(metallicValue, 0.0f, 1.0f);
+    const float smoothness = std::clamp(smoothnessValue, 0.0f, 1.0f);
     const float ambient = 0.36f + 0.05f * std::max(0.0f, normal.z);
     const float diffuseAmount = 0.66f * diffuse * (1.0f - 0.24f * metallic);
     const Vec3 halfVector = MeshNormalize(MeshAdd(lightDirection, viewDirection));
@@ -1629,16 +1709,24 @@ struct MeshFaceShade {
     Vec3 base{};
     Vec3 normal{};
     float metallic = 0.0f;
+    float smoothness = 0.5f;
     float diffuseScale = 0.0f;
     float specularScale = 0.0f;
     float ambient = 0.0f;
     float rim = 0.0f;
     Vec3 indirectFill{};
+    Vec3 viewDirection{};
     std::vector<MeshFaceShadeLight> lights;
 
     Color Evaluate(const float* visibility) const {
+        return EvaluateBase(base, visibility);
+    }
+
+    // Textured surfaces sample their albedo per pixel; the lighting response
+    // stays the flat face response computed at the polygon centroid.
+    Color EvaluateBase(const Vec3& albedo, const float* visibility) const {
         if (fallback) {
-            return fallbackColor;
+            return MeshShadeFallback(normal, viewDirection, albedo, metallic, smoothness);
         }
         MeshLightAccum accum;
         for (size_t i = 0; i < lights.size(); ++i) {
@@ -1659,9 +1747,9 @@ struct MeshFaceShade {
                    specularLight * specularScale *
                        (baseChannel * metallic + (1.0f - metallic));
         };
-        out.r = MeshChannel(channel(base.x, accum.diffuse.x, accum.specular.x, indirectFill.x));
-        out.g = MeshChannel(channel(base.y, accum.diffuse.y, accum.specular.y, indirectFill.y));
-        out.b = MeshChannel(channel(base.z, accum.diffuse.z, accum.specular.z, indirectFill.z));
+        out.r = MeshChannel(channel(albedo.x, accum.diffuse.x, accum.specular.x, indirectFill.x));
+        out.g = MeshChannel(channel(albedo.y, accum.diffuse.y, accum.specular.y, indirectFill.y));
+        out.b = MeshChannel(channel(albedo.z, accum.diffuse.z, accum.specular.z, indirectFill.z));
         out.a = 255;
         return out;
     }
@@ -1672,16 +1760,19 @@ MeshFaceShade BuildMeshFaceShade(const Vec3& worldPosition, const Vec3& normal,
                                  const SceneMeshRenderer& renderer,
                                  const std::vector<MeshShadeLight>& lights) {
     MeshFaceShade shade;
-    if (lights.empty()) {
-        shade.fallback = true;
-        shade.fallbackColor = MeshShadeFallback(normal, viewDirection, base, renderer);
-        return shade;
-    }
     shade.base = base;
     shade.normal = normal;
-    const float smoothness = std::clamp(renderer.smoothness, 0.0f, 1.0f);
-    const float shininess = 4.0f + smoothness * smoothness * 150.0f;
+    shade.viewDirection = viewDirection;
     shade.metallic = std::clamp(renderer.metallic, 0.0f, 1.0f);
+    const float smoothness = std::clamp(renderer.smoothness, 0.0f, 1.0f);
+    shade.smoothness = smoothness;
+    if (lights.empty()) {
+        shade.fallback = true;
+        shade.fallbackColor = MeshShadeFallback(normal, viewDirection, base,
+                                                shade.metallic, smoothness);
+        return shade;
+    }
+    const float shininess = 4.0f + smoothness * smoothness * 150.0f;
     shade.ambient = 0.12f + 0.035f * std::max(0.0f, normal.z);
     shade.diffuseScale = 0.66f * (1.0f - 0.24f * shade.metallic);
     shade.specularScale =
@@ -2013,6 +2104,12 @@ struct MeshEditSolidTriangle {
     int maxY = -1;
     uint32_t surfaceId = 0;
     Color color{};
+    Vec2 uva{};
+    Vec2 uvb{};
+    Vec2 uvc{};
+    const SceneTexture* texture = nullptr;
+    Vec3 albedoTint{1.0f, 1.0f, 1.0f};
+    bool uvRepeat = true;
     bool perspective = false;
     bool frontFacing = false;
 };
@@ -2024,7 +2121,10 @@ bool MeshEditPrepareSolidTriangle(MeshEditSolidTriangle& out, int width, int hei
                                   const Rect& body, const Vec2& a, const Vec2& b, const Vec2& c,
                                   float za, float zb, float zc, bool perspective, Color color,
                                   const Vec3& wa, const Vec3& wb, const Vec3& wc,
-                                  uint32_t surfaceId, bool frontFacing) {
+                                  uint32_t surfaceId, bool frontFacing, const Vec2& uva,
+                                  const Vec2& uvb, const Vec2& uvc,
+                                  const SceneTexture* texture, const Vec3& albedoTint,
+                                  bool uvRepeat) {
     if (width <= 0 || height <= 0) {
         return false;
     }
@@ -2082,6 +2182,12 @@ bool MeshEditPrepareSolidTriangle(MeshEditSolidTriangle& out, int width, int hei
     out.maxY = maxY;
     out.surfaceId = surfaceId;
     out.color = color;
+    out.uva = uva;
+    out.uvb = uvb;
+    out.uvc = uvc;
+    out.texture = texture;
+    out.albedoTint = albedoTint;
+    out.uvRepeat = uvRepeat;
     out.perspective = perspective;
     out.frontFacing = frontFacing;
     return true;
@@ -2095,7 +2201,7 @@ bool MeshEditPrepareSolidTriangle(MeshEditSolidTriangle& out, int width, int hei
 template <bool TrackShadows>
 void MeshEditRasterizeSolidRow(const MeshEditSolidTriangle& tri, int iy, int width,
                                float* depths, Color* colors, uint32_t* surfaceIds,
-                               uint8_t* frontFaces, Vec3* worldPositions) {
+                               uint8_t* frontFaces, Vec3* worldPositions, Color* albedos) {
     const float py = static_cast<float>(iy) + 0.5f;
     const Vec2 rowStart{static_cast<float>(tri.minX) + 0.5f, py};
     float w0 = MeshEditScreenEdge(tri.lb, tri.lc, rowStart) * tri.inverseArea;
@@ -2144,10 +2250,30 @@ void MeshEditRasterizeSolidRow(const MeshEditSolidTriangle& tri, int iy, int wid
         }
         if (replace) {
             depths[index] = z;
-            colors[index] = tri.color;
+            Color written = tri.color;
+            if (tri.texture != nullptr) {
+                float u = 0.0f;
+                float v = 0.0f;
+                if (tri.perspective) {
+                    u = (tri.uva.x * a0 + tri.uvb.x * a1 + tri.uvc.x * a2) * z;
+                    v = (tri.uva.y * a0 + tri.uvb.y * a1 + tri.uvc.y * a2) * z;
+                } else {
+                    u = tri.uva.x * c0 + tri.uvb.x * c1 + tri.uvc.x * c2;
+                    v = tri.uva.y * c0 + tri.uvb.y * c1 + tri.uvc.y * c2;
+                }
+                const Vec3 sample = SampleSceneTexture(*tri.texture, u, v, tri.uvRepeat);
+                written.r = MeshChannel(sample.x * tri.albedoTint.x);
+                written.g = MeshChannel(sample.y * tri.albedoTint.y);
+                written.b = MeshChannel(sample.z * tri.albedoTint.z);
+                written.a = 255;
+                if (albedos != nullptr) {
+                    albedos[index] = written;
+                }
+            }
+            colors[index] = written;
             frontFaces[index] = tri.frontFacing ? 1u : 0u;
+            surfaceIds[index] = tri.surfaceId;
             if constexpr (TrackShadows) {
-                surfaceIds[index] = tri.surfaceId;
                 if (tri.perspective) {
                     // Perspective-correct world position for shadow rays.
                     worldPositions[index] = {
@@ -2177,16 +2303,15 @@ void MeshEditClearSolidRows(std::vector<float>& depths, std::vector<Color>& colo
     std::fill(frontFaces.begin() + static_cast<std::ptrdiff_t>(rowBegin),
               frontFaces.begin() + static_cast<std::ptrdiff_t>(rowEnd),
               static_cast<uint8_t>(0));
-    if (trackShadows) {
-        std::fill(surfaceIds.begin() + static_cast<std::ptrdiff_t>(rowBegin),
-                  surfaceIds.begin() + static_cast<std::ptrdiff_t>(rowEnd), 0xFFFFFFFFu);
-    }
+    std::fill(surfaceIds.begin() + static_cast<std::ptrdiff_t>(rowBegin),
+              surfaceIds.begin() + static_cast<std::ptrdiff_t>(rowEnd), 0xFFFFFFFFu);
 }
 
 void MeshEditRasterizeSolidTriangles(std::vector<float>& depths, std::vector<Color>& colors,
                                      std::vector<uint32_t>& surfaceIds,
                                      std::vector<uint8_t>& frontFaces,
-                                     std::vector<Vec3>& worldPositions, int width, int height,
+                                     std::vector<Vec3>& worldPositions,
+                                     std::vector<Color>& albedos, int width, int height,
                                      const std::vector<MeshEditSolidTriangle>& triangles,
                                      bool trackShadows, bool parallel) {
     if (width <= 0 || height <= 0) {
@@ -2196,8 +2321,9 @@ void MeshEditRasterizeSolidTriangles(std::vector<float>& depths, std::vector<Col
     depths.resize(cells);
     colors.resize(cells);
     frontFaces.resize(cells);
+    surfaceIds.resize(cells);
+    albedos.resize(cells);
     if (trackShadows) {
-        surfaceIds.resize(cells);
         worldPositions.resize(cells);
     }
     const auto rasterRows = [&](int yBegin, int yEnd) {
@@ -2209,11 +2335,11 @@ void MeshEditRasterizeSolidTriangles(std::vector<float>& depths, std::vector<Col
                 if (trackShadows) {
                     MeshEditRasterizeSolidRow<true>(
                         tri, iy, width, depths.data(), colors.data(), surfaceIds.data(),
-                        frontFaces.data(), worldPositions.data());
+                        frontFaces.data(), worldPositions.data(), albedos.data());
                 } else {
                     MeshEditRasterizeSolidRow<false>(
-                        tri, iy, width, depths.data(), colors.data(), nullptr,
-                        frontFaces.data(), nullptr);
+                        tri, iy, width, depths.data(), colors.data(), surfaceIds.data(),
+                        frontFaces.data(), nullptr, albedos.data());
                 }
             }
         }
@@ -2679,6 +2805,7 @@ MeshExtrudeBuild BuildMeshExtrude(const SceneObject& object, SceneMeshSelectMode
     }
     const SceneMesh& old = *object.mesh;
     result.mesh = old;
+    SceneMeshEnsureUVs(result.mesh);
     result.renderers = object.meshRenderers;
     const std::vector<int> owners = BuildFaceRendererOwners(object);
     const auto ownerOf = [&owners](size_t polygon) {
@@ -2750,6 +2877,7 @@ MeshExtrudeBuild BuildMeshExtrude(const SceneObject& object, SceneMeshSelectMode
                 }
                 const size_t appended = result.mesh.polygons.size();
                 result.mesh.polygons.push_back(std::move(polygon));
+                result.mesh.polygonUVs.push_back(result.mesh.polygonUVs[p]);
                 MeshAssignNewPolygonToRenderer(result.renderers, ownerOf(p),
                                                static_cast<uint32_t>(appended));
                 newFaceIndices.push_back(appended);
@@ -2779,7 +2907,10 @@ MeshExtrudeBuild BuildMeshExtrude(const SceneObject& object, SceneMeshSelectMode
                     std::vector<uint32_t> wall{a, b, duplicate[b], duplicate[a]};
                     const uint32_t appended =
                         static_cast<uint32_t>(result.mesh.polygons.size());
+                    const std::vector<uint32_t> wallCopy = wall;
                     result.mesh.polygons.push_back(std::move(wall));
+                    result.mesh.polygonUVs.push_back(
+                        SceneMeshDefaultFaceUVs(result.mesh.vertices, wallCopy));
                     MeshAssignNewPolygonToRenderer(result.renderers, owner, appended);
                 }
             }
@@ -2863,7 +2994,10 @@ MeshExtrudeBuild BuildMeshExtrude(const SceneObject& object, SceneMeshSelectMode
             const uint32_t newB = duplicateVertex(b);
             std::vector<uint32_t> quad{a, b, newB, newA};
             const uint32_t appended = static_cast<uint32_t>(result.mesh.polygons.size());
+            const std::vector<uint32_t> quadCopy = quad;
             result.mesh.polygons.push_back(std::move(quad));
+            result.mesh.polygonUVs.push_back(
+                SceneMeshDefaultFaceUVs(result.mesh.vertices, quadCopy));
             MeshAssignNewPolygonToRenderer(result.renderers, owner, appended);
             topEdges.emplace_back(newA, newB);
         }
@@ -3072,7 +3206,7 @@ ModeCapsuleGeometry ComputeModeCapsule(const FontAtlas& fonts, float scale, cons
     }
     const auto scaled = [scale](float value) { return std::round(value * scale); };
     const int px = std::max(1, static_cast<int>(std::lround(12.0f * scale)));
-    static const char* const kLabels[3] = {"物体模式", "编辑模式", "材质设置"};
+    static const char* const kLabels[3] = {"物体模式", "编辑模式", "UV 材质"};
     const float height = scaled(30.0f);
     const float pad = scaled(3.0f);
     const float insetX = scaled(10.0f);
@@ -3230,7 +3364,7 @@ EditorWorkspace::EnsureSceneMeshEditOverlayCache(const Panel& panel) const {
         cache.valid = false;
         return cache;
     }
-    const Rect body = SceneBodyRect(panel);
+    const Rect body = SceneMeshViewportBody(panel);
     const float cell = std::max(1.0f, scale_);
     const uint64_t fingerprint = MeshEditGeometryFingerprint(state.doc, state.editObjectId);
     if (cache.valid && cache.editObjectId == state.editObjectId &&
@@ -3394,6 +3528,9 @@ void EditorWorkspace::ExitSceneMaterialMode(Panel& panel) {
     SceneUiState& state = panel.scene;
     if (!state.materialMode) {
         return;
+    }
+    if (sceneUvDrag_.active && sceneUvDrag_.panelId == panel.id) {
+        CancelSceneUvDrag(panel, true);
     }
     state.materialMode = false;
     state.editObjectId = -1;
@@ -3744,7 +3881,7 @@ bool EditorWorkspace::SceneMeshEditVertexVisible(int panelId, int vertexIndex) c
         static_cast<size_t>(vertexIndex) >= object->mesh->vertices.size()) {
         return false;
     }
-    const Rect body = SceneBodyRect(*panel);
+    const Rect body = SceneMeshViewportBody(*panel);
     if (body.w <= 0.0f || body.h <= 0.0f) {
         return false;
     }
@@ -3763,7 +3900,7 @@ Rect EditorWorkspace::SceneViewportModeRect(int panelId, SceneViewportMode mode)
         !panel->scene.loaded) {
         return {};
     }
-    const Rect body = SceneBodyRect(*panel);
+    const Rect body = SceneMeshViewportBody(*panel);
     const int index = static_cast<int>(mode);
     if (index < 0 || index > 2) {
         return {};
@@ -3778,7 +3915,7 @@ Rect EditorWorkspace::SceneEditSelectModeRect(int panelId, SceneMeshSelectMode m
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.editMode) {
         return {};
     }
-    const Rect body = SceneBodyRect(*panel);
+    const Rect body = SceneMeshViewportBody(*panel);
     const int index = static_cast<int>(mode);
     if (index < 0 || index > 2) {
         return {};
@@ -3793,7 +3930,7 @@ Rect EditorWorkspace::SceneEditExtrudeButtonRect(int panelId) const {
         !panel->scene.editMode) {
         return {};
     }
-    const Rect body = SceneBodyRect(*panel);
+    const Rect body = SceneMeshViewportBody(*panel);
     if (body.w <= 1.0f || body.h <= 1.0f) {
         return {};
     }
@@ -3810,21 +3947,21 @@ std::vector<Rect> EditorWorkspace::SceneMaterialButtonRects(const Panel& panel) 
     if (!object || object->meshRenderers.empty()) {
         return rects;
     }
-    const Rect body = SceneBodyRect(panel);
+    const Rect body = SceneMeshViewportBody(panel);
     if (body.w <= 1.0f || body.h <= 1.0f) {
         return rects;
     }
     const ModeCapsuleGeometry capsule = ComputeModeCapsule(fonts_, scale_, body, false);
     const auto scaled = [this](float value) { return S(value); };
     const int px = Px(12.0f);
-    const float height = scaled(30.0f);
-    const float padX = scaled(10.0f);
+    const float height = scaled(34.0f);
+    const float padX = scaled(8.0f);
     const float gap = scaled(7.0f);
-    const float keySize = scaled(19.0f);
+    const float keySize = scaled(20.0f);
     const int keyPx = Px(10.5f);
-    const float swatch = scaled(10.0f);
-    const float innerGap = scaled(6.0f);
-    const float maxTextWidth = scaled(150.0f);
+    const float swatch = scaled(20.0f);
+    const float innerGap = scaled(7.0f);
+    const float maxTextWidth = scaled(144.0f);
     const float startX = capsule.bar.x;
     const float maxRight = body.right() - scaled(10.0f);
     float x = startX;
@@ -3834,7 +3971,8 @@ std::vector<Rect> EditorWorkspace::SceneMaterialButtonRects(const Panel& panel) 
         const SceneMeshRenderer& renderer = object->meshRenderers[i];
         const bool numbered = i < 9;
         const float textWidth =
-            std::min(fonts_.Measure(renderer.id, kMeshFaceRegular, px), maxTextWidth);
+            std::min(fonts_.Measure(renderer.id, kMeshFaceRegular, px), maxTextWidth) +
+            scaled(4.0f);
         float width = padX * 2.0f + swatch + innerGap + textWidth;
         if (numbered) {
             const std::string keyText =
@@ -3956,7 +4094,7 @@ bool EditorWorkspace::ProjectSceneMeshVertex(const Panel& panel, const SceneMesh
     if (vertexIndex < 0 || static_cast<size_t>(vertexIndex) >= mesh.vertices.size()) {
         return false;
     }
-    const Rect body = SceneBodyRect(panel);
+    const Rect body = SceneMeshViewportBody(panel);
     if (body.w <= 0.0f || body.h <= 0.0f) {
         return false;
     }
@@ -4255,7 +4393,7 @@ void EditorWorkspace::ApplySceneMeshEditBox(Panel& panel, const Rect& box, bool 
     }
     const SceneMesh& mesh = *object->mesh;
     const Mat4 world = state.doc.WorldMatrix(object->id);
-    const Rect body = SceneBodyRect(panel);
+    const Rect body = SceneMeshViewportBody(panel);
     const MeshEditCamera camera = BuildMeshEditCamera(panel.view, body);
     auto project = [&](int index, Vec2& out) {
         if (index < 0 || static_cast<size_t>(index) >= mesh.vertices.size()) {
@@ -4490,6 +4628,13 @@ bool EditorWorkspace::DeleteSceneMeshEditSelection(Panel& panel) {
         if (valid) {
             oldToNewPolygon[p] = static_cast<int>(next.polygons.size());
             next.polygons.push_back(std::move(polygon));
+            if (p < old.polygonUVs.size() &&
+                old.polygonUVs[p].size() == old.polygons[p].size()) {
+                next.polygonUVs.push_back(old.polygonUVs[p]);
+            } else {
+                next.polygonUVs.push_back(
+                    SceneMeshDefaultFaceUVs(old.vertices, old.polygons[p]));
+            }
         }
     }
     for (const SceneMeshEdge& wire : old.wireEdges) {
@@ -4555,7 +4700,7 @@ bool EditorWorkspace::TryStartSceneExtrudeModal(const UiInput& input) {
         !panel->scene.loaded) {
         return false;
     }
-    const Rect body = SceneBodyRect(*panel);
+    const Rect body = SceneMeshViewportBody(*panel);
     if (!body.contains(mouseX_, mouseY_)) {
         return false;
     }
@@ -4577,7 +4722,7 @@ bool EditorWorkspace::StartSceneExtrudeModal(Panel& panel) {
     if (!built.ok || built.movedVertices.empty()) {
         return false;
     }
-    const Rect body = SceneBodyRect(panel);
+    const Rect body = SceneMeshViewportBody(panel);
     if (body.w <= 1.0f || body.h <= 1.0f) {
         return false;
     }
@@ -4682,6 +4827,9 @@ bool EditorWorkspace::StartSceneExtrudeModal(Panel& panel) {
 }
 
 bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
+    if (sceneUvDrag_.active && HandleSceneMaterialUvInput(input)) {
+        return true;
+    }
     Panel* panel = PanelAt(mouseX_, mouseY_);
     if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
         !panel->scene.loaded) {
@@ -4693,7 +4841,10 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
         return false;
     }
     SceneUiState& state = panel->scene;
-    const Rect body = SceneBodyRect(*panel);
+    if (state.materialMode && HandleSceneMaterialUvInput(input)) {
+        return true;
+    }
+    const Rect body = SceneMeshViewportBody(*panel);
     const bool overBody = body.w > 0.0f && body.h > 0.0f && body.contains(mouseX_, mouseY_);
     bool handled = false;
 
@@ -4877,7 +5028,7 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
 void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& panel) const {
     const SceneUiState& state = panel.scene;
     const SceneDocument& doc = state.doc;
-    const Rect body = SceneBodyRect(panel);
+    const Rect body = SceneMeshViewportBody(panel);
     if (body.w <= 0.0f || body.h <= 0.0f) {
         return;
     }
@@ -4901,6 +5052,8 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         int skipCasterIndex = -1;
         Color tintColor{};
         float tintAmount = 0.0f;
+        bool textured = false;
+        SceneTexturePtr texture;
     };
     // The software rasteriser owns several megabytes of per-pixel buffers.
     // Reusing them across frames keeps their pages mapped and avoids paying
@@ -4911,6 +5064,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         std::vector<uint32_t> solidSurfaces;
         std::vector<uint8_t> solidFrontFaces;
         std::vector<Vec3> solidWorldPositions;
+        std::vector<Color> solidAlbedos;
         std::vector<OutlineDraw> outlines;
         std::vector<ShadedSurface> shadedSurfaces;
         std::vector<MeshShadowObject> shadowCasters;
@@ -4937,12 +5091,14 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     std::vector<uint32_t>& solidSurfaces = scratch.solidSurfaces;
     std::vector<uint8_t>& solidFrontFaces = scratch.solidFrontFaces;
     std::vector<Vec3>& solidWorldPositions = scratch.solidWorldPositions;
+    std::vector<Color>& solidAlbedos = scratch.solidAlbedos;
     // The rasteriser fills (and clears) these buffers row by row so the clear
     // pass runs on all workers and stays cache-warm for the triangles that
     // follow. Only resize here; contents are produced inside the rasteriser.
     solidDepth.resize(solidCells);
     solidColors.resize(solidCells);
     solidFrontFaces.resize(solidCells);
+    scratch.solidAlbedos.resize(solidCells);
     std::vector<OutlineDraw>& outlines = scratch.outlines;
     outlines.clear();
     scratch.solidRects.clear();
@@ -4951,6 +5107,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     std::vector<ShadedSurface>& shadedSurfaces = scratch.shadedSurfaces;
     shadedSurfaces.clear();
     bool anySurfaceNeedsShadows = false;
+    bool anyTexturedSurface = false;
     // Occluders for projected shadows: only enabled renderers that opted into
     // casting shadows contribute their world-space triangles.
     std::vector<MeshShadowObject>& shadowCasters = scratch.shadowCasters;
@@ -5167,6 +5324,29 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 continue;
             }
             Vec3 base = renderer.materialColor;
+            // Real textures come from the renderer. Material Mode previews a
+            // generated UV grid on renderers that have not picked a texture
+            // yet, so the UV workspace always reads like Blender's textured
+            // view while Object Mode keeps the classic flat material look.
+            SceneTexturePtr effectiveTexture;
+            bool previewGrid = false;
+            if (!editing) {
+                if (renderer.texture && renderer.texture->Valid()) {
+                    effectiveTexture = renderer.texture;
+                } else if (material) {
+                    effectiveTexture = MakeBuiltinSceneTexture("uv_grid");
+                    previewGrid = true;
+                }
+            }
+            const bool textured = effectiveTexture != nullptr;
+            Vec3 albedoTint = base;
+            if (previewGrid) {
+                albedoTint = {0.78f + 0.22f * base.x, 0.78f + 0.22f * base.y,
+                              0.78f + 0.22f * base.z};
+                if (!renderer.enabled) {
+                    albedoTint = MeshScale(albedoTint, 0.48f);
+                }
+            }
             if (editing) {
                 // Edit Mode keeps the material hue but pulls very dark colours
                 // toward Blender's neutral grey so wire and orange selection
@@ -5227,8 +5407,9 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             }
             const Vec3 shadingNormal = frontFacing ? outwardNormal : MeshScale(outwardNormal, -1.0f);
             MeshFaceShade faceShade =
-                BuildMeshFaceShade(centroid, shadingNormal, view, base, renderer, shadeLights);
-            Color faceColor = faceShade.Evaluate(nullptr);
+                BuildMeshFaceShade(centroid, shadingNormal, view, textured ? albedoTint : base,
+                                   renderer, shadeLights);
+            Color faceColor = textured ? Color{} : faceShade.Evaluate(nullptr);
             Color tintColor{0x6F, 0xAE, 0xFF, 255};
             float tintAmount = 0.0f;
             if (!editing && !material && selected) {
@@ -5240,6 +5421,9 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 ShadedSurface surface;
                 surface.tintColor = tintColor;
                 surface.tintAmount = tintAmount;
+                surface.textured = textured;
+                surface.texture = effectiveTexture;
+                anyTexturedSurface = anyTexturedSurface || textured;
                 if (convexClosed) {
                     const auto found = shadowCasterIndexByObject.find(object.id);
                     if (found != shadowCasterIndexByObject.end()) {
@@ -5261,6 +5445,23 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             }
             const std::vector<uint32_t> triangles =
                 SceneMeshTriangulatePolygon(mesh.vertices, polygon);
+            const std::vector<Vec2> fallbackUVs =
+                (polygonIndex < mesh.polygonUVs.size() &&
+                 mesh.polygonUVs[polygonIndex].size() == polygon.size())
+                    ? std::vector<Vec2>{}
+                    : SceneMeshDefaultFaceUVs(mesh.vertices, polygon);
+            const std::vector<Vec2>& polygonUVs =
+                fallbackUVs.empty() ? mesh.polygonUVs[polygonIndex] : fallbackUVs;
+            const auto transformedUV = [&](uint32_t vertex) {
+                for (size_t corner = 0; corner < polygon.size(); ++corner) {
+                    if (polygon[corner] == vertex) {
+                        const Vec2 uv = corner < polygonUVs.size() ? polygonUVs[corner]
+                                                                   : Vec2{};
+                        return TransformMeshRendererUV(renderer, uv);
+                    }
+                }
+                return Vec2{};
+            };
             for (size_t t = 0; t + 2 < triangles.size(); t += 3) {
                 const uint32_t ia = triangles[t];
                 const uint32_t ib = triangles[t + 1];
@@ -5275,12 +5476,17 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 if (MeshDot(rawTriangleNormal, rawTriangleNormal) < 1.0e-16f) {
                     continue;
                 }
+                const Vec2 uva = textured ? transformedUV(ia) : Vec2{};
+                const Vec2 uvb = textured ? transformedUV(ib) : Vec2{};
+                const Vec2 uvc = textured ? transformedUV(ic) : Vec2{};
                 // Keep the part of a triangle in front of the near plane. A
                 // first-person camera inside a mesh has every surrounding wall
                 // crossing this plane; dropping the whole triangle would leave
                 // only the few faces whose corners all stay in front.
                 SceneClippedVertex clipped[4];
-                const int count = SceneClipTriangleNear(camera, wa, wb, wc, clipped);
+                const int count = SceneClipTriangleNear(
+                    camera, wa, wb, wc, clipped, textured ? &uva : nullptr,
+                    textured ? &uvb : nullptr, textured ? &uvc : nullptr);
                 for (int k = 1; k + 1 < count; ++k) {
                     const SceneClippedVertex& ca = clipped[0];
                     const SceneClippedVertex& cb = clipped[k];
@@ -5293,7 +5499,9 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                                 MeshProjectCamera(camera, cb.camera),
                                 MeshProjectCamera(camera, cc.camera), ca.camera.z, cb.camera.z,
                                 cc.camera.z, camera.perspective, faceColor, ca.world, cb.world,
-                                cc.world, surfaceIndex, frontFacing)) {
+                                cc.world, surfaceIndex, frontFacing, ca.uv, cb.uv, cc.uv,
+                                textured ? effectiveTexture.get() : nullptr, albedoTint,
+                                renderer.uvRepeat)) {
                             scratch.solidTriangles.push_back(prepared);
                         }
                     }
@@ -5325,9 +5533,37 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     }
     if (rasterValid) {
         MeshEditRasterizeSolidTriangles(solidDepth, solidColors, solidSurfaces, solidFrontFaces,
-                                        solidWorldPositions, solidWidth, solidHeight,
+                                        solidWorldPositions, scratch.solidAlbedos,
+                                        solidWidth, solidHeight,
                                         scratch.solidTriangles, anySurfaceNeedsShadows,
                                         solidCells >= 180000u);
+    }
+    // Textured pixels were rasterised with their sampled sRGB albedo. Apply
+    // the same per-face lighting response to each pixel before projected
+    // shadows overwrite the cells whose lights are occluded.
+    if (rasterValid && anyTexturedSurface) {
+        const auto relightTextured = [&]() {
+            for (size_t index = 0; index < solidCells; ++index) {
+                const uint32_t surfaceId = solidSurfaces[index];
+                if (surfaceId >= shadedSurfaces.size()) {
+                    continue;
+                }
+                const ShadedSurface& surface = shadedSurfaces[surfaceId];
+                if (!surface.textured) {
+                    continue;
+                }
+                const Color& albedo = solidAlbedos[index];
+                const Vec3 base{static_cast<float>(albedo.r) / 255.0f,
+                                static_cast<float>(albedo.g) / 255.0f,
+                                static_cast<float>(albedo.b) / 255.0f};
+                Color color = surface.shade.EvaluateBase(base, nullptr);
+                if (surface.tintAmount > 0.0f) {
+                    color = Mix(color, surface.tintColor, surface.tintAmount);
+                }
+                solidColors[index] = color;
+            }
+        };
+        relightTextured();
     }
     // Projected shadows: each visible pixel of a shadow-receiving face tests
     // visibility towards every contributing light. Only the direct light of a
@@ -5713,7 +5949,16 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                     if (!darkened) {
                         continue;
                     }
-                    Color color = surface.shade.Evaluate(visibility.data());
+                    Color color;
+                    if (surface.textured) {
+                        const Color& albedo = solidAlbedos[index];
+                        const Vec3 base{static_cast<float>(albedo.r) / 255.0f,
+                                        static_cast<float>(albedo.g) / 255.0f,
+                                        static_cast<float>(albedo.b) / 255.0f};
+                        color = surface.shade.EvaluateBase(base, visibility.data());
+                    } else {
+                        color = surface.shade.Evaluate(visibility.data());
+                    }
                     if (surface.tintAmount > 0.0f) {
                         color = Mix(color, surface.tintColor, surface.tintAmount);
                     }
@@ -5916,7 +6161,7 @@ void EditorWorkspace::DrawSceneMeshEditOverlay(DrawList& drawList, const Panel& 
     if (!object || !object->mesh.has_value()) {
         return;
     }
-    const Rect body = SceneBodyRect(panel);
+    const Rect body = SceneMeshViewportBody(panel);
     if (body.w <= 0.0f || body.h <= 0.0f) {
         return;
     }
@@ -6302,7 +6547,7 @@ void EditorWorkspace::DrawSceneMeshModeBar(DrawList& drawList, const Panel& pane
     if (!panel.scenePath.empty() && !panel.scene.loaded) {
         return;
     }
-    const Rect body = SceneBodyRect(panel);
+    const Rect body = SceneMeshViewportBody(panel);
     const ModeCapsuleGeometry capsule = ComputeModeCapsule(fonts_, scale_, body, state.editMode);
     if (capsule.bar.w <= 1.0f || capsule.bar.h <= 1.0f) {
         return;
@@ -6333,7 +6578,7 @@ void EditorWorkspace::DrawSceneMeshModeBar(DrawList& drawList, const Panel& pane
     drawList.AddRoundedRect(capsule.bar, radius, barFill);
     drawList.AddRoundedRectOutline(capsule.bar, radius, hairline, barBorder);
 
-    static const char* const kLabels[3] = {"物体模式", "编辑模式", "材质设置"};
+    static const char* const kLabels[3] = {"物体模式", "编辑模式", "UV 材质"};
     const int buttonPx = Px(12.0f);
     const float iconSize = S(14.0f);
     for (int i = 0; i < 3; ++i) {
@@ -6492,20 +6737,25 @@ void EditorWorkspace::DrawSceneMaterialPalette(DrawList& drawList, const Panel& 
                 available);
             x += keyWidth + S(6.0f);
         }
-        const Vec2 swatchCenter{x + S(5.0f), button.center().y};
-        Color swatch{static_cast<uint8_t>(std::lround(std::clamp(renderer.materialColor.x, 0.0f, 1.0f) * 255.0f)),
-                     static_cast<uint8_t>(std::lround(std::clamp(renderer.materialColor.y, 0.0f, 1.0f) * 255.0f)),
-                     static_cast<uint8_t>(std::lround(std::clamp(renderer.materialColor.z, 0.0f, 1.0f) * 255.0f)),
-                     255};
-        if (!renderer.enabled) {
-            swatch.r = static_cast<uint8_t>(swatch.r * 0.48f);
-            swatch.g = static_cast<uint8_t>(swatch.g * 0.48f);
-            swatch.b = static_cast<uint8_t>(swatch.b * 0.48f);
+        // Blender-style material preview swatch: the assigned texture (or the
+        // generated UV preview) as a tiny rounded thumbnail instead of a flat
+        // colour dot, so each slot is recognisable at a glance.
+        const float thumbSize = S(20.0f);
+        const Rect thumbRect{x, button.center().y - thumbSize * 0.5f, thumbSize, thumbSize};
+        const SceneTexturePtr thumbnail =
+            renderer.texture && renderer.texture->Valid()
+                ? renderer.texture
+                : MakeBuiltinSceneTexture("uv_grid");
+        drawList.AddRoundedRect(thumbRect, S(4.5f), Color{0x0E, 0x11, 0x17, 250});
+        if (thumbnail) {
+            AddMaterialThumbnail(drawList, *thumbnail, thumbRect.inset(S(1.6f)), 16,
+                                 renderer.enabled ? 255 : 112);
         }
-        drawList.AddCircle(swatchCenter, S(6.0f), Color{0x10, 0x12, 0x17, 235}, 22);
-        drawList.AddCircle(swatchCenter, S(4.6f), swatch, 22);
-        x += S(10.0f) + S(6.0f);
-        const Rect textRect{x, button.y, std::max(0.0f, button.right() - S(10.0f) - x), button.h};
+        drawList.AddRoundedRectOutline(thumbRect, S(4.5f), hairline,
+                                       active ? WithAlpha(kMaterialAccentBright, 220)
+                                              : Color{0x4A, 0x52, 0x62, 220});
+        x += thumbSize + S(7.0f);
+        const Rect textRect{x, button.y, std::max(0.0f, button.right() - S(8.0f) - x), button.h};
         if (textRect.w > 1.0f) {
             const Color textColor = active ? Color{0xF3, 0xF8, 0xFF, 255}
                                            : (renderer.enabled ? Color{0xDD, 0xE2, 0xEA, 245}
@@ -6515,6 +6765,719 @@ void EditorWorkspace::DrawSceneMaterialPalette(DrawList& drawList, const Panel& 
                                        renderer.id, kMeshFaceRegular, px, textColor, textRect.w);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Material Mode UV workspace: docked Blender-style UV editor and UV editing
+// ---------------------------------------------------------------------------
+
+Rect EditorWorkspace::SceneMaterialUvPanelRect(const Panel& panel) const {
+    if (!panel.scene.materialMode) {
+        return {};
+    }
+    const Rect body = SceneBodyRect(panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return {};
+    }
+    float width = std::clamp(body.w * 0.36f, S(300.0f), S(380.0f));
+    width = std::min(width, body.w * 0.52f);
+    return {body.right() - width, body.y, width, body.h};
+}
+
+Rect EditorWorkspace::SceneMaterialUvPanelRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    return SceneMaterialUvPanelRect(*panel);
+}
+
+Rect EditorWorkspace::SceneMeshViewportBody(const Panel& panel) const {
+    const Rect body = SceneBodyRect(panel);
+    const Rect uvPanel = SceneMaterialUvPanelRect(panel);
+    if (uvPanel.w > 0.0f && uvPanel.x > body.x) {
+        return {body.x, body.y, std::max(1.0f, uvPanel.x - body.x), body.h};
+    }
+    return body;
+}
+
+Rect EditorWorkspace::SceneMeshViewportRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    return SceneMeshViewportBody(*panel);
+}
+
+Rect EditorWorkspace::SceneMaterialUvCanvasRect(const Panel& panel) const {
+    const Rect dock = SceneMaterialUvPanelRect(panel);
+    if (dock.w <= 1.0f || dock.h <= 1.0f) {
+        return {};
+    }
+    const float headerH = S(62.0f);
+    const float footerH = S(58.0f);
+    const float margin = S(18.0f);
+    const float availableW = std::max(S(40.0f), dock.w - margin * 2.0f);
+    const float availableH = std::max(S(40.0f), dock.h - headerH - footerH - margin * 2.0f);
+    const float side = std::min(availableW, availableH);
+    return {dock.x + (dock.w - side) * 0.5f,
+            dock.y + headerH + margin + std::max(0.0f, (availableH - side) * 0.5f), side, side};
+}
+
+Rect EditorWorkspace::SceneMaterialUvCanvasRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    return SceneMaterialUvCanvasRect(*panel);
+}
+
+Rect EditorWorkspace::SceneMaterialUvButtonRect(const Panel& panel, int index) const {
+    const Rect dock = SceneMaterialUvPanelRect(panel);
+    if (dock.w <= 1.0f || index < 0 || index > 2) {
+        return {};
+    }
+    const float padding = S(12.0f);
+    const float gap = S(6.0f);
+    const float height = S(28.0f);
+    const float width = std::max(S(30.0f), (dock.w - padding * 2.0f - gap * 2.0f) / 3.0f);
+    return {dock.x + padding + static_cast<float>(index) * (width + gap),
+            dock.bottom() - S(12.0f) - height, width, height};
+}
+
+Rect EditorWorkspace::SceneMaterialUvResetRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    return SceneMaterialUvButtonRect(*panel, 0);
+}
+
+Rect EditorWorkspace::SceneMaterialUvFitRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    return SceneMaterialUvButtonRect(*panel, 1);
+}
+
+Rect EditorWorkspace::SceneMaterialUvRotateRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    return SceneMaterialUvButtonRect(*panel, 2);
+}
+
+int EditorWorkspace::SceneMaterialActiveRenderer(const Panel& panel) const {
+    const SceneUiState& state = panel.scene;
+    if (!state.materialMode) {
+        return -1;
+    }
+    const SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!object || !object->mesh.has_value() || object->meshRenderers.empty()) {
+        return -1;
+    }
+    const int highlighted = SceneMaterialHighlightedRenderer(panel.id);
+    if (highlighted >= 0 &&
+        static_cast<size_t>(highlighted) < object->meshRenderers.size()) {
+        return highlighted;
+    }
+    if (!state.editSelected.empty()) {
+        const std::vector<int> owners = BuildFaceRendererOwners(*object);
+        for (int face : state.editSelected) {
+            if (face >= 0 && static_cast<size_t>(face) < owners.size() && owners[face] >= 0) {
+                return owners[face];
+            }
+        }
+    }
+    return 0;
+}
+
+int EditorWorkspace::SceneMaterialActiveRenderer(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return -1;
+    }
+    return SceneMaterialActiveRenderer(*panel);
+}
+
+SceneTexturePtr EditorWorkspace::SceneMaterialActiveTexture(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return nullptr;
+    }
+    const SceneUiState& state = panel->scene;
+    const SceneObject* object = state.doc.FindObject(state.editObjectId);
+    const int rendererIndex = SceneMaterialActiveRenderer(*panel);
+    if (!object || rendererIndex < 0 ||
+        static_cast<size_t>(rendererIndex) >= object->meshRenderers.size()) {
+        return nullptr;
+    }
+    const SceneMeshRenderer& renderer = object->meshRenderers[static_cast<size_t>(rendererIndex)];
+    return renderer.texture && renderer.texture->Valid() ? renderer.texture
+                                                         : MakeBuiltinSceneTexture("uv_grid");
+}
+
+bool EditorWorkspace::SceneMaterialUvCornerScreenPosition(int panelId, int faceIndex,
+                                                          int cornerIndex, Vec2& out) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        faceIndex < 0 || cornerIndex < 0) {
+        return false;
+    }
+    const SceneObject* object = panel->scene.doc.FindObject(panel->scene.editObjectId);
+    if (!object || !object->mesh.has_value()) {
+        return false;
+    }
+    const SceneMesh& mesh = *object->mesh;
+    if (static_cast<size_t>(faceIndex) >= mesh.polygons.size() ||
+        static_cast<size_t>(cornerIndex) >= mesh.polygons[static_cast<size_t>(faceIndex)].size()) {
+        return false;
+    }
+    const Rect canvas = SceneMaterialUvCanvasRect(*panel);
+    if (canvas.w <= 1.0f) {
+        return false;
+    }
+    Vec2 uv{};
+    if (static_cast<size_t>(faceIndex) < mesh.polygonUVs.size() &&
+        static_cast<size_t>(cornerIndex) < mesh.polygonUVs[static_cast<size_t>(faceIndex)].size()) {
+        uv = mesh.polygonUVs[static_cast<size_t>(faceIndex)][static_cast<size_t>(cornerIndex)];
+    } else {
+        const std::vector<Vec2> defaults = SceneMeshDefaultFaceUVs(
+            mesh.vertices, mesh.polygons[static_cast<size_t>(faceIndex)]);
+        if (static_cast<size_t>(cornerIndex) < defaults.size()) {
+            uv = defaults[static_cast<size_t>(cornerIndex)];
+        }
+    }
+    out = UvEditorToCanvas(canvas, uv);
+    return true;
+}
+
+bool EditorWorkspace::SceneMaterialUvHandleAt(const Panel& panel, float x, float y,
+                                              int& faceIndex, int& cornerIndex) const {
+    faceIndex = -1;
+    cornerIndex = -1;
+    const SceneUiState& state = panel.scene;
+    const SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!state.materialMode || !object || !object->mesh.has_value()) {
+        return false;
+    }
+    const Rect canvas = SceneMaterialUvCanvasRect(panel);
+    if (canvas.w <= 1.0f || !canvas.inset(-S(10.0f)).contains(x, y)) {
+        return false;
+    }
+    const float radius = S(10.0f);
+    float best = radius * radius;
+    const SceneMesh& mesh = *object->mesh;
+    for (int face : state.editSelected) {
+        if (face < 0 || static_cast<size_t>(face) >= mesh.polygons.size()) {
+            continue;
+        }
+        const size_t cornerCount = mesh.polygons[static_cast<size_t>(face)].size();
+        for (size_t corner = 0; corner < cornerCount; ++corner) {
+            Vec2 point{};
+            if (!SceneMaterialUvCornerScreenPosition(panel.id, face, static_cast<int>(corner),
+                                                     point)) {
+                continue;
+            }
+            const float dx = point.x - x;
+            const float dy = point.y - y;
+            const float distance = dx * dx + dy * dy;
+            if (distance <= best) {
+                best = distance;
+                faceIndex = face;
+                cornerIndex = static_cast<int>(corner);
+            }
+        }
+    }
+    return faceIndex >= 0;
+}
+
+bool EditorWorkspace::ApplySceneMaterialUvOperation(Panel& panel, const char* label,
+                                                    int operation) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded || !panel.scene.materialMode) {
+        return false;
+    }
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!object || !object->mesh.has_value() || object->mesh->polygons.empty()) {
+        return false;
+    }
+    SceneMesh& mesh = *object->mesh;
+    SceneMeshEnsureUVs(mesh);
+    std::vector<int> faces;
+    for (int face : state.editSelected) {
+        if (face >= 0 && static_cast<size_t>(face) < mesh.polygons.size()) {
+            faces.push_back(face);
+        }
+    }
+    if (faces.empty()) {
+        if (operation != 0) {
+            return false;
+        }
+        for (size_t p = 0; p < mesh.polygons.size(); ++p) {
+            faces.push_back(static_cast<int>(p));
+        }
+    }
+    bool changed = false;
+    const auto differs = [](const Vec2& a, const Vec2& b) {
+        return std::fabs(a.x - b.x) > 1.0e-6f || std::fabs(a.y - b.y) > 1.0e-6f;
+    };
+    if (operation == 0) {
+        const std::vector<std::vector<Vec2>> defaults = SceneMeshDefaultUVs(mesh);
+        for (int face : faces) {
+            const size_t p = static_cast<size_t>(face);
+            const std::vector<Vec2>& faceDefaults =
+                p < defaults.size() ? defaults[p]
+                                    : SceneMeshDefaultFaceUVs(mesh.vertices, mesh.polygons[p]);
+            for (size_t corner = 0; corner < faceDefaults.size(); ++corner) {
+                if (differs(mesh.polygonUVs[p][corner], faceDefaults[corner])) {
+                    changed = true;
+                }
+                mesh.polygonUVs[p][corner] = faceDefaults[corner];
+            }
+        }
+    } else {
+        Vec2 minimum{std::numeric_limits<float>::infinity(),
+                     std::numeric_limits<float>::infinity()};
+        Vec2 maximum{-std::numeric_limits<float>::infinity(),
+                     -std::numeric_limits<float>::infinity()};
+        for (int face : faces) {
+            for (const Vec2& uv : mesh.polygonUVs[static_cast<size_t>(face)]) {
+                minimum.x = std::min(minimum.x, uv.x);
+                minimum.y = std::min(minimum.y, uv.y);
+                maximum.x = std::max(maximum.x, uv.x);
+                maximum.y = std::max(maximum.y, uv.y);
+            }
+        }
+        const float spanX = maximum.x - minimum.x;
+        const float spanY = maximum.y - minimum.y;
+        if (!(std::max(spanX, spanY) > 1.0e-6f)) {
+            return false;
+        }
+        const Vec2 center{(minimum.x + maximum.x) * 0.5f, (minimum.y + maximum.y) * 0.5f};
+        if (operation == 1) {
+            const float factor = 1.0f / std::max(spanX, spanY);
+            for (int face : faces) {
+                for (Vec2& uv : mesh.polygonUVs[static_cast<size_t>(face)]) {
+                    const Vec2 next{(uv.x - center.x) * factor + 0.5f,
+                                    (uv.y - center.y) * factor + 0.5f};
+                    if (differs(uv, next)) {
+                        changed = true;
+                    }
+                    uv = next;
+                }
+            }
+        } else if (operation == 2) {
+            for (int face : faces) {
+                for (Vec2& uv : mesh.polygonUVs[static_cast<size_t>(face)]) {
+                    // 90 degrees counter-clockwise around the selection bounds.
+                    const Vec2 next{center.x - (uv.y - center.y),
+                                    center.y + (uv.x - center.x)};
+                    if (differs(uv, next)) {
+                        changed = true;
+                    }
+                    uv = next;
+                }
+            }
+        }
+    }
+    if (!changed) {
+        return false;
+    }
+    MarkSceneDirty(panel);
+    state.editHover = -1;
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    CommitSceneHistory(panel, label);
+    return true;
+}
+
+bool EditorWorkspace::ResetSelectedSceneUVs(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    return panel && ApplySceneMaterialUvOperation(*panel, "重置 UV", 0);
+}
+
+bool EditorWorkspace::FitSelectedSceneUVs(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    return panel && ApplySceneMaterialUvOperation(*panel, "适配 UV 到 0–1", 1);
+}
+
+bool EditorWorkspace::RotateSelectedSceneUVs90(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    return panel && ApplySceneMaterialUvOperation(*panel, "旋转 UV 90°", 2);
+}
+
+void EditorWorkspace::CancelSceneUvDrag(Panel& panel, bool restore) {
+    if (!sceneUvDrag_.active) {
+        return;
+    }
+    const bool restoreMesh = restore && sceneUvDrag_.panelId == panel.id;
+    if (restoreMesh) {
+        SceneUiState& state = panel.scene;
+        if (SceneObject* object = state.doc.FindObject(sceneUvDrag_.objectId)) {
+            if (object->mesh.has_value()) {
+                *object->mesh = sceneUvDrag_.originalMesh;
+            }
+        }
+        SyncSceneDirtyFromSaved(panel);
+    }
+    sceneUvDrag_ = SceneUvDragState{};
+}
+
+bool EditorWorkspace::HandleSceneMaterialUvInput(const UiInput& input) {
+    Panel* panel = nullptr;
+    if (sceneUvDrag_.active) {
+        panel = FindPanel(sceneUvDrag_.panelId);
+        if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+            !panel->scene.materialMode) {
+            sceneUvDrag_ = SceneUvDragState{};
+            return false;
+        }
+    } else {
+        Panel* hovered = PanelAt(mouseX_, mouseY_);
+        if (!hovered || hovered->type != PanelType::SceneEditor || !hovered->scene.loaded ||
+            !hovered->scene.materialMode) {
+            return false;
+        }
+        const Rect dock = SceneMaterialUvPanelRect(*hovered);
+        if (dock.w <= 1.0f || !dock.contains(input.mouseX, input.mouseY)) {
+            return false;
+        }
+        panel = hovered;
+        if (!input.mousePressed) {
+            // Consume hover / wheel over the dock so it never falls through
+            // to the 3D marquee or object picking.
+            return input.mousePressedRight || input.mouseReleased;
+        }
+        SceneUiState& state = panel->scene;
+        for (int index = 0; index < 3; ++index) {
+            const Rect button = SceneMaterialUvButtonRect(*panel, index);
+            if (button.w <= 1.0f || !button.contains(input.mouseX, input.mouseY)) {
+                continue;
+            }
+            if (index == 0) {
+                (void)ResetSelectedSceneUVs(panel->id);
+            } else if (index == 1) {
+                (void)FitSelectedSceneUVs(panel->id);
+            } else {
+                (void)RotateSelectedSceneUVs90(panel->id);
+            }
+            return true;
+        }
+        int face = -1;
+        int corner = -1;
+        if (SceneMaterialUvHandleAt(*panel, input.mouseX, input.mouseY, face, corner)) {
+            const SceneObject* object = state.doc.FindObject(state.editObjectId);
+            if (object && object->mesh.has_value() &&
+                static_cast<size_t>(face) < object->mesh->polygons.size() &&
+                static_cast<size_t>(corner) < object->mesh->polygons[static_cast<size_t>(face)].size()) {
+                SceneMesh& mesh = *state.doc.FindObject(state.editObjectId)->mesh;
+                SceneMeshEnsureUVs(mesh);
+                const Rect canvas = SceneMaterialUvCanvasRect(*panel);
+                const Vec2 mouseUV =
+                    UvCanvasToEditor(canvas, input.mouseX, input.mouseY);
+                const Vec2 current = mesh.polygonUVs[static_cast<size_t>(face)][static_cast<size_t>(corner)];
+                sceneUvDrag_ = SceneUvDragState{};
+                sceneUvDrag_.active = true;
+                sceneUvDrag_.panelId = panel->id;
+                sceneUvDrag_.objectId = state.editObjectId;
+                sceneUvDrag_.faceIndex = face;
+                sceneUvDrag_.cornerIndex = corner;
+                sceneUvDrag_.grabOffsetUV = {current.x - mouseUV.x, current.y - mouseUV.y};
+                sceneUvDrag_.originalMesh = mesh;
+                sceneUvDrag_.dirtyBefore = state.dirty;
+                state.lastClickId = -1;
+                state.lastClickTime = -10000.0;
+            }
+            return true;
+        }
+        // A click on empty editor space is consumed by the UV dock.
+        return true;
+    }
+
+    SceneUiState& state = panel->scene;
+    if (sceneUvDrag_.active) {
+        const bool escape = ContainsKey(input, GLFW_KEY_ESCAPE);
+        if (escape || input.mousePressedRight) {
+            CancelSceneUvDrag(*panel, true);
+            return true;
+        }
+        if (input.mouseDown) {
+            SceneObject* object = state.doc.FindObject(sceneUvDrag_.objectId);
+            if (object && object->mesh.has_value()) {
+                SceneMesh& mesh = *object->mesh;
+                if (static_cast<size_t>(sceneUvDrag_.faceIndex) < mesh.polygonUVs.size() &&
+                    static_cast<size_t>(sceneUvDrag_.cornerIndex) <
+                        mesh.polygonUVs[static_cast<size_t>(sceneUvDrag_.faceIndex)].size()) {
+                    const Rect canvas = SceneMaterialUvCanvasRect(*panel);
+                    const Vec2 mouseUV = UvCanvasToEditor(canvas, input.mouseX, input.mouseY);
+                    Vec2 next{mouseUV.x + sceneUvDrag_.grabOffsetUV.x,
+                              mouseUV.y + sceneUvDrag_.grabOffsetUV.y};
+                    // Keep dragged handles inside the visible UV canvas margin
+                    // so an island can never be lost off-screen.
+                    next.x = std::clamp(next.x, kUvEditorMin + 0.02f,
+                                        kUvEditorMin + kUvEditorSpan - 0.02f);
+                    next.y = std::clamp(next.y, kUvEditorMin + 0.02f,
+                                        kUvEditorMin + kUvEditorSpan - 0.02f);
+                    Vec2& target =
+                        mesh.polygonUVs[static_cast<size_t>(sceneUvDrag_.faceIndex)]
+                                       [static_cast<size_t>(sceneUvDrag_.cornerIndex)];
+                    if (std::fabs(target.x - next.x) > 1.0e-6f ||
+                        std::fabs(target.y - next.y) > 1.0e-6f) {
+                        target = next;
+                        sceneUvDrag_.moved = true;
+                        MarkSceneDirty(*panel);
+                    }
+                }
+            }
+            return true;
+        }
+        if (input.mouseReleased) {
+            const bool moved = sceneUvDrag_.moved;
+            sceneUvDrag_ = SceneUvDragState{};
+            if (moved) {
+                state.editHover = -1;
+                CommitSceneHistory(*panel, "调整 UV");
+            }
+            return true;
+        }
+        return true;
+    }
+    return false;
+}
+
+void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel& panel) const {
+    const SceneUiState& state = panel.scene;
+    if (!state.materialMode) {
+        return;
+    }
+    const Rect dock = SceneMaterialUvPanelRect(panel);
+    const Rect canvas = SceneMaterialUvCanvasRect(panel);
+    if (dock.w <= 1.0f || dock.h <= 1.0f || canvas.w <= 1.0f || canvas.h <= 1.0f) {
+        return;
+    }
+    const SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!object || !object->mesh.has_value() || object->meshRenderers.empty()) {
+        return;
+    }
+    const SceneMesh& mesh = *object->mesh;
+    const int activeRenderer = SceneMaterialActiveRenderer(panel);
+    const SceneMeshRenderer& renderer =
+        activeRenderer >= 0 && static_cast<size_t>(activeRenderer) < object->meshRenderers.size()
+            ? object->meshRenderers[static_cast<size_t>(activeRenderer)]
+            : object->meshRenderers.front();
+    const SceneTexturePtr texture =
+        renderer.texture && renderer.texture->Valid() ? renderer.texture
+                                                      : MakeBuiltinSceneTexture("uv_grid");
+    const bool interactive = !actionMenu_.open && modal_.kind == ModalKind::None &&
+                             propertyPopup_.kind == PropertyPopupKind::None &&
+                             propertyEdit_.field == ScenePropertyField::None &&
+                             draggingPanelId_ < 0 && !sceneFly_.active;
+    const int boldPx = Px(13.0f);
+    const int smallPx = Px(11.0f);
+    const float hairline = std::max(1.0f, S(1.0f));
+
+    drawList.SetScissor(dock);
+    drawList.AddRect(dock, Color{0x15, 0x18, 0x1F, 255});
+    drawList.AddRect({dock.x, dock.y, S(1.0f), dock.h}, Color{0x36, 0x43, 0x59, 255});
+
+    // Header: title, active image name and a small UV badge.
+    const Rect titleRect{dock.x + S(16.0f), dock.y + S(10.0f), dock.w - S(32.0f), S(22.0f)};
+    drawList.AddRoundedRect({titleRect.x, titleRect.y + S(3.0f), S(3.0f), S(16.0f)}, S(1.5f),
+                            kMaterialAccent);
+    drawList.AddText(fonts_, titleRect.x + S(11.0f),
+                     BaselineInRect(titleRect, kMeshFaceBold, boldPx), "UV 编辑器",
+                     kMeshFaceBold, boldPx, Color{0xF2, 0xF5, 0xFA, 255});
+    const std::string badge = "UV";
+    const float badgeWidth = fonts_.Measure(badge, kMeshFaceBold, Px(10.0f)) + S(14.0f);
+    const Rect badgeRect{titleRect.right() - badgeWidth, titleRect.y + S(2.0f), badgeWidth,
+                         S(18.0f)};
+    drawList.AddRoundedRect(badgeRect, S(5.0f), Color{0x1D, 0x35, 0x53, 240});
+    drawList.AddRoundedRectOutline(badgeRect, S(5.0f), hairline, WithAlpha(kMaterialAccent, 170));
+    const float badgeTextW = fonts_.Measure(badge, kMeshFaceBold, Px(10.0f));
+    drawList.AddText(fonts_, badgeRect.center().x - badgeTextW * 0.5f,
+                     BaselineInRect(badgeRect, kMeshFaceBold, Px(10.0f)), badge, kMeshFaceBold,
+                     Px(10.0f), Color{0xD8, 0xEA, 0xFF, 255});
+    const Rect subRect{dock.x + S(27.0f), dock.y + S(30.0f), dock.w - S(40.0f), S(20.0f)};
+    std::string subtitle = "活动贴图 · " + texture->name;
+    if (!renderer.texture) {
+        subtitle += "（预览）";
+    }
+    drawList.AddTextEllipsized(fonts_, subRect.x, BaselineInRect(subRect, kMeshFaceRegular, smallPx),
+                               subtitle, kMeshFaceRegular, smallPx, Color{0x93, 0xA3, 0xBC, 255},
+                               subRect.w);
+    drawList.AddRect({dock.x + S(14.0f), dock.y + S(56.0f), dock.w - S(28.0f), hairline},
+                     WithAlpha(Color{0x42, 0x4E, 0x66, 255}, 180));
+
+    // Canvas frame and the active image. 128x128 nearest-sampled cells keep
+    // the full-resolution texture legible without per-pixel UI vertices.
+    drawList.AddRoundedRect({canvas.x - S(4.0f), canvas.y - S(4.0f), canvas.w + S(8.0f),
+                             canvas.h + S(8.0f)},
+                            S(8.0f), Color{0x0B, 0x0D, 0x12, 255});
+    drawList.AddRect(canvas, Color{0x1B, 0x1F, 0x28, 255});
+    if (texture) {
+        AddUvEditorMosaic(drawList, *texture, canvas, renderer, 128, 128);
+    }
+    const Vec2 uvZero = UvEditorToCanvas(canvas, {0.0f, 0.0f});
+    const Vec2 uvOne = UvEditorToCanvas(canvas, {1.0f, 1.0f});
+    const Rect imageRect{uvOne.x, uvOne.y, uvZero.x - uvOne.x, uvZero.y - uvOne.y};
+    const Color outside{0x06, 0x08, 0x0D, 112};
+    if (imageRect.y > canvas.y) {
+        drawList.AddRect({canvas.x, canvas.y, canvas.w, imageRect.y - canvas.y}, outside);
+    }
+    if (imageRect.bottom() < canvas.bottom()) {
+        drawList.AddRect({canvas.x, imageRect.bottom(), canvas.w,
+                          canvas.bottom() - imageRect.bottom()},
+                         outside);
+    }
+    if (imageRect.x > canvas.x) {
+        drawList.AddRect({canvas.x, imageRect.y, imageRect.x - canvas.x, imageRect.h}, outside);
+    }
+    if (imageRect.right() < canvas.right()) {
+        drawList.AddRect({imageRect.right(), imageRect.y, canvas.right() - imageRect.right(),
+                          imageRect.h},
+                         outside);
+    }
+    for (int step = 0; step <= 4; ++step) {
+        const float t = static_cast<float>(step) * 0.25f;
+        const Vec2 a = UvEditorToCanvas(canvas, {t, 0.0f});
+        const Vec2 b = UvEditorToCanvas(canvas, {t, 1.0f});
+        const Vec2 c = UvEditorToCanvas(canvas, {0.0f, t});
+        const Vec2 d = UvEditorToCanvas(canvas, {1.0f, t});
+        const bool border = step == 0 || step == 4;
+        const Color gridColor = border ? Color{0xE8, 0xEE, 0xF8, 170}
+                                       : Color{0xFF, 0xFF, 0xFF, 36};
+        drawList.AddLine(a, b, border ? S(1.2f) : hairline, gridColor);
+        drawList.AddLine(c, d, border ? S(1.2f) : hairline, gridColor);
+    }
+    // Small axis hints in the lower-left margin.
+    drawList.AddText(fonts_, canvas.x + S(4.0f), canvas.bottom() - S(4.0f), "U", kMeshFaceBold,
+                     Px(9.0f), WithAlpha(Color{0xF5, 0xC5, 0x5A, 255}, 190));
+    drawList.AddText(fonts_, canvas.x + S(4.0f), canvas.y + S(13.0f), "V", kMeshFaceBold,
+                     Px(9.0f), WithAlpha(Color{0x7A, 0xD7, 0xA6, 255}, 190));
+
+    // UV wireframe and orange selection handles, Blender-style.
+    const std::vector<int> owners = BuildFaceRendererOwners(*object);
+    const std::vector<std::vector<Vec2>> fallbackUVs =
+        SceneMeshHasValidUVs(mesh) ? std::vector<std::vector<Vec2>>{} : SceneMeshDefaultUVs(mesh);
+    const auto cornerUV = [&](size_t polygonIndex, size_t corner) -> Vec2 {
+        if (!fallbackUVs.empty()) {
+            return fallbackUVs[polygonIndex][corner];
+        }
+        return mesh.polygonUVs[polygonIndex][corner];
+    };
+    for (size_t p = 0; p < mesh.polygons.size(); ++p) {
+        const bool selected = state.editSelected.count(static_cast<int>(p)) > 0;
+        if (selected) {
+            continue;
+        }
+        const size_t corners = mesh.polygons[p].size();
+        if (corners < 2) {
+            continue;
+        }
+        const bool activeOwned = p < owners.size() && owners[p] == activeRenderer;
+        const Color wire = activeOwned ? Color{0xDD, 0xE8, 0xFA, 196}
+                                       : Color{0x9C, 0xAF, 0xCC, 104};
+        for (size_t c = 0; c < corners; ++c) {
+            const Vec2 a = UvEditorToCanvas(canvas, cornerUV(p, c));
+            const Vec2 b = UvEditorToCanvas(canvas, cornerUV(p, (c + 1) % corners));
+            drawList.AddLine(a, b, std::max(1.0f, S(1.15f)), wire);
+        }
+    }
+    int hoverFace = -1;
+    int hoverCorner = -1;
+    const bool dragging = sceneUvDrag_.active && sceneUvDrag_.panelId == panel.id;
+    if (!dragging && interactive) {
+        (void)SceneMaterialUvHandleAt(panel, mouseX_, mouseY_, hoverFace, hoverCorner);
+    }
+    for (int face : state.editSelected) {
+        if (face < 0 || static_cast<size_t>(face) >= mesh.polygons.size()) {
+            continue;
+        }
+        const size_t p = static_cast<size_t>(face);
+        const size_t corners = mesh.polygons[p].size();
+        if (corners < 2) {
+            continue;
+        }
+        std::vector<Vec2> points;
+        points.reserve(corners);
+        for (size_t c = 0; c < corners; ++c) {
+            points.push_back(UvEditorToCanvas(canvas, cornerUV(p, c)));
+        }
+        if (corners >= 3) {
+            drawList.AddPolygonFan(points.data(), static_cast<int>(corners),
+                                   WithAlpha(kMeshSelectOrange, 44));
+        }
+        for (size_t c = 0; c < corners; ++c) {
+            const Vec2 a = points[c];
+            const Vec2 b = points[(c + 1) % corners];
+            drawList.AddLineGradient(a, b, S(5.5f), WithAlpha(kMeshSelectOrange, 46),
+                                     WithAlpha(kMeshSelectOrange, 46));
+            drawList.AddLine(a, b, std::max(1.6f, S(2.1f)), kMeshSelectOrange);
+        }
+    }
+    for (int face : state.editSelected) {
+        if (face < 0 || static_cast<size_t>(face) >= mesh.polygons.size()) {
+            continue;
+        }
+        const size_t p = static_cast<size_t>(face);
+        for (size_t c = 0; c < mesh.polygons[p].size(); ++c) {
+            const Vec2 point = UvEditorToCanvas(canvas, cornerUV(p, c));
+            const bool hovered = face == hoverFace && static_cast<int>(c) == hoverCorner;
+            const bool grabbed = dragging && face == sceneUvDrag_.faceIndex &&
+                                 static_cast<int>(c) == sceneUvDrag_.cornerIndex;
+            const Color fill = (hovered || grabbed) ? kMeshHoverOrange : kMeshSelectOrange;
+            drawList.AddCircle(point, S(hovered || grabbed ? 6.2f : 5.2f),
+                               Color{0x0C, 0x0E, 0x13, 235}, 20);
+            drawList.AddCircle(point, S(hovered || grabbed ? 4.6f : 3.9f), fill, 20);
+            if (hovered || grabbed) {
+                drawList.AddCircle(point, S(1.8f), Color{255, 246, 230, 250}, 16);
+            }
+        }
+    }
+
+    // Hint between the canvas and the footer tools.
+    const float hintTop = canvas.bottom() + S(8.0f);
+    const float footerTop = SceneMaterialUvButtonRect(panel, 0).y;
+    if (footerTop - hintTop >= S(14.0f)) {
+        const std::string hint = "拖动橙色角点调整 UV · 修改自动保存到历史";
+        const float hintWidth = fonts_.Measure(hint, kMeshFaceRegular, Px(10.5f));
+        const Rect hintRect{dock.x + S(10.0f), hintTop, dock.w - S(20.0f), S(16.0f)};
+        if (hintWidth <= hintRect.w) {
+            drawList.AddText(fonts_, dock.center().x - hintWidth * 0.5f,
+                             BaselineInRect(hintRect, kMeshFaceRegular, Px(10.5f)), hint,
+                             kMeshFaceRegular, Px(10.5f), Color{0x7F, 0x8F, 0xA8, 255});
+        }
+    }
+    static const char* const kButtonLabels[3] = {"重置 UV", "适配 0–1", "旋转 90°"};
+    for (int index = 0; index < 3; ++index) {
+        const Rect button = SceneMaterialUvButtonRect(panel, index);
+        if (button.w <= 1.0f || button.h <= 1.0f) {
+            continue;
+        }
+        const bool enabled = index == 0 || !state.editSelected.empty();
+        const bool hovered = interactive && enabled && button.contains(mouseX_, mouseY_);
+        const Color fill = hovered ? Color{0x25, 0x46, 0x6D, 250} : Color{0x1E, 0x23, 0x2D, 248};
+        drawList.AddRoundedRect(button, S(7.0f), fill);
+        drawList.AddRoundedRectOutline(button, S(7.0f), hairline,
+                                       hovered ? kMaterialAccentBright
+                                               : Color{0x40, 0x4A, 0x5D, 235});
+        const int buttonPx = Px(11.5f);
+        const float labelWidth =
+            fonts_.Measure(kButtonLabels[index], kMeshFaceBold, buttonPx);
+        drawList.AddTextEllipsized(
+            fonts_, button.center().x - std::min(labelWidth, button.w - S(8.0f)) * 0.5f,
+            BaselineInRect(button, kMeshFaceBold, buttonPx), kButtonLabels[index], kMeshFaceBold,
+            buttonPx,
+            enabled ? (hovered ? Color{0xF5, 0xF9, 0xFF, 255} : Color{0xC9, 0xD5, 0xE6, 255})
+                    : Color{0x62, 0x6C, 0x7D, 220},
+            button.w - S(8.0f));
+    }
+    // Restore the 3D viewport clip for the HUDs drawn after this dock.
+    drawList.SetScissor(SceneMeshViewportBody(panel));
 }
 
 void EditorWorkspace::DrawSceneEditToolbar(DrawList& drawList, const Panel& panel) {
@@ -6589,14 +7552,14 @@ void EditorWorkspace::DrawSceneMeshHud(DrawList& drawList, const Panel& panel) {
     if (!object || !object->mesh.has_value()) {
         return;
     }
-    const Rect body = SceneBodyRect(panel);
+    const Rect body = SceneMeshViewportBody(panel);
     if (body.w <= 1.0f || body.h <= 1.0f) {
         return;
     }
     const size_t total = EditElementCount(*object->mesh, state.editSelectMode);
     const size_t selected = state.editSelected.size();
     if (state.materialMode) {
-        std::string status = "材质设置   已选面 " + std::to_string(selected) + " / " +
+        std::string status = "UV 材质   已选面 " + std::to_string(selected) + " / " +
                              std::to_string(object->mesh->polygons.size());
         const int highlighted = SceneMaterialHighlightedRenderer(panel.id);
         if (highlighted >= 0 &&
@@ -6614,9 +7577,10 @@ void EditorWorkspace::DrawSceneMeshHud(DrawList& drawList, const Panel& panel) {
             }
             assignKeys += Shortcuts().Display(MaterialAssignAction(static_cast<int>(i)));
         }
-        status += "   快捷键 " + assignKeys + " 或点击上方按钮分配 · Shift 加选 · 拖拽框选 · " +
+        status += "   " + assignKeys + " 或点击材质分配 · Shift 加选 · 拖拽框选 · " +
                   Shortcuts().Display(ShortcutAction::MeshEditSelectAll) + " 全选 · " +
-                  Shortcuts().Display(ShortcutAction::MeshEditToggle) + " 返回物体";
+                  Shortcuts().Display(ShortcutAction::MeshEditToggle) +
+                  " 返回物体 · 右侧 UV 编辑器拖动橙色角点";
         const int hudPx = Px(12.0f);
         const float textWidth = fonts_.Measure(status, kMeshFaceRegular, hudPx);
         const Rect hud{body.x + S(12.0f), body.bottom() - S(42.0f),

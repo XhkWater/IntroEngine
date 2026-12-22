@@ -135,8 +135,63 @@ Vec3 ParseVec3(const json& parent, const char* key, const Vec3& fallback) {
     return fallback;
 }
 
+Vec2 ParseVec2(const json& parent, const char* key, const Vec2& fallback) {
+    if (!parent.is_object() || !parent.contains(key)) {
+        return fallback;
+    }
+    const json& value = parent[key];
+    if (value.is_array() && value.size() >= 2) {
+        return {JsonNumber(value[0], fallback.x), JsonNumber(value[1], fallback.y)};
+    }
+    if (value.is_object()) {
+        return {JsonNumber(value.value("x", json(fallback.x)), fallback.x),
+                JsonNumber(value.value("y", json(fallback.y)), fallback.y)};
+    }
+    return fallback;
+}
+
 json Vec3Json(const Vec3& value) {
     return json::array({value.x, value.y, value.z});
+}
+
+json SceneTextureToJson(const SceneTexturePtr& texture) {
+    if (!texture || !texture->Valid()) {
+        return nullptr;
+    }
+    json data;
+    data["name"] = texture->name;
+    if (!texture->builtinId.empty()) {
+        data["builtin"] = texture->builtinId;
+        return data;
+    }
+    if (texture->cachedPngBase64.empty()) {
+        std::string error;
+        std::string encoded = EncodeSceneTextureBase64(*texture, error);
+        if (encoded.empty()) {
+            return nullptr;
+        }
+        const_cast<SceneTexture*>(texture.get())->cachedPngBase64 = std::move(encoded);
+    }
+    data["format"] = "png";
+    data["data"] = texture->cachedPngBase64;
+    return data;
+}
+
+SceneTexturePtr SceneTextureFromJson(const json& data) {
+    if (!data.is_object()) {
+        return nullptr;
+    }
+    if (data.contains("builtin") && data["builtin"].is_string()) {
+        return MakeBuiltinSceneTexture(data["builtin"].get<std::string>());
+    }
+    if (!data.contains("data") || !data["data"].is_string()) {
+        return nullptr;
+    }
+    const std::string name =
+        data.contains("name") && data["name"].is_string() ? data["name"].get<std::string>()
+                                                           : std::string("贴图");
+    std::string error;
+    return DecodeSceneTextureBase64(data["data"].get<std::string>(), name, error);
 }
 
 json EditorCameraJson(const SceneEditorCamera& editorCamera) {
@@ -356,6 +411,154 @@ const char* SceneComponentDisplayName(SceneComponentType type) {
     return "Transform";
 }
 
+std::vector<Vec2> SceneMeshDefaultFaceUVs(const std::vector<Vec3>& vertices,
+                                          const std::vector<uint32_t>& polygon) {
+    std::vector<Vec2> uvs(polygon.size(), Vec2{0.0f, 0.0f});
+    if (polygon.size() < 3) {
+        return uvs;
+    }
+    Vec3 rawNormal{};
+    bool valid = true;
+    for (size_t i = 0; i < polygon.size(); ++i) {
+        if (polygon[i] >= vertices.size()) {
+            valid = false;
+            break;
+        }
+        const Vec3& a = vertices[polygon[i]];
+        const Vec3& b = vertices[polygon[(i + 1) % polygon.size()]];
+        rawNormal.x += (a.y - b.y) * (a.z + b.z);
+        rawNormal.y += (a.z - b.z) * (a.x + b.x);
+        rawNormal.z += (a.x - b.x) * (a.y + b.y);
+    }
+    if (!valid) {
+        return uvs;
+    }
+    const float length = std::sqrt(rawNormal.x * rawNormal.x + rawNormal.y * rawNormal.y +
+                                   rawNormal.z * rawNormal.z);
+    if (!(length > 1.0e-9f)) {
+        return uvs;
+    }
+    const Vec3 normal{rawNormal.x / length, rawNormal.y / length, rawNormal.z / length};
+    // Upright per-face box projection: choose a stable up reference, derive a
+    // right-handed tangent frame, then normalise this face's bounds to 0..1.
+    const Vec3 helper = std::fabs(normal.z) > 0.95f ? Vec3{0.0f, 1.0f, 0.0f}
+                                                    : Vec3{0.0f, 0.0f, 1.0f};
+    Vec3 right{helper.y * normal.z - helper.z * normal.y,
+               helper.z * normal.x - helper.x * normal.z,
+               helper.x * normal.y - helper.y * normal.x};
+    const float rightLength =
+        std::sqrt(right.x * right.x + right.y * right.y + right.z * right.z);
+    if (!(rightLength > 1.0e-9f)) {
+        return uvs;
+    }
+    right = {right.x / rightLength, right.y / rightLength, right.z / rightLength};
+    const Vec3 up{normal.y * right.z - normal.z * right.y,
+                  normal.z * right.x - normal.x * right.z,
+                  normal.x * right.y - normal.y * right.x};
+    std::vector<float> us(polygon.size(), 0.0f);
+    std::vector<float> vs(polygon.size(), 0.0f);
+    float minU = std::numeric_limits<float>::infinity();
+    float maxU = -std::numeric_limits<float>::infinity();
+    float minV = std::numeric_limits<float>::infinity();
+    float maxV = -std::numeric_limits<float>::infinity();
+    for (size_t i = 0; i < polygon.size(); ++i) {
+        const Vec3& p = vertices[polygon[i]];
+        us[i] = p.x * right.x + p.y * right.y + p.z * right.z;
+        vs[i] = p.x * up.x + p.y * up.y + p.z * up.z;
+        minU = std::min(minU, us[i]);
+        maxU = std::max(maxU, us[i]);
+        minV = std::min(minV, vs[i]);
+        maxV = std::max(maxV, vs[i]);
+    }
+    const float spanU = maxU - minU;
+    const float spanV = maxV - minV;
+    for (size_t i = 0; i < polygon.size(); ++i) {
+        uvs[i] = {spanU > 1.0e-9f ? (us[i] - minU) / spanU : 0.0f,
+                  spanV > 1.0e-9f ? (vs[i] - minV) / spanV : 0.0f};
+    }
+    return uvs;
+}
+
+std::vector<std::vector<Vec2>> SceneMeshDefaultUVs(const SceneMesh& mesh) {
+    std::vector<std::vector<Vec2>> layer;
+    layer.reserve(mesh.polygons.size());
+    for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+        layer.push_back(SceneMeshDefaultFaceUVs(mesh.vertices, polygon));
+    }
+    // Blender's default cube unwrap is a cross-shaped net of six non-
+    // overlapping islands, so Material Mode's UV editor opens on a readable
+    // layout instead of six identical stacked squares. The net is 4 cells
+    // wide and 3 cells tall (cell = 1/4 of the texture, centred vertically).
+    static const uint32_t kCubeTopology[6][4] = {
+        {0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4},
+        {3, 7, 6, 2}, {0, 4, 7, 3}, {1, 2, 6, 5},
+    };
+    bool isCubeTopology = mesh.vertices.size() == 8 && mesh.polygons.size() == 6;
+    for (size_t p = 0; p < 6 && isCubeTopology; ++p) {
+        const std::vector<uint32_t>& polygon = mesh.polygons[p];
+        isCubeTopology = polygon.size() == 4;
+        for (size_t c = 0; c < 4 && isCubeTopology; ++c) {
+            isCubeTopology = polygon[c] == kCubeTopology[p][c];
+        }
+    }
+    if (isCubeTopology) {
+        static const int kNetColumn[6] = {1, 1, 0, 2, 3, 1};
+        static const int kNetRow[6] = {0, 2, 1, 1, 1, 1};
+        constexpr float kCell = 0.25f;
+        constexpr float kOriginY = 0.125f;
+        for (size_t p = 0; p < 6; ++p) {
+            for (Vec2& uv : layer[p]) {
+                uv = {static_cast<float>(kNetColumn[p]) * kCell + uv.x * kCell,
+                      kOriginY + static_cast<float>(kNetRow[p]) * kCell + uv.y * kCell};
+            }
+        }
+    }
+    return layer;
+}
+
+bool SceneMeshHasValidUVs(const SceneMesh& mesh) {
+    if (mesh.polygonUVs.size() != mesh.polygons.size()) {
+        return false;
+    }
+    for (size_t p = 0; p < mesh.polygons.size(); ++p) {
+        if (mesh.polygonUVs[p].size() != mesh.polygons[p].size()) {
+            return false;
+        }
+        for (const Vec2& uv : mesh.polygonUVs[p]) {
+            if (!std::isfinite(uv.x) || !std::isfinite(uv.y)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+void SceneMeshResetUVs(SceneMesh& mesh) { mesh.polygonUVs = SceneMeshDefaultUVs(mesh); }
+
+void SceneMeshEnsureUVs(SceneMesh& mesh) {
+    if (SceneMeshHasValidUVs(mesh)) {
+        return;
+    }
+    const std::vector<std::vector<Vec2>> defaults = SceneMeshDefaultUVs(mesh);
+    mesh.polygonUVs.resize(mesh.polygons.size());
+    for (size_t p = 0; p < mesh.polygons.size(); ++p) {
+        std::vector<Vec2>& uvs = mesh.polygonUVs[p];
+        bool valid = uvs.size() == mesh.polygons[p].size();
+        if (valid) {
+            for (const Vec2& uv : uvs) {
+                if (!std::isfinite(uv.x) || !std::isfinite(uv.y)) {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if (!valid) {
+            uvs = p < defaults.size() ? defaults[p]
+                                      : SceneMeshDefaultFaceUVs(mesh.vertices, mesh.polygons[p]);
+        }
+    }
+}
+
 SceneMesh MakeCubeSceneMesh() {
     SceneMesh mesh;
     // 0..3: bottom ring (Z = -0.5), 4..7: top ring (Z = +0.5), CCW from above.
@@ -374,6 +577,7 @@ SceneMesh MakeCubeSceneMesh() {
         {0, 4, 7, 3}, // -X left
         {1, 2, 6, 5}, // +X right
     };
+    SceneMeshResetUVs(mesh);
     return mesh;
 }
 
@@ -2099,6 +2303,17 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
                 polygons.push_back(polygon);
             }
             data["polygons"] = std::move(polygons);
+            if (SceneMeshHasValidUVs(mesh)) {
+                json uvs = json::array();
+                for (const std::vector<Vec2>& polygonUVs : mesh.polygonUVs) {
+                    json face = json::array();
+                    for (const Vec2& uv : polygonUVs) {
+                        face.push_back({uv.x, uv.y});
+                    }
+                    uvs.push_back(std::move(face));
+                }
+                data["uvs"] = std::move(uvs);
+            }
             if (!mesh.wireEdges.empty()) {
                 json edges = json::array();
                 for (const SceneMeshEdge& edge : mesh.wireEdges) {
@@ -2122,6 +2337,14 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
                 // Which faces this renderer draws lives here, in the renderer
                 // itself, never as a per-face renderer index on the mesh.
                 data["faces"] = renderer.faces;
+                data["uvOffset"] = {renderer.uvOffset.x, renderer.uvOffset.y};
+                data["uvScale"] = {renderer.uvScale.x, renderer.uvScale.y};
+                data["uvRotation"] = renderer.uvRotation;
+                data["uvRepeat"] = renderer.uvRepeat;
+                const json texture = SceneTextureToJson(renderer.texture);
+                if (!texture.is_null()) {
+                    data["texture"] = texture;
+                }
                 renderers.push_back(std::move(data));
             }
             item["meshRenderers"] = std::move(renderers);
@@ -2529,6 +2752,46 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                         mesh.wireEdges.push_back({a, b});
                     }
                 }
+                if (data.contains("uvs") && data["uvs"].is_array() &&
+                    data["uvs"].size() == mesh.polygons.size()) {
+                    bool validLayer = true;
+                    std::vector<std::vector<Vec2>> parsedUVs;
+                    parsedUVs.reserve(mesh.polygons.size());
+                    for (size_t p = 0; p < mesh.polygons.size() && validLayer; ++p) {
+                        const json& face = data["uvs"][p];
+                        if (!face.is_array() || face.size() != mesh.polygons[p].size()) {
+                            validLayer = false;
+                            break;
+                        }
+                        std::vector<Vec2> uvs;
+                        uvs.reserve(face.size());
+                        for (const json& entry : face) {
+                            if (!entry.is_array() || entry.size() < 2 ||
+                                !entry[0].is_number() || !entry[1].is_number()) {
+                                validLayer = false;
+                                break;
+                            }
+                            const float u = JsonNumber(entry[0],
+                                                       std::numeric_limits<float>::quiet_NaN());
+                            const float v = JsonNumber(entry[1],
+                                                       std::numeric_limits<float>::quiet_NaN());
+                            if (!std::isfinite(u) || !std::isfinite(v)) {
+                                validLayer = false;
+                                break;
+                            }
+                            uvs.push_back({std::clamp(u, -1024.0f, 1024.0f),
+                                           std::clamp(v, -1024.0f, 1024.0f)});
+                        }
+                        if (!validLayer) {
+                            break;
+                        }
+                        parsedUVs.push_back(std::move(uvs));
+                    }
+                    if (validLayer) {
+                        mesh.polygonUVs = std::move(parsedUVs);
+                    }
+                }
+                SceneMeshEnsureUVs(mesh);
                 if (!mesh.vertices.empty() &&
                     (!mesh.polygons.empty() || !mesh.wireEdges.empty())) {
                     object.mesh = std::move(mesh);
@@ -2582,6 +2845,25 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                             renderer.faces.push_back(static_cast<uint32_t>(face));
                         }
                     }
+                }
+                if (data.contains("uvOffset")) {
+                    const Vec2 offset = ParseVec2(data, "uvOffset", Vec2{0.0f, 0.0f});
+                    renderer.uvOffset = {std::clamp(offset.x, -64.0f, 64.0f),
+                                         std::clamp(offset.y, -64.0f, 64.0f)};
+                }
+                if (data.contains("uvScale")) {
+                    const Vec2 scale = ParseVec2(data, "uvScale", Vec2{1.0f, 1.0f});
+                    renderer.uvScale = {std::clamp(scale.x, -64.0f, 64.0f),
+                                        std::clamp(scale.y, -64.0f, 64.0f)};
+                }
+                renderer.uvRotation =
+                    std::clamp(JsonNumber(data.value("uvRotation", json(0.0f)), 0.0f),
+                               -3600.0f, 3600.0f);
+                if (data.contains("uvRepeat") && data["uvRepeat"].is_boolean()) {
+                    renderer.uvRepeat = data["uvRepeat"].get<bool>();
+                }
+                if (data.contains("texture") && data["texture"].is_object()) {
+                    renderer.texture = SceneTextureFromJson(data["texture"]);
                 }
                 return renderer;
             };

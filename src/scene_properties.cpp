@@ -3,6 +3,7 @@
 #include "draw.h"
 #include "font.h"
 #include "icons.h"
+#include "platform.h"
 
 #include <GLFW/glfw3.h>
 
@@ -82,14 +83,14 @@ bool IsLightField(ScenePropertyField field) {
 
 bool IsMeshRendererField(ScenePropertyField field) {
     return static_cast<int>(field) >= static_cast<int>(ScenePropertyField::MeshRendererEnabled) &&
-           static_cast<int>(field) <=
-               static_cast<int>(ScenePropertyField::MeshRendererId);
+           static_cast<int>(field) < static_cast<int>(ScenePropertyField::Count);
 }
 
 bool IsMeshRendererToggle(ScenePropertyField field) {
     return field == ScenePropertyField::MeshRendererEnabled ||
            field == ScenePropertyField::MeshRendererCastShadows ||
-           field == ScenePropertyField::MeshRendererReceiveShadows;
+           field == ScenePropertyField::MeshRendererReceiveShadows ||
+           field == ScenePropertyField::MeshRendererUvRepeat;
 }
 
 bool IsLightEnumField(ScenePropertyField field) {
@@ -300,12 +301,25 @@ bool SameLightValues(const SceneLight& a, const SceneLight& b) {
 
 bool SameMeshRendererValues(const SceneMeshRenderer& a, const SceneMeshRenderer& b) {
     auto same = [](float x, float y) { return std::fabs(x - y) < 1.0e-6f; };
+    auto sameTexture = [](const SceneTexturePtr& x, const SceneTexturePtr& y) {
+        if (x == y) {
+            return true;
+        }
+        if (!x || !y) {
+            return false;
+        }
+        return x->name == y->name && x->width == y->width && x->height == y->height &&
+               x->rgba == y->rgba;
+    };
     return a.id == b.id && a.faces == b.faces && a.enabled == b.enabled &&
            same(a.materialColor.x, b.materialColor.x) &&
            same(a.materialColor.y, b.materialColor.y) &&
            same(a.materialColor.z, b.materialColor.z) && same(a.metallic, b.metallic) &&
            same(a.smoothness, b.smoothness) && a.castShadows == b.castShadows &&
-           a.receiveShadows == b.receiveShadows;
+           a.receiveShadows == b.receiveShadows && same(a.uvOffset.x, b.uvOffset.x) &&
+           same(a.uvOffset.y, b.uvOffset.y) && same(a.uvScale.x, b.uvScale.x) &&
+           same(a.uvScale.y, b.uvScale.y) && same(a.uvRotation, b.uvRotation) &&
+           a.uvRepeat == b.uvRepeat && sameTexture(a.texture, b.texture);
 }
 
 // Timeline label shown by 编辑 -> 重做历史 for a confirmed property edit.
@@ -373,6 +387,16 @@ const char* ScenePropertyHistoryLabel(ScenePropertyField field) {
         return "切换接收阴影";
     case ScenePropertyField::MeshRendererId:
         return "修改编号";
+    case ScenePropertyField::MeshRendererUvOffsetU:
+    case ScenePropertyField::MeshRendererUvOffsetV:
+        return "修改 UV 偏移";
+    case ScenePropertyField::MeshRendererUvScaleU:
+    case ScenePropertyField::MeshRendererUvScaleV:
+        return "修改 UV 缩放";
+    case ScenePropertyField::MeshRendererUvRotation:
+        return "修改 UV 旋转";
+    case ScenePropertyField::MeshRendererUvRepeat:
+        return "切换 UV 平铺";
     default:
         return "修改属性";
     }
@@ -446,6 +470,12 @@ std::vector<SceneMeshRendererRow> BuildSceneMeshRendererRows() {
         {ScenePropertyField::MeshRendererId, "编号"},
         {ScenePropertyField::MeshRendererEnabled, "启用"},
         {ScenePropertyField::MeshRendererColor, "材质颜色"},
+        {ScenePropertyField::MeshRendererUvOffsetU, "偏移 U"},
+        {ScenePropertyField::MeshRendererUvOffsetV, "偏移 V"},
+        {ScenePropertyField::MeshRendererUvScaleU, "缩放 U"},
+        {ScenePropertyField::MeshRendererUvScaleV, "缩放 V"},
+        {ScenePropertyField::MeshRendererUvRotation, "旋转 °"},
+        {ScenePropertyField::MeshRendererUvRepeat, "平铺"},
         {ScenePropertyField::MeshRendererMetallic, "金属度"},
         {ScenePropertyField::MeshRendererSmoothness, "光滑度"},
         {ScenePropertyField::MeshRendererCastShadows, "投射阴影"},
@@ -526,6 +556,18 @@ float SceneMeshRendererFieldValue(const SceneMeshRenderer& renderer, SceneProper
         return renderer.castShadows ? 1.0f : 0.0f;
     case ScenePropertyField::MeshRendererReceiveShadows:
         return renderer.receiveShadows ? 1.0f : 0.0f;
+    case ScenePropertyField::MeshRendererUvOffsetU:
+        return renderer.uvOffset.x;
+    case ScenePropertyField::MeshRendererUvOffsetV:
+        return renderer.uvOffset.y;
+    case ScenePropertyField::MeshRendererUvScaleU:
+        return renderer.uvScale.x;
+    case ScenePropertyField::MeshRendererUvScaleV:
+        return renderer.uvScale.y;
+    case ScenePropertyField::MeshRendererUvRotation:
+        return renderer.uvRotation;
+    case ScenePropertyField::MeshRendererUvRepeat:
+        return renderer.uvRepeat ? 1.0f : 0.0f;
     default:
         return 0.0f;
     }
@@ -643,6 +685,35 @@ Color AxisColorForTheme(const Theme& theme, int axis) {
     return color;
 }
 
+void AddTextureMosaic(DrawList& drawList, const SceneTexture& texture, const Rect& rect,
+                      int columns, int rows, uint8_t opacity = 255) {
+    if (!texture.Valid() || rect.w <= 0.0f || rect.h <= 0.0f || columns <= 0 || rows <= 0) {
+        return;
+    }
+    std::vector<SolidRect> cells;
+    cells.reserve(static_cast<size_t>(columns) * static_cast<size_t>(rows));
+    const float cellW = rect.w / static_cast<float>(columns);
+    const float cellH = rect.h / static_cast<float>(rows);
+    for (int row = 0; row < rows; ++row) {
+        const float v = 1.0f - (static_cast<float>(row) + 0.5f) / static_cast<float>(rows);
+        for (int column = 0; column < columns; ++column) {
+            const float u = (static_cast<float>(column) + 0.5f) /
+                            static_cast<float>(columns);
+            const Vec3 sample = SampleSceneTexture(texture, u, v, false);
+            SolidRect cell;
+            cell.rect = {rect.x + static_cast<float>(column) * cellW,
+                         rect.y + static_cast<float>(row) * cellH, cellW + 0.25f,
+                         cellH + 0.25f};
+            cell.color = {static_cast<uint8_t>(std::lround(std::clamp(sample.x, 0.0f, 1.0f) * 255.0f)),
+                          static_cast<uint8_t>(std::lround(std::clamp(sample.y, 0.0f, 1.0f) * 255.0f)),
+                          static_cast<uint8_t>(std::lround(std::clamp(sample.z, 0.0f, 1.0f) * 255.0f)),
+                          opacity};
+            cells.push_back(cell);
+        }
+    }
+    drawList.AddSolidRects(cells.data(), cells.size());
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -740,6 +811,27 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
                     float rowY = rendererLayout.header.bottom() + S(4.0f);
                     const float fieldW = std::max(S(24.0f), innerRight - fieldsX);
                     for (const SceneMeshRendererRow& row : BuildSceneMeshRendererRows()) {
+                        if (row.field == ScenePropertyField::MeshRendererUvOffsetU) {
+                            // Blender-style image texture slot sits directly
+                            // above the Mapping controls inside the card.
+                            const float slotH = S(70.0f);
+                            rendererLayout.textureSlot = {fieldsX, rowY, fieldW, slotH};
+                            rendererLayout.texturePreview = {
+                                fieldsX + S(7.0f), rowY + S(8.0f), S(54.0f), S(54.0f)};
+                            const float buttonY = rowY + slotH - S(27.0f);
+                            const float buttonH = S(22.0f);
+                            const float gap = S(4.0f);
+                            const float buttonsX = rendererLayout.texturePreview.right() + S(8.0f);
+                            const float available = std::max(S(30.0f),
+                                                             fieldsX + fieldW - S(7.0f) - buttonsX);
+                            const float unit = std::max(S(28.0f), (available - gap * 2.0f) / 3.0f);
+                            rendererLayout.textureCycleButton = {buttonsX, buttonY, unit, buttonH};
+                            rendererLayout.textureImportButton = {buttonsX + unit + gap, buttonY,
+                                                                 unit, buttonH};
+                            rendererLayout.textureClearButton = {buttonsX + (unit + gap) * 2.0f,
+                                                                 buttonY, unit, buttonH};
+                            rowY += slotH + S(4.0f);
+                        }
                         rendererLayout.fields[static_cast<int>(row.field)] = {fieldsX, rowY,
                                                                              fieldW, rowH};
                         rowY += step;
@@ -911,6 +1003,153 @@ Rect EditorWorkspace::SceneMeshRendererRemoveRect(int panelId, int rendererIndex
     return layout.meshRenderers[static_cast<size_t>(rendererIndex)].removeButton;
 }
 
+Rect EditorWorkspace::SceneMeshRendererTextureSlotRect(int panelId, int rendererIndex) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        rendererIndex < 0) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    const ScenePropertyLayout& layout = panel->scene.propertyLayout;
+    if (static_cast<size_t>(rendererIndex) >= layout.meshRenderers.size()) {
+        return {};
+    }
+    return layout.meshRenderers[static_cast<size_t>(rendererIndex)].textureSlot;
+}
+
+Rect EditorWorkspace::SceneMeshRendererTextureCycleRect(int panelId, int rendererIndex) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        rendererIndex < 0) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    const ScenePropertyLayout& layout = panel->scene.propertyLayout;
+    if (static_cast<size_t>(rendererIndex) >= layout.meshRenderers.size()) {
+        return {};
+    }
+    return layout.meshRenderers[static_cast<size_t>(rendererIndex)].textureCycleButton;
+}
+
+Rect EditorWorkspace::SceneMeshRendererTextureImportRect(int panelId, int rendererIndex) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        rendererIndex < 0) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    const ScenePropertyLayout& layout = panel->scene.propertyLayout;
+    if (static_cast<size_t>(rendererIndex) >= layout.meshRenderers.size()) {
+        return {};
+    }
+    return layout.meshRenderers[static_cast<size_t>(rendererIndex)].textureImportButton;
+}
+
+Rect EditorWorkspace::SceneMeshRendererTextureClearRect(int panelId, int rendererIndex) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        rendererIndex < 0) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    const ScenePropertyLayout& layout = panel->scene.propertyLayout;
+    if (static_cast<size_t>(rendererIndex) >= layout.meshRenderers.size()) {
+        return {};
+    }
+    return layout.meshRenderers[static_cast<size_t>(rendererIndex)].textureClearButton;
+}
+
+bool EditorWorkspace::ChangeMeshRendererTexture(Panel& panel, int rendererIndex,
+                                                SceneTexturePtr texture,
+                                                const std::string& label) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded) {
+        return false;
+    }
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || rendererIndex < 0 ||
+        static_cast<size_t>(rendererIndex) >= object->meshRenderers.size()) {
+        return false;
+    }
+    SceneMeshRenderer& renderer = object->meshRenderers[static_cast<size_t>(rendererIndex)];
+    if (renderer.texture == texture) {
+        return true;
+    }
+    renderer.texture = std::move(texture);
+    MarkSceneDirty(panel);
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    LayoutSceneProperties(panel);
+    ClampScenePropertiesScroll(panel);
+    CommitSceneHistory(panel, label);
+    return true;
+}
+
+bool EditorWorkspace::CycleMeshRendererBuiltinTexture(int panelId, int rendererIndex) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded) {
+        return false;
+    }
+    SceneUiState& state = panel->scene;
+    const SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || rendererIndex < 0 ||
+        static_cast<size_t>(rendererIndex) >= object->meshRenderers.size()) {
+        return false;
+    }
+    const auto& ids = BuiltinSceneTextureIds();
+    const SceneTexturePtr& current =
+        object->meshRenderers[static_cast<size_t>(rendererIndex)].texture;
+    size_t next = 0;
+    if (current && !current->builtinId.empty()) {
+        const auto found = std::find(ids.begin(), ids.end(), current->builtinId);
+        if (found != ids.end()) {
+            next = (static_cast<size_t>(found - ids.begin()) + 1) % ids.size();
+        }
+    }
+    SceneTexturePtr texture = MakeBuiltinSceneTexture(ids[next]);
+    return ChangeMeshRendererTexture(*panel, rendererIndex, std::move(texture),
+                                     std::string("设置 UV 贴图：") +
+                                         BuiltinSceneTextureName(ids[next]));
+}
+
+bool EditorWorkspace::ImportMeshRendererTexture(int panelId, int rendererIndex,
+                                                const std::filesystem::path& path,
+                                                std::string& error) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded) {
+        error = "场景未加载";
+        return false;
+    }
+    SceneTexturePtr texture = LoadSceneTextureFile(path, error);
+    if (!texture) {
+        return false;
+    }
+    if (!ChangeMeshRendererTexture(*panel, rendererIndex, std::move(texture),
+                                   "导入 UV 贴图：" + platform::PathToUtf8(path.filename()))) {
+        error = "无法设置贴图";
+        return false;
+    }
+    return true;
+}
+
+bool EditorWorkspace::ClearMeshRendererTexture(int panelId, int rendererIndex) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded) {
+        return false;
+    }
+    const SceneObject* object = panel->scene.doc.FindObject(panel->scene.activeObject);
+    if (!object || rendererIndex < 0 ||
+        static_cast<size_t>(rendererIndex) >= object->meshRenderers.size() ||
+        !object->meshRenderers[static_cast<size_t>(rendererIndex)].texture) {
+        return false;
+    }
+    return ChangeMeshRendererTexture(*panel, rendererIndex, nullptr, "移除 UV 贴图");
+}
+
 void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField field,
                                              int rendererIndex) {
     if (panel.type != PanelType::SceneEditor || !panel.scene.loaded ||
@@ -967,6 +1206,12 @@ void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField fi
         propertyEdit_.originalText = propertyEdit_.text;
     } else if (field == ScenePropertyField::MeshRendererId) {
         propertyEdit_.text = object->meshRenderers[static_cast<size_t>(rendererIndex)].id;
+        propertyEdit_.originalText = propertyEdit_.text;
+    } else if (IsMeshRendererField(field)) {
+        const float value = SceneMeshRendererFieldValue(
+            object->meshRenderers[static_cast<size_t>(rendererIndex)], field);
+        propertyEdit_.originalValue = value;
+        propertyEdit_.text = FormatSceneNumber(value);
         propertyEdit_.originalText = propertyEdit_.text;
     } else {
         const float value = SceneFieldValue(*object, field);
@@ -1049,6 +1294,25 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
                 state.lastClickId = -1;
                 state.lastClickTime = -10000.0;
                 ClampScenePropertiesScroll(panel);
+                return;
+            }
+            const bool expanded = r < state.meshRendererExpanded.size() &&
+                                  state.meshRendererExpanded[r];
+            if (expanded && rendererLayout.textureCycleButton.w > 1.0f &&
+                rendererLayout.textureCycleButton.contains(input.mouseX, input.mouseY)) {
+                (void)CycleMeshRendererBuiltinTexture(panel.id, static_cast<int>(r));
+                return;
+            }
+            if (expanded && rendererLayout.textureImportButton.w > 1.0f &&
+                rendererLayout.textureImportButton.contains(input.mouseX, input.mouseY)) {
+                if (onBrowseMeshTexture) {
+                    onBrowseMeshTexture(panel.id, static_cast<int>(r));
+                }
+                return;
+            }
+            if (expanded && rendererLayout.textureClearButton.w > 1.0f &&
+                rendererLayout.textureClearButton.contains(input.mouseX, input.mouseY)) {
+                (void)ClearMeshRendererTexture(panel.id, static_cast<int>(r));
                 return;
             }
         }
@@ -1369,6 +1633,9 @@ bool EditorWorkspace::ToggleSceneMeshRendererFlag(Panel& panel, ScenePropertyFie
     case ScenePropertyField::MeshRendererReceiveShadows:
         flag = &renderer.receiveShadows;
         break;
+    case ScenePropertyField::MeshRendererUvRepeat:
+        flag = &renderer.uvRepeat;
+        break;
     default:
         return false;
     }
@@ -1643,19 +1910,61 @@ bool EditorWorkspace::ApplyScenePropertyText(Panel& panel, const std::string& te
                 }
                 return false;
             }
-            if (value < 0.0f || value > 1.0f) {
+            switch (propertyEdit_.field) {
+            case ScenePropertyField::MeshRendererMetallic:
+            case ScenePropertyField::MeshRendererSmoothness:
+                if (value < 0.0f || value > 1.0f) {
+                    if (reportError) {
+                        propertyEdit_.error =
+                            propertyEdit_.field == ScenePropertyField::MeshRendererMetallic
+                                ? "金属度需在 0 到 1 之间"
+                                : "光滑度需在 0 到 1 之间";
+                    }
+                    return false;
+                }
+                propertyEdit_.error.clear();
+                if (propertyEdit_.field == ScenePropertyField::MeshRendererMetallic) {
+                    renderer.metallic = value;
+                } else {
+                    renderer.smoothness = value;
+                }
+                break;
+            case ScenePropertyField::MeshRendererUvOffsetU:
+            case ScenePropertyField::MeshRendererUvOffsetV:
+            case ScenePropertyField::MeshRendererUvScaleU:
+            case ScenePropertyField::MeshRendererUvScaleV:
+                if (value < -64.0f || value > 64.0f) {
+                    if (reportError) {
+                        propertyEdit_.error = "UV 数值需在 -64 到 64 之间";
+                    }
+                    return false;
+                }
+                propertyEdit_.error.clear();
+                if (propertyEdit_.field == ScenePropertyField::MeshRendererUvOffsetU) {
+                    renderer.uvOffset.x = value;
+                } else if (propertyEdit_.field == ScenePropertyField::MeshRendererUvOffsetV) {
+                    renderer.uvOffset.y = value;
+                } else if (propertyEdit_.field == ScenePropertyField::MeshRendererUvScaleU) {
+                    renderer.uvScale.x = value;
+                } else {
+                    renderer.uvScale.y = value;
+                }
+                break;
+            case ScenePropertyField::MeshRendererUvRotation:
+                if (value < -3600.0f || value > 3600.0f) {
+                    if (reportError) {
+                        propertyEdit_.error = "旋转角度需在 -3600 到 3600 之间";
+                    }
+                    return false;
+                }
+                propertyEdit_.error.clear();
+                renderer.uvRotation = value;
+                break;
+            default:
                 if (reportError) {
-                    propertyEdit_.error = propertyEdit_.field == ScenePropertyField::MeshRendererMetallic
-                                              ? "金属度需在 0 到 1 之间"
-                                              : "光滑度需在 0 到 1 之间";
+                    propertyEdit_.error = "不支持的属性";
                 }
                 return false;
-            }
-            propertyEdit_.error.clear();
-            if (propertyEdit_.field == ScenePropertyField::MeshRendererMetallic) {
-                renderer.metallic = value;
-            } else {
-                renderer.smoothness = value;
             }
         }
         const bool changed = propertyEdit_.restoreMeshRenderer &&
@@ -2453,6 +2762,92 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                 }
                 if (expanded) {
                     for (const SceneMeshRendererRow& row : BuildSceneMeshRendererRows()) {
+                        if (row.field == ScenePropertyField::MeshRendererUvOffsetU) {
+                            const Rect slot = rendererLayout.textureSlot;
+                            const Rect preview = rendererLayout.texturePreview;
+                            if (slot.w > 1.0f && slot.h > 1.0f && preview.w > 1.0f) {
+                                const float radius = S(7.0f);
+                                drawList.AddRoundedRect(slot, radius,
+                                                        WithAlpha(theme_.fieldBg, 150));
+                                drawList.AddRoundedRectOutline(slot, radius,
+                                                               std::max(1.0f, S(1.0f)),
+                                                               WithAlpha(theme_.divider, 190));
+                                drawList.AddRoundedRect(preview, S(6.0f),
+                                                        Color{0x16, 0x1A, 0x22, 255});
+                                const SceneTexturePtr shownTexture =
+                                    renderer.texture ? renderer.texture
+                                                     : MakeBuiltinSceneTexture("uv_grid");
+                                if (shownTexture) {
+                                    AddTextureMosaic(drawList, *shownTexture, preview.inset(S(2.0f)),
+                                                     22, 22, renderer.texture ? 255 : 135);
+                                }
+                                drawList.AddRoundedRectOutline(
+                                    preview, S(6.0f), std::max(1.0f, S(1.0f)),
+                                    renderer.texture ? WithAlpha(theme_.accent, 185)
+                                                     : theme_.fieldBorder);
+                                const float textX = preview.right() + S(8.0f);
+                                const float textRight = slot.right() - S(7.0f);
+                                const Rect nameRect{textX, slot.y + S(6.0f),
+                                                    std::max(0.0f, textRight - textX),
+                                                    S(19.0f)};
+                                const std::string textureName =
+                                    renderer.texture ? renderer.texture->name
+                                                     : std::string("UV 预览网格");
+                                drawList.AddTextEllipsized(
+                                    fonts_, nameRect.x,
+                                    BaselineInRect(nameRect, kFaceBold, bodyPx), textureName,
+                                    kFaceBold, bodyPx,
+                                    renderer.texture ? theme_.text : theme_.textDim,
+                                    nameRect.w);
+                                const Rect metaRect{textX, nameRect.bottom() - S(1.0f),
+                                                    std::max(0.0f, textRight - textX),
+                                                    S(15.0f)};
+                                std::string meta =
+                                    renderer.texture
+                                        ? (renderer.texture->builtinId.empty()
+                                               ? std::to_string(renderer.texture->width) + " × " +
+                                                     std::to_string(renderer.texture->height) +
+                                                     " · 内嵌 PNG"
+                                               : std::string("内置 · 256 × 256"))
+                                        : std::string("未设置 · 材质模式显示预览");
+                                drawList.AddTextEllipsized(
+                                    fonts_, metaRect.x,
+                                    BaselineInRect(metaRect, kFaceRegular, Px(10.5f)), meta,
+                                    kFaceRegular, Px(10.5f), theme_.textFaint, metaRect.w);
+                                const auto drawSlotButton = [&](const Rect& button,
+                                                                const char* label,
+                                                                bool enabled) {
+                                    if (button.w <= 1.0f || button.h <= 1.0f) {
+                                        return;
+                                    }
+                                    const bool hovered = enabled && !overlayOpen &&
+                                                         button.contains(mouseX_, mouseY_);
+                                    drawList.AddRoundedRect(
+                                        button, S(5.0f),
+                                        hovered ? WithAlpha(theme_.accent, 46)
+                                                : WithAlpha(theme_.navBg, 190));
+                                    drawList.AddRoundedRectOutline(
+                                        button, S(5.0f), std::max(1.0f, S(1.0f)),
+                                        hovered ? theme_.accent
+                                                : WithAlpha(theme_.fieldBorder, 230));
+                                    const int labelPx = Px(11.0f);
+                                    const float labelWidth =
+                                        fonts_.Measure(label, kFaceBold, labelPx);
+                                    drawList.AddText(
+                                        fonts_,
+                                        button.center().x - labelWidth * 0.5f,
+                                        BaselineInRect(button, kFaceBold, labelPx), label,
+                                        kFaceBold, labelPx,
+                                        enabled ? (hovered ? theme_.text : theme_.textDim)
+                                                : theme_.textFaint);
+                                };
+                                drawSlotButton(rendererLayout.textureCycleButton, "切换", true);
+                                drawSlotButton(rendererLayout.textureImportButton, "导入…",
+                                               true);
+                                drawSlotButton(rendererLayout.textureClearButton, "移除",
+                                               renderer.texture != nullptr);
+                            }
+                        }
                         const Rect field =
                             rendererLayout.fields[static_cast<int>(row.field)];
                         if (field.w <= 1.0f || field.h <= 1.0f) {
