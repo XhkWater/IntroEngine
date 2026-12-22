@@ -5350,13 +5350,7 @@ void EditorWorkspace::UpdateCursor() {
                     if ((layout.header.w > 1.0f &&
                          layout.header.contains(mouseX_, mouseY_)) ||
                         (layout.removeButton.w > 1.0f &&
-                         layout.removeButton.contains(mouseX_, mouseY_)) ||
-                        (layout.textureCycleButton.w > 1.0f &&
-                         layout.textureCycleButton.contains(mouseX_, mouseY_)) ||
-                        (layout.textureImportButton.w > 1.0f &&
-                         layout.textureImportButton.contains(mouseX_, mouseY_)) ||
-                        (layout.textureClearButton.w > 1.0f &&
-                         layout.textureClearButton.contains(mouseX_, mouseY_))) {
+                         layout.removeButton.contains(mouseX_, mouseY_))) {
                         interactive = true;
                         break;
                     }

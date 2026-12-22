@@ -21,6 +21,7 @@ namespace intro {
 class DrawList;
 class FontAtlas;
 class MaterialEditor;
+struct SceneMaterialRuntime;
 
 enum class PanelType {
     FileExplorer,
@@ -95,20 +96,10 @@ enum class ScenePropertyField : int {
     ShadowBias = 24,
     ShadowNormalBias = 25,
     ShadowNearPlane = 26,
-    MeshRendererEnabled = 27,
-    MeshRendererColor = 28,
-    MeshRendererMetallic = 29,
-    MeshRendererSmoothness = 30,
-    MeshRendererCastShadows = 31,
-    MeshRendererReceiveShadows = 32,
-    MeshRendererId = 33,
-    MeshRendererUvOffsetU = 34,
-    MeshRendererUvOffsetV = 35,
-    MeshRendererUvScaleU = 36,
-    MeshRendererUvScaleV = 37,
-    MeshRendererUvRotation = 38,
-    MeshRendererUvRepeat = 39,
-    Count = 40,
+    MeshRendererId = 27,
+    MeshRendererMaterialFile = 28,
+    MeshRendererMaterialMode = 29,
+    Count = 30,
 };
 
 // Top-left mode capsule of the 3D viewport. Object Mode selects whole objects,
@@ -212,10 +203,6 @@ public:
     bool DropSceneFileAt(float x, float y, const std::filesystem::path& path);
     // Request for the host window to open the independent scene picker window.
     std::function<void(int panelId, const std::filesystem::path& initial)> onBrowseSceneFile;
-    // Request for the host window to open the texture picker. When no host
-    // callback is installed (headless tests), ImportMeshRendererTexture can
-    // still be called directly with a path.
-    std::function<void(int panelId, int rendererIndex)> onBrowseMeshTexture;
     bool BindSceneFile(int panelId, const std::filesystem::path& path);
     int PanelCount() const { return static_cast<int>(panels_.size()); }
     int ExplorerCount() const;
@@ -351,18 +338,10 @@ public:
     Rect SceneLightRemoveRect(int panelId);
     Rect SceneMeshRemoveRect(int panelId);
     Rect SceneMeshRendererRemoveRect(int panelId, int rendererIndex = 0);
-    // Mesh Renderer UV material inspector controls.
-    Rect SceneMeshRendererTextureSlotRect(int panelId, int rendererIndex = 0);
-    Rect SceneMeshRendererTextureCycleRect(int panelId, int rendererIndex = 0);
-    Rect SceneMeshRendererTextureImportRect(int panelId, int rendererIndex = 0);
-    Rect SceneMeshRendererTextureClearRect(int panelId, int rendererIndex = 0);
-    // UV material operations (also used by the self-test without opening a
-    // native picker). Every successful change marks the scene dirty and adds
-    // one history entry.
-    bool CycleMeshRendererBuiltinTexture(int panelId, int rendererIndex);
-    bool ImportMeshRendererTexture(int panelId, int rendererIndex,
-                                   const std::filesystem::path& path, std::string& error);
-    bool ClearMeshRendererTexture(int panelId, int rendererIndex);
+    // Loads the current material runtime of a renderer (for inspector status
+    // and preview tests). Returns nullptr when the panel/object is missing.
+    std::shared_ptr<const SceneMaterialRuntime> SceneRendererMaterialRuntime(
+        int panelId, int objectId, int rendererIndex = 0) const;
     // Properties popup (enum dropdown or the add-component picker).
     bool PropertyPopupOpen() const { return propertyPopup_.kind != PropertyPopupKind::None; }
     bool PropertyDropdownOpen() const { return propertyPopup_.kind == PropertyPopupKind::Dropdown; }
@@ -626,11 +605,7 @@ private:
         Rect card{};
         Rect header{};
         Rect removeButton{};
-        Rect textureSlot{};
-        Rect texturePreview{};
-        Rect textureCycleButton{};
-        Rect textureImportButton{};
-        Rect textureClearButton{};
+        Rect statusText{};
         Rect fields[static_cast<int>(ScenePropertyField::Count)]{};
     };
 
@@ -754,6 +729,7 @@ private:
         PropertyPopupKind kind = PropertyPopupKind::None;
         int panelId = -1;
         int objectId = -1;
+        int rendererIndex = 0;
         ScenePropertyField field = ScenePropertyField::None;
         Rect anchor{};
         Rect rect{};
@@ -1234,8 +1210,6 @@ private:
     bool StartSceneUvTransformModal(Panel& panel, SceneTransformMode mode);
     void CancelSceneUvBox(Panel& panel, bool restore);
     bool ApplySceneMaterialUvOperation(Panel& panel, const char* label, int operation);
-    bool ChangeMeshRendererTexture(Panel& panel, int rendererIndex, SceneTexturePtr texture,
-                                   const std::string& label);
     // Depth map, visibility and wire geometry of the edited mesh, shared by
     // hover picking and the overlay draw. Rebuilt only when the camera, the
     // viewport or the rendered geometry changes.
@@ -1347,12 +1321,13 @@ private:
     Rect ScenePropertyFieldRect(const Panel& panel, ScenePropertyField field,
                                 int rendererIndex = 0) const;
     // Enum dropdowns and the add-component picker.
-    void OpenPropertyDropdown(Panel& panel, ScenePropertyField field);
+    void OpenPropertyDropdown(Panel& panel, ScenePropertyField field, int rendererIndex = 0);
     void OpenComponentPicker(Panel& panel);
     void ClosePropertyPopup();
     void LayoutPropertyPopup();
     void UpdatePropertyPopupInput(const UiInput& input);
-    bool SetScenePropertyEnum(Panel& panel, ScenePropertyField field, int optionIndex);
+    bool SetScenePropertyEnum(Panel& panel, ScenePropertyField field, int optionIndex,
+                              int rendererIndex = 0);
     bool AddComponentToActiveObject(Panel& panel, SceneComponentType type);
     bool RemoveSceneComponentFromActiveObject(Panel& panel, SceneComponentType type);
     bool RemoveLightFromActiveObject(Panel& panel);

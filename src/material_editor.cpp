@@ -5,6 +5,7 @@
 #include "log.h"
 #include "material_gpu.h"
 #include "platform.h"
+#include "scene_material.h"
 #include "text_edit.h"
 #include "theme.h"
 
@@ -293,6 +294,7 @@ enum class HitKind {
     ToolbarAdd,
     ToolbarFit,
     ToolbarBake,
+    ToolbarSave,
     TabInspector,
     TabBake,
     NodeDuplicate,
@@ -389,6 +391,14 @@ struct MaterialEditor::Impl {
     Rect addButtonRect{};
     Rect fitButtonRect{};
     Rect bakeButtonRect{};
+    Rect saveButtonRect{};
+    bool saveDialogOpen = false;
+    TextEditState saveDialogText;
+    std::string saveDialogError;
+    Rect saveDialogRect{};
+    Rect saveDialogInputRect{};
+    Rect saveDialogConfirmRect{};
+    Rect saveDialogCancelRect{};
     Rect bakeStartRect{};
     std::array<Rect, 4> bakeResolutionRects{};
     std::array<Rect, 6> bakeMapRects{};
@@ -526,6 +536,12 @@ struct MaterialEditor::Impl {
     void EnsureLoaded();
     void ResetToDefault();
     bool SaveGraph();
+    bool SaveMaterialAs(const std::string& fileName, std::string* error);
+    void OpenSaveDialog();
+    void CancelSaveDialog();
+    bool CommitSaveDialog(std::string* error);
+    std::string MaterialRelativeLabel() const;
+    void DrawSaveDialog(DrawList& dl);
     void TouchGraph(bool persist);
     void EnsurePacked();
     void EnsurePreview();
@@ -677,6 +693,9 @@ void MaterialEditor::Impl::EnsureLoaded() {
     previewError.clear();
     previewPixels.clear();
     bakeJob = BakeJob{};
+    saveDialogOpen = false;
+    saveDialogError.clear();
+    saveDialogText = TextEditState{};
 }
 
 void MaterialEditor::Impl::ResetToDefault() {
@@ -738,6 +757,123 @@ bool MaterialEditor::Impl::SaveGraph() {
     persisted = true;
     dirty = false;
     saveError.clear();
+    return true;
+}
+
+std::string MaterialEditor::Impl::MaterialRelativeLabel() const {
+    if (materialPath.empty()) {
+        return {};
+    }
+    if (!projectRoot.empty()) {
+        std::error_code ec;
+        const std::filesystem::path relative = std::filesystem::relative(materialPath, projectRoot, ec);
+        if (!ec && !relative.empty()) {
+            const std::string generic = relative.generic_u8string();
+            if (generic.rfind("..", 0) != 0) {
+                return generic;
+            }
+        }
+    }
+    return platform::PathToUtf8(materialPath);
+}
+
+bool MaterialEditor::Impl::SaveMaterialAs(const std::string& fileName, std::string* error) {
+    auto fail = [&](const std::string& message) {
+        saveError = message;
+        if (error) {
+            *error = message;
+        }
+        return false;
+    };
+    if (error) {
+        error->clear();
+    }
+    if (projectRoot.empty()) {
+        return fail("未打开项目，无法保存材质文件");
+    }
+    std::string name = TrimSceneMaterialFile(fileName);
+    if (name.empty()) {
+        return fail("请输入材质文件名");
+    }
+    // Material files live directly under <project>/Materials. Reject path
+    // separators and invalid Windows filename characters instead of silently
+    // writing somewhere other than the project.
+    if (name.size() > 120 || name == "." || name == "..") {
+        return fail("材质文件名无效或过长");
+    }
+    for (const char c : name) {
+        if (static_cast<unsigned char>(c) < 0x20) {
+            return fail("材质文件名包含无效字符");
+        }
+        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' ||
+            c == '<' || c == '>' || c == '|') {
+            return fail("材质文件名不能包含路径或 : * ? 等字符");
+        }
+    }
+    const std::string suffix = ".imaterial.json";
+    if (name.size() <= suffix.size() ||
+        name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) {
+        name += suffix;
+    }
+    if (name.size() <= suffix.size()) {
+        return fail("请输入材质文件名");
+    }
+    const std::filesystem::path target = projectRoot / L"Materials" / platform::PathFromUtf8(name);
+    std::error_code ec;
+    std::filesystem::create_directories(target.parent_path(), ec);
+    if (ec) {
+        return fail("无法创建 Materials 目录");
+    }
+    std::ofstream file(target, std::ios::binary | std::ios::trunc);
+    if (!file) {
+        return fail("无法写入材质文件");
+    }
+    const std::string text = SerializeGraph(graph);
+    file.write(text.data(), static_cast<std::streamsize>(text.size()));
+    file.flush();
+    if (!file) {
+        return fail("保存材质文件失败");
+    }
+    materialPath = target;
+    materialFileStem = SceneMaterialFileStem(name);
+    materialName = materialFileStem == "forge_copper" ? "烤铜釉" : materialFileStem;
+    persisted = true;
+    dirty = false;
+    saveError.clear();
+    SetToast("已保存材质：" + name);
+    LogInfo("Material saved as: %s", platform::PathToUtf8(target).c_str());
+    return true;
+}
+
+void MaterialEditor::Impl::OpenSaveDialog() {
+    saveDialogOpen = true;
+    saveDialogText = TextEditState{};
+    saveDialogText.text = materialPath.empty() ? std::string("forge_copper.imaterial.json")
+                                               : platform::PathToUtf8(materialPath.filename());
+    saveDialogText.SelectAll();
+    saveDialogText.blinkStart = lastTime;
+    saveDialogError.clear();
+}
+
+void MaterialEditor::Impl::CancelSaveDialog() {
+    saveDialogOpen = false;
+    saveDialogError.clear();
+    saveDialogText = TextEditState{};
+}
+
+bool MaterialEditor::Impl::CommitSaveDialog(std::string* error) {
+    std::string message;
+    if (!SaveMaterialAs(saveDialogText.text, &message)) {
+        saveDialogError = message;
+        if (error) {
+            *error = message;
+        }
+        return false;
+    }
+    CancelSaveDialog();
+    if (error) {
+        error->clear();
+    }
     return true;
 }
 
@@ -891,18 +1027,25 @@ void MaterialEditor::Impl::UpdateLayout(const Rect& body) {
     addButtonRect = {x, cy - buttonH * 0.5f, S(116.0f), buttonH};
     fitButtonRect = {addButtonRect.right() + S(8.0f), cy - buttonH * 0.5f, S(82.0f), buttonH};
     bakeButtonRect = {};
+    saveButtonRect = {toolbarRect.right() - S(16.0f) - S(86.0f), cy - buttonH * 0.5f, S(86.0f),
+                      buttonH};
     if (showRight) {
         bakeButtonRect = {toolbarRect.right() - S(16.0f) - S(110.0f), cy - buttonH * 0.5f,
                           S(110.0f), buttonH};
+        saveButtonRect = {bakeButtonRect.x - S(8.0f) - S(86.0f), cy - buttonH * 0.5f, S(86.0f),
+                          buttonH};
     }
     if (pillRect.right() + S(14.0f) > addButtonRect.x) {
         pillRect = {};
     }
-    if (fitButtonRect.right() + S(12.0f) > (bakeButtonRect.w > 0.0f ? bakeButtonRect.x : toolbarRect.right() - S(12.0f))) {
+    if (fitButtonRect.right() + S(12.0f) > (saveButtonRect.w > 0.0f ? saveButtonRect.x : toolbarRect.right() - S(12.0f))) {
         fitButtonRect = {};
     }
-    if (addButtonRect.right() > (bakeButtonRect.w > 0.0f ? bakeButtonRect.x : toolbarRect.right()) - S(8.0f)) {
-        addButtonRect.w = std::max(0.0f, (bakeButtonRect.w > 0.0f ? bakeButtonRect.x : toolbarRect.right()) - addButtonRect.x - S(8.0f));
+    if (saveButtonRect.x < addButtonRect.x + S(8.0f)) {
+        saveButtonRect = {};
+    }
+    if (addButtonRect.right() > (saveButtonRect.w > 0.0f ? saveButtonRect.x : toolbarRect.right()) - S(8.0f)) {
+        addButtonRect.w = std::max(0.0f, (saveButtonRect.w > 0.0f ? saveButtonRect.x : toolbarRect.right()) - addButtonRect.x - S(8.0f));
     }
 
     previewCardRect = {};
@@ -1459,6 +1602,9 @@ void MaterialEditor::Impl::HandleHitPress(const Hit& hit) {
             ClampRightScroll();
         }
         break;
+    case HitKind::ToolbarSave:
+        OpenSaveDialog();
+        break;
     case HitKind::TabInspector:
         rightTab = 0;
         rightScroll = 0.0f;
@@ -1867,6 +2013,46 @@ bool MaterialEditor::Impl::Update(const UiInput& inputIn, const Rect& body) {
         EnsurePreview();
     }
     cursor = CursorType::Arrow;
+
+    if (saveDialogOpen) {
+        cursor = saveDialogInputRect.contains(mouseX, mouseY) ? CursorType::IBeam
+                                                               : CursorType::Arrow;
+        if (input.mousePressed) {
+            if (saveDialogConfirmRect.w > 1.0f &&
+                saveDialogConfirmRect.contains(mouseX, mouseY)) {
+                (void)CommitSaveDialog(nullptr);
+            } else if (saveDialogCancelRect.w > 1.0f &&
+                       saveDialogCancelRect.contains(mouseX, mouseY)) {
+                CancelSaveDialog();
+            } else if (saveDialogInputRect.w > 1.0f &&
+                       saveDialogInputRect.contains(mouseX, mouseY)) {
+                saveDialogText.SetCaret(saveDialogText.text.size());
+                saveDialogText.blinkStart = lastTime;
+            } else if (!saveDialogRect.contains(mouseX, mouseY)) {
+                CancelSaveDialog();
+            }
+            return true;
+        }
+        if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+            CancelSaveDialog();
+            return true;
+        }
+        if (ContainsKey(input, GLFW_KEY_ENTER) || ContainsKey(input, GLFW_KEY_KP_ENTER)) {
+            (void)CommitSaveDialog(nullptr);
+            return true;
+        }
+        TextEditLimits limits;
+        limits.maxBytes = 150;
+        limits.maxCodepoints = 64;
+        limits.tabToSpace = false;
+        bool changed = TextEditHandleKeys(saveDialogText, input, limits);
+        changed = TextEditHandleChars(saveDialogText, input, limits) || changed;
+        if (changed) {
+            saveDialogError.clear();
+            saveDialogText.blinkStart = lastTime;
+        }
+        return true;
+    }
 
     if (popupKind != PopupKind::None) {
         popupHover = -1;
@@ -2423,6 +2609,7 @@ void MaterialEditor::Impl::DrawToolbar(DrawList& dl) {
     }
     DrawToolbarButton(dl, addButtonRect, "+ 添加节点", HitKind::ToolbarAdd, 0);
     DrawToolbarButton(dl, fitButtonRect, "适应画布", HitKind::ToolbarFit, 1);
+    DrawToolbarButton(dl, saveButtonRect, "保存到…", HitKind::ToolbarSave, 1);
     DrawToolbarButton(dl, bakeButtonRect, "烘焙贴图", HitKind::ToolbarBake, 2);
 }
 
@@ -3343,7 +3530,7 @@ void MaterialEditor::Impl::DrawStatus(DrawList& dl) {
         leftText = "正在保存…";
         leftColor = palette.textDim;
     } else {
-        leftText = "已保存 · Materials/forge_copper.imaterial.json";
+        leftText = "已保存 · " + MaterialRelativeLabel();
         leftColor = palette.textMuted;
     }
     Rect leftRect{leftX, statusRect.y, statusRect.w * 0.46f, statusRect.h};
@@ -3439,6 +3626,96 @@ void MaterialEditor::Impl::DrawPopup(DrawList& dl) {
     }
 }
 
+void MaterialEditor::Impl::DrawSaveDialog(DrawList& dl) {
+    if (!saveDialogOpen) {
+        saveDialogRect = {};
+        saveDialogInputRect = {};
+        saveDialogConfirmRect = {};
+        saveDialogCancelRect = {};
+        return;
+    }
+    dl.ResetScissor();
+    dl.AddRect(bodyRect, Color{0, 0, 0, static_cast<uint8_t>(palette.dark ? 145 : 72)});
+    const float width = std::min(S(430.0f), std::max(S(240.0f), bodyRect.w - S(32.0f)));
+    const float height = S(188.0f);
+    saveDialogRect = {bodyRect.x + (bodyRect.w - width) * 0.5f,
+                      bodyRect.y + (bodyRect.h - height) * 0.5f, width, height};
+    const Rect& card = saveDialogRect;
+    dl.AddRoundedRect({card.x, card.y + S(5.0f), card.w, card.h}, S(12.0f),
+                      Color{0, 0, 0, static_cast<uint8_t>(palette.dark ? 110 : 32)});
+    dl.AddRoundedRect(card, S(12.0f), palette.cardBg);
+    dl.AddRoundedRectOutline(card, S(12.0f), std::max(1.0f, S(1.0f)), palette.cardBorder);
+    const float pad = S(20.0f);
+    const float left = card.x + pad;
+    const float right = card.right() - pad;
+    const Rect titleRect{left, card.y + S(15.0f), right - left, S(24.0f)};
+    dl.AddText(fonts, left, Baseline(titleRect, kFaceBold, Px(13.5f)), "保存到材质文件",
+               kFaceBold, Px(13.5f), palette.text);
+    const Rect hintRect{left, titleRect.bottom() + S(2.0f), right - left, S(18.0f)};
+    dl.AddTextEllipsized(fonts, left, Baseline(hintRect, kFaceRegular, Px(10.4f)),
+                         "保存位置：项目目录 / Materials", kFaceRegular, Px(10.4f),
+                         palette.textMuted, right - left);
+    saveDialogInputRect = {left, hintRect.bottom() + S(8.0f), right - left, S(32.0f)};
+    const Rect& input = saveDialogInputRect;
+    dl.AddRoundedRect(input, S(7.0f), palette.inputBg);
+    dl.AddRoundedRectOutline(input, S(7.0f), std::max(1.0f, S(1.25f)),
+                             saveDialogError.empty() ? palette.accent : palette.danger);
+    const int inputPx = Px(12.0f);
+    const float textInset = S(9.0f);
+    const float baseline = Baseline(input, kFaceRegular, inputPx);
+    dl.SetScissor(input.inset(S(2.0f)));
+    if (!saveDialogText.text.empty() && saveDialogText.HasSelection()) {
+        const float startX =
+            input.x + textInset + fonts.MeasurePrefix(saveDialogText.text,
+                                                     saveDialogText.SelectionStart(),
+                                                     kFaceRegular, inputPx);
+        const float endX =
+            input.x + textInset + fonts.MeasurePrefix(saveDialogText.text,
+                                                     saveDialogText.SelectionEnd(),
+                                                     kFaceRegular, inputPx);
+        if (endX > startX) {
+            dl.AddRect({startX, input.y + S(4.0f), endX - startX, input.h - S(8.0f)},
+                       WithAlpha(palette.accent, 80));
+        }
+    }
+    if (saveDialogText.text.empty()) {
+        dl.AddText(fonts, input.x + textInset, baseline, "例如 forge_copper.imaterial.json",
+                   kFaceRegular, inputPx, palette.textMuted);
+    } else {
+        dl.AddText(fonts, input.x + textInset, baseline, saveDialogText.text, kFaceRegular,
+                   inputPx, palette.text);
+    }
+    const double elapsed = std::max(0.0, lastTime - saveDialogText.blinkStart);
+    if (elapsed < 0.45 || std::fmod(elapsed, 1.05) < 0.58) {
+        const float caretX =
+            input.x + textInset + fonts.MeasurePrefix(saveDialogText.text,
+                                                     saveDialogText.caret, kFaceRegular, inputPx);
+        dl.AddRect({caretX, input.y + S(5.0f), std::max(1.0f, S(1.5f)), input.h - S(10.0f)},
+                   palette.accent);
+    }
+    dl.ResetScissor();
+    const Rect errorRect{left, input.bottom() + S(5.0f), right - left, S(18.0f)};
+    if (!saveDialogError.empty()) {
+        dl.AddTextEllipsized(fonts, left, Baseline(errorRect, kFaceRegular, Px(10.5f)),
+                             saveDialogError, kFaceRegular, Px(10.5f), palette.danger,
+                             right - left);
+    } else {
+        dl.AddTextEllipsized(fonts, left, Baseline(errorRect, kFaceRegular, Px(10.5f)),
+                             "Enter 保存 · Esc 取消；之后修改节点会自动保存到该文件",
+                             kFaceRegular, Px(10.5f), palette.textMuted, right - left);
+    }
+    const float buttonH = S(32.0f);
+    const float buttonY = card.bottom() - pad - buttonH;
+    saveDialogCancelRect = {right - S(86.0f) - S(8.0f) - S(86.0f), buttonY, S(86.0f), buttonH};
+    saveDialogConfirmRect = {right - S(86.0f), buttonY, S(86.0f), buttonH};
+    DrawButton(dl, saveDialogCancelRect, "取消", palette.inputBg, palette.inputHover,
+               palette.inputHover, palette.text, saveDialogCancelRect.contains(mouseX, mouseY),
+               true);
+    DrawButton(dl, saveDialogConfirmRect, "保存", palette.accent, palette.accentHover,
+               WithAlpha(palette.accentHover, 150), palette.accentText,
+               saveDialogConfirmRect.contains(mouseX, mouseY), true);
+}
+
 void MaterialEditor::Impl::DrawRightPane(DrawList& dl) {
     if (!showRight || rightPaneRect.w <= 2.0f) {
         return;
@@ -3477,6 +3754,7 @@ void MaterialEditor::Impl::Draw(DrawList& dl, const Rect& body) {
     }
     DrawStatus(dl);
     DrawPopup(dl);
+    DrawSaveDialog(dl);
     dl.ResetScissor();
 }
 
@@ -3528,7 +3806,8 @@ CursorType MaterialEditor::Cursor() const { return impl_->cursor; }
 
 bool MaterialEditor::HasActiveInteraction() const {
     return impl_->editing || impl_->dragMode != DragMode::None ||
-           impl_->popupKind != PopupKind::None || impl_->wireDrag.active;
+           impl_->popupKind != PopupKind::None || impl_->wireDrag.active ||
+           impl_->saveDialogOpen;
 }
 
 void MaterialEditor::ResetToDefaultForPreview() {
@@ -3636,6 +3915,29 @@ void MaterialEditor::SetSelectedLinkForPreview(int linkIndex) {
     }
 }
 
+bool MaterialEditor::SaveMaterialAs(const std::string& fileName, std::string* error) {
+    impl_->EnsureLoaded();
+    return impl_->SaveMaterialAs(fileName, error);
+}
+
+void MaterialEditor::OpenSaveDialogForPreview() {
+    impl_->EnsureLoaded();
+    impl_->OpenSaveDialog();
+}
+
+void MaterialEditor::SetSaveDialogTextForPreview(const std::string& text) {
+    impl_->saveDialogText.text = text;
+    impl_->saveDialogText.caret = text.size();
+    impl_->saveDialogText.anchor = 0;
+    impl_->saveDialogError.clear();
+}
+
+bool MaterialEditor::CommitSaveDialogForPreview(std::string* error) {
+    return impl_->CommitSaveDialog(error);
+}
+
+void MaterialEditor::CancelSaveDialogForPreview() { impl_->CancelSaveDialog(); }
+
 const material::Graph& MaterialEditor::GraphData() const {
     impl_->EnsureLoaded();
     return impl_->graph;
@@ -3681,6 +3983,12 @@ Rect MaterialEditor::PinRect(int nodeId, bool output, int pin) const {
 Rect MaterialEditor::ToolbarAddRect() const { return impl_->addButtonRect; }
 Rect MaterialEditor::ToolbarFitRect() const { return impl_->fitButtonRect; }
 Rect MaterialEditor::ToolbarBakeRect() const { return impl_->bakeButtonRect; }
+Rect MaterialEditor::ToolbarSaveRect() const { return impl_->saveButtonRect; }
+Rect MaterialEditor::SaveDialogRect() const { return impl_->saveDialogRect; }
+Rect MaterialEditor::SaveDialogInputRect() const { return impl_->saveDialogInputRect; }
+Rect MaterialEditor::SaveDialogConfirmRect() const { return impl_->saveDialogConfirmRect; }
+Rect MaterialEditor::SaveDialogCancelRect() const { return impl_->saveDialogCancelRect; }
+bool MaterialEditor::SaveDialogOpen() const { return impl_->saveDialogOpen; }
 Rect MaterialEditor::TabNodeRect() const { return impl_->tabNodeRect; }
 Rect MaterialEditor::TabBakeRect() const { return impl_->tabBakeRect; }
 Rect MaterialEditor::PreviewImageRect() const { return impl_->previewImageRect; }
@@ -3729,6 +4037,7 @@ float MaterialEditor::BakeProgress() const { return impl_->bakeJob.progress; }
 std::string MaterialEditor::BakeMessage() const { return impl_->bakeJob.message; }
 const std::vector<std::string>& MaterialEditor::BakeFiles() const { return impl_->bakeJob.files; }
 std::filesystem::path MaterialEditor::MaterialFilePath() const { return impl_->materialPath; }
+std::string MaterialEditor::MaterialFileLabel() const { return impl_->MaterialRelativeLabel(); }
 std::filesystem::path MaterialEditor::BakeDirectory() const { return impl_->bakeDir; }
 
 } // namespace intro

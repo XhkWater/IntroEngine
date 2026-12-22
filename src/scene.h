@@ -142,33 +142,25 @@ struct SceneMesh {
     std::vector<SceneMeshEdge> wireEdges;
 };
 
-// Mesh Renderer settings. Material properties live here as the basic surface
-// parameters of the mesh renderer; enabled controls viewport drawing, while
-// the shadow flags are stored Unity-style renderer options.
-//
-// `id` is the user-visible 编号 (unique among the renderers of one object) and
-// is also the name shown on the material-mode buttons. `faces` lists the
-// polygon indices this renderer draws. The assignment lives in each renderer,
-// never on the faces / mesh itself; the first renderer draws every face by
-// default and also acts as the fallback for a face not listed anywhere.
+// Where a Mesh Renderer obtains its material maps. Realtime evaluates the
+// node graph on the GPU when the material is first used and whenever the file
+// changes; Baked loads the PNGs produced by the material editor's bake tab.
+enum class SceneMaterialMode : int {
+    Realtime = 0,
+    Baked = 1,
+};
+
+// Mesh Renderer settings. The renderer owns only its user-visible 编号 (unique
+// among the renderers of one object), its material binding (file + evaluation
+// mode) and the list of polygon indices it draws. All surface appearance comes
+// from the material graph, never from per-renderer colour / PBR / UV fields.
 struct SceneMeshRenderer {
     std::string id = "默认";
-    bool enabled = true;
-    Vec3 materialColor{0.84f, 0.86f, 0.90f}; // sRGB, like Unity material Color
-    float metallic = 0.0f;                    // 0..1
-    float smoothness = 0.5f;                  // 0..1
-    bool castShadows = true;
-    bool receiveShadows = true;
+    std::string materialFile = "forge_copper.imaterial.json";
+    SceneMaterialMode materialMode = SceneMaterialMode::Realtime;
+    // Face ownership data, assigned in UV 材质 mode. The first renderer also
+    // draws every face not listed in any renderer.
     std::vector<uint32_t> faces;
-    // UV albedo material. A null texture keeps the classic flat materialColor
-    // look; Material Mode previews a generated UV grid on such faces, and
-    // assigning faces to that renderer materialises the UV grid as its real
-    // texture so Object Mode keeps the material the user saw and assigned.
-    SceneTexturePtr texture;
-    Vec2 uvOffset{0.0f, 0.0f};
-    Vec2 uvScale{1.0f, 1.0f};
-    float uvRotation = 0.0f; // degrees, counter-clockwise around UV (0.5, 0.5)
-    bool uvRepeat = true;    // repeat tiled UVs instead of clamping to the edge
 };
 
 // A unit cube centred on its local origin (side length 1, Z up), wound

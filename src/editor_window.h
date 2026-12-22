@@ -71,7 +71,6 @@ private:
     void OpenAdd();
     void OpenSettings();
     void OpenScenePicker(int panelId, const std::filesystem::path& initial);
-    void OpenTexturePicker(int panelId, int rendererIndex);
     void RestoreLayoutFromStore();
     void SaveLayoutToStore();
 
@@ -92,7 +91,6 @@ private:
     std::unique_ptr<AddWindow> addWindow_;
     std::unique_ptr<SettingsWindow> settingsWindow_;
     std::unique_ptr<FilePickerWindow> scenePickerWindow_;
-    std::unique_ptr<FilePickerWindow> texturePickerWindow_;
     std::filesystem::path projectRoot_;
 
     GLFWcursor* handCursor_ = nullptr;

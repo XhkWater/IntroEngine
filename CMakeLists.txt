@@ -167,6 +167,8 @@ add_executable(IntroEngine WIN32
     src/scene.h
     src/scene_texture.cpp
     src/scene_texture.h
+    src/scene_material.cpp
+    src/scene_material.h
     src/scene_mesh_edit.cpp
     src/scene_history.cpp
     src/scene_outliner.cpp

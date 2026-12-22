@@ -1,4 +1,5 @@
 #include "scene.h"
+#include "scene_material.h"
 
 #include <algorithm>
 #include <cctype>
@@ -641,12 +642,9 @@ int SceneMeshRendererIndexForFace(const SceneObject& object, size_t polygonIndex
 }
 
 bool SceneObjectHasEnabledMeshRenderer(const SceneObject& object) {
-    for (const SceneMeshRenderer& renderer : object.meshRenderers) {
-        if (renderer.enabled) {
-            return true;
-        }
-    }
-    return false;
+    // Enabled was removed together with the other old Mesh Renderer fields;
+    // every renderer listed on the object participates in drawing.
+    return !object.meshRenderers.empty();
 }
 
 void RemapMeshRendererFaces(SceneObject& object, const std::vector<int>& oldToNewPolygon) {
@@ -2328,23 +2326,11 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
             for (const SceneMeshRenderer& renderer : object.meshRenderers) {
                 json data;
                 data["id"] = renderer.id;
-                data["enabled"] = renderer.enabled;
-                data["materialColor"] = Vec3Json(renderer.materialColor);
-                data["metallic"] = renderer.metallic;
-                data["smoothness"] = renderer.smoothness;
-                data["castShadows"] = renderer.castShadows;
-                data["receiveShadows"] = renderer.receiveShadows;
+                data["materialFile"] = renderer.materialFile;
+                data["materialMode"] = SceneMaterialModeName(renderer.materialMode);
                 // Which faces this renderer draws lives here, in the renderer
                 // itself, never as a per-face renderer index on the mesh.
                 data["faces"] = renderer.faces;
-                data["uvOffset"] = {renderer.uvOffset.x, renderer.uvOffset.y};
-                data["uvScale"] = {renderer.uvScale.x, renderer.uvScale.y};
-                data["uvRotation"] = renderer.uvRotation;
-                data["uvRepeat"] = renderer.uvRepeat;
-                const json texture = SceneTextureToJson(renderer.texture);
-                if (!texture.is_null()) {
-                    data["texture"] = texture;
-                }
                 renderers.push_back(std::move(data));
             }
             item["meshRenderers"] = std::move(renderers);
@@ -2812,27 +2798,19 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                 if (data.contains("id") && data["id"].is_string()) {
                     renderer.id = data["id"].get<std::string>();
                 }
-                if (data.contains("enabled") && data["enabled"].is_boolean()) {
-                    renderer.enabled = data["enabled"].get<bool>();
+                if (data.contains("materialFile") && data["materialFile"].is_string()) {
+                    renderer.materialFile =
+                        TrimSceneMaterialFile(data["materialFile"].get<std::string>());
+                    if (renderer.materialFile.size() > 260) {
+                        renderer.materialFile.resize(260);
+                    }
                 }
-                if (data.contains("materialColor")) {
-                    const Vec3 color = ParseVec3(data, "materialColor", renderer.materialColor);
-                    renderer.materialColor = {std::clamp(color.x, 0.0f, 1.0f),
-                                              std::clamp(color.y, 0.0f, 1.0f),
-                                              std::clamp(color.z, 0.0f, 1.0f)};
-                }
-                renderer.metallic = std::clamp(
-                    JsonNumber(data.value("metallic", json(renderer.metallic)), renderer.metallic),
-                    0.0f, 1.0f);
-                renderer.smoothness = std::clamp(
-                    JsonNumber(data.value("smoothness", json(renderer.smoothness)),
-                               renderer.smoothness),
-                    0.0f, 1.0f);
-                if (data.contains("castShadows") && data["castShadows"].is_boolean()) {
-                    renderer.castShadows = data["castShadows"].get<bool>();
-                }
-                if (data.contains("receiveShadows") && data["receiveShadows"].is_boolean()) {
-                    renderer.receiveShadows = data["receiveShadows"].get<bool>();
+                if (data.contains("materialMode") && data["materialMode"].is_string()) {
+                    SceneMaterialMode parsedMode = renderer.materialMode;
+                    if (ParseSceneMaterialModeName(data["materialMode"].get<std::string>(),
+                                                   parsedMode)) {
+                        renderer.materialMode = parsedMode;
+                    }
                 }
                 if (data.contains("faces") && data["faces"].is_array()) {
                     hasFaces = true;
@@ -2845,25 +2823,6 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                             renderer.faces.push_back(static_cast<uint32_t>(face));
                         }
                     }
-                }
-                if (data.contains("uvOffset")) {
-                    const Vec2 offset = ParseVec2(data, "uvOffset", Vec2{0.0f, 0.0f});
-                    renderer.uvOffset = {std::clamp(offset.x, -64.0f, 64.0f),
-                                         std::clamp(offset.y, -64.0f, 64.0f)};
-                }
-                if (data.contains("uvScale")) {
-                    const Vec2 scale = ParseVec2(data, "uvScale", Vec2{1.0f, 1.0f});
-                    renderer.uvScale = {std::clamp(scale.x, -64.0f, 64.0f),
-                                        std::clamp(scale.y, -64.0f, 64.0f)};
-                }
-                renderer.uvRotation =
-                    std::clamp(JsonNumber(data.value("uvRotation", json(0.0f)), 0.0f),
-                               -3600.0f, 3600.0f);
-                if (data.contains("uvRepeat") && data["uvRepeat"].is_boolean()) {
-                    renderer.uvRepeat = data["uvRepeat"].get<bool>();
-                }
-                if (data.contains("texture") && data["texture"].is_object()) {
-                    renderer.texture = SceneTextureFromJson(data["texture"]);
                 }
                 return renderer;
             };

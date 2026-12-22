@@ -4,6 +4,7 @@
 #include "font.h"
 #include "gpu_shadow.h"
 #include "icons.h"
+#include "scene_material.h"
 #include "scene_projection.h"
 
 #include <GLFW/glfw3.h>
@@ -86,7 +87,8 @@ void AddUvEditorMosaic(DrawList& drawList, const SceneTexture& texture, const Re
             const float u = kUvEditorMin +
                             ((static_cast<float>(column) + 0.5f) / static_cast<float>(columns)) *
                                 kUvEditorSpan;
-            const Vec3 sample = SampleSceneTexture(texture, u, v, renderer.uvRepeat);
+            (void)renderer;
+            const Vec3 sample = SampleSceneTexture(texture, u, v, true);
             SolidRect cell;
             cell.rect = {canvas.x + static_cast<float>(column) * cellW,
                          canvas.y + static_cast<float>(row) * cellH, cellW + 0.3f,
@@ -1816,14 +1818,14 @@ struct MeshFaceShade {
 
 MeshFaceShade BuildMeshFaceShade(const Vec3& worldPosition, const Vec3& normal,
                                  const Vec3& viewDirection, const Vec3& base,
-                                 const SceneMeshRenderer& renderer,
+                                 float metallicValue, float smoothnessValue,
                                  const std::vector<MeshShadeLight>& lights) {
     MeshFaceShade shade;
     shade.base = base;
     shade.normal = normal;
     shade.viewDirection = viewDirection;
-    shade.metallic = std::clamp(renderer.metallic, 0.0f, 1.0f);
-    const float smoothness = std::clamp(renderer.smoothness, 0.0f, 1.0f);
+    shade.metallic = std::clamp(metallicValue, 0.0f, 1.0f);
+    const float smoothness = std::clamp(smoothnessValue, 0.0f, 1.0f);
     shade.smoothness = smoothness;
     if (lights.empty()) {
         shade.fallback = true;
@@ -1863,12 +1865,6 @@ MeshFaceShade BuildMeshFaceShade(const Vec3& worldPosition, const Vec3& normal,
     return shade;
 }
 
-Color MeshShade(const Vec3& worldPosition, const Vec3& normal, const Vec3& viewDirection,
-                const Vec3& base, const SceneMeshRenderer& renderer,
-                const std::vector<MeshShadeLight>& lights) {
-    return BuildMeshFaceShade(worldPosition, normal, viewDirection, base, renderer, lights)
-        .Evaluate(nullptr);
-}
 
 bool PointInTriangle2D(const Vec2& p, const Vec2& a, const Vec2& b, const Vec2& c) {
     const auto edge = [&](const Vec2& u, const Vec2& v) {
@@ -4175,23 +4171,13 @@ bool EditorWorkspace::AssignSelectedFacesToMaterialRenderer(int panelId, int ren
         return false;
     }
     std::vector<int> faces(state.editSelected.begin(), state.editSelected.end());
-    // The UV workspace previews an untextured renderer with the built-in UV
-    // grid. Materialise that preview when faces are assigned to it: otherwise
-    // the assignment looked textured in UV 材质 but reverted to a flat colour
-    // as soon as the viewport returned to 物体模式 (or the scene was reopened).
-    // Existing textures, colours and Mapping settings are left untouched.
-    SceneMeshRenderer& targetRenderer =
-        object->meshRenderers[static_cast<size_t>(rendererIndex)];
-    bool materializedTexture = false;
-    if (!targetRenderer.texture || !targetRenderer.texture->Valid()) {
-        targetRenderer.texture = MakeBuiltinSceneTexture("uv_grid");
-        materializedTexture = true;
-    }
+    // Assigning faces only changes ownership; appearance comes from the
+    // target renderer's material file / mode and needs no texture migration.
     bool changed = false;
     if (!state.doc.AssignFacesToMeshRenderer(object->id, rendererIndex, faces, &changed)) {
         return false;
     }
-    if (!changed && !materializedTexture) {
+    if (!changed) {
         return true;
     }
     const std::string rendererId =
@@ -5193,6 +5179,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         SceneTexturePtr texture;
         Vec3 textureMul{1.0f, 1.0f, 1.0f};
         Vec3 textureAdd{};
+        Vec3 emissive{};
     };
     // The software rasteriser owns several megabytes of per-pixel buffers.
     // Reusing them across frames keeps their pages mapped and avoids paying
@@ -5264,15 +5251,10 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             const std::vector<int> owners = BuildFaceRendererOwners(object);
             MeshShadowObject caster;
             for (size_t polygonIndex = 0; polygonIndex < mesh.polygons.size(); ++polygonIndex) {
-                // Shadow casting is decided per face by the renderer that owns
-                // it: a disabled or non-casting renderer contributes nothing.
+                // Every renderer casts and receives shadows; those old switches
+                // were removed with the other per-renderer material fields.
                 const int owner = polygonIndex < owners.size() ? owners[polygonIndex] : -1;
                 if (owner < 0 || static_cast<size_t>(owner) >= object.meshRenderers.size()) {
-                    continue;
-                }
-                const SceneMeshRenderer& ownerRenderer =
-                    object.meshRenderers[static_cast<size_t>(owner)];
-                if (!ownerRenderer.enabled || !ownerRenderer.castShadows) {
                     continue;
                 }
                 const std::vector<uint32_t>& polygon = mesh.polygons[polygonIndex];
@@ -5413,6 +5395,15 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         }
         const SceneMeshRenderer defaultRenderer = MakeDefaultSceneMeshRenderer();
         const std::vector<int> owners = BuildFaceRendererOwners(object);
+        // Resolve each renderer's material once per object (not per polygon):
+        // realtime entries are cached until the material file changes, baked
+        // entries until their PNGs change.
+        std::vector<SceneMaterialRuntimePtr> rendererMaterials;
+        rendererMaterials.reserve(object.meshRenderers.size());
+        for (const SceneMeshRenderer& item : object.meshRenderers) {
+            rendererMaterials.push_back(
+                AcquireSceneMaterialRuntime(projectRoot_, item.materialFile, item.materialMode));
+        }
         const SceneMesh& mesh = *object.mesh;
         const Mat4 world = doc.WorldMatrix(object.id);
         const float determinantSign = MeshDet3(world) < 0.0f ? -1.0f : 1.0f;
@@ -5455,51 +5446,53 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 owner >= 0 && static_cast<size_t>(owner) < object.meshRenderers.size()
                     ? object.meshRenderers[static_cast<size_t>(owner)]
                     : defaultRenderer;
-            if (!editing && !material && !renderer.enabled) {
-                continue; // faces owned by a disabled renderer are not drawn
-            }
+            const SceneMaterialRuntimePtr materialRuntime =
+                owner >= 0 && static_cast<size_t>(owner) < rendererMaterials.size()
+                    ? rendererMaterials[static_cast<size_t>(owner)]
+                    : nullptr;
+            const bool materialValid = materialRuntime && materialRuntime->valid &&
+                                       materialRuntime->baseColor &&
+                                       materialRuntime->baseColor->Valid();
             const std::vector<uint32_t>& polygon = mesh.polygons[polygonIndex];
             if (polygon.size() < 3) {
                 continue;
             }
-            Vec3 base = renderer.materialColor;
-            // Real textures come from the renderer. Material Mode previews a
-            // generated UV grid on renderers that have not picked a texture
-            // yet, so the UV workspace always reads like Blender's textured
-            // view while Object Mode keeps the classic flat material look.
+            // Surface appearance comes exclusively from the material runtime:
+            // realtime GPU evaluation or baked PNG maps.
+            Vec3 base{0.62f, 0.64f, 0.68f};
+            if (materialValid) {
+                base = {materialRuntime->averageBaseColor[0],
+                        materialRuntime->averageBaseColor[1],
+                        materialRuntime->averageBaseColor[2]};
+            }
             SceneTexturePtr effectiveTexture;
             bool previewGrid = false;
             if (!editing) {
-                if (renderer.texture && renderer.texture->Valid()) {
-                    effectiveTexture = renderer.texture;
+                if (materialValid) {
+                    effectiveTexture = materialRuntime->baseColor;
                 } else if (material) {
                     effectiveTexture = MakeBuiltinSceneTexture("uv_grid");
                     previewGrid = true;
                 }
             }
             const bool textured = effectiveTexture != nullptr;
-            Vec3 albedoTint = base;
-            if (previewGrid) {
-                albedoTint = {0.78f + 0.22f * base.x, 0.78f + 0.22f * base.y,
-                              0.78f + 0.22f * base.z};
-                if (!renderer.enabled) {
-                    albedoTint = MeshScale(albedoTint, 0.48f);
-                }
-            }
+            (void)previewGrid;
+            const Vec3 albedoTint{1.0f, 1.0f, 1.0f};
+            const float materialMetallic =
+                materialValid ? materialRuntime->averageMetallic : 0.0f;
+            const float materialSmoothness =
+                materialValid ? materialRuntime->smoothness : 0.5f;
+            const Vec3 materialEmission =
+                materialValid && !editing ? Vec3{materialRuntime->emissionAverage[0],
+                                                materialRuntime->emissionAverage[1],
+                                                materialRuntime->emissionAverage[2]}
+                              : Vec3{};
             if (editing) {
                 // Edit Mode keeps the material hue but pulls very dark colours
                 // toward Blender's neutral grey so wire and orange selection
                 // stay readable.
                 base = {base.x * 0.72f + 0.16f, base.y * 0.72f + 0.16f,
                         base.z * 0.72f + 0.16f};
-            } else if (material) {
-                // 材质设置 shows the real material colours so assignments are
-                // immediately visible. Faces of a disabled renderer stay
-                // selectable but are drawn dimmed.
-                if (!renderer.enabled) {
-                    base = {base.x * 0.42f + 0.10f, base.y * 0.42f + 0.10f,
-                            base.z * 0.42f + 0.10f};
-                }
             } else if (selected) {
                 base = {base.x * 0.90f + 0.055f, base.y * 0.90f + 0.055f,
                         base.z * 0.90f + 0.055f};
@@ -5547,7 +5540,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             const Vec3 shadingNormal = frontFacing ? outwardNormal : MeshScale(outwardNormal, -1.0f);
             MeshFaceShade faceShade =
                 BuildMeshFaceShade(centroid, shadingNormal, view, textured ? albedoTint : base,
-                                   renderer, shadeLights);
+                                   materialMetallic, materialSmoothness, shadeLights);
             Color faceColor = textured ? Color{} : faceShade.Evaluate(nullptr);
             Color tintColor{0x6F, 0xAE, 0xFF, 255};
             float tintAmount = 0.0f;
@@ -5564,6 +5557,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 surface.tintAmount = tintAmount;
                 surface.textured = textured;
                 surface.texture = effectiveTexture;
+                surface.emissive = materialEmission;
                 anyTexturedSurface = anyTexturedSurface || textured;
                 if (convexClosed) {
                     const auto found = shadowCasterIndexByObject.find(object.id);
@@ -5571,7 +5565,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                         surface.skipCasterIndex = found->second;
                     }
                 }
-                if (renderer.receiveShadows && !shadowCasters.empty()) {
+                if (!shadowCasters.empty()) {
                     for (const MeshFaceShadeLight& entry : faceShade.lights) {
                         if (entry.shadowCapable) {
                             surface.needsShadows = true;
@@ -5596,6 +5590,10 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                             (static_cast<float>(tintColor.g) / 255.0f) * tintAmount,
                         surface.textureAdd.z * keep +
                             (static_cast<float>(tintColor.b) / 255.0f) * tintAmount};
+                    // Emission is self-lit: it bypasses scene light and shadows.
+                    textureLightAdd.x += surface.emissive.x;
+                    textureLightAdd.y += surface.emissive.y;
+                    textureLightAdd.z += surface.emissive.z;
                 }
                 surfaceIndex = static_cast<uint32_t>(shadedSurfaces.size());
                 shadedSurfaces.push_back(std::move(surface));
@@ -5614,7 +5612,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                     if (polygon[corner] == vertex) {
                         const Vec2 uv = corner < polygonUVs.size() ? polygonUVs[corner]
                                                                    : Vec2{};
-                        return TransformMeshRendererUV(renderer, uv);
+                        return uv;
                     }
                 }
                 return Vec2{};
@@ -5658,7 +5656,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                                 cc.camera.z, camera.perspective, faceColor, ca.world, cb.world,
                                 cc.world, surfaceIndex, frontFacing, ca.uv, cb.uv, cc.uv,
                                 textured ? effectiveTexture.get() : nullptr, albedoTint,
-                                renderer.uvRepeat, textureLightMul, textureLightAdd)) {
+                                true, textureLightMul, textureLightAdd)) {
                             scratch.solidTriangles.push_back(prepared);
                         }
                     }
@@ -6089,8 +6087,22 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                                         static_cast<float>(albedo.g) / 255.0f,
                                         static_cast<float>(albedo.b) / 255.0f};
                         color = surface.shade.EvaluateBase(base, visibility.data());
+                        // Re-apply self-illumination that the affine raster pass
+                        // added, independent of shadow visibility.
+                        color.r = MeshChannel(static_cast<float>(color.r) / 255.0f +
+                                              surface.emissive.x);
+                        color.g = MeshChannel(static_cast<float>(color.g) / 255.0f +
+                                              surface.emissive.y);
+                        color.b = MeshChannel(static_cast<float>(color.b) / 255.0f +
+                                              surface.emissive.z);
                     } else {
                         color = surface.shade.Evaluate(visibility.data());
+                        color.r = MeshChannel(static_cast<float>(color.r) / 255.0f +
+                                              surface.emissive.x);
+                        color.g = MeshChannel(static_cast<float>(color.g) / 255.0f +
+                                              surface.emissive.y);
+                        color.b = MeshChannel(static_cast<float>(color.b) / 255.0f +
+                                              surface.emissive.z);
                     }
                     if (surface.tintAmount > 0.0f) {
                         color = Mix(color, surface.tintColor, surface.tintAmount);
@@ -6887,14 +6899,14 @@ void EditorWorkspace::DrawSceneMaterialPalette(DrawList& drawList, const Panel& 
         // colour dot, so each slot is recognisable at a glance.
         const float thumbSize = S(20.0f);
         const Rect thumbRect{x, button.center().y - thumbSize * 0.5f, thumbSize, thumbSize};
-        const SceneTexturePtr thumbnail =
-            renderer.texture && renderer.texture->Valid()
-                ? renderer.texture
-                : MakeBuiltinSceneTexture("uv_grid");
+        const SceneMaterialRuntimePtr runtime = AcquireSceneMaterialRuntime(
+            projectRoot_, renderer.materialFile, renderer.materialMode);
+        const SceneTexturePtr thumbnail = runtime && runtime->valid && runtime->baseColor
+                                              ? runtime->baseColor
+                                              : MakeBuiltinSceneTexture("uv_grid");
         drawList.AddRoundedRect(thumbRect, S(4.5f), Color{0x0E, 0x11, 0x17, 250});
         if (thumbnail) {
-            AddMaterialThumbnail(drawList, *thumbnail, thumbRect.inset(S(1.6f)), 16,
-                                 renderer.enabled ? 255 : 112);
+            AddMaterialThumbnail(drawList, *thumbnail, thumbRect.inset(S(1.6f)), 16, 255);
         }
         drawList.AddRoundedRectOutline(thumbRect, S(4.5f), hairline,
                                        active ? WithAlpha(kMaterialAccentBright, 220)
@@ -6903,8 +6915,7 @@ void EditorWorkspace::DrawSceneMaterialPalette(DrawList& drawList, const Panel& 
         const Rect textRect{x, button.y, std::max(0.0f, button.right() - S(8.0f) - x), button.h};
         if (textRect.w > 1.0f) {
             const Color textColor = active ? Color{0xF3, 0xF8, 0xFF, 255}
-                                           : (renderer.enabled ? Color{0xDD, 0xE2, 0xEA, 245}
-                                                               : Color{0x8E, 0x96, 0xA3, 230});
+                                           : Color{0xDD, 0xE2, 0xEA, 245};
             drawList.AddTextEllipsized(fonts_, textRect.x,
                                        BaselineInRect(textRect, kMeshFaceRegular, px),
                                        renderer.id, kMeshFaceRegular, px, textColor, textRect.w);
@@ -7170,8 +7181,10 @@ SceneTexturePtr EditorWorkspace::SceneMaterialActiveTexture(int panelId) const {
         return nullptr;
     }
     const SceneMeshRenderer& renderer = object->meshRenderers[static_cast<size_t>(rendererIndex)];
-    return renderer.texture && renderer.texture->Valid() ? renderer.texture
-                                                         : MakeBuiltinSceneTexture("uv_grid");
+    const SceneMaterialRuntimePtr runtime =
+        AcquireSceneMaterialRuntime(projectRoot_, renderer.materialFile, renderer.materialMode);
+    return runtime && runtime->valid && runtime->baseColor ? runtime->baseColor
+                                                           : MakeBuiltinSceneTexture("uv_grid");
 }
 
 bool EditorWorkspace::SceneMaterialUvCornerScreenPosition(int panelId, int faceIndex,
@@ -8331,9 +8344,11 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
         activeRenderer >= 0 && static_cast<size_t>(activeRenderer) < object->meshRenderers.size()
             ? object->meshRenderers[static_cast<size_t>(activeRenderer)]
             : object->meshRenderers.front();
-    const SceneTexturePtr texture =
-        renderer.texture && renderer.texture->Valid() ? renderer.texture
-                                                      : MakeBuiltinSceneTexture("uv_grid");
+    const SceneMaterialRuntimePtr uvRuntime =
+        AcquireSceneMaterialRuntime(projectRoot_, renderer.materialFile, renderer.materialMode);
+    const bool materialPreview = uvRuntime && uvRuntime->valid && uvRuntime->baseColor;
+    const SceneTexturePtr texture = materialPreview ? uvRuntime->baseColor
+                                                    : MakeBuiltinSceneTexture("uv_grid");
     const bool transforming = transformModal_.active && transformModal_.panelId == panel.id &&
                               transformModal_.target == SceneTransformTarget::UvElements;
     const bool interactive = !actionMenu_.open && modal_.kind == ModalKind::None &&
@@ -8372,7 +8387,7 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
                      Px(10.0f), Color{0xD8, 0xEA, 0xFF, 255});
     const Rect subRect{dock.x + S(27.0f), dock.y + S(30.0f), dock.w - S(40.0f), S(20.0f)};
     std::string subtitle = "活动贴图 · " + texture->name;
-    if (!renderer.texture) {
+    if (!materialPreview) {
         subtitle += "（预览）";
     }
     const char* selectionName = state.uvSelectMode == SceneMeshSelectMode::Vertex

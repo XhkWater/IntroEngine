@@ -48,6 +48,16 @@ public:
     bool AdvanceBakeOneMapForPreview(std::string* error = nullptr);
     bool RunBakeForPreview(std::string* error = nullptr);
     void SetSelectedLinkForPreview(int linkIndex);
+    // Saves the current graph as <project>/Materials/<fileName> (the
+    // ".imaterial.json" suffix is added when omitted) and switches autosave to it.
+    bool SaveMaterialAs(const std::string& fileName, std::string* error = nullptr);
+    bool SaveMaterialAsForPreview(const std::string& fileName, std::string* error = nullptr) {
+        return SaveMaterialAs(fileName, error);
+    }
+    void OpenSaveDialogForPreview();
+    void SetSaveDialogTextForPreview(const std::string& text);
+    bool CommitSaveDialogForPreview(std::string* error = nullptr);
+    void CancelSaveDialogForPreview();
 
     const material::Graph& GraphData() const;
     int NodeCount() const;
@@ -71,6 +81,12 @@ public:
     Rect ToolbarAddRect() const;
     Rect ToolbarFitRect() const;
     Rect ToolbarBakeRect() const;
+    Rect ToolbarSaveRect() const;
+    Rect SaveDialogRect() const;
+    Rect SaveDialogInputRect() const;
+    Rect SaveDialogConfirmRect() const;
+    Rect SaveDialogCancelRect() const;
+    bool SaveDialogOpen() const;
     Rect TabNodeRect() const;
     Rect TabBakeRect() const;
     Rect PreviewImageRect() const;
@@ -87,6 +103,7 @@ public:
     std::string BakeMessage() const;
     const std::vector<std::string>& BakeFiles() const;
     std::filesystem::path MaterialFilePath() const;
+    std::string MaterialFileLabel() const;
     std::filesystem::path BakeDirectory() const;
 
 private:

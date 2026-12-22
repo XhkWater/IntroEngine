@@ -614,14 +614,11 @@ Vec3 SampleSceneTexture(const SceneTexture& texture, float u, float v, bool repe
 }
 
 Vec2 TransformMeshRendererUV(const SceneMeshRenderer& renderer, const Vec2& uv) {
-    float x = (uv.x - 0.5f) * renderer.uvScale.x;
-    float y = (uv.y - 0.5f) * renderer.uvScale.y;
-    const float radians = renderer.uvRotation * kPi / 180.0f;
-    const float cosine = std::cos(radians);
-    const float sine = std::sin(radians);
-    const float rotatedX = x * cosine - y * sine;
-    const float rotatedY = x * sine + y * cosine;
-    return {rotatedX + 0.5f + renderer.uvOffset.x, rotatedY + 0.5f + renderer.uvOffset.y};
+    // Mesh Renderer UV Mapping fields were removed; material graphs transform
+    // coordinates themselves (Mapping / Texture Coordinate nodes). Mesh UVs are
+    // therefore sampled unchanged for runtime and baked material maps.
+    (void)renderer;
+    return uv;
 }
 
 bool ParseSceneTextureHexColor(const std::string& text, Vec3& color) {
