@@ -2,6 +2,8 @@
 
 #include "log.h"
 #include "material_eval_shader.h"
+#include "platform.h"
+#include "scene_texture.h"
 #include "vk_context.h"
 
 #include <vulkan/vulkan.h>
@@ -13,13 +15,20 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <limits>
+#include <map>
 #include <mutex>
+#include <set>
 
 namespace intro {
 namespace {
 
-constexpr uint32_t kBufferBindingCount = 3;
+// bindings 0..2: nodes, links, output; binding 3: concatenated RGBA8 texels.
+constexpr uint32_t kBufferBindingCount = 4;
+constexpr uint32_t kImageBufferIndex = 3;
 constexpr int kMaxDimension = 4096;
+// Upper bound for the concatenated RGBA8 blob uploaded for one graph.
+constexpr uint64_t kMaxMaterialImageTexels = 64ull * 1024ull * 1024ull;
 
 std::atomic<bool> g_materialGpuEnabled{true};
 
@@ -36,7 +45,7 @@ struct MaterialPushConstants {
     int linkCount = 0;
     int surfaceNode = -1;
     int bumpNode = -1;
-    int pad = 0;
+    int textureTexelCount = 0;
 };
 static_assert(sizeof(MaterialPushConstants) == 32, "Material push constants layout changed");
 
@@ -47,7 +56,8 @@ public:
     bool Evaluate(const std::vector<MaterialGpuNode>& nodes,
                   const std::vector<MaterialGpuLink>& links, int width, int height,
                   MaterialComputeMode mode, int surfaceNode, int bumpNode,
-                  std::vector<Color>& outRgba, std::string* error) {
+                  std::vector<Color>& outRgba, std::string* error,
+                  const std::vector<MaterialGpuImage>* images) {
         std::lock_guard<std::mutex> lock(mutex_);
         auto fail = [&](const std::string& message) {
             if (error) {
@@ -67,6 +77,40 @@ public:
             nodes.empty()) {
             return fail("材质计算参数无效");
         }
+        // Pack every referenced RGBA8 image into one host-visible texel blob.
+        std::vector<uint32_t> texels;
+        if (images != nullptr && !images->empty()) {
+            uint64_t totalTexels = 0;
+            for (const MaterialGpuImage& image : *images) {
+                const uint64_t pixels = static_cast<uint64_t>(image.width) * image.height;
+                if (image.width == 0 || image.height == 0 ||
+                    image.rgba.size() != static_cast<size_t>(pixels) * 4u) {
+                    return fail("图片纹理数据无效");
+                }
+                if (pixels > kMaxMaterialImageTexels - totalTexels) {
+                    return fail("图片纹理数据过大（最多 64M 像素）");
+                }
+                totalTexels += pixels;
+            }
+            const uint64_t byteCount = totalTexels * sizeof(uint32_t);
+            if (byteCount > context_.properties.limits.maxStorageBufferRange) {
+                return fail("图片纹理数据超过设备存储缓冲上限");
+            }
+            texels.resize(static_cast<size_t>(totalTexels));
+            size_t destination = 0;
+            for (const MaterialGpuImage& image : *images) {
+                const size_t pixels = static_cast<size_t>(image.width) * image.height;
+                for (size_t i = 0; i < pixels; ++i) {
+                    const size_t base = i * 4u;
+                    texels[destination + i] =
+                        static_cast<uint32_t>(image.rgba[base + 0u]) |
+                        (static_cast<uint32_t>(image.rgba[base + 1u]) << 8u) |
+                        (static_cast<uint32_t>(image.rgba[base + 2u]) << 16u) |
+                        (static_cast<uint32_t>(image.rgba[base + 3u]) << 24u);
+                }
+                destination += pixels;
+            }
+        }
         const auto started = std::chrono::steady_clock::now();
         if (!UploadArray(buffers_[0], nodes.data(), nodes.size())) {
             Disable("节点数据上传失败");
@@ -85,6 +129,20 @@ public:
         if (!EnsureBuffer(buffers_[2], pixelCount * sizeof(uint32_t))) {
             Disable("无法分配材质输出缓冲");
             return fail(unavailableReason_);
+        }
+        if (!texels.empty()) {
+            if (!EnsureBuffer(buffers_[kImageBufferIndex], texels.size() * sizeof(uint32_t))) {
+                return fail("无法分配图片纹理缓冲");
+            }
+            std::memcpy(buffers_[kImageBufferIndex].mapped, texels.data(),
+                        texels.size() * sizeof(uint32_t));
+        } else {
+            // Unused image bindings still need a valid descriptor. The shader
+            // guards sampling with pc.textureTexelCount, so one zero texel is enough.
+            if (!EnsureBuffer(buffers_[kImageBufferIndex], 16)) {
+                return fail("无法分配图片占位缓冲");
+            }
+            std::memset(buffers_[kImageBufferIndex].mapped, 0, 16);
         }
         UpdateDescriptors();
 
@@ -112,6 +170,7 @@ public:
         push.linkCount = static_cast<int>(links.size());
         push.surfaceNode = surfaceNode;
         push.bumpNode = bumpNode;
+        push.textureTexelCount = static_cast<int>(texels.size());
         vkCmdPushConstants(commandBuffer_, pipelineLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
                            sizeof(push), &push);
         vkCmdDispatch(commandBuffer_, (static_cast<uint32_t>(width) + 7u) / 8u,
@@ -527,13 +586,46 @@ MaterialGpuEngine& Engine() {
 
 } // namespace
 
+std::filesystem::path ResolveMaterialImagePath(const std::filesystem::path& projectRoot,
+                                               const std::string& storedPath) {
+    size_t begin = 0;
+    size_t end = storedPath.size();
+    const auto isSpace = [](unsigned char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+    };
+    while (begin < end && isSpace(static_cast<unsigned char>(storedPath[begin]))) {
+        ++begin;
+    }
+    while (end > begin && isSpace(static_cast<unsigned char>(storedPath[end - 1]))) {
+        --end;
+    }
+    if (begin >= end) {
+        return {};
+    }
+    std::filesystem::path path = platform::PathFromUtf8(storedPath.substr(begin, end - begin));
+    if (path.is_absolute()) {
+        return path.lexically_normal();
+    }
+    if (projectRoot.empty()) {
+        return path.lexically_normal();
+    }
+    return (projectRoot / path).lexically_normal();
+}
+
 bool BuildMaterialGpuGraph(const material::Graph& graph,
                            std::vector<MaterialGpuNode>& outNodes,
                            std::vector<MaterialGpuLink>& outLinks, int& surfaceNode,
-                           int& bumpNode) {
+                           int& bumpNode, const std::filesystem::path& assetRoot,
+                           std::vector<MaterialGpuImage>* outImages, std::string* error) {
     using namespace material;
     outNodes.clear();
     outLinks.clear();
+    if (outImages != nullptr) {
+        outImages->clear();
+    }
+    if (error != nullptr) {
+        error->clear();
+    }
     surfaceNode = -1;
     bumpNode = -1;
     const GraphNode* output = nullptr;
@@ -579,6 +671,72 @@ bool BuildMaterialGpuGraph(const material::Graph& graph,
         return false;
     }
     std::vector<int> idToIndex(graph.nodes.size(), -1);
+    std::map<std::string, int> imageIndexByPath;
+    std::map<int, int> nodeImageIndex;
+    std::vector<uint64_t> imageOffsets;
+    uint64_t totalImageTexels = 0;
+    auto recordError = [error](const std::string& message) {
+        if (error != nullptr && error->empty()) {
+            *error = message;
+        }
+    };
+    const std::set<int> reachableIds(order.begin(), order.end());
+    // Decode every Image node so the inspector can show thumbnails and
+    // dimensions even before the node is wired into the output. Only errors on
+    // reachable nodes are reported: dangling nodes never affect the material.
+    if (outImages != nullptr) {
+        for (const GraphNode& source : graph.nodes) {
+            if (source.type != NodeType::Image) {
+                continue;
+            }
+            const bool reachable = reachableIds.count(source.id) > 0;
+            if (source.imagePath.empty()) {
+                if (reachable) {
+                    recordError("图片纹理节点尚未选择图片");
+                }
+                continue;
+            }
+            const std::filesystem::path resolved =
+                ResolveMaterialImagePath(assetRoot, source.imagePath);
+            const std::string key = resolved.generic_u8string();
+            auto existing = imageIndexByPath.find(key);
+            int imageIndex = -1;
+            if (existing != imageIndexByPath.end()) {
+                imageIndex = existing->second;
+            } else {
+                std::string loadError;
+                SceneTexturePtr texture = LoadSceneTextureFile(resolved, loadError);
+                if (!texture || !texture->Valid()) {
+                    if (reachable) {
+                        recordError("图片纹理无法加载（" + source.imagePath + "）：" +
+                                    (loadError.empty() ? std::string("无法读取图片") : loadError));
+                    }
+                } else {
+                    const uint64_t pixels =
+                        static_cast<uint64_t>(texture->width) * texture->height;
+                    if (pixels > kMaxMaterialImageTexels - totalImageTexels) {
+                        if (reachable) {
+                            recordError("图片纹理数据过大（最多 64M 像素）：" + source.imagePath);
+                        }
+                    } else {
+                        MaterialGpuImage image;
+                        image.width = texture->width;
+                        image.height = texture->height;
+                        image.rgba = texture->rgba;
+                        image.sourcePath = key;
+                        imageIndex = static_cast<int>(outImages->size());
+                        outImages->push_back(std::move(image));
+                        imageIndexByPath.emplace(key, imageIndex);
+                        imageOffsets.push_back(totalImageTexels);
+                        totalImageTexels += pixels;
+                    }
+                }
+            }
+            if (imageIndex >= 0) {
+                nodeImageIndex[source.id] = imageIndex;
+            }
+        }
+    }
     for (int id : order) {
         const int sourceIndex = FindNodeIndex(graph, id);
         if (sourceIndex < 0) {
@@ -588,6 +746,15 @@ bool BuildMaterialGpuGraph(const material::Graph& graph,
         const GraphNode& source = graph.nodes[static_cast<size_t>(sourceIndex)];
         MaterialGpuNode packed;
         packed.type = static_cast<int>(source.type);
+        auto foundImage = nodeImageIndex.find(source.id);
+        if (foundImage != nodeImageIndex.end()) {
+            const int imageIndex = foundImage->second;
+            const MaterialGpuImage& image = (*outImages)[static_cast<size_t>(imageIndex)];
+            packed.imageTexelOffset =
+                static_cast<int>(imageOffsets[static_cast<size_t>(imageIndex)]);
+            packed.imageWidth = static_cast<int>(image.width);
+            packed.imageHeight = static_cast<int>(image.height);
+        }
         for (int i = 0; i < kParamCount; ++i) {
             packed.params[i] = source.params[static_cast<size_t>(i)];
         }
@@ -653,9 +820,10 @@ bool BuildMaterialGpuGraph(const material::Graph& graph,
 bool EvaluateMaterialGpu(const std::vector<MaterialGpuNode>& nodes,
                          const std::vector<MaterialGpuLink>& links, int width, int height,
                          MaterialComputeMode mode, int surfaceNode, int bumpNode,
-                         std::vector<Color>& outRgba, std::string* error) {
+                         std::vector<Color>& outRgba, std::string* error,
+                         const std::vector<MaterialGpuImage>* images) {
     return Engine().Evaluate(nodes, links, width, height, mode, surfaceNode, bumpNode, outRgba,
-                             error);
+                             error, images);
 }
 
 MaterialGpuStats QueryMaterialGpuStats() { return Engine().Stats(); }

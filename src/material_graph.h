@@ -29,7 +29,8 @@ enum class NodeType : int {
     Bump = 9,
     Principled = 10,
     Output = 11,
-    Count = 12,
+    Image = 12,
+    Count = 13,
 };
 
 enum class PinKind : int {
@@ -45,6 +46,7 @@ enum class ParamKind : int {
     Enum,
     Ramp,
     Info,
+    Image,
 };
 
 enum class EnumKind : int {
@@ -53,6 +55,7 @@ enum class EnumKind : int {
     BlendMode,
     MathOperation,
     WaveType,
+    ImageExtension,
 };
 
 // Slots inside GraphNode::params. Colors are stored as sRGB triples.
@@ -107,6 +110,9 @@ struct GraphNode {
     float x = 0.0f;
     float y = 0.0f;
     std::array<float, kParamCount> params{};
+    // UTF-8 path of the external image for NodeType::Image. Relative paths
+    // are resolved against the project root; absolute paths are kept as-is.
+    std::string imagePath;
 };
 
 struct GraphLink {

@@ -150,6 +150,23 @@ std::vector<NodeDesc> BuildNodeInfos() {
             {"颜色 2", ParamKind::Color, kSlotColorB, 0.0f, 1.0f, 3, EnumKind::None},
         };
     }
+    {
+        NodeDesc& d = infos[static_cast<size_t>(NodeType::Image)];
+        d.type = NodeType::Image;
+        d.title = "图片纹理";
+        d.subtitle = "Image Texture";
+        d.category = "纹理";
+        setColor(d, 0xB85C46);
+        d.inputCount = 1;
+        d.inputs[0] = {"向量", PinKind::Vector, -1};
+        d.outputCount = 2;
+        d.outputs[0] = {"颜色", PinKind::Color, -1};
+        d.outputs[1] = {"系数", PinKind::Float, -1};
+        d.params = {
+            {"图片", ParamKind::Image, -1, 0.0f, 0.0f, -1, EnumKind::None},
+            {"平铺", ParamKind::Enum, kSlotMode, 0.0f, 3.0f, -1, EnumKind::ImageExtension},
+        };
+    }
     // -------------------------------------------------------------- Converters
     {
         NodeDesc& d = infos[static_cast<size_t>(NodeType::ColorRamp)];
@@ -275,6 +292,7 @@ const std::vector<const char*>& OptionsFor(EnumKind kind) {
     static const std::vector<const char*> math = {"相加", "相减", "相乘", "相除", "乘方",
                                                  "最小值", "最大值", "正弦", "余弦", "绝对值"};
     static const std::vector<const char*> wave = {"带状", "环形"};
+    static const std::vector<const char*> imageExtension = {"重复", "扩展", "裁剪", "镜像"};
     switch (kind) {
     case EnumKind::RampInterpolation:
         return ramp;
@@ -284,6 +302,8 @@ const std::vector<const char*>& OptionsFor(EnumKind kind) {
         return math;
     case EnumKind::WaveType:
         return wave;
+    case EnumKind::ImageExtension:
+        return imageExtension;
     case EnumKind::None:
     default:
         return empty;
@@ -394,6 +414,9 @@ std::array<float, kParamCount> DefaultNodeParams(NodeType type) {
         params[kSlotMode] = 0.0f;
         SetColorParam(params, kSlotColorA, 0.80f, 0.30f, 0.13f);
         SetColorParam(params, kSlotColorB, 0.06f, 0.34f, 0.37f);
+        break;
+    case NodeType::Image:
+        params[kSlotMode] = 0.0f;
         break;
     case NodeType::Math:
         params[kSlotMode] = 0.0f;
@@ -807,6 +830,9 @@ std::string SerializeGraph(const Graph& graph) {
         entry["x"] = node.x;
         entry["y"] = node.y;
         entry["params"] = node.params;
+        if (!node.imagePath.empty()) {
+            entry["image"] = node.imagePath;
+        }
         nodes.push_back(std::move(entry));
     }
     json links = json::array();
@@ -882,6 +908,18 @@ bool DeserializeGraph(const std::string& jsonText, Graph& outGraph) {
             }
         }
         const NodeDesc& info = NodeInfo(node.type);
+        node.imagePath.clear();
+        if (entry.contains("image")) {
+            if (!entry["image"].is_string()) {
+                return false;
+            }
+            if (node.type == NodeType::Image) {
+                node.imagePath = entry["image"].get<std::string>();
+                if (node.imagePath.size() > 1024) {
+                    return false;
+                }
+            }
+        }
         if (node.type == NodeType::ColorRamp) {
             RampSanitize(node);
         } else {

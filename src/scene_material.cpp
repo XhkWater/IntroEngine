@@ -46,6 +46,11 @@ MaterialFileStamp ReadStamp(const std::filesystem::path& path) {
     return stamp;
 }
 
+struct MaterialImageStamp {
+    std::filesystem::path path;
+    MaterialFileStamp stamp;
+};
+
 std::string ReadFileText(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary);
     if (!file) {
@@ -145,8 +150,10 @@ void FinalizeRuntime(SceneMaterialRuntime& runtime) {
     runtime.smoothness = 1.0f - runtime.averageRoughness;
 }
 
-SceneMaterialRuntimePtr BuildRealtimeRuntime(const std::filesystem::path& materialPath,
-                                             const std::string& materialFile) {
+SceneMaterialRuntimePtr BuildRealtimeRuntime(const std::filesystem::path& projectRoot,
+                                             const std::filesystem::path& materialPath,
+                                             const std::string& materialFile,
+                                             std::vector<MaterialImageStamp>* outImageStamps) {
     auto runtime = std::make_shared<SceneMaterialRuntime>();
     runtime->mode = SceneMaterialMode::Realtime;
     runtime->sourcePath = platform::PathToUtf8(materialPath);
@@ -171,17 +178,31 @@ SceneMaterialRuntimePtr BuildRealtimeRuntime(const std::filesystem::path& materi
 
     std::vector<MaterialGpuNode> nodes;
     std::vector<MaterialGpuLink> links;
+    std::vector<MaterialGpuImage> images;
     int surfaceNode = -1;
     int bumpNode = -1;
-    if (!BuildMaterialGpuGraph(graph, nodes, links, surfaceNode, bumpNode)) {
+    std::string imageError;
+    if (!BuildMaterialGpuGraph(graph, nodes, links, surfaceNode, bumpNode, projectRoot, &images,
+                               &imageError)) {
         runtime->status = "材质没有有效的输出节点";
+        return runtime;
+    }
+    if (outImageStamps != nullptr) {
+        outImageStamps->clear();
+        for (const MaterialGpuImage& image : images) {
+            const std::filesystem::path path = platform::PathFromUtf8(image.sourcePath);
+            outImageStamps->push_back({path, ReadStamp(path)});
+        }
+    }
+    if (!imageError.empty()) {
+        runtime->status = "图片纹理不可用：" + imageError;
         return runtime;
     }
     const auto evaluate = [&](MaterialComputeMode mode, int& size, std::vector<Color>& pixels,
                               std::string& error) {
         size = kRealtimeResolution;
         return EvaluateMaterialGpu(nodes, links, size, size, mode, surfaceNode, bumpNode, pixels,
-                                   &error);
+                                   &error, &images);
     };
     std::string error;
     int size = kRealtimeResolution;
@@ -266,6 +287,7 @@ struct CacheEntry {
     SceneMaterialRuntimePtr runtime;
     MaterialFileStamp primary;
     std::vector<MaterialFileStamp> baked;
+    std::vector<MaterialImageStamp> images;
     bool retryableFailure = false;
     std::chrono::steady_clock::time_point lastAttempt{};
 };
@@ -410,6 +432,16 @@ SceneMaterialRuntimePtr AcquireSceneMaterialRuntime(const std::filesystem::path&
     if (found != g_cache.end()) {
         CacheEntry& entry = found->second;
         bool unchanged = entry.primary == primaryStamp && entry.baked == bakedStamps;
+        if (unchanged && mode == SceneMaterialMode::Realtime) {
+            // External image nodes are inputs too: reload when a referenced
+            // PNG/JPG is edited, replaced or deleted.
+            for (const MaterialImageStamp& image : entry.images) {
+                if (!(ReadStamp(image.path) == image.stamp)) {
+                    unchanged = false;
+                    break;
+                }
+            }
+        }
         if (!unchanged || !entry.runtime) {
             g_cache.erase(found);
             found = g_cache.end();
@@ -423,8 +455,9 @@ SceneMaterialRuntimePtr AcquireSceneMaterialRuntime(const std::filesystem::path&
         }
     }
     SceneMaterialRuntimePtr runtime;
+    std::vector<MaterialImageStamp> imageStamps;
     if (mode == SceneMaterialMode::Realtime) {
-        runtime = BuildRealtimeRuntime(resolved, trimmed);
+        runtime = BuildRealtimeRuntime(projectRoot, resolved, trimmed, &imageStamps);
     } else {
         runtime = BuildBakedRuntime(projectRoot, trimmed);
     }
@@ -432,6 +465,7 @@ SceneMaterialRuntimePtr AcquireSceneMaterialRuntime(const std::filesystem::path&
     entry.runtime = runtime;
     entry.primary = primaryStamp;
     entry.baked = std::move(bakedStamps);
+    entry.images = std::move(imageStamps);
     entry.lastAttempt = std::chrono::steady_clock::now();
     entry.retryableFailure = !runtime->valid;
     g_cache[key] = std::move(entry);

@@ -18,6 +18,7 @@
 #include "platform.h"
 #include "project_store.h"
 #include "scene_material.h"
+#include "scene_texture.h"
 #include "settings_page.h"
 #include "settings_window.h"
 #include "shortcuts.h"
@@ -87,6 +88,7 @@ std::filesystem::path CreateWorkspacePreviewProject() {
     std::filesystem::create_directories(root / L"src" / L"core", ec);
     std::filesystem::create_directories(root / L"assets" / L"sprites", ec);
     std::filesystem::create_directories(root / L"shaders", ec);
+    std::filesystem::create_directories(root / L"Textures", ec);
 
     auto writeText = [](const std::filesystem::path& path, const char* text) {
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -101,6 +103,64 @@ std::filesystem::path CreateWorkspacePreviewProject() {
     writeText(root / L"assets" / L"logo.txt", "logo\n");
     writeText(root / L"assets" / L"sprites" / L"hero.txt", "hero sprite\n");
     writeText(root / L"shaders" / L"ui.vert", "#version 450\n");
+
+    // Sample external image for the material blueprints: a woven teal/amber
+    // tile pattern with stitched seams and bright centre diamonds.
+    {
+        const uint32_t size = 128;
+        std::vector<uint8_t> rgba(static_cast<size_t>(size) * size * 4u);
+        for (uint32_t y = 0; y < size; ++y) {
+            for (uint32_t x = 0; x < size; ++x) {
+                const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(size);
+                const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(size);
+                const float gx = u * 8.0f;
+                const float gy = v * 8.0f;
+                const int ix = static_cast<int>(gx);
+                const int iy = static_cast<int>(gy);
+                const float fx = gx - static_cast<float>(ix);
+                const float fy = gy - static_cast<float>(iy);
+                const bool teal = ((ix + iy) & 1) == 0;
+                float tw = std::clamp(fx * 0.62f + fy * 0.38f, 0.0f, 1.0f);
+                float r = teal ? 10.0f + 48.0f * tw : 140.0f + 112.0f * tw;
+                float g = teal ? 88.0f + 118.0f * tw : 48.0f + 132.0f * tw;
+                float b = teal ? 112.0f + 78.0f * (1.0f - tw * 0.45f) : 18.0f + 70.0f * tw;
+                const float dx = fx - 0.5f;
+                const float dy = fy - 0.5f;
+                const float diamond = std::fabs(dx) + std::fabs(dy);
+                if (diamond < 0.11f) {
+                    const float t = 1.0f - diamond / 0.11f;
+                    r += (255.0f - r) * t * 0.85f;
+                    g += (236.0f - g) * t * 0.85f;
+                    b += (178.0f - b) * t * 0.85f;
+                }
+                if (fx < 0.075f || fy < 0.075f) {
+                    r *= 0.42f;
+                    g *= 0.42f;
+                    b *= 0.42f;
+                }
+                if (fx > 0.925f || fy > 0.925f) {
+                    r = r * 0.72f + 70.0f;
+                    g = g * 0.72f + 52.0f;
+                    b = b * 0.72f + 28.0f;
+                }
+                const size_t i = (static_cast<size_t>(y) * size + x) * 4u;
+                rgba[i + 0u] = static_cast<uint8_t>(std::lround(std::clamp(r, 0.0f, 255.0f)));
+                rgba[i + 1u] = static_cast<uint8_t>(std::lround(std::clamp(g, 0.0f, 255.0f)));
+                rgba[i + 2u] = static_cast<uint8_t>(std::lround(std::clamp(b, 0.0f, 255.0f)));
+                rgba[i + 3u] = 255;
+            }
+        }
+        SceneTexturePtr weave =
+            MakeSceneTextureFromRGBA("starfall_weave", size, size, std::move(rgba));
+        std::vector<uint8_t> png;
+        std::string error;
+        if (weave && EncodeSceneTexturePng(*weave, png, error) && !png.empty()) {
+            std::ofstream out(root / L"Textures" / L"starfall_weave.png",
+                              std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(png.data()),
+                      static_cast<std::streamsize>(png.size()));
+        }
+    }
     return root;
 }
 
@@ -1885,6 +1945,56 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
                << editor->BakeMessage() << "\n";
     };
     editorScenes.push_back(materialGraphBake);
+
+    auto setupImageMaterial = [](EditorWorkspace& workspace) {
+        MaterialEditor* editor = workspace.MaterialPanel(workspace.PanelIdAt(0));
+        if (!editor) {
+            return;
+        }
+        editor->ResetToDefaultForPreview();
+        int principledId = -1;
+        for (const material::GraphNode& node : editor->GraphData().nodes) {
+            if (node.type == material::NodeType::Principled) {
+                principledId = node.id;
+            }
+        }
+        const int imageId =
+            editor->AddNodeForPreview(material::NodeType::Image, 238.0f, 292.0f);
+        if (imageId >= 0 && principledId >= 0) {
+            (void)editor->SetNodeImagePathForPreview(imageId, "Textures/starfall_weave.png");
+            (void)editor->ConnectForPreview(imageId, 0, principledId, 0);
+            (void)editor->ConnectForPreview(imageId, 1, principledId, 2);
+            (void)editor->SelectNodeById(imageId);
+        }
+    };
+
+    EditorSceneSpec materialGraphImage;
+    materialGraphImage.filename = "scene-material-image-dark.png";
+    materialGraphImage.panels = {PanelType::MaterialGraph};
+    materialGraphImage.mouseX = 0.0f;
+    materialGraphImage.mouseY = 0.0f;
+    materialGraphImage.setup = setupImageMaterial;
+    editorScenes.push_back(materialGraphImage);
+
+    EditorSceneSpec materialGraphImagePicker;
+    materialGraphImagePicker.filename = "scene-material-image-picker-dark.png";
+    materialGraphImagePicker.panels = {PanelType::MaterialGraph};
+    materialGraphImagePicker.mouseX = 0.0f;
+    materialGraphImagePicker.mouseY = 0.0f;
+    materialGraphImagePicker.beforeRender = [](EditorPage& page) {
+        MaterialEditor* editor =
+            page.Workspace().MaterialPanel(page.Workspace().PanelIdAt(0));
+        if (!editor) {
+            return;
+        }
+        for (const material::GraphNode& node : editor->GraphData().nodes) {
+            if (node.type == material::NodeType::Image) {
+                editor->OpenImagePickerForPreview(node.id);
+                break;
+            }
+        }
+    };
+    editorScenes.push_back(materialGraphImagePicker);
 
     const bool materialOnlyPreview = std::getenv("INTRO_MATERIAL_PREVIEW_ONLY") != nullptr;
     for (const EditorSceneSpec& scene : editorScenes) {
@@ -14386,6 +14496,52 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(roundTripOk && invalidRejected,
                   "material graph JSON round-trips and rejects invalid documents");
 
+            {
+                material::Graph imageSource;
+                const int imageNodeId =
+                    material::AddNode(imageSource, material::NodeType::Image, 12.0f, 34.0f);
+                const int outputNodeId =
+                    material::AddNode(imageSource, material::NodeType::Output, 300.0f, 0.0f);
+                material::GraphNode* imageNode = material::FindNode(imageSource, imageNodeId);
+                bool imageModelOk = imageNode != nullptr && outputNodeId >= 0;
+                if (imageNode) {
+                    imageNode->imagePath = "Textures/面板 01.png";
+                    imageNode->params[material::kSlotMode] = 3.0f;
+                    imageModelOk = imageModelOk &&
+                                   std::string(material::NodeInfo(material::NodeType::Image).title) ==
+                                       "图片纹理" &&
+                                   material::NodeInfo(material::NodeType::Image).outputCount == 2 &&
+                                   material::NodeInfo(material::NodeType::Image).inputs[0].kind ==
+                                       material::PinKind::Vector &&
+                                   material::NodeInfo(material::NodeType::Image).outputs[0].kind ==
+                                       material::PinKind::Color &&
+                                   material::NodeInfo(material::NodeType::Image).outputs[1].kind ==
+                                       material::PinKind::Float &&
+                                   material::EnumOptionCount(material::EnumKind::ImageExtension) == 4;
+                }
+                const std::string imageText = material::SerializeGraph(imageSource);
+                material::Graph imageReloaded;
+                bool imageRoundTrip =
+                    material::DeserializeGraph(imageText, imageReloaded) &&
+                    imageReloaded.nodes.size() == 2;
+                if (imageRoundTrip) {
+                    const material::GraphNode* reloadedImage =
+                        material::FindNode(imageReloaded, imageNodeId);
+                    imageRoundTrip = reloadedImage &&
+                                     reloadedImage->imagePath == "Textures/面板 01.png" &&
+                                     std::fabs(reloadedImage->params[material::kSlotMode] - 3.0f) <
+                                         0.0001f;
+                }
+                material::Graph oldFormat;
+                const bool oldFormatAccepted =
+                    material::DeserializeGraph(
+                        "{\"version\":1,\"nodes\":[{\"id\":1,\"type\":11,\"x\":0,\"y\":0}],"
+                        "\"links\":[]}",
+                        oldFormat);
+                check(imageModelOk && imageRoundTrip && oldFormatAccepted,
+                      "Image Texture node serializes its external path and tiling mode; older graphs still load");
+            }
+
             material::Graph rampGraph;
             const int rampNodeId = material::AddNode(rampGraph, material::NodeType::ColorRamp, 0.0f, 0.0f);
             material::GraphNode* rampNode = material::FindNode(rampGraph, rampNodeId);
@@ -14409,6 +14565,321 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
 
         const std::filesystem::path materialRoot = workRoot / L"material-blueprint";
         std::filesystem::create_directories(materialRoot, ec);
+
+        // ---- External image inputs: test assets, picker, GPU preview/bake. -----
+        const std::filesystem::path imageRoot = workRoot / L"material-image";
+        std::filesystem::create_directories(imageRoot / L"Textures", ec);
+        auto writeTestPng = [&](const std::filesystem::path& path, uint32_t width, uint32_t height,
+                                std::vector<uint8_t> rgba) -> bool {
+            SceneTexturePtr texture =
+                MakeSceneTextureFromRGBA("image-test", width, height, std::move(rgba));
+            std::vector<uint8_t> png;
+            std::string pngError;
+            if (!texture || !EncodeSceneTexturePng(*texture, png, pngError) || png.empty()) {
+                return false;
+            }
+            std::error_code fileEc;
+            std::filesystem::create_directories(path.parent_path(), fileEc);
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            if (!out) {
+                return false;
+            }
+            out.write(reinterpret_cast<const char*>(png.data()),
+                      static_cast<std::streamsize>(png.size()));
+            out.flush();
+            return static_cast<bool>(out);
+        };
+        // Rows top-to-bottom: red/green on top, blue/white below.
+        const bool quadrantPngOk = writeTestPng(
+            imageRoot / L"Textures" / L"quadrants.png", 2, 2,
+            {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255});
+        const std::filesystem::path externalImagePath = workRoot / L"external_orange.png";
+        const bool externalPngOk =
+            writeTestPng(externalImagePath, 1, 1, {255, 128, 0, 255});
+        check(quadrantPngOk && externalPngOk,
+              "image input test assets: 2x2 quadrant PNG inside the project and orange PNG outside");
+        {
+            EditorWorkspace imageWs(fonts, imageRoot);
+            imageWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            imageWs.SetTheme(MakeTheme(true));
+            const int imagePanel = imageWs.OpenPanel(PanelType::MaterialGraph);
+            MaterialEditor* imageEditor =
+                imagePanel >= 0 ? imageWs.MaterialPanel(imagePanel) : nullptr;
+            check(imageEditor != nullptr, "material image test opens the blueprint panel");
+            if (imageEditor) {
+                double imageTime = 80.0;
+                auto imageRedraw = [&]() {
+                    imageTime += 0.02;
+                    UiInput idle;
+                    idle.time = imageTime;
+                    idle.mouseX = 0.0f;
+                    idle.mouseY = 0.0f;
+                    (void)imageWs.Update(idle);
+                    DrawList draw;
+                    imageWs.Draw(draw);
+                };
+                auto imageClick = [&](float x, float y) {
+                    imageTime += 0.02;
+                    UiInput down;
+                    down.time = imageTime;
+                    down.mouseX = x;
+                    down.mouseY = y;
+                    down.mouseDown = true;
+                    down.mousePressed = true;
+                    (void)imageWs.Update(down);
+                    imageTime += 0.02;
+                    UiInput up = down;
+                    up.time = imageTime;
+                    up.mouseDown = false;
+                    up.mousePressed = false;
+                    up.mouseReleased = true;
+                    (void)imageWs.Update(up);
+                    imageRedraw();
+                };
+                imageRedraw();
+                const Rect imageAddButton = imageEditor->ToolbarAddRect();
+                imageClick(imageAddButton.center().x, imageAddButton.center().y);
+                // Display order: TexCoord, Mapping, Noise, Voronoi, Wave, Checker,
+                // Image Texture (index 6), ColorRamp, MixColor, Math, ...
+                const float imageItemX = imageAddButton.x + 114.0f;
+                const float imageItemY =
+                    imageAddButton.bottom() + 6.0f + 6.0f + 29.0f * 6.0f + 14.5f;
+                imageClick(imageItemX, imageItemY);
+                const int imageNodeId = imageEditor->SelectedNodeId();
+                const material::GraphNode* imageNode =
+                    material::FindNode(imageEditor->GraphData(), imageNodeId);
+                check(imageEditor->NodeCount() == 7 && imageNode &&
+                          imageNode->type == material::NodeType::Image &&
+                          imageNode->imagePath.empty() && imageEditor->ImageError().empty() &&
+                          imageEditor->PreviewAvailable(),
+                      "toolbar Add Node popup inserts and selects an unconnected 图片纹理 node");
+                imageRedraw();
+                const Rect chooseButton = imageEditor->InspectorImageChooseRect();
+                check(chooseButton.w > 10.0f && chooseButton.h > 10.0f,
+                      "Image Texture inspector exposes the 选择图片… button and empty thumbnail");
+                if (chooseButton.w > 10.0f) {
+                    imageClick(chooseButton.center().x, chooseButton.center().y);
+                    check(imageEditor->ImagePickerOpen() && imageEditor->ImagePickerRect().w > 40.0f &&
+                              imageEditor->ImagePickerInputRect().w > 20.0f &&
+                              imageEditor->ImagePickerConfirmRect().w > 10.0f &&
+                              imageEditor->HasActiveInteraction(),
+                          "clicking 选择图片… opens the self-drawn in-panel image picker");
+                    std::string pickError;
+                    imageEditor->SetImagePickerTextForPreview("Textures/missing.png");
+                    const bool missingRejected =
+                        !imageEditor->CommitImagePickerForPreview(&pickError) &&
+                        imageEditor->ImagePickerOpen() && !pickError.empty() &&
+                        pickError.find("找不到图片文件") != std::string::npos;
+                    imageRedraw();
+                    material::FindNode(imageEditor->GraphData(), imageNodeId);
+                    check(missingRejected &&
+                              material::FindNode(imageEditor->GraphData(), imageNodeId)
+                                  ->imagePath.empty(),
+                          "image picker rejects a missing file, reports the reason and stays open");
+                    imageEditor->SetImagePickerTextForPreview("Textures/quadrants.png");
+                    imageRedraw();
+                    const Rect confirm = imageEditor->ImagePickerConfirmRect();
+                    imageClick(confirm.center().x, confirm.center().y);
+                    imageNode = material::FindNode(imageEditor->GraphData(), imageNodeId);
+                    check(!imageEditor->ImagePickerOpen() && imageNode &&
+                              imageNode->imagePath == "Textures/quadrants.png" &&
+                              imageEditor->GraphSaved() && imageEditor->ImageError().empty() &&
+                              imageEditor->PreviewAvailable(),
+                          "choosing a project image stores a project-relative path, autosaves and loads it");
+                    // External absolute path: the picker accepts a file outside the project root.
+                    imageRedraw();
+                    const Rect chooseAgain = imageEditor->InspectorImageChooseRect();
+                    imageClick(chooseAgain.center().x, chooseAgain.center().y);
+                    imageEditor->SetImagePickerTextForPreview(externalImagePath.generic_u8string());
+                    const bool externalAccepted = imageEditor->CommitImagePickerForPreview(&pickError);
+                    imageRedraw();
+                    imageNode = material::FindNode(imageEditor->GraphData(), imageNodeId);
+                    check(externalAccepted && imageNode &&
+                              std::filesystem::path(imageNode->imagePath).is_absolute() &&
+                              imageNode->imagePath == externalImagePath.generic_u8string() &&
+                              imageEditor->GraphSaved(),
+                          "image picker accepts an absolute path to an external image");
+                    // Switch back to the in-project test card and wire it into the graph.
+                    const Rect chooseAgain2 = imageEditor->InspectorImageChooseRect();
+                    imageClick(chooseAgain2.center().x, chooseAgain2.center().y);
+                    imageEditor->SetImagePickerTextForPreview("Textures/quadrants.png");
+                    (void)imageEditor->CommitImagePickerForPreview(&pickError);
+                    imageRedraw();
+                    int imagePrincipledId = -1;
+                    int imageOutputId = -1;
+                    for (const material::GraphNode& node : imageEditor->GraphData().nodes) {
+                        if (node.type == material::NodeType::Principled) imagePrincipledId = node.id;
+                        if (node.type == material::NodeType::Output) imageOutputId = node.id;
+                    }
+                    bool imageWired = false;
+                    if (imagePrincipledId >= 0 && imageOutputId >= 0) {
+                        const Rect colorPin = imageEditor->PinRect(imageNodeId, true, 0);
+                        const Rect baseColorPin =
+                            imageEditor->PinRect(imagePrincipledId, false, 0);
+                        imageTime += 0.02;
+                        UiInput pinDown;
+                        pinDown.time = imageTime;
+                        pinDown.mouseX = colorPin.center().x;
+                        pinDown.mouseY = colorPin.center().y;
+                        pinDown.mouseDown = true;
+                        pinDown.mousePressed = true;
+                        (void)imageWs.Update(pinDown);
+                        imageTime += 0.02;
+                        UiInput pinMove = pinDown;
+                        pinMove.time = imageTime;
+                        pinMove.mousePressed = false;
+                        pinMove.mouseX = baseColorPin.center().x;
+                        pinMove.mouseY = baseColorPin.center().y;
+                        (void)imageWs.Update(pinMove);
+                        imageTime += 0.02;
+                        UiInput pinUp = pinMove;
+                        pinUp.time = imageTime;
+                        pinUp.mouseDown = false;
+                        pinUp.mouseReleased = true;
+                        (void)imageWs.Update(pinUp);
+                        imageWired = material::LinkAtInput(imageEditor->GraphData(),
+                                                           imagePrincipledId, 0) >= 0;
+                    }
+                    imageRedraw();
+                    check(imageWired && imageEditor->GraphSaved() &&
+                              imageEditor->ImageError().empty() &&
+                              imageEditor->PreviewAvailable() &&
+                              imageEditor->PreviewPixelWidth() == 320,
+                          "wiring Image Texture.Color into Principled.Base Color re-evaluates the GPU preview");
+
+                    std::string savedImageText;
+                    {
+                        std::ifstream savedImageFile(imageEditor->MaterialFilePath(),
+                                                     std::ios::binary);
+                        std::ostringstream savedImageBuffer;
+                        savedImageBuffer << savedImageFile.rdbuf();
+                        savedImageText = savedImageBuffer.str();
+                    }
+                    material::Graph savedImageGraph;
+                    const bool imagePersisted =
+                        material::DeserializeGraph(savedImageText, savedImageGraph) &&
+                        [&]() {
+                            const material::GraphNode* saved =
+                                material::FindNode(savedImageGraph, imageNodeId);
+                            return saved && saved->type == material::NodeType::Image &&
+                                   saved->imagePath == "Textures/quadrants.png";
+                        }();
+                    check(imagePersisted,
+                          "the wired image path is written into the saved .imaterial.json");
+
+                    // The realtime scene runtime resolves the project-relative image.
+                    ClearSceneMaterialCache();
+                    const SceneMaterialRuntimePtr imageRuntime = AcquireSceneMaterialRuntime(
+                        imageRoot, "forge_copper.imaterial.json", SceneMaterialMode::Realtime);
+                    bool quadrantRuntimeOk = imageRuntime && imageRuntime->valid &&
+                                             imageRuntime->width() == 512 &&
+                                             imageRuntime->baseColor;
+                    if (quadrantRuntimeOk) {
+                        const SceneTexture& base = *imageRuntime->baseColor;
+                        const auto at = [&](uint32_t x, uint32_t y) {
+                            if (x >= base.width || y >= base.height || base.rgba.size() < 4u) {
+                                return Color{};
+                            }
+                            const size_t i = (static_cast<size_t>(y) * base.width + x) * 4u;
+                            if (i + 3u >= base.rgba.size()) {
+                                return Color{};
+                            }
+                            return Color{base.rgba[i], base.rgba[i + 1u], base.rgba[i + 2u],
+                                         base.rgba[i + 3u]};
+                        };
+                        // Sample at the centres of the four tiled 2x2 texels.
+                        const Color topLeft = at(128, 128);
+                        const Color topRight = at(384, 128);
+                        const Color bottomLeft = at(128, 384);
+                        const Color bottomRight = at(384, 384);
+                        quadrantRuntimeOk =
+                            topLeft.r > 240 && topLeft.g < 15 && topLeft.b < 15 &&
+                            topRight.g > 240 && topRight.r < 15 && topRight.b < 15 &&
+                            bottomLeft.b > 240 && bottomLeft.r < 15 && bottomLeft.g < 15 &&
+                            bottomRight.r > 240 && bottomRight.g > 240 && bottomRight.b > 240;
+                    }
+                    check(quadrantRuntimeOk,
+                          "realtime scene material samples the external PNG (red/green/blue quadrants)");
+                    // Baking through the editor uses the same decoded image.
+                    imageEditor->SetBakeResolutionForPreview(256);
+                    for (int map = 0; map < 6; ++map) {
+                        imageEditor->SetBakeMapEnabledForPreview(map, map == 0);
+                    }
+                    std::string imageBakeError;
+                    const bool imageBaked = imageEditor->RunBakeForPreview(&imageBakeError);
+                    bool bakedImageColorsOk = false;
+                    if (imageBaked) {
+                        std::string loadError;
+                        const SceneTexturePtr bakedImage = LoadSceneTextureFile(
+                            SceneMaterialBakedMapPath(imageRoot, "forge_copper.imaterial.json", 0),
+                            loadError);
+                        if (bakedImage && bakedImage->Valid() && bakedImage->width == 256) {
+                            const auto at = [&](int x, int y) {
+                                const size_t i = (static_cast<size_t>(y) * bakedImage->width + x) * 4u;
+                                return Color{bakedImage->rgba[i], bakedImage->rgba[i + 1u],
+                                             bakedImage->rgba[i + 2u], bakedImage->rgba[i + 3u]};
+                            };
+                            const Color tl = at(64, 64);
+                            const Color tr = at(192, 64);
+                            const Color bl = at(64, 192);
+                            const Color br = at(192, 192);
+                            bakedImageColorsOk =
+                                tl.r > 240 && tl.g < 15 && tl.b < 15 &&
+                                tr.g > 240 && tr.r < 15 && tr.b < 15 &&
+                                bl.b > 240 && bl.r < 15 && bl.g < 15 &&
+                                br.r > 240 && br.g > 240 && br.b > 240;
+                        }
+                    }
+                    check(imageBaked && bakedImageColorsOk,
+                          "editor bake exports the image-driven Base Color map through the GPU (quadrants preserved)");
+
+                    // Editing the referenced PNG on disk refreshes the editor and
+                    // invalidates the cached realtime material runtime.
+                    const std::filesystem::path quadrantPath =
+                        imageRoot / L"Textures" / L"quadrants.png";
+                    std::error_code timeEc;
+                    const auto originalWriteTime =
+                        std::filesystem::last_write_time(quadrantPath, timeEc);
+                    const int revisionBeforeFileEdit = imageEditor->MaterialRevision();
+                    // Top-left turns yellow; the remaining texels change too.
+                    writeTestPng(quadrantPath, 2, 2,
+                                 {255, 255, 0, 255, 0, 0, 0, 255, 255, 0, 255, 255, 0, 255, 255,
+                                  255});
+                    std::error_code touchEc;
+                    if (!timeEc) {
+                        std::filesystem::last_write_time(quadrantPath, originalWriteTime + std::chrono::seconds(5),
+                                                         touchEc);
+                    }
+                    imageRedraw();
+                    const SceneMaterialRuntimePtr editedImageRuntime = AcquireSceneMaterialRuntime(
+                        imageRoot, "forge_copper.imaterial.json", SceneMaterialMode::Realtime);
+                    bool editedImageColorOk = editedImageRuntime && editedImageRuntime->valid &&
+                                              editedImageRuntime->baseColor &&
+                                              editedImageRuntime->baseColor->rgba.size() >= 4u;
+                    if (editedImageColorOk) {
+                        const auto& edited = editedImageRuntime->baseColor->rgba;
+                        const size_t i =
+                            (static_cast<size_t>(128) * editedImageRuntime->baseColor->width + 128) * 4u;
+                        editedImageColorOk = edited.size() > i + 3u && edited[i] > 240 &&
+                                             edited[i + 1u] > 240 && edited[i + 2u] < 15;
+                    }
+                    check(imageEditor->MaterialRevision() > revisionBeforeFileEdit &&
+                              imageEditor->ImageError().empty() &&
+                              imageEditor->PreviewAvailable() &&
+                              editedImageRuntime != imageRuntime && editedImageColorOk,
+                          "editing the referenced external PNG refreshes the blueprint preview and invalidates the realtime material cache");
+                    // Restore the original test card for the remaining GPU tests.
+                    writeTestPng(quadrantPath, 2, 2,
+                                 {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255});
+                    if (!timeEc) {
+                        std::error_code restoreEc;
+                        std::filesystem::last_write_time(quadrantPath, originalWriteTime, restoreEc);
+                    }
+                    ClearSceneMaterialCache();
+                }
+            }
+        }
+
         EditorWorkspace materialWs(fonts, materialRoot);
         materialWs.SetViewport(1280.0f, 800.0f, 1.0f);
         materialWs.SetTheme(MakeTheme(true));
@@ -14717,7 +15188,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         const Rect addButton = editor->ToolbarAddRect();
         materialClick(addButton.center().x, addButton.center().y);
         const float mathItemX = addButton.x + 114.0f;
-        const float mathItemY = addButton.bottom() + 6.0f + 6.0f + 29.0f * 8.0f + 14.5f;
+        const float mathItemY = addButton.bottom() + 6.0f + 6.0f + 29.0f * 9.0f + 14.5f;
         materialClick(mathItemX, mathItemY);
         bool addedMath = false;
         for (const material::GraphNode& node : editor->GraphData().nodes) {
@@ -14945,6 +15416,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             const int bump = material::AddNode(fullLibrary, material::NodeType::Bump, 0.0f, 0.0f);
             const int surface = material::AddNode(fullLibrary, material::NodeType::Principled, 0.0f, 0.0f);
             const int out = material::AddNode(fullLibrary, material::NodeType::Output, 0.0f, 0.0f);
+            const int imageTexture =
+                material::AddNode(fullLibrary, material::NodeType::Image, 0.0f, 0.0f);
+            material::FindNode(fullLibrary, imageTexture)->imagePath = "Textures/quadrants.png";
             material::FindNode(fullLibrary, mathNode)->params[material::kSlotMode] = 2.0f;
             material::FindNode(fullLibrary, mixNode)->params[material::kSlotMode] = 4.0f;
             material::FindNode(fullLibrary, rampNode)->params[material::kSlotRampMode] = 1.0f;
@@ -14957,7 +15431,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 material::Connect(fullLibrary, mapping, 0, checker, 0) &&
                 material::Connect(fullLibrary, noise, 0, mixNode, 0) &&
                 material::Connect(fullLibrary, checker, 0, mixNode, 1) &&
-                material::Connect(fullLibrary, voronoi, 1, mixNode, 2) &&
+                material::Connect(fullLibrary, imageTexture, 0, mixNode, 2) &&
                 material::Connect(fullLibrary, noise, 0, rampNode, 0) &&
                 material::Connect(fullLibrary, rampNode, 0, surface, 0) &&
                 material::Connect(fullLibrary, mixNode, 0, surface, 3) &&
@@ -14971,30 +15445,210 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             std::vector<MaterialGpuLink> libraryLinks;
             int librarySurface = -1;
             int libraryBump = -1;
+            std::vector<MaterialGpuImage> libraryImages;
+            std::string libraryImageError;
             const bool libraryPacked =
                 BuildMaterialGpuGraph(fullLibrary, libraryNodes, libraryLinks, librarySurface,
-                                      libraryBump);
+                                      libraryBump, imageRoot, &libraryImages,
+                                      &libraryImageError);
             std::vector<Color> libraryPreview;
             std::vector<Color> libraryColor;
             const bool libraryPreviewOk =
                 allConnected && libraryPacked &&
                 EvaluateMaterialGpu(libraryNodes, libraryLinks, 96, 64,
                                     MaterialComputeMode::Preview, librarySurface, libraryBump,
-                                    libraryPreview, &evalError);
+                                    libraryPreview, &evalError, &libraryImages);
             const bool libraryColorOk =
                 libraryPreviewOk &&
                 EvaluateMaterialGpu(libraryNodes, libraryLinks, 64, 64,
                                     MaterialComputeMode::BaseColor, librarySurface, libraryBump,
-                                    libraryColor, &evalError);
+                                    libraryColor, &evalError, &libraryImages);
             std::set<uint32_t> libraryShades;
             for (const Color& px : libraryColor) {
                 libraryShades.insert(static_cast<uint32_t>(px.r >> 3) << 16 |
                                      static_cast<uint32_t>(px.g >> 3) << 8 | (px.b >> 3));
             }
-            check(allConnected && libraryPacked && libraryNodes.size() == 12 &&
+            check(allConnected && libraryPacked && libraryImageError.empty() &&
+                      libraryImages.size() == 1 && libraryNodes.size() == 13 &&
                       libraryPreviewOk && libraryPreview.size() == 96u * 64u && libraryColorOk &&
                       libraryShades.size() > 20,
-                  "all 12 material node types evaluate on GPU (Mapping, Voronoi, Wave, Checker, Mix, Math, Ramp, Bump, Principled, Output)");
+                  "all 13 material node types evaluate on GPU (Mapping, Voronoi, Wave, Checker, Image, Mix, Math, Ramp, Bump, Principled, Output)");
+
+            // ---- Direct GPU validation of external image inputs -------------
+            {
+                material::Graph imageGraph;
+                const int imageNode =
+                    material::AddNode(imageGraph, material::NodeType::Image, 0.0f, 0.0f);
+                const int imageSurface =
+                    material::AddNode(imageGraph, material::NodeType::Principled, 240.0f, 0.0f);
+                const int imageOutput =
+                    material::AddNode(imageGraph, material::NodeType::Output, 480.0f, 0.0f);
+                material::GraphNode* input = material::FindNode(imageGraph, imageNode);
+                input->imagePath = "Textures/quadrants.png";
+                input->params[material::kSlotMode] = 0.0f;
+                const bool imageLinked =
+                    material::Connect(imageGraph, imageNode, 0, imageSurface, 0) &&
+                    material::Connect(imageGraph, imageNode, 1, imageOutput, 1) &&
+                    material::Connect(imageGraph, imageSurface, 0, imageOutput, 0);
+                std::vector<MaterialGpuNode> directNodes;
+                std::vector<MaterialGpuLink> directLinks;
+                std::vector<MaterialGpuImage> directImages;
+                int directSurface = -1;
+                int directBump = -1;
+                std::string directError;
+                const bool directPacked = BuildMaterialGpuGraph(
+                    imageGraph, directNodes, directLinks, directSurface, directBump, imageRoot,
+                    &directImages, &directError);
+                std::vector<Color> directBase;
+                const bool directEval =
+                    directPacked && directError.empty() &&
+                    EvaluateMaterialGpu(directNodes, directLinks, 2, 2,
+                                        MaterialComputeMode::BaseColor, directSurface, directBump,
+                                        directBase, &directError, &directImages);
+                const auto exactColor = [](const Color& p, int r, int g, int b) {
+                    return p.a == 255 && p.r == r && p.g == g && p.b == b;
+                };
+                const bool sampledExact =
+                    directEval && directImages.size() == 1 && directImages[0].width == 2 &&
+                    directImages[0].height == 2 && directBase.size() == 4 &&
+                    exactColor(directBase[0], 255, 0, 0) &&
+                    exactColor(directBase[1], 0, 255, 0) &&
+                    exactColor(directBase[2], 0, 0, 255) &&
+                    exactColor(directBase[3], 255, 255, 255);
+                check(imageLinked && sampledExact,
+                      "Image Texture samples an RGBA8 PNG on the GPU with texture-space V flipped to UV space (red/green/blue/white texels exact)");
+
+                std::vector<Color> directHeight;
+                const bool heightEval =
+                    directPacked && directError.empty() &&
+                    EvaluateMaterialGpu(directNodes, directLinks, 2, 2,
+                                        MaterialComputeMode::Height, directSurface, directBump,
+                                        directHeight, &directError, &directImages);
+                const bool lumaOk =
+                    heightEval && directHeight.size() == 4 &&
+                    directHeight[0].r == directHeight[0].g && directHeight[0].g == directHeight[0].b &&
+                    std::abs(static_cast<int>(directHeight[0].r) - 54) <= 1 &&
+                    std::abs(static_cast<int>(directHeight[1].r) - 182) <= 1 &&
+                    std::abs(static_cast<int>(directHeight[2].r) - 18) <= 1 &&
+                    directHeight[3].r == 255;
+                check(lumaOk,
+                      "Image Texture.Factor (Rec.709 luminance) feeds Float pins and Material Output.Height");
+
+                // Missing files produce a diagnostic and a visible magenta placeholder.
+                material::Graph brokenGraph = imageGraph;
+                material::FindNode(brokenGraph, imageNode)->imagePath = "Textures/not_there.png";
+                std::vector<MaterialGpuNode> brokenNodes;
+                std::vector<MaterialGpuLink> brokenLinks;
+                std::vector<MaterialGpuImage> brokenImages;
+                int brokenSurface = -1;
+                int brokenBump = -1;
+                std::string brokenError;
+                const bool brokenPacked = BuildMaterialGpuGraph(
+                    brokenGraph, brokenNodes, brokenLinks, brokenSurface, brokenBump, imageRoot,
+                    &brokenImages, &brokenError);
+                std::vector<Color> brokenPixels;
+                std::string brokenEvalError;
+                const bool brokenEval =
+                    brokenPacked &&
+                    EvaluateMaterialGpu(brokenNodes, brokenLinks, 2, 2,
+                                        MaterialComputeMode::BaseColor, brokenSurface, brokenBump,
+                                        brokenPixels, &brokenEvalError, &brokenImages);
+                bool allMagenta = brokenEval && brokenPixels.size() == 4;
+                for (const Color& p : brokenPixels) {
+                    allMagenta = allMagenta && exactColor(p, 255, 0, 255);
+                }
+                check(brokenPacked && brokenImages.empty() &&
+                          brokenError.find("无法加载") != std::string::npos &&
+                          brokenError.find("Textures/not_there.png") != std::string::npos &&
+                          allMagenta,
+                      "a missing image reports its path and renders a magenta placeholder instead of silently turning black");
+
+                // Absolute paths reference images stored outside the project folder.
+                material::Graph externalGraph = imageGraph;
+                material::FindNode(externalGraph, imageNode)->imagePath =
+                    externalImagePath.generic_u8string();
+                std::vector<MaterialGpuNode> externalNodes;
+                std::vector<MaterialGpuLink> externalLinks;
+                std::vector<MaterialGpuImage> externalImages;
+                int externalSurface = -1;
+                int externalBump = -1;
+                std::string externalError;
+                const bool externalPacked = BuildMaterialGpuGraph(
+                    externalGraph, externalNodes, externalLinks, externalSurface, externalBump,
+                    imageRoot, &externalImages, &externalError);
+                std::vector<Color> externalPixels;
+                const bool externalEval =
+                    externalPacked && externalError.empty() &&
+                    EvaluateMaterialGpu(externalNodes, externalLinks, 1, 1,
+                                        MaterialComputeMode::BaseColor, externalSurface,
+                                        externalBump, externalPixels, &externalError,
+                                        &externalImages);
+                check(externalPacked && externalImages.size() == 1 && externalImages[0].width == 1 &&
+                          externalEval && externalPixels.size() == 1 &&
+                          exactColor(externalPixels[0], 255, 128, 0),
+                      "an absolute image path loads an external file outside the project root");
+
+                // Extension modes: mapping shifts U by +0.75 so three of four
+                // baked columns fall outside 0..1.
+                auto evaluateShifted = [&](int extension, std::vector<Color>& outPixels) -> bool {
+                    material::Graph shifted;
+                    const int shiftMap =
+                        material::AddNode(shifted, material::NodeType::Mapping, 0.0f, 0.0f);
+                    const int shiftedImage =
+                        material::AddNode(shifted, material::NodeType::Image, 0.0f, 0.0f);
+                    const int shiftedSurface =
+                        material::AddNode(shifted, material::NodeType::Principled, 0.0f, 0.0f);
+                    const int shiftedOutput =
+                        material::AddNode(shifted, material::NodeType::Output, 0.0f, 0.0f);
+                    material::FindNode(shifted, shiftMap)->params[material::kSlotInput3] = 0.75f;
+                    material::GraphNode* shiftedNode =
+                        material::FindNode(shifted, shiftedImage);
+                    shiftedNode->imagePath = "Textures/quadrants.png";
+                    shiftedNode->params[material::kSlotMode] = static_cast<float>(extension);
+                    const bool wired =
+                        material::Connect(shifted, shiftMap, 0, shiftedImage, 0) &&
+                        material::Connect(shifted, shiftedImage, 0, shiftedSurface, 0) &&
+                        material::Connect(shifted, shiftedSurface, 0, shiftedOutput, 0);
+                    std::vector<MaterialGpuNode> nodes4;
+                    std::vector<MaterialGpuLink> links4;
+                    std::vector<MaterialGpuImage> images4;
+                    int surface4 = -1;
+                    int bump4 = -1;
+                    std::string error4;
+                    if (!wired || !BuildMaterialGpuGraph(shifted, nodes4, links4, surface4, bump4,
+                                                         imageRoot, &images4, &error4) ||
+                        !error4.empty()) {
+                        return false;
+                    }
+                    return EvaluateMaterialGpu(nodes4, links4, 4, 4,
+                                               MaterialComputeMode::BaseColor, surface4, bump4,
+                                               outPixels, &error4, &images4);
+                };
+                auto isBlack = [](const Color& p) { return p.r == 0 && p.g == 0 && p.b == 0; };
+                bool extensionOk = true;
+                for (int mode = 0; mode < 4; ++mode) {
+                    std::vector<Color> pixels4;
+                    if (!evaluateShifted(mode, pixels4) || pixels4.size() != 16) {
+                        extensionOk = false;
+                        break;
+                    }
+                    for (int y = 0; y < 4 && extensionOk; ++y) {
+                        for (int x = 0; x < 4; ++x) {
+                            const Color& p = pixels4[static_cast<size_t>(y * 4 + x)];
+                            if (mode == 2) {
+                                if (x == 0 ? isBlack(p) : !isBlack(p)) {
+                                    extensionOk = false;
+                                }
+                            } else if (isBlack(p)) {
+                                extensionOk = false;
+                            }
+                        }
+                    }
+                }
+                check(extensionOk,
+                      "Image Texture extension modes work: 重复/扩展/镜像 fill outside UVs, 裁剪 clips to transparent black");
+            }
+
             const MaterialGpuStats finalStats = QueryMaterialGpuStats();
             check(finalStats.available && finalStats.bakeDispatches >= 4 &&
                       finalStats.dispatches > gpuBefore.dispatches,

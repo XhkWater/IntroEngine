@@ -48,6 +48,11 @@ public:
     bool AdvanceBakeOneMapForPreview(std::string* error = nullptr);
     bool RunBakeForPreview(std::string* error = nullptr);
     void SetSelectedLinkForPreview(int linkIndex);
+    // Graph-editing hooks used by offscreen previews of the node editor.
+    int AddNodeForPreview(material::NodeType type, float x, float y);
+    bool ConnectForPreview(int fromNode, int fromPin, int toNode, int toPin);
+    bool SetNodeImagePathForPreview(int nodeId, const std::string& storedPath);
+    void OpenImagePickerForPreview(int nodeId);
     // Saves the current graph as <project>/Materials/<fileName> (the
     // ".imaterial.json" suffix is added when omitted) and switches autosave to it.
     bool SaveMaterialAs(const std::string& fileName, std::string* error = nullptr);
@@ -58,6 +63,18 @@ public:
     void SetSaveDialogTextForPreview(const std::string& text);
     bool CommitSaveDialogForPreview(std::string* error = nullptr);
     void CancelSaveDialogForPreview();
+    // In-panel external image picker used by the Image Texture node inspector.
+    Rect InspectorImageChooseRect() const;
+    Rect InspectorImageClearRect() const;
+    bool ImagePickerOpen() const;
+    Rect ImagePickerRect() const;
+    Rect ImagePickerInputRect() const;
+    Rect ImagePickerConfirmRect() const;
+    Rect ImagePickerCancelRect() const;
+    void SetImagePickerTextForPreview(const std::string& text);
+    bool CommitImagePickerForPreview(std::string* error = nullptr);
+    void CancelImagePickerForPreview();
+    std::string ImageError() const;
 
     const material::Graph& GraphData() const;
     int NodeCount() const;

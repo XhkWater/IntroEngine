@@ -26,6 +26,7 @@ const int NODE_MATH = 8;
 const int NODE_BUMP = 9;
 const int NODE_PRINCIPLED = 10;
 const int NODE_OUTPUT = 11;
+const int NODE_IMAGE = 12;
 
 const int P_IN0 = 0;
 const int P_IN1 = 1;
@@ -46,9 +47,9 @@ const float TAU = 6.28318530718;
 
 struct Node {
     int type;
-    int pad0;
-    int pad1;
-    int pad2;
+    int imageTexelOffset; // -1 when the image node has no decoded texture
+    int imageWidth;
+    int imageHeight;
     float params[36];
     int inputLink[6];
     int pad3;
@@ -69,6 +70,7 @@ struct Link {
 layout(std430, binding = 0) readonly buffer NodeBuffer { Node nodes[]; };
 layout(std430, binding = 1) readonly buffer LinkBuffer { Link links[]; };
 layout(std430, binding = 2) writeonly buffer OutputBuffer { uint pixels[]; };
+layout(std430, binding = 3) readonly buffer ImageBuffer { uint imageTexels[]; };
 
 layout(push_constant) uniform PushConstants {
     int width;
@@ -78,7 +80,7 @@ layout(push_constant) uniform PushConstants {
     int linkCount;
     int surfaceNode;   // Principled BSDF connected to Material Output, or -1
     int bumpNode;      // Bump node feeding Principled.Normal, or -1
-    int pad;
+    int textureTexelCount; // number of uints in ImageBuffer (0 when no images)
 } pc;
 
 // ---------------------------------------------------------------------------
@@ -214,6 +216,65 @@ float evaluateMath(float a, float b, int mathMode) {
     return a + b;
 }
 
+// ---------------------------------------------------------------------------
+// External image sampling (RGBA8 texels, top-to-bottom rows, sRGB bytes)
+// ---------------------------------------------------------------------------
+
+int positiveMod(int value, int modulus) {
+    int r = value % modulus;
+    return r < 0 ? r + modulus : r;
+}
+
+int imageAxisIndex(int coord, int size, int extension) {
+    if (extension == 1 || extension == 2) {
+        return clamp(coord, 0, size - 1); // Extend / Clip sample the edge texel.
+    }
+    if (extension == 3) {
+        int period = size * 2;
+        int m = positiveMod(coord, period);
+        return m < size ? m : period - 1 - m;
+    }
+    return positiveMod(coord, size); // Repeat
+}
+
+vec4 fetchImageTexel(int nodeIndex, int x, int y) {
+    int w = nodes[nodeIndex].imageWidth;
+    int h = nodes[nodeIndex].imageHeight;
+    int offset = nodes[nodeIndex].imageTexelOffset;
+    int clampedX = clamp(x, 0, w - 1);
+    int clampedY = clamp(y, 0, h - 1);
+    uint packed = imageTexels[offset + clampedY * w + clampedX];
+    return vec4(float(packed & 255u), float((packed >> 8u) & 255u),
+                float((packed >> 16u) & 255u), float((packed >> 24u) & 255u)) / 255.0;
+}
+
+vec4 sampleImageNode(int nodeIndex, vec2 uv, int extension) {
+    int w = nodes[nodeIndex].imageWidth;
+    int h = nodes[nodeIndex].imageHeight;
+    if (extension == 2 && (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)) {
+        return vec4(0.0); // Clip: transparent black outside 0..1.
+    }
+    // Texel centres sit at (i + 0.5) / size. Image rows run top-to-bottom
+    // while material UVs use v=0 at the bottom, hence the flipped V axis.
+    float fx = uv.x * float(w) - 0.5;
+    float fy = (1.0 - uv.y) * float(h) - 0.5;
+    float x0f = floor(fx);
+    float y0f = floor(fy);
+    float tx = fx - x0f;
+    float ty = fy - y0f;
+    int ix0 = int(x0f);
+    int iy0 = int(y0f);
+    int ax0 = imageAxisIndex(ix0, w, extension);
+    int ax1 = imageAxisIndex(ix0 + 1, w, extension);
+    int ay0 = imageAxisIndex(iy0, h, extension);
+    int ay1 = imageAxisIndex(iy0 + 1, h, extension);
+    vec4 c00 = fetchImageTexel(nodeIndex, ax0, ay0);
+    vec4 c10 = fetchImageTexel(nodeIndex, ax1, ay0);
+    vec4 c01 = fetchImageTexel(nodeIndex, ax0, ay1);
+    vec4 c11 = fetchImageTexel(nodeIndex, ax1, ay1);
+    return mix(mix(c00, c10, tx), mix(c01, c11, tx), ty);
+}
+
 void evalGraph(vec2 uv, out vec4 outs[MAX_NODES * 2]) {
     for (int i = 0; i < MAX_NODES * 2; ++i) {
         outs[i] = vec4(0.0);
@@ -316,6 +377,22 @@ void evalGraph(vec2 uv, out vec4 outs[MAX_NODES * 2]) {
             float result = evaluateMath(a, b, int(nodes[i].params[P_MODE] + 0.5));
             outs[i * 2] = vec4(result, result, result, 1.0);
             outs[i * 2 + 1] = outs[i * 2];
+        } else if (type == NODE_IMAGE) {
+            bool missing = nodes[i].imageTexelOffset < 0 || nodes[i].imageWidth <= 0 ||
+                           nodes[i].imageHeight <= 0 || nodes[i].imageTexelOffset >= pc.textureTexelCount;
+            if (missing) {
+                // Missing or undecodable images stay visibly wrong (magenta)
+                // and report a zero factor instead of silently turning black.
+                outs[i * 2] = vec4(1.0, 0.0, 1.0, 1.0);
+                outs[i * 2 + 1] = vec4(0.0, 0.0, 0.0, 1.0);
+            } else {
+                vec2 v = readInput(i, 0, surfaceVector, outs).xy;
+                int extension = int(nodes[i].params[P_MODE] + 0.5);
+                vec4 texel = sampleImageNode(i, v, extension);
+                float factor = dot(texel.rgb, vec3(0.2126, 0.7152, 0.0722));
+                outs[i * 2] = vec4(texel.rgb, 1.0);
+                outs[i * 2 + 1] = vec4(factor, factor, factor, 1.0);
+            }
         } else if (type == NODE_BUMP) {
             // Bump perturbs the shading normal. The derivatives are sampled
             // across neighbouring UV positions in the shading / bake stage.
