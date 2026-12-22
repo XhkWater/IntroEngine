@@ -5217,7 +5217,7 @@ void EditorWorkspace::UpdateCursor() {
                         const Rect button = SceneMaterialUvToolRect(panel->id, index);
                         overButton = button.w > 1.0f && button.contains(mouseX_, mouseY_);
                     }
-                    for (int index = 0; index < 4 && !overButton; ++index) {
+                    for (int index = 0; index < 3 && !overButton; ++index) {
                         const Rect tab = SceneMaterialUvModeRect(panel->id, index);
                         overButton = tab.w > 1.0f && tab.contains(mouseX_, mouseY_);
                     }

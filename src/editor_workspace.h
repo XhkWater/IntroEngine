@@ -161,8 +161,8 @@ enum class SceneMeshSelectMode {
 enum class SceneTransformTarget {
     Objects,
     MeshVertices,
-    // Modal G / R / S acting on the selected UV vertices / edges / faces /
-    // islands in the docked UV editor (2D UV space instead of world space).
+    // Modal G / R / S acting on the selected UV vertices / edges / faces in
+    // the docked UV editor (2D UV space instead of world space).
     UvElements,
     // S on area lights resizes the emitting surface (Width / Height or
     // Radius) instead of scaling the object's Transform.
@@ -435,15 +435,14 @@ public:
     Rect SceneMaterialUvResetRect(int panelId) const;
     Rect SceneMaterialUvFitRect(int panelId) const;
     Rect SceneMaterialUvRotateRect(int panelId) const;
-    // UV editor toolbar: selection mode tabs (0 顶点 / 1 边 / 2 面 / 3 UV 岛)
-    // and the modal transform buttons (0 移动 / 1 旋转 / 2 缩放).
+    // UV editor toolbar: selection mode tabs (0 顶点 / 1 边 / 2 面) and the
+    // modal transform buttons (0 移动 / 1 旋转 / 2 缩放).
     Rect SceneMaterialUvModeRect(int panelId, int modeIndex) const;
     Rect SceneMaterialUvToolRect(int panelId, int toolIndex) const;
     // UV editor element selection. It is independent from the 3D viewport's
-    // face selection used for material assignment; face / island picks in the
-    // UV editor also select those faces for material assignment.
+    // face selection used for material assignment; face picks in the UV
+    // editor also select those faces for material assignment.
     SceneMeshSelectMode SceneUvSelectionMode(int panelId) const;
-    bool SceneUvIslandSelectionMode(int panelId) const;
     int SceneUvSelectedCount(int panelId) const;
     bool SceneUvElementSelected(int panelId, SceneMeshSelectMode mode, int index) const;
     int SceneUvHoveredElement(int panelId) const;
@@ -706,12 +705,11 @@ private:
         std::set<int> editSelected;
         int editHover = -1;
         // Blender-style UV editor selection. Vertex ids index the welded UV
-        // vertex lattice, edge ids index UV edges and face / island ids are
-        // polygon indices. Kept separate from the material face selection
-        // above so vertex and edge picking never changes which faces receive
-        // a material; face / island picks explicitly mirror into it.
+        // vertex lattice, edge ids index UV edges and face ids are polygon
+        // indices. Kept separate from the material face selection above so
+        // vertex and edge picking never changes which faces receive a
+        // material; face picks explicitly mirror into it.
         SceneMeshSelectMode uvSelectMode = SceneMeshSelectMode::Face;
-        bool uvIslandMode = false;
         std::set<int> uvSelected;
         int uvHover = -1;
         ScenePropertyLayout propertyLayout;
@@ -826,9 +824,9 @@ private:
     };
 
     // Left-button press / drag in Material Mode's UV editor. A click picks a
-    // UV vertex / edge / face / island; crossing the drag threshold turns it
-    // into a marquee box selection. G / R / S are handled by the modal
-    // transform, never by dragging handles directly.
+    // UV vertex / edge / face; crossing the drag threshold turns it into a
+    // marquee box selection. G / R / S are handled by the modal transform,
+    // never by dragging handles directly.
     struct SceneUvBoxState {
         bool active = false;
         bool dragging = false;
@@ -1211,9 +1209,9 @@ private:
     Rect SceneMaterialUvButtonRect(const Panel& panel, int index) const;
     int SceneMaterialActiveRenderer(const Panel& panel) const;
     bool HandleSceneMaterialUvInput(const UiInput& input);
-    void SetSceneUvSelectionMode(Panel& panel, SceneMeshSelectMode mode, bool island);
-    void ConvertSceneUvSelection(Panel& panel, SceneMeshSelectMode fromMode, bool fromIsland,
-                                 SceneMeshSelectMode toMode, bool toIsland);
+    void SetSceneUvSelectionMode(Panel& panel, SceneMeshSelectMode mode);
+    void ConvertSceneUvSelection(Panel& panel, SceneMeshSelectMode fromMode,
+                                 SceneMeshSelectMode toMode);
     void ApplySceneUvSelectionClick(Panel& panel, float x, float y, bool shift, bool ctrl);
     void ApplySceneUvSelectionBox(Panel& panel, const Rect& box, bool shift, bool ctrl);
     void SyncSceneUvFromMaterialSelection(Panel& panel);

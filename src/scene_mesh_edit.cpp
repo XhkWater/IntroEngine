@@ -3515,11 +3515,10 @@ bool EditorWorkspace::EnterSceneMaterialMode(Panel& panel) {
     state.materialMode = true;
     state.editObjectId = state.activeObject;
     // The 3D side of 材质设置 selects faces for material assignment. The UV
-    // editor keeps its own selection mode (vertices / edges / faces / islands)
-    // and starts in Face mode so it matches the 3D face selection.
+    // editor keeps its own selection mode (vertices / edges / faces) and
+    // starts in Face mode so it matches the 3D face selection.
     state.editSelectMode = SceneMeshSelectMode::Face;
     state.uvSelectMode = SceneMeshSelectMode::Face;
-    state.uvIslandMode = false;
     state.uvSelected.clear();
     state.uvHover = -1;
     state.editSelected.clear();
@@ -3549,7 +3548,6 @@ void EditorWorkspace::ExitSceneMaterialMode(Panel& panel) {
     state.editHover = -1;
     state.uvSelected.clear();
     state.uvHover = -1;
-    state.uvIslandMode = false;
     state.uvSelectMode = SceneMeshSelectMode::Face;
     hoverSceneObjectId_ = -1;
     if (sceneMarquee_.meshEdit && sceneMarquee_.panelId == panel.id) {
@@ -3607,7 +3605,7 @@ void EditorWorkspace::NormalizeSceneMeshEditState(Panel& panel) {
         if (state.editHover < 0 || static_cast<size_t>(state.editHover) >= count) {
             state.editHover = -1;
         }
-        if (state.uvSelectMode == SceneMeshSelectMode::Face || state.uvIslandMode) {
+        if (state.uvSelectMode == SceneMeshSelectMode::Face) {
             for (auto it = state.uvSelected.begin(); it != state.uvSelected.end();) {
                 if (*it < 0 || static_cast<size_t>(*it) >= count) {
                     it = state.uvSelected.erase(it);
@@ -6888,7 +6886,7 @@ Rect EditorWorkspace::SceneMaterialUvButtonRect(const Panel& panel, int index) c
 Rect EditorWorkspace::SceneMaterialUvModeRect(int panelId, int modeIndex) const {
     const Panel* panel = FindPanel(panelId);
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
-        !panel->scene.materialMode || modeIndex < 0 || modeIndex > 3) {
+        !panel->scene.materialMode || modeIndex < 0 || modeIndex > 2) {
         return {};
     }
     const Rect dock = SceneMaterialUvPanelRect(*panel);
@@ -6898,7 +6896,7 @@ Rect EditorWorkspace::SceneMaterialUvModeRect(int panelId, int modeIndex) const 
     const float padding = S(12.0f);
     const float gap = S(5.0f);
     const float height = S(26.0f);
-    const float width = std::max(S(30.0f), (dock.w - padding * 2.0f - gap * 3.0f) / 4.0f);
+    const float width = std::max(S(30.0f), (dock.w - padding * 2.0f - gap * 2.0f) / 3.0f);
     return {dock.x + padding + static_cast<float>(modeIndex) * (width + gap),
             dock.y + S(62.0f) + S(5.0f), width, height};
 }
@@ -7026,7 +7024,7 @@ bool EditorWorkspace::SceneMaterialUvCornerScreenPosition(int panelId, int faceI
 }
 
 // ---------------------------------------------------------------------------
-// UV topology: welded UV vertices, UV edges and connected UV islands
+// UV topology: welded UV vertices and UV edges.
 // ---------------------------------------------------------------------------
 
 struct UvTopology {
@@ -7039,9 +7037,6 @@ struct UvTopology {
     std::vector<Vec2> verts;
     std::vector<Edge> edges;
     std::vector<std::vector<int>> faceEdges;
-    std::vector<std::vector<int>> edgeFaces;
-    std::vector<int> faceIsland;
-    std::vector<std::vector<int>> islands;
 };
 
 UvTopology BuildUvTopology(const SceneMesh& mesh,
@@ -7064,7 +7059,7 @@ UvTopology BuildUvTopology(const SceneMesh& mesh,
             }
             // A UV vertex is welded across corners only when they belong to
             // the same mesh vertex and share the same UV coordinate. Separate
-            // UV islands that merely touch at a coordinate stay independent,
+            // UV loops that merely touch at a coordinate stay independent,
             // while continuous faces across a shared mesh edge move together.
             const std::tuple<int, long long, long long> key{
                 static_cast<int>(mesh.polygons[p][c]),
@@ -7102,58 +7097,48 @@ UvTopology BuildUvTopology(const SceneMesh& mesh,
                 id = static_cast<int>(topology.edges.size());
                 edgeLookup.emplace(key, id);
                 topology.edges.push_back({key.first, key.second});
-                topology.edgeFaces.emplace_back();
             } else {
                 id = found->second;
             }
             topology.faceEdges[p][c] = id;
-            if (topology.edgeFaces[static_cast<size_t>(id)].empty() ||
-                topology.edgeFaces[static_cast<size_t>(id)].back() != static_cast<int>(p)) {
-                topology.edgeFaces[static_cast<size_t>(id)].push_back(static_cast<int>(p));
-            }
         }
-    }
-    // Connected components over shared UV edges: faces that share an edge in
-    // UV space form one island even when their 3D vertices are different
-    // loops at a seam are not merged because their UV coordinates differ.
-    std::vector<int> parent(faceCount);
-    for (size_t i = 0; i < faceCount; ++i) {
-        parent[i] = static_cast<int>(i);
-    }
-    std::function<int(int)> findRoot = [&](int value) {
-        while (parent[static_cast<size_t>(value)] != value) {
-            parent[static_cast<size_t>(value)] =
-                parent[static_cast<size_t>(parent[static_cast<size_t>(value)])];
-            value = parent[static_cast<size_t>(value)];
-        }
-        return value;
-    };
-    for (const std::vector<int>& faces : topology.edgeFaces) {
-        for (size_t i = 1; i < faces.size(); ++i) {
-            const int ra = findRoot(faces[0]);
-            const int rb = findRoot(faces[i]);
-            if (ra != rb) {
-                parent[static_cast<size_t>(rb)] = ra;
-            }
-        }
-    }
-    topology.faceIsland.assign(faceCount, -1);
-    std::map<int, int> islandLookup;
-    for (size_t p = 0; p < faceCount; ++p) {
-        const int root = findRoot(static_cast<int>(p));
-        auto found = islandLookup.find(root);
-        int island = -1;
-        if (found == islandLookup.end()) {
-            island = static_cast<int>(topology.islands.size());
-            islandLookup.emplace(root, island);
-            topology.islands.emplace_back();
-        } else {
-            island = found->second;
-        }
-        topology.faceIsland[p] = island;
-        topology.islands[static_cast<size_t>(island)].push_back(static_cast<int>(p));
     }
     return topology;
+}
+
+// Only the active Mesh Renderer's UV islands are shown and editable in the
+// UV editor. These masks mark the faces the active renderer owns and the UV
+// vertices / edges used by those faces.
+struct UvVisibility {
+    std::vector<bool> faces;
+    std::vector<bool> verts;
+    std::vector<bool> edges;
+};
+
+UvVisibility BuildUvVisibility(const SceneObject& object, const UvTopology& topology,
+                               int activeRenderer) {
+    UvVisibility visible;
+    visible.faces.assign(topology.faceVerts.size(), false);
+    visible.verts.assign(topology.verts.size(), false);
+    visible.edges.assign(topology.edges.size(), false);
+    const std::vector<int> owners = BuildFaceRendererOwners(object);
+    for (size_t p = 0; p < topology.faceVerts.size(); ++p) {
+        if (p >= owners.size() || owners[p] != activeRenderer) {
+            continue;
+        }
+        visible.faces[p] = true;
+        for (int vertex : topology.faceVerts[p]) {
+            if (vertex >= 0 && static_cast<size_t>(vertex) < visible.verts.size()) {
+                visible.verts[static_cast<size_t>(vertex)] = true;
+            }
+        }
+        for (int edge : topology.faceEdges[p]) {
+            if (edge >= 0 && static_cast<size_t>(edge) < visible.edges.size()) {
+                visible.edges[static_cast<size_t>(edge)] = true;
+            }
+        }
+    }
+    return visible;
 }
 
 const std::vector<std::vector<Vec2>>* SceneUvDisplayLayer(
@@ -7216,12 +7201,16 @@ std::vector<bool> UvEdgePreference(const UvTopology& topology, const std::set<in
 }
 
 int PickUvVertexAt(const UvTopology& topology, const Rect& canvas, float x, float y,
-                   const std::vector<bool>* preferred = nullptr) {
+                   const std::vector<bool>* preferred = nullptr,
+                   const std::vector<bool>* visible = nullptr) {
     const float radius = 10.0f;
     float best = radius * radius;
     bool bestPreferred = false;
     int hit = -1;
     for (size_t i = 0; i < topology.verts.size(); ++i) {
+        if (visible && (i >= visible->size() || !(*visible)[i])) {
+            continue;
+        }
         const Vec2 point = UvEditorToCanvas(canvas, topology.verts[i]);
         const float dx = point.x - x;
         const float dy = point.y - y;
@@ -7243,12 +7232,16 @@ int PickUvVertexAt(const UvTopology& topology, const Rect& canvas, float x, floa
 }
 
 int PickUvEdgeAt(const UvTopology& topology, const Rect& canvas, float x, float y,
-                 const std::vector<bool>* preferred = nullptr) {
+                 const std::vector<bool>* preferred = nullptr,
+                 const std::vector<bool>* visible = nullptr) {
     const float radius = 8.0f;
     float best = radius;
     bool bestPreferred = false;
     int hit = -1;
     for (size_t i = 0; i < topology.edges.size(); ++i) {
+        if (visible && (i >= visible->size() || !(*visible)[i])) {
+            continue;
+        }
         const UvTopology::Edge& edge = topology.edges[i];
         if (edge.a < 0 || edge.b < 0 ||
             static_cast<size_t>(edge.a) >= topology.verts.size() ||
@@ -7274,10 +7267,14 @@ int PickUvEdgeAt(const UvTopology& topology, const Rect& canvas, float x, float 
     return hit;
 }
 
-int PickUvFaceAt(const UvTopology& topology, const Rect& canvas, float x, float y) {
+int PickUvFaceAt(const UvTopology& topology, const Rect& canvas, float x, float y,
+                 const std::vector<bool>* visible = nullptr) {
     const Vec2 mouse{x, y};
     // Later polygons are drawn on top of earlier ones, so search back to front.
     for (size_t p = topology.faceVerts.size(); p-- > 0;) {
+        if (visible && (p >= visible->size() || !(*visible)[p])) {
+            continue;
+        }
         const std::vector<int>& corners = topology.faceVerts[p];
         if (corners.size() < 3) {
             continue;
@@ -7339,16 +7336,7 @@ bool EditorWorkspace::StartSceneUvTransformModal(Panel& panel, SceneTransformMod
     } else {
         for (int index : state.uvSelected) {
             if (index >= 0 && static_cast<size_t>(index) < mesh.polygons.size()) {
-                if (state.uvIslandMode) {
-                    const int island = topology.faceIsland[static_cast<size_t>(index)];
-                    if (island >= 0 && static_cast<size_t>(island) < topology.islands.size()) {
-                        for (int face : topology.islands[static_cast<size_t>(island)]) {
-                            faceIds.insert(face);
-                        }
-                    }
-                } else {
-                    faceIds.insert(index);
-                }
+                faceIds.insert(index);
             }
         }
     }
@@ -7372,8 +7360,8 @@ bool EditorWorkspace::StartSceneUvTransformModal(Panel& panel, SceneTransformMod
         if (faceIds.empty()) {
             return false;
         }
-        // Moving a UV face / island only moves that island's own loops, even
-        // when another island happens to touch it at the same coordinate.
+        // Moving a UV face only moves that face's own loops, even when
+        // another face happens to touch it at the same coordinate.
         for (int face : faceIds) {
             for (size_t c = 0; c < topology.faceVerts[static_cast<size_t>(face)].size(); ++c) {
                 corners.emplace(face, static_cast<int>(c));
@@ -7426,9 +7414,7 @@ bool EditorWorkspace::StartSceneUvTransformModal(Panel& panel, SceneTransformMod
 }
 
 void EditorWorkspace::ConvertSceneUvSelection(Panel& panel, SceneMeshSelectMode fromMode,
-                                              bool fromIsland, SceneMeshSelectMode toMode,
-                                              bool toIsland) {
-    (void)fromIsland;
+                                              SceneMeshSelectMode toMode) {
     SceneUiState& state = panel.scene;
     const SceneObject* object = state.doc.FindObject(state.editObjectId);
     if (!object || !object->mesh.has_value()) {
@@ -7438,6 +7424,8 @@ void EditorWorkspace::ConvertSceneUvSelection(Panel& panel, SceneMeshSelectMode 
     const SceneMesh& mesh = *object->mesh;
     std::vector<std::vector<Vec2>> fallback;
     const UvTopology topology = BuildUvTopology(mesh, *SceneUvDisplayLayer(mesh, fallback));
+    const UvVisibility visible = BuildUvVisibility(*object, topology,
+                                                   SceneMaterialActiveRenderer(panel));
     const std::set<int> old = state.uvSelected;
     std::set<int> selectedVerts;
     std::set<int> selectedEdges;
@@ -7498,6 +7486,10 @@ void EditorWorkspace::ConvertSceneUvSelection(Panel& panel, SceneMeshSelectMode 
             if (index < 0 || static_cast<size_t>(index) >= topology.faceVerts.size()) {
                 continue;
             }
+            if (static_cast<size_t>(index) >= visible.faces.size() ||
+                !visible.faces[static_cast<size_t>(index)]) {
+                continue;
+            }
             selectedFaces.insert(index);
             for (int vertex : topology.faceVerts[static_cast<size_t>(index)]) {
                 if (vertex >= 0) {
@@ -7517,34 +7509,33 @@ void EditorWorkspace::ConvertSceneUvSelection(Panel& panel, SceneMeshSelectMode 
     } else if (toMode == SceneMeshSelectMode::Edge) {
         converted = std::move(selectedEdges);
     } else {
-        converted = selectedFaces;
-        if (toIsland) {
-            std::set<int> expanded;
-            for (int face : selectedFaces) {
-                const int island = topology.faceIsland[static_cast<size_t>(face)];
-                if (island >= 0 && static_cast<size_t>(island) < topology.islands.size()) {
-                    for (int member : topology.islands[static_cast<size_t>(island)]) {
-                        expanded.insert(member);
-                    }
-                }
-            }
-            converted = std::move(expanded);
+        converted = std::move(selectedFaces);
+    }
+    const std::vector<bool>& mask = toMode == SceneMeshSelectMode::Vertex
+                                        ? visible.verts
+                                        : (toMode == SceneMeshSelectMode::Edge ? visible.edges
+                                                                               : visible.faces);
+    for (auto it = converted.begin(); it != converted.end();) {
+        if (*it < 0 || static_cast<size_t>(*it) >= mask.size() ||
+            !mask[static_cast<size_t>(*it)]) {
+            it = converted.erase(it);
+        } else {
+            ++it;
         }
     }
     state.uvSelected = std::move(converted);
 }
 
-void EditorWorkspace::SetSceneUvSelectionMode(Panel& panel, SceneMeshSelectMode mode, bool island) {
+void EditorWorkspace::SetSceneUvSelectionMode(Panel& panel, SceneMeshSelectMode mode) {
     SceneUiState& state = panel.scene;
     if (!state.materialMode) {
         return;
     }
-    if (state.uvSelectMode == mode && state.uvIslandMode == island) {
+    if (state.uvSelectMode == mode) {
         return;
     }
-    ConvertSceneUvSelection(panel, state.uvSelectMode, state.uvIslandMode, mode, island);
+    ConvertSceneUvSelection(panel, state.uvSelectMode, mode);
     state.uvSelectMode = mode;
-    state.uvIslandMode = island;
     state.uvHover = -1;
     state.editHover = -1;
 }
@@ -7554,7 +7545,7 @@ void EditorWorkspace::SyncSceneUvFromMaterialSelection(Panel& panel) {
     if (!state.materialMode) {
         return;
     }
-    if (state.uvSelectMode != SceneMeshSelectMode::Face && !state.uvIslandMode) {
+    if (state.uvSelectMode != SceneMeshSelectMode::Face) {
         return;
     }
     const SceneObject* object = state.doc.FindObject(state.editObjectId);
@@ -7562,26 +7553,19 @@ void EditorWorkspace::SyncSceneUvFromMaterialSelection(Panel& panel) {
         state.uvSelected.clear();
         return;
     }
-    if (!state.uvIslandMode) {
-        state.uvSelected = state.editSelected;
-        return;
-    }
     const SceneMesh& mesh = *object->mesh;
     std::vector<std::vector<Vec2>> fallback;
     const UvTopology topology = BuildUvTopology(mesh, *SceneUvDisplayLayer(mesh, fallback));
-    std::set<int> expanded;
+    const UvVisibility visible = BuildUvVisibility(*object, topology,
+                                                   SceneMaterialActiveRenderer(panel));
+    std::set<int> selected;
     for (int face : state.editSelected) {
-        if (face < 0 || static_cast<size_t>(face) >= topology.faceIsland.size()) {
-            continue;
-        }
-        const int island = topology.faceIsland[static_cast<size_t>(face)];
-        if (island >= 0 && static_cast<size_t>(island) < topology.islands.size()) {
-            for (int member : topology.islands[static_cast<size_t>(island)]) {
-                expanded.insert(member);
-            }
+        if (face >= 0 && static_cast<size_t>(face) < visible.faces.size() &&
+            visible.faces[static_cast<size_t>(face)]) {
+            selected.insert(face);
         }
     }
-    state.uvSelected = std::move(expanded);
+    state.uvSelected = std::move(selected);
 }
 
 void EditorWorkspace::ApplySceneUvSelectionClick(Panel& panel, float x, float y, bool shift,
@@ -7597,11 +7581,13 @@ void EditorWorkspace::ApplySceneUvSelectionClick(Panel& panel, float x, float y,
     const SceneMesh& mesh = *object->mesh;
     std::vector<std::vector<Vec2>> fallback;
     const UvTopology topology = BuildUvTopology(mesh, *SceneUvDisplayLayer(mesh, fallback));
+    const UvVisibility visible = BuildUvVisibility(*object, topology,
+                                                   SceneMaterialActiveRenderer(panel));
     const Rect canvas = SceneMaterialUvCanvasRect(panel);
     const bool additive = shift || ctrl;
     if (state.uvSelectMode == SceneMeshSelectMode::Vertex) {
         const std::vector<bool> preferred = UvVertexPreference(topology, state.editSelected);
-        const int hit = PickUvVertexAt(topology, canvas, x, y, &preferred);
+        const int hit = PickUvVertexAt(topology, canvas, x, y, &preferred, &visible.verts);
         if (hit < 0) {
             if (!additive) {
                 state.uvSelected.clear();
@@ -7623,7 +7609,7 @@ void EditorWorkspace::ApplySceneUvSelectionClick(Panel& panel, float x, float y,
     }
     if (state.uvSelectMode == SceneMeshSelectMode::Edge) {
         const std::vector<bool> preferred = UvEdgePreference(topology, state.editSelected);
-        const int hit = PickUvEdgeAt(topology, canvas, x, y, &preferred);
+        const int hit = PickUvEdgeAt(topology, canvas, x, y, &preferred, &visible.edges);
         if (hit < 0) {
             if (!additive) {
                 state.uvSelected.clear();
@@ -7643,7 +7629,7 @@ void EditorWorkspace::ApplySceneUvSelectionClick(Panel& panel, float x, float y,
         state.uvHover = hit;
         return;
     }
-    const int face = PickUvFaceAt(topology, canvas, x, y);
+    const int face = PickUvFaceAt(topology, canvas, x, y, &visible.faces);
     if (face < 0) {
         if (!additive) {
             state.uvSelected.clear();
@@ -7653,44 +7639,17 @@ void EditorWorkspace::ApplySceneUvSelectionClick(Panel& panel, float x, float y,
         state.editHover = -1;
         return;
     }
-    if (state.uvIslandMode) {
-        const int island = topology.faceIsland[static_cast<size_t>(face)];
-        const std::vector<int>& members =
-            topology.islands[static_cast<size_t>(std::max(0, island))];
-        bool allSelected = !members.empty();
-        for (int member : members) {
-            if (state.uvSelected.count(member) == 0) {
-                allSelected = false;
-                break;
-            }
-        }
-        if (additive) {
-            for (int member : members) {
-                if (allSelected) {
-                    state.uvSelected.erase(member);
-                } else {
-                    state.uvSelected.insert(member);
-                }
-            }
+    if (additive) {
+        if (state.uvSelected.count(face) > 0) {
+            state.uvSelected.erase(face);
         } else {
-            state.uvSelected.clear();
-            for (int member : members) {
-                state.uvSelected.insert(member);
-            }
+            state.uvSelected.insert(face);
         }
     } else {
-        if (additive) {
-            if (state.uvSelected.count(face) > 0) {
-                state.uvSelected.erase(face);
-            } else {
-                state.uvSelected.insert(face);
-            }
-        } else {
-            state.uvSelected = {face};
-        }
+        state.uvSelected = {face};
     }
-    // Face / island picks also choose the faces for material assignment so a
-    // single click in the UV panel is enough to move or re-assign that island.
+    // Face picks also choose the faces for material assignment so a single
+    // click in the UV panel is enough to move or re-assign that face.
     state.editSelected = state.uvSelected;
     state.editSelectMode = SceneMeshSelectMode::Face;
     state.uvHover = face;
@@ -7710,6 +7669,8 @@ void EditorWorkspace::ApplySceneUvSelectionBox(Panel& panel, const Rect& box, bo
     const SceneMesh& mesh = *object->mesh;
     std::vector<std::vector<Vec2>> fallback;
     const UvTopology topology = BuildUvTopology(mesh, *SceneUvDisplayLayer(mesh, fallback));
+    const UvVisibility visible = BuildUvVisibility(*object, topology,
+                                                   SceneMaterialActiveRenderer(panel));
     const Rect canvas = SceneMaterialUvCanvasRect(panel);
     const auto inside = [&](const Vec2& uv) {
         const Vec2 point = UvEditorToCanvas(canvas, uv);
@@ -7719,12 +7680,15 @@ void EditorWorkspace::ApplySceneUvSelectionBox(Panel& panel, const Rect& box, bo
     std::set<int> hits;
     if (state.uvSelectMode == SceneMeshSelectMode::Vertex) {
         for (size_t i = 0; i < topology.verts.size(); ++i) {
-            if (inside(topology.verts[i])) {
+            if (i < visible.verts.size() && visible.verts[i] && inside(topology.verts[i])) {
                 hits.insert(static_cast<int>(i));
             }
         }
     } else if (state.uvSelectMode == SceneMeshSelectMode::Edge) {
         for (size_t i = 0; i < topology.edges.size(); ++i) {
+            if (i >= visible.edges.size() || !visible.edges[i]) {
+                continue;
+            }
             const UvTopology::Edge& edge = topology.edges[i];
             if (edge.a < 0 || edge.b < 0 ||
                 static_cast<size_t>(edge.a) >= topology.verts.size() ||
@@ -7739,24 +7703,13 @@ void EditorWorkspace::ApplySceneUvSelectionBox(Panel& panel, const Rect& box, bo
         }
     } else {
         for (size_t p = 0; p < topology.faceVerts.size(); ++p) {
-            if (topology.faceVerts[p].size() < 3) {
+            if (p >= visible.faces.size() || !visible.faces[p] ||
+                topology.faceVerts[p].size() < 3) {
                 continue;
             }
             if (inside(UvFaceCentroid(topology, static_cast<int>(p)))) {
                 hits.insert(static_cast<int>(p));
             }
-        }
-        if (state.uvIslandMode) {
-            std::set<int> expanded;
-            for (int face : hits) {
-                const int island = topology.faceIsland[static_cast<size_t>(face)];
-                if (island >= 0 && static_cast<size_t>(island) < topology.islands.size()) {
-                    for (int member : topology.islands[static_cast<size_t>(island)]) {
-                        expanded.insert(member);
-                    }
-                }
-            }
-            hits = std::move(expanded);
         }
     }
     if (shift) {
@@ -7772,7 +7725,7 @@ void EditorWorkspace::ApplySceneUvSelectionBox(Panel& panel, const Rect& box, bo
     } else {
         state.uvSelected = hits;
     }
-    if (state.uvSelectMode == SceneMeshSelectMode::Face || state.uvIslandMode) {
+    if (state.uvSelectMode == SceneMeshSelectMode::Face) {
         state.editSelected = state.uvSelected;
         state.editSelectMode = SceneMeshSelectMode::Face;
     }
@@ -7873,7 +7826,7 @@ bool EditorWorkspace::HandleSceneMaterialUvInput(const UiInput& input) {
             }
             return true;
         }
-        for (int index = 0; index < 4; ++index) {
+        for (int index = 0; index < 3; ++index) {
             const Rect tab = SceneMaterialUvModeRect(panel->id, index);
             if (tab.w <= 1.0f || !tab.contains(input.mouseX, input.mouseY)) {
                 continue;
@@ -7881,7 +7834,7 @@ bool EditorWorkspace::HandleSceneMaterialUvInput(const UiInput& input) {
             const SceneMeshSelectMode mode =
                 index == 0 ? SceneMeshSelectMode::Vertex
                            : (index == 1 ? SceneMeshSelectMode::Edge : SceneMeshSelectMode::Face);
-            SetSceneUvSelectionMode(*panel, mode, index == 3);
+            SetSceneUvSelectionMode(*panel, mode);
             return true;
         }
         if (canvas.w > 1.0f && canvas.inset(-S(8.0f)).contains(input.mouseX, input.mouseY)) {
@@ -7909,20 +7862,15 @@ bool EditorWorkspace::HandleSceneMaterialUvInput(const UiInput& input) {
         return false;
     }
     if (MatchesShortcut(input, ShortcutAction::MeshEditSelectVertex)) {
-        SetSceneUvSelectionMode(*panel, SceneMeshSelectMode::Vertex, false);
+        SetSceneUvSelectionMode(*panel, SceneMeshSelectMode::Vertex);
         return true;
     }
     if (MatchesShortcut(input, ShortcutAction::MeshEditSelectEdge)) {
-        SetSceneUvSelectionMode(*panel, SceneMeshSelectMode::Edge, false);
+        SetSceneUvSelectionMode(*panel, SceneMeshSelectMode::Edge);
         return true;
     }
     if (MatchesShortcut(input, ShortcutAction::MeshEditSelectFace)) {
-        SetSceneUvSelectionMode(*panel, SceneMeshSelectMode::Face, false);
-        return true;
-    }
-    if ((ContainsKey(input, GLFW_KEY_4) || ContainsKey(input, GLFW_KEY_KP_4)) &&
-        !input.ctrl && !input.alt && !input.shift) {
-        SetSceneUvSelectionMode(*panel, SceneMeshSelectMode::Face, true);
+        SetSceneUvSelectionMode(*panel, SceneMeshSelectMode::Face);
         return true;
     }
     const SceneMesh& mesh = *object->mesh;
@@ -7932,18 +7880,26 @@ bool EditorWorkspace::HandleSceneMaterialUvInput(const UiInput& input) {
     };
     if (MatchesShortcut(input, ShortcutAction::MeshEditSelectAll, false, true)) {
         const UvTopology topo = topology();
+        const UvVisibility visible =
+            BuildUvVisibility(*object, topo, SceneMaterialActiveRenderer(*panel));
         state.uvSelected.clear();
         if (state.uvSelectMode == SceneMeshSelectMode::Vertex) {
             for (size_t i = 0; i < topo.verts.size(); ++i) {
-                state.uvSelected.insert(static_cast<int>(i));
+                if (i < visible.verts.size() && visible.verts[i]) {
+                    state.uvSelected.insert(static_cast<int>(i));
+                }
             }
         } else if (state.uvSelectMode == SceneMeshSelectMode::Edge) {
             for (size_t i = 0; i < topo.edges.size(); ++i) {
-                state.uvSelected.insert(static_cast<int>(i));
+                if (i < visible.edges.size() && visible.edges[i]) {
+                    state.uvSelected.insert(static_cast<int>(i));
+                }
             }
         } else {
             for (size_t i = 0; i < mesh.polygons.size(); ++i) {
-                state.uvSelected.insert(static_cast<int>(i));
+                if (i < visible.faces.size() && visible.faces[i]) {
+                    state.uvSelected.insert(static_cast<int>(i));
+                }
             }
             state.editSelected = state.uvSelected;
             state.editSelectMode = SceneMeshSelectMode::Face;
@@ -7953,7 +7909,7 @@ bool EditorWorkspace::HandleSceneMaterialUvInput(const UiInput& input) {
     }
     if (MatchesShortcut(input, ShortcutAction::MeshEditDeselectAll)) {
         state.uvSelected.clear();
-        if (state.uvSelectMode == SceneMeshSelectMode::Face || state.uvIslandMode) {
+        if (state.uvSelectMode == SceneMeshSelectMode::Face) {
             state.editSelected.clear();
         }
         state.uvHover = -1;
@@ -7961,20 +7917,21 @@ bool EditorWorkspace::HandleSceneMaterialUvInput(const UiInput& input) {
     }
     if (MatchesShortcut(input, ShortcutAction::MeshEditInvertSelection)) {
         const UvTopology topo = topology();
-        size_t count = mesh.polygons.size();
-        if (state.uvSelectMode == SceneMeshSelectMode::Vertex) {
-            count = topo.verts.size();
-        } else if (state.uvSelectMode == SceneMeshSelectMode::Edge) {
-            count = topo.edges.size();
-        }
+        const UvVisibility visible =
+            BuildUvVisibility(*object, topo, SceneMaterialActiveRenderer(*panel));
+        const std::vector<bool>& mask = state.uvSelectMode == SceneMeshSelectMode::Vertex
+                                            ? visible.verts
+                                            : (state.uvSelectMode == SceneMeshSelectMode::Edge
+                                                   ? visible.edges
+                                                   : visible.faces);
         std::set<int> inverted;
-        for (size_t i = 0; i < count; ++i) {
-            if (state.uvSelected.count(static_cast<int>(i)) == 0) {
+        for (size_t i = 0; i < mask.size(); ++i) {
+            if (mask[i] && state.uvSelected.count(static_cast<int>(i)) == 0) {
                 inverted.insert(static_cast<int>(i));
             }
         }
         state.uvSelected = std::move(inverted);
-        if (state.uvSelectMode == SceneMeshSelectMode::Face || state.uvIslandMode) {
+        if (state.uvSelectMode == SceneMeshSelectMode::Face) {
             state.editSelected = state.uvSelected;
         }
         state.uvHover = -1;
@@ -7994,14 +7951,19 @@ bool EditorWorkspace::HandleSceneMaterialUvInput(const UiInput& input) {
     if (!transformModal_.active && canvas.w > 1.0f &&
         canvas.inset(-S(8.0f)).contains(input.mouseX, input.mouseY)) {
         const UvTopology topo = topology();
+        const UvVisibility visible =
+            BuildUvVisibility(*object, topo, SceneMaterialActiveRenderer(*panel));
         if (state.uvSelectMode == SceneMeshSelectMode::Vertex) {
             const std::vector<bool> preferred = UvVertexPreference(topo, state.editSelected);
-            state.uvHover = PickUvVertexAt(topo, canvas, input.mouseX, input.mouseY, &preferred);
+            state.uvHover =
+                PickUvVertexAt(topo, canvas, input.mouseX, input.mouseY, &preferred, &visible.verts);
         } else if (state.uvSelectMode == SceneMeshSelectMode::Edge) {
             const std::vector<bool> preferred = UvEdgePreference(topo, state.editSelected);
-            state.uvHover = PickUvEdgeAt(topo, canvas, input.mouseX, input.mouseY, &preferred);
+            state.uvHover =
+                PickUvEdgeAt(topo, canvas, input.mouseX, input.mouseY, &preferred, &visible.edges);
         } else {
-            state.uvHover = PickUvFaceAt(topo, canvas, input.mouseX, input.mouseY);
+            state.uvHover =
+                PickUvFaceAt(topo, canvas, input.mouseX, input.mouseY, &visible.faces);
         }
     }
     // Consume hover / wheel / release over the dock so it never falls through
@@ -8133,12 +8095,6 @@ SceneMeshSelectMode EditorWorkspace::SceneUvSelectionMode(int panelId) const {
     return panel->scene.uvSelectMode;
 }
 
-bool EditorWorkspace::SceneUvIslandSelectionMode(int panelId) const {
-    const Panel* panel = FindPanel(panelId);
-    return panel && panel->type == PanelType::SceneEditor && panel->scene.materialMode &&
-           panel->scene.uvIslandMode;
-}
-
 int EditorWorkspace::SceneUvSelectedCount(int panelId) const {
     const Panel* panel = FindPanel(panelId);
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.materialMode) {
@@ -8228,13 +8184,11 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
     if (!renderer.texture) {
         subtitle += "（预览）";
     }
-    const char* selectionName = state.uvIslandMode
-                                    ? "UV 岛"
-                                    : (state.uvSelectMode == SceneMeshSelectMode::Vertex
-                                           ? "顶点"
-                                           : (state.uvSelectMode == SceneMeshSelectMode::Edge
-                                                  ? "边"
-                                                  : "面"));
+    const char* selectionName = state.uvSelectMode == SceneMeshSelectMode::Vertex
+                                    ? "顶点"
+                                    : (state.uvSelectMode == SceneMeshSelectMode::Edge
+                                           ? "边"
+                                           : "面");
     subtitle += " · ";
     subtitle += selectionName;
     subtitle += " " + std::to_string(state.uvSelected.size());
@@ -8244,22 +8198,18 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
     drawList.AddRect({dock.x + S(14.0f), dock.y + S(56.0f), dock.w - S(28.0f), hairline},
                      WithAlpha(Color{0x42, 0x4E, 0x66, 255}, 180));
 
-    // Selection mode tabs: 顶点 / 边 / 面 / UV 岛, like Blender's 1 / 2 / 3
-    // selection modes plus an explicit island mode for moving whole UV shells.
-    static const char* const kModeLabels[4] = {"顶点 1", "边 2", "面 3", "UV 岛 4"};
-    for (int index = 0; index < 4; ++index) {
+    // Selection mode tabs: 顶点 / 边 / 面, like Blender's 1 / 2 / 3 modes.
+    static const char* const kModeLabels[3] = {"顶点 1", "边 2", "面 3"};
+    for (int index = 0; index < 3; ++index) {
         const Rect tab = SceneMaterialUvModeRect(panel.id, index);
         if (tab.w <= 1.0f || tab.h <= 1.0f) {
             continue;
         }
         const bool active =
-            index == 3 ? state.uvIslandMode
-                       : (!state.uvIslandMode &&
-                          state.uvSelectMode ==
-                              (index == 0
-                                   ? SceneMeshSelectMode::Vertex
-                                   : (index == 1 ? SceneMeshSelectMode::Edge
-                                                 : SceneMeshSelectMode::Face)));
+            state.uvSelectMode ==
+            (index == 0 ? SceneMeshSelectMode::Vertex
+                        : (index == 1 ? SceneMeshSelectMode::Edge
+                                      : SceneMeshSelectMode::Face));
         const bool hovered = interactive && tab.contains(mouseX_, mouseY_);
         const Color fill = active ? Color{0x22, 0x45, 0x70, 252}
                                   : (hovered ? Color{0x25, 0x2C, 0x39, 250}
@@ -8332,7 +8282,7 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
     std::vector<std::vector<Vec2>> fallbackUVs;
     const UvTopology topology =
         BuildUvTopology(mesh, *SceneUvDisplayLayer(mesh, fallbackUVs));
-    const std::vector<int> owners = BuildFaceRendererOwners(*object);
+    const UvVisibility visible = BuildUvVisibility(*object, topology, activeRenderer);
     const size_t faceCount = mesh.polygons.size();
     const size_t vertexCount = topology.verts.size();
     const size_t edgeCount = topology.edges.size();
@@ -8395,18 +8345,17 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
         }
     }
 
-    // Unselected wireframe, dimmer when the face belongs to another renderer.
+    // Unselected wireframe of the active Mesh Renderer only: other renderers'
+    // UV islands are not shown in this renderer's UV editor.
     for (size_t p = 0; p < faceCount; ++p) {
-        if (selectedFace[p]) {
+        if (selectedFace[p] || p >= visible.faces.size() || !visible.faces[p]) {
             continue;
         }
         const size_t corners = topology.faceVerts[p].size();
         if (corners < 2) {
             continue;
         }
-        const bool activeOwned = p < owners.size() && owners[p] == activeRenderer;
-        const Color wire = activeOwned ? Color{0xDD, 0xE8, 0xFA, 196}
-                                       : Color{0x9C, 0xAF, 0xCC, 104};
+        const Color wire = Color{0xDD, 0xE8, 0xFA, 196};
         for (size_t c = 0; c < corners; ++c) {
             const int a = topology.faceVerts[p][c];
             const int b = topology.faceVerts[p][(c + 1) % corners];
@@ -8420,8 +8369,10 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
         }
     }
 
-    // Hovered face (Face / Island modes): a soft lighter orange tint.
-    if (hoveredFace >= 0 && !selectedFace[static_cast<size_t>(hoveredFace)]) {
+    // Hovered face (Face mode): a soft lighter orange tint.
+    if (hoveredFace >= 0 && static_cast<size_t>(hoveredFace) < visible.faces.size() &&
+        visible.faces[static_cast<size_t>(hoveredFace)] &&
+        !selectedFace[static_cast<size_t>(hoveredFace)]) {
         const std::vector<int>& corners = topology.faceVerts[static_cast<size_t>(hoveredFace)];
         if (corners.size() >= 3) {
             std::vector<Vec2> points;
@@ -8448,7 +8399,8 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
     // Selected faces: translucent orange fill like selected mesh faces in 3D.
     if (faceBased) {
         for (size_t p = 0; p < faceCount; ++p) {
-            if (!selectedFace[p] || topology.faceVerts[p].size() < 3) {
+            if (!selectedFace[p] || p >= visible.faces.size() || !visible.faces[p] ||
+                topology.faceVerts[p].size() < 3) {
                 continue;
             }
             std::vector<Vec2> points;
@@ -8488,14 +8440,16 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
     };
 
     // Selected UV edges: in vertex mode only edges whose both endpoints are
-    // selected, in edge mode exactly the selected edges, in face / island
-    // modes the border (and interior) edges of every selected face.
+    // selected, in edge mode exactly the selected edges, in face mode the
+    // border (and interior) edges of every selected face.
     for (size_t e = 0; e < edgeCount; ++e) {
-        if (selectedEdge[e]) {
+        if (selectedEdge[e] && e < visible.edges.size() && visible.edges[e]) {
             drawEdge(static_cast<int>(e), kMeshSelectOrange, std::max(1.7f, S(2.2f)), S(5.5f), 52);
         }
     }
-    if (hoveredEdge >= 0 && !selectedEdge[static_cast<size_t>(hoveredEdge)]) {
+    if (hoveredEdge >= 0 && static_cast<size_t>(hoveredEdge) < visible.edges.size() &&
+        visible.edges[static_cast<size_t>(hoveredEdge)] &&
+        !selectedEdge[static_cast<size_t>(hoveredEdge)]) {
         drawEdge(hoveredEdge, kMeshHoverOrange, std::max(1.8f, S(2.4f)), S(5.5f), 46);
     }
 
@@ -8506,7 +8460,8 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
         state.uvSelectMode == SceneMeshSelectMode::Edge;
     if (showAllVertices) {
         for (size_t v = 0; v < vertexCount; ++v) {
-            if (selectedVertex[v] || static_cast<int>(v) == hoveredVertex) {
+            if (v >= visible.verts.size() || !visible.verts[v] || selectedVertex[v] ||
+                static_cast<int>(v) == hoveredVertex) {
                 continue;
             }
             const Vec2 point = UvEditorToCanvas(canvas, topology.verts[v]);
@@ -8515,14 +8470,16 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
         }
     }
     for (size_t v = 0; v < vertexCount; ++v) {
-        if (!selectedVertex[v]) {
+        if (!selectedVertex[v] || v >= visible.verts.size() || !visible.verts[v]) {
             continue;
         }
         const Vec2 point = UvEditorToCanvas(canvas, topology.verts[v]);
         drawList.AddCircle(point, S(6.0f), Color{0x0C, 0x0E, 0x13, 235}, 20);
         drawList.AddCircle(point, S(4.2f), kMeshSelectOrange, 20);
     }
-    if (hoveredVertex >= 0 && static_cast<size_t>(hoveredVertex) < vertexCount) {
+    if (hoveredVertex >= 0 && static_cast<size_t>(hoveredVertex) < vertexCount &&
+        static_cast<size_t>(hoveredVertex) < visible.verts.size() &&
+        visible.verts[static_cast<size_t>(hoveredVertex)]) {
         const Vec2 point = UvEditorToCanvas(canvas, topology.verts[static_cast<size_t>(hoveredVertex)]);
         drawList.AddCircle(point, S(6.6f), Color{0x0C, 0x0E, 0x13, 235}, 20);
         drawList.AddCircle(point, S(4.8f), kMeshHoverOrange, 20);
@@ -8545,7 +8502,7 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
     const Rect firstTool = SceneMaterialUvToolRect(panel.id, 0);
     const float footerTop = firstTool.w > 1.0f ? firstTool.y : SceneMaterialUvButtonRect(panel, 0).y;
     if (footerTop - hintTop >= S(12.0f)) {
-        const std::string hint = "G 移动 · R 旋转 · S 缩放 · 1/2/3/4 点/边/面/岛 · 拖拽框选";
+        const std::string hint = "G 移动 · R 旋转 · S 缩放 · 1/2/3 点/边/面 · 拖拽框选";
         const int hintPx = Px(10.0f);
         const Rect hintRect{dock.x + S(10.0f), hintTop, dock.w - S(20.0f), S(16.0f)};
         const float hintWidth = fonts_.Measure(hint, kMeshFaceRegular, hintPx);
@@ -8712,7 +8669,7 @@ void EditorWorkspace::DrawSceneMeshHud(DrawList& drawList, const Panel& panel) {
         status += "   " + assignKeys + " 或点击材质分配 · Shift 加选 · 拖拽框选 · " +
                   Shortcuts().Display(ShortcutAction::MeshEditSelectAll) + " 全选 · " +
                   Shortcuts().Display(ShortcutAction::MeshEditToggle) +
-                  " 返回物体 · 右侧 UV 编辑器 G/R/S 变换（1/2/3/4 选点/边/面/岛）";
+                  " 返回物体 · 右侧 UV 编辑器 G/R/S 变换（1/2/3 选点/边/面）";
         const int hudPx = Px(12.0f);
         const float textWidth = fonts_.Measure(status, kMeshFaceRegular, hudPx);
         const Rect hud{body.x + S(12.0f), body.bottom() - S(42.0f),

@@ -11286,17 +11286,16 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         const Vec2 originalCorner = ws.SceneObjectMesh(panel, uvCube).polygonUVs[1][2];
         if (handleLocated) {
             check(ws.SceneUvSelectionMode(panel) == SceneMeshSelectMode::Face &&
-                      !ws.SceneUvIslandSelectionMode(panel) &&
                       ws.SceneUvSelectedCount(panel) == 1 &&
                       ws.SceneUvElementSelected(panel, SceneMeshSelectMode::Face, 1) &&
                       ws.SceneMaterialUvModeRect(panel, 0).w > 1.0f &&
                       ws.SceneMaterialUvModeRect(panel, 1).w > 1.0f &&
                       ws.SceneMaterialUvModeRect(panel, 2).w > 1.0f &&
-                      ws.SceneMaterialUvModeRect(panel, 3).w > 1.0f &&
+                      ws.SceneMaterialUvModeRect(panel, 3).w <= 1.0f &&
                       ws.SceneMaterialUvToolRect(panel, 0).w > 1.0f &&
                       ws.SceneMaterialUvToolRect(panel, 1).w > 1.0f &&
                       ws.SceneMaterialUvToolRect(panel, 2).w > 1.0f,
-                  "the UV editor offers vertex / edge / face / island tabs and G / R / S transform tools");
+                  "the UV editor offers vertex / edge / face tabs (no UV island mode) and G / R / S transform tools");
 
             // Pressing on a corner and moving no longer edits the UV directly:
             // it starts a box marquee, so the mesh stays untouched while held.
@@ -11328,6 +11327,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
 
             // Select the top face again in 3D, then press G over the UV dock.
             clickAt(topFace.x, topFace.y);
+            movePointer(handle.x, handle.y);
             sendKeys({GLFW_KEY_G});
             check(ws.SceneUvTransformActive(panel) && ws.SceneTransformModalActive() &&
                       ws.SceneTransformModalMode() == SceneTransformMode::Grab,
@@ -11485,21 +11485,16 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "旋转 UV",
                   "key 2 enters UV edge select, clicking picks one UV edge and numeric R rotates it around the selection centre");
 
-            // Island select (4): the whole connected UV shell is selected.
+            // Key 4 is no longer a UV island selection mode.
             sendKeys({GLFW_KEY_4});
-            Vec2 islandPoint{};
-            if (uvCenterOfFace(1, 4, islandPoint)) {
-                clickAt(islandPoint.x, islandPoint.y);
-            }
-            check(ws.SceneUvSelectionMode(panel) == SceneMeshSelectMode::Face &&
-                      ws.SceneUvIslandSelectionMode(panel) &&
-                      ws.SceneUvSelectedCount(panel) >= 1,
-                  "key 4 enters UV island mode and clicking a face selects its connected UV island");
+            check(ws.SceneUvSelectionMode(panel) == SceneMeshSelectMode::Edge &&
+                      ws.SceneMaterialUvModeRect(panel, 3).w <= 1.0f,
+                  "key 4 no longer enters a UV island selection mode and the UV editor has only three mode tabs");
             sendKeys({GLFW_KEY_3});
             if (uvCenterOfFace(1, 4, topCenter)) {
                 clickAt(topCenter.x, topCenter.y);
             }
-            check(!ws.SceneUvIslandSelectionMode(panel) &&
+            check(ws.SceneUvSelectionMode(panel) == SceneMeshSelectMode::Face &&
                       ws.SceneUvSelectedCount(panel) == 1 &&
                       ws.SceneUvElementSelected(panel, SceneMeshSelectMode::Face, 1),
                   "key 3 returns to UV face select with the top face selected");
@@ -11624,6 +11619,109 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   embeddedCube->meshRenderers[0].texture->builtinId.empty() &&
                   embeddedCube->meshRenderers[0].texture->rgba == gridTexture->rgba,
               "imported textures are embedded as PNG in the .iscene and reload pixel-identically");
+    }
+    // A Mesh Renderer's UV editor only shows the UV islands owned by that
+    // renderer: hidden UV islands cannot be hovered or picked in the UV dock.
+    {
+        const std::filesystem::path uvRendererScene =
+            workRoot / L"uv-renderer-islands.iscene";
+        SceneDocument uvRendererDoc;
+        const int uvRendererCube =
+            uvRendererDoc.AddCubeObject(uvRendererDoc.RootCollection());
+        std::string uvRendererError;
+        const bool uvRendererAdded = uvRendererDoc.AddComponent(
+            uvRendererCube, SceneComponentType::MeshRenderer, uvRendererError);
+        bool uvRendererAssigned = false;
+        (void)uvRendererDoc.AssignFacesToMeshRenderer(uvRendererCube, 1, {1, 5},
+                                                      &uvRendererAssigned);
+        check(uvRendererAdded && uvRendererAssigned &&
+                  uvRendererDoc.SaveToFile(uvRendererScene),
+              "the two-renderer UV visibility test scene is written");
+        EditorWorkspace ws(fonts, workRoot);
+        ws.SetViewport(1280.0f, 800.0f, 1.0f);
+        ws.SetTheme(MakeTheme(true));
+        const int panel = ws.OpenSceneEditor(uvRendererScene);
+        UiInput idle;
+        idle.time = 1700.0;
+        idle.mouseX = 640.0f;
+        idle.mouseY = 400.0f;
+        (void)ws.Update(idle);
+        auto advance = [&]() {
+            idle.time += 0.05;
+            return idle.time;
+        };
+        auto clickAt = [&](float x, float y) {
+            idle.mouseX = x;
+            idle.mouseY = y;
+            UiInput down;
+            down.time = advance();
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)ws.Update(down);
+            UiInput up = down;
+            up.time = advance();
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)ws.Update(up);
+        };
+        auto movePointer = [&](float x, float y) {
+            idle.mouseX = x;
+            idle.mouseY = y;
+            UiInput in;
+            in.time = advance();
+            in.mouseX = x;
+            in.mouseY = y;
+            (void)ws.Update(in);
+        };
+        for (int i = 0; i < ws.OutlinerRowCount(panel); ++i) {
+            if (!ws.OutlinerRowIsCollection(panel, i) &&
+                ws.OutlinerRowName(panel, i) == "正方体") {
+                const Rect row = ws.OutlinerRowRect(panel, i);
+                clickAt(row.center().x, row.center().y);
+                break;
+            }
+        }
+        const Rect materialSegment =
+            ws.SceneViewportModeRect(panel, SceneViewportMode::Material);
+        clickAt(materialSegment.center().x, materialSegment.center().y);
+        const Rect canvas = ws.SceneMaterialUvCanvasRect(panel);
+        auto uvCenter = [&](int face, Vec2& out) {
+            Vec2 sum{};
+            for (int corner = 0; corner < 4; ++corner) {
+                Vec2 point{};
+                if (!ws.SceneMaterialUvCornerScreenPosition(panel, face, corner, point)) {
+                    return false;
+                }
+                sum.x += point.x;
+                sum.y += point.y;
+            }
+            out = {sum.x * 0.25f, sum.y * 0.25f};
+            return true;
+        };
+        Vec2 hiddenCenter{};
+        Vec2 visibleCenter{};
+        const bool uvCenters =
+            uvCenter(1, hiddenCenter) && uvCenter(0, visibleCenter);
+        movePointer(hiddenCenter.x, hiddenCenter.y);
+        const bool hiddenNotHovered = ws.SceneUvHoveredElement(panel) < 0;
+        clickAt(hiddenCenter.x, hiddenCenter.y);
+        const bool hiddenNotPicked =
+            ws.SceneUvSelectedCount(panel) == 0 &&
+            ws.SceneMeshEditSelectedCount(panel) == 0;
+        movePointer(visibleCenter.x, visibleCenter.y);
+        const bool visibleHovered =
+            ws.SceneUvHoveredElement(panel) == 0;
+        clickAt(visibleCenter.x, visibleCenter.y);
+        const bool visiblePicked =
+            ws.SceneUvElementSelected(panel, SceneMeshSelectMode::Face, 0) &&
+            ws.SceneMeshEditSelectedCount(panel) == 1;
+        check(ws.SceneMaterialModeActive(panel) && canvas.w > 100.0f &&
+                  ws.SceneMaterialActiveRenderer(panel) == 0 && uvCenters &&
+                  hiddenNotHovered && hiddenNotPicked && visibleHovered && visiblePicked,
+              "a Mesh Renderer's UV editor does not show or pick UV islands owned by other Mesh Renderers");
     }
     // More than nine Mesh Renderers: the first nine carry 1..9 shortcuts, the
     // rest stay clickable palette buttons without a number.
