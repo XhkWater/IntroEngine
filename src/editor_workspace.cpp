@@ -457,20 +457,21 @@ bool ProjectSceneSegmentWithDepth(const ViewportCamera& camera, const Vec3& a, c
     return true;
 }
 
+constexpr float kSceneZoomInStepFactor = 0.75f;
+
 // Zooms the orbit distance in log space. Zooming in takes a larger step per
 // wheel notch (25% closer) than zooming out (10% farther), so reaching a
 // close-up of a small object takes only a handful of notches. The soft limits
 // only engage in the last few percent before either bound; the lower bound is
 // especially gentle so approaching the minimum never feels like zoom stalled.
 void ZoomSceneViewDistance(SceneViewState& view, float amount) {
-    constexpr float kZoomInStep = 0.75f;
     constexpr float kZoomOutStep = 0.9f;
     constexpr float kNearSoftness = 0.1f;
     constexpr float kFarSoftness = 0.3f;
     const float uMin = std::log(kSceneViewMinDistance);
     const float uMax = std::log(kSceneViewMaxDistance);
     float u = std::log(std::clamp(view.distance, kSceneViewMinDistance, kSceneViewMaxDistance));
-    const float du = amount >= 0.0f ? -amount * std::log(1.0f / kZoomInStep)
+    const float du = amount >= 0.0f ? -amount * std::log(1.0f / kSceneZoomInStepFactor)
                                     : -amount * std::log(1.0f / kZoomOutStep);
     float factor = 0.0f;
     if (du < 0.0f) {
@@ -1899,7 +1900,8 @@ Rect EditorWorkspace::SceneObjectViewportRect(int panelId, int objectId) const {
     return {center.x - size * 0.5f, center.y - size * 0.5f, size, size};
 }
 
-int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y) const {
+int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y,
+                                     Vec3* hitPoint) const {
     if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
         return -1;
     }
@@ -1916,17 +1918,35 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y) const
     int bestMarkerId = -1;
     float bestMarkerDistanceSq = 1.0e30f;
     float bestMarkerDepth = 1.0e30f;
-    auto betterMarker = [&](float distanceSq, float depth, int id) {
+    Vec3 bestMarkerWorld{};
+    auto betterMarker = [&](float distanceSq, float depth, int id, const Vec3& world) {
         if (distanceSq < bestMarkerDistanceSq - 0.01f ||
             (std::fabs(distanceSq - bestMarkerDistanceSq) <= 0.01f &&
              depth < bestMarkerDepth - 0.0001f)) {
             bestMarkerDistanceSq = distanceSq;
             bestMarkerDepth = depth;
             bestMarkerId = id;
+            bestMarkerWorld = world;
         }
     };
     int bestMeshId = -1;
     float bestMeshDepth = 1.0e30f;
+    Vec3 bestMeshWorld{};
+    // Reconstructs the world-space point that projected onto (x, y) at the
+    // given camera-forward depth, for both perspective and orthographic views.
+    const auto worldAtScreen = [&](float depth) {
+        Vec3 cameraPoint{};
+        if (camera.perspective) {
+            cameraPoint.x = (x - camera.center.x) / camera.focal * depth;
+            cameraPoint.y = -(y - camera.center.y) / camera.focal * depth;
+        } else {
+            cameraPoint.x = (x - camera.center.x) / camera.orthoScale;
+            cameraPoint.y = -(y - camera.center.y) / camera.orthoScale;
+        }
+        cameraPoint.z = depth;
+        return camera.eye + camera.right * cameraPoint.x + camera.up * cameraPoint.y +
+               camera.forward * cameraPoint.z;
+    };
     auto insideTriangle = [](float px, float py, const Vec2& a, const Vec2& b, const Vec2& c) {
         auto edge = [&](const Vec2& u, const Vec2& v) {
             return (px - u.x) * (v.y - u.y) - (py - u.y) * (v.x - u.x);
@@ -2024,6 +2044,7 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y) const
                     if (bestMeshId < 0 || depth < bestMeshDepth - 0.0001f) {
                         bestMeshDepth = depth;
                         bestMeshId = object.id;
+                        bestMeshWorld = worldAtScreen(depth);
                     }
                 }
             }
@@ -2046,9 +2067,18 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y) const
         }
         // Nearest marker to the pointer wins; overlapping markers fall back
         // to the one closest to the camera (the visually front-most icon).
-        betterMarker(distanceSq, cameraPoint.z, object.id);
+        betterMarker(distanceSq, cameraPoint.z, object.id, position);
     }
-    return bestMarkerId >= 0 ? bestMarkerId : bestMeshId;
+    if (bestMarkerId >= 0) {
+        if (hitPoint != nullptr) {
+            *hitPoint = bestMarkerWorld;
+        }
+        return bestMarkerId;
+    }
+    if (bestMeshId >= 0 && hitPoint != nullptr) {
+        *hitPoint = bestMeshWorld;
+    }
+    return bestMeshId;
 }
 
 void EditorWorkspace::UpdateSceneViewportHover() {
@@ -2571,6 +2601,39 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
             }
             SceneViewState& view = panel->view;
             view.animating = false;
+            // Wheel zoom is anchored to the shaded surface under the pointer.
+            // Advancing both the eye and the orbit target toward that point
+            // keeps it under the cursor while the view closes in, like
+            // Blender's zoom-to-mouse. This also walks a panned orbit pivot
+            // back onto the hovered object, so zooming in can never stall with
+            // the object merely off-axis while the distance is already tiny.
+            const auto zoomTowardPointer = [&](float amount) {
+                if (amount <= 0.0f || !view.perspective) {
+                    ZoomSceneViewDistance(view, amount);
+                    return;
+                }
+                const float before = view.distance;
+                Vec3 anchor{};
+                const bool hasAnchor =
+                    PickSceneObject(*panel, mouseX_, mouseY_, &anchor) >= 0;
+                if (!hasAnchor || before <= 1.0e-8f) {
+                    ZoomSceneViewDistance(view, amount);
+                    return;
+                }
+                const float cp = std::cos(view.pitch);
+                const float sp = std::sin(view.pitch);
+                const Vec3 offset{cp * std::sin(view.yaw), -cp * std::cos(view.yaw), sp};
+                const Vec3 eyeBefore = view.target + offset * before;
+                ZoomSceneViewDistance(view, amount);
+                float progress = 1.0f - view.distance / before;
+                if (progress < 1.0e-4f) {
+                    // Already at the near limit: keep walking the pivot and
+                    // eye toward the hovered surface by the nominal step.
+                    progress = 1.0f - std::pow(kSceneZoomInStepFactor, amount);
+                }
+                progress = Clamp01(progress);
+                view.target = eyeBefore + (anchor - eyeBefore) * progress - offset * view.distance;
+            };
             if (scrollGestureTrackpad_) {
                 // Blender trackpad gestures: two-finger drag orbits, Shift
                 // + two-finger drag pans and Ctrl + two-finger drag zooms.
@@ -2584,14 +2647,14 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
                                   camera.right * (input.scrollX * panPixels * panScale) +
                                   camera.up * (input.scrollY * panPixels * panScale);
                 } else if (input.ctrl) {
-                    ZoomSceneViewDistance(view, input.scrollY);
+                    zoomTowardPointer(input.scrollY);
                 } else {
                     view.yaw -= input.scrollX * 0.06f;
                     view.pitch = std::clamp(view.pitch + input.scrollY * 0.06f,
                                             -kPi * 0.5f, kPi * 0.5f);
                 }
             } else {
-                ZoomSceneViewDistance(view, input.scrollY);
+                zoomTowardPointer(input.scrollY);
             }
         }
     }

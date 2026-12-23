@@ -1269,7 +1269,10 @@ private:
     bool SceneObjectScreenPosition(const Panel& panel, int objectId, Vec2& out,
                                    float& depth) const;
     float SceneObjectIconSize(const Panel& panel, const SceneObject& object) const;
-    int PickSceneObject(const Panel& panel, float x, float y) const;
+    // Returns the object under the viewport point and, when requested, the
+    // world-space position on its surface (used to anchor wheel zoom to the
+    // cursor so a panned orbit pivot cannot leave an object unreachable).
+    int PickSceneObject(const Panel& panel, float x, float y, Vec3* hitPoint = nullptr) const;
     void UpdateSceneViewportHover();
     void BeginSceneViewportSelection(Panel& panel, const UiInput& input);
     void UpdateSceneViewportSelection(const UiInput& input);

@@ -2640,6 +2640,75 @@ void RunGridDepthOcclusionSelfTest(FontAtlas& fonts, const std::filesystem::path
                   std::to_string(empty.totalVertices) + "/" +
                   std::to_string(below.totalVertices) + "/" +
                   std::to_string(above.totalVertices) + "]");
+
+    // Regression for a panned orbit pivot restored at the near limit (the
+    // saved 123.iscene state): the camera is already 0.01 from a target several
+    // units away from the cube, so shrinking the distance further is
+    // impossible and plain pivot zoom can never enlarge the cube. Wheel zoom
+    // must anchor to the surface under the cursor and walk the pivot/eye
+    // toward it until the cube fills the view again.
+    const std::filesystem::path anchorPath =
+        writeScene(L"zoom-anchor-recovery.iscene", true, {0.0f, 0.0f, 0.0f},
+                   {1.0f, 1.0f, 1.0f});
+    EditorWorkspace anchorWs(fonts, workRoot);
+    anchorWs.SetViewport(1280.0f, 800.0f, 1.0f);
+    anchorWs.SetTheme(MakeTheme(true));
+    const int anchorCubeId = anchorWs.OpenSceneEditor(anchorPath);
+    int anchorCube = -1;
+    for (int i = 0; i < anchorWs.OutlinerRowCount(anchorCubeId); ++i) {
+        if (!anchorWs.OutlinerRowIsCollection(anchorCubeId, i) &&
+            anchorWs.OutlinerRowName(anchorCubeId, i) == "正方体") {
+            anchorCube = i;
+            break;
+        }
+    }
+    const int anchorObjectId =
+        anchorCube >= 0 ? anchorWs.OutlinerRowId(anchorCubeId, anchorCube) : -1;
+    UiInput anchorIdle;
+    anchorIdle.time = 20.0;
+    anchorIdle.mouseX = 640.0f;
+    anchorIdle.mouseY = 400.0f;
+    (void)anchorWs.Update(anchorIdle);
+    const Vec3 pannedTarget{1.76589f, -2.61798f, 1.90614f};
+    anchorWs.SetSceneViewForPreview(anchorCubeId, 13.2311907f, 0.53579569f, 0.01f,
+                                    pannedTarget, true);
+    Vec2 cubeCentre{};
+    int projectedVertices = 0;
+    for (int i = 0; i < 8; ++i) {
+        Vec2 vertex{};
+        if (anchorWs.SceneMeshVertexScreenPosition(anchorCubeId, anchorObjectId, i, vertex)) {
+            cubeCentre.x += vertex.x;
+            cubeCentre.y += vertex.y;
+            ++projectedVertices;
+        }
+    }
+    const float beforeTargetDistance = std::sqrt(
+        pannedTarget.x * pannedTarget.x + pannedTarget.y * pannedTarget.y +
+        pannedTarget.z * pannedTarget.z);
+    const bool projectedAnchor = projectedVertices == 8;
+    if (projectedAnchor) {
+        cubeCentre.x /= static_cast<float>(projectedVertices);
+        cubeCentre.y /= static_cast<float>(projectedVertices);
+        for (int i = 0; i < 10; ++i) {
+            UiInput wheel;
+            wheel.time = anchorIdle.time + 0.1 * static_cast<double>(i + 1);
+            wheel.mouseX = cubeCentre.x;
+            wheel.mouseY = cubeCentre.y;
+            wheel.scrollY = 1.0f;
+            (void)anchorWs.Update(wheel);
+        }
+    }
+    const Vec3 recoveredTarget = anchorWs.SceneViewTarget(anchorCubeId);
+    const float afterTargetDistance = std::sqrt(
+        recoveredTarget.x * recoveredTarget.x + recoveredTarget.y * recoveredTarget.y +
+        recoveredTarget.z * recoveredTarget.z);
+    check(projectedAnchor && anchorObjectId >= 0 && beforeTargetDistance > 3.0f &&
+              afterTargetDistance < 1.0f &&
+              std::fabs(anchorWs.SceneViewDistance(anchorCubeId) - kSceneViewMinDistance) <
+                  1.0e-5f,
+          "wheel zoom on a cube with a panned pivot at the 0.01 near limit walks the orbit target back onto the hovered surface instead of stalling off-axis (pivot distance " +
+              std::to_string(beforeTargetDistance) + " -> " +
+              std::to_string(afterTargetDistance) + ")");
 }
 
 template <typename Check>
