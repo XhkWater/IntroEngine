@@ -398,6 +398,9 @@ struct MaterialEditor::Impl {
     std::filesystem::path projectRoot;
     std::filesystem::path materialPath;
     std::filesystem::path bakeDir;
+    // No material document is open until OpenMaterialFile succeeds. The graph
+    // stays empty and every editing / preview / bake entry point is inert.
+    bool hasDocument = false;
     bool loaded = false;
     bool persisted = false;
     bool dirty = false;
@@ -416,8 +419,8 @@ struct MaterialEditor::Impl {
     };
     std::vector<HistoryEntry> historyEntries;
     int historyIndex = -1;
-    std::string materialName = "烤铜釉";
-    std::string materialFileStem = "forge_copper";
+    std::string materialName = "未打开材质";
+    std::string materialFileStem;
 
     // View and panel layout.
     float panX = 24.0f;
@@ -723,49 +726,24 @@ void MaterialEditor::Impl::EnsureLoaded() {
         return;
     }
     loaded = true;
-    materialPath = projectRoot.empty()
-                       ? std::filesystem::path{}
-                       : (projectRoot / L"Materials" / L"forge_copper.imaterial");
+    // A fresh material editor starts without a document: it must never open
+    // (or autosave to) a project material until the user explicitly chooses one
+    // by double-clicking the title bar, dropping an .imaterial onto it, or
+    // creating a material through 添加.
+    hasDocument = false;
+    materialPath.clear();
+    materialFileStem.clear();
+    materialName = "未打开材质";
     bakeDir = projectRoot.empty() ? std::filesystem::path{}
                                   : (projectRoot / L"Materials" / L"Baked");
-    graph = MakeDefaultGraph();
+    graph = Graph{};
     graphRevision = std::max(1, graphRevision + 1);
-    previewDirty = true;
+    previewDirty = false;
     selectedLink = -1;
     selectedNodeId = -1;
     persisted = false;
     dirty = false;
     saveError.clear();
-    if (!materialPath.empty()) {
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(materialPath, ec)) {
-            std::ifstream file(materialPath, std::ios::binary);
-            if (file) {
-                std::ostringstream buffer;
-                buffer << file.rdbuf();
-                Graph loadedGraph;
-                if (DeserializeGraph(buffer.str(), loadedGraph)) {
-                    graph = std::move(loadedGraph);
-                    persisted = true;
-                } else {
-                    saveError = "材质文件无法解析，已载入示例";
-                    LogWarn("Material graph file could not be parsed: '%s'",
-                            platform::PathToUtf8(materialPath).c_str());
-                }
-                graphRevision = std::max(1, graphRevision + 1);
-                previewDirty = true;
-            }
-        }
-    }
-    for (const GraphNode& node : graph.nodes) {
-        if (node.type == NodeType::Noise) {
-            selectedNodeId = node.id;
-            break;
-        }
-    }
-    if (selectedNodeId < 0 && !graph.nodes.empty()) {
-        selectedNodeId = graph.nodes.front().id;
-    }
     ResetHistory();
     viewInitialized = false;
     viewManual = false;
@@ -791,6 +769,12 @@ void MaterialEditor::Impl::EnsureLoaded() {
 }
 
 void MaterialEditor::Impl::ResetToDefault() {
+    hasDocument = true;
+    materialPath = projectRoot.empty()
+                       ? std::filesystem::path{}
+                       : (projectRoot / L"Materials" / L"forge_copper.imaterial");
+    materialFileStem = "forge_copper";
+    materialName = "烤铜釉";
     graph = MakeDefaultGraph();
     graphRevision = std::max(1, graphRevision + 1);
     previewDirty = true;
@@ -819,13 +803,13 @@ void MaterialEditor::Impl::ResetToDefault() {
     imageStamps.clear();
     dirty = true;
     saveError.clear();
-    if (!materialPath.empty()) {
+    if (hasDocument && !materialPath.empty()) {
         SaveGraph();
     }
 }
 
 bool MaterialEditor::Impl::SaveGraph() {
-    if (materialPath.empty()) {
+    if (!hasDocument || materialPath.empty()) {
         return false;
     }
     std::error_code ec;
@@ -887,6 +871,9 @@ bool MaterialEditor::Impl::SaveMaterialAs(const std::string& fileName, std::stri
     }
     if (projectRoot.empty()) {
         return fail("未打开项目，无法保存材质文件");
+    }
+    if (!hasDocument) {
+        return fail("尚未打开材质");
     }
     std::string name = TrimSceneMaterialFile(fileName);
     if (name.empty()) {
@@ -975,6 +962,7 @@ bool MaterialEditor::Impl::OpenMaterialFile(const std::filesystem::path& path, s
     }
 
     materialPath = normalized;
+    hasDocument = true;
     materialFileStem = SceneMaterialFileStem(platform::PathToUtf8(normalized.filename()));
     materialName = materialFileStem == "forge_copper" ? "烤铜釉" : materialFileStem;
     graph = std::move(loaded);
@@ -1358,6 +1346,13 @@ bool MaterialEditor::Impl::NodeFeedsOutput(int nodeId) const {
 
 void MaterialEditor::Impl::EnsurePreview() {
     if (!previewDirty && !previewPixels.empty()) {
+        return;
+    }
+    if (!hasDocument) {
+        previewAvailable = false;
+        previewError.clear();
+        previewPixels.clear();
+        previewDirty = false;
         return;
     }
     EnsurePacked();
@@ -2411,6 +2406,9 @@ bool MaterialEditor::Impl::StartBakeInternal(std::string* error) {
     if (error) {
         error->clear();
     }
+    if (!hasDocument) {
+        return fail("尚未打开材质");
+    }
     std::vector<int> maps;
     for (int i = 0; i < 6; ++i) {
         if (bakeMapEnabled[static_cast<size_t>(i)]) {
@@ -2534,6 +2532,20 @@ bool MaterialEditor::Impl::Update(const UiInput& inputIn, const Rect& body) {
     mouseY = input.mouseY;
     UpdateLayout(body);
     EnsureLoaded();
+    if (!hasDocument) {
+        // Empty editor: no nodes, wires, inspector controls or bake actions are
+        // reachable. Pointer / wheel / key events inside the body are swallowed
+        // so they cannot leak to the panels or scene view underneath.
+        cursor = CursorType::Arrow;
+        hoverNodeId = -1;
+        hoverPin = PinRef{};
+        wireHoverPin = PinRef{};
+        const bool insideEmptyBody = bodyRect.contains(mouseX, mouseY);
+        return insideEmptyBody &&
+               (input.mousePressed || input.mousePressedRight || input.mousePressedMiddle ||
+                input.mouseReleased || std::fabs(input.scrollY) > 0.0001f ||
+                !input.keys.empty());
+    }
     if (packedValid && ImageInputsChanged()) {
         // The referenced PNG/JPG changed on disk: re-decode and refresh the preview.
         ++graphRevision;
@@ -2888,7 +2900,14 @@ void MaterialEditor::Impl::DrawToolbarButton(DrawList& dl, const Rect& rect,
     if (rect.w <= S(24.0f) || rect.h <= 2.0f) {
         return;
     }
-    const bool hovered = rect.contains(mouseX, mouseY) && popupKind == PopupKind::None;
+    const bool enabled = hasDocument;
+    const bool hovered =
+        enabled && rect.contains(mouseX, mouseY) && popupKind == PopupKind::None;
+    if (!enabled) {
+        DrawButton(dl, rect, label, palette.inputBg, palette.inputBg, palette.inputBorder,
+                   WithAlpha(palette.textMuted, 150), false, style != 1);
+        return;
+    }
     if (style == 2) {
         const Color bg = rightTab == 1 ? palette.accent : Mix(palette.accent, palette.toolbarBg, 0.06f);
         DrawButton(dl, rect, label, bg, palette.accentHover, WithAlpha(palette.accentHover, 180),
@@ -3107,6 +3126,28 @@ void MaterialEditor::Impl::DrawCanvas(DrawList& dl) {
         }
     }
     DrawNodes(dl);
+    if (!hasDocument) {
+        // Centred empty state over the blueprint dots. The title bar itself is
+        // owned by the workspace and is the drop / double-click target for
+        // opening an .imaterial document.
+        const int titlePx = Px(18.0f);
+        const int hintPx = Px(12.0f);
+        const std::string title = "尚未打开材质";
+        const std::string hint = "双击标题栏选择 .imaterial 文件，或将材质文件拖到标题栏";
+        const float titleW = fonts.Measure(title, kFaceBold, titlePx);
+        const float hintW = fonts.Measure(hint, kFaceRegular, hintPx);
+        const float titleH = S(28.0f);
+        const float hintH = S(20.0f);
+        const float top = canvasRect.y + std::max(0.0f, (canvasRect.h - titleH - hintH) * 0.5f);
+        const Rect titleRect{canvasRect.x + std::max(S(12.0f), (canvasRect.w - titleW) * 0.5f),
+                             top, std::max(0.0f, canvasRect.w - S(24.0f)), titleH};
+        const Rect hintRect{canvasRect.x + std::max(S(12.0f), (canvasRect.w - hintW) * 0.5f),
+                            top + titleH, std::max(0.0f, canvasRect.w - S(24.0f)), hintH};
+        dl.AddTextEllipsized(fonts, titleRect.x, Baseline(titleRect, kFaceBold, titlePx), title,
+                             kFaceBold, titlePx, palette.text, titleRect.w);
+        dl.AddTextEllipsized(fonts, hintRect.x, Baseline(hintRect, kFaceRegular, hintPx), hint,
+                             kFaceRegular, hintPx, palette.textMuted, hintRect.w);
+    }
     dl.ResetScissor();
 }
 
@@ -3129,7 +3170,7 @@ void MaterialEditor::Impl::DrawToolbar(DrawList& dl) {
     const int titlePx = Px(14.0f);
     dl.AddText(fonts, titleRect.x, Baseline(titleRect, kFaceBold, titlePx), materialName, kFaceBold,
                titlePx, palette.text);
-    if (pillRect.w > 2.0f) {
+    if (hasDocument && pillRect.w > 2.0f) {
         const float pillR = pillRect.h * 0.5f;
         dl.AddRoundedRect(pillRect, pillR, WithAlpha(palette.accent, palette.dark ? 34 : 22));
         dl.AddRoundedRectOutline(pillRect, pillR, std::max(1.0f, S(1.0f)),
@@ -3154,14 +3195,18 @@ void MaterialEditor::Impl::DrawPreviewCard(DrawList& dl) {
     const float inset = S(14.0f);
     const Rect inner = previewCardRect.inset(inset);
     const Rect header{inner.x, inner.y, inner.w, S(22.0f)};
-    const Color stateColor = previewAvailable ? palette.success
-                                              : (previewError.empty() ? palette.warning : palette.danger);
+    const Color stateColor = !hasDocument ? palette.textMuted
+                                          : (previewAvailable
+                                                 ? palette.success
+                                                 : (previewError.empty() ? palette.warning
+                                                                         : palette.danger));
     dl.AddCircle({header.x + S(4.0f), header.y + header.h * 0.5f}, S(3.5f), stateColor, 18);
     const int headerPx = Px(13.0f);
     dl.AddText(fonts, header.x + S(14.0f), Baseline(header, kFaceBold, headerPx), "实时预览",
                kFaceBold, headerPx, palette.text);
     const int pillPx = Px(10.0f);
-    const std::string pillText = previewAvailable ? "GPU 实时" : "GPU 不可用";
+    const std::string pillText = !hasDocument ? "未打开"
+                                              : (previewAvailable ? "GPU 实时" : "GPU 不可用");
     const float pillW = fonts.Measure(pillText, kFaceBold, pillPx) + S(24.0f);
     const float pillH = S(21.0f);
     const Rect pill{header.right() - pillW, header.y + (header.h - pillH) * 0.5f, pillW, pillH};
@@ -3177,7 +3222,21 @@ void MaterialEditor::Impl::DrawPreviewCard(DrawList& dl) {
         const float shadowY = S(3.0f);
         dl.AddRoundedRect({image.x, image.y + shadowY, image.w, image.h}, frameRadius,
                           Color{0, 0, 0, static_cast<uint8_t>(palette.dark ? 105 : 28)});
-        if (previewAvailable && !previewPixels.empty()) {
+        if (!hasDocument) {
+            dl.AddRoundedRect(image, frameRadius, Hex(0x0A1018));
+            const int centerPx = Px(12.0f);
+            const std::string centerTitle = "尚未打开材质";
+            const float centerW = fonts.Measure(centerTitle, kFaceBold, centerPx);
+            dl.AddText(fonts, image.x + (image.w - centerW) * 0.5f,
+                       image.y + image.h * 0.5f - S(6.0f), centerTitle, kFaceBold, centerPx,
+                       Hex(0xB9C6D8));
+            const int hintPx = Px(10.5f);
+            const std::string hint = "打开材质后显示实时预览";
+            const float hintW = fonts.Measure(hint, kFaceRegular, hintPx);
+            dl.AddText(fonts, image.x + (image.w - hintW) * 0.5f,
+                       image.y + image.h * 0.5f + S(12.0f), hint, kFaceRegular, hintPx,
+                       Hex(0x7F8FA8));
+        } else if (previewAvailable && !previewPixels.empty()) {
             // The UI renderer samples bitmaps without alpha blending, so round
             // the studio preview by masking its corner pixels to the card.
             std::vector<Color> roundedPixels = previewPixels;
@@ -3244,7 +3303,10 @@ void MaterialEditor::Impl::DrawPreviewCard(DrawList& dl) {
     const int footerPx = Px(10.5f);
     std::string leftText;
     Color leftColor = palette.textMuted;
-    if (previewAvailable) {
+    if (!hasDocument) {
+        leftText = "等待打开材质文件";
+        leftColor = palette.textMuted;
+    } else if (previewAvailable) {
         leftText = "Vulkan Compute · " + FormatMilliseconds(previewMs) + " ms";
         leftColor = palette.successText;
         if (!gpuImageError.empty()) {
@@ -3257,7 +3319,7 @@ void MaterialEditor::Impl::DrawPreviewCard(DrawList& dl) {
     } else {
         leftText = "正在准备实时预览…";
     }
-    const std::string rightText = "640 × 400";
+    const std::string rightText = hasDocument ? "640 × 400" : "";
     const float rightW = fonts.Measure(rightText, kFaceRegular, footerPx);
     const float leftMax = std::max(0.0f, footer.w - rightW - S(10.0f));
     dl.AddTextEllipsized(fonts, footer.x, Baseline(footer, kFaceRegular, footerPx), leftText,
@@ -3281,14 +3343,17 @@ void MaterialEditor::Impl::DrawBottomTabs(DrawList& dl) {
             continue;
         }
         const bool active = rightTab == tab.index;
-        const bool hovered = tab.rect.contains(mouseX, mouseY) && popupKind == PopupKind::None;
+        const bool hovered = hasDocument && tab.rect.contains(mouseX, mouseY) &&
+                             popupKind == PopupKind::None;
         if (hovered && !active) {
             dl.AddRoundedRect(tab.rect.inset(S(2.0f)), S(7.0f), WithAlpha(palette.accent, palette.dark ? 24 : 16));
         }
-        Hit hit;
-        hit.kind = tab.kind;
-        hit.rect = tab.rect;
-        AddHit(hit);
+        if (hasDocument) {
+            Hit hit;
+            hit.kind = tab.kind;
+            hit.rect = tab.rect;
+            AddHit(hit);
+        }
     }
     const float separatorY = bottomCardRect.y + S(kBottomTabHeightDip) - std::max(1.0f, S(1.0f));
     dl.AddRect({bottomCardRect.x + S(12.0f), separatorY, bottomCardRect.w - S(24.0f),
@@ -4183,7 +4248,11 @@ void MaterialEditor::Impl::DrawStatus(DrawList& dl) {
     Color dotColor = palette.success;
     std::string leftText;
     Color leftColor = palette.textMuted;
-    if (!saveError.empty()) {
+    if (!hasDocument) {
+        dotColor = palette.textMuted;
+        leftText = "未打开材质 · 双击标题栏或拖入 .imaterial 文件";
+        leftColor = palette.textDim;
+    } else if (!saveError.empty()) {
         dotColor = palette.danger;
         leftText = saveError;
         leftColor = palette.danger;
@@ -4206,8 +4275,10 @@ void MaterialEditor::Impl::DrawStatus(DrawList& dl) {
         dl.AddTextEllipsized(fonts, leftX + S(12.0f), Baseline(leftRect, kFaceRegular, px), leftText,
                              kFaceRegular, px, leftColor, leftMax - S(12.0f));
     }
-    const std::string rightText = std::to_string(graph.nodes.size()) + " 个节点  ·  " +
-                                  std::to_string(graph.links.size()) + " 条连接";
+    const std::string rightText =
+        hasDocument ? std::to_string(graph.nodes.size()) + " 个节点  ·  " +
+                          std::to_string(graph.links.size()) + " 条连接"
+                    : std::string();
     const float rightW = fonts.Measure(rightText, kFaceRegular, px);
     const float rightX = statusRect.right() - S(15.0f) - rightW;
     if (statusRect.w > S(460.0f)) {
@@ -4228,6 +4299,9 @@ void MaterialEditor::Impl::DrawStatus(DrawList& dl) {
         } else if (!toastText.empty() && lastTime < toastUntil) {
             hint = toastText;
             hintColor = palette.copper;
+        } else if (!hasDocument) {
+            hint = "将 .imaterial 文件拖到标题栏，或双击标题栏选择材质文件";
+            hintColor = palette.textMuted;
         } else if (dragMode == DragMode::Wire) {
             hint = "拖到兼容端口松开以连接 · Esc 取消";
             hintColor = palette.textDim;
@@ -4395,7 +4469,31 @@ void MaterialEditor::Impl::DrawRightPane(DrawList& dl) {
     }
     if (bottomCardRect.h > S(60.0f)) {
         DrawBottomTabs(dl);
-        if (rightTab == 0) {
+        if (!hasDocument) {
+            const Rect view = inspectorViewRect;
+            if (view.w > S(40.0f) && view.h > S(40.0f)) {
+                dl.SetScissor(view);
+                const int px = Px(12.0f);
+                const std::string title = "尚未打开材质";
+                const int hintPx = Px(10.8f);
+                const std::string hint = "打开后可查看节点属性与烘焙贴图";
+                const float tw = fonts.Measure(title, kFaceBold, px);
+                const float hw = fonts.Measure(hint, kFaceRegular, hintPx);
+                const float cy = view.y + std::min(view.h * 0.40f, S(84.0f));
+                const Rect titleRect{view.x + std::max(0.0f, (view.w - tw) * 0.5f), cy, tw,
+                                     S(22.0f)};
+                const Rect hintRect{view.x + std::max(0.0f, (view.w - hw) * 0.5f),
+                                    cy + S(24.0f), hw, S(18.0f)};
+                dl.AddTextEllipsized(fonts, titleRect.x, Baseline(titleRect, kFaceBold, px), title,
+                                     kFaceBold, px, palette.textDim, view.w - S(16.0f));
+                dl.AddTextEllipsized(fonts, hintRect.x, Baseline(hintRect, kFaceRegular, hintPx),
+                                     hint, kFaceRegular, hintPx, palette.textMuted,
+                                     view.w - S(16.0f));
+                dl.ResetScissor();
+            }
+            rightContentHeight = inspectorViewRect.h;
+            rightScroll = 0.0f;
+        } else if (rightTab == 0) {
             DrawInspector(dl);
         } else {
             DrawBakePanel(dl);
@@ -4584,6 +4682,9 @@ void MaterialEditor::SetSelectedLinkForPreview(int linkIndex) {
 
 int MaterialEditor::AddNodeForPreview(material::NodeType type, float x, float y) {
     impl_->EnsureLoaded();
+    if (!impl_->hasDocument) {
+        return -1;
+    }
     const int id = material::AddNode(impl_->graph, type, x, y);
     if (id >= 0) {
         impl_->TouchGraph(true);
@@ -4594,6 +4695,9 @@ int MaterialEditor::AddNodeForPreview(material::NodeType type, float x, float y)
 
 bool MaterialEditor::ConnectForPreview(int fromNode, int fromPin, int toNode, int toPin) {
     impl_->EnsureLoaded();
+    if (!impl_->hasDocument) {
+        return false;
+    }
     if (!material::Connect(impl_->graph, fromNode, fromPin, toNode, toPin)) {
         return false;
     }
@@ -4604,6 +4708,9 @@ bool MaterialEditor::ConnectForPreview(int fromNode, int fromPin, int toNode, in
 
 bool MaterialEditor::SetNodeImagePathForPreview(int nodeId, const std::string& storedPath) {
     impl_->EnsureLoaded();
+    if (!impl_->hasDocument) {
+        return false;
+    }
     material::GraphNode* node = material::FindNode(impl_->graph, nodeId);
     if (!node || node->type != material::NodeType::Image) {
         return false;
@@ -4732,8 +4839,12 @@ bool MaterialEditor::JumpHistory(int index) {
 }
 bool MaterialEditor::GraphSaved() const { return impl_->persisted && !impl_->dirty; }
 bool MaterialEditor::GraphDirty() const { return impl_->dirty; }
+bool MaterialEditor::HasMaterialDocument() const { return impl_->hasDocument; }
 
 std::string MaterialEditor::SaveStatus() const {
+    if (!impl_->hasDocument) {
+        return "尚未打开材质";
+    }
     if (!impl_->saveError.empty()) {
         return impl_->saveError;
     }

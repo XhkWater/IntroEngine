@@ -98,6 +98,9 @@ public:
     bool JumpHistory(int index);
     bool GraphSaved() const;
     bool GraphDirty() const;
+    // False until a material file is explicitly opened (or created through the
+    // add-material flow): a fresh material editor never opens any material.
+    bool HasMaterialDocument() const;
     std::string SaveStatus() const;
     bool PreviewAvailable() const;
     std::string PreviewError() const;

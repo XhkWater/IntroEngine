@@ -1885,11 +1885,19 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     editorScenes.push_back(flyNavigationPreview);
 
     // Material blueprint: GPU-rendered PBR preview, node inspector and bakes.
+    auto setupDefaultMaterial = [](EditorWorkspace& workspace) {
+        if (MaterialEditor* editor = workspace.MaterialPanel(workspace.PanelIdAt(0))) {
+            // Previews show the built-in 烤铜釉 sample; a real fresh editor
+            // starts empty and only loads a material the user opens.
+            editor->ResetToDefaultForPreview();
+        }
+    };
     EditorSceneSpec materialGraphDark;
     materialGraphDark.filename = "scene-material-nodes-dark.png";
     materialGraphDark.panels = {PanelType::MaterialGraph};
     materialGraphDark.mouseX = 0.0f;
     materialGraphDark.mouseY = 0.0f;
+    materialGraphDark.setup = setupDefaultMaterial;
     editorScenes.push_back(materialGraphDark);
 
     EditorSceneSpec materialGraphLight;
@@ -1898,6 +1906,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     materialGraphLight.panels = {PanelType::MaterialGraph};
     materialGraphLight.mouseX = 0.0f;
     materialGraphLight.mouseY = 0.0f;
+    materialGraphLight.setup = setupDefaultMaterial;
     editorScenes.push_back(materialGraphLight);
 
     EditorSceneSpec materialGraphRamp;
@@ -1907,6 +1916,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     materialGraphRamp.mouseY = 0.0f;
     materialGraphRamp.setup = [](EditorWorkspace& workspace) {
         if (MaterialEditor* editor = workspace.MaterialPanel(workspace.PanelIdAt(0))) {
+            editor->ResetToDefaultForPreview();
             (void)editor->SelectNodeForPreview(material::NodeType::ColorRamp);
         }
     };
@@ -1917,6 +1927,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     materialGraphBake.panels = {PanelType::MaterialGraph};
     materialGraphBake.mouseX = 0.0f;
     materialGraphBake.mouseY = 0.0f;
+    materialGraphBake.setup = setupDefaultMaterial;
     materialGraphBake.beforeRender = [&](EditorPage& page) {
         MaterialEditor* editor = page.Workspace().MaterialPanel(page.Workspace().PanelIdAt(0));
         if (!editor) {
@@ -15061,6 +15072,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 imagePanel >= 0 ? imageWs.MaterialPanel(imagePanel) : nullptr;
             check(imageEditor != nullptr, "material image test opens the blueprint panel");
             if (imageEditor) {
+                imageEditor->ResetToDefaultForPreview();
                 double imageTime = 80.0;
                 auto imageRedraw = [&]() {
                     imageTime += 0.02;
@@ -15381,9 +15393,16 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             EditorWorkspace untitledWs(fonts);
             untitledWs.SetViewport(1280.0f, 800.0f, 1.0f);
             untitledWs.SetTheme(MakeTheme(true));
-            (void)untitledWs.OpenPanel(PanelType::MaterialGraph);
-            check(untitledWs.PanelTitleAt(0) == "材质编辑器",
-                  "the material panel's display name is 材质编辑器");
+            const int untitledPanel = untitledWs.OpenPanel(PanelType::MaterialGraph);
+            MaterialEditor* untitledEditor = untitledWs.MaterialPanel(untitledPanel);
+            check(untitledWs.PanelTitleAt(0) == "材质编辑器" && untitledEditor &&
+                      !untitledEditor->HasMaterialDocument() &&
+                      untitledEditor->NodeCount() == 0 && untitledEditor->LinkCount() == 0 &&
+                      untitledEditor->MaterialFilePath().empty() &&
+                      untitledEditor->HistoryCount() == 1 && !untitledEditor->PreviewAvailable() &&
+                      untitledEditor->PreviewError().empty() &&
+                      untitledEditor->AddNodeForPreview(material::NodeType::Math, 10.0f, 10.0f) < 0,
+                  "a fresh material editor opens with no material document, no nodes and inert editing until an .imaterial file is opened");
 
             const std::filesystem::path historyRoot = workRoot / L"material-history";
             std::filesystem::create_directories(historyRoot, ec);
@@ -15394,6 +15413,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             MaterialEditor* histEditor = histWs.MaterialPanel(histPanel);
             check(histEditor != nullptr, "material history test opens the material editor");
             if (histEditor) {
+                histEditor->ResetToDefaultForPreview();
                 const int baselineNodes = histEditor->NodeCount();
                 const int baselineLinks = histEditor->LinkCount();
                 check(histEditor->HistoryCount() == 1 && histEditor->HistoryIndex() == 0 &&
@@ -15499,6 +15519,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             MaterialEditor* menuEditor = materialMenuPage.Workspace().MaterialPanel(menuPanel);
             check(menuEditor != nullptr, "material history menu test opens the material editor");
             if (menuEditor) {
+                menuEditor->ResetToDefaultForPreview();
                 double menuTime = 300.0;
                 auto menuSend = [&](UiInput in) {
                     in.time = ++menuTime;
@@ -16073,6 +16094,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 bool internalImageAdded = false;
                 int dragImageNodeId = -1;
                 if (dragEditor) {
+                    dragEditor->ResetToDefaultForPreview();
                     dragImageNodeId = dragEditor->AddNodeForPreview(
                         material::NodeType::Image, 180.0f, 430.0f);
                     internalImageAdded =
@@ -16162,9 +16184,10 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             MaterialEditor* openEditor = openWs.MaterialPanel(openPanel);
             const Rect openHeader = openWs.PanelHeaderRect(openPanel);
             check(openPanel >= 0 && openEditor != nullptr &&
-                      openWs.PanelTitleAt(0) == "forge_copper.imaterial" &&
+                      openWs.PanelTitleAt(0) == "材质编辑器" &&
+                      !openEditor->HasMaterialDocument() && openEditor->NodeCount() == 0 &&
                       std::fabs(openHeader.h - 26.0f) < 0.01f,
-                  "material title bar uses the scene editor's compact height and shows forge_copper.imaterial with its extension");
+                  "an unbound material panel uses the compact title row and shows the empty 材质编辑器 name instead of opening a default material");
 
             std::string openError;
             const bool opened = openWs.BindMaterialFile(openPanel, openedMaterialPath);
@@ -16317,7 +16340,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                                              : Rect{};
             const Rect dropTitle = materialDropWs.PanelHeaderRect(dropMaterial);
             check(materialRow >= 0 && materialRowRect.w > 1.0f && materialRowRect.h > 1.0f &&
-                      materialDropWs.PanelTitleAt(1) == "forge_copper.imaterial",
+                      materialDropWs.PanelTitleAt(1) == "材质编辑器",
                   "material file row exists for the explorer drag test");
             bool dragOpened = false;
             if (materialRow >= 0) {
@@ -16366,13 +16389,19 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         materialWs.SetTheme(MakeTheme(true));
         const int materialPanel = materialWs.OpenPanel(PanelType::MaterialGraph);
         check(materialPanel >= 0 && materialWs.PanelTypeAt(0) == PanelType::MaterialGraph &&
-                  materialWs.PanelTitleAt(0) == "forge_copper.imaterial" &&
+                  materialWs.PanelTitleAt(0) == "材质编辑器" &&
                   materialWs.OpenPanel(PanelType::MaterialGraph) == materialPanel,
-              "view->material opens a single reusable material panel titled with the material file name");
+              "view->material opens a single reusable, initially empty material panel titled 材质编辑器");
         MaterialEditor* editor = materialWs.MaterialPanel(materialPanel);
+        check(editor != nullptr && !editor->HasMaterialDocument() && editor->NodeCount() == 0 &&
+                  editor->MaterialFilePath().empty(),
+              "opening the material editor from 视图 does not open any material by default");
+        if (editor) {
+            editor->ResetToDefaultForPreview();
+        }
         check(editor != nullptr && editor->NodeCount() == 6 && editor->LinkCount() == 6 &&
                   editor->MaterialFilePath().filename() == L"forge_copper.imaterial",
-              "material blueprint starts with the six-node forge copper graph");
+              "after explicitly opening the sample material the six-node forge copper graph is available for editing");
 
         double matTime = 40.0;
         UiInput matIdle;
