@@ -146,6 +146,12 @@ struct SceneViewState {
     double animLastTime = 0.0;
 };
 
+// Closest/farthest orbit distance reachable by wheel, trackpad and +/- zoom.
+// The lower bound is deliberately small so small details can be inspected
+// closely; the viewport grid stays clean at this range as well.
+constexpr float kSceneViewMinDistance = 0.05f;
+constexpr float kSceneViewMaxDistance = 200.0f;
+
 // View of the docked UV editor's infinite texture plane. `zoom` scales the
 // default 1.4-UV-unit span around `center`, the UV coordinate shown at the
 // centre of the canvas. At zoom 1, center (0.5, 0.5) reproduces the original

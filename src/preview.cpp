@@ -2445,6 +2445,35 @@ void RunFixedGridRenderDistanceSelfTest(EditorWorkspace& viewWs, int viewPanel, 
     };
     const std::vector<uint32_t> zoomedOutAxisColors = axisXColors(30.0f);
     const std::vector<uint32_t> zoomedInAxisColors = axisXColors(2.0f);
+    {
+        viewWs.SetSceneViewForPreview(viewPanel, 0.55f, 0.3f, kSceneViewMinDistance,
+                                      {0.0f, 0.0f, 0.0f}, true);
+        DrawList closeDraw;
+        viewWs.Draw(closeDraw);
+        size_t grayGrid = 0;
+        size_t finiteGrayGrid = 0;
+        float maxAbs = 0.0f;
+        for (const UiVertex& vertex : closeDraw.Vertices()) {
+            const uint32_t r = vertex.color & 0xFFu;
+            const uint32_t g = (vertex.color >> 8) & 0xFFu;
+            const uint32_t b = (vertex.color >> 16) & 0xFFu;
+            const uint32_t a = (vertex.color >> 24) & 0xFFu;
+            if (r == g && g == b && (r == 0xC8u || r == 0xD2u) && a > 0 && a < 255) {
+                ++grayGrid;
+                if (std::isfinite(vertex.x) && std::isfinite(vertex.y)) {
+                    ++finiteGrayGrid;
+                    maxAbs = std::max(maxAbs, std::max(std::fabs(vertex.x), std::fabs(vertex.y)));
+                }
+            }
+        }
+        // Drawing every fine level out to the fixed world render distance
+        // emitted over 100k grid vertices here and piled their
+        // translucent lines into a white band near the horizon. The
+        // density-limited LOD keeps the close-zoom grid far smaller and finite.
+        check(grayGrid > 1000 && grayGrid < 80000 && finiteGrayGrid == grayGrid &&
+                  std::isfinite(maxAbs),
+              "at the closest zoom the perspective grid stays finite and bounded instead of piling sub-pixel lines into a bright horizon");
+    }
     viewWs.SetSceneViewForPreview(viewPanel, savedYaw, savedPitch, savedDistance, savedTarget,
                                   savedPerspective);
     check(!zoomedOutAxisColors.empty() && zoomedOutAxisColors == zoomedInAxisColors,
@@ -5176,11 +5205,13 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             wheelEdge.time = viewTime;
             (void)viewWs.Update(wheelEdge);
             const float wheelDistanceEdge = viewWs.SceneViewDistance(viewPanel);
-            check(wheelDistanceNear > 0.25f && wheelDistanceEdge > 0.25f &&
+            check(wheelDistanceNear > kSceneViewMinDistance &&
+                      wheelDistanceEdge > kSceneViewMinDistance &&
+                      wheelDistanceNear < 0.25f && wheelDistanceEdge < 0.25f &&
                       wheelDistanceEdge < wheelDistanceNear &&
                       (wheelDistanceNear - wheelDistanceEdge) <
                           (wheelDistance0 - wheelDistance1) * 0.5f,
-                  "mouse wheel zoom slows down near the limit instead of stopping abruptly");
+                  "mouse wheel zoom reaches the lowered focus distance (below the old 0.25 limit) and slows down near the limit instead of stopping abruptly");
             const float rapidYaw0 = viewWs.SceneViewYaw(viewPanel);
             const float rapidPitch0 = viewWs.SceneViewPitch(viewPanel);
             double rapidTime = viewTime;

@@ -324,9 +324,12 @@ constexpr Color kSceneAxisZColor{0x4A, 0x80, 0xE0, 255};
 // position, never how far the ground grid is rendered or where it fades out.
 constexpr float kSceneGridRenderStart = 80.0f;
 constexpr float kSceneGridRenderEnd = 320.0f;
+// Ground lines may pass very close beneath the camera when zoomed in; keep
+// them until then so the near ground does not vanish at the orbit minimum.
+constexpr float kSceneGridNearClip = 0.01f;
 // A perspective grid LOD level is only drawn while its projected line spacing
-// is at least this many pixels; coarser levels then cover the far part of the
-// fixed render distance, which keeps vertex counts and fill cost bounded.
+// is at least this many pixels; coarser levels then take over, so the far
+// horizon never piles up into sub-pixel lines.
 constexpr float kSceneGridMinLineSpacingPixels = 1.25f;
 
 Vec3 operator+(const Vec3& a, const Vec3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
@@ -385,11 +388,11 @@ Vec2 ProjectCameraPoint(const ViewportCamera& camera, const Vec3& p) {
 }
 
 bool ProjectSceneSegment(const ViewportCamera& camera, const Vec3& a, const Vec3& b, Vec2& outA,
-                         Vec2& outB) {
+                         Vec2& outB, float nearClip = 0.05f) {
     Vec3 ca = ToCameraSpace(camera, a);
     Vec3 cb = ToCameraSpace(camera, b);
     if (camera.perspective) {
-        constexpr float kNear = 0.05f;
+        const float kNear = nearClip;
         if (ca.z < kNear && cb.z < kNear) {
             return false;
         }
@@ -411,12 +414,10 @@ bool ProjectSceneSegment(const ViewportCamera& camera, const Vec3& a, const Vec3
 // gets to the near/far edge, the smaller each wheel step becomes, so it slows
 // down smoothly instead of hitting a hard clamp.
 void ZoomSceneViewDistance(SceneViewState& view, float amount) {
-    constexpr float kMinDistance = 0.25f;
-    constexpr float kMaxDistance = 200.0f;
     constexpr float kSoftness = 0.3f;
-    const float uMin = std::log(kMinDistance);
-    const float uMax = std::log(kMaxDistance);
-    float u = std::log(std::clamp(view.distance, kMinDistance, kMaxDistance));
+    const float uMin = std::log(kSceneViewMinDistance);
+    const float uMax = std::log(kSceneViewMaxDistance);
+    float u = std::log(std::clamp(view.distance, kSceneViewMinDistance, kSceneViewMaxDistance));
     const float du = -amount * std::log(1.0f / 0.9f);
     float factor = 0.0f;
     if (du < 0.0f) {
@@ -427,7 +428,7 @@ void ZoomSceneViewDistance(SceneViewState& view, float amount) {
         factor = gap / (gap + kSoftness);
     }
     u = std::clamp(u + du * factor, uMin, uMax);
-    view.distance = std::clamp(std::exp(u), kMinDistance, kMaxDistance);
+    view.distance = std::clamp(std::exp(u), kSceneViewMinDistance, kSceneViewMaxDistance);
 }
 
 // ---- Matrices used by the modal G / R / S transform -----------------------
@@ -9370,9 +9371,8 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
     };
     // Lines fade with depth so the dense far end of the perspective grid melts
     // into the viewport background instead of piling up into a bright horizon.
-    auto drawFadedLine = [&](const Vec3& a, const Vec3& b, float thickness, Color color) {
-        const float fadeStart = kSceneGridRenderStart;
-        const float fadeEnd = kSceneGridRenderEnd;
+    auto drawFadedLine = [&](const Vec3& a, const Vec3& b, float thickness, Color color,
+                             float fadeStart, float fadeEnd) {
         int segments = 1;
         if (camera.perspective) {
             const float depthA = ToCameraSpace(camera, a).z;
@@ -9413,7 +9413,7 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
             if (previousFade > 0.001f || nextFade > 0.001f) {
                 Vec2 pa;
                 Vec2 pb;
-                if (ProjectSceneSegment(camera, previous, next, pa, pb)) {
+                if (ProjectSceneSegment(camera, previous, next, pa, pb, kSceneGridNearClip)) {
                     // A single gradient quad per segment: no round end caps and
                     // no per-vertex alpha stepping, so the dense grid stays cheap.
                     drawList.AddLineGradient(pa, pb, thickness, scaledColor(previousFade),
@@ -9454,7 +9454,7 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
         const float fwdY = camera.forward.y;
         const float fwdZ = camera.forward.z;
         const float tanHalfFovX = body.w > 0.0f ? (body.w * 0.5f) / focal : 1.0f;
-        const float zClipNear = 0.05f;
+        const float zClipNear = kSceneGridNearClip;
         auto clipLineToDepth = [](float& lo, float& hi, float zAtZero, float slope,
                                   float zNear, float zFar) {
             if (std::fabs(slope) < 1.0e-7f) {
@@ -9469,16 +9469,36 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
             hi = std::min(hi, b);
             return hi > lo + 1.0e-5f;
         };
+        // The projected spacing of a ground line is largest along the view
+        // direction (C * focal / depth) and shrinks with the vertical
+        // foreshortening of the ground plane (C * focal * |eye.z| / depth^2).
+        // Both become sub-pixel towards the horizon and are why drawing a
+        // fixed world-space grid to the fade distance used to pile thousands
+        // of faint lines into a solid white band at close zoom. Limit every
+        // LOD level to the camera depth where its lines are still separated
+        // by kSceneGridMinLineSpacingPixels; the next (10x coarser) level
+        // continues beyond it, so the grid keeps its fixed world-space extent
+        // while every emitted line stays resolvable on screen.
+        const double eyeHeight = std::fabs(static_cast<double>(camera.eye.z));
         float levelCell = baseCell;
         bool minorLevel = true;
-        for (int level = 0; level < 8; ++level) {
-            // A line of this level only stays readable while its projected
-            // spacing is at least ~1.25 px. Coarser levels continue from there.
-            const float maxDepth =
-                std::min(kSceneGridRenderEnd,
-                         levelCell * focal / kSceneGridMinLineSpacingPixels);
+        for (int level = 0; level < 16; ++level) {
+            const double axisScale =
+                static_cast<double>(levelCell) * focal / kSceneGridMinLineSpacingPixels;
+            const double spacingLimit =
+                std::min(axisScale, std::sqrt(axisScale * eyeHeight));
+            const double densityDepth =
+                std::min(static_cast<double>(kSceneGridRenderEnd), spacingLimit);
+            const float maxDepth = static_cast<float>(densityDepth);
+            // Fade a level out as its lines approach the density limit as well:
+            // otherwise a level that runs out before the fixed world fade
+            // distance would visibly stop while still fully opaque. Levels
+            // that reach the world fade distance keep the 80..320 fade.
+            const float levelFadeEnd = static_cast<float>(densityDepth);
+            const float levelFadeStart =
+                std::min(kSceneGridRenderStart, levelFadeEnd * 0.25f);
             const bool coverageComplete = maxDepth >= kSceneGridRenderEnd - 1.0e-3f;
-            const bool lastLevel = level >= 7 || (coverageComplete && !minorLevel);
+            const bool lastLevel = level >= 15 || (coverageComplete && !minorLevel);
             const float alpha = minorLevel ? minorAlpha : majorAlpha;
             if (alpha > 0.5f && maxDepth > zClipNear) {
                 const float thickness = minorLevel ? minorThickness : majorThickness;
@@ -9508,7 +9528,8 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
                         if (!clipLineToDepth(lo, hi, zAtZero, fwdX, zClipNear, maxDepth)) {
                             continue;
                         }
-                        drawFadedLine({lo, y, 0.0f}, {hi, y, 0.0f}, thickness, color);
+                        drawFadedLine({lo, y, 0.0f}, {hi, y, 0.0f}, thickness, color,
+                                      levelFadeStart, levelFadeEnd);
                     }
                 }
                 if (xHi > xLo) {
@@ -9527,7 +9548,8 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
                         if (!clipLineToDepth(lo, hi, zAtZero, fwdY, zClipNear, maxDepth)) {
                             continue;
                         }
-                        drawFadedLine({x, lo, 0.0f}, {x, hi, 0.0f}, thickness, color);
+                        drawFadedLine({x, lo, 0.0f}, {x, hi, 0.0f}, thickness, color,
+                                      levelFadeStart, levelFadeEnd);
                     }
                 }
             }
@@ -9560,16 +9582,16 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
                                           static_cast<uint8_t>(std::lround(alpha)));
             const float coordinate = static_cast<float>(i) * cell;
             drawFadedLine({-extent, coordinate, 0.0f}, {extent, coordinate, 0.0f},
-                          thickness, color);
+                          thickness, color, kSceneGridRenderStart, kSceneGridRenderEnd);
             drawFadedLine({coordinate, -extent, 0.0f}, {coordinate, extent, 0.0f},
-                          thickness, color);
+                          thickness, color, kSceneGridRenderStart, kSceneGridRenderEnd);
         }
     }
 
     drawFadedLine({-extent, 0.0f, 0.0f}, {extent, 0.0f, 0.0f}, axisThickness,
-                  kSceneAxisXColor);
+                  kSceneAxisXColor, kSceneGridRenderStart, kSceneGridRenderEnd);
     drawFadedLine({0.0f, -extent, 0.0f}, {0.0f, extent, 0.0f}, axisThickness,
-                  kSceneAxisYColor);
+                  kSceneAxisYColor, kSceneGridRenderStart, kSceneGridRenderEnd);
 
 }
 
