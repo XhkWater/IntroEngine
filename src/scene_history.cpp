@@ -1,5 +1,7 @@
 #include "editor_workspace.h"
 
+#include "material_editor.h"
+
 #include <algorithm>
 #include <utility>
 
@@ -22,11 +24,19 @@ int EditorWorkspace::HistoryPanelId() const {
             active->scene.loaded) {
             return active->id;
         }
+        if (active->type == PanelType::MaterialGraph && active->material) {
+            return active->id;
+        }
     }
     // The Edit menu stays useful when keyboard focus is on another panel.
     for (const auto& panel : panels_) {
         if (panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
             panel->scene.loaded) {
+            return panel->id;
+        }
+    }
+    for (const auto& panel : panels_) {
+        if (panel->type == PanelType::MaterialGraph && panel->material) {
             return panel->id;
         }
     }
@@ -117,12 +127,18 @@ void EditorWorkspace::CommitSceneHistory(Panel& panel, const std::string& label)
 
 bool EditorWorkspace::CanUndoSceneHistory(int panelId) const {
     const Panel* panel = FindPanel(panelId);
+    if (panel && panel->type == PanelType::MaterialGraph && panel->material) {
+        return panel->material->CanUndoHistory();
+    }
     return panel && panel->type == PanelType::SceneEditor && panel->scene.loaded &&
            panel->scene.history.index > 0;
 }
 
 bool EditorWorkspace::CanRedoSceneHistory(int panelId) const {
     const Panel* panel = FindPanel(panelId);
+    if (panel && panel->type == PanelType::MaterialGraph && panel->material) {
+        return panel->material->CanRedoHistory();
+    }
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
         return false;
     }
@@ -133,6 +149,9 @@ bool EditorWorkspace::CanRedoSceneHistory(int panelId) const {
 
 int EditorWorkspace::SceneHistoryCount(int panelId) const {
     const Panel* panel = FindPanel(panelId);
+    if (panel && panel->type == PanelType::MaterialGraph && panel->material) {
+        return panel->material->HistoryCount();
+    }
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
         return 0;
     }
@@ -141,6 +160,9 @@ int EditorWorkspace::SceneHistoryCount(int panelId) const {
 
 int EditorWorkspace::SceneHistoryIndex(int panelId) const {
     const Panel* panel = FindPanel(panelId);
+    if (panel && panel->type == PanelType::MaterialGraph && panel->material) {
+        return panel->material->HistoryIndex();
+    }
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
         return -1;
     }
@@ -149,6 +171,9 @@ int EditorWorkspace::SceneHistoryIndex(int panelId) const {
 
 std::string EditorWorkspace::SceneHistoryLabelAt(int panelId, int index) const {
     const Panel* panel = FindPanel(panelId);
+    if (panel && panel->type == PanelType::MaterialGraph && panel->material) {
+        return panel->material->HistoryLabelAt(index);
+    }
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
         return {};
     }
@@ -269,6 +294,9 @@ void EditorWorkspace::RestoreSceneHistoryEntry(Panel& panel, int index) {
 
 bool EditorWorkspace::UndoSceneHistory(int panelId) {
     Panel* panel = FindPanel(panelId);
+    if (panel && panel->type == PanelType::MaterialGraph && panel->material) {
+        return panel->material->UndoHistory();
+    }
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
         panel->scene.history.index <= 0) {
         return false;
@@ -279,6 +307,9 @@ bool EditorWorkspace::UndoSceneHistory(int panelId) {
 
 bool EditorWorkspace::RedoSceneHistory(int panelId) {
     Panel* panel = FindPanel(panelId);
+    if (panel && panel->type == PanelType::MaterialGraph && panel->material) {
+        return panel->material->RedoHistory();
+    }
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
         return false;
     }
@@ -292,6 +323,9 @@ bool EditorWorkspace::RedoSceneHistory(int panelId) {
 
 bool EditorWorkspace::JumpSceneHistory(int panelId, int index) {
     Panel* panel = FindPanel(panelId);
+    if (panel && panel->type == PanelType::MaterialGraph && panel->material) {
+        return panel->material->JumpHistory(index);
+    }
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
         return false;
     }

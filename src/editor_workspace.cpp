@@ -8049,8 +8049,12 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         activeSplitter_.node == nullptr && activeSceneSplitter_.panelId < 0 &&
         activeSceneSideSplitter_.panelId < 0 && activeSceneUvSplitter_.panelId < 0) {
         Panel* panel = ShortcutTargetPanel();
-        if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
-            panel->scene.loaded) {
+        const bool sceneHistoryTarget =
+            panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
+            panel->scene.loaded;
+        const bool materialHistoryTarget =
+            panel && panel->type == PanelType::MaterialGraph && panel->material;
+        if (sceneHistoryTarget || materialHistoryTarget) {
             bool handled = false;
             if (MatchesShortcut(input, ShortcutAction::Undo)) {
                 handled = UndoSceneHistory(panel->id);

@@ -48,6 +48,7 @@ constexpr float kBottomTabHeightDip = 42.0f;
 constexpr float kMinZoom = 0.52f;
 constexpr float kMaxZoom = 1.65f;
 constexpr float kDefaultStartMarkerX = 24.0f;
+constexpr int kMaxMaterialHistoryEntries = 64;
 
 const char* const kBakeMapLabels[6] = {"基础色", "粗糙度", "金属度", "法线", "高度", "自发光"};
 const char* const kBakeMapSuffixes[6] = {"BaseColor", "Roughness", "Metallic",
@@ -456,6 +457,16 @@ struct MaterialEditor::Impl {
     int graphRevision = 0;
     int selectedNodeId = -1;
     int selectedLink = -1;
+    // Undo / redo timeline: one snapshot per committed graph edit. The entry
+    // at historyIndex is the state currently loaded in `graph`.
+    struct HistoryEntry {
+        Graph graph;
+        int selectedNodeId = -1;
+        int selectedLink = -1;
+        std::string label;
+    };
+    std::vector<HistoryEntry> historyEntries;
+    int historyIndex = -1;
     std::string materialName = "烤铜釉";
     std::string materialFileStem = "forge_copper";
 
@@ -678,6 +689,13 @@ struct MaterialEditor::Impl {
     std::string MaterialRelativeLabel() const;
     void DrawSaveDialog(DrawList& dl);
     void TouchGraph(bool persist);
+    void ResetHistory();
+    void CommitHistory(const std::string& label);
+    void RestoreHistory(int index);
+    bool UndoHistory();
+    bool RedoHistory();
+    std::string ParamLabelForSlot(NodeType type, int slot) const;
+    std::string HitHistoryLabel(const Hit& hit) const;
     void EnsurePacked();
     void EnsurePreview();
     void FitView();
@@ -814,6 +832,7 @@ void MaterialEditor::Impl::EnsureLoaded() {
     if (selectedNodeId < 0 && !graph.nodes.empty()) {
         selectedNodeId = graph.nodes.front().id;
     }
+    ResetHistory();
     viewInitialized = false;
     viewManual = false;
     rightScroll = 0.0f;
@@ -850,6 +869,7 @@ void MaterialEditor::Impl::ResetToDefault() {
             break;
         }
     }
+    ResetHistory();
     rightScroll = 0.0f;
     rightTab = 0;
     editing = false;
@@ -1042,6 +1062,7 @@ bool MaterialEditor::Impl::OpenMaterialFile(const std::filesystem::path& path, s
     if (selectedNodeId < 0 && !graph.nodes.empty()) {
         selectedNodeId = graph.nodes.front().id;
     }
+    ResetHistory();
     viewInitialized = false;
     viewManual = false;
     rightScroll = 0.0f;
@@ -1223,6 +1244,7 @@ bool MaterialEditor::Impl::CommitImagePicker(std::string* error) {
     imagePickerHover = -1;
     if (changed) {
         TouchGraph(true);
+        CommitHistory("设置图片：" + platform::PathToUtf8(resolved.filename()));
         SetToast("已设置图片：" + platform::PathToUtf8(resolved.filename()) + " · " +
                  std::to_string(texture->width) + "×" + std::to_string(texture->height));
     } else {
@@ -1361,6 +1383,122 @@ void MaterialEditor::Impl::TouchGraph(bool persist) {
     dirty = true;
     if (persist) {
         SaveGraph();
+    }
+}
+
+void MaterialEditor::Impl::ResetHistory() {
+    historyEntries.clear();
+    historyIndex = -1;
+    HistoryEntry baseline;
+    baseline.graph = graph;
+    baseline.selectedNodeId = selectedNodeId;
+    baseline.selectedLink = selectedLink;
+    baseline.label = "初始状态";
+    historyEntries.push_back(std::move(baseline));
+    historyIndex = 0;
+}
+
+void MaterialEditor::Impl::CommitHistory(const std::string& label) {
+    if (historyIndex < 0 || historyIndex >= static_cast<int>(historyEntries.size())) {
+        ResetHistory();
+        return;
+    }
+    const HistoryEntry& previous = historyEntries[static_cast<size_t>(historyIndex)];
+    if (SerializeGraph(previous.graph) == SerializeGraph(graph)) {
+        // The edit was a no-op (for example a field committed with its old
+        // value): keep the existing timeline and do not add a duplicate row.
+        return;
+    }
+    HistoryEntry entry;
+    entry.graph = graph;
+    entry.selectedNodeId = selectedNodeId;
+    entry.selectedLink = selectedLink;
+    entry.label = label.empty() ? "编辑材质" : label;
+    // A new edit after undo discards the abandoned redo branch.
+    if (historyIndex + 1 < static_cast<int>(historyEntries.size())) {
+        historyEntries.resize(static_cast<size_t>(historyIndex + 1));
+    }
+    historyEntries.push_back(std::move(entry));
+    historyIndex = static_cast<int>(historyEntries.size()) - 1;
+    if (static_cast<int>(historyEntries.size()) > kMaxMaterialHistoryEntries) {
+        const int drop = static_cast<int>(historyEntries.size()) - kMaxMaterialHistoryEntries;
+        historyEntries.erase(historyEntries.begin(),
+                             historyEntries.begin() + static_cast<std::ptrdiff_t>(drop));
+        historyIndex -= drop;
+    }
+}
+
+void MaterialEditor::Impl::RestoreHistory(int index) {
+    if (index < 0 || index >= static_cast<int>(historyEntries.size())) {
+        return;
+    }
+    if (index == historyIndex) {
+        return;
+    }
+    editing = false;
+    editError.clear();
+    editText = TextEditState{};
+    dragMode = DragMode::None;
+    nodeDrag = NodeDragState{};
+    scalarDrag = ScalarDragState{};
+    wireDrag = WireDragState{};
+    popupKind = PopupKind::None;
+    popupHover = -1;
+    CancelImagePicker();
+    const HistoryEntry& entry = historyEntries[static_cast<size_t>(index)];
+    graph = entry.graph;
+    selectedNodeId = FindNode(graph, entry.selectedNodeId) ? entry.selectedNodeId : -1;
+    selectedLink = entry.selectedLink >= 0 && entry.selectedLink < static_cast<int>(graph.links.size())
+                       ? entry.selectedLink
+                       : -1;
+    historyIndex = index;
+    ++graphRevision;
+    previewDirty = true;
+    dirty = true;
+    SaveGraph();
+}
+
+bool MaterialEditor::Impl::UndoHistory() {
+    if (historyIndex <= 0 || historyIndex >= static_cast<int>(historyEntries.size())) {
+        return false;
+    }
+    RestoreHistory(historyIndex - 1);
+    SetToast("已撤销：" + historyEntries[static_cast<size_t>(historyIndex)].label);
+    return true;
+}
+
+bool MaterialEditor::Impl::RedoHistory() {
+    if (historyIndex < 0 ||
+        historyIndex + 1 >= static_cast<int>(historyEntries.size())) {
+        return false;
+    }
+    RestoreHistory(historyIndex + 1);
+    SetToast("已重做：" + historyEntries[static_cast<size_t>(historyIndex)].label);
+    return true;
+}
+
+std::string MaterialEditor::Impl::ParamLabelForSlot(NodeType type, int slot) const {
+    for (const ParamDesc& desc : NodeInfo(type).params) {
+        if (desc.slot == slot && desc.kind != ParamKind::Ramp) {
+            return desc.label;
+        }
+    }
+    return "参数";
+}
+
+std::string MaterialEditor::Impl::HitHistoryLabel(const Hit& hit) const {
+    const GraphNode* node = FindNode(graph, hit.nodeId);
+    const std::string nodeTitle = node ? NodeInfo(node->type).title : "节点";
+    switch (hit.kind) {
+    case HitKind::Scalar:
+        return "调整参数：" + nodeTitle + " · " +
+               (node ? ParamLabelForSlot(node->type, hit.slot) : std::string("参数"));
+    case HitKind::RampPosition:
+        return "调整色带色标位置";
+    case HitKind::RampColor:
+        return "调整色带颜色";
+    default:
+        return "编辑" + nodeTitle;
     }
 }
 
@@ -1888,11 +2026,8 @@ bool MaterialEditor::Impl::CommitTextEdit(bool keepEditingOnError) {
     editing = false;
     editError.clear();
     editText = TextEditState{};
-    ++graphRevision;
-    previewDirty = true;
-    dirty = true;
-    SaveGraph();
-    (void)committed;
+    TouchGraph(true);
+    CommitHistory(HitHistoryLabel(committed));
     return true;
 }
 
@@ -1903,6 +2038,19 @@ void MaterialEditor::Impl::UpdateShortcuts(const UiInput& input, bool& handled) 
     const bool insideBody = bodyRect.contains(mouseX, mouseY);
     if (!insideBody) {
         return;
+    }
+    if (input.ctrl && !input.alt) {
+        if (ContainsKey(input, GLFW_KEY_Z) && !input.shift) {
+            if (UndoHistory()) {
+                handled = true;
+                return;
+            }
+        } else if (ContainsKey(input, GLFW_KEY_Y)) {
+            if (RedoHistory()) {
+                handled = true;
+                return;
+            }
+        }
     }
     if (!input.ctrl && !input.alt) {
         if (ContainsKey(input, GLFW_KEY_DELETE) || ContainsKey(input, GLFW_KEY_BACKSPACE)) {
@@ -1938,6 +2086,7 @@ void MaterialEditor::Impl::DeleteSelection() {
         if (RemoveLink(graph, selectedLink)) {
             selectedLink = -1;
             TouchGraph(true);
+            CommitHistory("删除连接");
             SetToast("已删除连接");
         }
         selectedLink = -1;
@@ -1957,6 +2106,7 @@ void MaterialEditor::Impl::DeleteSelection() {
         selectedNodeId = -1;
         selectedLink = -1;
         TouchGraph(true);
+        CommitHistory("删除节点：" + title);
         SetToast("已删除：" + title);
     }
 }
@@ -2047,6 +2197,7 @@ void MaterialEditor::Impl::FinishWireDrag(const UiInput& input) {
                     selectedNodeId = toNode;
                     selectedLink = -1;
                     TouchGraph(true);
+                    CommitHistory("连接节点");
                     SetToast("已连接 · " + std::string(NodeInfo(FindNode(graph, toNode)->type).title));
                 }
             } else if (!error.empty()) {
@@ -2054,8 +2205,13 @@ void MaterialEditor::Impl::FinishWireDrag(const UiInput& input) {
             }
         }
     }
-    if (!connected && dirty) {
-        SaveGraph();
+    if (!connected) {
+        if (dirty) {
+            SaveGraph();
+        }
+        // Re-routing an input detaches its old wire while the drag is in
+        // progress; cancelling or dropping on empty canvas is still an edit.
+        CommitHistory("断开连接");
     }
     wireDrag = WireDragState{};
     if (dragMode == DragMode::Wire) {
@@ -2164,6 +2320,7 @@ void MaterialEditor::Impl::ActivatePopupItem(int index) {
             rightTab = 0;
             rightScroll = 0.0f;
             TouchGraph(true);
+            CommitHistory("添加节点：" + std::string(NodeInfo(type).title));
             SetToast("已添加：" + std::string(NodeInfo(type).title));
         } else {
             SetToast("无法添加节点");
@@ -2171,9 +2328,12 @@ void MaterialEditor::Impl::ActivatePopupItem(int index) {
     } else if (popupKind == PopupKind::Enum) {
         GraphNode* node = FindNode(graph, popupNodeId);
         if (node) {
-            node->params[static_cast<size_t>(popupSlot)] =
-                static_cast<float>(popupValues[static_cast<size_t>(index)]);
+            const float value = static_cast<float>(popupValues[static_cast<size_t>(index)]);
+            const std::string paramLabel = ParamLabelForSlot(node->type, popupSlot);
+            node->params[static_cast<size_t>(popupSlot)] = value;
             TouchGraph(true);
+            CommitHistory("修改参数：" + paramLabel + " → " +
+                          EnumLabel(popupEnumKind, popupValues[static_cast<size_t>(index)]));
         }
     }
 }
@@ -2210,13 +2370,15 @@ void MaterialEditor::Impl::HandleHitPress(const Hit& hit) {
     case HitKind::NodeDuplicate: {
         const GraphNode* source = FindNode(graph, hit.nodeId);
         if (source && source->type != NodeType::Output) {
+            const NodeType sourceType = source->type;
             const int copy = DuplicateNode(graph, hit.nodeId, 28.0f);
             if (copy >= 0) {
                 selectedNodeId = copy;
                 selectedLink = -1;
                 rightScroll = 0.0f;
                 TouchGraph(true);
-                SetToast(std::string("已复制：") + NodeInfo(source->type).title);
+                CommitHistory("复制节点：" + std::string(NodeInfo(sourceType).title));
+                SetToast(std::string("已复制：") + NodeInfo(sourceType).title);
             }
         }
         break;
@@ -2230,6 +2392,7 @@ void MaterialEditor::Impl::HandleHitPress(const Hit& hit) {
         if (hit.aux >= 0) {
             DisconnectInput(graph, hit.nodeId, hit.aux);
             TouchGraph(true);
+            CommitHistory("断开连接");
             SetToast("已断开连接");
         }
         break;
@@ -2244,6 +2407,7 @@ void MaterialEditor::Impl::HandleHitPress(const Hit& hit) {
         if (node && node->type == NodeType::Image && !node->imagePath.empty()) {
             node->imagePath.clear();
             TouchGraph(true);
+            CommitHistory("清除图片");
             SetToast("已清除图片");
         }
         break;
@@ -2251,11 +2415,13 @@ void MaterialEditor::Impl::HandleHitPress(const Hit& hit) {
     case HitKind::RampAdd:
         if (RampAddStop(graph, hit.nodeId)) {
             TouchGraph(true);
+            CommitHistory("添加色带色标");
         }
         break;
     case HitKind::RampRemove:
         if (RampRemoveStop(graph, hit.nodeId, hit.aux)) {
             TouchGraph(true);
+            CommitHistory("删除色带色标");
         }
         break;
     case HitKind::Scalar:
@@ -2337,8 +2503,12 @@ void MaterialEditor::Impl::UpdateDragInput(const UiInput& input) {
     if (dragMode == DragMode::Node) {
         GraphNode* node = FindNode(graph, nodeDrag.nodeId);
         if (!node || !input.mouseDown) {
-            if (nodeDrag.moved && dirty) {
-                SaveGraph();
+            if (nodeDrag.moved) {
+                const std::string title = node ? std::string(NodeInfo(node->type).title) : std::string("节点");
+                if (dirty) {
+                    SaveGraph();
+                }
+                CommitHistory("移动节点：" + title);
             }
             dragMode = DragMode::None;
             nodeDrag = NodeDragState{};
@@ -2368,7 +2538,9 @@ void MaterialEditor::Impl::UpdateDragInput(const UiInput& input) {
         cursor = CursorType::Hand;
         if (input.mouseReleased) {
             if (nodeDrag.moved) {
+                const std::string title = std::string(NodeInfo(node->type).title);
                 SaveGraph();
+                CommitHistory("移动节点：" + title);
             }
             dragMode = DragMode::None;
             nodeDrag = NodeDragState{};
@@ -2381,6 +2553,7 @@ void MaterialEditor::Impl::UpdateDragInput(const UiInput& input) {
             if (dirty) {
                 SaveGraph();
             }
+            CommitHistory("断开连接");
             wireDrag = WireDragState{};
             dragMode = DragMode::None;
             return;
@@ -2392,6 +2565,10 @@ void MaterialEditor::Impl::UpdateDragInput(const UiInput& input) {
             if (wireDrag.active) {
                 wireDrag = WireDragState{};
             }
+            if (dirty) {
+                SaveGraph();
+            }
+            CommitHistory("断开连接");
             dragMode = DragMode::None;
         }
         return;
@@ -2417,13 +2594,22 @@ void MaterialEditor::Impl::UpdateDragInput(const UiInput& input) {
         }
         if (input.mouseReleased) {
             if (scalarDrag.moved) {
+                const std::string label = HitHistoryLabel(scalarDrag.hit);
                 SaveGraph();
+                CommitHistory(label);
             } else {
                 BeginTextEdit(scalarDrag.hit);
             }
             dragMode = DragMode::None;
             scalarDrag = ScalarDragState{};
             return;
+        }
+        if (scalarDrag.moved) {
+            const std::string label = HitHistoryLabel(scalarDrag.hit);
+            if (dirty) {
+                SaveGraph();
+            }
+            CommitHistory(label);
         }
         dragMode = DragMode::None;
         scalarDrag = ScalarDragState{};
@@ -4727,6 +4913,7 @@ int MaterialEditor::AddNodeForPreview(material::NodeType type, float x, float y)
     const int id = material::AddNode(impl_->graph, type, x, y);
     if (id >= 0) {
         impl_->TouchGraph(true);
+        impl_->CommitHistory("添加节点：" + std::string(NodeInfo(type).title));
     }
     return id;
 }
@@ -4737,6 +4924,7 @@ bool MaterialEditor::ConnectForPreview(int fromNode, int fromPin, int toNode, in
         return false;
     }
     impl_->TouchGraph(true);
+    impl_->CommitHistory("连接节点");
     return true;
 }
 
@@ -4748,6 +4936,7 @@ bool MaterialEditor::SetNodeImagePathForPreview(int nodeId, const std::string& s
     }
     node->imagePath = storedPath;
     impl_->TouchGraph(true);
+    impl_->CommitHistory("设置图片");
     return true;
 }
 
@@ -4838,6 +5027,49 @@ int MaterialEditor::NodeCount() const { return static_cast<int>(GraphData().node
 int MaterialEditor::LinkCount() const { return static_cast<int>(GraphData().links.size()); }
 int MaterialEditor::SelectedNodeId() const { return impl_->selectedNodeId; }
 int MaterialEditor::SelectedLinkIndex() const { return impl_->selectedLink; }
+bool MaterialEditor::CanUndoHistory() const {
+    impl_->EnsureLoaded();
+    return impl_->historyIndex > 0 &&
+           impl_->historyIndex < static_cast<int>(impl_->historyEntries.size());
+}
+bool MaterialEditor::CanRedoHistory() const {
+    impl_->EnsureLoaded();
+    return impl_->historyIndex >= 0 &&
+           impl_->historyIndex + 1 < static_cast<int>(impl_->historyEntries.size());
+}
+int MaterialEditor::HistoryCount() const {
+    impl_->EnsureLoaded();
+    return static_cast<int>(impl_->historyEntries.size());
+}
+int MaterialEditor::HistoryIndex() const {
+    impl_->EnsureLoaded();
+    return impl_->historyIndex;
+}
+std::string MaterialEditor::HistoryLabelAt(int index) const {
+    impl_->EnsureLoaded();
+    if (index < 0 || index >= static_cast<int>(impl_->historyEntries.size())) {
+        return {};
+    }
+    return impl_->historyEntries[static_cast<size_t>(index)].label;
+}
+bool MaterialEditor::UndoHistory() {
+    impl_->EnsureLoaded();
+    return impl_->UndoHistory();
+}
+bool MaterialEditor::RedoHistory() {
+    impl_->EnsureLoaded();
+    return impl_->RedoHistory();
+}
+bool MaterialEditor::JumpHistory(int index) {
+    impl_->EnsureLoaded();
+    if (index < 0 || index >= static_cast<int>(impl_->historyEntries.size()) ||
+        index == impl_->historyIndex) {
+        return index >= 0 && index < static_cast<int>(impl_->historyEntries.size());
+    }
+    impl_->RestoreHistory(index);
+    impl_->SetToast("已恢复到：" + impl_->historyEntries[static_cast<size_t>(index)].label);
+    return true;
+}
 bool MaterialEditor::GraphSaved() const { return impl_->persisted && !impl_->dirty; }
 bool MaterialEditor::GraphDirty() const { return impl_->dirty; }
 

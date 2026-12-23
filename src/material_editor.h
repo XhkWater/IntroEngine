@@ -85,6 +85,15 @@ public:
     int LinkCount() const;
     int SelectedNodeId() const;
     int SelectedLinkIndex() const;
+    // Material graph editing history (shared with 编辑 -> 撤销 / 重做 / 重做历史).
+    bool CanUndoHistory() const;
+    bool CanRedoHistory() const;
+    int HistoryCount() const;
+    int HistoryIndex() const;
+    std::string HistoryLabelAt(int index) const;
+    bool UndoHistory();
+    bool RedoHistory();
+    bool JumpHistory(int index);
     bool GraphSaved() const;
     bool GraphDirty() const;
     std::string SaveStatus() const;
