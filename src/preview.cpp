@@ -5352,7 +5352,10 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             (void)viewWs.Update(wheelStart);
             viewTime = wheelStart.time;
             const float wheelDistance1 = viewWs.SceneViewDistance(viewPanel);
-            for (int i = 0; i < 40; ++i) {
+            // The soft log-space limit slows down near the boundary, so take
+            // enough wheel steps to approach the lowered 0.02 minimum without
+            // saturating on it (the edge step must still move closer).
+            for (int i = 0; i < 90; ++i) {
                 UiInput wheelStep = wheelStart;
                 viewTime += 0.1;
                 wheelStep.time = viewTime;
@@ -5366,11 +5369,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             const float wheelDistanceEdge = viewWs.SceneViewDistance(viewPanel);
             check(wheelDistanceNear > kSceneViewMinDistance &&
                       wheelDistanceEdge > kSceneViewMinDistance &&
-                      wheelDistanceNear < 0.25f && wheelDistanceEdge < 0.25f &&
+                      wheelDistanceNear < 0.05f && wheelDistanceEdge < 0.05f &&
                       wheelDistanceEdge < wheelDistanceNear &&
                       (wheelDistanceNear - wheelDistanceEdge) <
                           (wheelDistance0 - wheelDistance1) * 0.5f,
-                  "mouse wheel zoom reaches the lowered focus distance (below the old 0.25 limit) and slows down near the limit instead of stopping abruptly");
+                  "mouse wheel zoom reaches the lowered focus distance (below the old 0.05 limit) and slows down near the limit instead of stopping abruptly");
             const float rapidYaw0 = viewWs.SceneViewYaw(viewPanel);
             const float rapidPitch0 = viewWs.SceneViewPitch(viewPanel);
             double rapidTime = viewTime;
