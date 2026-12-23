@@ -318,6 +318,16 @@ bool IsImageFilePath(const std::filesystem::path& path) {
 constexpr Color kSceneAxisXColor{0xE5, 0x48, 0x4D, 255};
 constexpr Color kSceneAxisYColor{0x5F, 0xBF, 0x4A, 255};
 constexpr Color kSceneAxisZColor{0x4A, 0x80, 0xE0, 255};
+// Fixed world-space rendering distance of the perspective viewport grid.
+// These are intentionally independent of SceneViewState::distance (the wheel
+// / trackpad / +/- orbit zoom): scrolling must only change the camera
+// position, never how far the ground grid is rendered or where it fades out.
+constexpr float kSceneGridRenderStart = 80.0f;
+constexpr float kSceneGridRenderEnd = 320.0f;
+// A perspective grid LOD level is only drawn while its projected line spacing
+// is at least this many pixels; coarser levels then cover the far part of the
+// fixed render distance, which keeps vertex counts and fill cost bounded.
+constexpr float kSceneGridMinLineSpacingPixels = 1.25f;
 
 Vec3 operator+(const Vec3& a, const Vec3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vec3 operator-(const Vec3& a, const Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
@@ -9367,9 +9377,26 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     // Lines fade with depth so the dense far end of the perspective grid melts
     // into the viewport background instead of piling up into a bright horizon.
     auto drawFadedLine = [&](const Vec3& a, const Vec3& b, float thickness, Color color) {
-        const int segments = camera.perspective ? 10 : 1;
-        const float fadeStart = panel.view.distance * 1.5f;
-        const float fadeEnd = panel.view.distance * 6.0f;
+        const float fadeStart = kSceneGridRenderStart;
+        const float fadeEnd = kSceneGridRenderEnd;
+        int segments = 1;
+        if (camera.perspective) {
+            const float depthA = ToCameraSpace(camera, a).z;
+            const float depthB = ToCameraSpace(camera, b).z;
+            const float nearDepth = std::min(depthA, depthB);
+            const float farDepth = std::max(depthA, depthB);
+            if (farDepth <= fadeStart) {
+                // The whole segment is in the fully opaque range: one gradient
+                // quad with identical end colours is enough. This keeps the
+                // near fine-LOD grid cheap even though it now spans the fixed
+                // render distance with several LOD levels.
+                segments = 1;
+            } else if (nearDepth >= fadeEnd) {
+                return;
+            } else {
+                segments = 10;
+            }
+        }
         auto depthFade = [&](const Vec3& point) {
             if (!camera.perspective) {
                 return 1.0f;
@@ -9404,43 +9431,145 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
         }
     };
 
-    // Blender-like infinite ground grid: the cell size follows the camera
-    // distance so the spacing stays readable, the fine grid fades out as it
-    // gets dense, and major lines every ten cells use a brighter colour.
+    // Blender-like infinite ground grid: the finest cell size follows the
+    // camera distance so spacing stays readable at the orbit target, while
+    // coarser LOD levels (every 10 cells) take over where the finer lines would
+    // become sub-pixel. In perspective the levels always cover the same fixed
+    // world-space render distance (kSceneGridRenderStart/End), independent of
+    // the wheel zoom.
     const float focal = std::max(camera.focal, 1.0f);
     const float worldPerPixel = panel.view.distance / focal;
     const float rawCell = 60.0f * worldPerPixel;
     const float logCell = std::log10(std::max(rawCell, 1.0e-6f));
     const float cellLevel = std::floor(logCell);
-    const float cell = std::pow(10.0f, cellLevel);
+    const float baseCell = std::pow(10.0f, cellLevel);
     const float cellFraction = logCell - cellLevel;
     const float fineFade = 1.0f - smoothStep(0.55f, 0.95f, cellFraction);
     const float minorAlpha = 34.0f * fineFade;
     const float majorAlpha = 64.0f;
-    const float extent = std::max(panel.view.distance * 6.0f, cell * 40.0f);
     const float minorThickness = std::max(1.0f, S(1.0f));
     const float majorThickness = std::max(1.0f, S(1.35f));
     const float axisThickness = std::max(1.5f, S(1.8f));
-    const int firstLine = static_cast<int>(std::ceil(-extent / cell));
-    const int lastLine = static_cast<int>(std::floor(extent / cell));
-    for (int i = firstLine; i <= lastLine; ++i) {
-        if (i == 0) {
-            continue;
+    float extent = 0.0f;
+    if (camera.perspective) {
+        extent = std::max(kSceneGridRenderEnd, baseCell * 40.0f);
+        const float eyeX = camera.eye.x;
+        const float eyeY = camera.eye.y;
+        const float eyeZ = camera.eye.z;
+        const float fwdX = camera.forward.x;
+        const float fwdY = camera.forward.y;
+        const float fwdZ = camera.forward.z;
+        const float tanHalfFovX = body.w > 0.0f ? (body.w * 0.5f) / focal : 1.0f;
+        const float zClipNear = 0.05f;
+        auto clipLineToDepth = [](float& lo, float& hi, float zAtZero, float slope,
+                                  float zNear, float zFar) {
+            if (std::fabs(slope) < 1.0e-7f) {
+                return zAtZero >= zNear && zAtZero <= zFar;
+            }
+            float a = (zNear - zAtZero) / slope;
+            float b = (zFar - zAtZero) / slope;
+            if (a > b) {
+                std::swap(a, b);
+            }
+            lo = std::max(lo, a);
+            hi = std::min(hi, b);
+            return hi > lo + 1.0e-5f;
+        };
+        float levelCell = baseCell;
+        bool minorLevel = true;
+        for (int level = 0; level < 8; ++level) {
+            // A line of this level only stays readable while its projected
+            // spacing is at least ~1.25 px. Coarser levels continue from there.
+            const float maxDepth =
+                std::min(kSceneGridRenderEnd,
+                         levelCell * focal / kSceneGridMinLineSpacingPixels);
+            const bool coverageComplete = maxDepth >= kSceneGridRenderEnd - 1.0e-3f;
+            const bool lastLevel = level >= 7 || (coverageComplete && !minorLevel);
+            const float alpha = minorLevel ? minorAlpha : majorAlpha;
+            if (alpha > 0.5f && maxDepth > zClipNear) {
+                const float thickness = minorLevel ? minorThickness : majorThickness;
+                const Color color =
+                    WithAlpha(minorLevel ? Color{0xC8, 0xC8, 0xC8, 255}
+                                         : Color{0xD2, 0xD2, 0xD2, 255},
+                              static_cast<uint8_t>(std::lround(alpha)));
+                const float sideRadius =
+                    maxDepth * (1.0f + tanHalfFovX) + levelCell;
+                const float xLo = std::max(-extent, eyeX - sideRadius);
+                const float xHi = std::min(extent, eyeX + sideRadius);
+                const float yLo = std::max(-extent, eyeY - sideRadius);
+                const float yHi = std::min(extent, eyeY + sideRadius);
+                if (yHi > yLo) {
+                    // Lines parallel to the X axis: fixed y = k * cell.
+                    const int first = static_cast<int>(std::ceil(yLo / levelCell));
+                    const int last = static_cast<int>(std::floor(yHi / levelCell));
+                    for (int k = first; k <= last; ++k) {
+                        if (k == 0 || (!lastLevel && k % 10 == 0)) {
+                            continue;
+                        }
+                        const float y = static_cast<float>(k) * levelCell;
+                        float lo = xLo;
+                        float hi = xHi;
+                        const float zAtZero =
+                            -eyeX * fwdX + (y - eyeY) * fwdY - eyeZ * fwdZ;
+                        if (!clipLineToDepth(lo, hi, zAtZero, fwdX, zClipNear, maxDepth)) {
+                            continue;
+                        }
+                        drawFadedLine({lo, y, 0.0f}, {hi, y, 0.0f}, thickness, color);
+                    }
+                }
+                if (xHi > xLo) {
+                    // Lines parallel to the Y axis: fixed x = k * cell.
+                    const int first = static_cast<int>(std::ceil(xLo / levelCell));
+                    const int last = static_cast<int>(std::floor(xHi / levelCell));
+                    for (int k = first; k <= last; ++k) {
+                        if (k == 0 || (!lastLevel && k % 10 == 0)) {
+                            continue;
+                        }
+                        const float x = static_cast<float>(k) * levelCell;
+                        float lo = yLo;
+                        float hi = yHi;
+                        const float zAtZero =
+                            (x - eyeX) * fwdX - eyeY * fwdY - eyeZ * fwdZ;
+                        if (!clipLineToDepth(lo, hi, zAtZero, fwdY, zClipNear, maxDepth)) {
+                            continue;
+                        }
+                        drawFadedLine({x, lo, 0.0f}, {x, hi, 0.0f}, thickness, color);
+                    }
+                }
+            }
+            if (lastLevel) {
+                break;
+            }
+            levelCell *= 10.0f;
+            minorLevel = false;
         }
-        const bool major = (std::abs(i) % 10) == 0;
-        const float alpha = major ? majorAlpha : minorAlpha;
-        if (alpha <= 0.5f) {
-            continue;
+    } else {
+        // Orthographic views are not depth-faded: keep the historical grid
+        // whose extent scales with the ortho zoom, so its on-screen coverage
+        // stays constant instead of clipping into a visible square.
+        const float cell = baseCell;
+        extent = std::max(panel.view.distance * 6.0f, cell * 40.0f);
+        const int firstLine = static_cast<int>(std::ceil(-extent / cell));
+        const int lastLine = static_cast<int>(std::floor(extent / cell));
+        for (int i = firstLine; i <= lastLine; ++i) {
+            if (i == 0) {
+                continue;
+            }
+            const bool major = (std::abs(i) % 10) == 0;
+            const float alpha = major ? majorAlpha : minorAlpha;
+            if (alpha <= 0.5f) {
+                continue;
+            }
+            const float thickness = major ? majorThickness : minorThickness;
+            const Color color = WithAlpha(major ? Color{0xD2, 0xD2, 0xD2, 255}
+                                                : Color{0xC8, 0xC8, 0xC8, 255},
+                                          static_cast<uint8_t>(std::lround(alpha)));
+            const float coordinate = static_cast<float>(i) * cell;
+            drawFadedLine({-extent, coordinate, 0.0f}, {extent, coordinate, 0.0f},
+                          thickness, color);
+            drawFadedLine({coordinate, -extent, 0.0f}, {coordinate, extent, 0.0f},
+                          thickness, color);
         }
-        const float thickness = major ? majorThickness : minorThickness;
-        const Color color = WithAlpha(major ? Color{0xD2, 0xD2, 0xD2, 255}
-                                            : Color{0xC8, 0xC8, 0xC8, 255},
-                                      static_cast<uint8_t>(std::lround(alpha)));
-        const float coordinate = static_cast<float>(i) * cell;
-        drawFadedLine({-extent, coordinate, 0.0f}, {extent, coordinate, 0.0f},
-                      thickness, color);
-        drawFadedLine({coordinate, -extent, 0.0f}, {coordinate, extent, 0.0f},
-                      thickness, color);
     }
 
     drawFadedLine({-extent, 0.0f, 0.0f}, {extent, 0.0f, 0.0f}, axisThickness,

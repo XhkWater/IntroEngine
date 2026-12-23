@@ -5010,6 +5010,53 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(hasRedAxis && hasGreenAxis && hasBlueGizmo && hasBlenderBackground,
                   "the scene viewport draws a Blender background, red X / green Y axes and an XYZ gizmo");
 
+            // The perspective grid's faded render distance is a world-space
+            // constant: zooming the orbit camera must not change the emitted
+            // grid colours (which encode depth fade and extent).
+            {
+                const float savedYaw = viewWs.SceneViewYaw(viewPanel);
+                const float savedPitch = viewWs.SceneViewPitch(viewPanel);
+                const float savedDistance = viewWs.SceneViewDistance(viewPanel);
+                const Vec3 savedTarget = viewWs.SceneViewTarget(viewPanel);
+                const bool savedPerspective = viewWs.SceneViewPerspective(viewPanel);
+                // Keep the eye and orientation identical and only move the
+                // orbit pivot along the view ray, so any colour change can
+                // only come from the grid depending on view.distance.
+                const float gridYaw = 0.65f;
+                const float gridPitch = 0.42f;
+                const Vec3 gridDir{std::cos(gridPitch) * std::sin(gridYaw),
+                                   -std::cos(gridPitch) * std::cos(gridYaw),
+                                   std::sin(gridPitch)};
+                const Vec3 gridEye{gridDir.x * 15.0f, gridDir.y * 15.0f, gridDir.z * 15.0f};
+                auto axisXColors = [&](float distance) {
+                    const Vec3 pivot{gridEye.x - gridDir.x * distance,
+                                     gridEye.y - gridDir.y * distance,
+                                     gridEye.z - gridDir.z * distance};
+                    viewWs.SetSceneViewForPreview(viewPanel, gridYaw, gridPitch, distance,
+                                                  pivot, true);
+                    DrawList gridDraw;
+                    viewWs.Draw(gridDraw);
+                    std::vector<uint32_t> colors;
+                    for (const UiVertex& vertex : gridDraw.Vertices()) {
+                        const uint8_t r = static_cast<uint8_t>(vertex.color & 0xFFu);
+                        const uint8_t g = static_cast<uint8_t>((vertex.color >> 8) & 0xFFu);
+                        const uint8_t b = static_cast<uint8_t>((vertex.color >> 16) & 0xFFu);
+                        if (r == 0xE5 && g == 0x48 && b == 0x4D) {
+                            colors.push_back(vertex.color);
+                        }
+                    }
+                    std::sort(colors.begin(), colors.end());
+                    return colors;
+                };
+                const std::vector<uint32_t> zoomedOutAxisColors = axisXColors(30.0f);
+                const std::vector<uint32_t> zoomedInAxisColors = axisXColors(2.0f);
+                viewWs.SetSceneViewForPreview(viewPanel, savedYaw, savedPitch, savedDistance,
+                                              savedTarget, savedPerspective);
+                check(!zoomedOutAxisColors.empty() &&
+                          zoomedOutAxisColors == zoomedInAxisColors,
+                      "the perspective 3D view grid keeps a fixed world-space render distance and depth fade when the wheel changes zoom instead of growing or shrinking with the camera distance");
+            }
+
             UiInput sceneMenuInput;
             sceneMenuInput.time = viewTime + 0.2;
             sceneMenuInput.mouseX = viewX;
