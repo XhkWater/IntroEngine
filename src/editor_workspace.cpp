@@ -331,10 +331,21 @@ constexpr float kSceneGridNearClip = 0.01f;
 // is at least this many pixels; coarser levels then take over, so the far
 // horizon never piles up into sub-pixel lines. The grid is emitted as plain
 // 1-pixel quads without per-fragment antialiasing, so lines packed closer than
-// about 4 pixels (as happens for the fine levels on ground seen at a grazing
-// angle from a closely zoomed camera) beat against the pixel raster and read as
-// wavy moire bands. Fade a level before it falls below this spacing.
-constexpr float kSceneGridMinLineSpacingPixels = 4.0f;
+// a few pixels (as happens for fine levels on ground seen at a grazing angle
+// from a closely zoomed camera) beat against the pixel raster and read as wavy
+// moire bands. Fade a level before it falls below this spacing.
+constexpr float kSceneGridMinLineSpacingPixels = 10.0f;
+// Perspective LOD levels subdivide by powers of two instead of decades. Every
+// visible region then has a resolvable finest level within a factor of two of
+// the spacing limit, so the grid texture stays uniform across the viewport
+// instead of jumping between a dense sub-grid and a ten-times coarser one.
+constexpr float kSceneGridLodRatio = 2.0f;
+constexpr int kSceneGridLodStep = 2;
+constexpr int kSceneGridMaxPerspectiveLevels = 40;
+// All perspective levels share one weight so a level fading out never reveals
+// an obvious patch where only a much coarser grid remains. The orthographic
+// grid below keeps its classic minor/major weights.
+constexpr float kSceneGridPerspectiveAlpha = 58.0f;
 
 Vec3 operator+(const Vec3& a, const Vec3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vec3 operator-(const Vec3& a, const Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
@@ -9429,12 +9440,13 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
         }
     };
 
-    // Blender-like infinite ground grid: the finest cell size follows the
-    // camera distance so spacing stays readable at the orbit target, while
-    // coarser LOD levels (every 10 cells) take over where the finer lines would
-    // become sub-pixel. In perspective the levels always cover the same fixed
+    // Infinite ground grid: the finest cell size follows the camera distance so
+    // spacing stays readable at the orbit target. In perspective each level is
+    // replaced by the next (twice coarser) one before its lines become too
+    // dense to rasterize cleanly, and the levels always cover the same fixed
     // world-space render distance (kSceneGridRenderStart/End), independent of
-    // the wheel zoom.
+    // the wheel zoom. The orthographic branch keeps the classic 10-way
+    // minor/major grid below.
     const float focal = std::max(camera.focal, 1.0f);
     const float worldPerPixel = view.distance / focal;
     const float rawCell = 60.0f * worldPerPixel;
@@ -9476,18 +9488,19 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
         // The projected spacing of a ground line is largest along the view
         // direction (C * focal / depth) and shrinks with the vertical
         // foreshortening of the ground plane (C * focal * |eye.z| / depth^2).
-        // Both keep shrinking towards the horizon; drawing fine levels out to
-        // the fixed fade distance either piled thousands of faint lines into a
-        // white horizon band or, while still above 1 pixel, produced wavy
-        // moire ripples where the rows beat against the pixel grid. Limit every
-        // LOD level to the camera depth where its lines are still separated by
-        // kSceneGridMinLineSpacingPixels, then fade it out; the next (10x
-        // coarser) level continues beyond it, so the grid keeps its fixed
-        // world-space extent while every emitted line stays cleanly resolved.
+        // Both keep shrinking towards the horizon; drawing levels out to the
+        // fixed fade distance either piled thousands of faint lines into a
+        // white horizon band or produced wavy moire ripples where the rows beat
+        // against the pixel grid. Limit every level to the camera depth where
+        // its lines are still separated by kSceneGridMinLineSpacingPixels, then
+        // fade it out. Levels double in cell size (every second line is passed
+        // to the next level), so beyond the fade distance the grid is still
+        // continuous and only twice as coarse: the visible mesh density changes
+        // gradually across the screen instead of leaving a patch that has a
+        // fine sub-grid next to a region with only a ten-times-larger grid.
         const double eyeHeight = std::fabs(static_cast<double>(camera.eye.z));
         float levelCell = baseCell;
-        bool minorLevel = true;
-        for (int level = 0; level < 16; ++level) {
+        for (int level = 0; level < kSceneGridMaxPerspectiveLevels; ++level) {
             const double axisScale =
                 static_cast<double>(levelCell) * focal / kSceneGridMinLineSpacingPixels;
             const double spacingLimit =
@@ -9503,14 +9516,13 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
             const float levelFadeStart =
                 std::min(kSceneGridRenderStart, levelFadeEnd * 0.25f);
             const bool coverageComplete = maxDepth >= kSceneGridRenderEnd - 1.0e-3f;
-            const bool lastLevel = level >= 15 || (coverageComplete && !minorLevel);
-            const float alpha = minorLevel ? minorAlpha : majorAlpha;
-            if (alpha > 0.5f && maxDepth > zClipNear) {
-                const float thickness = minorLevel ? minorThickness : majorThickness;
-                const Color color =
-                    WithAlpha(minorLevel ? Color{0xC8, 0xC8, 0xC8, 255}
-                                         : Color{0xD2, 0xD2, 0xD2, 255},
-                              static_cast<uint8_t>(std::lround(alpha)));
+            const bool lastLevel =
+                level >= kSceneGridMaxPerspectiveLevels - 1 || coverageComplete;
+            if (maxDepth > zClipNear) {
+                const float thickness = majorThickness;
+                const Color color = WithAlpha(
+                    Color{0xD2, 0xD2, 0xD2, 255},
+                    static_cast<uint8_t>(std::lround(kSceneGridPerspectiveAlpha)));
                 const float sideRadius =
                     maxDepth * (1.0f + tanHalfFovX) + levelCell;
                 const float xLo = std::max(-extent, eyeX - sideRadius);
@@ -9522,7 +9534,7 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
                     const int first = static_cast<int>(std::ceil(yLo / levelCell));
                     const int last = static_cast<int>(std::floor(yHi / levelCell));
                     for (int k = first; k <= last; ++k) {
-                        if (k == 0 || (!lastLevel && k % 10 == 0)) {
+                        if (k == 0 || (!lastLevel && k % kSceneGridLodStep == 0)) {
                             continue;
                         }
                         const float y = static_cast<float>(k) * levelCell;
@@ -9542,7 +9554,7 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
                     const int first = static_cast<int>(std::ceil(xLo / levelCell));
                     const int last = static_cast<int>(std::floor(xHi / levelCell));
                     for (int k = first; k <= last; ++k) {
-                        if (k == 0 || (!lastLevel && k % 10 == 0)) {
+                        if (k == 0 || (!lastLevel && k % kSceneGridLodStep == 0)) {
                             continue;
                         }
                         const float x = static_cast<float>(k) * levelCell;
@@ -9561,8 +9573,7 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
             if (lastLevel) {
                 break;
             }
-            levelCell *= 10.0f;
-            minorLevel = false;
+            levelCell *= kSceneGridLodRatio;
         }
     } else {
         // Orthographic views are not depth-faded: keep the historical grid
