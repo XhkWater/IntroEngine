@@ -35,29 +35,16 @@ bool ReadLayoutDocument(const std::filesystem::path& file, json& document) {
 
 bool WriteLayoutDocument(const std::filesystem::path& file, const json& document,
                          const std::filesystem::path& projectRoot) {
-    std::error_code ec;
-    if (!file.parent_path().empty()) {
-        std::filesystem::create_directories(file.parent_path(), ec);
-    }
-    const std::filesystem::path temporary = file.wstring() + L".tmp";
-    {
-        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-        if (!out) {
-            LogWarn("Could not write editor layout store '%s'",
-                    platform::PathToUtf8(temporary).c_str());
-            return false;
-        }
-        out << document.dump(2) << '\n';
-    }
-    if (!MoveFileExW(temporary.c_str(), file.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        LogWarn("Could not replace editor layout store for '%s' (error %lu)",
-                platform::PathToUtf8(projectRoot).c_str(), GetLastError());
-        std::filesystem::remove(temporary, ec);
+    std::string error;
+    if (!platform::WriteFileAtomically(file, document.dump(2) + "\n", &error)) {
+        LogWarn("Could not replace editor layout store for '%s': %s",
+                platform::PathToUtf8(projectRoot).c_str(), error.c_str());
         return false;
     }
     return true;
 }
+
+const wchar_t* kEditorLayoutMutex = L"Local\\IntroEngine.EditorLayout.v1";
 
 } // namespace
 
@@ -76,6 +63,15 @@ bool SaveProjectLayout(const std::filesystem::path& file,
     if (!layout.is_object()) {
         return false;
     }
+    // editor_layout.json holds a document for every project. Several running
+    // instances may save layouts for different projects, so the read-modify-
+    // write below must be atomic across processes or one instance would
+    // silently drop the project entries written by another.
+    platform::NamedMutex lock(kEditorLayoutMutex);
+    if (!lock.Lock()) {
+        LogWarn("Could not lock the shared editor layout store");
+        return false;
+    }
     json document;
     document["version"] = 1;
     document["projects"] = json::object();
@@ -92,6 +88,10 @@ bool LoadProjectLayout(const std::filesystem::path& file,
                        const std::filesystem::path& projectRoot,
                        std::string& layoutJson) {
     if (file.empty() || projectRoot.empty()) {
+        return false;
+    }
+    platform::NamedMutex lock(kEditorLayoutMutex);
+    if (!lock.Lock()) {
         return false;
     }
     json document;

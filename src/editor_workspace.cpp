@@ -618,19 +618,20 @@ void EditorWorkspace::SavePreferences() const {
     if (preferencesPath_.empty()) {
         return;
     }
-    std::error_code ec;
-    if (!preferencesPath_.parent_path().empty()) {
-        std::filesystem::create_directories(preferencesPath_.parent_path(), ec);
+    // explorer.json is shared by every running instance; serialise updates
+    // and replace it atomically so a concurrent reader never sees half a file.
+    platform::NamedMutex lock(L"Local\\IntroEngine.ExplorerPreferences.v1");
+    if (!lock.Lock()) {
+        LogWarn("Could not lock explorer preferences for saving");
+        return;
     }
     json document = json::object();
     document["skipPermanentDeleteWarning"] = skipPermanentDeleteWarning_;
-    std::ofstream out(preferencesPath_, std::ios::binary | std::ios::trunc);
-    if (!out) {
-        LogWarn("Could not save explorer preferences to '%s'",
-                platform::PathToUtf8(preferencesPath_).c_str());
-        return;
+    std::string error;
+    if (!platform::WriteFileAtomically(preferencesPath_, document.dump(2) + "\n", &error)) {
+        LogWarn("Could not save explorer preferences to '%s': %s",
+                platform::PathToUtf8(preferencesPath_).c_str(), error.c_str());
     }
-    out << document.dump(2) << "\n";
 }
 
 std::filesystem::path EditorWorkspace::NormalizeRoot(const std::filesystem::path& root) {

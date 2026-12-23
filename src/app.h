@@ -99,6 +99,7 @@ private:
     std::vector<uint32_t> pendingChars_;
 
     double lastThemeCheck_ = 0.0;
+    double lastProjectStoreRefresh_ = 0.0;
     int hiddenTestFrames_ = 0;
     int exitCode_ = 0;
     HWND startHwnd_ = nullptr;

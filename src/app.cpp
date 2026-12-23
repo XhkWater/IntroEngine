@@ -510,6 +510,17 @@ int Application::Run() {
         UpdateThemeIfNeeded();
 
         if (!startHidden_ && !iconified) {
+            // Several engine instances may be running. Refresh the project
+            // list from the shared store while the start page is visible so
+            // projects / favourites changed by another instance appear
+            // automatically instead of remaining stale until a manual reload.
+            const double now = glfwGetTime();
+            if (now - lastProjectStoreRefresh_ >= 0.75) {
+                lastProjectStoreRefresh_ = now;
+                if (storeLoaded_ && !store_.IsPreview()) {
+                    (void)store_.Reload();
+                }
+            }
             const bool rendered = RenderFrame(false);
             if (hiddenTest_) {
                 if (rendered) {
@@ -608,9 +619,9 @@ void Application::Shutdown() {
         glfwTerminate();
         glfwInitialized_ = false;
     }
-    if (storeLoaded_ && !store_.IsPreview()) {
-        store_.Save();
-    }
+    // Project mutations are persisted immediately (under a cross-process
+    // lock). Do not save a stale shutdown snapshot here: another running
+    // instance may have changed projects.json since this instance started.
 }
 
 void Application::KeyCallback(GLFWwindow* window, int key, int scancode, int action,

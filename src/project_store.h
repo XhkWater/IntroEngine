@@ -19,6 +19,8 @@ struct Project {
 class ProjectStore {
 public:
     ProjectStore();
+    // Uses `dataDir` instead of %APPDATA%\IntroEngine (tests / isolated stores).
+    explicit ProjectStore(std::filesystem::path dataDir);
 
     bool Load();
     bool Save();
@@ -48,6 +50,13 @@ public:
     void CreatePreviewSamples();
 
 private:
+    void ResetDefaults();
+    bool ReadFromDisk(std::vector<Project>& outProjects, float& outNavWidth,
+                      std::filesystem::path& outDefaultParent, bool logMissing) const;
+    bool WriteToDisk(const std::vector<Project>& projects, float navWidth,
+                     const std::filesystem::path& defaultParent) const;
+    void RefreshFromDiskLocked();
+
     std::vector<Project> projects_;
     std::filesystem::path dataDir_;
     std::filesystem::path dataFile_;

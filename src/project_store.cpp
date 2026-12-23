@@ -98,54 +98,68 @@ std::string ReadProjectName(const std::filesystem::path& folder) {
 
 } // namespace
 
+namespace {
+
+const wchar_t* kProjectsStoreMutex = L"Local\\IntroEngine.ProjectsStore.v1";
+
+} // namespace
+
 ProjectStore::ProjectStore() {
     dataDir_ = platform::AppDataDir();
     dataFile_ = dataDir_ / L"projects.json";
     defaultParent_ = platform::DefaultProjectParent();
 }
 
-bool ProjectStore::Load() {
+ProjectStore::ProjectStore(std::filesystem::path dataDir) : dataDir_(std::move(dataDir)) {
+    dataFile_ = dataDir_ / L"projects.json";
+    defaultParent_ = platform::DefaultProjectParent();
+}
+
+void ProjectStore::ResetDefaults() {
     projects_.clear();
     navWidth_ = 242.0f;
     defaultParent_ = platform::DefaultProjectParent();
-    loaded_ = true;
+}
 
-    std::error_code ec;
-    std::filesystem::create_directories(dataDir_, ec);
-
+bool ProjectStore::ReadFromDisk(std::vector<Project>& outProjects, float& outNavWidth,
+                                std::filesystem::path& outDefaultParent,
+                                bool logMissing) const {
+    outProjects.clear();
+    outNavWidth = 242.0f;
+    outDefaultParent = platform::DefaultProjectParent();
     std::ifstream stream(dataFile_, std::ios::binary);
     if (!stream) {
-        LogInfo("No project store yet at '%s'", platform::PathToUtf8(dataFile_).c_str());
+        if (logMissing) {
+            LogInfo("No project store yet at '%s'", platform::PathToUtf8(dataFile_).c_str());
+        }
         return true;
     }
-
     json root;
     try {
         stream >> root;
     } catch (const std::exception& ex) {
         LogError("Project store is not valid JSON: %s", ex.what());
         stream.close();
+        std::error_code copyEc;
         std::filesystem::path backup = dataFile_;
         backup += L".corrupt";
-        std::filesystem::copy_file(dataFile_, backup, std::filesystem::copy_options::overwrite_existing, ec);
+        std::filesystem::copy_file(dataFile_, backup,
+                                   std::filesystem::copy_options::overwrite_existing, copyEc);
         return false;
     }
-
     if (!root.is_object()) {
         LogError("Project store root is not an object");
         return false;
     }
-
     if (root.contains("navWidth") && root["navWidth"].is_number()) {
-        navWidth_ = std::clamp(root["navWidth"].get<float>(), 190.0f, 420.0f);
+        outNavWidth = std::clamp(root["navWidth"].get<float>(), 190.0f, 420.0f);
     }
     if (root.contains("defaultProjectPath") && root["defaultProjectPath"].is_string()) {
         const auto value = root["defaultProjectPath"].get<std::string>();
         if (!value.empty()) {
-            defaultParent_ = platform::PathFromUtf8(value);
+            outDefaultParent = platform::PathFromUtf8(value);
         }
     }
-
     if (root.contains("projects") && root["projects"].is_array()) {
         for (const auto& item : root["projects"]) {
             if (!item.is_object()) {
@@ -175,27 +189,23 @@ bool ProjectStore::Load() {
                     platform::FileModifiedTime(project.path / L"project.intro");
                 project.modified = std::max({project.modified, folderTime, projectFileTime});
             }
-            projects_.push_back(std::move(project));
+            outProjects.push_back(std::move(project));
         }
     }
-
-    LogInfo("Loaded %zu project(s)", projects_.size());
+    if (logMissing) {
+        LogInfo("Loaded %zu project(s)", outProjects.size());
+    }
     return true;
 }
 
-bool ProjectStore::Save() {
-    if (preview_) {
-        return true;
-    }
-    std::error_code ec;
-    std::filesystem::create_directories(dataDir_, ec);
-
+bool ProjectStore::WriteToDisk(const std::vector<Project>& projects, float navWidth,
+                               const std::filesystem::path& defaultParent) const {
     json root;
     root["version"] = 1;
-    root["navWidth"] = navWidth_;
-    root["defaultProjectPath"] = platform::PathToUtf8(defaultParent_);
+    root["navWidth"] = navWidth;
+    root["defaultProjectPath"] = platform::PathToUtf8(defaultParent);
     json array = json::array();
-    for (const Project& project : projects_) {
+    for (const Project& project : projects) {
         json item;
         item["id"] = project.id;
         item["name"] = project.name;
@@ -206,26 +216,74 @@ bool ProjectStore::Save() {
         array.push_back(std::move(item));
     }
     root["projects"] = std::move(array);
-
-    const std::filesystem::path temporary = dataFile_.wstring() + L".tmp";
-    {
-        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-        if (!out) {
-            LogError("Could not write project store '%s'", platform::PathToUtf8(temporary).c_str());
-            return false;
-        }
-        out << root.dump(2) << '\n';
-    }
-    if (!MoveFileExW(temporary.c_str(), dataFile_.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        LogError("Could not replace project store (error %lu)", GetLastError());
-        std::filesystem::remove(temporary, ec);
+    std::string error;
+    if (!platform::WriteFileAtomically(dataFile_, root.dump(2) + "\n", &error)) {
+        LogError("Could not write project store '%s': %s",
+                 platform::PathToUtf8(dataFile_).c_str(), error.c_str());
         return false;
     }
     return true;
 }
 
-bool ProjectStore::Reload() { return Load(); }
+void ProjectStore::RefreshFromDiskLocked() {
+    std::vector<Project> latest;
+    float width = navWidth_;
+    std::filesystem::path parent = defaultParent_;
+    if (ReadFromDisk(latest, width, parent, false)) {
+        projects_ = std::move(latest);
+        navWidth_ = width;
+        defaultParent_ = std::move(parent);
+    }
+}
+
+bool ProjectStore::Load() {
+    // Every instance shares one projects.json. Serialise the read and keep the
+    // in-memory snapshot fresh so a later mutation never writes stale data
+    // over changes made by another running instance.
+    platform::NamedMutex lock(kProjectsStoreMutex);
+    if (!lock.Lock()) {
+        LogWarn("Could not lock the shared project store; loading without lock");
+    }
+    ResetDefaults();
+    loaded_ = true;
+    return ReadFromDisk(projects_, navWidth_, defaultParent_, true);
+}
+
+bool ProjectStore::Save() {
+    if (preview_) {
+        return true;
+    }
+    platform::NamedMutex lock(kProjectsStoreMutex);
+    if (!lock.Lock()) {
+        LogError("Could not lock the shared project store for saving");
+        return false;
+    }
+    return WriteToDisk(projects_, navWidth_, defaultParent_);
+}
+
+bool ProjectStore::Reload() {
+    if (preview_) {
+        return true;
+    }
+    // Quiet refresh used by the start page: picks up projects, favourites and
+    // list removals performed by other running instances without logging a
+    // "Loaded N project(s)" line every time.
+    platform::NamedMutex lock(kProjectsStoreMutex);
+    if (!lock.Lock()) {
+        return false;
+    }
+    std::vector<Project> latest;
+    float width = navWidth_;
+    std::filesystem::path parent = defaultParent_;
+    if (!ReadFromDisk(latest, width, parent, false)) {
+        return false;
+    }
+    projects_ = std::move(latest);
+    navWidth_ = width;
+    defaultParent_ = std::move(parent);
+    loaded_ = true;
+    return true;
+}
 
 Project* ProjectStore::FindById(const std::string& id) {
     auto it = std::find_if(projects_.begin(), projects_.end(),
@@ -240,13 +298,23 @@ const Project* ProjectStore::FindById(const std::string& id) const {
 }
 
 bool ProjectStore::SetFavorite(const std::string& id, bool favorite) {
+    platform::NamedMutex lock(kProjectsStoreMutex);
+    if (!preview_) {
+        if (!lock.Lock()) {
+            LogWarn("Could not lock the shared project store for SetFavorite");
+            return false;
+        }
+        // Merge with the latest on-disk list: another instance may have added,
+        // removed or starred projects since this instance loaded its snapshot.
+        RefreshFromDiskLocked();
+    }
     Project* project = FindById(id);
     if (!project) {
         return false;
     }
     project->favorite = favorite;
     if (!preview_) {
-        Save();
+        WriteToDisk(projects_, navWidth_, defaultParent_);
     }
     return true;
 }
@@ -254,6 +322,14 @@ bool ProjectStore::SetFavorite(const std::string& id, bool favorite) {
 bool ProjectStore::CreateProject(const std::string& rawName,
                                  const std::filesystem::path& parent, Project& outProject,
                                  std::string& errorMessage) {
+    platform::NamedMutex lock(kProjectsStoreMutex);
+    if (!preview_) {
+        if (!lock.Lock()) {
+            errorMessage = "无法锁定项目存储，请稍后重试";
+            return false;
+        }
+        RefreshFromDiskLocked();
+    }
     const std::string name = TrimAscii(rawName);
     errorMessage = ValidateName(name);
     if (!errorMessage.empty()) {
@@ -321,13 +397,21 @@ bool ProjectStore::CreateProject(const std::string& rawName,
     outProject = project;
     projects_.push_back(project);
     if (!preview_) {
-        Save();
+        WriteToDisk(projects_, navWidth_, defaultParent_);
     }
     LogInfo("Created project '%s' at '%s'", name.c_str(), platform::PathToUtf8(target).c_str());
     return true;
 }
 
 bool ProjectStore::RemoveFromList(const std::string& id) {
+    platform::NamedMutex lock(kProjectsStoreMutex);
+    if (!preview_) {
+        if (!lock.Lock()) {
+            LogWarn("Could not lock the shared project store for RemoveFromList");
+            return false;
+        }
+        RefreshFromDiskLocked();
+    }
     auto it = std::find_if(projects_.begin(), projects_.end(),
                            [&](const Project& project) { return project.id == id; });
     if (it == projects_.end()) {
@@ -335,21 +419,40 @@ bool ProjectStore::RemoveFromList(const std::string& id) {
     }
     projects_.erase(it);
     if (!preview_) {
-        Save();
+        WriteToDisk(projects_, navWidth_, defaultParent_);
     }
     LogInfo("Removed project '%s' from the list", id.c_str());
     return true;
 }
 
 bool ProjectStore::DeleteFromDisk(const std::string& id, std::string& errorMessage) {
+    platform::NamedMutex lock(kProjectsStoreMutex);
+    std::filesystem::path rememberedPath;
+    if (const Project* current = FindById(id)) {
+        rememberedPath = current->path;
+    }
+    if (!preview_) {
+        if (!lock.Lock()) {
+            errorMessage = "无法锁定项目存储，请稍后重试";
+            return false;
+        }
+        RefreshFromDiskLocked();
+    }
     auto it = std::find_if(projects_.begin(), projects_.end(),
                            [&](const Project& project) { return project.id == id; });
     if (it == projects_.end()) {
-        errorMessage = "项目不存在";
-        return false;
+        // Another instance may already have removed the list entry while this
+        // instance still showed it. Deleting the remembered folder is still
+        // honoured, and the merged list is written back afterwards.
+        if (rememberedPath.empty()) {
+            errorMessage = "项目不存在";
+            return false;
+        }
+    } else {
+        rememberedPath = it->path;
     }
 
-    const std::filesystem::path path = it->path;
+    const std::filesystem::path path = rememberedPath;
     if (path.empty() || !path.has_parent_path() || path == path.root_path()) {
         errorMessage = "项目路径无效，已拒绝删除";
         return false;
@@ -366,25 +469,43 @@ bool ProjectStore::DeleteFromDisk(const std::string& id, std::string& errorMessa
         }
     }
 
-    projects_.erase(it);
+    if (it != projects_.end()) {
+        projects_.erase(it);
+    }
     if (!preview_) {
-        Save();
+        WriteToDisk(projects_, navWidth_, defaultParent_);
     }
     LogInfo("Deleted project folder '%s'", platform::PathToUtf8(path).c_str());
     return true;
 }
 
 void ProjectStore::SetNavWidth(float width) {
+    platform::NamedMutex lock(kProjectsStoreMutex);
+    if (!preview_) {
+        if (!lock.Lock()) {
+            LogWarn("Could not lock the shared project store for SetNavWidth");
+            return;
+        }
+        RefreshFromDiskLocked();
+    }
     navWidth_ = std::clamp(width, 190.0f, 420.0f);
     if (!preview_) {
-        Save();
+        WriteToDisk(projects_, navWidth_, defaultParent_);
     }
 }
 
 void ProjectStore::SetDefaultParent(const std::filesystem::path& path) {
+    platform::NamedMutex lock(kProjectsStoreMutex);
+    if (!preview_) {
+        if (!lock.Lock()) {
+            LogWarn("Could not lock the shared project store for SetDefaultParent");
+            return;
+        }
+        RefreshFromDiskLocked();
+    }
     defaultParent_ = path;
     if (!preview_) {
-        Save();
+        WriteToDisk(projects_, navWidth_, defaultParent_);
     }
 }
 

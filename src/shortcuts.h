@@ -144,12 +144,17 @@ public:
     std::string Display(ShortcutAction action) const;
 
     bool Load(const std::filesystem::path& path);
-    bool Save(const std::filesystem::path& path) const;
+    // Persists this instance's changed bindings. Saving acquires a cross-
+    // process lock, merges with the latest shortcuts.json on disk and only
+    // overrides actions that differ from the baseline loaded in this instance,
+    // so two running editors editing different shortcuts keep both changes.
+    bool Save(const std::filesystem::path& path);
 
     static KeyBinding DefaultBinding(ShortcutAction action);
 
 private:
     std::array<KeyBinding, kShortcutActionCount> bindings_{};
+    std::array<KeyBinding, kShortcutActionCount> baselineBindings_{};
 };
 
 } // namespace intro

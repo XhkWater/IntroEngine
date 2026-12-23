@@ -26,6 +26,32 @@ std::string FormatLocalTime(int64_t unixSeconds);
 std::string FormatIsoTime(int64_t unixSeconds);
 int64_t FileModifiedTime(const std::filesystem::path& path);
 
+// Cross-process named mutex used to serialise read-modify-write updates of
+// shared per-user stores (projects.json, editor_layout.json, shortcuts.json
+// and explorer.json) when several Intro Engine instances are running.
+class NamedMutex {
+public:
+    explicit NamedMutex(const std::wstring& name);
+    ~NamedMutex();
+    NamedMutex(const NamedMutex&) = delete;
+    NamedMutex& operator=(const NamedMutex&) = delete;
+
+    bool Lock(unsigned timeoutMs = 5000);
+    void Unlock();
+    bool IsLocked() const { return locked_; }
+
+private:
+    HANDLE handle_ = nullptr;
+    bool locked_ = false;
+};
+
+// Replaces `target` atomically with `data`: writes a process/thread-unique
+// sibling temporary file, flushes it, then MoveFileEx(REPLACE_EXISTING).
+// Concurrent instances never share a fixed ".tmp" name and readers never see a
+// half-written JSON file.
+bool WriteFileAtomically(const std::filesystem::path& target, const std::string& data,
+                         std::string* error = nullptr);
+
 void OpenInExplorer(const std::filesystem::path& path);
 void RevealInExplorer(const std::filesystem::path& path);
 bool MoveToRecycleBin(const std::filesystem::path& path);

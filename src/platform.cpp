@@ -3,6 +3,7 @@
 #include "log.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <ctime>
@@ -350,6 +351,131 @@ std::vector<std::filesystem::path> GetClipboardFilePaths() {
 
 uint32_t ClipboardSequenceNumber() {
     return static_cast<uint32_t>(GetClipboardSequenceNumber());
+}
+
+namespace {
+
+std::atomic<uint64_t> g_atomicWriteCounter{0};
+
+void SetStoreError(std::string* error, const std::string& message) {
+    if (error) {
+        *error = message;
+    }
+}
+
+} // namespace
+
+NamedMutex::NamedMutex(const std::wstring& name) {
+    handle_ = CreateMutexW(nullptr, FALSE, name.c_str());
+    if (!handle_) {
+        LogWarn("Could not create named mutex '%s' (error %lu)",
+                WideToUtf8(name).c_str(), GetLastError());
+    }
+}
+
+NamedMutex::~NamedMutex() {
+    Unlock();
+    if (handle_) {
+        CloseHandle(handle_);
+        handle_ = nullptr;
+    }
+}
+
+bool NamedMutex::Lock(unsigned timeoutMs) {
+    if (!handle_) {
+        return false;
+    }
+    const DWORD result = WaitForSingleObject(handle_, timeoutMs);
+    if (result == WAIT_OBJECT_0 || result == WAIT_ABANDONED) {
+        locked_ = true;
+        return true;
+    }
+    return false;
+}
+
+void NamedMutex::Unlock() {
+    if (handle_ && locked_) {
+        ReleaseMutex(handle_);
+        locked_ = false;
+    }
+}
+
+bool WriteFileAtomically(const std::filesystem::path& target, const std::string& data,
+                         std::string* error) {
+    if (error) {
+        error->clear();
+    }
+    if (target.empty()) {
+        SetStoreError(error, "empty target path");
+        return false;
+    }
+    std::error_code ec;
+    if (!target.parent_path().empty()) {
+        std::filesystem::create_directories(target.parent_path(), ec);
+        if (ec) {
+            SetStoreError(error, "could not create parent directory: " + ec.message());
+            return false;
+        }
+    }
+    const unsigned long pid = static_cast<unsigned long>(GetCurrentProcessId());
+    const unsigned long tid = static_cast<unsigned long>(GetCurrentThreadId());
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const uint64_t serial = g_atomicWriteCounter.fetch_add(1, std::memory_order_relaxed);
+        const std::filesystem::path temporary =
+            target.wstring() + L".tmp." + std::to_wstring(pid) + L"." + std::to_wstring(tid) +
+            L"." + std::to_wstring(serial);
+        HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) {
+            SetStoreError(error, "could not create temporary file (error " +
+                                     std::to_string(GetLastError()) + ")");
+            continue;
+        }
+        bool written = true;
+        size_t offset = 0;
+        while (offset < data.size()) {
+            const DWORD chunk = static_cast<DWORD>(
+                std::min<size_t>(data.size() - offset, 1u << 20));
+            DWORD wrote = 0;
+            if (!WriteFile(file, data.data() + offset, chunk, &wrote, nullptr) ||
+                wrote != chunk) {
+                written = false;
+                break;
+            }
+            offset += wrote;
+        }
+        if (written) {
+            written = FlushFileBuffers(file) != 0;
+        }
+        const DWORD writeError = written ? 0 : GetLastError();
+        CloseHandle(file);
+        if (!written) {
+            DeleteFileW(temporary.c_str());
+            SetStoreError(error, "could not write temporary file (error " +
+                                     std::to_string(writeError) + ")");
+            continue;
+        }
+        DWORD moveError = 0;
+        for (int retry = 0; retry < 40; ++retry) {
+            if (MoveFileExW(temporary.c_str(), target.c_str(),
+                            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                if (error) {
+                    error->clear();
+                }
+                return true;
+            }
+            moveError = GetLastError();
+            if (moveError != ERROR_ACCESS_DENIED && moveError != ERROR_SHARING_VIOLATION &&
+                moveError != ERROR_LOCK_VIOLATION) {
+                break;
+            }
+            Sleep(2);
+        }
+        DeleteFileW(temporary.c_str());
+        SetStoreError(error, "could not atomically replace target (error " +
+                                 std::to_string(moveError) + ")");
+    }
+    return false;
 }
 
 std::vector<uint8_t> MakeAppIconRGBA(int size) {

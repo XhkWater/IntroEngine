@@ -1,6 +1,7 @@
 #include "shortcuts.h"
 
 #include "common.h"
+#include "platform.h"
 
 #include <GLFW/glfw3.h>
 
@@ -655,7 +656,12 @@ bool ParseKeyBinding(const std::string& text, KeyBinding& out) {
     return true;
 }
 
-ShortcutManager::ShortcutManager() { ResetDefaults(); }
+const wchar_t* kShortcutsStoreMutex = L"Local\\IntroEngine.ShortcutsStore.v1";
+
+ShortcutManager::ShortcutManager() {
+    ResetDefaults();
+    baselineBindings_ = bindings_;
+}
 
 KeyBinding ShortcutManager::DefaultBinding(ShortcutAction action) {
     KeyBinding binding;
@@ -895,6 +901,11 @@ void ShortcutManager::ResetDefaults() {
     for (int i = 0; i < kShortcutActionCount; ++i) {
         bindings_[static_cast<size_t>(i)] = DefaultBinding(static_cast<ShortcutAction>(i));
     }
+    // A reset differs from every valid baseline binding, so a subsequent
+    // merged Save overwrites even actions another instance customised.
+    for (KeyBinding& binding : baselineBindings_) {
+        binding = KeyBinding{};
+    }
 }
 
 KeyBinding ShortcutManager::Binding(ShortcutAction action) const {
@@ -919,7 +930,12 @@ std::string ShortcutManager::Display(ShortcutAction action) const {
 
 bool ShortcutManager::Load(const std::filesystem::path& path) {
     ResetDefaults();
+    baselineBindings_ = bindings_;
     if (path.empty()) {
+        return false;
+    }
+    platform::NamedMutex lock(kShortcutsStoreMutex);
+    if (!lock.Lock()) {
         return false;
     }
     std::ifstream stream(path, std::ios::binary);
@@ -983,21 +999,31 @@ bool ShortcutManager::Load(const std::filesystem::path& path) {
                            DefaultBinding(ShortcutAction::OutlinerAddObject));
             }
         }
+        baselineBindings_ = bindings_;
         return true;
     } catch (...) {
         return false;
     }
 }
 
-bool ShortcutManager::Save(const std::filesystem::path& path) const {
+bool ShortcutManager::Save(const std::filesystem::path& path) {
     if (path.empty()) {
         return false;
     }
-    std::error_code ec;
-    if (!path.parent_path().empty()) {
-        std::filesystem::create_directories(path.parent_path(), ec);
-        if (ec) {
-            return false;
+    platform::NamedMutex lock(kShortcutsStoreMutex);
+    if (!lock.Lock()) {
+        return false;
+    }
+    // Start from the newest file on disk (another instance may have changed
+    // other actions) and overlay only the bindings this instance changed since
+    // its own Load / last Save baseline. A "restore defaults" changes every
+    // differing action, so it still intentionally wins for all actions.
+    ShortcutManager latest;
+    (void)latest.Load(path);
+    std::array<KeyBinding, kShortcutActionCount> merged = latest.bindings_;
+    for (int i = 0; i < kShortcutActionCount; ++i) {
+        if (bindings_[static_cast<size_t>(i)] != baselineBindings_[static_cast<size_t>(i)]) {
+            merged[static_cast<size_t>(i)] = bindings_[static_cast<size_t>(i)];
         }
     }
     json root;
@@ -1005,16 +1031,18 @@ bool ShortcutManager::Save(const std::filesystem::path& path) const {
     json shortcuts = json::object();
     for (int i = 0; i < kShortcutActionCount; ++i) {
         const auto action = static_cast<ShortcutAction>(i);
-        shortcuts[ShortcutActionId(action)] = Display(action);
+        shortcuts[ShortcutActionId(action)] =
+            FormatKeyBinding(merged[static_cast<size_t>(i)]);
     }
     root["shortcuts"] = std::move(shortcuts);
 
-    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
-    if (!stream) {
+    std::string error;
+    if (!platform::WriteFileAtomically(path, root.dump(2) + "\n", &error)) {
         return false;
     }
-    stream << root.dump(2) << '\n';
-    return stream.good();
+    bindings_ = merged;
+    baselineBindings_ = merged;
+    return true;
 }
 
 } // namespace intro
