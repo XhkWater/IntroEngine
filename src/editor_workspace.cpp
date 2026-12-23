@@ -331,21 +331,19 @@ constexpr float kSceneGridNearClip = 0.01f;
 // is at least this many pixels; coarser levels then take over, so the far
 // horizon never piles up into sub-pixel lines. The grid is emitted as plain
 // 1-pixel quads without per-fragment antialiasing, so lines packed closer than
-// a few pixels (as happens for fine levels on ground seen at a grazing angle
-// from a closely zoomed camera) beat against the pixel raster and read as wavy
-// moire bands. Fade a level before it falls below this spacing.
-constexpr float kSceneGridMinLineSpacingPixels = 10.0f;
-// Perspective LOD levels subdivide by powers of two instead of decades. Every
-// visible region then has a resolvable finest level within a factor of two of
-// the spacing limit, so the grid texture stays uniform across the viewport
-// instead of jumping between a dense sub-grid and a ten-times coarser one.
-constexpr float kSceneGridLodRatio = 2.0f;
-constexpr int kSceneGridLodStep = 2;
-constexpr int kSceneGridMaxPerspectiveLevels = 40;
-// All perspective levels share one weight so a level fading out never reveals
-// an obvious patch where only a much coarser grid remains. The orthographic
-// grid below keeps its classic minor/major weights.
-constexpr float kSceneGridPerspectiveAlpha = 58.0f;
+// a few pixels beat against the pixel raster and read as wavy moire bands. Fade
+// a level before it falls below this spacing, while it is still faint enough
+// that its disappearance is a gentle transition rather than a visible patch.
+constexpr float kSceneGridMinLineSpacingPixels = 4.0f;
+// Perspective LOD levels subdivide by decades like Blender's grid: each level
+// draws the lines that subdivide the next (10x coarser) level. Its lines are
+// faint minor lines while a finer level is still visible, and crossfade to the
+// bold major weight as that finer level fades out with distance.
+constexpr float kSceneGridLodRatio = 10.0f;
+constexpr int kSceneGridLodStep = 10;
+constexpr int kSceneGridMaxPerspectiveLevels = 16;
+constexpr float kSceneGridMinorLineAlpha = 34.0f;
+constexpr float kSceneGridMajorLineAlpha = 64.0f;
 
 Vec3 operator+(const Vec3& a, const Vec3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vec3 operator-(const Vec3& a, const Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
@@ -9386,15 +9384,20 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
     };
     // Lines fade with depth so the dense far end of the perspective grid melts
     // into the viewport background instead of piling up into a bright horizon.
+    // `styleStart..styleEnd` optionally fades a line from its full color weight
+    // down to `styleMinorFactor` of it with depth (major -> minor transition).
     auto drawFadedLine = [&](const Vec3& a, const Vec3& b, float thickness, Color color,
-                             float fadeStart, float fadeEnd) {
+                             float fadeStart, float fadeEnd, float styleStart,
+                             float styleEnd, float styleMinorFactor) {
         int segments = 1;
+        const bool styled = styleEnd > styleStart && styleMinorFactor < 0.9999f;
         if (camera.perspective) {
             const float depthA = ToCameraSpace(camera, a).z;
             const float depthB = ToCameraSpace(camera, b).z;
             const float nearDepth = std::min(depthA, depthB);
             const float farDepth = std::max(depthA, depthB);
-            if (farDepth <= fadeStart) {
+            const float constantUntil = styled ? std::min(fadeStart, styleStart) : fadeStart;
+            if (farDepth <= constantUntil) {
                 // The whole segment is in the fully opaque range: one gradient
                 // quad with identical end colours is enough. This keeps the
                 // near fine-LOD grid cheap even though it now spans the fixed
@@ -9403,7 +9406,7 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
             } else if (nearDepth >= fadeEnd) {
                 return;
             } else {
-                segments = 10;
+                segments = styled ? 16 : 10;
             }
         }
         auto depthFade = [&](const Vec3& point) {
@@ -9411,7 +9414,12 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
                 return 1.0f;
             }
             const float depth = ToCameraSpace(camera, point).z;
-            return 1.0f - smoothStep(fadeStart, fadeEnd, depth);
+            float fade = 1.0f - smoothStep(fadeStart, fadeEnd, depth);
+            if (styled) {
+                const float styleT = smoothStep(styleStart, styleEnd, depth);
+                fade *= 1.0f - (1.0f - styleMinorFactor) * styleT;
+            }
+            return fade;
         };
         auto scaledColor = [&](float fade) {
             Color faded = color;
@@ -9455,8 +9463,8 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
     const float baseCell = std::pow(10.0f, cellLevel);
     const float cellFraction = logCell - cellLevel;
     const float fineFade = 1.0f - smoothStep(0.55f, 0.95f, cellFraction);
-    const float minorAlpha = 34.0f * fineFade;
-    const float majorAlpha = 64.0f;
+    const float minorAlpha = kSceneGridMinorLineAlpha * fineFade;
+    const float majorAlpha = kSceneGridMajorLineAlpha;
     const float minorThickness = std::max(1.0f, S(1.0f));
     const float majorThickness = std::max(1.0f, S(1.35f));
     const float axisThickness = std::max(1.5f, S(1.8f));
@@ -9488,16 +9496,17 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
         // The projected spacing of a ground line is largest along the view
         // direction (C * focal / depth) and shrinks with the vertical
         // foreshortening of the ground plane (C * focal * |eye.z| / depth^2).
-        // Both keep shrinking towards the horizon; drawing levels out to the
-        // fixed fade distance either piled thousands of faint lines into a
-        // white horizon band or produced wavy moire ripples where the rows beat
-        // against the pixel grid. Limit every level to the camera depth where
-        // its lines are still separated by kSceneGridMinLineSpacingPixels, then
-        // fade it out. Levels double in cell size (every second line is passed
-        // to the next level), so beyond the fade distance the grid is still
-        // continuous and only twice as coarse: the visible mesh density changes
-        // gradually across the screen instead of leaving a patch that has a
-        // fine sub-grid next to a region with only a ten-times-larger grid.
+        // Both keep shrinking towards the horizon; drawing every level out to
+        // the fixed fade distance either piled thousands of faint lines into
+        // a white horizon band or produced wavy moire ripples where the rows
+        // beat against the pixel grid. Limit every level to the camera depth
+        // where its lines are still separated by kSceneGridMinLineSpacingPixels,
+        // then fade it out. As in Blender's grid, a level is a faint minor
+        // sub-grid while the next finer level is still visible, and crossfades
+        // to a bold major line as that finer level fades with distance. The
+        // result is a consistent hierarchy (bold major lines with faint
+        // subdivisions) whose details dissolve smoothly instead of jumping
+        // between dense and sparse patches or piling up sub-pixel lines.
         const double eyeHeight = std::fabs(static_cast<double>(camera.eye.z));
         float levelCell = baseCell;
         for (int level = 0; level < kSceneGridMaxPerspectiveLevels; ++level) {
@@ -9508,10 +9517,10 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
             const double densityDepth =
                 std::min(static_cast<double>(kSceneGridRenderEnd), spacingLimit);
             const float maxDepth = static_cast<float>(densityDepth);
-            // Fade a level out as its lines approach the density limit as well:
+            // Fade a level out as its lines approach the density limit:
             // otherwise a level that runs out before the fixed world fade
-            // distance would visibly stop while still fully opaque. Levels
-            // that reach the world fade distance keep the 80..320 fade.
+            // distance would visibly stop while still opaque. Levels that
+            // reach the world fade distance keep the 80..320 fade.
             const float levelFadeEnd = static_cast<float>(densityDepth);
             const float levelFadeStart =
                 std::min(kSceneGridRenderStart, levelFadeEnd * 0.25f);
@@ -9520,9 +9529,34 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
                 level >= kSceneGridMaxPerspectiveLevels - 1 || coverageComplete;
             if (maxDepth > zClipNear) {
                 const float thickness = majorThickness;
+                float lineAlpha = minorAlpha;
+                float styleStart = -1.0f;
+                float styleEnd = -1.0f;
+                float styleMinorFactor = 1.0f;
+                if (level > 0) {
+                    const double previousAxis =
+                        static_cast<double>(levelCell / kSceneGridLodRatio) * focal /
+                        kSceneGridMinLineSpacingPixels;
+                    const double previousEnd =
+                        std::min(static_cast<double>(kSceneGridRenderEnd),
+                                 std::min(previousAxis, std::sqrt(previousAxis * eyeHeight)));
+                    styleStart = static_cast<float>(previousEnd) * 0.25f;
+                    styleEnd = static_cast<float>(previousEnd);
+                    // While the finest level is fading by zoom, the next decade
+                    // becomes the new minor grid: its lines crossfade from bold
+                    // to the raw minor weight instead of popping at the decade
+                    // boundary. Only level 1 has a finer level to compare with;
+                    // all coarser levels stay at the major weight nearby.
+                    const float rawMinor = kSceneGridMinorLineAlpha;
+                    const float nearAlpha =
+                        level == 1 ? rawMinor + (majorAlpha - rawMinor) * fineFade
+                                   : majorAlpha;
+                    lineAlpha = nearAlpha;
+                    styleMinorFactor = rawMinor / std::max(1.0f, nearAlpha);
+                }
                 const Color color = WithAlpha(
                     Color{0xD2, 0xD2, 0xD2, 255},
-                    static_cast<uint8_t>(std::lround(kSceneGridPerspectiveAlpha)));
+                    static_cast<uint8_t>(std::lround(lineAlpha)));
                 const float sideRadius =
                     maxDepth * (1.0f + tanHalfFovX) + levelCell;
                 const float xLo = std::max(-extent, eyeX - sideRadius);
@@ -9546,7 +9580,8 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
                             continue;
                         }
                         drawFadedLine({lo, y, 0.0f}, {hi, y, 0.0f}, thickness, color,
-                                      levelFadeStart, levelFadeEnd);
+                                      levelFadeStart, levelFadeEnd, styleStart, styleEnd,
+                                      styleMinorFactor);
                     }
                 }
                 if (xHi > xLo) {
@@ -9566,7 +9601,8 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
                             continue;
                         }
                         drawFadedLine({x, lo, 0.0f}, {x, hi, 0.0f}, thickness, color,
-                                      levelFadeStart, levelFadeEnd);
+                                      levelFadeStart, levelFadeEnd, styleStart, styleEnd,
+                                      styleMinorFactor);
                     }
                 }
             }
@@ -9598,16 +9634,20 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
                                           static_cast<uint8_t>(std::lround(alpha)));
             const float coordinate = static_cast<float>(i) * cell;
             drawFadedLine({-extent, coordinate, 0.0f}, {extent, coordinate, 0.0f},
-                          thickness, color, kSceneGridRenderStart, kSceneGridRenderEnd);
+                          thickness, color, kSceneGridRenderStart, kSceneGridRenderEnd,
+                          -1.0f, -1.0f, 1.0f);
             drawFadedLine({coordinate, -extent, 0.0f}, {coordinate, extent, 0.0f},
-                          thickness, color, kSceneGridRenderStart, kSceneGridRenderEnd);
+                          thickness, color, kSceneGridRenderStart, kSceneGridRenderEnd,
+                          -1.0f, -1.0f, 1.0f);
         }
     }
 
     drawFadedLine({-extent, 0.0f, 0.0f}, {extent, 0.0f, 0.0f}, axisThickness,
-                  kSceneAxisXColor, kSceneGridRenderStart, kSceneGridRenderEnd);
+                  kSceneAxisXColor, kSceneGridRenderStart, kSceneGridRenderEnd,
+                  -1.0f, -1.0f, 1.0f);
     drawFadedLine({0.0f, -extent, 0.0f}, {0.0f, extent, 0.0f}, axisThickness,
-                  kSceneAxisYColor, kSceneGridRenderStart, kSceneGridRenderEnd);
+                  kSceneAxisYColor, kSceneGridRenderStart, kSceneGridRenderEnd,
+                  -1.0f, -1.0f, 1.0f);
 
 }
 

@@ -2495,9 +2495,10 @@ void RunFixedGridRenderDistanceSelfTest(EditorWorkspace& viewWs, int viewPanel, 
         // zoomed eye is the worst case for the grid: the fine LOD levels crowd
         // together right below the horizon. With the old 1.25 px spacing limit
         // those rows beat against the pixel raster into wavy moire bands; this
-        // view emitted 279k grid vertices then. The 10 px binary LOD ladder
-        // keeps every emitted level cleanly separated while the next, twice
-        // coarser level continues, so the mesh stays uniform and bounded.
+        // view emitted 279k grid vertices then. The 4 px decimal ladder keeps
+        // every emitted level cleanly separated, and each level crossfades
+        // from faint minor lines to a bold major grid as the finer level fades
+        // out, so no dense rows ripple and no hard LOD patches appear.
         check(grazingGray > 40000 && grazingGray < 180000 &&
                   grazingFinite == grazingGray,
               "a low grazing close-zoom view keeps the perspective grid to cleanly separated LOD levels (no dense sub-pixel rows that ripple into moire)");
