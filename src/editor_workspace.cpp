@@ -102,7 +102,7 @@ const char* PanelBaseLabel(PanelType type) {
     case PanelType::SceneEditor:
         return "场景编辑器";
     case PanelType::MaterialGraph:
-        return "材质节点";
+        return "材质编辑器";
     }
     return "";
 }

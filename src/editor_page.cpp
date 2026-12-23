@@ -59,7 +59,7 @@ const MenuEntry kViewEntries[] = {
     {"文件资源管理器", ShortcutAction::Count},
     {"代码编辑器", ShortcutAction::Count},
     {"场景编辑器", ShortcutAction::Count},
-    {"材质节点", ShortcutAction::Count},
+    {"材质编辑器", ShortcutAction::Count},
 };
 
 const MenuSpec kMenus[5] = {
