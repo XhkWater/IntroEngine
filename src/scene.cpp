@@ -2553,6 +2553,11 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
                 }
                 data["edges"] = std::move(edges);
             }
+            // Only written when enabled so existing flat-shaded files keep
+            // their exact on-disk shape.
+            if (mesh.smoothShading) {
+                data["smoothShading"] = true;
+            }
             item["mesh"] = std::move(data);
         }
         if (!object.meshRenderers.empty()) {
@@ -3035,6 +3040,9 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                     if (validLayer) {
                         mesh.polygonUVs = std::move(parsedUVs);
                     }
+                }
+                if (data.contains("smoothShading") && data["smoothShading"].is_boolean()) {
+                    mesh.smoothShading = data["smoothShading"].get<bool>();
                 }
                 SceneMeshEnsureUVs(mesh);
                 if (!mesh.vertices.empty() &&

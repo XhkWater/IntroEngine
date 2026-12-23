@@ -1865,6 +1865,116 @@ MeshFaceShade BuildMeshFaceShade(const Vec3& worldPosition, const Vec3& normal,
     return shade;
 }
 
+// One rasterised surface (always one polygon for the flat path; a polygon of a
+// Shade Smooth mesh for the smooth path). Smooth surfaces keep the same
+// material / tint / shadow metadata, but their lighting response is evaluated
+// per pixel from the interpolated vertex normal instead of being baked at the
+// polygon centroid.
+struct MeshShadedSurface {
+    MeshFaceShade shade;
+    bool needsShadows = false;
+    int skipCasterIndex = -1;
+    Color tintColor{};
+    float tintAmount = 0.0f;
+    bool textured = false;
+    SceneTexturePtr texture;
+    Vec3 textureMul{1.0f, 1.0f, 1.0f};
+    Vec3 textureAdd{};
+    Vec3 emissive{};
+    bool smooth = false;
+};
+
+// Smooth surfaces cannot pre-accumulate light at a single centroid because
+// the normal changes every pixel. Keep the material constants and the lights
+// that may cast shadows here; EvaluateMeshSmoothSurfacePixel recomputes the
+// direct response from the interpolated normal.
+MeshFaceShade BuildMeshSmoothSurfaceShade(const Vec3& base, float metallicValue,
+                                          float smoothnessValue,
+                                          const std::vector<MeshShadeLight>& lights) {
+    MeshFaceShade shade;
+    shade.base = base;
+    shade.metallic = std::clamp(metallicValue, 0.0f, 1.0f);
+    shade.smoothness = std::clamp(smoothnessValue, 0.0f, 1.0f);
+    if (lights.empty()) {
+        shade.fallback = true;
+        return shade;
+    }
+    shade.lights.resize(lights.size());
+    for (size_t i = 0; i < lights.size(); ++i) {
+        const SceneLight& light = lights[i].light;
+        MeshFaceShadeLight& entry = shade.lights[i];
+        // A smooth surface may face the light somewhere inside a polygon even
+        // when its centroid is turned away, so eligibility depends only on the
+        // light settings rather than on the centroid response.
+        entry.shadowCapable = light.intensity > 0.0f && light.type != SceneLightType::Area &&
+                              light.shadowType != SceneShadowType::NoShadows &&
+                              light.shadowStrength > 0.0f;
+        if (light.indirectMultiplier > 0.0f) {
+            shade.indirectFill = MeshAdd(
+                shade.indirectFill,
+                MeshScale(light.color, light.intensity * light.indirectMultiplier * 0.025f));
+        }
+    }
+    return shade;
+}
+
+// Per-pixel Blinn-Phong response for a Shade Smooth surface. The constants and
+// accumulation mirror MeshFaceShade::EvaluateBase exactly, just evaluated with
+// the pixel's interpolated normal, world position and view direction.
+Color EvaluateMeshSmoothSurfacePixel(const MeshShadedSurface& surface, const Vec3& worldPosition,
+                                     const Vec3& normal, const Vec3& viewDirection,
+                                     const Vec3& albedo, const float* visibility,
+                                     const std::vector<MeshShadeLight>& lights) {
+    const MeshFaceShade& shade = surface.shade;
+    const float metallic = shade.metallic;
+    const float smoothness = shade.smoothness;
+    Color out{};
+    if (shade.fallback) {
+        out = MeshShadeFallback(normal, viewDirection, albedo, metallic, smoothness);
+    } else {
+        const float shininess = 4.0f + smoothness * smoothness * 150.0f;
+        MeshLightAccum accum;
+        for (size_t i = 0; i < lights.size(); ++i) {
+            const float factor = visibility != nullptr ? visibility[i] : 1.0f;
+            if (factor <= 0.0f) {
+                continue;
+            }
+            MeshLightAccum contribution;
+            MeshAccumulateShadeLight(lights[i], worldPosition, normal, viewDirection, shininess,
+                                     contribution);
+            accum.diffuse = MeshAdd(accum.diffuse, MeshScale(contribution.diffuse, factor));
+            accum.specular = MeshAdd(accum.specular, MeshScale(contribution.specular, factor));
+        }
+        const float ambient = 0.12f + 0.035f * std::max(0.0f, normal.z);
+        const float diffuseScale = 0.66f * (1.0f - 0.24f * metallic);
+        const float specularScale = (0.10f + 0.62f * smoothness) * (0.40f + 0.60f * metallic);
+        const float rim = std::pow(1.0f - std::max(0.0f, MeshDot(normal, viewDirection)), 3.0f) *
+                          (0.045f + 0.075f * smoothness);
+        const auto channel = [&](float baseChannel, float diffuseLight, float specularLight,
+                                 float fillLight) {
+            return baseChannel * (ambient + rim + fillLight + diffuseLight * diffuseScale) +
+                   specularLight * specularScale * (baseChannel * metallic + (1.0f - metallic));
+        };
+        out.r = MeshChannel(channel(albedo.x, accum.diffuse.x, accum.specular.x,
+                                    shade.indirectFill.x));
+        out.g = MeshChannel(channel(albedo.y, accum.diffuse.y, accum.specular.y,
+                                    shade.indirectFill.y));
+        out.b = MeshChannel(channel(albedo.z, accum.diffuse.z, accum.specular.z,
+                                    shade.indirectFill.z));
+        out.a = 255;
+    }
+    // Self-illumination and the translucent selection / hover tint behave the
+    // same as on the flat and textured paths.
+    out.r = MeshChannel(static_cast<float>(out.r) / 255.0f + surface.emissive.x);
+    out.g = MeshChannel(static_cast<float>(out.g) / 255.0f + surface.emissive.y);
+    out.b = MeshChannel(static_cast<float>(out.b) / 255.0f + surface.emissive.z);
+    out.a = 255;
+    if (surface.tintAmount > 0.0f) {
+        out = Mix(out, surface.tintColor, surface.tintAmount);
+    }
+    return out;
+}
+
 
 bool PointInTriangle2D(const Vec2& p, const Vec2& a, const Vec2& b, const Vec2& c) {
     const auto edge = [&](const Vec2& u, const Vec2& v) {
@@ -2173,6 +2283,13 @@ struct MeshEditSolidTriangle {
     bool uvRepeat = true;
     bool perspective = false;
     bool frontFacing = false;
+    // Shade Smooth triangles interpolate the averaged outward vertex normals
+    // and evaluate lighting per pixel. Flat triangles leave `smooth` false and
+    // keep the pre-shaded polygon colour in `color`.
+    bool smooth = false;
+    Vec3 normalA{0.0f, 0.0f, 1.0f};
+    Vec3 normalB{0.0f, 0.0f, 1.0f};
+    Vec3 normalC{0.0f, 0.0f, 1.0f};
 };
 
 // Projects one clipped triangle into the solid renderer's logical grid and
@@ -2186,7 +2303,8 @@ bool MeshEditPrepareSolidTriangle(MeshEditSolidTriangle& out, int width, int hei
                                   const Vec2& uvb, const Vec2& uvc,
                                   const SceneTexture* texture, const Vec3& albedoTint,
                                   bool uvRepeat, const Vec3& lightMul,
-                                  const Vec3& lightAdd) {
+                                  const Vec3& lightAdd, const Vec3& normalA,
+                                  const Vec3& normalB, const Vec3& normalC, bool smooth) {
     if (width <= 0 || height <= 0) {
         return false;
     }
@@ -2254,8 +2372,23 @@ bool MeshEditPrepareSolidTriangle(MeshEditSolidTriangle& out, int width, int hei
     out.uvRepeat = uvRepeat;
     out.perspective = perspective;
     out.frontFacing = frontFacing;
+    out.smooth = smooth;
+    out.normalA = normalA;
+    out.normalB = normalB;
+    out.normalC = normalC;
     return true;
 }
+
+// State the rasteriser needs for Shade Smooth pixels: the surface table built
+// for this frame and the scene lights (empty when the neutral studio fallback
+// is active). Only read when a triangle has `smooth` set.
+struct MeshSmoothRasterContext {
+    const std::vector<MeshShadedSurface>* surfaces = nullptr;
+    const std::vector<MeshShadeLight>* lights = nullptr;
+    Vec3 eye{};
+    Vec3 orthoViewDirection{0.0f, 0.0f, -1.0f}; // from surface towards orthographic viewer
+    bool perspective = false;
+};
 
 // Rasterises one prepared triangle into a single scanline. Rows never share
 // pixels, so different rows (and chunks of rows) can run concurrently and
@@ -2265,7 +2398,8 @@ bool MeshEditPrepareSolidTriangle(MeshEditSolidTriangle& out, int width, int hei
 template <bool TrackShadows>
 void MeshEditRasterizeSolidRow(const MeshEditSolidTriangle& tri, int iy, int width,
                                float* depths, Color* colors, uint32_t* surfaceIds,
-                               uint8_t* frontFaces, Vec3* worldPositions, Color* albedos) {
+                               uint8_t* frontFaces, Vec3* worldPositions, Color* albedos,
+                               Vec3* normals, const MeshSmoothRasterContext* smoothContext) {
     const float py = static_cast<float>(iy) + 0.5f;
     const Vec2 rowStart{static_cast<float>(tri.minX) + 0.5f, py};
     float w0 = MeshEditScreenEdge(tri.lb, tri.lc, rowStart) * tri.inverseArea;
@@ -2315,7 +2449,84 @@ void MeshEditRasterizeSolidRow(const MeshEditSolidTriangle& tri, int iy, int wid
         if (replace) {
             depths[index] = z;
             Color written = tri.color;
-            if (tri.texture != nullptr) {
+            Vec3 pixelWorld{};
+            if (tri.smooth || TrackShadows) {
+                if (tri.perspective) {
+                    // Perspective-correct world position for shading and rays.
+                    pixelWorld = {(tri.wa.x * a0 + tri.wb.x * a1 + tri.wc.x * a2) * z,
+                                  (tri.wa.y * a0 + tri.wb.y * a1 + tri.wc.y * a2) * z,
+                                  (tri.wa.z * a0 + tri.wb.z * a1 + tri.wc.z * a2) * z};
+                } else {
+                    pixelWorld =
+                        MeshAdd(MeshAdd(MeshScale(tri.wa, c0), MeshScale(tri.wb, c1)),
+                                MeshScale(tri.wc, c2));
+                }
+                if constexpr (TrackShadows) {
+                    worldPositions[index] = pixelWorld;
+                }
+            }
+            if (tri.smooth && smoothContext != nullptr && smoothContext->surfaces != nullptr &&
+                smoothContext->lights != nullptr && tri.surfaceId < smoothContext->surfaces->size()) {
+                // Shade Smooth: the vertex normals are averaged across the
+                // neighbouring faces and interpolated perspective-correctly,
+                // then flipped for the two-sided inside view. Lighting and
+                // texture sampling are evaluated for this pixel, so a sphere
+                // gets a continuous highlight instead of one flat colour per
+                // triangle.
+                const MeshShadedSurface& surface =
+                    (*smoothContext->surfaces)[static_cast<size_t>(tri.surfaceId)];
+                Vec3 normal{};
+                if (tri.perspective) {
+                    normal = MeshAdd(MeshAdd(MeshScale(tri.normalA, a0), MeshScale(tri.normalB, a1)),
+                                     MeshScale(tri.normalC, a2));
+                } else {
+                    normal = MeshAdd(MeshAdd(MeshScale(tri.normalA, c0), MeshScale(tri.normalB, c1)),
+                                     MeshScale(tri.normalC, c2));
+                }
+                normal = MeshNormalize(normal);
+                if (!tri.frontFacing) {
+                    normal = MeshScale(normal, -1.0f);
+                }
+                if (MeshDot(normal, normal) < 0.5f) {
+                    normal = MeshUnitOr(surface.shade.normal, {0.0f, 0.0f, 1.0f});
+                    if (!tri.frontFacing) {
+                        normal = MeshScale(normal, -1.0f);
+                    }
+                }
+                if (normals != nullptr) {
+                    normals[index] = normal;
+                }
+                Vec3 albedo = surface.shade.base;
+                if (tri.texture != nullptr) {
+                    float u = 0.0f;
+                    float v = 0.0f;
+                    if (tri.perspective) {
+                        u = (tri.uva.x * a0 + tri.uvb.x * a1 + tri.uvc.x * a2) * z;
+                        v = (tri.uva.y * a0 + tri.uvb.y * a1 + tri.uvc.y * a2) * z;
+                    } else {
+                        u = tri.uva.x * c0 + tri.uvb.x * c1 + tri.uvc.x * c2;
+                        v = tri.uva.y * c0 + tri.uvb.y * c1 + tri.uvc.y * c2;
+                    }
+                    const Vec3 sample = SampleSceneTexture(*tri.texture, u, v, tri.uvRepeat);
+                    Color raw{};
+                    raw.r = MeshChannel(sample.x * tri.albedoTint.x);
+                    raw.g = MeshChannel(sample.y * tri.albedoTint.y);
+                    raw.b = MeshChannel(sample.z * tri.albedoTint.z);
+                    raw.a = 255;
+                    if (albedos != nullptr) {
+                        albedos[index] = raw;
+                    }
+                    albedo = {static_cast<float>(raw.r) / 255.0f,
+                              static_cast<float>(raw.g) / 255.0f,
+                              static_cast<float>(raw.b) / 255.0f};
+                }
+                const Vec3 viewDirection =
+                    smoothContext->perspective
+                        ? MeshNormalize(MeshSub(smoothContext->eye, pixelWorld))
+                        : smoothContext->orthoViewDirection;
+                written = EvaluateMeshSmoothSurfacePixel(surface, pixelWorld, normal, viewDirection,
+                                                         albedo, nullptr, *smoothContext->lights);
+            } else if (tri.texture != nullptr) {
                 float u = 0.0f;
                 float v = 0.0f;
                 if (tri.perspective) {
@@ -2347,19 +2558,6 @@ void MeshEditRasterizeSolidRow(const MeshEditSolidTriangle& tri, int iy, int wid
             colors[index] = written;
             frontFaces[index] = tri.frontFacing ? 1u : 0u;
             surfaceIds[index] = tri.surfaceId;
-            if constexpr (TrackShadows) {
-                if (tri.perspective) {
-                    // Perspective-correct world position for shadow rays.
-                    worldPositions[index] = {
-                        (tri.wa.x * a0 + tri.wb.x * a1 + tri.wc.x * a2) * z,
-                        (tri.wa.y * a0 + tri.wb.y * a1 + tri.wc.y * a2) * z,
-                        (tri.wa.z * a0 + tri.wb.z * a1 + tri.wc.z * a2) * z};
-                } else {
-                    worldPositions[index] =
-                        MeshAdd(MeshAdd(MeshScale(tri.wa, c0), MeshScale(tri.wb, c1)),
-                                MeshScale(tri.wc, c2));
-                }
-            }
         }
     }
 }
@@ -2385,9 +2583,11 @@ void MeshEditRasterizeSolidTriangles(std::vector<float>& depths, std::vector<Col
                                      std::vector<uint32_t>& surfaceIds,
                                      std::vector<uint8_t>& frontFaces,
                                      std::vector<Vec3>& worldPositions,
-                                     std::vector<Color>& albedos, int width, int height,
+                                     std::vector<Color>& albedos, Vec3* normals, int width,
+                                     int height,
                                      const std::vector<MeshEditSolidTriangle>& triangles,
-                                     bool trackShadows, bool parallel) {
+                                     bool trackShadows, bool parallel,
+                                     const MeshSmoothRasterContext* smoothContext) {
     if (width <= 0 || height <= 0) {
         return;
     }
@@ -2409,11 +2609,12 @@ void MeshEditRasterizeSolidTriangles(std::vector<float>& depths, std::vector<Col
                 if (trackShadows) {
                     MeshEditRasterizeSolidRow<true>(
                         tri, iy, width, depths.data(), colors.data(), surfaceIds.data(),
-                        frontFaces.data(), worldPositions.data(), albedos.data());
+                        frontFaces.data(), worldPositions.data(), albedos.data(), normals,
+                        smoothContext);
                 } else {
                     MeshEditRasterizeSolidRow<false>(
                         tri, iy, width, depths.data(), colors.data(), surfaceIds.data(),
-                        frontFaces.data(), nullptr, albedos.data());
+                        frontFaces.data(), nullptr, albedos.data(), normals, smoothContext);
                 }
             }
         }
@@ -5169,18 +5370,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     const size_t solidCells =
         rasterValid ? static_cast<size_t>(solidWidth) * static_cast<size_t>(solidHeight) : 0;
     constexpr uint32_t kNoShadedSurface = 0xFFFFFFFFu;
-    struct ShadedSurface {
-        MeshFaceShade shade;
-        bool needsShadows = false;
-        int skipCasterIndex = -1;
-        Color tintColor{};
-        float tintAmount = 0.0f;
-        bool textured = false;
-        SceneTexturePtr texture;
-        Vec3 textureMul{1.0f, 1.0f, 1.0f};
-        Vec3 textureAdd{};
-        Vec3 emissive{};
-    };
+    using ShadedSurface = MeshShadedSurface;
     // The software rasteriser owns several megabytes of per-pixel buffers.
     // Reusing them across frames keeps their pages mapped and avoids paying
     // allocation / first-touch faults every time the viewport is drawn.
@@ -5191,6 +5381,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         std::vector<uint8_t> solidFrontFaces;
         std::vector<Vec3> solidWorldPositions;
         std::vector<Color> solidAlbedos;
+        std::vector<Vec3> solidNormals;
         std::vector<OutlineDraw> outlines;
         std::vector<ShadedSurface> shadedSurfaces;
         std::vector<MeshShadowObject> shadowCasters;
@@ -5218,6 +5409,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     std::vector<uint8_t>& solidFrontFaces = scratch.solidFrontFaces;
     std::vector<Vec3>& solidWorldPositions = scratch.solidWorldPositions;
     std::vector<Color>& solidAlbedos = scratch.solidAlbedos;
+    std::vector<Vec3>& solidNormals = scratch.solidNormals;
     // The rasteriser fills (and clears) these buffers row by row so the clear
     // pass runs on all workers and stays cache-warm for the triangles that
     // follow. Only resize here; contents are produced inside the rasteriser.
@@ -5234,6 +5426,8 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     shadedSurfaces.clear();
     bool anySurfaceNeedsShadows = false;
     bool anyTexturedSurface = false;
+    bool anySmoothSurface = false;
+    bool anySmoothSurfaceNeedsShadows = false;
     // Occluders for projected shadows: only enabled renderers that opted into
     // casting shadows contribute their world-space triangles.
     std::vector<MeshShadowObject>& shadowCasters = scratch.shadowCasters;
@@ -5433,6 +5627,51 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         }
         const bool selected = state.selected.count(object.id) > 0 || state.activeObject == object.id;
         const bool hovered = hoverSceneObjectId_ == object.id && !editing && !material;
+        // Blender-style Shade Smooth: average every face's (area-weighted
+        // Newell) outward normal onto its corners. Shared vertices make the
+        // normals continuous across edges, which the rasteriser interpolates
+        // per pixel. Edit Mode keeps its flat per-face shading so the wire and
+        // orange selection overlays stay crisp.
+        const bool smoothEnabled = mesh.smoothShading && !editing;
+        std::vector<Vec3> smoothVertexNormals;
+        if (smoothEnabled) {
+            smoothVertexNormals.assign(mesh.vertices.size(), Vec3{});
+            for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+                if (polygon.size() < 3) {
+                    continue;
+                }
+                bool polygonValid = true;
+                for (uint32_t corner : polygon) {
+                    if (corner >= mesh.vertices.size()) {
+                        polygonValid = false;
+                        break;
+                    }
+                }
+                if (!polygonValid) {
+                    continue;
+                }
+                Vec3 rawFaceNormal{};
+                for (size_t corner = 0; corner < polygon.size(); ++corner) {
+                    const Vec3 a = MeshTransformPoint(world, mesh.vertices[polygon[corner]]);
+                    const Vec3 b = MeshTransformPoint(
+                        world, mesh.vertices[polygon[(corner + 1) % polygon.size()]]);
+                    rawFaceNormal.x += (a.y - b.y) * (a.z + b.z);
+                    rawFaceNormal.y += (a.z - b.z) * (a.x + b.x);
+                    rawFaceNormal.z += (a.x - b.x) * (a.y + b.y);
+                }
+                if (MeshDot(rawFaceNormal, rawFaceNormal) < 1.0e-16f) {
+                    continue;
+                }
+                const Vec3 weightedNormal = MeshScale(rawFaceNormal, determinantSign);
+                for (uint32_t corner : polygon) {
+                    smoothVertexNormals[corner] =
+                        MeshAdd(smoothVertexNormals[corner], weightedNormal);
+                }
+            }
+            for (Vec3& normal : smoothVertexNormals) {
+                normal = MeshNormalize(normal);
+            }
+        }
         std::vector<std::array<uint32_t, 3>> frontTriangles;
         // Shade one polygon as one face. Triangulation is only a rasterisation
         // detail: after editing, a quad can become non-planar, and shading its
@@ -5457,9 +5696,12 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             if (polygon.size() < 3) {
                 continue;
             }
-            // Surface appearance comes exclusively from the material runtime:
-            // realtime GPU evaluation or baked PNG maps.
-            Vec3 base{0.62f, 0.64f, 0.68f};
+            // Bound renderers take their surface appearance exclusively from
+            // the material runtime (realtime GPU evaluation or baked PNG
+            // maps). Renderers without a material file (the default for every
+            // newly created 形状 object) keep the previous Blender solid-mode
+            // look: a neutral white material lit by the scene lights.
+            Vec3 base{0.84f, 0.86f, 0.90f};
             if (materialValid) {
                 base = {materialRuntime->averageBaseColor[0],
                         materialRuntime->averageBaseColor[1],
@@ -5547,15 +5789,21 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 continue;
             }
             const Vec3 shadingNormal = frontFacing ? outwardNormal : MeshScale(outwardNormal, -1.0f);
-            MeshFaceShade faceShade =
-                BuildMeshFaceShade(centroid, shadingNormal, view, textured ? albedoTint : base,
-                                   materialMetallic, materialSmoothness, shadeLights);
-            Color faceColor = textured ? Color{} : faceShade.Evaluate(nullptr);
+            MeshFaceShade faceShade;
+            Color faceColor{};
+            if (!smoothEnabled) {
+                faceShade = BuildMeshFaceShade(centroid, shadingNormal, view,
+                                               textured ? albedoTint : base, materialMetallic,
+                                               materialSmoothness, shadeLights);
+                faceColor = textured ? Color{} : faceShade.Evaluate(nullptr);
+            }
             Color tintColor{0x6F, 0xAE, 0xFF, 255};
             float tintAmount = 0.0f;
             if (!editing && !material && selected) {
                 tintAmount = 0.055f;
-                faceColor = Mix(faceColor, tintColor, tintAmount);
+                if (!smoothEnabled) {
+                    faceColor = Mix(faceColor, tintColor, tintAmount);
+                }
             }
             uint32_t surfaceIndex = kNoShadedSurface;
             Vec3 textureLightMul{1.0f, 1.0f, 1.0f};
@@ -5567,6 +5815,19 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 surface.textured = textured;
                 surface.texture = effectiveTexture;
                 surface.emissive = materialEmission;
+                surface.smooth = smoothEnabled;
+                if (smoothEnabled) {
+                    surface.shade = BuildMeshSmoothSurfaceShade(
+                        textured ? albedoTint : base, materialMetallic, materialSmoothness,
+                        shadeLights);
+                    // Outward polygon normal doubles as the fallback if a
+                    // vertex has no usable averaged normal.
+                    surface.shade.normal = outwardNormal;
+                    surface.shade.viewDirection = view;
+                    anySmoothSurface = true;
+                } else {
+                    surface.shade = std::move(faceShade);
+                }
                 anyTexturedSurface = anyTexturedSurface || textured;
                 if (convexClosed) {
                     const auto found = shadowCasterIndexByObject.find(object.id);
@@ -5575,16 +5836,18 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                     }
                 }
                 if (!shadowCasters.empty()) {
-                    for (const MeshFaceShadeLight& entry : faceShade.lights) {
+                    for (const MeshFaceShadeLight& entry : surface.shade.lights) {
                         if (entry.shadowCapable) {
                             surface.needsShadows = true;
                             anySurfaceNeedsShadows = true;
+                            if (smoothEnabled) {
+                                anySmoothSurfaceNeedsShadows = true;
+                            }
                             break;
                         }
                     }
                 }
-                surface.shade = std::move(faceShade);
-                if (textured) {
+                if (textured && !smoothEnabled) {
                     surface.shade.TexturedAffine(surface.textureMul, surface.textureAdd);
                     // Fold the object-selection tint into the affine response
                     // so the parallel raster pass writes the final colour.
@@ -5643,6 +5906,26 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 const Vec2 uva = textured ? transformedUV(ia) : Vec2{};
                 const Vec2 uvb = textured ? transformedUV(ib) : Vec2{};
                 const Vec2 uvc = textured ? transformedUV(ic) : Vec2{};
+                // Averaged outward normals of the three corners. A corner
+                // without a usable smooth normal falls back to the polygon's
+                // own outward normal so it can never produce NaNs.
+                Vec3 normalA = outwardNormal;
+                Vec3 normalB = outwardNormal;
+                Vec3 normalC = outwardNormal;
+                if (smoothEnabled) {
+                    if (ia < smoothVertexNormals.size() &&
+                        MeshDot(smoothVertexNormals[ia], smoothVertexNormals[ia]) > 0.5f) {
+                        normalA = smoothVertexNormals[ia];
+                    }
+                    if (ib < smoothVertexNormals.size() &&
+                        MeshDot(smoothVertexNormals[ib], smoothVertexNormals[ib]) > 0.5f) {
+                        normalB = smoothVertexNormals[ib];
+                    }
+                    if (ic < smoothVertexNormals.size() &&
+                        MeshDot(smoothVertexNormals[ic], smoothVertexNormals[ic]) > 0.5f) {
+                        normalC = smoothVertexNormals[ic];
+                    }
+                }
                 // Keep the part of a triangle in front of the near plane. A
                 // first-person camera inside a mesh has every surrounding wall
                 // crossing this plane; dropping the whole triangle would leave
@@ -5650,7 +5933,10 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 SceneClippedVertex clipped[4];
                 const int count = SceneClipTriangleNear(
                     camera, wa, wb, wc, clipped, textured ? &uva : nullptr,
-                    textured ? &uvb : nullptr, textured ? &uvc : nullptr);
+                    textured ? &uvb : nullptr, textured ? &uvc : nullptr,
+                    smoothEnabled ? &normalA : nullptr,
+                    smoothEnabled ? &normalB : nullptr,
+                    smoothEnabled ? &normalC : nullptr);
                 for (int k = 1; k + 1 < count; ++k) {
                     const SceneClippedVertex& ca = clipped[0];
                     const SceneClippedVertex& cb = clipped[k];
@@ -5665,7 +5951,10 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                                 cc.camera.z, camera.perspective, faceColor, ca.world, cb.world,
                                 cc.world, surfaceIndex, frontFacing, ca.uv, cb.uv, cc.uv,
                                 textured ? effectiveTexture.get() : nullptr, albedoTint,
-                                true, textureLightMul, textureLightAdd)) {
+                                true, textureLightMul, textureLightAdd,
+                                smoothEnabled ? ca.normal : normalA,
+                                smoothEnabled ? cb.normal : normalB,
+                                smoothEnabled ? cc.normal : normalC, smoothEnabled)) {
                             scratch.solidTriangles.push_back(prepared);
                         }
                     }
@@ -5695,12 +5984,25 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             }
         }
     }
+    MeshSmoothRasterContext smoothRasterContext;
+    const MeshSmoothRasterContext* smoothRaster = nullptr;
+    Vec3* solidNormalsData = nullptr;
+    if (rasterValid && anySmoothSurface) {
+        solidNormals.resize(solidCells);
+        smoothRasterContext.surfaces = &shadedSurfaces;
+        smoothRasterContext.lights = &shadeLights;
+        smoothRasterContext.eye = camera.eye;
+        smoothRasterContext.orthoViewDirection = MeshScale(camera.forward, -1.0f);
+        smoothRasterContext.perspective = camera.perspective;
+        smoothRaster = &smoothRasterContext;
+        solidNormalsData = solidNormals.data();
+    }
     if (rasterValid) {
         MeshEditRasterizeSolidTriangles(solidDepth, solidColors, solidSurfaces, solidFrontFaces,
-                                        solidWorldPositions, scratch.solidAlbedos,
+                                        solidWorldPositions, scratch.solidAlbedos, solidNormalsData,
                                         solidWidth, solidHeight,
                                         scratch.solidTriangles, anySurfaceNeedsShadows,
-                                        solidCells >= 180000u);
+                                        solidCells >= 180000u, smoothRaster);
     }
     // Textured pixels were sampled and lit in the same parallel raster pass:
     // the raw tinted albedo is kept in solidAlbedos for shadow recomputation,
@@ -5748,8 +6050,12 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 scheduler.gpuFramesSinceProbe = 0;
             }
         }
-        const bool useGpu = scheduler.alwaysGpu ||
-                            (scheduler.preferGpu && !cooldownActive && !probeCpuFrame);
+        // The compute shader reads one normal per polygon surface. Smooth
+        // surfaces need a per-pixel normal for the normal bias, so frames
+        // containing them use the software ray pass below.
+        const bool useGpu = !anySmoothSurfaceNeedsShadows &&
+                            (scheduler.alwaysGpu ||
+                             (scheduler.preferGpu && !cooldownActive && !probeCpuFrame));
         bool gpuRawVisibilityReady = false;
         if (useGpu) {
             std::vector<GpuShadowSurface>& gpuSurfaces = scratch.gpuSurfaces;
@@ -5868,9 +6174,18 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                                          const ShadedSurface& surface,
                                          size_t lightIndex) -> float {
             const SceneLight& light = shadeLights[lightIndex].light;
+            Vec3 shadowNormal = surface.shade.normal;
+            if (surface.smooth) {
+                shadowNormal = index < solidNormals.size()
+                                   ? solidNormals[index]
+                                   : MeshUnitOr(surface.shade.normal, {0.0f, 0.0f, 1.0f});
+                if (MeshDot(shadowNormal, shadowNormal) < 0.5f) {
+                    shadowNormal = MeshUnitOr(surface.shade.normal, {0.0f, 0.0f, 1.0f});
+                }
+            }
             const float geometric = MeshLightVisibility(
                 shadeLights[lightIndex], shadowCasters, solidWorldPositions[index],
-                surface.shade.normal, surface.skipCasterIndex,
+                shadowNormal, surface.skipCasterIndex,
                 MeshShadowSampleRotation(ix, iy, lightIndex),
                 &directionalTesters[lightIndex]);
             const float strength = std::clamp(light.shadowStrength, 0.0f, 1.0f);
@@ -6089,6 +6404,34 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                     if (!darkened) {
                         continue;
                     }
+                    if (surface.smooth) {
+                        // Shade Smooth surfaces must re-evaluate their
+                        // per-pixel lighting response with the shadow
+                        // visibility, using the same interpolated normal that
+                        // the raster pass stored for this pixel.
+                        Vec3 normal = index < solidNormals.size()
+                                          ? solidNormals[index]
+                                          : MeshUnitOr(surface.shade.normal, {0.0f, 0.0f, 1.0f});
+                        if (MeshDot(normal, normal) < 0.5f) {
+                            normal = MeshUnitOr(surface.shade.normal, {0.0f, 0.0f, 1.0f});
+                        }
+                        const Vec3 worldPosition = solidWorldPositions[index];
+                        const Vec3 viewDirection =
+                            camera.perspective
+                                ? MeshNormalize(MeshSub(camera.eye, worldPosition))
+                                : MeshScale(camera.forward, -1.0f);
+                        Vec3 albedo = surface.shade.base;
+                        if (surface.textured) {
+                            const Color& texel = solidAlbedos[index];
+                            albedo = {static_cast<float>(texel.r) / 255.0f,
+                                      static_cast<float>(texel.g) / 255.0f,
+                                      static_cast<float>(texel.b) / 255.0f};
+                        }
+                        solidColors[index] = EvaluateMeshSmoothSurfacePixel(
+                            surface, worldPosition, normal, viewDirection, albedo,
+                            visibility.data(), shadeLights);
+                        continue;
+                    }
                     Color color;
                     if (surface.textured) {
                         const Color& albedo = solidAlbedos[index];
@@ -6210,7 +6553,10 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     // soon as a textured face fills the viewport (the close-up frame-rate
     // collapse). Submit the finished RGBA8 buffer as one sampled bitmap quad
     // instead; flat-only frames keep the compact run-length rectangle path.
-    if (rasterValid && anyTexturedSurface) {
+    // Shade Smooth surfaces also change colour almost every pixel (a continuous
+    // lighting gradient), so they upload the same finished RGBA8 buffer instead
+    // of degenerating into thousands of single-pixel rectangles.
+    if (rasterValid && (anyTexturedSurface || anySmoothSurface)) {
         drawList.AddImage({body.x, body.y, static_cast<float>(solidWidth) * solidCell,
                            static_cast<float>(solidHeight) * solidCell},
                           static_cast<uint32_t>(solidWidth), static_cast<uint32_t>(solidHeight),

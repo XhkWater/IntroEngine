@@ -4228,7 +4228,8 @@ Rect EditorWorkspace::PanelCloseRect(int panelId) const {
 int EditorWorkspace::ContextMenuItemCount() const {
     switch (actionMenu_.kind) {
     case ContextMenuKind::Scene:
-        return 3;
+        // 添加 / 追加 / 关联 / 平滑着色 / 平直着色
+        return 5;
     case ContextMenuKind::SceneDrop:
         return 2;
     case ContextMenuKind::SceneAdd:
@@ -4295,6 +4296,10 @@ const char* EditorWorkspace::ContextMenuLabel(int index) const {
             return "追加";
         case 2:
             return "关联";
+        case 3:
+            return "平滑着色";
+        case 4:
+            return "平直着色";
         default:
             return "";
         }
@@ -4339,6 +4344,11 @@ bool EditorWorkspace::ContextMenuHasSeparatorAfter(int index) const {
     if (actionMenu_.kind == ContextMenuKind::Outliner) {
         return index == static_cast<int>(OutlinerAction::NewCollection) ||
                index == static_cast<int>(OutlinerAction::Paste);
+    }
+    if (actionMenu_.kind == ContextMenuKind::Scene) {
+        // Separate the file-style placeholder entries from the mesh shading
+        // actions, like Blender's object context menu groups.
+        return index == 2;
     }
     if (actionMenu_.kind != ContextMenuKind::Explorer) {
         return false;
@@ -6098,8 +6108,58 @@ bool EditorWorkspace::TryOpenSceneContextMenu(float x, float y) {
     }
     activePanelId_ = panel->id;
     press_ = PressState{};
+    // Like Blender, right-clicking a rendered mesh that is not selected yet
+    // makes it the selection so the context-menu actions (平滑着色 / 平直着色)
+    // apply to the object under the pointer. Right-clicking empty space or an
+    // already selected object keeps the current (possibly multi-object)
+    // selection untouched.
+    SceneUiState& state = panel->scene;
+    if (state.loaded && !state.editMode && !state.materialMode) {
+        const int hit = PickSceneObject(*panel, x, y);
+        if (hit >= 0 && state.selected.count(hit) == 0) {
+            const SceneObject* object = state.doc.FindObject(hit);
+            if (object && object->mesh.has_value() && !object->mesh->polygons.empty() &&
+                SceneObjectHasEnabledMeshRenderer(*object)) {
+                FinalizeSceneViewportSelection(*panel, {hit}, hit);
+            }
+        }
+    }
     OpenSceneContextMenu(*panel, x, y);
     return actionMenu_.open;
+}
+
+bool EditorWorkspace::SetSelectedSceneObjectsSmoothShading(int panelId, bool smooth) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded) {
+        return false;
+    }
+    SceneUiState& state = panel->scene;
+    // Edit Mode and UV 材质 mode are transient element / face modes; Shade
+    // Smooth is an Object Mode operation, exactly like in Blender.
+    if (state.editMode || state.materialMode) {
+        return false;
+    }
+    std::set<int> targets = state.selected;
+    if (state.activeObject >= 0) {
+        targets.insert(state.activeObject);
+    }
+    bool changed = false;
+    for (int id : targets) {
+        SceneObject* object = state.doc.FindObject(id);
+        if (!object || !object->mesh.has_value() || object->mesh->polygons.empty()) {
+            continue;
+        }
+        if (object->mesh->smoothShading != smooth) {
+            object->mesh->smoothShading = smooth;
+            changed = true;
+        }
+    }
+    if (!changed) {
+        return false;
+    }
+    CommitSceneHistory(*panel, smooth ? "平滑着色" : "平直着色");
+    return true;
 }
 
 bool EditorWorkspace::TryOpenContextMenu(float x, float y) {
@@ -6313,6 +6373,35 @@ void EditorWorkspace::LayoutActionMenu() {
         }
         for (int i = 0; i < count; ++i) {
             actionMenu_.enabled[i] = true;
+        }
+        if (actionMenu_.kind == ContextMenuKind::Scene) {
+            // 平滑着色 / 平直着色 act on selected mesh objects in Object Mode.
+            // Each entry is only enabled when at least one selected mesh is
+            // currently in the other state, so unavailable no-op entries fade
+            // out like Blender's context menu.
+            const SceneUiState& state = panel->scene;
+            bool canSmooth = false;
+            bool canFlatten = false;
+            if (state.loaded && !state.editMode && !state.materialMode) {
+                std::set<int> targets = state.selected;
+                if (state.activeObject >= 0) {
+                    targets.insert(state.activeObject);
+                }
+                for (int id : targets) {
+                    const SceneObject* object = state.doc.FindObject(id);
+                    if (!object || !object->mesh.has_value() ||
+                        object->mesh->polygons.empty()) {
+                        continue;
+                    }
+                    if (object->mesh->smoothShading) {
+                        canFlatten = true;
+                    } else {
+                        canSmooth = true;
+                    }
+                }
+            }
+            actionMenu_.enabled[3] = canSmooth;
+            actionMenu_.enabled[4] = canFlatten;
         }
         return;
     }
@@ -6645,9 +6734,18 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
         }
         switch (actionMenu_.kind) {
         case ContextMenuKind::Scene: {
-            if (pressedItem > 0 && pressedItem < ContextMenuItemCount() &&
+            if (pressedItem >= 1 && pressedItem < ContextMenuItemCount() &&
                 actionMenu_.items[pressedItem].contains(mx, my) &&
                 actionMenu_.enabled[pressedItem]) {
+                if (pressedItem == 3 || pressedItem == 4) {
+                    const bool smooth = pressedItem == 3;
+                    const int targetPanel = actionMenu_.panelId;
+                    DismissActionMenu();
+                    if (Panel* target = FindPanel(targetPanel)) {
+                        (void)SetSelectedSceneObjectsSmoothShading(target->id, smooth);
+                    }
+                    return;
+                }
                 // "追加" and "关联" remain placeholders.
                 DismissActionMenu();
             }

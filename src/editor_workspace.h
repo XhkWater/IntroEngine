@@ -285,6 +285,12 @@ public:
     bool SceneDirty(int panelId) const;
     bool SaveScene(int panelId);
     bool SaveActiveScene();
+    // Blender-style Object -> Shade Smooth / Shade Flat for every selected mesh
+    // object of a scene panel. Records one history entry ("平滑着色" /
+    // "平直着色") when at least one mesh actually changed. Returns false in
+    // Edit / UV material mode, without a selected mesh or when already in the
+    // requested shading state.
+    bool SetSelectedSceneObjectsSmoothShading(int panelId, bool smooth);
     // Scene editing history. Every committed edit is one entry; the entry at
     // SceneHistoryIndex is the document currently on screen. Undo / redo move
     // through the entries, and JumpSceneHistory restores any entry directly

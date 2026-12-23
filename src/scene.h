@@ -142,6 +142,12 @@ struct SceneMesh {
     // picked and selected in Edit Mode just like polygon border edges.
     // SceneMeshEdges() returns these together with all polygon borders.
     std::vector<SceneMeshEdge> wireEdges;
+    // Blender-style object shading mode (Object -> Shade Smooth / Shade Flat).
+    // When true the viewport interpolates averaged per-vertex normals across
+    // every face; when false each polygon keeps its own flat (Newell) normal.
+    // This is mesh data, so it is copied, undone / redone and saved with the
+    // scene. Older files without the field load as flat shaded.
+    bool smoothShading = false;
 };
 
 // Which built-in primitive a shape was created from. The geometry itself is
@@ -162,11 +168,13 @@ enum class SceneMaterialMode : int {
 
 // Mesh Renderer settings. The renderer owns only its user-visible 编号 (unique
 // among the renderers of one object), its material binding (file + evaluation
-// mode) and the list of polygon indices it draws. All surface appearance comes
-// from the material graph, never from per-renderer colour / PBR / UV fields.
+// mode) and the list of polygon indices it draws. A renderer bound to a
+// material file takes all of its surface appearance from that material graph;
+// a freshly created renderer starts with no material file and draws with the
+// built-in white Blender-solid-mode material instead.
 struct SceneMeshRenderer {
     std::string id = "默认";
-    std::string materialFile = "forge_copper.imaterial";
+    std::string materialFile;
     SceneMaterialMode materialMode = SceneMaterialMode::Realtime;
     // Face ownership data, assigned in UV 材质 mode. The first renderer also
     // draws every face not listed in any renderer.
