@@ -207,6 +207,7 @@ void EditorWorkspace::RefreshSceneTitle(Panel& panel) {
 
 void EditorWorkspace::ResetSceneState(Panel& panel) {
     panel.scene = SceneUiState{};
+    panel.view.cameraPreview = SceneCameraPreviewState{};
     panel.scene.doc.Reset();
     panel.scene.activeCollection = panel.scene.doc.RootCollection();
     propertyEdit_ = PropertyEditState{};
@@ -220,6 +221,7 @@ void EditorWorkspace::ResetSceneState(Panel& panel) {
 
 void EditorWorkspace::LoadSceneDocument(Panel& panel) {
     panel.scene = SceneUiState{};
+    panel.view.cameraPreview = SceneCameraPreviewState{};
     propertyEdit_ = PropertyEditState{};
     propertyPopup_ = PropertyPopupState{};
     transformModal_ = SceneTransformModalState{};

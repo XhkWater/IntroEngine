@@ -68,8 +68,11 @@ int SceneClipTriangleNear(const Camera& camera, const Vec3& wa, const Vec3& wb, 
     for (int i = 0; i < 3; ++i) {
         const SceneClippedVertex& current = input[i];
         const SceneClippedVertex& next = input[(i + 1) % 3];
-        const bool currentInside = current.camera.z >= kSceneNearPlane;
-        const bool nextInside = next.camera.z >= kSceneNearPlane;
+        // Editor cameras use the shared near plane; a Camera component preview
+        // carries its own nearClipPlane in `nearPlane`.
+        const float nearPlane = camera.nearPlane;
+        const bool currentInside = current.camera.z >= nearPlane;
+        const bool nextInside = next.camera.z >= nearPlane;
         if (currentInside) {
             if (count < 4) {
                 out[count] = current;
@@ -79,11 +82,11 @@ int SceneClipTriangleNear(const Camera& camera, const Vec3& wa, const Vec3& wb, 
         if (currentInside != nextInside) {
             const float delta = next.camera.z - current.camera.z;
             // The inside / outside mismatch guarantees a non-zero delta.
-            const float t = (kSceneNearPlane - current.camera.z) / delta;
+            const float t = (nearPlane - current.camera.z) / delta;
             SceneClippedVertex crossing;
             crossing.camera = {current.camera.x + (next.camera.x - current.camera.x) * t,
                                current.camera.y + (next.camera.y - current.camera.y) * t,
-                               kSceneNearPlane};
+                               nearPlane};
             crossing.world = lerp(current.world, next.world, t);
             crossing.uv = {current.uv.x + (next.uv.x - current.uv.x) * t,
                            current.uv.y + (next.uv.y - current.uv.y) * t};

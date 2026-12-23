@@ -369,10 +369,34 @@ struct ViewportCamera {
     float focal = 1.0f;
     float orthoScale = 1.0f;
     bool perspective = true;
+    float nearPlane = kSceneNearPlane;
 };
 
 ViewportCamera BuildViewportCamera(const SceneViewState& view, const Rect& body) {
     ViewportCamera camera;
+    if (view.cameraPreview.active) {
+        // Look through the selected Camera component: its Transform gives the
+        // basis and its lens / projection replaces the observation camera's
+        // fixed 45 degree perspective and orbit distance.
+        const SceneCameraPreviewState& preview = view.cameraPreview;
+        camera.eye = preview.eye;
+        camera.forward = preview.forward;
+        camera.right = preview.right;
+        camera.up = preview.up;
+        const Rect frame = preview.FrameRect(body);
+        camera.center = frame.center();
+        camera.perspective = preview.perspective;
+        if (preview.perspective) {
+            camera.focal = std::max(1.0f, frame.h * 0.5f /
+                                             std::max(preview.tanHalfFov, 1.0e-5f));
+        } else {
+            camera.orthoScale = std::max(frame.h * 0.5f /
+                                             std::max(preview.orthoSize, 1.0e-5f),
+                                         1.0e-6f);
+        }
+        camera.nearPlane = preview.nearPlane;
+        return camera;
+    }
     camera.center = body.center();
     const float cp = std::cos(view.pitch);
     const float sp = std::sin(view.pitch);
@@ -1636,6 +1660,21 @@ bool EditorWorkspace::SceneViewAnimating(int panelId) const {
     return panel && panel->type == PanelType::SceneEditor && panel->view.animating;
 }
 
+bool EditorWorkspace::SceneCameraPreviewActive(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::SceneEditor &&
+           panel->view.cameraPreview.active;
+}
+
+int EditorWorkspace::SceneCameraPreviewObject(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor ||
+        !panel->view.cameraPreview.active) {
+        return -1;
+    }
+    return panel->view.cameraPreview.objectId;
+}
+
 void EditorWorkspace::SetSceneViewForPreview(int panelId, float yaw, float pitch, float distance,
                                              const Vec3& target, bool perspective) {
     Panel* panel = FindPanel(panelId);
@@ -1769,6 +1808,9 @@ void EditorWorkspace::UpdateSceneSplitterDrag(const UiInput& input) {
 }
 
 bool EditorWorkspace::SceneGizmoHit(const Panel& panel, float x, float y, Vec3& dir) const {
+    if (panel.view.cameraPreview.active) {
+        return false;
+    }
     const Rect body = SceneMeshViewportBody(panel);
     const float radius = std::min(S(34.0f), std::min(body.w, body.h) * 0.12f);
     if (radius <= S(12.0f)) {
@@ -2089,6 +2131,9 @@ void EditorWorkspace::UpdateSceneViewportHover() {
     Panel* panel = PanelAt(mouseX_, mouseY_);
     if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
         !panel->scene.loaded) {
+        return;
+    }
+    if (panel->view.cameraPreview.active) {
         return;
     }
     if (!SceneBodyRect(*panel).contains(mouseX_, mouseY_)) {
@@ -2415,6 +2460,26 @@ void EditorWorkspace::ApplySceneViewportMarquee(Panel& panel, const Rect& box, b
 
 void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
     SceneViewState& view = panel.view;
+    if (view.cameraPreview.active && ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        view.cameraPreview = SceneCameraPreviewState{};
+        return;
+    }
+    if (MatchesShortcut(input, ShortcutAction::SceneCameraPreview)) {
+        const bool wasActive = view.cameraPreview.active;
+        ToggleSceneCameraPreview(panel);
+        // Only consume the key when it actually toggled the preview, so an
+        // older custom binding sharing '.' (for example 复位视角) still works
+        // when there is no selected camera to look through.
+        if (wasActive || view.cameraPreview.active) {
+            return;
+        }
+    }
+    if (view.cameraPreview.active) {
+        // A preview is a read-only look through the scene Camera: orbit,
+        // pan, zoom and axis shortcuts must not change the hidden editor view
+        // or the camera being previewed.
+        return;
+    }
     const float step = kPi / 12.0f; // 15 degrees per key, like Blender's numpad orbit.
     const Rect body = SceneBodyRect(panel);
     const ViewportCamera camera = BuildViewportCamera(view, body);
@@ -2488,6 +2553,121 @@ void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
     }
 }
 
+void EditorWorkspace::ToggleSceneCameraPreview(Panel& panel) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty()) {
+        return;
+    }
+    SceneViewState& view = panel.view;
+    if (view.cameraPreview.active) {
+        view.cameraPreview = SceneCameraPreviewState{};
+        return;
+    }
+    if (!panel.scene.loaded || panel.scene.editMode || panel.scene.materialMode) {
+        return;
+    }
+    const SceneUiState& state = panel.scene;
+    const int objectId = state.activeObject;
+    if (objectId < 0 || state.selected.count(objectId) == 0) {
+        return;
+    }
+    const SceneObject* object = state.doc.FindObject(objectId);
+    if (!object || !object->camera.has_value()) {
+        return;
+    }
+    if (sceneMarquee_.panelId == panel.id) {
+        sceneMarquee_ = SceneMarqueeState{};
+    }
+    if (sceneDragPanelId_ == panel.id) {
+        sceneDragPanelId_ = -1;
+        sceneDragMode_ = SceneDragMode::None;
+    }
+    view.animating = false;
+    view.cameraPreview = SceneCameraPreviewState{};
+    view.cameraPreview.active = true;
+    view.cameraPreview.objectId = objectId;
+    RefreshSceneCameraPreview(panel);
+}
+
+void EditorWorkspace::RefreshSceneCameraPreview(Panel& panel) {
+    if (panel.type != PanelType::SceneEditor) {
+        return;
+    }
+    SceneCameraPreviewState& preview = panel.view.cameraPreview;
+    if (!preview.active) {
+        return;
+    }
+    const auto endPreview = [&]() { preview = SceneCameraPreviewState{}; };
+    if (panel.scenePath.empty() || !panel.scene.loaded) {
+        endPreview();
+        return;
+    }
+    const SceneUiState& state = panel.scene;
+    const int objectId = preview.objectId;
+    // Edit / UV Material modes own the viewport for mesh editing; switching to
+    // them ends the look-through preview. Changing the selection away from the
+    // previewed camera (or removing its Camera component) does the same.
+    if (state.editMode || state.materialMode || state.activeObject != objectId ||
+        state.selected.count(objectId) == 0) {
+        endPreview();
+        return;
+    }
+    const SceneObject* object = state.doc.FindObject(objectId);
+    if (!object || !object->camera.has_value()) {
+        endPreview();
+        return;
+    }
+    const auto normalize = [](const Vec3& value) {
+        const float length = std::sqrt(Dot(value, value));
+        return length > 1.0e-8f && std::isfinite(length) ? value * (1.0f / length) : Vec3{};
+    };
+    const Mat4 world = state.doc.WorldMatrix(objectId);
+    const Vec3 rawRight{world.m[0][0], world.m[1][0], world.m[2][0]};
+    const Vec3 rawUp{world.m[0][1], world.m[1][1], world.m[2][1]};
+    const Vec3 rawBack{world.m[0][2], world.m[1][2], world.m[2][2]};
+    // Camera convention: local -Z looks forward, +Y is up. Normalize the
+    // Transform columns so object scale only affects the frustum drawing and
+    // never stretches the rendered image.
+    Vec3 forward = normalize(rawBack * -1.0f);
+    if (Dot(forward, forward) < 0.5f) {
+        forward = {0.0f, 0.0f, -1.0f};
+    }
+    Vec3 right = normalize(rawRight - forward * Dot(rawRight, forward));
+    if (Dot(right, right) < 0.5f) {
+        right = normalize(Cross(forward, rawUp));
+    }
+    if (Dot(right, right) < 0.5f) {
+        right = {1.0f, 0.0f, 0.0f};
+    }
+    Vec3 up = normalize(Cross(right, forward));
+    if (Dot(up, up) < 0.5f) {
+        up = {0.0f, 1.0f, 0.0f};
+    }
+    const auto finiteOr = [](float value, float fallback) {
+        return std::isfinite(value) ? value : fallback;
+    };
+    const SceneCamera& camera = *object->camera;
+    preview.eye = {world.m[0][3], world.m[1][3], world.m[2][3]};
+    preview.right = right;
+    preview.up = up;
+    preview.forward = forward;
+    preview.perspective = camera.projection != SceneCameraProjection::Orthographic;
+    const float fov =
+        std::clamp(finiteOr(camera.fieldOfView, 60.0f), 1.0f, 179.0f);
+    preview.tanHalfFov =
+        std::max(1.0e-4f, std::tan(fov * 0.5f * kPi / 180.0f));
+    preview.orthoSize =
+        std::max(finiteOr(camera.orthographicSize, 5.0f), 1.0e-4f);
+    preview.nearPlane =
+        std::max(finiteOr(camera.nearClipPlane, kSceneNearPlane), 1.0e-4f);
+    preview.background = {finiteOr(camera.backgroundColor.x, 0.19215687f),
+                          finiteOr(camera.backgroundColor.y, 0.30196078f),
+                          finiteOr(camera.backgroundColor.z, 0.47450980f)};
+    preview.viewportX = finiteOr(camera.rect.x, 0.0f);
+    preview.viewportY = finiteOr(camera.rect.y, 0.0f);
+    preview.viewportWidth = finiteOr(camera.rect.width, 1.0f);
+    preview.viewportHeight = finiteOr(camera.rect.height, 1.0f);
+}
+
 void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
     Panel* scenePanel = nullptr;
     if (Panel* hovered = PanelAt(mouseX_, mouseY_)) {
@@ -2505,7 +2685,8 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
 
     if (input.mousePressed) {
         Panel* panel = PanelAt(mouseX_, mouseY_);
-        if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty()) {
+        if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
+            !panel->view.cameraPreview.active) {
             Vec3 dir;
             if (SceneGizmoHit(*panel, mouseX_, mouseY_, dir)) {
                 activePanelId_ = panel->id;
@@ -2534,6 +2715,7 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
     if (input.mousePressedMiddle) {
         Panel* panel = PanelAt(mouseX_, mouseY_);
         if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
+            !panel->view.cameraPreview.active &&
             SceneBodyRect(*panel).contains(mouseX_, mouseY_)) {
             activePanelId_ = panel->id;
             panel->view.animating = false;
@@ -2580,6 +2762,7 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
     if (hasScroll && sceneDragPanelId_ < 0) {
         Panel* panel = PanelAt(mouseX_, mouseY_);
         if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
+            !panel->view.cameraPreview.active &&
             SceneBodyRect(*panel).contains(mouseX_, mouseY_)) {
             const double dt = input.time - lastScrollEventTime_;
             lastScrollEventTime_ = input.time;
@@ -2708,6 +2891,9 @@ bool EditorWorkspace::TryStartSceneFlyNavigation(const UiInput& input) {
     }
     Panel* panel = PanelAt(mouseX_, mouseY_);
     if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty()) {
+        return false;
+    }
+    if (panel->view.cameraPreview.active) {
         return false;
     }
     if (!SceneBodyRect(*panel).contains(mouseX_, mouseY_)) {
@@ -2843,6 +3029,9 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
     Panel* panel = PanelAt(mouseX_, mouseY_);
     if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
         !panel->scene.loaded) {
+        return false;
+    }
+    if (panel->view.cameraPreview.active) {
         return false;
     }
     const Rect body = SceneBodyRect(*panel);
@@ -4006,6 +4195,51 @@ void EditorWorkspace::DrawSceneFlyHud(DrawList& drawList, const Panel& panel) {
                  std::max(S(40.0f), body.w - S(24.0f)));
     const Rect hud{body.x + S(12.0f), body.bottom() - S(58.0f), hudWidth, S(46.0f)};
     drawList.AddRoundedRect(hud, S(8.0f), Color{0x18, 0x1E, 0x28, 240});
+    drawList.AddRoundedRectOutline(hud, S(8.0f), std::max(1.0f, S(1.0f)),
+                                   WithAlpha(theme_.accent, 230));
+    const Rect titleRect{hud.x + S(12.0f), hud.y + S(5.0f), hud.w - S(24.0f), S(18.0f)};
+    const Rect hintRect{hud.x + S(12.0f), hud.y + S(23.0f), hud.w - S(24.0f), S(17.0f)};
+    if (titleRect.w > 1.0f) {
+        drawList.AddTextEllipsized(fonts_, titleRect.x,
+                                   BaselineInRect(titleRect, kFaceBold, titlePx), title,
+                                   kFaceBold, titlePx, Color{0xEA, 0xF3, 0xFF, 255},
+                                   titleRect.w);
+    }
+    if (hintRect.w > 1.0f) {
+        drawList.AddTextEllipsized(fonts_, hintRect.x,
+                                   BaselineInRect(hintRect, kFaceRegular, hintPx), hint,
+                                   kFaceRegular, hintPx, Color{0xC5, 0xD0, 0xDE, 255},
+                                   hintRect.w);
+    }
+}
+
+void EditorWorkspace::DrawSceneCameraPreviewHud(DrawList& drawList, const Panel& panel) {
+    const SceneCameraPreviewState& preview = panel.view.cameraPreview;
+    if (!preview.active) {
+        return;
+    }
+    const Rect body = SceneBodyRect(panel);
+    if (body.w <= S(40.0f) || body.h <= S(40.0f)) {
+        return;
+    }
+    std::string name;
+    if (const SceneObject* object = panel.scene.doc.FindObject(preview.objectId)) {
+        name = object->name;
+    }
+    const std::string title =
+        name.empty() ? std::string("相机预览") : "相机预览  " + name;
+    const std::string key = Shortcuts().Display(ShortcutAction::SceneCameraPreview);
+    const std::string hint =
+        (key.empty() ? std::string("相机预览快捷键") : "按 " + key) + " 或 Esc 退出预览";
+    const int titlePx = Px(12.0f);
+    const int hintPx = Px(11.0f);
+    const float titleWidth = fonts_.Measure(title, kFaceBold, titlePx);
+    const float hintWidth = fonts_.Measure(hint, kFaceRegular, hintPx);
+    const float hudWidth =
+        std::min(std::max(titleWidth, hintWidth) + S(24.0f),
+                 std::max(S(40.0f), body.w - S(24.0f)));
+    const Rect hud{body.x + S(12.0f), body.bottom() - S(58.0f), hudWidth, S(46.0f)};
+    drawList.AddRoundedRect(hud, S(8.0f), Color{0x18, 0x1E, 0x28, 235});
     drawList.AddRoundedRectOutline(hud, S(8.0f), std::max(1.0f, S(1.0f)),
                                    WithAlpha(theme_.accent, 230));
     const Rect titleRect{hud.x + S(12.0f), hud.y + S(5.0f), hud.w - S(24.0f), S(18.0f)};
@@ -8390,6 +8624,11 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
     time_ = input.time;
+    for (auto& panel : panels_) {
+        if (panel->type == PanelType::SceneEditor) {
+            RefreshSceneCameraPreview(*panel);
+        }
+    }
     if (lastFpsTime_ >= 0.0) {
         const double dt = input.time - lastFpsTime_;
         if (dt > 1.0e-4 && dt < 2.0) {
@@ -9017,7 +9256,8 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                     HandleScenePropertiesPress(*panel, input);
                 } else if (SceneBodyRect(*panel).contains(mouseX_, mouseY_)) {
                     Vec3 gizmoDir;
-                    if (!SceneGizmoHit(*panel, mouseX_, mouseY_, gizmoDir)) {
+                    if (!panel->view.cameraPreview.active &&
+                        !SceneGizmoHit(*panel, mouseX_, mouseY_, gizmoDir)) {
                         BeginSceneViewportSelection(*panel, input);
                     }
                 }
@@ -9312,6 +9552,11 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     UpdateHoverSplitter();
     UpdateSceneViewportHover();
     UpdateCursor();
+    for (auto& panel : panels_) {
+        if (panel->type == PanelType::SceneEditor) {
+            RefreshSceneCameraPreview(*panel);
+        }
+    }
     return cursor_;
 }
 
@@ -10009,16 +10254,32 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
 } // namespace
 
 void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
+    RefreshSceneCameraPreview(panel);
     const Rect fullBody = SceneBodyRect(panel);
     if (fullBody.w <= 0.0f || fullBody.h <= 0.0f) {
         return;
     }
     drawList.SetScissor(fullBody);
-    // Blender's default 3D viewport grey, independent of the UI theme.
-    drawList.AddRect(fullBody, Color{0x3D, 0x3D, 0x3D, 255});
+    const bool cameraPreview = panel.view.cameraPreview.active;
+    if (cameraPreview) {
+        // Camera look-through: the Camera component's background fills its
+        // normalized viewport rect; any letterbox bars stay neutral charcoal.
+        const SceneCameraPreviewState& preview = panel.view.cameraPreview;
+        const auto channel = [](float value) {
+            return static_cast<uint8_t>(
+                std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f));
+        };
+        drawList.AddRect(fullBody, Color{0x1E, 0x1E, 0x1E, 255});
+        drawList.AddRect(preview.FrameRect(fullBody),
+                         Color{channel(preview.background.x), channel(preview.background.y),
+                               channel(preview.background.z), 255});
+    } else {
+        // Blender's default 3D viewport grey, independent of the UI theme.
+        drawList.AddRect(fullBody, Color{0x3D, 0x3D, 0x3D, 255});
+    }
     // Material Mode docks a UV editor on the right; the 3D view above uses
     // the remaining left area for its camera, grid, gizmo and overlays.
-    const Rect body = SceneMeshViewportBody(panel);
+    const Rect body = cameraPreview ? fullBody : SceneMeshViewportBody(panel);
     drawList.SetScissor(body);
 
     const ViewportCamera camera = BuildViewportCamera(panel.view, body);
@@ -10028,6 +10289,14 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     // decide per pixel whether it is in front of an object or hidden by it.
     SceneViewportDepthView depthView;
     DrawSceneMeshObjects(drawList, panel, &depthView);
+    if (cameraPreview) {
+        // A clean look through the scene Camera: no grid, markers, selection
+        // outlines, orientation gizmo or edit tools obscure the framing. Only
+        // the small preview badge identifies the mode and how to leave it.
+        DrawSceneCameraPreviewHud(drawList, panel);
+        drawList.ResetScissor();
+        return;
+    }
     DrawSceneGrid(drawList, camera, panel.view, body, scale_, &depthView);
     // Editor outlines stay on top of both the shaded surfaces and the grid.
     DrawSceneMeshOutlines(drawList, panel);

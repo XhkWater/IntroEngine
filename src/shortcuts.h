@@ -53,6 +53,9 @@ enum class ShortcutAction : int {
     SceneZoomOut,
     ScenePerspective,
     SceneResetView,
+    // Look through the selected object's Camera component; press again (or
+    // Esc) to return to the unchanged editor view.
+    SceneCameraPreview,
     // Blender-style fly navigation: WASD / QE + pointer look in the 3D view.
     SceneFlyNavigation,
     // Scene viewport modal transforms (Object Mode and Edit Mode)

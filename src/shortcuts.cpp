@@ -193,6 +193,7 @@ ShortcutCategory ShortcutActionCategory(ShortcutAction action) {
     case ShortcutAction::SceneZoomOut:
     case ShortcutAction::ScenePerspective:
     case ShortcutAction::SceneResetView:
+    case ShortcutAction::SceneCameraPreview:
     case ShortcutAction::SceneFlyNavigation:
     case ShortcutAction::SceneGrab:
     case ShortcutAction::SceneRotate:
@@ -324,6 +325,8 @@ const char* ShortcutActionId(ShortcutAction action) {
         return "scene.perspective";
     case ShortcutAction::SceneResetView:
         return "scene.reset_view";
+    case ShortcutAction::SceneCameraPreview:
+        return "scene.camera_preview";
     case ShortcutAction::SceneFlyNavigation:
         return "scene.fly_navigation";
     case ShortcutAction::SceneGrab:
@@ -467,6 +470,8 @@ const char* ShortcutActionLabel(ShortcutAction action) {
         return "切换透视 / 正交";
     case ShortcutAction::SceneResetView:
         return "复位视角";
+    case ShortcutAction::SceneCameraPreview:
+        return "预览相机视角";
     case ShortcutAction::SceneFlyNavigation:
         return "飞行导航";
     case ShortcutAction::SceneGrab:
@@ -785,6 +790,9 @@ KeyBinding ShortcutManager::DefaultBinding(ShortcutAction action) {
         break;
     case ShortcutAction::SceneResetView:
         binding.key = GLFW_KEY_KP_DECIMAL;
+        break;
+    case ShortcutAction::SceneCameraPreview:
+        binding.key = GLFW_KEY_PERIOD;
         break;
     case ShortcutAction::SceneFlyNavigation:
         binding.key = GLFW_KEY_GRAVE_ACCENT;

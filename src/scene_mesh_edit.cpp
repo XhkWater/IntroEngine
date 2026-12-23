@@ -335,6 +335,7 @@ struct MeshEditCamera {
     float focal = 1.0f;
     float orthoScale = 1.0f;
     bool perspective = true;
+    float nearPlane = kSceneNearPlane;
 };
 
 Vec3 MeshAdd(const Vec3& a, const Vec3& b);
@@ -342,6 +343,28 @@ Vec3 MeshScale(const Vec3& v, float s);
 
 MeshEditCamera BuildMeshEditCamera(const SceneViewState& view, const Rect& body) {
     MeshEditCamera camera;
+    if (view.cameraPreview.active) {
+        // Keep the software rasteriser's projection identical to the
+        // workspace viewport camera while previewing a Camera component.
+        const SceneCameraPreviewState& preview = view.cameraPreview;
+        camera.eye = preview.eye;
+        camera.forward = preview.forward;
+        camera.right = preview.right;
+        camera.up = preview.up;
+        const Rect frame = preview.FrameRect(body);
+        camera.center = frame.center();
+        camera.perspective = preview.perspective;
+        if (preview.perspective) {
+            camera.focal = std::max(1.0f, frame.h * 0.5f /
+                                             std::max(preview.tanHalfFov, 1.0e-5f));
+        } else {
+            camera.orthoScale = std::max(frame.h * 0.5f /
+                                             std::max(preview.orthoSize, 1.0e-5f),
+                                         1.0e-6f);
+        }
+        camera.nearPlane = preview.nearPlane;
+        return camera;
+    }
     camera.center = body.center();
     const float cp = std::cos(view.pitch);
     const float sp = std::sin(view.pitch);
@@ -3798,6 +3821,7 @@ bool EditorWorkspace::EnterSceneMeshEditMode(Panel& panel) {
         // there starts with the regular vertex select.
         state.editSelectMode = SceneMeshSelectMode::Vertex;
     }
+    panel.view.cameraPreview = SceneCameraPreviewState{};
     state.editMode = true;
     state.materialMode = false;
     state.editObjectId = state.activeObject;
@@ -3864,6 +3888,7 @@ bool EditorWorkspace::EnterSceneMaterialMode(Panel& panel) {
     if (state.materialMode && state.editObjectId != state.activeObject) {
         ExitSceneMaterialMode(panel);
     }
+    panel.view.cameraPreview = SceneCameraPreviewState{};
     state.editMode = false;
     state.materialMode = true;
     state.editObjectId = state.activeObject;
@@ -6062,7 +6087,8 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 }
             }
         }
-        if (!editing && !material && selected && !frontTriangles.empty()) {
+        if (!editing && !material && selected && !frontTriangles.empty() &&
+            !panel.view.cameraPreview.active) {
             std::map<std::pair<uint32_t, uint32_t>, int> edgeUse;
             for (const auto& triangle : frontTriangles) {
                 const uint32_t v[3] = {triangle[0], triangle[1], triangle[2]};

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -128,6 +130,46 @@ enum class SceneViewportMode {
     Material = 2,
 };
 
+// Live look-through state of the selected Camera component. Previewing never
+// edits the observation camera below: the orbit view is left untouched and
+// becomes visible again as soon as the preview ends.
+struct SceneCameraPreviewState {
+    bool active = false;
+    int objectId = -1;
+    // Resolved world-space camera basis from the object's Transform.
+    Vec3 eye{};
+    Vec3 right{1.0f, 0.0f, 0.0f};
+    Vec3 up{0.0f, 1.0f, 0.0f};
+    Vec3 forward{0.0f, 0.0f, -1.0f};
+    // Resolved lens / projection settings of the Camera component.
+    bool perspective = true;
+    float tanHalfFov = 1.0f;
+    float orthoSize = 5.0f;
+    float nearPlane = 0.05f;
+    Vec3 background{0.19215687f, 0.30196078f, 0.47450980f};
+    float viewportX = 0.0f;
+    float viewportY = 0.0f;
+    float viewportWidth = 1.0f;
+    float viewportHeight = 1.0f;
+
+    // Screen-space rectangle of the Camera component's normalized viewport
+    // rect inside the 3D pane. Unity's rect starts at the bottom-left.
+    Rect FrameRect(const Rect& body) const {
+        if (!(viewportWidth > 1.0e-4f) || !(viewportHeight > 1.0e-4f)) {
+            return body;
+        }
+        const float x = std::clamp(viewportX, 0.0f, 1.0f);
+        const float y = std::clamp(viewportY, 0.0f, 1.0f);
+        const float w = std::clamp(viewportWidth, 0.0f, 1.0f - x);
+        const float h = std::clamp(viewportHeight, 0.0f, 1.0f - y);
+        if (!(w > 1.0e-4f) || !(h > 1.0e-4f)) {
+            return body;
+        }
+        return {body.x + x * body.w, body.y + (1.0f - y - h) * body.h, w * body.w,
+                h * body.h};
+    }
+};
+
 // Orbit camera state of a scene editor viewport.
 struct SceneViewState {
     float yaw = 0.78539816f;    // radians around the world Z axis
@@ -144,6 +186,9 @@ struct SceneViewState {
     float animElapsed = 0.0f;
     float animDuration = 0.22f;
     double animLastTime = 0.0;
+    // Transient look-through preview of the selected scene Camera. Not saved
+    // with editorCamera and never changes the orbit fields above.
+    SceneCameraPreviewState cameraPreview;
 };
 
 // Camera-space depth buffer of the shaded scene geometry, as rasterised by
@@ -334,6 +379,10 @@ public:
     float SceneViewRatio(int panelId) const;
     Vec3 SceneViewTarget(int panelId) const;
     bool SceneViewAnimating(int panelId) const;
+    // True while the panel's 3D view renders live through the selected
+    // object's Camera component instead of the editor observation camera.
+    bool SceneCameraPreviewActive(int panelId) const;
+    int SceneCameraPreviewObject(int panelId) const;
     // Preview / self-test hook: place the observation camera directly.
     void SetSceneViewForPreview(int panelId, float yaw, float pitch, float distance,
                                 const Vec3& target, bool perspective = true);
@@ -1261,6 +1310,12 @@ private:
     void AdvanceSceneViewAnimations(double time);
     void HandleSceneViewportInput(const UiInput& input);
     void ApplySceneViewKeys(Panel& panel, const UiInput& input);
+    void ToggleSceneCameraPreview(Panel& panel);
+    // Resolves the selected Camera's world transform and lens into
+    // view.cameraPreview; exits preview when the object is no longer the
+    // active selected camera or the viewport leaves Object Mode.
+    void RefreshSceneCameraPreview(Panel& panel);
+    void DrawSceneCameraPreviewHud(DrawList& drawList, const Panel& panel);
     bool TryStartSceneFlyNavigation(const UiInput& input);
     void UpdateSceneFlyNavigation(const UiInput& input);
     void FinishSceneFlyNavigation(bool keepView);
