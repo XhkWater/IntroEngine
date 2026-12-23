@@ -39,6 +39,9 @@
 #include <string>
 #include <vector>
 
+#include <shellapi.h>
+#include <shlobj.h>
+
 namespace intro {
 namespace {
 
@@ -10949,35 +10952,117 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             revealRect([&]() { return fieldRect(ScenePropertyField::MeshRendererMaterialFile); })
                 ? fieldRect(ScenePropertyField::MeshRendererMaterialFile)
                 : Rect{};
+        const bool revealMaterialButton =
+            revealRect([&]() { return ws.SceneMeshRendererMaterialButtonRect(panel); });
+        const Rect materialFileButton =
+            revealMaterialButton ? ws.SceneMeshRendererMaterialButtonRect(panel) : Rect{};
         check(materialFileField.w > 1.0f &&
+                  materialFileButton.w > 1.0f &&
+                  materialFileButton.x >= materialFileField.right() &&
+                  materialFileButton.y == materialFileField.y &&
+                  materialFileButton.h == materialFileField.h &&
                   fieldRect(ScenePropertyField::MeshRendererId).w > 1.0f &&
                   fieldRect(ScenePropertyField::MeshRendererMaterialMode).w > 1.0f,
-              "Mesh Renderer inspector exposes 编号, 材质文件 and 模式");
+              "Mesh Renderer inspector exposes 编号, a read-only 材质文件 filename field with a 选择 button to its right, and 模式");
+        int materialPickPanel = -1;
+        int materialPickObject = -1;
+        int materialPickRenderer = -1;
+        int materialPickRequests = 0;
+        std::filesystem::path materialPickInitial;
+        ws.onBrowseSceneMaterialFile = [&](int panelId, int objectId, int rendererIndex,
+                                           const std::filesystem::path& initial) {
+            materialPickPanel = panelId;
+            materialPickObject = objectId;
+            materialPickRenderer = rendererIndex;
+            materialPickInitial = initial;
+            ++materialPickRequests;
+        };
         clickAt(materialFileField.center().x, materialFileField.center().y);
-        check(ws.ScenePropertyEditActive() &&
-                  ws.ScenePropertyEditText().empty(),
-              "clicking 材质文件 opens the path input with the empty default binding selected for replacement");
-        sendText("custom_copper.imaterial");
-        const SceneMeshRenderer liveRenderer = ws.SceneObjectMeshRenderer(panel, cubeId);
-        check(ws.ScenePropertyEditActive() &&
-                  liveRenderer.materialFile == "custom_copper.imaterial" &&
-                  ws.SceneDirty(panel),
-              "typing a material file updates the Mesh Renderer live");
-        sendKeys({GLFW_KEY_ENTER});
-        check(!ws.ScenePropertyEditActive() &&
+        check(!ws.ScenePropertyEditActive() && materialPickRequests == 0 &&
+                  ws.SceneObjectMeshRenderer(panel, cubeId).materialFile.empty(),
+              "clicking the filename display on the left stays read-only and does not open the picker");
+        if (materialFileButton.w > 1.0f) {
+            clickAt(materialFileButton.center().x, materialFileButton.center().y);
+        }
+        check(materialPickRequests == 1 && materialPickPanel == panel &&
+                  materialPickObject == cubeId && materialPickRenderer == 0 &&
+                  materialPickInitial == workRoot / L"Materials" &&
+                  !ws.ScenePropertyEditActive(),
+              "clicking the 选择 button on the right requests the material picker for that renderer");
+        std::filesystem::create_directories(workRoot / L"Materials", ec);
+        const std::filesystem::path selectedMaterial =
+            workRoot / L"Materials" / L"selected_copper.imaterial";
+        {
+            std::ofstream out(selectedMaterial, std::ios::binary | std::ios::trunc);
+            const std::string text = material::SerializeGraph(material::MakeDefaultGraph());
+            out.write(text.data(), static_cast<std::streamsize>(text.size()));
+        }
+        std::string materialPickError;
+        const bool materialFileSet = ws.SetSceneMeshRendererMaterialFile(
+            panel, cubeId, 0, selectedMaterial, &materialPickError);
+        check(materialFileSet && materialPickError.empty() &&
                   ws.SceneObjectMeshRenderer(panel, cubeId).materialFile ==
-                      "custom_copper.imaterial" &&
+                      "Materials/selected_copper.imaterial" &&
+                  ws.SceneDirty(panel) &&
                   ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "修改材质文件",
-              "Enter commits the material file and records 修改材质文件");
-        clickAt(materialFileField.center().x, materialFileField.center().y);
-        sendText("_draft");
-        const SceneMeshRenderer draftRenderer = ws.SceneObjectMeshRenderer(panel, cubeId);
-        sendKeys({GLFW_KEY_ESCAPE});
-        check(!ws.ScenePropertyEditActive() &&
-                  draftRenderer.materialFile == "_draft" &&
+              "choosing a project material stores its project-relative path, dirties the scene and records 修改材质文件");
+        const int materialHistoryIndex = ws.SceneHistoryIndex(panel);
+        check(ws.SetSceneMeshRendererMaterialFile(panel, cubeId, 0, selectedMaterial,
+                                                  &materialPickError) &&
+                  ws.SceneHistoryIndex(panel) == materialHistoryIndex,
+              "choosing the already bound material does not add a duplicate history entry");
+        materialPickError.clear();
+        const bool rejectedMaterial = !ws.SetSceneMeshRendererMaterialFile(
+            panel, cubeId, 0, workRoot / L"Materials" / L"note.txt", &materialPickError);
+        check(rejectedMaterial && !materialPickError.empty() &&
                   ws.SceneObjectMeshRenderer(panel, cubeId).materialFile ==
-                      "custom_copper.imaterial",
-              "Esc restores the previously committed material file");
+                      "Materials/selected_copper.imaterial" &&
+                  ws.SceneHistoryIndex(panel) == materialHistoryIndex,
+              "a non-.imaterial file is rejected without changing the renderer or history");
+        sendKeys({GLFW_KEY_Z}, true);
+        check(ws.SceneObjectMeshRenderer(panel, cubeId).materialFile.empty(),
+              "Ctrl+Z undoes the chosen material file");
+        sendKeys({GLFW_KEY_Y}, true);
+        check(ws.SceneObjectMeshRenderer(panel, cubeId).materialFile ==
+                  "Materials/selected_copper.imaterial",
+              "Ctrl+Y redoes the chosen material file");
+        const std::filesystem::path droppedMaterial =
+            workRoot / L"Materials" / L"dropped_copper.imaterial";
+        {
+            std::ofstream out(droppedMaterial, std::ios::binary | std::ios::trunc);
+            const std::string text = material::SerializeGraph(material::MakeDefaultGraph());
+            out.write(text.data(), static_cast<std::streamsize>(text.size()));
+        }
+        const bool droppedOnMaterialName = ws.DropExternalFilesAt(
+            materialFileField.center().x, materialFileField.center().y, {droppedMaterial});
+        check(droppedOnMaterialName &&
+                  ws.SceneObjectMeshRenderer(panel, cubeId).materialFile ==
+                      "Materials/dropped_copper.imaterial" &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "修改材质文件",
+              "dropping an .imaterial file from Windows Explorer on the filename field binds it to that Mesh Renderer");
+        const int historyBeforeRejectedDrop = ws.SceneHistoryIndex(panel);
+        const std::filesystem::path notMaterial = workRoot / L"Materials" / L"note.txt";
+        {
+            std::ofstream out(notMaterial, std::ios::binary | std::ios::trunc);
+            out << "not a material";
+        }
+        check(!ws.DropExternalFilesAt(materialFileButton.center().x,
+                                      materialFileButton.center().y, {notMaterial}) &&
+                  ws.SceneObjectMeshRenderer(panel, cubeId).materialFile ==
+                      "Materials/dropped_copper.imaterial" &&
+                  ws.SceneHistoryIndex(panel) == historyBeforeRejectedDrop,
+              "dropping a non-material file on the 选择 button is ignored without changing the binding or history");
+        sendKeys({GLFW_KEY_Z}, true);
+        check(ws.SceneObjectMeshRenderer(panel, cubeId).materialFile ==
+                  "Materials/selected_copper.imaterial",
+              "Ctrl+Z undoes the material bound by dropping a file");
+        const bool droppedOnMaterialButton = ws.DropExternalFilesAt(
+            materialFileButton.center().x, materialFileButton.center().y, {droppedMaterial});
+        check(droppedOnMaterialButton &&
+                  ws.SceneObjectMeshRenderer(panel, cubeId).materialFile ==
+                      "Materials/dropped_copper.imaterial" &&
+                  ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "修改材质文件",
+              "dropping an .imaterial file on the 选择 button also binds it as an undoable edit");
         const Rect modeField =
             revealRect([&]() { return fieldRect(ScenePropertyField::MeshRendererMaterialMode); })
                 ? fieldRect(ScenePropertyField::MeshRendererMaterialMode)
@@ -14919,6 +15004,42 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                         imagePanel, imageNodeId, imageRoot / L"Textures" / L"quadrants.png",
                         &pickError);
                     imageRedraw();
+                    const Rect imageDropRect = imageEditor->InspectorImageDropRect();
+                    check(imageDropRect.w > 10.0f && imageDropRect.h > chooseButton.h &&
+                              imageDropRect.contains(chooseButton.center().x,
+                                                     chooseButton.center().y),
+                          "the Image Texture inspector exposes one drop target covering its thumbnail card and choose button");
+                    const bool droppedExternalImage = imageWs.DropExternalFilesAt(
+                        imageDropRect.center().x, imageDropRect.center().y, {externalImagePath});
+                    imageRedraw();
+                    imageNode = material::FindNode(imageEditor->GraphData(), imageNodeId);
+                    check(droppedExternalImage && imageNode &&
+                              imageNode->imagePath == externalImagePath.generic_u8string() &&
+                              imageEditor->GraphSaved() && imageEditor->ImageError().empty() &&
+                              imageEditor->PreviewAvailable(),
+                          "dropping an external image from Windows Explorer on the Image Texture inspector applies it and stores an absolute path");
+                    const std::filesystem::path notImageFile = workRoot / L"not_image.txt";
+                    {
+                        std::ofstream out(notImageFile, std::ios::binary | std::ios::trunc);
+                        out << "not an image";
+                    }
+                    check(!imageWs.DropExternalFilesAt(imageDropRect.center().x,
+                                                       imageDropRect.center().y,
+                                                       {notImageFile}) &&
+                              imageNode->imagePath == externalImagePath.generic_u8string() &&
+                              imageEditor->ImageError().empty(),
+                          "dropping a non-image file on the Image Texture inspector is ignored without changing the node");
+                    const Rect refreshedChoose = imageEditor->InspectorImageChooseRect();
+                    const bool droppedProjectImage = imageWs.DropExternalFilesAt(
+                        refreshedChoose.center().x, refreshedChoose.center().y,
+                        {imageRoot / L"Textures" / L"quadrants.png"});
+                    imageRedraw();
+                    imageNode = material::FindNode(imageEditor->GraphData(), imageNodeId);
+                    check(droppedProjectImage && imageNode &&
+                              imageNode->imagePath == "Textures/quadrants.png" &&
+                              imageEditor->GraphSaved() && imageEditor->ImageError().empty() &&
+                              imageEditor->PreviewAvailable(),
+                          "dropping a project image on the 更换图片… button applies it and stores a project-relative path");
                     int imagePrincipledId = -1;
                     int imageOutputId = -1;
                     for (const material::GraphNode& node : imageEditor->GraphData().nodes) {
@@ -15506,6 +15627,350 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 rootRowRect.center().x, rootRowRect.center().y, {dropRoot});
             check(!selfDrop && !std::filesystem::exists(dropRoot / L"drop-project", ec),
                   "a project folder dropped onto itself is ignored instead of being copied recursively");
+
+            // ---- Ctrl+V pastes files/folders copied in Windows Explorer -----
+            const std::filesystem::path pasteRoot = workRoot / L"clipboard-paste";
+            const std::filesystem::path pasteSource = workRoot / L"clipboard-source";
+            std::filesystem::create_directories(pasteRoot, ec);
+            std::filesystem::create_directories(pasteSource / L"pasted_folder", ec);
+            writeDropped(pasteSource / L"pasted.txt", "pasted from windows explorer\n");
+            writeDropped(pasteSource / L"pasted_folder" / L"nested.txt",
+                         "nested pasted folder\n");
+            auto setClipboardFiles =
+                [](const std::vector<std::filesystem::path>& paths) -> bool {
+                std::wstring list;
+                for (const std::filesystem::path& path : paths) {
+                    list += path.wstring();
+                    list.push_back(L'\0');
+                }
+                list.push_back(L'\0');
+                const SIZE_T bytes =
+                    sizeof(DROPFILES) + list.size() * sizeof(wchar_t);
+                HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+                if (!memory) {
+                    return false;
+                }
+                auto* drop = static_cast<DROPFILES*>(GlobalLock(memory));
+                if (!drop) {
+                    GlobalFree(memory);
+                    return false;
+                }
+                drop->pFiles = sizeof(DROPFILES);
+                drop->fWide = TRUE;
+                memcpy(reinterpret_cast<char*>(drop) + sizeof(DROPFILES), list.data(),
+                       list.size() * sizeof(wchar_t));
+                GlobalUnlock(memory);
+                bool clipboardOpened = false;
+                for (int attempt = 0; attempt < 20 && !clipboardOpened; ++attempt) {
+                    clipboardOpened = OpenClipboard(nullptr) != 0;
+                    if (!clipboardOpened) {
+                        Sleep(1);
+                    }
+                }
+                if (!clipboardOpened) {
+                    GlobalFree(memory);
+                    return false;
+                }
+                if (!EmptyClipboard()) {
+                    CloseClipboard();
+                    GlobalFree(memory);
+                    return false;
+                }
+                if (!SetClipboardData(CF_HDROP, memory)) {
+                    CloseClipboard();
+                    GlobalFree(memory);
+                    return false;
+                }
+                CloseClipboard();
+                return true;
+            };
+            const std::vector<std::filesystem::path> copiedInExplorer = {
+                pasteSource / L"pasted.txt", pasteSource / L"pasted_folder"};
+            const bool clipboardFilesSet = setClipboardFiles(copiedInExplorer);
+            EditorWorkspace pasteWs(fonts, pasteRoot);
+            pasteWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            pasteWs.SetTheme(MakeTheme(true));
+            const int pasteExplorer = pasteWs.OpenPanel(PanelType::FileExplorer);
+            UiInput pasteSettle;
+            pasteSettle.time = 610.0;
+            pasteSettle.mouseX = 640.0f;
+            pasteSettle.mouseY = 400.0f;
+            (void)pasteWs.Update(pasteSettle);
+            DrawList pasteDraw;
+            pasteWs.Draw(pasteDraw);
+            auto pasteRowNamed = [&](const std::string& name) {
+                for (int row = 0; row < pasteWs.ExplorerRowCount(pasteExplorer); ++row) {
+                    if (pasteWs.ExplorerRowName(pasteExplorer, row) == name) {
+                        return row;
+                    }
+                }
+                return -1;
+            };
+            auto sendPasteKey = [&](double time) {
+                UiInput pasteKey;
+                pasteKey.time = time;
+                pasteKey.mouseX = 640.0f;
+                pasteKey.mouseY = 400.0f;
+                pasteKey.ctrl = true;
+                pasteKey.keys = {GLFW_KEY_V};
+                (void)pasteWs.Update(pasteKey);
+            };
+            auto clickPasteRow = [&](int row, double time) {
+                const Rect rect = pasteWs.ExplorerRowRect(pasteExplorer, row);
+                UiInput down;
+                down.time = time;
+                down.mouseX = rect.center().x;
+                down.mouseY = rect.center().y;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                (void)pasteWs.Update(down);
+                UiInput up = down;
+                up.time = time + 0.05;
+                up.mouseDown = false;
+                up.mousePressed = false;
+                up.mouseReleased = true;
+                (void)pasteWs.Update(up);
+            };
+            sendPasteKey(611.0);
+            const std::vector<std::filesystem::path> clipboardAfterPaste =
+                platform::GetClipboardFilePaths();
+            check(clipboardFilesSet && clipboardAfterPaste.size() == copiedInExplorer.size() &&
+                      std::filesystem::is_regular_file(pasteRoot / L"pasted.txt", ec) &&
+                      readDropped(pasteRoot / L"pasted.txt") ==
+                          "pasted from windows explorer\n" &&
+                      std::filesystem::is_regular_file(
+                          pasteRoot / L"pasted_folder" / L"nested.txt", ec) &&
+                      readDropped(pasteRoot / L"pasted_folder" / L"nested.txt") ==
+                          "nested pasted folder\n" &&
+                      pasteRowNamed("pasted.txt") >= 0 &&
+                      pasteRowNamed("pasted_folder") >= 0 &&
+                      pasteWs.ExplorerSelectedCount(pasteExplorer) == 2,
+                  "Ctrl+V in the engine file explorer pastes files and folders copied from Windows Explorer, copies them recursively and keeps the system clipboard intact");
+            const Rect pasteRootRow = pasteWs.ExplorerRowRect(pasteExplorer, 0);
+            clickPasteRow(0, 612.0);
+            sendPasteKey(613.0);
+            check(pasteRootRow.w > 1.0f &&
+                      std::filesystem::is_regular_file(pasteRoot / L"pasted (2).txt", ec) &&
+                      readDropped(pasteRoot / L"pasted (2).txt") ==
+                          "pasted from windows explorer\n" &&
+                      std::filesystem::is_regular_file(
+                          pasteRoot / L"pasted_folder (2)" / L"nested.txt", ec) &&
+                      readDropped(pasteRoot / L"pasted_folder (2)" / L"nested.txt") ==
+                          "nested pasted folder\n" &&
+                      pasteRowNamed("pasted (2).txt") >= 0 &&
+                      pasteRowNamed("pasted_folder (2)") >= 0,
+                  "pasting the same Windows Explorer clipboard again creates uniquely named copies instead of overwriting");
+
+            // ---- Dragging files from the engine explorer onto every file ----
+            // ---- picker: Mesh Renderer material field and image texture ----
+            std::error_code internalEc;
+            const std::filesystem::path internalDragRoot =
+                workRoot / L"internal-drag-project";
+            std::filesystem::create_directories(internalDragRoot / L"Materials", internalEc);
+            const std::filesystem::path draggedMaterial =
+                internalDragRoot / L"Materials" / L"dragged_copper.imaterial";
+            {
+                std::ofstream out(draggedMaterial, std::ios::binary | std::ios::trunc);
+                const std::string text =
+                    material::SerializeGraph(material::MakeDefaultGraph());
+                out.write(text.data(), static_cast<std::streamsize>(text.size()));
+            }
+            const std::filesystem::path draggedImage =
+                internalDragRoot / L"drag_image.png";
+            const bool draggedImageWritten =
+                writeTestPng(draggedImage, 1, 1, {255, 128, 0, 255});
+            const std::filesystem::path internalDragScene =
+                internalDragRoot / L"internal_drag.iscene";
+            SceneDocument internalDragDoc;
+            const int internalDragCube =
+                internalDragDoc.AddCubeObject(internalDragDoc.RootCollection());
+            const bool internalDragSceneSaved = internalDragDoc.SaveToFile(internalDragScene);
+            {
+                EditorWorkspace idragWs(fonts, internalDragRoot);
+                idragWs.SetViewport(1280.0f, 800.0f, 1.0f);
+                idragWs.SetTheme(MakeTheme(true));
+                const int scenePanel = idragWs.OpenSceneEditor(internalDragScene);
+                const int explorerPanel = idragWs.OpenPanel(PanelType::FileExplorer);
+                idragWs.ExpandExplorerPathForPreview(explorerPanel,
+                                                     internalDragRoot / L"Materials");
+                double dragTime = 700.0;
+                auto dragUpdate = [&](UiInput& in) {
+                    in.time = ++dragTime;
+                    (void)idragWs.Update(in);
+                };
+                UiInput dragIdle;
+                dragIdle.mouseX = 640.0f;
+                dragIdle.mouseY = 400.0f;
+                dragUpdate(dragIdle);
+                DrawList dragDraw;
+                idragWs.Draw(dragDraw);
+                auto clickInternal = [&](float x, float y) {
+                    UiInput down;
+                    down.mouseX = x;
+                    down.mouseY = y;
+                    down.mouseDown = true;
+                    down.mousePressed = true;
+                    dragUpdate(down);
+                    UiInput up = down;
+                    up.mouseDown = false;
+                    up.mousePressed = false;
+                    up.mouseReleased = true;
+                    dragUpdate(up);
+                };
+                int cubeRow = -1;
+                for (int row = 0; row < idragWs.OutlinerRowCount(scenePanel); ++row) {
+                    if (!idragWs.OutlinerRowIsCollection(scenePanel, row) &&
+                        idragWs.OutlinerRowName(scenePanel, row) == "正方体") {
+                        cubeRow = row;
+                        break;
+                    }
+                }
+                if (cubeRow >= 0) {
+                    const Rect cubeRowRect = idragWs.OutlinerRowRect(scenePanel, cubeRow);
+                    clickInternal(cubeRowRect.center().x, cubeRowRect.center().y);
+                }
+                dragIdle.time = dragTime;
+                (void)idragWs.Update(dragIdle);
+                dragDraw.Clear();
+                idragWs.Draw(dragDraw);
+                int materialRow = -1;
+                for (int row = 0; row < idragWs.ExplorerRowCount(explorerPanel); ++row) {
+                    if (idragWs.ExplorerRowName(explorerPanel, row) ==
+                        "dragged_copper.imaterial") {
+                        materialRow = row;
+                        break;
+                    }
+                }
+                const Rect materialRowRect =
+                    materialRow >= 0 ? idragWs.ExplorerRowRect(explorerPanel, materialRow)
+                                     : Rect{};
+                Rect materialButtonRect{};
+                for (int attempt = 0; attempt < 80; ++attempt) {
+                    materialButtonRect =
+                        idragWs.SceneMeshRendererMaterialButtonRect(scenePanel, 0);
+                    const Rect prop = idragWs.ScenePropertiesRect(scenePanel);
+                    if (materialButtonRect.w <= 1.0f || materialButtonRect.h <= 1.0f ||
+                        (materialButtonRect.y >= prop.y + 2.0f &&
+                         materialButtonRect.bottom() <= prop.bottom() - 1.0f)) {
+                        break;
+                    }
+                    UiInput scroll;
+                    scroll.mouseX = prop.center().x;
+                    scroll.mouseY = prop.center().y;
+                    scroll.scrollY = materialButtonRect.y < prop.y + 2.0f ? 1.0f : -1.0f;
+                    dragUpdate(scroll);
+                }
+                const Rect materialProp = idragWs.ScenePropertiesRect(scenePanel);
+                const bool materialButtonVisible =
+                    materialButtonRect.w > 1.0f &&
+                    materialButtonRect.y >= materialProp.y + 2.0f &&
+                    materialButtonRect.bottom() <= materialProp.bottom() - 1.0f;
+                bool internalMaterialDragStarted = false;
+                if (materialRow >= 0 && materialRowRect.w > 1.0f &&
+                    materialButtonVisible) {
+                    UiInput down;
+                    down.mouseX = materialRowRect.x + 80.0f;
+                    down.mouseY = materialRowRect.center().y;
+                    down.mouseDown = true;
+                    down.mousePressed = true;
+                    dragUpdate(down);
+                    UiInput move = down;
+                    move.mousePressed = false;
+                    move.mouseX = materialButtonRect.center().x;
+                    move.mouseY = materialButtonRect.center().y;
+                    dragUpdate(move);
+                    internalMaterialDragStarted = idragWs.IsDraggingFiles();
+                    DrawList dragOverlay;
+                    idragWs.Draw(dragOverlay);
+                    UiInput up = move;
+                    up.mouseDown = false;
+                    up.mouseReleased = true;
+                    dragUpdate(up);
+                }
+                check(internalDragSceneSaved && idragWs.ActiveObjectId(scenePanel) ==
+                                                  internalDragCube,
+                      "internal material drag probe: scene loads and the cube is the active object");
+                check(materialRow >= 0 && materialRowRect.w > 1.0f &&
+                          materialButtonVisible,
+                      "internal material drag probe: explorer row and 选择 button rects exist");
+                check(internalMaterialDragStarted && !idragWs.IsDraggingFiles(),
+                      "internal material drag probe: drag starts and ends");
+                check(idragWs.SceneObjectMeshRenderer(scenePanel, internalDragCube)
+                              .materialFile == "Materials/dragged_copper.imaterial",
+                      "dragging an .imaterial row from the engine file explorer onto a Mesh Renderer's 选择 button binds it to that renderer");
+                check(idragWs.SceneHistoryLabelAt(scenePanel,
+                                                  idragWs.SceneHistoryIndex(scenePanel)) ==
+                          "修改材质文件",
+                      "binding a dragged .imaterial row records one 修改材质文件 history step");
+            }
+            {
+                EditorWorkspace mdragWs(fonts, internalDragRoot);
+                mdragWs.SetViewport(1800.0f, 1000.0f, 1.0f);
+                mdragWs.SetTheme(MakeTheme(true));
+                const int materialPanel = mdragWs.OpenPanel(PanelType::MaterialGraph);
+                const int explorerPanel = mdragWs.OpenPanel(PanelType::FileExplorer);
+                MaterialEditor* dragEditor = mdragWs.MaterialPanel(materialPanel);
+                bool internalImageAdded = false;
+                int dragImageNodeId = -1;
+                if (dragEditor) {
+                    dragImageNodeId = dragEditor->AddNodeForPreview(
+                        material::NodeType::Image, 180.0f, 430.0f);
+                    internalImageAdded =
+                        dragImageNodeId >= 0 && dragEditor->SelectNodeById(dragImageNodeId);
+                }
+                double dragTime = 760.0;
+                auto dragUpdate = [&](UiInput& in) {
+                    in.time = ++dragTime;
+                    (void)mdragWs.Update(in);
+                };
+                UiInput dragIdle;
+                dragIdle.mouseX = 700.0f;
+                dragIdle.mouseY = 420.0f;
+                dragUpdate(dragIdle);
+                DrawList dragDraw;
+                mdragWs.Draw(dragDraw);
+                int imageRow = -1;
+                for (int row = 0; row < mdragWs.ExplorerRowCount(explorerPanel); ++row) {
+                    if (mdragWs.ExplorerRowName(explorerPanel, row) == "drag_image.png") {
+                        imageRow = row;
+                        break;
+                    }
+                }
+                const Rect imageRowRect =
+                    imageRow >= 0 ? mdragWs.ExplorerRowRect(explorerPanel, imageRow) : Rect{};
+                const Rect imageDropRect =
+                    dragEditor ? dragEditor->InspectorImageDropRect() : Rect{};
+                bool internalImageDragStarted = false;
+                if (dragEditor && imageRowRect.w > 1.0f && imageDropRect.w > 1.0f) {
+                    UiInput down;
+                    down.mouseX = imageRowRect.x + 80.0f;
+                    down.mouseY = imageRowRect.center().y;
+                    down.mouseDown = true;
+                    down.mousePressed = true;
+                    dragUpdate(down);
+                    UiInput move = down;
+                    move.mousePressed = false;
+                    move.mouseX = imageDropRect.center().x;
+                    move.mouseY = imageDropRect.center().y;
+                    dragUpdate(move);
+                    internalImageDragStarted = mdragWs.IsDraggingFiles();
+                    DrawList dragOverlay;
+                    mdragWs.Draw(dragOverlay);
+                    UiInput up = move;
+                    up.mouseDown = false;
+                    up.mouseReleased = true;
+                    dragUpdate(up);
+                }
+                const material::GraphNode* draggedNode =
+                    dragEditor && internalImageAdded
+                        ? material::FindNode(dragEditor->GraphData(), dragImageNodeId)
+                        : nullptr;
+                check(draggedImageWritten && internalImageAdded && internalImageDragStarted &&
+                          !mdragWs.IsDraggingFiles() && draggedNode &&
+                          draggedNode->imagePath == "drag_image.png" &&
+                          dragEditor->GraphSaved() && dragEditor->ImageError().empty(),
+                      "dragging an image row from the engine file explorer onto the Image Texture inspector applies it to that node");
+            }
         }
         // ---- Material panel document identity: title bar, open by picker /
         // drag, and layout persistence of the opened .imaterial file. ---------

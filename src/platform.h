@@ -31,6 +31,10 @@ void RevealInExplorer(const std::filesystem::path& path);
 bool MoveToRecycleBin(const std::filesystem::path& path);
 std::string GetClipboardUtf8();
 bool SetClipboardUtf8(const std::string& text);
+// File/folder paths currently copied or cut in Windows Explorer (CF_HDROP).
+std::vector<std::filesystem::path> GetClipboardFilePaths();
+// Monotonic clipboard change counter (GetClipboardSequenceNumber).
+uint32_t ClipboardSequenceNumber();
 
 std::vector<uint8_t> MakeAppIconRGBA(int size);
 HICON CreateAppIconHICON(int size);

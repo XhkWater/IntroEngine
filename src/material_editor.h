@@ -76,6 +76,10 @@ public:
     void CancelSaveDialogForPreview();
     Rect InspectorImageChooseRect() const;
     Rect InspectorImageClearRect() const;
+    // The Image Texture inspector's 图片 property row, thumbnail card and
+    // 选择图片…/更换图片… button.
+    // Files dropped inside this rectangle are applied to the node.
+    Rect InspectorImageDropRect() const;
     std::string ImageError() const;
 
     const material::Graph& GraphData() const;

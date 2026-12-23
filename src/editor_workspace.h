@@ -236,6 +236,11 @@ public:
                              const std::vector<std::filesystem::path>& paths);
     // Request for the host window to open the independent material picker.
     std::function<void(int panelId, const std::filesystem::path& initial)> onBrowseMaterialFile;
+    // Request for the host window to open the independent material picker
+    // for one Mesh Renderer of the active object in a scene panel.
+    std::function<void(int panelId, int objectId, int rendererIndex,
+                       const std::filesystem::path& initial)>
+        onBrowseSceneMaterialFile;
     // Request for the host window to open the independent project image picker
     // for the Image Texture node `nodeId` of the material panel `panelId`.
     std::function<void(int panelId, int nodeId, const std::string& currentStoredPath)>
@@ -244,6 +249,11 @@ public:
     // Texture node, recording one undoable material history entry.
     bool SetMaterialImagePath(int panelId, int nodeId, const std::filesystem::path& path,
                               std::string* error = nullptr);
+    // Applies a material file picked/dropped for one Mesh Renderer field,
+    // recording one undoable scene history entry ("修改材质文件").
+    bool SetSceneMeshRendererMaterialFile(int panelId, int objectId, int rendererIndex,
+                                          const std::filesystem::path& path,
+                                          std::string* error = nullptr);
     int PanelCount() const { return static_cast<int>(panels_.size()); }
     int ExplorerCount() const;
     int SplitterCount() const { return static_cast<int>(splitters_.size()); }
@@ -380,6 +390,7 @@ public:
     bool SceneObjectHasComponent(int panelId, int objectId, SceneComponentType type) const;
     int SceneObjectComponentCount(int panelId, int objectId) const;
     Rect ScenePropertyFieldRect(int panelId, ScenePropertyField field, int rendererIndex = 0);
+    Rect SceneMeshRendererMaterialButtonRect(int panelId, int rendererIndex = 0);
     Rect SceneTransformHeaderRect(int panelId);
     Rect SceneLightHeaderRect(int panelId);
     Rect SceneMeshHeaderRect(int panelId);
@@ -659,6 +670,7 @@ private:
         Rect removeButton{};
         Rect statusText{};
         Rect fields[static_cast<int>(ScenePropertyField::Count)]{};
+        Rect materialFileButton{};
     };
 
     struct ScenePropertyLayout {
@@ -1045,6 +1057,7 @@ private:
     void BindScene(Panel& panel, const std::filesystem::path& scenePath);
     void BrowseSceneFile(Panel& panel);
     void BrowseMaterialFile(Panel& panel);
+    void BrowseSceneMaterialFile(Panel& panel, int rendererIndex);
     void PruneMissingScenes();
     void ClosePanelInternal(int panelId);
     bool RequestClosePanel(int panelId);
@@ -1137,6 +1150,11 @@ private:
                       const std::filesystem::path& newPath);
     void FinishDelete(Panel& panel, const std::filesystem::path& target);
     void PasteExplorerClipboard(Panel& panel);
+    // Shared drop targets for OS drops and drags from the engine explorer.
+    bool DropMaterialFileOnSceneRendererAt(Panel& panel, float x, float y,
+                                           const std::vector<std::filesystem::path>& paths);
+    bool DropImageFileOnMaterialInspectorAt(Panel& panel, float x, float y,
+                                            const std::vector<std::filesystem::path>& paths);
     void FinishPaste(Panel& panel, const std::filesystem::path& targetDirectory,
                      const std::vector<std::filesystem::path>& destinations);
 
@@ -1431,9 +1449,21 @@ private:
     DropZone dropZone_ = DropZone::None;
     int draggingFilesPanelId_ = -1;
     std::vector<std::filesystem::path> draggingFiles_;
+    enum class FileDropKind {
+        None,
+        ScenePanel,
+        MaterialPanel,
+        ExplorerDirectory,
+        SceneRendererMaterial,
+        MaterialImage,
+    };
     int fileDropPanelId_ = -1;
     std::wstring fileDropKey_;
     std::filesystem::path fileDropDir_;
+    FileDropKind fileDropKind_ = FileDropKind::None;
+    int fileDropRendererIndex_ = -1;
+    int fileDropObjectId_ = -1;
+    int fileDropNodeId_ = -1;
     float rowDragStartX_ = 0.0f;
     float rowDragStartY_ = 0.0f;
     SceneUvBoxState sceneUvBox_;
@@ -1472,6 +1502,10 @@ private:
     bool hasAnimTime_ = false;
     std::vector<std::filesystem::path> clipboardPaths_;
     bool clipboardCut_ = false;
+    // Windows clipboard sequence number observed when the engine last owned
+    // the internal explorer clipboard; a later change means the user copied
+    // files/folders in Windows Explorer and Ctrl+V should paste those.
+    uint32_t clipboardSequenceAtCopy_ = 0;
 
     SceneClipboard outlinerClipboard_;
     PropertyEditState propertyEdit_;

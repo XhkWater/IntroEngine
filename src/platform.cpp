@@ -255,8 +255,25 @@ bool MoveToRecycleBin(const std::filesystem::path& path) {
     return true;
 }
 
+namespace {
+
+// Another application (clipboard history, IME helpers, Explorer) can hold the
+// clipboard open for a few milliseconds; retry briefly instead of dropping a
+// Ctrl+V or a clipboard update.
+bool OpenClipboardWithRetry() {
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        if (OpenClipboard(nullptr)) {
+            return true;
+        }
+        Sleep(1);
+    }
+    return false;
+}
+
+} // namespace
+
 std::string GetClipboardUtf8() {
-    if (!OpenClipboard(nullptr)) {
+    if (!OpenClipboardWithRetry()) {
         return {};
     }
     std::string result;
@@ -274,7 +291,7 @@ std::string GetClipboardUtf8() {
 
 bool SetClipboardUtf8(const std::string& text) {
     const std::wstring wide = Utf8ToWide(text);
-    if (!OpenClipboard(nullptr)) {
+    if (!OpenClipboardWithRetry()) {
         return false;
     }
     if (!EmptyClipboard()) {
@@ -302,6 +319,37 @@ bool SetClipboardUtf8(const std::string& text) {
     }
     CloseClipboard();
     return true;
+}
+
+std::vector<std::filesystem::path> GetClipboardFilePaths() {
+    std::vector<std::filesystem::path> result;
+    if (!OpenClipboardWithRetry()) {
+        return result;
+    }
+    HANDLE handle = GetClipboardData(CF_HDROP);
+    if (handle) {
+        HDROP drop = static_cast<HDROP>(handle);
+        const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+        result.reserve(count);
+        for (UINT i = 0; i < count; ++i) {
+            const UINT length = DragQueryFileW(drop, i, nullptr, 0);
+            if (length == 0) {
+                continue;
+            }
+            std::wstring buffer(length + 1, L'\0');
+            const UINT copied = DragQueryFileW(drop, i, buffer.data(), length + 1);
+            if (copied > 0) {
+                buffer.resize(copied);
+                result.emplace_back(buffer);
+            }
+        }
+    }
+    CloseClipboard();
+    return result;
+}
+
+uint32_t ClipboardSequenceNumber() {
+    return static_cast<uint32_t>(GetClipboardSequenceNumber());
 }
 
 std::vector<uint8_t> MakeAppIconRGBA(int size) {

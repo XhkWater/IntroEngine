@@ -442,6 +442,7 @@ struct MaterialEditor::Impl {
     Rect bottomCardRect{};
     Rect inspectorBodyRect{};
     Rect inspectorViewRect{};
+    Rect inspectorImageDropRect{};
     Rect tabNodeRect{};
     Rect tabBakeRect{};
     Rect materialOrbRect{};
@@ -3313,6 +3314,7 @@ void MaterialEditor::Impl::DrawBottomTabs(DrawList& dl) {
 
 void MaterialEditor::Impl::DrawInspector(DrawList& dl) {
     inspectorHits.clear();
+    inspectorImageDropRect = {};
     const Rect view = inspectorViewRect;
     if (view.w <= 2.0f || view.h <= 2.0f) {
         return;
@@ -3739,6 +3741,10 @@ void MaterialEditor::Impl::DrawInspector(DrawList& dl) {
         const float buttonH = S(30.0f);
         const float chooseW = std::max(S(60.0f), right - x - (hasPath ? clearW + gap : 0.0f));
         const Rect chooseRect{x, y, chooseW, buttonH};
+        // Dropping an image file anywhere on the thumbnail card or on the
+        // choose button applies it to this Image Texture node.
+        inspectorImageDropRect = {card.x, labelRow.y, std::max(card.w, chooseRect.w),
+                                  std::max(card.bottom(), chooseRect.bottom()) - labelRow.y};
         const bool chooseHover = chooseRect.contains(mouseX, mouseY) &&
                                  popupKind == PopupKind::None;
         const Color chooseBg =
@@ -4377,6 +4383,7 @@ void MaterialEditor::Impl::DrawSaveDialog(DrawList& dl) {
 }
 
 void MaterialEditor::Impl::DrawRightPane(DrawList& dl) {
+    inspectorImageDropRect = {};
     if (!showRight || rightPaneRect.w <= 2.0f) {
         return;
     }
@@ -4661,6 +4668,10 @@ Rect MaterialEditor::InspectorImageClearRect() const {
         }
     }
     return {};
+}
+
+Rect MaterialEditor::InspectorImageDropRect() const {
+    return impl_->inspectorImageDropRect.intersect(impl_->inspectorViewRect);
 }
 
 

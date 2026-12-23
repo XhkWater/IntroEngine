@@ -1048,9 +1048,19 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
                 if (state.meshRendererExpanded[rendererIndex]) {
                     float rowY = rendererLayout.header.bottom() + S(4.0f);
                     const float fieldW = std::max(S(24.0f), innerRight - fieldsX);
+                    const float buttonW = std::min(S(54.0f), fieldW);
+                    const float buttonGap = S(6.0f);
                     for (const SceneMeshRendererRow& row : BuildSceneMeshRendererRows()) {
-                        rendererLayout.fields[static_cast<int>(row.field)] = {fieldsX, rowY,
-                                                                             fieldW, rowH};
+                        if (row.field == ScenePropertyField::MeshRendererMaterialFile) {
+                            const Rect button{fieldsX + fieldW - buttonW, rowY, buttonW, rowH};
+                            rendererLayout.materialFileButton = button;
+                            rendererLayout.fields[static_cast<int>(row.field)] = {
+                                fieldsX, rowY,
+                                std::max(0.0f, fieldW - buttonW - buttonGap), rowH};
+                        } else {
+                            rendererLayout.fields[static_cast<int>(row.field)] = {
+                                fieldsX, rowY, fieldW, rowH};
+                        }
                         rowY += step;
                     }
                     // Status line: resolved material / evaluation feedback.
@@ -1160,6 +1170,19 @@ Rect EditorWorkspace::ScenePropertyFieldRect(int panelId, ScenePropertyField fie
     }
     ClampScenePropertiesScroll(*panel);
     return ScenePropertyFieldRect(*panel, field, rendererIndex);
+}
+
+Rect EditorWorkspace::SceneMeshRendererMaterialButtonRect(int panelId, int rendererIndex) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    const ScenePropertyLayout& layout = panel->scene.propertyLayout;
+    if (rendererIndex < 0 || static_cast<size_t>(rendererIndex) >= layout.meshRenderers.size()) {
+        return {};
+    }
+    return layout.meshRenderers[static_cast<size_t>(rendererIndex)].materialFileButton;
 }
 
 Rect EditorWorkspace::SceneTransformHeaderRect(int panelId) {
@@ -1493,6 +1516,17 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
                 state.propertyLayout.meshRenderers[r];
             for (const SceneMeshRendererRow& row : BuildSceneMeshRendererRows()) {
                 const Rect fieldRect = rendererLayout.fields[static_cast<int>(row.field)];
+                if (row.field == ScenePropertyField::MeshRendererMaterialFile) {
+                    // The filename on the left is read-only; material files
+                    // are chosen through the button on the right.
+                    const Rect button = rendererLayout.materialFileButton;
+                    if (button.w > 1.0f && button.h > 1.0f &&
+                        button.contains(input.mouseX, input.mouseY)) {
+                        BrowseSceneMaterialFile(panel, static_cast<int>(r));
+                        return;
+                    }
+                    continue;
+                }
                 if (fieldRect.w <= 1.0f || fieldRect.h <= 1.0f ||
                     !fieldRect.contains(input.mouseX, input.mouseY)) {
                     continue;
@@ -2752,6 +2786,40 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                                  (hovered || popupOpenHere) ? theme_.text : theme_.textDim);
         }
     };
+    // Read-only file name on the left plus a 选择 button on the right.
+    auto drawMaterialFileField = [&](const Rect& field, const Rect& button,
+                                     const std::string& fileName) {
+        if (field.w > 1.0f && field.h > 1.0f) {
+            drawList.AddRoundedRect(field, S(5.0f), theme_.fieldBg);
+            drawList.AddRoundedRectOutline(field, S(5.0f), std::max(1.0f, S(1.0f)),
+                                           theme_.fieldBorder);
+            const bool empty = fileName.empty();
+            const std::string shown = empty ? std::string("未指定材质文件") : fileName;
+            const float inset = S(9.0f);
+            const float maxWidth = std::max(0.0f, field.w - inset - S(6.0f));
+            if (maxWidth > 0.0f) {
+                drawList.AddTextEllipsized(fonts_, field.x + inset,
+                                           BaselineInRect(field, kFaceRegular, inputPx), shown,
+                                           kFaceRegular, inputPx,
+                                           empty ? theme_.textFaint : theme_.text, maxWidth);
+            }
+        }
+        if (button.w > 1.0f && button.h > 1.0f) {
+            const bool hovered = !overlayOpen && button.contains(mouseX_, mouseY_);
+            const Color base = Mix(theme_.fieldBg, theme_.accent, theme_.dark ? 0.16f : 0.10f);
+            const Color hover = Mix(theme_.fieldBg, theme_.accent, theme_.dark ? 0.32f : 0.22f);
+            drawList.AddRoundedRect(button, S(5.0f), hovered ? hover : base);
+            drawList.AddRoundedRectOutline(button, S(5.0f), std::max(1.0f, S(1.0f)),
+                                           hovered ? theme_.fieldBorderFocus
+                                                   : WithAlpha(theme_.accent, 150));
+            const std::string label = "选择";
+            const float textWidth = fonts_.Measure(label, kFaceRegular, inputPx);
+            const float textX = button.x + std::max(0.0f, (button.w - textWidth) * 0.5f);
+            drawList.AddText(fonts_, textX,
+                             BaselineInRect(button, kFaceRegular, inputPx), label,
+                             kFaceRegular, inputPx, theme_.text);
+        }
+    };
     auto drawToggleField = [&](const Rect& field, bool enabledValue) {
         if (field.w <= 1.0f || field.h <= 1.0f) {
             return;
@@ -3038,6 +3106,18 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                             drawOptionField(field,
                                             FormatMeshRendererFieldValue(renderer, row.field),
                                             false, row.field);
+                        } else if (row.field ==
+                                   ScenePropertyField::MeshRendererMaterialFile) {
+                            const std::string trimmed = TrimSceneMaterialFile(renderer.materialFile);
+                            std::string fileName;
+                            if (!trimmed.empty()) {
+                                const std::filesystem::path storedPath =
+                                    platform::PathFromUtf8(trimmed);
+                                const std::filesystem::path name = storedPath.filename();
+                                fileName = platform::PathToUtf8(name.empty() ? storedPath : name);
+                            }
+                            drawMaterialFileField(field, rendererLayout.materialFileButton,
+                                                  fileName);
                         } else {
                             drawEditableField(field, row.field,
                                               FormatMeshRendererFieldValue(renderer, row.field),

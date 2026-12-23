@@ -240,6 +240,11 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
         [this](int panelId, const std::filesystem::path& initial) {
             OpenMaterialPicker(panelId, initial);
         };
+    page_->Workspace().onBrowseSceneMaterialFile =
+        [this](int panelId, int objectId, int rendererIndex,
+               const std::filesystem::path& initial) {
+            OpenSceneMaterialPicker(panelId, objectId, rendererIndex, initial);
+        };
     page_->Workspace().onBrowseImageFile =
         [this](int panelId, int nodeId, const std::string& currentStoredPath) {
             OpenImagePicker(panelId, nodeId, currentStoredPath);
@@ -291,6 +296,7 @@ void EditorWindow::Destroy() {
     }
     scenePickerWindow_.reset();
     materialPickerWindow_.reset();
+    sceneMaterialPickerWindow_.reset();
     imagePickerWindow_.reset();
     addWindow_.reset();
     settingsWindow_.reset();
@@ -586,6 +592,9 @@ bool EditorWindow::RenderFrame() {
     if (materialPickerWindow_ && materialPickerWindow_->ShouldClose()) {
         materialPickerWindow_.reset();
     }
+    if (sceneMaterialPickerWindow_ && sceneMaterialPickerWindow_->ShouldClose()) {
+        sceneMaterialPickerWindow_.reset();
+    }
     if (imagePickerWindow_ && imagePickerWindow_->ShouldClose()) {
         imagePickerWindow_.reset();
     }
@@ -683,6 +692,11 @@ bool EditorWindow::RenderFrame() {
             LogWarn("Skipped a material picker frame while the swapchain was being updated");
         }
     }
+    if (sceneMaterialPickerWindow_ && sceneMaterialPickerWindow_->Exists()) {
+        if (!sceneMaterialPickerWindow_->RenderFrame()) {
+            LogWarn("Skipped a scene material picker frame while the swapchain was being updated");
+        }
+    }
     if (imagePickerWindow_ && imagePickerWindow_->Exists()) {
         if (!imagePickerWindow_->RenderFrame()) {
             LogWarn("Skipped an image picker frame while the swapchain was being updated");
@@ -768,6 +782,35 @@ void EditorWindow::OpenMaterialPicker(int panelId, const std::filesystem::path& 
         }
     };
     materialPickerWindow_ = std::move(picker);
+}
+
+void EditorWindow::OpenSceneMaterialPicker(int panelId, int objectId, int rendererIndex,
+                                           const std::filesystem::path& initial) {
+    if (!page_) {
+        return;
+    }
+    if (sceneMaterialPickerWindow_ && sceneMaterialPickerWindow_->Exists()) {
+        sceneMaterialPickerWindow_.reset();
+    }
+    auto picker = std::make_unique<FilePickerWindow>();
+    if (!picker->Create(FilePicker::Mode::MaterialFile, page_->Workspace().Root(),
+                        initial, dark_, true, validationEnabled_, window_)) {
+        LogError("Could not open the scene material picker");
+        return;
+    }
+    picker->onAccepted = [this, panelId, objectId, rendererIndex](
+                             const std::filesystem::path& picked) {
+        if (!page_) {
+            return;
+        }
+        std::string error;
+        if (!page_->Workspace().SetSceneMeshRendererMaterialFile(
+                panelId, objectId, rendererIndex, picked, &error)) {
+            LogWarn("Could not apply picked material '%s': %s",
+                    platform::PathToUtf8(picked).c_str(), error.c_str());
+        }
+    };
+    sceneMaterialPickerWindow_ = std::move(picker);
 }
 
 void EditorWindow::OpenImagePicker(int panelId, int nodeId,

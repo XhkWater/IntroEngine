@@ -6,6 +6,7 @@
 #include "log.h"
 #include "material_editor.h"
 #include "platform.h"
+#include "scene_material.h"
 #include "scene_projection.h"
 
 #include <GLFW/glfw3.h>
@@ -311,6 +312,12 @@ bool IsSceneFilePath(const std::filesystem::path& path) {
 
 bool IsMaterialFilePath(const std::filesystem::path& path) {
     return ToLowerAscii(platform::PathToUtf8(path.extension())) == ".imaterial";
+}
+
+bool IsImageFilePath(const std::filesystem::path& path) {
+    const std::string ext = ToLowerAscii(platform::PathToUtf8(path.extension()));
+    return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".gif" ||
+           ext == ".tif" || ext == ".tiff";
 }
 
 constexpr Color kSceneAxisXColor{0xE5, 0x48, 0x4D, 255};
@@ -706,6 +713,7 @@ void EditorWorkspace::SetProjectRoot(const std::filesystem::path& root) {
     ClearInlineEdit();
     clipboardPaths_.clear();
     clipboardCut_ = false;
+    clipboardSequenceAtCopy_ = 0;
     ComputeLayout();
     for (auto& panel : panels_) {
         if (panel->type == PanelType::FileExplorer) {
@@ -1162,6 +1170,90 @@ void EditorWorkspace::BrowseMaterialFile(Panel& panel) {
     onBrowseMaterialFile(panel.id, initial);
 }
 
+void EditorWorkspace::BrowseSceneMaterialFile(Panel& panel, int rendererIndex) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded ||
+        !onBrowseSceneMaterialFile) {
+        return;
+    }
+    SceneObject* object = panel.scene.doc.FindObject(panel.scene.activeObject);
+    if (!object || rendererIndex < 0 ||
+        static_cast<size_t>(rendererIndex) >= object->meshRenderers.size()) {
+        return;
+    }
+    const SceneMeshRenderer& renderer =
+        object->meshRenderers[static_cast<size_t>(rendererIndex)];
+    std::filesystem::path initial = projectRoot_.empty()
+                                        ? std::filesystem::path{}
+                                        : (projectRoot_ / L"Materials");
+    std::error_code ec;
+    const std::filesystem::path resolved =
+        ResolveSceneMaterialPath(projectRoot_, renderer.materialFile);
+    if (!resolved.empty() && std::filesystem::is_regular_file(resolved, ec)) {
+        initial = resolved;
+    } else if (!resolved.empty() &&
+               std::filesystem::is_directory(resolved.parent_path(), ec)) {
+        initial = resolved.parent_path();
+    }
+    onBrowseSceneMaterialFile(panel.id, panel.scene.activeObject, rendererIndex, initial);
+}
+
+bool EditorWorkspace::SetSceneMeshRendererMaterialFile(
+    int panelId, int objectId, int rendererIndex, const std::filesystem::path& path,
+    std::string* error) {
+    auto fail = [&](const std::string& message) {
+        if (error) {
+            *error = message;
+        }
+        return false;
+    };
+    if (error) {
+        error->clear();
+    }
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return fail("场景编辑器不可用");
+    }
+    SceneObject* object = panel->scene.doc.FindObject(objectId);
+    if (!object) {
+        return fail("物体已不存在");
+    }
+    if (rendererIndex < 0 ||
+        static_cast<size_t>(rendererIndex) >= object->meshRenderers.size()) {
+        return fail("Mesh Renderer 已不存在");
+    }
+    std::error_code ec;
+    if (!IsMaterialFilePath(path) || !std::filesystem::is_regular_file(path, ec)) {
+        return fail("请选择 .imaterial 材质文件");
+    }
+    std::filesystem::path absolute = std::filesystem::absolute(path, ec);
+    if (ec) {
+        absolute = path;
+    }
+    absolute = absolute.lexically_normal();
+    std::string stored = absolute.generic_u8string();
+    if (!projectRoot_.empty()) {
+        const std::filesystem::path root = projectRoot_.lexically_normal();
+        if (PathIsInsideOrEqualIgnoringCase(absolute, root / L"Materials")) {
+            stored = absolute.lexically_relative(root).generic_u8string();
+        }
+    }
+    SceneMeshRenderer& renderer = object->meshRenderers[static_cast<size_t>(rendererIndex)];
+    if (renderer.materialFile == stored) {
+        return true;
+    }
+    renderer.materialFile = stored;
+    if (propertyEdit_.panelId == panelId && propertyEdit_.objectId == objectId &&
+        propertyEdit_.rendererIndex == rendererIndex &&
+        propertyEdit_.field == ScenePropertyField::MeshRendererMaterialFile) {
+        propertyEdit_ = PropertyEditState{};
+    }
+    MarkSceneDirty(*panel);
+    CommitSceneHistory(*panel, "修改材质文件");
+    LogInfo("Assigned material '%s' to Mesh Renderer %d of object %d",
+            platform::PathToUtf8(absolute).c_str(), rendererIndex, objectId);
+    return true;
+}
+
 bool EditorWorkspace::BindSceneFile(int panelId, const std::filesystem::path& path) {
     Panel* panel = FindPanel(panelId);
     if (!panel || panel->type != PanelType::SceneEditor) {
@@ -1275,6 +1367,79 @@ bool EditorWorkspace::DropMaterialFileAt(float x, float y, const std::filesystem
     return BindMaterialFile(panel->id, path);
 }
 
+bool EditorWorkspace::DropMaterialFileOnSceneRendererAt(
+    Panel& panel, float x, float y, const std::vector<std::filesystem::path>& paths) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded || paths.empty()) {
+        return false;
+    }
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object) {
+        return false;
+    }
+    ClampScenePropertiesScroll(panel);
+    const Rect prop = ScenePropertiesRect(panel);
+    if (prop.w <= 0.0f || prop.h <= 0.0f || !prop.contains(x, y)) {
+        return false;
+    }
+    for (size_t r = 0; r < object->meshRenderers.size() &&
+                       r < state.propertyLayout.meshRenderers.size();
+         ++r) {
+        const SceneMeshRendererLayout& rendererLayout =
+            state.propertyLayout.meshRenderers[r];
+        const Rect& field =
+            rendererLayout.fields[static_cast<int>(ScenePropertyField::MeshRendererMaterialFile)];
+        const Rect& button = rendererLayout.materialFileButton;
+        const bool onField = field.w > 1.0f && field.h > 1.0f && field.contains(x, y);
+        const bool onButton = button.w > 1.0f && button.h > 1.0f && button.contains(x, y);
+        if (!onField && !onButton) {
+            continue;
+        }
+        for (const std::filesystem::path& source : paths) {
+            std::error_code ec;
+            if (!IsMaterialFilePath(source) || !std::filesystem::is_regular_file(source, ec)) {
+                continue;
+            }
+            std::string error;
+            if (SetSceneMeshRendererMaterialFile(panel.id, state.activeObject,
+                                                 static_cast<int>(r), source, &error)) {
+                return true;
+            }
+            LogWarn("Could not apply dropped material '%s': %s",
+                    platform::PathToUtf8(source).c_str(), error.c_str());
+            return false;
+        }
+        return false;
+    }
+    return false;
+}
+
+bool EditorWorkspace::DropImageFileOnMaterialInspectorAt(
+    Panel& panel, float x, float y, const std::vector<std::filesystem::path>& paths) {
+    if (panel.type != PanelType::MaterialGraph || !panel.material || paths.empty()) {
+        return false;
+    }
+    const Rect target = panel.material->InspectorImageDropRect();
+    if (target.w <= 1.0f || target.h <= 1.0f || !target.contains(x, y)) {
+        return false;
+    }
+    const int nodeId = panel.material->SelectedNodeId();
+    for (const std::filesystem::path& source : paths) {
+        std::error_code ec;
+        if (!IsImageFilePath(source) || !std::filesystem::is_regular_file(source, ec)) {
+            continue;
+        }
+        std::string error;
+        if (SetMaterialImagePath(panel.id, nodeId, source, &error)) {
+            return true;
+        }
+        LogWarn("Could not apply dropped image '%s': %s",
+                platform::PathToUtf8(source).c_str(), error.c_str());
+        return false;
+    }
+    return false;
+}
+
 bool EditorWorkspace::DropExternalFilesAt(float x, float y,
                                           const std::vector<std::filesystem::path>& paths) {
     ComputeLayout();
@@ -1282,6 +1447,16 @@ bool EditorWorkspace::DropExternalFilesAt(float x, float y,
         return false;
     }
     Panel* panel = PanelAt(x, y);
+    if (panel && panel->type == PanelType::SceneEditor &&
+        DropMaterialFileOnSceneRendererAt(*panel, x, y, paths)) {
+        activePanelId_ = panel->id;
+        return true;
+    }
+    if (panel && panel->type == PanelType::MaterialGraph &&
+        DropImageFileOnMaterialInspectorAt(*panel, x, y, paths)) {
+        activePanelId_ = panel->id;
+        return true;
+    }
     if (!panel || panel->type != PanelType::FileExplorer || !panel->explorer.rootValid) {
         return false;
     }
@@ -3879,6 +4054,10 @@ void EditorWorkspace::ResetPanelsForPreview() {
     fileDropPanelId_ = -1;
     fileDropKey_.clear();
     fileDropDir_.clear();
+    fileDropKind_ = FileDropKind::None;
+    fileDropRendererIndex_ = -1;
+    fileDropObjectId_ = -1;
+    fileDropNodeId_ = -1;
     rowDragStartX_ = 0.0f;
     rowDragStartY_ = 0.0f;
     sceneDragPanelId_ = -1;
@@ -3907,6 +4086,7 @@ void EditorWorkspace::ResetPanelsForPreview() {
     hasAnimTime_ = false;
     clipboardPaths_.clear();
     clipboardCut_ = false;
+    clipboardSequenceAtCopy_ = 0;
     outlinerClipboard_ = SceneClipboard{};
     propertyEdit_ = PropertyEditState{};
     propertyPopup_ = PropertyPopupState{};
@@ -3930,6 +4110,10 @@ void EditorWorkspace::CancelDragState() {
     fileDropPanelId_ = -1;
     fileDropKey_.clear();
     fileDropDir_.clear();
+    fileDropKind_ = FileDropKind::None;
+    fileDropRendererIndex_ = -1;
+    fileDropObjectId_ = -1;
+    fileDropNodeId_ = -1;
     sceneDragPanelId_ = -1;
     sceneDragMode_ = SceneDragMode::None;
     activeSplitter_ = SplitterHit{};
@@ -5228,6 +5412,10 @@ bool EditorWorkspace::UpdateFileDropTarget() {
     fileDropPanelId_ = -1;
     fileDropKey_.clear();
     fileDropDir_.clear();
+    fileDropKind_ = FileDropKind::None;
+    fileDropRendererIndex_ = -1;
+    fileDropObjectId_ = -1;
+    fileDropNodeId_ = -1;
     if (draggingFilesPanelId_ < 0 || draggingFiles_.empty()) {
         return false;
     }
@@ -5235,33 +5423,80 @@ bool EditorWorkspace::UpdateFileDropTarget() {
     if (!panel) {
         return false;
     }
+    auto singleValidFile = [&](bool (*accept)(const std::filesystem::path&))
+        -> const std::filesystem::path* {
+        if (draggingFiles_.size() != 1) {
+            return nullptr;
+        }
+        const std::filesystem::path& source = draggingFiles_.front();
+        std::error_code sourceEc;
+        if (!accept(source) || !std::filesystem::is_regular_file(source, sourceEc)) {
+            return nullptr;
+        }
+        return &source;
+    };
     if (panel->type == PanelType::SceneEditor) {
-        // Binding a scene only accepts drops on the scene editor's title bar.
-        if (!panel->headerRect.contains(mouseX_, mouseY_)) {
+        if (!panel->scene.loaded) {
             return false;
         }
-        for (const std::filesystem::path& source : draggingFiles_) {
-            std::error_code sourceEc;
-            if (IsSceneFilePath(source) &&
-                std::filesystem::is_regular_file(source, sourceEc)) {
-                fileDropPanelId_ = panel->id;
-                return true;
+        // A material file dropped on a Mesh Renderer's read-only filename or
+        // its 选择 button assigns that material to the renderer.
+        if (singleValidFile(IsMaterialFilePath) != nullptr) {
+            ClampScenePropertiesScroll(*panel);
+            SceneUiState& state = panel->scene;
+            const SceneObject* object = state.doc.FindObject(state.activeObject);
+            const Rect prop = ScenePropertiesRect(*panel);
+            if (object && prop.w > 0.0f && prop.contains(mouseX_, mouseY_)) {
+                for (size_t r = 0; r < object->meshRenderers.size() &&
+                                   r < state.propertyLayout.meshRenderers.size();
+                     ++r) {
+                    const SceneMeshRendererLayout& rendererLayout =
+                        state.propertyLayout.meshRenderers[r];
+                    const Rect& field = rendererLayout.fields[static_cast<int>(
+                        ScenePropertyField::MeshRendererMaterialFile)];
+                    const Rect& button = rendererLayout.materialFileButton;
+                    if ((field.w > 1.0f && field.h > 1.0f && field.contains(mouseX_, mouseY_)) ||
+                        (button.w > 1.0f && button.h > 1.0f &&
+                         button.contains(mouseX_, mouseY_))) {
+                        fileDropPanelId_ = panel->id;
+                        fileDropKind_ = FileDropKind::SceneRendererMaterial;
+                        fileDropRendererIndex_ = static_cast<int>(r);
+                        fileDropObjectId_ = state.activeObject;
+                        return true;
+                    }
+                }
             }
+        }
+        // Binding a scene only accepts drops on the scene editor's title bar.
+        if (panel->headerRect.contains(mouseX_, mouseY_) &&
+            singleValidFile(IsSceneFilePath) != nullptr) {
+            fileDropPanelId_ = panel->id;
+            fileDropKind_ = FileDropKind::ScenePanel;
+            return true;
         }
         return false;
     }
     if (panel->type == PanelType::MaterialGraph) {
-        // Opening a material only accepts drops on the blueprint title bar.
-        if (!panel->material || !panel->headerRect.contains(mouseX_, mouseY_)) {
+        if (!panel->material) {
             return false;
         }
-        for (const std::filesystem::path& source : draggingFiles_) {
-            std::error_code sourceEc;
-            if (IsMaterialFilePath(source) &&
-                std::filesystem::is_regular_file(source, sourceEc)) {
+        // An image file dropped on the Image Texture node's inspector card or
+        // its choose button becomes that node's image.
+        if (singleValidFile(IsImageFilePath) != nullptr) {
+            const Rect target = panel->material->InspectorImageDropRect();
+            if (target.w > 1.0f && target.h > 1.0f && target.contains(mouseX_, mouseY_)) {
                 fileDropPanelId_ = panel->id;
+                fileDropKind_ = FileDropKind::MaterialImage;
+                fileDropNodeId_ = panel->material->SelectedNodeId();
                 return true;
             }
+        }
+        // Opening a material only accepts drops on the blueprint title bar.
+        if (panel->headerRect.contains(mouseX_, mouseY_) &&
+            singleValidFile(IsMaterialFilePath) != nullptr) {
+            fileDropPanelId_ = panel->id;
+            fileDropKind_ = FileDropKind::MaterialPanel;
+            return true;
         }
         return false;
     }
@@ -5299,6 +5534,7 @@ bool EditorWorkspace::UpdateFileDropTarget() {
         return false;
     }
     fileDropPanelId_ = panel->id;
+    fileDropKind_ = FileDropKind::ExplorerDirectory;
     fileDropKey_ = info.key;
     fileDropDir_ = directory;
     return true;
@@ -6096,6 +6332,7 @@ void EditorWorkspace::CopyOrCutExplorerSelection(Panel& panel, bool cut) {
     }
     clipboardPaths_ = paths;
     clipboardCut_ = cut;
+    clipboardSequenceAtCopy_ = platform::ClipboardSequenceNumber();
 }
 
 std::filesystem::path EditorWorkspace::ExplorerTargetDirectory(const Panel& panel) const {
@@ -7661,13 +7898,73 @@ void EditorWorkspace::FinishPaste(Panel& panel, const std::filesystem::path& tar
 }
 
 void EditorWorkspace::PasteExplorerClipboard(Panel& panel) {
-    if (clipboardPaths_.empty() || panel.type != PanelType::FileExplorer ||
-        !panel.explorer.rootValid) {
+    if (panel.type != PanelType::FileExplorer || !panel.explorer.rootValid) {
         return;
     }
     const std::filesystem::path targetDirectory = ExplorerTargetDirectory(panel);
     std::error_code ec;
     if (targetDirectory.empty() || !std::filesystem::is_directory(targetDirectory, ec)) {
+        return;
+    }
+    const uint32_t sequence = platform::ClipboardSequenceNumber();
+    const bool internalUnchanged =
+        !clipboardPaths_.empty() && sequence == clipboardSequenceAtCopy_;
+    const bool systemChangedSinceInternal =
+        clipboardSequenceAtCopy_ == 0 || sequence != clipboardSequenceAtCopy_;
+    if (!internalUnchanged && systemChangedSinceInternal) {
+        const std::vector<std::filesystem::path> external = platform::GetClipboardFilePaths();
+        if (!external.empty()) {
+            // Files/folders copied or cut in Windows Explorer are pasted as
+            // recursive copies with unique names; the system clipboard is
+            // left untouched so the user can paste them again.
+            clipboardPaths_.clear();
+            clipboardCut_ = false;
+            clipboardSequenceAtCopy_ = 0;
+            const std::vector<std::filesystem::path> sources = TopLevelPaths(external);
+            std::vector<std::filesystem::path> destinations;
+            for (const std::filesystem::path& rawSource : sources) {
+                std::filesystem::path source = rawSource;
+                std::error_code absoluteEc;
+                const std::filesystem::path absolute =
+                    std::filesystem::absolute(source, absoluteEc);
+                if (!absoluteEc) {
+                    source = absolute.lexically_normal();
+                }
+                std::error_code sourceEc;
+                if (!std::filesystem::exists(source, sourceEc)) {
+                    continue;
+                }
+                if (PathIsInsideOrEqualIgnoringCase(targetDirectory, source)) {
+                    // Never paste a folder into itself or one of its descendants.
+                    continue;
+                }
+                const std::filesystem::path destination =
+                    UniqueCopyTarget(source, targetDirectory);
+                if (destination.empty()) {
+                    continue;
+                }
+                std::error_code copyEc;
+                std::filesystem::copy(source, destination,
+                                      std::filesystem::copy_options::recursive, copyEc);
+                if (copyEc) {
+                    LogWarn("Failed to paste '%s' to '%s': %s",
+                            platform::PathToUtf8(source).c_str(),
+                            platform::PathToUtf8(destination).c_str(), copyEc.message().c_str());
+                    std::error_code cleanupEc;
+                    std::filesystem::remove_all(destination, cleanupEc);
+                    continue;
+                }
+                destinations.push_back(destination);
+            }
+            if (!destinations.empty()) {
+                FinishPaste(panel, targetDirectory, destinations);
+                LogInfo("Pasted %zu item(s) from the system clipboard into '%s'",
+                        destinations.size(), platform::PathToUtf8(targetDirectory).c_str());
+            }
+            return;
+        }
+    }
+    if (clipboardPaths_.empty()) {
         return;
     }
     const bool cut = clipboardCut_;
@@ -8729,15 +9026,57 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         } else if (draggingFilesPanelId_ >= 0) {
             const int targetPanelId = fileDropPanelId_;
             const std::filesystem::path targetDir = fileDropDir_;
+            const FileDropKind targetKind = fileDropKind_;
+            const int targetRendererIndex = fileDropRendererIndex_;
+            const int targetObjectId = fileDropObjectId_;
+            const int targetNodeId = fileDropNodeId_;
             fileDropPanelId_ = -1;
             fileDropKey_.clear();
             fileDropDir_.clear();
+            fileDropKind_ = FileDropKind::None;
+            fileDropRendererIndex_ = -1;
+            fileDropObjectId_ = -1;
+            fileDropNodeId_ = -1;
             Panel* sceneViewDropPanel = nullptr;
             const bool singleSceneFile =
                 draggingFiles_.size() == 1 && IsSceneFilePath(draggingFiles_.front());
             if (targetPanelId >= 0) {
                 if (Panel* targetPanel = FindPanel(targetPanelId)) {
-                    if (targetPanel->type == PanelType::SceneEditor) {
+                    if (targetKind == FileDropKind::SceneRendererMaterial &&
+                        targetPanel->type == PanelType::SceneEditor) {
+                        for (const std::filesystem::path& source : draggingFiles_) {
+                            std::error_code sourceEc;
+                            if (IsMaterialFilePath(source) &&
+                                std::filesystem::is_regular_file(source, sourceEc)) {
+                                std::string error;
+                                if (SetSceneMeshRendererMaterialFile(
+                                        targetPanel->id, targetObjectId, targetRendererIndex,
+                                        source, &error)) {
+                                    activePanelId_ = targetPanel->id;
+                                } else {
+                                    LogWarn("Could not assign dragged material '%s': %s",
+                                            platform::PathToUtf8(source).c_str(), error.c_str());
+                                }
+                                break;
+                            }
+                        }
+                    } else if (targetKind == FileDropKind::MaterialImage &&
+                               targetPanel->type == PanelType::MaterialGraph &&
+                               targetPanel->material) {
+                        for (const std::filesystem::path& source : draggingFiles_) {
+                            std::error_code sourceEc;
+                            if (IsImageFilePath(source) &&
+                                std::filesystem::is_regular_file(source, sourceEc)) {
+                                std::string error;
+                                if (!SetMaterialImagePath(targetPanel->id, targetNodeId, source,
+                                                          &error)) {
+                                    LogWarn("Could not apply dragged image '%s': %s",
+                                            platform::PathToUtf8(source).c_str(), error.c_str());
+                                }
+                                break;
+                            }
+                        }
+                    } else if (targetPanel->type == PanelType::SceneEditor) {
                         for (const std::filesystem::path& source : draggingFiles_) {
                             std::error_code sourceEc;
                             if (IsSceneFilePath(source) &&
@@ -10044,8 +10383,42 @@ void EditorWorkspace::DrawFileDragOverlay(DrawList& drawList) {
     bool dropTargetsMaterial = false;
     if (fileDropPanelId_ >= 0) {
         Panel* target = FindPanel(fileDropPanelId_);
-        if (target && (target->type == PanelType::SceneEditor ||
-                       target->type == PanelType::MaterialGraph)) {
+        if (target && fileDropKind_ == FileDropKind::SceneRendererMaterial &&
+            target->type == PanelType::SceneEditor) {
+            const SceneUiState& state = target->scene;
+            const int index = fileDropRendererIndex_;
+            if (index >= 0 &&
+                static_cast<size_t>(index) < state.propertyLayout.meshRenderers.size()) {
+                const SceneMeshRendererLayout& rendererLayout =
+                    state.propertyLayout.meshRenderers[static_cast<size_t>(index)];
+                const Rect& field = rendererLayout.fields[static_cast<int>(
+                    ScenePropertyField::MeshRendererMaterialFile)];
+                const Rect& button = rendererLayout.materialFileButton;
+                if (field.w > 1.0f && button.w > 1.0f) {
+                    const Rect highlight{field.x - S(2.0f), field.y - S(2.0f),
+                                         button.right() - field.x + S(4.0f),
+                                         std::max(field.h, button.h) + S(4.0f)};
+                    drawList.SetScissor(target->rect);
+                    drawList.AddRoundedRect(highlight, S(7.0f), WithAlpha(theme_.accent, 45));
+                    drawList.AddRoundedRectOutline(highlight, S(7.0f),
+                                                   std::max(2.0f, S(2.0f)),
+                                                   WithAlpha(theme_.accent, 235));
+                    drawList.ResetScissor();
+                }
+            }
+        } else if (target && fileDropKind_ == FileDropKind::MaterialImage &&
+                   target->type == PanelType::MaterialGraph && target->material) {
+            const Rect targetRect = target->material->InspectorImageDropRect();
+            const Rect highlight = targetRect.inset(S(2.0f));
+            if (highlight.w > 1.0f && highlight.h > 1.0f) {
+                drawList.SetScissor(target->rect);
+                drawList.AddRoundedRect(highlight, S(7.0f), WithAlpha(theme_.accent, 40));
+                drawList.AddRoundedRectOutline(highlight, S(7.0f), std::max(2.0f, S(2.0f)),
+                                               WithAlpha(theme_.accent, 235));
+                drawList.ResetScissor();
+            }
+        } else if (target && (target->type == PanelType::SceneEditor ||
+                              target->type == PanelType::MaterialGraph)) {
             dropTargetsScene = target->type == PanelType::SceneEditor;
             dropTargetsMaterial = target->type == PanelType::MaterialGraph;
             const Rect highlight = target->headerRect.inset(S(2.0f));
@@ -10084,16 +10457,20 @@ void EditorWorkspace::DrawFileDragOverlay(DrawList& drawList) {
                            IsSceneFilePath(draggingFiles_.front());
     const bool materialDrop = dropTargetsMaterial && count == 1 &&
                               IsMaterialFilePath(draggingFiles_.front());
-    const std::string label =
-        sceneDrop ? "绑定 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”"
-                  : (materialDrop
-                         ? "打开 “" + platform::PathToUtf8(draggingFiles_.front().filename()) +
-                               "”"
-                         : (count > 1
-                                ? "移动 " + std::to_string(count) + " 个项目"
-                                : "移动 “" +
-                                      platform::PathToUtf8(draggingFiles_.front().filename()) +
-                                      "”"));
+    std::string label;
+    if (fileDropKind_ == FileDropKind::SceneRendererMaterial) {
+        label = "指定材质 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”";
+    } else if (fileDropKind_ == FileDropKind::MaterialImage) {
+        label = "设置图片 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”";
+    } else if (sceneDrop) {
+        label = "绑定 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”";
+    } else if (materialDrop) {
+        label = "打开 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”";
+    } else if (count > 1) {
+        label = "移动 " + std::to_string(count) + " 个项目";
+    } else {
+        label = "移动 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”";
+    }
     const int labelPx = Px(12.0f);
     const float maxLabelWidth = std::max(S(40.0f), width_ - S(12.0f) - S(24.0f));
     const std::string displayLabel =
