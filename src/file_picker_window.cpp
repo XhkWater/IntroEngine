@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <shellapi.h>
 
 namespace intro {
 
@@ -80,6 +81,9 @@ bool FilePickerWindow::Create(FilePicker::Mode mode, const std::filesystem::path
     case FilePicker::Mode::TextureFile:
         title = "选择 UV 贴图";
         break;
+    case FilePicker::Mode::ImageFile:
+        title = "选择图片纹理";
+        break;
     case FilePicker::Mode::SceneFile:
         title = "选择场景文件";
         break;
@@ -112,6 +116,7 @@ bool FilePickerWindow::Create(FilePicker::Mode mode, const std::filesystem::path
         originalProc_ = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
             hwnd_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&FilePickerWindow::WindowProc)));
         SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+        DragAcceptFiles(hwnd_, TRUE);
     }
     platform::ApplyWindowTheme(hwnd_, dark_);
 
@@ -204,6 +209,7 @@ void FilePickerWindow::Destroy() {
             ibeamCursor_ = nullptr;
         }
         if (hwnd_ && originalProc_) {
+            DragAcceptFiles(hwnd_, FALSE);
             SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
             SetWindowLongPtrW(hwnd_, GWLP_WNDPROC,
                               reinterpret_cast<LONG_PTR>(originalProc_));
@@ -332,7 +338,14 @@ bool FilePickerWindow::RenderFrame() {
     page_->SetTheme(theme_);
     const UiInput input =
         BuildInput(framebufferWidth, framebufferHeight, windowWidth, windowHeight);
-    const FilePicker::Result result = page_->Update(input);
+    FilePicker::Result result = page_->Update(input);
+    if (result == FilePicker::Result::None && !pendingDrops_.empty()) {
+        std::vector<std::filesystem::path> drops;
+        drops.swap(pendingDrops_);
+        result = page_->AcceptDroppedPaths(drops);
+    } else if (!pendingDrops_.empty()) {
+        pendingDrops_.clear();
+    }
     const CursorType cursor = page_->CursorIsHand(input.mouseX, input.mouseY)
                                   ? CursorType::Hand
                                   : CursorType::Arrow;
@@ -394,6 +407,26 @@ LRESULT FilePickerWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lPar
     case WM_SIZE:
         InvalidateRect(hwnd_, nullptr, TRUE);
         break;
+    case WM_DROPFILES: {
+        HDROP drop = reinterpret_cast<HDROP>(wParam);
+        if (drop) {
+            const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+            for (UINT i = 0; i < count; ++i) {
+                const UINT length = DragQueryFileW(drop, i, nullptr, 0);
+                if (length == 0) {
+                    continue;
+                }
+                std::wstring buffer(length + 1, L'\0');
+                const UINT copied = DragQueryFileW(drop, i, buffer.data(), length + 1);
+                if (copied > 0) {
+                    buffer.resize(copied);
+                    pendingDrops_.emplace_back(buffer);
+                }
+            }
+            DragFinish(drop);
+        }
+        return 0;
+    }
     default:
         break;
     }

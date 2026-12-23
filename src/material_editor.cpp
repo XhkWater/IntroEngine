@@ -292,9 +292,6 @@ void PngWriteMemory(void* context, void* data, int size) {
     bytes->insert(bytes->end(), begin, begin + size);
 }
 
-constexpr int kMaxImagePickerVisibleItems = 5;
-constexpr size_t kMaxImageCandidates = 80;
-
 std::string LowerAscii(std::string text) {
     for (char& c : text) {
         if (c >= 'A' && c <= 'Z') {
@@ -338,54 +335,6 @@ std::string StoredImagePathFor(const std::filesystem::path& projectRoot,
         }
     }
     return absolute.generic_u8string();
-}
-
-bool IsBakedMaterialImage(const std::string& relative) {
-    return relative.rfind("Materials/Baked/", 0) == 0;
-}
-
-std::vector<std::string> DiscoverProjectImages(const std::filesystem::path& projectRoot) {
-    std::vector<std::string> result;
-    if (projectRoot.empty()) {
-        return result;
-    }
-    std::error_code ec;
-    std::filesystem::recursive_directory_iterator it(
-        projectRoot, std::filesystem::directory_options::skip_permission_denied, ec);
-    const std::filesystem::recursive_directory_iterator end;
-    size_t visited = 0;
-    while (!ec && it != end && result.size() < kMaxImageCandidates && visited < 20000) {
-        ++visited;
-        const std::filesystem::directory_entry& entry = *it;
-        std::error_code entryEc;
-        if (entry.is_directory(entryEc)) {
-            const std::string name = LowerAscii(entry.path().filename().generic_u8string());
-            if (name == ".git" || name == "build" || name == "node_modules" || name == ".vs" ||
-                name == "out") {
-                it.disable_recursion_pending();
-            }
-        } else if (entry.is_regular_file(entryEc) && HasSupportedImageExtension(entry.path())) {
-            std::error_code relEc;
-            const std::filesystem::path relative =
-                std::filesystem::relative(entry.path(), projectRoot, relEc);
-            if (!relEc && !relative.empty()) {
-                const std::string text = relative.generic_u8string();
-                if (text.rfind("..", 0) != 0) {
-                    result.push_back(text);
-                }
-            }
-        }
-        it.increment(ec);
-    }
-    std::sort(result.begin(), result.end(), [](const std::string& a, const std::string& b) {
-        const bool bakedA = IsBakedMaterialImage(a);
-        const bool bakedB = IsBakedMaterialImage(b);
-        if (bakedA != bakedB) {
-            return !bakedA; // Source images before generated bakes.
-        }
-        return LowerAscii(a) < LowerAscii(b);
-    });
-    return result;
 }
 
 enum class HitKind {
@@ -591,20 +540,8 @@ struct MaterialEditor::Impl {
     int surfaceNode = -1;
     int bumpNode = -1;
 
-    // In-panel image file picker (no native window is created).
-    bool imagePickerOpen = false;
-    int imagePickerNodeId = -1;
-    TextEditState imagePickerText;
-    std::string imagePickerError;
-    std::vector<std::string> imagePickerCandidates;
-    std::vector<Rect> imagePickerItemRects;
-    int imagePickerScroll = 0;
-    int imagePickerHover = -1;
-    Rect imagePickerRect{};
-    Rect imagePickerInputRect{};
-    Rect imagePickerConfirmRect{};
-    Rect imagePickerCancelRect{};
-    Rect imagePickerListRect{};
+    // The host window supplies the independent project image chooser.
+    std::function<void(int nodeId, const std::string& currentStoredPath)> imagePickerHandler;
 
     // Bake state.
     int bakeResolution = kDefaultBakeResolution;
@@ -676,11 +613,7 @@ struct MaterialEditor::Impl {
     void OpenSaveDialog();
     void CancelSaveDialog();
     bool CommitSaveDialog(std::string* error);
-    void OpenImagePicker(int nodeId);
-    void CancelImagePicker();
-    void LayoutImagePicker();
-    bool CommitImagePicker(std::string* error);
-    void DrawImagePicker(DrawList& dl);
+    bool ApplyImagePath(int nodeId, const std::filesystem::path& path, std::string* error);
     const MaterialGpuImage* LoadedImageForNode(const GraphNode& node) const;
     bool NodeFeedsOutput(int nodeId) const;
     void BuildImageThumbnails();
@@ -854,7 +787,6 @@ void MaterialEditor::Impl::EnsureLoaded() {
     saveDialogOpen = false;
     saveDialogError.clear();
     saveDialogText = TextEditState{};
-    CancelImagePicker();
 }
 
 void MaterialEditor::Impl::ResetToDefault() {
@@ -875,7 +807,6 @@ void MaterialEditor::Impl::ResetToDefault() {
     editing = false;
     dragMode = DragMode::None;
     popupKind = PopupKind::None;
-    CancelImagePicker();
     wireDrag = WireDragState{};
     viewInitialized = false;
     viewManual = false;
@@ -1084,7 +1015,6 @@ bool MaterialEditor::Impl::OpenMaterialFile(const std::filesystem::path& path, s
     saveDialogOpen = false;
     saveDialogError.clear();
     saveDialogText = TextEditState{};
-    CancelImagePicker();
     SetToast("已打开材质：" + platform::PathToUtf8(normalized.filename()));
     LogInfo("Material opened: %s", platform::PathToUtf8(normalized).c_str());
     return true;
@@ -1123,87 +1053,13 @@ bool MaterialEditor::Impl::CommitSaveDialog(std::string* error) {
 }
 
 // ---------------------------------------------------------------------------
-// External image picker (drawn inside the panel; never opens a native dialog)
+// External image selection (hosted by the independent project image window)
 // ---------------------------------------------------------------------------
 
-void MaterialEditor::Impl::OpenImagePicker(int nodeId) {
-    const GraphNode* node = FindNode(graph, nodeId);
-    if (!node || node->type != NodeType::Image) {
-        return;
-    }
-    imagePickerOpen = true;
-    imagePickerNodeId = nodeId;
-    imagePickerText = TextEditState{};
-    imagePickerText.text = node->imagePath;
-    imagePickerText.caret = imagePickerText.text.size();
-    imagePickerText.anchor = 0;
-    imagePickerText.blinkStart = lastTime;
-    imagePickerError.clear();
-    imagePickerCandidates = DiscoverProjectImages(projectRoot);
-    imagePickerScroll = 0;
-    imagePickerHover = -1;
-    editing = false;
-    popupKind = PopupKind::None;
-    LayoutImagePicker();
-}
-
-void MaterialEditor::Impl::CancelImagePicker() {
-    imagePickerOpen = false;
-    imagePickerNodeId = -1;
-    imagePickerText = TextEditState{};
-    imagePickerError.clear();
-    imagePickerCandidates.clear();
-    imagePickerItemRects.clear();
-    imagePickerScroll = 0;
-    imagePickerHover = -1;
-    imagePickerRect = {};
-    imagePickerInputRect = {};
-    imagePickerConfirmRect = {};
-    imagePickerCancelRect = {};
-    imagePickerListRect = {};
-}
-
-void MaterialEditor::Impl::LayoutImagePicker() {
-    const float pad = S(20.0f);
-    const float titleH = S(24.0f);
-    const float hintH = S(18.0f);
-    const float inputH = S(32.0f);
-    const float errorH = S(18.0f);
-    const float rowH = S(28.0f);
-    const float buttonH = S(32.0f);
-    const int total = static_cast<int>(imagePickerCandidates.size());
-    const int visible = std::min(total, kMaxImagePickerVisibleItems);
-    imagePickerScroll = std::clamp(imagePickerScroll, 0, std::max(0, total - visible));
-    const float listBlock = total > 0 ? S(10.0f) + S(18.0f) + rowH * static_cast<float>(visible) + S(4.0f) : 0.0f;
-    const float width = std::min(S(480.0f), std::max(S(280.0f), bodyRect.w - S(32.0f)));
-    const float height = pad + titleH + S(2.0f) + hintH + S(8.0f) + inputH + S(6.0f) + errorH +
-                         listBlock + S(14.0f) + buttonH + pad;
-    imagePickerRect = {bodyRect.x + (bodyRect.w - width) * 0.5f,
-                       bodyRect.y + std::max(0.0f, (bodyRect.h - height) * 0.5f), width, height};
-    const float left = imagePickerRect.x + pad;
-    const float right = imagePickerRect.right() - pad;
-    float y = imagePickerRect.y + pad + titleH + S(2.0f) + hintH + S(8.0f);
-    imagePickerInputRect = {left, y, right - left, inputH};
-    y += inputH + S(6.0f) + errorH;
-    imagePickerListRect = {};
-    imagePickerItemRects.clear();
-    if (total > 0) {
-        y += S(10.0f) + S(18.0f);
-        imagePickerListRect = {left, y, right - left, rowH * static_cast<float>(visible)};
-        for (int i = 0; i < visible; ++i) {
-            imagePickerItemRects.push_back(
-                {left, y + rowH * static_cast<float>(i), right - left, rowH});
-        }
-        y += rowH * static_cast<float>(visible) + S(4.0f);
-    }
-    y += S(14.0f);
-    imagePickerCancelRect = {right - S(96.0f) - S(8.0f) - S(86.0f), y, S(86.0f), buttonH};
-    imagePickerConfirmRect = {right - S(96.0f), y, S(96.0f), buttonH};
-}
-
-bool MaterialEditor::Impl::CommitImagePicker(std::string* error) {
+bool MaterialEditor::Impl::ApplyImagePath(int nodeId, const std::filesystem::path& path,
+                                          std::string* error) {
     auto fail = [&](const std::string& message) {
-        imagePickerError = message;
+        SetToast(message);
         if (error) {
             *error = message;
         }
@@ -1212,18 +1068,18 @@ bool MaterialEditor::Impl::CommitImagePicker(std::string* error) {
     if (error) {
         error->clear();
     }
-    GraphNode* node = FindNode(graph, imagePickerNodeId);
+    GraphNode* node = FindNode(graph, nodeId);
     if (!node || node->type != NodeType::Image) {
         return fail("所选图片节点已不存在");
     }
-    const std::string raw = TrimSceneMaterialFile(imagePickerText.text);
-    if (raw.empty()) {
-        return fail("请输入图片文件路径");
+    if (path.empty()) {
+        return fail("请选择图片文件");
     }
-    const std::filesystem::path resolved = ResolveMaterialImagePath(projectRoot, raw);
+    const std::filesystem::path resolved =
+        ResolveMaterialImagePath(projectRoot, platform::PathToUtf8(path));
     std::error_code ec;
     if (!std::filesystem::is_regular_file(resolved, ec)) {
-        return fail("找不到图片文件：" + raw);
+        return fail("找不到图片文件：" + platform::PathToUtf8(path));
     }
     if (!HasSupportedImageExtension(resolved)) {
         return fail("不支持的图片格式（支持 PNG / JPG / BMP / GIF / TIFF）");
@@ -1235,14 +1091,8 @@ bool MaterialEditor::Impl::CommitImagePicker(std::string* error) {
     }
     const std::string stored = StoredImagePathFor(projectRoot, resolved);
     const bool changed = node->imagePath != stored;
-    node->imagePath = stored;
-    imagePickerOpen = false;
-    imagePickerError.clear();
-    imagePickerText = TextEditState{};
-    imagePickerCandidates.clear();
-    imagePickerItemRects.clear();
-    imagePickerHover = -1;
     if (changed) {
+        node->imagePath = stored;
         TouchGraph(true);
         CommitHistory("设置图片：" + platform::PathToUtf8(resolved.filename()));
         SetToast("已设置图片：" + platform::PathToUtf8(resolved.filename()) + " · " +
@@ -1255,128 +1105,6 @@ bool MaterialEditor::Impl::CommitImagePicker(std::string* error) {
     }
     return true;
 }
-
-void MaterialEditor::Impl::DrawImagePicker(DrawList& dl) {
-    if (!imagePickerOpen) {
-        return;
-    }
-    LayoutImagePicker();
-    dl.ResetScissor();
-    dl.AddRect(bodyRect, Color{0, 0, 0, static_cast<uint8_t>(palette.dark ? 145 : 72)});
-    const Rect& card = imagePickerRect;
-    dl.AddRoundedRect({card.x, card.y + S(5.0f), card.w, card.h}, S(12.0f),
-                      Color{0, 0, 0, static_cast<uint8_t>(palette.dark ? 110 : 32)});
-    dl.AddRoundedRect(card, S(12.0f), palette.cardBg);
-    dl.AddRoundedRectOutline(card, S(12.0f), std::max(1.0f, S(1.0f)), palette.cardBorder);
-    const float pad = S(20.0f);
-    const float rowH = S(28.0f);
-    const float left = card.x + pad;
-    const float right = card.right() - pad;
-    float y = card.y + pad;
-    const Rect titleRect{left, y, right - left, S(24.0f)};
-    dl.AddText(fonts, left, Baseline(titleRect, kFaceBold, Px(13.5f)), "选择图片纹理", kFaceBold,
-               Px(13.5f), palette.text);
-    y += S(24.0f) + S(2.0f);
-    const Rect hintRect{left, y, right - left, S(18.0f)};
-    dl.AddTextEllipsized(fonts, left, Baseline(hintRect, kFaceRegular, Px(10.4f)),
-                         "输入项目相对路径或绝对路径 · 支持 PNG / JPG / BMP / GIF / TIFF",
-                         kFaceRegular, Px(10.4f), palette.textMuted, right - left);
-    y += S(18.0f) + S(8.0f);
-    const Rect& input = imagePickerInputRect;
-    const bool inputHovered = input.contains(mouseX, mouseY);
-    dl.AddRoundedRect(input, S(7.0f), inputHovered ? palette.inputHover : palette.inputBg);
-    dl.AddRoundedRectOutline(input, S(7.0f), std::max(1.0f, S(1.25f)),
-                             !imagePickerError.empty() ? palette.danger : palette.accent);
-    const int inputPx = Px(12.0f);
-    const float textInset = S(9.0f);
-    const float baseline = Baseline(input, kFaceRegular, inputPx);
-    dl.SetScissor(input.inset(S(2.0f)));
-    if (!imagePickerText.text.empty() && imagePickerText.HasSelection()) {
-        const float startX = input.x + textInset + fonts.MeasurePrefix(
-                                                          imagePickerText.text,
-                                                          imagePickerText.SelectionStart(),
-                                                          kFaceRegular, inputPx);
-        const float endX = input.x + textInset + fonts.MeasurePrefix(
-                                                        imagePickerText.text,
-                                                        imagePickerText.SelectionEnd(),
-                                                        kFaceRegular, inputPx);
-        if (endX > startX) {
-            dl.AddRect({startX, input.y + S(4.0f), endX - startX, input.h - S(8.0f)},
-                       WithAlpha(palette.accent, 80));
-        }
-    }
-    if (imagePickerText.text.empty()) {
-        dl.AddText(fonts, input.x + textInset, baseline, "例如 Textures/wood.png 或 C:\\Pictures\\wood.png",
-                   kFaceRegular, inputPx, palette.textMuted);
-    } else {
-        dl.AddText(fonts, input.x + textInset, baseline, imagePickerText.text, kFaceRegular,
-                   inputPx, palette.text);
-    }
-    const double elapsed = std::max(0.0, lastTime - imagePickerText.blinkStart);
-    if (elapsed < 0.45 || std::fmod(elapsed, 1.05) < 0.58) {
-        const float caretX =
-            input.x + textInset +
-            fonts.MeasurePrefix(imagePickerText.text, imagePickerText.caret, kFaceRegular, inputPx);
-        dl.AddRect({caretX, input.y + S(5.0f), std::max(1.0f, S(1.5f)), input.h - S(10.0f)},
-                   palette.accent);
-    }
-    dl.ResetScissor();
-    y += S(32.0f) + S(6.0f);
-    const Rect errorRect{left, y, right - left, S(18.0f)};
-    if (!imagePickerError.empty()) {
-        dl.AddTextEllipsized(fonts, left, Baseline(errorRect, kFaceRegular, Px(10.5f)),
-                             imagePickerError, kFaceRegular, Px(10.5f), palette.danger,
-                             right - left);
-    } else {
-        dl.AddTextEllipsized(fonts, left, Baseline(errorRect, kFaceRegular, Px(10.5f)),
-                             "Enter 确认 · Esc 取消；也可直接点击下方项目图片",
-                             kFaceRegular, Px(10.5f), palette.textMuted, right - left);
-    }
-    y += S(18.0f);
-    const int total = static_cast<int>(imagePickerCandidates.size());
-    if (total > 0) {
-        y += S(10.0f);
-        const Rect listLabel{left, y, right - left, S(18.0f)};
-        dl.AddText(fonts, left, Baseline(listLabel, kFaceRegular, Px(10.2f)), "项目中的图片",
-                   kFaceRegular, Px(10.2f), palette.textMuted);
-        const std::string range =
-            std::to_string(imagePickerScroll + 1) + "–" +
-            std::to_string(std::min(total, imagePickerScroll + kMaxImagePickerVisibleItems)) + " / " +
-            std::to_string(total);
-        const float rangeW = fonts.Measure(range, kFaceRegular, Px(10.2f));
-        dl.AddText(fonts, right - rangeW, Baseline(listLabel, kFaceRegular, Px(10.2f)), range,
-                   kFaceRegular, Px(10.2f), palette.textMuted);
-        y += S(18.0f);
-        const int px = Px(11.0f);
-        for (size_t i = 0; i < imagePickerItemRects.size(); ++i) {
-            const int absolute = imagePickerScroll + static_cast<int>(i);
-            if (absolute >= total) {
-                break;
-            }
-            const Rect item = imagePickerItemRects[i];
-            const std::string& candidate = imagePickerCandidates[static_cast<size_t>(absolute)];
-            const bool hovered = static_cast<int>(i) == imagePickerHover;
-            if (hovered) {
-                dl.AddRoundedRect(item, S(6.0f), palette.popupHover);
-            }
-            dl.AddCircle({item.x + S(9.0f), item.center().y}, S(2.8f),
-                         IsBakedMaterialImage(candidate) ? palette.warning : palette.accent, 14);
-            dl.AddTextEllipsized(fonts, item.x + S(20.0f), Baseline(item, kFaceRegular, px),
-                                 candidate, kFaceRegular, px,
-                                 hovered ? palette.text : palette.textDim,
-                                 std::max(0.0f, item.w - S(24.0f)));
-        }
-        y += rowH * static_cast<float>(static_cast<int>(imagePickerItemRects.size())) + S(4.0f);
-    }
-    y += S(14.0f);
-    DrawButton(dl, imagePickerCancelRect, "取消", palette.inputBg, palette.inputHover,
-               palette.inputHover, palette.text,
-               imagePickerCancelRect.contains(mouseX, mouseY), true);
-    DrawButton(dl, imagePickerConfirmRect, "使用图片", palette.accent, palette.accentHover,
-               WithAlpha(palette.accentHover, 150), palette.accentText,
-               imagePickerConfirmRect.contains(mouseX, mouseY), true);
-}
-
 void MaterialEditor::Impl::TouchGraph(bool persist) {
     ++graphRevision;
     previewDirty = true;
@@ -1444,7 +1172,6 @@ void MaterialEditor::Impl::RestoreHistory(int index) {
     wireDrag = WireDragState{};
     popupKind = PopupKind::None;
     popupHover = -1;
-    CancelImagePicker();
     const HistoryEntry& entry = historyEntries[static_cast<size_t>(index)];
     graph = entry.graph;
     selectedNodeId = FindNode(graph, entry.selectedNodeId) ? entry.selectedNodeId : -1;
@@ -2400,7 +2127,14 @@ void MaterialEditor::Impl::HandleHitPress(const Hit& hit) {
         OpenEnumPopup(hit);
         break;
     case HitKind::ImageChoose:
-        OpenImagePicker(hit.nodeId);
+        if (imagePickerHandler) {
+            const GraphNode* imageNode = FindNode(graph, hit.nodeId);
+            if (imageNode && imageNode->type == NodeType::Image) {
+                imagePickerHandler(hit.nodeId, imageNode->imagePath);
+            }
+        } else {
+            SetToast("无法打开图片选择窗口");
+        }
         break;
     case HitKind::ImageClear: {
         GraphNode* node = FindNode(graph, hit.nodeId);
@@ -2848,72 +2582,6 @@ bool MaterialEditor::Impl::Update(const UiInput& inputIn, const Rect& body) {
         if (changed) {
             saveDialogError.clear();
             saveDialogText.blinkStart = lastTime;
-        }
-        return true;
-    }
-
-    if (imagePickerOpen) {
-        const bool insidePicker = imagePickerRect.contains(mouseX, mouseY);
-        if (insidePicker && std::fabs(input.scrollY) > 0.0001f) {
-            imagePickerScroll -= input.scrollY > 0.0f ? 1 : -1;
-            LayoutImagePicker();
-        }
-        LayoutImagePicker();
-        imagePickerHover = -1;
-        for (size_t i = 0; i < imagePickerItemRects.size(); ++i) {
-            if (imagePickerItemRects[i].contains(mouseX, mouseY)) {
-                imagePickerHover = static_cast<int>(i);
-                break;
-            }
-        }
-        if (imagePickerInputRect.contains(mouseX, mouseY)) {
-            cursor = CursorType::IBeam;
-        } else if (imagePickerHover >= 0 ||
-                   imagePickerConfirmRect.contains(mouseX, mouseY) ||
-                   imagePickerCancelRect.contains(mouseX, mouseY)) {
-            cursor = CursorType::Hand;
-        } else {
-            cursor = CursorType::Arrow;
-        }
-        if (input.mousePressed) {
-            if (imagePickerConfirmRect.contains(mouseX, mouseY)) {
-                (void)CommitImagePicker(nullptr);
-            } else if (imagePickerCancelRect.contains(mouseX, mouseY)) {
-                CancelImagePicker();
-            } else if (imagePickerInputRect.contains(mouseX, mouseY)) {
-                imagePickerText.SetCaret(imagePickerText.text.size());
-                imagePickerText.blinkStart = lastTime;
-            } else if (imagePickerHover >= 0) {
-                const int index = imagePickerScroll + imagePickerHover;
-                if (index >= 0 && index < static_cast<int>(imagePickerCandidates.size())) {
-                    imagePickerText.text = imagePickerCandidates[static_cast<size_t>(index)];
-                    imagePickerText.caret = imagePickerText.text.size();
-                    imagePickerText.anchor = imagePickerText.caret;
-                    imagePickerText.blinkStart = lastTime;
-                    imagePickerError.clear();
-                }
-            } else if (!insidePicker) {
-                CancelImagePicker();
-            }
-            return true;
-        }
-        if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
-            CancelImagePicker();
-            return true;
-        }
-        if (ContainsKey(input, GLFW_KEY_ENTER) || ContainsKey(input, GLFW_KEY_KP_ENTER)) {
-            (void)CommitImagePicker(nullptr);
-            return true;
-        }
-        TextEditLimits limits;
-        limits.maxBytes = 900;
-        limits.maxCodepoints = 450;
-        limits.tabToSpace = false;
-        bool changed = TextEditHandleKeys(imagePickerText, input, limits);
-        changed = TextEditHandleChars(imagePickerText, input, limits) || changed;
-        if (changed) {
-            imagePickerError.clear();
-            imagePickerText.blinkStart = lastTime;
         }
         return true;
     }
@@ -4071,8 +3739,8 @@ void MaterialEditor::Impl::DrawInspector(DrawList& dl) {
         const float buttonH = S(30.0f);
         const float chooseW = std::max(S(60.0f), right - x - (hasPath ? clearW + gap : 0.0f));
         const Rect chooseRect{x, y, chooseW, buttonH};
-        const bool chooseHover = chooseRect.contains(mouseX, mouseY) && popupKind == PopupKind::None &&
-                                 !imagePickerOpen;
+        const bool chooseHover = chooseRect.contains(mouseX, mouseY) &&
+                                 popupKind == PopupKind::None;
         const Color chooseBg =
             Mix(palette.inputBg, palette.accent, palette.dark ? 0.24f : 0.14f);
         const Color chooseHoverBg =
@@ -4087,7 +3755,7 @@ void MaterialEditor::Impl::DrawInspector(DrawList& dl) {
         if (hasPath) {
             const Rect clearRect{right - clearW, y, clearW, buttonH};
             const bool clearHover = clearRect.contains(mouseX, mouseY) &&
-                                    popupKind == PopupKind::None && !imagePickerOpen;
+                                    popupKind == PopupKind::None;
             DrawButton(dl, clearRect, "清除", clearHover ? WithAlpha(palette.danger, palette.dark ? 30 : 20)
                                                               : palette.inputBg,
                        palette.inputHover, palette.inputBorder,
@@ -4747,7 +4415,6 @@ void MaterialEditor::Impl::Draw(DrawList& dl, const Rect& body) {
     DrawStatus(dl);
     DrawPopup(dl);
     DrawSaveDialog(dl);
-    DrawImagePicker(dl);
     dl.ResetScissor();
 }
 
@@ -4800,7 +4467,7 @@ CursorType MaterialEditor::Cursor() const { return impl_->cursor; }
 bool MaterialEditor::HasActiveInteraction() const {
     return impl_->editing || impl_->dragMode != DragMode::None ||
            impl_->popupKind != PopupKind::None || impl_->wireDrag.active ||
-           impl_->saveDialogOpen || impl_->imagePickerOpen;
+           impl_->saveDialogOpen;
 }
 
 void MaterialEditor::ResetToDefaultForPreview() {
@@ -4940,9 +4607,14 @@ bool MaterialEditor::SetNodeImagePathForPreview(int nodeId, const std::string& s
     return true;
 }
 
-void MaterialEditor::OpenImagePickerForPreview(int nodeId) {
+void MaterialEditor::SetImagePickerHandler(ImagePickerHandler handler) {
+    impl_->imagePickerHandler = std::move(handler);
+}
+
+bool MaterialEditor::SetNodeImagePath(int nodeId, const std::filesystem::path& path,
+                                      std::string* error) {
     impl_->EnsureLoaded();
-    impl_->OpenImagePicker(nodeId);
+    return impl_->ApplyImagePath(nodeId, path, error);
 }
 
 bool MaterialEditor::SaveMaterialAs(const std::string& fileName, std::string* error) {
@@ -4991,30 +4663,7 @@ Rect MaterialEditor::InspectorImageClearRect() const {
     return {};
 }
 
-bool MaterialEditor::ImagePickerOpen() const { return impl_->imagePickerOpen; }
 
-Rect MaterialEditor::ImagePickerRect() const { return impl_->imagePickerRect; }
-
-Rect MaterialEditor::ImagePickerInputRect() const { return impl_->imagePickerInputRect; }
-
-Rect MaterialEditor::ImagePickerConfirmRect() const { return impl_->imagePickerConfirmRect; }
-
-Rect MaterialEditor::ImagePickerCancelRect() const { return impl_->imagePickerCancelRect; }
-
-void MaterialEditor::SetImagePickerTextForPreview(const std::string& text) {
-    impl_->imagePickerText.text = text;
-    impl_->imagePickerText.caret = text.size();
-    impl_->imagePickerText.anchor = 0;
-    impl_->imagePickerText.blinkStart = impl_->lastTime;
-    impl_->imagePickerError.clear();
-}
-
-bool MaterialEditor::CommitImagePickerForPreview(std::string* error) {
-    impl_->EnsureLoaded();
-    return impl_->CommitImagePicker(error);
-}
-
-void MaterialEditor::CancelImagePickerForPreview() { impl_->CancelImagePicker(); }
 
 std::string MaterialEditor::ImageError() const { return impl_->gpuImageError; }
 

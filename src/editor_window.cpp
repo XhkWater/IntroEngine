@@ -7,6 +7,7 @@
 #include "editor_layout.h"
 #include "editor_page.h"
 #include "log.h"
+#include "material_gpu.h"
 #include "platform.h"
 #include "settings_window.h"
 #include "vk_context.h"
@@ -239,6 +240,10 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
         [this](int panelId, const std::filesystem::path& initial) {
             OpenMaterialPicker(panelId, initial);
         };
+    page_->Workspace().onBrowseImageFile =
+        [this](int panelId, int nodeId, const std::string& currentStoredPath) {
+            OpenImagePicker(panelId, nodeId, currentStoredPath);
+        };
     page_->PreloadFonts();
     RestoreLayoutFromStore();
     page_->onOpenSettings = [this]() { settingsRequested_ = true; };
@@ -286,6 +291,7 @@ void EditorWindow::Destroy() {
     }
     scenePickerWindow_.reset();
     materialPickerWindow_.reset();
+    imagePickerWindow_.reset();
     addWindow_.reset();
     settingsWindow_.reset();
     page_.reset();
@@ -580,6 +586,9 @@ bool EditorWindow::RenderFrame() {
     if (materialPickerWindow_ && materialPickerWindow_->ShouldClose()) {
         materialPickerWindow_.reset();
     }
+    if (imagePickerWindow_ && imagePickerWindow_->ShouldClose()) {
+        imagePickerWindow_.reset();
+    }
 
     bool editorRendered = true;
     const bool iconified =
@@ -617,10 +626,12 @@ bool EditorWindow::RenderFrame() {
                     static_cast<float>(framebufferHeight) / static_cast<float>(windowHeight);
                 const float dropX = static_cast<float>(pendingDropX_) * dropScaleX;
                 const float dropY = static_cast<float>(pendingDropY_) * dropScaleY;
-                for (const std::filesystem::path& file : pendingDropFiles_) {
-                    if (page_->Workspace().DropSceneFileAt(dropX, dropY, file) ||
-                        page_->Workspace().DropMaterialFileAt(dropX, dropY, file)) {
-                        break;
+                if (!page_->Workspace().DropExternalFilesAt(dropX, dropY, pendingDropFiles_)) {
+                    for (const std::filesystem::path& file : pendingDropFiles_) {
+                        if (page_->Workspace().DropSceneFileAt(dropX, dropY, file) ||
+                            page_->Workspace().DropMaterialFileAt(dropX, dropY, file)) {
+                            break;
+                        }
                     }
                 }
                 pendingDropFiles_.clear();
@@ -670,6 +681,11 @@ bool EditorWindow::RenderFrame() {
     if (materialPickerWindow_ && materialPickerWindow_->Exists()) {
         if (!materialPickerWindow_->RenderFrame()) {
             LogWarn("Skipped a material picker frame while the swapchain was being updated");
+        }
+    }
+    if (imagePickerWindow_ && imagePickerWindow_->Exists()) {
+        if (!imagePickerWindow_->RenderFrame()) {
+            LogWarn("Skipped an image picker frame while the swapchain was being updated");
         }
     }
     return editorRendered;
@@ -752,6 +768,45 @@ void EditorWindow::OpenMaterialPicker(int panelId, const std::filesystem::path& 
         }
     };
     materialPickerWindow_ = std::move(picker);
+}
+
+void EditorWindow::OpenImagePicker(int panelId, int nodeId,
+                                   const std::string& currentStoredPath) {
+    if (!page_) {
+        return;
+    }
+    if (imagePickerWindow_ && imagePickerWindow_->Exists()) {
+        imagePickerWindow_.reset();
+    }
+    const std::filesystem::path root = page_->Workspace().Root();
+    std::filesystem::path initial = root;
+    if (!currentStoredPath.empty()) {
+        std::error_code ec;
+        const std::filesystem::path resolved =
+            ResolveMaterialImagePath(root, currentStoredPath);
+        if (std::filesystem::is_regular_file(resolved, ec)) {
+            initial = resolved;
+        } else if (std::filesystem::is_directory(resolved.parent_path(), ec)) {
+            initial = resolved.parent_path();
+        }
+    }
+    auto picker = std::make_unique<FilePickerWindow>();
+    if (!picker->Create(FilePicker::Mode::ImageFile, root, initial, dark_, true,
+                        validationEnabled_, window_)) {
+        LogError("Could not open the image texture picker");
+        return;
+    }
+    picker->onAccepted = [this, panelId, nodeId](const std::filesystem::path& picked) {
+        if (!page_) {
+            return;
+        }
+        std::string error;
+        if (!page_->Workspace().SetMaterialImagePath(panelId, nodeId, picked, &error)) {
+            LogWarn("Could not apply picked image '%s': %s",
+                    platform::PathToUtf8(picked).c_str(), error.c_str());
+        }
+    };
+    imagePickerWindow_ = std::move(picker);
 }
 
 void EditorWindow::OpenSettings() {

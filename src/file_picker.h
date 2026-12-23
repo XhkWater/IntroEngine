@@ -28,6 +28,7 @@ public:
         Folder,
         SceneFile,
         TextureFile,
+        ImageFile,
         MaterialFile,
     };
 
@@ -48,6 +49,10 @@ public:
     bool IsOpen() const { return open_; }
 
     Result Update(const UiInput& input);
+    // Handles files/folders dropped from Windows Explorer or the desktop.
+    // Accepted files complete the dialog immediately; a dropped project
+    // folder expands in the tree and becomes the current selection.
+    Result AcceptDroppedPaths(const std::vector<std::filesystem::path>& paths);
     void Draw(DrawList& drawList);
     bool CursorIsHand(float x, float y) const;
 

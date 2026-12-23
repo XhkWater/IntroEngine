@@ -41,6 +41,7 @@ const int P_RAMP_MODE = 15;
 const int P_RAMP_STOPS = 16;
 const int P_RAMP_POS = 17;
 const int P_RAMP_COLOR = 21;
+const int P_IMAGE_INTERPOLATION = 33;
 
 const float PI = 3.14159265359;
 const float TAU = 6.28318530718;
@@ -248,7 +249,7 @@ vec4 fetchImageTexel(int nodeIndex, int x, int y) {
                 float((packed >> 16u) & 255u), float((packed >> 24u) & 255u)) / 255.0;
 }
 
-vec4 sampleImageNode(int nodeIndex, vec2 uv, int extension) {
+vec4 sampleImageNode(int nodeIndex, vec2 uv, int extension, int interpolation) {
     int w = nodes[nodeIndex].imageWidth;
     int h = nodes[nodeIndex].imageHeight;
     if (extension == 2 && (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)) {
@@ -258,12 +259,45 @@ vec4 sampleImageNode(int nodeIndex, vec2 uv, int extension) {
     // while material UVs use v=0 at the bottom, hence the flipped V axis.
     float fx = uv.x * float(w) - 0.5;
     float fy = (1.0 - uv.y) * float(h) - 0.5;
+    if (interpolation == 2) {
+        // Closest: snap to the nearest texel centre (uniform round-half-up).
+        int ix = int(floor(fx + 0.5));
+        int iy = int(floor(fy + 0.5));
+        return fetchImageTexel(nodeIndex, imageAxisIndex(ix, w, extension),
+                               imageAxisIndex(iy, h, extension));
+    }
     float x0f = floor(fx);
     float y0f = floor(fy);
     float tx = fx - x0f;
     float ty = fy - y0f;
     int ix0 = int(x0f);
     int iy0 = int(y0f);
+    if (interpolation == 1) {
+        // Cubic: separable Catmull-Rom (a = -0.5) over a 4x4 texel neighbourhood.
+        // The tiling mode is applied to every tap, so Repeat / Extend / Mirror
+        // stay continuous across the texture borders.
+        float tx2 = tx * tx;
+        float tx3 = tx2 * tx;
+        float wx[4] = float[4](-0.5 * tx3 + tx2 - 0.5 * tx,
+                               1.5 * tx3 - 2.5 * tx2 + 1.0,
+                               -1.5 * tx3 + 2.0 * tx2 + 0.5 * tx,
+                               0.5 * tx3 - 0.5 * tx2);
+        float ty2 = ty * ty;
+        float ty3 = ty2 * ty;
+        float wy[4] = float[4](-0.5 * ty3 + ty2 - 0.5 * ty,
+                               1.5 * ty3 - 2.5 * ty2 + 1.0,
+                               -1.5 * ty3 + 2.0 * ty2 + 0.5 * ty,
+                               0.5 * ty3 - 0.5 * ty2);
+        vec4 sum = vec4(0.0);
+        for (int j = 0; j < 4; ++j) {
+            int sy = imageAxisIndex(iy0 + j - 1, h, extension);
+            for (int k = 0; k < 4; ++k) {
+                int sx = imageAxisIndex(ix0 + k - 1, w, extension);
+                sum += fetchImageTexel(nodeIndex, sx, sy) * (wx[k] * wy[j]);
+            }
+        }
+        return clamp(sum, vec4(0.0), vec4(1.0));
+    }
     int ax0 = imageAxisIndex(ix0, w, extension);
     int ax1 = imageAxisIndex(ix0 + 1, w, extension);
     int ay0 = imageAxisIndex(iy0, h, extension);
@@ -388,7 +422,8 @@ void evalGraph(vec2 uv, out vec4 outs[MAX_NODES * 2]) {
             } else {
                 vec2 v = readInput(i, 0, surfaceVector, outs).xy;
                 int extension = int(nodes[i].params[P_MODE] + 0.5);
-                vec4 texel = sampleImageNode(i, v, extension);
+                int interpolation = int(nodes[i].params[P_IMAGE_INTERPOLATION] + 0.5);
+                vec4 texel = sampleImageNode(i, v, extension, interpolation);
                 float factor = dot(texel.rgb, vec3(0.2126, 0.7152, 0.0722));
                 outs[i * 2] = vec4(texel.rgb, 1.0);
                 outs[i * 2 + 1] = vec4(factor, factor, factor, 1.0);

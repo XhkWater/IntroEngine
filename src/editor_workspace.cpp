@@ -1197,6 +1197,20 @@ bool EditorWorkspace::BindMaterialFile(int panelId, const std::filesystem::path&
     return true;
 }
 
+bool EditorWorkspace::SetMaterialImagePath(int panelId, int nodeId,
+                                           const std::filesystem::path& path,
+                                           std::string* error) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::MaterialGraph || !panel->material) {
+        if (error) {
+            *error = "材质编辑器已关闭";
+        }
+        return false;
+    }
+    activePanelId_ = panel->id;
+    return panel->material->SetNodeImagePath(nodeId, path, error);
+}
+
 int EditorWorkspace::OpenSceneEditor(const std::filesystem::path& scenePath) {
     ComputeLayout();
     Panel* target = nullptr;
@@ -1259,6 +1273,84 @@ bool EditorWorkspace::DropMaterialFileAt(float x, float y, const std::filesystem
         return false;
     }
     return BindMaterialFile(panel->id, path);
+}
+
+bool EditorWorkspace::DropExternalFilesAt(float x, float y,
+                                          const std::vector<std::filesystem::path>& paths) {
+    ComputeLayout();
+    if (paths.empty()) {
+        return false;
+    }
+    Panel* panel = PanelAt(x, y);
+    if (!panel || panel->type != PanelType::FileExplorer || !panel->explorer.rootValid) {
+        return false;
+    }
+    // Dropping onto a folder row copies into that folder; dropping onto a file
+    // row (or blank space) uses its parent / the explorer's current target.
+    std::filesystem::path targetDirectory;
+    const int row = ExplorerRowAt(*panel, x, y);
+    if (row >= 0 && row < static_cast<int>(panel->explorer.rows.size())) {
+        const VisibleRow& info = panel->explorer.rows[static_cast<size_t>(row)];
+        if (!info.pendingCreate) {
+            const std::filesystem::path rowPath =
+                info.root ? panel->explorer.root : std::filesystem::path(info.key);
+            targetDirectory = info.isDirectory ? rowPath : rowPath.parent_path();
+        }
+    }
+    if (targetDirectory.empty()) {
+        targetDirectory = ExplorerTargetDirectory(*panel);
+    }
+    std::error_code ec;
+    if (targetDirectory.empty() || !std::filesystem::is_directory(targetDirectory, ec)) {
+        return false;
+    }
+
+    const std::vector<std::filesystem::path> sources = TopLevelPaths(paths);
+    std::vector<std::filesystem::path> destinations;
+    for (const std::filesystem::path& rawSource : sources) {
+        std::filesystem::path source = rawSource;
+        std::error_code absoluteEc;
+        const std::filesystem::path absolute = std::filesystem::absolute(source, absoluteEc);
+        if (!absoluteEc) {
+            source = absolute.lexically_normal();
+        }
+        std::error_code sourceEc;
+        if (!std::filesystem::exists(source, sourceEc)) {
+            LogWarn("Dropped path does not exist: '%s'",
+                    platform::PathToUtf8(source).c_str());
+            continue;
+        }
+        // Never copy a folder into itself, and skip items already sitting in
+        // the destination folder (that would only create a ' (2)' duplicate).
+        if (PathIsInsideOrEqualIgnoringCase(targetDirectory, source) ||
+            PathIsSame(targetDirectory, source.parent_path())) {
+            continue;
+        }
+        const std::filesystem::path destination = UniqueCopyTarget(source, targetDirectory);
+        if (destination.empty()) {
+            continue;
+        }
+        std::error_code copyEc;
+        std::filesystem::copy(source, destination,
+                              std::filesystem::copy_options::recursive, copyEc);
+        if (copyEc) {
+            LogWarn("Failed to copy dropped '%s' to '%s': %s",
+                    platform::PathToUtf8(source).c_str(),
+                    platform::PathToUtf8(destination).c_str(),
+                    copyEc.message().c_str());
+            std::error_code cleanupEc;
+            std::filesystem::remove_all(destination, cleanupEc);
+            continue;
+        }
+        destinations.push_back(destination);
+    }
+    if (destinations.empty()) {
+        return false;
+    }
+    FinishPaste(*panel, targetDirectory, destinations);
+    LogInfo("Imported %zu dropped item(s) into '%s'", destinations.size(),
+            platform::PathToUtf8(targetDirectory).c_str());
+    return true;
 }
 
 const std::filesystem::path& EditorWorkspace::ScenePath(int panelId) const {
@@ -3649,6 +3741,13 @@ int EditorWorkspace::OpenPanel(PanelType type) {
         panel->material->SetTheme(theme_);
         panel->material->SetScale(scale_);
         panel->material->SetProjectRoot(projectRoot_);
+        const int materialPanelId = panel->id;
+        panel->material->SetImagePickerHandler(
+            [this, materialPanelId](int nodeId, const std::string& currentStoredPath) {
+                if (onBrowseImageFile) {
+                    onBrowseImageFile(materialPanelId, nodeId, currentStoredPath);
+                }
+            });
     }
     const int newId = panel->id;
     panels_.push_back(std::move(panel));
@@ -4045,6 +4144,13 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
                 panel->material->SetTheme(theme_);
                 panel->material->SetScale(scale_);
                 panel->material->SetProjectRoot(projectRoot_);
+                const int materialPanelId = panel->id;
+                panel->material->SetImagePickerHandler(
+                    [this, materialPanelId](int nodeId, const std::string& currentStoredPath) {
+                        if (onBrowseImageFile) {
+                            onBrowseImageFile(materialPanelId, nodeId, currentStoredPath);
+                        }
+                    });
                 if (!parsedNode->materialPath.empty()) {
                     std::error_code materialEc;
                     if (IsMaterialFilePath(parsedNode->materialPath) &&

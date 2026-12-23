@@ -154,7 +154,8 @@ void FilePicker::Open(Mode mode, const std::filesystem::path& root,
         if (std::filesystem::is_regular_file(initialPath, ec)) {
             if (mode_ == Mode::SceneFile && IsSceneFile(initialPath)) {
                 selected_ = initialPath;
-            } else if (mode_ == Mode::TextureFile && IsTextureFile(initialPath)) {
+            } else if ((mode_ == Mode::TextureFile || mode_ == Mode::ImageFile) &&
+                       IsTextureFile(initialPath)) {
                 selected_ = initialPath;
             } else if (mode_ == Mode::MaterialFile && IsMaterialFile(initialPath)) {
                 selected_ = initialPath;
@@ -193,7 +194,8 @@ void FilePicker::EnsureDirectoryLoaded(const std::filesystem::path& directory) {
                 const bool allowed =
                     mode_ == Mode::Folder ||
                     (mode_ == Mode::SceneFile && IsSceneFile(item.path())) ||
-                    (mode_ == Mode::TextureFile && IsTextureFile(item.path())) ||
+                    ((mode_ == Mode::TextureFile || mode_ == Mode::ImageFile) &&
+                     IsTextureFile(item.path())) ||
                     (mode_ == Mode::MaterialFile && IsMaterialFile(item.path()));
                 if (!allowed || !item.is_regular_file(entryEc)) {
                     continue;
@@ -427,6 +429,15 @@ FilePicker::Result FilePicker::Confirm() {
             error_ = "请选择 PNG / JPG / BMP / GIF / TIFF 图片";
             return Result::None;
         }
+    } else if (mode_ == Mode::ImageFile) {
+        if (selected_.empty()) {
+            error_ = "请选择图片文件";
+            return Result::None;
+        }
+        if (!IsTextureFile(selected_) || !std::filesystem::is_regular_file(selected_, ec)) {
+            error_ = "请选择 PNG / JPG / BMP / GIF / TIFF 图片";
+            return Result::None;
+        }
     } else if (mode_ == Mode::MaterialFile) {
         if (selected_.empty()) {
             error_ = "请选择材质文件";
@@ -565,6 +576,101 @@ FilePicker::Result FilePicker::Update(const UiInput& input) {
         case Press::None:
             break;
         }
+    }
+    return Result::None;
+}
+
+FilePicker::Result FilePicker::AcceptDroppedPaths(
+    const std::vector<std::filesystem::path>& paths) {
+    if (!open_) {
+        return Result::None;
+    }
+    error_.clear();
+    std::error_code ec;
+    for (const std::filesystem::path& raw : paths) {
+        if (raw.empty()) {
+            continue;
+        }
+        std::filesystem::path path = std::filesystem::absolute(raw, ec);
+        if (ec) {
+            ec.clear();
+            path = raw;
+        }
+        path = path.lexically_normal();
+        ec.clear();
+        if (std::filesystem::is_directory(path, ec)) {
+            if (mode_ == Mode::Folder) {
+                selected_ = path;
+                resultPath_ = path;
+                Close();
+                return Result::Accepted;
+            }
+            if (!IsInsideRoot(path)) {
+                error_ = "请拖入项目文件夹内的文件；项目外文件夹无法在这里展开";
+                continue;
+            }
+            ExpandPath(path);
+            selected_ = path;
+            error_.clear();
+            RebuildRows();
+            Layout();
+            ClampScroll();
+            continue;
+        }
+        if (!std::filesystem::is_regular_file(path, ec)) {
+            error_ = "拖入的文件不存在或无法读取";
+            continue;
+        }
+        bool allowed = false;
+        switch (mode_) {
+        case Mode::SceneFile:
+            allowed = IsSceneFile(path);
+            break;
+        case Mode::MaterialFile:
+            allowed = IsMaterialFile(path);
+            break;
+        case Mode::TextureFile:
+        case Mode::ImageFile:
+            allowed = IsTextureFile(path);
+            break;
+        case Mode::Folder:
+        default:
+            break;
+        }
+        if (!allowed) {
+            switch (mode_) {
+            case Mode::SceneFile:
+                error_ = "请拖入 .iscene 场景文件";
+                break;
+            case Mode::MaterialFile:
+                error_ = "请拖入 .imaterial 材质文件";
+                break;
+            case Mode::TextureFile:
+            case Mode::ImageFile:
+                error_ = "请拖入 PNG / JPG / BMP / GIF / TIFF 图片";
+                break;
+            case Mode::Folder:
+            default:
+                error_ = "请拖入文件夹";
+                break;
+            }
+            continue;
+        }
+        // Files dropped from the desktop are accepted in place, including
+        // images outside the project root (the material stores an absolute
+        // path for those). A file inside the project also expands its folder
+        // so the list shows where it came from.
+        selected_ = path;
+        error_.clear();
+        if (IsInsideRoot(path)) {
+            ExpandPath(path.parent_path());
+            RebuildRows();
+            Layout();
+            ClampScroll();
+        }
+        resultPath_ = path;
+        Close();
+        return Result::Accepted;
     }
     return Result::None;
 }

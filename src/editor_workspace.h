@@ -228,8 +228,22 @@ public:
     bool BindMaterialFile(int panelId, const std::filesystem::path& path);
     // Opens a dropped .imaterial file on the material panel title bar.
     bool DropMaterialFileAt(float x, float y, const std::filesystem::path& path);
+    // Copies files/folders dropped from Windows Explorer or the desktop into
+    // the file explorer panel under the point (onto its hovered folder, the
+    // selected folder, or the project root). Returns true when the drop landed
+    // on a file explorer and at least one item was copied.
+    bool DropExternalFilesAt(float x, float y,
+                             const std::vector<std::filesystem::path>& paths);
     // Request for the host window to open the independent material picker.
     std::function<void(int panelId, const std::filesystem::path& initial)> onBrowseMaterialFile;
+    // Request for the host window to open the independent project image picker
+    // for the Image Texture node `nodeId` of the material panel `panelId`.
+    std::function<void(int panelId, int nodeId, const std::string& currentStoredPath)>
+        onBrowseImageFile;
+    // Applies an image chosen/dropped through the host picker to an Image
+    // Texture node, recording one undoable material history entry.
+    bool SetMaterialImagePath(int panelId, int nodeId, const std::filesystem::path& path,
+                              std::string* error = nullptr);
     int PanelCount() const { return static_cast<int>(panels_.size()); }
     int ExplorerCount() const;
     int SplitterCount() const { return static_cast<int>(splitters_.size()); }

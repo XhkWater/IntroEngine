@@ -56,6 +56,7 @@ enum class EnumKind : int {
     MathOperation,
     WaveType,
     ImageExtension,
+    ImageInterpolation,
 };
 
 // Slots inside GraphNode::params. Colors are stored as sRGB triples.
@@ -73,6 +74,8 @@ enum ParamSlot : int {
     kSlotRampStops = 16,
     kSlotRampPosition0 = 17, // four positions
     kSlotRampColor0 = 21,    // four RGB triples: 21..32
+    // Blender Image Texture interpolation: 0 linear, 1 cubic, 2 closest.
+    kSlotImageInterpolation = 33,
 };
 
 struct PinDesc {

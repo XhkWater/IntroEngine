@@ -95,6 +95,8 @@ private:
     float pendingScroll_ = 0.0f;
     std::vector<int> pendingKeys_;
     std::vector<uint32_t> pendingChars_;
+    // Paths received through WM_DROPFILES from Windows Explorer/desktop.
+    std::vector<std::filesystem::path> pendingDrops_;
 };
 
 } // namespace intro

@@ -164,6 +164,8 @@ std::vector<NodeDesc> BuildNodeInfos() {
         d.outputs[1] = {"系数", PinKind::Float, -1};
         d.params = {
             {"图片", ParamKind::Image, -1, 0.0f, 0.0f, -1, EnumKind::None},
+            {"插值", ParamKind::Enum, kSlotImageInterpolation, 0.0f, 2.0f, -1,
+             EnumKind::ImageInterpolation},
             {"平铺", ParamKind::Enum, kSlotMode, 0.0f, 3.0f, -1, EnumKind::ImageExtension},
         };
     }
@@ -293,6 +295,7 @@ const std::vector<const char*>& OptionsFor(EnumKind kind) {
                                                  "最小值", "最大值", "正弦", "余弦", "绝对值"};
     static const std::vector<const char*> wave = {"带状", "环形"};
     static const std::vector<const char*> imageExtension = {"重复", "扩展", "裁剪", "镜像"};
+    static const std::vector<const char*> imageInterpolation = {"线性", "三次型", "最近"};
     switch (kind) {
     case EnumKind::RampInterpolation:
         return ramp;
@@ -304,6 +307,8 @@ const std::vector<const char*>& OptionsFor(EnumKind kind) {
         return wave;
     case EnumKind::ImageExtension:
         return imageExtension;
+    case EnumKind::ImageInterpolation:
+        return imageInterpolation;
     case EnumKind::None:
     default:
         return empty;
@@ -417,6 +422,7 @@ std::array<float, kParamCount> DefaultNodeParams(NodeType type) {
         break;
     case NodeType::Image:
         params[kSlotMode] = 0.0f;
+        params[kSlotImageInterpolation] = 0.0f;
         break;
     case NodeType::Math:
         params[kSlotMode] = 0.0f;

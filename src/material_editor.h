@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -52,7 +53,13 @@ public:
     int AddNodeForPreview(material::NodeType type, float x, float y);
     bool ConnectForPreview(int fromNode, int fromPin, int toNode, int toPin);
     bool SetNodeImagePathForPreview(int nodeId, const std::string& storedPath);
-    void OpenImagePickerForPreview(int nodeId);
+    // The Image Texture inspector's 选择图片… button asks the host window to
+    // open its independent project file picker (never an in-panel dialog).
+    using ImagePickerHandler = std::function<void(int nodeId, const std::string& currentStoredPath)>;
+    void SetImagePickerHandler(ImagePickerHandler handler);
+    // Applies an image chosen in the host picker. `path` may be project-relative
+    // or absolute; project files are stored relative, external ones absolute.
+    bool SetNodeImagePath(int nodeId, const std::filesystem::path& path, std::string* error = nullptr);
     // Saves the current graph as <project>/Materials/<fileName> (the
     // ".imaterial" suffix is added when omitted) and switches autosave to it.
     bool SaveMaterialAs(const std::string& fileName, std::string* error = nullptr);
@@ -67,17 +74,8 @@ public:
     void SetSaveDialogTextForPreview(const std::string& text);
     bool CommitSaveDialogForPreview(std::string* error = nullptr);
     void CancelSaveDialogForPreview();
-    // In-panel external image picker used by the Image Texture node inspector.
     Rect InspectorImageChooseRect() const;
     Rect InspectorImageClearRect() const;
-    bool ImagePickerOpen() const;
-    Rect ImagePickerRect() const;
-    Rect ImagePickerInputRect() const;
-    Rect ImagePickerConfirmRect() const;
-    Rect ImagePickerCancelRect() const;
-    void SetImagePickerTextForPreview(const std::string& text);
-    bool CommitImagePickerForPreview(std::string* error = nullptr);
-    void CancelImagePickerForPreview();
     std::string ImageError() const;
 
     const material::Graph& GraphData() const;
