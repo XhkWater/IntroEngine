@@ -329,8 +329,12 @@ constexpr float kSceneGridRenderEnd = 320.0f;
 constexpr float kSceneGridNearClip = 0.01f;
 // A perspective grid LOD level is only drawn while its projected line spacing
 // is at least this many pixels; coarser levels then take over, so the far
-// horizon never piles up into sub-pixel lines.
-constexpr float kSceneGridMinLineSpacingPixels = 1.25f;
+// horizon never piles up into sub-pixel lines. The grid is emitted as plain
+// 1-pixel quads without per-fragment antialiasing, so lines packed closer than
+// about 4 pixels (as happens for the fine levels on ground seen at a grazing
+// angle from a closely zoomed camera) beat against the pixel raster and read as
+// wavy moire bands. Fade a level before it falls below this spacing.
+constexpr float kSceneGridMinLineSpacingPixels = 4.0f;
 
 Vec3 operator+(const Vec3& a, const Vec3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vec3 operator-(const Vec3& a, const Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
@@ -9472,13 +9476,14 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
         // The projected spacing of a ground line is largest along the view
         // direction (C * focal / depth) and shrinks with the vertical
         // foreshortening of the ground plane (C * focal * |eye.z| / depth^2).
-        // Both become sub-pixel towards the horizon and are why drawing a
-        // fixed world-space grid to the fade distance used to pile thousands
-        // of faint lines into a solid white band at close zoom. Limit every
-        // LOD level to the camera depth where its lines are still separated
-        // by kSceneGridMinLineSpacingPixels; the next (10x coarser) level
-        // continues beyond it, so the grid keeps its fixed world-space extent
-        // while every emitted line stays resolvable on screen.
+        // Both keep shrinking towards the horizon; drawing fine levels out to
+        // the fixed fade distance either piled thousands of faint lines into a
+        // white horizon band or, while still above 1 pixel, produced wavy
+        // moire ripples where the rows beat against the pixel grid. Limit every
+        // LOD level to the camera depth where its lines are still separated by
+        // kSceneGridMinLineSpacingPixels, then fade it out; the next (10x
+        // coarser) level continues beyond it, so the grid keeps its fixed
+        // world-space extent while every emitted line stays cleanly resolved.
         const double eyeHeight = std::fabs(static_cast<double>(camera.eye.z));
         float levelCell = baseCell;
         bool minorLevel = true;

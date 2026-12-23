@@ -2473,6 +2473,33 @@ void RunFixedGridRenderDistanceSelfTest(EditorWorkspace& viewWs, int viewPanel, 
         check(grayGrid > 1000 && grayGrid < 80000 && finiteGrayGrid == grayGrid &&
                   std::isfinite(maxAbs),
               "at the closest zoom the perspective grid stays finite and bounded instead of piling sub-pixel lines into a bright horizon");
+        viewWs.SetSceneViewForPreview(viewPanel, 2.394f, 0.082f, kSceneViewMinDistance,
+                                      {0.98f, 1.06f, 0.57f}, true);
+        DrawList grazingDraw;
+        viewWs.Draw(grazingDraw);
+        size_t grazingGray = 0;
+        size_t grazingFinite = 0;
+        for (const UiVertex& vertex : grazingDraw.Vertices()) {
+            const uint32_t r = vertex.color & 0xFFu;
+            const uint32_t g = (vertex.color >> 8) & 0xFFu;
+            const uint32_t b = (vertex.color >> 16) & 0xFFu;
+            const uint32_t a = (vertex.color >> 24) & 0xFFu;
+            if (r == g && g == b && (r == 0xC8u || r == 0xD2u) && a > 0 && a < 255) {
+                ++grazingGray;
+                if (std::isfinite(vertex.x) && std::isfinite(vertex.y)) {
+                    ++grazingFinite;
+                }
+            }
+        }
+        // Looking almost horizontally across the ground from a low, closely
+        // zoomed eye is the worst case for the grid: the fine LOD levels crowd
+        // together right below the horizon. With the 1.25 px spacing limit
+        // those rows beat against the pixel raster into wavy moire bands; this
+        // view emitted 279k grid vertices then. At 4 px the dense levels fade
+        // out while still cleanly separated, leaving about 120k vertices.
+        check(grazingGray > 40000 && grazingGray < 180000 &&
+                  grazingFinite == grazingGray,
+              "a low grazing close-zoom view keeps the perspective grid to cleanly separated LOD levels (no dense sub-pixel rows that ripple into moire)");
     }
     viewWs.SetSceneViewForPreview(viewPanel, savedYaw, savedPitch, savedDistance, savedTarget,
                                   savedPerspective);
