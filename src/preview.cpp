@@ -2498,8 +2498,10 @@ void RunFixedGridRenderDistanceSelfTest(EditorWorkspace& viewWs, int viewPanel, 
         // view emitted 279k grid vertices then. The 4 px decimal ladder keeps
         // every emitted level cleanly separated, and each level crossfades
         // from faint minor lines to a bold major grid as the finer level fades
-        // out, so no dense rows ripple and no hard LOD patches appear.
-        check(grazingGray > 40000 && grazingGray < 180000 &&
+        // out, so no dense rows ripple and no hard LOD patches appear. The
+        // fixed 0.5-unit minimum cell also stops the closest zoom from
+        // spawning ever finer sub-grids, so the emitted geometry stays small.
+        check(grazingGray > 4000 && grazingGray < 40000 &&
                   grazingFinite == grazingGray,
               "a low grazing close-zoom view keeps the perspective grid to cleanly separated LOD levels (no dense sub-pixel rows that ripple into moire)");
     }
@@ -2507,6 +2509,134 @@ void RunFixedGridRenderDistanceSelfTest(EditorWorkspace& viewWs, int viewPanel, 
                                   savedPerspective);
     check(!zoomedOutAxisColors.empty() && zoomedOutAxisColors == zoomedInAxisColors,
           "the perspective 3D view grid keeps a fixed world-space render distance and depth fade when the wheel changes zoom instead of growing or shrinking with the camera distance");
+}
+
+template <typename Check>
+void RunGridDepthOcclusionSelfTest(FontAtlas& fonts, const std::filesystem::path& workRoot,
+                                   Check& check) {
+    // The XY ground grid is a depth-tested overlay: geometry above the ground
+    // hides grid lines behind it, while grid lines in front of geometry below
+    // the ground stay visible and are emitted after the shaded surfaces.
+    struct GridProbe {
+        size_t grayVertices = 0;
+        size_t firstGrayVertex = std::numeric_limits<size_t>::max();
+        size_t visibleGrayTriangles = 0;
+        size_t totalVertices = 0;
+        bool loaded = false;
+    };
+    const auto writeScene = [&](const wchar_t* name, bool addCube, Vec3 position, Vec3 scale) {
+        const std::filesystem::path path = workRoot / name;
+        SceneDocument document;
+        if (addCube) {
+            const int cube = document.AddCubeObject(document.RootCollection());
+            if (SceneObject* object = document.FindObject(cube)) {
+                object->transform.position = position;
+                object->transform.scale = scale;
+            }
+        }
+        (void)document.SaveToFile(path);
+        return path;
+    };
+    const std::filesystem::path emptyPath = writeScene(L"grid-depth-empty.iscene", false, {},
+                                                       {});
+    // Entirely below the ground: the z=0 grid plane is in front of every
+    // pixel of this cube, so no grid line may be removed.
+    const std::filesystem::path belowPath = writeScene(
+        L"grid-depth-below.iscene", true, {0.0f, 0.0f, -2.0f}, {4.0f, 4.0f, 1.0f});
+    // A huge slab floating above the ground covers the whole view: every
+    // ground pixel is behind it, so every gray grid line must be hidden.
+    const std::filesystem::path abovePath = writeScene(
+        L"grid-depth-above.iscene", true, {0.0f, 0.0f, 3.0f}, {24.0f, 24.0f, 1.0f});
+    const auto probe = [&](const std::filesystem::path& path) {
+        GridProbe result;
+        EditorWorkspace workspace(fonts, workRoot);
+        workspace.SetViewport(1280.0f, 800.0f, 1.0f);
+        workspace.SetTheme(MakeTheme(true));
+        const int panel = workspace.OpenSceneEditor(path);
+        if (panel < 0) {
+            return result;
+        }
+        UiInput idle;
+        idle.time = 10.0;
+        idle.mouseX = 640.0f;
+        idle.mouseY = 400.0f;
+        (void)workspace.Update(idle);
+        workspace.SetSceneViewForPreview(panel, 0.65f, 1.15f, 12.0f, {0.0f, 0.0f, 0.0f}, true);
+        DrawList draw;
+        workspace.Draw(draw);
+        result.loaded = true;
+        const std::vector<UiVertex>& vertices = draw.Vertices();
+        result.totalVertices = vertices.size();
+        for (size_t i = 0; i < vertices.size(); ++i) {
+            const uint32_t color = vertices[i].color;
+            const uint32_t r = color & 0xFFu;
+            const uint32_t g = (color >> 8) & 0xFFu;
+            const uint32_t b = (color >> 16) & 0xFFu;
+            const uint32_t a = (color >> 24) & 0xFFu;
+            if (r == g && g == b && (r == 0xC8u || r == 0xD2u) && a > 0u && a < 255u) {
+                if (result.firstGrayVertex == std::numeric_limits<size_t>::max()) {
+                    result.firstGrayVertex = i;
+                }
+                ++result.grayVertices;
+            }
+        }
+        // Emitted grid geometry extends far beyond the viewport (the GPU
+        // scissor clips it). Count only gray line triangles whose bounding box
+        // overlaps the viewport so the occlusion check measures what can
+        // actually be seen.
+        const auto isGridGray = [](uint32_t color) {
+            const uint32_t r = color & 0xFFu;
+            const uint32_t g = (color >> 8) & 0xFFu;
+            const uint32_t b = (color >> 16) & 0xFFu;
+            return r == g && g == b && (r == 0xC8u || r == 0xD2u);
+        };
+        for (const DrawCommand& command : draw.Commands()) {
+            if (command.kind != PrimitiveKind::Solid || !command.clip) {
+                continue;
+            }
+            const Rect& scissor = command.scissor;
+            const uint32_t end = command.first + command.count;
+            for (uint32_t i = command.first; i + 2 < end; i += 3) {
+                const UiVertex& a = vertices[i];
+                const UiVertex& b = vertices[i + 1];
+                const UiVertex& c = vertices[i + 2];
+                if (!isGridGray(a.color) || !isGridGray(b.color) || !isGridGray(c.color)) {
+                    continue;
+                }
+                if (((a.color | b.color | c.color) >> 24) == 0u) {
+                    continue;
+                }
+                const float minX = std::min({a.x, b.x, c.x});
+                const float maxX = std::max({a.x, b.x, c.x});
+                const float minY = std::min({a.y, b.y, c.y});
+                const float maxY = std::max({a.y, b.y, c.y});
+                if (maxX > scissor.x + 0.5f && minX < scissor.right() - 0.5f &&
+                    maxY > scissor.y + 0.5f && minY < scissor.bottom() - 0.5f) {
+                    ++result.visibleGrayTriangles;
+                }
+            }
+        }
+        return result;
+    };
+    const GridProbe empty = probe(emptyPath);
+    const GridProbe below = probe(belowPath);
+    const GridProbe above = probe(abovePath);
+    check(empty.loaded && below.loaded && above.loaded && empty.visibleGrayTriangles > 100 &&
+              below.visibleGrayTriangles == empty.visibleGrayTriangles &&
+              below.firstGrayVertex > empty.firstGrayVertex &&
+              above.visibleGrayTriangles == 0,
+          "the 3D view grid is depth-tested against shaded geometry: a slab above the ground hides every grid line behind it (" +
+              std::to_string(above.visibleGrayTriangles) + " visible gray triangles of " +
+              std::to_string(above.grayVertices) + " emitted vertices), while the grid in front of a cube below the ground stays complete (" +
+              std::to_string(below.visibleGrayTriangles) + " vs " +
+              std::to_string(empty.visibleGrayTriangles) +
+              ") and is emitted after the mesh surfaces [first empty=" +
+                  std::to_string(empty.firstGrayVertex) + " below=" +
+                  std::to_string(below.firstGrayVertex) + " above=" +
+                  std::to_string(above.firstGrayVertex) + " total=" +
+                  std::to_string(empty.totalVertices) + "/" +
+                  std::to_string(below.totalVertices) + "/" +
+                  std::to_string(above.totalVertices) + "]");
 }
 
 template <typename Check>
@@ -5283,6 +5413,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             // The perspective grid's faded render distance is fixed in world
             // space and must not follow the wheel zoom.
             RunFixedGridRenderDistanceSelfTest(viewWs, viewPanel, check);
+            RunGridDepthOcclusionSelfTest(fonts, workRoot, check);
 
             UiInput sceneMenuInput;
             sceneMenuInput.time = viewTime + 0.2;
@@ -14468,6 +14599,22 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                     const UiVertex& b = overlapVertices[i + 1];
                     const UiVertex& c = overlapVertices[i + 2];
                     if (a.color != b.color || a.color != c.color) {
+                        continue;
+                    }
+                    // This probe reads the opaque shaded face colour. The
+                    // depth-tested ground grid may now sit in front of the
+                    // surface, so ignore its translucent gray lines and its
+                    // opaque red/green axes; opaque editor wire fragments are
+                    // still detected.
+                    if (((a.color >> 24) & 0xFFu) != 255u) {
+                        continue;
+                    }
+                    const uint32_t pr = a.color & 0xFFu;
+                    const uint32_t pg = (a.color >> 8) & 0xFFu;
+                    const uint32_t pb = (a.color >> 16) & 0xFFu;
+                    const bool redAxis = pr == 0xE5u && pg == 0x48u && pb == 0x4Du;
+                    const bool greenAxis = pr == 0x5Fu && pg == 0xBFu && pb == 0x4Au;
+                    if (redAxis || greenAxis) {
                         continue;
                     }
                     const float d0 = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);

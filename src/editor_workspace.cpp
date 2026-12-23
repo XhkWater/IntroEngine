@@ -342,6 +342,11 @@ constexpr float kSceneGridMinLineSpacingPixels = 4.0f;
 constexpr float kSceneGridLodRatio = 10.0f;
 constexpr int kSceneGridLodStep = 10;
 constexpr int kSceneGridMaxPerspectiveLevels = 16;
+// Smallest world-space ground cell the grid may subdivide down to. Zooming in
+// past this point keeps the finest lines as a fixed 0.5 x 0.5 cell instead of
+// growing ever finer sub-grids. Coarser LOD levels still step by the same 10x
+// ratio above it (0.5, 5, 50, ...).
+constexpr float kSceneGridMinCellSize = 0.5f;
 constexpr float kSceneGridMinorLineAlpha = 34.0f;
 constexpr float kSceneGridMajorLineAlpha = 64.0f;
 
@@ -420,6 +425,35 @@ bool ProjectSceneSegment(const ViewportCamera& camera, const Vec3& a, const Vec3
     }
     outA = ProjectCameraPoint(camera, ca);
     outB = ProjectCameraPoint(camera, cb);
+    return true;
+}
+
+// Same projection as ProjectSceneSegment, additionally returning the
+// camera-space depth of both projected endpoints (after near-plane clipping).
+// The depth-tested ground grid needs them to compare its own depth against the
+// shaded scene's depth buffer along every visible line span.
+bool ProjectSceneSegmentWithDepth(const ViewportCamera& camera, const Vec3& a, const Vec3& b,
+                                  Vec2& outA, Vec2& outB, float& depthA, float& depthB,
+                                  float nearClip) {
+    Vec3 ca = ToCameraSpace(camera, a);
+    Vec3 cb = ToCameraSpace(camera, b);
+    if (camera.perspective) {
+        if (ca.z < nearClip && cb.z < nearClip) {
+            return false;
+        }
+        if (ca.z < nearClip) {
+            const float t = (nearClip - ca.z) / (cb.z - ca.z);
+            ca = ca + (cb - ca) * t;
+        }
+        if (cb.z < nearClip) {
+            const float t = (nearClip - cb.z) / (ca.z - cb.z);
+            cb = cb + (ca - cb) * t;
+        }
+    }
+    outA = ProjectCameraPoint(camera, ca);
+    outB = ProjectCameraPoint(camera, cb);
+    depthA = ca.z;
+    depthB = cb.z;
     return true;
 }
 
@@ -9373,14 +9407,259 @@ void EditorWorkspace::DrawSceneProperties(DrawList& drawList, Panel& panel) {
 
 namespace {
 
+// Per-frame acceleration structure for depth-testing ground grid lines against
+// the shaded scene. Only cells covered by a rendered surface can hide a grid
+// line, so an 8x8-cell tile bitmap lets lines that do not touch any object take
+// the original untouched fast path; just the lines crossing an object are
+// sampled against the exact depth buffer.
+struct SceneGridOccluder {
+    const SceneViewportDepthView* view = nullptr;
+    int tileSize = 8;
+    int tilesX = 0;
+    int tilesY = 0;
+    bool active = false;
+    std::vector<uint8_t> coveredTiles;
+
+    void Build(const SceneViewportDepthView* depthView) {
+        view = depthView;
+        active = false;
+        tilesX = 0;
+        tilesY = 0;
+        coveredTiles.clear();
+        if (view == nullptr || !view->Valid()) {
+            view = nullptr;
+            return;
+        }
+        tilesX = (view->width + tileSize - 1) / tileSize;
+        tilesY = (view->height + tileSize - 1) / tileSize;
+        coveredTiles.assign(static_cast<size_t>(tilesX) * static_cast<size_t>(tilesY), 0);
+        for (int iy = 0; iy < view->height; ++iy) {
+            const float* row =
+                view->depth + static_cast<size_t>(iy) * static_cast<size_t>(view->width);
+            uint8_t* tileRow =
+                coveredTiles.data() + static_cast<size_t>(iy / tileSize) *
+                                          static_cast<size_t>(tilesX);
+            for (int ix = 0; ix < view->width; ++ix) {
+                if (std::isfinite(row[ix])) {
+                    tileRow[ix / tileSize] = 1;
+                    active = true;
+                }
+            }
+        }
+    }
+
+    // True when the axis-aligned cell rectangle intersects a tile that holds
+    // at least one shaded scene pixel. Conservative: false positives only
+    // send the line through the exact per-sample depth path below.
+    bool HasSurfaceInCells(int x0, int y0, int x1, int y1) const {
+        if (!active) {
+            return false;
+        }
+        x0 = std::max(0, x0 / tileSize);
+        y0 = std::max(0, y0 / tileSize);
+        x1 = std::min(tilesX - 1, x1 / tileSize);
+        y1 = std::min(tilesY - 1, y1 / tileSize);
+        for (int ty = y0; ty <= y1; ++ty) {
+            const uint8_t* row = coveredTiles.data() +
+                                 static_cast<size_t>(ty) * static_cast<size_t>(tilesX);
+            for (int tx = x0; tx <= x1; ++tx) {
+                if (row[tx] != 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    bool HasSurfaceNearScreenRect(float minX, float minY, float maxX, float maxY) const {
+        if (!active) {
+            return false;
+        }
+        const float inverseCell = 1.0f / view->cell;
+        const float lx0 = (minX - view->body.x) * inverseCell;
+        const float lx1 = (maxX - view->body.x) * inverseCell;
+        const float ly0 = (minY - view->body.y) * inverseCell;
+        const float ly1 = (maxY - view->body.y) * inverseCell;
+        if (!(lx1 >= 0.0f && ly1 >= 0.0f && lx0 <= static_cast<float>(view->width) &&
+              ly0 <= static_cast<float>(view->height))) {
+            return false;
+        }
+        const int x0 = static_cast<int>(std::floor(std::max(lx0, 0.0f)));
+        const int y0 = static_cast<int>(std::floor(std::max(ly0, 0.0f)));
+        const int x1 =
+            std::min(view->width - 1, static_cast<int>(std::floor(std::max(lx1, 0.0f))));
+        const int y1 =
+            std::min(view->height - 1, static_cast<int>(std::floor(std::max(ly1, 0.0f))));
+        if (x1 < x0 || y1 < y0) {
+            return false;
+        }
+        return HasSurfaceInCells(x0, y0, x1, y1);
+    }
+
+    // A grid fragment at `gridDepth` is hidden only by a strictly nearer (or
+    // coplanar) shaded surface; the tiny relative guard absorbs float
+    // round-off between the grid plane and geometry resting on it.
+    bool FragmentHidden(float x, float y, float gridDepth) const {
+        const float lx = (x - view->body.x) / view->cell;
+        const float ly = (y - view->body.y) / view->cell;
+        if (!(lx >= 0.0f && ly >= 0.0f)) {
+            return false;
+        }
+        const int ix = static_cast<int>(std::floor(lx));
+        const int iy = static_cast<int>(std::floor(ly));
+        if (ix >= view->width || iy >= view->height) {
+            return false;
+        }
+        const float surface =
+            view->depth[static_cast<size_t>(iy) * static_cast<size_t>(view->width) +
+                        static_cast<size_t>(ix)];
+        if (!std::isfinite(surface)) {
+            return false;
+        }
+        const float guard = 1.0e-4f * std::max(1.0f, std::fabs(surface));
+        return !(gridDepth < surface - guard);
+    }
+
+    // Tests the five points spanning the line's half-thickness across its
+    // normal: if any covered pixel belongs to a nearer surface the line is
+    // hidden there, so the grid never bleeds over the front object's pixels.
+    bool LineVisibleAt(float x, float y, float normalX, float normalY, float gridDepth) const {
+        static constexpr float kOffsets[5] = {-1.0f, -0.5f, 0.0f, 0.5f, 1.0f};
+        for (float offset : kOffsets) {
+            if (FragmentHidden(x + normalX * offset, y + normalY * offset, gridDepth)) {
+                return false;
+            }
+        }
+        return true;
+    }
+};
+
 // Ground grid renderer. Kept in its own function so the large perspective LOD /
 // clipping locals do not enlarge DrawSceneViewport's Debug stack frame.
 void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const SceneViewState& view,
-                    const Rect& body, float scale) {
+                    const Rect& body, float scale, const SceneViewportDepthView* depthView) {
     auto S = [scale](float value) { return std::round(value * scale); };
     auto smoothStep = [](float edge0, float edge1, float value) {
         const float t = Clamp01((value - edge0) / (edge1 - edge0));
         return t * t * (3.0f - 2.0f * t);
+    };
+    static thread_local SceneGridOccluder occluder;
+    occluder.Build(depthView);
+    static thread_local std::vector<uint8_t> visibilitySamples;
+    // Emits one gradient grid quad, clipped against the scene depth buffer.
+    // With no scene surfaces the original quad is emitted untouched. Lines
+    // that only pass near an object take the same fast path; a line crossing
+    // an object is sampled along the screen span inside the viewport and only
+    // the parts where the grid is strictly in front of (or clear of) every
+    // shaded surface are kept.
+    auto emitLine = [&](const Vec2& pa, const Vec2& pb, float thickness, Color colorA,
+                        Color colorB, float depthA, float depthB) {
+        if (!occluder.active) {
+            drawList.AddLineGradient(pa, pb, thickness, colorA, colorB);
+            return;
+        }
+        const float dx = pb.x - pa.x;
+        const float dy = pb.y - pa.y;
+        const float length = std::sqrt(dx * dx + dy * dy);
+        if (length < 0.001f) {
+            return;
+        }
+        const float half = thickness * 0.5f;
+        const float normalX = -dy / length * half;
+        const float normalY = dx / length * half;
+        const float minX = std::min(pa.x, pb.x) - std::fabs(normalX);
+        const float maxX = std::max(pa.x, pb.x) + std::fabs(normalX);
+        const float minY = std::min(pa.y, pb.y) - std::fabs(normalY);
+        const float maxY = std::max(pa.y, pb.y) + std::fabs(normalY);
+        if (!occluder.HasSurfaceNearScreenRect(minX, minY, maxX, maxY)) {
+            drawList.AddLineGradient(pa, pb, thickness, colorA, colorB);
+            return;
+        }
+        // Only the part inside the viewport can be visible. Liang-Barsky
+        // clips the screen segment centreline to the viewport so huge projected
+        // spans near the camera stay bounded work and the margin outside the
+        // body never produces depth-test samples that no surface covers.
+        float tLo = 0.0f;
+        float tHi = 1.0f;
+        const auto clipAxis = [&](float origin, float delta, float lo, float hi) {
+            if (std::fabs(delta) < 1.0e-9f) {
+                return origin >= lo && origin <= hi;
+            }
+            float a = (lo - origin) / delta;
+            float b = (hi - origin) / delta;
+            if (a > b) {
+                std::swap(a, b);
+            }
+            tLo = std::max(tLo, a);
+            tHi = std::min(tHi, b);
+            return tHi >= tLo;
+        };
+        if (!clipAxis(pa.x, dx, body.x, body.right()) ||
+            !clipAxis(pa.y, dy, body.y, body.bottom())) {
+            return;
+        }
+        const float sampleStep = std::max(0.5f, occluder.view->cell * 0.5f);
+        const int samples =
+            std::max(1, static_cast<int>(std::ceil((tHi - tLo) * length / sampleStep)));
+        visibilitySamples.resize(static_cast<size_t>(samples) + 1);
+        auto depthAlong = [&](float t) {
+            if (camera.perspective) {
+                const float inverse = (1.0f - t) / depthA + t / depthB;
+                return inverse > 0.0f ? 1.0f / inverse : std::numeric_limits<float>::max();
+            }
+            return depthA + (depthB - depthA) * t;
+        };
+        bool anyHidden = false;
+        for (int i = 0; i <= samples; ++i) {
+            const float t = tLo + (tHi - tLo) * (static_cast<float>(i) / samples);
+            const Vec2 point{pa.x + dx * t, pa.y + dy * t};
+            const bool visible = occluder.LineVisibleAt(point.x, point.y, normalX, normalY,
+                                                         depthAlong(t));
+            visibilitySamples[static_cast<size_t>(i)] = visible ? 1u : 0u;
+            anyHidden = anyHidden || !visible;
+        }
+        if (!anyHidden) {
+            drawList.AddLineGradient(pa, pb, thickness, colorA, colorB);
+            return;
+        }
+        const auto mixChannel = [](uint8_t from, uint8_t to, float amount) {
+            return static_cast<uint8_t>(std::lround(
+                static_cast<float>(from) +
+                (static_cast<float>(to) - static_cast<float>(from)) * amount));
+        };
+        const auto colorAt = [&](float t) {
+            Color mixed;
+            mixed.r = mixChannel(colorA.r, colorB.r, t);
+            mixed.g = mixChannel(colorA.g, colorB.g, t);
+            mixed.b = mixChannel(colorA.b, colorB.b, t);
+            mixed.a = mixChannel(colorA.a, colorB.a, t);
+            return mixed;
+        };
+        const auto emitRun = [&](int first, int last) {
+            const float t0 =
+                tLo + (tHi - tLo) * (static_cast<float>(first) / static_cast<float>(samples));
+            const float t1 =
+                tLo + (tHi - tLo) * (static_cast<float>(last) / static_cast<float>(samples));
+            if (t1 - t0 <= 1.0e-7f) {
+                return;
+            }
+            const Vec2 start{pa.x + dx * t0, pa.y + dy * t0};
+            const Vec2 end{pa.x + dx * t1, pa.y + dy * t1};
+            drawList.AddLineGradient(start, end, thickness, colorAt(t0), colorAt(t1));
+        };
+        int runStart = -1;
+        for (int i = 0; i <= samples; ++i) {
+            const bool visible = visibilitySamples[static_cast<size_t>(i)] != 0;
+            if (visible && runStart < 0) {
+                runStart = i;
+            } else if (!visible && runStart >= 0) {
+                emitRun(runStart, i - 1);
+                runStart = -1;
+            }
+        }
+        if (runStart >= 0) {
+            emitRun(runStart, samples);
+        }
     };
     // Lines fade with depth so the dense far end of the perspective grid melts
     // into the viewport background instead of piling up into a bright horizon.
@@ -9436,11 +9715,14 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
             if (previousFade > 0.001f || nextFade > 0.001f) {
                 Vec2 pa;
                 Vec2 pb;
-                if (ProjectSceneSegment(camera, previous, next, pa, pb, kSceneGridNearClip)) {
+                float depthPrevious = 0.0f;
+                float depthNext = 0.0f;
+                if (ProjectSceneSegmentWithDepth(camera, previous, next, pa, pb, depthPrevious,
+                                                 depthNext, kSceneGridNearClip)) {
                     // A single gradient quad per segment: no round end caps and
                     // no per-vertex alpha stepping, so the dense grid stays cheap.
-                    drawList.AddLineGradient(pa, pb, thickness, scaledColor(previousFade),
-                                             scaledColor(nextFade));
+                    emitLine(pa, pb, thickness, scaledColor(previousFade),
+                             scaledColor(nextFade), depthPrevious, depthNext);
                 }
             }
             previous = next;
@@ -9449,8 +9731,9 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
     };
 
     // Infinite ground grid: the finest cell size follows the camera distance so
-    // spacing stays readable at the orbit target. In perspective each level is
-    // replaced by the next (twice coarser) one before its lines become too
+    // spacing stays readable at the orbit target, but never goes below the
+    // fixed 0.5 x 0.5 world-unit minimum cell. In perspective each level is
+    // replaced by the next (10x coarser) one before its lines become too
     // dense to rasterize cleanly, and the levels always cover the same fixed
     // world-space render distance (kSceneGridRenderStart/End), independent of
     // the wheel zoom. The orthographic branch keeps the classic 10-way
@@ -9458,9 +9741,12 @@ void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const Scene
     const float focal = std::max(camera.focal, 1.0f);
     const float worldPerPixel = view.distance / focal;
     const float rawCell = 60.0f * worldPerPixel;
-    const float logCell = std::log10(std::max(rawCell, 1.0e-6f));
-    const float cellLevel = std::floor(logCell);
-    const float baseCell = std::pow(10.0f, cellLevel);
+    // Anchor the decade ladder at the minimum cell: its finest rung is the
+    // fixed 0.5 unit cell, and zooming closer clamps the level at zero with
+    // the finest lines held fully visible instead of adding smaller cells.
+    const float logCell = std::log10(std::max(rawCell / kSceneGridMinCellSize, 1.0e-6f));
+    const float cellLevel = std::max(0.0f, std::floor(logCell));
+    const float baseCell = kSceneGridMinCellSize * std::pow(10.0f, cellLevel);
     const float cellFraction = logCell - cellLevel;
     const float fineFade = 1.0f - smoothStep(0.55f, 0.95f, cellFraction);
     const float minorAlpha = kSceneGridMinorLineAlpha * fineFade;
@@ -9667,11 +9953,15 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     drawList.SetScissor(body);
 
     const ViewportCamera camera = BuildViewportCamera(panel.view, body);
-    DrawSceneGrid(drawList, camera, panel.view, body, scale_);
 
     // Unity-style shape objects: MeshRenderer surfaces shaded from the
-    // stored mesh data, drawn before the editor markers and gizmos.
-    DrawSceneMeshObjects(drawList, panel);
+    // stored mesh data. Their depth buffer lets the ground grid pass below
+    // decide per pixel whether it is in front of an object or hidden by it.
+    SceneViewportDepthView depthView;
+    DrawSceneMeshObjects(drawList, panel, &depthView);
+    DrawSceneGrid(drawList, camera, panel.view, body, scale_, &depthView);
+    // Editor outlines stay on top of both the shaded surfaces and the grid.
+    DrawSceneMeshOutlines(drawList, panel);
 
     // -----------------------------------------------------------------------
     // Object markers. Empties draw a compact plain-axes marker; each light

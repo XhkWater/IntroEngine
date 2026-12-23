@@ -146,6 +146,22 @@ struct SceneViewState {
     double animLastTime = 0.0;
 };
 
+// Camera-space depth buffer of the shaded scene geometry, as rasterised by
+// DrawSceneMeshObjects for the current viewport frame. Depth is the distance
+// along the camera forward axis (the same value as solidDepth in the mesh
+// renderer), one cell per `cell` logical pixels starting at `body`'s top-left.
+// The ground grid tests against it so lines in front of an object stay
+// visible over that object while lines behind it are hidden.
+struct SceneViewportDepthView {
+    const float* depth = nullptr;
+    int width = 0;
+    int height = 0;
+    float cell = 0.0f;
+    Rect body{};
+
+    bool Valid() const { return depth != nullptr && width > 0 && height > 0 && cell > 0.0f; }
+};
+
 // Closest/farthest orbit distance reachable by wheel, trackpad and +/- zoom.
 // The lower bound is deliberately small so small details can be inspected
 // closely; the viewport grid stays clean at this range as well.
@@ -1309,7 +1325,11 @@ private:
     void DrawSceneMaterialPalette(DrawList& drawList, const Panel& panel);
     void DrawSceneMaterialUvEditor(DrawList& drawList, const Panel& panel) const;
     void DrawSceneMeshHud(DrawList& drawList, const Panel& panel);
-    void DrawSceneMeshObjects(DrawList& drawList, const Panel& panel) const;
+    void DrawSceneMeshObjects(DrawList& drawList, const Panel& panel,
+                              SceneViewportDepthView* depthView = nullptr) const;
+    // Selected-object silhouettes. Emitted after the depth-tested ground grid
+    // so the editor outline stays on top of both the surfaces and the grid.
+    void DrawSceneMeshOutlines(DrawList& drawList, const Panel& panel) const;
     // Geometry viewport used for projection and picking. In Material Mode it
     // excludes the docked UV editor on the right.
     Rect SceneMeshViewportBody(const Panel& panel) const;

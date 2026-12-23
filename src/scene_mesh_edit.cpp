@@ -5432,7 +5432,28 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
 // Shaded software mesh renderer
 // ---------------------------------------------------------------------------
 
-void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& panel) const {
+namespace {
+
+struct SceneMeshOutlineSegment {
+    Vec3 a{};
+    Vec3 b{};
+    Color color{};
+};
+
+// Reused across frames; DrawSceneMeshObjects fills it and the separate
+// DrawSceneMeshOutlines pass emits it after the depth-tested ground grid.
+std::vector<SceneMeshOutlineSegment>& SceneMeshOutlineScratch() {
+    static thread_local std::vector<SceneMeshOutlineSegment> outlines;
+    return outlines;
+}
+
+} // namespace
+
+void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& panel,
+                                           SceneViewportDepthView* depthView) const {
+    if (depthView != nullptr) {
+        *depthView = SceneViewportDepthView{};
+    }
     const SceneUiState& state = panel.scene;
     const SceneDocument& doc = state.doc;
     const Rect body = SceneMeshViewportBody(panel);
@@ -5440,11 +5461,6 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         return;
     }
     const MeshEditCamera camera = BuildMeshEditCamera(panel.view, body);
-    struct OutlineDraw {
-        Vec3 a{};
-        Vec3 b{};
-        Color color{};
-    };
     const float solidCell = std::max(1.0f, scale_);
     const int solidWidth = std::max(0, static_cast<int>(std::ceil(body.w / solidCell)));
     const int solidHeight = std::max(0, static_cast<int>(std::ceil(body.h / solidCell)));
@@ -5465,7 +5481,6 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         std::vector<Vec3> solidWorldPositions;
         std::vector<Color> solidAlbedos;
         std::vector<Vec3> solidNormals;
-        std::vector<OutlineDraw> outlines;
         std::vector<ShadedSurface> shadedSurfaces;
         std::vector<MeshShadowObject> shadowCasters;
         std::unordered_map<int, int> shadowCasterIndexByObject;
@@ -5500,7 +5515,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     solidColors.resize(solidCells);
     solidFrontFaces.resize(solidCells);
     scratch.solidAlbedos.resize(solidCells);
-    std::vector<OutlineDraw>& outlines = scratch.outlines;
+    std::vector<SceneMeshOutlineSegment>& outlines = SceneMeshOutlineScratch();
     outlines.clear();
     scratch.solidRects.clear();
     scratch.solidTriangles.clear();
@@ -6086,6 +6101,15 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                                         solidWidth, solidHeight,
                                         scratch.solidTriangles, anySurfaceNeedsShadows,
                                         solidCells >= 180000u, smoothRaster);
+    }
+    if (depthView != nullptr && rasterValid) {
+        // The grid is drawn right after this function while the thread-local
+        // scratch depth buffer is still untouched by the next frame.
+        depthView->depth = solidDepth.data();
+        depthView->width = solidWidth;
+        depthView->height = solidHeight;
+        depthView->cell = solidCell;
+        depthView->body = body;
     }
     // Textured pixels were sampled and lit in the same parallel raster pass:
     // the raw tinted albedo is kept in solidAlbedos for shadow recomputation,
@@ -6731,7 +6755,15 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         }
         drawList.AddSolidRects(scratch.solidRects.data(), scratch.solidRects.size());
     }
-    for (const OutlineDraw& outline : outlines) {
+}
+
+void EditorWorkspace::DrawSceneMeshOutlines(DrawList& drawList, const Panel& panel) const {
+    const Rect body = SceneMeshViewportBody(panel);
+    if (body.w <= 0.0f || body.h <= 0.0f) {
+        return;
+    }
+    const MeshEditCamera camera = BuildMeshEditCamera(panel.view, body);
+    for (const SceneMeshOutlineSegment& outline : SceneMeshOutlineScratch()) {
         Vec2 a;
         Vec2 b;
         if (MeshProjectSegment(camera, outline.a, outline.b, a, b)) {
