@@ -146,6 +146,37 @@ struct SceneViewState {
     double animLastTime = 0.0;
 };
 
+// View of the docked UV editor's infinite texture plane. `zoom` scales the
+// default 1.4-UV-unit span around `center`, the UV coordinate shown at the
+// centre of the canvas. At zoom 1, center (0.5, 0.5) reproduces the original
+// unit-tile framing with a 0.2-UV margin on every side.
+struct UvEditorView {
+    float zoom = 1.0f;
+    Vec2 center{0.5f, 0.5f};
+};
+
+constexpr float kUvEditorBaseSpan = 1.4f;
+constexpr float kUvEditorMinZoom = 0.1f;
+constexpr float kUvEditorMaxZoom = 32.0f;
+
+inline float UvEditorPixelsPerUnit(const Rect& canvas, const UvEditorView& view) {
+    return std::max(1.0f, canvas.w) * view.zoom / kUvEditorBaseSpan;
+}
+
+inline Vec2 UvEditorToCanvas(const Rect& canvas, const UvEditorView& view, const Vec2& uv) {
+    const float pixelsPerUnit = UvEditorPixelsPerUnit(canvas, view);
+    const Vec2 centre = canvas.center();
+    return {centre.x + (uv.x - view.center.x) * pixelsPerUnit,
+            centre.y - (uv.y - view.center.y) * pixelsPerUnit};
+}
+
+inline Vec2 UvCanvasToEditor(const Rect& canvas, const UvEditorView& view, float x, float y) {
+    const float pixelsPerUnit = UvEditorPixelsPerUnit(canvas, view);
+    const Vec2 centre = canvas.center();
+    return {view.center.x + (x - centre.x) / pixelsPerUnit,
+            view.center.y + (centre.y - y) / pixelsPerUnit};
+}
+
 // Blender-style modal transform of the selected objects in the 3D viewport.
 enum class SceneTransformMode {
     None,
@@ -497,6 +528,8 @@ public:
     bool SceneUvElementSelected(int panelId, SceneMeshSelectMode mode, int index) const;
     int SceneUvHoveredElement(int panelId) const;
     bool SceneUvTransformActive(int panelId) const;
+    float SceneUvZoom(int panelId) const;
+    Vec2 SceneUvViewCenter(int panelId) const;
     int SceneMaterialActiveRenderer(int panelId) const;
     SceneTexturePtr SceneMaterialActiveTexture(int panelId) const;
     bool SceneMaterialUvCornerScreenPosition(int panelId, int faceIndex, int cornerIndex,
@@ -879,8 +912,9 @@ private:
 
     // Left-button press / drag in Material Mode's UV editor. A click picks a
     // UV vertex / edge / face; crossing the drag threshold turns it into a
-    // marquee box selection. G / R / S are handled by the modal transform,
-    // never by dragging handles directly.
+    // pan of the infinite texture plane, anchored at `startViewCenter`.
+    // G / R / S are handled by the modal transform, never by dragging handles
+    // directly.
     struct SceneUvBoxState {
         bool active = false;
         bool dragging = false;
@@ -889,6 +923,7 @@ private:
         float startY = 0.0f;
         float currentX = 0.0f;
         float currentY = 0.0f;
+        Vec2 startViewCenter{};
         bool shift = false;
         bool ctrl = false;
     };
@@ -917,6 +952,8 @@ private:
         // Width fraction of the docked UV editor inside UV 材质. A negative
         // value keeps the automatic width (clamped around 300..380 DIP).
         float sceneMaterialUvRatio = -1.0f;
+        // Zoom / pan of the docked UV editor's infinite tiled texture.
+        UvEditorView uvView;
         double lastTitleClickTime = -10000.0;
         SceneViewState view;
         Rect rect{};
@@ -1283,7 +1320,6 @@ private:
     void ConvertSceneUvSelection(Panel& panel, SceneMeshSelectMode fromMode,
                                  SceneMeshSelectMode toMode);
     void ApplySceneUvSelectionClick(Panel& panel, float x, float y, bool shift, bool ctrl);
-    void ApplySceneUvSelectionBox(Panel& panel, const Rect& box, bool shift, bool ctrl);
     void SyncSceneUvFromMaterialSelection(Panel& panel);
     bool StartSceneUvTransformModal(Panel& panel, SceneTransformMode mode);
     void CancelSceneUvBox(Panel& panel, bool restore);

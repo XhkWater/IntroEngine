@@ -27,11 +27,6 @@
 namespace intro {
 namespace {
 
-// Must match the UV editor's visible range in scene_mesh_edit.cpp: the modal
-// UV transform converts screen-pixel mouse travel into UV units with it.
-constexpr float kUvEditorModalSpan = 1.4f;
-constexpr float kUvEditorModalMin = -0.2f;
-
 using json = nlohmann::json;
 
 constexpr int kFaceRegular = 0;
@@ -3195,8 +3190,11 @@ void EditorWorkspace::ApplySceneTransformModalAt(float mouseX, float mouseY) {
             return;
         }
         const Rect canvas = SceneMaterialUvCanvasRect(*panel);
-        const float du = dx / std::max(1.0f, canvas.w) * kUvEditorModalSpan;
-        const float dv = -dy / std::max(1.0f, canvas.h) * kUvEditorModalSpan;
+        // Screen travel maps through the current UV zoom so grabbed UV
+        // vertices stay under the pointer at every zoom / pan position.
+        const float pixelsPerUnit = UvEditorPixelsPerUnit(canvas, panel->uvView);
+        const float du = dx / pixelsPerUnit;
+        const float dv = -dy / pixelsPerUnit;
         if (transformModal_.mode == SceneTransformMode::Grab) {
             Vec2 delta{du, dv};
             if (transformModal_.axis == SceneTransformAxis::X) {
@@ -3621,9 +3619,7 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
             pivot.x += transformModal_.lastDelta.x;
             pivot.y += transformModal_.lastDelta.y;
         }
-        const Vec2 pivotScreen{
-            canvas.x + (pivot.x - kUvEditorModalMin) / kUvEditorModalSpan * canvas.w,
-            canvas.bottom() - (pivot.y - kUvEditorModalMin) / kUvEditorModalSpan * canvas.h};
+        const Vec2 pivotScreen = UvEditorToCanvas(canvas, panel.uvView, pivot);
         if (grab) {
             if (guideAxis == SceneTransformAxis::X) {
                 drawList.AddLine({canvas.x, pivotScreen.y}, {canvas.right(), pivotScreen.y},
@@ -5663,6 +5659,10 @@ void EditorWorkspace::UpdateCursor() {
         cursor_ = sceneMarquee_.dragging ? CursorType::Hand : CursorType::Arrow;
         return;
     }
+    if (sceneUvBox_.active) {
+        cursor_ = CursorType::Hand;
+        return;
+    }
     if (sceneDragPanelId_ >= 0) {
         cursor_ = CursorType::Hand;
         return;
@@ -5779,7 +5779,11 @@ void EditorWorkspace::UpdateCursor() {
                         const Rect tab = SceneMaterialUvModeRect(panel->id, index);
                         overButton = tab.w > 1.0f && tab.contains(mouseX_, mouseY_);
                     }
-                    cursor_ = overButton ? CursorType::Hand : CursorType::Arrow;
+                    const Rect uvCanvas = SceneMaterialUvCanvasRect(panel->id);
+                    const bool overCanvas =
+                        uvCanvas.w > 1.0f && uvCanvas.h > 1.0f &&
+                        uvCanvas.inset(-S(8.0f)).contains(mouseX_, mouseY_);
+                    cursor_ = (overButton || overCanvas) ? CursorType::Hand : CursorType::Arrow;
                     return;
                 }
             }

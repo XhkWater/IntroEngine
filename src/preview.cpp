@@ -11661,8 +11661,18 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       ws.SceneMaterialUvToolRect(panel, 2).w > 1.0f,
                   "the UV editor offers vertex / edge / face tabs (no UV island mode) and G / R / S transform tools");
 
-            // Pressing on a corner and moving no longer edits the UV directly:
-            // it starts a box marquee, so the mesh stays untouched while held.
+            // Keep the interaction checks in their own frame: Debug builds
+            // have a small stack and RunSelfTest already carries many locals.
+            [&]() {
+            // The UV editor's texture is an infinite tiled plane. The default
+            // view frames the original 0..1 tile centred with the historical
+            // 1.4-UV-unit span, and left-dragging begins a pan rather than a
+            // selection box or direct UV edit.
+            const float initialZoom = ws.SceneUvZoom(panel);
+            const Vec2 initialCenter = ws.SceneUvViewCenter(panel);
+            const float initialPixelsPerUnit = canvas.w * initialZoom / 1.4f;
+            const float panDx = 18.0f;
+            const float panDy = -12.0f;
             UiInput down;
             down.time = advance();
             down.mouseX = handle.x;
@@ -11673,21 +11683,171 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             UiInput move = down;
             move.time = advance();
             move.mousePressed = false;
-            move.mouseX = handle.x + 18.0f;
-            move.mouseY = handle.y - 12.0f;
+            move.mouseX = handle.x + panDx;
+            move.mouseY = handle.y + panDy;
             (void)ws.Update(move);
             const Vec2 heldCorner = ws.SceneObjectMesh(panel, uvCube).polygonUVs[1][2];
+            const Vec2 pannedCenter = ws.SceneUvViewCenter(panel);
+            Vec2 pannedHandle{};
+            const bool pannedHandleLocated =
+                ws.SceneMaterialUvCornerScreenPosition(panel, 1, 2, pannedHandle);
             const bool noDirectDrag =
                 std::fabs(heldCorner.x - originalCorner.x) < 1.0e-6f &&
                 std::fabs(heldCorner.y - originalCorner.y) < 1.0e-6f &&
                 !ws.SceneUvTransformActive(panel) && !ws.SceneDirty(panel);
+            const bool panMoved =
+                std::fabs(pannedCenter.x - (initialCenter.x - panDx / initialPixelsPerUnit)) <
+                    1.0e-4f &&
+                std::fabs(pannedCenter.y - (initialCenter.y + panDy / initialPixelsPerUnit)) <
+                    1.0e-4f &&
+                pannedHandleLocated &&
+                std::fabs(pannedHandle.x - (handle.x + panDx)) < 1.0e-3f &&
+                std::fabs(pannedHandle.y - (handle.y + panDy)) < 1.0e-3f;
             UiInput up = move;
             up.time = advance();
             up.mouseDown = false;
             up.mouseReleased = true;
             (void)ws.Update(up);
-            check(noDirectDrag,
-                  "dragging a UV corner no longer edits vertices directly; it is a marquee selection instead");
+            const bool panKeptSelection =
+                ws.SceneUvZoom(panel) == initialZoom && ws.SceneUvSelectedCount(panel) == 1 &&
+                ws.SceneUvElementSelected(panel, SceneMeshSelectMode::Face, 1) &&
+                ws.SceneMeshEditSelectedCount(panel) == 1;
+            check(initialZoom == 1.0f && std::fabs(initialCenter.x - 0.5f) < 1.0e-6f &&
+                      std::fabs(initialCenter.y - 0.5f) < 1.0e-6f && noDirectDrag && panMoved &&
+                      panKeptSelection,
+                  "left-dragging the UV canvas pans the infinite texture with the pointer while UVs, selection and history stay untouched");
+
+            // Drag back by the inverse delta to restore the default framing.
+            const float restoreFromX = canvas.center().x;
+            const float restoreFromY = canvas.center().y;
+            UiInput backDown;
+            backDown.time = advance();
+            backDown.mouseX = restoreFromX;
+            backDown.mouseY = restoreFromY;
+            backDown.mouseDown = true;
+            backDown.mousePressed = true;
+            (void)ws.Update(backDown);
+            UiInput backMove = backDown;
+            backMove.time = advance();
+            backMove.mousePressed = false;
+            backMove.mouseX = restoreFromX - panDx;
+            backMove.mouseY = restoreFromY - panDy;
+            (void)ws.Update(backMove);
+            UiInput backUp = backMove;
+            backUp.time = advance();
+            backUp.mouseDown = false;
+            backUp.mouseReleased = true;
+            (void)ws.Update(backUp);
+            idle.mouseX = backMove.mouseX;
+            idle.mouseY = backMove.mouseY;
+            const Vec2 restoredCenter = ws.SceneUvViewCenter(panel);
+            const bool panRestored = std::fabs(restoredCenter.x - initialCenter.x) < 1.0e-4f &&
+                                     std::fabs(restoredCenter.y - initialCenter.y) < 1.0e-4f &&
+                                     ws.SceneUvSelectedCount(panel) == 1 &&
+                                     ws.SceneUvElementSelected(panel, SceneMeshSelectMode::Face, 1);
+
+            // Mouse wheel zooms the whole plane around the pointer and never
+            // leaks to the 3D observation camera behind the dock.
+            const float zoomAnchorX = canvas.x + canvas.w * 0.30f;
+            const float zoomAnchorY = canvas.y + canvas.h * 0.30f;
+            const float cameraDistanceBefore = ws.SceneViewDistance(panel);
+            Vec2 zoomCornerBefore{};
+            const bool zoomCornerBeforeOk =
+                ws.SceneMaterialUvCornerScreenPosition(panel, 1, 2, zoomCornerBefore);
+            UiInput wheelIn;
+            wheelIn.time = advance();
+            wheelIn.mouseX = zoomAnchorX;
+            wheelIn.mouseY = zoomAnchorY;
+            wheelIn.scrollY = 1.0f;
+            idle.mouseX = zoomAnchorX;
+            idle.mouseY = zoomAnchorY;
+            (void)ws.Update(wheelIn);
+            const float zoomedIn = ws.SceneUvZoom(panel);
+            Vec2 zoomCornerAfter{};
+            const bool zoomCornerAfterOk =
+                ws.SceneMaterialUvCornerScreenPosition(panel, 1, 2, zoomCornerAfter);
+            const float zoomEnergy = zoomedIn / initialZoom;
+            const bool zoomedInOk =
+                zoomCornerBeforeOk && zoomCornerAfterOk && zoomedIn > initialZoom &&
+                std::fabs(zoomedIn - initialZoom * 1.2f) < 1.0e-4f &&
+                std::fabs(zoomCornerAfter.x -
+                          (zoomAnchorX + (zoomCornerBefore.x - zoomAnchorX) * zoomEnergy)) <
+                    1.0e-2f &&
+                std::fabs(zoomCornerAfter.y -
+                          (zoomAnchorY + (zoomCornerBefore.y - zoomAnchorY) * zoomEnergy)) <
+                    1.0e-2f &&
+                std::fabs(ws.SceneViewDistance(panel) - cameraDistanceBefore) < 1.0e-6f &&
+                ws.SceneUvSelectedCount(panel) == 1 &&
+                !ws.SceneDirty(panel) &&
+                !ws.SceneUvTransformActive(panel);
+            UiInput wheelOut = wheelIn;
+            wheelOut.time = advance();
+            wheelOut.scrollY = -1.0f;
+            (void)ws.Update(wheelOut);
+            const float zoomAfterWheelOut = ws.SceneUvZoom(panel);
+            const Vec2 centerAfterWheelOut = ws.SceneUvViewCenter(panel);
+            const bool zoomedOutOk =
+                zoomedInOk && std::fabs(zoomAfterWheelOut - initialZoom) < 1.0e-4f &&
+                std::fabs(centerAfterWheelOut.x - initialCenter.x) < 1.0e-3f &&
+                std::fabs(centerAfterWheelOut.y - initialCenter.y) < 1.0e-3f &&
+                std::fabs(ws.SceneViewDistance(panel) - cameraDistanceBefore) < 1.0e-6f;
+
+            // Zoom well out at the canvas centre: the visible plane now spans
+            // integer tiles -1, 0, 1 and 2 on both axes, and every boundary
+            // gets its own edge line plus dark casing in the actual draw list.
+            UiInput wideWheel = wheelIn;
+            wideWheel.time = advance();
+            wideWheel.mouseX = canvas.center().x;
+            wideWheel.mouseY = canvas.center().y;
+            wideWheel.scrollY = -5.0f;
+            idle.mouseX = wideWheel.mouseX;
+            idle.mouseY = wideWheel.mouseY;
+            (void)ws.Update(wideWheel);
+            const float wideZoom = ws.SceneUvZoom(panel);
+            const Vec2 wideCenter = ws.SceneUvViewCenter(panel);
+            const float widePixelsPerUnit = canvas.w * wideZoom / 1.4f;
+            const float expectedWideZoom = initialZoom * std::pow(1.2f, -5.0f);
+            DrawList uvCanvasDraw;
+            ws.Draw(uvCanvasDraw);
+            const uint32_t tileEdgePacked = PackColor(Color{0xE8, 0xEE, 0xF8, 205});
+            bool repeatedTileEdgesDrawn = std::fabs(wideZoom - expectedWideZoom) < 1.0e-4f;
+            for (float integerEdge : {-1.0f, 0.0f, 1.0f, 2.0f}) {
+                const float expectedX =
+                    canvas.center().x + (integerEdge - wideCenter.x) * widePixelsPerUnit;
+                const float expectedY =
+                    canvas.center().y - (integerEdge - wideCenter.y) * widePixelsPerUnit;
+                bool verticalFound = false;
+                bool horizontalFound = false;
+                for (const UiVertex& vertex : uvCanvasDraw.Vertices()) {
+                    if (vertex.color != tileEdgePacked) {
+                        continue;
+                    }
+                    if (std::fabs(vertex.x - expectedX) <= 1.6f) {
+                        verticalFound = true;
+                    }
+                    if (std::fabs(vertex.y - expectedY) <= 1.6f) {
+                        horizontalFound = true;
+                    }
+                }
+                repeatedTileEdgesDrawn = repeatedTileEdgesDrawn && verticalFound && horizontalFound;
+            }
+            check(zoomedInOk && zoomedOutOk && panRestored,
+                  "the mouse wheel zooms the infinite UV texture around the pointer and back out without moving the 3D camera or dirtying the scene");
+            check(repeatedTileEdgesDrawn &&
+                      std::fabs(ws.SceneViewDistance(panel) - cameraDistanceBefore) < 1.0e-6f,
+                  "zooming out reveals repeated copies of the original texture and every visible tile boundary (U/V = -1, 0, 1, 2) is drawn with an edge line");
+            UiInput restoreWheel = wideWheel;
+            restoreWheel.time = advance();
+            restoreWheel.scrollY = 5.0f;
+            (void)ws.Update(restoreWheel);
+            const bool viewRestored = std::fabs(ws.SceneUvZoom(panel) - initialZoom) < 1.0e-4f &&
+                                      std::fabs(ws.SceneUvViewCenter(panel).x - initialCenter.x) <
+                                          1.0e-3f &&
+                                      std::fabs(ws.SceneUvViewCenter(panel).y - initialCenter.y) <
+                                          1.0e-3f;
+            check(viewRestored,
+                  "zooming back in restores the unit-tile framing before the UV transform tests");
+            }();
 
             // Select the top face again in 3D, then press G over the UV dock.
             clickAt(topFace.x, topFace.y);

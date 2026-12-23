@@ -55,39 +55,35 @@ const Color kMeshSegmentHover{0x30, 0x33, 0x3B, 240};
 const Color kMaterialAccent{0x4D, 0x9F, 0xFF, 255};
 const Color kMaterialAccentBright{0x8C, 0xC4, 0xFF, 255};
 const Color kMaterialWire{0xE6, 0xEB, 0xF3, 86};
-// Material Mode's UV editor shows a margin around the 0..1 image so islands
-// pushed past the border remain visible and draggable.
-constexpr float kUvEditorMin = -0.2f;
-constexpr float kUvEditorSpan = 1.4f;
-
-Vec2 UvEditorToCanvas(const Rect& canvas, const Vec2& uv) {
-    return {canvas.x + (uv.x - kUvEditorMin) / kUvEditorSpan * canvas.w,
-            canvas.bottom() - (uv.y - kUvEditorMin) / kUvEditorSpan * canvas.h};
-}
-
-Vec2 UvCanvasToEditor(const Rect& canvas, float x, float y) {
-    return {kUvEditorMin + (x - canvas.x) / std::max(1.0f, canvas.w) * kUvEditorSpan,
-            kUvEditorMin + (canvas.bottom() - y) / std::max(1.0f, canvas.h) * kUvEditorSpan};
-}
-
+// Boundaries between the repeated copies of the original texture tile.
+const Color kUvTileEdgeColor{0xE8, 0xEE, 0xF8, 205};
+const Color kUvTileEdgeShadow{0x06, 0x08, 0x0D, 140};
+// The UV editor's texture is an infinite plane: every integer UV cell repeats
+// the active texture through wrap sampling. Cell colours follow the current
+// zoom / pan so the whole canvas stays covered, and the density increases
+// while zooming in so the original texture remains legible.
 void AddUvEditorMosaic(DrawList& drawList, const SceneTexture& texture, const Rect& canvas,
-                       const SceneMeshRenderer& renderer, int columns, int rows) {
+                       const UvEditorView& view) {
     if (!texture.Valid() || canvas.w <= 1.0f || canvas.h <= 1.0f) {
         return;
     }
+    const float detail = std::clamp(view.zoom, 1.0f, 2.0f);
+    const int columns = std::clamp(
+        static_cast<int>(std::lround(std::max(canvas.w, canvas.h) * detail / 2.5f)), 128, 256);
+    const int rows = std::clamp(
+        static_cast<int>(std::lround(canvas.h / std::max(1.0f, canvas.w) * columns)), 128, 256);
     std::vector<SolidRect> cells;
     cells.reserve(static_cast<size_t>(columns) * static_cast<size_t>(rows));
     const float cellW = canvas.w / static_cast<float>(columns);
     const float cellH = canvas.h / static_cast<float>(rows);
+    const float pixelsPerUnit = UvEditorPixelsPerUnit(canvas, view);
+    const Vec2 centre = canvas.center();
     for (int row = 0; row < rows; ++row) {
-        const float v = kUvEditorMin +
-                        (1.0f - (static_cast<float>(row) + 0.5f) / static_cast<float>(rows)) *
-                            kUvEditorSpan;
+        const float screenY = canvas.y + (static_cast<float>(row) + 0.5f) * cellH;
+        const float v = view.center.y + (centre.y - screenY) / pixelsPerUnit;
         for (int column = 0; column < columns; ++column) {
-            const float u = kUvEditorMin +
-                            ((static_cast<float>(column) + 0.5f) / static_cast<float>(columns)) *
-                                kUvEditorSpan;
-            (void)renderer;
+            const float screenX = canvas.x + (static_cast<float>(column) + 0.5f) * cellW;
+            const float u = view.center.x + (screenX - centre.x) / pixelsPerUnit;
             const Vec3 sample = SampleSceneTexture(texture, u, v, true);
             SolidRect cell;
             cell.rect = {canvas.x + static_cast<float>(column) * cellW,
@@ -102,6 +98,47 @@ void AddUvEditorMosaic(DrawList& drawList, const SceneTexture& texture, const Re
         }
     }
     drawList.AddSolidRects(cells.data(), cells.size());
+}
+
+constexpr float kUvEditorZoomFactor = 1.2f;
+constexpr float kUvEditorMaxCenter = 100000.0f;
+
+void ClampUvEditorCenter(UvEditorView& view) {
+    view.center.x = std::clamp(view.center.x, -kUvEditorMaxCenter, kUvEditorMaxCenter);
+    view.center.y = std::clamp(view.center.y, -kUvEditorMaxCenter, kUvEditorMaxCenter);
+}
+
+// Wheel zoom keeps the UV coordinate under the pointer anchored on screen.
+void ZoomUvEditorView(UvEditorView& view, const Rect& canvas, float x, float y, float steps) {
+    if (canvas.w <= 1.0f || canvas.h <= 1.0f || !std::isfinite(steps)) {
+        return;
+    }
+    const float clampedSteps = std::clamp(steps, -10.0f, 10.0f);
+    const float nextZoom = std::clamp(
+        view.zoom * std::pow(kUvEditorZoomFactor, clampedSteps), kUvEditorMinZoom,
+        kUvEditorMaxZoom);
+    if (!std::isfinite(nextZoom) || std::fabs(nextZoom - view.zoom) < 1.0e-7f) {
+        return;
+    }
+    const Vec2 anchor = UvCanvasToEditor(canvas, view, x, y);
+    view.zoom = nextZoom;
+    const float pixelsPerUnit = UvEditorPixelsPerUnit(canvas, view);
+    const Vec2 centre = canvas.center();
+    view.center.x = anchor.x - (x - centre.x) / pixelsPerUnit;
+    view.center.y = anchor.y + (y - centre.y) / pixelsPerUnit;
+    ClampUvEditorCenter(view);
+}
+
+// Left-drag pan: the UV content follows the pointer one-to-one on screen.
+void PanUvEditorView(UvEditorView& view, const Rect& canvas, const Vec2& startCenter, float dx,
+                     float dy) {
+    if (canvas.w <= 1.0f || canvas.h <= 1.0f) {
+        return;
+    }
+    const float pixelsPerUnit = UvEditorPixelsPerUnit(canvas, view);
+    view.center.x = startCenter.x - dx / pixelsPerUnit;
+    view.center.y = startCenter.y + dy / pixelsPerUnit;
+    ClampUvEditorCenter(view);
 }
 
 void AddMaterialThumbnail(DrawList& drawList, const SceneTexture& texture, const Rect& rect,
@@ -3788,6 +3825,9 @@ bool EditorWorkspace::EnterSceneMaterialMode(Panel& panel) {
     state.editMode = false;
     state.materialMode = true;
     state.editObjectId = state.activeObject;
+    // Each visit to UV materials starts on the original unit tile centred in
+    // an infinite, uniform tiling of the active texture.
+    panel.uvView = UvEditorView{};
     // The 3D side of 材质设置 selects faces for material assignment. The UV
     // editor keeps its own selection mode (vertices / edges / faces) and
     // starts in Face mode so it matches the 3D face selection.
@@ -3824,6 +3864,7 @@ void EditorWorkspace::ExitSceneMaterialMode(Panel& panel) {
     }
     state.materialMode = false;
     state.editObjectId = -1;
+    panel.uvView = UvEditorView{};
     state.editSelected.clear();
     state.editHover = -1;
     state.uvSelected.clear();
@@ -7573,7 +7614,7 @@ bool EditorWorkspace::SceneMaterialUvCornerScreenPosition(int panelId, int faceI
             uv = defaults[static_cast<size_t>(cornerIndex)];
         }
     }
-    out = UvEditorToCanvas(canvas, uv);
+    out = UvEditorToCanvas(canvas, panel->uvView, uv);
     return true;
 }
 
@@ -7704,26 +7745,6 @@ const std::vector<std::vector<Vec2>>* SceneUvDisplayLayer(
     return &storage;
 }
 
-Vec2 UvFaceCentroid(const UvTopology& topology, int face) {
-    if (face < 0 || static_cast<size_t>(face) >= topology.faceVerts.size() ||
-        topology.faceVerts[static_cast<size_t>(face)].empty()) {
-        return {};
-    }
-    Vec2 sum{};
-    size_t count = 0;
-    for (int vertex : topology.faceVerts[static_cast<size_t>(face)]) {
-        if (vertex >= 0 && static_cast<size_t>(vertex) < topology.verts.size()) {
-            sum.x += topology.verts[static_cast<size_t>(vertex)].x;
-            sum.y += topology.verts[static_cast<size_t>(vertex)].y;
-            ++count;
-        }
-    }
-    if (count == 0) {
-        return {};
-    }
-    return {sum.x / static_cast<float>(count), sum.y / static_cast<float>(count)};
-}
-
 std::vector<bool> UvVertexPreference(const UvTopology& topology, const std::set<int>& faces) {
     std::vector<bool> preferred(topology.verts.size(), false);
     for (int face : faces) {
@@ -7754,8 +7775,8 @@ std::vector<bool> UvEdgePreference(const UvTopology& topology, const std::set<in
     return preferred;
 }
 
-int PickUvVertexAt(const UvTopology& topology, const Rect& canvas, float x, float y,
-                   const std::vector<bool>* preferred = nullptr,
+int PickUvVertexAt(const UvTopology& topology, const Rect& canvas, const UvEditorView& view,
+                   float x, float y, const std::vector<bool>* preferred = nullptr,
                    const std::vector<bool>* visible = nullptr) {
     const float radius = 10.0f;
     float best = radius * radius;
@@ -7765,7 +7786,7 @@ int PickUvVertexAt(const UvTopology& topology, const Rect& canvas, float x, floa
         if (visible && (i >= visible->size() || !(*visible)[i])) {
             continue;
         }
-        const Vec2 point = UvEditorToCanvas(canvas, topology.verts[i]);
+        const Vec2 point = UvEditorToCanvas(canvas, view, topology.verts[i]);
         const float dx = point.x - x;
         const float dy = point.y - y;
         const float distance = dx * dx + dy * dy;
@@ -7785,8 +7806,8 @@ int PickUvVertexAt(const UvTopology& topology, const Rect& canvas, float x, floa
     return hit;
 }
 
-int PickUvEdgeAt(const UvTopology& topology, const Rect& canvas, float x, float y,
-                 const std::vector<bool>* preferred = nullptr,
+int PickUvEdgeAt(const UvTopology& topology, const Rect& canvas, const UvEditorView& view,
+                 float x, float y, const std::vector<bool>* preferred = nullptr,
                  const std::vector<bool>* visible = nullptr) {
     const float radius = 8.0f;
     float best = radius;
@@ -7802,8 +7823,10 @@ int PickUvEdgeAt(const UvTopology& topology, const Rect& canvas, float x, float 
             static_cast<size_t>(edge.b) >= topology.verts.size()) {
             continue;
         }
-        const Vec2 a = UvEditorToCanvas(canvas, topology.verts[static_cast<size_t>(edge.a)]);
-        const Vec2 b = UvEditorToCanvas(canvas, topology.verts[static_cast<size_t>(edge.b)]);
+        const Vec2 a =
+            UvEditorToCanvas(canvas, view, topology.verts[static_cast<size_t>(edge.a)]);
+        const Vec2 b =
+            UvEditorToCanvas(canvas, view, topology.verts[static_cast<size_t>(edge.b)]);
         const float distance = DistanceToSegment({x, y}, a, b);
         if (distance > radius) {
             continue;
@@ -7821,8 +7844,8 @@ int PickUvEdgeAt(const UvTopology& topology, const Rect& canvas, float x, float 
     return hit;
 }
 
-int PickUvFaceAt(const UvTopology& topology, const Rect& canvas, float x, float y,
-                 const std::vector<bool>* visible = nullptr) {
+int PickUvFaceAt(const UvTopology& topology, const Rect& canvas, const UvEditorView& view,
+                 float x, float y, const std::vector<bool>* visible = nullptr) {
     const Vec2 mouse{x, y};
     // Later polygons are drawn on top of earlier ones, so search back to front.
     for (size_t p = topology.faceVerts.size(); p-- > 0;) {
@@ -7841,7 +7864,8 @@ int PickUvFaceAt(const UvTopology& topology, const Rect& canvas, float x, float 
                 valid = false;
                 break;
             }
-            points.push_back(UvEditorToCanvas(canvas, topology.verts[static_cast<size_t>(vertex)]));
+            points.push_back(
+                UvEditorToCanvas(canvas, view, topology.verts[static_cast<size_t>(vertex)]));
         }
         if (!valid) {
             continue;
@@ -8141,7 +8165,8 @@ void EditorWorkspace::ApplySceneUvSelectionClick(Panel& panel, float x, float y,
     const bool additive = shift || ctrl;
     if (state.uvSelectMode == SceneMeshSelectMode::Vertex) {
         const std::vector<bool> preferred = UvVertexPreference(topology, state.editSelected);
-        const int hit = PickUvVertexAt(topology, canvas, x, y, &preferred, &visible.verts);
+        const int hit =
+            PickUvVertexAt(topology, canvas, panel.uvView, x, y, &preferred, &visible.verts);
         if (hit < 0) {
             if (!additive) {
                 state.uvSelected.clear();
@@ -8163,7 +8188,8 @@ void EditorWorkspace::ApplySceneUvSelectionClick(Panel& panel, float x, float y,
     }
     if (state.uvSelectMode == SceneMeshSelectMode::Edge) {
         const std::vector<bool> preferred = UvEdgePreference(topology, state.editSelected);
-        const int hit = PickUvEdgeAt(topology, canvas, x, y, &preferred, &visible.edges);
+        const int hit =
+            PickUvEdgeAt(topology, canvas, panel.uvView, x, y, &preferred, &visible.edges);
         if (hit < 0) {
             if (!additive) {
                 state.uvSelected.clear();
@@ -8183,7 +8209,7 @@ void EditorWorkspace::ApplySceneUvSelectionClick(Panel& panel, float x, float y,
         state.uvHover = hit;
         return;
     }
-    const int face = PickUvFaceAt(topology, canvas, x, y, &visible.faces);
+    const int face = PickUvFaceAt(topology, canvas, panel.uvView, x, y, &visible.faces);
     if (face < 0) {
         if (!additive) {
             state.uvSelected.clear();
@@ -8210,86 +8236,11 @@ void EditorWorkspace::ApplySceneUvSelectionClick(Panel& panel, float x, float y,
     state.editHover = -1;
 }
 
-void EditorWorkspace::ApplySceneUvSelectionBox(Panel& panel, const Rect& box, bool shift,
-                                               bool ctrl) {
-    SceneUiState& state = panel.scene;
-    if (!state.materialMode) {
-        return;
-    }
-    const SceneObject* object = state.doc.FindObject(state.editObjectId);
-    if (!object || !object->mesh.has_value()) {
-        return;
-    }
-    const SceneMesh& mesh = *object->mesh;
-    std::vector<std::vector<Vec2>> fallback;
-    const UvTopology topology = BuildUvTopology(mesh, *SceneUvDisplayLayer(mesh, fallback));
-    const UvVisibility visible = BuildUvVisibility(*object, topology,
-                                                   SceneMaterialActiveRenderer(panel));
-    const Rect canvas = SceneMaterialUvCanvasRect(panel);
-    const auto inside = [&](const Vec2& uv) {
-        const Vec2 point = UvEditorToCanvas(canvas, uv);
-        return point.x >= box.x && point.x <= box.right() && point.y >= box.y &&
-               point.y <= box.bottom();
-    };
-    std::set<int> hits;
-    if (state.uvSelectMode == SceneMeshSelectMode::Vertex) {
-        for (size_t i = 0; i < topology.verts.size(); ++i) {
-            if (i < visible.verts.size() && visible.verts[i] && inside(topology.verts[i])) {
-                hits.insert(static_cast<int>(i));
-            }
-        }
-    } else if (state.uvSelectMode == SceneMeshSelectMode::Edge) {
-        for (size_t i = 0; i < topology.edges.size(); ++i) {
-            if (i >= visible.edges.size() || !visible.edges[i]) {
-                continue;
-            }
-            const UvTopology::Edge& edge = topology.edges[i];
-            if (edge.a < 0 || edge.b < 0 ||
-                static_cast<size_t>(edge.a) >= topology.verts.size() ||
-                static_cast<size_t>(edge.b) >= topology.verts.size()) {
-                continue;
-            }
-            const Vec2 a = topology.verts[static_cast<size_t>(edge.a)];
-            const Vec2 b = topology.verts[static_cast<size_t>(edge.b)];
-            if (inside(a) || inside(b) || inside({(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f})) {
-                hits.insert(static_cast<int>(i));
-            }
-        }
-    } else {
-        for (size_t p = 0; p < topology.faceVerts.size(); ++p) {
-            if (p >= visible.faces.size() || !visible.faces[p] ||
-                topology.faceVerts[p].size() < 3) {
-                continue;
-            }
-            if (inside(UvFaceCentroid(topology, static_cast<int>(p)))) {
-                hits.insert(static_cast<int>(p));
-            }
-        }
-    }
-    if (shift) {
-        state.uvSelected.insert(hits.begin(), hits.end());
-    } else if (ctrl) {
-        for (int hit : hits) {
-            if (state.uvSelected.count(hit) > 0) {
-                state.uvSelected.erase(hit);
-            } else {
-                state.uvSelected.insert(hit);
-            }
-        }
-    } else {
-        state.uvSelected = hits;
-    }
-    if (state.uvSelectMode == SceneMeshSelectMode::Face) {
-        state.editSelected = state.uvSelected;
-        state.editSelectMode = SceneMeshSelectMode::Face;
-    }
-    state.uvHover = -1;
-    state.editHover = -1;
-}
-
 void EditorWorkspace::CancelSceneUvBox(Panel& panel, bool restore) {
-    (void)panel;
-    (void)restore;
+    if (restore && sceneUvBox_.active && sceneUvBox_.dragging &&
+        panel.type == PanelType::SceneEditor && sceneUvBox_.panelId == panel.id) {
+        panel.uvView.center = sceneUvBox_.startViewCenter;
+    }
     sceneUvBox_ = SceneUvBoxState{};
 }
 
@@ -8317,18 +8268,25 @@ bool EditorWorkspace::HandleSceneMaterialUvInput(const UiInput& input) {
             if (dx * dx + dy * dy > threshold * threshold) {
                 sceneUvBox_.dragging = true;
             }
+            if (sceneUvBox_.dragging) {
+                PanUvEditorView(panel->uvView, SceneMaterialUvCanvasRect(*panel),
+                                sceneUvBox_.startViewCenter, dx, dy);
+                state.uvHover = -1;
+                state.editHover = -1;
+            }
             return true;
         }
         if (input.mouseReleased) {
             const SceneUvBoxState box = sceneUvBox_;
             sceneUvBox_ = SceneUvBoxState{};
             if (box.dragging) {
-                const Rect rect{std::min(box.startX, box.currentX),
-                                std::min(box.startY, box.currentY),
-                                std::fabs(box.currentX - box.startX),
-                                std::fabs(box.currentY - box.startY)};
-                ApplySceneUvSelectionBox(*panel, rect, box.shift || input.shift,
-                                         box.ctrl || input.ctrl);
+                // Finish the pan at the release position; the view change is
+                // transient and never touches the mesh or its history.
+                PanUvEditorView(panel->uvView, SceneMaterialUvCanvasRect(*panel),
+                                box.startViewCenter, input.mouseX - box.startX,
+                                input.mouseY - box.startY);
+                state.uvHover = -1;
+                state.editHover = -1;
             } else {
                 ApplySceneUvSelectionClick(*panel, box.startX, box.startY,
                                            box.shift || input.shift, box.ctrl || input.ctrl);
@@ -8399,6 +8357,7 @@ bool EditorWorkspace::HandleSceneMaterialUvInput(const UiInput& input) {
             sceneUvBox_.startY = input.mouseY;
             sceneUvBox_.currentX = input.mouseX;
             sceneUvBox_.currentY = input.mouseY;
+            sceneUvBox_.startViewCenter = panel->uvView.center;
             sceneUvBox_.shift = input.shift;
             sceneUvBox_.ctrl = input.ctrl;
             state.uvHover = -1;
@@ -8408,6 +8367,17 @@ bool EditorWorkspace::HandleSceneMaterialUvInput(const UiInput& input) {
             return true;
         }
         // A click on empty dock space (header / margins) is consumed here.
+        return true;
+    }
+
+    // Wheel over the dock belongs to the UV editor, never to the 3D camera.
+    // Over the canvas it zooms the infinite texture around the pointer.
+    if (std::fabs(input.scrollX) > 0.0001f || std::fabs(input.scrollY) > 0.0001f) {
+        if (canvas.w > 1.0f && canvas.h > 1.0f && std::fabs(input.scrollY) > 0.0001f &&
+            canvas.inset(-S(8.0f)).contains(input.mouseX, input.mouseY)) {
+            ZoomUvEditorView(panel->uvView, canvas, input.mouseX, input.mouseY,
+                             input.scrollY);
+        }
         return true;
     }
 
@@ -8509,15 +8479,15 @@ bool EditorWorkspace::HandleSceneMaterialUvInput(const UiInput& input) {
             BuildUvVisibility(*object, topo, SceneMaterialActiveRenderer(*panel));
         if (state.uvSelectMode == SceneMeshSelectMode::Vertex) {
             const std::vector<bool> preferred = UvVertexPreference(topo, state.editSelected);
-            state.uvHover =
-                PickUvVertexAt(topo, canvas, input.mouseX, input.mouseY, &preferred, &visible.verts);
+            state.uvHover = PickUvVertexAt(topo, canvas, panel->uvView, input.mouseX,
+                                           input.mouseY, &preferred, &visible.verts);
         } else if (state.uvSelectMode == SceneMeshSelectMode::Edge) {
             const std::vector<bool> preferred = UvEdgePreference(topo, state.editSelected);
-            state.uvHover =
-                PickUvEdgeAt(topo, canvas, input.mouseX, input.mouseY, &preferred, &visible.edges);
+            state.uvHover = PickUvEdgeAt(topo, canvas, panel->uvView, input.mouseX,
+                                         input.mouseY, &preferred, &visible.edges);
         } else {
-            state.uvHover =
-                PickUvFaceAt(topo, canvas, input.mouseX, input.mouseY, &visible.faces);
+            state.uvHover = PickUvFaceAt(topo, canvas, panel->uvView, input.mouseX,
+                                         input.mouseY, &visible.faces);
         }
     }
     // Consume hover / wheel / release over the dock so it never falls through
@@ -8679,6 +8649,22 @@ bool EditorWorkspace::SceneUvTransformActive(int panelId) const {
            transformModal_.target == SceneTransformTarget::UvElements;
 }
 
+float EditorWorkspace::SceneUvZoom(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.materialMode) {
+        return 1.0f;
+    }
+    return panel->uvView.zoom;
+}
+
+Vec2 EditorWorkspace::SceneUvViewCenter(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.materialMode) {
+        return {0.5f, 0.5f};
+    }
+    return panel->uvView.center;
+}
+
 void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel& panel) const {
     const SceneUiState& state = panel.scene;
     if (!state.materialMode) {
@@ -8753,6 +8739,8 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
     subtitle += " · ";
     subtitle += selectionName;
     subtitle += " " + std::to_string(state.uvSelected.size());
+    subtitle += " · " +
+                std::to_string(static_cast<int>(std::lround(panel.uvView.zoom * 100.0f))) + "%";
     drawList.AddTextEllipsized(fonts_, subRect.x, BaselineInRect(subRect, kMeshFaceRegular, smallPx),
                                subtitle, kMeshFaceRegular, smallPx, Color{0x93, 0xA3, 0xBC, 255},
                                subRect.w);
@@ -8791,48 +8779,50 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
             tab.w - offset - S(2.0f));
     }
 
-    // Canvas frame and the active image. 128x128 nearest-sampled cells keep
-    // the full-resolution texture legible without per-pixel UI vertices.
+    // Canvas frame and the infinite texture plane. The active texture repeats
+    // across the whole canvas; every integer-UV tile boundary gets a light
+    // edge line with a dark casing so it stays visible on any texture colour.
     drawList.AddRoundedRect({canvas.x - S(4.0f), canvas.y - S(4.0f), canvas.w + S(8.0f),
                              canvas.h + S(8.0f)},
                             S(8.0f), Color{0x0B, 0x0D, 0x12, 255});
     drawList.AddRect(canvas, Color{0x1B, 0x1F, 0x28, 255});
+    const UvEditorView& uvView = panel.uvView;
     if (texture) {
-        AddUvEditorMosaic(drawList, *texture, canvas, renderer, 128, 128);
+        AddUvEditorMosaic(drawList, *texture, canvas, uvView);
     }
-    const Vec2 uvZero = UvEditorToCanvas(canvas, {0.0f, 0.0f});
-    const Vec2 uvOne = UvEditorToCanvas(canvas, {1.0f, 1.0f});
-    const Rect imageRect{uvOne.x, uvOne.y, uvZero.x - uvOne.x, uvZero.y - uvOne.y};
-    const Color outside{0x06, 0x08, 0x0D, 112};
-    if (imageRect.y > canvas.y) {
-        drawList.AddRect({canvas.x, canvas.y, canvas.w, imageRect.y - canvas.y}, outside);
+    const float pixelsPerUnit = UvEditorPixelsPerUnit(canvas, uvView);
+    const Vec2 canvasCentre = canvas.center();
+    const float halfSpanU = canvas.w * 0.5f / pixelsPerUnit;
+    const float halfSpanV = canvas.h * 0.5f / pixelsPerUnit;
+    const int firstTileU = static_cast<int>(std::ceil(uvView.center.x - halfSpanU - 1.0e-4f));
+    const int lastTileU = static_cast<int>(std::floor(uvView.center.x + halfSpanU + 1.0e-4f));
+    const int firstTileV = static_cast<int>(std::ceil(uvView.center.y - halfSpanV - 1.0e-4f));
+    const int lastTileV = static_cast<int>(std::floor(uvView.center.y + halfSpanV + 1.0e-4f));
+    const float tileShadowWidth = std::max(2.0f, S(2.4f));
+    const float tileEdgeWidth = std::max(1.0f, S(1.2f));
+    for (int tileU = firstTileU; tileU <= lastTileU; ++tileU) {
+        const float x =
+            canvasCentre.x + (static_cast<float>(tileU) - uvView.center.x) * pixelsPerUnit;
+        drawList.AddLine({x, canvas.y}, {x, canvas.bottom()}, tileShadowWidth,
+                         kUvTileEdgeShadow);
     }
-    if (imageRect.bottom() < canvas.bottom()) {
-        drawList.AddRect({canvas.x, imageRect.bottom(), canvas.w,
-                          canvas.bottom() - imageRect.bottom()},
-                         outside);
+    for (int tileV = firstTileV; tileV <= lastTileV; ++tileV) {
+        const float y =
+            canvasCentre.y - (static_cast<float>(tileV) - uvView.center.y) * pixelsPerUnit;
+        drawList.AddLine({canvas.x, y}, {canvas.right(), y}, tileShadowWidth,
+                         kUvTileEdgeShadow);
     }
-    if (imageRect.x > canvas.x) {
-        drawList.AddRect({canvas.x, imageRect.y, imageRect.x - canvas.x, imageRect.h}, outside);
+    for (int tileU = firstTileU; tileU <= lastTileU; ++tileU) {
+        const float x =
+            canvasCentre.x + (static_cast<float>(tileU) - uvView.center.x) * pixelsPerUnit;
+        drawList.AddLine({x, canvas.y}, {x, canvas.bottom()}, tileEdgeWidth, kUvTileEdgeColor);
     }
-    if (imageRect.right() < canvas.right()) {
-        drawList.AddRect({imageRect.right(), imageRect.y, canvas.right() - imageRect.right(),
-                          imageRect.h},
-                         outside);
+    for (int tileV = firstTileV; tileV <= lastTileV; ++tileV) {
+        const float y =
+            canvasCentre.y - (static_cast<float>(tileV) - uvView.center.y) * pixelsPerUnit;
+        drawList.AddLine({canvas.x, y}, {canvas.right(), y}, tileEdgeWidth, kUvTileEdgeColor);
     }
-    for (int step = 0; step <= 4; ++step) {
-        const float t = static_cast<float>(step) * 0.25f;
-        const Vec2 a = UvEditorToCanvas(canvas, {t, 0.0f});
-        const Vec2 b = UvEditorToCanvas(canvas, {t, 1.0f});
-        const Vec2 c = UvEditorToCanvas(canvas, {0.0f, t});
-        const Vec2 d = UvEditorToCanvas(canvas, {1.0f, t});
-        const bool border = step == 0 || step == 4;
-        const Color gridColor = border ? Color{0xE8, 0xEE, 0xF8, 170}
-                                       : Color{0xFF, 0xFF, 0xFF, 36};
-        drawList.AddLine(a, b, border ? S(1.2f) : hairline, gridColor);
-        drawList.AddLine(c, d, border ? S(1.2f) : hairline, gridColor);
-    }
-    // Small axis hints in the lower-left margin.
+    // Small axis hints in the lower-left and upper-left corners.
     drawList.AddText(fonts_, canvas.x + S(4.0f), canvas.bottom() - S(4.0f), "U", kMeshFaceBold,
                      Px(9.0f), WithAlpha(Color{0xF5, 0xC5, 0x5A, 255}, 190));
     drawList.AddText(fonts_, canvas.x + S(4.0f), canvas.y + S(13.0f), "V", kMeshFaceBold,
@@ -8924,8 +8914,8 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
                 static_cast<size_t>(b) >= vertexCount) {
                 continue;
             }
-            drawList.AddLine(UvEditorToCanvas(canvas, topology.verts[static_cast<size_t>(a)]),
-                             UvEditorToCanvas(canvas, topology.verts[static_cast<size_t>(b)]),
+            drawList.AddLine(UvEditorToCanvas(canvas, uvView, topology.verts[static_cast<size_t>(a)]),
+                             UvEditorToCanvas(canvas, uvView, topology.verts[static_cast<size_t>(b)]),
                              std::max(1.0f, S(1.15f)), wire);
         }
     }
@@ -8944,7 +8934,8 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
                     valid = false;
                     break;
                 }
-                points.push_back(UvEditorToCanvas(canvas, topology.verts[static_cast<size_t>(vertex)]));
+                points.push_back(UvEditorToCanvas(canvas, uvView,
+                                                  topology.verts[static_cast<size_t>(vertex)]));
             }
             if (valid) {
                 drawList.AddPolygonFan(points.data(), static_cast<int>(points.size()),
@@ -8972,7 +8963,8 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
                     valid = false;
                     break;
                 }
-                points.push_back(UvEditorToCanvas(canvas, topology.verts[static_cast<size_t>(vertex)]));
+                points.push_back(UvEditorToCanvas(canvas, uvView,
+                                                  topology.verts[static_cast<size_t>(vertex)]));
             }
             if (valid) {
                 drawList.AddPolygonFan(points.data(), static_cast<int>(points.size()),
@@ -8991,8 +8983,8 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
             static_cast<size_t>(edge.b) >= vertexCount) {
             return;
         }
-        const Vec2 a = UvEditorToCanvas(canvas, topology.verts[static_cast<size_t>(edge.a)]);
-        const Vec2 b = UvEditorToCanvas(canvas, topology.verts[static_cast<size_t>(edge.b)]);
+        const Vec2 a = UvEditorToCanvas(canvas, uvView, topology.verts[static_cast<size_t>(edge.a)]);
+        const Vec2 b = UvEditorToCanvas(canvas, uvView, topology.verts[static_cast<size_t>(edge.b)]);
         if (glowWidth > 0.0f && glowAlpha > 0) {
             drawList.AddLineGradient(a, b, glowWidth, WithAlpha(color, glowAlpha),
                                      WithAlpha(color, glowAlpha));
@@ -9025,7 +9017,7 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
                 static_cast<int>(v) == hoveredVertex) {
                 continue;
             }
-            const Vec2 point = UvEditorToCanvas(canvas, topology.verts[v]);
+            const Vec2 point = UvEditorToCanvas(canvas, uvView, topology.verts[v]);
             drawList.AddCircle(point, S(3.1f), Color{0x0C, 0x0E, 0x13, 225}, 18);
             drawList.AddCircle(point, S(2.0f), Color{0xC7, 0xD2, 0xE2, 230}, 18);
         }
@@ -9034,28 +9026,18 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
         if (!selectedVertex[v] || v >= visible.verts.size() || !visible.verts[v]) {
             continue;
         }
-        const Vec2 point = UvEditorToCanvas(canvas, topology.verts[v]);
+        const Vec2 point = UvEditorToCanvas(canvas, uvView, topology.verts[v]);
         drawList.AddCircle(point, S(6.0f), Color{0x0C, 0x0E, 0x13, 235}, 20);
         drawList.AddCircle(point, S(4.2f), kMeshSelectOrange, 20);
     }
     if (hoveredVertex >= 0 && static_cast<size_t>(hoveredVertex) < vertexCount &&
         static_cast<size_t>(hoveredVertex) < visible.verts.size() &&
         visible.verts[static_cast<size_t>(hoveredVertex)]) {
-        const Vec2 point = UvEditorToCanvas(canvas, topology.verts[static_cast<size_t>(hoveredVertex)]);
+        const Vec2 point =
+            UvEditorToCanvas(canvas, uvView, topology.verts[static_cast<size_t>(hoveredVertex)]);
         drawList.AddCircle(point, S(6.6f), Color{0x0C, 0x0E, 0x13, 235}, 20);
         drawList.AddCircle(point, S(4.8f), kMeshHoverOrange, 20);
         drawList.AddCircle(point, S(1.8f), Color{255, 246, 230, 250}, 16);
-    }
-
-    // Box-selection rectangle (blue like the 3D viewport marquee).
-    if (sceneUvBox_.active && sceneUvBox_.dragging && sceneUvBox_.panelId == panel.id) {
-        const Rect box{std::min(sceneUvBox_.startX, sceneUvBox_.currentX),
-                       std::min(sceneUvBox_.startY, sceneUvBox_.currentY),
-                       std::fabs(sceneUvBox_.currentX - sceneUvBox_.startX),
-                       std::fabs(sceneUvBox_.currentY - sceneUvBox_.startY)};
-        drawList.AddRect(box, Color{0x4C, 0x9A, 0xFF, 42});
-        drawList.AddRoundedRectOutline(box, S(1.5f), std::max(1.0f, S(1.3f)),
-                                       Color{0x6A, 0xB0, 0xFF, 235});
     }
 
     // Hint between the canvas and the footer tools.
@@ -9063,7 +9045,7 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
     const Rect firstTool = SceneMaterialUvToolRect(panel.id, 0);
     const float footerTop = firstTool.w > 1.0f ? firstTool.y : SceneMaterialUvButtonRect(panel, 0).y;
     if (footerTop - hintTop >= S(12.0f)) {
-        const std::string hint = "G 移动 · R 旋转 · S 缩放 · 1/2/3 点/边/面 · 拖拽框选";
+        const std::string hint = "滚轮缩放 · 左键拖拽平移 · 1/2/3 点/边/面";
         const int hintPx = Px(10.0f);
         const Rect hintRect{dock.x + S(10.0f), hintTop, dock.w - S(20.0f), S(16.0f)};
         const float hintWidth = fonts_.Measure(hint, kMeshFaceRegular, hintPx);
