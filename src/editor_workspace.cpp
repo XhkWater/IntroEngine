@@ -457,22 +457,28 @@ bool ProjectSceneSegmentWithDepth(const ViewportCamera& camera, const Vec3& a, c
     return true;
 }
 
-// Zooms the orbit distance in log space with soft limits: the closer the view
-// gets to the near/far edge, the smaller each wheel step becomes, so it slows
-// down smoothly instead of hitting a hard clamp.
+// Zooms the orbit distance in log space. Zooming in takes a larger step per
+// wheel notch (25% closer) than zooming out (10% farther), so reaching a
+// close-up of a small object takes only a handful of notches. The soft limits
+// only engage in the last few percent before either bound; the lower bound is
+// especially gentle so approaching the minimum never feels like zoom stalled.
 void ZoomSceneViewDistance(SceneViewState& view, float amount) {
-    constexpr float kSoftness = 0.3f;
+    constexpr float kZoomInStep = 0.75f;
+    constexpr float kZoomOutStep = 0.9f;
+    constexpr float kNearSoftness = 0.1f;
+    constexpr float kFarSoftness = 0.3f;
     const float uMin = std::log(kSceneViewMinDistance);
     const float uMax = std::log(kSceneViewMaxDistance);
     float u = std::log(std::clamp(view.distance, kSceneViewMinDistance, kSceneViewMaxDistance));
-    const float du = -amount * std::log(1.0f / 0.9f);
+    const float du = amount >= 0.0f ? -amount * std::log(1.0f / kZoomInStep)
+                                    : -amount * std::log(1.0f / kZoomOutStep);
     float factor = 0.0f;
     if (du < 0.0f) {
         const float gap = std::max(0.0f, u - uMin);
-        factor = gap / (gap + kSoftness);
+        factor = gap / (gap + kNearSoftness);
     } else if (du > 0.0f) {
         const float gap = std::max(0.0f, uMax - u);
-        factor = gap / (gap + kSoftness);
+        factor = gap / (gap + kFarSoftness);
     }
     u = std::clamp(u + du * factor, uMin, uMax);
     view.distance = std::clamp(std::exp(u), kSceneViewMinDistance, kSceneViewMaxDistance);

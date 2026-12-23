@@ -2470,7 +2470,10 @@ void RunFixedGridRenderDistanceSelfTest(EditorWorkspace& viewWs, int viewPanel, 
         // emitted over 100k grid vertices here and piled their
         // translucent lines into a white band near the horizon. The
         // density-limited LOD keeps the close-zoom grid far smaller and finite.
-        check(grayGrid > 1000 && grayGrid < 80000 && finiteGrayGrid == grayGrid &&
+        // At the lowered 0.01 minimum the eye is closer to the ground, so the
+        // fixed 0.5-unit cells cover fewer projected lines than at 0.02, but
+        // the geometry stays finite, bounded and substantial.
+        check(grayGrid > 500 && grayGrid < 80000 && finiteGrayGrid == grayGrid &&
                   std::isfinite(maxAbs),
               "at the closest zoom the perspective grid stays finite and bounded instead of piling sub-pixel lines into a bright horizon");
         viewWs.SetSceneViewForPreview(viewPanel, 2.394f, 0.082f, kSceneViewMinDistance,
@@ -5352,10 +5355,10 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             (void)viewWs.Update(wheelStart);
             viewTime = wheelStart.time;
             const float wheelDistance1 = viewWs.SceneViewDistance(viewPanel);
-            // The soft log-space limit slows down near the boundary, so take
-            // enough wheel steps to approach the lowered 0.02 minimum without
-            // saturating on it (the edge step must still move closer).
-            for (int i = 0; i < 90; ++i) {
+            // Each wheel notch now moves 25% closer. Roll until the view is
+            // inside the old 0.05 bound; the next notch must still move closer
+            // because the soft lower limit slows the approach before 0.01.
+            for (int i = 0; i < 60 && viewWs.SceneViewDistance(viewPanel) > 0.05f; ++i) {
                 UiInput wheelStep = wheelStart;
                 viewTime += 0.1;
                 wheelStep.time = viewTime;
@@ -5373,7 +5376,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       wheelDistanceEdge < wheelDistanceNear &&
                       (wheelDistanceNear - wheelDistanceEdge) <
                           (wheelDistance0 - wheelDistance1) * 0.5f,
-                  "mouse wheel zoom reaches the lowered focus distance (below the old 0.05 limit) and slows down near the limit instead of stopping abruptly");
+                  "mouse wheel zoom quickly reaches the lowered focus distance (below the old 0.05 limit) and slows down only near the limit instead of stopping abruptly");
             const float rapidYaw0 = viewWs.SceneViewYaw(viewPanel);
             const float rapidPitch0 = viewWs.SceneViewPitch(viewPanel);
             double rapidTime = viewTime;
@@ -14551,8 +14554,10 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         const int cubeId = ws.ActiveObjectId(panel);
         // A close zoom makes the touching borders cross pixel centres and is
         // where round-off used to win the depth test along the dent's ring.
+        // Six 25%-closer wheel notches bring the default 14-unit view to the
+        // same ~2.5-unit close-up the old ten-percent steps reached in 16.
         moveTo(240.0f, 700.0f);
-        for (int i = 0; i < 16; ++i) {
+        for (int i = 0; i < 6; ++i) {
             UiInput wheel;
             wheel.time = advance();
             wheel.mouseX = 240.0f;
