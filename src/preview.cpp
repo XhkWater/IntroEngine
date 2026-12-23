@@ -11925,6 +11925,27 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             const float expectedWideZoom = initialZoom * std::pow(1.2f, -5.0f);
             DrawList uvCanvasDraw;
             ws.Draw(uvCanvasDraw);
+            bool uvMosaicSingleBitmap = false;
+            bool uvMosaicOpaque = false;
+            for (const DrawImage& image : uvCanvasDraw.Images()) {
+                if (image.width >= 128 && image.width <= 256 && image.height >= 128 &&
+                    image.height <= 256 && std::fabs(image.rect.x - canvas.x) < 0.01f &&
+                    std::fabs(image.rect.y - canvas.y) < 0.01f &&
+                    std::fabs(image.rect.w - canvas.w) < 0.01f &&
+                    std::fabs(image.rect.h - canvas.h) < 0.01f &&
+                    image.pixels.size() == static_cast<size_t>(image.width) * image.height) {
+                    uvMosaicSingleBitmap = true;
+                    uvMosaicOpaque = true;
+                    for (const Color& pixel : image.pixels) {
+                        if (pixel.a != 255) {
+                            uvMosaicOpaque = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            check(uvMosaicSingleBitmap && uvMosaicOpaque,
+                  "the material-mode UV editor submits its whole tiled mosaic as one cached opaque RGBA bitmap instead of tens of thousands of solid rectangles");
             const uint32_t tileEdgePacked = PackColor(Color{0xE8, 0xEE, 0xF8, 205});
             bool repeatedTileEdgesDrawn = std::fabs(wideZoom - expectedWideZoom) < 1.0e-4f;
             for (float integerEdge : {-1.0f, 0.0f, 1.0f, 2.0f}) {

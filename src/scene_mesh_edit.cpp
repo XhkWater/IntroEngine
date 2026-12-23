@@ -62,42 +62,84 @@ const Color kUvTileEdgeShadow{0x06, 0x08, 0x0D, 140};
 // the active texture through wrap sampling. Cell colours follow the current
 // zoom / pan so the whole canvas stays covered, and the density increases
 // while zooming in so the original texture remains legible.
-void AddUvEditorMosaic(DrawList& drawList, const SceneTexture& texture, const Rect& canvas,
+//
+// Material Mode used to emit up to 256x256 = 65,536 SolidRects on every frame
+// for this mosaic (about 393k vertices and several MB of UI upload per frame),
+// which made Material Mode much slower than Object Mode even when nothing was
+// moving. The sampled mosaic is now kept as one RGBA8 CPU bitmap and submitted
+// as a single textured quad. The sampled pixels are cached for the current
+// texture / canvas / zoom / pan, so static frames only re-upload one 256 KB
+// bitmap and re-sample nothing.
+void AddUvEditorMosaic(DrawList& drawList, const SceneTexturePtr& texturePtr, const Rect& canvas,
                        const UvEditorView& view) {
-    if (!texture.Valid() || canvas.w <= 1.0f || canvas.h <= 1.0f) {
+    if (!texturePtr || !texturePtr->Valid() || canvas.w <= 1.0f || canvas.h <= 1.0f) {
         return;
     }
-    const float detail = std::clamp(view.zoom, 1.0f, 2.0f);
-    const int columns = std::clamp(
-        static_cast<int>(std::lround(std::max(canvas.w, canvas.h) * detail / 2.5f)), 128, 256);
-    const int rows = std::clamp(
-        static_cast<int>(std::lround(canvas.h / std::max(1.0f, canvas.w) * columns)), 128, 256);
-    std::vector<SolidRect> cells;
-    cells.reserve(static_cast<size_t>(columns) * static_cast<size_t>(rows));
-    const float cellW = canvas.w / static_cast<float>(columns);
-    const float cellH = canvas.h / static_cast<float>(rows);
-    const float pixelsPerUnit = UvEditorPixelsPerUnit(canvas, view);
-    const Vec2 centre = canvas.center();
-    for (int row = 0; row < rows; ++row) {
-        const float screenY = canvas.y + (static_cast<float>(row) + 0.5f) * cellH;
-        const float v = view.center.y + (centre.y - screenY) / pixelsPerUnit;
-        for (int column = 0; column < columns; ++column) {
-            const float screenX = canvas.x + (static_cast<float>(column) + 0.5f) * cellW;
-            const float u = view.center.x + (screenX - centre.x) / pixelsPerUnit;
-            const Vec3 sample = SampleSceneTexture(texture, u, v, true);
-            SolidRect cell;
-            cell.rect = {canvas.x + static_cast<float>(column) * cellW,
-                         canvas.y + static_cast<float>(row) * cellH, cellW + 0.3f,
-                         cellH + 0.3f};
-            cell.color = {
-                static_cast<uint8_t>(std::lround(std::clamp(sample.x, 0.0f, 1.0f) * 255.0f)),
-                static_cast<uint8_t>(std::lround(std::clamp(sample.y, 0.0f, 1.0f) * 255.0f)),
-                static_cast<uint8_t>(std::lround(std::clamp(sample.z, 0.0f, 1.0f) * 255.0f)),
-                255};
-            cells.push_back(cell);
+    const SceneTexture& texture = *texturePtr;
+    struct UvMosaicCache {
+        // Holding the shared_ptr keeps the cached texture alive, so a newly
+        // created texture can never reuse the same address and alias the cache.
+        SceneTexturePtr texture;
+        float canvasX = 0.0f;
+        float canvasY = 0.0f;
+        float canvasW = -1.0f;
+        float canvasH = -1.0f;
+        float zoom = 0.0f;
+        Vec2 center{};
+        int columns = 0;
+        int rows = 0;
+        std::vector<Color> pixels;
+    };
+    static thread_local UvMosaicCache cache;
+    const bool cacheHit = cache.texture == texturePtr && cache.columns > 0 &&
+                          cache.canvasX == canvas.x && cache.canvasY == canvas.y &&
+                          cache.canvasW == canvas.w && cache.canvasH == canvas.h &&
+                          cache.zoom == view.zoom && cache.center.x == view.center.x &&
+                          cache.center.y == view.center.y;
+    if (!cacheHit) {
+        const float detail = std::clamp(view.zoom, 1.0f, 2.0f);
+        const int columns = std::clamp(
+            static_cast<int>(std::lround(std::max(canvas.w, canvas.h) * detail / 2.5f)), 128,
+            256);
+        const int rows = std::clamp(
+            static_cast<int>(std::lround(canvas.h / std::max(1.0f, canvas.w) * columns)), 128,
+            256);
+        std::vector<Color> pixels(static_cast<size_t>(columns) * static_cast<size_t>(rows));
+        const float cellW = canvas.w / static_cast<float>(columns);
+        const float cellH = canvas.h / static_cast<float>(rows);
+        const float pixelsPerUnit = UvEditorPixelsPerUnit(canvas, view);
+        const Vec2 centre = canvas.center();
+        for (int row = 0; row < rows; ++row) {
+            const float screenY = canvas.y + (static_cast<float>(row) + 0.5f) * cellH;
+            const float v = view.center.y + (centre.y - screenY) / pixelsPerUnit;
+            Color* outRow = pixels.data() + static_cast<size_t>(row) * columns;
+            for (int column = 0; column < columns; ++column) {
+                const float screenX = canvas.x + (static_cast<float>(column) + 0.5f) * cellW;
+                const float u = view.center.x + (screenX - centre.x) / pixelsPerUnit;
+                const Vec3 sample = SampleSceneTexture(texture, u, v, true);
+                outRow[column] = {
+                    static_cast<uint8_t>(
+                        std::lround(std::clamp(sample.x, 0.0f, 1.0f) * 255.0f)),
+                    static_cast<uint8_t>(
+                        std::lround(std::clamp(sample.y, 0.0f, 1.0f) * 255.0f)),
+                    static_cast<uint8_t>(
+                        std::lround(std::clamp(sample.z, 0.0f, 1.0f) * 255.0f)),
+                    255};
+            }
         }
+        cache.texture = texturePtr;
+        cache.canvasX = canvas.x;
+        cache.canvasY = canvas.y;
+        cache.canvasW = canvas.w;
+        cache.canvasH = canvas.h;
+        cache.zoom = view.zoom;
+        cache.center = view.center;
+        cache.columns = columns;
+        cache.rows = rows;
+        cache.pixels = std::move(pixels);
     }
-    drawList.AddSolidRects(cells.data(), cells.size());
+    drawList.AddImage(canvas, static_cast<uint32_t>(cache.columns),
+                      static_cast<uint32_t>(cache.rows), cache.pixels.data());
 }
 
 constexpr float kUvEditorZoomFactor = 1.2f;
@@ -8788,7 +8830,7 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
     drawList.AddRect(canvas, Color{0x1B, 0x1F, 0x28, 255});
     const UvEditorView& uvView = panel.uvView;
     if (texture) {
-        AddUvEditorMosaic(drawList, *texture, canvas, uvView);
+        AddUvEditorMosaic(drawList, texture, canvas, uvView);
     }
     const float pixelsPerUnit = UvEditorPixelsPerUnit(canvas, uvView);
     const Vec2 canvasCentre = canvas.center();
