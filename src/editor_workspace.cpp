@@ -1344,6 +1344,9 @@ bool EditorWorkspace::DropSceneFileAt(float x, float y, const std::filesystem::p
         return false;
     }
     BindScene(*panel, path);
+    // Clear any pending title double-click so opening via drop does not pair
+    // with an earlier single click on the title.
+    panel->lastTitleClickTime = -10000.0;
     activePanelId_ = panel->id;
     return true;
 }
@@ -5432,6 +5435,16 @@ bool EditorWorkspace::UpdateFileDropTarget() {
         return &source;
     };
     if (panel->type == PanelType::SceneEditor) {
+        // Binding a scene only accepts drops on the scene editor's title bar.
+        // This must be checked before the loaded-document guard: an unbound
+        // scene editor has no scene yet, and dropping an .iscene onto its
+        // title is exactly how the user opens the first scene in it.
+        if (panel->headerRect.contains(mouseX_, mouseY_) &&
+            singleValidFile(IsSceneFilePath) != nullptr) {
+            fileDropPanelId_ = panel->id;
+            fileDropKind_ = FileDropKind::ScenePanel;
+            return true;
+        }
         if (!panel->scene.loaded) {
             return false;
         }
@@ -5462,13 +5475,6 @@ bool EditorWorkspace::UpdateFileDropTarget() {
                     }
                 }
             }
-        }
-        // Binding a scene only accepts drops on the scene editor's title bar.
-        if (panel->headerRect.contains(mouseX_, mouseY_) &&
-            singleValidFile(IsSceneFilePath) != nullptr) {
-            fileDropPanelId_ = panel->id;
-            fileDropKind_ = FileDropKind::ScenePanel;
-            return true;
         }
         return false;
     }
