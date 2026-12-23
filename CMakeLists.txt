@@ -220,6 +220,12 @@ target_compile_definitions(IntroEngine PRIVATE
 
 target_compile_options(IntroEngine PRIVATE /utf-8 /W3 /permissive-)
 
+# The editor viewport and the comprehensive self-test use large Debug stack
+# frames. Reserve enough stack that unoptimised Debug builds do not hit the
+# 1 MB default during rendering / self-test. The extra reserve is only
+# committed on demand, so Release behaviour is unchanged in practice.
+target_link_options(IntroEngine PRIVATE /STACK:8388608)
+
 target_link_libraries(IntroEngine PRIVATE
     glfw
     Vulkan::Vulkan

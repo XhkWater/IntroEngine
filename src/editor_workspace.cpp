@@ -9357,20 +9357,13 @@ void EditorWorkspace::DrawSceneProperties(DrawList& drawList, Panel& panel) {
     drawList.AddRect({dividerX - thickness * 0.5f, full.y, thickness, full.h}, color);
 }
 
-void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
-    const Rect fullBody = SceneBodyRect(panel);
-    if (fullBody.w <= 0.0f || fullBody.h <= 0.0f) {
-        return;
-    }
-    drawList.SetScissor(fullBody);
-    // Blender's default 3D viewport grey, independent of the UI theme.
-    drawList.AddRect(fullBody, Color{0x3D, 0x3D, 0x3D, 255});
-    // Material Mode docks a UV editor on the right; the 3D view above uses
-    // the remaining left area for its camera, grid, gizmo and overlays.
-    const Rect body = SceneMeshViewportBody(panel);
-    drawList.SetScissor(body);
+namespace {
 
-    const ViewportCamera camera = BuildViewportCamera(panel.view, body);
+// Ground grid renderer. Kept in its own function so the large perspective LOD /
+// clipping locals do not enlarge DrawSceneViewport's Debug stack frame.
+void DrawSceneGrid(DrawList& drawList, const ViewportCamera& camera, const SceneViewState& view,
+                    const Rect& body, float scale) {
+    auto S = [scale](float value) { return std::round(value * scale); };
     auto smoothStep = [](float edge0, float edge1, float value) {
         const float t = Clamp01((value - edge0) / (edge1 - edge0));
         return t * t * (3.0f - 2.0f * t);
@@ -9439,7 +9432,7 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     // world-space render distance (kSceneGridRenderStart/End), independent of
     // the wheel zoom.
     const float focal = std::max(camera.focal, 1.0f);
-    const float worldPerPixel = panel.view.distance / focal;
+    const float worldPerPixel = view.distance / focal;
     const float rawCell = 60.0f * worldPerPixel;
     const float logCell = std::log10(std::max(rawCell, 1.0e-6f));
     const float cellLevel = std::floor(logCell);
@@ -9549,7 +9542,7 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
         // whose extent scales with the ortho zoom, so its on-screen coverage
         // stays constant instead of clipping into a visible square.
         const float cell = baseCell;
-        extent = std::max(panel.view.distance * 6.0f, cell * 40.0f);
+        extent = std::max(view.distance * 6.0f, cell * 40.0f);
         const int firstLine = static_cast<int>(std::ceil(-extent / cell));
         const int lastLine = static_cast<int>(std::floor(extent / cell));
         for (int i = firstLine; i <= lastLine; ++i) {
@@ -9577,6 +9570,26 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
                   kSceneAxisXColor);
     drawFadedLine({0.0f, -extent, 0.0f}, {0.0f, extent, 0.0f}, axisThickness,
                   kSceneAxisYColor);
+
+}
+
+} // namespace
+
+void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
+    const Rect fullBody = SceneBodyRect(panel);
+    if (fullBody.w <= 0.0f || fullBody.h <= 0.0f) {
+        return;
+    }
+    drawList.SetScissor(fullBody);
+    // Blender's default 3D viewport grey, independent of the UI theme.
+    drawList.AddRect(fullBody, Color{0x3D, 0x3D, 0x3D, 255});
+    // Material Mode docks a UV editor on the right; the 3D view above uses
+    // the remaining left area for its camera, grid, gizmo and overlays.
+    const Rect body = SceneMeshViewportBody(panel);
+    drawList.SetScissor(body);
+
+    const ViewportCamera camera = BuildViewportCamera(panel.view, body);
+    DrawSceneGrid(drawList, camera, panel.view, body, scale_);
 
     // Unity-style shape objects: MeshRenderer surfaces shaded from the
     // stored mesh data, drawn before the editor markers and gizmos.
