@@ -189,7 +189,7 @@ Intro Engine 的起始页 / 启动器。使用 **C++17 + Vulkan + CMake + MSVC**
     512×512 的 BaseColor / Roughness / Metallic / Emission 运行贴图并缓存；材质文件或节点图引用的外部
     图片修改时间 / 大小变化时自动失效重算。噪波、棋盘、图片纹理、渐变等全部节点都在 GPU 上实时求值，
     不依赖预先生成的 PNG。
-  - `烘焙`：直接读取 `Materials/Baked/<材质名>_BaseColor.png`（以及可选的 Roughness / Metallic /
+  - `烘焙`：直接读取 `Textures/Baked/<材质名>_BaseColor.png`（贴图文件目录的 `Baked` 文件夹，以及可选的 Roughness / Metallic /
     Emission PNG），不执行节点图；PNG 变化时缓存自动重载。缺少 BaseColor 时运行时标记为不可用，
     属性卡片用红色状态说明原因，不会崩溃。烘焙输出由“材质编辑器”面板的“烘焙贴图”生成。
   - 场景视口当前逐像素采样 BaseColor 作为反照率，并用该材质 Roughness 的平均值换算光滑度、用 Metallic
@@ -674,7 +674,7 @@ Intro Engine 的起始页 / 启动器。使用 **C++17 + Vulkan + CMake + MSVC**
 - **GPU 贴图烘焙**：右侧“烘焙”标签页提供 256 / 512 / 1024 / 2048 像素四档分辨率，以及
   **基础色、粗糙度、金属度、法线、高度、自发光**六个通道开关（默认勾选前四项）。点击“开始烘焙”后，
   每个通道使用同一 Vulkan Compute 管线以离屏 UV 模式逐像素求值，按帧逐个通道推进并显示进度条，最终将
-  8 位 PNG 写入 `<项目>/Materials/Baked/forge_copper_<通道>.png`（例如 `forge_copper_BaseColor.png`、
+  8 位 PNG 写入 `<项目>/Textures/Baked/forge_copper_<通道>.png`（贴图文件目录下的 `Baked` 文件夹，例如 `forge_copper_BaseColor.png`、
   `forge_copper_Normal.png`）。基础色/自发光按材质的 sRGB 颜色输出（自发光乘以强度并钳制到 0..1），
   粗糙度/金属度/高度为灰度 RGB，法线为切线空间 RGB（`n*0.5+0.5`，由连接到原理化 BSDF 法线输入的凹凸
   节点高度梯度按分辨率求导，平直法线为 `(128,128,255)`）。高度贴图读取“材质输出 → 高度”，未连接时

@@ -735,7 +735,7 @@ void MaterialEditor::Impl::EnsureLoaded() {
     materialFileStem.clear();
     materialName = "未打开材质";
     bakeDir = projectRoot.empty() ? std::filesystem::path{}
-                                  : (projectRoot / L"Materials" / L"Baked");
+                                  : (projectRoot / L"Textures" / L"Baked");
     graph = Graph{};
     graphRevision = std::max(1, graphRevision + 1);
     previewDirty = false;
@@ -4205,7 +4205,7 @@ void MaterialEditor::Impl::DrawBakePanel(DrawList& dl) {
     } else if (activeJob) {
         statusColor = palette.textDim;
     } else {
-        status = "输出到 Materials/Baked · RGBA → PNG";
+        status = "输出到 Textures/Baked · RGBA → PNG";
     }
     const int statusPx = Px(10.8f);
     const Rect statusBox{x, y, right - x, S(30.0f)};

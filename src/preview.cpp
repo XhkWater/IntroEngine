@@ -18972,7 +18972,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       bakedCustom && bakedCustom->valid &&
                       bakedCustom->mode == SceneMaterialMode::Baked && bakedCustom->width() == 256 &&
                       bakedCustom->hasRoughnessMap && bakedCustom->hasMetallicMap,
-                  "baked scene material loads Materials/Baked/copper_finish_BaseColor.png and its roughness / metallic maps");
+                  "baked scene material loads Textures/Baked/copper_finish_BaseColor.png and its roughness / metallic maps");
             const SceneMaterialRuntimePtr bakedNoFile = AcquireSceneMaterialRuntime(
                 materialRoot, "never_baked.imaterial", SceneMaterialMode::Baked);
             check(bakedNoFile && !bakedNoFile->valid && bakedNoFile->status.find("BaseColor") != std::string::npos,

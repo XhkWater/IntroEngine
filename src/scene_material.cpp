@@ -328,7 +328,7 @@ std::string SceneMaterialFileStem(const std::string& materialFile) {
 
 std::filesystem::path SceneMaterialBakeDirectory(const std::filesystem::path& projectRoot) {
     return projectRoot.empty() ? std::filesystem::path{}
-                               : (projectRoot / L"Materials" / L"Baked");
+                               : (projectRoot / L"Textures" / L"Baked");
 }
 
 std::filesystem::path SceneMaterialBakedMapPath(const std::filesystem::path& projectRoot,

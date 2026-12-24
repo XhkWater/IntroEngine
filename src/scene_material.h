@@ -51,7 +51,7 @@ std::filesystem::path ResolveSceneMaterialPath(const std::filesystem::path& proj
                                                const std::string& materialFile);
 // "forge_copper.imaterial" -> "forge_copper" (prefix of the baked PNGs).
 std::string SceneMaterialFileStem(const std::string& materialFile);
-// Directory holding the baked maps of the project.
+// Directory holding the baked maps of the project (<projectRoot>/Textures/Baked).
 std::filesystem::path SceneMaterialBakeDirectory(const std::filesystem::path& projectRoot);
 // One baked map:
 //   0 BaseColor, 1 Roughness, 2 Metallic, 3 Normal, 4 Height, 5 Emission.
