@@ -43,6 +43,7 @@ private:
     void ResetInputEdges();
     void ProcessWindowEvents();
     void UpdateThemeIfNeeded();
+    void ApplyThemeModeFromEditor(ThemeMode mode);
     void ApplyCursor(CursorType cursor);
     void OpenEditor(const Project& project);
     void OpenFolderPicker(const std::filesystem::path& initial);
@@ -79,6 +80,7 @@ private:
     std::vector<uint8_t> iconPixels_;
     Theme theme_ = MakeTheme(true);
     bool dark_ = true;
+    ThemeMode themeMode_ = ThemeMode::System;
     float scale_ = 1.0f;
 
     bool glfwInitialized_ = false;

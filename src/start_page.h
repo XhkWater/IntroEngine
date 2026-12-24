@@ -58,6 +58,8 @@ public:
     std::string SearchTextForPreview() const { return search_.text; }
     std::string NameTextForPreview() const { return name_.text; }
     std::string PathTextForPreview() const { return path_.text; }
+    Rect TemplateCardForPreview() const { return layout_.templateCard; }
+    ProjectTemplate SelectedTemplate() const { return selectedTemplate_; }
     size_t NameSelectionStartForPreview() const { return name_.SelectionStart(); }
     size_t NameSelectionEndForPreview() const { return name_.SelectionEnd(); }
     bool NameHasSelectionForPreview() const { return name_.HasSelection(); }
@@ -92,6 +94,7 @@ private:
         DialogBrowse,
         DialogCancel,
         DialogCreate,
+        DialogTemplate,
         DeleteCancel,
         DeleteConfirm,
         PopupDismiss,
@@ -167,6 +170,9 @@ private:
         Rect pathLabel;
         Rect pathField;
         Rect browseButton;
+        Rect templateLabel;
+        Rect templateCard;
+        Rect templateInfo;
         Rect hint;
         Rect error;
         Rect cancelButton;
@@ -267,6 +273,7 @@ private:
     bool dialogOpen_ = false;
     bool gearMenuOpen_ = false;
     std::string dialogError_;
+    ProjectTemplate selectedTemplate_ = ProjectTemplate::Empty;
     bool rowMenuOpen_ = false;
     std::string rowMenuProjectId_;
     bool deleteDialogOpen_ = false;

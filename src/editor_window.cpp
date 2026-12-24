@@ -111,11 +111,13 @@ HBRUSH EditorWindow::MakeBackgroundBrush(bool dark) {
 }
 
 bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool showWindow,
-                          bool enableValidation, const std::filesystem::path& projectRoot) {
+                          bool enableValidation, const std::filesystem::path& projectRoot,
+                          ThemeMode themeMode) {
     if (window_) {
         return true;
     }
     dark_ = darkTheme;
+    themeMode_ = themeMode;
     validationEnabled_ = enableValidation;
     theme_ = MakeTheme(dark_);
     projectRoot_ = projectRoot;
@@ -639,75 +641,6 @@ bool EditorWindow::RenderFrame() {
         imagePickerWindow_.reset();
     }
 
-    struct OutlinerDragCapture {
-        bool active = false;
-        bool valid = false;
-        int panelId = -1;
-        int objectId = -1;
-        std::string name;
-    };
-    struct FileDragCapture {
-        bool active = false;
-        bool valid = false;
-        std::filesystem::path path;
-    };
-    auto captureOutlinerDrag = [&]() {
-        OutlinerDragCapture capture;
-        if (!page_ || !page_->Workspace().IsDraggingOutliner()) {
-            return capture;
-        }
-        EditorWorkspace& workspace = page_->Workspace();
-        const int panelId = workspace.OutlinerDragPanelId();
-        const std::vector<int>& ids = workspace.OutlinerDragObjectIds();
-        capture.active = true;
-        capture.panelId = panelId;
-        if (ids.size() == 1 && workspace.SceneObjectHasCamera(panelId, ids[0])) {
-            capture.valid = true;
-            capture.objectId = ids[0];
-            capture.name = workspace.SceneObjectName(panelId, ids[0]);
-        }
-        return capture;
-    };
-    auto isSceneFile = [](const std::filesystem::path& path) {
-        std::string ext = platform::PathToUtf8(path.extension());
-        for (char& c : ext) {
-            if (c >= 'A' && c <= 'Z') {
-                c = static_cast<char>(c - 'A' + 'a');
-            }
-        }
-        return ext == ".iscene";
-    };
-    auto captureFileDrag = [&]() {
-        FileDragCapture capture;
-        if (!page_ || !page_->Workspace().IsDraggingFiles()) {
-            return capture;
-        }
-        capture.active = true;
-        std::error_code ec;
-        for (const std::filesystem::path& path : page_->Workspace().DraggingFiles()) {
-            if (isSceneFile(path) && std::filesystem::is_regular_file(path, ec)) {
-                capture.valid = true;
-                capture.path = path;
-                break;
-            }
-        }
-        return capture;
-    };
-    bool hadOutlinerDrag = false;
-    OutlinerDragCapture beforeOutlinerDrag;
-    bool hadFileDrag = false;
-    FileDragCapture beforeFileDrag;
-    if (page_) {
-        hadOutlinerDrag = page_->Workspace().IsDraggingOutliner();
-        beforeOutlinerDrag = captureOutlinerDrag();
-        hadFileDrag = page_->Workspace().IsDraggingFiles();
-        beforeFileDrag = captureFileDrag();
-    }
-    OutlinerDragCapture outlinerDrag;
-    bool outlinerDragReleased = false;
-    FileDragCapture fileDrag;
-    bool fileDragReleased = false;
-
     bool editorRendered = true;
     const bool iconified =
         glfwGetWindowAttrib(window_, GLFW_ICONIFIED) == GLFW_TRUE;
@@ -760,20 +693,6 @@ bool EditorWindow::RenderFrame() {
             const UiInput input =
                 BuildInput(framebufferWidth, framebufferHeight, windowWidth, windowHeight);
             const CursorType cursor = page_->Update(input);
-            const bool outlinerNow = page_->Workspace().IsDraggingOutliner();
-            outlinerDragReleased = hadOutlinerDrag && !outlinerNow;
-            if (outlinerNow) {
-                outlinerDrag = captureOutlinerDrag();
-            } else if (outlinerDragReleased) {
-                outlinerDrag = beforeOutlinerDrag;
-            }
-            const bool fileNow = page_->Workspace().IsDraggingFiles();
-            fileDragReleased = hadFileDrag && !fileNow;
-            if (fileNow) {
-                fileDrag = captureFileDrag();
-            } else if (fileDragReleased) {
-                fileDrag = beforeFileDrag;
-            }
             if (sceneSettingsWindow_ && sceneSettingsPanelId_ > 0 &&
                 page_->Workspace().ScenePath(sceneSettingsPanelId_).empty()) {
                 sceneSettingsWindow_.reset();
@@ -821,16 +740,11 @@ bool EditorWindow::RenderFrame() {
         OpenProjectSettings();
     }
     if (sceneSettingsWindow_ && sceneSettingsWindow_->Exists()) {
-        sceneSettingsWindow_->SetCameraDragState(
-            outlinerDrag.active, outlinerDrag.valid, outlinerDrag.objectId,
-            outlinerDrag.name, outlinerDragReleased);
         if (!sceneSettingsWindow_->RenderFrame()) {
             LogWarn("Skipped a scene settings frame while the swapchain was being updated");
         }
     }
     if (projectSettingsWindow_ && projectSettingsWindow_->Exists()) {
-        projectSettingsWindow_->SetFileDragState(
-            fileDrag.active, fileDrag.valid, fileDrag.path, fileDragReleased);
         if (!projectSettingsWindow_->RenderFrame()) {
             LogWarn("Skipped a project settings frame while the swapchain was being updated");
         }
@@ -1163,11 +1077,31 @@ void EditorWindow::OpenSettings() {
     }
     auto settings = std::make_unique<SettingsWindow>();
     if (!settings->Create(page_->Shortcuts(), page_->SettingsPath(), dark_, true,
-                          validationEnabled_, window_)) {
+                          validationEnabled_, window_, themeMode_)) {
         LogError("Could not open the settings window");
         return;
     }
+    settings->onThemeModeChanged = [this](ThemeMode mode) {
+        ApplyThemeModeFromSettings(mode);
+    };
     settingsWindow_ = std::move(settings);
+}
+
+void EditorWindow::ApplyThemeModeFromSettings(ThemeMode mode) {
+    themeMode_ = mode;
+    std::string error;
+    if (!SaveThemePreference(ThemePreferencePath(), mode, &error)) {
+        LogWarn("Could not save appearance preference: %s", error.c_str());
+    }
+    const bool dark = ResolveDarkTheme(mode, platform::SystemUsesDarkTheme());
+    ApplyTheme(dark);
+    if (settingsWindow_) {
+        settingsWindow_->SetThemeMode(mode);
+    }
+    if (onThemeModeChanged) {
+        onThemeModeChanged(mode);
+    }
+    LogInfo("Theme mode changed to %s", ThemeModeStorageName(mode));
 }
 
 LRESULT CALLBACK EditorWindow::WindowProc(HWND hwnd, UINT message, WPARAM wParam,

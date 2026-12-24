@@ -33,6 +33,12 @@ void SettingsPage::SetViewport(float width, float height, float scale) {
 
 void SettingsPage::SetTheme(const Theme& theme) { theme_ = theme; }
 
+void SettingsPage::SetThemeMode(ThemeMode mode) { themeMode_ = mode; }
+
+Rect SettingsPage::ThemeOptionRect(int index) const {
+    return index >= 0 && index < 3 ? layout_.themeOptions[index] : Rect{};
+}
+
 float SettingsPage::S(float value) const { return std::round(value * scale_); }
 
 int SettingsPage::Px(float dip) const {
@@ -80,18 +86,22 @@ Rect SettingsPage::CategoryHeaderRect(ShortcutCategory category) const {
                                                         : Rect{};
 }
 
-void SettingsPage::SetPress(PressKind kind, ShortcutAction action) {
+void SettingsPage::SetPress(PressKind kind, ShortcutAction action, int index) {
     press_.kind = kind;
     press_.action = action;
+    press_.index = index;
 }
 
 void SettingsPage::ClearPress() { press_ = PressState{}; }
 
-bool SettingsPage::IsPressed(PressKind kind, ShortcutAction action) const {
+bool SettingsPage::IsPressed(PressKind kind, ShortcutAction action, int index) const {
     if (press_.kind != kind) {
         return false;
     }
     if (action != ShortcutAction::Count && press_.action != action) {
+        return false;
+    }
+    if (index >= 0 && press_.index != index) {
         return false;
     }
     return true;
@@ -175,7 +185,18 @@ void SettingsPage::HandleInput(const UiInput& input) {
 
     if (input.mousePressed) {
         ClearPress();
-        if (layout_.restoreButton.contains(input.mouseX, input.mouseY)) {
+        bool pressedTheme = false;
+        for (int i = 0; i < 3; ++i) {
+            if (layout_.themeOptions[i].w > 1.0f &&
+                layout_.themeOptions[i].contains(input.mouseX, input.mouseY)) {
+                SetPress(PressKind::ThemeOption, ShortcutAction::Count, i);
+                pressedTheme = true;
+                break;
+            }
+        }
+        if (pressedTheme) {
+            // Handled above.
+        } else if (layout_.restoreButton.contains(input.mouseX, input.mouseY)) {
             SetPress(PressKind::RestoreDefaults);
         } else if (layout_.listViewport.contains(input.mouseX, input.mouseY)) {
             for (int i = 0; i < kShortcutActionCount; ++i) {
@@ -188,7 +209,18 @@ void SettingsPage::HandleInput(const UiInput& input) {
     }
 
     if (input.mouseReleased) {
-        if (IsPressed(PressKind::RestoreDefaults) &&
+        if (IsPressed(PressKind::ThemeOption) && press_.index >= 0 && press_.index < 3 &&
+            layout_.themeOptions[press_.index].contains(input.mouseX, input.mouseY)) {
+            const ThemeMode mode = static_cast<ThemeMode>(press_.index);
+            captureAction_ = -1;
+            settingsMessage_.clear();
+            if (themeMode_ != mode) {
+                themeMode_ = mode;
+                if (onThemeModeChanged) {
+                    onThemeModeChanged(mode);
+                }
+            }
+        } else if (IsPressed(PressKind::RestoreDefaults) &&
             layout_.restoreButton.contains(input.mouseX, input.mouseY)) {
             shortcuts_.ResetDefaults();
             captureAction_ = -1;
@@ -225,15 +257,26 @@ void SettingsPage::ComputeLayout() {
     const float contentWidth = std::max(0.0f, contentRight - contentX);
     layout.content = {contentX, S(22.0f), contentWidth,
                       std::max(0.0f, height_ - S(22.0f))};
-    layout.heading = {contentX, S(22.0f), contentWidth, S(24.0f)};
-    layout.hint = {contentX, layout.heading.bottom() + S(4.0f), contentWidth, S(18.0f)};
+    layout.appearanceHeading = {contentX, S(16.0f), contentWidth, S(24.0f)};
+    layout.appearanceHint = {contentX, layout.appearanceHeading.bottom() + S(1.0f),
+                             contentWidth, S(18.0f)};
+    const float themeGap = S(8.0f);
+    const float themeWidth = std::max(S(72.0f),
+                                      (contentWidth - themeGap * 2.0f) / 3.0f);
+    const float themeY = layout.appearanceHint.bottom() + S(8.0f);
+    for (int i = 0; i < 3; ++i) {
+        layout.themeOptions[i] = {contentX + static_cast<float>(i) * (themeWidth + themeGap),
+                                  themeY, themeWidth, S(36.0f)};
+    }
+    layout.heading = {contentX, themeY + S(36.0f) + S(18.0f), contentWidth, S(24.0f)};
+    layout.hint = {contentX, layout.heading.bottom() + S(2.0f), contentWidth, S(18.0f)};
     const float restoreWidth = S(116.0f);
     const float restoreHeight = S(38.0f);
     layout.restoreButton = {contentRight - restoreWidth,
                             height_ - S(20.0f) - restoreHeight, restoreWidth,
                             restoreHeight};
 
-    const float listTop = layout.hint.bottom() + S(14.0f);
+    const float listTop = layout.hint.bottom() + S(10.0f);
     const float listBottom = layout.restoreButton.y - S(16.0f);
     const float available = std::max(0.0f, listBottom - listTop);
     const float rowHeight = S(34.0f);
@@ -292,6 +335,12 @@ CursorType SettingsPage::Update(const UiInput& input) {
 
 void SettingsPage::UpdateCursor() {
     cursor_ = CursorType::Arrow;
+    for (const Rect& option : layout_.themeOptions) {
+        if (option.w > 1.0f && option.contains(mouseX_, mouseY_)) {
+            cursor_ = CursorType::Hand;
+            return;
+        }
+    }
     if (layout_.restoreButton.contains(mouseX_, mouseY_) ||
         layout_.tab.contains(mouseX_, mouseY_)) {
         cursor_ = CursorType::Hand;
@@ -328,6 +377,63 @@ void SettingsPage::Draw(DrawList& drawList) {
                      kFaceRegular, tabPx, theme_.navSelectedText);
 
     const int headingPx = Px(15.0f);
+    drawList.AddText(fonts_, layout_.appearanceHeading.x,
+                     BaselineInRect(layout_.appearanceHeading, kFaceBold, headingPx), "外观",
+                     kFaceBold, headingPx, theme_.text);
+    const int appearanceHintPx = Px(12.0f);
+    drawList.AddText(fonts_, layout_.appearanceHint.x,
+                     BaselineInRect(layout_.appearanceHint, kFaceRegular, appearanceHintPx),
+                     "主题颜色", kFaceRegular, appearanceHintPx, theme_.textFaint);
+
+    const ThemeMode modes[3] = {ThemeMode::System, ThemeMode::Light, ThemeMode::Dark};
+    for (int i = 0; i < 3; ++i) {
+        const Rect& option = layout_.themeOptions[i];
+        if (option.w <= 1.0f) {
+            continue;
+        }
+        const ThemeMode mode = modes[i];
+        const bool selected = themeMode_ == mode;
+        const bool hovered = option.contains(mouseX_, mouseY_);
+        const bool pressed = IsPressed(PressKind::ThemeOption, ShortcutAction::Count, i);
+        Color background = hovered ? theme_.menuHover : theme_.fieldBg;
+        Color border = theme_.fieldBorder;
+        if (selected) {
+            background = Mix(theme_.fieldBg, theme_.accent, theme_.dark ? 0.20f : 0.12f);
+            border = theme_.accent;
+        }
+        if (pressed) {
+            background = Mix(background, theme_.accent, 0.18f);
+        }
+        drawList.AddRoundedRect(option, S(8.0f), background);
+        drawList.AddRoundedRectOutline(option, S(8.0f),
+                                       selected ? std::max(1.5f, S(1.5f)) : std::max(1.0f, S(1.0f)),
+                                       border);
+        // Appearance swatch: two halves for 跟随系统, solid for light / dark.
+        const float swatch = S(13.0f);
+        const Rect swatchRect{option.x + S(12.0f), option.y + (option.h - swatch) * 0.5f, swatch,
+                              swatch};
+        if (mode != ThemeMode::Dark) {
+            drawList.AddRect({swatchRect.x, swatchRect.y, swatchRect.w * (mode == ThemeMode::System ? 0.5f : 1.0f),
+                              swatchRect.h},
+                             Hex(0xF4F5F8));
+        }
+        if (mode != ThemeMode::Light) {
+            drawList.AddRect({swatchRect.x + (mode == ThemeMode::System ? swatchRect.w * 0.5f : 0.0f),
+                              swatchRect.y, swatchRect.w * (mode == ThemeMode::System ? 0.5f : 1.0f),
+                              swatchRect.h},
+                             Hex(0x202027));
+        }
+        drawList.AddRoundedRectOutline(swatchRect, S(3.5f), std::max(1.0f, S(1.0f)),
+                                       WithAlpha(theme_.textDim, 190));
+        const float labelX = swatchRect.right() + S(8.0f);
+        const float labelWidth = std::max(0.0f, option.right() - S(8.0f) - labelX);
+        const int labelPx = Px(13.0f);
+        drawList.AddTextEllipsized(fonts_, labelX,
+                                   BaselineInRect(option, kFaceRegular, labelPx),
+                                   ThemeModeLabel(mode), kFaceRegular, labelPx,
+                                   selected ? theme_.text : theme_.textDim, labelWidth);
+    }
+
     drawList.AddText(fonts_, layout_.heading.x,
                      BaselineInRect(layout_.heading, kFaceBold, headingPx), "快捷键",
                      kFaceBold, headingPx, theme_.text);

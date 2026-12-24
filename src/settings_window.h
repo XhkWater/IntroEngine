@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -33,14 +34,17 @@ public:
 
     bool Create(ShortcutManager& shortcuts, const std::filesystem::path& settingsPath,
                 bool darkTheme, bool showWindow = true, bool enableValidation = false,
-                GLFWwindow* anchor = nullptr);
+                GLFWwindow* anchor = nullptr, ThemeMode themeMode = ThemeMode::System);
     void Destroy();
     void ApplyTheme(bool darkTheme);
+    void SetThemeMode(ThemeMode mode);
     bool RenderFrame();
 
     bool ShouldClose() const;
     bool Exists() const { return window_ != nullptr; }
     GLFWwindow* Window() const { return window_; }
+
+    std::function<void(ThemeMode)> onThemeModeChanged;
 
 private:
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);

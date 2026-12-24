@@ -3,6 +3,7 @@
 #include "common.h"
 #include "log.h"
 #include "platform.h"
+#include "scene.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -321,7 +322,8 @@ bool ProjectStore::SetFavorite(const std::string& id, bool favorite) {
 
 bool ProjectStore::CreateProject(const std::string& rawName,
                                  const std::filesystem::path& parent, Project& outProject,
-                                 std::string& errorMessage) {
+                                 std::string& errorMessage,
+                                 ProjectTemplate projectTemplate) {
     platform::NamedMutex lock(kProjectsStoreMutex);
     if (!preview_) {
         if (!lock.Lock()) {
@@ -378,6 +380,10 @@ bool ProjectStore::CreateProject(const std::string& rawName,
     metadata["id"] = project.id;
     metadata["name"] = name;
     metadata["created"] = platform::FormatIsoTime(now);
+    metadata["template"] = ProjectTemplateStorageName(projectTemplate);
+    if (projectTemplate == ProjectTemplate::Empty) {
+        metadata["defaultScene"] = "Assets/Scenes/Main.iscene";
+    }
     {
         std::ofstream out(target / L"project.intro", std::ios::binary | std::ios::trunc);
         if (!out) {
@@ -388,6 +394,47 @@ bool ProjectStore::CreateProject(const std::string& rawName,
             return false;
         }
         out << metadata.dump(2) << '\n';
+    }
+
+    bool contentCreated = true;
+    if (projectTemplate == ProjectTemplate::Empty) {
+        std::error_code contentEc;
+        const std::filesystem::path assets = target / L"Assets";
+        const std::filesystem::path scenes = assets / L"Scenes";
+        const std::filesystem::path materials = assets / L"Materials";
+        const std::filesystem::path scripts = assets / L"Scripts";
+        contentEc.clear();
+        std::filesystem::create_directories(scenes, contentEc);
+        if (!contentEc) {
+            std::filesystem::create_directories(materials, contentEc);
+        }
+        if (!contentEc) {
+            std::filesystem::create_directories(scripts, contentEc);
+        }
+        SceneDocument templateScene;
+        const int root = templateScene.RootCollection();
+        (void)templateScene.AddCubeObject(root);
+        const int cameraId = templateScene.AddCameraObject(root);
+        if (SceneObject* camera = templateScene.FindObject(cameraId)) {
+            camera->transform.position = {4.0f, -6.0f, 4.0f};
+            camera->transform.rotation = {46.686f, 45.0f, 0.0f};
+        }
+        if (contentEc || !templateScene.SaveToFile(scenes / L"Main.iscene")) {
+            contentCreated = false;
+        }
+    }
+    if (!contentCreated) {
+        errorMessage = "无法创建项目模板文件（请检查路径权限）";
+        std::error_code cleanupEc;
+        if (!existed) {
+            std::filesystem::remove_all(target, cleanupEc);
+        } else {
+            // The caller only passes an existing folder when it was empty; keep
+            // that promise by clearing the partial template output.
+            std::filesystem::remove_all(target / L"Assets", cleanupEc);
+            std::filesystem::remove(target / L"project.intro", cleanupEc);
+        }
+        return false;
     }
 
     project.modified = platform::FileModifiedTime(target / L"project.intro");
@@ -401,6 +448,30 @@ bool ProjectStore::CreateProject(const std::string& rawName,
     }
     LogInfo("Created project '%s' at '%s'", name.c_str(), platform::PathToUtf8(target).c_str());
     return true;
+}
+
+const char* ProjectTemplateName(ProjectTemplate projectTemplate) {
+    switch (projectTemplate) {
+    case ProjectTemplate::Empty:
+    default:
+        return "空项目";
+    }
+}
+
+const char* ProjectTemplateDescription(ProjectTemplate projectTemplate) {
+    switch (projectTemplate) {
+    case ProjectTemplate::Empty:
+    default:
+        return "包含 project.intro、Assets/Scenes/Main.iscene（一个正方体和一个相机）、空的 Materials 和 Scripts 文件夹";
+    }
+}
+
+const char* ProjectTemplateStorageName(ProjectTemplate projectTemplate) {
+    switch (projectTemplate) {
+    case ProjectTemplate::Empty:
+    default:
+        return "empty";
+    }
 }
 
 bool ProjectStore::RemoveFromList(const std::string& id) {

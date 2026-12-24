@@ -1,6 +1,8 @@
 #pragma once
 
 #include "common.h"
+#include <filesystem>
+#include <string>
 
 namespace intro {
 
@@ -77,5 +79,26 @@ struct Theme {
 };
 
 Theme MakeTheme(bool dark);
+
+// User preference for the editor's appearance. System follows Windows'
+// AppsUseLightTheme setting (and reacts to changes while running).
+enum class ThemeMode {
+    System = 0,
+    Light = 1,
+    Dark = 2,
+};
+
+const char* ThemeModeLabel(ThemeMode mode);
+const char* ThemeModeStorageName(ThemeMode mode);
+ThemeMode ParseThemeMode(const std::string& value, ThemeMode fallback = ThemeMode::System);
+bool ResolveDarkTheme(ThemeMode mode, bool systemDark);
+
+// Shared per-user appearance store (appearance.json in the Intro Engine
+// app-data directory). SettingsPage only edits the in-memory preference; the
+// host window persists it through these helpers.
+std::filesystem::path ThemePreferencePath();
+bool LoadThemePreference(const std::filesystem::path& path, ThemeMode& outMode);
+bool SaveThemePreference(const std::filesystem::path& path, ThemeMode mode,
+                         std::string* error = nullptr);
 
 } // namespace intro

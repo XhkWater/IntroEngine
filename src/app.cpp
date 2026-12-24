@@ -104,7 +104,8 @@ void Application::SetCallbacks() {
 bool Application::Initialize(bool enableValidation, bool hiddenTest) {
     hiddenTest_ = hiddenTest;
     validationEnabled_ = enableValidation;
-    dark_ = platform::SystemUsesDarkTheme();
+    (void)LoadThemePreference(ThemePreferencePath(), themeMode_);
+    dark_ = ResolveDarkTheme(themeMode_, platform::SystemUsesDarkTheme());
     theme_ = MakeTheme(dark_);
     iconPixels_ = platform::MakeAppIconRGBA(64);
 
@@ -165,7 +166,9 @@ bool Application::Initialize(bool enableValidation, bool hiddenTest) {
         [this](const std::string& name, const std::filesystem::path& parent,
                std::string& error) {
             Project project;
-            if (!store_.CreateProject(name, parent, project, error)) {
+            if (!store_.CreateProject(name, parent, project, error,
+                                      startPage_ ? startPage_->SelectedTemplate()
+                                                 : ProjectTemplate::Empty)) {
                 return false;
             }
             OpenEditor(project);
@@ -370,12 +373,16 @@ void Application::OpenEditor(const Project& project) {
         return;
     }
     auto editor = std::make_unique<EditorWindow>();
-    if (!editor->Create(project.name, dark_, true, validationEnabled_, project.path)) {
+    if (!editor->Create(project.name, dark_, true, validationEnabled_, project.path,
+                        themeMode_)) {
         if (startPage_) {
             startPage_->ShowToast("无法打开编辑器窗口");
         }
         return;
     }
+    editor->onThemeModeChanged = [this](ThemeMode mode) {
+        ApplyThemeModeFromEditor(mode);
+    };
     editor_ = std::move(editor);
 
     if (!tray_) {
@@ -456,7 +463,7 @@ void Application::UpdateThemeIfNeeded() {
         return;
     }
     lastThemeCheck_ = now;
-    const bool dark = platform::SystemUsesDarkTheme();
+    const bool dark = ResolveDarkTheme(themeMode_, platform::SystemUsesDarkTheme());
     if (dark == dark_) {
         return;
     }
@@ -470,6 +477,20 @@ void Application::UpdateThemeIfNeeded() {
         editor_->ApplyTheme(dark_);
     }
     LogInfo("System theme changed to %s", dark_ ? "dark" : "light");
+}
+
+void Application::ApplyThemeModeFromEditor(ThemeMode mode) {
+    themeMode_ = mode;
+    const bool dark = ResolveDarkTheme(mode, platform::SystemUsesDarkTheme());
+    if (dark == dark_) {
+        return;
+    }
+    dark_ = dark;
+    theme_ = MakeTheme(dark_);
+    if (startPage_) {
+        startPage_->SetTheme(theme_);
+    }
+    ApplyNativeTheme(startHwnd_);
 }
 
 void Application::ProcessWindowEvents() {

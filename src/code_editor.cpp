@@ -458,7 +458,8 @@ std::vector<CodeToken> TokenizeJsonLine(std::string_view line) {
             size_t j = i + 1;
             while (j < line.size() && line[j] != '"' && line[j] != '{' && line[j] != '}' &&
                    line[j] != '[' && line[j] != ']' && line[j] != ':' && line[j] != ',' &&
-                   !IsAsciiDigit(static_cast<unsigned char>(line[j]))) {
+                   !IsAsciiDigit(static_cast<unsigned char>(line[j])) &&
+                   !IsIdentStart(static_cast<unsigned char>(line[j]))) {
                 ++j;
             }
             AddToken(tokens, i, j, CodeTokenKind::Text);
@@ -1305,19 +1306,17 @@ int CodeEditor::ActiveColumn() const {
     if (!tab) {
         return 1;
     }
-    size_t column = 0;
-    (void)LineIndexForOffset(*tab, tab->caret, &column);
-    // Count UTF-8 codepoints for a user-facing column.
-    size_t count = 1;
-    size_t index = tab->lineStarts[LineIndexForOffset(*tab, tab->caret)] + column;
-    size_t at = tab->lineStarts[LineIndexForOffset(*tab, tab->caret)];
-    while (at < index) {
-        const size_t next = std::min(index, Utf8NextIndex(tab->text, at));
+    size_t byteColumn = 0;
+    const int line = static_cast<int>(LineIndexForOffset(*tab, tab->caret, &byteColumn));
+    const size_t lineStart = LineStart(*tab, line);
+    const size_t limit = std::min(tab->text.size(), lineStart + byteColumn);
+    int count = 1;
+    size_t at = lineStart;
+    while (at < limit) {
+        at = Utf8NextIndex(tab->text, at);
         ++count;
-        at = next;
-        (void)index;
     }
-    return static_cast<int>(count);
+    return count;
 }
 
 size_t CodeEditor::ActiveCaret() const {
@@ -1429,7 +1428,7 @@ void CodeEditor::DrawTextSegment(DrawList& drawList, float x, float baseline,
             drawList.AddText(fonts_, x, baseline, text.substr(i, j - i),
                              ascii ? kMonoFace : kRegularFace, px, color);
         }
-        x += MeasureContent(*Active(), i, j) - MeasureContent(*Active(), 0, i);
+        x += fonts_.Measure(text.substr(i, j - i), ascii ? kMonoFace : kRegularFace, px);
         i = j;
     }
 }
@@ -2413,6 +2412,9 @@ void CodeEditor::Layout(const Rect& body) {
             }
             return total;
         };
+        if (totalFrom(0, count - 1) <= available) {
+            firstVisibleTab_ = 0;
+        }
         if (active_ >= 0) {
             if (active_ < firstVisibleTab_) {
                 firstVisibleTab_ = active_;
@@ -2528,6 +2530,13 @@ void CodeEditor::UpdateCursorAt(float x, float y) {
         return;
     }
     if (textArea_.contains(x, y) && Active() != nullptr) {
+        const Tab* tab = Active();
+        const float contentHeight =
+            static_cast<float>(LineCount(*tab)) * std::max(1.0f, LineHeightPx());
+        if (contentHeight > textArea_.h && x >= textArea_.right() - S(12.0f)) {
+            cursor_ = CursorType::Arrow;
+            return;
+        }
         cursor_ = CursorType::IBeam;
         return;
     }

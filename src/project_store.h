@@ -7,6 +7,15 @@
 
 namespace intro {
 
+enum class ProjectTemplate {
+    Empty = 0,
+    Count = 1,
+};
+
+const char* ProjectTemplateName(ProjectTemplate projectTemplate);
+const char* ProjectTemplateDescription(ProjectTemplate projectTemplate);
+const char* ProjectTemplateStorageName(ProjectTemplate projectTemplate);
+
 struct Project {
     std::string id;
     std::string name;
@@ -33,7 +42,8 @@ public:
     bool SetFavorite(const std::string& id, bool favorite);
 
     bool CreateProject(const std::string& name, const std::filesystem::path& parent,
-                       Project& outProject, std::string& errorMessage);
+                       Project& outProject, std::string& errorMessage,
+                       ProjectTemplate projectTemplate = ProjectTemplate::Empty);
     bool RemoveFromList(const std::string& id);
     bool DeleteFromDisk(const std::string& id, std::string& errorMessage);
 

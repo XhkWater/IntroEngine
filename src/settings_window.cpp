@@ -26,7 +26,8 @@ HBRUSH SettingsWindow::MakeBackgroundBrush(bool dark) {
 
 bool SettingsWindow::Create(ShortcutManager& shortcuts,
                             const std::filesystem::path& settingsPath, bool darkTheme,
-                            bool showWindow, bool enableValidation, GLFWwindow* anchor) {
+                            bool showWindow, bool enableValidation, GLFWwindow* anchor,
+                            ThemeMode themeMode) {
     if (window_) {
         return true;
     }
@@ -147,6 +148,12 @@ bool SettingsWindow::Create(ShortcutManager& shortcuts,
     drawList_ = std::make_unique<DrawList>();
     page_ = std::make_unique<SettingsPage>(fonts_, shortcuts, settingsPath);
     page_->SetTheme(theme_);
+    page_->SetThemeMode(themeMode);
+    page_->onThemeModeChanged = [this](ThemeMode mode) {
+        if (onThemeModeChanged) {
+            onThemeModeChanged(mode);
+        }
+    };
     page_->SetViewport(static_cast<float>(framebufferWidth),
                        static_cast<float>(framebufferHeight), scale_);
     page_->PreloadFonts();
@@ -222,6 +229,12 @@ void SettingsWindow::ApplyTheme(bool darkTheme) {
     if (hwnd_) {
         platform::ApplyWindowTheme(hwnd_, dark_);
         InvalidateRect(hwnd_, nullptr, TRUE);
+    }
+}
+
+void SettingsWindow::SetThemeMode(ThemeMode mode) {
+    if (page_) {
+        page_->SetThemeMode(mode);
     }
 }
 

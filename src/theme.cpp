@@ -1,6 +1,14 @@
 #include "theme.h"
 
+#include "platform.h"
+
+#include <fstream>
+#include <nlohmann/json.hpp>
+
 namespace intro {
+namespace {
+using json = nlohmann::json;
+}
 
 Theme MakeTheme(bool dark) {
     Theme t;
@@ -139,6 +147,96 @@ Theme MakeTheme(bool dark) {
         t.syntaxProperty = Hex(0x0451A5);
     }
     return t;
+}
+
+const char* ThemeModeLabel(ThemeMode mode) {
+    switch (mode) {
+    case ThemeMode::Light: return "浅色";
+    case ThemeMode::Dark: return "深色";
+    case ThemeMode::System:
+    default:
+        return "跟随系统";
+    }
+}
+
+const char* ThemeModeStorageName(ThemeMode mode) {
+    switch (mode) {
+    case ThemeMode::Light: return "light";
+    case ThemeMode::Dark: return "dark";
+    case ThemeMode::System:
+    default:
+        return "system";
+    }
+}
+
+ThemeMode ParseThemeMode(const std::string& value, ThemeMode fallback) {
+    const std::string lowered = ToLowerAscii(TrimAscii(value));
+    if (lowered == "light") {
+        return ThemeMode::Light;
+    }
+    if (lowered == "dark") {
+        return ThemeMode::Dark;
+    }
+    if (lowered == "system" || lowered == "auto") {
+        return ThemeMode::System;
+    }
+    return fallback;
+}
+
+bool ResolveDarkTheme(ThemeMode mode, bool systemDark) {
+    switch (mode) {
+    case ThemeMode::Light: return false;
+    case ThemeMode::Dark: return true;
+    case ThemeMode::System:
+    default:
+        return systemDark;
+    }
+}
+
+std::filesystem::path ThemePreferencePath() {
+    return platform::AppDataDir() / L"appearance.json";
+}
+
+bool LoadThemePreference(const std::filesystem::path& path, ThemeMode& outMode) {
+    outMode = ThemeMode::System;
+    if (path.empty()) {
+        return false;
+    }
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        return false;
+    }
+    try {
+        json document;
+        stream >> document;
+        if (!document.is_object() || !document.contains("themeMode") ||
+            !document["themeMode"].is_string()) {
+            return false;
+        }
+        outMode = ParseThemeMode(document["themeMode"].get<std::string>(), ThemeMode::System);
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+bool SaveThemePreference(const std::filesystem::path& path, ThemeMode mode, std::string* error) {
+    if (path.empty()) {
+        if (error) {
+            *error = "外观设置路径为空";
+        }
+        return false;
+    }
+    json document = json::object();
+    document["themeMode"] = ThemeModeStorageName(mode);
+    std::string writeError;
+    if (!platform::WriteFileAtomically(path, document.dump(2) + "\n", &writeError)) {
+        if (error) {
+            *error = writeError;
+        }
+        return false;
+    }
+    return true;
 }
 
 } // namespace intro

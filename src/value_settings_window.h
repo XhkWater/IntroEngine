@@ -35,8 +35,9 @@ struct ValueSettingsChoice {
 
 // Independent, draggable native window hosting one compact settings option:
 // either the scene's default camera or the project's default scene. The value
-// can be chosen through the 选择 button (an inline outliner-like camera list or
-// the project scene picker) or by dragging an item onto the option card.
+// is chosen through the 选择 button (an inline outliner-like camera list or the
+// project scene picker); dragging from the main window is intentionally not
+// supported.
 class ValueSettingsWindow {
 public:
     ValueSettingsWindow();
@@ -63,15 +64,8 @@ public:
     std::function<bool(const std::filesystem::path&)> onChoosePath;
     std::function<void()> onBrowse;
 
-    // Cross-window drag state, set by the host before each RenderFrame.
-    void SetCameraDragState(bool active, bool valid, int objectId, const std::string& name,
-                            bool released);
-    void SetFileDragState(bool active, bool valid, const std::filesystem::path& path,
-                          bool released);
-
     // Preview / self-test helpers.
     bool ChooserOpen() const { return chooserOpen_; }
-    bool DropFilesForPreview(const std::vector<std::filesystem::path>& paths);
 
 private:
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -93,7 +87,6 @@ private:
     float BaselineInRect(const Rect& rect, int face, int pixelSize) const;
     void Layout();
     void Draw(DrawList& drawList, const UiInput& input);
-    bool ApplyFileDrop(const std::filesystem::path& path);
     bool ApplyChoice(int id);
     int ChooserRowAt(float x, float y) const;
 
@@ -125,7 +118,6 @@ private:
     float pendingScrollX_ = 0.0f;
     std::vector<int> pendingKeys_;
     std::vector<uint32_t> pendingChars_;
-    std::vector<std::filesystem::path> pendingDrops_;
 
     Rect bounds_{};
     Rect titleRect_{};
@@ -144,15 +136,6 @@ private:
     float lastMouseX_ = 0.0f;
     float lastMouseY_ = 0.0f;
 
-    bool cameraDragActive_ = false;
-    bool cameraDragValid_ = false;
-    int cameraDragId_ = -1;
-    std::string cameraDragName_;
-    bool cameraDragReleased_ = false;
-    bool fileDragActive_ = false;
-    bool fileDragValid_ = false;
-    std::filesystem::path fileDragPath_;
-    bool fileDragReleased_ = false;
 };
 
 } // namespace intro

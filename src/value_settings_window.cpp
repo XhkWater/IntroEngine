@@ -128,7 +128,6 @@ bool ValueSettingsWindow::Create(ValueSettingsKind kind, bool darkTheme, bool sh
             hwnd_, GWLP_WNDPROC,
             reinterpret_cast<LONG_PTR>(&ValueSettingsWindow::WindowProc)));
         SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
-        DragAcceptFiles(hwnd_, TRUE);
     }
     platform::ApplyWindowTheme(hwnd_, dark_);
 
@@ -217,7 +216,6 @@ void ValueSettingsWindow::Destroy() {
             ibeamCursor_ = nullptr;
         }
         if (hwnd_ && originalProc_) {
-            DragAcceptFiles(hwnd_, FALSE);
             SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
             SetWindowLongPtrW(hwnd_, GWLP_WNDPROC,
                               reinterpret_cast<LONG_PTR>(originalProc_));
@@ -378,45 +376,6 @@ bool ValueSettingsWindow::ApplyChoice(int id) {
     return onChooseId(id);
 }
 
-bool ValueSettingsWindow::ApplyFileDrop(const std::filesystem::path& path) {
-    std::error_code ec;
-    if (kind_ != ValueSettingsKind::ProjectDefaultScene || path.empty() || !IsScenePath(path) ||
-        !std::filesystem::is_regular_file(path, ec)) {
-        return false;
-    }
-    if (!onChoosePath) {
-        return false;
-    }
-    return onChoosePath(path);
-}
-
-bool ValueSettingsWindow::DropFilesForPreview(
-    const std::vector<std::filesystem::path>& paths) {
-    for (const std::filesystem::path& path : paths) {
-        if (ApplyFileDrop(path)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-void ValueSettingsWindow::SetCameraDragState(bool active, bool valid, int objectId,
-                                             const std::string& name, bool released) {
-    cameraDragActive_ = active;
-    cameraDragValid_ = valid;
-    cameraDragId_ = objectId;
-    cameraDragName_ = name;
-    cameraDragReleased_ = released;
-}
-
-void ValueSettingsWindow::SetFileDragState(bool active, bool valid,
-                                           const std::filesystem::path& path, bool released) {
-    fileDragActive_ = active;
-    fileDragValid_ = valid;
-    fileDragPath_ = path;
-    fileDragReleased_ = released;
-}
-
 bool ValueSettingsWindow::RenderFrame() {
     if (!window_ || !renderer_ || !drawList_) {
         return false;
@@ -438,16 +397,6 @@ bool ValueSettingsWindow::RenderFrame() {
     bounds_ = {0.0f, 0.0f, static_cast<float>(framebufferWidth),
                static_cast<float>(framebufferHeight)};
 
-    if (kind_ == ValueSettingsKind::ProjectDefaultScene && !pendingDrops_.empty()) {
-        std::vector<std::filesystem::path> drops;
-        drops.swap(pendingDrops_);
-        for (const std::filesystem::path& path : drops) {
-            if (ApplyFileDrop(path)) {
-                break;
-            }
-        }
-    }
-
     const UiInput input =
         BuildInput(framebufferWidth, framebufferHeight, windowWidth, windowHeight);
     lastMouseX_ = input.mouseX;
@@ -465,22 +414,6 @@ bool ValueSettingsWindow::RenderFrame() {
             chooserOpen_ = false;
         } else {
             glfwSetWindowShouldClose(window_, GLFW_TRUE);
-        }
-    }
-
-    // Cross-window drops from the main window's outliner / file explorer.
-    const bool overCard = cardRect_.contains(lastMouseX_, lastMouseY_);
-    if (kind_ == ValueSettingsKind::SceneDefaultCamera) {
-        if (cameraDragActive_ && cameraDragValid_ && cameraDragReleased_ && overCard) {
-            (void)ApplyChoice(cameraDragId_);
-            cameraDragActive_ = false;
-            cameraDragReleased_ = false;
-        }
-    } else {
-        if (fileDragActive_ && fileDragValid_ && fileDragReleased_ && overCard) {
-            (void)ApplyFileDrop(fileDragPath_);
-            fileDragActive_ = false;
-            fileDragReleased_ = false;
         }
     }
 
@@ -546,20 +479,10 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
                                subtitle, kFaceRegular, subtitlePx, theme_.textDim,
                                subtitleRect_.w);
 
-    const bool cameraHover = scene && cameraDragActive_ && cameraDragValid_ && cardRect_.contains(
-        lastMouseX_, lastMouseY_);
-    const bool fileHover = !scene && fileDragActive_ && fileDragValid_ && cardRect_.contains(
-        lastMouseX_, lastMouseY_);
-    const bool dropHover = cameraHover || fileHover;
-
     drawList.AddRoundedRect(cardRect_, S(10.0f), theme_.fieldBg);
-    if (dropHover) {
-        drawList.AddRoundedRect(cardRect_, S(10.0f), WithAlpha(theme_.accent, 30));
-    }
     drawList.AddRoundedRectOutline(cardRect_, S(10.0f),
-                                   dropHover ? std::max(1.5f, S(1.5f)) : S(1.0f),
-                                   dropHover || chooserOpen_ ? theme_.accent
-                                                             : theme_.fieldBorder);
+                                   chooserOpen_ ? std::max(1.5f, S(1.5f)) : S(1.0f),
+                                   chooserOpen_ ? theme_.accent : theme_.fieldBorder);
 
     const std::string caption = scene ? "默认相机" : "默认场景";
     const float captionBaseline = cardRect_.y + S(22.0f);
@@ -594,18 +517,11 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
                      kFaceRegular, buttonPx, theme_.accentText);
 
     const int hintPx = Px(12.0f);
-    std::string hint;
-    if (dropHover) {
-        hint = scene ? "松开鼠标，设为默认相机" : "松开鼠标，设为默认场景";
-    } else if (scene) {
-        hint = "点击选择，或从场景大纲拖到此处";
-    } else {
-        hint = "点击选择，或从文件资源管理器拖到此处";
-    }
+    const std::string hint =
+        scene ? "点击“选择”，在列表中选择默认相机" : "点击“选择”，从项目中选择默认场景";
     drawList.AddTextEllipsized(fonts_, hintRect_.x,
                                BaselineInRect(hintRect_, kFaceRegular, hintPx), hint,
-                               kFaceRegular, hintPx,
-                               dropHover ? theme_.accent : theme_.textFaint, hintRect_.w);
+                               kFaceRegular, hintPx, theme_.textFaint, hintRect_.w);
 
     if (!scene || !chooserOpen_) {
         return;
@@ -737,26 +653,6 @@ LRESULT ValueSettingsWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM l
     case WM_SIZE:
         InvalidateRect(hwnd_, nullptr, TRUE);
         break;
-    case WM_DROPFILES: {
-        HDROP drop = reinterpret_cast<HDROP>(wParam);
-        if (drop) {
-            const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
-            for (UINT i = 0; i < count; ++i) {
-                const UINT length = DragQueryFileW(drop, i, nullptr, 0);
-                if (length == 0) {
-                    continue;
-                }
-                std::wstring buffer(length + 1, L'\0');
-                const UINT copied = DragQueryFileW(drop, i, buffer.data(), length + 1);
-                if (copied > 0) {
-                    buffer.resize(copied);
-                    pendingDrops_.emplace_back(buffer);
-                }
-            }
-            DragFinish(drop);
-        }
-        return 0;
-    }
     default:
         break;
     }

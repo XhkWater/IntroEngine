@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -36,7 +37,8 @@ public:
 
     bool Create(const std::string& projectName, bool darkTheme, bool showWindow = true,
                 bool enableValidation = false,
-                const std::filesystem::path& projectRoot = {});
+                const std::filesystem::path& projectRoot = {},
+                ThemeMode themeMode = ThemeMode::System);
     void Destroy();
     void ApplyTheme(bool darkTheme);
     bool RenderFrame();
@@ -51,6 +53,10 @@ public:
     bool Exists() const { return window_ != nullptr; }
     bool IsIconified() const;
     GLFWwindow* Window() const { return window_; }
+
+    // Called after the user picks a different appearance in 个性设置. The host
+    // application uses this to update the start page as well.
+    std::function<void(ThemeMode)> onThemeModeChanged;
 
 private:
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -71,6 +77,7 @@ private:
     void SyncFlyPointerCapture();
     void OpenAdd();
     void OpenSettings();
+    void ApplyThemeModeFromSettings(ThemeMode mode);
     void OpenScenePicker(int panelId, const std::filesystem::path& initial);
     void OpenSceneSettings(int panelId);
     void OpenProjectSettings();
@@ -88,6 +95,7 @@ private:
     HBRUSH brush_ = nullptr;
     HHOOK keyboardHook_ = nullptr;
     bool dark_ = true;
+    ThemeMode themeMode_ = ThemeMode::System;
     bool validationEnabled_ = false;
     Theme theme_ = MakeTheme(true);
 
