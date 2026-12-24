@@ -268,6 +268,19 @@ enum class SceneMeshSelectMode {
     Face = 2,
 };
 
+constexpr int kSceneMeshSubdivideMinCuts = 1;
+constexpr int kSceneMeshSubdivideMaxCuts = 10;
+
+// Controls inside Edit Mode's Subdivide operator panel (operator popup).
+enum class SceneSubdivideControl : int {
+    Decrement = 0,
+    Value,
+    Increment,
+    Cancel,
+    Apply,
+    Count,
+};
+
 enum class SceneTransformTarget {
     Objects,
     MeshVertices,
@@ -567,6 +580,14 @@ public:
     // Edit Mode tool column on the left edge of the viewport: the 挤出 (E)
     // button. Empty outside Edit Mode.
     Rect SceneEditExtrudeButtonRect(int panelId) const;
+    // The 细分 (D) button sits directly below Extrude in the same column.
+    Rect SceneEditSubdivideButtonRect(int panelId) const;
+    bool SceneSubdivideActive() const { return sceneSubdivide_.active; }
+    int SceneSubdivideCuts() const {
+        return sceneSubdivide_.active ? sceneSubdivide_.cuts : sceneSubdivideCuts_;
+    }
+    Rect SceneSubdividePopupRect() const { return sceneSubdivide_.rect; }
+    Rect SceneSubdivideControlRect(SceneSubdivideControl control) const;
     // Material Mode (材质设置): only polygon faces are selectable and the
     // floating palette lists one button per Mesh Renderer with its 编号.
     // The first nine renderers carry a 1..9 shortcut badge, later ones none.
@@ -967,6 +988,29 @@ private:
         std::string extrudeLabel;
     };
 
+    // Blender-style Subdivide operator panel: the live preview is always
+    // rebuilt from the exact pre-operation mesh, so changing the cut count is
+    // reversible, Esc restores every byte snapshot, and Enter commits one
+    // history entry labeled 细分.
+    struct SceneSubdivideState {
+        bool active = false;
+        int panelId = -1;
+        int objectId = -1;
+        SceneMeshSelectMode mode = SceneMeshSelectMode::Face;
+        int cuts = 1;
+        SceneMesh originalMesh;
+        std::vector<SceneMeshRenderer> originalRenderers;
+        std::set<int> originalSelection;
+        int originalHover = -1;
+        bool dirtyBefore = false;
+        Rect rect{};
+        std::array<Rect, static_cast<size_t>(SceneSubdivideControl::Count)> controls{};
+        int pressedControl = -1;
+    };
+
+    SceneSubdivideState sceneSubdivide_;
+    int sceneSubdivideCuts_ = kSceneMeshSubdivideMinCuts;
+
     // Left-button press / drag in the 3D view. A press that never crosses the
     // drag threshold is a click pick; a longer drag becomes a marquee box.
     struct SceneMarqueeState {
@@ -1342,6 +1386,16 @@ private:
     // geometry in a modal transform with numeric input and X/Y/Z constraints.
     bool TryStartSceneExtrudeModal(const UiInput& input);
     bool StartSceneExtrudeModal(Panel& panel);
+    // Blender-style D: preview Subdivide with a cuts stepper; Enter applies,
+    // Esc / right click restores the original mesh and selection.
+    bool TryStartSceneSubdivide(const UiInput& input);
+    bool BeginSceneSubdivide(Panel& panel);
+    void UpdateSceneSubdivideInput(const UiInput& input);
+    void SetSceneSubdivideCuts(Panel& panel, int cuts);
+    void ConfirmSceneSubdivide();
+    void CancelSceneSubdivide();
+    void LayoutSceneSubdivide();
+    void DrawSceneSubdividePopup(DrawList& drawList, const Panel& panel);
     void UpdateSceneTransformModal(const UiInput& input);
     void ApplySceneTransformModalAt(float mouseX, float mouseY);
     void ApplySceneTransformModalNumeric();

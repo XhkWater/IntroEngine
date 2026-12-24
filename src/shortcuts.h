@@ -85,6 +85,7 @@ enum class ShortcutAction : int {
     MeshEditDeselectAll,
     MeshEditInvertSelection,
     MeshEditExtrude,
+    MeshEditSubdivide,
     MeshEditDelete,
     MeshEditDeleteAlt,
     // Material Mode (the first nine Mesh Renderers carry a shortcut)

@@ -6086,6 +6086,19 @@ void EditorWorkspace::UpdateCursor() {
         }
     }
     if (panel->type == PanelType::SceneEditor && !panel->scenePath.empty()) {
+        if (sceneSubdivide_.active) {
+            cursor_ = CursorType::Arrow;
+            if (sceneSubdivide_.panelId == panel->id) {
+                for (int i = 0; i < static_cast<int>(SceneSubdivideControl::Count); ++i) {
+                    const Rect control = sceneSubdivide_.controls[static_cast<size_t>(i)];
+                    if (control.w > 0.0f && control.contains(mouseX_, mouseY_)) {
+                        cursor_ = CursorType::Hand;
+                        break;
+                    }
+                }
+            }
+            return;
+        }
         Vec3 gizmoDir;
         if (SceneGizmoHit(*panel, mouseX_, mouseY_, gizmoDir)) {
             cursor_ = CursorType::Hand;
@@ -6111,6 +6124,12 @@ void EditorWorkspace::UpdateCursor() {
                 }
                 const Rect extrude = SceneEditExtrudeButtonRect(panel->id);
                 if (extrude.w > 0.0f && extrude.contains(mouseX_, mouseY_) &&
+                    !panel->scene.editSelected.empty()) {
+                    cursor_ = CursorType::Hand;
+                    return;
+                }
+                const Rect subdivide = SceneEditSubdivideButtonRect(panel->id);
+                if (subdivide.w > 0.0f && subdivide.contains(mouseX_, mouseY_) &&
                     !panel->scene.editSelected.empty()) {
                     cursor_ = CursorType::Hand;
                     return;
@@ -8735,6 +8754,16 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
+    if (sceneSubdivide_.active) {
+        UpdateSceneSubdivideInput(input);
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
+    }
+
     if (transformModal_.active) {
         UpdateSceneTransformModal(input);
         ComputeLayout();
@@ -8755,6 +8784,15 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     }
 
     if (TryStartSceneExtrudeModal(input)) {
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
+    }
+
+    if (TryStartSceneSubdivide(input)) {
         ComputeLayout();
         LayoutActionMenu();
         LayoutModal();
@@ -10719,6 +10757,7 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     DrawSceneMaterialUvEditor(drawList, panel);
     DrawSceneTransformHud(drawList, panel);
     DrawSceneFlyHud(drawList, panel);
+    DrawSceneSubdividePopup(drawList, panel);
     drawList.ResetScissor();
 }
 

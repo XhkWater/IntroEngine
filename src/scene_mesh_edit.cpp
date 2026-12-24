@@ -3499,6 +3499,480 @@ MeshExtrudeBuild BuildMeshExtrude(const SceneObject& object, SceneMeshSelectMode
     return result;
 }
 
+// ---------------------------------------------------------------------------
+// Blender-style Subdivide
+//
+// The chosen edges are split into cuts + 1 segments. Unselected faces that
+// share a split edge receive the new boundary vertices as n-gons, so the mesh
+// stays watertight; fully split quads become a grid, triangles a barycentric
+// grid, and larger n-gons a fan around their centre. Positions and UVs are
+// interpolated linearly, renderer ownership is inherited from the source face,
+// and the caller chooses which resulting elements stay selected.
+// ---------------------------------------------------------------------------
+
+struct MeshSubdivideBuild {
+    bool ok = false;
+    int cuts = 0;
+    int splitEdgeCount = 0;
+    SceneMesh mesh;
+    std::vector<SceneMeshRenderer> renderers;
+    std::set<int> selection;
+};
+
+MeshSubdivideBuild BuildMeshSubdivide(const SceneObject& object, SceneMeshSelectMode mode,
+                                      const std::set<int>& selected, int requestedCuts) {
+    MeshSubdivideBuild result;
+    if (!object.mesh.has_value()) {
+        return result;
+    }
+    const int cuts =
+        std::clamp(requestedCuts, kSceneMeshSubdivideMinCuts, kSceneMeshSubdivideMaxCuts);
+    const int segments = cuts + 1;
+    SceneMesh old = *object.mesh;
+    SceneMeshEnsureUVs(old);
+    const std::vector<int> owners = BuildFaceRendererOwners(object);
+    const auto ownerOf = [&owners](size_t polygon) {
+        return polygon < owners.size() ? owners[polygon] : 0;
+    };
+    const std::vector<SceneMeshEdge> edges = SceneMeshEdges(old);
+
+    std::set<uint64_t> selectedEdges;
+    std::set<uint32_t> selectedVertices;
+    std::set<size_t> selectedFaces;
+    const auto addEdge = [&selectedEdges](uint32_t a, uint32_t b, size_t vertexCount) {
+        if (a != b && a < vertexCount && b < vertexCount) {
+            selectedEdges.insert(MeshEdgeKey(a, b));
+        }
+    };
+    if (mode == SceneMeshSelectMode::Edge) {
+        for (int index : selected) {
+            if (index >= 0 && static_cast<size_t>(index) < edges.size()) {
+                const SceneMeshEdge& edge = edges[static_cast<size_t>(index)];
+                addEdge(edge.a, edge.b, old.vertices.size());
+            }
+        }
+    } else if (mode == SceneMeshSelectMode::Face) {
+        for (int index : selected) {
+            if (index < 0 || static_cast<size_t>(index) >= old.polygons.size()) {
+                continue;
+            }
+            const std::vector<uint32_t>& polygon = old.polygons[static_cast<size_t>(index)];
+            if (polygon.size() < 3) {
+                continue;
+            }
+            bool valid = true;
+            for (uint32_t corner : polygon) {
+                if (corner >= old.vertices.size()) {
+                    valid = false;
+                    break;
+                }
+            }
+            if (!valid) {
+                continue;
+            }
+            for (size_t i = 0; i < polygon.size(); ++i) {
+                addEdge(polygon[i], polygon[(i + 1) % polygon.size()], old.vertices.size());
+            }
+            selectedFaces.insert(static_cast<size_t>(index));
+        }
+    } else {
+        for (int index : selected) {
+            if (index >= 0 && static_cast<size_t>(index) < old.vertices.size()) {
+                selectedVertices.insert(static_cast<uint32_t>(index));
+            }
+        }
+        // Vertex select flushes to an edge only when both endpoints are
+        // selected, matching selection conversion and Blender's edit mesh.
+        for (const SceneMeshEdge& edge : edges) {
+            if (selectedVertices.count(edge.a) > 0 && selectedVertices.count(edge.b) > 0) {
+                addEdge(edge.a, edge.b, old.vertices.size());
+            }
+        }
+    }
+    if (selectedEdges.empty()) {
+        return result;
+    }
+
+    SceneMesh next;
+    next.smoothShading = old.smoothShading;
+    next.vertices = old.vertices;
+    std::map<uint64_t, std::vector<uint32_t>> cutsByEdge;
+    for (uint64_t key : selectedEdges) {
+        const uint32_t low = static_cast<uint32_t>(key >> 32);
+        const uint32_t high = static_cast<uint32_t>(key & 0xFFFFFFFFu);
+        std::vector<uint32_t> created;
+        created.reserve(static_cast<size_t>(cuts));
+        for (int k = 1; k <= cuts; ++k) {
+            const float t = static_cast<float>(k) / static_cast<float>(segments);
+            const Vec3 position =
+                MeshAdd(MeshScale(old.vertices[low], 1.0f - t),
+                        MeshScale(old.vertices[high], t));
+            created.push_back(static_cast<uint32_t>(next.vertices.size()));
+            next.vertices.push_back(position);
+        }
+        cutsByEdge.emplace(key, std::move(created));
+    }
+    // k-th cut on the directed edge a -> b (1..cuts).
+    const auto cutVertex = [&cutsByEdge, cuts](uint32_t a, uint32_t b, int k) {
+        const std::vector<uint32_t>& chain = cutsByEdge.at(MeshEdgeKey(a, b));
+        return a < b ? chain[static_cast<size_t>(k - 1)]
+                     : chain[static_cast<size_t>(cuts - k)];
+    };
+    const auto lerpUV = [](const Vec2& a, const Vec2& b, float t) {
+        return Vec2{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
+    };
+    const auto faceUV = [&old](size_t p, size_t corner) {
+        if (p < old.polygonUVs.size() && corner < old.polygonUVs[p].size()) {
+            return old.polygonUVs[p][corner];
+        }
+        return Vec2{};
+    };
+    const auto addInteriorVertex = [&next](const Vec3& position, const Vec2& uv) {
+        const uint32_t index = static_cast<uint32_t>(next.vertices.size());
+        next.vertices.push_back(position);
+        return index;
+    };
+
+    std::vector<std::vector<uint32_t>> oldToNewFaces(old.polygons.size());
+    std::vector<int> newFaceOwners;
+    const auto appendFace = [&](std::vector<uint32_t> polygon, std::vector<Vec2> uvs,
+                                size_t source) {
+        const uint32_t index = static_cast<uint32_t>(next.polygons.size());
+        next.polygons.push_back(std::move(polygon));
+        next.polygonUVs.push_back(std::move(uvs));
+        newFaceOwners.push_back(ownerOf(source));
+        oldToNewFaces[source].push_back(index);
+    };
+
+    for (size_t p = 0; p < old.polygons.size(); ++p) {
+        const std::vector<uint32_t>& polygon = old.polygons[p];
+        bool valid = polygon.size() >= 3;
+        if (valid) {
+            for (uint32_t corner : polygon) {
+                if (corner >= old.vertices.size()) {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if (!valid) {
+            std::vector<Vec2> uvs;
+            uvs.reserve(polygon.size());
+            for (size_t i = 0; i < polygon.size(); ++i) {
+                uvs.push_back(faceUV(p, i));
+            }
+            appendFace(polygon, std::move(uvs), p);
+            continue;
+        }
+        bool full = true;
+        for (size_t i = 0; i < polygon.size(); ++i) {
+            const uint32_t a = polygon[i];
+            const uint32_t b = polygon[(i + 1) % polygon.size()];
+            if (a == b || selectedEdges.count(MeshEdgeKey(a, b)) == 0) {
+                full = false;
+                break;
+            }
+        }
+
+        if (!full) {
+            std::vector<uint32_t> loop;
+            std::vector<Vec2> loopUVs;
+            loop.reserve(polygon.size() * static_cast<size_t>(segments));
+            loopUVs.reserve(polygon.size() * static_cast<size_t>(segments));
+            for (size_t i = 0; i < polygon.size(); ++i) {
+                const uint32_t a = polygon[i];
+                const uint32_t b = polygon[(i + 1) % polygon.size()];
+                const Vec2& ua = old.polygonUVs[p][i];
+                const Vec2& ub = old.polygonUVs[p][(i + 1) % polygon.size()];
+                loop.push_back(a);
+                loopUVs.push_back(ua);
+                if (a == b || selectedEdges.count(MeshEdgeKey(a, b)) == 0) {
+                    continue;
+                }
+                for (int k = 1; k <= cuts; ++k) {
+                    loop.push_back(cutVertex(a, b, k));
+                    loopUVs.push_back(
+                        lerpUV(ua, ub, static_cast<float>(k) / static_cast<float>(segments)));
+                }
+            }
+            appendFace(std::move(loop), std::move(loopUVs), p);
+            continue;
+        }
+
+        if (polygon.size() == 4) {
+            // A fully split quad becomes a (cuts+1)^2 quad grid.
+            std::vector<std::vector<uint32_t>> grid(
+                static_cast<size_t>(segments + 1),
+                std::vector<uint32_t>(static_cast<size_t>(segments + 1), 0));
+            std::vector<std::vector<Vec2>> gridUV(
+                static_cast<size_t>(segments + 1),
+                std::vector<Vec2>(static_cast<size_t>(segments + 1)));
+            const Vec2 uv[4] = {faceUV(p, 0), faceUV(p, 1), faceUV(p, 2), faceUV(p, 3)};
+            for (int j = 0; j <= segments; ++j) {
+                for (int i = 0; i <= segments; ++i) {
+                    const float u = static_cast<float>(i) / static_cast<float>(segments);
+                    const float v = static_cast<float>(j) / static_cast<float>(segments);
+                    uint32_t index = 0;
+                    if (j == 0) {
+                        index = i == 0       ? polygon[0]
+                                : i == segments ? polygon[1]
+                                                : cutVertex(polygon[0], polygon[1], i);
+                    } else if (i == segments) {
+                        index = j == segments ? polygon[2]
+                                              : cutVertex(polygon[1], polygon[2], j);
+                    } else if (j == segments) {
+                        index = i == 0 ? polygon[3]
+                                       : cutVertex(polygon[2], polygon[3], segments - i);
+                    } else if (i == 0) {
+                        index = cutVertex(polygon[3], polygon[0], segments - j);
+                    } else {
+                        const Vec3 position = MeshAdd(
+                            MeshAdd(MeshScale(old.vertices[polygon[0]], (1.0f - u) * (1.0f - v)),
+                                    MeshScale(old.vertices[polygon[1]], u * (1.0f - v))),
+                            MeshAdd(MeshScale(old.vertices[polygon[2]], u * v),
+                                    MeshScale(old.vertices[polygon[3]], (1.0f - u) * v)));
+                        const Vec2 uvAt{
+                            uv[0].x * (1.0f - u) * (1.0f - v) + uv[1].x * u * (1.0f - v) +
+                                uv[2].x * u * v + uv[3].x * (1.0f - u) * v,
+                            uv[0].y * (1.0f - u) * (1.0f - v) + uv[1].y * u * (1.0f - v) +
+                                uv[2].y * u * v + uv[3].y * (1.0f - u) * v,
+                        };
+                        gridUV[static_cast<size_t>(j)][static_cast<size_t>(i)] = uvAt;
+                        grid[static_cast<size_t>(j)][static_cast<size_t>(i)] =
+                            addInteriorVertex(position, uvAt);
+                        continue;
+                    }
+                    grid[static_cast<size_t>(j)][static_cast<size_t>(i)] = index;
+                    gridUV[static_cast<size_t>(j)][static_cast<size_t>(i)] = {
+                        uv[0].x * (1.0f - u) * (1.0f - v) + uv[1].x * u * (1.0f - v) +
+                            uv[2].x * u * v + uv[3].x * (1.0f - u) * v,
+                        uv[0].y * (1.0f - u) * (1.0f - v) + uv[1].y * u * (1.0f - v) +
+                            uv[2].y * u * v + uv[3].y * (1.0f - u) * v,
+                    };
+                }
+            }
+            for (int j = 0; j < segments; ++j) {
+                for (int i = 0; i < segments; ++i) {
+                    const size_t sj = static_cast<size_t>(j);
+                    const size_t si = static_cast<size_t>(i);
+                    appendFace({grid[sj][si], grid[sj][si + 1], grid[sj + 1][si + 1],
+                                grid[sj + 1][si]},
+                               {gridUV[sj][si], gridUV[sj][si + 1], gridUV[sj + 1][si + 1],
+                                gridUV[sj + 1][si]},
+                               p);
+                }
+            }
+            continue;
+        }
+
+        if (polygon.size() == 3) {
+            // A fully split triangle becomes a barycentric grid of (cuts+1)^2
+            // triangles: three corner fans plus the inverted interior faces.
+            const size_t stride = static_cast<size_t>(segments + 1);
+            std::vector<uint32_t> triangleGrid(stride * stride, 0);
+            std::vector<Vec2> triangleUV(stride * stride);
+            const Vec2 uv[3] = {faceUV(p, 0), faceUV(p, 1), faceUV(p, 2)};
+            for (int j = 0; j <= segments; ++j) {
+                for (int i = 0; i + j <= segments; ++i) {
+                    const float w1 = static_cast<float>(i) / static_cast<float>(segments);
+                    const float w2 = static_cast<float>(j) / static_cast<float>(segments);
+                    const float w0 = 1.0f - w1 - w2;
+                    uint32_t index = 0;
+                    if (j == 0) {
+                        index = i == 0       ? polygon[0]
+                                : i == segments ? polygon[1]
+                                                : cutVertex(polygon[0], polygon[1], i);
+                    } else if (i == 0) {
+                        index = j == segments ? polygon[2]
+                                              : cutVertex(polygon[0], polygon[2], j);
+                    } else if (i + j == segments) {
+                        index = i == segments ? polygon[1]
+                                              : cutVertex(polygon[1], polygon[2], j);
+                    } else {
+                        const Vec3 position = MeshAdd(
+                            MeshAdd(MeshScale(old.vertices[polygon[0]], w0),
+                                    MeshScale(old.vertices[polygon[1]], w1)),
+                            MeshScale(old.vertices[polygon[2]], w2));
+                        index = addInteriorVertex(
+                            position, {uv[0].x * w0 + uv[1].x * w1 + uv[2].x * w2,
+                                       uv[0].y * w0 + uv[1].y * w1 + uv[2].y * w2});
+                    }
+                    const size_t slot = static_cast<size_t>(j) * stride +
+                                        static_cast<size_t>(i);
+                    triangleGrid[slot] = index;
+                    triangleUV[slot] = {
+                        uv[0].x * w0 + uv[1].x * w1 + uv[2].x * w2,
+                        uv[0].y * w0 + uv[1].y * w1 + uv[2].y * w2,
+                    };
+                }
+            }
+            const auto at = [stride, &triangleGrid](int i, int j) {
+                return triangleGrid[static_cast<size_t>(j) * stride +
+                                    static_cast<size_t>(i)];
+            };
+            const auto uvAt = [stride, &triangleUV](int i, int j) {
+                return triangleUV[static_cast<size_t>(j) * stride +
+                                  static_cast<size_t>(i)];
+            };
+            for (int j = 0; j < segments; ++j) {
+                for (int i = 0; i + j < segments; ++i) {
+                    appendFace({at(i, j), at(i + 1, j), at(i, j + 1)},
+                               {uvAt(i, j), uvAt(i + 1, j), uvAt(i, j + 1)}, p);
+                }
+            }
+            for (int j = 1; j < segments; ++j) {
+                for (int i = 1; i + j <= segments; ++i) {
+                    appendFace({at(i, j), at(i - 1, j), at(i, j - 1)},
+                               {uvAt(i, j), uvAt(i - 1, j), uvAt(i, j - 1)}, p);
+                }
+            }
+            continue;
+        }
+
+        // Fully split n-gons (pentagons and above) fan out from their centre:
+        // one face per original edge, CUTS+3 corners each.
+        Vec3 centrePosition{};
+        Vec2 centreUV{};
+        for (size_t i = 0; i < polygon.size(); ++i) {
+            centrePosition = MeshAdd(centrePosition, old.vertices[polygon[i]]);
+            const Vec2 uv = faceUV(p, i);
+            centreUV.x += uv.x;
+            centreUV.y += uv.y;
+        }
+        const float inverseCount = 1.0f / static_cast<float>(polygon.size());
+        centrePosition = MeshScale(centrePosition, inverseCount);
+        centreUV = {centreUV.x * inverseCount, centreUV.y * inverseCount};
+        const uint32_t centre = addInteriorVertex(centrePosition, centreUV);
+        for (size_t i = 0; i < polygon.size(); ++i) {
+            const size_t nextCorner = (i + 1) % polygon.size();
+            const uint32_t a = polygon[i];
+            const uint32_t b = polygon[nextCorner];
+            const Vec2& ua = old.polygonUVs[p][i];
+            const Vec2& ub = old.polygonUVs[p][nextCorner];
+            std::vector<uint32_t> sector{a};
+            std::vector<Vec2> uvs{ua};
+            for (int k = 1; k <= cuts; ++k) {
+                sector.push_back(cutVertex(a, b, k));
+                uvs.push_back(
+                    lerpUV(ua, ub, static_cast<float>(k) / static_cast<float>(segments)));
+            }
+            sector.push_back(b);
+            uvs.push_back(ub);
+            sector.push_back(centre);
+            uvs.push_back(centreUV);
+            appendFace(std::move(sector), std::move(uvs), p);
+        }
+    }
+
+    // Split wire-only edges too; all other wire edges survive untouched.
+    for (const SceneMeshEdge& wire : old.wireEdges) {
+        if (wire.a >= old.vertices.size() || wire.b >= old.vertices.size() ||
+            wire.a == wire.b) {
+            continue;
+        }
+        const uint64_t key = MeshEdgeKey(wire.a, wire.b);
+        if (selectedEdges.count(key) == 0 || cutsByEdge.count(key) == 0) {
+            next.wireEdges.push_back({std::min(wire.a, wire.b), std::max(wire.a, wire.b)});
+            continue;
+        }
+        std::vector<uint32_t> chain{wire.a};
+        for (int k = 1; k <= cuts; ++k) {
+            chain.push_back(cutVertex(wire.a, wire.b, k));
+        }
+        chain.push_back(wire.b);
+        for (size_t i = 0; i + 1 < chain.size(); ++i) {
+            next.wireEdges.push_back(
+                {std::min(chain[i], chain[i + 1]), std::max(chain[i], chain[i + 1])});
+        }
+    }
+
+    result.renderers = object.meshRenderers;
+    if (!result.renderers.empty()) {
+        std::vector<std::vector<uint32_t>> owned(result.renderers.size());
+        for (size_t face = 0; face < newFaceOwners.size(); ++face) {
+            const int owner = std::clamp(newFaceOwners[face], 0,
+                                         static_cast<int>(result.renderers.size()) - 1);
+            owned[static_cast<size_t>(owner)].push_back(static_cast<uint32_t>(face));
+        }
+        for (size_t r = 0; r < result.renderers.size(); ++r) {
+            result.renderers[r].faces = std::move(owned[r]);
+        }
+    }
+
+    if (mode == SceneMeshSelectMode::Face) {
+        for (size_t face : selectedFaces) {
+            for (uint32_t created : oldToNewFaces[face]) {
+                result.selection.insert(static_cast<int>(created));
+            }
+        }
+    } else if (mode == SceneMeshSelectMode::Edge) {
+        const std::vector<SceneMeshEdge> grown = SceneMeshEdges(next);
+        std::map<uint64_t, int> edgeIndex;
+        for (size_t i = 0; i < grown.size(); ++i) {
+            edgeIndex.emplace(MeshEdgeKey(grown[i].a, grown[i].b), static_cast<int>(i));
+        }
+        for (uint64_t key : selectedEdges) {
+            const uint32_t low = static_cast<uint32_t>(key >> 32);
+            const uint32_t high = static_cast<uint32_t>(key & 0xFFFFFFFFu);
+            uint32_t previous = low;
+            for (int k = 1; k <= cuts; ++k) {
+                const uint32_t current = cutVertex(low, high, k);
+                const auto found = edgeIndex.find(MeshEdgeKey(previous, current));
+                if (found != edgeIndex.end()) {
+                    result.selection.insert(found->second);
+                }
+                previous = current;
+            }
+            const auto found = edgeIndex.find(MeshEdgeKey(previous, high));
+            if (found != edgeIndex.end()) {
+                result.selection.insert(found->second);
+            }
+        }
+    } else {
+        for (uint32_t vertex : selectedVertices) {
+            result.selection.insert(static_cast<int>(vertex));
+        }
+        for (const auto& entry : cutsByEdge) {
+            for (uint32_t vertex : entry.second) {
+                result.selection.insert(static_cast<int>(vertex));
+            }
+        }
+    }
+
+    result.ok = true;
+    result.cuts = cuts;
+    result.splitEdgeCount = static_cast<int>(selectedEdges.size());
+    result.mesh = std::move(next);
+    return result;
+}
+
+bool HasSubdivisibleMeshSelection(const SceneMesh& mesh, SceneMeshSelectMode mode,
+                                  const std::set<int>& selected) {
+    if (selected.empty()) {
+        return false;
+    }
+    if (mode == SceneMeshSelectMode::Edge) {
+        return true;
+    }
+    if (mode == SceneMeshSelectMode::Face) {
+        for (int index : selected) {
+            if (index >= 0 && static_cast<size_t>(index) < mesh.polygons.size() &&
+                mesh.polygons[static_cast<size_t>(index)].size() >= 3) {
+                return true;
+            }
+        }
+        return false;
+    }
+    const std::vector<SceneMeshEdge> edges = SceneMeshEdges(mesh);
+    for (const SceneMeshEdge& edge : edges) {
+        if (selected.count(static_cast<int>(edge.a)) > 0 &&
+            selected.count(static_cast<int>(edge.b)) > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Compact geometric glyphs for the vertex / edge / face segments. Drawing
 // them from primitives keeps the toolbar sharp at every DPI without labels.
 void DrawMeshSelectGlyph(DrawList& drawList, const Rect& box, SceneMeshSelectMode mode,
@@ -3554,6 +4028,24 @@ void DrawExtrudeGlyph(DrawList& drawList, const Rect& box, Color color) {
     drawList.AddRoundedRectOutline(upper, radius, thickness, color);
 }
 
+// Edit tool glyph: a quad split into four cells, the compact picture for
+// Subdivide's cut grid.
+void DrawSubdivideGlyph(DrawList& drawList, const Rect& box, Color color) {
+    const float size = std::min(box.w, box.h);
+    const Vec2 center = box.center();
+    const float side = size * 0.68f;
+    const float half = side * 0.5f;
+    const float thickness = std::max(1.25f, size * 0.07f);
+    const Rect frame{center.x - half, center.y - half, side, side};
+    const float radius = std::max(1.2f, size * 0.08f);
+    drawList.AddRoundedRectOutline(frame, radius, thickness, color);
+    drawList.AddLine({center.x, frame.y + thickness * 0.5f},
+                     {center.x, frame.bottom() - thickness * 0.5f}, thickness, color);
+    drawList.AddLine({frame.x + thickness * 0.5f, center.y},
+                     {frame.right() - thickness * 0.5f, center.y}, thickness, color);
+    drawList.AddCircle(center, std::max(1.1f, size * 0.065f), color, 16);
+}
+
 // Geometry of the Edit Mode tool column on the left edge of the viewport.
 // The column starts below the mode capsule so both stay easy to reach.
 Rect ComputeEditExtrudeButton(const Rect& body, float scale) {
@@ -3563,6 +4055,12 @@ Rect ComputeEditExtrudeButton(const Rect& body, float scale) {
     // Compact tool button: the mode capsule already carries the primary
     // actions, so the extrude shortcut stays a small secondary tool.
     return {x, y, scaled(56.0f), scaled(50.0f)};
+}
+
+Rect ComputeEditSubdivideButton(const Rect& body, float scale) {
+    const auto scaled = [scale](float value) { return std::round(value * scale); };
+    const Rect extrude = ComputeEditExtrudeButton(body, scale);
+    return {extrude.x, extrude.bottom() + scaled(8.0f), extrude.w, extrude.h};
 }
 
 // Compact floating capsule at the top-left of the 3D view. It always lists the
@@ -4347,6 +4845,30 @@ Rect EditorWorkspace::SceneEditExtrudeButtonRect(int panelId) const {
         return {};
     }
     return ComputeEditExtrudeButton(body, scale_);
+}
+
+Rect EditorWorkspace::SceneEditSubdivideButtonRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        !panel->scene.editMode) {
+        return {};
+    }
+    const Rect body = SceneMeshViewportBody(*panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return {};
+    }
+    return ComputeEditSubdivideButton(body, scale_);
+}
+
+Rect EditorWorkspace::SceneSubdivideControlRect(SceneSubdivideControl control) const {
+    if (!sceneSubdivide_.active) {
+        return {};
+    }
+    const int index = static_cast<int>(control);
+    if (index < 0 || index >= static_cast<int>(SceneSubdivideControl::Count)) {
+        return {};
+    }
+    return sceneSubdivide_.controls[static_cast<size_t>(index)];
 }
 
 std::vector<Rect> EditorWorkspace::SceneMaterialButtonRects(const Panel& panel) const {
@@ -5246,6 +5768,288 @@ bool EditorWorkspace::StartSceneExtrudeModal(Panel& panel) {
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// Subdivide tool (D) and its compact operator panel.
+//
+// Opening the tool immediately previews one cut. The +/- stepper, mouse wheel
+// and number keys re-run the operation from the untouched pre-subdivide mesh,
+// so previews never compound. Enter / Apply commits a single history entry;
+// Esc / right click / Cancel restores mesh, renderers, selection and dirty
+// state exactly.
+// ---------------------------------------------------------------------------
+
+bool EditorWorkspace::TryStartSceneSubdivide(const UiInput& input) {
+    if (input.mousePressed || input.mousePressedRight || input.mousePressedMiddle) {
+        return false;
+    }
+    if (!MatchesShortcut(input, ShortcutAction::MeshEditSubdivide)) {
+        return false;
+    }
+    Panel* panel = PanelAt(mouseX_, mouseY_);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded) {
+        return false;
+    }
+    const Rect body = SceneMeshViewportBody(*panel);
+    if (!body.contains(mouseX_, mouseY_)) {
+        return false;
+    }
+    return BeginSceneSubdivide(*panel);
+}
+
+bool EditorWorkspace::BeginSceneSubdivide(Panel& panel) {
+    SceneUiState& state = panel.scene;
+    if (!state.editMode || state.materialMode) {
+        return false;
+    }
+    SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!object || !object->mesh.has_value()) {
+        return false;
+    }
+    const int cuts = std::clamp(sceneSubdivideCuts_, kSceneMeshSubdivideMinCuts,
+                                kSceneMeshSubdivideMaxCuts);
+    MeshSubdivideBuild built =
+        BuildMeshSubdivide(*object, state.editSelectMode, state.editSelected, cuts);
+    if (!built.ok) {
+        return false;
+    }
+    const Rect body = SceneMeshViewportBody(panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return false;
+    }
+
+    SceneSubdivideState modal;
+    modal.active = true;
+    modal.panelId = panel.id;
+    modal.objectId = object->id;
+    modal.mode = state.editSelectMode;
+    modal.cuts = cuts;
+    modal.originalMesh = *object->mesh;
+    modal.originalRenderers = object->meshRenderers;
+    modal.originalSelection = state.editSelected;
+    modal.originalHover = state.editHover;
+    modal.dirtyBefore = state.dirty;
+
+    *object->mesh = std::move(built.mesh);
+    object->meshRenderers = std::move(built.renderers);
+    state.editSelected = std::move(built.selection);
+    state.editHover = -1;
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    state.dirty = true;
+    RefreshSceneTitle(panel);
+    sceneSubdivideCuts_ = cuts;
+    sceneSubdivide_ = std::move(modal);
+    LayoutSceneSubdivide();
+    return true;
+}
+
+void EditorWorkspace::SetSceneSubdivideCuts(Panel& panel, int cuts) {
+    if (!sceneSubdivide_.active || sceneSubdivide_.panelId != panel.id) {
+        return;
+    }
+    const int clamped =
+        std::clamp(cuts, kSceneMeshSubdivideMinCuts, kSceneMeshSubdivideMaxCuts);
+    if (clamped == sceneSubdivide_.cuts) {
+        return;
+    }
+    SceneObject* object = panel.scene.doc.FindObject(sceneSubdivide_.objectId);
+    if (!object || !object->mesh.has_value()) {
+        return;
+    }
+    SceneObject source = *object;
+    source.mesh = sceneSubdivide_.originalMesh;
+    source.meshRenderers = sceneSubdivide_.originalRenderers;
+    MeshSubdivideBuild built =
+        BuildMeshSubdivide(source, sceneSubdivide_.mode, sceneSubdivide_.originalSelection,
+                           clamped);
+    if (!built.ok) {
+        return;
+    }
+    *object->mesh = std::move(built.mesh);
+    object->meshRenderers = std::move(built.renderers);
+    panel.scene.editSelected = std::move(built.selection);
+    panel.scene.editHover = -1;
+    panel.scene.dirty = true;
+    sceneSubdivide_.cuts = clamped;
+    sceneSubdivideCuts_ = clamped;
+    RefreshSceneTitle(panel);
+}
+
+void EditorWorkspace::ConfirmSceneSubdivide() {
+    if (!sceneSubdivide_.active) {
+        return;
+    }
+    Panel* panel = FindPanel(sceneSubdivide_.panelId);
+    const int cuts = sceneSubdivide_.cuts;
+    sceneSubdivide_ = SceneSubdivideState{};
+    if (panel && panel->type == PanelType::SceneEditor && panel->scene.loaded) {
+        std::string label = "细分";
+        if (cuts > 1) {
+            label += " " + std::to_string(cuts) + " 刀";
+        }
+        CommitSceneHistory(*panel, label);
+    }
+}
+
+void EditorWorkspace::CancelSceneSubdivide() {
+    if (!sceneSubdivide_.active) {
+        return;
+    }
+    Panel* panel = FindPanel(sceneSubdivide_.panelId);
+    SceneSubdivideState finished = std::move(sceneSubdivide_);
+    sceneSubdivide_ = SceneSubdivideState{};
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return;
+    }
+    SceneUiState& state = panel->scene;
+    SceneObject* object = state.doc.FindObject(finished.objectId);
+    if (!object || !object->mesh.has_value()) {
+        return;
+    }
+    *object->mesh = std::move(finished.originalMesh);
+    object->meshRenderers = std::move(finished.originalRenderers);
+    state.editSelected = std::move(finished.originalSelection);
+    state.editHover = finished.originalHover;
+    state.dirty = finished.dirtyBefore;
+    RefreshSceneTitle(*panel);
+}
+
+void EditorWorkspace::LayoutSceneSubdivide() {
+    if (!sceneSubdivide_.active) {
+        return;
+    }
+    Panel* panel = FindPanel(sceneSubdivide_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        sceneSubdivide_ = SceneSubdivideState{};
+        return;
+    }
+    const Rect body = SceneMeshViewportBody(*panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return;
+    }
+    const Rect button = ComputeEditSubdivideButton(body, scale_);
+    const float inset = S(8.0f);
+    const float width = std::min(S(272.0f), std::max(S(140.0f), body.w - inset * 2.0f));
+    const float height = S(132.0f);
+    const float x =
+        std::max(body.x + inset,
+                 std::min(button.right() + inset, body.right() - inset - width));
+    const float y =
+        std::max(body.y + inset,
+                 std::min(button.y, body.bottom() - inset - height));
+    const Rect popup{x, y, width, height};
+    sceneSubdivide_.rect = popup;
+    const float padding = S(14.0f);
+    const float rowY = popup.y + S(42.0f);
+    const float rowHeight = S(28.0f);
+    const float stepWidth = S(28.0f);
+    const float valueWidth = S(42.0f);
+    const float gap = S(4.0f);
+    const float incrementX = popup.right() - padding - stepWidth;
+    const float valueX = incrementX - gap - valueWidth;
+    const float decrementX = valueX - gap - stepWidth;
+    const float buttonY = popup.y + S(92.0f);
+    const float buttonHeight = S(28.0f);
+    const float applyWidth = S(58.0f);
+    const float cancelWidth = S(54.0f);
+    const float applyX = popup.right() - padding - applyWidth;
+    const float cancelX = applyX - S(6.0f) - cancelWidth;
+    sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Decrement)] = {
+        decrementX, rowY, stepWidth, rowHeight};
+    sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Value)] = {
+        valueX, rowY, valueWidth, rowHeight};
+    sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Increment)] = {
+        incrementX, rowY, stepWidth, rowHeight};
+    sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Cancel)] = {
+        cancelX, buttonY, cancelWidth, buttonHeight};
+    sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Apply)] = {
+        applyX, buttonY, applyWidth, buttonHeight};
+}
+
+void EditorWorkspace::UpdateSceneSubdivideInput(const UiInput& input) {
+    LayoutSceneSubdivide();
+    if (!sceneSubdivide_.active) {
+        return;
+    }
+    Panel* panel = FindPanel(sceneSubdivide_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        CancelSceneSubdivide();
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ESCAPE) || input.mousePressedRight) {
+        CancelSceneSubdivide();
+        return;
+    }
+
+    int cuts = sceneSubdivide_.cuts;
+    bool confirm = false;
+    if (!input.ctrl && !input.alt) {
+        for (int key : input.keys) {
+            if (key == GLFW_KEY_UP || key == GLFW_KEY_KP_ADD || key == GLFW_KEY_EQUAL) {
+                cuts = std::min(cuts + 1, kSceneMeshSubdivideMaxCuts);
+            } else if (key == GLFW_KEY_DOWN || key == GLFW_KEY_KP_SUBTRACT ||
+                       key == GLFW_KEY_MINUS) {
+                cuts = std::max(cuts - 1, kSceneMeshSubdivideMinCuts);
+            } else if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9) {
+                cuts = key == GLFW_KEY_0 ? kSceneMeshSubdivideMaxCuts : key - GLFW_KEY_0;
+            } else if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
+                confirm = true;
+            }
+        }
+    }
+    if (cuts != sceneSubdivide_.cuts) {
+        SetSceneSubdivideCuts(*panel, cuts);
+        if (!sceneSubdivide_.active) {
+            return;
+        }
+    }
+    if (confirm) {
+        ConfirmSceneSubdivide();
+        return;
+    }
+    const float mx = input.mouseX;
+    const float my = input.mouseY;
+    if (!input.ctrl && !input.alt && std::fabs(input.scrollY) > 0.0001f &&
+        sceneSubdivide_.rect.contains(mx, my)) {
+        SetSceneSubdivideCuts(*panel,
+                              sceneSubdivide_.cuts + (input.scrollY > 0.0f ? 1 : -1));
+    }
+    if (input.mousePressed) {
+        sceneSubdivide_.pressedControl = -1;
+        if (!sceneSubdivide_.rect.contains(mx, my)) {
+            // Clicking elsewhere in the viewport accepts the live preview, just
+            // like confirming the extrude modal with a viewport click.
+            ConfirmSceneSubdivide();
+            return;
+        }
+        for (int i = 0; i < static_cast<int>(SceneSubdivideControl::Count); ++i) {
+            if (sceneSubdivide_.controls[static_cast<size_t>(i)].contains(mx, my)) {
+                sceneSubdivide_.pressedControl = i;
+                break;
+            }
+        }
+    }
+    if (input.mouseReleased) {
+        const int pressed = sceneSubdivide_.pressedControl;
+        sceneSubdivide_.pressedControl = -1;
+        if (pressed < 0 || pressed >= static_cast<int>(SceneSubdivideControl::Count) ||
+            !sceneSubdivide_.controls[static_cast<size_t>(pressed)].contains(mx, my)) {
+            return;
+        }
+        const SceneSubdivideControl control = static_cast<SceneSubdivideControl>(pressed);
+        if (control == SceneSubdivideControl::Decrement) {
+            SetSceneSubdivideCuts(*panel, sceneSubdivide_.cuts - 1);
+        } else if (control == SceneSubdivideControl::Increment) {
+            SetSceneSubdivideCuts(*panel, sceneSubdivide_.cuts + 1);
+        } else if (control == SceneSubdivideControl::Apply) {
+            ConfirmSceneSubdivide();
+        } else if (control == SceneSubdivideControl::Cancel) {
+            CancelSceneSubdivide();
+        }
+    }
+}
+
 bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
     // The divider between the 3D view and the UV editor belongs to the
     // workspace splitters: let the generic press / drag driver own it instead
@@ -5305,6 +6109,15 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
                 extrudeButton.contains(input.mouseX, input.mouseY)) {
                 // Left-column tool button: same operation as the E shortcut.
                 (void)StartSceneExtrudeModal(*panel);
+                ComputeLayout();
+                UpdateCursor();
+                return true;
+            }
+            const Rect subdivideButton = SceneEditSubdivideButtonRect(panel->id);
+            if (subdivideButton.w > 0.0f &&
+                subdivideButton.contains(input.mouseX, input.mouseY)) {
+                // Same operator panel as the D shortcut.
+                (void)BeginSceneSubdivide(*panel);
                 ComputeLayout();
                 UpdateCursor();
                 return true;
@@ -5382,6 +6195,7 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
                         MatchesShortcut(input, ShortcutAction::SceneRotate) ||
                         MatchesShortcut(input, ShortcutAction::SceneScale) ||
                         MatchesShortcut(input, ShortcutAction::MeshEditExtrude) ||
+                        MatchesShortcut(input, ShortcutAction::MeshEditSubdivide) ||
                         MatchesShortcut(input, ShortcutAction::MeshEditDelete) ||
                         MatchesShortcut(input, ShortcutAction::MeshEditDeleteAlt))) {
                 // Material Mode never edits geometry or objects; consume these
@@ -5435,7 +6249,8 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
         } else if (MatchesShortcut(input, ShortcutAction::SceneGrab) ||
                    MatchesShortcut(input, ShortcutAction::SceneRotate) ||
                    MatchesShortcut(input, ShortcutAction::SceneScale) ||
-                   MatchesShortcut(input, ShortcutAction::MeshEditExtrude)) {
+                   MatchesShortcut(input, ShortcutAction::MeshEditExtrude) ||
+                   MatchesShortcut(input, ShortcutAction::MeshEditSubdivide)) {
             // TryStartSceneTransformModal and TryStartSceneExtrudeModal already
             // had the first chance. With nothing selected these are a harmless
             // no-op instead of leaking into the outliner's type-ahead search.
@@ -9217,61 +10032,234 @@ void EditorWorkspace::DrawSceneEditToolbar(DrawList& drawList, const Panel& pane
     if (!state.editMode) {
         return;
     }
-    const Rect button = SceneEditExtrudeButtonRect(panel.id);
-    if (button.w <= 1.0f || button.h <= 1.0f) {
+    const Rect extrudeButton = SceneEditExtrudeButtonRect(panel.id);
+    if (extrudeButton.w <= 1.0f || extrudeButton.h <= 1.0f) {
         return;
     }
+    const Rect subdivideButton = SceneEditSubdivideButtonRect(panel.id);
     const SceneObject* object = state.doc.FindObject(state.editObjectId);
     const bool hasGeometry = object && object->mesh.has_value();
     const bool hasSelection = hasGeometry && !state.editSelected.empty();
     const bool extruding = transformModal_.active && transformModal_.panelId == panel.id &&
                            transformModal_.mode == SceneTransformMode::Extrude;
+    const bool subdividing = sceneSubdivide_.active && sceneSubdivide_.panelId == panel.id;
+    const bool canSubdivide =
+        hasGeometry &&
+        HasSubdivisibleMeshSelection(*object->mesh, state.editSelectMode, state.editSelected);
     const bool interactive = !actionMenu_.open && modal_.kind == ModalKind::None &&
                              propertyPopup_.kind == PropertyPopupKind::None &&
-                             propertyEdit_.field == ScenePropertyField::None;
-    const bool hovered = interactive && hasSelection && button.contains(mouseX_, mouseY_);
+                             propertyEdit_.field == ScenePropertyField::None &&
+                             !sceneSubdivide_.active;
     const float radius = S(9.0f);
     const float hairline = std::max(1.0f, S(1.0f));
-    Color fill = Color{0x27, 0x21, 0x1C, 247};
-    Color border = Color{0x8A, 0x59, 0x30, 228};
-    Color content = hasSelection ? Color{0xF4, 0xEA, 0xDF, 248} : Color{0x8E, 0x82, 0x78, 180};
-    Color keyColor = hasSelection ? Color{0xF2, 0xA6, 0x5D, 245} : Color{0x8E, 0x82, 0x78, 165};
-    if (extruding) {
-        fill = Color{0xE8, 0x82, 0x22, 255};
-        border = WithAlpha(Color{0xFF, 0xD4, 0xA4, 255}, 170);
-        content = Color{255, 255, 255, 255};
-        keyColor = Color{255, 238, 220, 255};
-    } else if (hovered) {
-        fill = Color{0x35, 0x2A, 0x22, 250};
-        border = Color{0xC9, 0x7C, 0x3F, 240};
-        content = Color{255, 246, 236, 255};
-        keyColor = Color{0xFF, 0xC0, 0x82, 255};
+    const auto drawToolButton = [&](const Rect& button, ShortcutAction action,
+                                    const char* label, bool enabled, bool active,
+                                    bool subdivideGlyph) {
+        if (button.w <= 1.0f || button.h <= 1.0f) {
+            return;
+        }
+        const bool hovered = interactive && enabled && button.contains(mouseX_, mouseY_);
+        Color fill = Color{0x27, 0x21, 0x1C, 247};
+        Color border = Color{0x8A, 0x59, 0x30, 228};
+        Color content =
+            enabled ? Color{0xF4, 0xEA, 0xDF, 248} : Color{0x8E, 0x82, 0x78, 180};
+        Color keyColor =
+            enabled ? Color{0xF2, 0xA6, 0x5D, 245} : Color{0x8E, 0x82, 0x78, 165};
+        if (active) {
+            fill = Color{0xE8, 0x82, 0x22, 255};
+            border = WithAlpha(Color{0xFF, 0xD4, 0xA4, 255}, 170);
+            content = Color{255, 255, 255, 255};
+            keyColor = Color{255, 238, 220, 255};
+        } else if (hovered) {
+            fill = Color{0x35, 0x2A, 0x22, 250};
+            border = Color{0xC9, 0x7C, 0x3F, 240};
+            content = Color{255, 246, 236, 255};
+            keyColor = Color{0xFF, 0xC0, 0x82, 255};
+        }
+        drawList.AddRoundedRect(button, radius, fill);
+        drawList.AddRoundedRectOutline(button, radius, hairline, border);
+
+        const float iconSize = S(18.0f);
+        const Rect iconBox{button.center().x - iconSize * 0.5f, button.y + S(5.0f),
+                           iconSize, iconSize};
+        if (subdivideGlyph) {
+            DrawSubdivideGlyph(drawList, iconBox, content);
+        } else {
+            DrawExtrudeGlyph(drawList, iconBox, content);
+        }
+
+        const int labelPx = Px(11.0f);
+        const std::string text = label;
+        const float labelWidth = fonts_.Measure(text, kMeshFaceBold, labelPx);
+        const Rect labelRect{button.x, button.y + S(23.0f), button.w, S(15.0f)};
+        drawList.AddText(fonts_, button.center().x - labelWidth * 0.5f,
+                         BaselineInRect(labelRect, kMeshFaceBold, labelPx), text,
+                         kMeshFaceBold, labelPx, content);
+
+        const int keyPx = Px(9.0f);
+        const std::string keyText = Shortcuts().Display(action);
+        const Rect keyRect{button.x + S(4.0f), button.y + S(37.0f), button.w - S(8.0f),
+                           S(11.0f)};
+        const float keyWidth =
+            std::min(fonts_.Measure(keyText, kMeshFaceRegular, keyPx), keyRect.w);
+        if (keyWidth > 0.0f) {
+            drawList.AddTextEllipsized(fonts_, keyRect.center().x - keyWidth * 0.5f,
+                                       BaselineInRect(keyRect, kMeshFaceRegular, keyPx),
+                                       keyText, kMeshFaceRegular, keyPx, keyColor,
+                                       keyRect.w);
+        }
+    };
+    drawToolButton(extrudeButton, ShortcutAction::MeshEditExtrude, "挤出", hasSelection,
+                   extruding, false);
+    drawToolButton(subdivideButton, ShortcutAction::MeshEditSubdivide, "细分", canSubdivide,
+                   subdividing, true);
+}
+
+void EditorWorkspace::DrawSceneSubdividePopup(DrawList& drawList, const Panel& panel) {
+    if (!sceneSubdivide_.active || sceneSubdivide_.panelId != panel.id) {
+        return;
     }
-    drawList.AddRoundedRect(button, radius, fill);
-    drawList.AddRoundedRectOutline(button, radius, hairline, border);
+    const Rect popup = sceneSubdivide_.rect;
+    if (popup.w <= 1.0f || popup.h <= 1.0f) {
+        return;
+    }
+    const float padding = S(14.0f);
+    const float radius = S(12.0f);
+    const float hairline = std::max(1.0f, S(1.0f));
+    // Soft shadow, opaque menu surface, then a hairline border keep the
+    // operator panel readable over both bright meshes and the dark viewport.
+    drawList.AddRoundedRect({popup.x + S(1.0f), popup.y + S(4.0f), popup.w, popup.h},
+                            radius, theme_.shadow);
+    drawList.AddRoundedRect(popup, radius, theme_.menuBg);
+    drawList.AddRoundedRectOutline(popup, radius, hairline, theme_.menuBorder);
 
     const float iconSize = S(18.0f);
-    const Rect iconBox{button.center().x - iconSize * 0.5f, button.y + S(5.0f), iconSize,
-                       iconSize};
-    DrawExtrudeGlyph(drawList, iconBox, content);
+    const Rect iconBox{popup.x + padding, popup.y + S(12.0f), iconSize, iconSize};
+    DrawSubdivideGlyph(drawList, iconBox, theme_.accent);
+    const int titlePx = Px(14.0f);
+    const Rect titleRect{iconBox.right() + S(8.0f), popup.y + S(10.0f),
+                         popup.w - padding * 2.0f - iconSize - S(68.0f), S(22.0f)};
+    drawList.AddText(fonts_, titleRect.x,
+                     BaselineInRect(titleRect, kMeshFaceBold, titlePx), "细分",
+                     kMeshFaceBold, titlePx, theme_.text);
 
-    const int labelPx = Px(11.0f);
-    const std::string label = "挤出";
-    const float labelWidth = fonts_.Measure(label, kMeshFaceBold, labelPx);
-    const Rect labelRect{button.x, button.y + S(23.0f), button.w, S(15.0f)};
-    drawList.AddText(fonts_, button.center().x - labelWidth * 0.5f,
-                     BaselineInRect(labelRect, kMeshFaceBold, labelPx), label, kMeshFaceBold,
-                     labelPx, content);
+    // Shortcut keycap, updated when 个性设置 rebinds the action.
+    const std::string shortcut = Shortcuts().Display(ShortcutAction::MeshEditSubdivide);
+    const int keyPx = Px(10.0f);
+    const float keyWidth =
+        std::max(S(24.0f), fonts_.Measure(shortcut, kMeshFaceRegular, keyPx) + S(12.0f));
+    const Rect keyRect{popup.right() - padding - keyWidth, popup.y + S(12.0f), keyWidth,
+                       S(20.0f)};
+    drawList.AddRoundedRect(keyRect, S(5.0f), theme_.fieldBg);
+    drawList.AddRoundedRectOutline(keyRect, S(5.0f), hairline, theme_.fieldBorder);
+    const float keyTextWidth = fonts_.Measure(shortcut, kMeshFaceRegular, keyPx);
+    drawList.AddText(fonts_, keyRect.center().x - keyTextWidth * 0.5f,
+                     BaselineInRect(keyRect, kMeshFaceRegular, keyPx), shortcut,
+                     kMeshFaceRegular, keyPx, theme_.textDim);
 
-    const int keyPx = Px(9.0f);
-    const std::string keyText = Shortcuts().Display(ShortcutAction::MeshEditExtrude);
-    const Rect keyRect{button.x + S(4.0f), button.y + S(37.0f), button.w - S(8.0f), S(11.0f)};
-    const float keyWidth = std::min(fonts_.Measure(keyText, kMeshFaceRegular, keyPx), keyRect.w);
-    if (keyWidth > 0.0f) {
-        drawList.AddTextEllipsized(fonts_, keyRect.center().x - keyWidth * 0.5f,
-                                   BaselineInRect(keyRect, kMeshFaceRegular, keyPx), keyText,
-                                   kMeshFaceRegular, keyPx, keyColor, keyRect.w);
-    }
+    const Rect labelRect{popup.x + padding, popup.y + S(42.0f),
+                         std::max(S(20.0f), sceneSubdivide_.controls[0].x - popup.x - padding -
+                                               S(6.0f)),
+                         S(28.0f)};
+    const int labelPx = Px(12.0f);
+    drawList.AddText(fonts_, labelRect.x, BaselineInRect(labelRect, kMeshFaceRegular, labelPx),
+                     "切割次数", kMeshFaceRegular, labelPx, theme_.textDim);
+
+    const Rect decrement =
+        sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Decrement)];
+    const Rect value =
+        sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Value)];
+    const Rect increment =
+        sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Increment)];
+    const Rect cancel =
+        sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Cancel)];
+    const Rect apply =
+        sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Apply)];
+    const auto drawStepButton = [&](const Rect& control, bool plus, bool enabled) {
+        const bool hovered =
+            enabled && control.contains(mouseX_, mouseY_) &&
+            popup.contains(mouseX_, mouseY_);
+        const bool pressed =
+            hovered && sceneSubdivide_.pressedControl ==
+                           static_cast<int>(plus ? SceneSubdivideControl::Increment
+                                                 : SceneSubdivideControl::Decrement);
+        Color fill = theme_.fieldBg;
+        if (pressed) {
+            fill = WithAlpha(theme_.accent, 95);
+        } else if (hovered) {
+            fill = theme_.menuHover;
+        }
+        drawList.AddRoundedRect(control, S(6.0f), fill);
+        drawList.AddRoundedRectOutline(control, S(6.0f), hairline,
+                                       hovered ? WithAlpha(theme_.accent, 220)
+                                               : theme_.fieldBorder);
+        const Color glyph = enabled ? theme_.text : theme_.textFaint;
+        const Vec2 center = control.center();
+        const float half = S(4.0f);
+        drawList.AddLine({center.x - half, center.y}, {center.x + half, center.y},
+                         std::max(1.0f, S(1.4f)), glyph);
+        if (plus) {
+            drawList.AddLine({center.x, center.y - half}, {center.x, center.y + half},
+                             std::max(1.0f, S(1.4f)), glyph);
+        }
+    };
+    drawStepButton(decrement, false,
+                   sceneSubdivide_.cuts > kSceneMeshSubdivideMinCuts);
+    drawStepButton(increment, true,
+                   sceneSubdivide_.cuts < kSceneMeshSubdivideMaxCuts);
+    drawList.AddRoundedRect(value, S(6.0f), theme_.fieldBg);
+    drawList.AddRoundedRectOutline(value, S(6.0f), hairline,
+                                   WithAlpha(theme_.accent, 170));
+    const int valuePx = Px(13.0f);
+    const std::string valueText = std::to_string(sceneSubdivide_.cuts);
+    const float valueWidth = fonts_.Measure(valueText, kMeshFaceBold, valuePx);
+    drawList.AddText(fonts_, value.center().x - valueWidth * 0.5f,
+                     BaselineInRect(value, kMeshFaceBold, valuePx), valueText,
+                     kMeshFaceBold, valuePx, theme_.text);
+
+    const float dividerY = popup.y + S(82.0f);
+    drawList.AddRect({popup.x + padding, dividerY, popup.w - padding * 2.0f,
+                      std::max(1.0f, S(1.0f))},
+                     theme_.divider);
+
+    const Rect hintRect{popup.x + padding, popup.y + S(92.0f),
+                        std::max(S(10.0f), cancel.x - S(8.0f) - (popup.x + padding)),
+                        S(28.0f)};
+    const int hintPx = Px(10.0f);
+    drawList.AddTextEllipsized(fonts_, hintRect.x,
+                               BaselineInRect(hintRect, kMeshFaceRegular, hintPx),
+                               "Enter 确认 · Esc 取消", kMeshFaceRegular, hintPx,
+                               theme_.textFaint, hintRect.w);
+
+    const auto drawActionButton = [&](const Rect& control, const char* label,
+                                      SceneSubdivideControl which, bool primary) {
+        const bool hovered = control.contains(mouseX_, mouseY_) &&
+                             popup.contains(mouseX_, mouseY_);
+        const bool pressed = hovered && sceneSubdivide_.pressedControl ==
+                                           static_cast<int>(which);
+        Color fill = primary ? theme_.accent : theme_.fieldBg;
+        Color border = primary ? theme_.accent : theme_.fieldBorder;
+        Color text = primary ? theme_.accentText : theme_.text;
+        if (primary) {
+            fill = pressed ? theme_.accentPressed
+                           : (hovered ? theme_.accentHover : theme_.accent);
+        } else if (pressed) {
+            fill = WithAlpha(theme_.accent, 70);
+        } else if (hovered) {
+            fill = theme_.menuHover;
+            border = WithAlpha(theme_.accent, 190);
+        }
+        drawList.AddRoundedRect(control, S(6.0f), fill);
+        drawList.AddRoundedRectOutline(control, S(6.0f), hairline, border);
+        const int textPx = Px(11.5f);
+        const std::string textLabel = label;
+        const float width = fonts_.Measure(textLabel, kMeshFaceBold, textPx);
+        drawList.AddText(fonts_, control.center().x - width * 0.5f,
+                         BaselineInRect(control, kMeshFaceBold, textPx), textLabel,
+                         kMeshFaceBold, textPx, text);
+    };
+    drawActionButton(cancel, "取消", SceneSubdivideControl::Cancel, false);
+    drawActionButton(apply, "应用", SceneSubdivideControl::Apply, true);
 }
 
 void EditorWorkspace::DrawSceneMeshHud(DrawList& drawList, const Panel& panel) {
@@ -9336,6 +10324,7 @@ void EditorWorkspace::DrawSceneMeshHud(DrawList& drawList, const Panel& panel) {
               Shortcuts().Display(ShortcutAction::SceneRotate) + "/" +
               Shortcuts().Display(ShortcutAction::SceneScale) + " 变换 · " +
               Shortcuts().Display(ShortcutAction::MeshEditExtrude) + " 挤出 · " +
+              Shortcuts().Display(ShortcutAction::MeshEditSubdivide) + " 细分 · " +
               Shortcuts().Display(ShortcutAction::MeshEditDelete) + "/" +
               Shortcuts().Display(ShortcutAction::MeshEditDeleteAlt) + " 删除 · " +
               Shortcuts().Display(ShortcutAction::MeshEditToggle) + " 退出编辑";
