@@ -92,6 +92,16 @@ public:
     void ForceCloseTab(int index);
     void SetActiveTab(int index);
 
+    // File-system notifications from the host. Tabs whose file is inside a
+    // renamed / moved path follow it (title, language); tabs whose file was
+    // deleted are closed. SyncMissingFiles also catches renames done outside
+    // the app by matching the file identity recorded when the tab was opened.
+    // Each returns the number of tabs that changed.
+    int NotifyFilesRenamed(const std::filesystem::path& oldPath,
+                           const std::filesystem::path& newPath);
+    int NotifyFilesRemoved(const std::filesystem::path& path);
+    int SyncMissingFiles(const std::filesystem::path& searchRoot);
+
     bool Update(const UiInput& input, const Rect& body, bool focused);
     void Draw(DrawList& drawList, const Rect& body);
     void NotifyFocusLost();
@@ -204,6 +214,10 @@ private:
         // instead of editable text (and can never be saved back).
         bool unsupported = false;
         std::string unsupportedDetail;
+        // Win32 file identity (volume serial + file index), used to follow a
+        // file that was renamed outside the app.
+        uint64_t fileVolume = 0;
+        uint64_t fileIndex = 0;
         int desiredColumn = -1;
         double blinkStart = 0.0;
     };

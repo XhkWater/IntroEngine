@@ -1360,6 +1360,12 @@ private:
     void FinishRename(Panel& panel, const std::filesystem::path& oldPath,
                       const std::filesystem::path& newPath);
     void FinishDelete(Panel& panel, const std::filesystem::path& target);
+    // Keeps code editor tabs in sync with files renamed / deleted on disk.
+    void SyncCodeTabsForRename(const std::filesystem::path& oldPath,
+                               const std::filesystem::path& newPath);
+    void SyncCodeTabsForRemoval(const std::filesystem::path& path);
+    // Periodically detects files deleted or renamed outside the editor.
+    void PruneCodeFiles();
     void PasteExplorerClipboard(Panel& panel);
     // Shared drop targets for OS drops and drags from the engine explorer.
     bool DropMaterialFileOnSceneRendererAt(Panel& panel, float x, float y,
@@ -1747,6 +1753,7 @@ private:
     bool exitApproved_ = false;
     std::function<bool(const std::filesystem::path&)> recycleBinHandler_;
     double time_ = 0.0;
+    double lastCodeFileSyncTime_ = -1.0;
     double lastAnimTime_ = 0.0;
     bool hasAnimTime_ = false;
     std::vector<std::filesystem::path> clipboardPaths_;

@@ -56,6 +56,106 @@ std::string PathKey(const std::filesystem::path& path) {
     return ToLowerAscii(key);
 }
 
+// Case-insensitive, separator-normalised path key used to tell whether a tab
+// lives inside a renamed / deleted file or directory.
+std::wstring NormalizePathKey(const std::filesystem::path& path) {
+    std::wstring key = path.lexically_normal().wstring();
+    for (wchar_t& c : key) {
+        if (c == L'/') {
+            c = L'\\';
+        }
+    }
+    while (key.size() > 1 && key.back() == L'\\' &&
+           !(key.size() == 3 && key[1] == L':')) {
+        key.pop_back();
+    }
+    return key;
+}
+
+bool PathKeyIsInsideOrEqual(const std::wstring& key, const std::wstring& rootKey) {
+    if (key.size() < rootKey.size() || rootKey.empty()) {
+        return false;
+    }
+    if (_wcsnicmp(key.c_str(), rootKey.c_str(), rootKey.size()) != 0) {
+        return false;
+    }
+    if (key.size() == rootKey.size()) {
+        return true;
+    }
+    return rootKey.back() == L'\\' || key[rootKey.size()] == L'\\';
+}
+
+// Replaces the `oldKey` prefix with `newKey`, keeping the rest of the path.
+std::wstring RewritePathKey(const std::wstring& key, const std::wstring& oldKey,
+                            const std::wstring& newKey) {
+    if (key.size() == oldKey.size()) {
+        return newKey;
+    }
+    std::wstring suffix = key.substr(oldKey.size());
+    if (suffix.empty()) {
+        return newKey;
+    }
+    if (suffix.front() == L'\\') {
+        return newKey + suffix;
+    }
+    return newKey + L"\\" + suffix;
+}
+
+struct FileIdentity {
+    uint64_t volume = 0;
+    uint64_t index = 0;
+};
+
+// Reads the Win32 file identity (volume serial + 64-bit file index). Returns
+// false when the file no longer exists or cannot be opened.
+bool QueryFileIdentity(const std::filesystem::path& path, FileIdentity& out) {
+    HANDLE handle = CreateFileW(path.c_str(), 0,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    const bool ok = GetFileInformationByHandle(handle, &info) != 0;
+    CloseHandle(handle);
+    if (!ok) {
+        return false;
+    }
+    out.volume = info.dwVolumeSerialNumber;
+    out.index = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+    return true;
+}
+
+// Looks for a regular file with the given identity under `root`. Used when a
+// tab's path vanished: if the file still exists somewhere under the project
+// it was renamed, so the tab can follow it instead of being closed.
+bool FindFileByIdentity(const std::filesystem::path& root, const FileIdentity& identity,
+                        std::filesystem::path& out) {
+    if ((identity.volume == 0 && identity.index == 0) || root.empty()) {
+        return false;
+    }
+    std::error_code ec;
+    if (!std::filesystem::is_directory(root, ec)) {
+        return false;
+    }
+    std::filesystem::recursive_directory_iterator it(
+        root, std::filesystem::directory_options::skip_permission_denied, ec);
+    const std::filesystem::recursive_directory_iterator end;
+    for (; !ec && it != end; it.increment(ec)) {
+        std::error_code entryEc;
+        if (!it->is_regular_file(entryEc)) {
+            continue;
+        }
+        FileIdentity candidate;
+        if (QueryFileIdentity(it->path(), candidate) && candidate.volume == identity.volume &&
+            candidate.index == identity.index) {
+            out = it->path();
+            return true;
+        }
+    }
+    return false;
+}
+
 // Binary files are never decoded as text: opening one shows a placeholder.
 // A NUL byte is the strongest hint, with a control-character fallback for
 // formats that avoid NULs in their header, plus well-known binary extensions.
@@ -1267,6 +1367,11 @@ bool CodeEditor::OpenFile(const std::filesystem::path& rawPath, std::string* err
     }
     auto tab = std::make_unique<Tab>();
     tab->path = path;
+    FileIdentity identity;
+    if (QueryFileIdentity(path, identity)) {
+        tab->fileVolume = identity.volume;
+        tab->fileIndex = identity.index;
+    }
     tab->displayName = platform::PathToUtf8(path.filename());
     if (tab->displayName.empty()) {
         tab->displayName = platform::PathToUtf8(path);
@@ -1402,6 +1507,116 @@ void CodeEditor::ForceCloseTab(int index) {
     currentMatch_ = -1;
     EnsureDerived();
     Layout(body_);
+}
+
+int CodeEditor::NotifyFilesRenamed(const std::filesystem::path& oldPath,
+                                   const std::filesystem::path& newPath) {
+    if (oldPath.empty() || newPath.empty() || tabs_.empty()) {
+        return 0;
+    }
+    const std::wstring oldKey = NormalizePathKey(oldPath);
+    const std::wstring newKey = NormalizePathKey(newPath);
+    if (oldKey.empty() || newKey.empty() || oldKey == newKey) {
+        return 0;
+    }
+    int changed = 0;
+    for (auto& tab : tabs_) {
+        if (tab->path.empty()) {
+            continue;
+        }
+        const std::wstring key = NormalizePathKey(tab->path);
+        if (!PathKeyIsInsideOrEqual(key, oldKey)) {
+            continue;
+        }
+        const std::filesystem::path updated(RewritePathKey(key, oldKey, newKey));
+        if (updated == tab->path) {
+            continue;
+        }
+        tab->path = updated;
+        tab->displayName = platform::PathToUtf8(updated.filename());
+        if (tab->displayName.empty()) {
+            tab->displayName = platform::PathToUtf8(updated);
+        }
+        tab->language = DetectCodeLanguage(updated);
+        tab->tokensDirty = true;
+        tab->tokens.clear();
+        ++changed;
+    }
+    if (changed > 0) {
+        RefreshTabTitles();
+        Layout(body_);
+        EnsureDerived();
+    }
+    return changed;
+}
+
+int CodeEditor::NotifyFilesRemoved(const std::filesystem::path& path) {
+    if (path.empty() || tabs_.empty()) {
+        return 0;
+    }
+    const std::wstring key = NormalizePathKey(path);
+    if (key.empty()) {
+        return 0;
+    }
+    int removed = 0;
+    for (int i = static_cast<int>(tabs_.size()) - 1; i >= 0; --i) {
+        if (tabs_[static_cast<size_t>(i)]->path.empty()) {
+            continue;
+        }
+        if (PathKeyIsInsideOrEqual(NormalizePathKey(tabs_[static_cast<size_t>(i)]->path), key)) {
+            ForceCloseTab(i);
+            ++removed;
+        }
+    }
+    return removed;
+}
+
+int CodeEditor::SyncMissingFiles(const std::filesystem::path& searchRoot) {
+    int changed = 0;
+    for (int i = static_cast<int>(tabs_.size()) - 1; i >= 0; --i) {
+        Tab* tab = tabs_[static_cast<size_t>(i)].get();
+        if (!tab || tab->path.empty()) {
+            continue;
+        }
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(tab->path, ec)) {
+            if (tab->fileVolume == 0 && tab->fileIndex == 0) {
+                FileIdentity identity;
+                if (QueryFileIdentity(tab->path, identity)) {
+                    tab->fileVolume = identity.volume;
+                    tab->fileIndex = identity.index;
+                }
+            }
+            continue;
+        }
+        if (std::filesystem::exists(tab->path, ec)) {
+            continue; // Still there, but not a regular file (for example a directory).
+        }
+        // The file is gone. If a file with the same identity still exists
+        // under the project root it was renamed: follow it. Otherwise the
+        // file was deleted, so its tab is closed.
+        const FileIdentity identity{tab->fileVolume, tab->fileIndex};
+        std::filesystem::path renamed;
+        if (FindFileByIdentity(searchRoot, identity, renamed)) {
+            tab->path = renamed;
+            tab->displayName = platform::PathToUtf8(renamed.filename());
+            if (tab->displayName.empty()) {
+                tab->displayName = platform::PathToUtf8(renamed);
+            }
+            tab->language = DetectCodeLanguage(renamed);
+            tab->tokensDirty = true;
+            tab->tokens.clear();
+            ++changed;
+            continue;
+        }
+        ForceCloseTab(i);
+        ++changed;
+    }
+    if (changed > 0) {
+        RefreshTabTitles();
+        Layout(body_);
+    }
+    return changed;
 }
 
 void CodeEditor::SetActiveTab(int index) {
@@ -2703,6 +2918,10 @@ void CodeEditor::UpdateCursorAt(float x, float y) {
     }
     if (textArea_.contains(x, y) && Active() != nullptr) {
         const Tab* tab = Active();
+        if (tab->unsupported) {
+            cursor_ = CursorType::Arrow;
+            return;
+        }
         const float contentHeight =
             static_cast<float>(LineCount(*tab)) * std::max(1.0f, LineHeightPx());
         if (contentHeight > textArea_.h && x >= textArea_.right() - S(12.0f)) {
@@ -3597,16 +3816,18 @@ void CodeEditor::DrawEditorArea(DrawList& drawList) {
     if (editorArea_.w <= 1.0f || editorArea_.h <= 1.0f) {
         return;
     }
+    Tab* tab = Active();
+    if (tab && tab->unsupported) {
+        // Non-text files show only the placeholder: no line-number gutter and
+        // no divider, with both text lines centered over the whole code area.
+        DrawUnsupportedState(drawList, *tab);
+        return;
+    }
     drawList.AddRect(gutter_, theme_.codeGutterBg);
     drawList.AddRect({gutter_.right() - std::max(1.0f, S(1.0f)), gutter_.y,
                       std::max(1.0f, S(1.0f)), gutter_.h},
                      WithAlpha(theme_.divider, 140));
-    Tab* tab = Active();
     if (!tab) {
-        return;
-    }
-    if (tab->unsupported) {
-        DrawUnsupportedState(drawList, *tab);
         return;
     }
     EnsureLineStarts(*tab);
@@ -3729,31 +3950,26 @@ void CodeEditor::DrawUnsupportedState(DrawList& drawList, const Tab& tab) {
         return;
     }
     drawList.SetScissor(editorArea_);
+    const float centerX = editorArea_.center().x;
     const float centerY = editorArea_.y + editorArea_.h * 0.44f;
-    const std::string message = "暂不支持此格式";
-    const int messagePx = Px(15.0f);
-    const float messageWidth = fonts_.Measure(message, kFaceBold, messagePx);
-    if (messageWidth <= editorArea_.w - S(16.0f)) {
-        drawList.AddText(fonts_, editorArea_.center().x - messageWidth * 0.5f,
-                         BaselineInRect({editorArea_.x, centerY - S(12.0f), editorArea_.w,
-                                         S(26.0f)},
-                                        kFaceBold, messagePx),
-                         message, kFaceBold, messagePx, theme_.textDim);
-    } else {
-        drawList.AddTextEllipsized(
-            fonts_, editorArea_.x + S(10.0f),
-            BaselineInRect({editorArea_.x, centerY - S(12.0f), editorArea_.w, S(26.0f)},
-                           kFaceBold, messagePx),
-            message, kFaceBold, messagePx, theme_.textDim, editorArea_.w - S(20.0f));
-    }
+    const float maxWidth = std::max(1.0f, editorArea_.w - S(32.0f));
+    auto centered = [&](const std::string& text, int face, int px, Color color, float y,
+                        float h) {
+        const float width = fonts_.Measure(text, face, px);
+        const float baseline =
+            BaselineInRect({editorArea_.x, y, editorArea_.w, h}, face, px);
+        if (width <= maxWidth) {
+            drawList.AddText(fonts_, centerX - width * 0.5f, baseline, text, face, px, color);
+        } else {
+            drawList.AddTextEllipsized(fonts_, editorArea_.x + S(16.0f), baseline, text, face,
+                                       px, color, maxWidth);
+        }
+    };
+    centered("暂不支持此格式", kFaceBold, Px(15.0f), theme_.textDim, centerY - S(12.0f),
+             S(26.0f));
     if (!tab.unsupportedDetail.empty()) {
-        const int detailPx = Px(12.0f);
-        drawList.AddTextEllipsized(
-            fonts_, editorArea_.x + S(10.0f),
-            BaselineInRect({editorArea_.x, centerY + S(16.0f), editorArea_.w, S(20.0f)},
-                           kRegularFace, detailPx),
-            tab.unsupportedDetail, kRegularFace, detailPx, theme_.textFaint,
-            std::max(0.0f, editorArea_.w - S(20.0f)));
+        centered(tab.unsupportedDetail, kRegularFace, Px(12.0f), theme_.textFaint,
+                 centerY + S(16.0f), S(20.0f));
     }
     drawList.ResetScissor();
 }
@@ -3782,8 +3998,12 @@ void CodeEditor::DrawStatusBar(DrawList& drawList) {
     if (tab) {
         drawRight(CodeLanguageDisplayName(tab->language));
         drawRight("UTF-8");
-        drawRight("空格: 4");
-        drawRight("行 " + std::to_string(ActiveLine()) + ", 列 " + std::to_string(ActiveColumn()));
+        if (!tab->unsupported) {
+            // The placeholder has no text cursor: no line / column readout.
+            drawRight("空格: 4");
+            drawRight("行 " + std::to_string(ActiveLine()) + ", 列 " +
+                      std::to_string(ActiveColumn()));
+        }
         std::filesystem::path display = tab->path;
         if (!display.empty() && !projectRoot_.empty()) {
             const std::filesystem::path relative = display.lexically_relative(projectRoot_);

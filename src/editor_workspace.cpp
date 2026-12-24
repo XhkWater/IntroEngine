@@ -6632,6 +6632,7 @@ void EditorWorkspace::PerformFileDrop(Panel& targetPanel,
             }
         }
         EraseExplorerSelectionPaths(source);
+        SyncCodeTabsForRename(source, destination);
         destinations.push_back(destination);
     }
     if (!destinations.empty()) {
@@ -9053,6 +9054,7 @@ void EditorWorkspace::FinishRename(Panel& panel, const std::filesystem::path& ol
     }
     EnsureExplorerRowVisible(panel, state.selectedKey);
     RefreshOtherExplorers(panel.id);
+    SyncCodeTabsForRename(oldPath, newPath);
 }
 
 void EditorWorkspace::FinishDelete(Panel& panel, const std::filesystem::path& target) {
@@ -9076,6 +9078,48 @@ void EditorWorkspace::FinishDelete(Panel& panel, const std::filesystem::path& ta
     RebuildExplorerRows(panel);
     ClampExplorerScroll(panel);
     RefreshOtherExplorers(panel.id);
+    SyncCodeTabsForRemoval(target);
+}
+
+void EditorWorkspace::SyncCodeTabsForRename(const std::filesystem::path& oldPath,
+                                            const std::filesystem::path& newPath) {
+    bool changed = false;
+    for (auto& panel : panels_) {
+        if (panel->type == PanelType::CodeEditor && panel->code) {
+            changed = panel->code->NotifyFilesRenamed(oldPath, newPath) > 0 || changed;
+        }
+    }
+    if (changed) {
+        RenumberTitles();
+    }
+}
+
+void EditorWorkspace::SyncCodeTabsForRemoval(const std::filesystem::path& path) {
+    bool changed = false;
+    for (auto& panel : panels_) {
+        if (panel->type == PanelType::CodeEditor && panel->code) {
+            changed = panel->code->NotifyFilesRemoved(path) > 0 || changed;
+        }
+    }
+    if (changed) {
+        RenumberTitles();
+    }
+}
+
+void EditorWorkspace::PruneCodeFiles() {
+    if (time_ - lastCodeFileSyncTime_ < 0.4) {
+        return;
+    }
+    lastCodeFileSyncTime_ = time_;
+    bool changed = false;
+    for (auto& panel : panels_) {
+        if (panel->type == PanelType::CodeEditor && panel->code) {
+            changed = panel->code->SyncMissingFiles(projectRoot_) > 0 || changed;
+        }
+    }
+    if (changed) {
+        RenumberTitles();
+    }
 }
 
 void EditorWorkspace::FinishPaste(Panel& panel, const std::filesystem::path& targetDirectory,
@@ -9198,6 +9242,7 @@ void EditorWorkspace::PasteExplorerClipboard(Panel& panel) {
                 }
             }
             EraseExplorerSelectionPaths(source);
+            SyncCodeTabsForRename(source, destination);
         } else {
             std::filesystem::copy(source, destination,
                                   std::filesystem::copy_options::recursive, opEc);
@@ -9531,6 +9576,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     }
     AdvanceSceneViewAnimations(input.time);
     PruneMissingScenes();
+    PruneCodeFiles();
     ComputeLayout();
     UpdateScenePointerWrap(input);
     for (auto& panel : panels_) {
@@ -10462,6 +10508,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     }
 
     PruneMissingScenes();
+    PruneCodeFiles();
     ComputeLayout();
     LayoutActionMenu();
     LayoutModal();
@@ -10478,6 +10525,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
 
 void EditorWorkspace::Draw(DrawList& drawList) {
     PruneMissingScenes();
+    PruneCodeFiles();
     ComputeLayout();
     drawList.AddRect(WorkArea(), theme_.editorBg);
     for (auto& panel : panels_) {

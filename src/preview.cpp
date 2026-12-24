@@ -21462,6 +21462,20 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 !dupEditor.SaveTab(pngTab, &dupError) && !pngDraw.Vertices().empty();
             check(pngUnsupported && pngReadOnly,
                   "a non-text file still opens as a tab and shows the 暂不支持此格式 placeholder (read-only)");
+            // The placeholder has no line-number gutter: the old gutter band
+            // must show the plain editor background instead of the gutter fill.
+            const Rect pngGutter = dupEditor.GutterRect();
+            Color pngGutterSample{};
+            const Theme pngTheme = MakeTheme(true);
+            const bool pngGutterSampled =
+                sampleColor(pngDraw, {pngGutter.center().x, pngGutter.center().y},
+                            pngGutterSample);
+            const bool pngGutterHidden =
+                pngGutterSampled && pngGutterSample.r == pngTheme.codeBg.r &&
+                pngGutterSample.g == pngTheme.codeBg.g &&
+                pngGutterSample.b == pngTheme.codeBg.b;
+            check(pngGutterHidden,
+                  "unsupported-format placeholders do not draw the line-number gutter");
 
             // Light theme reaches code editors that are already open.
             EditorWorkspace lightWs(fonts, dupRoot);
@@ -21643,6 +21657,112 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             }
             check(splitterDragged,
                   "dragging the splitter on the code editor's left / right edge resizes the layout instead of selecting text");
+
+            // File-system sync: a file renamed outside the app updates its
+            // tab; a file deleted outside the app closes it.
+            std::filesystem::rename(dndRoot / L"src" / L"drop2.cpp",
+                                    dndRoot / L"src" / L"drop2_renamed.cpp", ec);
+            dndTime += 1.0;
+            dndIdle.time = dndTime;
+            dndIdle.mouseX = 4.0f;
+            dndIdle.mouseY = 4.0f;
+            (void)dnd.Update(dndIdle);
+            const bool externalRenamed =
+                dndEditor && dndEditor->TabCount() == 3 &&
+                dndEditor->TabTitle(0) == "drop.cpp" &&
+                dndEditor->TabTitle(1) == "drop2_renamed.cpp";
+            check(externalRenamed,
+                  "renaming a file outside the app retargets its code editor tab (path and title)");
+
+            std::filesystem::remove(dndRoot / L"src" / L"extra.cpp", ec);
+            dndTime += 1.0;
+            dndIdle.time = dndTime;
+            (void)dnd.Update(dndIdle);
+            const bool externalRemoved =
+                dndEditor && dndEditor->TabCount() == 2 &&
+                dndEditor->TabTitle(0) == "drop.cpp" &&
+                dndEditor->TabTitle(1) == "drop2_renamed.cpp";
+            check(externalRemoved,
+                  "deleting a file outside the app closes its code editor tab");
+
+            // The same sync through the engine's own explorer context menu.
+            const std::filesystem::path fakeRecycle = workRoot / L"code-dnd-recycle";
+            std::filesystem::create_directories(fakeRecycle, ec);
+            dnd.SetRecycleBinHandlerForPreview([&](const std::filesystem::path& target) {
+                std::error_code recycleEc;
+                const std::filesystem::path destination = fakeRecycle / target.filename();
+                std::filesystem::remove_all(destination, recycleEc);
+                std::filesystem::rename(target, destination, recycleEc);
+                return !recycleEc;
+            });
+            auto rightClickExplorerRow = [&](const std::string& name) {
+                const int row = dndRow(name);
+                if (row < 0) {
+                    return false;
+                }
+                const Rect rowRect = dnd.ExplorerRowRect(dndExplorer, row);
+                UiInput down = dndIdle;
+                down.time = dndTime += 0.06;
+                down.mouseX = rowRect.x + 100.0f;
+                down.mouseY = rowRect.center().y;
+                down.mousePressedRight = true;
+                (void)dnd.Update(down);
+                UiInput up = down;
+                up.time = dndTime += 0.06;
+                up.mousePressedRight = false;
+                up.mouseReleasedRight = true;
+                (void)dnd.Update(up);
+                dndIdle.time = up.time;
+                dndIdle.mouseX = up.mouseX;
+                dndIdle.mouseY = up.mouseY;
+                return dnd.ActionMenuOpen();
+            };
+
+            bool explorerRenamed = false;
+            if (rightClickExplorerRow("drop.cpp")) {
+                const Rect item =
+                    dnd.ActionMenuItemRect(static_cast<int>(ExplorerAction::Rename));
+                clickWorkspaceAt(dnd, dndIdle, dndTime, item.center().x, item.center().y);
+                if (dnd.InlineEditActive() && dnd.InlineEditText() == "drop.cpp") {
+                    UiInput selectAll = dndIdle;
+                    selectAll.time = dndTime += 0.05;
+                    selectAll.ctrl = true;
+                    selectAll.keys = {GLFW_KEY_LEFT_CONTROL, GLFW_KEY_A};
+                    (void)dnd.Update(selectAll);
+                    UiInput typed = dndIdle;
+                    typed.time = dndTime += 0.05;
+                    typed.keys.clear();
+                    for (char c : std::string("drop_renamed.cpp")) {
+                        typed.chars.push_back(static_cast<unsigned char>(c));
+                    }
+                    (void)dnd.Update(typed);
+                    UiInput confirm = dndIdle;
+                    confirm.time = dndTime += 0.05;
+                    confirm.keys = {GLFW_KEY_ENTER};
+                    (void)dnd.Update(confirm);
+                    dndIdle.time = confirm.time;
+                }
+                explorerRenamed =
+                    dndEditor && dndEditor->TabCount() == 2 &&
+                    dndEditor->TabPath(0) == dndRoot / L"src" / L"drop_renamed.cpp" &&
+                    dndEditor->TabTitle(0) == "drop_renamed.cpp" &&
+                    std::filesystem::exists(dndRoot / L"src" / L"drop_renamed.cpp", ec);
+            }
+            check(explorerRenamed,
+                  "renaming a file in the explorer updates the matching code editor tab and its path");
+
+            bool explorerRemoved = false;
+            if (rightClickExplorerRow("drop_renamed.cpp")) {
+                const Rect item =
+                    dnd.ActionMenuItemRect(static_cast<int>(ExplorerAction::Delete));
+                clickWorkspaceAt(dnd, dndIdle, dndTime, item.center().x, item.center().y);
+                explorerRemoved =
+                    dndEditor && dndEditor->TabCount() == 1 &&
+                    dndEditor->TabTitle(0) == "drop2_renamed.cpp" &&
+                    !std::filesystem::exists(dndRoot / L"src" / L"drop_renamed.cpp", ec);
+            }
+            check(explorerRemoved,
+                  "deleting a file in the explorer closes its code editor tab");
         }
     }
 
