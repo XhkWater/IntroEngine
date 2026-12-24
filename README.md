@@ -130,14 +130,12 @@ Intro Engine 的起始页 / 启动器。使用 **C++17 + Vulkan + CMake + MSVC**
 - Unity 的相机（`Camera` 组件，界面已汉化）：新建物体菜单一级直接提供“相机”，与“空物体”并列、不属于任何分类。
   点击后创建名为 `相机` 的物体（重名时自动编号 `相机.001` 等），恰好拥有 `Transform` + `Camera` 两个组件；
   也可以选中任意已有物体，通过“＋ 添加组件 → Camera”添加（每个物体最多一个，标题栏 `×` 可移除，历史记录“添加相机组件 / 移除相机组件”）。
-  属性面板的 `Camera` 卡片对应 Unity Built-in Render Pipeline 的 Camera Inspector，字段均有中文标签：
-  清除标志（天空盒 / 纯色 / 仅深度 / 不清除）、背景（`#RRGGBB` 色块与十六进制输入）、剔除遮罩（32 位整数层掩码，`-1` 表示全部层）、
-  投影（透视 / 正交）、视野（透视，1..179°）、正交大小（正交，> 0）、近裁剪面、远裁剪面、视口 X / Y / 宽度 / 高度（归一化 0..1，宽高 > 0）、
-  深度、渲染路径（使用图形设置 / 顶点光照 / 前向渲染 / 延迟渲染）、允许 HDR、允许 MSAA、遮挡剔除（后三项为可点击开关）。
-  投影、清除标志、渲染路径是真实下拉框；数值和颜色实时应用，越界值（如视野 200、正交大小 0、近裁剪面 ≥ 远裁剪面、视口超出 0..1）会被拒绝并还原，
-  `Enter` 确认并写入一条历史（如“切换相机投影”“修改视野”“修改相机近裁剪面”“修改相机视口矩形”“切换 HDR”），`Esc` 恢复整张相机卡片的原值。
-  新相机采用 Unity 默认值：天空盒清除、蓝灰色背景 `#314D79`、`cullingMask = -1`、透视 60° 视野、正交大小 5、近 0.3 / 远 1000、视口 `0,0,1,1`、
-  深度 `-1`、渲染路径“使用图形设置”、HDR / MSAA / 遮挡剔除开启。
+  属性面板的 `Camera` 卡片只保留实际使用的字段，均有中文标签：
+  背景（`#RRGGBB` 色块与十六进制输入）、投影（透视 / 正交）、视野（透视，1..179°）、正交大小（正交，> 0）、
+  近裁剪面、远裁剪面、视口 X / Y / 宽度 / 高度（归一化 0..1，宽高 > 0）。
+  投影是真实下拉框；数值和颜色实时应用，越界值（如视野 200、正交大小 0、近裁剪面 ≥ 远裁剪面、视口超出 0..1）会被拒绝并还原，
+  `Enter` 确认并写入一条历史（如“切换相机投影”“修改视野”“修改相机近裁剪面”“修改相机视口矩形”），`Esc` 恢复整张相机卡片的原值。
+  新相机采用 Unity 默认值：蓝灰色背景 `#314D79`、透视 60° 视野、正交大小 5、近 0.3 / 远 1000、视口 `0,0,1,1`。
   大纲中相机物体使用独立的相机图标；3D 视口中在其世界位置绘制可悬停、点击和框选的相机标记，选中时还会按当前投影、视野 / 正交大小、裁剪面和视口宽高比
   绘制世界空间视锥线框。相机的朝向遵循场景约定：其局部 `-Z` 为观察方向，位置、旋转、缩放和父子层级都通过世界变换生效。
   `.iscene` 中相机物体写为 `"type": "Camera"`、`components: ["Transform", "Camera"]` 及 `camera` 对象，属性名沿用 Unity：
@@ -354,9 +352,8 @@ Intro Engine 的起始页 / 启动器。使用 **C++17 + Vulkan + CMake + MSVC**
   会把场景以 JSON 写入 `.iscene` 文件，成功后 `*` 消失。保存的内容包括根集合、嵌套集合、
   物体名称、父子关系、所属集合、完整的 Transform 以及非单位矩阵的父级反向矩阵；每个空物体只序列化 `Transform`
    组件，灯光物体还序列化 `components: ["Transform", "Light"]` 与 `light` 字段（Unity 属性名）；相机物体序列化
-   `components: ["Transform", "Camera"]` 与 `camera` 字段（含 `clearFlags` / `backgroundColor` / `cullingMask` / `projection` /
-   `fieldOfView` / `orthographicSize` / `nearClipPlane` / `farClipPlane` / `rect` / `depth` / `renderingPath` /
-   `allowHDR` / `allowMSAA` / `occlusionCulling`），同时拥有灯光与相机时按 `Transform, Light, Camera` 排列；
+   `components: ["Transform", "Camera"]` 与 `camera` 字段（含 `backgroundColor` / `projection` /
+   `fieldOfView` / `orthographicSize` / `nearClipPlane` / `farClipPlane` / `rect`），同时拥有灯光与相机时按 `Transform, Light, Camera` 排列；
    形状物体类型为 `Cube` 或 `Sphere`，序列化 `components: ["Transform", "Mesh", "MeshRenderer", ...]`（每个
    Mesh Renderer 对应一个 `"MeshRenderer"` 条目）、`mesh`（`vertices` 与 `polygons`，后者是每个
    多边形面的顶点索引环，如四边形的 4 个角；不再写入 `triangles`；另有 `uvs`、可选的线框 `edges`，

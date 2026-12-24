@@ -253,27 +253,13 @@ const char* SceneLightModeDisplayName(SceneLightMode mode);
 const char* SceneAreaLightShapeDisplayName(SceneAreaLightShape shape);
 const char* SceneShadowTypeDisplayName(SceneShadowType type);
 
-// Unity's Camera component (Built-in Render Pipeline). The defaults mirror
-// Unity's newly added camera: Skybox clear flags, solid blue-gray background,
-// every layer visible, perspective 60° FOV, 0.3..1000 clipping planes, a full
-// normalized viewport rect, depth -1 and HDR / MSAA / occlusion culling on.
-enum class SceneCameraClearFlags : int {
-    Skybox = 0,
-    SolidColor = 1,
-    DepthOnly = 2,
-    DontClear = 3,
-};
-
+// Unity's Camera component (Built-in Render Pipeline). Only the fields that
+// affect this engine's viewport preview are kept: blue-gray background,
+// perspective 60° FOV, 0.3..1000 clipping planes and a full normalized
+// viewport rect.
 enum class SceneCameraProjection : int {
     Perspective = 0,
     Orthographic = 1,
-};
-
-enum class SceneCameraRenderingPath : int {
-    UseGraphicsSettings = 0,
-    VertexLit = 1,
-    Forward = 2,
-    Deferred = 3,
 };
 
 // Normalized viewport rectangle (Unity's Camera.rect).
@@ -285,33 +271,21 @@ struct SceneCameraRect {
 };
 
 struct SceneCamera {
-    SceneCameraClearFlags clearFlags = SceneCameraClearFlags::Skybox;
     // sRGB, like Unity's Camera.backgroundColor (RGB; alpha is not used here).
     Vec3 backgroundColor{0.19215687f, 0.30196078f, 0.47450980f};
-    int32_t cullingMask = -1; // bit mask; -1 (all bits) means every layer
     SceneCameraProjection projection = SceneCameraProjection::Perspective;
     float fieldOfView = 60.0f;       // Perspective, vertical degrees
     float orthographicSize = 5.0f;   // Orthographic, half the view height
     float nearClipPlane = 0.3f;
     float farClipPlane = 1000.0f;
     SceneCameraRect rect;
-    float depth = -1.0f;
-    SceneCameraRenderingPath renderingPath =
-        SceneCameraRenderingPath::UseGraphicsSettings;
-    bool allowHDR = true;
-    bool allowMSAA = true;
-    bool occlusionCulling = true;
 };
 
 SceneCamera MakeDefaultSceneCamera();
 // Serialized English values written to .iscene files.
-const char* SceneCameraClearFlagsName(SceneCameraClearFlags flags);
 const char* SceneCameraProjectionName(SceneCameraProjection projection);
-const char* SceneCameraRenderingPathName(SceneCameraRenderingPath path);
 // Localized names shown by the editor UI.
-const char* SceneCameraClearFlagsDisplayName(SceneCameraClearFlags flags);
 const char* SceneCameraProjectionDisplayName(SceneCameraProjection projection);
-const char* SceneCameraRenderingPathDisplayName(SceneCameraRenderingPath path);
 
 struct SceneObject {
     int id = 0;

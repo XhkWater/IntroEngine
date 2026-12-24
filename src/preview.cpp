@@ -19274,11 +19274,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   cameraObjectA->meshRenderers.empty() && !cameraObjectA->light.has_value() &&
                   cameraObjectA->shapeKind == std::nullopt,
               "adding 相机 creates a uniquely named object with exactly Transform + Camera and no category or mesh components");
-        check(cameraDefaults.clearFlags == SceneCameraClearFlags::Skybox &&
-                  nearly(cameraDefaults.backgroundColor.x, 0.19215687f) &&
+        check(nearly(cameraDefaults.backgroundColor.x, 0.19215687f) &&
                   nearly(cameraDefaults.backgroundColor.y, 0.30196078f) &&
                   nearly(cameraDefaults.backgroundColor.z, 0.47450980f) &&
-                  cameraDefaults.cullingMask == -1 &&
                   cameraDefaults.projection == SceneCameraProjection::Perspective &&
                   nearly(cameraDefaults.fieldOfView, 60.0f) &&
                   nearly(cameraDefaults.orthographicSize, 5.0f) &&
@@ -19286,40 +19284,24 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   nearly(cameraDefaults.farClipPlane, 1000.0f) &&
                   nearly(cameraDefaults.rect.x, 0.0f) && nearly(cameraDefaults.rect.y, 0.0f) &&
                   nearly(cameraDefaults.rect.width, 1.0f) &&
-                  nearly(cameraDefaults.rect.height, 1.0f) &&
-                  nearly(cameraDefaults.depth, -1.0f) &&
-                  cameraDefaults.renderingPath ==
-                      SceneCameraRenderingPath::UseGraphicsSettings &&
-                  cameraDefaults.allowHDR && cameraDefaults.allowMSAA &&
-                  cameraDefaults.occlusionCulling,
-              "a new camera uses Unity's defaults: Skybox clear, blue-gray background, all layers, 60° perspective, 0.3..1000 clip planes, full rect, depth -1");
+                  nearly(cameraDefaults.rect.height, 1.0f),
+              "a new camera uses Unity's defaults: blue-gray background, 60° perspective, 0.3..1000 clip planes, full rect");
         check(std::string(SceneComponentTypeName(SceneComponentType::Camera)) == "Camera" &&
                   std::string(SceneComponentDisplayName(SceneComponentType::Camera)) ==
                       "Camera" &&
-                  std::string(SceneCameraClearFlagsDisplayName(
-                      SceneCameraClearFlags::DontClear)) == "不清除" &&
                   std::string(SceneCameraProjectionDisplayName(
-                      SceneCameraProjection::Orthographic)) == "正交" &&
-                  std::string(SceneCameraRenderingPathDisplayName(
-                      SceneCameraRenderingPath::Forward)) == "前向渲染",
+                      SceneCameraProjection::Orthographic)) == "正交",
               "Camera component and its enum values have localized inspector names while the component type stays English");
 
         if (SceneObject* edited = cameraModel.FindObject(cameraA)) {
             SceneCamera& camera = *edited->camera;
-            camera.clearFlags = SceneCameraClearFlags::SolidColor;
             camera.backgroundColor = {0.2f, 0.4f, 0.6f};
-            camera.cullingMask = 0x1234;
             camera.projection = SceneCameraProjection::Orthographic;
             camera.fieldOfView = 75.5f;
             camera.orthographicSize = 7.25f;
             camera.nearClipPlane = 0.25f;
             camera.farClipPlane = 250.0f;
             camera.rect = {0.1f, 0.2f, 0.75f, 0.5f};
-            camera.depth = 3.5f;
-            camera.renderingPath = SceneCameraRenderingPath::Forward;
-            camera.allowHDR = false;
-            camera.allowMSAA = false;
-            camera.occlusionCulling = false;
         }
         const std::string cameraJson = cameraModel.ToJson();
         SceneDocument cameraReloaded;
@@ -19332,11 +19314,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         check(cameraRoundTrip && loadedCameraObject && loadedCameraB &&
                   loadedCameraObject->components.size() == 2 &&
                   loadedCameraObject->components[1] == SceneComponentType::Camera &&
-                  loadedCamera.clearFlags == SceneCameraClearFlags::SolidColor &&
                   nearly(loadedCamera.backgroundColor.x, 0.2f) &&
                   nearly(loadedCamera.backgroundColor.y, 0.4f) &&
                   nearly(loadedCamera.backgroundColor.z, 0.6f) &&
-                  loadedCamera.cullingMask == 0x1234 &&
                   loadedCamera.projection == SceneCameraProjection::Orthographic &&
                   nearly(loadedCamera.fieldOfView, 75.5f) &&
                   nearly(loadedCamera.orthographicSize, 7.25f) &&
@@ -19345,26 +19325,26 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   nearly(loadedCamera.rect.x, 0.1f) && nearly(loadedCamera.rect.y, 0.2f) &&
                   nearly(loadedCamera.rect.width, 0.75f) &&
                   nearly(loadedCamera.rect.height, 0.5f) &&
-                  nearly(loadedCamera.depth, 3.5f) &&
-                  loadedCamera.renderingPath == SceneCameraRenderingPath::Forward &&
-                  !loadedCamera.allowHDR && !loadedCamera.allowMSAA &&
-                  !loadedCamera.occlusionCulling && loadedCameraB->camera.has_value() &&
+                  loadedCameraB->camera.has_value() &&
                   loadedCameraB->camera->projection == SceneCameraProjection::Perspective,
-              "all Unity Camera properties, viewport rect and Transform + Camera components survive a .iscene JSON round trip");
+              "all Camera properties, viewport rect and Transform + Camera components survive a .iscene JSON round trip");
         check(cameraJson.find("\"type\": \"Camera\"") != std::string::npos &&
                   cameraJson.find("\"components\": [\n        \"Transform\",\n        \"Camera\"\n      ]") !=
                       std::string::npos &&
                   cameraJson.find("\"camera\": {") != std::string::npos &&
-                  cameraJson.find("\"clearFlags\": \"Solid Color\"") != std::string::npos &&
                   cameraJson.find("\"backgroundColor\": [") != std::string::npos &&
-                  cameraJson.find("\"cullingMask\": 4660") != std::string::npos &&
                   cameraJson.find("\"projection\": \"Orthographic\"") != std::string::npos &&
                   cameraJson.find("\"nearClipPlane\": 0.25") != std::string::npos &&
                   cameraJson.find("\"farClipPlane\": 250") != std::string::npos &&
                   cameraJson.find("\"rect\": {") != std::string::npos &&
-                  cameraJson.find("\"renderingPath\": \"Forward\"") != std::string::npos &&
-                  cameraJson.find("\"allowHDR\": false") != std::string::npos,
-              "serialized Camera data uses Unity's English property names and values");
+                  cameraJson.find("\"clearFlags\"") == std::string::npos &&
+                  cameraJson.find("\"cullingMask\"") == std::string::npos &&
+                  cameraJson.find("\"depth\"") == std::string::npos &&
+                  cameraJson.find("\"renderingPath\"") == std::string::npos &&
+                  cameraJson.find("\"allowHDR\"") == std::string::npos &&
+                  cameraJson.find("\"allowMSAA\"") == std::string::npos &&
+                  cameraJson.find("\"occlusionCulling\"") == std::string::npos,
+              "serialized Camera data uses Unity's English property names and omits the removed unused fields");
 
         SceneDocument bareCamera;
         const bool bareCameraOk = bareCamera.LoadFromJson(R"json({
@@ -19381,7 +19361,6 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   bareCameraObject->components.size() == 2 &&
                   bareCameraObject->components[0] == SceneComponentType::Transform &&
                   bareCameraObject->components[1] == SceneComponentType::Camera &&
-                  bareCameraObject->camera->clearFlags == SceneCameraClearFlags::Skybox &&
                   nearly(bareCameraObject->camera->fieldOfView, 60.0f),
               "a hand-edited or older Camera object without stored camera data repairs its component list and receives Unity's default camera");
 
@@ -19793,11 +19772,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   historyLabel() == "添加相机",
               "clicking 相机 creates a selected, active camera named 相机 with Transform + Camera, marks dirty and records 添加相机");
         check(camNearly(uiCamera().fieldOfView, 60.0f) &&
-                  uiCamera().clearFlags == SceneCameraClearFlags::Skybox &&
                   camNearly(uiCamera().nearClipPlane, 0.3f) &&
                   uiWs.SceneCameraHeaderRect(cp).w > 1.0f &&
                   uiWs.SceneCameraRemoveRect(cp).w > 1.0f &&
-                  uiWs.ScenePropertyFieldRect(cp, ScenePropertyField::CameraClearFlags).w > 1.0f,
+                  uiWs.ScenePropertyFieldRect(cp, ScenePropertyField::CameraBackgroundColor).w > 1.0f &&
+                  uiWs.ScenePropertyFieldRect(cp, ScenePropertyField::CameraProjection).w > 1.0f,
               "the new camera shows its Camera component card with Unity defaults in the properties panel");
         {
             DrawList cameraProbe;
@@ -19812,23 +19791,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   "a camera draws a hoverable Camera icon at its world position in the 3D viewport");
         }
 
-        // ---- Real dropdowns for clear flags / projection / rendering path ----
-        check(clickField(ScenePropertyField::CameraClearFlags) && uiWs.PropertyDropdownOpen() &&
-                  uiWs.PropertyDropdownField() == ScenePropertyField::CameraClearFlags &&
-                  uiWs.PropertyPopupItemCount() == 4 &&
-                  uiWs.PropertyPopupItemLabelAt(0) == "天空盒" &&
-                  uiWs.PropertyPopupItemLabelAt(1) == "纯色" &&
-                  uiWs.PropertyPopupItemLabelAt(2) == "仅深度" &&
-                  uiWs.PropertyPopupItemLabelAt(3) == "不清除" &&
-                  uiWs.PropertyPopupSelectedIndex() == 0 &&
-                  uiCamera().clearFlags == SceneCameraClearFlags::Skybox,
-              "Camera.Clear Flags opens a localized dropdown listing 天空盒 / 纯色 / 仅深度 / 不清除 with 天空盒 current and unchanged");
-        sendKeys({GLFW_KEY_ESCAPE});
-        check(!uiWs.PropertyPopupOpen() &&
-                  chooseOption(ScenePropertyField::CameraClearFlags, 1) &&
-                  uiCamera().clearFlags == SceneCameraClearFlags::SolidColor &&
-                  historyLabel() == "切换清除标志",
-              "choosing 纯色 updates Clear Flags and records 切换清除标志");
+        // ---- Projection dropdown -------------------------------------------
         check(chooseOption(ScenePropertyField::CameraProjection, 1) &&
                   uiCamera().projection == SceneCameraProjection::Orthographic &&
                   uiWs.ScenePropertyFieldRect(cp, ScenePropertyField::CameraFieldOfView).empty() &&
@@ -19836,21 +19799,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       1.0f &&
                   historyLabel() == "切换相机投影",
               "Projection offers 正交, which hides Field of View and reveals Orthographic Size");
-        check(clickField(ScenePropertyField::CameraRenderingPath) && uiWs.PropertyDropdownOpen() &&
-                  uiWs.PropertyPopupItemCount() == 4 &&
-                  uiWs.PropertyPopupItemLabelAt(0) == "使用图形设置" &&
-                  uiWs.PropertyPopupItemLabelAt(1) == "顶点光照" &&
-                  uiWs.PropertyPopupItemLabelAt(2) == "前向渲染" &&
-                  uiWs.PropertyPopupItemLabelAt(3) == "延迟渲染" &&
-                  uiWs.PropertyPopupSelectedIndex() == 0,
-              "Rendering Path opens a localized dropdown with 使用图形设置 / 顶点光照 / 前向渲染 / 延迟渲染");
-        sendKeys({GLFW_KEY_ESCAPE});
-        check(chooseOption(ScenePropertyField::CameraRenderingPath, 2) &&
-                  uiCamera().renderingPath == SceneCameraRenderingPath::Forward &&
-                  historyLabel() == "切换渲染路径",
-              "choosing 前向渲染 updates Rendering Path and records 切换渲染路径");
 
-        // ---- Color, mask, numeric fields and validation -----------------------
+        // ---- Color, numeric fields and validation -----------------------------
         check(openEditor(ScenePropertyField::CameraBackgroundColor) &&
                   uiWs.ScenePropertyEditText() == "#314D79",
               "clicking Background edits Unity's default #314D79 hex colour");
@@ -19871,12 +19821,6 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         check(!uiWs.ScenePropertyEditActive() && camNearly(uiCamera().backgroundColor.x, 0x33 / 255.0f) &&
                   camNearly(uiCamera().backgroundColor.z, 0xCC / 255.0f),
               "Esc cancels a background colour edit and restores the previous colour");
-        check(setText(ScenePropertyField::CameraCullingMask, "5") &&
-                  uiCamera().cullingMask == 5 && historyLabel() == "修改剔除遮罩",
-              "Culling Mask accepts a signed integer bitmask and records 修改剔除遮罩");
-        check(setText(ScenePropertyField::CameraCullingMask, "not-a-mask") &&
-                  uiCamera().cullingMask == 5,
-              "an invalid Culling Mask is rejected and restores the previous mask");
         check(setText(ScenePropertyField::CameraOrthographicSize, "7.5") &&
                   camNearly(uiCamera().orthographicSize, 7.5f) &&
                   historyLabel() == "修改正交大小" &&
@@ -19920,32 +19864,16 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   setText(ScenePropertyField::CameraViewportX, "1.2") &&
                   camNearly(uiCamera().rect.x, 0.1f),
               "viewport values outside 0..1 and a zero viewport width are rejected and restored");
-        check(setText(ScenePropertyField::CameraDepth, "3.5") &&
-                  camNearly(uiCamera().depth, 3.5f) && historyLabel() == "修改相机深度",
-              "Depth is an editable float and records 修改相机深度");
         {
             const int historyBeforeEsc = uiWs.SceneHistoryIndex(cp);
-            const bool editingDepth = editText(ScenePropertyField::CameraDepth, "9");
-            const bool liveDepth = camNearly(uiCamera().depth, 9.0f);
+            const bool editingNear = editText(ScenePropertyField::CameraNearClipPlane, "0.5");
+            const bool liveNear = camNearly(uiCamera().nearClipPlane, 0.5f);
             sendKeys({GLFW_KEY_ESCAPE});
-            check(editingDepth && liveDepth && !uiWs.ScenePropertyEditActive() &&
-                      camNearly(uiCamera().depth, 3.5f) &&
+            check(editingNear && liveNear && !uiWs.ScenePropertyEditActive() &&
+                      camNearly(uiCamera().nearClipPlane, 0.25f) &&
                       uiWs.SceneHistoryIndex(cp) == historyBeforeEsc,
                   "camera numeric fields apply live while typing and Esc restores the exact previous value without a history entry");
         }
-        check(clickField(ScenePropertyField::CameraAllowHDR) &&
-                  !uiCamera().allowHDR && historyLabel() == "切换 HDR" &&
-                  clickField(ScenePropertyField::CameraAllowMSAA) &&
-                  !uiCamera().allowMSAA && historyLabel() == "切换 MSAA",
-              "Allow HDR and Allow MSAA are real toggles that mark the camera dirty and record history");
-        check(clickField(ScenePropertyField::CameraAllowHDR) && uiCamera().allowHDR &&
-                  clickField(ScenePropertyField::CameraAllowMSAA) && uiCamera().allowMSAA,
-              "Allow HDR and Allow MSAA can be toggled back on");
-        check(clickField(ScenePropertyField::CameraOcclusionCulling) &&
-                  !uiCamera().occlusionCulling && historyLabel() == "切换遮挡剔除" &&
-                  clickField(ScenePropertyField::CameraOcclusionCulling) &&
-                  uiCamera().occlusionCulling,
-              "Occlusion Culling is a real toggle recording 切换遮挡剔除");
 
         sendKeys({GLFW_KEY_S}, true, false, false);
         check(!uiWs.SceneDirty(cp) && uiWs.PanelTitleAt(0) == "camera-sphere-ui.iscene",
@@ -19959,20 +19887,20 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       saved.find("\"type\": \"Camera\"") != std::string::npos &&
                       saved.find("\"components\": [\n        \"Transform\",\n        \"Camera\"\n      ]") !=
                           std::string::npos &&
-                      saved.find("\"clearFlags\": \"Solid Color\"") != std::string::npos &&
                       saved.find("\"backgroundColor\": [") != std::string::npos &&
-                      saved.find("\"cullingMask\": 5") != std::string::npos &&
                       saved.find("\"projection\": \"Perspective\"") != std::string::npos &&
                       saved.find("\"fieldOfView\": 75") != std::string::npos &&
                       saved.find("\"orthographicSize\": 7.5") != std::string::npos &&
                       saved.find("\"nearClipPlane\": 0.25") != std::string::npos &&
                       saved.find("\"farClipPlane\": 250") != std::string::npos &&
-                      saved.find("\"depth\": 3.5") != std::string::npos &&
-                      saved.find("\"renderingPath\": \"Forward\"") != std::string::npos &&
-                      saved.find("\"allowHDR\": true") != std::string::npos &&
-                      saved.find("\"allowMSAA\": true") != std::string::npos &&
-                      saved.find("\"occlusionCulling\": true") != std::string::npos,
-                  "the saved .iscene stores the edited Camera inside components: [Transform, Camera] with its Unity fields");
+                      saved.find("\"clearFlags\"") == std::string::npos &&
+                      saved.find("\"cullingMask\"") == std::string::npos &&
+                      saved.find("\"depth\"") == std::string::npos &&
+                      saved.find("\"renderingPath\"") == std::string::npos &&
+                      saved.find("\"allowHDR\"") == std::string::npos &&
+                      saved.find("\"allowMSAA\"") == std::string::npos &&
+                      saved.find("\"occlusionCulling\"") == std::string::npos,
+                  "the saved .iscene stores the edited Camera inside components: [Transform, Camera] with only the kept camera fields");
         }
 
         // ---- Viewport right-click -> 添加 flyout also creates a fresh camera ----
@@ -19997,8 +19925,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   uiWs.SceneObjectCount(cp) == 2 &&
                   uiWs.SceneObjectComponentCount(cp, cameraSecond) == 2 &&
                   camNearly(uiCamera().fieldOfView, 60.0f) &&
-                  uiCamera().clearFlags == SceneCameraClearFlags::Skybox &&
-                  camNearly(uiCamera().depth, -1.0f) && uiWs.SceneDirty(cp) &&
+                  camNearly(uiCamera().nearClipPlane, 0.3f) && uiWs.SceneDirty(cp) &&
                   historyLabel() == "添加相机",
               "choosing 相机 from the viewport right-click menu adds another uniquely named default camera");
 

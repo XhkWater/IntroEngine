@@ -1126,20 +1126,6 @@ SceneCamera MakeDefaultSceneCamera() {
     return SceneCamera{};
 }
 
-const char* SceneCameraClearFlagsName(SceneCameraClearFlags flags) {
-    switch (flags) {
-    case SceneCameraClearFlags::Skybox:
-        return "Skybox";
-    case SceneCameraClearFlags::SolidColor:
-        return "Solid Color";
-    case SceneCameraClearFlags::DepthOnly:
-        return "Depth Only";
-    case SceneCameraClearFlags::DontClear:
-        return "Don't Clear";
-    }
-    return "Skybox";
-}
-
 const char* SceneCameraProjectionName(SceneCameraProjection projection) {
     switch (projection) {
     case SceneCameraProjection::Perspective:
@@ -1150,34 +1136,6 @@ const char* SceneCameraProjectionName(SceneCameraProjection projection) {
     return "Perspective";
 }
 
-const char* SceneCameraRenderingPathName(SceneCameraRenderingPath path) {
-    switch (path) {
-    case SceneCameraRenderingPath::UseGraphicsSettings:
-        return "Use Graphics Settings";
-    case SceneCameraRenderingPath::VertexLit:
-        return "Vertex Lit";
-    case SceneCameraRenderingPath::Forward:
-        return "Forward";
-    case SceneCameraRenderingPath::Deferred:
-        return "Deferred";
-    }
-    return "Use Graphics Settings";
-}
-
-const char* SceneCameraClearFlagsDisplayName(SceneCameraClearFlags flags) {
-    switch (flags) {
-    case SceneCameraClearFlags::Skybox:
-        return "天空盒";
-    case SceneCameraClearFlags::SolidColor:
-        return "纯色";
-    case SceneCameraClearFlags::DepthOnly:
-        return "仅深度";
-    case SceneCameraClearFlags::DontClear:
-        return "不清除";
-    }
-    return "天空盒";
-}
-
 const char* SceneCameraProjectionDisplayName(SceneCameraProjection projection) {
     switch (projection) {
     case SceneCameraProjection::Perspective:
@@ -1186,20 +1144,6 @@ const char* SceneCameraProjectionDisplayName(SceneCameraProjection projection) {
         return "正交";
     }
     return "透视";
-}
-
-const char* SceneCameraRenderingPathDisplayName(SceneCameraRenderingPath path) {
-    switch (path) {
-    case SceneCameraRenderingPath::UseGraphicsSettings:
-        return "使用图形设置";
-    case SceneCameraRenderingPath::VertexLit:
-        return "顶点光照";
-    case SceneCameraRenderingPath::Forward:
-        return "前向渲染";
-    case SceneCameraRenderingPath::Deferred:
-        return "延迟渲染";
-    }
-    return "使用图形设置";
 }
 
 Mat4 MultiplyMat4(const Mat4& a, const Mat4& b) {
@@ -2599,9 +2543,7 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
         if (object.camera.has_value()) {
             const SceneCamera& camera = *object.camera;
             json data;
-            data["clearFlags"] = SceneCameraClearFlagsName(camera.clearFlags);
             data["backgroundColor"] = Vec3Json(camera.backgroundColor);
-            data["cullingMask"] = camera.cullingMask;
             data["projection"] = SceneCameraProjectionName(camera.projection);
             data["fieldOfView"] = camera.fieldOfView;
             data["orthographicSize"] = camera.orthographicSize;
@@ -2611,11 +2553,6 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
                             {"y", camera.rect.y},
                             {"width", camera.rect.width},
                             {"height", camera.rect.height}};
-            data["depth"] = camera.depth;
-            data["renderingPath"] = SceneCameraRenderingPathName(camera.renderingPath);
-            data["allowHDR"] = camera.allowHDR;
-            data["allowMSAA"] = camera.allowMSAA;
-            data["occlusionCulling"] = camera.occlusionCulling;
             item["camera"] = std::move(data);
         }
         objects.push_back(std::move(item));
@@ -3255,79 +3192,12 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
             if (item.contains("camera") && item["camera"].is_object()) {
                 const json& data = item["camera"];
                 SceneCamera camera = MakeDefaultSceneCamera();
-                const auto readBool = [&](const char* key, bool fallback) {
-                    return data.contains(key) && data[key].is_boolean()
-                               ? data[key].get<bool>()
-                               : fallback;
-                };
-                if (data.contains("clearFlags")) {
-                    const json& value = data["clearFlags"];
-                    static const char* const kFlags[] = {
-                        "skybox", "solidcolor", "depthonly", "dontclear"};
-                    if (value.is_number_integer()) {
-                        const int64_t raw = value.get<int64_t>();
-                        // Unity serializes CameraClearFlags as 1..4.
-                        if (raw >= 1 && raw <= 4) {
-                            camera.clearFlags =
-                                static_cast<SceneCameraClearFlags>(static_cast<int>(raw - 1));
-                        }
-                    } else if (value.is_string()) {
-                        std::string compact;
-                        for (char c : value.get<std::string>()) {
-                            if (std::isalnum(static_cast<unsigned char>(c)) != 0) {
-                                compact.push_back(static_cast<char>(
-                                    std::tolower(static_cast<unsigned char>(c))));
-                            }
-                        }
-                        if (compact == "color") {
-                            compact = "solidcolor";
-                        } else if (compact == "depth") {
-                            compact = "depthonly";
-                        } else if (compact == "nothing") {
-                            compact = "dontclear";
-                        }
-                        for (int i = 0; i < 4; ++i) {
-                            if (compact == kFlags[i]) {
-                                camera.clearFlags = static_cast<SceneCameraClearFlags>(i);
-                                break;
-                            }
-                        }
-                    }
-                }
                 if (data.contains("backgroundColor")) {
                     const Vec3 color =
                         ParseVec3(data, "backgroundColor", camera.backgroundColor);
                     camera.backgroundColor = {std::clamp(color.x, 0.0f, 1.0f),
                                               std::clamp(color.y, 0.0f, 1.0f),
                                               std::clamp(color.z, 0.0f, 1.0f)};
-                }
-                if (data.contains("cullingMask")) {
-                    const json& value = data["cullingMask"];
-                    if (value.is_number_unsigned()) {
-                        const uint64_t bits = value.get<uint64_t>();
-                        const uint32_t low = static_cast<uint32_t>(bits & 0xFFFFFFFFull);
-                        camera.cullingMask = low <= 0x7FFFFFFFu
-                                                 ? static_cast<int32_t>(low)
-                                                 : static_cast<int32_t>(
-                                                       static_cast<int64_t>(low) -
-                                                       0x100000000ll);
-                    } else if (value.is_number_integer()) {
-                        const int64_t raw = value.get<int64_t>();
-                        camera.cullingMask = static_cast<int32_t>(std::clamp<int64_t>(
-                            raw, std::numeric_limits<int32_t>::min(),
-                            std::numeric_limits<int32_t>::max()));
-                    } else if (value.is_string()) {
-                        try {
-                            const std::string text = TrimWhitespace(value.get<std::string>());
-                            size_t used = 0;
-                            const long long parsed = std::stoll(text, &used, 0);
-                            if (used == text.size()) {
-                                camera.cullingMask = static_cast<int32_t>(
-                                    static_cast<uint32_t>(static_cast<uint64_t>(parsed)));
-                            }
-                        } catch (...) {
-                        }
-                    }
                 }
                 if (data.contains("projection")) {
                     static const char* const kProjections[] = {"Perspective", "Orthographic"};
@@ -3382,19 +3252,6 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                     camera.rect.height =
                         height > 0.0f ? std::clamp(height, 1.0e-4f, 1.0f) : 1.0f;
                 }
-                camera.depth =
-                    JsonNumber(data.value("depth", json(camera.depth)), camera.depth);
-                if (data.contains("renderingPath")) {
-                    static const char* const kPaths[] = {
-                        "Use Graphics Settings", "Vertex Lit", "Forward", "Deferred"};
-                    camera.renderingPath = static_cast<SceneCameraRenderingPath>(
-                        ParseEnumValue(data["renderingPath"], kPaths, 4,
-                                       static_cast<int>(camera.renderingPath)));
-                }
-                camera.allowHDR = readBool("allowHDR", camera.allowHDR);
-                camera.allowMSAA = readBool("allowMSAA", camera.allowMSAA);
-                camera.occlusionCulling =
-                    readBool("occlusionCulling", camera.occlusionCulling);
                 object.camera = camera;
             } else if (listedCamera || declaredType == "Camera") {
                 object.camera = MakeDefaultSceneCamera();
