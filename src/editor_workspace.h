@@ -269,7 +269,6 @@ enum class SceneMeshSelectMode {
 };
 
 constexpr int kSceneMeshSubdivideMinCuts = 1;
-constexpr int kSceneMeshSubdivideMaxCuts = 10;
 
 // Controls inside Edit Mode's Subdivide operator panel (operator popup).
 enum class SceneSubdivideControl : int {
@@ -555,6 +554,20 @@ public:
     std::string SceneTransformModalNumericText() const {
         return transformModal_.numericText;
     }
+    size_t SceneTransformModalNumericCursor() const {
+        return transformModal_.numericCursor;
+    }
+    // The inline numeric field shown while G / R / S (and similar operators)
+    // are active, for example "[12|3]". The bar marks the insertion point.
+    std::string SceneTransformModalNumericField() const {
+        if (!transformModal_.active || transformModal_.numericText.empty()) {
+            return {};
+        }
+        const size_t cursor =
+            std::min(transformModal_.numericCursor, transformModal_.numericText.size());
+        return "[" + transformModal_.numericText.substr(0, cursor) + "|" +
+               transformModal_.numericText.substr(cursor) + "]";
+    }
     bool ScenePropertyEditActive() const {
         return propertyEdit_.field != ScenePropertyField::None;
     }
@@ -585,6 +598,9 @@ public:
     bool SceneSubdivideActive() const { return sceneSubdivide_.active; }
     int SceneSubdivideCuts() const {
         return sceneSubdivide_.active ? sceneSubdivide_.cuts : sceneSubdivideCuts_;
+    }
+    std::string SceneSubdivideTypedCuts() const {
+        return sceneSubdivide_.active ? sceneSubdivide_.typedCuts : std::string();
     }
     Rect SceneSubdividePopupRect() const { return sceneSubdivide_.rect; }
     Rect SceneSubdivideControlRect(SceneSubdivideControl control) const;
@@ -977,6 +993,9 @@ private:
         // Keyboard increment typed during the modal transform, for example
         // "2", "-0.5" or "1.25". Empty means the mouse drives the preview.
         std::string numericText;
+        // Insertion point in numericText (0..size). Left / Right move it and
+        // the next digit is inserted there, like Blender's modal number field.
+        size_t numericCursor = 0;
         // Extrude modal: the mesh / renderers / selection before the topology
         // edit, restored exactly on Esc or right click. Fresh geometry moves
         // along the averaged world-space normal unless an axis locks it.
@@ -998,6 +1017,9 @@ private:
         int objectId = -1;
         SceneMeshSelectMode mode = SceneMeshSelectMode::Face;
         int cuts = 1;
+        // Digits typed after D build one number. Empty means that the next
+        // digit starts a new value instead of replacing the previous cut count.
+        std::string typedCuts;
         SceneMesh originalMesh;
         std::vector<SceneMeshRenderer> originalRenderers;
         std::set<int> originalSelection;

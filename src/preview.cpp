@@ -9740,46 +9740,82 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   ws.SceneTransformModalMode() == SceneTransformMode::Grab &&
                   ws.SceneTransformModalNumericInput() &&
                   ws.SceneTransformModalNumericText() == "1.5" &&
-                  nearly(typedGrabDelta.x, 1.5f) && nearly(typedGrabDelta.y, 0.0f) &&
-                  nearly(typedGrabDelta.z, 0.0f) &&
+                  ws.SceneTransformModalNumericField() == "[1.5|]" &&
+                  ws.SceneTransformModalNumericCursor() == 3 &&
+                  ws.SceneTransformModalAxis() == SceneTransformAxis::None &&
+                  nearly(typedGrabDelta.x, 1.5f) && nearly(typedGrabDelta.y, 1.5f) &&
+                  nearly(typedGrabDelta.z, 1.5f) &&
                   nearly(typedGrab.x, posBeforeNumericGrab.x + 1.5f) &&
-                  nearly(typedGrab.y, posBeforeNumericGrab.y) &&
-                  nearly(typedGrab.z, posBeforeNumericGrab.z),
-              "typing 1.5 during G replaces the mouse preview with an exact +1.5 world-X increment");
+                  nearly(typedGrab.y, posBeforeNumericGrab.y + 1.5f) &&
+                  nearly(typedGrab.z, posBeforeNumericGrab.z + 1.5f),
+              "typing 1.5 during G replaces the mouse preview with an exact +1.5 increment on X, Y and Z and shows the inline field [1.5|]");
         // Moving the mouse while typing must not disturb the typed value.
         moveTo(viewX - 90.0f, viewY + 75.0f);
         check(ws.SceneTransformModalNumericInput() &&
                   ws.SceneTransformModalNumericText() == "1.5" &&
                   nearly(ws.SceneObjectPosition(panel, heroId).x,
                          posBeforeNumericGrab.x + 1.5f) &&
-                  nearly(ws.SceneObjectPosition(panel, heroId).y, posBeforeNumericGrab.y),
+                  nearly(ws.SceneObjectPosition(panel, heroId).y,
+                         posBeforeNumericGrab.y + 1.5f) &&
+                  nearly(ws.SceneObjectPosition(panel, heroId).z,
+                         posBeforeNumericGrab.z + 1.5f),
               "mouse movement is ignored while a keyboard increment is active");
         sendKeys({GLFW_KEY_MINUS});
         check(ws.SceneTransformModalNumericText() == "-1.5" &&
                   nearly(ws.SceneTransformModalDelta().x, -1.5f) &&
+                  nearly(ws.SceneTransformModalDelta().y, -1.5f) &&
+                  nearly(ws.SceneTransformModalDelta().z, -1.5f) &&
                   nearly(ws.SceneObjectPosition(panel, heroId).x,
-                         posBeforeNumericGrab.x - 1.5f),
-              "pressing - while typing toggles the sign of the Grab increment");
+                         posBeforeNumericGrab.x - 1.5f) &&
+                  ws.SceneTransformModalNumericField() == "[-1.5|]",
+              "pressing - while typing toggles the sign of the Grab increment without adding an X constraint");
         sendKeys({GLFW_KEY_BACKSPACE});
         check(ws.SceneTransformModalNumericText() == "-1." &&
                   nearly(ws.SceneTransformModalDelta().x, -1.0f) &&
+                  nearly(ws.SceneTransformModalDelta().y, -1.0f) &&
+                  nearly(ws.SceneTransformModalDelta().z, -1.0f) &&
                   nearly(ws.SceneObjectPosition(panel, heroId).x,
                          posBeforeNumericGrab.x - 1.0f),
               "Backspace deletes the last typed character and re-applies the shorter increment");
         sendChars("25");
         check(ws.SceneTransformModalNumericText() == "-1.25" &&
                   nearly(ws.SceneTransformModalDelta().x, -1.25f) &&
+                  nearly(ws.SceneTransformModalDelta().y, -1.25f) &&
+                  nearly(ws.SceneTransformModalDelta().z, -1.25f) &&
                   nearly(ws.SceneObjectPosition(panel, heroId).x,
-                         posBeforeNumericGrab.x - 1.25f),
+                         posBeforeNumericGrab.x - 1.25f) &&
+                  ws.SceneTransformModalNumericField() == "[-1.25|]",
               "continued typing builds the negative decimal increment -1.25");
+        sendKeys({GLFW_KEY_LEFT, GLFW_KEY_LEFT});
+        check(ws.SceneTransformModalNumericCursor() == 3 &&
+                  ws.SceneTransformModalNumericField() == "[-1.|25]" &&
+                  nearly(ws.SceneTransformModalDelta().x, -1.25f),
+              "Left moves the modal numeric cursor across typed digits and the decimal point without changing or cancelling the current increment");
+        sendChars("3");
+        check(ws.SceneTransformModalNumericText() == "-1.325" &&
+                  ws.SceneTransformModalNumericField() == "[-1.3|25]" &&
+                  nearly(ws.SceneTransformModalDelta().x, -1.325f) &&
+                  nearly(ws.SceneTransformModalDelta().y, -1.325f) &&
+                  nearly(ws.SceneTransformModalDelta().z, -1.325f),
+              "typing in the middle of the modal field inserts at the bar instead of appending at the end");
+        sendKeys({GLFW_KEY_BACKSPACE});
+        check(ws.SceneTransformModalNumericText() == "-1.25" &&
+                  ws.SceneTransformModalNumericField() == "[-1.|25]" &&
+                  nearly(ws.SceneTransformModalDelta().x, -1.25f),
+              "Backspace deletes the character before the moved bar and re-applies the resulting number -1.25");
+        sendKeys({GLFW_KEY_RIGHT, GLFW_KEY_RIGHT});
+        check(ws.SceneTransformModalNumericCursor() == 5 &&
+                  ws.SceneTransformModalNumericField() == "[-1.25|]" &&
+                  nearly(ws.SceneTransformModalDelta().x, -1.25f),
+              "Right moves the numeric cursor back to the end and restores the full typed increment");
         sendKeys({GLFW_KEY_ENTER});
         const Vec3 afterNumericGrab = ws.SceneObjectPosition(panel, heroId);
         check(!ws.SceneTransformModalActive() &&
                   nearly(afterNumericGrab.x, posBeforeNumericGrab.x - 1.25f) &&
-                  nearly(afterNumericGrab.y, posBeforeNumericGrab.y) &&
-                  nearly(afterNumericGrab.z, posBeforeNumericGrab.z) &&
+                  nearly(afterNumericGrab.y, posBeforeNumericGrab.y - 1.25f) &&
+                  nearly(afterNumericGrab.z, posBeforeNumericGrab.z - 1.25f) &&
                   ws.SceneDirty(panel),
-              "Enter confirms the G keyboard increment exactly");
+              "Enter confirms the G keyboard increment exactly on all three axes");
 
         moveTo(viewX, viewY);
         sendKeys({GLFW_KEY_G});
@@ -14884,12 +14920,13 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                    control.bottom() <= popup.bottom() + 0.01f;
         };
         check(ws.SceneSubdivideActive() && ws.SceneSubdivideCuts() == 1 &&
-                  preview1.vertices.size() == 12 && preview1.polygons.size() == 9 &&
+                  ws.SceneSubdivideTypedCuts().empty() &&
+                  preview1.vertices.size() == 13 && preview1.polygons.size() == 9 &&
                   ws.SceneMeshEditSelectedCount(panel) == 4 &&
                   ws.SceneObjectMeshRendererAt(panel, cubeId, 1).faces.size() == 4 &&
                   ws.SceneObjectMeshRendererAt(panel, cubeId, 0).faces.size() == 5 &&
                   ws.SceneHistoryIndex(panel) == baseHistory && ws.SceneDirty(panel),
-              "D previews a one-cut face subdivide: 12 vertices, 9 polygons, four selected top quads, inherited renderers and no history entry yet");
+              "D previews a one-cut face subdivide: 13 vertices, 9 polygons, four selected top quads, inherited renderers and no history entry yet");
         check(insidePopup(dec) && insidePopup(val) && insidePopup(inc) &&
                   insidePopup(cancelRect) && insidePopup(applyRect) &&
                   dec.right() <= val.x && val.right() <= inc.x &&
@@ -14898,16 +14935,44 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
               "the Subdivide operator panel keeps its stepper and action controls neatly inside the floating card");
         sendKeys({GLFW_KEY_UP});
         SceneMesh preview2 = ws.SceneObjectMesh(panel, cubeId);
-        check(ws.SceneSubdivideCuts() == 2 && preview2.vertices.size() == 16 &&
+        check(ws.SceneSubdivideCuts() == 2 && preview2.vertices.size() == 20 &&
                   preview2.polygons.size() == 14 &&
                   ws.SceneMeshEditSelectedCount(panel) == 9 &&
                   ws.SceneObjectMeshRendererAt(panel, cubeId, 1).faces.size() == 9 &&
                   SceneMeshHasValidUVs(preview2),
-              "raising 切割次数 to 2 live-previews a 3x3 top grid (16 vertices, 14 polygons, 9 selected quads)");
+              "raising 切割次数 to 2 live-previews a 3x3 top grid (20 vertices, 14 polygons, 9 selected quads)");
         sendKeys({GLFW_KEY_DOWN});
         check(ws.SceneSubdivideCuts() == 1 &&
-                  ws.SceneObjectMesh(panel, cubeId).vertices.size() == 12,
+                  ws.SceneObjectMesh(panel, cubeId).vertices.size() == 13,
               "the Down key steps the live cut count back down");
+        // Multi-digit cut counts are typed as one number (no ten-cut ceiling),
+        // and Backspace edits that number instead of resetting the preview.
+        sendKeys({GLFW_KEY_1});
+        sendKeys({GLFW_KEY_2});
+        sendKeys({GLFW_KEY_BACKSPACE});
+        check(ws.SceneSubdivideCuts() == 1 && ws.SceneSubdivideTypedCuts() == "1" &&
+                  ws.SceneObjectMesh(panel, cubeId).vertices.size() == 13,
+              "D then 1, 2, Backspace edits the cut number as text: 12 becomes 1 and rebuilds its preview");
+        sendKeys({GLFW_KEY_BACKSPACE});
+        check(ws.SceneSubdivideActive() && ws.SceneSubdivideCuts() == 1 &&
+                  ws.SceneSubdivideTypedCuts().empty(),
+              "Backspace at the start of an empty cut-number field leaves the live preview active");
+        sendKeys({GLFW_KEY_1});
+        sendKeys({GLFW_KEY_2});
+        const SceneMesh preview12 = ws.SceneObjectMesh(panel, cubeId);
+        check(ws.SceneSubdivideCuts() == 12 && ws.SceneSubdivideTypedCuts() == "12" &&
+                  preview12.vertices.size() == 200 && preview12.polygons.size() == 174 &&
+                  ws.SceneMeshEditSelectedCount(panel) == 169 &&
+                  ws.SceneObjectMeshRendererAt(panel, cubeId, 1).faces.size() == 169 &&
+                  ws.SceneObjectMeshRendererAt(panel, cubeId, 0).faces.size() == 5 &&
+                  ws.SceneSubdivideControlRect(SceneSubdivideControl::Value).w > val.w &&
+                  insidePopup(ws.SceneSubdivideControlRect(SceneSubdivideControl::Value)),
+              "typing 12 after D appends both digits, previews a 13x13 top grid without a ten-cut cap, and widens the value field");
+        sendKeys({GLFW_KEY_BACKSPACE});
+        sendKeys({GLFW_KEY_BACKSPACE});
+        check(ws.SceneSubdivideCuts() == 1 && ws.SceneSubdivideTypedCuts().empty() &&
+                  ws.SceneObjectMesh(panel, cubeId).vertices.size() == 13,
+              "backspacing the multi-digit cut count returns to one cut without cancelling the operator");
         clickAt(inc.center().x, inc.center().y);
         check(ws.SceneSubdivideCuts() == 2,
               "clicking the + stepper raises the cut count and rebuilds the preview");
@@ -14935,7 +15000,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         clickAt(inc.center().x, inc.center().y);
         clickAt(applyRect.center().x, applyRect.center().y);
         SceneMesh committed = ws.SceneObjectMesh(panel, cubeId);
-        check(!ws.SceneSubdivideActive() && committed.vertices.size() == 16 &&
+        check(!ws.SceneSubdivideActive() && committed.vertices.size() == 20 &&
                   committed.polygons.size() == 14 &&
                   ws.SceneMeshEditSelectedCount(panel) == 9 &&
                   ws.SceneObjectMeshRendererAt(panel, cubeId, 1).faces.size() == 9 &&
@@ -14947,13 +15012,13 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
               "应用 commits the selected cut count as one 细分 2 刀 history entry and keeps top-face material ownership");
         check(SceneMeshBoundaryEdgeCount(committed) == 0 &&
                   committed.polygons[1].size() == 4 &&
-                  committed.polygons[10].size() == 5,
-              "full quads become quads while adjacent unselected side faces stay watertight as pentagons");
+                  committed.polygons[10].size() == 6,
+              "full quads become quads while adjacent unselected side faces stay watertight as n-gons");
         check(ws.UndoSceneHistory(panel) &&
                   ws.SceneObjectMesh(panel, cubeId).vertices.size() == 8 &&
                   ws.SceneObjectMesh(panel, cubeId).polygons.size() == 6 &&
                   ws.RedoSceneHistory(panel) &&
-                  ws.SceneObjectMesh(panel, cubeId).vertices.size() == 16,
+                  ws.SceneObjectMesh(panel, cubeId).vertices.size() == 20,
               "the committed subdivide can be undone and redone like any other scene edit");
 
         // ---- Edge mode: one border edge becomes a pentagon boundary ---------
@@ -15169,7 +15234,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         vertexKeys({GLFW_KEY_3});
         vertexKeys({GLFW_KEY_ENTER});
         SceneMesh fullGrid = vertexWs.SceneObjectMesh(vertexPanel, vertexCube);
-        bool gridInsideCube = fullGrid.vertices.size() == 44;
+        bool gridInsideCube = fullGrid.vertices.size() == 98;
         for (const Vec3& v : fullGrid.vertices) {
             gridInsideCube = gridInsideCube && v.x >= -0.5001f && v.x <= 0.5001f &&
                              v.y >= -0.5001f && v.y <= 0.5001f && v.z >= -0.5001f &&
@@ -15185,7 +15250,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                                                vertexWs.SceneHistoryIndex(vertexPanel)) ==
                       "细分 3 刀" &&
                   SceneMeshHasValidUVs(fullGrid),
-              "Vertex select + A + D + 3 cuts turns the whole cube into a 4x4 grid per face (44 vertices, 96 quads, split 80/16 across the inherited renderers)");
+              "Vertex select + A + D + 3 cuts turns the whole cube into a 4x4 grid per face (98 vertices, 96 quads, split 80/16 across the inherited renderers)");
 
         // ---- Custom shortcut: D is only the default, never hard-coded --------
         vertexKeys({GLFW_KEY_ESCAPE});
@@ -15211,6 +15276,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         const auto runShapeSubdivide = [&](const wchar_t* fileName, const SceneMesh& shape,
                                            int cuts, int expectedVertices,
                                            int expectedPolygons, int expectedQuads,
+                                           int expectedBoundary,
                                            const std::string& description) {
             const std::filesystem::path shapePath = workRoot / fileName;
             SceneDocument shapeDoc;
@@ -15290,7 +15356,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(shapeSaved && !shapeWs.SceneSubdivideActive() &&
                       static_cast<int>(result.vertices.size()) == expectedVertices &&
                       static_cast<int>(result.polygons.size()) == expectedPolygons &&
-                      quads == expectedQuads && SceneMeshBoundaryEdgeCount(result) == 0 &&
+                      quads == expectedQuads &&
+                      static_cast<int>(SceneMeshBoundaryEdgeCount(result)) == expectedBoundary &&
                       SceneMeshHasValidUVs(result) &&
                       shapeWs.SceneObjectMeshRendererAt(shapePanel, shapeId, 0).faces.size() ==
                           result.polygons.size() &&
@@ -15303,8 +15370,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         triangle.vertices = {{-0.5f, -0.5f, 0.0f}, {0.5f, -0.5f, 0.0f}, {0.0f, 0.5f, 0.0f}};
         triangle.polygons = {{0, 1, 2}};
         SceneMeshResetUVs(triangle);
-        runShapeSubdivide(L"subdivide-triangle.iscene", triangle, 2, 9, 9, 0,
-                          "a fully selected triangle subdivides into a 3x3 barycentric triangle grid (9 vertices, 9 faces, watertight, valid UVs)");
+        runShapeSubdivide(L"subdivide-triangle.iscene", triangle, 2, 10, 9, 0, 9,
+                          "a fully selected triangle subdivides into a 3x3 barycentric triangle grid (10 vertices, 9 faces, shared interior edges, 9 outer boundary segments and valid UVs)");
         SceneMesh pentagon;
         for (int i = 0; i < 5; ++i) {
             const float angle = 2.0f * kPi * static_cast<float>(i) / 5.0f;
@@ -15313,8 +15380,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         }
         pentagon.polygons = {{0, 1, 2, 3, 4}};
         SceneMeshResetUVs(pentagon);
-        runShapeSubdivide(L"subdivide-pentagon.iscene", pentagon, 1, 11, 5, 5,
-                          "a fully selected pentagon fans out from its centre into five watertight quads with valid UVs");
+        runShapeSubdivide(L"subdivide-pentagon.iscene", pentagon, 1, 11, 5, 5, 10,
+                          "a fully selected pentagon fans out from its centre into five quads with shared radial edges, 10 outer boundary segments and valid UVs");
     }
 
     // -------------------------------------------------------------------
@@ -20110,6 +20177,76 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             boundWs.Draw(boundDraw);
             check(boundSaved && boundPanel >= 0 && !boundDraw.Images().empty(),
                   "explicitly binding forge_copper.imaterial to a shape still renders through the textured material path");
+            double boundTime = boundIdle.time;
+            const auto boundMoveTo = [&](float x, float y) {
+                boundIdle.mouseX = x;
+                boundIdle.mouseY = y;
+                UiInput hover = boundIdle;
+                hover.time = boundTime += 0.05;
+                (void)boundWs.Update(hover);
+            };
+            const auto boundClickAt = [&](float x, float y) {
+                boundMoveTo(x, y);
+                UiInput down = boundIdle;
+                down.time = boundTime += 0.05;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                (void)boundWs.Update(down);
+                UiInput up = down;
+                up.time = boundTime += 0.05;
+                up.mouseDown = false;
+                up.mousePressed = false;
+                up.mouseReleased = true;
+                (void)boundWs.Update(up);
+            };
+            const auto boundKeys = [&](std::vector<int> keys) {
+                UiInput in = boundIdle;
+                in.time = boundTime += 0.05;
+                in.keys = std::move(keys);
+                (void)boundWs.Update(in);
+            };
+            for (int row = 0; row < boundWs.OutlinerRowCount(boundPanel); ++row) {
+                if (!boundWs.OutlinerRowIsCollection(boundPanel, row) &&
+                    boundWs.OutlinerRowName(boundPanel, row) == "正方体") {
+                    const Rect rowRect = boundWs.OutlinerRowRect(boundPanel, row);
+                    boundClickAt(rowRect.center().x, rowRect.center().y);
+                    break;
+                }
+            }
+            DrawList boundObjectDraw;
+            if (boundPanel >= 0) {
+                boundWs.Draw(boundObjectDraw);
+            }
+            Vec2 boundTop{};
+            Color boundObjectColor{};
+            Color boundEditColor{};
+            const bool boundProjected =
+                boundPanel >= 0 && boundWs.ActiveObjectId(boundPanel) == whiteCube &&
+                boundWs.SceneMeshElementScreenPosition(boundPanel, SceneMeshSelectMode::Face, 1,
+                                                       boundTop) &&
+                sampleDrawColor(boundObjectDraw, boundTop, boundObjectColor);
+            const Rect boundPanelRect = boundPanel >= 0 ? boundWs.PanelRect(boundPanel) : Rect{};
+            boundMoveTo(boundPanelRect.x + boundPanelRect.w * 0.27f,
+                        boundPanelRect.y + 280.0f);
+            boundKeys({GLFW_KEY_TAB});
+            DrawList boundEditDraw;
+            if (boundPanel >= 0) {
+                boundWs.Draw(boundEditDraw);
+            }
+            const bool boundEditMode =
+                boundPanel >= 0 && boundWs.SceneEditModeActive(boundPanel) &&
+                boundWs.SceneEditObjectId(boundPanel) == whiteCube;
+            const bool boundEditSample =
+                sampleDrawColor(boundEditDraw, boundTop, boundEditColor);
+            const auto materialColored = [](const Color& color) {
+                const int high = std::max({color.r, color.g, color.b});
+                const int low = std::min({color.r, color.g, color.b});
+                return high - low > 25;
+            };
+            check(boundProjected && boundEditMode && boundEditSample &&
+                      !boundEditDraw.Images().empty() && materialColored(boundObjectColor) &&
+                      materialColored(boundEditColor),
+                  "entering Edit Mode keeps a material-bound object textured and coloured through the material bitmap path instead of replacing it with an untextured neutral surface");
         }
 
         // ---- Right-click 平滑着色 / 平直着色, history and persistence ----

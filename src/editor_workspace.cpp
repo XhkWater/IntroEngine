@@ -3661,9 +3661,9 @@ void EditorWorkspace::ApplySceneTransformModalNumeric() {
         identityDelta = Dot(delta, delta) < 1.0e-16f;
     } else if (transformModal_.mode == SceneTransformMode::Grab) {
         if (transformModal_.axis == SceneTransformAxis::None) {
-            // Numeric grab without an explicit axis uses world X, like
-            // typing G <number> Enter in Blender.
-            delta = {value, 0.0f, 0.0f};
+            // A bare numeric grab moves along all three world axes. Press X,
+            // Y or Z explicitly to constrain the typed increment to one axis.
+            delta = {value, value, value};
         } else {
             const Vec3 axisVector = transformModal_.axis == SceneTransformAxis::X
                                         ? Vec3{1.0f, 0.0f, 0.0f}
@@ -3831,40 +3831,87 @@ void EditorWorkspace::UpdateSceneTransformModal(const UiInput& input) {
         transformModal_.axis = SceneTransformAxis::Z;
     }
     if (!input.ctrl && !input.alt) {
+        constexpr size_t kMaxNumericChars = 24;
+        std::string& text = transformModal_.numericText;
+        size_t& cursor = transformModal_.numericCursor;
+        const auto minimumCursor = [&]() {
+            return !text.empty() && text.front() == '-' ? size_t{1} : size_t{0};
+        };
+        const auto clampCursor = [&]() {
+            if (text.empty()) {
+                cursor = 0;
+                return;
+            }
+            cursor = std::clamp(cursor, minimumCursor(), text.size());
+        };
         // Escape already cancelled above; Enter confirms after applying.
-        // Backspace edits the keyboard increment one character at a time.
+        // Arrow keys move the insertion bar, Home / End jump to its ends and
+        // Backspace removes the character immediately before the bar.
         for (int key : input.keys) {
-            if (key == GLFW_KEY_BACKSPACE && !transformModal_.numericText.empty()) {
-                transformModal_.numericText.pop_back();
+            if (key == GLFW_KEY_LEFT) {
+                if (cursor > minimumCursor()) {
+                    --cursor;
+                }
+            } else if (key == GLFW_KEY_RIGHT) {
+                if (cursor < text.size()) {
+                    ++cursor;
+                }
+            } else if (key == GLFW_KEY_HOME) {
+                cursor = minimumCursor();
+            } else if (key == GLFW_KEY_END) {
+                cursor = text.size();
+            } else if (key == GLFW_KEY_BACKSPACE && cursor > 0) {
+                text.erase(cursor - 1, 1);
+                --cursor;
             }
         }
-        // Blender-style numeric input: digits, one decimal point and a minus
-        // sign that toggles the sign of the whole value. Typing starts
-        // numeric mode and ignores mouse movement until the buffer is empty
-        // again or the transform is confirmed / cancelled.
-        auto appendNumericChar = [&](char c) {
-            constexpr size_t kMaxNumericChars = 24;
-            std::string& text = transformModal_.numericText;
+        clampCursor();
+        // Blender-style numeric input: digits and a decimal point are inserted
+        // at the bar; '-' toggles the sign of the whole value. The text stays
+        // editable until the transform is confirmed or cancelled.
+        const auto insertNumericChar = [&](char c) {
             if (c >= '0' && c <= '9') {
                 if (text.size() < kMaxNumericChars) {
-                    text.push_back(c);
+                    text.insert(text.begin() + static_cast<std::ptrdiff_t>(cursor), c);
+                    ++cursor;
                 }
             } else if (c == '.' || c == ',') {
-                if (text.find('.') == std::string::npos) {
-                    if (text.empty() || text == "-") {
-                        text += "0";
+                if (text.find('.') != std::string::npos) {
+                    return;
+                }
+                if (text.empty()) {
+                    text = "0.";
+                    cursor = text.size();
+                    return;
+                }
+                // Keep a leading minus attached to the number when the bar is
+                // right after it. A decimal typed at the very start of an
+                // unsigned number inserts the conventional "0." prefix.
+                const bool afterSign = cursor == minimumCursor() && text.front() == '-';
+                const bool atStart = cursor == 0;
+                if (afterSign || atStart) {
+                    if (text.size() + 2 > kMaxNumericChars) {
+                        return;
                     }
-                    if (text.size() < kMaxNumericChars) {
-                        text.push_back('.');
-                    }
+                    const size_t insertAt = afterSign ? 1 : 0;
+                    text.insert(insertAt, "0.");
+                    cursor = insertAt + 2;
+                } else if (text.size() < kMaxNumericChars) {
+                    text.insert(text.begin() + static_cast<std::ptrdiff_t>(cursor), '.');
+                    ++cursor;
                 }
             } else if (c == '-') {
-                if (!text.empty() && text[0] == '-') {
+                if (!text.empty() && text.front() == '-') {
                     text.erase(text.begin());
+                    if (cursor > 0) {
+                        --cursor;
+                    }
                 } else if (text.size() < kMaxNumericChars) {
                     text.insert(text.begin(), '-');
+                    ++cursor;
                 }
             }
+            clampCursor();
         };
         if (!input.chars.empty()) {
             // Real keyboards deliver printable characters through GLFW's
@@ -3872,8 +3919,9 @@ void EditorWorkspace::UpdateSceneTransformModal(const UiInput& input) {
             // same frame. Prefer the characters so a key is never added twice.
             for (uint32_t codepoint : input.chars) {
                 if (codepoint == '\b') {
-                    if (!transformModal_.numericText.empty()) {
-                        transformModal_.numericText.pop_back();
+                    if (cursor > 0) {
+                        text.erase(cursor - 1, 1);
+                        --cursor;
                     }
                     continue;
                 }
@@ -3882,7 +3930,7 @@ void EditorWorkspace::UpdateSceneTransformModal(const UiInput& input) {
                 }
                 const char c = static_cast<char>(codepoint);
                 if ((c >= '0' && c <= '9') || c == '.' || c == ',' || c == '-') {
-                    appendNumericChar(c);
+                    insertNumericChar(c);
                 }
             }
         } else {
@@ -3899,10 +3947,11 @@ void EditorWorkspace::UpdateSceneTransformModal(const UiInput& input) {
                     c = '-';
                 }
                 if (c != '\0') {
-                    appendNumericChar(c);
+                    insertNumericChar(c);
                 }
             }
         }
+        clampCursor();
     }
     if (!transformModal_.numericText.empty()) {
         ApplySceneTransformModalNumeric();
@@ -3995,7 +4044,7 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
         }
         std::string status = buffer;
         if (numericInput) {
-            status += "   输入: " + transformModal_.numericText;
+            status += "   输入: " + SceneTransformModalNumericField();
         }
         const std::string hint =
             "Enter/LMB 确认 · Esc/RMB 取消 · X=U / Y=V 约束轴 · 数字键输入增量";
@@ -4021,17 +4070,12 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
     const ViewportCamera camera = BuildViewportCamera(panel.view, body);
     const bool numericInput = !transformModal_.numericText.empty();
     const bool extrude = transformModal_.mode == SceneTransformMode::Extrude;
-    // Typing a number for an unconstrained Grab moves along world X, so show
-    // the X guide even though the user did not press X explicitly.
-    SceneTransformAxis guideAxis = transformModal_.axis;
-    const bool defaultNumericX = numericInput && guideAxis == SceneTransformAxis::None &&
-                                 transformModal_.mode == SceneTransformMode::Grab;
-    if (defaultNumericX) {
-        guideAxis = SceneTransformAxis::X;
-    }
+    // A typed Grab without an explicit axis moves along X, Y and Z together:
+    // keep the guide off and show XYZ instead of pretending the user pressed X.
+    const SceneTransformAxis guideAxis = transformModal_.axis;
     const char* axisName =
         guideAxis == SceneTransformAxis::X
-            ? (defaultNumericX ? "X（默认）" : "X")
+            ? "X"
             : (guideAxis == SceneTransformAxis::Y
                    ? "Y"
                    : (guideAxis == SceneTransformAxis::Z
@@ -4039,7 +4083,11 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
                           : (extrude ? "法线"
                                      : (transformModal_.mode == SceneTransformMode::Scale
                                             ? "均匀"
-                                            : "视图"))));
+                                            : (numericInput &&
+                                                       transformModal_.mode ==
+                                                           SceneTransformMode::Grab
+                                                   ? "XYZ"
+                                                   : "视图")))));
     // Constraint guide through the pivot, coloured like the viewport axes.
     if (guideAxis != SceneTransformAxis::None || extrude) {
         const Vec3 axisVector =
@@ -4151,8 +4199,9 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
                                  Shortcuts().Display(ShortcutAction::SceneAxisY) + "/" +
                                  Shortcuts().Display(ShortcutAction::SceneAxisZ);
     if (numericInput) {
-        status += "   键盘输入: " + transformModal_.numericText;
-        status += "   Enter/LMB 确认 · Esc/RMB 取消 · Backspace 删除 · " + axisHint + " 轴";
+        status += "   键盘输入: " + SceneTransformModalNumericField();
+        status += "   Enter/LMB 确认 · Esc/RMB 取消 · ←/→ 光标 · Backspace 删除 · " +
+                  axisHint + " 轴";
     } else {
         status += "   Enter/LMB 确认 · Esc/RMB 取消 · " + axisHint +
                   " 约束轴 · 数字键输入增量";

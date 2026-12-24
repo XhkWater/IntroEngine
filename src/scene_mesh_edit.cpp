@@ -3525,8 +3525,7 @@ MeshSubdivideBuild BuildMeshSubdivide(const SceneObject& object, SceneMeshSelect
     if (!object.mesh.has_value()) {
         return result;
     }
-    const int cuts =
-        std::clamp(requestedCuts, kSceneMeshSubdivideMinCuts, kSceneMeshSubdivideMaxCuts);
+    const int cuts = std::max(requestedCuts, kSceneMeshSubdivideMinCuts);
     const int segments = cuts + 1;
     SceneMesh old = *object.mesh;
     SceneMeshEnsureUVs(old);
@@ -5806,8 +5805,7 @@ bool EditorWorkspace::BeginSceneSubdivide(Panel& panel) {
     if (!object || !object->mesh.has_value()) {
         return false;
     }
-    const int cuts = std::clamp(sceneSubdivideCuts_, kSceneMeshSubdivideMinCuts,
-                                kSceneMeshSubdivideMaxCuts);
+    const int cuts = std::max(sceneSubdivideCuts_, kSceneMeshSubdivideMinCuts);
     MeshSubdivideBuild built =
         BuildMeshSubdivide(*object, state.editSelectMode, state.editSelected, cuts);
     if (!built.ok) {
@@ -5848,8 +5846,7 @@ void EditorWorkspace::SetSceneSubdivideCuts(Panel& panel, int cuts) {
     if (!sceneSubdivide_.active || sceneSubdivide_.panelId != panel.id) {
         return;
     }
-    const int clamped =
-        std::clamp(cuts, kSceneMeshSubdivideMinCuts, kSceneMeshSubdivideMaxCuts);
+    const int clamped = std::max(cuts, kSceneMeshSubdivideMinCuts);
     if (clamped == sceneSubdivide_.cuts) {
         return;
     }
@@ -5874,6 +5871,7 @@ void EditorWorkspace::SetSceneSubdivideCuts(Panel& panel, int cuts) {
     sceneSubdivide_.cuts = clamped;
     sceneSubdivideCuts_ = clamped;
     RefreshSceneTitle(panel);
+    LayoutSceneSubdivide();
 }
 
 void EditorWorkspace::ConfirmSceneSubdivide() {
@@ -5944,7 +5942,12 @@ void EditorWorkspace::LayoutSceneSubdivide() {
     const float rowY = popup.y + S(42.0f);
     const float rowHeight = S(28.0f);
     const float stepWidth = S(28.0f);
-    const float valueWidth = S(42.0f);
+    const std::string valueText = std::to_string(sceneSubdivide_.cuts);
+    const float extraDigits =
+        S(8.0f) * static_cast<float>(valueText.size() > 1 ? valueText.size() - 1 : 0);
+    const float valueWidth =
+        std::clamp(fonts_.Measure(valueText, kMeshFaceBold, Px(13.0f)) + S(16.0f),
+                   S(42.0f) + extraDigits, S(104.0f));
     const float gap = S(4.0f);
     const float incrementX = popup.right() - padding - stepWidth;
     const float valueX = incrementX - gap - valueWidth;
@@ -5982,17 +5985,72 @@ void EditorWorkspace::UpdateSceneSubdivideInput(const UiInput& input) {
         return;
     }
 
+    const auto applyTypedCuts = [&]() {
+        if (sceneSubdivide_.typedCuts.empty()) {
+            return;
+        }
+        long long parsed = 0;
+        for (char digit : sceneSubdivide_.typedCuts) {
+            parsed = parsed * 10 + (digit - '0');
+        }
+        SetSceneSubdivideCuts(*panel,
+                              static_cast<int>(std::min<long long>(
+                                  parsed, std::numeric_limits<int>::max())));
+    };
+    const auto stepCuts = [&](int delta) {
+        sceneSubdivide_.typedCuts.clear();
+        const int current = sceneSubdivide_.cuts;
+        if (delta > 0 && current == std::numeric_limits<int>::max()) {
+            return;
+        }
+        SetSceneSubdivideCuts(*panel,
+                              std::max(kSceneMeshSubdivideMinCuts, current + delta));
+    };
     int cuts = sceneSubdivide_.cuts;
     bool confirm = false;
     if (!input.ctrl && !input.alt) {
         for (int key : input.keys) {
             if (key == GLFW_KEY_UP || key == GLFW_KEY_KP_ADD || key == GLFW_KEY_EQUAL) {
-                cuts = std::min(cuts + 1, kSceneMeshSubdivideMaxCuts);
+                sceneSubdivide_.typedCuts.clear();
+                if (cuts < std::numeric_limits<int>::max()) {
+                    ++cuts;
+                }
             } else if (key == GLFW_KEY_DOWN || key == GLFW_KEY_KP_SUBTRACT ||
                        key == GLFW_KEY_MINUS) {
+                sceneSubdivide_.typedCuts.clear();
                 cuts = std::max(cuts - 1, kSceneMeshSubdivideMinCuts);
+            } else if (key == GLFW_KEY_BACKSPACE) {
+                if (!sceneSubdivide_.typedCuts.empty()) {
+                    sceneSubdivide_.typedCuts.pop_back();
+                    if (!sceneSubdivide_.typedCuts.empty()) {
+                        applyTypedCuts();
+                        cuts = sceneSubdivide_.cuts;
+                    } else {
+                        cuts = sceneSubdivide_.cuts;
+                    }
+                }
             } else if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9) {
-                cuts = key == GLFW_KEY_0 ? kSceneMeshSubdivideMaxCuts : key - GLFW_KEY_0;
+                const int digit = key - GLFW_KEY_0;
+                if (sceneSubdivide_.typedCuts.empty()) {
+                    // The preview starts at one cut, but the first typed digit
+                    // replaces that default instead of being appended to it.
+                    if (digit == 0) {
+                        continue;
+                    }
+                    sceneSubdivide_.typedCuts.assign(1, static_cast<char>('0' + digit));
+                } else {
+                    long long current = 0;
+                    for (char typed : sceneSubdivide_.typedCuts) {
+                        current = current * 10 + (typed - '0');
+                    }
+                    constexpr long long kIntMax = std::numeric_limits<int>::max();
+                    if (current > (kIntMax - digit) / 10) {
+                        continue;
+                    }
+                    sceneSubdivide_.typedCuts.push_back(static_cast<char>('0' + digit));
+                }
+                applyTypedCuts();
+                cuts = sceneSubdivide_.cuts;
             } else if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
                 confirm = true;
             }
@@ -6012,8 +6070,7 @@ void EditorWorkspace::UpdateSceneSubdivideInput(const UiInput& input) {
     const float my = input.mouseY;
     if (!input.ctrl && !input.alt && std::fabs(input.scrollY) > 0.0001f &&
         sceneSubdivide_.rect.contains(mx, my)) {
-        SetSceneSubdivideCuts(*panel,
-                              sceneSubdivide_.cuts + (input.scrollY > 0.0f ? 1 : -1));
+        stepCuts(input.scrollY > 0.0f ? 1 : -1);
     }
     if (input.mousePressed) {
         sceneSubdivide_.pressedControl = -1;
@@ -6039,9 +6096,9 @@ void EditorWorkspace::UpdateSceneSubdivideInput(const UiInput& input) {
         }
         const SceneSubdivideControl control = static_cast<SceneSubdivideControl>(pressed);
         if (control == SceneSubdivideControl::Decrement) {
-            SetSceneSubdivideCuts(*panel, sceneSubdivide_.cuts - 1);
+            stepCuts(-1);
         } else if (control == SceneSubdivideControl::Increment) {
-            SetSceneSubdivideCuts(*panel, sceneSubdivide_.cuts + 1);
+            stepCuts(1);
         } else if (control == SceneSubdivideControl::Apply) {
             ConfirmSceneSubdivide();
         } else if (control == SceneSubdivideControl::Cancel) {
@@ -6647,22 +6704,20 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             }
             SceneTexturePtr effectiveTexture;
             bool previewGrid = false;
-            if (!editing) {
-                if (materialValid) {
-                    effectiveTexture = materialRuntime->baseColor;
-                } else if (material || !TrimSceneMaterialFile(renderer.materialFile).empty()) {
-                    // Material Mode previews an unusable material binding with
-                    // the built-in UV grid. A renderer that is bound to a
-                    // material file keeps that same textured preview in Object
-                    // Mode (for example a missing/unreadable .imaterial, an
-                    // invalid graph, a failed GPU evaluation or a Baked
-                    // renderer that has not been baked yet) instead of turning
-                    // into an untextured flat surface after leaving Material
-                    // Mode. Renderers with an intentionally empty material
-                    // file remain on the neutral studio fallback shading.
-                    effectiveTexture = MakeBuiltinSceneTexture("uv_grid");
-                    previewGrid = true;
-                }
+            if (materialValid) {
+                effectiveTexture = materialRuntime->baseColor;
+            } else if (material || !TrimSceneMaterialFile(renderer.materialFile).empty()) {
+                // Material Mode previews an unusable material binding with
+                // the built-in UV grid. A renderer that is bound to a
+                // material file keeps that same textured preview in Object
+                // and Edit Mode (for example a missing/unreadable .imaterial,
+                // an invalid graph, a failed GPU evaluation or a Baked
+                // renderer that has not been baked yet) instead of turning
+                // into an untextured flat surface after changing modes.
+                // Renderers with an intentionally empty material file remain
+                // on the neutral studio fallback shading.
+                effectiveTexture = MakeBuiltinSceneTexture("uv_grid");
+                previewGrid = true;
             }
             const bool textured = effectiveTexture != nullptr;
             (void)previewGrid;
@@ -6672,16 +6727,18 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             const float materialSmoothness =
                 materialValid ? materialRuntime->smoothness : 0.5f;
             const Vec3 materialEmission =
-                materialValid && !editing ? Vec3{materialRuntime->emissionAverage[0],
-                                                materialRuntime->emissionAverage[1],
-                                                materialRuntime->emissionAverage[2]}
+                materialValid ? Vec3{materialRuntime->emissionAverage[0],
+                                     materialRuntime->emissionAverage[1],
+                                     materialRuntime->emissionAverage[2]}
                               : Vec3{};
             if (editing) {
-                // Edit Mode keeps the material hue but pulls very dark colours
-                // toward Blender's neutral grey so wire and orange selection
-                // stay readable.
-                base = {base.x * 0.72f + 0.16f, base.y * 0.72f + 0.16f,
-                        base.z * 0.72f + 0.16f};
+                if (!materialValid) {
+                    // Unmaterialed geometry keeps a neutral Edit Mode base so
+                    // the wire and orange selection overlays stay readable.
+                    // Materialed geometry keeps its real colour and texture.
+                    base = {base.x * 0.72f + 0.16f, base.y * 0.72f + 0.16f,
+                            base.z * 0.72f + 0.16f};
+                }
             } else if (selected) {
                 base = {base.x * 0.90f + 0.055f, base.y * 0.90f + 0.055f,
                         base.z * 0.90f + 0.055f};
@@ -10205,8 +10262,7 @@ void EditorWorkspace::DrawSceneSubdividePopup(DrawList& drawList, const Panel& p
     };
     drawStepButton(decrement, false,
                    sceneSubdivide_.cuts > kSceneMeshSubdivideMinCuts);
-    drawStepButton(increment, true,
-                   sceneSubdivide_.cuts < kSceneMeshSubdivideMaxCuts);
+    drawStepButton(increment, true, true);
     drawList.AddRoundedRect(value, S(6.0f), theme_.fieldBg);
     drawList.AddRoundedRectOutline(value, S(6.0f), hairline,
                                    WithAlpha(theme_.accent, 170));
