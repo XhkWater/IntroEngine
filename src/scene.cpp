@@ -1302,7 +1302,43 @@ void SceneDocument::Reset() {
     objects_.clear();
     rootId_ = 1;
     nextId_ = 2;
+    defaultCameraId_ = -1;
     collections_.push_back({rootId_, kRootCollectionName, -1});
+}
+
+int SceneDocument::FirstCameraObjectId() const {
+    for (const SceneObject& object : objects_) {
+        if (object.camera.has_value()) {
+            return object.id;
+        }
+    }
+    return -1;
+}
+
+int SceneDocument::DefaultCameraId() const {
+    if (defaultCameraId_ > 0) {
+        const SceneObject* object = FindObject(defaultCameraId_);
+        if (object && object->camera.has_value()) {
+            return object->id;
+        }
+    }
+    return FirstCameraObjectId();
+}
+
+bool SceneDocument::SetDefaultCameraId(int id, bool* changed) {
+    int next = -1;
+    if (id >= 0) {
+        const SceneObject* object = FindObject(id);
+        if (!object || !object->camera.has_value()) {
+            return false;
+        }
+        next = id;
+    }
+    if (changed != nullptr) {
+        *changed = next != defaultCameraId_;
+    }
+    defaultCameraId_ = next;
+    return true;
 }
 
 std::vector<SceneCollection>::iterator SceneDocument::FindCollectionIt(int id) {
@@ -2558,6 +2594,12 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
         objects.push_back(std::move(item));
     }
     document["objects"] = std::move(objects);
+    if (defaultCameraId_ > 0) {
+        const SceneObject* camera = FindObject(defaultCameraId_);
+        if (camera && camera->camera.has_value()) {
+            document["defaultCamera"] = defaultCameraId_;
+        }
+    }
     if (editorCamera != nullptr && editorCamera->valid) {
         document["editorCamera"] = EditorCameraJson(*editorCamera);
     }
@@ -3310,6 +3352,11 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                 FindCollection(object.collectionId) ? object.collectionId : rootId_;
             syncCollection(object.id, collection);
         }
+    }
+    if (document.contains("defaultCamera") && document["defaultCamera"].is_number_integer()) {
+        const int cameraId = document["defaultCamera"].get<int>();
+        const SceneObject* camera = FindObject(cameraId);
+        defaultCameraId_ = (camera && camera->camera.has_value()) ? cameraId : -1;
     }
     return true;
 }

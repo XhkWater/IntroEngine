@@ -3795,8 +3795,10 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         editor.SetTheme(MakeTheme(true));
         int settingsRequests = 0;
         int addRequests = 0;
+        int projectSettingsRequests = 0;
         editor.onOpenSettings = [&]() { ++settingsRequests; };
         editor.onOpenAdd = [&]() { ++addRequests; };
+        editor.onOpenProjectSettings = [&]() { ++projectSettingsRequests; };
         UiInput idle;
         idle.time = 1.0;
         idle.mouseX = 640.0f;
@@ -3828,8 +3830,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         clickEditor(editor, editTitle.center().x, editTitle.center().y, 2.0);
         check(editor.MenuOpen() && editor.OpenMenuIndex() == 1,
               "editor edit menu opens on click");
-        check(editor.MenuItemRect(1, 4).w > 0.0f && editor.MenuItemRect(1, 5).empty(),
-              "edit menu lists undo, redo, history, search and personal settings");
+        check(editor.MenuItemRect(1, 4).w > 0.0f && editor.MenuItemRect(1, 5).w > 0.0f &&
+                  editor.MenuItemRect(1, 6).empty(),
+              "edit menu lists undo, redo, history, search, personal settings and project settings");
         check(!editor.MenuItemEnabled(1, 0) && !editor.MenuItemEnabled(1, 1) &&
                   !editor.MenuItemEnabled(1, 2) && editor.MenuItemEnabled(1, 4),
               "undo / redo / history are disabled until a scene editor is loaded");
@@ -3837,6 +3840,12 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         clickEditor(editor, settingsItem.center().x, settingsItem.center().y, 2.1);
         check(settingsRequests == 1, "edit->personal settings requests the settings window");
         check(!editor.MenuOpen(), "menu closes after opening settings");
+        clickEditor(editor, editTitle.center().x, editTitle.center().y, 2.2);
+        const Rect editProjectSettingsItem = editor.MenuItemRect(1, 5);
+        clickEditor(editor, editProjectSettingsItem.center().x, editProjectSettingsItem.center().y,
+                    2.3);
+        check(projectSettingsRequests == 1 && !editor.MenuOpen(),
+              "edit->project settings requests the project settings window");
 
         const Rect fileTitle = editor.MenuTitleRect(0);
         clickEditor(editor, fileTitle.center().x, fileTitle.center().y, 2.8);
@@ -3871,8 +3880,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
               "project menu has project settings as its only item");
         clickEditor(editor, projectSettingsItem.center().x,
                     projectSettingsItem.center().y, 3.4);
-        check(!editor.MenuOpen() && settingsRequests == 1,
-              "project settings menu item only closes the menu");
+        check(!editor.MenuOpen() && projectSettingsRequests == 2 && settingsRequests == 1,
+              "project->project settings requests the project settings window");
 
         UiInput openShortcut;
         openShortcut.time = 3.6;
@@ -20436,25 +20445,29 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                                      viewRect.contains(cubePoint.x, cubePoint.y);
             const Vec2 emptyPoint{viewRect.x + viewRect.w * 0.84f,
                                   viewRect.y + viewRect.h * 0.22f};
+            int sceneSettingsPanel = -1;
+            sw.onOpenSceneSettings = [&](int panelId) { sceneSettingsPanel = panelId; };
             sMove(emptyPoint.x, emptyPoint.y);
             sClick(emptyPoint.x, emptyPoint.y, true);
             check(smoothDocSaved && sp >= 0 && sw.ActionMenuOpen() &&
                       sw.ActionMenuLabelAt(0) == "添加" && sw.ActionMenuLabelAt(1) == "追加" &&
-                      sw.ActionMenuLabelAt(2) == "关联" && sw.ActionMenuLabelAt(3) == "平滑着色" &&
-                      sw.ActionMenuLabelAt(4) == "平直着色" && sw.ActionMenuLabelAt(5).empty() &&
-                      !sw.ActionMenuItemEnabled(3) && !sw.ActionMenuItemEnabled(4) &&
+                      sw.ActionMenuLabelAt(2) == "关联" &&
+                      sw.ActionMenuLabelAt(3) == "场景设置" &&
+                      sw.ActionMenuLabelAt(4).empty() && sw.ActionMenuItemEnabled(3) &&
                       sw.ActiveObjectId(sp) < 0,
-                  "right-clicking the 3D view opens the scene menu with 平滑着色 / 平直着色, disabled when no mesh object is selected");
-            sKeys({GLFW_KEY_ESCAPE});
-            check(!sw.ActionMenuOpen(), "Escape dismisses the shading context menu");
+                  "right-clicking the 3D view hides unavailable 平滑着色 / 平直着色 entries and lists 场景设置");
+            const Rect emptySettingsItem = sw.ActionMenuItemRect(3);
+            sClick(emptySettingsItem.center().x, emptySettingsItem.center().y);
+            check(!sw.ActionMenuOpen() && sceneSettingsPanel == sp,
+                  "clicking 场景设置 in the scene context menu requests the scene settings window");
             check(cubeLocated, "the cube exposes a projected face centre for right-click shading");
             sMove(cubePoint.x, cubePoint.y);
             sClick(cubePoint.x, cubePoint.y, true);
             check(sw.ActionMenuOpen() && sw.ActiveObjectId(sp) == cubeId &&
                       sw.ActionMenuLabelAt(3) == "平滑着色" &&
-                      sw.ActionMenuLabelAt(4) == "平直着色" && sw.ActionMenuItemEnabled(3) &&
-                      !sw.ActionMenuItemEnabled(4),
-                  "right-clicking an unselected cube selects it and enables 平滑着色 (平直着色 stays disabled while already flat)");
+                      sw.ActionMenuLabelAt(4) == "场景设置" &&
+                      sw.ActionMenuItemEnabled(3) && sw.ActionMenuLabelAt(5).empty(),
+                  "right-clicking an unselected flat cube selects it and shows only 平滑着色 before 场景设置");
             const Rect smoothItem = sw.ActionMenuItemRect(3);
             sClick(smoothItem.center().x, smoothItem.center().y);
             check(!sw.ActionMenuOpen() && sw.SceneObjectMesh(sp, cubeId).smoothShading &&
@@ -20481,9 +20494,10 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   "Ctrl+Y redoes 平滑着色 and restores its history entry");
             sClick(cubePoint.x, cubePoint.y, true);
             check(sw.ActionMenuOpen() && sw.ActiveObjectId(sp) == cubeId &&
-                      !sw.ActionMenuItemEnabled(3) && sw.ActionMenuItemEnabled(4),
-                  "right-clicking the already smooth cube keeps it selected, disables 平滑着色 and enables 平直着色");
-            const Rect flatItem = sw.ActionMenuItemRect(4);
+                      sw.ActionMenuLabelAt(3) == "平直着色" &&
+                      sw.ActionMenuLabelAt(4) == "场景设置" && sw.ActionMenuItemEnabled(3),
+                  "right-clicking the already smooth cube hides 平滑着色 and shows only 平直着色 before 场景设置");
+            const Rect flatItem = sw.ActionMenuItemRect(3);
             sClick(flatItem.center().x, flatItem.center().y);
             check(!sw.ActionMenuOpen() && !sw.SceneObjectMesh(sp, cubeId).smoothShading &&
                       !sw.SceneDirty(sp) &&
@@ -20523,6 +20537,107 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(!sw.SceneObjectMesh(sp, cubeId).smoothShading && savedSmoothBitmap &&
                       !undoneFlatBitmap,
                   "undo after saving still toggles the live smooth shading state and returns the cube to the flat solid path");
+        }
+
+        // ---- Scene settings: default camera fallback, override and persistence ----
+        {
+            SceneDocument cameraDoc;
+            const bool noCameraDefault = cameraDoc.DefaultCameraId() < 0 &&
+                                         cameraDoc.FirstCameraObjectId() < 0;
+            const int firstCamera = cameraDoc.AddCameraObject(cameraDoc.RootCollection());
+            const int secondCamera = cameraDoc.AddCameraObject(cameraDoc.RootCollection());
+            if (SceneObject* camera = cameraDoc.FindObject(secondCamera)) {
+                camera->name = "主相机";
+            }
+            const bool firstCameraFallback =
+                cameraDoc.DefaultCameraId() == firstCamera &&
+                cameraDoc.ExplicitDefaultCameraId() < 0;
+            bool cameraChanged = false;
+            const bool explicitSet = cameraDoc.SetDefaultCameraId(secondCamera, &cameraChanged);
+            const bool invalidIgnored = !cameraDoc.SetDefaultCameraId(999999);
+            SceneDocument reloadedCameraDoc;
+            const std::string cameraJson = cameraDoc.ToJson();
+            const bool cameraReloaded = reloadedCameraDoc.LoadFromJson(cameraJson);
+            check(noCameraDefault && firstCameraFallback && explicitSet && cameraChanged &&
+                      invalidIgnored &&
+                      cameraJson.find("\"defaultCamera\": " + std::to_string(secondCamera)) !=
+                          std::string::npos &&
+                      cameraReloaded && reloadedCameraDoc.DefaultCameraId() == secondCamera &&
+                      reloadedCameraDoc.ExplicitDefaultCameraId() == secondCamera,
+                  "scene default camera falls back to the first created camera, supports an explicit override and persists defaultCamera");
+
+            const std::filesystem::path cameraScenePath = workRoot / L"default-camera.iscene";
+            const bool cameraSceneSaved = cameraDoc.SaveToFile(cameraScenePath);
+            EditorWorkspace cameraWs(fonts, workRoot);
+            cameraWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            cameraWs.SetTheme(MakeTheme(true));
+            const int cameraPanel = cameraWs.OpenSceneEditor(cameraScenePath);
+            const std::vector<int> cameraIds = cameraWs.SceneCameraObjectIds(cameraPanel);
+            const bool cameraWorkspaceDefaults =
+                cameraPanel >= 0 && cameraWs.SceneDefaultCameraId(cameraPanel) == secondCamera &&
+                cameraWs.SceneDefaultCameraName(cameraPanel) == "主相机" &&
+                cameraIds.size() == 2 && cameraIds[0] == firstCamera &&
+                cameraIds[1] == secondCamera;
+            const bool cameraSwitched = cameraWs.SetSceneDefaultCamera(cameraPanel, firstCamera) &&
+                                        cameraWs.SceneDefaultCameraId(cameraPanel) == firstCamera &&
+                                        cameraWs.SceneDirty(cameraPanel) &&
+                                        cameraWs.SceneHistoryLabelAt(
+                                            cameraPanel, cameraWs.SceneHistoryIndex(cameraPanel)) ==
+                                            "设置默认相机";
+            check(cameraSceneSaved && cameraWorkspaceDefaults && cameraSwitched,
+                  "scene settings workspace API lists camera objects and switches the default camera with history");
+        }
+
+        // ---- Project settings: default scene fallback first added and persistence ----
+        {
+            const std::filesystem::path projectRoot = workRoot / L"default-scene-project";
+            std::error_code projectEc;
+            std::filesystem::create_directories(projectRoot, projectEc);
+            {
+                std::ofstream meta(projectRoot / L"project.intro", std::ios::binary | std::ios::trunc);
+                meta << "{\n  \"name\": \"Default Scene Project\"\n}\n";
+            }
+            const std::filesystem::path firstScene = projectRoot / L"first.iscene";
+            const std::filesystem::path secondScene = projectRoot / L"second.iscene";
+            SceneDocument firstDoc;
+            firstDoc.AddCubeObject(firstDoc.RootCollection());
+            SceneDocument secondDoc;
+            secondDoc.AddSphereObject(secondDoc.RootCollection());
+            const bool scenesWritten = firstDoc.SaveToFile(firstScene) &&
+                                       secondDoc.SaveToFile(secondScene);
+            std::error_code timeEc;
+            const auto now = std::filesystem::file_time_type::clock::now();
+            std::filesystem::last_write_time(firstScene, now - std::chrono::hours(2), timeEc);
+            std::filesystem::last_write_time(secondScene, now - std::chrono::hours(1), timeEc);
+
+            EditorWorkspace projectWs(fonts, projectRoot);
+            const bool firstSceneDefault = projectWs.DefaultScenePath() == firstScene ||
+                                           std::filesystem::equivalent(projectWs.DefaultScenePath(),
+                                                                       firstScene, projectEc);
+            const bool sceneSet = projectWs.SetDefaultScenePath(secondScene);
+            const bool sceneOverride = std::filesystem::equivalent(
+                projectWs.DefaultScenePath(), secondScene, projectEc);
+            const bool invalidSceneIgnored =
+                !projectWs.SetDefaultScenePath(projectRoot / L"project.intro");
+            bool metadataPreserved = false;
+            bool storedRelative = false;
+            {
+                std::ifstream metaIn(projectRoot / L"project.intro", std::ios::binary);
+                if (metaIn) {
+                    std::ostringstream buffer;
+                    buffer << metaIn.rdbuf();
+                    const std::string text = buffer.str();
+                    metadataPreserved = text.find("Default Scene Project") != std::string::npos;
+                    storedRelative = text.find("\"defaultScene\": \"second.iscene\"") !=
+                                     std::string::npos;
+                }
+            }
+            EditorWorkspace reloadedProjectWs(fonts, projectRoot);
+            const bool persistence = std::filesystem::equivalent(
+                reloadedProjectWs.DefaultScenePath(), secondScene, projectEc);
+            check(scenesWritten && firstSceneDefault && sceneSet && sceneOverride &&
+                      invalidSceneIgnored && metadataPreserved && storedRelative && persistence,
+                  "project default scene falls back to the first added scene, persists defaultScene in project.intro and preserves metadata");
         }
 
         // ---- Smooth normals: a sphere graded per pixel instead of per face ----

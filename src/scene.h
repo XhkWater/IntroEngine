@@ -374,6 +374,14 @@ public:
 
     void Reset();
 
+    // Scene settings: the default camera. When no explicit camera is stored,
+    // the first camera object created in the scene is used; if the scene has
+    // no camera at all the default is -1.
+    int FirstCameraObjectId() const;
+    int DefaultCameraId() const;
+    int ExplicitDefaultCameraId() const { return defaultCameraId_; }
+    bool SetDefaultCameraId(int id, bool* changed = nullptr);
+
     int RootCollection() const { return rootId_; }
     const std::vector<SceneCollection>& Collections() const { return collections_; }
     const std::vector<SceneObject>& Objects() const { return objects_; }
@@ -498,6 +506,7 @@ private:
     std::vector<SceneObject> objects_;
     int rootId_ = 1;
     int nextId_ = 2;
+    int defaultCameraId_ = -1;
 };
 
 } // namespace intro

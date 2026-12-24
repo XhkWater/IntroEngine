@@ -140,6 +140,8 @@ add_executable(IntroEngine WIN32
     src/file_picker.h
     src/file_picker_window.cpp
     src/file_picker_window.h
+    src/value_settings_window.cpp
+    src/value_settings_window.h
     src/icons.cpp
     src/icons.h
     src/theme.cpp

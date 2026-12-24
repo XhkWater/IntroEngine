@@ -10,6 +10,7 @@
 #include "material_gpu.h"
 #include "platform.h"
 #include "settings_window.h"
+#include "value_settings_window.h"
 #include "vk_context.h"
 #include "vk_renderer.h"
 
@@ -249,10 +250,14 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
         [this](int panelId, int nodeId, const std::string& currentStoredPath) {
             OpenImagePicker(panelId, nodeId, currentStoredPath);
         };
+    page_->Workspace().onOpenSceneSettings = [this](int panelId) {
+        OpenSceneSettings(panelId);
+    };
     page_->PreloadFonts();
     RestoreLayoutFromStore();
     page_->onOpenSettings = [this]() { settingsRequested_ = true; };
     page_->onOpenAdd = [this]() { addRequested_ = true; };
+    page_->onOpenProjectSettings = [this]() { projectSettingsRequested_ = true; };
 
     handCursor_ = glfwCreateStandardCursor(GLFW_POINTING_HAND_CURSOR);
     ibeamCursor_ = glfwCreateStandardCursor(GLFW_IBEAM_CURSOR);
@@ -295,6 +300,9 @@ void EditorWindow::Destroy() {
         g_keyboardHookOwner = nullptr;
     }
     scenePickerWindow_.reset();
+    sceneSettingsWindow_.reset();
+    projectSettingsWindow_.reset();
+    projectScenePickerWindow_.reset();
     materialPickerWindow_.reset();
     sceneMaterialPickerWindow_.reset();
     imagePickerWindow_.reset();
@@ -379,6 +387,27 @@ void EditorWindow::ApplyTheme(bool darkTheme) {
     }
     if (addWindow_) {
         addWindow_->ApplyTheme(dark_);
+    }
+    if (sceneSettingsWindow_) {
+        sceneSettingsWindow_->ApplyTheme(dark_);
+    }
+    if (projectSettingsWindow_) {
+        projectSettingsWindow_->ApplyTheme(dark_);
+    }
+    if (projectScenePickerWindow_) {
+        projectScenePickerWindow_->ApplyTheme(dark_);
+    }
+    if (scenePickerWindow_) {
+        scenePickerWindow_->ApplyTheme(dark_);
+    }
+    if (materialPickerWindow_) {
+        materialPickerWindow_->ApplyTheme(dark_);
+    }
+    if (sceneMaterialPickerWindow_) {
+        sceneMaterialPickerWindow_->ApplyTheme(dark_);
+    }
+    if (imagePickerWindow_) {
+        imagePickerWindow_->ApplyTheme(dark_);
     }
     if (brush_) {
         DeleteObject(brush_);
@@ -590,6 +619,16 @@ bool EditorWindow::RenderFrame() {
     if (scenePickerWindow_ && scenePickerWindow_->ShouldClose()) {
         scenePickerWindow_.reset();
     }
+    if (sceneSettingsWindow_ && sceneSettingsWindow_->ShouldClose()) {
+        sceneSettingsWindow_.reset();
+        sceneSettingsPanelId_ = -1;
+    }
+    if (projectSettingsWindow_ && projectSettingsWindow_->ShouldClose()) {
+        projectSettingsWindow_.reset();
+    }
+    if (projectScenePickerWindow_ && projectScenePickerWindow_->ShouldClose()) {
+        projectScenePickerWindow_.reset();
+    }
     if (materialPickerWindow_ && materialPickerWindow_->ShouldClose()) {
         materialPickerWindow_.reset();
     }
@@ -599,6 +638,75 @@ bool EditorWindow::RenderFrame() {
     if (imagePickerWindow_ && imagePickerWindow_->ShouldClose()) {
         imagePickerWindow_.reset();
     }
+
+    struct OutlinerDragCapture {
+        bool active = false;
+        bool valid = false;
+        int panelId = -1;
+        int objectId = -1;
+        std::string name;
+    };
+    struct FileDragCapture {
+        bool active = false;
+        bool valid = false;
+        std::filesystem::path path;
+    };
+    auto captureOutlinerDrag = [&]() {
+        OutlinerDragCapture capture;
+        if (!page_ || !page_->Workspace().IsDraggingOutliner()) {
+            return capture;
+        }
+        EditorWorkspace& workspace = page_->Workspace();
+        const int panelId = workspace.OutlinerDragPanelId();
+        const std::vector<int>& ids = workspace.OutlinerDragObjectIds();
+        capture.active = true;
+        capture.panelId = panelId;
+        if (ids.size() == 1 && workspace.SceneObjectHasCamera(panelId, ids[0])) {
+            capture.valid = true;
+            capture.objectId = ids[0];
+            capture.name = workspace.SceneObjectName(panelId, ids[0]);
+        }
+        return capture;
+    };
+    auto isSceneFile = [](const std::filesystem::path& path) {
+        std::string ext = platform::PathToUtf8(path.extension());
+        for (char& c : ext) {
+            if (c >= 'A' && c <= 'Z') {
+                c = static_cast<char>(c - 'A' + 'a');
+            }
+        }
+        return ext == ".iscene";
+    };
+    auto captureFileDrag = [&]() {
+        FileDragCapture capture;
+        if (!page_ || !page_->Workspace().IsDraggingFiles()) {
+            return capture;
+        }
+        capture.active = true;
+        std::error_code ec;
+        for (const std::filesystem::path& path : page_->Workspace().DraggingFiles()) {
+            if (isSceneFile(path) && std::filesystem::is_regular_file(path, ec)) {
+                capture.valid = true;
+                capture.path = path;
+                break;
+            }
+        }
+        return capture;
+    };
+    bool hadOutlinerDrag = false;
+    OutlinerDragCapture beforeOutlinerDrag;
+    bool hadFileDrag = false;
+    FileDragCapture beforeFileDrag;
+    if (page_) {
+        hadOutlinerDrag = page_->Workspace().IsDraggingOutliner();
+        beforeOutlinerDrag = captureOutlinerDrag();
+        hadFileDrag = page_->Workspace().IsDraggingFiles();
+        beforeFileDrag = captureFileDrag();
+    }
+    OutlinerDragCapture outlinerDrag;
+    bool outlinerDragReleased = false;
+    FileDragCapture fileDrag;
+    bool fileDragReleased = false;
 
     bool editorRendered = true;
     const bool iconified =
@@ -652,6 +760,25 @@ bool EditorWindow::RenderFrame() {
             const UiInput input =
                 BuildInput(framebufferWidth, framebufferHeight, windowWidth, windowHeight);
             const CursorType cursor = page_->Update(input);
+            const bool outlinerNow = page_->Workspace().IsDraggingOutliner();
+            outlinerDragReleased = hadOutlinerDrag && !outlinerNow;
+            if (outlinerNow) {
+                outlinerDrag = captureOutlinerDrag();
+            } else if (outlinerDragReleased) {
+                outlinerDrag = beforeOutlinerDrag;
+            }
+            const bool fileNow = page_->Workspace().IsDraggingFiles();
+            fileDragReleased = hadFileDrag && !fileNow;
+            if (fileNow) {
+                fileDrag = captureFileDrag();
+            } else if (fileDragReleased) {
+                fileDrag = beforeFileDrag;
+            }
+            if (sceneSettingsWindow_ && sceneSettingsPanelId_ > 0 &&
+                page_->Workspace().ScenePath(sceneSettingsPanelId_).empty()) {
+                sceneSettingsWindow_.reset();
+                sceneSettingsPanelId_ = -1;
+            }
             ResetInputEdges();
             float wrapX = 0.0f;
             float wrapY = 0.0f;
@@ -688,6 +815,30 @@ bool EditorWindow::RenderFrame() {
     if (addRequested_) {
         addRequested_ = false;
         OpenAdd();
+    }
+    if (projectSettingsRequested_) {
+        projectSettingsRequested_ = false;
+        OpenProjectSettings();
+    }
+    if (sceneSettingsWindow_ && sceneSettingsWindow_->Exists()) {
+        sceneSettingsWindow_->SetCameraDragState(
+            outlinerDrag.active, outlinerDrag.valid, outlinerDrag.objectId,
+            outlinerDrag.name, outlinerDragReleased);
+        if (!sceneSettingsWindow_->RenderFrame()) {
+            LogWarn("Skipped a scene settings frame while the swapchain was being updated");
+        }
+    }
+    if (projectSettingsWindow_ && projectSettingsWindow_->Exists()) {
+        projectSettingsWindow_->SetFileDragState(
+            fileDrag.active, fileDrag.valid, fileDrag.path, fileDragReleased);
+        if (!projectSettingsWindow_->RenderFrame()) {
+            LogWarn("Skipped a project settings frame while the swapchain was being updated");
+        }
+    }
+    if (projectScenePickerWindow_ && projectScenePickerWindow_->Exists()) {
+        if (!projectScenePickerWindow_->RenderFrame()) {
+            LogWarn("Skipped a project scene picker frame while the swapchain was being updated");
+        }
     }
     if (addWindow_ && addWindow_->Exists()) {
         if (!addWindow_->RenderFrame()) {
@@ -778,6 +929,133 @@ void EditorWindow::OpenScenePicker(int panelId, const std::filesystem::path& ini
         }
     };
     scenePickerWindow_ = std::move(picker);
+}
+
+void EditorWindow::OpenSceneSettings(int panelId) {
+    if (!page_) {
+        return;
+    }
+    if (page_->Workspace().ScenePath(panelId).empty()) {
+        return;
+    }
+    if (sceneSettingsWindow_ && sceneSettingsWindow_->Exists()) {
+        if (sceneSettingsPanelId_ == panelId && !sceneSettingsWindow_->ShouldClose()) {
+            glfwRestoreWindow(sceneSettingsWindow_->Window());
+            glfwShowWindow(sceneSettingsWindow_->Window());
+            glfwFocusWindow(sceneSettingsWindow_->Window());
+            return;
+        }
+        sceneSettingsWindow_.reset();
+        sceneSettingsPanelId_ = -1;
+    }
+    auto window = std::make_unique<ValueSettingsWindow>();
+    if (!window->Create(ValueSettingsKind::SceneDefaultCamera, dark_, true,
+                        validationEnabled_, window_)) {
+        LogError("Could not open the scene settings window");
+        return;
+    }
+    window->getDisplayValue = [this, panelId]() {
+        return page_ ? page_->Workspace().SceneDefaultCameraName(panelId) : std::string();
+    };
+    window->getChoices = [this, panelId]() {
+        std::vector<ValueSettingsChoice> choices;
+        if (!page_) {
+            return choices;
+        }
+        EditorWorkspace& workspace = page_->Workspace();
+        const int current = workspace.SceneDefaultCameraId(panelId);
+        for (int id : workspace.SceneCameraObjectIds(panelId)) {
+            ValueSettingsChoice choice;
+            choice.id = id;
+            choice.name = workspace.SceneObjectName(panelId, id);
+            choice.selected = id == current;
+            choices.push_back(std::move(choice));
+        }
+        return choices;
+    };
+    window->onChooseId = [this, panelId](int objectId) {
+        return page_ && page_->Workspace().SetSceneDefaultCamera(panelId, objectId);
+    };
+    sceneSettingsPanelId_ = panelId;
+    sceneSettingsWindow_ = std::move(window);
+}
+
+void EditorWindow::OpenProjectSettings() {
+    if (!page_) {
+        return;
+    }
+    if (projectSettingsWindow_ && projectSettingsWindow_->Exists()) {
+        if (projectSettingsWindow_->ShouldClose()) {
+            projectSettingsWindow_.reset();
+        } else {
+            glfwRestoreWindow(projectSettingsWindow_->Window());
+            glfwShowWindow(projectSettingsWindow_->Window());
+            glfwFocusWindow(projectSettingsWindow_->Window());
+            return;
+        }
+    }
+    auto window = std::make_unique<ValueSettingsWindow>();
+    if (!window->Create(ValueSettingsKind::ProjectDefaultScene, dark_, true,
+                        validationEnabled_, window_)) {
+        LogError("Could not open the project settings window");
+        return;
+    }
+    window->getDisplayValue = [this]() {
+        if (!page_) {
+            return std::string();
+        }
+        EditorWorkspace& workspace = page_->Workspace();
+        const std::filesystem::path path = workspace.DefaultScenePath();
+        if (path.empty()) {
+            return std::string();
+        }
+        const std::filesystem::path root = workspace.Root();
+        std::filesystem::path display = path;
+        if (!root.empty()) {
+            const std::filesystem::path relative = path.lexically_relative(root);
+            if (!relative.empty() && *relative.begin() != L"..") {
+                display = relative;
+            }
+        }
+        std::string text = platform::PathToUtf8(display);
+        for (char& c : text) {
+            if (c == '\\') {
+                c = '/';
+            }
+        }
+        return text;
+    };
+    window->onChoosePath = [this](const std::filesystem::path& path) {
+        return page_ && page_->Workspace().SetDefaultScenePath(path);
+    };
+    window->onBrowse = [this]() { OpenProjectScenePicker(); };
+    projectSettingsWindow_ = std::move(window);
+}
+
+void EditorWindow::OpenProjectScenePicker() {
+    if (!page_) {
+        return;
+    }
+    if (projectScenePickerWindow_ && projectScenePickerWindow_->Exists()) {
+        projectScenePickerWindow_.reset();
+    }
+    EditorWorkspace& workspace = page_->Workspace();
+    std::filesystem::path initial = workspace.DefaultScenePath();
+    if (initial.empty()) {
+        initial = workspace.Root();
+    }
+    auto picker = std::make_unique<FilePickerWindow>();
+    if (!picker->Create(FilePicker::Mode::SceneFile, workspace.Root(), initial, dark_, true,
+                        validationEnabled_, window_)) {
+        LogError("Could not open the default scene picker");
+        return;
+    }
+    picker->onAccepted = [this](const std::filesystem::path& picked) {
+        if (page_) {
+            page_->Workspace().SetDefaultScenePath(picked);
+        }
+    };
+    projectScenePickerWindow_ = std::move(picker);
 }
 
 void EditorWindow::OpenMaterialPicker(int panelId, const std::filesystem::path& initial) {

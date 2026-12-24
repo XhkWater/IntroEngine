@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -818,6 +819,141 @@ void EditorWorkspace::SetProjectRoot(const std::filesystem::path& root) {
             panel->material->SetProjectRoot(projectRoot_);
         }
     }
+}
+
+namespace {
+
+uint64_t SceneFileOrderTime(const std::filesystem::path& path) {
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info)) {
+        const uint64_t created =
+            (static_cast<uint64_t>(info.ftCreationTime.dwHighDateTime) << 32) |
+            static_cast<uint64_t>(info.ftCreationTime.dwLowDateTime);
+        if (created != 0) {
+            return created;
+        }
+    }
+    std::error_code ec;
+    const auto time = std::filesystem::last_write_time(path, ec);
+    if (ec) {
+        return 0;
+    }
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count());
+}
+
+std::string ProjectSceneStorageString(const std::filesystem::path& root,
+                                      const std::filesystem::path& path) {
+    std::error_code ec;
+    const std::filesystem::path absolutePath = std::filesystem::absolute(path, ec);
+    const std::filesystem::path normalizedPath =
+        ec ? path.lexically_normal() : absolutePath.lexically_normal();
+    std::filesystem::path stored = normalizedPath;
+    if (PathIsInsideOrEqual(normalizedPath, root)) {
+        stored = normalizedPath.lexically_relative(root.lexically_normal());
+    }
+    std::string text = platform::PathToUtf8(stored);
+    std::replace(text.begin(), text.end(), '\\', '/');
+    return text;
+}
+
+} // namespace
+
+std::vector<std::filesystem::path> EditorWorkspace::ProjectSceneFiles() const {
+    std::vector<std::filesystem::path> scenes;
+    if (projectRoot_.empty()) {
+        return scenes;
+    }
+    std::error_code ec;
+    std::filesystem::recursive_directory_iterator it(
+        projectRoot_, std::filesystem::directory_options::skip_permission_denied, ec);
+    const std::filesystem::recursive_directory_iterator end;
+    if (!ec) {
+        while (it != end) {
+            std::error_code entryEc;
+            const std::filesystem::directory_entry& entry = *it;
+            if (entry.is_regular_file(entryEc) && IsSceneFilePath(entry.path())) {
+                scenes.push_back(entry.path().lexically_normal());
+            }
+            it.increment(ec);
+            if (ec) {
+                break;
+            }
+        }
+    }
+    std::sort(scenes.begin(), scenes.end(),
+              [](const std::filesystem::path& a, const std::filesystem::path& b) {
+                  const uint64_t timeA = SceneFileOrderTime(a);
+                  const uint64_t timeB = SceneFileOrderTime(b);
+                  if (timeA != timeB) {
+                      return timeA < timeB;
+                  }
+                  const std::string nameA = platform::PathToUtf8(a);
+                  const std::string nameB = platform::PathToUtf8(b);
+                  return nameA < nameB;
+              });
+    return scenes;
+}
+
+std::filesystem::path EditorWorkspace::DefaultScenePath() const {
+    if (projectRoot_.empty()) {
+        return {};
+    }
+    const std::filesystem::path metadataPath = projectRoot_ / L"project.intro";
+    std::ifstream input(metadataPath, std::ios::binary);
+    if (input) {
+        try {
+            const json metadata = json::parse(input);
+            if (metadata.is_object() && metadata.contains("defaultScene") &&
+                metadata["defaultScene"].is_string()) {
+                std::filesystem::path stored =
+                    platform::PathFromUtf8(metadata["defaultScene"].get<std::string>());
+                if (stored.is_relative()) {
+                    stored = projectRoot_ / stored;
+                }
+                stored = stored.lexically_normal();
+                std::error_code ec;
+                if (IsSceneFilePath(stored) && std::filesystem::is_regular_file(stored, ec)) {
+                    return stored;
+                }
+            }
+        } catch (...) {
+        }
+    }
+    const std::vector<std::filesystem::path> scenes = ProjectSceneFiles();
+    return scenes.empty() ? std::filesystem::path{} : scenes.front();
+}
+
+bool EditorWorkspace::SetDefaultScenePath(const std::filesystem::path& path) {
+    if (projectRoot_.empty() || path.empty()) {
+        return false;
+    }
+    std::error_code ec;
+    if (!IsSceneFilePath(path) || !std::filesystem::is_regular_file(path, ec)) {
+        return false;
+    }
+    const std::filesystem::path metadataPath = projectRoot_ / L"project.intro";
+    json metadata = json::object();
+    {
+        std::ifstream input(metadataPath, std::ios::binary);
+        if (input) {
+            try {
+                const json parsed = json::parse(input);
+                if (parsed.is_object()) {
+                    metadata = parsed;
+                }
+            } catch (...) {
+            }
+        }
+    }
+    metadata["defaultScene"] = ProjectSceneStorageString(projectRoot_, path);
+    std::string error;
+    if (!platform::WriteFileAtomically(metadataPath, metadata.dump(2) + "\n", &error)) {
+        LogWarn("Could not save project default scene to '%s': %s",
+                platform::PathToUtf8(metadataPath).c_str(), error.c_str());
+        return false;
+    }
+    return true;
 }
 
 EditorWorkspace::~EditorWorkspace() = default;
@@ -5063,11 +5199,42 @@ Rect EditorWorkspace::PanelCloseRect(int panelId) const {
     return panel ? panel->closeRect : Rect{};
 }
 
+void EditorWorkspace::SceneContextShadeState(bool& canSmooth, bool& canFlatten) const {
+    canSmooth = false;
+    canFlatten = false;
+    const Panel* panel = FindPanel(actionMenu_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        panel->scene.editMode || panel->scene.materialMode) {
+        return;
+    }
+    const SceneUiState& state = panel->scene;
+    std::set<int> targets = state.selected;
+    if (state.activeObject >= 0) {
+        targets.insert(state.activeObject);
+    }
+    for (int id : targets) {
+        const SceneObject* object = state.doc.FindObject(id);
+        if (!object || !object->mesh.has_value() || object->mesh->polygons.empty()) {
+            continue;
+        }
+        if (object->mesh->smoothShading) {
+            canFlatten = true;
+        } else {
+            canSmooth = true;
+        }
+    }
+}
+
 int EditorWorkspace::ContextMenuItemCount() const {
     switch (actionMenu_.kind) {
-    case ContextMenuKind::Scene:
-        // 添加 / 追加 / 关联 / 平滑着色 / 平直着色
-        return 5;
+    case ContextMenuKind::Scene: {
+        // 添加 / 追加 / 关联 / 可用的着色操作 / 场景设置. Disabled shade
+        // entries are omitted entirely instead of being shown faded out.
+        bool canSmooth = false;
+        bool canFlatten = false;
+        SceneContextShadeState(canSmooth, canFlatten);
+        return 4 + (canSmooth ? 1 : 0) + (canFlatten ? 1 : 0);
+    }
     case ContextMenuKind::SceneDrop:
         return 2;
     case ContextMenuKind::SceneAdd:
@@ -5127,20 +5294,35 @@ const char* EditorWorkspace::ContextMenuLabel(int index) const {
         }
     }
     if (actionMenu_.kind == ContextMenuKind::Scene) {
-        switch (index) {
-        case 0:
+        if (index == 0) {
             return "添加";
-        case 1:
-            return "追加";
-        case 2:
-            return "关联";
-        case 3:
-            return "平滑着色";
-        case 4:
-            return "平直着色";
-        default:
-            return "";
         }
+        if (index == 1) {
+            return "追加";
+        }
+        if (index == 2) {
+            return "关联";
+        }
+        bool canSmooth = false;
+        bool canFlatten = false;
+        SceneContextShadeState(canSmooth, canFlatten);
+        int cursor = 3;
+        if (canSmooth) {
+            if (index == cursor) {
+                return "平滑着色";
+            }
+            ++cursor;
+        }
+        if (canFlatten) {
+            if (index == cursor) {
+                return "平直着色";
+            }
+            ++cursor;
+        }
+        if (index == cursor) {
+            return "场景设置";
+        }
+        return "";
     }
     if (actionMenu_.kind == ContextMenuKind::SceneDrop) {
         switch (index) {
@@ -5184,9 +5366,16 @@ bool EditorWorkspace::ContextMenuHasSeparatorAfter(int index) const {
                index == static_cast<int>(OutlinerAction::Paste);
     }
     if (actionMenu_.kind == ContextMenuKind::Scene) {
-        // Separate the file-style placeholder entries from the mesh shading
-        // actions, like Blender's object context menu groups.
-        return index == 2;
+        // Separate the file-style placeholder entries, the mesh shading
+        // actions and the scene settings entry into their own groups.
+        const int count = ContextMenuItemCount();
+        if (index == 2 && count > 3) {
+            return true;
+        }
+        if (index > 2 && index == count - 2) {
+            return true;
+        }
+        return false;
     }
     if (actionMenu_.kind != ContextMenuKind::Explorer) {
         return false;
@@ -7042,6 +7231,57 @@ bool EditorWorkspace::TryOpenSceneContextMenu(float x, float y) {
     return actionMenu_.open;
 }
 
+std::vector<int> EditorWorkspace::SceneCameraObjectIds(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    std::vector<int> ids;
+    for (const SceneObject& object : panel->scene.doc.Objects()) {
+        if (object.camera.has_value()) {
+            ids.push_back(object.id);
+        }
+    }
+    return ids;
+}
+
+int EditorWorkspace::SceneDefaultCameraId(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return -1;
+    }
+    return panel->scene.doc.DefaultCameraId();
+}
+
+std::string EditorWorkspace::SceneDefaultCameraName(int panelId) const {
+    const int id = SceneDefaultCameraId(panelId);
+    return id >= 0 ? SceneObjectName(panelId, id) : std::string();
+}
+
+bool EditorWorkspace::SetSceneDefaultCamera(int panelId, int objectId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return false;
+    }
+    SceneDocument& doc = panel->scene.doc;
+    const SceneObject* object = doc.FindObject(objectId);
+    if (!object || !object->camera.has_value()) {
+        return false;
+    }
+    // Choosing the automatic first camera does not change the resolved default
+    // and does not need an explicit override or a history entry.
+    if (doc.ExplicitDefaultCameraId() < 0 && doc.DefaultCameraId() == objectId) {
+        return false;
+    }
+    bool changed = false;
+    if (!doc.SetDefaultCameraId(objectId, &changed) || !changed) {
+        return false;
+    }
+    MarkSceneDirty(*panel);
+    CommitSceneHistory(*panel, "设置默认相机");
+    return true;
+}
+
 bool EditorWorkspace::SetSelectedSceneObjectsSmoothShading(int panelId, bool smooth) {
     Panel* panel = FindPanel(panelId);
     if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
@@ -7289,33 +7529,12 @@ void EditorWorkspace::LayoutActionMenu() {
             actionMenu_.enabled[i] = true;
         }
         if (actionMenu_.kind == ContextMenuKind::Scene) {
-            // 平滑着色 / 平直着色 act on selected mesh objects in Object Mode.
-            // Each entry is only enabled when at least one selected mesh is
-            // currently in the other state, so unavailable no-op entries fade
-            // out like Blender's context menu.
-            const SceneUiState& state = panel->scene;
-            bool canSmooth = false;
-            bool canFlatten = false;
-            if (state.loaded && !state.editMode && !state.materialMode) {
-                std::set<int> targets = state.selected;
-                if (state.activeObject >= 0) {
-                    targets.insert(state.activeObject);
-                }
-                for (int id : targets) {
-                    const SceneObject* object = state.doc.FindObject(id);
-                    if (!object || !object->mesh.has_value() ||
-                        object->mesh->polygons.empty()) {
-                        continue;
-                    }
-                    if (object->mesh->smoothShading) {
-                        canFlatten = true;
-                    } else {
-                        canSmooth = true;
-                    }
-                }
+            // Unavailable shade actions are omitted from the menu entirely
+            // (ContextMenuItemCount / ContextMenuLabel), so every visible
+            // entry is enabled.
+            for (int i = 0; i < count; ++i) {
+                actionMenu_.enabled[i] = true;
             }
-            actionMenu_.enabled[3] = canSmooth;
-            actionMenu_.enabled[4] = canFlatten;
         }
         return;
     }
@@ -7648,11 +7867,23 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
         }
         switch (actionMenu_.kind) {
         case ContextMenuKind::Scene: {
-            if (pressedItem >= 1 && pressedItem < ContextMenuItemCount() &&
+            const int count = ContextMenuItemCount();
+            bool canSmooth = false;
+            bool canFlatten = false;
+            SceneContextShadeState(canSmooth, canFlatten);
+            if (pressedItem >= 1 && pressedItem < count &&
                 actionMenu_.items[pressedItem].contains(mx, my) &&
                 actionMenu_.enabled[pressedItem]) {
-                if (pressedItem == 3 || pressedItem == 4) {
-                    const bool smooth = pressedItem == 3;
+                if (pressedItem == count - 1) {
+                    const int targetPanel = actionMenu_.panelId;
+                    DismissActionMenu();
+                    if (onOpenSceneSettings) {
+                        onOpenSceneSettings(targetPanel);
+                    }
+                    return;
+                }
+                if (pressedItem >= 3) {
+                    const bool smooth = canSmooth && pressedItem == 3;
                     const int targetPanel = actionMenu_.panelId;
                     DismissActionMenu();
                     if (Panel* target = FindPanel(targetPanel)) {

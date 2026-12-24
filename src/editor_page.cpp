@@ -44,6 +44,7 @@ const MenuEntry kEditEntries[] = {
     {"重做历史", ShortcutAction::Count, true},
     {"搜索", ShortcutAction::Search},
     {"个性设置", ShortcutAction::Settings},
+    {"项目设置", ShortcutAction::Count},
 };
 
 const MenuEntry kRunEntries[] = {
@@ -64,7 +65,7 @@ const MenuEntry kViewEntries[] = {
 
 const MenuSpec kMenus[5] = {
     {"文件", kFileEntries, 4},
-    {"编辑", kEditEntries, 5},
+    {"编辑", kEditEntries, 6},
     {"运行", kRunEntries, 2},
     {"项目", kProjectEntries, 1},
     {"视图", kViewEntries, 4},
@@ -567,6 +568,16 @@ void EditorPage::ExecuteMenuItem(int menu, int index) {
             if (onOpenSettings) {
                 onOpenSettings();
             }
+        } else if (index == 5) {
+            if (onOpenProjectSettings) {
+                onOpenProjectSettings();
+            }
+        }
+        return;
+    }
+    if (menu == 3 && index == 0) {
+        if (onOpenProjectSettings) {
+            onOpenProjectSettings();
         }
         return;
     }

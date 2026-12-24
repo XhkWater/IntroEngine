@@ -22,6 +22,7 @@ class AddWindow;
 class EditorPage;
 class FilePickerWindow;
 class SettingsWindow;
+class ValueSettingsWindow;
 class UiRenderer;
 class VulkanContext;
 
@@ -71,6 +72,9 @@ private:
     void OpenAdd();
     void OpenSettings();
     void OpenScenePicker(int panelId, const std::filesystem::path& initial);
+    void OpenSceneSettings(int panelId);
+    void OpenProjectSettings();
+    void OpenProjectScenePicker();
     void OpenMaterialPicker(int panelId, const std::filesystem::path& initial);
     void OpenSceneMaterialPicker(int panelId, int objectId, int rendererIndex,
                                  const std::filesystem::path& initial);
@@ -95,6 +99,10 @@ private:
     std::unique_ptr<AddWindow> addWindow_;
     std::unique_ptr<SettingsWindow> settingsWindow_;
     std::unique_ptr<FilePickerWindow> scenePickerWindow_;
+    std::unique_ptr<ValueSettingsWindow> sceneSettingsWindow_;
+    int sceneSettingsPanelId_ = -1;
+    std::unique_ptr<ValueSettingsWindow> projectSettingsWindow_;
+    std::unique_ptr<FilePickerWindow> projectScenePickerWindow_;
     std::unique_ptr<FilePickerWindow> materialPickerWindow_;
     std::unique_ptr<FilePickerWindow> sceneMaterialPickerWindow_;
     std::unique_ptr<FilePickerWindow> imagePickerWindow_;
@@ -118,6 +126,7 @@ private:
     bool mouseReleasedMiddle_ = false;
     bool settingsRequested_ = false;
     bool addRequested_ = false;
+    bool projectSettingsRequested_ = false;
     bool exitApproved_ = false;
     float pendingScroll_ = 0.0f;
     float pendingScrollX_ = 0.0f;

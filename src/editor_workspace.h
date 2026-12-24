@@ -292,6 +292,11 @@ public:
     void SetProjectRoot(const std::filesystem::path& root);
     void SetShortcuts(const ShortcutManager* shortcuts) { shortcuts_ = shortcuts; }
     const std::filesystem::path& Root() const { return projectRoot_; }
+    // Project settings: default scene, persisted in project.intro. When unset
+    // the first .iscene file added to the project (oldest file) is used.
+    std::vector<std::filesystem::path> ProjectSceneFiles() const;
+    std::filesystem::path DefaultScenePath() const;
+    bool SetDefaultScenePath(const std::filesystem::path& path);
     // Preferences shared by editor windows (defaults to no persistence).
     void SetPreferencesPath(const std::filesystem::path& path);
     bool SkipPermanentDeleteWarning() const { return skipPermanentDeleteWarning_; }
@@ -315,6 +320,8 @@ public:
     bool DropSceneFileAt(float x, float y, const std::filesystem::path& path);
     // Request for the host window to open the independent scene picker window.
     std::function<void(int panelId, const std::filesystem::path& initial)> onBrowseSceneFile;
+    // Request for the host window to open the independent scene settings window.
+    std::function<void(int panelId)> onOpenSceneSettings;
     bool BindSceneFile(int panelId, const std::filesystem::path& path);
     // Binds an existing .imaterial document to the material panel with the
     // given id. Returns false (leaving the previous graph/title untouched)
@@ -481,6 +488,11 @@ public:
     // a Camera; Camera falls back to Unity's default camera in that case.
     bool SceneObjectHasCamera(int panelId, int objectId) const;
     SceneCamera SceneObjectCamera(int panelId, int objectId) const;
+    // Scene settings: default camera introspection / editing.
+    std::vector<int> SceneCameraObjectIds(int panelId) const;
+    int SceneDefaultCameraId(int panelId) const;
+    std::string SceneDefaultCameraName(int panelId) const;
+    bool SetSceneDefaultCamera(int panelId, int objectId);
     // Mesh / MeshRenderer introspection. Missing components yield false /
     // default data, just like the Light helpers above.
     bool SceneObjectHasMesh(int panelId, int objectId) const;
@@ -668,6 +680,12 @@ public:
     DropZone CurrentDropZone() const { return dropZone_; }
     bool IsDraggingSplitter() const { return activeSplitter_.node != nullptr; }
     bool IsDraggingFiles() const { return draggingFilesPanelId_ >= 0; }
+    const std::vector<std::filesystem::path>& DraggingFiles() const { return draggingFiles_; }
+    bool IsDraggingOutliner() const {
+        return outlinerDragPanelId_ >= 0 && !outlinerDragIds_.empty();
+    }
+    int OutlinerDragPanelId() const { return outlinerDragPanelId_; }
+    const std::vector<int>& OutlinerDragObjectIds() const { return outlinerDragIds_; }
     int ExplorerRowCount(int panelId) const;
     std::string ExplorerRowName(int panelId, int row) const;
     bool ExplorerRowIsDirectory(int panelId, int row) const;
@@ -1288,6 +1306,7 @@ private:
     bool TryOpenSceneContextMenu(float x, float y);
     void OpenSceneDropMenu(Panel& panel, float x, float y);
     int ContextMenuItemCount() const;
+    void SceneContextShadeState(bool& canSmooth, bool& canFlatten) const;
     const char* ContextMenuLabel(int index) const;
     const char* ContextMenuShortcut(int index) const;
     bool ContextMenuHasSeparatorAfter(int index) const;
