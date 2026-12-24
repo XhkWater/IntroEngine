@@ -270,16 +270,6 @@ enum class SceneMeshSelectMode {
 
 constexpr int kSceneMeshSubdivideMinCuts = 1;
 
-// Controls inside Edit Mode's Subdivide operator panel (operator popup).
-enum class SceneSubdivideControl : int {
-    Decrement = 0,
-    Value,
-    Increment,
-    Cancel,
-    Apply,
-    Count,
-};
-
 enum class SceneTransformTarget {
     Objects,
     MeshVertices,
@@ -602,8 +592,23 @@ public:
     std::string SceneSubdivideTypedCuts() const {
         return sceneSubdivide_.active ? sceneSubdivide_.typedCuts : std::string();
     }
-    Rect SceneSubdividePopupRect() const { return sceneSubdivide_.rect; }
-    Rect SceneSubdivideControlRect(SceneSubdivideControl control) const;
+    // The inline numeric field shown while 细分 is active, for example
+    // "[12|3]". Empty until the user starts typing a cut count.
+    std::string SceneSubdivideNumericField() const {
+        if (!sceneSubdivide_.active || sceneSubdivide_.typedCuts.empty()) {
+            return {};
+        }
+        const size_t cursor =
+            std::min(sceneSubdivide_.typedCursor, sceneSubdivide_.typedCuts.size());
+        return "[" + sceneSubdivide_.typedCuts.substr(0, cursor) + "|" +
+               sceneSubdivide_.typedCuts.substr(cursor) + "]";
+    }
+    size_t SceneSubdivideNumericCursor() const {
+        return sceneSubdivide_.active ? sceneSubdivide_.typedCursor : 0;
+    }
+    // The compact cut-count bar at the bottom of the 3D viewport (the same
+    // place and style as the G / R / S numeric HUD).
+    Rect SceneSubdivideBarRect() const;
     // Material Mode (材质设置): only polygon faces are selectable and the
     // floating palette lists one button per Mesh Renderer with its 编号.
     // The first nine renderers carry a 1..9 shortcut badge, later ones none.
@@ -1007,27 +1012,26 @@ private:
         std::string extrudeLabel;
     };
 
-    // Blender-style Subdivide operator panel: the live preview is always
-    // rebuilt from the exact pre-operation mesh, so changing the cut count is
-    // reversible, Esc restores every byte snapshot, and Enter commits one
-    // history entry labeled 细分.
+    // Blender-style Subdivide modal: the live preview is always rebuilt from
+    // the exact pre-operation mesh, so changing the cut count is reversible,
+    // Esc restores every byte snapshot, and Enter commits one history entry
+    // labeled 细分. The cut count is edited in the bottom numeric bar, just
+    // like the G / R / S modal transforms.
     struct SceneSubdivideState {
         bool active = false;
         int panelId = -1;
         int objectId = -1;
         SceneMeshSelectMode mode = SceneMeshSelectMode::Face;
         int cuts = 1;
-        // Digits typed after D build one number. Empty means that the next
-        // digit starts a new value instead of replacing the previous cut count.
+        // Digits typed after D build one number. Empty means the remembered
+        // cut count is shown untouched and the next digit starts a new value.
         std::string typedCuts;
+        size_t typedCursor = 0;
         SceneMesh originalMesh;
         std::vector<SceneMeshRenderer> originalRenderers;
         std::set<int> originalSelection;
         int originalHover = -1;
         bool dirtyBefore = false;
-        Rect rect{};
-        std::array<Rect, static_cast<size_t>(SceneSubdivideControl::Count)> controls{};
-        int pressedControl = -1;
     };
 
     SceneSubdivideState sceneSubdivide_;
@@ -1408,16 +1412,18 @@ private:
     // geometry in a modal transform with numeric input and X/Y/Z constraints.
     bool TryStartSceneExtrudeModal(const UiInput& input);
     bool StartSceneExtrudeModal(Panel& panel);
-    // Blender-style D: preview Subdivide with a cuts stepper; Enter applies,
-    // Esc / right click restores the original mesh and selection.
+    // Blender-style D: preview Subdivide with the cut count typed into the
+    // bottom numeric bar; Enter applies, Esc / right click restores the
+    // original mesh and selection.
     bool TryStartSceneSubdivide(const UiInput& input);
     bool BeginSceneSubdivide(Panel& panel);
     void UpdateSceneSubdivideInput(const UiInput& input);
     void SetSceneSubdivideCuts(Panel& panel, int cuts);
     void ConfirmSceneSubdivide();
     void CancelSceneSubdivide();
-    void LayoutSceneSubdivide();
-    void DrawSceneSubdividePopup(DrawList& drawList, const Panel& panel);
+    std::string SceneSubdivideHudText() const;
+    Rect SceneSubdivideHudRect(const Panel& panel) const;
+    void DrawSceneSubdivideHud(DrawList& drawList, const Panel& panel);
     void UpdateSceneTransformModal(const UiInput& input);
     void ApplySceneTransformModalAt(float mouseX, float mouseY);
     void ApplySceneTransformModalNumeric();

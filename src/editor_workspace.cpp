@@ -6136,16 +6136,9 @@ void EditorWorkspace::UpdateCursor() {
     }
     if (panel->type == PanelType::SceneEditor && !panel->scenePath.empty()) {
         if (sceneSubdivide_.active) {
+            // The cut count is typed, not clicked: keep the plain arrow cursor
+            // while the modal bottom bar owns the input.
             cursor_ = CursorType::Arrow;
-            if (sceneSubdivide_.panelId == panel->id) {
-                for (int i = 0; i < static_cast<int>(SceneSubdivideControl::Count); ++i) {
-                    const Rect control = sceneSubdivide_.controls[static_cast<size_t>(i)];
-                    if (control.w > 0.0f && control.contains(mouseX_, mouseY_)) {
-                        cursor_ = CursorType::Hand;
-                        break;
-                    }
-                }
-            }
             return;
         }
         Vec3 gizmoDir;
@@ -10806,7 +10799,7 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     DrawSceneMaterialUvEditor(drawList, panel);
     DrawSceneTransformHud(drawList, panel);
     DrawSceneFlyHud(drawList, panel);
-    DrawSceneSubdividePopup(drawList, panel);
+    DrawSceneSubdivideHud(drawList, panel);
     drawList.ResetScissor();
 }
 

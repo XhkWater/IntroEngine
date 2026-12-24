@@ -3595,28 +3595,33 @@ MeshSubdivideBuild BuildMeshSubdivide(const SceneObject& object, SceneMeshSelect
     SceneMesh next;
     next.smoothShading = old.smoothShading;
     next.vertices = old.vertices;
-    std::map<uint64_t, std::vector<uint32_t>> cutsByEdge;
+
+    // Every selected edge starts with the requested CUTS interior stations.
+    // Later a full face with uneven boundary chains may add extra stations on
+    // its sparser chains so its quad / triangle grid conforms; those stations
+    // live in the same per-edge list, so neighbouring faces pick them up too.
+    struct EdgeStation {
+        float t = 0.0f; // along the edge from its lower vertex index to the higher one
+        uint32_t vertex = 0;
+    };
+    std::map<uint64_t, std::vector<EdgeStation>> stationsByEdge;
     for (uint64_t key : selectedEdges) {
         const uint32_t low = static_cast<uint32_t>(key >> 32);
         const uint32_t high = static_cast<uint32_t>(key & 0xFFFFFFFFu);
-        std::vector<uint32_t> created;
-        created.reserve(static_cast<size_t>(cuts));
+        std::vector<EdgeStation> stations;
+        stations.reserve(static_cast<size_t>(cuts));
         for (int k = 1; k <= cuts; ++k) {
             const float t = static_cast<float>(k) / static_cast<float>(segments);
             const Vec3 position =
                 MeshAdd(MeshScale(old.vertices[low], 1.0f - t),
                         MeshScale(old.vertices[high], t));
-            created.push_back(static_cast<uint32_t>(next.vertices.size()));
+            const uint32_t vertex = static_cast<uint32_t>(next.vertices.size());
             next.vertices.push_back(position);
+            stations.push_back({t, vertex});
         }
-        cutsByEdge.emplace(key, std::move(created));
+        stationsByEdge.emplace(key, std::move(stations));
     }
-    // k-th cut on the directed edge a -> b (1..cuts).
-    const auto cutVertex = [&cutsByEdge, cuts](uint32_t a, uint32_t b, int k) {
-        const std::vector<uint32_t>& chain = cutsByEdge.at(MeshEdgeKey(a, b));
-        return a < b ? chain[static_cast<size_t>(k - 1)]
-                     : chain[static_cast<size_t>(cuts - k)];
-    };
+    const auto vectorLength = [](const Vec3& v) { return std::sqrt(MeshDot(v, v)); };
     const auto lerpUV = [](const Vec2& a, const Vec2& b, float t) {
         return Vec2{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
     };
@@ -3626,7 +3631,7 @@ MeshSubdivideBuild BuildMeshSubdivide(const SceneObject& object, SceneMeshSelect
         }
         return Vec2{};
     };
-    const auto addInteriorVertex = [&next](const Vec3& position, const Vec2& uv) {
+    const auto addInteriorVertex = [&next](const Vec3& position, const Vec2&) {
         const uint32_t index = static_cast<uint32_t>(next.vertices.size());
         next.vertices.push_back(position);
         return index;
@@ -3643,6 +3648,189 @@ MeshSubdivideBuild BuildMeshSubdivide(const SceneObject& object, SceneMeshSelect
         oldToNewFaces[source].push_back(index);
     };
 
+    // A chain station is one vertex along a face's boundary between two real
+    // geometric corners: an old polygon vertex or a (cut / extra) station that
+    // lies inside one original polygon edge.
+    struct ChainStation {
+        float t = 0.0f; // cumulative chord-length fraction from the chain's start corner
+        uint32_t vertex = 0;
+        Vec2 uv{};
+    };
+    struct ChainInterval {
+        size_t segment = 0; // index of the old polygon edge (segment -> segment + 1)
+        float local0 = 0.0f;
+        float local1 = 1.0f;
+    };
+    struct Chain {
+        std::vector<ChainStation> stations;
+        std::vector<ChainInterval> intervals; // stations.size() - 1 entries
+        float length = 1.0f;
+    };
+    struct Centre {
+        Vec3 position{};
+        Vec2 uv{};
+        bool ok = false;
+    };
+
+    const auto buildChain = [&](size_t p, size_t startIdx, size_t endIdx) {
+        Chain chain;
+        const std::vector<uint32_t>& polygon = old.polygons[p];
+        const size_t n = polygon.size();
+        float total = 0.0f;
+        {
+            size_t index = startIdx;
+            do {
+                const size_t nextIndex = (index + 1) % n;
+                total += vectorLength(
+                    MeshSub(old.vertices[polygon[nextIndex]], old.vertices[polygon[index]]));
+                index = nextIndex;
+            } while (index != endIdx);
+        }
+        chain.length = total > 1.0e-12f ? total : 1.0e-12f;
+        float cumulative = 0.0f;
+        size_t index = startIdx;
+        chain.stations.push_back({0.0f, polygon[startIdx], faceUV(p, startIdx)});
+        while (index != endIdx) {
+            const size_t nextIndex = (index + 1) % n;
+            const uint32_t a = polygon[index];
+            const uint32_t b = polygon[nextIndex];
+            const float segmentLength =
+                vectorLength(MeshSub(old.vertices[b], old.vertices[a]));
+            const Vec2 ua = faceUV(p, index);
+            const Vec2 ub = faceUV(p, nextIndex);
+            float previousLocal = 0.0f;
+            const auto addInterior = [&](float local, uint32_t vertex) {
+                if (local <= previousLocal + 1.0e-6f || local >= 1.0f - 1.0e-6f) {
+                    return;
+                }
+                chain.intervals.push_back({index, previousLocal, local});
+                chain.stations.push_back(
+                    {(cumulative + local * segmentLength) / chain.length, vertex,
+                     lerpUV(ua, ub, local)});
+                previousLocal = local;
+            };
+            if (a != b) {
+                const auto found = stationsByEdge.find(MeshEdgeKey(a, b));
+                if (found != stationsByEdge.end()) {
+                    if (a < b) {
+                        for (const EdgeStation& station : found->second) {
+                            addInterior(station.t, station.vertex);
+                        }
+                    } else {
+                        for (auto it = found->second.rbegin();
+                             it != found->second.rend(); ++it) {
+                            addInterior(1.0f - it->t, it->vertex);
+                        }
+                    }
+                }
+            }
+            chain.intervals.push_back({index, previousLocal, 1.0f});
+            cumulative += segmentLength;
+            chain.stations.push_back(
+                {cumulative / chain.length, b, ub});
+            index = nextIndex;
+        }
+        return chain;
+    };
+
+    // A vertex whose adjacent edges continue in the same direction is not a
+    // real corner. A quad that had one side subdivided into many points is
+    // still a quad; treating those extra points as corners is what used to
+    // fan the face into thin sliver polygons.
+    const auto isCollinearCorner = [&](const std::vector<uint32_t>& polygon, size_t i) {
+        const size_t n = polygon.size();
+        const Vec3& point = old.vertices[polygon[i]];
+        const Vec3& before = old.vertices[polygon[(i + n - 1) % n]];
+        const Vec3& after = old.vertices[polygon[(i + 1) % n]];
+        const Vec3 incoming = MeshSub(point, before);
+        const Vec3 outgoing = MeshSub(after, point);
+        const float inLength = vectorLength(incoming);
+        const float outLength = vectorLength(outgoing);
+        if (inLength <= 1.0e-7f || outLength <= 1.0e-7f) {
+            return true;
+        }
+        const float crossLength = vectorLength(MeshCross(incoming, outgoing));
+        return crossLength <= 1.0e-5f * inLength * outLength &&
+               MeshDot(incoming, outgoing) > 0.0f;
+    };
+
+    const auto splitLongestInterval = [&](Chain& chain, size_t p) {
+        size_t best = chain.intervals.size();
+        float bestWidth = 0.0f;
+        for (size_t i = 0; i < chain.intervals.size() && i + 1 < chain.stations.size(); ++i) {
+            const ChainInterval& interval = chain.intervals[i];
+            if (interval.local1 - interval.local0 <= 1.0e-6f) {
+                continue;
+            }
+            const size_t n = old.polygons[p].size();
+            if (old.polygons[p][interval.segment] ==
+                old.polygons[p][(interval.segment + 1) % n]) {
+                continue;
+            }
+            const float width = chain.stations[i + 1].t - chain.stations[i].t;
+            if (width > bestWidth + 1.0e-12f) {
+                bestWidth = width;
+                best = i;
+            }
+        }
+        if (best >= chain.intervals.size()) {
+            return false;
+        }
+        const ChainInterval interval = chain.intervals[best];
+        const std::vector<uint32_t>& polygon = old.polygons[p];
+        const size_t n = polygon.size();
+        const uint32_t a = polygon[interval.segment];
+        const uint32_t b = polygon[(interval.segment + 1) % n];
+        const float localMid = 0.5f * (interval.local0 + interval.local1);
+        const float tMid = 0.5f * (chain.stations[best].t + chain.stations[best + 1].t);
+        const Vec3 position = MeshAdd(MeshScale(old.vertices[a], 1.0f - localMid),
+                                      MeshScale(old.vertices[b], localMid));
+        const Vec2 uv = lerpUV(faceUV(p, interval.segment),
+                               faceUV(p, (interval.segment + 1) % n), localMid);
+        const uint32_t vertex = static_cast<uint32_t>(next.vertices.size());
+        next.vertices.push_back(position);
+
+        // Publish the new station on the old polygon edge so every adjacent
+        // face receives the same boundary vertex and the mesh stays watertight.
+        std::vector<EdgeStation>& list = stationsByEdge[MeshEdgeKey(a, b)];
+        const float edgeT = a < b ? localMid : 1.0f - localMid;
+        const auto insertAt = std::lower_bound(
+            list.begin(), list.end(), edgeT,
+            [](const EdgeStation& station, float value) { return station.t < value; });
+        list.insert(insertAt, EdgeStation{edgeT, vertex});
+
+        chain.stations.insert(chain.stations.begin() + static_cast<std::ptrdiff_t>(best + 1),
+                              ChainStation{tMid, vertex, uv});
+        chain.intervals[best].local1 = localMid;
+        chain.intervals.insert(
+            chain.intervals.begin() + static_cast<std::ptrdiff_t>(best + 1),
+            ChainInterval{interval.segment, localMid, interval.local1});
+        return true;
+    };
+    const auto growChain = [&](Chain& chain, size_t p, int targetSegments) {
+        while (static_cast<int>(chain.stations.size()) - 1 < targetSegments) {
+            if (!splitLongestInterval(chain, p)) {
+                break;
+            }
+        }
+    };
+
+    // Pass A: detect geometric corners and grow uneven boundary chains. A
+    // topological quad with m / k stations on its horizontal chains and
+    // r / l on the vertical ones becomes max(m,k) x max(r,l) quads; triangles
+    // equalize all three chains the same way. Extra stations on an edge are
+    // visible to every later face (and to the loop builder for unselected
+    // neighbours), so no T-junctions are introduced.
+    struct GridPlan {
+        int kind = 0; // 0 = general fill, 4 = quad grid, 3 = triangle grid
+        int nu = 0;
+        int nv = 0;
+        std::vector<size_t> corners;
+    };
+    std::vector<bool> faceValid(old.polygons.size(), false);
+    std::vector<bool> faceFull(old.polygons.size(), false);
+    std::vector<GridPlan> plans(old.polygons.size());
+
     for (size_t p = 0; p < old.polygons.size(); ++p) {
         const std::vector<uint32_t>& polygon = old.polygons[p];
         bool valid = polygon.size() >= 3;
@@ -3654,13 +3842,8 @@ MeshSubdivideBuild BuildMeshSubdivide(const SceneObject& object, SceneMeshSelect
                 }
             }
         }
+        faceValid[p] = valid;
         if (!valid) {
-            std::vector<Vec2> uvs;
-            uvs.reserve(polygon.size());
-            for (size_t i = 0; i < polygon.size(); ++i) {
-                uvs.push_back(faceUV(p, i));
-            }
-            appendFace(polygon, std::move(uvs), p);
             continue;
         }
         bool full = true;
@@ -3672,194 +3855,582 @@ MeshSubdivideBuild BuildMeshSubdivide(const SceneObject& object, SceneMeshSelect
                 break;
             }
         }
-
+        faceFull[p] = full;
         if (!full) {
-            std::vector<uint32_t> loop;
-            std::vector<Vec2> loopUVs;
-            loop.reserve(polygon.size() * static_cast<size_t>(segments));
-            loopUVs.reserve(polygon.size() * static_cast<size_t>(segments));
-            for (size_t i = 0; i < polygon.size(); ++i) {
-                const uint32_t a = polygon[i];
-                const uint32_t b = polygon[(i + 1) % polygon.size()];
-                const Vec2& ua = old.polygonUVs[p][i];
-                const Vec2& ub = old.polygonUVs[p][(i + 1) % polygon.size()];
-                loop.push_back(a);
-                loopUVs.push_back(ua);
-                if (a == b || selectedEdges.count(MeshEdgeKey(a, b)) == 0) {
+            continue;
+        }
+        GridPlan plan;
+        for (size_t i = 0; i < polygon.size(); ++i) {
+            if (!isCollinearCorner(polygon, i)) {
+                plan.corners.push_back(i);
+            }
+        }
+        if (plan.corners.size() == 4) {
+            plan.kind = 4;
+            Chain chains[4];
+            for (size_t k = 0; k < 4; ++k) {
+                chains[k] = buildChain(p, plan.corners[k], plan.corners[(k + 1) % 4]);
+            }
+            plan.nu = std::max(static_cast<int>(chains[0].stations.size()) - 1,
+                               static_cast<int>(chains[2].stations.size()) - 1);
+            plan.nv = std::max(static_cast<int>(chains[1].stations.size()) - 1,
+                               static_cast<int>(chains[3].stations.size()) - 1);
+            growChain(chains[0], p, plan.nu);
+            growChain(chains[2], p, plan.nu);
+            growChain(chains[1], p, plan.nv);
+            growChain(chains[3], p, plan.nv);
+        } else if (plan.corners.size() == 3) {
+            plan.kind = 3;
+            Chain chains[3];
+            for (size_t k = 0; k < 3; ++k) {
+                chains[k] = buildChain(p, plan.corners[k], plan.corners[(k + 1) % 3]);
+            }
+            plan.nu = 0;
+            for (int k = 0; k < 3; ++k) {
+                plan.nu = std::max(plan.nu,
+                                   static_cast<int>(chains[k].stations.size()) - 1);
+            }
+            for (int k = 0; k < 3; ++k) {
+                growChain(chains[k], p, plan.nu);
+            }
+        }
+        plans[p] = std::move(plan);
+    }
+
+    const auto ringForFace = [&](size_t p) {
+        std::vector<ChainStation> ring;
+        const std::vector<uint32_t>& polygon = old.polygons[p];
+        const size_t n = polygon.size();
+        for (size_t i = 0; i < n; ++i) {
+            const uint32_t a = polygon[i];
+            const uint32_t b = polygon[(i + 1) % n];
+            const Vec2 ua = faceUV(p, i);
+            const Vec2 ub = faceUV(p, (i + 1) % n);
+            ring.push_back({0.0f, a, ua});
+            if (a == b) {
+                continue;
+            }
+            const auto found = stationsByEdge.find(MeshEdgeKey(a, b));
+            if (found == stationsByEdge.end()) {
+                continue;
+            }
+            if (a < b) {
+                for (const EdgeStation& station : found->second) {
+                    if (station.t <= 1.0e-7f || station.t >= 1.0f - 1.0e-7f) {
+                        continue;
+                    }
+                    ring.push_back({0.0f, station.vertex, lerpUV(ua, ub, station.t)});
+                }
+            } else {
+                for (auto it = found->second.rbegin(); it != found->second.rend(); ++it) {
+                    const float local = 1.0f - it->t;
+                    if (local <= 1.0e-7f || local >= 1.0f - 1.0e-7f) {
+                        continue;
+                    }
+                    ring.push_back({0.0f, it->vertex, lerpUV(ua, ub, local)});
+                }
+            }
+        }
+        return ring;
+    };
+    const auto cleanRing = [](std::vector<ChainStation> ring) {
+        std::vector<ChainStation> cleaned;
+        cleaned.reserve(ring.size());
+        for (const ChainStation& station : ring) {
+            if (cleaned.empty() || cleaned.back().vertex != station.vertex) {
+                cleaned.push_back(station);
+            }
+        }
+        if (cleaned.size() > 1 && cleaned.front().vertex == cleaned.back().vertex) {
+            cleaned.pop_back();
+        }
+        return cleaned;
+    };
+    const auto ringNormal = [&](const std::vector<ChainStation>& ring) {
+        Vec3 normal{};
+        for (size_t i = 1; i + 1 < ring.size(); ++i) {
+            normal = MeshAdd(
+                normal, MeshCross(MeshSub(next.vertices[ring[i].vertex],
+                                          next.vertices[ring[0].vertex]),
+                                  MeshSub(next.vertices[ring[i + 1].vertex],
+                                          next.vertices[ring[0].vertex])));
+        }
+        return normal;
+    };
+    const auto ringIsConvex = [&](const std::vector<ChainStation>& ring) {
+        if (ring.size() < 3) {
+            return false;
+        }
+        const Vec3 normal = ringNormal(ring);
+        const float normalLength = vectorLength(normal);
+        if (normalLength <= 1.0e-14f) {
+            return false;
+        }
+        const size_t n = ring.size();
+        for (size_t i = 0; i < n; ++i) {
+            const Vec3& prev = next.vertices[ring[(i + n - 1) % n].vertex];
+            const Vec3& cur = next.vertices[ring[i].vertex];
+            const Vec3& nextPoint = next.vertices[ring[(i + 1) % n].vertex];
+            const Vec3 incoming = MeshSub(cur, prev);
+            const Vec3 outgoing = MeshSub(nextPoint, cur);
+            const float inLength = vectorLength(incoming);
+            const float outLength = vectorLength(outgoing);
+            if (inLength <= 1.0e-9f || outLength <= 1.0e-9f) {
+                continue;
+            }
+            const float turn = MeshDot(MeshCross(incoming, outgoing), normal);
+            if (turn < -1.0e-6f * inLength * outLength * normalLength) {
+                return false;
+            }
+        }
+        return true;
+    };
+    const auto ringCentre = [&](const std::vector<ChainStation>& ring) {
+        Centre centre;
+        if (ring.size() < 3) {
+            return centre;
+        }
+        const Vec3 origin = next.vertices[ring[0].vertex];
+        const Vec3 normal = ringNormal(ring);
+        if (vectorLength(normal) <= 1.0e-16f) {
+            return centre;
+        }
+        double totalWeight = 0.0;
+        Vec3 positionSum{};
+        double uvX = 0.0;
+        double uvY = 0.0;
+        for (size_t i = 1; i + 1 < ring.size(); ++i) {
+            const Vec3& a = next.vertices[ring[i].vertex];
+            const Vec3& b = next.vertices[ring[i + 1].vertex];
+            const double weight =
+                static_cast<double>(MeshDot(MeshCross(MeshSub(a, origin), MeshSub(b, origin)),
+                                            normal));
+            positionSum = MeshAdd(
+                positionSum,
+                MeshScale(MeshAdd(MeshAdd(origin, a), b), static_cast<float>(weight / 3.0)));
+            uvX += weight * (ring[0].uv.x + ring[i].uv.x + ring[i + 1].uv.x) / 3.0;
+            uvY += weight * (ring[0].uv.y + ring[i].uv.y + ring[i + 1].uv.y) / 3.0;
+            totalWeight += weight;
+        }
+        if (std::fabs(totalWeight) <= 1.0e-24) {
+            return centre;
+        }
+        centre.position = MeshScale(positionSum, static_cast<float>(1.0 / totalWeight));
+        centre.uv = {static_cast<float>(uvX / totalWeight),
+                     static_cast<float>(uvY / totalWeight)};
+        centre.ok = true;
+        return centre;
+    };
+
+    // Clean fallback for a full face that cannot use its planned grid: one
+    // polygon per real corner chain around the area centroid. Convex faces
+    // never overlap; concave faces use ear clipping below instead.
+    const auto appendCornerFan = [&](size_t p, const std::vector<ChainStation>& ring) {
+        if (ring.size() < 3) {
+            return;
+        }
+        const Centre centre = ringCentre(ring);
+        if (!centre.ok) {
+            return;
+        }
+        const uint32_t centreVertex = addInteriorVertex(centre.position, centre.uv);
+        std::vector<size_t> cornerIndices = plans[p].corners;
+        if (cornerIndices.size() < 3) {
+            cornerIndices.clear();
+            for (size_t i = 0; i < old.polygons[p].size(); ++i) {
+                cornerIndices.push_back(i);
+            }
+        }
+        const std::vector<uint32_t>& polygon = old.polygons[p];
+        const size_t n = polygon.size();
+        for (size_t k = 0; k < cornerIndices.size(); ++k) {
+            const size_t start = cornerIndices[k];
+            const size_t end = cornerIndices[(k + 1) % cornerIndices.size()];
+            std::vector<uint32_t> sector;
+            std::vector<Vec2> uvs;
+            size_t index = start;
+            sector.push_back(polygon[index]);
+            uvs.push_back(faceUV(p, index));
+            do {
+                const size_t nextIndex = (index + 1) % n;
+                const uint32_t a = polygon[index];
+                const uint32_t b = polygon[nextIndex];
+                const Vec2 ua = faceUV(p, index);
+                const Vec2 ub = faceUV(p, nextIndex);
+                if (a != b) {
+                    const auto found = stationsByEdge.find(MeshEdgeKey(a, b));
+                    if (found != stationsByEdge.end()) {
+                        if (a < b) {
+                            for (const EdgeStation& station : found->second) {
+                                if (station.t <= 1.0e-7f || station.t >= 1.0f - 1.0e-7f) {
+                                    continue;
+                                }
+                                sector.push_back(station.vertex);
+                                uvs.push_back(lerpUV(ua, ub, station.t));
+                            }
+                        } else {
+                            for (auto it = found->second.rbegin();
+                                 it != found->second.rend(); ++it) {
+                                const float local = 1.0f - it->t;
+                                if (local <= 1.0e-7f || local >= 1.0f - 1.0e-7f) {
+                                    continue;
+                                }
+                                sector.push_back(it->vertex);
+                                uvs.push_back(lerpUV(ua, ub, local));
+                            }
+                        }
+                    }
+                }
+                sector.push_back(b);
+                uvs.push_back(ub);
+                index = nextIndex;
+            } while (index != end);
+            sector.push_back(centreVertex);
+            uvs.push_back(centre.uv);
+            if (sector.size() >= 3) {
+                appendFace(std::move(sector), std::move(uvs), p);
+            }
+        }
+    };
+
+    // Ear clipping on the best-fit plane: a topologically clean triangulation
+    // of any simple (including concave) boundary, using every boundary vertex
+    // and adding no new boundary points. Degenerate collinear ears are skipped.
+    const auto appendEarClipped = [&](size_t p, const std::vector<ChainStation>& ring) {
+        const size_t count = ring.size();
+        if (count < 3) {
+            return;
+        }
+        Vec3 newell{};
+        for (size_t i = 0; i < count; ++i) {
+            const Vec3& a = next.vertices[ring[i].vertex];
+            const Vec3& b = next.vertices[ring[(i + 1) % count].vertex];
+            newell.x += (a.y - b.y) * (a.z + b.z);
+            newell.y += (a.z - b.z) * (a.x + b.x);
+            newell.z += (a.x - b.x) * (a.y + b.y);
+        }
+        const float normalLength = vectorLength(newell);
+        if (normalLength <= 1.0e-16f) {
+            return;
+        }
+        const Vec3 normal = MeshScale(newell, 1.0f / normalLength);
+        Vec3 uAxis{};
+        for (size_t i = 0; i < count; ++i) {
+            const Vec3 edge = MeshSub(next.vertices[ring[(i + 1) % count].vertex],
+                                      next.vertices[ring[i].vertex]);
+            const float length = vectorLength(edge);
+            if (length > 1.0e-9f) {
+                uAxis = MeshScale(edge, 1.0f / length);
+                break;
+            }
+        }
+        if (MeshDot(uAxis, uAxis) <= 0.5f) {
+            return;
+        }
+        const Vec3 vAxis = MeshCross(normal, uAxis);
+        const Vec3 origin = next.vertices[ring[0].vertex];
+        std::vector<Vec2> points(count);
+        float minX = 1.0e30f;
+        float maxX = -1.0e30f;
+        float minY = 1.0e30f;
+        float maxY = -1.0e30f;
+        for (size_t i = 0; i < count; ++i) {
+            const Vec3 rel = MeshSub(next.vertices[ring[i].vertex], origin);
+            points[i] = {MeshDot(rel, uAxis), MeshDot(rel, vAxis)};
+            minX = std::min(minX, points[i].x);
+            maxX = std::max(maxX, points[i].x);
+            minY = std::min(minY, points[i].y);
+            maxY = std::max(maxY, points[i].y);
+        }
+        const float span = std::max(maxX - minX, maxY - minY);
+        const float epsilon = std::max(1.0e-7f, span * 1.0e-6f);
+        const float areaEpsilon = epsilon * epsilon;
+        const auto cross2 = [](const Vec2& a, const Vec2& b, const Vec2& c) {
+            return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        };
+        const auto insideTriangle = [&](const Vec2& q, const Vec2& a, const Vec2& b,
+                                        const Vec2& c) {
+            return cross2(a, b, q) >= -epsilon && cross2(b, c, q) >= -epsilon &&
+                   cross2(c, a, q) >= -epsilon;
+        };
+        std::vector<size_t> alive(count);
+        for (size_t i = 0; i < count; ++i) {
+            alive[i] = i;
+        }
+        // Newell's normal agrees with the ring's winding, so the projected
+        // polygon is counter-clockwise; reverse only if rounding says otherwise.
+        double signedArea = 0.0;
+        for (size_t i = 0; i < count; ++i) {
+            const Vec2& a = points[i];
+            const Vec2& b = points[(i + 1) % count];
+            signedArea += static_cast<double>(a.x) * b.y - static_cast<double>(a.y) * b.x;
+        }
+        if (signedArea < 0.0) {
+            std::reverse(alive.begin(), alive.end());
+        }
+        const auto emitTriangle = [&](size_t ia, size_t ib, size_t ic) {
+            if (cross2(points[ia], points[ib], points[ic]) <= areaEpsilon) {
+                return;
+            }
+            appendFace({ring[ia].vertex, ring[ib].vertex, ring[ic].vertex},
+                       {ring[ia].uv, ring[ib].uv, ring[ic].uv}, p);
+        };
+        while (alive.size() > 3) {
+            bool clipped = false;
+            for (size_t k = 0; k < alive.size(); ++k) {
+                const size_t ia = alive[(k + alive.size() - 1) % alive.size()];
+                const size_t ib = alive[k];
+                const size_t ic = alive[(k + 1) % alive.size()];
+                if (cross2(points[ia], points[ib], points[ic]) <= areaEpsilon) {
                     continue;
                 }
-                for (int k = 1; k <= cuts; ++k) {
-                    loop.push_back(cutVertex(a, b, k));
-                    loopUVs.push_back(
-                        lerpUV(ua, ub, static_cast<float>(k) / static_cast<float>(segments)));
+                bool contains = false;
+                for (size_t other : alive) {
+                    if (other == ia || other == ib || other == ic) {
+                        continue;
+                    }
+                    if (insideTriangle(points[other], points[ia], points[ib], points[ic])) {
+                        contains = true;
+                        break;
+                    }
                 }
+                if (contains) {
+                    continue;
+                }
+                emitTriangle(ia, ib, ic);
+                alive.erase(alive.begin() + static_cast<std::ptrdiff_t>(k));
+                clipped = true;
+                break;
+            }
+            if (!clipped) {
+                break;
+            }
+        }
+        if (alive.size() == 3) {
+            emitTriangle(alive[0], alive[1], alive[2]);
+        } else {
+            // Last-resort fan for a numerically stubborn residue. Only
+            // non-degenerate triangles are emitted.
+            for (size_t i = 1; i + 1 < alive.size(); ++i) {
+                emitTriangle(alive[0], alive[i], alive[i + 1]);
+            }
+        }
+    };
+
+    for (size_t p = 0; p < old.polygons.size(); ++p) {
+        const std::vector<uint32_t>& polygon = old.polygons[p];
+        if (!faceValid[p]) {
+            std::vector<Vec2> uvs;
+            uvs.reserve(polygon.size());
+            for (size_t i = 0; i < polygon.size(); ++i) {
+                uvs.push_back(faceUV(p, i));
+            }
+            appendFace(polygon, std::move(uvs), p);
+            continue;
+        }
+        if (!faceFull[p]) {
+            // Unselected faces keep their polygon but absorb every cut / extra
+            // station on a selected border edge, in edge order.
+            const std::vector<ChainStation> ring = ringForFace(p);
+            std::vector<uint32_t> loop;
+            std::vector<Vec2> loopUVs;
+            loop.reserve(ring.size());
+            loopUVs.reserve(ring.size());
+            for (const ChainStation& station : ring) {
+                loop.push_back(station.vertex);
+                loopUVs.push_back(station.uv);
             }
             appendFace(std::move(loop), std::move(loopUVs), p);
             continue;
         }
 
-        if (polygon.size() == 4) {
-            // A fully split quad becomes a (cuts+1)^2 quad grid.
-            std::vector<std::vector<uint32_t>> grid(
-                static_cast<size_t>(segments + 1),
-                std::vector<uint32_t>(static_cast<size_t>(segments + 1), 0));
-            std::vector<std::vector<Vec2>> gridUV(
-                static_cast<size_t>(segments + 1),
-                std::vector<Vec2>(static_cast<size_t>(segments + 1)));
-            const Vec2 uv[4] = {faceUV(p, 0), faceUV(p, 1), faceUV(p, 2), faceUV(p, 3)};
-            for (int j = 0; j <= segments; ++j) {
-                for (int i = 0; i <= segments; ++i) {
-                    const float u = static_cast<float>(i) / static_cast<float>(segments);
-                    const float v = static_cast<float>(j) / static_cast<float>(segments);
-                    uint32_t index = 0;
-                    if (j == 0) {
-                        index = i == 0       ? polygon[0]
-                                : i == segments ? polygon[1]
-                                                : cutVertex(polygon[0], polygon[1], i);
-                    } else if (i == segments) {
-                        index = j == segments ? polygon[2]
-                                              : cutVertex(polygon[1], polygon[2], j);
-                    } else if (j == segments) {
-                        index = i == 0 ? polygon[3]
-                                       : cutVertex(polygon[2], polygon[3], segments - i);
-                    } else if (i == 0) {
-                        index = cutVertex(polygon[3], polygon[0], segments - j);
-                    } else {
+        const GridPlan& plan = plans[p];
+        if (plan.kind == 4) {
+            Chain chains[4];
+            for (size_t k = 0; k < 4; ++k) {
+                chains[k] = buildChain(p, plan.corners[k], plan.corners[(k + 1) % 4]);
+            }
+            const int nu = plan.nu;
+            const int nv = plan.nv;
+            const bool conforming =
+                static_cast<int>(chains[0].stations.size()) == nu + 1 &&
+                static_cast<int>(chains[2].stations.size()) == nu + 1 &&
+                static_cast<int>(chains[1].stations.size()) == nv + 1 &&
+                static_cast<int>(chains[3].stations.size()) == nv + 1 && nu > 0 &&
+                nv > 0;
+            if (conforming) {
+                const size_t columns = static_cast<size_t>(nu + 1);
+                const size_t rows = static_cast<size_t>(nv + 1);
+                std::vector<uint32_t> grid(columns * rows, 0);
+                std::vector<Vec2> gridUV(columns * rows);
+                const auto slot = [columns](int u, int v) {
+                    return static_cast<size_t>(v) * columns + static_cast<size_t>(u);
+                };
+                const auto setSlot = [&](int u, int v, const ChainStation& station) {
+                    grid[slot(u, v)] = station.vertex;
+                    gridUV[slot(u, v)] = station.uv;
+                };
+                for (int u = 0; u <= nu; ++u) {
+                    setSlot(u, 0, chains[0].stations[static_cast<size_t>(u)]);
+                    setSlot(u, nv, chains[2].stations[static_cast<size_t>(nu - u)]);
+                }
+                for (int v = 0; v <= nv; ++v) {
+                    setSlot(nu, v, chains[1].stations[static_cast<size_t>(v)]);
+                    setSlot(0, v, chains[3].stations[static_cast<size_t>(nv - v)]);
+                }
+                const Vec3 corners[4] = {
+                    old.vertices[polygon[plan.corners[0]]],
+                    old.vertices[polygon[plan.corners[1]]],
+                    old.vertices[polygon[plan.corners[2]]],
+                    old.vertices[polygon[plan.corners[3]]],
+                };
+                const Vec2 cornerUVs[4] = {
+                    faceUV(p, plan.corners[0]), faceUV(p, plan.corners[1]),
+                    faceUV(p, plan.corners[2]), faceUV(p, plan.corners[3]),
+                };
+                // Interior grid lines use the average normalized position of
+                // the two opposite boundary stations, so every row / column
+                // connects matching stations even when an edge was grown by
+                // midpoint bisection and its spacing is not uniform.
+                std::vector<float> uParam(static_cast<size_t>(nu) + 1);
+                std::vector<float> vParam(static_cast<size_t>(nv) + 1);
+                for (int u = 0; u <= nu; ++u) {
+                    const float top = chains[0].stations[static_cast<size_t>(u)].t;
+                    const float bottom =
+                        1.0f - chains[2].stations[static_cast<size_t>(nu - u)].t;
+                    uParam[static_cast<size_t>(u)] = 0.5f * (top + bottom);
+                }
+                for (int v = 0; v <= nv; ++v) {
+                    const float right = chains[1].stations[static_cast<size_t>(v)].t;
+                    const float left =
+                        1.0f - chains[3].stations[static_cast<size_t>(nv - v)].t;
+                    vParam[static_cast<size_t>(v)] = 0.5f * (right + left);
+                }
+                for (int v = 1; v < nv; ++v) {
+                    const float fv = vParam[static_cast<size_t>(v)];
+                    for (int u = 1; u < nu; ++u) {
+                        const float fu = uParam[static_cast<size_t>(u)];
+                        const float w0 = (1.0f - fu) * (1.0f - fv);
+                        const float w1 = fu * (1.0f - fv);
+                        const float w2 = fu * fv;
+                        const float w3 = (1.0f - fu) * fv;
                         const Vec3 position = MeshAdd(
-                            MeshAdd(MeshScale(old.vertices[polygon[0]], (1.0f - u) * (1.0f - v)),
-                                    MeshScale(old.vertices[polygon[1]], u * (1.0f - v))),
-                            MeshAdd(MeshScale(old.vertices[polygon[2]], u * v),
-                                    MeshScale(old.vertices[polygon[3]], (1.0f - u) * v)));
-                        const Vec2 uvAt{
-                            uv[0].x * (1.0f - u) * (1.0f - v) + uv[1].x * u * (1.0f - v) +
-                                uv[2].x * u * v + uv[3].x * (1.0f - u) * v,
-                            uv[0].y * (1.0f - u) * (1.0f - v) + uv[1].y * u * (1.0f - v) +
-                                uv[2].y * u * v + uv[3].y * (1.0f - u) * v,
+                            MeshAdd(MeshScale(corners[0], w0), MeshScale(corners[1], w1)),
+                            MeshAdd(MeshScale(corners[2], w2), MeshScale(corners[3], w3)));
+                        const Vec2 uv{
+                            cornerUVs[0].x * w0 + cornerUVs[1].x * w1 +
+                                cornerUVs[2].x * w2 + cornerUVs[3].x * w3,
+                            cornerUVs[0].y * w0 + cornerUVs[1].y * w1 +
+                                cornerUVs[2].y * w2 + cornerUVs[3].y * w3,
                         };
-                        gridUV[static_cast<size_t>(j)][static_cast<size_t>(i)] = uvAt;
-                        grid[static_cast<size_t>(j)][static_cast<size_t>(i)] =
-                            addInteriorVertex(position, uvAt);
-                        continue;
+                        grid[slot(u, v)] = addInteriorVertex(position, uv);
+                        gridUV[slot(u, v)] = uv;
                     }
-                    grid[static_cast<size_t>(j)][static_cast<size_t>(i)] = index;
-                    gridUV[static_cast<size_t>(j)][static_cast<size_t>(i)] = {
-                        uv[0].x * (1.0f - u) * (1.0f - v) + uv[1].x * u * (1.0f - v) +
-                            uv[2].x * u * v + uv[3].x * (1.0f - u) * v,
-                        uv[0].y * (1.0f - u) * (1.0f - v) + uv[1].y * u * (1.0f - v) +
-                            uv[2].y * u * v + uv[3].y * (1.0f - u) * v,
-                    };
                 }
-            }
-            for (int j = 0; j < segments; ++j) {
-                for (int i = 0; i < segments; ++i) {
-                    const size_t sj = static_cast<size_t>(j);
-                    const size_t si = static_cast<size_t>(i);
-                    appendFace({grid[sj][si], grid[sj][si + 1], grid[sj + 1][si + 1],
-                                grid[sj + 1][si]},
-                               {gridUV[sj][si], gridUV[sj][si + 1], gridUV[sj + 1][si + 1],
-                                gridUV[sj + 1][si]},
-                               p);
+                for (int v = 0; v < nv; ++v) {
+                    for (int u = 0; u < nu; ++u) {
+                        const size_t a = slot(u, v);
+                        const size_t b = slot(u + 1, v);
+                        const size_t c = slot(u + 1, v + 1);
+                        const size_t d = slot(u, v + 1);
+                        appendFace({grid[a], grid[b], grid[c], grid[d]},
+                                   {gridUV[a], gridUV[b], gridUV[c], gridUV[d]}, p);
+                    }
                 }
+                continue;
             }
-            continue;
-        }
-
-        if (polygon.size() == 3) {
-            // A fully split triangle becomes a barycentric grid of (cuts+1)^2
-            // triangles: three corner fans plus the inverted interior faces.
-            const size_t stride = static_cast<size_t>(segments + 1);
-            std::vector<uint32_t> triangleGrid(stride * stride, 0);
-            std::vector<Vec2> triangleUV(stride * stride);
-            const Vec2 uv[3] = {faceUV(p, 0), faceUV(p, 1), faceUV(p, 2)};
-            for (int j = 0; j <= segments; ++j) {
-                for (int i = 0; i + j <= segments; ++i) {
-                    const float w1 = static_cast<float>(i) / static_cast<float>(segments);
-                    const float w2 = static_cast<float>(j) / static_cast<float>(segments);
-                    const float w0 = 1.0f - w1 - w2;
-                    uint32_t index = 0;
-                    if (j == 0) {
-                        index = i == 0       ? polygon[0]
-                                : i == segments ? polygon[1]
-                                                : cutVertex(polygon[0], polygon[1], i);
-                    } else if (i == 0) {
-                        index = j == segments ? polygon[2]
-                                              : cutVertex(polygon[0], polygon[2], j);
-                    } else if (i + j == segments) {
-                        index = i == segments ? polygon[1]
-                                              : cutVertex(polygon[1], polygon[2], j);
-                    } else {
+        } else if (plan.kind == 3) {
+            Chain chains[3];
+            for (size_t k = 0; k < 3; ++k) {
+                chains[k] = buildChain(p, plan.corners[k], plan.corners[(k + 1) % 3]);
+            }
+            const int n = plan.nu;
+            const bool conforming =
+                n > 0 && static_cast<int>(chains[0].stations.size()) == n + 1 &&
+                static_cast<int>(chains[1].stations.size()) == n + 1 &&
+                static_cast<int>(chains[2].stations.size()) == n + 1;
+            if (conforming) {
+                const size_t stride = static_cast<size_t>(n + 1);
+                std::vector<uint32_t> triangleGrid(stride * stride, 0);
+                std::vector<Vec2> triangleUV(stride * stride);
+                const auto atSlot = [stride](int i, int j) {
+                    return static_cast<size_t>(j) * stride + static_cast<size_t>(i);
+                };
+                for (int i = 0; i <= n; ++i) {
+                    const ChainStation& station = chains[0].stations[static_cast<size_t>(i)];
+                    triangleGrid[atSlot(i, 0)] = station.vertex;
+                    triangleUV[atSlot(i, 0)] = station.uv;
+                }
+                for (int j = 0; j <= n; ++j) {
+                    const ChainStation& station = chains[1].stations[static_cast<size_t>(j)];
+                    triangleGrid[atSlot(n - j, j)] = station.vertex;
+                    triangleUV[atSlot(n - j, j)] = station.uv;
+                }
+                for (int k = 0; k <= n; ++k) {
+                    const ChainStation& station = chains[2].stations[static_cast<size_t>(k)];
+                    triangleGrid[atSlot(0, n - k)] = station.vertex;
+                    triangleUV[atSlot(0, n - k)] = station.uv;
+                }
+                const Vec3 corners[3] = {
+                    old.vertices[polygon[plan.corners[0]]],
+                    old.vertices[polygon[plan.corners[1]]],
+                    old.vertices[polygon[plan.corners[2]]],
+                };
+                const Vec2 cornerUVs[3] = {
+                    faceUV(p, plan.corners[0]), faceUV(p, plan.corners[1]),
+                    faceUV(p, plan.corners[2]),
+                };
+                for (int j = 1; j < n; ++j) {
+                    for (int i = 1; i + j < n; ++i) {
+                        const float w1 = static_cast<float>(i) / static_cast<float>(n);
+                        const float w2 = static_cast<float>(j) / static_cast<float>(n);
+                        const float w0 = 1.0f - w1 - w2;
                         const Vec3 position = MeshAdd(
-                            MeshAdd(MeshScale(old.vertices[polygon[0]], w0),
-                                    MeshScale(old.vertices[polygon[1]], w1)),
-                            MeshScale(old.vertices[polygon[2]], w2));
-                        index = addInteriorVertex(
-                            position, {uv[0].x * w0 + uv[1].x * w1 + uv[2].x * w2,
-                                       uv[0].y * w0 + uv[1].y * w1 + uv[2].y * w2});
+                            MeshAdd(MeshScale(corners[0], w0), MeshScale(corners[1], w1)),
+                            MeshScale(corners[2], w2));
+                        const Vec2 uv{cornerUVs[0].x * w0 + cornerUVs[1].x * w1 +
+                                          cornerUVs[2].x * w2,
+                                      cornerUVs[0].y * w0 + cornerUVs[1].y * w1 +
+                                          cornerUVs[2].y * w2};
+                        const size_t slotIndex = atSlot(i, j);
+                        triangleGrid[slotIndex] = addInteriorVertex(position, uv);
+                        triangleUV[slotIndex] = uv;
                     }
-                    const size_t slot = static_cast<size_t>(j) * stride +
-                                        static_cast<size_t>(i);
-                    triangleGrid[slot] = index;
-                    triangleUV[slot] = {
-                        uv[0].x * w0 + uv[1].x * w1 + uv[2].x * w2,
-                        uv[0].y * w0 + uv[1].y * w1 + uv[2].y * w2,
-                    };
                 }
-            }
-            const auto at = [stride, &triangleGrid](int i, int j) {
-                return triangleGrid[static_cast<size_t>(j) * stride +
-                                    static_cast<size_t>(i)];
-            };
-            const auto uvAt = [stride, &triangleUV](int i, int j) {
-                return triangleUV[static_cast<size_t>(j) * stride +
-                                  static_cast<size_t>(i)];
-            };
-            for (int j = 0; j < segments; ++j) {
-                for (int i = 0; i + j < segments; ++i) {
-                    appendFace({at(i, j), at(i + 1, j), at(i, j + 1)},
-                               {uvAt(i, j), uvAt(i + 1, j), uvAt(i, j + 1)}, p);
+                const auto at = [&](int i, int j) {
+                    return triangleGrid[atSlot(i, j)];
+                };
+                const auto uvAt = [&](int i, int j) {
+                    return triangleUV[atSlot(i, j)];
+                };
+                for (int j = 0; j < n; ++j) {
+                    for (int i = 0; i + j < n; ++i) {
+                        appendFace({at(i, j), at(i + 1, j), at(i, j + 1)},
+                                   {uvAt(i, j), uvAt(i + 1, j), uvAt(i, j + 1)}, p);
+                    }
                 }
-            }
-            for (int j = 1; j < segments; ++j) {
-                for (int i = 1; i + j <= segments; ++i) {
-                    appendFace({at(i, j), at(i - 1, j), at(i, j - 1)},
-                               {uvAt(i, j), uvAt(i - 1, j), uvAt(i, j - 1)}, p);
+                for (int j = 1; j < n; ++j) {
+                    for (int i = 1; i + j <= n; ++i) {
+                        appendFace({at(i, j), at(i - 1, j), at(i, j - 1)},
+                                   {uvAt(i, j), uvAt(i - 1, j), uvAt(i, j - 1)}, p);
+                    }
                 }
+                continue;
             }
-            continue;
         }
 
-        // Fully split n-gons (pentagons and above) fan out from their centre:
-        // one face per original edge, CUTS+3 corners each.
-        Vec3 centrePosition{};
-        Vec2 centreUV{};
-        for (size_t i = 0; i < polygon.size(); ++i) {
-            centrePosition = MeshAdd(centrePosition, old.vertices[polygon[i]]);
-            const Vec2 uv = faceUV(p, i);
-            centreUV.x += uv.x;
-            centreUV.y += uv.y;
+        // General full-face fill (n-gons, or a planned grid that another
+        // face's propagated stations made non-conforming): convex faces fan
+        // from their area centroid per real corner chain; concave faces are
+        // ear-clipped, so the result stays non-overlapping and watertight.
+        const std::vector<ChainStation> ring = cleanRing(ringForFace(p));
+        if (ring.size() < 3) {
+            continue;
         }
-        const float inverseCount = 1.0f / static_cast<float>(polygon.size());
-        centrePosition = MeshScale(centrePosition, inverseCount);
-        centreUV = {centreUV.x * inverseCount, centreUV.y * inverseCount};
-        const uint32_t centre = addInteriorVertex(centrePosition, centreUV);
-        for (size_t i = 0; i < polygon.size(); ++i) {
-            const size_t nextCorner = (i + 1) % polygon.size();
-            const uint32_t a = polygon[i];
-            const uint32_t b = polygon[nextCorner];
-            const Vec2& ua = old.polygonUVs[p][i];
-            const Vec2& ub = old.polygonUVs[p][nextCorner];
-            std::vector<uint32_t> sector{a};
-            std::vector<Vec2> uvs{ua};
-            for (int k = 1; k <= cuts; ++k) {
-                sector.push_back(cutVertex(a, b, k));
-                uvs.push_back(
-                    lerpUV(ua, ub, static_cast<float>(k) / static_cast<float>(segments)));
-            }
-            sector.push_back(b);
-            uvs.push_back(ub);
-            sector.push_back(centre);
-            uvs.push_back(centreUV);
-            appendFace(std::move(sector), std::move(uvs), p);
+        if (ringIsConvex(ring)) {
+            appendCornerFan(p, ring);
+        } else {
+            appendEarClipped(p, ring);
         }
     }
 
@@ -3870,13 +4441,22 @@ MeshSubdivideBuild BuildMeshSubdivide(const SceneObject& object, SceneMeshSelect
             continue;
         }
         const uint64_t key = MeshEdgeKey(wire.a, wire.b);
-        if (selectedEdges.count(key) == 0 || cutsByEdge.count(key) == 0) {
+        if (selectedEdges.count(key) == 0) {
             next.wireEdges.push_back({std::min(wire.a, wire.b), std::max(wire.a, wire.b)});
             continue;
         }
         std::vector<uint32_t> chain{wire.a};
-        for (int k = 1; k <= cuts; ++k) {
-            chain.push_back(cutVertex(wire.a, wire.b, k));
+        const auto found = stationsByEdge.find(key);
+        if (found != stationsByEdge.end()) {
+            if (wire.a < wire.b) {
+                for (const EdgeStation& station : found->second) {
+                    chain.push_back(station.vertex);
+                }
+            } else {
+                for (auto it = found->second.rbegin(); it != found->second.rend(); ++it) {
+                    chain.push_back(it->vertex);
+                }
+            }
         }
         chain.push_back(wire.b);
         for (size_t i = 0; i + 1 < chain.size(); ++i) {
@@ -3913,27 +4493,28 @@ MeshSubdivideBuild BuildMeshSubdivide(const SceneObject& object, SceneMeshSelect
         for (uint64_t key : selectedEdges) {
             const uint32_t low = static_cast<uint32_t>(key >> 32);
             const uint32_t high = static_cast<uint32_t>(key & 0xFFFFFFFFu);
-            uint32_t previous = low;
-            for (int k = 1; k <= cuts; ++k) {
-                const uint32_t current = cutVertex(low, high, k);
-                const auto found = edgeIndex.find(MeshEdgeKey(previous, current));
-                if (found != edgeIndex.end()) {
-                    result.selection.insert(found->second);
+            std::vector<uint32_t> chain{low};
+            const auto found = stationsByEdge.find(key);
+            if (found != stationsByEdge.end()) {
+                for (const EdgeStation& station : found->second) {
+                    chain.push_back(station.vertex);
                 }
-                previous = current;
             }
-            const auto found = edgeIndex.find(MeshEdgeKey(previous, high));
-            if (found != edgeIndex.end()) {
-                result.selection.insert(found->second);
+            chain.push_back(high);
+            for (size_t i = 0; i + 1 < chain.size(); ++i) {
+                const auto edge = edgeIndex.find(MeshEdgeKey(chain[i], chain[i + 1]));
+                if (edge != edgeIndex.end()) {
+                    result.selection.insert(edge->second);
+                }
             }
         }
     } else {
         for (uint32_t vertex : selectedVertices) {
             result.selection.insert(static_cast<int>(vertex));
         }
-        for (const auto& entry : cutsByEdge) {
-            for (uint32_t vertex : entry.second) {
-                result.selection.insert(static_cast<int>(vertex));
+        for (const auto& entry : stationsByEdge) {
+            for (const EdgeStation& station : entry.second) {
+                result.selection.insert(static_cast<int>(station.vertex));
             }
         }
     }
@@ -3944,7 +4525,6 @@ MeshSubdivideBuild BuildMeshSubdivide(const SceneObject& object, SceneMeshSelect
     result.mesh = std::move(next);
     return result;
 }
-
 bool HasSubdivisibleMeshSelection(const SceneMesh& mesh, SceneMeshSelectMode mode,
                                   const std::set<int>& selected) {
     if (selected.empty()) {
@@ -4859,17 +5439,6 @@ Rect EditorWorkspace::SceneEditSubdivideButtonRect(int panelId) const {
     return ComputeEditSubdivideButton(body, scale_);
 }
 
-Rect EditorWorkspace::SceneSubdivideControlRect(SceneSubdivideControl control) const {
-    if (!sceneSubdivide_.active) {
-        return {};
-    }
-    const int index = static_cast<int>(control);
-    if (index < 0 || index >= static_cast<int>(SceneSubdivideControl::Count)) {
-        return {};
-    }
-    return sceneSubdivide_.controls[static_cast<size_t>(index)];
-}
-
 std::vector<Rect> EditorWorkspace::SceneMaterialButtonRects(const Panel& panel) const {
     std::vector<Rect> rects;
     const SceneUiState& state = panel.scene;
@@ -5768,14 +6337,58 @@ bool EditorWorkspace::StartSceneExtrudeModal(Panel& panel) {
 }
 
 // ---------------------------------------------------------------------------
-// Subdivide tool (D) and its compact operator panel.
+// Subdivide tool (D) and its bottom cut-count bar.
 //
-// Opening the tool immediately previews one cut. The +/- stepper, mouse wheel
-// and number keys re-run the operation from the untouched pre-subdivide mesh,
-// so previews never compound. Enter / Apply commits a single history entry;
-// Esc / right click / Cancel restores mesh, renderers, selection and dirty
-// state exactly.
+// Opening the tool immediately previews the remembered cut count. Digits type
+// a new count in the bottom bar (with a cursor, Backspace and arrow keys, just
+// like the G / R / S numeric HUD); arrow keys, +/- and the wheel step it. Every
+// change re-runs the operation from the untouched pre-subdivide mesh, so
+// previews never compound. Enter / left click commits a single history entry;
+// Esc / right click restores mesh, renderers, selection and dirty state exactly.
 // ---------------------------------------------------------------------------
+
+std::string EditorWorkspace::SceneSubdivideHudText() const {
+    if (!sceneSubdivide_.active) {
+        return {};
+    }
+    std::string status = "细分 (" +
+                         Shortcuts().Display(ShortcutAction::MeshEditSubdivide) +
+                         ")   切割次数 " + std::to_string(sceneSubdivide_.cuts);
+    if (!sceneSubdivide_.typedCuts.empty()) {
+        status += "   输入: " + SceneSubdivideNumericField();
+        status += "   Enter/LMB 确认 · Esc/RMB 取消 · ←/→ 光标 · Backspace 删除 · ↑/↓ 调整";
+    } else {
+        status += "   Enter/LMB 确认 · Esc/RMB 取消 · ↑/↓ 或滚轮调整 · 数字键输入刀数";
+    }
+    return status;
+}
+
+Rect EditorWorkspace::SceneSubdivideHudRect(const Panel& panel) const {
+    if (!sceneSubdivide_.active || sceneSubdivide_.panelId != panel.id) {
+        return {};
+    }
+    const Rect body = SceneMeshViewportBody(panel);
+    if (body.w <= S(40.0f) || body.h <= S(40.0f)) {
+        return {};
+    }
+    const std::string status = SceneSubdivideHudText();
+    const int hudPx = Px(13.0f);
+    const float textWidth = fonts_.Measure(status, kMeshFaceRegular, hudPx);
+    return {body.x + S(12.0f), body.bottom() - S(46.0f),
+            std::min(textWidth + S(24.0f), std::max(S(40.0f), body.w - S(24.0f))),
+            S(32.0f)};
+}
+
+Rect EditorWorkspace::SceneSubdivideBarRect() const {
+    if (!sceneSubdivide_.active) {
+        return {};
+    }
+    const Panel* panel = FindPanel(sceneSubdivide_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return {};
+    }
+    return SceneSubdivideHudRect(*panel);
+}
 
 bool EditorWorkspace::TryStartSceneSubdivide(const UiInput& input) {
     if (input.mousePressed || input.mousePressedRight || input.mousePressedMiddle) {
@@ -5838,7 +6451,6 @@ bool EditorWorkspace::BeginSceneSubdivide(Panel& panel) {
     RefreshSceneTitle(panel);
     sceneSubdivideCuts_ = cuts;
     sceneSubdivide_ = std::move(modal);
-    LayoutSceneSubdivide();
     return true;
 }
 
@@ -5871,7 +6483,6 @@ void EditorWorkspace::SetSceneSubdivideCuts(Panel& panel, int cuts) {
     sceneSubdivide_.cuts = clamped;
     sceneSubdivideCuts_ = clamped;
     RefreshSceneTitle(panel);
-    LayoutSceneSubdivide();
 }
 
 void EditorWorkspace::ConfirmSceneSubdivide() {
@@ -5913,68 +6524,7 @@ void EditorWorkspace::CancelSceneSubdivide() {
     RefreshSceneTitle(*panel);
 }
 
-void EditorWorkspace::LayoutSceneSubdivide() {
-    if (!sceneSubdivide_.active) {
-        return;
-    }
-    Panel* panel = FindPanel(sceneSubdivide_.panelId);
-    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
-        sceneSubdivide_ = SceneSubdivideState{};
-        return;
-    }
-    const Rect body = SceneMeshViewportBody(*panel);
-    if (body.w <= 1.0f || body.h <= 1.0f) {
-        return;
-    }
-    const Rect button = ComputeEditSubdivideButton(body, scale_);
-    const float inset = S(8.0f);
-    const float width = std::min(S(272.0f), std::max(S(140.0f), body.w - inset * 2.0f));
-    const float height = S(132.0f);
-    const float x =
-        std::max(body.x + inset,
-                 std::min(button.right() + inset, body.right() - inset - width));
-    const float y =
-        std::max(body.y + inset,
-                 std::min(button.y, body.bottom() - inset - height));
-    const Rect popup{x, y, width, height};
-    sceneSubdivide_.rect = popup;
-    const float padding = S(14.0f);
-    const float rowY = popup.y + S(42.0f);
-    const float rowHeight = S(28.0f);
-    const float stepWidth = S(28.0f);
-    const std::string valueText = std::to_string(sceneSubdivide_.cuts);
-    const float extraDigits =
-        S(8.0f) * static_cast<float>(valueText.size() > 1 ? valueText.size() - 1 : 0);
-    const float valueWidth =
-        std::clamp(fonts_.Measure(valueText, kMeshFaceBold, Px(13.0f)) + S(16.0f),
-                   S(42.0f) + extraDigits, S(104.0f));
-    const float gap = S(4.0f);
-    const float incrementX = popup.right() - padding - stepWidth;
-    const float valueX = incrementX - gap - valueWidth;
-    const float decrementX = valueX - gap - stepWidth;
-    const float buttonY = popup.y + S(92.0f);
-    const float buttonHeight = S(28.0f);
-    const float applyWidth = S(58.0f);
-    const float cancelWidth = S(54.0f);
-    const float applyX = popup.right() - padding - applyWidth;
-    const float cancelX = applyX - S(6.0f) - cancelWidth;
-    sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Decrement)] = {
-        decrementX, rowY, stepWidth, rowHeight};
-    sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Value)] = {
-        valueX, rowY, valueWidth, rowHeight};
-    sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Increment)] = {
-        incrementX, rowY, stepWidth, rowHeight};
-    sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Cancel)] = {
-        cancelX, buttonY, cancelWidth, buttonHeight};
-    sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Apply)] = {
-        applyX, buttonY, applyWidth, buttonHeight};
-}
-
 void EditorWorkspace::UpdateSceneSubdivideInput(const UiInput& input) {
-    LayoutSceneSubdivide();
-    if (!sceneSubdivide_.active) {
-        return;
-    }
     Panel* panel = FindPanel(sceneSubdivide_.panelId);
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
         CancelSceneSubdivide();
@@ -5984,6 +6534,8 @@ void EditorWorkspace::UpdateSceneSubdivideInput(const UiInput& input) {
         CancelSceneSubdivide();
         return;
     }
+    const bool confirm = input.mousePressed || ContainsKey(input, GLFW_KEY_ENTER) ||
+                         ContainsKey(input, GLFW_KEY_KP_ENTER);
 
     const auto applyTypedCuts = [&]() {
         if (sceneSubdivide_.typedCuts.empty()) {
@@ -5999,6 +6551,7 @@ void EditorWorkspace::UpdateSceneSubdivideInput(const UiInput& input) {
     };
     const auto stepCuts = [&](int delta) {
         sceneSubdivide_.typedCuts.clear();
+        sceneSubdivide_.typedCursor = 0;
         const int current = sceneSubdivide_.cuts;
         if (delta > 0 && current == std::numeric_limits<int>::max()) {
             return;
@@ -6006,104 +6559,112 @@ void EditorWorkspace::UpdateSceneSubdivideInput(const UiInput& input) {
         SetSceneSubdivideCuts(*panel,
                               std::max(kSceneMeshSubdivideMinCuts, current + delta));
     };
-    int cuts = sceneSubdivide_.cuts;
-    bool confirm = false;
+    const auto clampTypedCursor = [&]() {
+        sceneSubdivide_.typedCursor =
+            std::min(sceneSubdivide_.typedCursor, sceneSubdivide_.typedCuts.size());
+    };
+    const auto insertDigit = [&](char digit) {
+        std::string& text = sceneSubdivide_.typedCuts;
+        size_t& cursor = sceneSubdivide_.typedCursor;
+        clampTypedCursor();
+        if (text.empty()) {
+            // The preview starts at the remembered count, but the first typed
+            // digit starts a fresh number; zero cannot start a cut count.
+            if (digit == '0') {
+                return;
+            }
+            text.assign(1, digit);
+            cursor = 1;
+        } else {
+            std::string candidate = text;
+            candidate.insert(candidate.begin() + static_cast<std::ptrdiff_t>(cursor), digit);
+            long long value = 0;
+            for (char typed : candidate) {
+                value = value * 10 + (typed - '0');
+                if (value > std::numeric_limits<int>::max()) {
+                    return;
+                }
+            }
+            text = std::move(candidate);
+            ++cursor;
+        }
+        applyTypedCuts();
+    };
+
     if (!input.ctrl && !input.alt) {
+        // Up / Down and +/- step the preview count and leave typed text mode.
+        // With no step key the bar behaves like the G / R / S numeric field:
+        // Left / Right move the caret, Home / End jump, Backspace / Delete
+        // remove one digit, and digits are inserted at the caret.
+        int step = 0;
         for (int key : input.keys) {
             if (key == GLFW_KEY_UP || key == GLFW_KEY_KP_ADD || key == GLFW_KEY_EQUAL) {
-                sceneSubdivide_.typedCuts.clear();
-                if (cuts < std::numeric_limits<int>::max()) {
-                    ++cuts;
-                }
+                step = 1;
             } else if (key == GLFW_KEY_DOWN || key == GLFW_KEY_KP_SUBTRACT ||
                        key == GLFW_KEY_MINUS) {
-                sceneSubdivide_.typedCuts.clear();
-                cuts = std::max(cuts - 1, kSceneMeshSubdivideMinCuts);
-            } else if (key == GLFW_KEY_BACKSPACE) {
-                if (!sceneSubdivide_.typedCuts.empty()) {
-                    sceneSubdivide_.typedCuts.pop_back();
-                    if (!sceneSubdivide_.typedCuts.empty()) {
-                        applyTypedCuts();
-                        cuts = sceneSubdivide_.cuts;
-                    } else {
-                        cuts = sceneSubdivide_.cuts;
+                step = -1;
+            }
+        }
+        if (step != 0) {
+            stepCuts(step);
+        } else {
+            std::string& text = sceneSubdivide_.typedCuts;
+            size_t& cursor = sceneSubdivide_.typedCursor;
+            clampTypedCursor();
+            for (int key : input.keys) {
+                if (key == GLFW_KEY_LEFT) {
+                    if (cursor > 0) {
+                        --cursor;
+                    }
+                } else if (key == GLFW_KEY_RIGHT) {
+                    if (cursor < text.size()) {
+                        ++cursor;
+                    }
+                } else if (key == GLFW_KEY_HOME) {
+                    cursor = 0;
+                } else if (key == GLFW_KEY_END) {
+                    cursor = text.size();
+                } else if (key == GLFW_KEY_BACKSPACE && cursor > 0) {
+                    text.erase(cursor - 1, 1);
+                    --cursor;
+                } else if (key == GLFW_KEY_DELETE && cursor < text.size()) {
+                    text.erase(cursor, 1);
+                }
+            }
+            clampTypedCursor();
+            if (!input.chars.empty()) {
+                // Real keyboards deliver printable characters through GLFW's
+                // character callback and key codes through its key callback in
+                // the same frame. Prefer the characters for digits so a key is
+                // never inserted twice.
+                for (uint32_t codepoint : input.chars) {
+                    if (codepoint >= '0' && codepoint <= '9') {
+                        insertDigit(static_cast<char>(codepoint));
                     }
                 }
-            } else if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9) {
-                const int digit = key - GLFW_KEY_0;
-                if (sceneSubdivide_.typedCuts.empty()) {
-                    // The preview starts at one cut, but the first typed digit
-                    // replaces that default instead of being appended to it.
-                    if (digit == 0) {
-                        continue;
+            } else {
+                // Automation and synthetic input sometimes provide key codes only.
+                for (int key : input.keys) {
+                    if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9) {
+                        insertDigit(static_cast<char>('0' + (key - GLFW_KEY_0)));
+                    } else if (key >= GLFW_KEY_KP_0 && key <= GLFW_KEY_KP_9) {
+                        insertDigit(static_cast<char>('0' + (key - GLFW_KEY_KP_0)));
                     }
-                    sceneSubdivide_.typedCuts.assign(1, static_cast<char>('0' + digit));
-                } else {
-                    long long current = 0;
-                    for (char typed : sceneSubdivide_.typedCuts) {
-                        current = current * 10 + (typed - '0');
-                    }
-                    constexpr long long kIntMax = std::numeric_limits<int>::max();
-                    if (current > (kIntMax - digit) / 10) {
-                        continue;
-                    }
-                    sceneSubdivide_.typedCuts.push_back(static_cast<char>('0' + digit));
                 }
+            }
+            if (!text.empty()) {
                 applyTypedCuts();
-                cuts = sceneSubdivide_.cuts;
-            } else if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
-                confirm = true;
             }
         }
     }
-    if (cuts != sceneSubdivide_.cuts) {
-        SetSceneSubdivideCuts(*panel, cuts);
-        if (!sceneSubdivide_.active) {
-            return;
-        }
+    // Wheel over the edit viewport adjusts the cut count; the bottom bar is
+    // read-only like the transform HUD, so there is no panel hit test.
+    if (!input.ctrl && !input.alt && std::fabs(input.scrollY) > 0.0001f &&
+        SceneMeshViewportBody(*panel).contains(input.mouseX, input.mouseY)) {
+        stepCuts(input.scrollY > 0.0f ? 1 : -1);
     }
     if (confirm) {
         ConfirmSceneSubdivide();
-        return;
-    }
-    const float mx = input.mouseX;
-    const float my = input.mouseY;
-    if (!input.ctrl && !input.alt && std::fabs(input.scrollY) > 0.0001f &&
-        sceneSubdivide_.rect.contains(mx, my)) {
-        stepCuts(input.scrollY > 0.0f ? 1 : -1);
-    }
-    if (input.mousePressed) {
-        sceneSubdivide_.pressedControl = -1;
-        if (!sceneSubdivide_.rect.contains(mx, my)) {
-            // Clicking elsewhere in the viewport accepts the live preview, just
-            // like confirming the extrude modal with a viewport click.
-            ConfirmSceneSubdivide();
-            return;
-        }
-        for (int i = 0; i < static_cast<int>(SceneSubdivideControl::Count); ++i) {
-            if (sceneSubdivide_.controls[static_cast<size_t>(i)].contains(mx, my)) {
-                sceneSubdivide_.pressedControl = i;
-                break;
-            }
-        }
-    }
-    if (input.mouseReleased) {
-        const int pressed = sceneSubdivide_.pressedControl;
-        sceneSubdivide_.pressedControl = -1;
-        if (pressed < 0 || pressed >= static_cast<int>(SceneSubdivideControl::Count) ||
-            !sceneSubdivide_.controls[static_cast<size_t>(pressed)].contains(mx, my)) {
-            return;
-        }
-        const SceneSubdivideControl control = static_cast<SceneSubdivideControl>(pressed);
-        if (control == SceneSubdivideControl::Decrement) {
-            stepCuts(-1);
-        } else if (control == SceneSubdivideControl::Increment) {
-            stepCuts(1);
-        } else if (control == SceneSubdivideControl::Apply) {
-            ConfirmSceneSubdivide();
-        } else if (control == SceneSubdivideControl::Cancel) {
-            CancelSceneSubdivide();
-        }
     }
 }
 
@@ -10172,156 +10733,30 @@ void EditorWorkspace::DrawSceneEditToolbar(DrawList& drawList, const Panel& pane
                    subdividing, true);
 }
 
-void EditorWorkspace::DrawSceneSubdividePopup(DrawList& drawList, const Panel& panel) {
+void EditorWorkspace::DrawSceneSubdivideHud(DrawList& drawList, const Panel& panel) {
     if (!sceneSubdivide_.active || sceneSubdivide_.panelId != panel.id) {
         return;
     }
-    const Rect popup = sceneSubdivide_.rect;
-    if (popup.w <= 1.0f || popup.h <= 1.0f) {
+    const Rect hud = SceneSubdivideHudRect(panel);
+    if (hud.w <= 1.0f || hud.h <= 1.0f) {
         return;
     }
-    const float padding = S(14.0f);
-    const float radius = S(12.0f);
-    const float hairline = std::max(1.0f, S(1.0f));
-    // Soft shadow, opaque menu surface, then a hairline border keep the
-    // operator panel readable over both bright meshes and the dark viewport.
-    drawList.AddRoundedRect({popup.x + S(1.0f), popup.y + S(4.0f), popup.w, popup.h},
-                            radius, theme_.shadow);
-    drawList.AddRoundedRect(popup, radius, theme_.menuBg);
-    drawList.AddRoundedRectOutline(popup, radius, hairline, theme_.menuBorder);
-
-    const float iconSize = S(18.0f);
-    const Rect iconBox{popup.x + padding, popup.y + S(12.0f), iconSize, iconSize};
-    DrawSubdivideGlyph(drawList, iconBox, theme_.accent);
-    const int titlePx = Px(14.0f);
-    const Rect titleRect{iconBox.right() + S(8.0f), popup.y + S(10.0f),
-                         popup.w - padding * 2.0f - iconSize - S(68.0f), S(22.0f)};
-    drawList.AddText(fonts_, titleRect.x,
-                     BaselineInRect(titleRect, kMeshFaceBold, titlePx), "细分",
-                     kMeshFaceBold, titlePx, theme_.text);
-
-    // Shortcut keycap, updated when 个性设置 rebinds the action.
-    const std::string shortcut = Shortcuts().Display(ShortcutAction::MeshEditSubdivide);
-    const int keyPx = Px(10.0f);
-    const float keyWidth =
-        std::max(S(24.0f), fonts_.Measure(shortcut, kMeshFaceRegular, keyPx) + S(12.0f));
-    const Rect keyRect{popup.right() - padding - keyWidth, popup.y + S(12.0f), keyWidth,
-                       S(20.0f)};
-    drawList.AddRoundedRect(keyRect, S(5.0f), theme_.fieldBg);
-    drawList.AddRoundedRectOutline(keyRect, S(5.0f), hairline, theme_.fieldBorder);
-    const float keyTextWidth = fonts_.Measure(shortcut, kMeshFaceRegular, keyPx);
-    drawList.AddText(fonts_, keyRect.center().x - keyTextWidth * 0.5f,
-                     BaselineInRect(keyRect, kMeshFaceRegular, keyPx), shortcut,
-                     kMeshFaceRegular, keyPx, theme_.textDim);
-
-    const Rect labelRect{popup.x + padding, popup.y + S(42.0f),
-                         std::max(S(20.0f), sceneSubdivide_.controls[0].x - popup.x - padding -
-                                               S(6.0f)),
-                         S(28.0f)};
-    const int labelPx = Px(12.0f);
-    drawList.AddText(fonts_, labelRect.x, BaselineInRect(labelRect, kMeshFaceRegular, labelPx),
-                     "切割次数", kMeshFaceRegular, labelPx, theme_.textDim);
-
-    const Rect decrement =
-        sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Decrement)];
-    const Rect value =
-        sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Value)];
-    const Rect increment =
-        sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Increment)];
-    const Rect cancel =
-        sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Cancel)];
-    const Rect apply =
-        sceneSubdivide_.controls[static_cast<size_t>(SceneSubdivideControl::Apply)];
-    const auto drawStepButton = [&](const Rect& control, bool plus, bool enabled) {
-        const bool hovered =
-            enabled && control.contains(mouseX_, mouseY_) &&
-            popup.contains(mouseX_, mouseY_);
-        const bool pressed =
-            hovered && sceneSubdivide_.pressedControl ==
-                           static_cast<int>(plus ? SceneSubdivideControl::Increment
-                                                 : SceneSubdivideControl::Decrement);
-        Color fill = theme_.fieldBg;
-        if (pressed) {
-            fill = WithAlpha(theme_.accent, 95);
-        } else if (hovered) {
-            fill = theme_.menuHover;
-        }
-        drawList.AddRoundedRect(control, S(6.0f), fill);
-        drawList.AddRoundedRectOutline(control, S(6.0f), hairline,
-                                       hovered ? WithAlpha(theme_.accent, 220)
-                                               : theme_.fieldBorder);
-        const Color glyph = enabled ? theme_.text : theme_.textFaint;
-        const Vec2 center = control.center();
-        const float half = S(4.0f);
-        drawList.AddLine({center.x - half, center.y}, {center.x + half, center.y},
-                         std::max(1.0f, S(1.4f)), glyph);
-        if (plus) {
-            drawList.AddLine({center.x, center.y - half}, {center.x, center.y + half},
-                             std::max(1.0f, S(1.4f)), glyph);
-        }
-    };
-    drawStepButton(decrement, false,
-                   sceneSubdivide_.cuts > kSceneMeshSubdivideMinCuts);
-    drawStepButton(increment, true, true);
-    drawList.AddRoundedRect(value, S(6.0f), theme_.fieldBg);
-    drawList.AddRoundedRectOutline(value, S(6.0f), hairline,
-                                   WithAlpha(theme_.accent, 170));
-    const int valuePx = Px(13.0f);
-    const std::string valueText = std::to_string(sceneSubdivide_.cuts);
-    const float valueWidth = fonts_.Measure(valueText, kMeshFaceBold, valuePx);
-    drawList.AddText(fonts_, value.center().x - valueWidth * 0.5f,
-                     BaselineInRect(value, kMeshFaceBold, valuePx), valueText,
-                     kMeshFaceBold, valuePx, theme_.text);
-
-    const float dividerY = popup.y + S(82.0f);
-    drawList.AddRect({popup.x + padding, dividerY, popup.w - padding * 2.0f,
-                      std::max(1.0f, S(1.0f))},
-                     theme_.divider);
-
-    const Rect hintRect{popup.x + padding, popup.y + S(92.0f),
-                        std::max(S(10.0f), cancel.x - S(8.0f) - (popup.x + padding)),
-                        S(28.0f)};
-    const int hintPx = Px(10.0f);
-    drawList.AddTextEllipsized(fonts_, hintRect.x,
-                               BaselineInRect(hintRect, kMeshFaceRegular, hintPx),
-                               "Enter 确认 · Esc 取消", kMeshFaceRegular, hintPx,
-                               theme_.textFaint, hintRect.w);
-
-    const auto drawActionButton = [&](const Rect& control, const char* label,
-                                      SceneSubdivideControl which, bool primary) {
-        const bool hovered = control.contains(mouseX_, mouseY_) &&
-                             popup.contains(mouseX_, mouseY_);
-        const bool pressed = hovered && sceneSubdivide_.pressedControl ==
-                                           static_cast<int>(which);
-        Color fill = primary ? theme_.accent : theme_.fieldBg;
-        Color border = primary ? theme_.accent : theme_.fieldBorder;
-        Color text = primary ? theme_.accentText : theme_.text;
-        if (primary) {
-            fill = pressed ? theme_.accentPressed
-                           : (hovered ? theme_.accentHover : theme_.accent);
-        } else if (pressed) {
-            fill = WithAlpha(theme_.accent, 70);
-        } else if (hovered) {
-            fill = theme_.menuHover;
-            border = WithAlpha(theme_.accent, 190);
-        }
-        drawList.AddRoundedRect(control, S(6.0f), fill);
-        drawList.AddRoundedRectOutline(control, S(6.0f), hairline, border);
-        const int textPx = Px(11.5f);
-        const std::string textLabel = label;
-        const float width = fonts_.Measure(textLabel, kMeshFaceBold, textPx);
-        drawList.AddText(fonts_, control.center().x - width * 0.5f,
-                         BaselineInRect(control, kMeshFaceBold, textPx), textLabel,
-                         kMeshFaceBold, textPx, text);
-    };
-    drawActionButton(cancel, "取消", SceneSubdivideControl::Cancel, false);
-    drawActionButton(apply, "应用", SceneSubdivideControl::Apply, true);
+    // Same bottom bar as the G / R / S numeric HUD: dark rounded strip with an
+    // accent hairline, identical font and padding.
+    drawList.AddRoundedRect(hud, S(7.0f), Color{0x1C, 0x1C, 0x22, 235});
+    drawList.AddRoundedRectOutline(hud, S(7.0f), std::max(1.0f, S(1.0f)),
+                                   WithAlpha(theme_.accent, 220));
+    const int hudPx = Px(13.0f);
+    drawList.AddTextEllipsized(fonts_, hud.x + S(12.0f),
+                               BaselineInRect(hud, kMeshFaceRegular, hudPx),
+                               SceneSubdivideHudText(), kMeshFaceRegular, hudPx,
+                               Color{0xF4, 0xF5, 0xF8, 255}, hud.w - S(24.0f));
 }
 
 void EditorWorkspace::DrawSceneMeshHud(DrawList& drawList, const Panel& panel) {
     const SceneUiState& state = panel.scene;
     if ((!state.editMode && !state.materialMode) ||
-        (state.editMode && transformModal_.active)) {
+        (state.editMode && (transformModal_.active || sceneSubdivide_.active))) {
         return;
     }
     const SceneObject* object = state.doc.FindObject(state.editObjectId);

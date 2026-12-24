@@ -1881,9 +1881,10 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         up.mousePressed = false;
         up.mouseReleased = true;
         (void)page.Update(up);
-        // Subdivide the top face and step the live cut count to 2 so the frame
+        // Subdivide the top face and type 2 into the live cut bar so the frame
         // shows the 3x3 quad grid, its four polygon borders turned into
-        // pentagons on the sides, the selected 细分 button and the operator card.
+        // pentagons on the sides, the selected 细分 button and the inline
+        // numeric cut field at the bottom of the viewport.
         UiInput subdivide;
         subdivide.time = 3.7;
         subdivide.mouseX = topFace.x;
@@ -1891,7 +1892,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         subdivide.keys = {GLFW_KEY_D};
         (void)page.Update(subdivide);
         subdivide.time = 3.8;
-        subdivide.keys = {GLFW_KEY_UP};
+        subdivide.keys = {GLFW_KEY_2};
         (void)page.Update(subdivide);
         UiInput hover;
         hover.time = 3.9;
@@ -14902,41 +14903,31 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         const SceneMesh baseMesh = ws.SceneObjectMesh(panel, cubeId);
         const int baseHistory = ws.SceneHistoryIndex(panel);
 
-        // ---- Face mode: live cut count, stepper, cancel and apply ----------
+        // ---- Face mode: bottom numeric bar, cancel and apply ----------------
         moveTo(topFace.x, topFace.y);
         sendKeys({GLFW_KEY_D});
         SceneMesh preview1 = ws.SceneObjectMesh(panel, cubeId);
-        const Rect popup = ws.SceneSubdividePopupRect();
-        const Rect dec =
-            ws.SceneSubdivideControlRect(SceneSubdivideControl::Decrement);
-        const Rect val = ws.SceneSubdivideControlRect(SceneSubdivideControl::Value);
-        const Rect inc =
-            ws.SceneSubdivideControlRect(SceneSubdivideControl::Increment);
-        const Rect cancelRect = ws.SceneSubdivideControlRect(SceneSubdivideControl::Cancel);
-        const Rect applyRect = ws.SceneSubdivideControlRect(SceneSubdivideControl::Apply);
-        const auto insidePopup = [&](const Rect& control) {
-            return control.w > 1.0f && control.h > 1.0f && control.x >= popup.x &&
-                   control.y >= popup.y && control.right() <= popup.right() + 0.01f &&
-                   control.bottom() <= popup.bottom() + 0.01f;
-        };
+        const Rect viewport = ws.SceneMeshViewportRect(panel);
+        Rect bar = ws.SceneSubdivideBarRect();
         check(ws.SceneSubdivideActive() && ws.SceneSubdivideCuts() == 1 &&
                   ws.SceneSubdivideTypedCuts().empty() &&
+                  ws.SceneSubdivideNumericField().empty() &&
                   preview1.vertices.size() == 13 && preview1.polygons.size() == 9 &&
                   ws.SceneMeshEditSelectedCount(panel) == 4 &&
                   ws.SceneObjectMeshRendererAt(panel, cubeId, 1).faces.size() == 4 &&
                   ws.SceneObjectMeshRendererAt(panel, cubeId, 0).faces.size() == 5 &&
                   ws.SceneHistoryIndex(panel) == baseHistory && ws.SceneDirty(panel),
               "D previews a one-cut face subdivide: 13 vertices, 9 polygons, four selected top quads, inherited renderers and no history entry yet");
-        check(insidePopup(dec) && insidePopup(val) && insidePopup(inc) &&
-                  insidePopup(cancelRect) && insidePopup(applyRect) &&
-                  dec.right() <= val.x && val.right() <= inc.x &&
-                  cancelRect.right() < applyRect.x &&
+        check(bar.w > 1.0f && bar.h > 1.0f && bar.x >= viewport.x &&
+                  bar.right() <= viewport.right() + 0.01f && bar.y >= viewport.y &&
+                  bar.bottom() <= viewport.bottom() + 0.01f &&
+                  bar.y > viewport.y + viewport.h * 0.7f &&
                   SceneMeshHasValidUVs(preview1),
-              "the Subdivide operator panel keeps its stepper and action controls neatly inside the floating card");
+              "the Subdivide cut count lives in a compact bar along the bottom of the viewport, like the G/R/S numeric HUD, with no floating operator panel");
         sendKeys({GLFW_KEY_UP});
         SceneMesh preview2 = ws.SceneObjectMesh(panel, cubeId);
-        check(ws.SceneSubdivideCuts() == 2 && preview2.vertices.size() == 20 &&
-                  preview2.polygons.size() == 14 &&
+        check(ws.SceneSubdivideCuts() == 2 && ws.SceneSubdivideTypedCuts().empty() &&
+                  preview2.vertices.size() == 20 && preview2.polygons.size() == 14 &&
                   ws.SceneMeshEditSelectedCount(panel) == 9 &&
                   ws.SceneObjectMeshRendererAt(panel, cubeId, 1).faces.size() == 9 &&
                   SceneMeshHasValidUVs(preview2),
@@ -14951,37 +14942,62 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         sendKeys({GLFW_KEY_2});
         sendKeys({GLFW_KEY_BACKSPACE});
         check(ws.SceneSubdivideCuts() == 1 && ws.SceneSubdivideTypedCuts() == "1" &&
+                  ws.SceneSubdivideNumericField() == "[1|]" &&
                   ws.SceneObjectMesh(panel, cubeId).vertices.size() == 13,
-              "D then 1, 2, Backspace edits the cut number as text: 12 becomes 1 and rebuilds its preview");
+              "D then 1, 2, Backspace edits the cut number in the bottom bar: 12 becomes 1 and rebuilds its preview");
         sendKeys({GLFW_KEY_BACKSPACE});
         check(ws.SceneSubdivideActive() && ws.SceneSubdivideCuts() == 1 &&
-                  ws.SceneSubdivideTypedCuts().empty(),
+                  ws.SceneSubdivideTypedCuts().empty() &&
+                  ws.SceneSubdivideNumericField().empty(),
               "Backspace at the start of an empty cut-number field leaves the live preview active");
         sendKeys({GLFW_KEY_1});
         sendKeys({GLFW_KEY_2});
         const SceneMesh preview12 = ws.SceneObjectMesh(panel, cubeId);
         check(ws.SceneSubdivideCuts() == 12 && ws.SceneSubdivideTypedCuts() == "12" &&
+                  ws.SceneSubdivideNumericField() == "[12|]" &&
                   preview12.vertices.size() == 200 && preview12.polygons.size() == 174 &&
                   ws.SceneMeshEditSelectedCount(panel) == 169 &&
                   ws.SceneObjectMeshRendererAt(panel, cubeId, 1).faces.size() == 169 &&
-                  ws.SceneObjectMeshRendererAt(panel, cubeId, 0).faces.size() == 5 &&
-                  ws.SceneSubdivideControlRect(SceneSubdivideControl::Value).w > val.w &&
-                  insidePopup(ws.SceneSubdivideControlRect(SceneSubdivideControl::Value)),
-              "typing 12 after D appends both digits, previews a 13x13 top grid without a ten-cut cap, and widens the value field");
+                  ws.SceneObjectMeshRendererAt(panel, cubeId, 0).faces.size() == 5,
+              "typing 12 after D appends both digits in the bottom bar, previews a 13x13 top grid without a ten-cut cap, and shows [12|]");
         sendKeys({GLFW_KEY_BACKSPACE});
         sendKeys({GLFW_KEY_BACKSPACE});
         check(ws.SceneSubdivideCuts() == 1 && ws.SceneSubdivideTypedCuts().empty() &&
                   ws.SceneObjectMesh(panel, cubeId).vertices.size() == 13,
               "backspacing the multi-digit cut count returns to one cut without cancelling the operator");
-        clickAt(inc.center().x, inc.center().y);
-        check(ws.SceneSubdivideCuts() == 2,
-              "clicking the + stepper raises the cut count and rebuilds the preview");
-        clickAt(dec.center().x, dec.center().y);
-        check(ws.SceneSubdivideCuts() == 1,
-              "clicking the - stepper lowers the cut count");
-        clickAt(inc.center().x, inc.center().y);
-        check(ws.SceneSubdivideCuts() == 2,
-              "the + stepper can be clicked repeatedly before applying");
+        // Left / Right / Home / End / Delete edit the digits at the caret, just
+        // like the G / R / S numeric field; the preview follows every edit.
+        sendKeys({GLFW_KEY_2});
+        sendKeys({GLFW_KEY_LEFT});
+        sendKeys({GLFW_KEY_1});
+        check(ws.SceneSubdivideCuts() == 12 && ws.SceneSubdivideTypedCuts() == "12" &&
+                  ws.SceneSubdivideNumericCursor() == 1 &&
+                  ws.SceneSubdivideNumericField() == "[1|2]",
+              "Left moves the caret into the typed count and the next digit is inserted there (12 becomes 1|2)");
+        sendKeys({GLFW_KEY_HOME});
+        sendKeys({GLFW_KEY_DELETE});
+        check(ws.SceneSubdivideCuts() == 2 && ws.SceneSubdivideTypedCuts() == "2" &&
+                  ws.SceneSubdivideNumericCursor() == 0 &&
+                  ws.SceneSubdivideNumericField() == "[|2]",
+              "Home + Delete removes the digit after the caret and previews the remaining two-cut grid");
+        sendKeys({GLFW_KEY_END});
+        sendKeys({GLFW_KEY_BACKSPACE});
+        check(ws.SceneSubdivideActive() && ws.SceneSubdivideCuts() == 2 &&
+                  ws.SceneSubdivideTypedCuts().empty() &&
+                  ws.SceneSubdivideNumericField().empty(),
+              "deleting the last typed digit leaves the live preview at its last valid count");
+        // The wheel over the edit viewport also steps the cut count.
+        UiInput wheel;
+        wheel.time = advance();
+        wheel.mouseX = topFace.x;
+        wheel.mouseY = topFace.y;
+        wheel.scrollY = 1.0f;
+        (void)ws.Update(wheel);
+        check(ws.SceneSubdivideCuts() == 3 &&
+                  ws.SceneObjectMesh(panel, cubeId).vertices.size() == 29,
+              "the mouse wheel over the viewport raises the live cut count without opening a panel");
+        sendKeys({GLFW_KEY_DOWN});
+        check(ws.SceneSubdivideCuts() == 2, "Down steps the count back to two cuts");
         sendKeys({GLFW_KEY_ESCAPE});
         SceneMesh cancelled = ws.SceneObjectMesh(panel, cubeId);
         check(!ws.SceneSubdivideActive() && cancelled.vertices.size() == 8 &&
@@ -14991,14 +15007,15 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   ws.SceneObjectMeshRendererAt(panel, cubeId, 0).faces ==
                       std::vector<uint32_t>({0, 2, 3, 4, 5}) &&
                   ws.SceneMeshEditSelectedCount(panel) == 1 &&
-                  ws.SceneHistoryIndex(panel) == baseHistory && !ws.SceneDirty(panel),
-              "Esc cancels Subdivide and restores the mesh, renderer face lists, selection, history and clean state exactly");
+                  ws.SceneHistoryIndex(panel) == baseHistory && !ws.SceneDirty(panel) &&
+                  ws.SceneSubdivideBarRect().w <= 0.0f,
+              "Esc cancels Subdivide, hides the bottom bar and restores the mesh, renderer face lists, selection, history and clean state exactly");
         sendKeys({GLFW_KEY_D});
         check(ws.SceneSubdivideActive() && ws.SceneSubdivideCuts() == 2,
               "reopening Subdivide remembers the last chosen cut count");
-        sendKeys({GLFW_KEY_MINUS});
-        clickAt(inc.center().x, inc.center().y);
-        clickAt(applyRect.center().x, applyRect.center().y);
+        // A plain left click inside the viewport confirms the modal operator,
+        // exactly like the G/R/S HUD; no floating Apply button is needed.
+        clickAt(topFace.x, topFace.y);
         SceneMesh committed = ws.SceneObjectMesh(panel, cubeId);
         check(!ws.SceneSubdivideActive() && committed.vertices.size() == 20 &&
                   committed.polygons.size() == 14 &&
@@ -15009,7 +15026,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) ==
                       "细分 2 刀" &&
                   SceneMeshHasValidUVs(committed),
-              "应用 commits the selected cut count as one 细分 2 刀 history entry and keeps top-face material ownership");
+              "a viewport click commits the selected cut count as one 细分 2 刀 history entry and keeps top-face material ownership");
         check(SceneMeshBoundaryEdgeCount(committed) == 0 &&
                   committed.polygons[1].size() == 4 &&
                   committed.polygons[10].size() == 6,
@@ -15277,6 +15294,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                                            int cuts, int expectedVertices,
                                            int expectedPolygons, int expectedQuads,
                                            int expectedBoundary,
+                                           int pickedFace,
                                            const std::string& description) {
             const std::filesystem::path shapePath = workRoot / fileName;
             SceneDocument shapeDoc;
@@ -15342,7 +15360,20 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             hover.mouseY = shapeIdle.mouseY;
             (void)shapeWs.Update(hover);
             shapeKeys({GLFW_KEY_TAB});
-            shapeKeys({GLFW_KEY_A});
+            bool pickedLocated = true;
+            if (pickedFace >= 0) {
+                // Face mode: click just the requested face so its neighbours
+                // stay unselected and must absorb the new boundary stations.
+                shapeKeys({GLFW_KEY_3});
+                Vec2 facePosition{};
+                pickedLocated = shapeWs.SceneMeshElementScreenPosition(
+                    shapePanel, SceneMeshSelectMode::Face, pickedFace, facePosition);
+                if (pickedLocated) {
+                    shapeClick(facePosition.x, facePosition.y);
+                }
+            } else {
+                shapeKeys({GLFW_KEY_A});
+            }
             shapeKeys({GLFW_KEY_D});
             if (cuts == 2) {
                 shapeKeys({GLFW_KEY_2});
@@ -15353,7 +15384,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             for (const auto& polygon : result.polygons) {
                 quads += polygon.size() == 4 ? 1 : 0;
             }
-            check(shapeSaved && !shapeWs.SceneSubdivideActive() &&
+            check(shapeSaved && pickedLocated && !shapeWs.SceneSubdivideActive() &&
+                      shapeWs.SceneMeshEditSelectedCount(shapePanel) > 0 &&
                       static_cast<int>(result.vertices.size()) == expectedVertices &&
                       static_cast<int>(result.polygons.size()) == expectedPolygons &&
                       quads == expectedQuads &&
@@ -15365,12 +15397,13 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                           shapePanel, shapeWs.SceneHistoryIndex(shapePanel)) ==
                           (cuts == 1 ? "细分" : "细分 2 刀"),
                   description);
+            return result;
         };
         SceneMesh triangle;
         triangle.vertices = {{-0.5f, -0.5f, 0.0f}, {0.5f, -0.5f, 0.0f}, {0.0f, 0.5f, 0.0f}};
         triangle.polygons = {{0, 1, 2}};
         SceneMeshResetUVs(triangle);
-        runShapeSubdivide(L"subdivide-triangle.iscene", triangle, 2, 10, 9, 0, 9,
+        runShapeSubdivide(L"subdivide-triangle.iscene", triangle, 2, 10, 9, 0, 9, -1,
                           "a fully selected triangle subdivides into a 3x3 barycentric triangle grid (10 vertices, 9 faces, shared interior edges, 9 outer boundary segments and valid UVs)");
         SceneMesh pentagon;
         for (int i = 0; i < 5; ++i) {
@@ -15380,8 +15413,61 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         }
         pentagon.polygons = {{0, 1, 2, 3, 4}};
         SceneMeshResetUVs(pentagon);
-        runShapeSubdivide(L"subdivide-pentagon.iscene", pentagon, 1, 11, 5, 5, 10,
+        runShapeSubdivide(L"subdivide-pentagon.iscene", pentagon, 1, 11, 5, 5, 10, -1,
                           "a fully selected pentagon fans out from its centre into five quads with shared radial edges, 10 outer boundary segments and valid UVs");
+
+        // ---- A quad whose top edge already carries nine extra vertices -----
+        // It is still a quad. Subdividing it must not treat the collinear
+        // points as corners (the old centre fan produced overlapping slivers);
+        // instead the denser top chain makes the sparse bottom chain conform,
+        // giving 20 x 2 clean quads that reuse every old boundary vertex.
+        SceneMesh collinearQuad;
+        collinearQuad.vertices = {{0.0f, 0.0f, 0.0f}, {2.0f, 0.0f, 0.0f}, {2.0f, 2.0f, 0.0f}};
+        for (int i = 0; i < 9; ++i) {
+            collinearQuad.vertices.push_back({1.8f - 0.2f * static_cast<float>(i), 2.0f, 0.0f});
+        }
+        collinearQuad.vertices.push_back({0.0f, 2.0f, 0.0f}); // vertex 12: top-left corner
+        collinearQuad.polygons = {{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}};
+        SceneMeshResetUVs(collinearQuad);
+        runShapeSubdivide(L"subdivide-collinear-quad.iscene", collinearQuad, 1, 63, 40, 40,
+                          44, -1,
+                          "a quad with nine extra vertices on one edge still subdivides into a clean 20x2 quad grid (63 vertices, 40 quads, 44 outer boundary segments) instead of a sliver fan");
+
+        // ---- Two neighbouring quads sharing an already-subdivided edge ------
+        // Both are selected: each keeps its own 2 x 4 grid, the shared chain is
+        // recognised as four segments, and the sparser outer chains grow so
+        // the result is 16 conforming quads with a 16-segment outer boundary.
+        SceneMesh sharedChainMesh;
+        sharedChainMesh.vertices = {{0.0f, 0.0f, 0.0f}, {2.0f, 0.0f, 0.0f},
+                                    {2.0f, 2.0f, 0.0f}, {0.0f, 2.0f, 0.0f},
+                                    {3.0f, 0.0f, 0.0f}, {3.0f, 2.0f, 0.0f},
+                                    {2.0f, 1.0f, 0.0f}};
+        sharedChainMesh.polygons = {{0, 1, 6, 2, 3}, {1, 4, 5, 2, 6}};
+        SceneMeshResetUVs(sharedChainMesh);
+        runShapeSubdivide(L"subdivide-shared-chain.iscene", sharedChainMesh, 1, 25, 16, 16,
+                          16, -1,
+                          "two selected quads sharing a pre-subdivided edge each become a conforming 2x4 quad grid (25 vertices, 16 quads, shared interior chain, no cracks)");
+
+        // ---- Selected face grows an edge shared with an unselected neighbour -
+        // Subdividing only the top face grows its bottom chain by 18 extra
+        // stations. The unselected neighbour must absorb those same stations
+        // into its polygon (23 corners) so the mesh never opens a T-junction.
+        SceneMesh neighbourMesh = collinearQuad;
+        const uint32_t neighbourBase =
+            static_cast<uint32_t>(neighbourMesh.vertices.size());
+        neighbourMesh.vertices.push_back({0.0f, -1.0f, 0.0f});
+        neighbourMesh.vertices.push_back({2.0f, -1.0f, 0.0f});
+        neighbourMesh.polygons.push_back({0u, neighbourBase, neighbourBase + 1u, 1u});
+        SceneMeshResetUVs(neighbourMesh);
+        const SceneMesh grownWithNeighbour = runShapeSubdivide(
+            L"subdivide-collinear-neighbour.iscene", neighbourMesh, 1, 65, 41, 40, 27, 0,
+            "subdividing only the pre-split face grows its shared edge into 20 segments and leaves the unselected neighbour watertight (65 vertices, 41 faces, 27 boundary edges)");
+        int largestPolygon = 0;
+        for (const auto& polygon : grownWithNeighbour.polygons) {
+            largestPolygon = std::max(largestPolygon, static_cast<int>(polygon.size()));
+        }
+        check(grownWithNeighbour.polygons.size() == 41 && largestPolygon == 23,
+              "the unselected neighbour absorbs all 19 new stations on the shared edge as one 23-corner polygon, so there is no T-junction or crack");
     }
 
     // -------------------------------------------------------------------
