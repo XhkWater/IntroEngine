@@ -372,6 +372,15 @@ struct ViewportCamera {
     float nearPlane = kSceneNearPlane;
 };
 
+float WrapSceneOrbitPitch(float pitch) {
+    const float fullTurn = kPi * 2.0f;
+    float wrapped = std::fmod(pitch + kPi, fullTurn);
+    if (wrapped < 0.0f) {
+        wrapped += fullTurn;
+    }
+    return wrapped - kPi;
+}
+
 ViewportCamera BuildViewportCamera(const SceneViewState& view, const Rect& body) {
     ViewportCamera camera;
     if (view.cameraPreview.active) {
@@ -406,7 +415,9 @@ ViewportCamera BuildViewportCamera(const SceneViewState& view, const Rect& body)
     camera.eye = view.target + dir * view.distance;
     camera.forward = dir * -1.0f;
     camera.right = {cy, sy, 0.0f};
-    camera.up = {-sy * sp, cy * sp, cp};
+    // Cross product stays well-defined exactly at the poles (cp = 0), where
+    // the explicit {-sy*sp, cy*sp, cp} formula would collapse to zero.
+    camera.up = Cross(camera.right, camera.forward);
     camera.perspective = view.perspective;
     const float fov = kPi * 0.25f; // 45 degrees, close to Blender's default lens.
     camera.focal = std::max(1.0f, body.h * 0.5f / std::tan(fov * 0.5f));
@@ -2526,7 +2537,7 @@ void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
         if (input.shift) {
             view.target = view.target + camera.up * panStep;
         } else {
-            view.pitch = std::clamp(view.pitch + step, -kPi * 0.5f, kPi * 0.5f);
+            view.pitch = WrapSceneOrbitPitch(view.pitch + step);
         }
     }
     if (MatchesShortcut(input, ShortcutAction::SceneOrbitDown, true)) {
@@ -2534,7 +2545,7 @@ void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
         if (input.shift) {
             view.target = view.target - camera.up * panStep;
         } else {
-            view.pitch = std::clamp(view.pitch - step, -kPi * 0.5f, kPi * 0.5f);
+            view.pitch = WrapSceneOrbitPitch(view.pitch - step);
         }
     }
     if (MatchesShortcut(input, ShortcutAction::SceneZoomIn, true)) {
@@ -2740,7 +2751,7 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
                 if (sceneDragMode_ == SceneDragMode::Orbit) {
                     panel->view.yaw -= dx * 0.008f;
                     panel->view.pitch =
-                        std::clamp(panel->view.pitch + dy * 0.008f, -kPi * 0.5f, kPi * 0.5f);
+                        WrapSceneOrbitPitch(panel->view.pitch + dy * 0.008f);
                 } else if (sceneDragMode_ == SceneDragMode::Pan) {
                     const ViewportCamera camera =
                         BuildViewportCamera(panel->view, SceneBodyRect(*panel));
@@ -2833,8 +2844,7 @@ void EditorWorkspace::HandleSceneViewportInput(const UiInput& input) {
                     zoomTowardPointer(input.scrollY);
                 } else {
                     view.yaw -= input.scrollX * 0.06f;
-                    view.pitch = std::clamp(view.pitch + input.scrollY * 0.06f,
-                                            -kPi * 0.5f, kPi * 0.5f);
+                    view.pitch = WrapSceneOrbitPitch(view.pitch + input.scrollY * 0.06f);
                 }
             } else {
                 zoomTowardPointer(input.scrollY);

@@ -5592,6 +5592,61 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       "releasing the mouse button ends 3D viewport cursor wrapping");
             }
 
+            // Vertical orbit is not clamped at the poles: moving up/down keeps
+            // lowering/raising the view and wraps a full turn around the center.
+            {
+                const float savedYaw = viewWs.SceneViewYaw(viewPanel);
+                const float savedPitch = viewWs.SceneViewPitch(viewPanel);
+                const float savedDistance = viewWs.SceneViewDistance(viewPanel);
+                const Vec3 savedTarget = viewWs.SceneViewTarget(viewPanel);
+                const Vec3 centerTarget{0.0f, 0.0f, 0.0f};
+                viewWs.SetSceneViewForPreview(viewPanel, 0.0f, 0.0f, 10.0f, centerTarget, true);
+                const float verticalStartY = viewY - 180.0f;
+                UiInput vertDown;
+                vertDown.time = 40.26;
+                vertDown.mouseX = viewX;
+                vertDown.mouseY = verticalStartY;
+                vertDown.mouseDownMiddle = true;
+                vertDown.mousePressedMiddle = true;
+                (void)viewWs.Update(vertDown);
+                bool verticalOk = true;
+                for (int step = 1; step <= 3; ++step) {
+                    UiInput vertMove = vertDown;
+                    vertMove.time = 40.26 + 0.01 * step;
+                    vertMove.mousePressedMiddle = false;
+                    vertMove.mouseY = verticalStartY + 80.0f * step;
+                    (void)viewWs.Update(vertMove);
+                    verticalOk = verticalOk &&
+                                 std::fabs(viewWs.SceneViewPitch(viewPanel) -
+                                           0.64f * step) < 0.001f;
+                }
+                check(verticalOk && viewWs.SceneViewPitch(viewPanel) > kPi * 0.5f &&
+                          std::fabs(viewWs.SceneViewYaw(viewPanel)) < 0.0001f &&
+                          std::fabs(viewWs.SceneViewDistance(viewPanel) - 10.0f) < 0.0001f &&
+                          std::fabs(viewWs.SceneViewTarget(viewPanel).x - centerTarget.x) <
+                              0.0001f &&
+                          std::fabs(viewWs.SceneViewTarget(viewPanel).y - centerTarget.y) <
+                              0.0001f &&
+                          std::fabs(viewWs.SceneViewTarget(viewPanel).z - centerTarget.z) <
+                              0.0001f,
+                      "middle mouse vertical orbit keeps raising the view past the pole while circling the same center");
+                UiInput vertContinue = vertDown;
+                vertContinue.time = 40.31;
+                vertContinue.mousePressedMiddle = false;
+                vertContinue.mouseY = verticalStartY + 400.0f;
+                (void)viewWs.Update(vertContinue);
+                check(std::fabs(viewWs.SceneViewPitch(viewPanel) -
+                                 (3.2f - kPi * 2.0f)) < 0.001f,
+                      "a full vertical turn wraps continuously around the orbit center");
+                UiInput vertUp = vertContinue;
+                vertUp.time = 40.32;
+                vertUp.mouseDownMiddle = false;
+                vertUp.mouseReleasedMiddle = true;
+                (void)viewWs.Update(vertUp);
+                viewWs.SetSceneViewForPreview(viewPanel, savedYaw, savedPitch, savedDistance,
+                                              savedTarget, true);
+            }
+
             const float yawBeforePan = viewWs.SceneViewYaw(viewPanel);
             const Vec3 target0 = viewWs.SceneViewTarget(viewPanel);
             UiInput panDown = orbitDown;
