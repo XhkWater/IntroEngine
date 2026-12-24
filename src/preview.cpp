@@ -5540,6 +5540,58 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       viewWs.SceneViewPitch(viewPanel) > pitch0 + 0.01f,
                   "middle mouse drag orbits the scene view in the expected direction");
 
+            // Continuous grab: dragging the middle button out of the 3D view
+            // wraps to the opposite edge and keeps the orbit delta continuous.
+            {
+                const float bodyLeft = viewRect.x;
+                const float bodyRight = viewRect.x + viewRect.w;
+                const float edgeX = bodyRight - 8.0f;
+                const float yawBeforeWrap = viewWs.SceneViewYaw(viewPanel);
+                UiInput wrapDown;
+                wrapDown.time = 40.21;
+                wrapDown.mouseX = edgeX;
+                wrapDown.mouseY = viewY;
+                wrapDown.mouseDownMiddle = true;
+                wrapDown.mousePressedMiddle = true;
+                (void)viewWs.Update(wrapDown);
+                float warpX = 0.0f;
+                float warpY = 0.0f;
+                check(!viewWs.ConsumeSceneCursorWarp(&warpX, &warpY),
+                      "a viewport press inside the 3D view does not request a cursor warp");
+                UiInput wrapOut = wrapDown;
+                wrapOut.time = 40.22;
+                wrapOut.mousePressedMiddle = false;
+                wrapOut.mouseX = bodyRight + 24.0f;
+                (void)viewWs.Update(wrapOut);
+                const bool warpRequested =
+                    viewWs.ConsumeSceneCursorWarp(&warpX, &warpY);
+                const float wrappedExpectedX = bodyLeft + 24.0f;
+                check(warpRequested && std::fabs(warpX - wrappedExpectedX) < 0.5f &&
+                          std::fabs(warpY - viewY) < 0.5f &&
+                          std::fabs(viewWs.SceneViewYaw(viewPanel) -
+                                    (yawBeforeWrap - 32.0f * 0.008f)) < 0.001f,
+                      "middle mouse drag leaving the 3D view wraps to the opposite edge with a continuous orbit delta");
+                UiInput wrapContinue = wrapOut;
+                wrapContinue.time = 40.23;
+                wrapContinue.mouseX = wrappedExpectedX + 10.0f;
+                (void)viewWs.Update(wrapContinue);
+                check(!viewWs.ConsumeSceneCursorWarp(&warpX, &warpY) &&
+                          std::fabs(viewWs.SceneViewYaw(viewPanel) -
+                                    (yawBeforeWrap - 42.0f * 0.008f)) < 0.001f,
+                      "after wrapping, continued movement inside the 3D view keeps orbiting normally");
+                UiInput wrapUp = wrapContinue;
+                wrapUp.time = 40.24;
+                wrapUp.mouseDownMiddle = false;
+                wrapUp.mouseReleasedMiddle = true;
+                (void)viewWs.Update(wrapUp);
+                UiInput wrapReleasedMove = wrapContinue;
+                wrapReleasedMove.time = 40.25;
+                wrapReleasedMove.mouseX = bodyRight + 60.0f;
+                (void)viewWs.Update(wrapReleasedMove);
+                check(!viewWs.ConsumeSceneCursorWarp(&warpX, &warpY),
+                      "releasing the mouse button ends 3D viewport cursor wrapping");
+            }
+
             const float yawBeforePan = viewWs.SceneViewYaw(viewPanel);
             const Vec3 target0 = viewWs.SceneViewTarget(viewPanel);
             UiInput panDown = orbitDown;

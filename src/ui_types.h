@@ -25,6 +25,7 @@ struct UiInput {
     bool mouseReleased = false;
     bool mousePressedRight = false;
     bool mouseReleasedRight = false;
+    bool mouseDownRight = false;
     bool mouseDownMiddle = false;
     bool mousePressedMiddle = false;
     bool mouseReleasedMiddle = false;

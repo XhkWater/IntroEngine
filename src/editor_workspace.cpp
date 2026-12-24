@@ -2875,6 +2875,133 @@ void EditorWorkspace::FinishSceneFlyNavigation(bool keepView) {
 
 void EditorWorkspace::CancelSceneFlyNavigation() { FinishSceneFlyNavigation(false); }
 
+bool EditorWorkspace::ConsumeSceneCursorWarp(float* x, float* y) {
+    if (!sceneWrapPendingWarp_) {
+        return false;
+    }
+    sceneWrapPendingWarp_ = false;
+    if (x != nullptr) {
+        *x = sceneWrapPendingX_;
+    }
+    if (y != nullptr) {
+        *y = sceneWrapPendingY_;
+    }
+    return true;
+}
+
+void EditorWorkspace::CancelScenePointerWrap() {
+    sceneWrapPanelId_ = -1;
+    sceneWrapButtons_ = 0;
+    sceneWrapPendingWarp_ = false;
+}
+
+void EditorWorkspace::UpdateScenePointerWrap(const UiInput& input) {
+    // Retire buttons that are no longer held. Presses captured in this frame
+    // are added after this step so an edge-only synthetic input still starts.
+    if (sceneWrapButtons_ != 0) {
+        int bits = sceneWrapButtons_;
+        if (!input.mouseDown) {
+            bits &= ~1;
+        }
+        if (!input.mouseDownRight) {
+            bits &= ~2;
+        }
+        if (!input.mouseDownMiddle) {
+            bits &= ~4;
+        }
+        sceneWrapButtons_ = bits;
+    }
+    const auto pressPanel = [&](float x, float y) -> int {
+        Panel* panel = PanelAt(x, y);
+        if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+            !panel->scene.loaded) {
+            return -1;
+        }
+        return SceneBodyRect(*panel).contains(x, y) ? panel->id : -1;
+    };
+    const auto capture = [&](bool pressed, int bit) {
+        if (!pressed) {
+            return;
+        }
+        const int id = pressPanel(mouseX_, mouseY_);
+        if (id >= 0) {
+            sceneWrapPanelId_ = id;
+            sceneWrapButtons_ |= bit;
+        }
+    };
+    capture(input.mousePressed, 1);
+    capture(input.mousePressedRight, 2);
+    capture(input.mousePressedMiddle, 4);
+
+    int panelId = sceneWrapPanelId_;
+    const bool modalActive = transformModal_.active;
+    if (modalActive) {
+        panelId = transformModal_.panelId;
+    }
+    if (sceneWrapButtons_ == 0 && !modalActive) {
+        sceneWrapPanelId_ = -1;
+        sceneWrapPendingWarp_ = false;
+        return;
+    }
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded) {
+        CancelScenePointerWrap();
+        return;
+    }
+    const Rect body = SceneBodyRect(*panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        sceneWrapPendingWarp_ = false;
+        return;
+    }
+    const auto wrapAxis = [](float value, float origin, float extent) {
+        const float rel = value - origin;
+        if (rel >= 0.0f && rel < extent) {
+            return value;
+        }
+        float wrapped = std::fmod(rel, extent);
+        if (wrapped < 0.0f) {
+            wrapped += extent;
+        }
+        return origin + wrapped;
+    };
+    const float rawX = mouseX_;
+    const float rawY = mouseY_;
+    const float wrappedX = wrapAxis(rawX, body.x, body.w);
+    const float wrappedY = wrapAxis(rawY, body.y, body.h);
+    const float shiftX = wrappedX - rawX;
+    const float shiftY = wrappedY - rawY;
+    if (shiftX == 0.0f && shiftY == 0.0f) {
+        sceneWrapPendingWarp_ = false;
+        return;
+    }
+    mouseX_ = wrappedX;
+    mouseY_ = wrappedY;
+    // Shift every stored drag anchor by the same wrap delta so movement stays
+    // continuous instead of jumping by one viewport width / height.
+    sceneDragLastX_ += shiftX;
+    sceneDragLastY_ += shiftY;
+    if (sceneMarquee_.pressed) {
+        sceneMarquee_.startX += shiftX;
+        sceneMarquee_.startY += shiftY;
+        sceneMarquee_.currentX += shiftX;
+        sceneMarquee_.currentY += shiftY;
+    }
+    if (sceneUvBox_.active) {
+        sceneUvBox_.startX += shiftX;
+        sceneUvBox_.startY += shiftY;
+        sceneUvBox_.currentX += shiftX;
+        sceneUvBox_.currentY += shiftY;
+    }
+    if (transformModal_.active) {
+        transformModal_.startMouseX += shiftX;
+        transformModal_.startMouseY += shiftY;
+    }
+    sceneWrapPendingX_ = wrappedX;
+    sceneWrapPendingY_ = wrappedY;
+    sceneWrapPendingWarp_ = true;
+}
+
 bool EditorWorkspace::TryStartSceneFlyNavigation(const UiInput& input) {
     if (!MatchesShortcut(input, ShortcutAction::SceneFlyNavigation)) {
         return false;
@@ -2900,6 +3027,7 @@ bool EditorWorkspace::TryStartSceneFlyNavigation(const UiInput& input) {
         return false;
     }
     panel->view.animating = false;
+    CancelScenePointerWrap();
     sceneFly_ = SceneFlyState{};
     sceneFly_.active = true;
     sceneFly_.chordHeld = true;
@@ -8722,6 +8850,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     AdvanceSceneViewAnimations(input.time);
     PruneMissingScenes();
     ComputeLayout();
+    UpdateScenePointerWrap(input);
     for (auto& panel : panels_) {
         if (panel->type == PanelType::FileExplorer && panel->explorer.rowsDirty) {
             RebuildExplorerRows(*panel);

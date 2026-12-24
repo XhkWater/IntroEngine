@@ -464,6 +464,7 @@ UiInput EditorWindow::BuildInput(int framebufferWidth, int framebufferHeight, in
     input.mouseReleased = mouseReleased_;
     input.mousePressedRight = mousePressedRight_;
     input.mouseReleasedRight = mouseReleasedRight_;
+    input.mouseDownRight = mouseDownRight_;
     input.mouseDownMiddle = mouseDownMiddle_;
     input.mousePressedMiddle = mousePressedMiddle_;
     input.mouseReleasedMiddle = mouseReleasedMiddle_;
@@ -612,6 +613,9 @@ bool EditorWindow::RenderFrame() {
         }
         SyncFlyPointerCapture();
     }
+    if ((!focused || iconified) && page_) {
+        page_->Workspace().CancelScenePointerWrap();
+    }
     if (!iconified && page_ && renderer_ && drawList_) {
         int framebufferWidth = 0;
         int framebufferHeight = 0;
@@ -649,6 +653,19 @@ bool EditorWindow::RenderFrame() {
                 BuildInput(framebufferWidth, framebufferHeight, windowWidth, windowHeight);
             const CursorType cursor = page_->Update(input);
             ResetInputEdges();
+            float wrapX = 0.0f;
+            float wrapY = 0.0f;
+            if (!flyCursorCaptured_ && windowWidth > 0 && windowHeight > 0 &&
+                page_->Workspace().ConsumeSceneCursorWarp(&wrapX, &wrapY)) {
+                const float pixelScaleX =
+                    static_cast<float>(framebufferWidth) / static_cast<float>(windowWidth);
+                const float pixelScaleY =
+                    static_cast<float>(framebufferHeight) / static_cast<float>(windowHeight);
+                if (pixelScaleX > 0.0f && pixelScaleY > 0.0f) {
+                    glfwSetCursorPos(window_, static_cast<double>(wrapX / pixelScaleX),
+                                     static_cast<double>(wrapY / pixelScaleY));
+                }
+            }
             ApplyCursor(cursor);
             SyncFlyPointerCapture();
             if (page_->Workspace().ExitApproved()) {
@@ -1015,8 +1032,10 @@ void EditorWindow::MouseButtonCallback(GLFWwindow* window, int button, int actio
     }
     if (button == GLFW_MOUSE_BUTTON_RIGHT) {
         if (action == GLFW_PRESS) {
+            self->mouseDownRight_ = true;
             self->mousePressedRight_ = true;
         } else if (action == GLFW_RELEASE) {
+            self->mouseDownRight_ = false;
             self->mouseReleasedRight_ = true;
         }
         return;

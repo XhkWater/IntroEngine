@@ -391,6 +391,12 @@ public:
     float SceneFlySpeed() const { return sceneFly_.speed; }
     // Restores the view from before fly navigation started and ends it.
     void CancelSceneFlyNavigation();
+    // Continuous grab in the 3D viewport: while a mouse button pressed inside
+    // the viewport is held (or a viewport modal transform is active), leaving
+    // the view wraps to the opposite edge. The host window consumes this
+    // framebuffer-space target and warps the OS cursor there.
+    bool ConsumeSceneCursorWarp(float* x, float* y);
+    void CancelScenePointerWrap();
     // 3D viewport object picking / marquee selection introspection.
     bool SceneMarqueeActive() const;
     Rect SceneMarqueeRect() const;
@@ -1381,6 +1387,7 @@ private:
     void DrawSceneCameraPreviewHud(DrawList& drawList, const Panel& panel);
     bool TryStartSceneFlyNavigation(const UiInput& input);
     void UpdateSceneFlyNavigation(const UiInput& input);
+    void UpdateScenePointerWrap(const UiInput& input);
     void FinishSceneFlyNavigation(bool keepView);
     void DrawSceneFlyHud(DrawList& drawList, const Panel& panel);
     // Click picking and marquee box selection in the 3D viewport.
@@ -1667,6 +1674,11 @@ private:
     SceneDragMode sceneDragMode_ = SceneDragMode::None;
     float sceneDragLastX_ = 0.0f;
     float sceneDragLastY_ = 0.0f;
+    int sceneWrapPanelId_ = -1;
+    int sceneWrapButtons_ = 0;
+    bool sceneWrapPendingWarp_ = false;
+    float sceneWrapPendingX_ = 0.0f;
+    float sceneWrapPendingY_ = 0.0f;
     SceneFlyState sceneFly_;
     double lastScrollEventTime_ = -1000.0;
     bool scrollGestureTrackpad_ = false;

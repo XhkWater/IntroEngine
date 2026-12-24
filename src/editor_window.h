@@ -112,6 +112,7 @@ private:
     bool mouseReleased_ = false;
     bool mousePressedRight_ = false;
     bool mouseReleasedRight_ = false;
+    bool mouseDownRight_ = false;
     bool mouseDownMiddle_ = false;
     bool mousePressedMiddle_ = false;
     bool mouseReleasedMiddle_ = false;
