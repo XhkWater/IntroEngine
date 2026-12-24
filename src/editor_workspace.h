@@ -1696,6 +1696,7 @@ private:
         None,
         ScenePanel,
         MaterialPanel,
+        CodePanel,
         ExplorerDirectory,
         SceneRendererMaterial,
         MaterialImage,

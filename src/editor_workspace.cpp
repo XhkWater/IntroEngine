@@ -797,6 +797,8 @@ void EditorWorkspace::SetTheme(const Theme& theme) {
     for (auto& panel : panels_) {
         if (panel->type == PanelType::MaterialGraph && panel->material) {
             panel->material->SetTheme(theme_);
+        } else if (panel->type == PanelType::CodeEditor && panel->code) {
+            panel->code->SetTheme(theme_);
         }
     }
 }
@@ -1885,6 +1887,30 @@ bool EditorWorkspace::DropExternalFilesAt(float x, float y,
         return false;
     }
     Panel* panel = PanelAt(x, y);
+    if (panel && panel->type == PanelType::CodeEditor && panel->code) {
+        // Files dropped from Windows Explorer / the desktop onto a code
+        // editor's title row or body open as tabs in that panel.
+        bool openedAny = false;
+        for (const std::filesystem::path& source : paths) {
+            std::error_code sourceEc;
+            if (!std::filesystem::is_regular_file(source, sourceEc)) {
+                continue;
+            }
+            std::string error;
+            if (panel->code->OpenFile(source, &error)) {
+                openedAny = true;
+            } else {
+                LogWarn("Could not open dropped code file '%s': %s",
+                        platform::PathToUtf8(source).c_str(), error.c_str());
+            }
+        }
+        if (openedAny) {
+            activePanelId_ = panel->id;
+            RenumberTitles();
+            return true;
+        }
+        return false;
+    }
     if (panel && panel->type == PanelType::SceneEditor &&
         DropMaterialFileOnSceneRendererAt(*panel, x, y, paths)) {
         activePanelId_ = panel->id;
@@ -6234,9 +6260,9 @@ void EditorWorkspace::CompletePress(const UiInput& input) {
                 state.lastClickTime = -10000.0;
                 if (info.isDirectory) {
                     ToggleExplorerRow(*panel, row);
-                } else {
-                    (void)OpenCodeFileInPanel(ExplorerRowPath(*panel, info));
                 }
+                // Files are opened by dragging them onto a code editor (title
+                // row or body); double-clicking a file no longer opens it.
             } else {
                 state.lastClickKey = info.key;
                 state.lastClickTime = input.time;
@@ -6502,6 +6528,31 @@ bool EditorWorkspace::UpdateFileDropTarget() {
             return true;
         }
         return false;
+    }
+    if (panel->type == PanelType::CodeEditor) {
+        if (!panel->code) {
+            return false;
+        }
+        // Dropping files on the title row or anywhere in the editor body opens
+        // them as tabs in this code editor. Non-text files are accepted too.
+        if (!panel->headerRect.contains(mouseX_, mouseY_) &&
+            !CodeBodyRect(*panel).contains(mouseX_, mouseY_)) {
+            return false;
+        }
+        bool anyRegularFile = false;
+        for (const std::filesystem::path& source : draggingFiles_) {
+            std::error_code sourceEc;
+            if (std::filesystem::is_regular_file(source, sourceEc)) {
+                anyRegularFile = true;
+                break;
+            }
+        }
+        if (!anyRegularFile) {
+            return false;
+        }
+        fileDropPanelId_ = panel->id;
+        fileDropKind_ = FileDropKind::CodePanel;
+        return true;
     }
     if (panel->type != PanelType::FileExplorer || !panel->explorer.rootValid) {
         return false;
@@ -9391,6 +9442,11 @@ bool EditorWorkspace::HandleCodeEditorInput(const UiInput& input) {
     if (input.mousePressedRight) {
         return false;
     }
+    // A press on a panel divider is a layout drag, never a caret placement or
+    // text-selection gesture. Let the splitter handler below start the resize.
+    if (input.mousePressed && FindSplitterAt(mouseX_, mouseY_) >= 0) {
+        return false;
+    }
     Panel* pressedBodyCode = nullptr;
     if (input.mousePressed) {
         Panel* hit = PanelAt(mouseX_, mouseY_);
@@ -10293,6 +10349,25 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                                             platform::PathToUtf8(source).c_str(), error.c_str());
                                 }
                                 break;
+                            }
+                        }
+                    } else if (targetKind == FileDropKind::CodePanel &&
+                               targetPanel->type == PanelType::CodeEditor &&
+                               targetPanel->code) {
+                        // Files dragged from the explorer onto a code editor
+                        // open as tabs there (the double-click shortcut is
+                        // intentionally gone).
+                        for (const std::filesystem::path& source : draggingFiles_) {
+                            std::error_code sourceEc;
+                            if (!std::filesystem::is_regular_file(source, sourceEc)) {
+                                continue;
+                            }
+                            std::string error;
+                            if (targetPanel->code->OpenFile(source, &error)) {
+                                activePanelId_ = targetPanel->id;
+                            } else {
+                                LogWarn("Could not open dropped code file '%s': %s",
+                                        platform::PathToUtf8(source).c_str(), error.c_str());
                             }
                         }
                     } else if (targetPanel->type == PanelType::SceneEditor) {
@@ -12161,6 +12236,18 @@ void EditorWorkspace::DrawFileDragOverlay(DrawList& drawList) {
                                                WithAlpha(theme_.accent, 235));
                 drawList.ResetScissor();
             }
+        } else if (target && fileDropKind_ == FileDropKind::CodePanel &&
+                   target->type == PanelType::CodeEditor) {
+            // Highlight the whole code panel (title row + editor body) to show
+            // that the file will be opened in this panel.
+            const Rect highlight = target->rect.inset(S(2.0f));
+            if (highlight.w > 1.0f && highlight.h > 1.0f) {
+                drawList.SetScissor(target->rect);
+                drawList.AddRoundedRect(highlight, S(6.0f), WithAlpha(theme_.accent, 35));
+                drawList.AddRoundedRectOutline(highlight, S(6.0f), std::max(2.0f, S(2.0f)),
+                                               WithAlpha(theme_.accent, 235));
+                drawList.ResetScissor();
+            }
         } else if (target && (target->type == PanelType::SceneEditor ||
                               target->type == PanelType::MaterialGraph)) {
             dropTargetsScene = target->type == PanelType::SceneEditor;
@@ -12206,6 +12293,10 @@ void EditorWorkspace::DrawFileDragOverlay(DrawList& drawList) {
         label = "指定材质 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”";
     } else if (fileDropKind_ == FileDropKind::MaterialImage) {
         label = "设置图片 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”";
+    } else if (fileDropKind_ == FileDropKind::CodePanel) {
+        label = count == 1
+                    ? "打开 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”"
+                    : "打开 " + std::to_string(count) + " 个文件";
     } else if (sceneDrop) {
         label = "绑定 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”";
     } else if (materialDrop) {

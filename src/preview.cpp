@@ -21168,6 +21168,51 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   !codeDraw.Commands().empty(),
               "the code editor renders its tab bar, gutter, highlighted text and status bar through Vulkan primitives");
 
+        // The line-number gutter is visually much closer to the code columns.
+        const float gutterTextGap = editor.TextAreaRect().x - editor.GutterRect().right();
+        check(gutterTextGap <= 8.01f,
+              "the code editor line numbers sit close to the code text");
+
+        // Ctrl+Tab / Ctrl+Shift+Tab cycle tabs (wrapping around); Ctrl+W and a
+        // middle-click on a tab close it.
+        editor.SetActiveTab(0);
+        UiInput tabSwitch = codeIdle;
+        tabSwitch.time = 51.2;
+        tabSwitch.ctrl = true;
+        tabSwitch.keys = {GLFW_KEY_TAB};
+        (void)editor.Update(tabSwitch, codeBody, true);
+        const bool nextTab = editor.ActiveTab() == 1;
+        tabSwitch.time = 51.3;
+        tabSwitch.shift = true;
+        (void)editor.Update(tabSwitch, codeBody, true);
+        const bool previousTab = editor.ActiveTab() == 0;
+        check(nextTab && previousTab,
+              "Ctrl+Tab and Ctrl+Shift+Tab move to the next / previous code file tab");
+
+        editor.SetActiveTab(1);
+        UiInput closeTabKey = codeIdle;
+        closeTabKey.time = 51.4;
+        closeTabKey.ctrl = true;
+        closeTabKey.keys = {GLFW_KEY_W};
+        (void)editor.Update(closeTabKey, codeBody, true);
+        const bool closedByCtrlW = editor.TabCount() == 1 && editor.ActiveTitle() == "hello.cpp";
+        check(closedByCtrlW, "Ctrl+W closes the active code editor tab");
+
+        editor.OpenBufferForPreview("a.txt", "a");
+        editor.OpenBufferForPreview("b.txt", "b");
+        codeIdle.time = 51.5;
+        (void)editor.Update(codeIdle, codeBody, true);
+        UiInput middleClick = codeIdle;
+        middleClick.time = 51.6;
+        middleClick.mouseX = editor.TabRect(0).center().x;
+        middleClick.mouseY = editor.TabRect(0).center().y;
+        middleClick.mouseDownMiddle = true;
+        middleClick.mousePressedMiddle = true;
+        (void)editor.Update(middleClick, codeBody, true);
+        check(editor.TabCount() == 2 && editor.TabTitle(0) == "a.txt" &&
+                  editor.TabTitle(1) == "b.txt",
+              "middle-clicking a tab in the tab bar closes it");
+
         // Docked code panels share the scene editor's pinned title-row height
         // and body colour, can be split like any other panel, and restore tabs.
         const std::filesystem::path wsRoot = workRoot / L"code-workspace-tests";
@@ -21300,8 +21345,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 }
             }
         }
-        check(openedByDoubleClick,
-              "double-clicking a file in the file explorer opens it in a docked code editor tab");
+        check(!openedByDoubleClick,
+              "double-clicking a file in the file explorer no longer opens it in a code editor");
+        // Files now reach the code editor by being dragged onto it (tested
+        // below); create the dirty-prompt panel through the explicit API here.
+        (void)dw.OpenCodeFileInPanel(dwRoot / L"double.cpp");
 
         // Dirty close prompt integration.
         int dirtyPanelId = -1;
@@ -21348,6 +21396,254 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         }
         check(dirtyPromptShown && !dw.ModalOpen(),
               "closing a code panel with unsaved edits shows the save / discard / cancel prompt and 取消 keeps it open");
+
+        // ---- Duplicate file names, binary placeholders, drag-and-drop and
+        // splitter dragging in the code editor --------------------------------
+        {
+            const std::filesystem::path dupRoot = workRoot / L"code-duplicate-titles";
+            std::filesystem::create_directories(dupRoot / L"src", ec);
+            std::filesystem::create_directories(dupRoot / L"a" / L"src", ec);
+            std::filesystem::create_directories(dupRoot / L"b" / L"src", ec);
+            writeCode(dupRoot / L"src" / L"main.cpp", "int main() {}\n");
+            writeCode(dupRoot / L"a" / L"src" / L"main.cpp", "int a() {}\n");
+            writeCode(dupRoot / L"b" / L"src" / L"main.cpp", "int b() {}\n");
+            writeCode(dupRoot / L"a" / L"only.cpp", "int a = 1;\n");
+            writeCode(dupRoot / L"b" / L"only.cpp", "int b = 2;\n");
+            {
+                std::ofstream png(dupRoot / L"pixel.png", std::ios::binary | std::ios::trunc);
+                const unsigned char pngBytes[] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n',
+                                                  0,    0,   0,   0x0D, 'I',  'H',  'D',  'R'};
+                png.write(reinterpret_cast<const char*>(pngBytes),
+                          static_cast<std::streamsize>(sizeof(pngBytes)));
+            }
+            CodeEditor dupEditor(fonts);
+            dupEditor.SetTheme(MakeTheme(true));
+            dupEditor.SetScale(1.0f);
+            std::string dupError;
+            const Rect dupBody{0.0f, 0.0f, 820.0f, 520.0f};
+            dupEditor.OpenFile(dupRoot / L"src" / L"main.cpp", &dupError);
+            const bool plainTitle = dupEditor.TabTitle(0) == "main.cpp";
+            dupEditor.OpenFile(dupRoot / L"a" / L"src" / L"main.cpp", &dupError);
+            const bool sameParentFallsBackToGrandparent =
+                dupEditor.TabTitle(0) == "code-duplicate-titles/src/main.cpp" &&
+                dupEditor.TabTitle(1) == "a/src/main.cpp";
+            dupEditor.OpenFile(dupRoot / L"b" / L"src" / L"main.cpp", &dupError);
+            const bool ancestorLevelAdded =
+                dupEditor.TabTitle(0) == "code-duplicate-titles/src/main.cpp" &&
+                dupEditor.TabTitle(1) == "a/src/main.cpp" &&
+                dupEditor.TabTitle(2) == "b/src/main.cpp";
+            dupEditor.OpenFile(dupRoot / L"a" / L"only.cpp", &dupError);
+            dupEditor.OpenFile(dupRoot / L"b" / L"only.cpp", &dupError);
+            const bool directParentShown = dupEditor.TabTitle(3) == "a/only.cpp" &&
+                                           dupEditor.TabTitle(4) == "b/only.cpp";
+            check(plainTitle && sameParentFallsBackToGrandparent && ancestorLevelAdded &&
+                      directParentShown,
+                  "tabs sharing a file name show their parent directory, adding one more ancestor level while still ambiguous");
+
+            // Non-text files open as a tab whose body shows the placeholder.
+            const bool pngOpened = dupEditor.OpenFile(dupRoot / L"pixel.png", &dupError);
+            const int pngTab = dupEditor.ActiveTab();
+            const bool pngUnsupported = pngOpened && dupEditor.TabUnsupported(pngTab) &&
+                                        dupEditor.TabTitle(pngTab) == "pixel.png" &&
+                                        dupEditor.TabText(pngTab).empty();
+            UiInput pngIdle;
+            pngIdle.time = 60.0;
+            pngIdle.mouseX = 300.0f;
+            pngIdle.mouseY = 300.0f;
+            (void)dupEditor.Update(pngIdle, dupBody, true);
+            pngIdle.time = 60.1;
+            pngIdle.chars = {'x'};
+            (void)dupEditor.Update(pngIdle, dupBody, true);
+            pngIdle.chars.clear();
+            DrawList pngDraw;
+            dupEditor.Draw(pngDraw, dupBody);
+            const bool pngReadOnly =
+                dupEditor.TabText(pngTab).empty() && !dupEditor.TabDirty(pngTab) &&
+                !dupEditor.SaveTab(pngTab, &dupError) && !pngDraw.Vertices().empty();
+            check(pngUnsupported && pngReadOnly,
+                  "a non-text file still opens as a tab and shows the 暂不支持此格式 placeholder (read-only)");
+
+            // Light theme reaches code editors that are already open.
+            EditorWorkspace lightWs(fonts, dupRoot);
+            lightWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            lightWs.SetTheme(MakeTheme(true));
+            const int lightCode = lightWs.OpenPanel(PanelType::CodeEditor);
+            lightWs.OpenCodeFile(lightCode, dupRoot / L"src" / L"main.cpp");
+            UiInput lightIdle;
+            lightIdle.time = 61.0;
+            lightIdle.mouseX = 4.0f;
+            lightIdle.mouseY = 4.0f;
+            (void)lightWs.Update(lightIdle);
+            const Theme lightTheme = MakeTheme(false);
+            lightWs.SetTheme(lightTheme);
+            (void)lightWs.Update(lightIdle);
+            DrawList lightDraw;
+            lightWs.Draw(lightDraw);
+            Color lightSample{};
+            const Rect lightArea = lightWs.CodePanel(lightCode)->TextAreaRect();
+            const bool lightSampled =
+                sampleColor(lightDraw,
+                            {lightArea.right() - 30.0f, lightArea.y + 160.0f}, lightSample);
+            check(lightSampled && lightSample.r == lightTheme.codeBg.r &&
+                      lightSample.g == lightTheme.codeBg.g &&
+                      lightSample.b == lightTheme.codeBg.b,
+                  "switching to the light theme also restyles an already-open code editor");
+
+            // Dragging from the explorer onto the code editor's title row or
+            // body opens the file there; double-click no longer opens files.
+            const std::filesystem::path dndRoot = workRoot / L"code-drag-drop";
+            std::filesystem::create_directories(dndRoot / L"src", ec);
+            writeCode(dndRoot / L"project.intro", "{}\n");
+            writeCode(dndRoot / L"src" / L"drop.cpp", "int drop = 1;\n");
+            writeCode(dndRoot / L"src" / L"drop2.cpp", "int drop2 = 2;\n");
+            writeCode(dndRoot / L"src" / L"noopen.cpp", "int noopen = 3;\n");
+            writeCode(dndRoot / L"src" / L"extra.cpp", "int extra = 4;\n");
+            EditorWorkspace dnd(fonts, dndRoot);
+            dnd.SetViewport(1280.0f, 800.0f, 1.0f);
+            dnd.SetTheme(MakeTheme(true));
+            const int dndExplorer = dnd.OpenPanel(PanelType::FileExplorer);
+            const int dndCode = dnd.OpenPanel(PanelType::CodeEditor);
+            dnd.ExpandExplorerPathForPreview(dndExplorer, dndRoot / L"src");
+            UiInput dndIdle;
+            dndIdle.time = 70.0;
+            dndIdle.mouseX = 4.0f;
+            dndIdle.mouseY = 4.0f;
+            (void)dnd.Update(dndIdle);
+            auto dndRow = [&](const std::string& name) {
+                for (int row = 0; row < dnd.ExplorerRowCount(dndExplorer); ++row) {
+                    if (dnd.ExplorerRowName(dndExplorer, row) == name) {
+                        return row;
+                    }
+                }
+                return -1;
+            };
+            double dndTime = 70.2;
+            auto dragExplorerRowTo = [&](int row, float toX, float toY) {
+                if (row < 0) {
+                    return false;
+                }
+                const Rect rowRect = dnd.ExplorerRowRect(dndExplorer, row);
+                UiInput down;
+                down.time = dndTime += 0.05;
+                down.mouseX = rowRect.x + 80.0f;
+                down.mouseY = rowRect.center().y;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                (void)dnd.Update(down);
+                UiInput move = down;
+                move.time = dndTime += 0.05;
+                move.mousePressed = false;
+                move.mouseX = toX;
+                move.mouseY = toY;
+                (void)dnd.Update(move);
+                const bool started = dnd.IsDraggingFiles();
+                UiInput up = move;
+                up.time = dndTime += 0.05;
+                up.mouseDown = false;
+                up.mouseReleased = true;
+                (void)dnd.Update(up);
+                UiInput idle = dndIdle;
+                idle.time = dndTime += 0.05;
+                (void)dnd.Update(idle);
+                dndIdle = idle;
+                return started;
+            };
+            const Rect dndHeader = dnd.PanelHeaderRect(dndCode);
+            const bool headerDragStarted =
+                dragExplorerRowTo(dndRow("drop.cpp"), dndHeader.center().x, dndHeader.center().y);
+            CodeEditor* dndEditor = dnd.CodePanel(dndCode);
+            const bool openedOnHeader = headerDragStarted && dndEditor &&
+                                        dndEditor->TabCount() == 1 &&
+                                        dndEditor->TabTitle(0) == "drop.cpp";
+            check(openedOnHeader,
+                  "dragging a file from the explorer onto the code editor title row opens it as a tab");
+            const Rect dndBodyRect = dnd.CodePanel(dndCode)->BodyRect();
+            const bool bodyDragStarted =
+                dragExplorerRowTo(dndRow("drop2.cpp"), dndBodyRect.center().x,
+                                  dndBodyRect.center().y);
+            const bool openedOnBody = bodyDragStarted && dndEditor &&
+                                      dndEditor->TabCount() == 2 &&
+                                      dndEditor->TabTitle(1) == "drop2.cpp";
+            check(openedOnBody,
+                  "dragging a file onto the code editor body also opens it as a tab (without moving the source file)");
+
+            const bool externalDropped = dnd.DropExternalFilesAt(
+                dndHeader.center().x, dndHeader.center().y,
+                {dndRoot / L"src" / L"extra.cpp"});
+            const bool externalOpened = externalDropped && dndEditor &&
+                                        dndEditor->TabCount() == 3 &&
+                                        dndEditor->TabTitle(2) == "extra.cpp";
+            check(externalOpened && std::filesystem::exists(dndRoot / L"src" / L"drop.cpp"),
+                  "files dropped from outside the app onto a code editor (title row or body) open there too");
+
+            const int noopenRow = dndRow("noopen.cpp");
+            if (noopenRow >= 0) {
+                const Rect rowRect = dnd.ExplorerRowRect(dndExplorer, noopenRow);
+                double t = dndTime += 0.1;
+                clickWorkspaceAt(dnd, dndIdle, t, rowRect.center().x, rowRect.center().y);
+                clickWorkspaceAt(dnd, dndIdle, t, rowRect.center().x, rowRect.center().y);
+                dndIdle.time = t + 0.05;
+            }
+            check(noopenRow >= 0 && dndEditor && dndEditor->TabCount() == 3,
+                  "double-clicking a file in the explorer no longer opens it in the code editor");
+
+            // Pressing / dragging the splitter at the code editor's side must
+            // resize the dock layout, not start a text selection.
+            EditorWorkspace spWs(fonts, dndRoot);
+            spWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            spWs.SetTheme(MakeTheme(true));
+            const int spExplorer = spWs.OpenPanel(PanelType::FileExplorer);
+            const int spCode = spWs.OpenPanel(PanelType::CodeEditor);
+            (void)spExplorer;
+            spWs.OpenCodeFile(spCode, dndRoot / L"src" / L"drop.cpp");
+            UiInput spIdle;
+            spIdle.time = 90.0;
+            spIdle.mouseX = 4.0f;
+            spIdle.mouseY = 4.0f;
+            (void)spWs.Update(spIdle);
+            const Rect spBefore = spWs.PanelRect(spCode);
+            const std::vector<Rect> splitterRects = spWs.SplitterRects();
+            Rect sideSplitter{};
+            float bestDistance = 1.0e9f;
+            for (int i = 0; i < static_cast<int>(splitterRects.size()); ++i) {
+                if (!spWs.SplitterHorizontalAt(i)) {
+                    continue;
+                }
+                const float distance = std::fabs(splitterRects[static_cast<size_t>(i)].center().x -
+                                                 spBefore.x);
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    sideSplitter = splitterRects[static_cast<size_t>(i)];
+                }
+            }
+            bool splitterDragged = false;
+            Rect spAfter = spBefore;
+            if (sideSplitter.w > 0.0f) {
+                double spTime = 90.1;
+                UiInput spDown = spIdle;
+                spDown.time = spTime;
+                spDown.mouseX = sideSplitter.center().x;
+                spDown.mouseY = sideSplitter.center().y;
+                spDown.mouseDown = true;
+                spDown.mousePressed = true;
+                (void)spWs.Update(spDown);
+                const bool active = spWs.IsDraggingSplitter();
+                UiInput spMove = spDown;
+                spMove.time = spTime += 0.05;
+                spMove.mousePressed = false;
+                spMove.mouseX = sideSplitter.center().x - 60.0f;
+                (void)spWs.Update(spMove);
+                UiInput spUp = spMove;
+                spUp.time = spTime += 0.05;
+                spUp.mouseDown = false;
+                spUp.mouseReleased = true;
+                (void)spWs.Update(spUp);
+                spAfter = spWs.PanelRect(spCode);
+                splitterDragged = active && spAfter.w > spBefore.w + 20.0f;
+            }
+            check(splitterDragged,
+                  "dragging the splitter on the code editor's left / right edge resizes the layout instead of selecting text");
+        }
     }
 
     // -------------------------------------------------------------------

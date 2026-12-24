@@ -125,6 +125,8 @@ public:
     int ActiveTab() const { return active_; }
     std::filesystem::path TabPath(int index) const;
     std::string TabTitle(int index) const;
+    bool TabUnsupported(int index) const;
+    std::string TabUnsupportedDetail(int index) const;
     bool TabDirty(int index) const;
     std::string TabText(int index) const;
     std::filesystem::path ActivePath() const { return TabPath(active_); }
@@ -198,6 +200,10 @@ private:
         bool tokensDirty = true;
         bool lineStartsDirty = true;
         bool dirty = false;
+        // Binary / oversized files still get a tab, but show a placeholder
+        // instead of editable text (and can never be saved back).
+        bool unsupported = false;
+        std::string unsupportedDetail;
         int desiredColumn = -1;
         double blinkStart = 0.0;
     };
@@ -286,6 +292,7 @@ private:
     Color TokenColor(CodeTokenKind kind) const;
     void DrawTabBar(DrawList& drawList);
     void DrawEditorArea(DrawList& drawList);
+    void DrawUnsupportedState(DrawList& drawList, const Tab& tab);
     void DrawFindBar(DrawList& drawList);
     void DrawStatusBar(DrawList& drawList);
     void DrawEmptyState(DrawList& drawList);
@@ -294,12 +301,15 @@ private:
     bool HandleFindKey(const UiInput& input);
     bool HandleGotoKey(const UiInput& input);
     bool HandleEditorKeys(const UiInput& input);
+    bool HandleTabShortcuts(const UiInput& input);
     bool HandleMouse(const UiInput& input);
     void SelectWordAt(Tab& tab, size_t offset);
     void SelectLineAt(Tab& tab, size_t offset);
     void ShowFind(bool replace);
     void CloseOverlays();
     bool HandleFindBarMouse(const UiInput& input);
+    void RefreshTabTitles();
+    std::vector<std::string> ComputeTabTitles() const;
 
     FontAtlas& fonts_;
     Theme theme_ = MakeTheme(true);
@@ -329,6 +339,7 @@ private:
     Rect toggleReplaceRect_{};
     std::vector<Rect> tabRects_;
     std::vector<Rect> tabCloseRects_;
+    std::vector<std::string> tabTitles_;
     int firstVisibleTab_ = 0;
     float verticalScrollbarRectX_ = 0.0f;
 

@@ -22,7 +22,7 @@ namespace {
 
 constexpr float kTabBarHeight = 34.0f;
 constexpr float kStatusBarHeight = 23.0f;
-constexpr float kTextPadLeft = 12.0f;
+constexpr float kTextPadLeft = 8.0f;
 constexpr float kTextPadTop = 6.0f;
 constexpr float kFindBarHeight = 42.0f;
 constexpr float kReplaceBarHeight = 76.0f;
@@ -54,6 +54,79 @@ std::string PathKey(const std::filesystem::path& path) {
     std::string key = platform::PathToUtf8(path.lexically_normal());
     std::replace(key.begin(), key.end(), '/', '\\');
     return ToLowerAscii(key);
+}
+
+// Binary files are never decoded as text: opening one shows a placeholder.
+// A NUL byte is the strongest hint, with a control-character fallback for
+// formats that avoid NULs in their header, plus well-known binary extensions.
+bool LooksLikeBinaryFile(const std::filesystem::path& path, const std::string& data) {
+    static const std::unordered_set<std::string> binaryExtensions = {
+        ".png",  ".jpg",  ".jpeg", ".gif",  ".bmp",  ".ico",  ".webp", ".dds",  ".tga",
+        ".exr",  ".psd",  ".exe",  ".dll",  ".pdb",  ".so",   ".dylib", ".zip",  ".7z",
+        ".rar",  ".gz",   ".tgz",  ".bz2",  ".xz",   ".pdf",  ".doc",  ".docx", ".xls",
+        ".xlsx", ".ppt",  ".pptx", ".mp3",  ".wav",  ".ogg",  ".flac", ".mp4",  ".avi",
+        ".mkv",  ".mov",  ".webm", ".ttf",  ".otf",  ".woff", ".woff2", ".class", ".jar",
+    };
+    const std::string extension = ToLowerAscii(platform::PathToUtf8(path.extension()));
+    if (binaryExtensions.count(extension) != 0) {
+        return true;
+    }
+    const size_t limit = std::min<size_t>(data.size(), 8192);
+    size_t controlCount = 0;
+    for (size_t i = 0; i < limit; ++i) {
+        const unsigned char c = static_cast<unsigned char>(data[i]);
+        if (c == 0) {
+            return true;
+        }
+        if (c < 0x20 && c != '\t' && c != '\n' && c != '\r' && c != '\f' && c != '\v') {
+            ++controlCount;
+        }
+    }
+    // A few stray control characters are still fine inside a text file; a
+    // dense block of them means the payload is a binary format.
+    return limit > 0 && controlCount * 100 > limit;
+}
+
+// Builds the part of a tab title shown when several tabs share a file name:
+// the file name plus `depth` ancestor directory names ("src/main.cpp",
+// "a/src/main.cpp", ...).
+std::string TabTitleWithAncestors(const std::filesystem::path& path, int depth) {
+    std::string title = platform::PathToUtf8(path.filename());
+    if (title.empty()) {
+        title = platform::PathToUtf8(path);
+    }
+    std::filesystem::path parent = path.parent_path();
+    for (int i = 0; i < depth && !parent.empty(); ++i) {
+        std::string part = platform::PathToUtf8(parent.filename());
+        const bool atRoot = part.empty();
+        if (atRoot) {
+            part = platform::PathToUtf8(parent.root_name());
+        }
+        if (part.empty()) {
+            break;
+        }
+        title = part + "/" + title;
+        if (atRoot) {
+            break;
+        }
+        parent = parent.parent_path();
+    }
+    return title;
+}
+
+// Number of ancestor directory names available for disambiguation (the drive
+// root counts as one more name so "C:/..." and "D:/..." can be told apart).
+int TabTitleAncestorLimit(const std::filesystem::path& path) {
+    int limit = 0;
+    std::filesystem::path parent = path.parent_path();
+    while (!parent.empty()) {
+        ++limit;
+        if (parent.filename().empty()) {
+            break; // root reached: its root_name (e.g. "C:") was counted
+        }
+        parent = parent.parent_path();
+    }
+    return limit;
 }
 
 void AddToken(std::vector<CodeToken>& tokens, size_t start, size_t end, CodeTokenKind kind) {
@@ -967,7 +1040,83 @@ std::filesystem::path CodeEditor::TabPath(int index) const {
 
 std::string CodeEditor::TabTitle(int index) const {
     const Tab* tab = TabAt(index);
-    return tab ? tab->displayName : std::string{};
+    if (!tab) {
+        return std::string{};
+    }
+    if (tabTitles_.size() != tabs_.size()) {
+        return tab->displayName;
+    }
+    return tabTitles_[static_cast<size_t>(index)];
+}
+
+bool CodeEditor::TabUnsupported(int index) const {
+    const Tab* tab = TabAt(index);
+    return tab && tab->unsupported;
+}
+
+std::string CodeEditor::TabUnsupportedDetail(int index) const {
+    const Tab* tab = TabAt(index);
+    return tab ? tab->unsupportedDetail : std::string{};
+}
+
+// When several tabs show the same file name the whole group gains its
+// immediate parent directory, then one more ancestor level at a time until
+// every title in the group is distinct again.
+std::vector<std::string> CodeEditor::ComputeTabTitles() const {
+    std::vector<std::string> titles(tabs_.size());
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+        titles[i] = tabs_[i]->displayName;
+    }
+    std::vector<bool> handled(tabs_.size(), false);
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+        if (handled[i]) {
+            continue;
+        }
+        std::vector<size_t> group;
+        for (size_t j = i; j < tabs_.size(); ++j) {
+            if (!handled[j] && tabs_[j]->displayName == tabs_[i]->displayName) {
+                group.push_back(j);
+            }
+        }
+        for (size_t j : group) {
+            handled[j] = true;
+        }
+        if (group.size() < 2) {
+            continue;
+        }
+        int maxDepth = 0;
+        for (size_t j : group) {
+            maxDepth = std::max(maxDepth, TabTitleAncestorLimit(tabs_[j]->path));
+        }
+        for (int depth = 0; depth <= maxDepth; ++depth) {
+            std::vector<std::string> candidate(group.size());
+            for (size_t k = 0; k < group.size(); ++k) {
+                const Tab& tab = *tabs_[group[k]];
+                candidate[k] = tab.path.empty() ? tab.displayName
+                                                : TabTitleWithAncestors(tab.path, depth);
+            }
+            bool distinct = true;
+            for (size_t a = 0; a < candidate.size() && distinct; ++a) {
+                for (size_t b = a + 1; b < candidate.size(); ++b) {
+                    if (candidate[a] == candidate[b]) {
+                        distinct = false;
+                        break;
+                    }
+                }
+            }
+            if (distinct || depth == maxDepth) {
+                for (size_t k = 0; k < group.size(); ++k) {
+                    titles[group[k]] = candidate[k];
+                }
+                break;
+            }
+        }
+    }
+    return titles;
+}
+
+void CodeEditor::RefreshTabTitles() {
+    tabTitles_ = ComputeTabTitles();
 }
 
 bool CodeEditor::TabDirty(int index) const {
@@ -1035,6 +1184,11 @@ void CodeEditor::EnsureLineStarts(Tab& tab) {
 }
 
 void CodeEditor::EnsureTokens(Tab& tab) {
+    if (tab.unsupported) {
+        tab.tokens.clear();
+        tab.tokensDirty = false;
+        return;
+    }
     if (!tab.tokensDirty && tab.tokens.size() == tab.lineStarts.size()) {
         return;
     }
@@ -1084,27 +1238,33 @@ bool CodeEditor::OpenFile(const std::filesystem::path& rawPath, std::string* err
         }
         return false;
     }
+    std::string text;
+    bool unsupported = false;
+    std::string unsupportedDetail;
     if (size > kMaxFileBytes) {
-        if (error) {
-            *error = "文件过大（超过 4 MB），代码编辑器未打开";
+        // Oversized files still get a tab, but are never loaded into memory:
+        // the code area shows the unsupported-format placeholder instead.
+        unsupported = true;
+        unsupportedDetail = "文件过大（超过 4 MB）";
+    } else {
+        std::ifstream stream(path, std::ios::binary);
+        if (!stream) {
+            if (error) {
+                *error = "无法打开文件";
+            }
+            return false;
         }
-        return false;
-    }
-    std::ifstream stream(path, std::ios::binary);
-    if (!stream) {
-        if (error) {
-            *error = "无法打开文件";
+        text.assign((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+        if (LooksLikeBinaryFile(path, text)) {
+            // Binary files are opened as a placeholder tab: no editable text,
+            // no syntax highlighting, and saving them back is refused.
+            unsupported = true;
+            unsupportedDetail = "二进制文件";
+            text.clear();
+        } else {
+            text = NormalizeNewlines(std::move(text));
         }
-        return false;
     }
-    std::string text((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
-    if (text.find('\0') != std::string::npos) {
-        if (error) {
-            *error = "这是二进制文件，无法在代码编辑器中打开";
-        }
-        return false;
-    }
-    text = NormalizeNewlines(std::move(text));
     auto tab = std::make_unique<Tab>();
     tab->path = path;
     tab->displayName = platform::PathToUtf8(path.filename());
@@ -1113,6 +1273,8 @@ bool CodeEditor::OpenFile(const std::filesystem::path& rawPath, std::string* err
     }
     tab->text = std::move(text);
     tab->savedText = tab->text;
+    tab->unsupported = unsupported;
+    tab->unsupportedDetail = std::move(unsupportedDetail);
     tab->language = DetectCodeLanguage(path);
     tab->lineStartsDirty = true;
     tab->tokensDirty = true;
@@ -1156,6 +1318,13 @@ bool CodeEditor::SaveTab(int index, std::string* error) {
         }
         return false;
     }
+    if (tab->unsupported) {
+        if (error) {
+            *error = "暂不支持保存此格式";
+        }
+        error_ = "暂不支持保存此格式";
+        return false;
+    }
     if (tab->path.empty()) {
         if (error) {
             *error = "当前缓冲区没有磁盘路径";
@@ -1182,7 +1351,7 @@ bool CodeEditor::SaveActive(std::string* error) { return SaveTab(active_, error)
 int CodeEditor::SaveAll() {
     int saved = 0;
     for (int i = 0; i < static_cast<int>(tabs_.size()); ++i) {
-        if (tabs_[i]->dirty && !tabs_[i]->path.empty()) {
+        if (tabs_[i]->dirty && !tabs_[i]->path.empty() && !tabs_[i]->unsupported) {
             std::string error;
             if (SaveTab(i, &error)) {
                 ++saved;
@@ -2361,6 +2530,7 @@ void CodeEditor::Layout(const Rect& body) {
     body_ = body;
     tabRects_.assign(tabs_.size(), {});
     tabCloseRects_.assign(tabs_.size(), {});
+    RefreshTabTitles();
     if (body.w <= 0.0f || body.h <= 0.0f) {
         tabBar_ = {};
         editorArea_ = {};
@@ -2387,7 +2557,7 @@ void CodeEditor::Layout(const Rect& body) {
     }
     const float spaceWidth = fonts_.Measure(" ", kMonoFace, CodePx());
     const float gutterWidth =
-        std::min(std::max(S(44.0f), S(22.0f) + spaceWidth * static_cast<float>(digits)),
+        std::min(std::max(S(34.0f), S(14.0f) + spaceWidth * static_cast<float>(digits)),
                  std::max(S(32.0f), editorArea_.w * 0.34f));
     gutter_ = {editorArea_.x, editorArea_.y, std::min(gutterWidth, editorArea_.w), editorArea_.h};
     textArea_ = {gutter_.right(), editorArea_.y,
@@ -2398,7 +2568,9 @@ void CodeEditor::Layout(const Rect& body) {
         firstVisibleTab_ = std::clamp(firstVisibleTab_, 0, count - 1);
         std::vector<float> widths(static_cast<size_t>(count), 0.0f);
         for (int i = 0; i < count; ++i) {
-            const std::string title = tabs_[static_cast<size_t>(i)]->displayName;
+            const std::string title = i < static_cast<int>(tabTitles_.size())
+                                          ? tabTitles_[static_cast<size_t>(i)]
+                                          : tabs_[static_cast<size_t>(i)]->displayName;
             widths[static_cast<size_t>(i)] =
                 std::clamp(fonts_.Measure(title, kRegularFace, Px(12.5f)) + S(62.0f),
                            S(112.0f), S(196.0f));
@@ -2701,6 +2873,34 @@ bool CodeEditor::HandleFindKey(const UiInput& input) {
     return true;
 }
 
+// Ctrl+Tab / Ctrl+Shift+Tab cycle through the open tabs (wrapping around),
+// Ctrl+W asks to close the active one. These win over the find / goto fields
+// so switching or closing a tab works no matter where the keyboard focus is.
+bool CodeEditor::HandleTabShortcuts(const UiInput& input) {
+    if (!input.ctrl || input.alt) {
+        return false;
+    }
+    auto hasKey = [&](int key) {
+        return std::find(input.keys.begin(), input.keys.end(), key) != input.keys.end();
+    };
+    if (hasKey(GLFW_KEY_TAB)) {
+        if (tabs_.size() > 1) {
+            const int count = static_cast<int>(tabs_.size());
+            const int next =
+                input.shift ? (active_ - 1 + count) % count : (active_ + 1) % count;
+            SetActiveTab(next);
+        }
+        return true;
+    }
+    if (hasKey(GLFW_KEY_W)) {
+        if (active_ >= 0) {
+            (void)RequestCloseTab(active_);
+        }
+        return true;
+    }
+    return false;
+}
+
 bool CodeEditor::HandleEditorKeys(const UiInput& input) {
     if (input.keys.empty() && input.chars.empty()) {
         return false;
@@ -2709,7 +2909,7 @@ bool CodeEditor::HandleEditorKeys(const UiInput& input) {
     auto hasKey = [&](int key) {
         return std::find(input.keys.begin(), input.keys.end(), key) != input.keys.end();
     };
-    if (!tab) {
+    if (!tab || tab->unsupported) {
         if (hasKey(GLFW_KEY_ESCAPE)) {
             CloseOverlays();
             return true;
@@ -3097,6 +3297,15 @@ bool CodeEditor::HandleMouse(const UiInput& input) {
             fieldFocus_ = FieldFocus::None;
         }
     }
+    // Middle-clicking a tab closes that tab (Ctrl+W closes the active tab).
+    if (input.mousePressedMiddle && tabBar_.contains(mouseX_, mouseY_)) {
+        const int tabIndex = TabIndexAt(mouseX_, mouseY_);
+        if (tabIndex >= 0) {
+            fieldFocus_ = FieldFocus::None;
+            (void)RequestCloseTab(tabIndex);
+            return true;
+        }
+    }
     if (input.mousePressed) {
         if (tabBar_.contains(mouseX_, mouseY_) && !(findOpen_ && findBar_.contains(mouseX_, mouseY_))) {
             const int closeIndex = CloseIndexAt(mouseX_, mouseY_);
@@ -3247,7 +3456,9 @@ bool CodeEditor::Update(const UiInput& input, const Rect& body, bool focused) {
     }
     bool handled = false;
     const bool hasTextInput = !input.keys.empty() || !input.chars.empty();
-    if (gotoOpen_ && fieldFocus_ == FieldFocus::Goto) {
+    if (HandleTabShortcuts(input)) {
+        handled = true;
+    } else if (gotoOpen_ && fieldFocus_ == FieldFocus::Goto) {
         handled = HandleGotoKey(input) || handled;
     } else if (findOpen_ && (fieldFocus_ == FieldFocus::Find || fieldFocus_ == FieldFocus::Replace)) {
         handled = HandleFindKey(input) || handled;
@@ -3359,10 +3570,13 @@ void CodeEditor::DrawTabBar(DrawList& drawList) {
             drawList.AddRect(rect, theme_.codeTabHoverBg);
         }
         const Tab* tab = tabs_[static_cast<size_t>(i)].get();
+        const std::string& title = i < static_cast<int>(tabTitles_.size())
+                                       ? tabTitles_[static_cast<size_t>(i)]
+                                       : tab->displayName;
         const float textX = rect.x + S(11.0f);
         const float textMax = std::max(0.0f, rect.right() - S(31.0f) - textX);
         drawList.AddTextEllipsized(fonts_, textX, BaselineInRect(rect, kRegularFace, titlePx),
-                                   tab->displayName, kRegularFace, titlePx,
+                                   title, kRegularFace, titlePx,
                                    isActive ? theme_.text : theme_.textDim, textMax);
         const Rect close = tabCloseRects_[static_cast<size_t>(i)];
         if (close.w > 1.0f) {
@@ -3389,6 +3603,10 @@ void CodeEditor::DrawEditorArea(DrawList& drawList) {
                      WithAlpha(theme_.divider, 140));
     Tab* tab = Active();
     if (!tab) {
+        return;
+    }
+    if (tab->unsupported) {
+        DrawUnsupportedState(drawList, *tab);
         return;
     }
     EnsureLineStarts(*tab);
@@ -3478,7 +3696,7 @@ void CodeEditor::DrawEditorArea(DrawList& drawList) {
         const float y = LineY(*tab, line);
         const std::string label = std::to_string(line + 1);
         const float width = fonts_.Measure(label, kMonoFace, numberPx);
-        const float x = gutter_.right() - S(10.0f) - width;
+        const float x = gutter_.right() - S(6.0f) - width;
         drawList.AddText(fonts_, x,
                          BaselineInRect({x, y, width, lineHeight}, kMonoFace, numberPx), label,
                          kMonoFace, numberPx,
@@ -3504,6 +3722,40 @@ void CodeEditor::DrawEditorArea(DrawList& drawList) {
         drawList.AddRoundedRect({trackX, thumbY, trackWidth, thumbHeight}, trackWidth * 0.5f,
                                 WithAlpha(theme_.scrollThumb, 215));
     }
+}
+
+void CodeEditor::DrawUnsupportedState(DrawList& drawList, const Tab& tab) {
+    if (editorArea_.w <= 1.0f || editorArea_.h <= 1.0f) {
+        return;
+    }
+    drawList.SetScissor(editorArea_);
+    const float centerY = editorArea_.y + editorArea_.h * 0.44f;
+    const std::string message = "暂不支持此格式";
+    const int messagePx = Px(15.0f);
+    const float messageWidth = fonts_.Measure(message, kFaceBold, messagePx);
+    if (messageWidth <= editorArea_.w - S(16.0f)) {
+        drawList.AddText(fonts_, editorArea_.center().x - messageWidth * 0.5f,
+                         BaselineInRect({editorArea_.x, centerY - S(12.0f), editorArea_.w,
+                                         S(26.0f)},
+                                        kFaceBold, messagePx),
+                         message, kFaceBold, messagePx, theme_.textDim);
+    } else {
+        drawList.AddTextEllipsized(
+            fonts_, editorArea_.x + S(10.0f),
+            BaselineInRect({editorArea_.x, centerY - S(12.0f), editorArea_.w, S(26.0f)},
+                           kFaceBold, messagePx),
+            message, kFaceBold, messagePx, theme_.textDim, editorArea_.w - S(20.0f));
+    }
+    if (!tab.unsupportedDetail.empty()) {
+        const int detailPx = Px(12.0f);
+        drawList.AddTextEllipsized(
+            fonts_, editorArea_.x + S(10.0f),
+            BaselineInRect({editorArea_.x, centerY + S(16.0f), editorArea_.w, S(20.0f)},
+                           kRegularFace, detailPx),
+            tab.unsupportedDetail, kRegularFace, detailPx, theme_.textFaint,
+            std::max(0.0f, editorArea_.w - S(20.0f)));
+    }
+    drawList.ResetScissor();
 }
 
 void CodeEditor::DrawStatusBar(DrawList& drawList) {
@@ -3589,7 +3841,7 @@ void CodeEditor::DrawEmptyState(DrawList& drawList) {
         }
     };
     centered("代码编辑器", kFaceBold, Px(16.0f), theme_.textDim, centerY, S(26.0f));
-    centered("在文件资源管理器中双击文件以打开", kRegularFace, Px(12.5f), theme_.textFaint,
+    centered("将文件拖到代码编辑器以打开", kRegularFace, Px(12.5f), theme_.textFaint,
              centerY + S(28.0f), S(22.0f));
     centered("Ctrl+F 查找   Ctrl+H 替换   Ctrl+G 转到行", kRegularFace, Px(12.0f),
              theme_.textFaint, centerY + S(52.0f), S(22.0f));
