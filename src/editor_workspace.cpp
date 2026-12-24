@@ -821,6 +821,200 @@ void EditorWorkspace::SetProjectRoot(const std::filesystem::path& root) {
     }
 }
 
+CodeEditor* EditorWorkspace::CodePanel(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::CodeEditor ? panel->code.get() : nullptr;
+}
+
+const CodeEditor* EditorWorkspace::CodePanel(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::CodeEditor ? panel->code.get() : nullptr;
+}
+
+bool EditorWorkspace::OpenCodeFile(int panelId, const std::filesystem::path& path) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::CodeEditor || !panel->code) {
+        return false;
+    }
+    std::string error;
+    if (!panel->code->OpenFile(path, &error)) {
+        LogWarn("Could not open code file '%s': %s", platform::PathToUtf8(path).c_str(),
+                error.c_str());
+        return false;
+    }
+    activePanelId_ = panel->id;
+    RenumberTitles();
+    ComputeLayout();
+    return true;
+}
+
+int EditorWorkspace::OpenCodeFileInPanel(const std::filesystem::path& path) {
+    Panel* target = FindPanel(activePanelId_);
+    if (!target || target->type != PanelType::CodeEditor || !target->code) {
+        target = nullptr;
+        for (auto& panel : panels_) {
+            if (panel->type == PanelType::CodeEditor && panel->code) {
+                target = panel.get();
+                break;
+            }
+        }
+    }
+    bool created = false;
+    int panelId = target ? target->id : -1;
+    if (panelId < 0) {
+        panelId = OpenPanel(PanelType::CodeEditor);
+        created = true;
+    }
+    if (panelId < 0 || !OpenCodeFile(panelId, path)) {
+        if (created) {
+            ClosePanelInternal(panelId);
+        }
+        return -1;
+    }
+    return panelId;
+}
+
+bool EditorWorkspace::CodeDirty(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::CodeEditor || !panel->code) {
+        return false;
+    }
+    for (int i = 0; i < panel->code->TabCount(); ++i) {
+        if (panel->code->TabDirty(i)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool EditorWorkspace::HasDirtyCodePanels() const {
+    for (const auto& panel : panels_) {
+        if (panel->type == PanelType::CodeEditor && panel->code) {
+            for (int i = 0; i < panel->code->TabCount(); ++i) {
+                if (panel->code->TabDirty(i)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool EditorWorkspace::SaveCodePanelTabs(Panel& panel, int onlyTab) {
+    if (panel.type != PanelType::CodeEditor || !panel.code) {
+        return false;
+    }
+    bool allSaved = true;
+    const int count = onlyTab >= 0 ? 1 : panel.code->TabCount();
+    for (int i = 0; i < count; ++i) {
+        const int index = onlyTab >= 0 ? onlyTab : i;
+        if (index < 0 || index >= panel.code->TabCount() || !panel.code->TabDirty(index)) {
+            continue;
+        }
+        std::string error;
+        if (!panel.code->SaveTab(index, &error)) {
+            LogWarn("Could not save code file: %s", error.c_str());
+            allSaved = false;
+        }
+    }
+    return allSaved;
+}
+
+bool EditorWorkspace::SaveCode(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::CodeEditor && SaveCodePanelTabs(*panel);
+}
+
+bool EditorWorkspace::SaveActiveCode() {
+    Panel* active = FindPanel(activePanelId_);
+    if (active && active->type == PanelType::CodeEditor) {
+        return SaveCodePanelTabs(*active);
+    }
+    return false;
+}
+
+void EditorWorkspace::StartUnsavedCodeModal(Panel& panel, int tabIndex) {
+    if (panel.type != PanelType::CodeEditor || !panel.code) {
+        return;
+    }
+    std::vector<std::string> names;
+    if (tabIndex >= 0) {
+        if (tabIndex >= panel.code->TabCount() || !panel.code->TabDirty(tabIndex)) {
+            return;
+        }
+        names.push_back(panel.code->TabTitle(tabIndex));
+    } else {
+        for (int i = 0; i < panel.code->TabCount(); ++i) {
+            if (panel.code->TabDirty(i)) {
+                names.push_back(panel.code->TabTitle(i));
+            }
+        }
+    }
+    if (names.empty()) {
+        return;
+    }
+    ModalState modal;
+    modal.kind = ModalKind::UnsavedCodeChanges;
+    modal.panelId = panel.id;
+    modal.codeTabIndex = tabIndex;
+    modal.title = "未保存的文件";
+    if (names.size() == 1) {
+        modal.description = "文件 “" + names.front() + "” 有未保存的更改。";
+    } else {
+        std::string joined;
+        for (size_t i = 0; i < names.size(); ++i) {
+            if (i > 0) {
+                joined += "、";
+            }
+            joined += names[i];
+        }
+        modal.description = "有 " + std::to_string(names.size()) +
+                            " 个文件有未保存的更改：" + joined + "。";
+    }
+    modal.detail = "是否在关闭前保存更改？";
+    modal.confirmLabel = "保存";
+    modal_ = std::move(modal);
+    modalPressed_ = ModalButton::None;
+    LayoutModal();
+}
+
+void EditorWorkspace::StartUnsavedCodeExitModal() {
+    int count = 0;
+    std::string first;
+    for (const auto& panel : panels_) {
+        if (panel->type != PanelType::CodeEditor || !panel->code) {
+            continue;
+        }
+        for (int i = 0; i < panel->code->TabCount(); ++i) {
+            if (!panel->code->TabDirty(i)) {
+                continue;
+            }
+            if (first.empty()) {
+                first = panel->code->TabTitle(i);
+            }
+            ++count;
+        }
+    }
+    if (count == 0) {
+        return;
+    }
+    ModalState modal;
+    modal.kind = ModalKind::UnsavedCodeChanges;
+    modal.panelId = -1;
+    modal.codeTabIndex = -1;
+    modal.title = "未保存的文件";
+    if (count == 1) {
+        modal.description = "文件 “" + first + "” 有未保存的更改。";
+    } else {
+        modal.description = "有 " + std::to_string(count) + " 个文件有未保存的更改。";
+    }
+    modal.detail = "是否在退出前保存更改？";
+    modal.confirmLabel = "保存";
+    modal_ = std::move(modal);
+    modalPressed_ = ModalButton::None;
+    LayoutModal();
+}
+
 namespace {
 
 uint64_t SceneFileOrderTime(const std::filesystem::path& path) {
@@ -974,6 +1168,7 @@ void EditorWorkspace::PreloadFonts() {
         const int px = Px(dip);
         fonts_.PrebakeAscii(kFaceRegular, px);
         fonts_.PrebakeAscii(kFaceBold, px);
+        fonts_.PrebakeAscii(FontAtlas::kFaceMono, px);
     }
 }
 
@@ -1085,10 +1280,12 @@ void EditorWorkspace::ComputeLayout() {
             }
             continue;
         }
-        if (panel->type == PanelType::SceneEditor || panel->type == PanelType::MaterialGraph) {
-            // The scene editor and material blueprint use a short pinned
-            // title row like the explorer's root row: an icon on the left,
-            // the bound document name (with extension) on the right.
+        if (panel->type == PanelType::SceneEditor || panel->type == PanelType::MaterialGraph ||
+            panel->type == PanelType::CodeEditor) {
+            // The scene editor, material blueprint and code editor share one
+            // short pinned title row like the explorer's root row: same
+            // background colour and 26 DIP height, with an icon on the left
+            // and the document name on the right.
             const float titleHeight = std::min(S(kExplorerRowHeight), rect.h);
             panel->headerRect = {rect.x, rect.y, rect.w, std::max(0.0f, titleHeight)};
             const float closeSize =
@@ -1311,6 +1508,12 @@ void EditorWorkspace::RenumberTitles() {
                                ? std::string(PanelBaseLabel(panel->type))
                                : platform::PathToUtf8(materialPath.filename());
             continue;
+        }
+        if (panel->type == PanelType::CodeEditor) {
+            if (panel->code && panel->code->TabCount() > 0) {
+                panel->title = panel->code->ActiveTitle();
+                continue;
+            }
         }
         std::string title = PanelBaseLabel(panel->type);
         if (counts[typeIndex] > 1) {
@@ -4608,6 +4811,12 @@ int EditorWorkspace::OpenPanel(PanelType type) {
                 }
             });
     }
+    if (type == PanelType::CodeEditor) {
+        panel->code = std::make_unique<CodeEditor>(fonts_);
+        panel->code->SetTheme(theme_);
+        panel->code->SetScale(scale_);
+        panel->code->SetProjectRoot(projectRoot_);
+    }
     const int newId = panel->id;
     panels_.push_back(std::move(panel));
     RenumberTitles();
@@ -4834,6 +5043,24 @@ std::string EditorWorkspace::SerializeLayout() const {
                 break;
             case PanelType::CodeEditor:
                 leaf["panel"] = "code";
+                if (panel->code) {
+                    json files = json::array();
+                    int activeFile = 0;
+                    for (int i = 0; i < panel->code->TabCount(); ++i) {
+                        const std::filesystem::path path = panel->code->TabPath(i);
+                        if (path.empty()) {
+                            continue;
+                        }
+                        if (i == panel->code->ActiveTab()) {
+                            activeFile = static_cast<int>(files.size());
+                        }
+                        files.push_back(platform::PathToUtf8(path));
+                    }
+                    if (!files.empty()) {
+                        leaf["files"] = std::move(files);
+                        leaf["activeFile"] = activeFile;
+                    }
+                }
                 break;
             case PanelType::SceneEditor:
                 leaf["panel"] = "scene";
@@ -4899,6 +5126,8 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
         PanelType type = PanelType::FileExplorer;
         std::filesystem::path scenePath;
         std::filesystem::path materialPath;
+        std::vector<std::filesystem::path> codeFiles;
+        int activeCodeTab = 0;
         float viewRatio = 0.76f;
         float outlineRatio = 0.5f;
         float materialUvRatio = -1.0f;
@@ -4928,6 +5157,17 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
                 node->type = PanelType::FileExplorer;
             } else if (type == "code") {
                 node->type = PanelType::CodeEditor;
+                if (nodeJson.contains("files") && nodeJson["files"].is_array()) {
+                    for (const json& file : nodeJson["files"]) {
+                        if (file.is_string()) {
+                            node->codeFiles.push_back(
+                                platform::PathFromUtf8(file.get<std::string>()));
+                        }
+                    }
+                }
+                if (nodeJson.contains("activeFile") && nodeJson["activeFile"].is_number_integer()) {
+                    node->activeCodeTab = nodeJson["activeFile"].get<int>();
+                }
             } else if (type == "scene") {
                 node->type = PanelType::SceneEditor;
                 if (nodeJson.contains("scene") && nodeJson["scene"].is_string()) {
@@ -5043,6 +5283,23 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
                         std::filesystem::is_regular_file(parsedNode->scenePath, sceneEc)) {
                         panel->scenePath = parsedNode->scenePath.lexically_normal();
                     }
+                }
+            }
+            if (panel->type == PanelType::CodeEditor) {
+                panel->code = std::make_unique<CodeEditor>(fonts_);
+                panel->code->SetTheme(theme_);
+                panel->code->SetScale(scale_);
+                panel->code->SetProjectRoot(projectRoot_);
+                for (const std::filesystem::path& file : parsedNode->codeFiles) {
+                    std::string error;
+                    if (!panel->code->OpenFile(file, &error)) {
+                        LogWarn("Could not restore code panel file '%s': %s",
+                                platform::PathToUtf8(file).c_str(), error.c_str());
+                    }
+                }
+                if (panel->code->TabCount() > 0) {
+                    panel->code->SetActiveTab(
+                        std::clamp(parsedNode->activeCodeTab, 0, panel->code->TabCount() - 1));
                 }
             }
             const int id = panel->id;
@@ -5969,11 +6226,17 @@ void EditorWorkspace::CompletePress(const UiInput& input) {
             }
             SelectSingleExplorerRow(*panel, row);
             const bool doubleClick =
-                info.isDirectory && state.lastClickKey == info.key &&
+                state.lastClickKey == info.key &&
                 input.time >= state.lastClickTime &&
                 input.time - state.lastClickTime <= kDoubleClickSeconds;
             if (doubleClick) {
-                ToggleExplorerRow(*panel, row);
+                state.lastClickKey.clear();
+                state.lastClickTime = -10000.0;
+                if (info.isDirectory) {
+                    ToggleExplorerRow(*panel, row);
+                } else {
+                    (void)OpenCodeFileInPanel(ExplorerRowPath(*panel, info));
+                }
             } else {
                 state.lastClickKey = info.key;
                 state.lastClickTime = input.time;
@@ -6600,6 +6863,10 @@ void EditorWorkspace::UpdateCursor() {
             cursor_ = CursorType::Hand;
             return;
         }
+    } else if (panel->type == PanelType::CodeEditor && panel->code) {
+        panel->code->UpdateCursorAt(mouseX_, mouseY_);
+        cursor_ = panel->code->Cursor();
+        return;
     } else if (panel->headerRect.contains(mouseX_, mouseY_)) {
         cursor_ = CursorType::Arrow;
         return;
@@ -8299,8 +8566,10 @@ void EditorWorkspace::LayoutModal() {
         return;
     }
     const Rect area = WorkArea();
-    const float dialogWidth = std::min(S(modal_.kind == ModalKind::UnsavedSceneChanges ? 480.0f
-                                                                                     : 440.0f),
+    const float dialogWidth = std::min(S(modal_.kind == ModalKind::UnsavedSceneChanges ||
+                                                modal_.kind == ModalKind::UnsavedCodeChanges
+                                            ? 480.0f
+                                            : 440.0f),
                                        std::max(S(260.0f), area.w - S(24.0f)));
     const float dialogHeight =
         std::min(S(196.0f), std::max(S(176.0f), area.h - S(16.0f)));
@@ -8325,7 +8594,8 @@ void EditorWorkspace::LayoutModal() {
     modal_.confirmRect = {dialog.right() - padding - confirmWidth, buttonY, confirmWidth,
                           buttonHeight};
     modal_.discardRect = {};
-    if (modal_.kind == ModalKind::UnsavedSceneChanges) {
+    if (modal_.kind == ModalKind::UnsavedSceneChanges ||
+        modal_.kind == ModalKind::UnsavedCodeChanges) {
         const float discardWidth = S(88.0f);
         modal_.discardRect = {modal_.confirmRect.x - gap - discardWidth, buttonY, discardWidth,
                               buttonHeight};
@@ -8339,7 +8609,8 @@ void EditorWorkspace::LayoutModal() {
 
 void EditorWorkspace::UpdateModalInput(const UiInput& input) {
     LayoutModal();
-    const bool unsavedPrompt = modal_.kind == ModalKind::UnsavedSceneChanges;
+    const bool unsavedPrompt = modal_.kind == ModalKind::UnsavedSceneChanges ||
+                               modal_.kind == ModalKind::UnsavedCodeChanges;
     if (input.mousePressed) {
         if (modal_.confirmRect.contains(input.mouseX, input.mouseY)) {
             modalPressed_ = ModalButton::Confirm;
@@ -8404,6 +8675,49 @@ void EditorWorkspace::UpdateModalInput(const UiInput& input) {
 }
 
 void EditorWorkspace::ConfirmModal() {
+    if (modal_.kind == ModalKind::UnsavedCodeChanges) {
+        const bool exitRequest = modal_.panelId < 0;
+        const int panelId = modal_.panelId;
+        const int tabIndex = modal_.codeTabIndex;
+        bool allSaved = true;
+        if (exitRequest) {
+            for (auto& panel : panels_) {
+                if (panel->type == PanelType::CodeEditor && panel->code &&
+                    !SaveCodePanelTabs(*panel)) {
+                    allSaved = false;
+                }
+            }
+        } else if (Panel* target = FindPanel(panelId)) {
+            if (target->type != PanelType::CodeEditor || !target->code) {
+                CloseModal();
+                return;
+            }
+            allSaved = SaveCodePanelTabs(*target, tabIndex >= 0 ? tabIndex : -1);
+        }
+        if (!allSaved) {
+            modal_.error = "保存失败（请检查文件是否可写）";
+            LayoutModal();
+            return;
+        }
+        CloseModal();
+        if (exitRequest) {
+            PersistSceneEditorCamerasOnExit();
+            exitApproved_ = true;
+            return;
+        }
+        if (Panel* target = FindPanel(panelId)) {
+            if (target->type == PanelType::CodeEditor && target->code) {
+                if (tabIndex >= 0) {
+                    target->code->ForceCloseTab(tabIndex);
+                    RenumberTitles();
+                    ComputeLayout();
+                } else {
+                    ClosePanelInternal(panelId);
+                }
+            }
+        }
+        return;
+    }
     if (modal_.kind == ModalKind::UnsavedSceneChanges) {
         const bool exitRequest = modal_.panelId < 0;
         std::vector<int> targets;
@@ -8437,7 +8751,11 @@ void EditorWorkspace::ConfirmModal() {
         CloseModal();
         if (exitRequest) {
             PersistSceneEditorCamerasOnExit();
-            exitApproved_ = true;
+            if (HasDirtyCodePanels()) {
+                StartUnsavedCodeExitModal();
+            } else {
+                exitApproved_ = true;
+            }
         } else if (panelId >= 0) {
             ClosePanelInternal(panelId);
         }
@@ -8469,6 +8787,28 @@ void EditorWorkspace::ConfirmModal() {
 }
 
 void EditorWorkspace::DiscardModal() {
+    if (modal_.kind == ModalKind::UnsavedCodeChanges) {
+        const int panelId = modal_.panelId;
+        const int tabIndex = modal_.codeTabIndex;
+        CloseModal();
+        if (panelId < 0) {
+            PersistSceneEditorCamerasOnExit();
+            exitApproved_ = true;
+            return;
+        }
+        if (Panel* target = FindPanel(panelId)) {
+            if (target->type == PanelType::CodeEditor && target->code) {
+                if (tabIndex >= 0) {
+                    target->code->ForceCloseTab(tabIndex);
+                    RenumberTitles();
+                    ComputeLayout();
+                } else {
+                    ClosePanelInternal(panelId);
+                }
+            }
+        }
+        return;
+    }
     if (modal_.kind != ModalKind::UnsavedSceneChanges) {
         CloseModal();
         return;
@@ -8479,7 +8819,11 @@ void EditorWorkspace::DiscardModal() {
         // Unsaved document edits are discarded, but the observation camera
         // is view state and is still stored for the next open.
         PersistSceneEditorCamerasOnExit();
-        exitApproved_ = true;
+        if (HasDirtyCodePanels()) {
+            StartUnsavedCodeExitModal();
+        } else {
+            exitApproved_ = true;
+        }
     } else {
         ClosePanelInternal(panelId);
     }
@@ -9043,6 +9387,47 @@ EditorWorkspace::Panel* EditorWorkspace::ShortcutTargetPanel() {
     return FindPanel(activePanelId_);
 }
 
+bool EditorWorkspace::HandleCodeEditorInput(const UiInput& input) {
+    if (input.mousePressedRight) {
+        return false;
+    }
+    Panel* pressedBodyCode = nullptr;
+    if (input.mousePressed) {
+        Panel* hit = PanelAt(mouseX_, mouseY_);
+        if (hit && hit->type == PanelType::CodeEditor && hit->code &&
+            CodeBodyRect(*hit).contains(mouseX_, mouseY_)) {
+            pressedBodyCode = hit;
+        }
+    }
+    Panel* target = pressedBodyCode ? pressedBodyCode : FindPanel(activePanelId_);
+    if (!target || target->type != PanelType::CodeEditor || !target->code) {
+        return false;
+    }
+    if (input.mousePressed && !pressedBodyCode) {
+        // The press belongs to another panel or to this panel's drag title row.
+        target->code->NotifyFocusLost();
+        return false;
+    }
+    if (pressedBodyCode) {
+        activePanelId_ = target->id;
+    }
+    const bool handled = target->code->Update(input, CodeBodyRect(*target), true);
+    if (!handled) {
+        return false;
+    }
+    RenumberTitles();
+    ComputeLayout();
+    LayoutActionMenu();
+    LayoutModal();
+    hoverSplitterIndex_ = -1;
+    const int dirtyTab = target->code->TakePendingDirtyClose();
+    if (dirtyTab >= 0) {
+        StartUnsavedCodeModal(*target, dirtyTab);
+    }
+    cursor_ = target->code->Cursor();
+    return true;
+}
+
 CursorType EditorWorkspace::Update(const UiInput& input) {
     mouseX_ = input.mouseX;
     mouseY_ = input.mouseY;
@@ -9497,6 +9882,9 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                     panel->explorer.typeAheadTime = -10000.0;
                     ToggleExplorerRow(*panel, row);
                 }
+            } else if (selected) {
+                const std::filesystem::path path = ExplorerRowPath(*panel, *selected);
+                (void)OpenCodeFileInPanel(path);
             }
         } else if (panel && panel->type == PanelType::SceneEditor &&
                    !panel->scenePath.empty() && panel->scene.loaded) {
@@ -9591,6 +9979,9 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         // Saving the blueprint under another file name switches its autosave
         // target; keep the panel title (file name with extension) in sync.
         RenumberTitles();
+        if (HandleCodeEditorInput(input)) {
+            return cursor_;
+        }
     }
 
     if (input.mousePressedRight) {
@@ -10051,6 +10442,10 @@ void EditorWorkspace::DrawPanel(DrawList& drawList, Panel& panel) {
         DrawMaterialTitleBar(drawList, panel);
         drawList.ResetScissor();
         panel.material->Draw(drawList, MaterialBodyArea(panel.rect, panel.headerRect));
+    } else if (panel.type == PanelType::CodeEditor && panel.code) {
+        DrawCodeTitleBar(drawList, panel);
+        drawList.ResetScissor();
+        panel.code->Draw(drawList, CodeBodyRect(panel));
     } else {
         DrawPanelHeader(drawList, panel);
         DrawPlaceholder(drawList, panel);
@@ -10121,6 +10516,45 @@ void EditorWorkspace::DrawMaterialTitleBar(DrawList& drawList, Panel& panel) {
     drawList.AddCircle(a, S(2.4f), iconColor, 12);
     drawList.AddCircle(b, S(2.4f), iconColor, 12);
     drawList.AddCircle(c, S(2.4f), iconColor, 12);
+
+    const float textX = iconBox.right() + S(8.0f);
+    float titleRight = title.right() - S(8.0f);
+    if (panel.closeRect.w > 0.0f) {
+        titleRight = panel.closeRect.x - S(8.0f);
+    }
+    const float titleWidth = std::max(0.0f, titleRight - textX);
+    const int titlePx = Px(13.0f);
+    if (titleWidth > 0.0f) {
+        drawList.AddTextEllipsized(fonts_, textX,
+                                   BaselineInRect(title, kFaceBold, titlePx), panel.title,
+                                   kFaceBold, titlePx, theme_.text, titleWidth);
+    }
+}
+
+Rect EditorWorkspace::CodeBodyRect(const Panel& panel) const {
+    return MaterialBodyArea(panel.rect, panel.headerRect);
+}
+
+void EditorWorkspace::DrawCodeTitleBar(DrawList& drawList, Panel& panel) {
+    // Same pinned 26 DIP row as the scene editor: the panel body colour shows
+    // through at rest and the row only lifts to rowHover under the pointer.
+    const Rect& title = panel.headerRect;
+    if (title.w <= 0.0f || title.h <= 0.0f) {
+        return;
+    }
+    const bool overClose = panel.closeRect.w > 0.0f &&
+                           panel.closeRect.contains(mouseX_, mouseY_);
+    const bool hovered = draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
+                         modal_.kind == ModalKind::None && !actionMenu_.open &&
+                         inlineEdit_.kind == InlineEditKind::None && !overClose &&
+                         title.contains(mouseX_, mouseY_);
+    if (hovered) {
+        drawList.AddRect(title, theme_.rowHover);
+    }
+    const float iconSize = std::min(S(16.0f), title.h);
+    const Rect iconBox{title.x + S(10.0f), title.y + (title.h - iconSize) * 0.5f, iconSize,
+                       iconSize};
+    icons::Code(drawList, iconBox, hovered ? theme_.accent : theme_.textDim);
 
     const float textX = iconBox.right() + S(8.0f);
     float titleRight = title.right() - S(8.0f);
@@ -11985,7 +12419,8 @@ void EditorWorkspace::DrawModal(DrawList& drawList) {
     drawButton(modal_.cancelRect, "取消", false, false, cancelHover,
                modalPressed_ == ModalButton::Cancel &&
                    modal_.cancelRect.contains(mouseX_, mouseY_));
-    if (modal_.kind == ModalKind::UnsavedSceneChanges) {
+    if (modal_.kind == ModalKind::UnsavedSceneChanges ||
+        modal_.kind == ModalKind::UnsavedCodeChanges) {
         drawButton(modal_.discardRect, "不保存", false, true, discardHover,
                    modalPressed_ == ModalButton::Discard &&
                        modal_.discardRect.contains(mouseX_, mouseY_));

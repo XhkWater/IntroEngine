@@ -348,7 +348,9 @@ bool EditorWorkspace::RequestEditorExit() {
     if (propertyEdit_.field != ScenePropertyField::None) {
         ConfirmScenePropertyEdit(true);
     }
-    if (modal_.kind == ModalKind::UnsavedSceneChanges && modal_.panelId < 0) {
+    if ((modal_.kind == ModalKind::UnsavedSceneChanges ||
+         modal_.kind == ModalKind::UnsavedCodeChanges) &&
+        modal_.panelId < 0) {
         return false; // The exit prompt is already on screen.
     }
     std::vector<const Panel*> dirtyPanels;
@@ -359,6 +361,11 @@ bool EditorWorkspace::RequestEditorExit() {
         }
     }
     if (dirtyPanels.empty()) {
+        if (HasDirtyCodePanels()) {
+            CloseModal();
+            StartUnsavedCodeExitModal();
+            return false;
+        }
         CloseModal();
         // Leaving the project also remembers every scene's current view.
         PersistSceneEditorCamerasOnExit();
@@ -397,6 +404,10 @@ bool EditorWorkspace::RequestEditorExit() {
 bool EditorWorkspace::RequestClosePanel(int panelId) {
     Panel* panel = FindPanel(panelId);
     if (!panel) {
+        return false;
+    }
+    if (panel->type == PanelType::CodeEditor && panel->code && CodeDirty(panelId)) {
+        StartUnsavedCodeModal(*panel, -1);
         return false;
     }
     if (panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||

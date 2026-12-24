@@ -48,6 +48,29 @@ Theme MakeTheme(bool dark) {
         t.shadow = Hex(0x000000, 110);
         t.scrollThumb = Hex(0x4A4A55);
         t.editorBg = Hex(0x141418);
+
+        t.codeBg = Hex(0x1E1E22);
+        t.codeGutterBg = Hex(0x1B1B1F);
+        t.codeLineHighlight = Hex(0x26262C);
+        t.codeSelection = Hex(0x264F78);
+        t.codeTabBarBg = Hex(0x18181C);
+        t.codeTabActiveBg = Hex(0x1E1E22);
+        t.codeTabHoverBg = Hex(0x25252B);
+        t.codeStatusBg = Hex(0x18181C);
+        t.codeStatusText = Hex(0x9EA0AC);
+        t.syntaxText = Hex(0xD4D4D4);
+        t.syntaxKeyword = Hex(0xC586C0);
+        t.syntaxString = Hex(0xCE9178);
+        t.syntaxNumber = Hex(0xB5CEA8);
+        t.syntaxComment = Hex(0x6A9955);
+        t.syntaxFunction = Hex(0xDCDCAA);
+        t.syntaxType = Hex(0x4EC9B0);
+        t.syntaxPunctuation = Hex(0xA6A6A6);
+        t.syntaxHeading = Hex(0x569CD6);
+        t.syntaxLink = Hex(0x4FC1FF);
+        t.syntaxTag = Hex(0x569CD6);
+        t.syntaxAttribute = Hex(0x9CDCFE);
+        t.syntaxProperty = Hex(0x9CDCFE);
     } else {
         t.windowBg = Hex(0xF4F5F8);
         t.contentBg = Hex(0xF4F5F8);
@@ -91,6 +114,29 @@ Theme MakeTheme(bool dark) {
         t.shadow = Hex(0x0F1219, 60);
         t.scrollThumb = Hex(0xC3C7D0);
         t.editorBg = Hex(0xF4F5F8);
+
+        t.codeBg = Hex(0xFFFFFF);
+        t.codeGutterBg = Hex(0xF6F7F9);
+        t.codeLineHighlight = Hex(0xF2F4F8);
+        t.codeSelection = Hex(0xADD6FF);
+        t.codeTabBarBg = Hex(0xECEEF2);
+        t.codeTabActiveBg = Hex(0xFFFFFF);
+        t.codeTabHoverBg = Hex(0xE2E6ED);
+        t.codeStatusBg = Hex(0xF1F3F7);
+        t.codeStatusText = Hex(0x555B67);
+        t.syntaxText = Hex(0x24292F);
+        t.syntaxKeyword = Hex(0xAF00DB);
+        t.syntaxString = Hex(0xA31515);
+        t.syntaxNumber = Hex(0x098658);
+        t.syntaxComment = Hex(0x008000);
+        t.syntaxFunction = Hex(0x795E26);
+        t.syntaxType = Hex(0x267F99);
+        t.syntaxPunctuation = Hex(0x3B3B3B);
+        t.syntaxHeading = Hex(0x0451A5);
+        t.syntaxLink = Hex(0x0066CC);
+        t.syntaxTag = Hex(0x800000);
+        t.syntaxAttribute = Hex(0xE50000);
+        t.syntaxProperty = Hex(0x0451A5);
     }
     return t;
 }

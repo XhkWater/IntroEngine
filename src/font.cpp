@@ -79,6 +79,20 @@ bool FontAtlas::Load() {
             stbtt_InitFont(&faces_[1].info, faces_[1].data.data(), offset < 0 ? 0 : offset) != 0;
         boldPath_ = regularPath_;
     }
+
+    // Monospace face for the code editor. Consolas / Cascadia Mono carry the
+    // programming glyphs we need; if neither exists, mirror the regular face
+    // so code remains readable (including CJK fallback).
+    const std::vector<std::filesystem::path> monoCandidates = {
+        fonts / L"consola.ttf", fonts / L"CascadiaMono.ttf", fonts / L"cour.ttf",
+        fonts / L"msyh.ttc"};
+    if (!LoadFace(faces_[2], monoCandidates, monoPath_)) {
+        faces_[2].data = faces_[0].data;
+        const int offset = stbtt_GetFontOffsetForIndex(faces_[2].data.data(), 0);
+        faces_[2].valid =
+            stbtt_InitFont(&faces_[2].info, faces_[2].data.data(), offset < 0 ? 0 : offset) != 0;
+        monoPath_ = regularPath_;
+    }
     return faces_[0].valid;
 }
 
@@ -106,7 +120,7 @@ bool FontAtlas::AllocateRegion(int width, int height, int& outX, int& outY) {
 }
 
 const GlyphInfo* FontAtlas::GetGlyph(int face, int pixelSize, uint32_t codepoint) {
-    if (face < 0 || face > 1 || !faces_[face].valid || pixelSize <= 0) {
+    if (face < 0 || face > 2 || !faces_[face].valid || pixelSize <= 0) {
         return nullptr;
     }
     const uint64_t key = (static_cast<uint64_t>(face) << 56) |
@@ -194,7 +208,7 @@ float FontAtlas::Measure(const std::string& text, int face, int pixelSize) const
 
 float FontAtlas::MeasurePrefix(const std::string& text, size_t bytes, int face,
                                int pixelSize) const {
-    if (face < 0 || face > 1 || !faces_[face].valid || pixelSize <= 0) {
+    if (face < 0 || face > 2 || !faces_[face].valid || pixelSize <= 0) {
         return 0.0f;
     }
     const stbtt_fontinfo& info = faces_[face].info;
@@ -220,7 +234,7 @@ float FontAtlas::MeasurePrefix(const std::string& text, size_t bytes, int face,
 }
 
 float FontAtlas::Kerning(int face, int pixelSize, uint32_t previous, uint32_t codepoint) const {
-    if (face < 0 || face > 1 || !faces_[face].valid || pixelSize <= 0) {
+    if (face < 0 || face > 2 || !faces_[face].valid || pixelSize <= 0) {
         return 0.0f;
     }
     const stbtt_fontinfo& info = faces_[face].info;
@@ -231,7 +245,7 @@ float FontAtlas::Kerning(int face, int pixelSize, uint32_t previous, uint32_t co
 }
 
 float FontAtlas::Ascent(int face, int pixelSize) const {
-    if (face < 0 || face > 1 || !faces_[face].valid || pixelSize <= 0) {
+    if (face < 0 || face > 2 || !faces_[face].valid || pixelSize <= 0) {
         return 0.0f;
     }
     int ascent = 0;
@@ -243,7 +257,7 @@ float FontAtlas::Ascent(int face, int pixelSize) const {
 }
 
 float FontAtlas::Descent(int face, int pixelSize) const {
-    if (face < 0 || face > 1 || !faces_[face].valid || pixelSize <= 0) {
+    if (face < 0 || face > 2 || !faces_[face].valid || pixelSize <= 0) {
         return 0.0f;
     }
     int ascent = 0;
@@ -255,7 +269,7 @@ float FontAtlas::Descent(int face, int pixelSize) const {
 }
 
 float FontAtlas::LineHeight(int face, int pixelSize) const {
-    if (face < 0 || face > 1 || !faces_[face].valid || pixelSize <= 0) {
+    if (face < 0 || face > 2 || !faces_[face].valid || pixelSize <= 0) {
         return 0.0f;
     }
     int ascent = 0;

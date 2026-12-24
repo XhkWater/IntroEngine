@@ -35,6 +35,11 @@ struct GlyphUpload {
 class FontAtlas {
 public:
     static constexpr int kAtlasSize = 2048;
+    // Face 0 = UI regular, face 1 = UI bold, face 2 = monospace for the code
+    // editor (falls back to face 0's glyphs when no monospace font is found).
+    static constexpr int kFaceRegular = 0;
+    static constexpr int kFaceBold = 1;
+    static constexpr int kFaceMono = 2;
 
     bool Load();
     bool valid() const { return faces_[0].valid; }
@@ -55,6 +60,7 @@ public:
 
     const std::string& RegularFontPath() const { return regularPath_; }
     const std::string& BoldFontPath() const { return boldPath_; }
+    const std::string& MonoFontPath() const { return monoPath_; }
 
 private:
     struct Face {
@@ -72,7 +78,7 @@ private:
     bool LoadFaceFromFile(Face& face, const std::string& path);
     bool AllocateRegion(int width, int height, int& outX, int& outY);
 
-    Face faces_[2];
+    Face faces_[3];
     std::unordered_map<uint64_t, Glyph> glyphs_;
     std::vector<GlyphUpload> uploads_;
     int shelfX_ = 1;
@@ -81,6 +87,7 @@ private:
     bool atlasFull_ = false;
     std::string regularPath_;
     std::string boldPath_;
+    std::string monoPath_;
 };
 
 } // namespace intro

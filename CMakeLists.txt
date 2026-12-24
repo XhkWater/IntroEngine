@@ -165,6 +165,8 @@ add_executable(IntroEngine WIN32
     src/add_window.h
     src/editor_workspace.cpp
     src/editor_workspace.h
+    src/code_editor.cpp
+    src/code_editor.h
     src/scene.cpp
     src/scene.h
     src/scene_texture.cpp

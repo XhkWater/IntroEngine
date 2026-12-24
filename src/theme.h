@@ -50,6 +50,30 @@ struct Theme {
     Color scrollThumb;
 
     Color editorBg;
+
+    // Code editor surface and syntax colours.
+    Color codeBg;
+    Color codeGutterBg;
+    Color codeLineHighlight;
+    Color codeSelection;
+    Color codeTabBarBg;
+    Color codeTabActiveBg;
+    Color codeTabHoverBg;
+    Color codeStatusBg;
+    Color codeStatusText;
+    Color syntaxText;
+    Color syntaxKeyword;
+    Color syntaxString;
+    Color syntaxNumber;
+    Color syntaxComment;
+    Color syntaxFunction;
+    Color syntaxType;
+    Color syntaxPunctuation;
+    Color syntaxHeading;
+    Color syntaxLink;
+    Color syntaxTag;
+    Color syntaxAttribute;
+    Color syntaxProperty;
 };
 
 Theme MakeTheme(bool dark);

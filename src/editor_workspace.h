@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "common.h"
+#include "code_editor.h"
 #include "scene.h"
 #include "shortcuts.h"
 #include "text_edit.h"
@@ -357,6 +358,16 @@ public:
                                           std::string* error = nullptr);
     int PanelCount() const { return static_cast<int>(panels_.size()); }
     int ExplorerCount() const;
+    // Code editor panels (multi-tab, Vulkan-drawn).
+    CodeEditor* CodePanel(int panelId);
+    const CodeEditor* CodePanel(int panelId) const;
+    bool OpenCodeFile(int panelId, const std::filesystem::path& path);
+    // Opens a source file in the active code panel, or the first code panel,
+    // creating a new code panel when none exists. Returns the panel id.
+    int OpenCodeFileInPanel(const std::filesystem::path& path);
+    bool CodeDirty(int panelId) const;
+    bool SaveCode(int panelId);
+    bool SaveActiveCode();
     int SplitterCount() const { return static_cast<int>(splitters_.size()); }
     Rect WorkArea() const;
     void ResetPanelsForPreview();
@@ -753,6 +764,7 @@ private:
         None,
         PermanentDeleteConfirm,
         UnsavedSceneChanges,
+        UnsavedCodeChanges,
     };
 
     enum class ModalButton {
@@ -1121,6 +1133,7 @@ private:
         ExplorerState explorer;
         SceneUiState scene;
         std::unique_ptr<MaterialEditor> material;
+        std::unique_ptr<CodeEditor> code;
     };
 
     enum class ContextMenuKind {
@@ -1192,6 +1205,7 @@ private:
         std::string detail;
         std::string confirmLabel;
         std::string error;
+        int codeTabIndex = -1;
         bool danger = false;
         bool skipChecked = false;
         Rect dialogRect{};
@@ -1368,6 +1382,13 @@ private:
     void DrawPanelHeader(DrawList& drawList, Panel& panel);
     void DrawSceneTitleBar(DrawList& drawList, Panel& panel);
     void DrawMaterialTitleBar(DrawList& drawList, Panel& panel);
+    void DrawCodeTitleBar(DrawList& drawList, Panel& panel);
+    Rect CodeBodyRect(const Panel& panel) const;
+    bool HandleCodeEditorInput(const UiInput& input);
+    void StartUnsavedCodeModal(Panel& panel, int tabIndex);
+    void StartUnsavedCodeExitModal();
+    bool SaveCodePanelTabs(Panel& panel, int onlyTab = -1);
+    bool HasDirtyCodePanels() const;
     void DrawSceneViewport(DrawList& drawList, Panel& panel);
     void DrawSceneProperties(DrawList& drawList, Panel& panel);
     void DrawPanelCloseButton(DrawList& drawList, const Panel& panel);
