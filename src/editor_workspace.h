@@ -591,6 +591,7 @@ public:
     // 运行 menu commands: compile the active scene's C++ scripts / launch the
     // standalone player window.
     void CompileProjectScriptsFromMenu();
+    void RunProjectScriptsFromMenu();
     // Blender-style Edit Mode (Tab). All helpers are transient view state and
     // never mark the scene dirty by themselves.
     bool SceneEditModeActive(int panelId) const;
@@ -1777,9 +1778,18 @@ private:
     void DrawScriptOutput(DrawList& drawList);
     void UpdateScriptOutputInput(const UiInput& input);
     void ShowScriptOutput(int tab);
+    void PollRunProcessLog();
+    void AppendRunLogLine(const std::string& line);
     bool scriptOutputVisible_ = false;
     int scriptOutputTab_ = 0;
     float scriptOutputScroll_ = 0.0f;
+    // Standalone player launched by 运行 -> 运行. The editor keeps the process
+    // handle only to detect exit and tails .intro_build/run.log into the debug
+    // panel; it never waits on the player or takes focus from its window.
+    void* runProcess_ = nullptr;
+    std::filesystem::path runLogPath_;
+    std::uint64_t runLogOffset_ = 0;
+    std::string runLogPending_;
     int fileDropNodeId_ = -1;
     float rowDragStartX_ = 0.0f;
     float rowDragStartY_ = 0.0f;

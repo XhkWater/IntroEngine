@@ -586,6 +586,8 @@ void EditorPage::ExecuteMenuItem(int menu, int index) {
     if (menu == 2) {
         if (index == 0) {
             workspace_.CompileProjectScriptsFromMenu();
+        } else if (index == 1) {
+            workspace_.RunProjectScriptsFromMenu();
         }
         return;
     }

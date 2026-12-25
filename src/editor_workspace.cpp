@@ -813,6 +813,15 @@ void EditorWorkspace::SetProjectRoot(const std::filesystem::path& root) {
     if (normalized == projectRoot_) {
         return;
     }
+    if (runProcess_) {
+        // Closing the handle does not stop the player. It simply belongs to
+        // the previous project and must not receive this project's log lines.
+        CloseHandle(static_cast<HANDLE>(runProcess_));
+        runProcess_ = nullptr;
+    }
+    runLogPath_.clear();
+    runLogOffset_ = 0;
+    runLogPending_.clear();
     projectRoot_ = normalized;
     ClearInlineEdit();
     clipboardPaths_.clear();
@@ -1157,7 +1166,12 @@ bool EditorWorkspace::SetDefaultScenePath(const std::filesystem::path& path) {
     return true;
 }
 
-EditorWorkspace::~EditorWorkspace() = default;
+EditorWorkspace::~EditorWorkspace() {
+    if (runProcess_) {
+        CloseHandle(static_cast<HANDLE>(runProcess_));
+        runProcess_ = nullptr;
+    }
+}
 
 MaterialEditor* EditorWorkspace::MaterialPanel(int panelId) {
     Panel* panel = FindPanel(panelId);
@@ -2047,6 +2061,148 @@ void EditorWorkspace::CompileProjectScriptsFromMenu() {
     scriptDebugLog_.clear();
     scriptDebugLog_.push_back("[编译失败] " + lastScriptBuild_.messages.back().text);
     ShowScriptOutput(0);
+}
+
+void EditorWorkspace::AppendRunLogLine(const std::string& rawLine) {
+    std::string line = rawLine;
+    if (!line.empty() && line.back() == '\r') {
+        line.pop_back();
+    }
+    if (line.empty()) {
+        return;
+    }
+    // The player already starts its semantic lines with [运行] / [警告] /
+    // [错误]; preserve those so the debug tab can colour them.
+    if (line.front() != '[') {
+        line = "[运行] " + line;
+    }
+    scriptDebugLog_.push_back(std::move(line));
+}
+
+void EditorWorkspace::PollRunProcessLog() {
+    if (runLogPath_.empty()) {
+        return;
+    }
+
+    std::ifstream input(runLogPath_, std::ios::binary);
+    if (input) {
+        input.seekg(0, std::ios::end);
+        const std::streamoff end = input.tellg();
+        if (end >= 0) {
+            const std::uint64_t size = static_cast<std::uint64_t>(end);
+            if (size < runLogOffset_) {
+                // The player truncates run.log when it starts. Start over on
+                // the fresh file instead of waiting for it to catch up.
+                runLogOffset_ = 0;
+                runLogPending_.clear();
+            }
+            if (size > runLogOffset_) {
+                input.seekg(static_cast<std::streamoff>(runLogOffset_), std::ios::beg);
+                std::string chunk(static_cast<size_t>(size - runLogOffset_), '\0');
+                input.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+                const size_t read = static_cast<size_t>(input.gcount());
+                runLogOffset_ += read;
+                runLogPending_.append(chunk.data(), read);
+                size_t newline = 0;
+                while ((newline = runLogPending_.find('\n')) != std::string::npos) {
+                    AppendRunLogLine(runLogPending_.substr(0, newline));
+                    runLogPending_.erase(0, newline + 1);
+                }
+            }
+        }
+    }
+
+    if (!runProcess_) {
+        return;
+    }
+    DWORD exitCode = 0;
+    if (!GetExitCodeProcess(static_cast<HANDLE>(runProcess_), &exitCode) ||
+        exitCode == STILL_ACTIVE) {
+        return;
+    }
+    if (!runLogPending_.empty()) {
+        AppendRunLogLine(runLogPending_);
+        runLogPending_.clear();
+    }
+    CloseHandle(static_cast<HANDLE>(runProcess_));
+    runProcess_ = nullptr;
+    scriptDebugLog_.push_back("[运行] 运行进程已退出（退出码 " +
+                              std::to_string(static_cast<unsigned long>(exitCode)) + "）");
+    if (exitCode != 0) {
+        scriptDebugLog_.push_back(
+            "[错误] 运行进程异常退出（退出码 " +
+            std::to_string(static_cast<unsigned long>(exitCode)) +
+            "），请查看上方日志");
+    }
+}
+
+void EditorWorkspace::RunProjectScriptsFromMenu() {
+    if (runProcess_) {
+        DWORD exitCode = 0;
+        if (GetExitCodeProcess(static_cast<HANDLE>(runProcess_), &exitCode) &&
+            exitCode == STILL_ACTIVE) {
+            scriptDebugLog_.push_back("[运行] 已有一个运行窗口正在运行，请先关闭它再重新运行");
+            ShowScriptOutput(1);
+            return;
+        }
+        CloseHandle(static_cast<HANDLE>(runProcess_));
+        runProcess_ = nullptr;
+    }
+
+    // Always rebuild the default scene's scripts first. A failed compile
+    // (including a missing default camera) leaves the output tab visible and
+    // never launches a stale DLL.
+    CompileProjectScriptsFromMenu();
+    if (!lastScriptBuild_.success) {
+        return;
+    }
+
+    wchar_t modulePath[32768]{};
+    const DWORD moduleLength = GetModuleFileNameW(nullptr, modulePath, 32768);
+    if (moduleLength == 0 || moduleLength >= 32768) {
+        scriptDebugLog_.push_back("[错误] 无法取得编辑器可执行文件路径，不能启动运行窗口");
+        ShowScriptOutput(1);
+        return;
+    }
+
+    std::error_code ec;
+    const std::filesystem::path buildDir = projectRoot_ / L".intro_build";
+    std::filesystem::create_directories(buildDir, ec);
+    const std::filesystem::path logPath = buildDir / L"run.log";
+    {
+        // Remove the previous run's log before the player opens a fresh one.
+        // Its process may still be starting, so truncating here prevents the
+        // debug tab from briefly replaying old run lines.
+        std::ofstream truncate(logPath, std::ios::binary | std::ios::trunc);
+    }
+    runLogPath_ = logPath;
+    runLogOffset_ = 0;
+    runLogPending_.clear();
+
+    std::wstring command = L"\"" + std::wstring(modulePath) + L"\" --run \"" +
+                           projectRoot_.wstring() + L"\"";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESHOWWINDOW;
+    // The player's GLFW window is created hidden and shown without activating
+    // it; the editor never steals focus for a run.
+    startup.wShowWindow = SW_SHOWNOACTIVATE;
+    PROCESS_INFORMATION process{};
+    const BOOL started =
+        CreateProcessW(std::wstring(modulePath).c_str(), command.data(), nullptr, nullptr,
+                       FALSE, CREATE_UNICODE_ENVIRONMENT, nullptr, projectRoot_.c_str(),
+                       &startup, &process);
+    if (!started) {
+        const DWORD error = GetLastError();
+        scriptDebugLog_.push_back("[错误] 无法启动运行窗口（Win32 错误 " +
+                                  std::to_string(static_cast<unsigned long>(error)) + "）");
+        ShowScriptOutput(1);
+        return;
+    }
+    CloseHandle(process.hThread);
+    runProcess_ = process.hProcess;
+    scriptDebugLog_.push_back("[运行] 已启动运行窗口，正在读取 .intro_build/run.log…");
+    ShowScriptOutput(1);
 }
 
 EditorWorkspace::ScriptOutputLayout EditorWorkspace::ComputeScriptOutputLayout() const {
@@ -9956,6 +10112,7 @@ bool EditorWorkspace::HandleCodeEditorInput(const UiInput& input) {
 }
 
 CursorType EditorWorkspace::Update(const UiInput& input) {
+    PollRunProcessLog();
     mouseX_ = input.mouseX;
     mouseY_ = input.mouseY;
     hoverSceneObjectId_ = -1;
