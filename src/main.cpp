@@ -129,7 +129,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     int exitCode = 0;
     try {
         if (runMode) {
-            exitCode = intro::RunPlayer(runProject, runHeadless, runFrames, runCapture);
+            exitCode = intro::RunPlayer(runProject, runHeadless, runFrames, runCapture,
+                                        validation);
+            if (validation) {
+                const int validationErrors = intro::ValidationErrorCount();
+                if (validationErrors > 0) {
+                    intro::LogError("%d Vulkan validation error(s) were reported",
+                                    validationErrors);
+                    if (exitCode == 0) {
+                        exitCode = 3;
+                    }
+                }
+            }
         } else if (selfTestMode) {
             exitCode = intro::RunSelfTest(selfTestDir);
         } else if (smokeEditor) {

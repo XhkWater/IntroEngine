@@ -182,7 +182,7 @@ IE::Vector3 ToIeVector(const Vec3& v) { return IE::Vector3{v.x, v.y, v.z}; }
 } // namespace
 
 int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int maxFrames,
-              const std::filesystem::path& capturePath) {
+              const std::filesystem::path& capturePath, bool enableValidation) {
     namespace fs = std::filesystem;
     const fs::path projectRoot = fs::absolute(projectRootIn).lexically_normal();
     const fs::path buildDir = ScriptBuildDir(projectRoot);
@@ -387,7 +387,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         return shutdown(6, "[错误] 无法加载运行窗口字体");
     }
     auto vulkan = std::make_unique<VulkanContext>();
-    if (!vulkan->Initialize(window, false)) {
+    if (!vulkan->Initialize(window, enableValidation)) {
         return shutdown(6, "[错误] 运行窗口 Vulkan 初始化失败");
     }
     auto renderer = std::make_unique<UiRenderer>(*vulkan);
@@ -422,9 +422,9 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     bool captureWritten = false;
     bool presentRetryLogged = false;
 
-    int frameCount = 0;
-    while (!glfwWindowShouldClose(window) && (maxFrames <= 0 || frameCount < maxFrames)) {
-        ++frameCount;
+    int presentedFrames = 0;
+    while (!glfwWindowShouldClose(window) &&
+           (maxFrames <= 0 || presentedFrames < maxFrames)) {
         glfwPollEvents();
         if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
             break;
@@ -491,32 +491,20 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             break;
         }
 
-        // ---- Render the scene on the GPU through the default camera ----
+        // ---- Prepare the scene for the GPU through the default camera ----
+        // Material evaluation / texture uploads happen here, before the UI
+        // renderer waits on or acquires a swapchain image. The scene is then
+        // recorded into the same command buffer as the UI, so no host wait
+        // sits between scene work and presentation.
         GpuSceneCamera camera;
         if (!BuildGpuCamera(doc, camera)) {
             camera = GpuSceneCamera{};
         }
-        if (!gpuScene->Render(doc, camera, static_cast<uint32_t>(fbWidth),
-                              static_cast<uint32_t>(fbHeight))) {
-            logLine("[错误] GPU 场景渲染失败");
+        if (!gpuScene->PrepareFrame(doc, camera, projectRoot, static_cast<uint32_t>(fbWidth),
+                                    static_cast<uint32_t>(fbHeight))) {
+            logLine("[错误] GPU 场景准备失败");
             exitCode = 8;
             break;
-        }
-        if (!capturePath.empty() && !captureWritten &&
-            (maxFrames <= 0 || frameCount == maxFrames)) {
-            captureWritten = true;
-            std::error_code captureEc;
-            const std::filesystem::path parent = capturePath.parent_path();
-            if (!parent.empty()) {
-                std::filesystem::create_directories(parent, captureEc);
-            }
-            const std::string captureUtf8 = platform::PathToUtf8(capturePath);
-            std::string captureError;
-            if (!gpuScene->CapturePng(capturePath, &captureError)) {
-                logLine("[警告] " + captureError);
-            } else {
-                logLine("[运行] 已写入运行截图：" + captureUtf8);
-            }
         }
 
         float scaleX = 1.0f;
@@ -545,14 +533,53 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         drawList.AddText(fonts, textX, baseline, overlay, FontAtlas::kFaceRegular, textPx,
                          Color{255, 255, 255, 235});
 
-        if (!renderer->RenderWindow(drawList, fonts, theme.editorBg,
-                                     gpuScene->ColorView())) {
+        bool sceneRecorded = false;
+        uint32_t sceneFrameIndex = 0;
+        const bool presented = renderer->RenderWindow(
+            drawList, fonts, theme.editorBg, VK_NULL_HANDLE,
+            [&](VkCommandBuffer commandBuffer, uint32_t frameIndex, VkImageView* backgroundView) {
+                sceneFrameIndex = frameIndex;
+                sceneRecorded =
+                    gpuScene->RecordFrame(commandBuffer, frameIndex, backgroundView);
+                return sceneRecorded;
+            });
+        if (!presented) {
+            if (renderer->DeviceLost()) {
+                logLine("[错误] 运行窗口图形设备已丢失，无法继续渲染");
+                exitCode = 9;
+                break;
+            }
             // A transient out-of-date swapchain (resize) is retried next frame.
             if (!presentRetryLogged) {
                 presentRetryLogged = true;
                 logLine("[警告] 运行窗口呈现暂不可用，正在重试");
             }
-            glfwWaitEventsTimeout(0.016);
+            // Do not spin if presentation is waiting on an occluded/minimized
+            // surface. Polling here also keeps the window responsive.
+            glfwWaitEventsTimeout(0.001);
+            continue;
+        }
+        if (!sceneRecorded) {
+            logLine("[错误] GPU 场景录制失败");
+            exitCode = 8;
+            break;
+        }
+        ++presentedFrames;
+        if (!capturePath.empty() && !captureWritten &&
+            (maxFrames <= 0 || presentedFrames == maxFrames)) {
+            captureWritten = true;
+            std::error_code captureEc;
+            const std::filesystem::path parent = capturePath.parent_path();
+            if (!parent.empty()) {
+                std::filesystem::create_directories(parent, captureEc);
+            }
+            const std::string captureUtf8 = platform::PathToUtf8(capturePath);
+            std::string captureError;
+            if (!gpuScene->CapturePng(sceneFrameIndex, capturePath, &captureError)) {
+                logLine("[警告] " + captureError);
+            } else {
+                logLine("[运行] 已写入运行截图：" + captureUtf8);
+            }
         }
     }
 
@@ -566,7 +593,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     glfwDestroyWindow(window);
     glfwTerminate();
 
-    logLine("[运行] 运行窗口已关闭（" + std::to_string(frameCount) + " 帧）");
+    logLine("[运行] 运行窗口已关闭（" + std::to_string(presentedFrames) + " 帧）");
     if (runLog) {
         runLog.close();
     }

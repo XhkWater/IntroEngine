@@ -26,6 +26,11 @@ constexpr VkDeviceSize kInitialStagingBytes = 16ull * 1024ull * 1024ull;
 constexpr VkDeviceSize kInitialBitmapStagingBytes = 2ull * 1024ull * 1024ull;
 constexpr uint32_t kFontAtlasSize = static_cast<uint32_t>(FontAtlas::kAtlasSize);
 constexpr size_t kMaxBitmapImagesPerFrame = 16;
+// Presentation may legally wait for the compositor (for example while the
+// window is hidden, occluded or on another virtual desktop). Never let a
+// swapchain stall turn into an unresponsive window loop: retry next frame.
+constexpr uint64_t kFrameFenceTimeoutNs = 1'000'000'000ull;
+constexpr uint64_t kAcquireTimeoutNs = 100'000'000ull;
 
 VkImageMemoryBarrier MakeImageBarrier(VkImage image, VkImageLayout oldLayout,
                                       VkImageLayout newLayout, VkAccessFlags srcAccess,
@@ -766,17 +771,6 @@ bool UiRenderer::CreateCommonResources() {
         return false;
     }
 
-    if (!CreateBuffer(kInitialStagingBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                      stagingBuffer_, stagingMemory_)) {
-        return false;
-    }
-    stagingCapacity_ = kInitialStagingBytes;
-    if (vkMapMemory(context_.device, stagingMemory_, 0, stagingCapacity_, 0, &stagingMapped_) !=
-        VK_SUCCESS) {
-        LogError("Could not map the glyph staging buffer");
-        return false;
-    }
     return true;
 }
 
@@ -892,12 +886,12 @@ bool UiRenderer::CreateFrameResources() {
     VkDescriptorPoolSize poolSize{};
     poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     poolSize.descriptorCount =
-        frameCount_ * (1u + static_cast<uint32_t>(kMaxBitmapImagesPerFrame)) + 1u;
+        frameCount_ * (2u + static_cast<uint32_t>(kMaxBitmapImagesPerFrame));
 
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     poolInfo.maxSets =
-        frameCount_ * (1u + static_cast<uint32_t>(kMaxBitmapImagesPerFrame)) + 1u;
+        frameCount_ * (2u + static_cast<uint32_t>(kMaxBitmapImagesPerFrame));
     poolInfo.poolSizeCount = 1;
     poolInfo.pPoolSizes = &poolSize;
     if (vkCreateDescriptorPool(context_.device, &poolInfo, nullptr, &descriptorPool_) !=
@@ -936,6 +930,19 @@ bool UiRenderer::CreateFrameResources() {
         frames_[i].descriptorSet = descriptorSets[i];
         write.dstSet = descriptorSets[i];
         vkUpdateDescriptorSets(context_.device, 1, &write, 0, nullptr);
+    }
+
+    // One scene-backdrop descriptor per frame so two in-flight frames never
+    // update a descriptor set that the other frame may still be sampling.
+    std::vector<VkDescriptorSet> backgroundSets(frameCount_, VK_NULL_HANDLE);
+    descriptorAllocateInfo.descriptorSetCount = frameCount_;
+    if (vkAllocateDescriptorSets(context_.device, &descriptorAllocateInfo,
+                                 backgroundSets.data()) != VK_SUCCESS) {
+        LogError("vkAllocateDescriptorSets (scene backdrop) failed");
+        return false;
+    }
+    for (uint32_t i = 0; i < frameCount_; ++i) {
+        frames_[i].backgroundDescriptorSet = backgroundSets[i];
     }
     return true;
 }
@@ -1034,41 +1041,6 @@ bool UiRenderer::CreateReadbackBuffer() {
     return true;
 }
 
-bool UiRenderer::EnsureStagingCapacity(VkDeviceSize bytes) {
-    if (bytes <= stagingCapacity_) {
-        return true;
-    }
-    vkDeviceWaitIdle(context_.device);
-    if (stagingMapped_) {
-        vkUnmapMemory(context_.device, stagingMemory_);
-        stagingMapped_ = nullptr;
-    }
-    if (stagingBuffer_ != VK_NULL_HANDLE) {
-        vkDestroyBuffer(context_.device, stagingBuffer_, nullptr);
-        stagingBuffer_ = VK_NULL_HANDLE;
-    }
-    if (stagingMemory_ != VK_NULL_HANDLE) {
-        vkFreeMemory(context_.device, stagingMemory_, nullptr);
-        stagingMemory_ = VK_NULL_HANDLE;
-    }
-
-    VkDeviceSize capacity = std::max(bytes, kInitialStagingBytes);
-    capacity = (capacity + 1024 * 1024 - 1) & ~static_cast<VkDeviceSize>(1024 * 1024 - 1);
-    if (!CreateBuffer(capacity, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                      stagingBuffer_, stagingMemory_)) {
-        stagingCapacity_ = 0;
-        return false;
-    }
-    stagingCapacity_ = capacity;
-    if (vkMapMemory(context_.device, stagingMemory_, 0, stagingCapacity_, 0, &stagingMapped_) !=
-        VK_SUCCESS) {
-        LogError("Could not map the enlarged staging buffer");
-        return false;
-    }
-    return true;
-}
-
 bool UiRenderer::EnsureVertexCapacity(FrameResources& frame, VkDeviceSize bytes) {
     if (bytes <= frame.vertexCapacity) {
         return true;
@@ -1104,28 +1076,69 @@ bool UiRenderer::EnsureVertexCapacity(FrameResources& frame, VkDeviceSize bytes)
     return true;
 }
 
-bool UiRenderer::UploadGlyphs(FontAtlas& fonts) {
+bool UiRenderer::UploadGlyphs(FrameResources& frame, FontAtlas& fonts) {
     const auto& uploads = fonts.Uploads();
     if (uploads.empty()) {
         return true;
     }
 
-    VkDeviceSize total = 0;
+    // Copies queued by an earlier attempt that did not acquire a swapchain
+    // image remain valid in this frame's staging buffer; append new glyphs
+    // after them instead of discarding already rasterised pixels.
+    VkDeviceSize total = frame.glyphStagingUsed;
     for (const GlyphUpload& upload : uploads) {
-        total += static_cast<VkDeviceSize>(upload.width) * upload.height + 4;
+        total = (total + 3) & ~static_cast<VkDeviceSize>(3);
+        total += static_cast<VkDeviceSize>(upload.width) * upload.height;
     }
     if (total == 0) {
         fonts.ClearUploads();
         return true;
     }
-    if (!EnsureStagingCapacity(total)) {
-        return false;
+    if (total > frame.glyphStagingCapacity || frame.glyphStaging == VK_NULL_HANDLE) {
+        VkDeviceSize capacity = std::max(total, kInitialStagingBytes);
+        capacity = (capacity + 1024 * 1024 - 1) & ~static_cast<VkDeviceSize>(1024 * 1024 - 1);
+        VkBuffer replacementBuffer = VK_NULL_HANDLE;
+        VkDeviceMemory replacementMemory = VK_NULL_HANDLE;
+        if (!CreateBuffer(capacity, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                          replacementBuffer, replacementMemory)) {
+            // Keep the previous staging buffer and queued copies so the next
+            // attempt can retry without losing glyphs.
+            return false;
+        }
+        void* replacementMapped = nullptr;
+        if (vkMapMemory(context_.device, replacementMemory, 0, capacity, 0, &replacementMapped) !=
+            VK_SUCCESS) {
+            LogError("Could not map the glyph staging buffer");
+            vkDestroyBuffer(context_.device, replacementBuffer, nullptr);
+            vkFreeMemory(context_.device, replacementMemory, nullptr);
+            return false;
+        }
+        // This frame's fence was already waited before uploading, so its
+        // previous staging buffer is no longer read by an in-flight copy.
+        if (frame.glyphStagingUsed > 0 && replacementMapped && frame.glyphStagingMapped) {
+            std::memcpy(replacementMapped, frame.glyphStagingMapped,
+                        static_cast<size_t>(frame.glyphStagingUsed));
+        }
+        if (frame.glyphStagingMapped) {
+            vkUnmapMemory(context_.device, frame.glyphStagingMemory);
+        }
+        if (frame.glyphStaging != VK_NULL_HANDLE) {
+            vkDestroyBuffer(context_.device, frame.glyphStaging, nullptr);
+        }
+        if (frame.glyphStagingMemory != VK_NULL_HANDLE) {
+            vkFreeMemory(context_.device, frame.glyphStagingMemory, nullptr);
+        }
+        frame.glyphStaging = replacementBuffer;
+        frame.glyphStagingMemory = replacementMemory;
+        frame.glyphStagingMapped = replacementMapped;
+        frame.glyphStagingCapacity = capacity;
     }
 
-    auto* destination = static_cast<uint8_t*>(stagingMapped_);
-    VkDeviceSize offset = 0;
-    std::vector<VkBufferImageCopy> copies;
-    copies.reserve(uploads.size());
+    auto* destination = static_cast<uint8_t*>(frame.glyphStagingMapped);
+    VkDeviceSize offset = frame.glyphStagingUsed;
+    frame.glyphCopies.reserve(uploads.size());
     for (const GlyphUpload& upload : uploads) {
         const VkDeviceSize bytes =
             static_cast<VkDeviceSize>(upload.width) * static_cast<VkDeviceSize>(upload.height);
@@ -1142,48 +1155,17 @@ bool UiRenderer::UploadGlyphs(FontAtlas& fonts) {
         copy.imageOffset = {upload.x, upload.y, 0};
         copy.imageExtent = {static_cast<uint32_t>(upload.width),
                             static_cast<uint32_t>(upload.height), 1};
-        copies.push_back(copy);
+        frame.glyphCopies.push_back(copy);
         offset += bytes;
     }
+    frame.glyphStagingUsed = offset;
 
     VkMappedMemoryRange flushRange{};
     flushRange.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
-    flushRange.memory = stagingMemory_;
+    flushRange.memory = frame.glyphStagingMemory;
     flushRange.offset = 0;
     flushRange.size = VK_WHOLE_SIZE;
     vkFlushMappedMemoryRanges(context_.device, 1, &flushRange);
-
-    // Glyphs are uploaded infrequently; make sure no in-flight frame still
-    // samples the atlas while it is rewritten.
-    vkQueueWaitIdle(context_.graphicsQueue);
-    VkCommandBuffer commandBuffer = context_.BeginSingleTimeCommands();
-    VkImageLayout oldLayout = fontLayout_;
-    VkAccessFlags srcAccess = oldLayout == VK_IMAGE_LAYOUT_UNDEFINED
-                                  ? 0
-                                  : VK_ACCESS_SHADER_READ_BIT;
-    VkImageMemoryBarrier toTransfer = MakeImageBarrier(
-        fontImage_, oldLayout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, srcAccess,
-        VK_ACCESS_TRANSFER_WRITE_BIT);
-    vkCmdPipelineBarrier(commandBuffer,
-                         oldLayout == VK_IMAGE_LAYOUT_UNDEFINED
-                             ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
-                             : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
-                         &toTransfer);
-
-    vkCmdCopyBufferToImage(commandBuffer, stagingBuffer_, fontImage_,
-                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                           static_cast<uint32_t>(copies.size()), copies.data());
-
-    VkImageMemoryBarrier toShader = MakeImageBarrier(
-        fontImage_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
-        VK_ACCESS_SHADER_READ_BIT);
-    vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
-                         &toShader);
-    context_.EndSingleTimeCommands(commandBuffer);
-    fontLayout_ = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     fonts.ClearUploads();
     return true;
 }
@@ -1285,28 +1267,14 @@ bool UiRenderer::EnsureFrameBitmap(FrameResources& frame, size_t index, uint32_t
     return true;
 }
 
-bool UiRenderer::PrepareBackground(VkImageView view) {
-    if (view == VK_NULL_HANDLE) {
-        backgroundView_ = VK_NULL_HANDLE;
-        return true;
+void UiRenderer::PrepareBackground(FrameResources& frame, VkImageView view) {
+    if (frame.backgroundView == view) {
+        return;
     }
-    if (backgroundPipeline_ == VK_NULL_HANDLE) {
-        return false;
-    }
-    if (backgroundView_ == view && backgroundDescriptorSet_ != VK_NULL_HANDLE) {
-        return true;
-    }
-    if (backgroundDescriptorSet_ == VK_NULL_HANDLE) {
-        VkDescriptorSetAllocateInfo allocateInfo{};
-        allocateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        allocateInfo.descriptorPool = descriptorPool_;
-        allocateInfo.descriptorSetCount = 1;
-        allocateInfo.pSetLayouts = &descriptorSetLayout_;
-        if (vkAllocateDescriptorSets(context_.device, &allocateInfo,
-                                     &backgroundDescriptorSet_) != VK_SUCCESS) {
-            LogError("vkAllocateDescriptorSets (GPU scene background) failed");
-            return false;
-        }
+    frame.backgroundView = view;
+    if (view == VK_NULL_HANDLE || frame.backgroundDescriptorSet == VK_NULL_HANDLE ||
+        backgroundPipeline_ == VK_NULL_HANDLE) {
+        return;
     }
     VkDescriptorImageInfo imageInfo{};
     // The scene image is rendered at swapchain resolution; nearest sampling
@@ -1316,14 +1284,12 @@ bool UiRenderer::PrepareBackground(VkImageView view) {
     imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     VkWriteDescriptorSet write{};
     write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = backgroundDescriptorSet_;
+    write.dstSet = frame.backgroundDescriptorSet;
     write.dstBinding = 0;
     write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     write.descriptorCount = 1;
     write.pImageInfo = &imageInfo;
     vkUpdateDescriptorSets(context_.device, 1, &write, 0, nullptr);
-    backgroundView_ = view;
-    return true;
 }
 
 bool UiRenderer::UploadBitmapImages(FrameResources& frame, const DrawList& drawList) {
@@ -1409,6 +1375,31 @@ void UiRenderer::RecordDraw(VkCommandBuffer commandBuffer, VkFramebuffer framebu
                             const DrawList& drawList, Color clearColor,
                             VkImageView backgroundView) {
     FrameResources& frame = frames_[frameIndex_];
+    // New glyphs are copied inside this frame's command buffer. The barrier
+    // both transitions the atlas and orders the write after any previous
+    // frame still sampling the newly populated glyph cells.
+    if (!frame.glyphCopies.empty()) {
+        VkImageMemoryBarrier toTransfer = MakeImageBarrier(
+            fontImage_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+            VK_ACCESS_TRANSFER_WRITE_BIT);
+        vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &toTransfer);
+        vkCmdCopyBufferToImage(commandBuffer, frame.glyphStaging, fontImage_,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               static_cast<uint32_t>(frame.glyphCopies.size()),
+                               frame.glyphCopies.data());
+        VkImageMemoryBarrier toShader = MakeImageBarrier(
+            fontImage_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT);
+        vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &toShader);
+        frame.glyphCopies.clear();
+        frame.glyphStagingUsed = 0;
+    }
     // Upload this frame's software-rendered bitmaps before opening the render
     // pass. The copies read from this frame's own staging buffer, so another
     // frame in flight never overwrites pixel data that is still being read.
@@ -1486,12 +1477,12 @@ void UiRenderer::RecordDraw(VkCommandBuffer commandBuffer, VkFramebuffer framebu
                        sizeof(screen), screen);
 
     if (backgroundView != VK_NULL_HANDLE && backgroundPipeline_ != VK_NULL_HANDLE &&
-        backgroundDescriptorSet_ != VK_NULL_HANDLE) {
+        frame.backgroundDescriptorSet != VK_NULL_HANDLE) {
         // Fullscreen triangle first, so all UI glyphs / overlays draw on top.
         vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                           backgroundPipeline_);
         vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_,
-                                0, 1, &backgroundDescriptorSet_, 0, nullptr);
+                                0, 1, &frame.backgroundDescriptorSet, 0, nullptr);
         vkCmdDraw(commandBuffer, 3, 1, 0, 0);
     }
 
@@ -1548,8 +1539,8 @@ void UiRenderer::RecordDraw(VkCommandBuffer commandBuffer, VkFramebuffer framebu
 }
 
 bool UiRenderer::RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color clearColor,
-                              VkImageView backgroundView) {
-    if (offscreen_ || swapchain_ == VK_NULL_HANDLE) {
+                              VkImageView backgroundView, const PreRecordCallback& preRecord) {
+    if (offscreen_ || swapchain_ == VK_NULL_HANDLE || deviceLost_) {
         return false;
     }
     int width = 0;
@@ -1567,11 +1558,38 @@ bool UiRenderer::RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color 
     }
 
     FrameResources& frame = frames_[frameIndex_];
-    vkWaitForFences(context_.device, 1, &frame.fence, VK_TRUE, UINT64_MAX);
+    VkResult result =
+        vkWaitForFences(context_.device, 1, &frame.fence, VK_TRUE, kFrameFenceTimeoutNs);
+    if (result == VK_TIMEOUT) {
+        // Previous work for this slot is still executing. Retry the same slot
+        // on the next loop iteration without touching its command buffer.
+        return false;
+    }
+    if (result == VK_ERROR_DEVICE_LOST) {
+        deviceLost_ = true;
+        LogError("vkWaitForFences reported VK_ERROR_DEVICE_LOST");
+        return false;
+    }
+    if (result != VK_SUCCESS) {
+        LogError("vkWaitForFences failed: %d", static_cast<int>(result));
+        return false;
+    }
+
+    // Prepare every fallible upload before acquiring an image. If an upload
+    // fails here no swapchain semaphore has been consumed yet.
+    if (!UploadGlyphs(frame, fonts) || !UploadVertices(drawList) ||
+        !UploadBitmapImages(frame, drawList)) {
+        return false;
+    }
 
     uint32_t imageIndex = 0;
-    VkResult result = vkAcquireNextImageKHR(context_.device, swapchain_, UINT64_MAX,
-                                            frame.imageAvailable, VK_NULL_HANDLE, &imageIndex);
+    result = vkAcquireNextImageKHR(context_.device, swapchain_, kAcquireTimeoutNs,
+                                   frame.imageAvailable, VK_NULL_HANDLE, &imageIndex);
+    if (result == VK_TIMEOUT) {
+        // A hidden or occluded surface is not guaranteed to make an image
+        // available. Leave the frame untouched and let the message loop run.
+        return false;
+    }
     if (result == VK_ERROR_OUT_OF_DATE_KHR) {
         if (!RecreateSwapchain(static_cast<uint32_t>(width), static_cast<uint32_t>(height))) {
             return false;
@@ -1581,13 +1599,15 @@ bool UiRenderer::RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color 
     if (result == VK_SUBOPTIMAL_KHR) {
         recreatePending_ = true;
     } else if (result != VK_SUCCESS) {
+        if (result == VK_ERROR_DEVICE_LOST) {
+            deviceLost_ = true;
+        }
         LogError("vkAcquireNextImageKHR failed: %d", static_cast<int>(result));
         return false;
     }
 
-    if (!PrepareBackground(backgroundView) || !UploadGlyphs(fonts) ||
-        !UploadVertices(drawList) ||
-        !UploadBitmapImages(frame, drawList)) {
+    if (imageIndex >= imageRenderFinished_.size()) {
+        LogError("Acquired swapchain image index is out of range");
         return false;
     }
 
@@ -1595,15 +1615,28 @@ bool UiRenderer::RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color 
     vkResetCommandBuffer(frame.commandBuffer, 0);
     VkCommandBufferBeginInfo beginInfo{};
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    vkBeginCommandBuffer(frame.commandBuffer, &beginInfo);
-    RecordDraw(frame.commandBuffer, framebuffers_[imageIndex], drawList, clearColor,
-               backgroundView);
-    vkEndCommandBuffer(frame.commandBuffer);
-
-    if (imageIndex >= imageRenderFinished_.size()) {
-        LogError("Acquired swapchain image index is out of range");
+    result = vkBeginCommandBuffer(frame.commandBuffer, &beginInfo);
+    if (result != VK_SUCCESS) {
+        if (result == VK_ERROR_DEVICE_LOST) deviceLost_ = true;
+        LogError("vkBeginCommandBuffer failed: %d", static_cast<int>(result));
         return false;
     }
+
+    // A scene pre-pass records directly into this UI command buffer. There is
+    // no separate submit or host wait between scene work and the composite,
+    // so a slow/occluded present can never block scene rendering again.
+    VkImageView effectiveBackground = backgroundView;
+    if (preRecord) {
+        VkImageView sceneView = VK_NULL_HANDLE;
+        if (preRecord(frame.commandBuffer, frameIndex_, &sceneView)) {
+            effectiveBackground = sceneView;
+        }
+    }
+    PrepareBackground(frame, effectiveBackground);
+    RecordDraw(frame.commandBuffer, framebuffers_[imageIndex], drawList, clearColor,
+               effectiveBackground);
+    vkEndCommandBuffer(frame.commandBuffer);
+
     VkSemaphore waitSemaphores[] = {frame.imageAvailable};
     VkPipelineStageFlags waitStages[] = {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
     VkSemaphore signalSemaphores[] = {imageRenderFinished_[imageIndex]};
@@ -1618,6 +1651,7 @@ bool UiRenderer::RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color 
     submitInfo.pSignalSemaphores = signalSemaphores;
     result = vkQueueSubmit(context_.graphicsQueue, 1, &submitInfo, frame.fence);
     if (result != VK_SUCCESS) {
+        if (result == VK_ERROR_DEVICE_LOST) deviceLost_ = true;
         LogError("vkQueueSubmit failed: %d", static_cast<int>(result));
         return false;
     }
@@ -1635,6 +1669,7 @@ bool UiRenderer::RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color 
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
         recreatePending_ = true;
     } else if (result != VK_SUCCESS) {
+        if (result == VK_ERROR_DEVICE_LOST) deviceLost_ = true;
         LogError("vkQueuePresentKHR failed: %d", static_cast<int>(result));
         return false;
     }
@@ -1648,7 +1683,7 @@ bool UiRenderer::RenderOffscreen(const DrawList& drawList, FontAtlas& fonts, Col
     }
     FrameResources& frame = frames_[frameIndex_];
     vkWaitForFences(context_.device, 1, &frame.fence, VK_TRUE, UINT64_MAX);
-    if (!UploadGlyphs(fonts) || !UploadVertices(drawList) ||
+    if (!UploadGlyphs(frame, fonts) || !UploadVertices(drawList) ||
         !UploadBitmapImages(frame, drawList)) {
         return false;
     }
@@ -1858,6 +1893,20 @@ void UiRenderer::Shutdown() {
             vkFreeMemory(context_.device, frame.bitmapStagingMemory, nullptr);
             frame.bitmapStagingMemory = VK_NULL_HANDLE;
         }
+        if (frame.glyphStagingMapped) {
+            vkUnmapMemory(context_.device, frame.glyphStagingMemory);
+            frame.glyphStagingMapped = nullptr;
+        }
+        if (frame.glyphStaging != VK_NULL_HANDLE) {
+            vkDestroyBuffer(context_.device, frame.glyphStaging, nullptr);
+            frame.glyphStaging = VK_NULL_HANDLE;
+        }
+        if (frame.glyphStagingMemory != VK_NULL_HANDLE) {
+            vkFreeMemory(context_.device, frame.glyphStagingMemory, nullptr);
+            frame.glyphStagingMemory = VK_NULL_HANDLE;
+        }
+        frame.glyphCopies.clear();
+        frame.glyphStagingUsed = 0;
         if (frame.vertexMapped) {
             vkUnmapMemory(context_.device, frame.vertexMemory);
             frame.vertexMapped = nullptr;
@@ -1884,19 +1933,6 @@ void UiRenderer::Shutdown() {
         }
     }
     frames_.clear();
-
-    if (stagingMapped_) {
-        vkUnmapMemory(context_.device, stagingMemory_);
-        stagingMapped_ = nullptr;
-    }
-    if (stagingBuffer_ != VK_NULL_HANDLE) {
-        vkDestroyBuffer(context_.device, stagingBuffer_, nullptr);
-        stagingBuffer_ = VK_NULL_HANDLE;
-    }
-    if (stagingMemory_ != VK_NULL_HANDLE) {
-        vkFreeMemory(context_.device, stagingMemory_, nullptr);
-        stagingMemory_ = VK_NULL_HANDLE;
-    }
 
     if (descriptorPool_ != VK_NULL_HANDLE) {
         vkDestroyDescriptorPool(context_.device, descriptorPool_, nullptr);
@@ -1957,6 +1993,7 @@ void UiRenderer::Shutdown() {
         renderPass_ = VK_NULL_HANDLE;
     }
     offscreen_ = false;
+    deviceLost_ = false;
 }
 
 } // namespace intro

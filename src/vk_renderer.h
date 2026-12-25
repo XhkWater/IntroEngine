@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,13 @@ class VulkanContext;
 
 class UiRenderer {
 public:
+    // Optional callback recorded at the start of a window frame, before the
+    // UI render pass. It can draw an offscreen scene and return the image view
+    // that the UI should composite behind its overlay. The callback receives
+    // the UiRenderer frame slot that owns the in-flight resources.
+    using PreRecordCallback =
+        std::function<bool(VkCommandBuffer, uint32_t frameIndex, VkImageView* backgroundView)>;
+
     explicit UiRenderer(VulkanContext& context);
     ~UiRenderer();
 
@@ -27,8 +35,10 @@ public:
     // `backgroundView`, when non-null, is a GPU scene image already in
     // SHADER_READ_ONLY_OPTIMAL layout and the same size as the swapchain. It
     // is composited behind the UI draw list without a CPU readback.
+    // `preRecord` runs inside the same command buffer before that composite.
     bool RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color clearColor,
-                      VkImageView backgroundView = VK_NULL_HANDLE);
+                      VkImageView backgroundView = VK_NULL_HANDLE,
+                      const PreRecordCallback& preRecord = {});
     bool RenderOffscreen(const DrawList& drawList, FontAtlas& fonts, Color clearColor,
                          const std::string& pngPath);
 
@@ -37,6 +47,7 @@ public:
     VkExtent2D Extent() const { return extent_; }
     bool IsOffscreen() const { return offscreen_; }
     VkSampleCountFlagBits SampleCount() const { return samples_; }
+    bool DeviceLost() const { return deviceLost_; }
 
 private:
     // One RGBA8 texture holding a software-rendered bitmap (DrawImage). The
@@ -68,6 +79,20 @@ private:
         VkDeviceMemory bitmapStagingMemory = VK_NULL_HANDLE;
         void* bitmapStagingMapped = nullptr;
         VkDeviceSize bitmapStagingCapacity = 0;
+        // Glyphs uploaded by this frame are copied inside this frame's own
+        // command buffer. Their staging storage is only reused after this
+        // frame's fence has been signalled, so no queue-wide stall is needed.
+        VkBuffer glyphStaging = VK_NULL_HANDLE;
+        VkDeviceMemory glyphStagingMemory = VK_NULL_HANDLE;
+        void* glyphStagingMapped = nullptr;
+        VkDeviceSize glyphStagingCapacity = 0;
+        VkDeviceSize glyphStagingUsed = 0;
+        std::vector<VkBufferImageCopy> glyphCopies;
+        // Per-frame scene-backdrop descriptor: two frames in flight may sample
+        // different scene images, and updating one shared set while the other
+        // frame is pending would be a descriptor hazard.
+        VkDescriptorSet backgroundDescriptorSet = VK_NULL_HANDLE;
+        VkImageView backgroundView = VK_NULL_HANDLE;
     };
 
     bool CreateSwapchain(uint32_t width, uint32_t height);
@@ -85,15 +110,14 @@ private:
     void DestroySwapchainTargets();
     void DestroyOffscreenTarget();
 
-    bool UploadGlyphs(FontAtlas& fonts);
+    bool UploadGlyphs(FrameResources& frame, FontAtlas& fonts);
     bool UploadVertices(const DrawList& drawList);
     bool UploadBitmapImages(FrameResources& frame, const DrawList& drawList);
     bool EnsureFrameBitmap(FrameResources& frame, size_t index, uint32_t width, uint32_t height);
-    bool PrepareBackground(VkImageView view);
+    void PrepareBackground(FrameResources& frame, VkImageView view);
     void RecordDraw(VkCommandBuffer commandBuffer, VkFramebuffer framebuffer,
                     const DrawList& drawList, Color clearColor,
                     VkImageView backgroundView = VK_NULL_HANDLE);
-    bool EnsureStagingCapacity(VkDeviceSize bytes);
     bool EnsureVertexCapacity(FrameResources& frame, VkDeviceSize bytes);
 
     VkFormat ChooseOffscreenFormat() const;
@@ -127,18 +151,10 @@ private:
     VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkSampler bitmapSampler_ = VK_NULL_HANDLE;
-    VkDescriptorSet backgroundDescriptorSet_ = VK_NULL_HANDLE;
-    VkImageView backgroundView_ = VK_NULL_HANDLE;
-
     VkImage fontImage_ = VK_NULL_HANDLE;
     VkDeviceMemory fontMemory_ = VK_NULL_HANDLE;
     VkImageView fontView_ = VK_NULL_HANDLE;
     VkImageLayout fontLayout_ = VK_IMAGE_LAYOUT_UNDEFINED;
-
-    VkBuffer stagingBuffer_ = VK_NULL_HANDLE;
-    VkDeviceMemory stagingMemory_ = VK_NULL_HANDLE;
-    void* stagingMapped_ = nullptr;
-    VkDeviceSize stagingCapacity_ = 0;
 
     std::vector<FrameResources> frames_;
     uint32_t frameIndex_ = 0;
@@ -161,6 +177,7 @@ private:
     VkDeviceMemory readbackMemory_ = VK_NULL_HANDLE;
     void* readbackMapped_ = nullptr;
     VkDeviceSize readbackCapacity_ = 0;
+    bool deviceLost_ = false;
 };
 
 } // namespace intro

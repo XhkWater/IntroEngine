@@ -14,8 +14,10 @@ namespace intro {
 // renderer are still created, but the window is never shown and the loop exits
 // after that many frames. `capturePath`, when non-empty, saves the final
 // GPU-rendered frame as PNG for visual verification. Normal launches pass
-// false / 0 / {}.
+// false / 0 / {}. `enableValidation` turns on the Vulkan validation layer for
+// this run (the standalone `--validation` switch forwards it here).
 int RunPlayer(const std::filesystem::path& projectRoot, bool hiddenWindow = false,
-              int maxFrames = 0, const std::filesystem::path& capturePath = {});
+              int maxFrames = 0, const std::filesystem::path& capturePath = {},
+              bool enableValidation = false);
 
 } // namespace intro
