@@ -8,6 +8,7 @@
 #include "editor_page.h"
 #include "log.h"
 #include "material_gpu.h"
+#include "package_window.h"
 #include "platform.h"
 #include "settings_window.h"
 #include "value_settings_window.h"
@@ -259,6 +260,7 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
     RestoreLayoutFromStore();
     page_->onOpenSettings = [this]() { settingsRequested_ = true; };
     page_->onOpenAdd = [this]() { addRequested_ = true; };
+    page_->onOpenPackage = [this]() { packageRequested_ = true; };
     page_->onOpenProjectSettings = [this]() { projectSettingsRequested_ = true; };
 
     handCursor_ = glfwCreateStandardCursor(GLFW_POINTING_HAND_CURSOR);
@@ -308,6 +310,7 @@ void EditorWindow::Destroy() {
     materialPickerWindow_.reset();
     sceneMaterialPickerWindow_.reset();
     imagePickerWindow_.reset();
+    packageWindow_.reset();
     addWindow_.reset();
     settingsWindow_.reset();
     page_.reset();
@@ -389,6 +392,9 @@ void EditorWindow::ApplyTheme(bool darkTheme) {
     }
     if (addWindow_) {
         addWindow_->ApplyTheme(dark_);
+    }
+    if (packageWindow_) {
+        packageWindow_->ApplyTheme(dark_);
     }
     if (sceneSettingsWindow_) {
         sceneSettingsWindow_->ApplyTheme(dark_);
@@ -615,6 +621,9 @@ bool EditorWindow::RenderFrame() {
     if (addWindow_ && addWindow_->ShouldClose()) {
         addWindow_.reset();
     }
+    if (packageWindow_ && packageWindow_->ShouldClose()) {
+        packageWindow_.reset();
+    }
     if (settingsWindow_ && settingsWindow_->ShouldClose()) {
         settingsWindow_.reset();
     }
@@ -735,6 +744,10 @@ bool EditorWindow::RenderFrame() {
         addRequested_ = false;
         OpenAdd();
     }
+    if (packageRequested_) {
+        packageRequested_ = false;
+        OpenPackage();
+    }
     if (projectSettingsRequested_) {
         projectSettingsRequested_ = false;
         OpenProjectSettings();
@@ -757,6 +770,11 @@ bool EditorWindow::RenderFrame() {
     if (addWindow_ && addWindow_->Exists()) {
         if (!addWindow_->RenderFrame()) {
             LogWarn("Skipped an add window frame while the swapchain was being updated");
+        }
+    }
+    if (packageWindow_ && packageWindow_->Exists()) {
+        if (!packageWindow_->RenderFrame()) {
+            LogWarn("Skipped a package window frame while the swapchain was being updated");
         }
     }
     if (settingsWindow_ && settingsWindow_->Exists()) {
@@ -822,6 +840,33 @@ void EditorWindow::OpenAdd() {
         }
     };
     addWindow_ = std::move(add);
+}
+
+void EditorWindow::OpenPackage() {
+    if (!page_) {
+        return;
+    }
+    if (packageWindow_ && packageWindow_->Exists()) {
+        if (packageWindow_->ShouldClose()) {
+            packageWindow_.reset();
+        } else {
+            glfwRestoreWindow(packageWindow_->Window());
+            glfwShowWindow(packageWindow_->Window());
+            glfwFocusWindow(packageWindow_->Window());
+            return;
+        }
+    }
+    // Packaging reads the project from disk; flush the editor's unsaved code
+    // and scene edits first so the EXE contains what the user sees.
+    if (!page_->Workspace().SaveAllForPackage()) {
+        LogWarn("Could not save every open editor before packaging; packaging uses the files on disk");
+    }
+    auto window = std::make_unique<PackageWindow>();
+    if (!window->Create(projectRoot_, dark_, true, validationEnabled_, window_)) {
+        LogError("Could not open the package window");
+        return;
+    }
+    packageWindow_ = std::move(window);
 }
 
 void EditorWindow::OpenScenePicker(int panelId, const std::filesystem::path& initial) {

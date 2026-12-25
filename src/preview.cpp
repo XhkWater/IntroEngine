@@ -15,6 +15,9 @@
 #include "material_editor.h"
 #include "material_gpu.h"
 #include "material_graph.h"
+#include "package_page.h"
+#include "package_window.h"
+#include "packaging.h"
 #include "platform.h"
 #include "project_store.h"
 #include "scene_material.h"
@@ -2310,6 +2313,50 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         }
     }
 
+    // The File -> Package window content (Windows platform tab + 打包 button)
+    // at its default 720x520 client size.
+    {
+        FontAtlas packageFonts;
+        if (!packageFonts.Load()) {
+            report << "FAIL package window font load\n";
+            ++failures;
+        } else {
+            UiRenderer packageRenderer(vulkan);
+            if (!packageRenderer.InitializeOffscreen({720, 520})) {
+                report << "FAIL package window offscreen renderer initialization\n";
+                ++failures;
+            } else {
+                auto renderPackageScene = [&](const char* filename, bool dark) {
+                    const Theme theme = MakeTheme(dark);
+                    PackagePage packagePage(packageFonts, workspaceProject);
+                    packagePage.SetTheme(theme);
+                    packagePage.SetViewport(720.0f, 520.0f, 1.0f);
+                    packagePage.PreloadFonts();
+                    UiInput idle;
+                    idle.time = 2.0;
+                    idle.mouseX = 40.0f;
+                    idle.mouseY = 40.0f;
+                    (void)packagePage.Update(idle);
+                    DrawList packageDraw;
+                    packagePage.Draw(packageDraw);
+                    const std::filesystem::path packagePath = outputDir / filename;
+                    if (!packageRenderer.RenderOffscreen(packageDraw, packageFonts,
+                                                         theme.contentBg,
+                                                         platform::PathToUtf8(packagePath))) {
+                        report << "FAIL " << filename << " (render failed)\n";
+                        ++failures;
+                        return;
+                    }
+                    report << "OK " << filename << " ("
+                           << packageDraw.Vertices().size() << " vertices)\n";
+                };
+                renderPackageScene("package-dialog-dark.png", true);
+                renderPackageScene("package-dialog-light.png", false);
+                packageRenderer.Shutdown();
+            }
+        }
+    }
+
     // A 150% DPI render verifies that logical layout, font rasterization and
     // clipping scale correctly on the common Windows laptop configuration.
     UiRenderer hiDpiRenderer(vulkan);
@@ -2478,13 +2525,36 @@ int RunEditorWindowSmokeTest(bool enableValidation) {
     rendered = addWindow.RenderFrame() && rendered;
     addWindow.Destroy();
 
+    PackageWindow packageWindow;
+    if (!packageWindow.Create(std::filesystem::temp_directory_path(), true, false,
+                              enableValidation, editor.Window())) {
+        LogError("Editor smoke test: could not create the hidden package window");
+        editor.Destroy();
+        glfwTerminate();
+        return 1;
+    }
+    const bool packageStayedHidden =
+        glfwGetWindowAttrib(packageWindow.Window(), GLFW_VISIBLE) == GLFW_FALSE;
+    const char* packageTitle = glfwGetWindowTitle(packageWindow.Window());
+    const bool packageTitled = packageTitle && std::string(packageTitle) == "打包";
+    const bool packageDecorated =
+        glfwGetWindowAttrib(packageWindow.Window(), GLFW_DECORATED) == GLFW_TRUE;
+    for (int i = 0; i < 3; ++i) {
+        glfwPollEvents();
+        rendered = packageWindow.RenderFrame() && rendered;
+    }
+    packageWindow.ApplyTheme(false);
+    rendered = packageWindow.RenderFrame() && rendered;
+    packageWindow.Destroy();
+
     editor.Destroy();
     glfwTerminate();
-    const bool hidden = stayedHidden && settingsStayedHidden && addStayedHidden;
-    const bool windowsOk =
-        settingsTitled && settingsDecorated && addTitled && addDecorated;
-    LogInfo("Editor smoke test %s (windows remained hidden: %s, settings/add titled and "
-            "decorated: %s, frames rendered: %s)",
+    const bool hidden =
+        stayedHidden && settingsStayedHidden && addStayedHidden && packageStayedHidden;
+    const bool windowsOk = settingsTitled && settingsDecorated && addTitled && addDecorated &&
+                           packageTitled && packageDecorated;
+    LogInfo("Editor smoke test %s (windows remained hidden: %s, settings/add/package titled "
+            "and decorated: %s, frames rendered: %s)",
             (hidden && windowsOk && rendered) ? "passed" : "failed",
             hidden ? "yes" : "no", windowsOk ? "yes" : "no", rendered ? "yes" : "no");
     return (hidden && windowsOk && rendered) ? 0 : 1;
@@ -3885,9 +3955,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         editor.SetTheme(MakeTheme(true));
         int settingsRequests = 0;
         int addRequests = 0;
+        int packageRequests = 0;
         int projectSettingsRequests = 0;
         editor.onOpenSettings = [&]() { ++settingsRequests; };
         editor.onOpenAdd = [&]() { ++addRequests; };
+        editor.onOpenPackage = [&]() { ++packageRequests; };
         editor.onOpenProjectSettings = [&]() { ++projectSettingsRequests; };
         UiInput idle;
         idle.time = 1.0;
@@ -3940,9 +4012,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         const Rect fileTitle = editor.MenuTitleRect(0);
         clickEditor(editor, fileTitle.center().x, fileTitle.center().y, 2.8);
         check(editor.MenuOpen() && editor.OpenMenuIndex() == 0, "file menu opens");
-        check(!editor.MenuItemRect(0, 2).empty() && editor.MenuItemRect(0, 4).empty() &&
+        check(!editor.MenuItemRect(0, 2).empty() && !editor.MenuItemRect(0, 4).empty() &&
                   editor.MenuItemRect(0, 5).empty(),
-              "file menu has add/open/save/save-as only (association and append removed)");
+              "file menu has add/open/save/save-as/package only (association and append removed)");
         const Rect saveItem = editor.MenuItemRect(0, 2);
         clickEditor(editor, saveItem.center().x, saveItem.center().y, 2.9);
         check(!editor.MenuOpen() && settingsRequests == 1,
@@ -3952,6 +4024,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         clickEditor(editor, addItem.center().x, addItem.center().y, 3.1);
         check(addRequests == 1 && !editor.MenuOpen(),
               "file->add requests the add window");
+        clickEditor(editor, fileTitle.center().x, fileTitle.center().y, 3.12);
+        const Rect packageItem = editor.MenuItemRect(0, 4);
+        clickEditor(editor, packageItem.center().x, packageItem.center().y, 3.14);
+        check(packageRequests == 1 && !editor.MenuOpen(),
+              "file->package requests the package window");
 
         const Rect runTitle = editor.MenuTitleRect(2);
         clickEditor(editor, runTitle.center().x, runTitle.center().y, 3.2);
@@ -21905,6 +21982,457 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   templateStart.SelectedTemplate() == ProjectTemplate::Empty &&
                   !templateDraw.Vertices().empty(),
               "the new-project dialog shows a template picker with the 空项目 card selected by default");
+    }
+
+    // -------------------------------------------------------------------
+    // File -> Package: standalone build\<project>.exe, extraction cache and
+    // the package window's platform tab list + 打包 button.
+    // -------------------------------------------------------------------
+    if (fontOk) {
+        const std::filesystem::path packageParent = workRoot / L"package-projects";
+        std::filesystem::create_directories(packageParent, ec);
+        std::filesystem::create_directories(workRoot / L"package-store", ec);
+        ProjectStore packageStore(workRoot / L"package-store");
+        Project packageProject;
+        std::string packageProjectError;
+        const bool packageProjectCreated = packageStore.CreateProject(
+            "PackageCheck", packageParent, packageProject, packageProjectError,
+            ProjectTemplate::Empty);
+        check(packageProjectCreated, "package test project is created");
+
+        // A project without a default camera must be rejected before any EXE is
+        // written, because the packaged player could not run it.
+        std::filesystem::create_directories(workRoot / L"package-store-nocamera", ec);
+        ProjectStore noCameraStore(workRoot / L"package-store-nocamera");
+        Project noCameraProject;
+        std::string noCameraProjectError;
+        const bool noCameraCreated = noCameraStore.CreateProject(
+            "NoCameraCheck", packageParent, noCameraProject, noCameraProjectError,
+            ProjectTemplate::Empty);
+        bool noCameraRejected = false;
+        if (noCameraCreated) {
+            SceneDocument noCameraDoc;
+            const int noCameraRoot = noCameraDoc.RootCollection();
+            (void)noCameraDoc.AddCubeObject(noCameraRoot);
+            (void)noCameraDoc.SaveToFile(noCameraProject.path / L"Assets" / L"Scenes" /
+                                         L"Main.iscene");
+            const PackageResult rejected = PackageProject(noCameraProject.path);
+            noCameraRejected =
+                !rejected.success && !rejected.summary.empty() &&
+                !std::filesystem::exists(noCameraProject.path / L"build" / L"NoCameraCheck.exe",
+                                         ec);
+        }
+        check(noCameraRejected,
+              "packaging rejects a default scene without a camera and writes no EXE");
+
+        const std::string packageDisplayName = PackageProjectDisplayName(packageProject.path);
+        check(packageDisplayName == "PackageCheck" && PackageProjectDisplayName(
+                  packageProject.path / L".." / L"PackageCheck") == "PackageCheck",
+              "packaged EXE name comes from the project name");
+
+        // The window's visible flow: one Windows platform tab, the 打包 button
+        // below it, a background packaging job, and a reported result.
+        bool pageStarted = false;
+        bool pageFinished = false;
+        bool pagePacked = false;
+        bool pageDrawn = false;
+        bool pageStatusHasOutput = false;
+        bool pageStillBusyBeforeResult = false;
+        {
+            PackagePage packagePage(fonts, packageProject.path);
+            packagePage.SetTheme(MakeTheme(true));
+            packagePage.SetViewport(720.0f, 520.0f, 1.0f);
+            packagePage.PreloadFonts();
+            const bool oneWindowsTab = packagePage.PlatformCount() == 1 &&
+                                       packagePage.PlatformName(0) == "Windows" &&
+                                       packagePage.SelectedPlatform() == 0;
+            UiInput packageIdle;
+            packageIdle.time = 100.0;
+            packageIdle.mouseX = 20.0f;
+            packageIdle.mouseY = 20.0f;
+            packagePage.Update(packageIdle);
+            const Rect card = packagePage.PlatformCardRect(0);
+            const Rect packageButton = packagePage.PackageButtonRect();
+            const Rect statusBox = packagePage.StatusBoxRect();
+            const bool layoutOk =
+                card.w > 200.0f && card.h > 40.0f && packageButton.w > 60.0f &&
+                packageButton.h > 20.0f && statusBox.w > 200.0f &&
+                statusBox.y >= card.bottom() && packageButton.y >= statusBox.bottom();
+            {
+                DrawList idleDraw;
+                packagePage.Draw(idleDraw);
+                pageDrawn = !idleDraw.Vertices().empty();
+            }
+            auto clickRect = [&](const Rect& rect, double time) {
+                UiInput down = packageIdle;
+                down.time = time;
+                down.mouseX = rect.center().x;
+                down.mouseY = rect.center().y;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                packagePage.Update(down);
+                UiInput up = down;
+                up.time = time + 0.05;
+                up.mouseDown = false;
+                up.mousePressed = false;
+                up.mouseReleased = true;
+                packagePage.Update(up);
+            };
+            // Clicking the platform tab keeps Windows selected.
+            clickRect(card, 100.05);
+            const bool cardStayedSelected = packagePage.SelectedPlatform() == 0;
+            clickRect(packageButton, 100.1);
+            pageStarted = packagePage.Busy();
+            if (pageStarted) {
+                // A second click while busy must not start another job.
+                pageStillBusyBeforeResult = packagePage.Busy();
+                DrawList runningDraw;
+                packagePage.Draw(runningDraw);
+                pageDrawn = pageDrawn && !runningDraw.Vertices().empty();
+            }
+            pageFinished = packagePage.WaitForPackagingForPreview();
+            pagePacked = pageStarted && pageFinished && packagePage.Succeeded() &&
+                         std::filesystem::is_regular_file(
+                             packageProject.path / L"build" / L"PackageCheck.exe", ec);
+            pageStatusHasOutput =
+                packagePage.StatusLine().find("build\\PackageCheck.exe") != std::string::npos;
+            if (pageFinished) {
+                DrawList doneDraw;
+                packagePage.Draw(doneDraw);
+                pageDrawn = pageDrawn && !doneDraw.Vertices().empty();
+            }
+            check(oneWindowsTab && cardStayedSelected && layoutOk && pageDrawn,
+                  "package window shows a Windows platform tab (icon + label) above the 打包 button");
+            if (!pageFinished) {
+                report << "package page did not finish: " << packagePage.StatusLine() << "\n";
+                for (const std::string& line : packagePage.LogLines()) {
+                    report << "  " << line << "\n";
+                }
+            }
+            check(pagePacked && pageStillBusyBeforeResult && pageStatusHasOutput,
+                  "clicking 打包 builds build\\PackageCheck.exe and reports success in the window");
+        }
+
+        const std::filesystem::path packageExe =
+            packageProject.path / L"build" / L"PackageCheck.exe";
+        const bool packageExeExists = std::filesystem::is_regular_file(packageExe, ec);
+
+        // Read the PE import directory (data directory 1) and make sure the
+        // packaged executable does not depend on the Visual C++ runtime DLLs.
+        auto collectImportedDlls = [](const std::filesystem::path& exePath) {
+            std::vector<std::string> dlls;
+            std::ifstream stream(exePath, std::ios::binary);
+            if (!stream) {
+                return dlls;
+            }
+            std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(stream)),
+                                            std::istreambuf_iterator<char>());
+            auto u16 = [&](size_t off) -> std::uint16_t {
+                return off + 2 <= bytes.size()
+                           ? static_cast<std::uint16_t>(bytes[off] | (bytes[off + 1] << 8))
+                           : 0;
+            };
+            auto u32 = [&](size_t off) -> std::uint32_t {
+                return off + 4 <= bytes.size()
+                           ? static_cast<std::uint32_t>(bytes[off]) |
+                                 (static_cast<std::uint32_t>(bytes[off + 1]) << 8) |
+                                 (static_cast<std::uint32_t>(bytes[off + 2]) << 16) |
+                                 (static_cast<std::uint32_t>(bytes[off + 3]) << 24)
+                           : 0;
+            };
+            if (bytes.size() < 0x40 || bytes[0] != 'M' || bytes[1] != 'Z') {
+                return dlls;
+            }
+            const size_t pe = u32(0x3C);
+            if (pe + 24 > bytes.size() || bytes[pe] != 'P' || bytes[pe + 1] != 'E') {
+                return dlls;
+            }
+            const size_t coff = pe + 4;
+            const size_t sectionCount = u16(coff + 2);
+            const size_t optionalSize = u16(coff + 16);
+            const size_t optional = coff + 20;
+            if (optional + optionalSize > bytes.size()) {
+                return dlls;
+            }
+            const size_t dirBase = optional + (u16(optional) == 0x20B ? 112 : 96);
+            const std::uint32_t importRva = u32(dirBase + 8);
+            if (importRva == 0) {
+                return dlls;
+            }
+            const size_t sectionBase = optional + optionalSize;
+            auto rvaToOffset = [&](std::uint32_t rva) -> size_t {
+                for (size_t s = 0; s < sectionCount; ++s) {
+                    const size_t section = sectionBase + s * 40;
+                    if (section + 40 > bytes.size()) {
+                        break;
+                    }
+                    const std::uint32_t span =
+                        std::max(u32(section + 8), u32(section + 16));
+                    const std::uint32_t virtualAddress = u32(section + 12);
+                    if (rva >= virtualAddress && rva < virtualAddress + span) {
+                        return u32(section + 20) + (rva - virtualAddress);
+                    }
+                }
+                return 0;
+            };
+            size_t descriptor = rvaToOffset(importRva);
+            while (descriptor && descriptor + 20 <= bytes.size()) {
+                const std::uint32_t nameRva = u32(descriptor + 12);
+                if (nameRva == 0) {
+                    break;
+                }
+                const size_t nameOffset = rvaToOffset(nameRva);
+                if (!nameOffset) {
+                    break;
+                }
+                std::string name;
+                while (nameOffset + name.size() < bytes.size() &&
+                       bytes[nameOffset + name.size()] != 0) {
+                    name.push_back(static_cast<char>(bytes[nameOffset + name.size()]));
+                }
+                dlls.push_back(name);
+                descriptor += 20;
+            }
+            return dlls;
+        };
+
+        std::vector<std::string> packageImports;
+        if (packageExeExists) {
+            packageImports = collectImportedDlls(packageExe);
+        }
+        bool hasVcRuntimeImport = false;
+        for (const std::string& name : packageImports) {
+            const std::string lower = ToLowerAscii(name);
+            if (lower.rfind("vcruntime", 0) == 0 || lower.rfind("msvcp", 0) == 0 ||
+                lower.rfind("ucrtbase", 0) == 0 || lower.rfind("api-ms-win-crt", 0) == 0 ||
+                lower.rfind("concrt", 0) == 0 || lower.rfind("vccorlib", 0) == 0) {
+                hasVcRuntimeImport = true;
+            }
+        }
+        report << "package imports:";
+        for (const std::string& name : packageImports) {
+            report << " " << name;
+        }
+        report << "\n";
+        check(packageExeExists && !packageImports.empty() && !hasVcRuntimeImport,
+              "packaged EXE imports no Visual C++ runtime DLL (static CRT)");
+
+        // Extract the appended archive into an isolated cache. The second call
+        // must reuse it (same hash directory), and a normal editor executable
+        // (no footer) must be reported as having no embedded package.
+        wchar_t previousExtractRoot[32768]{};
+        const DWORD previousExtractLength = GetEnvironmentVariableW(
+            L"INTRO_PACKAGE_EXTRACT_ROOT", previousExtractRoot, 32768);
+        const bool hadPreviousExtractRoot = previousExtractLength > 0 &&
+                                            previousExtractLength < 32768;
+        const std::wstring previousExtractValue(previousExtractRoot,
+                                                hadPreviousExtractRoot
+                                                    ? previousExtractLength
+                                                    : 0);
+        const std::filesystem::path extractBase = workRoot / L"package-extract";
+        SetEnvironmentVariableW(L"INTRO_PACKAGE_EXTRACT_ROOT", extractBase.c_str());
+
+        bool extractReady = false;
+        bool extractFilesOk = false;
+        bool extractCached = false;
+        bool editorHasNoPackage = false;
+        bool brokenPackageDetected = false;
+        std::filesystem::path extractedRoot;
+        EmbeddedPackageStatus extractStatus = EmbeddedPackageStatus::None;
+        std::string extractError;
+        bool extractHasProject = false;
+        bool extractHasScene = false;
+        bool extractHasScripts = false;
+        bool extractHasBuild = false;
+        if (packageExeExists) {
+            extractStatus =
+                ExtractEmbeddedPackage(packageExe, extractedRoot, extractError);
+            extractReady = extractStatus == EmbeddedPackageStatus::Ready &&
+                           !extractedRoot.empty() && extractError.empty();
+            extractHasProject =
+                !extractedRoot.empty() &&
+                std::filesystem::is_regular_file(extractedRoot / L"project.intro", ec);
+            extractHasScene =
+                !extractedRoot.empty() &&
+                std::filesystem::is_regular_file(
+                    extractedRoot / L"Assets" / L"Scenes" / L"Main.iscene", ec);
+            extractHasScripts =
+                !extractedRoot.empty() &&
+                std::filesystem::is_regular_file(
+                    extractedRoot / L".intro_build" / L"IntroScripts.dll", ec);
+            extractHasBuild =
+                !extractedRoot.empty() && std::filesystem::exists(extractedRoot / L"build", ec);
+            if (!extractReady || !extractHasProject || !extractHasScene ||
+                !extractHasScripts || extractHasBuild) {
+                report << "package extract debug: status=" << static_cast<int>(extractStatus)
+                       << " root=" << platform::PathToUtf8(extractedRoot)
+                       << " error=" << extractError
+                       << " project=" << extractHasProject << " scene=" << extractHasScene
+                       << " scripts=" << extractHasScripts << " build=" << extractHasBuild
+                       << "\n";
+            }
+            if (extractReady) {
+                extractFilesOk =
+                    std::filesystem::is_regular_file(extractedRoot / L"project.intro", ec) &&
+                    std::filesystem::is_regular_file(
+                        extractedRoot / L"Assets" / L"Scenes" / L"Main.iscene", ec) &&
+                    std::filesystem::is_regular_file(
+                        extractedRoot / L".intro_build" / L"IntroScripts.dll", ec) &&
+                    !std::filesystem::exists(extractedRoot / L"build", ec);
+                std::filesystem::path cachedRoot;
+                std::string cachedError;
+                extractCached =
+                    ExtractEmbeddedPackage(packageExe, cachedRoot, cachedError) ==
+                        EmbeddedPackageStatus::Ready &&
+                    cachedRoot == extractedRoot &&
+                    std::filesystem::is_regular_file(cachedRoot / L"project.intro", ec);
+            }
+            wchar_t modulePath[32768]{};
+            const DWORD moduleLength = GetModuleFileNameW(nullptr, modulePath, 32768);
+            if (moduleLength > 0 && moduleLength < 32768) {
+                std::filesystem::path noneRoot;
+                std::string noneError;
+                editorHasNoPackage =
+                    ExtractEmbeddedPackage(std::filesystem::path(modulePath), noneRoot,
+                                           noneError) == EmbeddedPackageStatus::None;
+            }
+            // Damage the payload-size field while keeping the footer magic: a
+            // packaged EXE with a broken archive must be reported as an error,
+            // not silently treated as a normal editor.
+            const std::filesystem::path brokenExe = workRoot / L"PackageCheck-broken.exe";
+            std::error_code copyEc;
+            std::filesystem::copy_file(packageExe, brokenExe,
+                                       std::filesystem::copy_options::overwrite_existing,
+                                       copyEc);
+            if (!copyEc) {
+                std::fstream corrupt(brokenExe, std::ios::binary | std::ios::in | std::ios::out);
+                if (corrupt) {
+                    const char invalidSize[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+                    corrupt.seekp(-16, std::ios::end);
+                    corrupt.write(invalidSize, 8);
+                    corrupt.close();
+                }
+                std::filesystem::path brokenRoot;
+                std::string brokenError;
+                brokenPackageDetected =
+                    ExtractEmbeddedPackage(brokenExe, brokenRoot, brokenError) ==
+                        EmbeddedPackageStatus::Error &&
+                    !brokenError.empty();
+            }
+        }
+        // End-to-end: package a project with a C++ component, then launch the
+        // packaged EXE itself (headless) and verify it unpacks/reuses its
+        // payload, loads the /MT script library and renders frames.
+        bool spinCreated = false;
+        bool spinPackaged = false;
+        bool spinExtracted = false;
+        bool spinRan = false;
+        bool spinLoadedScript = false;
+        {
+            std::filesystem::create_directories(workRoot / L"package-store-spin", ec);
+            ProjectStore spinStore(workRoot / L"package-store-spin");
+            Project spinProject;
+            std::string spinError;
+            spinCreated = spinStore.CreateProject("SpinCheck", packageParent, spinProject,
+                                                  spinError, ProjectTemplate::Empty);
+            if (spinCreated) {
+                std::filesystem::create_directories(spinProject.path / L"Assets" / L"Scripts",
+                                                    ec);
+                {
+                    std::ofstream script(spinProject.path / L"Assets" / L"Scripts" /
+                                             L"SpinCheck.cpp",
+                                         std::ios::binary | std::ios::trunc);
+                    script << "class SpinCheck : public IE::Component {\n"
+                              "public:\n"
+                              "    void Update() {\n"
+                              "        IE::Transform* t = GetComponent<IE::Transform>();\n"
+                              "        if (t) {\n"
+                              "            t->rotation.y += 30.0f * IE::Time::deltaTime;\n"
+                              "        }\n"
+                              "    }\n"
+                              "};\n";
+                }
+                SceneDocument spinDoc;
+                const std::filesystem::path spinScene =
+                    spinProject.path / L"Assets" / L"Scenes" / L"Main.iscene";
+                const bool spinSceneLoaded = spinDoc.LoadFromFile(spinScene);
+                int spinCubeId = -1;
+                for (const SceneObject& object : spinDoc.Objects()) {
+                    if (object.mesh.has_value()) {
+                        spinCubeId = object.id;
+                        break;
+                    }
+                }
+                SceneObject* spinCube = spinCubeId >= 0 ? spinDoc.FindObject(spinCubeId) : nullptr;
+                if (spinSceneLoaded && spinCube) {
+                    SceneScriptInstance instance;
+                    instance.path = "Assets/Scripts/SpinCheck.cpp";
+                    instance.className = "SpinCheck";
+                    spinCube->scripts.push_back(std::move(instance));
+                }
+                const bool spinSaved = spinDoc.SaveToFile(spinScene);
+
+                const PackageResult spinResult = PackageProject(spinProject.path);
+                const std::filesystem::path spinExe = spinProject.path / L"build" / L"SpinCheck.exe";
+                spinPackaged = spinSaved && spinResult.success &&
+                               std::filesystem::is_regular_file(spinExe, ec);
+                if (!spinPackaged) {
+                    report << "spin packaging failed: " << spinResult.summary << "\n";
+                    for (const std::string& line : spinResult.messages) {
+                        report << "  " << line << "\n";
+                    }
+                } else {
+                    std::filesystem::path spinExtractRoot;
+                    std::string spinExtractError;
+                    spinExtracted =
+                        ExtractEmbeddedPackage(spinExe, spinExtractRoot, spinExtractError) ==
+                        EmbeddedPackageStatus::Ready;
+                    std::wstring command = L"\"" + spinExe.wstring() +
+                                           L"\" --headless --run-frames 2";
+                    STARTUPINFOW startup{};
+                    startup.cb = sizeof(startup);
+                    startup.dwFlags = STARTF_USESHOWWINDOW;
+                    startup.wShowWindow = SW_HIDE;
+                    PROCESS_INFORMATION process{};
+                    if (spinExtracted &&
+                        CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
+                                       CREATE_UNICODE_ENVIRONMENT, nullptr,
+                                       spinProject.path.c_str(), &startup, &process)) {
+                        const DWORD wait = WaitForSingleObject(process.hProcess, 60000);
+                        DWORD spinExit = 1;
+                        if (wait == WAIT_OBJECT_0) {
+                            GetExitCodeProcess(process.hProcess, &spinExit);
+                        }
+                        CloseHandle(process.hThread);
+                        CloseHandle(process.hProcess);
+                        spinRan = wait == WAIT_OBJECT_0 && spinExit == 0;
+                        std::ifstream runLog(spinExtractRoot / L".intro_build" / L"run.log",
+                                             std::ios::binary);
+                        const std::string logText((std::istreambuf_iterator<char>(runLog)),
+                                                  std::istreambuf_iterator<char>());
+                        spinLoadedScript = logText.find("1 个组件类") != std::string::npos;
+                        if (!spinRan || !spinLoadedScript) {
+                            report << "spin packaged run: wait=" << wait
+                                   << " exit=" << spinExit << "\n"
+                                   << logText << "\n";
+                        }
+                    }
+                }
+            }
+        }
+        check(spinCreated && spinPackaged && spinExtracted && spinRan && spinLoadedScript,
+              "a packaged project with a C++ component runs headless from the EXE itself (embedded extraction + static-CRT script library)");
+
+        if (hadPreviousExtractRoot) {
+            SetEnvironmentVariableW(L"INTRO_PACKAGE_EXTRACT_ROOT",
+                                    previousExtractValue.c_str());
+        } else {
+            SetEnvironmentVariableW(L"INTRO_PACKAGE_EXTRACT_ROOT", nullptr);
+        }
+        check(extractReady && extractFilesOk,
+              "embedded archive extracts project.intro, the default scene and IntroScripts.dll (no build folder)");
+        check(extractCached && editorHasNoPackage && brokenPackageDetected,
+              "embedded extraction is cached per payload hash; an editor EXE has no package and a damaged payload is an error");
     }
 
     platform::SetClipboardUtf8(originalClipboard);

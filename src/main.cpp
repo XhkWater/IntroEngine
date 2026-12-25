@@ -1,6 +1,7 @@
 #include "app.h"
 #include "common.h"
 #include "log.h"
+#include "packaging.h"
 #include "platform.h"
 #include "player.h"
 #include "preview.h"
@@ -126,10 +127,57 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
     }
 
+    // File -> Package writes a copy of this executable with the project archive
+    // appended. When no explicit editor mode was requested, unpack that archive
+    // (cached per payload hash) and play the embedded project. A normal editor
+    // executable has no footer and simply continues to the start page.
+    bool embeddedMode = false;
+    std::filesystem::path embeddedRoot;
+    if (!runMode && !previewMode && !selfTestMode && !smokeEditor && !smokeWindow) {
+        wchar_t modulePath[32768]{};
+        const DWORD moduleLength = GetModuleFileNameW(nullptr, modulePath, 32768);
+        if (moduleLength > 0 && moduleLength < 32768) {
+            std::string embeddedError;
+            const intro::EmbeddedPackageStatus embeddedStatus =
+                intro::ExtractEmbeddedPackage(modulePath, embeddedRoot, embeddedError);
+            if (embeddedStatus == intro::EmbeddedPackageStatus::Ready) {
+                embeddedMode = true;
+                intro::LogInfo("Running embedded package from '%s'",
+                               intro::platform::PathToUtf8(embeddedRoot).c_str());
+            } else if (embeddedStatus == intro::EmbeddedPackageStatus::Error) {
+                intro::LogError("Embedded package could not be extracted: %s",
+                                embeddedError.c_str());
+                if (!runHeadless) {
+                    const std::wstring text =
+                        L"无法启动打包后的程序：\n" + intro::platform::Utf8ToWide(embeddedError);
+                    MessageBoxW(nullptr, text.c_str(), L"Intro Engine", MB_OK | MB_ICONERROR);
+                }
+                intro::LogFlush();
+                if (argv) {
+                    LocalFree(argv);
+                }
+                return 5;
+            }
+        }
+    }
+
     int exitCode = 0;
     try {
         if (runMode) {
             exitCode = intro::RunPlayer(runProject, runHeadless, runFrames, runCapture,
+                                        validation);
+            if (validation) {
+                const int validationErrors = intro::ValidationErrorCount();
+                if (validationErrors > 0) {
+                    intro::LogError("%d Vulkan validation error(s) were reported",
+                                    validationErrors);
+                    if (exitCode == 0) {
+                        exitCode = 3;
+                    }
+                }
+            }
+        } else if (embeddedMode) {
+            exitCode = intro::RunPlayer(embeddedRoot, runHeadless, runFrames, runCapture,
                                         validation);
             if (validation) {
                 const int validationErrors = intro::ValidationErrorCount();

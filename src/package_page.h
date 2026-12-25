@@ -1,0 +1,130 @@
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "common.h"
+#include "packaging.h"
+#include "theme.h"
+#include "ui_types.h"
+
+namespace intro {
+
+class DrawList;
+class FontAtlas;
+
+// Content of the File -> Package window: a platform tab list (currently only
+// Windows; icon on the left, label on the right) and a "打包" button that
+// creates <project>/build/<project name>.exe. Packaging runs on a worker
+// thread so the window keeps repainting while the scripts are compiled.
+class PackagePage {
+public:
+    explicit PackagePage(FontAtlas& fonts, std::filesystem::path projectRoot = {});
+    ~PackagePage();
+
+    PackagePage(const PackagePage&) = delete;
+    PackagePage& operator=(const PackagePage&) = delete;
+
+    void SetViewport(float width, float height, float scale);
+    void SetTheme(const Theme& theme);
+    void PreloadFonts();
+
+    CursorType Update(const UiInput& input);
+    void Draw(DrawList& drawList);
+
+    // Starts the background packaging job. No-op while a job is running.
+    void StartPackaging();
+    // Collects the worker result when it has finished; called from Update and
+    // exposed for tests.
+    void Poll();
+
+    bool Busy() const { return phase_ == Phase::Running; }
+    bool Finished() const { return phase_ == Phase::Done || phase_ == Phase::Failed; }
+    bool Succeeded() const { return phase_ == Phase::Done; }
+    const PackageResult& Result() const { return result_; }
+    const std::string& StatusLine() const { return statusLine_; }
+    const std::vector<std::string>& LogLines() const { return logLines_; }
+    const std::filesystem::path& ProjectRoot() const { return projectRoot_; }
+
+    // Test/preview hooks.
+    bool WaitForPackagingForPreview(int timeoutMs = 180000);
+    void SetPlayerExecutableForPreview(std::filesystem::path exePath) {
+        playerExeOverride_ = std::move(exePath);
+    }
+
+    // Introspection for previews and self-tests.
+    int PlatformCount() const { return 1; }
+    std::string PlatformName(int index) const;
+    int SelectedPlatform() const { return selectedPlatform_; }
+    Rect PlatformCardRect(int index) const;
+    Rect PackageButtonRect() const { return layout_.packageButton; }
+    Rect StatusBoxRect() const { return layout_.statusBox; }
+    std::string OutputFileName() const;
+
+    std::function<void()> onCancel;
+
+private:
+    enum class Phase {
+        Idle,
+        Running,
+        Done,
+        Failed,
+    };
+
+    struct Layout {
+        Rect title;
+        Rect subtitle;
+        Rect platformLabel;
+        Rect platformCards[1];
+        Rect statusBox;
+        Rect footerHint;
+        Rect packageButton;
+    };
+
+    float S(float value) const;
+    int Px(float dip) const;
+    float BaselineInRect(const Rect& rect, int face, int pixelSize) const;
+
+    void ComputeLayout() const;
+    void ApplyResult(PackageResult&& result);
+    void AppendWrapped(DrawList& drawList, const std::string& text, float x, float& y,
+                       float maxWidth, int face, int pixelSize, Color color, float lineStep,
+                       float maxY) const;
+
+    FontAtlas& fonts_;
+    std::filesystem::path projectRoot_;
+    std::filesystem::path playerExeOverride_;
+    Theme theme_ = MakeTheme(true);
+    float width_ = 720.0f;
+    float height_ = 520.0f;
+    float scale_ = 1.0f;
+    float mouseX_ = 0.0f;
+    float mouseY_ = 0.0f;
+    double time_ = 0.0;
+    mutable Layout layout_;
+
+    int selectedPlatform_ = 0;
+    bool packagePressed_ = false;
+    bool cardPressed_ = false;
+    Phase phase_ = Phase::Idle;
+    PackageResult result_;
+    std::string statusLine_;
+    std::vector<std::string> logLines_;
+
+    // Worker-thread state.
+    std::thread worker_;
+    std::atomic<bool> workerFinished_{false};
+    mutable std::mutex mutex_;
+    std::string runningStep_;
+    PackageResult workerResult_;
+    bool workerResultReady_ = false;
+    std::thread::id workerId_{};
+};
+
+} // namespace intro

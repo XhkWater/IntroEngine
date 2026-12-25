@@ -949,6 +949,23 @@ bool EditorWorkspace::SaveActiveCode() {
     return false;
 }
 
+bool EditorWorkspace::SaveAllForPackage() {
+    bool allSaved = true;
+    for (auto& panel : panels_) {
+        if (panel->type == PanelType::CodeEditor && panel->code) {
+            if (!SaveCodePanelTabs(*panel)) {
+                allSaved = false;
+            }
+        } else if (panel->type == PanelType::SceneEditor && panel->scene.loaded &&
+                   !panel->scenePath.empty()) {
+            if (!SaveScenePanel(*panel)) {
+                allSaved = false;
+            }
+        }
+    }
+    return allSaved;
+}
+
 void EditorWorkspace::StartUnsavedCodeModal(Panel& panel, int tabIndex) {
     if (panel.type != PanelType::CodeEditor || !panel.code) {
         return;

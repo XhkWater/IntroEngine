@@ -87,7 +87,7 @@ def make_cover() -> Path:
     draw.text((112, 193), "中文完整教程", font=f_small, fill=(111, 217, 208))
     draw.text((106, 274), "Intro Engine", font=f_title, fill=white)
     draw.text((100, 382), "从 Release 到可运行场景", font=f_cn, fill=white)
-    draw.text((112, 532), "场景 · 灯光 · 材质 · 网格 · C++ 脚本 · 运行与调试", font=f_sub, fill=soft)
+    draw.text((112, 532), "场景 · 灯光 · 材质 · 网格 · 脚本 · 运行调试 · 打包分发", font=f_sub, fill=soft)
 
     # Version pills.
     pill_y = 624

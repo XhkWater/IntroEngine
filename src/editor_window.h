@@ -20,6 +20,7 @@ namespace intro {
 
 class DrawList;
 class AddWindow;
+class PackageWindow;
 class EditorPage;
 class FilePickerWindow;
 class SettingsWindow;
@@ -76,6 +77,7 @@ private:
     void ApplyCursor(CursorType cursor);
     void SyncFlyPointerCapture();
     void OpenAdd();
+    void OpenPackage();
     void OpenSettings();
     void ApplyThemeModeFromSettings(ThemeMode mode);
     void OpenScenePicker(int panelId, const std::filesystem::path& initial);
@@ -105,6 +107,7 @@ private:
     std::unique_ptr<DrawList> drawList_;
     std::unique_ptr<EditorPage> page_;
     std::unique_ptr<AddWindow> addWindow_;
+    std::unique_ptr<PackageWindow> packageWindow_;
     std::unique_ptr<SettingsWindow> settingsWindow_;
     std::unique_ptr<FilePickerWindow> scenePickerWindow_;
     std::unique_ptr<ValueSettingsWindow> sceneSettingsWindow_;
@@ -134,6 +137,7 @@ private:
     bool mouseReleasedMiddle_ = false;
     bool settingsRequested_ = false;
     bool addRequested_ = false;
+    bool packageRequested_ = false;
     bool projectSettingsRequested_ = false;
     bool exitApproved_ = false;
     float pendingScroll_ = 0.0f;

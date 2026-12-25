@@ -1020,8 +1020,11 @@ ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot
     const std::filesystem::path runtimeDir =
         RuntimeHeaderPath().parent_path();
     std::wostringstream command;
+    // /MT: the script DLL is bundled into packaged executables and must not
+    // depend on the Visual C++ redistributable being installed on the player
+    // machine. /MT links the static CRT into IntroScripts.dll.
     command << L"cmd.exe /d /s /c \"\"" << vcvars.wstring()
-            << L"\" >nul && cl /nologo /std:c++17 /EHsc /utf-8 /W4 /LD /O2 "
+            << L"\" >nul && cl /nologo /std:c++17 /EHsc /utf-8 /W4 /LD /O2 /MT "
             << L"/I\"" << runtimeDir.generic_wstring() << L"\" ";
     // User sources are embedded in the glue (so an example class without a
     // trailing semicolon can be normalized without editing the user's file).

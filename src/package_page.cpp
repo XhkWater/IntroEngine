@@ -1,0 +1,531 @@
+#include "package_page.h"
+
+#include "draw.h"
+#include "font.h"
+#include "icons.h"
+#include "platform.h"
+
+#include <GLFW/glfw3.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <utility>
+
+namespace intro {
+namespace {
+
+constexpr int kFaceRegular = 0;
+constexpr int kFaceBold = 1;
+
+Color SuccessColor(const Theme& theme) {
+    return theme.dark ? Hex(0x56D364) : Hex(0x1A7F37);
+}
+
+std::vector<std::string> WrapText(FontAtlas& fonts, const std::string& text, int face,
+                                  int pixelSize, float maxWidth) {
+    std::vector<std::string> lines;
+    std::string current;
+    size_t at = 0;
+    auto flush = [&]() {
+        lines.push_back(current);
+        current.clear();
+    };
+    while (at < text.size()) {
+        if (text[at] == '\r') {
+            ++at;
+            continue;
+        }
+        if (text[at] == '\n') {
+            flush();
+            ++at;
+            continue;
+        }
+        const size_t begin = at;
+        const uint32_t cp = Utf8Decode(text, at);
+        const std::string piece = text.substr(begin, at - begin);
+        if (cp == ' ' && current.empty()) {
+            continue;
+        }
+        const std::string candidate = current + piece;
+        if (!current.empty() && fonts.Measure(candidate, face, pixelSize) > maxWidth) {
+            flush();
+            if (cp == ' ') {
+                continue;
+            }
+            current = piece;
+        } else {
+            current = candidate;
+        }
+    }
+    if (!current.empty() || lines.empty()) {
+        flush();
+    }
+    for (std::string& line : lines) {
+        while (!line.empty() && line.back() == ' ') {
+            line.pop_back();
+        }
+    }
+    return lines;
+}
+
+} // namespace
+
+PackagePage::PackagePage(FontAtlas& fonts, std::filesystem::path projectRoot)
+    : fonts_(fonts), projectRoot_(std::move(projectRoot)) {
+    std::error_code ec;
+    if (!projectRoot_.empty()) {
+        projectRoot_ = std::filesystem::absolute(projectRoot_, ec).lexically_normal();
+    }
+}
+
+PackagePage::~PackagePage() {
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+}
+
+void PackagePage::SetViewport(float width, float height, float scale) {
+    width_ = std::max(1.0f, width);
+    height_ = std::max(1.0f, height);
+    scale_ = std::max(0.5f, scale);
+    ComputeLayout();
+}
+
+void PackagePage::SetTheme(const Theme& theme) { theme_ = theme; }
+
+void PackagePage::PreloadFonts() {
+    const float dips[] = {12.0f, 13.0f, 14.0f, 15.0f, 16.0f, 20.0f, 24.0f};
+    for (float dip : dips) {
+        const int px = Px(dip);
+        fonts_.PrebakeAscii(kFaceRegular, px);
+        fonts_.PrebakeAscii(kFaceBold, px);
+    }
+}
+
+float PackagePage::S(float value) const { return std::round(value * scale_); }
+
+int PackagePage::Px(float dip) const {
+    return std::max(1, static_cast<int>(std::lround(dip * scale_)));
+}
+
+float PackagePage::BaselineInRect(const Rect& rect, int face, int pixelSize) const {
+    const float ascent = fonts_.Ascent(face, pixelSize);
+    const float descent = fonts_.Descent(face, pixelSize);
+    return rect.y + (rect.h - (ascent - descent)) * 0.5f + ascent;
+}
+
+void PackagePage::ComputeLayout() const {
+    Layout layout;
+    const float pad = S(28.0f);
+    const float contentWidth = std::max(S(200.0f), width_ - pad * 2.0f);
+    layout.title = {pad, S(22.0f), contentWidth, S(34.0f)};
+    layout.subtitle = {pad, S(60.0f), contentWidth, S(22.0f)};
+    layout.platformLabel = {pad, S(96.0f), contentWidth, S(20.0f)};
+    const float cardY = S(122.0f);
+    layout.platformCards[0] = {pad, cardY, contentWidth, S(78.0f)};
+
+    const float buttonWidth = S(132.0f);
+    const float buttonHeight = S(40.0f);
+    const float buttonY = height_ - S(26.0f) - buttonHeight;
+    layout.packageButton = {width_ - pad - buttonWidth, buttonY, buttonWidth, buttonHeight};
+    layout.footerHint = {pad, buttonY, std::max(0.0f, contentWidth - buttonWidth - S(18.0f)),
+                         buttonHeight};
+
+    const float statusY = cardY + S(78.0f) + S(18.0f);
+    const float statusBottom = buttonY - S(18.0f);
+    layout.statusBox = {pad, statusY, contentWidth,
+                        std::max(S(110.0f), statusBottom - statusY)};
+    layout_ = layout;
+}
+
+std::string PackagePage::PlatformName(int index) const {
+    return index == 0 ? "Windows" : std::string();
+}
+
+Rect PackagePage::PlatformCardRect(int index) const {
+    if (index != 0) {
+        return {};
+    }
+    ComputeLayout();
+    return layout_.platformCards[0];
+}
+
+std::string PackagePage::OutputFileName() const {
+    return "build\\" + PackageProjectDisplayName(projectRoot_) + ".exe";
+}
+
+void PackagePage::StartPackaging() {
+    if (phase_ == Phase::Running) {
+        return;
+    }
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+    if (projectRoot_.empty()) {
+        PackageResult failed;
+        failed.success = false;
+        failed.summary = "打包失败：没有打开项目";
+        ApplyResult(std::move(failed));
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        runningStep_ = "正在准备打包…";
+        workerResult_ = PackageResult{};
+        workerResultReady_ = false;
+    }
+    workerFinished_.store(false);
+    phase_ = Phase::Running;
+    result_ = PackageResult{};
+    statusLine_ = "正在打包…";
+    logLines_.clear();
+
+    const std::filesystem::path playerExe = playerExeOverride_;
+    worker_ = std::thread([this, playerExe]() {
+        PackageResult produced = PackageProject(
+            projectRoot_, playerExe, [this](const std::string& step) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                runningStep_ = step;
+            });
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            workerResult_ = std::move(produced);
+            workerResultReady_ = true;
+        }
+        workerFinished_.store(true);
+    });
+}
+
+void PackagePage::Poll() {
+    if (phase_ != Phase::Running || !workerFinished_.load()) {
+        return;
+    }
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+    PackageResult produced;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        produced = std::move(workerResult_);
+        workerResultReady_ = false;
+    }
+    ApplyResult(std::move(produced));
+}
+
+void PackagePage::ApplyResult(PackageResult&& produced) {
+    result_ = std::move(produced);
+    statusLine_ = result_.summary;
+    logLines_ = result_.messages;
+    phase_ = result_.success ? Phase::Done : Phase::Failed;
+}
+
+bool PackagePage::WaitForPackagingForPreview(int timeoutMs) {
+    const auto start = std::chrono::steady_clock::now();
+    while (phase_ == Phase::Running) {
+        Poll();
+        if (phase_ != Phase::Running) {
+            break;
+        }
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start)
+                .count() >= timeoutMs) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    Poll();
+    return phase_ != Phase::Running;
+}
+
+CursorType PackagePage::Update(const UiInput& input) {
+    mouseX_ = input.mouseX;
+    mouseY_ = input.mouseY;
+    time_ = input.time;
+    Poll();
+    ComputeLayout();
+
+    const Rect card = layout_.platformCards[0];
+    const Rect button = layout_.packageButton;
+    const bool overCard = card.contains(mouseX_, mouseY_);
+    const bool overButton = button.contains(mouseX_, mouseY_) && phase_ != Phase::Running;
+
+    if (input.mousePressed) {
+        packagePressed_ = false;
+        cardPressed_ = false;
+        if (overButton) {
+            packagePressed_ = true;
+        } else if (overCard) {
+            cardPressed_ = true;
+        }
+    }
+    if (input.mouseReleased) {
+        if (packagePressed_ && overButton) {
+            StartPackaging();
+        } else if (cardPressed_ && overCard) {
+            selectedPlatform_ = 0;
+        }
+        packagePressed_ = false;
+        cardPressed_ = false;
+    }
+    if (!input.mouseDown) {
+        packagePressed_ = false;
+        cardPressed_ = false;
+    }
+
+    for (int key : input.keys) {
+        if (key == GLFW_KEY_ESCAPE) {
+            if (phase_ != Phase::Running && onCancel) {
+                onCancel();
+            }
+        } else if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
+            if (phase_ != Phase::Running) {
+                StartPackaging();
+            }
+        }
+    }
+
+    const bool hand = overButton || overCard;
+    return hand ? CursorType::Hand : CursorType::Arrow;
+}
+
+void PackagePage::AppendWrapped(DrawList& drawList, const std::string& text, float x,
+                                float& y, float maxWidth, int face, int pixelSize,
+                                Color color, float lineStep, float maxY) const {
+    const std::vector<std::string> lines =
+        WrapText(fonts_, text, face, pixelSize, maxWidth);
+    for (const std::string& line : lines) {
+        if (y + lineStep > maxY + S(2.0f)) {
+            break;
+        }
+        drawList.AddText(fonts_, x, y + fonts_.Ascent(face, pixelSize), line, face, pixelSize,
+                         color);
+        y += lineStep;
+    }
+}
+
+void PackagePage::Draw(DrawList& drawList) {
+    ComputeLayout();
+    drawList.AddRect({0.0f, 0.0f, width_, height_}, theme_.contentBg);
+    const Color success = SuccessColor(theme_);
+
+    const int titlePx = Px(24.0f);
+    drawList.AddText(fonts_, layout_.title.x,
+                     BaselineInRect(layout_.title, kFaceBold, titlePx), "打包", kFaceBold,
+                     titlePx, theme_.text);
+    const int subtitlePx = Px(13.0f);
+    drawList.AddText(fonts_, layout_.subtitle.x,
+                     BaselineInRect(layout_.subtitle, kFaceRegular, subtitlePx),
+                     "选择一个平台，将项目打包为可在其他 Windows 电脑直接运行的独立 EXE",
+                     kFaceRegular, subtitlePx, theme_.textDim);
+
+    const int labelPx = Px(13.0f);
+    drawList.AddText(fonts_, layout_.platformLabel.x,
+                     BaselineInRect(layout_.platformLabel, kFaceBold, labelPx), "选择平台",
+                     kFaceBold, labelPx, theme_.textDim);
+
+    // ---- Platform tab list: icon on the left, label on the right. ----
+    for (int i = 0; i < PlatformCount(); ++i) {
+        const Rect& card = layout_.platformCards[i];
+        const bool selected = selectedPlatform_ == i;
+        const bool hovered = card.contains(mouseX_, mouseY_) && phase_ != Phase::Running;
+        Color background = theme_.fieldBg;
+        Color border = theme_.fieldBorder;
+        float borderThickness = std::max(1.0f, S(1.0f));
+        if (selected) {
+            background = Mix(theme_.fieldBg, theme_.accent, hovered ? 0.17f : 0.11f);
+            border = theme_.accent;
+            borderThickness = std::max(1.5f, S(2.0f));
+        } else if (hovered) {
+            background = theme_.menuHover;
+            border = Mix(theme_.fieldBorder, theme_.text, 0.22f);
+        }
+        drawList.AddRoundedRect(card, S(12.0f), background);
+        drawList.AddRoundedRectOutline(card, S(12.0f), borderThickness, border);
+
+        const float tileSize = S(52.0f);
+        const Rect tile{card.x + S(16.0f), card.y + (card.h - tileSize) * 0.5f, tileSize,
+                        tileSize};
+        drawList.AddRoundedRect(tile, S(12.0f),
+                                Mix(theme_.fieldBg, theme_.accent, selected ? 0.22f : 0.07f));
+        if (selected) {
+            drawList.AddRoundedRectOutline(tile, S(12.0f), std::max(1.0f, S(1.0f)),
+                                           WithAlpha(theme_.accent, 150));
+        }
+        const Rect logo = tile.inset(S(14.0f));
+        const Color logoColor = selected ? theme_.accent : theme_.textDim;
+        const float gap = std::max(1.0f, logo.w * 0.10f);
+        const float paneW = (logo.w - gap) * 0.5f;
+        const float paneH = (logo.h - gap) * 0.5f;
+        const float paneRadius = std::max(1.0f, S(1.5f));
+        drawList.AddRoundedRect({logo.x, logo.y, paneW, paneH}, paneRadius, logoColor);
+        drawList.AddRoundedRect({logo.x + paneW + gap, logo.y, paneW, paneH}, paneRadius,
+                                logoColor);
+        drawList.AddRoundedRect({logo.x, logo.y + paneH + gap, paneW, paneH}, paneRadius,
+                                logoColor);
+        drawList.AddRoundedRect({logo.x + paneW + gap, logo.y + paneH + gap, paneW, paneH},
+                                paneRadius, logoColor);
+
+        const float textX = tile.right() + S(16.0f);
+        const int namePx = Px(16.0f);
+        const int detailPx = Px(12.0f);
+        const Rect nameRect{textX, card.y + card.h * 0.5f - S(22.0f), card.w, S(26.0f)};
+        const Rect detailRect{textX, nameRect.bottom() + S(1.0f), card.w, S(18.0f)};
+        drawList.AddText(fonts_, textX, BaselineInRect(nameRect, kFaceBold, namePx),
+                         "Windows", kFaceBold, namePx, theme_.text);
+        drawList.AddText(fonts_, textX, BaselineInRect(detailRect, kFaceRegular, detailPx),
+                         "Windows 10 / 11 · x64 桌面程序", kFaceRegular, detailPx,
+                         theme_.textDim);
+
+        // Selection marker on the far right.
+        const float markerRadius = S(11.0f);
+        const Vec2 markerCenter{card.right() - S(30.0f), card.center().y};
+        if (selected) {
+            drawList.AddCircle(markerCenter, markerRadius, theme_.accent, 32);
+            const Rect checkBox{markerCenter.x - S(7.0f), markerCenter.y - S(7.0f), S(14.0f),
+                                S(14.0f)};
+            icons::Check(drawList, checkBox, theme_.accentText);
+        } else {
+            drawList.AddRing(markerCenter, markerRadius, markerRadius - std::max(1.0f, S(1.5f)),
+                             theme_.fieldBorder, 32);
+        }
+    }
+
+    // ---- Status panel ----
+    const Rect box = layout_.statusBox;
+    drawList.AddRoundedRect(box, S(12.0f), theme_.dialogBg);
+    drawList.AddRoundedRectOutline(box, S(12.0f), std::max(1.0f, S(1.0f)),
+                                   theme_.dialogBorder);
+    const float contentX = box.x + S(18.0f);
+    const float contentWidth = std::max(0.0f, box.w - S(36.0f));
+    const float contentBottom = box.bottom() - S(12.0f);
+    const float iconCenterX = box.x + S(32.0f);
+    const float headerY = box.y + S(18.0f);
+    const float bodyX = box.x + S(54.0f);
+    const float bodyWidth = std::max(S(80.0f), box.right() - S(18.0f) - bodyX);
+    const int headerPx = Px(15.0f);
+    const int bodyPx = Px(13.0f);
+    const float bodyStep = S(21.0f);
+
+    if (phase_ == Phase::Running) {
+        const Vec2 center{iconCenterX, headerY + S(11.0f)};
+        const float angle = static_cast<float>(std::fmod(time_ * 2.4, 6.28318530718));
+        drawList.AddArc(center, S(9.0f), angle, angle + 4.3f, std::max(1.5f, S(2.5f)),
+                        theme_.accent, 24);
+        drawList.AddText(fonts_, bodyX, headerY + fonts_.Ascent(kFaceBold, headerPx),
+                         "正在打包…", kFaceBold, headerPx, theme_.text);
+        std::string step;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            step = runningStep_;
+        }
+        float y = headerY + S(34.0f);
+        AppendWrapped(drawList, step, contentX, y, contentWidth, kFaceRegular, bodyPx,
+                      theme_.textDim, bodyStep, contentBottom - S(24.0f));
+        const std::string hint = "输出位置：" + OutputFileName();
+        drawList.AddText(fonts_, contentX, box.bottom() - S(16.0f) - fonts_.Descent(kFaceRegular, Px(12.0f)),
+                         hint, kFaceRegular, Px(12.0f), theme_.textFaint);
+    } else if (phase_ == Phase::Done) {
+        const Vec2 center{iconCenterX, headerY + S(11.0f)};
+        drawList.AddCircle(center, S(10.0f), success, 32);
+        const Rect checkBox{center.x - S(6.0f), center.y - S(6.0f), S(12.0f), S(12.0f)};
+        icons::Check(drawList, checkBox, theme_.contentBg);
+        drawList.AddText(fonts_, bodyX, headerY + fonts_.Ascent(kFaceBold, headerPx),
+                         "打包成功", kFaceBold, headerPx, theme_.text);
+        float y = headerY + S(34.0f);
+        AppendWrapped(drawList, "已生成 " + OutputFileName(), contentX, y, contentWidth,
+                      kFaceBold, bodyPx, theme_.text, bodyStep, contentBottom - S(52.0f));
+        const std::string fullPath = platform::PathToUtf8(result_.outputPath);
+        AppendWrapped(drawList, "完整路径：" + fullPath, contentX, y, contentWidth, kFaceRegular,
+                      Px(12.0f), theme_.textDim, S(20.0f), contentBottom - S(26.0f));
+        float hintY = y + S(2.0f);
+        AppendWrapped(drawList,
+                      "这个 EXE 已内嵌项目资源与脚本库，复制到其他 Windows 电脑即可直接运行，"
+                      "无需安装 Visual C++ 运行库。",
+                      contentX, hintY, contentWidth, kFaceRegular, Px(12.0f),
+                      theme_.textDim, S(20.0f), contentBottom);
+    } else if (phase_ == Phase::Failed) {
+        const Vec2 center{iconCenterX, headerY + S(11.0f)};
+        drawList.AddCircle(center, S(10.0f), theme_.danger, 32);
+        const float markW = std::max(1.5f, S(2.2f));
+        drawList.AddLine({center.x, center.y - S(5.0f)}, {center.x, center.y + S(1.5f)}, markW,
+                         theme_.contentBg);
+        drawList.AddCircle({center.x, center.y + S(5.0f)}, std::max(1.0f, S(1.4f)),
+                           theme_.contentBg, 12);
+        drawList.AddText(fonts_, bodyX, headerY + fonts_.Ascent(kFaceBold, headerPx),
+                         "打包失败", kFaceBold, headerPx, theme_.text);
+        float y = headerY + S(34.0f);
+        bool first = true;
+        for (const std::string& line : result_.messages) {
+            std::string text = line;
+            if (text.rfind("[错误] ", 0) == 0) {
+                text.erase(0, std::string("[错误] ").size());
+            } else if (text.rfind("[信息] ", 0) == 0) {
+                continue;
+            }
+            AppendWrapped(drawList, text, contentX, y, contentWidth, kFaceRegular, bodyPx,
+                          first ? theme_.danger : theme_.textDim, bodyStep,
+                          contentBottom - S(2.0f));
+            first = false;
+        }
+        if (result_.messages.empty()) {
+            AppendWrapped(drawList, result_.summary, contentX, y, contentWidth, kFaceRegular,
+                          bodyPx, theme_.danger, bodyStep, contentBottom - S(2.0f));
+        }
+    } else {
+        const Vec2 center{iconCenterX, headerY + S(11.0f)};
+        drawList.AddRing(center, S(10.0f), S(10.0f) - std::max(1.5f, S(2.0f)),
+                         theme_.textFaint, 32);
+        drawList.AddCircle(center, std::max(1.0f, S(2.0f)), theme_.textFaint, 12);
+        drawList.AddText(fonts_, bodyX, headerY + fonts_.Ascent(kFaceBold, headerPx),
+                         "准备就绪", kFaceBold, headerPx, theme_.text);
+        float y = headerY + S(34.0f);
+        AppendWrapped(drawList,
+                      "打包会重新编译默认场景的脚本，并把项目文件和脚本库内嵌到引擎 EXE 中。"
+                      "如果 build 文件夹不存在会自动创建。",
+                      contentX, y, contentWidth, kFaceRegular, bodyPx, theme_.textDim, bodyStep,
+                      contentBottom - S(50.0f));
+        AppendWrapped(drawList, "输出位置：" + OutputFileName(), contentX, y, contentWidth,
+                      kFaceRegular, Px(12.0f), theme_.textDim, S(20.0f), contentBottom - S(24.0f));
+        float hintY = y + S(2.0f);
+        AppendWrapped(drawList, "提示：打包前会保存当前已打开并且有未保存修改的场景和代码文件。",
+                      contentX, hintY, contentWidth, kFaceRegular, Px(12.0f),
+                      theme_.textFaint, S(20.0f), contentBottom);
+    }
+
+    // ---- Footer: output hint on the left, the "打包" button on the right. ----
+    const std::string outputHint = "输出：" + OutputFileName();
+    drawList.AddTextEllipsized(fonts_, layout_.footerHint.x,
+                               BaselineInRect(layout_.footerHint, kFaceRegular, Px(12.0f)),
+                               outputHint, kFaceRegular, Px(12.0f), theme_.textFaint,
+                               layout_.footerHint.w);
+
+    const Rect& button = layout_.packageButton;
+    const bool running = phase_ == Phase::Running;
+    const bool overButton = button.contains(mouseX_, mouseY_) && !running;
+    Color buttonBackground = theme_.accent;
+    Color buttonText = theme_.accentText;
+    Color buttonBorder = theme_.accent;
+    if (running) {
+        buttonBackground = theme_.fieldBg;
+        buttonText = theme_.textFaint;
+        buttonBorder = theme_.fieldBorder;
+    } else if (packagePressed_ && overButton) {
+        buttonBackground = theme_.accentPressed;
+        buttonBorder = theme_.accentPressed;
+    } else if (overButton) {
+        buttonBackground = theme_.accentHover;
+        buttonBorder = theme_.accentHover;
+    }
+    drawList.AddRoundedRect(button, S(8.0f), buttonBackground);
+    drawList.AddRoundedRectOutline(button, S(8.0f), std::max(1.0f, S(1.0f)), buttonBorder);
+    const std::string buttonLabel = running ? "正在打包…" : "打包";
+    const int buttonPx = Px(14.0f);
+    const float labelWidth = fonts_.Measure(buttonLabel, kFaceBold, buttonPx);
+    drawList.AddText(fonts_, button.center().x - labelWidth * 0.5f,
+                     BaselineInRect(button, kFaceBold, buttonPx), buttonLabel, kFaceBold,
+                     buttonPx, buttonText);
+}
+
+} // namespace intro

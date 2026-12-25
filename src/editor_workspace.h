@@ -432,6 +432,10 @@ public:
     bool SceneDirty(int panelId) const;
     bool SaveScene(int panelId);
     bool SaveActiveScene();
+    // Saves every dirty code tab and every loaded scene editor before
+    // File -> Package reads the project from disk. Returns false if any file
+    // could not be written (packaging then uses whatever is on disk).
+    bool SaveAllForPackage();
     // Blender-style Object -> Shade Smooth / Shade Flat for every selected mesh
     // object of a scene panel. Records one history entry ("平滑着色" /
     // "平直着色") when at least one mesh actually changed. Returns false in

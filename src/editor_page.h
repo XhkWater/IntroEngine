@@ -57,6 +57,7 @@ public:
 
     std::function<void()> onOpenSettings;
     std::function<void()> onOpenAdd;
+    std::function<void()> onOpenPackage;
     std::function<void()> onOpenProjectSettings;
 
 private:

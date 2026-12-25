@@ -17,6 +17,11 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Link the static MSVC runtime into the editor/player executable. "File ->
+# Package" appends the project to a copy of this executable, so the packaged
+# game must start on a clean Windows machine without the VC++ redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 if(NOT WIN32)
     message(FATAL_ERROR "Intro Engine's start page currently targets Windows (MSVC).")
 endif()
@@ -195,6 +200,12 @@ add_executable(IntroEngine WIN32
     src/add_page.h
     src/add_window.cpp
     src/add_window.h
+    src/package_page.cpp
+    src/package_page.h
+    src/package_window.cpp
+    src/package_window.h
+    src/packaging.cpp
+    src/packaging.h
     src/editor_workspace.cpp
     src/editor_workspace.h
     src/code_editor.cpp
