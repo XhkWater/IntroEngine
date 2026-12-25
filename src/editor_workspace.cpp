@@ -2022,6 +2022,9 @@ void EditorWorkspace::CompileProjectScriptsForDocument(const SceneDocument& doc)
         }
     }
 
+    if (!scriptDebugLog_.empty()) {
+        scriptDebugLog_.front() = "[" + lastScriptBuild_.summary + "]";
+    }
     LogInfo("Script build finished: %s", lastScriptBuild_.summary.c_str());
     ShowScriptOutput(0);
 }
@@ -2115,10 +2118,12 @@ void EditorWorkspace::PollRunProcessLog() {
     if (!runProcess_) {
         return;
     }
-    DWORD exitCode = 0;
-    if (!GetExitCodeProcess(static_cast<HANDLE>(runProcess_), &exitCode) ||
-        exitCode == STILL_ACTIVE) {
+    if (WaitForSingleObject(static_cast<HANDLE>(runProcess_), 0) != WAIT_OBJECT_0) {
         return;
+    }
+    DWORD exitCode = 0;
+    if (!GetExitCodeProcess(static_cast<HANDLE>(runProcess_), &exitCode)) {
+        exitCode = 1;
     }
     if (!runLogPending_.empty()) {
         AppendRunLogLine(runLogPending_);
@@ -2138,9 +2143,7 @@ void EditorWorkspace::PollRunProcessLog() {
 
 void EditorWorkspace::RunProjectScriptsFromMenu() {
     if (runProcess_) {
-        DWORD exitCode = 0;
-        if (GetExitCodeProcess(static_cast<HANDLE>(runProcess_), &exitCode) &&
-            exitCode == STILL_ACTIVE) {
+        if (WaitForSingleObject(static_cast<HANDLE>(runProcess_), 0) == WAIT_TIMEOUT) {
             scriptDebugLog_.push_back("[运行] 已有一个运行窗口正在运行，请先关闭它再重新运行");
             ShowScriptOutput(1);
             return;
@@ -2157,6 +2160,15 @@ void EditorWorkspace::RunProjectScriptsFromMenu() {
         return;
     }
 
+    std::error_code ec;
+    const std::filesystem::path runRoot =
+        std::filesystem::absolute(projectRoot_, ec).lexically_normal();
+    if (ec) {
+        scriptDebugLog_.push_back("[错误] 无法解析项目目录，不能启动运行窗口");
+        ShowScriptOutput(1);
+        return;
+    }
+
     wchar_t modulePath[32768]{};
     const DWORD moduleLength = GetModuleFileNameW(nullptr, modulePath, 32768);
     if (moduleLength == 0 || moduleLength >= 32768) {
@@ -2165,8 +2177,7 @@ void EditorWorkspace::RunProjectScriptsFromMenu() {
         return;
     }
 
-    std::error_code ec;
-    const std::filesystem::path buildDir = projectRoot_ / L".intro_build";
+    const std::filesystem::path buildDir = runRoot / L".intro_build";
     std::filesystem::create_directories(buildDir, ec);
     const std::filesystem::path logPath = buildDir / L"run.log";
     {
@@ -2180,7 +2191,20 @@ void EditorWorkspace::RunProjectScriptsFromMenu() {
     runLogPending_.clear();
 
     std::wstring command = L"\"" + std::wstring(modulePath) + L"\" --run \"" +
-                           projectRoot_.wstring() + L"\"";
+                           runRoot.wstring() + L"\"";
+    // Automation hook for the smoke harness: launch the real player normally
+    // on the desktop, or (when this is set to a frame count) create the same
+    // window hidden for N frames so launch + log streaming can be verified
+    // without popping anything up. Unset in normal use.
+    wchar_t hiddenFrames[32]{};
+    const DWORD hiddenFramesLength = GetEnvironmentVariableW(
+        L"INTRO_ENGINE_RUN_HEADLESS_FRAMES", hiddenFrames, 32);
+    if (hiddenFramesLength > 0 && hiddenFramesLength < 32) {
+        const int frames = _wtoi(hiddenFrames);
+        if (frames > 0) {
+            command += L" --headless --run-frames " + std::to_wstring(frames);
+        }
+    }
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     startup.dwFlags = STARTF_USESHOWWINDOW;
@@ -2190,7 +2214,7 @@ void EditorWorkspace::RunProjectScriptsFromMenu() {
     PROCESS_INFORMATION process{};
     const BOOL started =
         CreateProcessW(std::wstring(modulePath).c_str(), command.data(), nullptr, nullptr,
-                       FALSE, CREATE_UNICODE_ENVIRONMENT, nullptr, projectRoot_.c_str(),
+                       FALSE, CREATE_UNICODE_ENVIRONMENT, nullptr, runRoot.c_str(),
                        &startup, &process);
     if (!started) {
         const DWORD error = GetLastError();

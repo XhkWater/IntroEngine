@@ -587,11 +587,14 @@ std::filesystem::path RuntimeHeaderPath() {
 
 std::string NormalizeDiagnostic(std::string line, const std::string& projectRoot) {
     if (!projectRoot.empty()) {
-        for (const char* prefix : {"", "/"}) {
-            std::string root = projectRoot + prefix;
-            size_t pos = 0;
-            while ((pos = line.find(root, pos)) != std::string::npos) {
-                line.replace(pos, root.size(), "");
+        size_t pos = 0;
+        while ((pos = line.find(projectRoot, pos)) != std::string::npos) {
+            line.erase(pos, projectRoot.size());
+            // Diagnostics use forward slashes and may place a separator
+            // between the project root and Assets/...; drop that separator so
+            // the reported path is the project-relative one the UI expects.
+            if (pos < line.size() && (line[pos] == '/' || line[pos] == '\\')) {
+                line.erase(pos, 1);
             }
         }
     }
@@ -903,7 +906,9 @@ ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot
     std::error_code ec;
     std::filesystem::create_directories(buildDir, ec);
 
-    const std::string projectRootUtf8 = Utf8FromWide(root.wstring());
+    // #line directives (and therefore compiler diagnostics) use forward
+    // slashes; normalize against the same spelling so paths are shortened.
+    const std::string projectRootUtf8 = PathWithForwardSlashes(root);
 
     // Gather attached script paths in stable order, de-duplicated.
     std::vector<std::string> scriptPaths;
@@ -1016,7 +1021,7 @@ ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot
         RuntimeHeaderPath().parent_path();
     std::wostringstream command;
     command << L"cmd.exe /d /s /c \"\"" << vcvars.wstring()
-            << L"\" >nul && cl /nologo /std:c++17 /EHsc /utf-8 /LD /O2 "
+            << L"\" >nul && cl /nologo /std:c++17 /EHsc /utf-8 /W4 /LD /O2 "
             << L"/I\"" << runtimeDir.generic_wstring() << L"\" ";
     // User sources are embedded in the glue (so an example class without a
     // trailing semicolon can be normalized without editing the user's file).

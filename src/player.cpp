@@ -13,6 +13,7 @@
 
 #include <GLFW/glfw3.h>
 #include <nlohmann/json.hpp>
+#include <stb_image_write.h>
 
 #include <algorithm>
 #include <cmath>
@@ -413,7 +414,8 @@ IE::Vector3 ToIeVector(const Vec3& v) { return IE::Vector3{v.x, v.y, v.z}; }
 
 } // namespace
 
-int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int maxFrames) {
+int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int maxFrames,
+              const std::filesystem::path& capturePath) {
     namespace fs = std::filesystem;
     const fs::path projectRoot = fs::absolute(projectRootIn).lexically_normal();
     const fs::path buildDir = ScriptBuildDir(projectRoot);
@@ -645,6 +647,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     int fpsFrames = 0;
     float fps = 0.0f;
     bool runtimeError = false;
+    bool captureWritten = false;
 
     int frameCount = 0;
     while (!glfwWindowShouldClose(window) && (maxFrames <= 0 || frameCount < maxFrames)) {
@@ -730,6 +733,22 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             camera = RenderCamera{};
         }
         RenderScene(doc, camera, renderWidth, renderHeight, pixels, depth);
+        if (!capturePath.empty() && !captureWritten &&
+            (maxFrames <= 0 || frameCount == maxFrames)) {
+            captureWritten = true;
+            std::error_code captureEc;
+            const std::filesystem::path parent = capturePath.parent_path();
+            if (!parent.empty()) {
+                std::filesystem::create_directories(parent, captureEc);
+            }
+            const std::string captureUtf8 = platform::PathToUtf8(capturePath);
+            if (stbi_write_png(captureUtf8.c_str(), renderWidth, renderHeight, 4,
+                               pixels.data(), renderWidth * 4) == 0) {
+                logLine("[警告] 无法写入运行截图：" + captureUtf8);
+            } else {
+                logLine("[运行] 已写入运行截图：" + captureUtf8);
+            }
+        }
 
         float scaleX = 1.0f;
         float scaleY = 1.0f;

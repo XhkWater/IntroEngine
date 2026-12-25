@@ -592,6 +592,8 @@ public:
     // standalone player window.
     void CompileProjectScriptsFromMenu();
     void RunProjectScriptsFromMenu();
+    const intro::ScriptBuildResult& LastScriptBuildResult() const { return lastScriptBuild_; }
+    const std::vector<std::string>& ScriptDebugLogLines() const { return scriptDebugLog_; }
     // Blender-style Edit Mode (Tab). All helpers are transient view state and
     // never mark the scene dirty by themselves.
     bool SceneEditModeActive(int panelId) const;
