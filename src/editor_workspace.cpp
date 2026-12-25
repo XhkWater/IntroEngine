@@ -21,6 +21,7 @@
 #include <cwctype>
 #include <fstream>
 #include <functional>
+#include <sstream>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -308,6 +309,10 @@ bool IsSceneFilePath(const std::filesystem::path& path) {
 
 bool IsMaterialFilePath(const std::filesystem::path& path) {
     return ToLowerAscii(platform::PathToUtf8(path.extension())) == ".imaterial";
+}
+
+bool IsScriptFilePath(const std::filesystem::path& path) {
+    return ToLowerAscii(platform::PathToUtf8(path.extension())) == ".cpp";
 }
 
 bool IsImageFilePath(const std::filesystem::path& path) {
@@ -1807,6 +1812,157 @@ bool EditorWorkspace::DropMaterialFileAt(float x, float y, const std::filesystem
     return BindMaterialFile(panel->id, path);
 }
 
+bool EditorWorkspace::DropScriptFileOnSceneObjectAt(
+    Panel& panel, float x, float y, const std::vector<std::filesystem::path>& paths) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded || paths.empty()) {
+        return false;
+    }
+    const int hitObject = PickSceneObject(panel, x, y);
+    if (hitObject < 0) {
+        return false;
+    }
+    for (const std::filesystem::path& source : paths) {
+        std::error_code ec;
+        if (!IsScriptFilePath(source) || !std::filesystem::is_regular_file(source, ec)) {
+            continue;
+        }
+        return AttachScriptFileToSceneObject(panel, hitObject, source);
+    }
+    return false;
+}
+
+bool EditorWorkspace::AttachScriptFileToSceneObject(Panel& panel, int objectId,
+                                                    const std::filesystem::path& source) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
+        return false;
+    }
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(objectId);
+    if (!object) {
+        return false;
+    }
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(source, ec)) {
+        return false;
+    }
+
+    // Scripts dropped from outside the project are copied into Assets/Scripts
+    // first, so the scene always references a project-relative file.
+    std::filesystem::path storedPath = source;
+    const std::filesystem::path scriptsDir = projectRoot_ / L"Assets" / L"Scripts";
+    if (!PathIsInsideOrEqualIgnoringCase(projectRoot_, source)) {
+        std::filesystem::create_directories(scriptsDir, ec);
+        const std::filesystem::path destination = UniqueCopyTarget(source, scriptsDir);
+        if (destination.empty()) {
+            LogWarn("Could not copy dropped script '%s' into Assets/Scripts",
+                    platform::PathToUtf8(source).c_str());
+            return false;
+        }
+        std::filesystem::copy_file(source, destination,
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) {
+            LogWarn("Could not copy dropped script '%s': %s",
+                    platform::PathToUtf8(source).c_str(), ec.message().c_str());
+            return false;
+        }
+        storedPath = destination;
+    }
+
+    std::ifstream scriptIn(storedPath, std::ios::binary);
+    if (!scriptIn) {
+        LogWarn("Could not read script '%s'", platform::PathToUtf8(storedPath).c_str());
+        return false;
+    }
+    std::ostringstream scriptBuffer;
+    scriptBuffer << scriptIn.rdbuf();
+    std::filesystem::path relativePath = std::filesystem::relative(storedPath, projectRoot_, ec);
+    if (ec || relativePath.empty()) {
+        relativePath = storedPath.filename();
+    }
+    std::string relative = platform::PathToUtf8(relativePath.generic_wstring());
+    const intro::ScriptParseResult parsed =
+        intro::ParseScriptSource(scriptBuffer.str(), relative);
+    if (!parsed.errors.empty()) {
+        lastScriptBuild_ = intro::ScriptBuildResult{};
+        lastScriptBuild_.success = false;
+        lastScriptBuild_.summary = "脚本解析失败";
+        scriptDebugLog_.clear();
+        for (const std::string& error : parsed.errors) {
+            lastScriptBuild_.messages.push_back({intro::ScriptMessage::Kind::Error, error});
+            scriptDebugLog_.push_back("[错误] " + error);
+            LogWarn("Script parse error: %s", error.c_str());
+        }
+        InvalidateScriptInfoCache();
+        return false;
+    }
+
+    int attached = 0;
+    for (const intro::ScriptClassInfo& cls : parsed.classes) {
+        bool duplicate = false;
+        for (const SceneScriptInstance& existing : object->scripts) {
+            if (existing.path == relative && existing.className == cls.name) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate) {
+            continue;
+        }
+        SceneScriptInstance instance;
+        instance.path = relative;
+        instance.className = cls.name;
+        for (const intro::ScriptFieldInfo& fieldInfo : cls.fields) {
+            SceneScriptField field;
+            field.name = fieldInfo.name;
+            for (int i = 0; i < 3; ++i) {
+                field.value[i] = fieldInfo.defaultValues[i];
+            }
+            instance.fields.push_back(std::move(field));
+        }
+        object->scripts.push_back(std::move(instance));
+        ++attached;
+    }
+    InvalidateScriptInfoCache();
+    if (attached == 0) {
+        LogInfo("Script '%s' is already attached to object %d", relative.c_str(), objectId);
+        return false;
+    }
+    MarkSceneDirty(panel);
+    CommitSceneHistory(panel, "挂载脚本组件");
+    activePanelId_ = panel.id;
+    LogInfo("Attached %d script component(s) from '%s' to '%s'", attached, relative.c_str(),
+            object->name.c_str());
+    CompileProjectScriptsForPanel(panel);
+    return true;
+}
+
+void EditorWorkspace::CompileProjectScriptsForPanel(Panel& panel) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
+        return;
+    }
+    InvalidateScriptInfoCache();
+    lastScriptBuild_ = intro::CompileProjectScripts(projectRoot_, panel.scene.doc);
+    scriptDebugLog_.clear();
+    scriptDebugLog_.push_back("[" + lastScriptBuild_.summary + "]");
+    for (const intro::ScriptMessage& message : lastScriptBuild_.messages) {
+        std::string line;
+        if (message.kind == intro::ScriptMessage::Kind::Error) {
+            line = "[错误] " + message.text;
+        } else if (message.kind == intro::ScriptMessage::Kind::Warning) {
+            line = "[警告] " + message.text;
+        } else {
+            line = "[信息] " + message.text;
+        }
+        scriptDebugLog_.push_back(line);
+        if (message.kind == intro::ScriptMessage::Kind::Error) {
+            LogWarn("Script compile error: %s", message.text.c_str());
+        } else {
+            LogInfo("Script compile: %s", message.text.c_str());
+        }
+    }
+    LogInfo("Script build finished: %s", lastScriptBuild_.summary.c_str());
+}
+
 bool EditorWorkspace::DropMaterialFileOnSceneRendererAt(
     Panel& panel, float x, float y, const std::vector<std::filesystem::path>& paths) {
     if (panel.type != PanelType::SceneEditor || !panel.scene.loaded || paths.empty()) {
@@ -1913,6 +2069,11 @@ bool EditorWorkspace::DropExternalFilesAt(float x, float y,
     }
     if (panel && panel->type == PanelType::SceneEditor &&
         DropMaterialFileOnSceneRendererAt(*panel, x, y, paths)) {
+        activePanelId_ = panel->id;
+        return true;
+    }
+    if (panel && panel->type == PanelType::SceneEditor &&
+        DropScriptFileOnSceneObjectAt(*panel, x, y, paths)) {
         activePanelId_ = panel->id;
         return true;
     }
@@ -6475,6 +6636,17 @@ bool EditorWorkspace::UpdateFileDropTarget() {
         if (!panel->scene.loaded) {
             return false;
         }
+        // A C++ script dropped on an object in the 3D view attaches to it and
+        // starts a script build.
+        if (singleValidFile(IsScriptFilePath) != nullptr) {
+            const int hitObject = PickSceneObject(*panel, mouseX_, mouseY_);
+            if (hitObject >= 0) {
+                fileDropPanelId_ = panel->id;
+                fileDropKind_ = FileDropKind::SceneScript;
+                fileDropObjectId_ = hitObject;
+                return true;
+            }
+        }
         // A material file dropped on a Mesh Renderer's read-only filename or
         // its 选择 button assigns that material to the renderer.
         if (singleValidFile(IsMaterialFilePath) != nullptr) {
@@ -10380,6 +10552,19 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                                 break;
                             }
                         }
+                    } else if (targetKind == FileDropKind::SceneScript &&
+                               targetPanel->type == PanelType::SceneEditor) {
+                        for (const std::filesystem::path& source : draggingFiles_) {
+                            std::error_code sourceEc;
+                            if (IsScriptFilePath(source) &&
+                                std::filesystem::is_regular_file(source, sourceEc)) {
+                                if (AttachScriptFileToSceneObject(*targetPanel, targetObjectId,
+                                                                  source)) {
+                                    activePanelId_ = targetPanel->id;
+                                }
+                                break;
+                            }
+                        }
                     } else if (targetKind == FileDropKind::MaterialImage &&
                                targetPanel->type == PanelType::MaterialGraph &&
                                targetPanel->material) {
@@ -12271,6 +12456,16 @@ void EditorWorkspace::DrawFileDragOverlay(DrawList& drawList) {
                                                    WithAlpha(theme_.accent, 235));
                     drawList.ResetScissor();
                 }
+            }
+        } else if (target && fileDropKind_ == FileDropKind::SceneScript &&
+                   target->type == PanelType::SceneEditor) {
+            const Rect highlight = SceneBodyRect(*target).inset(S(2.0f));
+            if (highlight.w > 1.0f && highlight.h > 1.0f) {
+                drawList.SetScissor(target->rect);
+                drawList.AddRoundedRect(highlight, S(7.0f), WithAlpha(theme_.accent, 30));
+                drawList.AddRoundedRectOutline(highlight, S(7.0f), std::max(2.0f, S(2.0f)),
+                                               WithAlpha(theme_.accent, 235));
+                drawList.ResetScissor();
             }
         } else if (target && fileDropKind_ == FileDropKind::MaterialImage &&
                    target->type == PanelType::MaterialGraph && target->material) {

@@ -1396,6 +1396,13 @@ private:
     // Shared drop targets for OS drops and drags from the engine explorer.
     bool DropMaterialFileOnSceneRendererAt(Panel& panel, float x, float y,
                                            const std::vector<std::filesystem::path>& paths);
+    // C++ script drag & drop: attach a .cpp component to the object under
+    // (x, y) in the scene view, then compile the project's scripts.
+    bool DropScriptFileOnSceneObjectAt(Panel& panel, float x, float y,
+                                       const std::vector<std::filesystem::path>& paths);
+    bool AttachScriptFileToSceneObject(Panel& panel, int objectId,
+                                       const std::filesystem::path& source);
+    void CompileProjectScriptsForPanel(Panel& panel);
     bool DropImageFileOnMaterialInspectorAt(Panel& panel, float x, float y,
                                             const std::vector<std::filesystem::path>& paths);
     void FinishPaste(Panel& panel, const std::filesystem::path& targetDirectory,
@@ -1742,6 +1749,7 @@ private:
         ExplorerDirectory,
         SceneRendererMaterial,
         MaterialImage,
+        SceneScript,
     };
     int fileDropPanelId_ = -1;
     std::wstring fileDropKey_;
@@ -1749,6 +1757,9 @@ private:
     FileDropKind fileDropKind_ = FileDropKind::None;
     int fileDropRendererIndex_ = -1;
     int fileDropObjectId_ = -1;
+    // Last script build result shown in the output / diagnostics drawer.
+    intro::ScriptBuildResult lastScriptBuild_;
+    std::vector<std::string> scriptDebugLog_;
     int fileDropNodeId_ = -1;
     float rowDragStartX_ = 0.0f;
     float rowDragStartY_ = 0.0f;
