@@ -164,15 +164,15 @@ private:
 
         Rect dialog;
         Rect dialogClose;
+        Rect dialogSidebar;
+        Rect dialogSidebarTitle;
         Rect dialogTitle;
         Rect nameLabel;
         Rect nameField;
         Rect pathLabel;
         Rect pathField;
         Rect browseButton;
-        Rect templateLabel;
         Rect templateCard;
-        Rect templateInfo;
         Rect hint;
         Rect error;
         Rect cancelButton;

@@ -1183,41 +1183,45 @@ void StartPage::ComputeLayout() {
     layout.gearItems[1] = {menuX + menuPadding, menuY + menuPadding + menuItemHeight,
                            menuWidth - menuPadding * 2.0f, menuItemHeight};
 
-    const float dialogWidth = std::min(S(560.0f), width_ - S(64.0f));
-    const float dialogHeight = std::min(S(452.0f), height_ - S(48.0f));
+    const float dialogWidth = std::min(S(680.0f), width_ - S(64.0f));
+    const float dialogHeight = std::min(S(400.0f), height_ - S(48.0f));
     layout.dialog = {(width_ - dialogWidth) * 0.5f, (height_ - dialogHeight) * 0.5f,
                      dialogWidth, dialogHeight};
     layout.dialogClose = {layout.dialog.right() - S(18.0f) - S(32.0f),
-                          layout.dialog.y + S(14.0f), S(32.0f), S(32.0f)};
-    layout.dialogTitle = {layout.dialog.x + S(28.0f), layout.dialog.y + S(20.0f),
-                          layout.dialog.w - S(90.0f), S(28.0f)};
+                          layout.dialog.y + S(16.0f), S(32.0f), S(32.0f)};
+    // Left type picker, mirroring the 文件 → 添加 page sidebar.
+    const float sidebarWidth = std::min(S(188.0f), dialogWidth * 0.36f);
+    layout.dialogSidebar = {layout.dialog.x, layout.dialog.y, sidebarWidth,
+                            layout.dialog.h};
+    layout.dialogSidebarTitle = {layout.dialog.x + S(20.0f), layout.dialog.y + S(20.0f),
+                                 std::max(0.0f, sidebarWidth - S(40.0f)), S(24.0f)};
+    const float templateCardWidth = std::max(0.0f, sidebarWidth - S(36.0f));
+    layout.templateCard = {layout.dialog.x + (sidebarWidth - templateCardWidth) * 0.5f,
+                           layout.dialog.y + S(58.0f), templateCardWidth, S(112.0f)};
 
-    const float dialogInnerX = layout.dialog.x + S(28.0f);
+    // Right form area.
+    const float dialogInnerX = layout.dialog.x + sidebarWidth + S(28.0f);
     const float dialogInnerRight = layout.dialog.right() - S(28.0f);
-    layout.nameLabel = {dialogInnerX, layout.dialog.y + S(58.0f),
+    layout.dialogTitle = {dialogInnerX, layout.dialog.y + S(24.0f),
+                          std::max(0.0f, dialogInnerRight - dialogInnerX - S(44.0f)),
+                          S(30.0f)};
+    layout.nameLabel = {dialogInnerX, layout.dialog.y + S(76.0f),
                         dialogInnerRight - dialogInnerX, S(18.0f)};
-    layout.nameField = {dialogInnerX, layout.dialog.y + S(78.0f),
+    layout.nameField = {dialogInnerX, layout.dialog.y + S(98.0f),
                         dialogInnerRight - dialogInnerX, S(42.0f)};
-    layout.pathLabel = {dialogInnerX, layout.dialog.y + S(134.0f),
+    layout.pathLabel = {dialogInnerX, layout.dialog.y + S(156.0f),
                         dialogInnerRight - dialogInnerX, S(18.0f)};
 
     const float browseWidth = S(76.0f);
-    const float pathFieldTop = layout.dialog.y + S(154.0f);
+    const float pathFieldTop = layout.dialog.y + S(178.0f);
     layout.browseButton = {dialogInnerRight - browseWidth,
                            pathFieldTop + (S(42.0f) - S(38.0f)) * 0.5f, browseWidth, S(38.0f)};
     layout.pathField = {dialogInnerX, pathFieldTop,
                         std::max(S(120.0f), layout.browseButton.x - S(8.0f) - dialogInnerX),
                         S(42.0f)};
-    layout.templateLabel = {dialogInnerX, layout.dialog.y + S(206.0f),
-                            dialogInnerRight - dialogInnerX, S(18.0f)};
-    layout.templateCard = {dialogInnerX, layout.dialog.y + S(228.0f), S(142.0f), S(92.0f)};
-    layout.templateInfo = {layout.templateCard.right() + S(16.0f), layout.dialog.y + S(228.0f),
-                           std::max(S(60.0f), dialogInnerRight - layout.templateCard.right() -
-                                                     S(16.0f)),
-                           S(92.0f)};
-    layout.hint = {dialogInnerX, layout.dialog.y + S(328.0f),
+    layout.hint = {dialogInnerX, layout.dialog.y + S(230.0f),
                    dialogInnerRight - dialogInnerX, S(18.0f)};
-    layout.error = {dialogInnerX, layout.dialog.y + S(350.0f),
+    layout.error = {dialogInnerX, layout.dialog.y + S(252.0f),
                     dialogInnerRight - dialogInnerX, S(20.0f)};
 
     const float dialogButtonHeight = S(40.0f);
@@ -1804,6 +1808,14 @@ void StartPage::DrawNewProjectDialog(DrawList& drawList) {
     drawList.AddRoundedRectOutline(layout_.dialog, S(14.0f), std::max(1.0f, S(1.0f)),
                                    theme_.dialogBorder);
 
+    // Sidebar card matching the 文件 → 添加 type picker.
+    const Rect& sidebar = layout_.dialogSidebar;
+    drawList.AddRoundedRect(sidebar, S(11.0f), theme_.navBg);
+    const int sidebarTitlePx = Px(14.0f);
+    drawList.AddText(fonts_, layout_.dialogSidebarTitle.x,
+                     BaselineInRect(layout_.dialogSidebarTitle, kFaceBold, sidebarTitlePx),
+                     "类型", kFaceBold, sidebarTitlePx, theme_.text);
+
     const int dialogTitlePx = Px(20.0f);
     drawList.AddText(fonts_, layout_.dialogTitle.x,
                      BaselineInRect(layout_.dialogTitle, kFaceBold, dialogTitlePx),
@@ -1816,9 +1828,6 @@ void StartPage::DrawNewProjectDialog(DrawList& drawList) {
                      kFaceRegular, labelPx, theme_.textDim);
     drawList.AddText(fonts_, layout_.pathLabel.x,
                      BaselineInRect(layout_.pathLabel, kFaceRegular, labelPx), "项目路径",
-                     kFaceRegular, labelPx, theme_.textDim);
-    drawList.AddText(fonts_, layout_.templateLabel.x,
-                     BaselineInRect(layout_.templateLabel, kFaceRegular, labelPx), "模板",
                      kFaceRegular, labelPx, theme_.textDim);
 
     DrawTextField(drawList, layout_.nameField, name_, "例如：My First World", focus_ == Focus::Name,
@@ -1852,52 +1861,38 @@ void StartPage::DrawNewProjectDialog(DrawList& drawList) {
         const Rect& card = layout_.templateCard;
         const bool selected = selectedTemplate_ == ProjectTemplate::Empty;
         const bool hovered = DialogHover(card);
-        Color background = hovered ? theme_.menuHover : theme_.fieldBg;
-        Color border = hovered ? Mix(theme_.fieldBorder, theme_.text, 0.22f) : theme_.fieldBorder;
+        Color background = theme_.fieldBg;
+        Color border = theme_.fieldBorder;
         float borderThickness = std::max(1.0f, S(1.0f));
         if (selected) {
             background = Mix(theme_.fieldBg, theme_.accent, 0.14f);
             border = theme_.accent;
             borderThickness = std::max(2.0f, S(2.0f));
+        } else if (hovered) {
+            background = theme_.menuHover;
+            border = Mix(theme_.fieldBorder, theme_.text, 0.22f);
         }
         drawList.AddRoundedRect(card, S(14.0f), background);
         drawList.AddRoundedRectOutline(card, S(14.0f), borderThickness, border);
-        const float tileSize = S(52.0f);
-        const Rect tile{card.x + (card.w - tileSize) * 0.5f, card.y + S(11.0f), tileSize,
+        const float tileSize = S(56.0f);
+        const Rect tile{card.x + (card.w - tileSize) * 0.5f, card.y + S(16.0f), tileSize,
                         tileSize};
-        drawList.AddRoundedRect(tile, S(12.0f),
+        drawList.AddRoundedRect(tile, S(13.0f),
                                 Mix(theme_.fieldBg, theme_.accent, selected ? 0.22f : 0.07f));
         if (selected) {
-            drawList.AddRoundedRectOutline(tile, S(12.0f), std::max(1.0f, S(1.0f)),
+            drawList.AddRoundedRectOutline(tile, S(13.0f), std::max(1.0f, S(1.0f)),
                                            WithAlpha(theme_.accent, 150));
         }
-        icons::Cube(drawList, tile.inset(S(13.0f)),
+        icons::Cube(drawList, tile.inset(S(14.0f)),
                     selected ? theme_.accent : theme_.textDim);
         const int templatePx = Px(14.0f);
         const int templateFace = selected ? kFaceBold : kFaceRegular;
         const std::string templateName = ProjectTemplateName(ProjectTemplate::Empty);
         const float nameWidth = fonts_.Measure(templateName, templateFace, templatePx);
-        const Rect nameRect{card.x, tile.bottom() + S(4.0f), card.w, S(22.0f)};
+        const Rect nameRect{card.x, tile.bottom() + S(10.0f), card.w, S(22.0f)};
         drawList.AddText(fonts_, card.center().x - nameWidth * 0.5f,
                          BaselineInRect(nameRect, templateFace, templatePx), templateName,
                          templateFace, templatePx, selected ? theme_.text : theme_.textDim);
-
-        const Rect& info = layout_.templateInfo;
-        const int infoPx = Px(12.0f);
-        const std::string lines[4] = {
-            "包含项目文件 project.intro",
-            "场景 Assets\\Scenes\\Main.iscene",
-            "场景内有 1 个正方体和 1 个相机",
-            "空的 Assets\\Materials 与 Assets\\Scripts 文件夹",
-        };
-        for (int i = 0; i < 4; ++i) {
-            const Rect lineRect{info.x, info.y + S(2.0f) + static_cast<float>(i) * S(21.0f),
-                                info.w, S(20.0f)};
-            drawList.AddTextEllipsized(fonts_, lineRect.x,
-                                       BaselineInRect(lineRect, kFaceRegular, infoPx),
-                                       lines[i], kFaceRegular, infoPx,
-                                       i == 0 ? theme_.text : theme_.textDim, lineRect.w);
-        }
     }
 
     std::string targetName = TrimAscii(name_.text);
