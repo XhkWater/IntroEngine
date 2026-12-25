@@ -765,9 +765,13 @@ Intro Engine 的起始页 / 启动器。使用 **C++17 + Vulkan + CMake + MSVC**
 - **C++ 自定义组件**：把 `.cpp` 拖到场景编辑器的物体上即可挂载并自动编译；项目外的脚本会先复制到
   `Assets/Scripts/`，场景只保存项目相对路径。组件写成 `class MyComponent : public IE::Component { ... }`，
   其中的 `float` / `int` / `bool` / `IE::Vector3` 公共字段会作为参数显示在属性面板并可编辑；`Start()`、
-  `Update()`、`Destroy()` 都可以省略。`GetComponent<IE::Transform>()` 可直接读写物体的 position / rotation /
-  scale，`IE::Input::GetKey(IE::KeyCode::...)` 支持 GLFW 的全部键码（`KeyCode` 数值与 GLFW 一致），并提供
-  `IE::Vector3::up` 等方向常量与 `IE::Time::deltaTime`。示例代码省略类定义末尾的 `;` 也能编译（只在生成胶水
+  `Update()`、`Destroy()` 都可以省略。`GetComponent<T>()` 支持 `IE::Transform` 与任意脚本组件类：同一物体上
+  同类型有多个实例时返回其中一个，没有时返回 `nullptr`；`GetComponents<T>()` 返回该物体上全部同类型组件的
+  `std::vector<T*>`（没有时为空）。`IE::Transform` 可直接读写 position / rotation / scale，
+  `forward()` / `back()` / `right()` / `left()` / `up()` / `down()` 按 `rotation` 的 XYZ 欧拉角（单位度）
+  返回旋转后的世界空间单位方向。`IE::Input::GetKey(IE::KeyCode::...)` 支持 GLFW 的全部键码（`KeyCode` 数值与
+  GLFW 一致），并提供 Z 轴朝上的 `IE::Vector3::up` 等方向常量（up/down = ±Z，right/left = ±X，forward/back = ±Y）
+  与 `IE::Time::deltaTime`。示例代码省略类定义末尾的 `;` 也能编译（只在生成胶水
   中补全，不修改源文件）。编译产物为 `<项目>/.intro_build/generated_components.cpp` 与 `IntroScripts.dll`。
 - **编译与运行**：`运行 → 编译` 编译项目默认场景（`project.intro` 的 `defaultScene`）里挂载的脚本；
   默认场景不存在或该场景没有默认相机时会在编译输出中报错并阻止运行。`运行 → 运行` 会先重新编译，

@@ -177,6 +177,61 @@ struct RuntimeInstance {
     bool started = false;
 };
 
+std::vector<std::unique_ptr<RuntimeInstance>>* g_componentRuntime = nullptr;
+
+RuntimeInstance* FindRuntimeInstance(IE::Component* component) {
+    if (g_componentRuntime == nullptr || component == nullptr) {
+        return nullptr;
+    }
+    for (auto& instance : *g_componentRuntime) {
+        if (instance->component == component) {
+            return instance.get();
+        }
+    }
+    return nullptr;
+}
+
+// Host side of IE::Component::GetComponent<T> / GetComponents<T>. The script
+// library owns the class list; the host only knows each instance's runtime
+// class name and its scene object, which is enough to answer both queries.
+IE::Component* PlayerFindComponent(IE::Component* source, const char* typeName) {
+    RuntimeInstance* self = FindRuntimeInstance(source);
+    if (self == nullptr || typeName == nullptr || g_componentRuntime == nullptr) {
+        return nullptr;
+    }
+    for (auto& instance : *g_componentRuntime) {
+        if (instance->objectId == self->objectId && instance->className == typeName) {
+            return instance->component;
+        }
+    }
+    return nullptr;
+}
+
+int PlayerFindComponents(IE::Component* source, const char* typeName,
+                         IE::Component** out, int capacity) {
+    RuntimeInstance* self = FindRuntimeInstance(source);
+    if (self == nullptr || g_componentRuntime == nullptr) {
+        return 0;
+    }
+    int count = 0;
+    for (auto& instance : *g_componentRuntime) {
+        if (instance->objectId != self->objectId) {
+            continue;
+        }
+        if (typeName != nullptr && instance->className != typeName) {
+            continue;
+        }
+        if (out != nullptr && count < capacity) {
+            out[count] = instance->component;
+        }
+        ++count;
+    }
+    if (out == nullptr) {
+        return count;
+    }
+    return count < capacity ? count : capacity;
+}
+
 IE::Vector3 ToIeVector(const Vec3& v) { return IE::Vector3{v.x, v.y, v.z}; }
 
 } // namespace
@@ -288,6 +343,10 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             runtime.push_back(std::move(instance));
         }
     }
+    g_componentRuntime = &runtime;
+    if (api->InitComponentLookup) {
+        api->InitComponentLookup(&PlayerFindComponent, &PlayerFindComponents);
+    }
 
     int exitCode = 0;
     const auto destroyRuntime = [&]() {
@@ -313,6 +372,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             }
             instance.component = nullptr;
         }
+        g_componentRuntime = nullptr;
     };
 
     // ---- Window + Vulkan UI renderer ------------------------------------

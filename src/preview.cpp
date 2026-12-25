@@ -22328,6 +22328,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         bool spinExtracted = false;
         bool spinRan = false;
         bool spinLoadedScript = false;
+        bool spinApiOk = false;
         {
             std::filesystem::create_directories(workRoot / L"package-store-spin", ec);
             ProjectStore spinStore(workRoot / L"package-store-spin");
@@ -22342,13 +22343,75 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                     std::ofstream script(spinProject.path / L"Assets" / L"Scripts" /
                                              L"SpinCheck.cpp",
                                          std::ios::binary | std::ios::trunc);
-                    script << "class SpinCheck : public IE::Component {\n"
+                    script << "#include <fstream>\n"
+                              "\n"
+                              "class HelperA : public IE::Component {\n"
                               "public:\n"
+                              "    float marker = 1.0f;\n"
+                              "};\n"
+                              "\n"
+                              "class HelperB : public IE::Component {\n"
+                              "public:\n"
+                              "    float marker = 2.0f;\n"
+                              "};\n"
+                              "\n"
+                              "class UnattachedHelper : public IE::Component {\n"
+                              "public:\n"
+                              "    float marker = 3.0f;\n"
+                              "};\n"
+                              "\n"
+                              "class SpinCheck : public IE::Component {\n"
+                              "public:\n"
+                              "    bool checked = false;\n"
+                              "\n"
                               "    void Update() {\n"
                               "        IE::Transform* t = GetComponent<IE::Transform>();\n"
                               "        if (t) {\n"
                               "            t->rotation.y += 30.0f * IE::Time::deltaTime;\n"
                               "        }\n"
+                              "        if (checked) {\n"
+                              "            return;\n"
+                              "        }\n"
+                              "        checked = true;\n"
+                              "        const float eps = 0.0001f;\n"
+                              "        IE::Transform probe;\n"
+                              "        IE::Vector3 f0 = probe.forward();\n"
+                              "        IE::Vector3 r0 = probe.right();\n"
+                              "        IE::Vector3 u0 = probe.up();\n"
+                              "        bool dirs = std::fabs(f0.x) < eps && std::fabs(f0.y - 1.0f) < eps &&\n"
+                              "                    std::fabs(f0.z) < eps && std::fabs(r0.x - 1.0f) < eps &&\n"
+                              "                    std::fabs(r0.y) < eps && std::fabs(r0.z) < eps &&\n"
+                              "                    std::fabs(u0.x) < eps && std::fabs(u0.y) < eps &&\n"
+                              "                    std::fabs(u0.z - 1.0f) < eps;\n"
+                              "        probe.rotation = {0.0f, 0.0f, 90.0f};\n"
+                              "        IE::Vector3 fz = probe.forward();\n"
+                              "        IE::Vector3 rz = probe.right();\n"
+                              "        IE::Vector3 uz = probe.up();\n"
+                              "        dirs = dirs && std::fabs(fz.x + 1.0f) < eps && std::fabs(fz.y) < eps &&\n"
+                              "               std::fabs(fz.z) < eps && std::fabs(rz.x) < eps &&\n"
+                              "               std::fabs(rz.y - 1.0f) < eps && std::fabs(uz.z - 1.0f) < eps;\n"
+                              "        probe.rotation = {90.0f, 0.0f, 0.0f};\n"
+                              "        IE::Vector3 fx = probe.forward();\n"
+                              "        IE::Vector3 ux = probe.up();\n"
+                              "        dirs = dirs && std::fabs(fx.z - 1.0f) < eps && std::fabs(ux.y + 1.0f) < eps;\n"
+                              "        HelperA* oneA = GetComponent<HelperA>();\n"
+                              "        HelperB* oneB = GetComponent<HelperB>();\n"
+                              "        std::vector<HelperA*> allA = GetComponents<HelperA>();\n"
+                              "        std::vector<HelperB*> allB = GetComponents<HelperB>();\n"
+                              "        std::vector<UnattachedHelper*> none = GetComponents<UnattachedHelper>();\n"
+                              "        std::vector<IE::Component*> every = GetComponents<IE::Component>();\n"
+                              "        std::vector<SpinCheck*> self = GetComponents<SpinCheck>();\n"
+                              "        bool ok = dirs && oneA != nullptr && oneB != nullptr;\n"
+                              "        ok = ok && allA.size() == 2 && (allA[0] == oneA || allA[1] == oneA);\n"
+                              "        ok = ok && allB.size() == 1 && allB[0] == oneB;\n"
+                              "        ok = ok && GetComponent<UnattachedHelper>() == nullptr && none.empty();\n"
+                              "        ok = ok && GetComponent<SpinCheck>() == this;\n"
+                              "        ok = ok && self.size() == 1 && self[0] == this;\n"
+                              "        ok = ok && every.size() == 4;\n"
+                              "        std::ofstream out(\"api_check.txt\", std::ios::trunc);\n"
+                              "        out << (ok ? \"PASS\" : \"FAIL\") << \" dirs=\" << dirs\n"
+                              "            << \" allA=\" << allA.size() << \" allB=\" << allB.size()\n"
+                              "            << \" every=\" << every.size() << \"\\n\";\n"
                               "    }\n"
                               "};\n";
                 }
@@ -22369,6 +22432,15 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                     instance.path = "Assets/Scripts/SpinCheck.cpp";
                     instance.className = "SpinCheck";
                     spinCube->scripts.push_back(std::move(instance));
+                    SceneScriptInstance helperA;
+                    helperA.path = "Assets/Scripts/SpinCheck.cpp";
+                    helperA.className = "HelperA";
+                    spinCube->scripts.push_back(helperA);
+                    spinCube->scripts.push_back(helperA);
+                    SceneScriptInstance helperB;
+                    helperB.path = "Assets/Scripts/SpinCheck.cpp";
+                    helperB.className = "HelperB";
+                    spinCube->scripts.push_back(std::move(helperB));
                 }
                 const bool spinSaved = spinDoc.SaveToFile(spinScene);
 
@@ -22410,7 +22482,16 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                                              std::ios::binary);
                         const std::string logText((std::istreambuf_iterator<char>(runLog)),
                                                   std::istreambuf_iterator<char>());
-                        spinLoadedScript = logText.find("1 个组件类") != std::string::npos;
+                        spinLoadedScript = logText.find("4 个组件类") != std::string::npos;
+                        std::ifstream apiResult(spinProject.path / L"api_check.txt",
+                                                std::ios::binary);
+                        const std::string apiText(
+                            (std::istreambuf_iterator<char>(apiResult)),
+                            std::istreambuf_iterator<char>());
+                        spinApiOk = apiText.find("PASS") == 0;
+                        if (!spinApiOk) {
+                            report << "script API check: " << apiText << "\n";
+                        }
                         if (!spinRan || !spinLoadedScript) {
                             report << "spin packaged run: wait=" << wait
                                    << " exit=" << spinExit << "\n"
@@ -22420,8 +22501,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 }
             }
         }
-        check(spinCreated && spinPackaged && spinExtracted && spinRan && spinLoadedScript,
-              "a packaged project with a C++ component runs headless from the EXE itself (embedded extraction + static-CRT script library)");
+        check(spinCreated && spinPackaged && spinExtracted && spinRan && spinLoadedScript &&
+                  spinApiOk,
+              "a packaged project with a C++ component runs headless from the EXE itself, and GetComponent/GetComponents/Transform directions work across component types");
 
         if (hadPreviousExtractRoot) {
             SetEnvironmentVariableW(L"INTRO_PACKAGE_EXTRACT_ROOT",

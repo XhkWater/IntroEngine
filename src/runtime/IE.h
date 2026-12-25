@@ -15,7 +15,10 @@
 //       }
 //   };
 
+#include <cmath>
 #include <cstddef>
+#include <typeinfo>
+#include <vector>
 
 namespace IE {
 
@@ -60,12 +63,67 @@ inline const Vector3 Vector3::back{0.0f, -1.0f, 0.0f};
 
 inline Vector3 operator*(float s, const Vector3& v) { return v * s; }
 
+namespace Detail {
+
+// The type key used by GetComponent<T> / GetComponents<T> to describe a
+// component type to the host. The generated glue specializes this for every
+// script component class with its class name; everything else (user helper
+// types, etc.) falls back to the compiler's RTTI name, which simply never
+// matches a registered component.
+template <typename T>
+struct ComponentTypeName {
+    static const char* Get() { return typeid(T).name(); }
+};
+
+// Applies an XYZ Euler rotation in degrees to a direction. This is the same
+// R = Rz * Ry * Rx convention the scene's Transform uses.
+inline Vector3 RotateEulerDegrees(const Vector3& rotationDegrees, const Vector3& v) {
+    constexpr float kDegToRad = 0.017453292519943295f;
+    const float x = rotationDegrees.x * kDegToRad;
+    const float y = rotationDegrees.y * kDegToRad;
+    const float z = rotationDegrees.z * kDegToRad;
+    const float sx = std::sin(x);
+    const float cx = std::cos(x);
+    const float sy = std::sin(y);
+    const float cy = std::cos(y);
+    const float sz = std::sin(z);
+    const float cz = std::cos(z);
+    const float r00 = cz * cy;
+    const float r01 = cz * sy * sx - sz * cx;
+    const float r02 = cz * sy * cx + sz * sx;
+    const float r10 = sz * cy;
+    const float r11 = sz * sy * sx + cz * cx;
+    const float r12 = sz * sy * cx - cz * sx;
+    const float r20 = -sy;
+    const float r21 = cy * sx;
+    const float r22 = cy * cx;
+    return {r00 * v.x + r01 * v.y + r02 * v.z,
+            r10 * v.x + r11 * v.y + r12 * v.z,
+            r20 * v.x + r21 * v.y + r22 * v.z};
+}
+
+} // namespace Detail
+
 // The engine-owned transform of the object this component is attached to.
 // Layout must stay in sync with ScriptTransform in src/scripting.h.
 struct Transform {
     Vector3 position;
     Vector3 rotation;
     Vector3 scale{1.0f, 1.0f, 1.0f};
+
+    // World-space unit directions from this object's rotation (Euler angles in
+    // degrees, local +X right, +Y forward, +Z up). With rotation (0,0,0)
+    // these equal Vector3::right / forward / up. Scale is not applied.
+    Vector3 forward() const {
+        return Detail::RotateEulerDegrees(rotation, Vector3::forward);
+    }
+    Vector3 back() const { return -forward(); }
+    Vector3 right() const {
+        return Detail::RotateEulerDegrees(rotation, Vector3::right);
+    }
+    Vector3 left() const { return -right(); }
+    Vector3 up() const { return Detail::RotateEulerDegrees(rotation, Vector3::up); }
+    Vector3 down() const { return -up(); }
 };
 
 // Values intentionally match GLFW's key codes so the player can forward them
@@ -217,10 +275,20 @@ constexpr KeyCode KEY_RIGHT_ALT = KeyCode::RightAlt;
 constexpr KeyCode KEY_RIGHT_SUPER = KeyCode::RightSuper;
 constexpr KeyCode KEY_MENU = KeyCode::Menu;
 
+class Component;
+
 namespace Detail {
 using GetKeyFn = bool (*)(int key);
 inline GetKeyFn g_getKey = nullptr;
 inline float g_deltaTime = 0.0f;
+// Set by the host through ScriptApi::InitComponentLookup. The source
+// component identifies the object whose components are being queried;
+// typeName == nullptr asks for every script component on that object.
+using FindComponentFn = Component* (*)(Component* source, const char* typeName);
+using FindComponentsFn = int (*)(Component* source, const char* typeName,
+                                 Component** out, int capacity);
+inline FindComponentFn g_findComponent = nullptr;
+inline FindComponentsFn g_findComponents = nullptr;
 } // namespace Detail
 
 struct Time {
@@ -263,6 +331,9 @@ public:
     template <typename T>
     T* GetComponent();
 
+    template <typename T>
+    std::vector<T*> GetComponents();
+
     Transform* transform_ = nullptr;
 };
 
@@ -271,9 +342,71 @@ inline Transform* Component::GetComponent<Transform>() {
     return transform_;
 }
 
+template <>
+inline std::vector<Transform*> Component::GetComponents<Transform>() {
+    std::vector<Transform*> result;
+    if (transform_ != nullptr) {
+        result.push_back(transform_);
+    }
+    return result;
+}
+
+template <>
+inline Component* Component::GetComponent<Component>() {
+    return this;
+}
+
+template <>
+inline std::vector<Component*> Component::GetComponents<Component>() {
+    std::vector<Component*> result;
+    if (Detail::g_findComponents == nullptr) {
+        return result;
+    }
+    const int count = Detail::g_findComponents(this, nullptr, nullptr, 0);
+    if (count <= 0) {
+        return result;
+    }
+    result.resize(static_cast<size_t>(count));
+    const int filled = Detail::g_findComponents(this, nullptr, result.data(), count);
+    if (filled < count) {
+        result.resize(static_cast<size_t>(filled > 0 ? filled : 0));
+    }
+    return result;
+}
+
 template <typename T>
 inline T* Component::GetComponent() {
-    return nullptr;
+    if (Detail::g_findComponent == nullptr) {
+        return nullptr;
+    }
+    return static_cast<T*>(
+        Detail::g_findComponent(this, Detail::ComponentTypeName<T>::Get()));
+}
+
+// Returns every component of type T attached to the same object as this
+// component (including this one when it is a T). An object may have several
+// instances of the same script class; GetComponent<T> then returns one
+// unspecified instance while GetComponents<T> returns all of them.
+template <typename T>
+inline std::vector<T*> Component::GetComponents() {
+    std::vector<T*> result;
+    if (Detail::g_findComponents == nullptr) {
+        return result;
+    }
+    const char* typeName = Detail::ComponentTypeName<T>::Get();
+    const int count = Detail::g_findComponents(this, typeName, nullptr, 0);
+    if (count <= 0) {
+        return result;
+    }
+    std::vector<Component*> found(static_cast<size_t>(count));
+    const int filled =
+        Detail::g_findComponents(this, typeName, found.data(), count);
+    const int n = filled < count ? (filled > 0 ? filled : 0) : count;
+    result.reserve(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        result.push_back(static_cast<T*>(found[static_cast<size_t>(i)]));
+    }
+    return result;
 }
 
 // ABI shared between the editor / player host and the generated script glue.
@@ -296,6 +429,9 @@ struct ScriptApi {
     void (*CallStart)(Component* component);
     void (*CallUpdate)(Component* component);
     void (*CallDestroy)(Component* component);
+    // Installs the host lookups backing GetComponent<T> / GetComponents<T>.
+    void (*InitComponentLookup)(Detail::FindComponentFn findComponent,
+                                Detail::FindComponentsFn findComponents);
 };
 
 } // namespace IE
