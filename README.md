@@ -737,7 +737,22 @@ Intro Engine 的起始页 / 启动器。使用 **C++17 + Vulkan + CMake + MSVC**
   示例图的 1024 像素烘焙结果：[基础色](docs/material-blueprint/forge_copper_BaseColor.png) ·
   [法线](docs/material-blueprint/forge_copper_Normal.png) ·
   [粗糙度](docs/material-blueprint/forge_copper_Roughness.png) ·
-  [金属度](docs/material-blueprint/forge_copper_Metallic.png)。
+   [金属度](docs/material-blueprint/forge_copper_Metallic.png)。
+
+- **C++ 自定义组件**：把 `.cpp` 拖到场景编辑器的物体上即可挂载并自动编译；项目外的脚本会先复制到
+  `Assets/Scripts/`，场景只保存项目相对路径。组件写成 `class MyComponent : public IE::Component { ... }`，
+  其中的 `float` / `int` / `bool` / `IE::Vector3` 公共字段会作为参数显示在属性面板并可编辑；`Start()`、
+  `Update()`、`Destroy()` 都可以省略。`GetComponent<IE::Transform>()` 可直接读写物体的 position / rotation /
+  scale，`IE::Input::GetKey(IE::KeyCode::...)` 支持 GLFW 的全部键码（`KeyCode` 数值与 GLFW 一致），并提供
+  `IE::Vector3::up` 等方向常量与 `IE::Time::deltaTime`。示例代码省略类定义末尾的 `;` 也能编译（只在生成胶水
+  中补全，不修改源文件）。编译产物为 `<项目>/.intro_build/generated_components.cpp` 与 `IntroScripts.dll`。
+- **编译与运行**：`运行 → 编译` 编译项目默认场景（`project.intro` 的 `defaultScene`）里挂载的脚本；
+  默认场景不存在或该场景没有默认相机时会在编译输出中报错并阻止运行。`运行 → 运行` 会先重新编译，
+  成功后启动独立运行窗口（`IntroEngine.exe --run <项目>`），用默认场景的默认相机渲染并逐帧调用组件；
+  `Esc` 关闭。编辑器右下角的输出面板包含“编译”和“调试”两页，显示编译错误 / 警告 / 成功摘要，调试页实时
+  追加 `<项目>/.intro_build/run.log` 并显示运行进程退出码。
+- **无窗口运行验证**：`IntroEngine.exe --run <项目> --headless --run-frames N --run-capture frame.png`
+  仍会创建窗口与渲染器，但不显示窗口，跑满 N 帧后退出并把最后一帧软件渲染画面保存为 PNG。
 
 ## 环境要求
 
