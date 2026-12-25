@@ -426,9 +426,6 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     while (!glfwWindowShouldClose(window) &&
            (maxFrames <= 0 || presentedFrames < maxFrames)) {
         glfwPollEvents();
-        if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
-            break;
-        }
         const double now = glfwGetTime();
         float dt = static_cast<float>(now - lastTime);
         lastTime = now;
@@ -523,7 +520,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         drawList.Clear();
 
         char overlay[256]{};
-        std::snprintf(overlay, sizeof(overlay), "运行中  ·  %s  ·  Esc 退出  ·  %.0f FPS",
+        std::snprintf(overlay, sizeof(overlay), "运行中  ·  %s  ·  %.0f FPS",
                       sceneName.c_str(), static_cast<double>(fps));
         const int textPx = std::max(11, static_cast<int>(std::lround(14.0f * scale)));
         const float textX = 14.0f * scale;
