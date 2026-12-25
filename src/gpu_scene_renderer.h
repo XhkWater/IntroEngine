@@ -103,11 +103,13 @@ private:
         VkImageView shadowView = VK_NULL_HANDLE;
         std::vector<VkImageView> shadowLayerViews;
         std::vector<VkFramebuffer> shadowFramebuffers;
+        uint32_t shadowLayerCapacity = 0;
 
         VkDescriptorSet lightingSet = VK_NULL_HANDLE;
         VkBuffer lightBuffer = VK_NULL_HANDLE;
         VkDeviceMemory lightMemory = VK_NULL_HANDLE;
         void* lightMapped = nullptr;
+        size_t lightCapacity = 0;
     };
 
     struct TextureEntry {
@@ -141,8 +143,6 @@ private:
         float shadowDepth[4]{}; // far, directional bias, reserved, reserved
     };
     static_assert(sizeof(PreparedLight) == 528, "PreparedLight layout changed");
-    static constexpr uint32_t kMaxLights = 32;
-    static constexpr uint32_t kMaxShadowLayers = 12;
     static constexpr uint32_t kShadowMapSize = 1024;
 
     bool CreateRenderPass();
@@ -150,6 +150,11 @@ private:
     bool CreateShadowRenderPass();
     bool CreateShadowPipeline();
     bool CreateLightingSet(FrameResources& frame);
+    bool UpdateLightingSet(FrameResources& frame);
+    void DestroyShadowMap(FrameResources& frame);
+    bool EnsureShadowMapCapacity(FrameResources& frame, uint32_t layers);
+    void DestroyLightBuffer(FrameResources& frame);
+    bool EnsureLightBufferCapacity(FrameResources& frame, size_t lightCount);
     bool EnsureTargets(FrameResources& frame, uint32_t width, uint32_t height);
     void DestroyFrameResources(FrameResources& frame);
     bool EnsureVertexCapacity(FrameResources& frame, size_t bytes);
@@ -192,8 +197,6 @@ private:
     float preparedBackground_[4]{};
     std::vector<PreparedLight> preparedLights_;
     uint32_t preparedShadowLayerCount_ = 0;
-    bool loggedLightLimit_ = false;
-    bool loggedShadowLimit_ = false;
 };
 
 } // namespace intro
