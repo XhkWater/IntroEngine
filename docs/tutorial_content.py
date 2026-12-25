@@ -515,7 +515,7 @@ public:
         // 每帧增加，角度使用度；deltaTime 让速度与帧率无关。
         t->rotation.y += turnSpeed * IE::Time::deltaTime;
 
-        // IE::Vector3::up 等于 (0, 1, 0)。
+        // IE::Vector3::up 等于 (0, 0, 1)（世界 Z 轴向上）。
         if (IE::Input::GetKey(IE::KeyCode::Space)) {
             t->position += IE::Vector3::up * liftSpeed * IE::Time::deltaTime;
         }
@@ -530,7 +530,7 @@ public:
         ["`IE::Transform* t = GetComponent<IE::Transform>();`", "取得引擎拥有的该物体 Transform 指针。位置、旋转、缩放分别是 `.position`、`.rotation`、`.scale`（都是 `IE::Vector3`，分量为 `.x/.y/.z`）。当前 API 只支持查询 Transform；对其它类型会返回空指针。"],
         ["`rotation.y += turnSpeed * IE::Time::deltaTime;`", "角度按度处理；每秒转 60°，一帧 dt=1/60 秒就增加约 1°。与旋转相关的轴使用 `.x/.y/.z` 分量，不要用无时间步的逐帧常量。"],
         ["`IE::Input::GetKey(IE::KeyCode::Space)`", "按住空格时返回 true（含按键重复），松开为 false。要“刚按下这一帧”用 `GetKeyDown`。`KeyCode` 枚举覆盖 GLFW 的常用键，如 W/A/S/D、方向键、Enter、Escape、Home 等。"],
-        ["`position += IE::Vector3::up * liftSpeed * deltaTime;`", "沿引擎约定的上方向移动。`Vector3::up` 是 `(0,1,0)`，`forward=(0,0,-1)`，`right=(1,0,0)`；`Vector3` 支持加减、数乘和 `/`，适合做移动和缩放。"],
+        ["`position += IE::Vector3::up * liftSpeed * deltaTime;`", "沿引擎约定的上方向移动。世界为右手坐标系、Z 轴向上：`Vector3::up` 是 `(0,0,1)`，`forward=(0,1,0)`，`right=(1,0,0)`（左右为 ±X，前后为 ±Y）；`Vector3` 支持加减、数乘和 `/`，适合做移动和缩放。"],
     ], [6.1, 10.3], 8.6),
     ("p", "`Start()` 在运行开始后的首个 `Update` 前调用一次；`Destroy()` 在运行结束、销毁组件实例前调用。它们和 `Update` 一样可以只写需要的那个。`IE::Time::GetDeltaTime()` 与 `IE::Time::deltaTime` 都给出同一帧间隔；运行器把单帧间隔上限钳为 0.1 秒，避免窗口卡顿后物体瞬移过远。"),
     ("p", "脚本里也能使用标准库，只要在使用前自行包含头文件（例如做呼吸起伏时 `#include <cmath>` 并用 `std::sin`）。本地辅助 `.h` 可放在脚本同目录并用 `#include \"helper.h\"`；引擎编译时会为每个脚本源文件所在目录添加包含路径。注意 v0.1.0 没有 `Debug.Log` 或 `IE::Log` 一类的脚本日志 API；`run.log` 只记录引擎的运行、组件挂载、异常与退出信息。"),

@@ -36,6 +36,9 @@ struct Vector3 {
     Vector3& operator-=(const Vector3& o) { x -= o.x; y -= o.y; z -= o.z; return *this; }
     Vector3& operator*=(float s) { x *= s; y *= s; z *= s; return *this; }
 
+    // World direction constants. The scene is right-handed and Z-up:
+    // up / down are +Z / -Z, right / left are +X / -X, and forward / back
+    // are +Y / -Y (the Blender-style front view looks along +Y).
     static const Vector3 zero;
     static const Vector3 one;
     static const Vector3 up;
@@ -48,12 +51,12 @@ struct Vector3 {
 
 inline const Vector3 Vector3::zero{0.0f, 0.0f, 0.0f};
 inline const Vector3 Vector3::one{1.0f, 1.0f, 1.0f};
-inline const Vector3 Vector3::up{0.0f, 1.0f, 0.0f};
-inline const Vector3 Vector3::down{0.0f, -1.0f, 0.0f};
+inline const Vector3 Vector3::up{0.0f, 0.0f, 1.0f};
+inline const Vector3 Vector3::down{0.0f, 0.0f, -1.0f};
 inline const Vector3 Vector3::left{-1.0f, 0.0f, 0.0f};
 inline const Vector3 Vector3::right{1.0f, 0.0f, 0.0f};
-inline const Vector3 Vector3::forward{0.0f, 0.0f, -1.0f};
-inline const Vector3 Vector3::back{0.0f, 0.0f, 1.0f};
+inline const Vector3 Vector3::forward{0.0f, 1.0f, 0.0f};
+inline const Vector3 Vector3::back{0.0f, -1.0f, 0.0f};
 
 inline Vector3 operator*(float s, const Vector3& v) { return v * s; }
 
