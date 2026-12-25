@@ -58,18 +58,22 @@ $p = Start-Process $rel -ArgumentList @(
 Get-Content ".\build\previews\preview-report.txt" -Tail 6"""),
     ("p", "本次编写时的验证结果：Release 与 Debug 均从源码配置并成功链接（已静态链接 MSVC 运行库，体积随源码版本变化）；两份 `--self-test` 各自串行运行，结果均为 `RESULT PASS`（现包含“文件 → 打包”、内嵌解包与打包后 EXE 的无窗口端到端验证）；Release 的 `--preview --validation` 报告 `RESULT PASS`，`validation errors: 0`，且 GPU 材质计算产生了预览与烘焙。你的硬件/驱动可能让耗时和具体 GPU 统计不同，但 `RESULT PASS` 与退出码 0 应一致。"),
     ("h2", "13.6 发布 v0.1.0 资产与校验"),
-    ("p", "本仓库的版本约定是 Release 标签与发布始终使用 **v0.1.0**；更新时替换同名标签/Release 下的同名资产，不创建新的版本号。发布说明应写明对应的源码提交、日期、本次变化、Release/Debug 验证结果，以及两个 EXE 的 SHA-256。若这次包含教程，把根目录的 `tutorial.pdf` 也作为资产上传，并在说明的下载列表中写明它是中文教程。"),
-    ("code", "PowerShell · 生成发布用 SHA-256 与文件信息", r"""$files = @(
-    ".\build\release\IntroEngine.exe",
-    ".\build\debug\IntroEngine.exe"
-)
-foreach ($f in $files) {
-    $h = Get-FileHash $f -Algorithm SHA256
-    "{0}  {1}  {2} bytes" -f $h.Hash, $f, (Get-Item $f).Length
-}"""),
-    ("p", "上传前核对：Release 资产名带 `win64-Release`，Debug 带 `win64-Debug`；不要上传 `build\\release` 里意外混入的 PDB/OBJ 或临时测试文件。GitHub Release 上的资产名会作为下载文件名；下载后的测试应从 Release 页面重新下载一次，而不是只测本机输出目录里的 EXE。校验哈希时只比较十六进制哈希本身，大小写不敏感；教程正文里的哈希以 Release 页面说明为准。"),
-    ("note", "注意", ["发布前不要使用旧的可执行文件冒充新构建：先确认 `git rev-parse --short HEAD` 与版本号，重新构建 Debug 与 Release，再运行自测/预览。发布说明中的哈希必须由**最终要上传的文件**计算；上传后不要再用别的构建结果替换同名资产而不更新说明。"]),
-    ("note", "核对", ["[ ] 能从普通终端运行 `build.bat` 得到 `build\\IntroEngine.exe`。", "[ ] 能在 VS 开发者命令行中用独立目录分别配置并构建 Release 与 Debug。", "[ ] 两个版本都跑过自测且都是 `RESULT PASS`；Release 预览验证错误为 0。", "[ ] 能为两份 EXE 计算 SHA-256，并知道 v0.1.0 Release 要更新说明与同名资产。"]),
+    ("p", "本仓库的版本约定是 Release 标签与发布始终使用 **v0.1.0**；更新时替换同名标签/Release 下的同名资产，不创建新的版本号。Releases 只上传一个 `IntroEngine-v0.1.0-win64.zip`：压缩包内顶层目录为 `IntroEngine-v0.1.0-win64\\`，其中 `IntroEngine-v0.1.0-win64-Release.exe` 与 `IntroEngine-v0.1.0-win64-Debug.exe` 位于根目录，`src\\runtime\\IE.h`、`tutorial.pdf` 与 `LICENSE` 一起打包，保证 `src` 与 EXE 同级。发布说明应写明对应的源码提交、日期、本次变化、Release/Debug 验证结果，以及这个 ZIP 的 SHA-256。"),
+    ("code", "PowerShell · 打包 v0.1.0 发布 ZIP 并计算 SHA-256", r"""$stage = ".\build\release-zip\IntroEngine-v0.1.0-win64"
+Remove-Item ".\build\release-zip" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item ".\build\IntroEngine-v0.1.0-win64.zip" -Force -ErrorAction SilentlyContinue
+New-Item "$stage\src\runtime" -ItemType Directory -Force | Out-Null
+Copy-Item ".\build\release\IntroEngine.exe" "$stage\IntroEngine-v0.1.0-win64-Release.exe"
+Copy-Item ".\build\debug\IntroEngine.exe" "$stage\IntroEngine-v0.1.0-win64-Debug.exe"
+Copy-Item ".\src\runtime\IE.h" "$stage\src\runtime\IE.h"
+Copy-Item ".\tutorial.pdf", ".\LICENSE" $stage
+Compress-Archive -Path $stage -DestinationPath ".\build\IntroEngine-v0.1.0-win64.zip" -Force
+$zip = Get-Item ".\build\IntroEngine-v0.1.0-win64.zip"
+$h = Get-FileHash $zip.FullName -Algorithm SHA256
+"{0}  {1}  {2} bytes" -f $h.Hash, $zip.Name, $zip.Length"""),
+    ("p", "上传前核对：Assets 中只有一个 `IntroEngine-v0.1.0-win64.zip`，不再单独上传 EXE 或 PDF；压缩包里两个 EXE 位于根目录，`src\\runtime\\IE.h` 与它们同级，并且没有混入 PDB / OBJ 或临时测试文件。GitHub Release 上的资产名会作为下载文件名；下载后的测试应从 Release 页面重新下载 ZIP、解压并从解压目录运行一次，而不是只测本机输出目录。校验哈希时只比较十六进制哈希本身，大小写不敏感；教程正文里的哈希以 Release 页面说明为准。"),
+    ("note", "注意", ["发布前不要使用旧的可执行文件冒充新构建：先确认 `git rev-parse --short HEAD` 与版本号，重新构建 Debug 与 Release，再运行自测/预览。发布说明中的哈希必须由**最终要上传的 ZIP** 计算；上传后不要再用别的构建结果替换同名资产而不更新说明。"]),
+    ("note", "核对", ["[ ] 能从普通终端运行 `build.bat` 得到 `build\\IntroEngine.exe`。", "[ ] 能在 VS 开发者命令行中用独立目录分别配置并构建 Release 与 Debug。", "[ ] 两个版本都跑过自测且都是 `RESULT PASS`；Release 预览验证错误为 0。", "[ ] 能为最终的 ZIP 计算 SHA-256，并知道 v0.1.0 Release 只用这一个 ZIP 更新说明与同名资产。"]),
 ]
 
 # ---------------------------------------------------------------------------
@@ -81,7 +85,7 @@ MORE_BLOCKS += [
     ("h2", "14.1 启动阶段"),
     ("table", ["现象", "优先检查"], [
         ["双击后什么都没有，也没有错误框", "看任务栏与系统托盘是否已有 Intro Engine；首次启动可能稍慢。若都没有，尝试从 PowerShell 用 `Start-Process .\\IntroEngine.exe -PassThru` 启动并看进程是否还在。"],
-        ["SmartScreen 阻止启动", "确认下载 URL 是官方 Release、文件大小与 SHA-256 与 Release 说明一致，再按“更多信息 → 仍要运行”；不一致就删除重下。"],
+        ["SmartScreen 阻止启动", "确认下载 URL 是官方 Release、ZIP 大小与 SHA-256 与 Release 说明一致；完整解压后再按“更多信息 → 仍要运行”，不一致就删除重下。"],
         ["提示缺 `vulkan-1.dll` 或 Vulkan 初始化失败", "更新显卡驱动；安装 Vulkan Runtime / SDK。远程桌面或虚拟机需要可用的 Vulkan 设备；看 `%LOCALAPPDATA%\\IntroEngine\\introengine.log` 中设备枚举与错误。"],
         ["启动后窗口大小异常 / 文字太小", "起始页与自绘 UI 使用 DPI 缩放；优先把系统缩放设为 100%～200% 的常见档位并重启引擎。若问题持续，记录 Windows 缩放、分辨率与 GPU 型号。"],
         ["关闭编辑器后窗口不见了", "起始页被隐藏到了系统托盘；点托盘 Intro Engine 图标 →“显示起始页”，或重新启动程序。不是崩溃。"],
@@ -89,7 +93,7 @@ MORE_BLOCKS += [
     ("h2", "14.2 脚本编译阶段"),
     ("table", ["输出 / 现象", "原因与处理"], [
         ["`找不到 vswhere.exe` 或 `找不到 Visual Studio C++ 生成工具`", "没有装 Visual Studio C++ 工作负载。安装后重新打开引擎；引擎通过固定位置找 vswhere，不需要你手动配置 PATH。"],
-        ["“找不到运行时头文件” / `fatal error C1083: 无法打开包括文件: ...IE.h`", "把 Release EXE 放进 v0.1.0 源码根目录并从该目录启动（使 `src\\runtime\\IE.h` 在当前工作目录下的回退路径存在），或在源码中重新构建；不要让引擎运行在只有 EXE 的任意文件夹。"],
+        ["“找不到运行时头文件” / `fatal error C1083: 无法打开包括文件: ...IE.h`", "完整解压官方 ZIP 并从含 `src\\runtime\\IE.h` 与 EXE 的文件夹启动，或把 Release EXE 放进 v0.1.0 源码根目录并从该目录启动（使 `src\\runtime\\IE.h` 在当前工作目录下的回退路径存在）；不要把 EXE 单独移到别处。"],
         ["`error C...` / `error LNK...`", "看编译页第一条错误：通常是 C++ 语法、未包含 `<cmath>`、辅助头路径或自动生成的字段类型不支持。改完源文件 `Ctrl+S`，再编译。"],
         ["编译页提示“默认场景未就绪 / 没有默认相机”", "到“项目 → 项目设置”确认 `defaultScene` 存在，再到目标场景右键 →“场景设置”指定默认相机并保存。"],
         ["挂载后没有脚本卡片", "先确认拖到的是 3D 视口里的物体表面；源文件放在项目内 `Assets\\Scripts` 或由外部拖入复制；打开编译页看解析是否报“没有找到组件类”。外部脚本复制后再拖一次。"],
@@ -293,7 +297,7 @@ MORE_BLOCKS += [
     ("lead", "把下面这份清单当作一次完整的验收。每勾选一项，你都应能在磁盘上指出对应文件、在编辑器里重新打开并看到结果。"),
     ("h2", "C.1 端到端验收清单"),
     ("steps", [
-        "从 GitHub Releases 的 v0.1.0 页面确认资产名、下载其中的 Release；SHA-256 校验通过，启动器正常打开。",
+        "从 GitHub Releases 的 v0.1.0 页面下载唯一的 `IntroEngine-v0.1.0-win64.zip`；SHA-256 校验通过，完整解压后从解压目录的 Release EXE 正常打开启动器。",
         "创建 `HelloIntro`；磁盘上有 `project.intro`、`Assets\\Scenes\\Main.iscene`、`Assets\\Materials`、`Assets\\Scripts`；起始页点击名称能进入编辑器。",
         "在 `Main.iscene` 添加点光源，设置颜色/强度/范围/软阴影；选中相机按 `.` 检查构图；保存后运行看到物体与灯光。",
         "创建 `PracticeCopper`，调整噪波与颜色渐变，实时预览正常；完成至少 BaseColor 烘焙并绑定到正方体 Mesh Renderer；切换“实时计算 / 烘焙”时能解释正常或回退现象。",

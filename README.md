@@ -7,6 +7,8 @@ Intro Engine 的起始页 / 启动器。使用 **C++17 + Vulkan + CMake + MSVC**
 
 > **中文完整教程（v0.1.0）：[tutorial.pdf](tutorial.pdf)** — 从 GitHub Releases 下载开始，覆盖项目、场景、灯光、材质、网格、C++ 脚本、运行调试、无窗口验证与 Debug / Release 构建。
 
+> **下载：** Releases 中的 `IntroEngine-v0.1.0-win64.zip` 同时包含 Release / Debug 引擎、`tutorial.pdf`、`LICENSE` 和 `src/runtime/IE.h`。完整解压后即可运行；请保持 `src` 与 EXE 同级，编译 C++ 组件时引擎会从当前工作目录查找这个头文件。
+
 ## 功能
 
 - 主题颜色：个性设置中可选“跟随系统 / 浅色 / 深色”，选择保存到
@@ -785,7 +787,7 @@ Intro Engine 的起始页 / 启动器。使用 **C++17 + Vulkan + CMake + MSVC**
   仍会创建窗口与渲染器，但不显示窗口，跑满 N 帧后退出并把最后一帧 GPU 渲染画面保存为 PNG。
   可追加 `--validation` 为该次运行启用 Vulkan 验证层（错误会写入运行日志并让进程返回非零退出码）。
 
-## 环境要求
+## 环境要求（从源码构建）
 
 - Windows 10/11 x64
 - Visual Studio（含“使用 C++ 的桌面开发”工作负载，MSVC x64）

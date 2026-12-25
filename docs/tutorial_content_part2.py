@@ -110,7 +110,7 @@ MORE_BLOCKS += [
 $p = Start-Process -FilePath $exe -ArgumentList @("--self-test") -Wait -PassThru
 "退出码 = $($p.ExitCode)"
 # 非零退出码说明失败；不要只看“窗口没弹出来”"""),
-    ("p", "如果文件路径含空格，把完整路径放进 `$exe`，参数数组里的路径也分别用双引号包住即可。下面的命令均假设你位于包含 `build\\IntroEngine.exe` 的源码根目录；使用 Release 单文件时，把 `$exe` 指向实际文件，并把 `--run` 的项目路径写全（建议绝对路径）。"),
+    ("p", "如果文件路径含空格，把完整路径放进 `$exe`，参数数组里的路径也分别用双引号包住即可。下面的命令均假设你位于包含 `build\\IntroEngine.exe` 的源码根目录；使用下载版时，把 `$exe` 指向解压后的 Release EXE，并把 `--run` 的项目路径写全（建议绝对路径）。"),
     ("h2", "12.2 全量自测：--self-test"),
     ("code", "PowerShell · 全量逻辑/UI/脚本自测", r"""$outDir = "$PWD\build\selftest"
 $p = Start-Process -FilePath $exe -ArgumentList @("--self-test", $outDir) -Wait -PassThru
