@@ -1,4 +1,4 @@
-﻿#include "scripting.h"
+#include "scripting.h"
 
 #include "scene.h"
 
@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <sstream>
 
@@ -35,6 +36,11 @@ enum class TokKind { Ident, Number, Punct };
 struct Tok {
     TokKind kind = TokKind::Punct;
     std::string text;
+    // Byte range in the original source. Populated by Tokenize so source
+    // fix-ups (for example a forgiving component-class semicolon) can insert
+    // text without changing line numbers or user-authored formatting.
+    size_t begin = 0;
+    size_t end = 0;
 };
 
 bool IsIdentStart(char c) {
@@ -74,6 +80,7 @@ std::vector<Tok> Tokenize(const std::string& src) {
             // Skip string/char literal including raw string prefixes are rare
             // enough for component declarations; plain literals suffice.
             const char quote = c;
+            const size_t start = i;
             ++i;
             while (i < n) {
                 if (src[i] == '\\' && i + 1 < n) {
@@ -86,7 +93,7 @@ std::vector<Tok> Tokenize(const std::string& src) {
                 }
                 ++i;
             }
-            out.push_back({TokKind::Punct, "\"\""});
+            out.push_back({TokKind::Punct, "\"\"", start, i});
             continue;
         }
         if (IsIdentStart(c)) {
@@ -95,7 +102,7 @@ std::vector<Tok> Tokenize(const std::string& src) {
             while (i < n && IsIdentChar(src[i])) {
                 ++i;
             }
-            out.push_back({TokKind::Ident, src.substr(start, i - start)});
+            out.push_back({TokKind::Ident, src.substr(start, i - start), start, i});
             continue;
         }
         if (std::isdigit(static_cast<unsigned char>(c)) != 0 ||
@@ -118,15 +125,15 @@ std::vector<Tok> Tokenize(const std::string& src) {
                 }
                 break;
             }
-            out.push_back({TokKind::Number, src.substr(start, i - start)});
+            out.push_back({TokKind::Number, src.substr(start, i - start), start, i});
             continue;
         }
         if (c == ':' && i + 1 < n && src[i + 1] == ':') {
-            out.push_back({TokKind::Punct, "::"});
+            out.push_back({TokKind::Punct, "::", i, i + 2});
             i += 2;
             continue;
         }
-        out.push_back({TokKind::Punct, std::string(1, c)});
+        out.push_back({TokKind::Punct, std::string(1, c), i, i + 1});
         ++i;
     }
     return out;
@@ -265,7 +272,9 @@ ParsedValue ParseInitializer(const std::vector<Tok>& toks, size_t begin, size_t 
     return result;
 }
 
-// Returns index just past `}` matching the `{` at openIndex, or toks.size().
+// Returns the index just past the `}` matching the `{` at openIndex. A
+// missing terminator is reported as toks.size() + 1, because "just past the
+// final token" is also a valid successful result for a brace at end of file.
 size_t MatchBrace(const std::vector<Tok>& toks, size_t openIndex) {
     int depth = 0;
     for (size_t i = openIndex; i < toks.size(); ++i) {
@@ -281,7 +290,7 @@ size_t MatchBrace(const std::vector<Tok>& toks, size_t openIndex) {
             }
         }
     }
-    return toks.size();
+    return toks.size() + 1;
 }
 
 void ParseComponentBody(const std::vector<Tok>& toks, size_t bodyBegin, size_t bodyEnd,
@@ -394,8 +403,10 @@ void ParseComponentBody(const std::vector<Tok>& toks, size_t bodyBegin, size_t b
         } else if (after.text == "{") {
             const size_t close = MatchBrace(toks, nameIndex + 1);
             valueBegin = nameIndex + 2;
-            valueEnd = close > 0 ? close - 1 : close;
-            next = close < bodyEnd && toks[close].text == ";" ? close + 1 : close;
+            valueEnd = close > 0 && close <= toks.size() ? close - 1 : bodyEnd;
+            next = close <= toks.size() && close < bodyEnd && toks[close].text == ";"
+                       ? close + 1
+                       : std::min(close, bodyEnd);
         }
         const ParsedValue parsed = ParseInitializer(toks, valueBegin, valueEnd, fieldType);
         for (int k = 0; k < 3; ++k) {
@@ -599,6 +610,66 @@ std::string NormalizeDiagnostic(std::string line, const std::string& projectRoot
 // Glue source generation
 // ---------------------------------------------------------------------------
 
+// C++ requires a semicolon after a class definition. Example component code
+// pasted from documentation often ends at the class's closing brace, so add
+// the missing ';' in the glue copy only. The original source is never edited,
+// and inserting on the same line keeps every diagnostic line number intact.
+std::string EnsureComponentClassSemicolons(const std::string& source) {
+    const std::vector<Tok> toks = Tokenize(source);
+    std::vector<size_t> insertAt;
+    for (size_t i = 0; i + 2 < toks.size(); ++i) {
+        if (toks[i].kind != TokKind::Ident || toks[i].text != "class" ||
+            toks[i + 1].kind != TokKind::Ident) {
+            continue;
+        }
+        size_t j = i + 2;
+        if (j < toks.size() && toks[j].kind == TokKind::Ident && toks[j].text == "final") {
+            ++j;
+        }
+        if (j >= toks.size() || toks[j].text != ":") {
+            continue;
+        }
+        bool derivesComponent = false;
+        size_t brace = toks.size();
+        while (++j < toks.size()) {
+            if (toks[j].kind == TokKind::Punct && toks[j].text == "{") {
+                brace = j;
+                break;
+            }
+            if (toks[j].kind == TokKind::Punct && toks[j].text == ";") {
+                break;
+            }
+            if (toks[j].kind == TokKind::Ident && toks[j].text == "Component") {
+                derivesComponent = true;
+            }
+        }
+        if (!derivesComponent || brace >= toks.size()) {
+            continue;
+        }
+        const size_t close = MatchBrace(toks, brace);
+        if (close > toks.size()) {
+            continue;
+        }
+        if (close < toks.size() && toks[close].kind == TokKind::Punct &&
+            toks[close].text == ";") {
+            i = close;
+            continue;
+        }
+        insertAt.push_back(toks[close - 1].end);
+        i = close - 1;
+    }
+    if (insertAt.empty()) {
+        return source;
+    }
+    std::sort(insertAt.begin(), insertAt.end());
+    insertAt.erase(std::unique(insertAt.begin(), insertAt.end()), insertAt.end());
+    std::string out = source;
+    for (auto it = insertAt.rbegin(); it != insertAt.rend(); ++it) {
+        out.insert(*it, 1, ';');
+    }
+    return out;
+}
+
 std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
                                const std::vector<std::string>& absoluteScripts) {
     std::ostringstream out;
@@ -606,7 +677,16 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
     out << "// Generated by Intro Engine - do not edit.\n";
     out << "#include \"" << EscapeCppString(ieHeader) << "\"\n";
     for (const std::string& script : absoluteScripts) {
-        out << "#include \"" << EscapeCppString(script) << "\"\n";
+        std::ifstream input(std::filesystem::path(Utf8ToWide(script)), std::ios::binary);
+        std::string source((std::istreambuf_iterator<char>(input)),
+                           std::istreambuf_iterator<char>());
+        out << "#line 1 \"" << EscapeCppString(script) << "\"\n";
+        out << EnsureComponentClassSemicolons(source);
+        if (!source.empty() && source.back() != '\n') {
+            out << '\n';
+        }
+        // Keep diagnostics from the glue itself out of the user's source file.
+        out << "#line 1 \"generated_components.cpp\"\n";
     }
     out << "\n";
 
@@ -788,7 +868,7 @@ ScriptParseResult ParseScriptSource(const std::string& source,
             continue;
         }
         const size_t close = MatchBrace(toks, brace);
-        if (close >= toks.size()) {
+        if (close > toks.size()) {
             result.errors.push_back("脚本 " + relativePath + " 中的组件类 " + className +
                                     " 缺少结束大括号 '}'");
             return result;
@@ -815,11 +895,15 @@ std::filesystem::path ScriptLibraryPath(const std::filesystem::path& projectRoot
 ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot,
                                         const SceneDocument& scene) {
     ScriptBuildResult result;
-    const std::filesystem::path buildDir = ScriptBuildDir(projectRoot);
+    // Paths handed to cmd.exe/cl must be absolute: the compiler runs with the
+    // project root as its working directory, so a relative glue path would be
+    // resolved a second time below that directory.
+    const std::filesystem::path root = std::filesystem::absolute(projectRoot).lexically_normal();
+    const std::filesystem::path buildDir = ScriptBuildDir(root);
     std::error_code ec;
     std::filesystem::create_directories(buildDir, ec);
 
-    const std::string projectRootUtf8 = Utf8FromWide(projectRoot.wstring());
+    const std::string projectRootUtf8 = Utf8FromWide(root.wstring());
 
     // Gather attached script paths in stable order, de-duplicated.
     std::vector<std::string> scriptPaths;
@@ -840,7 +924,7 @@ ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot
     bool parseFailed = false;
     for (const std::string& rel : scriptPaths) {
         const std::filesystem::path abs =
-            (projectRoot / std::filesystem::path(Utf8ToWide(rel))).lexically_normal();
+            (root / std::filesystem::path(Utf8ToWide(rel))).lexically_normal();
         if (!std::filesystem::is_regular_file(abs, ec)) {
             result.messages.push_back(
                 {ScriptMessage::Kind::Error, "找不到脚本文件：" + rel});
@@ -874,7 +958,7 @@ ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot
         const std::string glue = GenerateGlueSource(classes, absoluteScripts);
         out.write(glue.data(), static_cast<std::streamsize>(glue.size()));
     }
-    const std::filesystem::path dllPath = ScriptLibraryPath(projectRoot);
+    const std::filesystem::path dllPath = ScriptLibraryPath(root);
     result.classes = classes;
     result.didCompile = true;
 
@@ -903,7 +987,7 @@ ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot
                            L"installationPath";
         std::string output;
         DWORD exitCode = 0;
-        if (!RunProcessCapture(L"", cmd, projectRoot, &output, &exitCode) || exitCode != 0) {
+        if (!RunProcessCapture(L"", cmd, root, &output, &exitCode) || exitCode != 0) {
             result.messages.push_back(
                 {ScriptMessage::Kind::Error, "无法运行 vswhere.exe 定位 Visual Studio"});
             result.summary = "脚本编译失败";
@@ -933,14 +1017,23 @@ ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot
     std::wostringstream command;
     command << L"cmd.exe /d /s /c \"\"" << vcvars.wstring()
             << L"\" >nul && cl /nologo /std:c++17 /EHsc /utf-8 /LD /O2 "
-            << L"/I\"" << runtimeDir.generic_wstring() << L"\" "
+            << L"/I\"" << runtimeDir.generic_wstring() << L"\" ";
+    // User sources are embedded in the glue (so an example class without a
+    // trailing semicolon can be normalized without editing the user's file).
+    // Add each source directory as an include path for local helper headers.
+    for (const std::string& script : absoluteScripts) {
+        command << L"/I\""
+                << std::filesystem::path(Utf8ToWide(script)).parent_path().generic_wstring()
+                << L"\" ";
+    }
+    command
             << QuoteArg(gluePath.generic_wstring()) << L" /Fe:"
             << QuoteArg(dllPath.generic_wstring()) << L" /Fo:"
             << QuoteArg(buildDir.generic_wstring() + L"/") << L"\"";
     std::string rawOutput;
     DWORD exitCode = 1;
     const bool ran =
-        RunProcessCapture(L"", command.str(), projectRoot, &rawOutput, &exitCode);
+        RunProcessCapture(L"", command.str(), root, &rawOutput, &exitCode);
     if (!ran) {
         result.messages.push_back(
             {ScriptMessage::Kind::Error, "无法启动 C++ 编译器进程"});

@@ -249,6 +249,14 @@ class Component {
 public:
     virtual ~Component() = default;
 
+    // Lifecycle hooks. User components define any subset (normally without
+    // `override` in the concise example syntax); these empty defaults make
+    // the generated glue's base-class calls valid and dispatch to the user's
+    // methods when present.
+    virtual void Start() {}
+    virtual void Update() {}
+    virtual void Destroy() {}
+
     template <typename T>
     T* GetComponent();
 

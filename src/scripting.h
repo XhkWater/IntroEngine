@@ -8,9 +8,9 @@
 
 #include "runtime/IE.h"
 
-struct SceneDocument;
-
 namespace intro {
+
+class SceneDocument;
 
 // Field type codes shared with IE.h's ScriptApi ABI.
 enum class ScriptFieldType : int {
