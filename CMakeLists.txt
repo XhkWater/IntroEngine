@@ -178,6 +178,9 @@ add_executable(IntroEngine WIN32
     src/scene_outliner.cpp
     src/scene_properties.cpp
     src/scene_projection.h
+    src/scripting.cpp
+    src/scripting.h
+    src/runtime/IE.h
     src/editor_layout.cpp
     src/editor_layout.h
     src/settings_page.cpp
@@ -220,6 +223,7 @@ target_compile_definitions(IntroEngine PRIVATE
     _UNICODE
     _CRT_SECURE_NO_WARNINGS
     GLFW_INCLUDE_NONE
+    INTRO_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
 target_compile_options(IntroEngine PRIVATE /utf-8 /W3 /permissive-)

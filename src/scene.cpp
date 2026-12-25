@@ -2591,6 +2591,26 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
                             {"height", camera.rect.height}};
             item["camera"] = std::move(data);
         }
+        if (!object.scripts.empty()) {
+            json scripts = json::array();
+            for (const SceneScriptInstance& script : object.scripts) {
+                json entry;
+                entry["path"] = script.path;
+                entry["class"] = script.className;
+                json fields = json::object();
+                for (const SceneScriptField& field : script.fields) {
+                    const bool vector = field.value[1] != 0.0f || field.value[2] != 0.0f;
+                    if (vector) {
+                        fields[field.name] = {field.value[0], field.value[1], field.value[2]};
+                    } else {
+                        fields[field.name] = field.value[0];
+                    }
+                }
+                entry["fields"] = std::move(fields);
+                scripts.push_back(std::move(entry));
+            }
+            item["scripts"] = std::move(scripts);
+        }
         objects.push_back(std::move(item));
     }
     document["objects"] = std::move(objects);
@@ -3297,6 +3317,38 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                 object.camera = camera;
             } else if (listedCamera || declaredType == "Camera") {
                 object.camera = MakeDefaultSceneCamera();
+            }
+            if (item.contains("scripts") && item["scripts"].is_array()) {
+                for (const json& entry : item["scripts"]) {
+                    if (!entry.is_object() || object.scripts.size() >= 64) {
+                        continue;
+                    }
+                    SceneScriptInstance script;
+                    script.path = entry.value("path", std::string());
+                    script.className = entry.value("class", std::string());
+                    if (script.path.empty() || script.className.empty()) {
+                        continue;
+                    }
+                    if (entry.contains("fields") && entry["fields"].is_object()) {
+                        for (auto it = entry["fields"].begin();
+                             it != entry["fields"].end(); ++it) {
+                            SceneScriptField field;
+                            field.name = it.key();
+                            const json& value = it.value();
+                            if (value.is_number()) {
+                                field.value[0] = JsonNumber(value, 0.0f);
+                            } else if (value.is_array()) {
+                                for (size_t i = 0; i < 3 && i < value.size(); ++i) {
+                                    field.value[i] = JsonNumber(value[i], 0.0f);
+                                }
+                            } else if (value.is_boolean()) {
+                                field.value[0] = value.get<bool>() ? 1.0f : 0.0f;
+                            }
+                            script.fields.push_back(std::move(field));
+                        }
+                    }
+                    object.scripts.push_back(std::move(script));
+                }
             }
             CanonicalizeComponents(object);
             objects_.push_back(std::move(object));

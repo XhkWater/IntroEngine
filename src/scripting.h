@@ -1,0 +1,101 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "runtime/IE.h"
+
+struct SceneDocument;
+
+namespace intro {
+
+// Field type codes shared with IE.h's ScriptApi ABI.
+enum class ScriptFieldType : int {
+    Float = 0,
+    Int = 1,
+    Bool = 2,
+    Vector3 = 3,
+};
+
+struct ScriptFieldInfo {
+    std::string name;
+    ScriptFieldType type = ScriptFieldType::Float;
+    float defaultValues[3] = {0.0f, 0.0f, 0.0f};
+};
+
+struct ScriptClassInfo {
+    std::string name;
+    std::string sourcePath; // project-relative, '/' separators
+    std::vector<ScriptFieldInfo> fields;
+};
+
+struct ScriptParseResult {
+    std::vector<ScriptClassInfo> classes;
+    std::vector<std::string> errors;
+};
+
+// Parses user C++ source for classes deriving from IE::Component and their
+// public data fields (float / double / int / bool / IE::Vector3).
+ScriptParseResult ParseScriptSource(const std::string& source,
+                                    const std::string& relativePath);
+
+const char* ScriptFieldTypeName(ScriptFieldType type);
+
+// ---------------------------------------------------------------------------
+// Script compilation (.cpp components -> .intro_build/IntroScripts.dll)
+// ---------------------------------------------------------------------------
+
+struct ScriptMessage {
+    enum class Kind { Info, Warning, Error };
+    Kind kind = Kind::Info;
+    std::string text;
+};
+
+struct ScriptBuildResult {
+    bool success = false;
+    bool didCompile = false;
+    std::string summary;
+    std::vector<ScriptMessage> messages;
+    std::vector<ScriptClassInfo> classes;
+};
+
+// Generates the glue source for the scripts attached in `scene`, compiles it
+// with MSVC (hidden, no console window) into
+// <projectRoot>/.intro_build/IntroScripts.dll and returns parsed diagnostics.
+ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot,
+                                        const SceneDocument& scene);
+
+// Path of the compiled script library for a project.
+std::filesystem::path ScriptLibraryPath(const std::filesystem::path& projectRoot);
+std::filesystem::path ScriptBuildDir(const std::filesystem::path& projectRoot);
+
+// ---------------------------------------------------------------------------
+// Runtime library loaded by the player
+// ---------------------------------------------------------------------------
+
+struct ScriptApi;
+typedef void* ScriptModuleHandle;
+
+class ScriptLibrary {
+public:
+    ScriptLibrary() = default;
+    ~ScriptLibrary();
+    ScriptLibrary(const ScriptLibrary&) = delete;
+    ScriptLibrary& operator=(const ScriptLibrary&) = delete;
+
+    bool Load(const std::filesystem::path& dllPath, std::string* error);
+    void Unload();
+    bool Loaded() const { return api_ != nullptr; }
+    const IE::ScriptApi* Api() const { return api_; }
+    int FindClass(const std::string& className) const;
+
+private:
+    ScriptModuleHandle module_ = nullptr;
+    const IE::ScriptApi* api_ = nullptr;
+    std::vector<std::string> classNames_;
+};
+
+} // namespace intro

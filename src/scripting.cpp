@@ -1,0 +1,1064 @@
+﻿#include "scripting.h"
+
+#include "scene.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#undef GetClassName
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <sstream>
+
+#ifndef INTRO_SOURCE_DIR
+#define INTRO_SOURCE_DIR "."
+#endif
+
+namespace intro {
+namespace {
+
+// ---------------------------------------------------------------------------
+// Tokenizer + lightweight component parser
+// ---------------------------------------------------------------------------
+
+enum class TokKind { Ident, Number, Punct };
+
+struct Tok {
+    TokKind kind = TokKind::Punct;
+    std::string text;
+};
+
+bool IsIdentStart(char c) {
+    return std::isalpha(static_cast<unsigned char>(c)) != 0 || c == '_' || c == '$';
+}
+
+bool IsIdentChar(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_' || c == '$';
+}
+
+std::vector<Tok> Tokenize(const std::string& src) {
+    std::vector<Tok> out;
+    size_t i = 0;
+    const size_t n = src.size();
+    while (i < n) {
+        const char c = src[i];
+        if (std::isspace(static_cast<unsigned char>(c)) != 0) {
+            ++i;
+            continue;
+        }
+        if (c == '/' && i + 1 < n && src[i + 1] == '/') {
+            i += 2;
+            while (i < n && src[i] != '\n') {
+                ++i;
+            }
+            continue;
+        }
+        if (c == '/' && i + 1 < n && src[i + 1] == '*') {
+            i += 2;
+            while (i + 1 < n && !(src[i] == '*' && src[i + 1] == '/')) {
+                ++i;
+            }
+            i = std::min(n, i + 2);
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            // Skip string/char literal including raw string prefixes are rare
+            // enough for component declarations; plain literals suffice.
+            const char quote = c;
+            ++i;
+            while (i < n) {
+                if (src[i] == '\\' && i + 1 < n) {
+                    i += 2;
+                    continue;
+                }
+                if (src[i] == quote) {
+                    ++i;
+                    break;
+                }
+                ++i;
+            }
+            out.push_back({TokKind::Punct, "\"\""});
+            continue;
+        }
+        if (IsIdentStart(c)) {
+            const size_t start = i;
+            ++i;
+            while (i < n && IsIdentChar(src[i])) {
+                ++i;
+            }
+            out.push_back({TokKind::Ident, src.substr(start, i - start)});
+            continue;
+        }
+        if (std::isdigit(static_cast<unsigned char>(c)) != 0 ||
+            (c == '.' && i + 1 < n &&
+             std::isdigit(static_cast<unsigned char>(src[i + 1])) != 0)) {
+            const size_t start = i;
+            bool seenExponent = false;
+            ++i;
+            while (i < n) {
+                const char ch = src[i];
+                if (std::isalnum(static_cast<unsigned char>(ch)) != 0 || ch == '.') {
+                    seenExponent = (ch == 'e' || ch == 'E' || ch == 'p' || ch == 'P');
+                    ++i;
+                    continue;
+                }
+                if ((ch == '+' || ch == '-') && seenExponent) {
+                    seenExponent = false;
+                    ++i;
+                    continue;
+                }
+                break;
+            }
+            out.push_back({TokKind::Number, src.substr(start, i - start)});
+            continue;
+        }
+        if (c == ':' && i + 1 < n && src[i + 1] == ':') {
+            out.push_back({TokKind::Punct, "::"});
+            i += 2;
+            continue;
+        }
+        out.push_back({TokKind::Punct, std::string(1, c)});
+        ++i;
+    }
+    return out;
+}
+
+bool ParseFloatToken(const std::string& text, float& out) {
+    std::string cleaned;
+    cleaned.reserve(text.size());
+    for (char c : text) {
+        if (c == 'f' || c == 'F' || c == 'd' || c == 'D' || c == 'l' || c == 'L') {
+            continue;
+        }
+        cleaned.push_back(c);
+    }
+    if (cleaned.empty()) {
+        return false;
+    }
+    char* end = nullptr;
+    const double value = std::strtod(cleaned.c_str(), &end);
+    if (end == cleaned.c_str()) {
+        return false;
+    }
+    out = static_cast<float>(value);
+    return true;
+}
+
+struct ParsedValue {
+    float values[3] = {0.0f, 0.0f, 0.0f};
+    bool any = false;
+};
+
+bool IsVectorConstant(const std::string& name, ParsedValue& out) {
+    if (name == "up") {
+        out.values[0] = 0.0f; out.values[1] = 1.0f; out.values[2] = 0.0f;
+    } else if (name == "down") {
+        out.values[0] = 0.0f; out.values[1] = -1.0f; out.values[2] = 0.0f;
+    } else if (name == "left") {
+        out.values[0] = -1.0f; out.values[1] = 0.0f; out.values[2] = 0.0f;
+    } else if (name == "right") {
+        out.values[0] = 1.0f; out.values[1] = 0.0f; out.values[2] = 0.0f;
+    } else if (name == "forward") {
+        out.values[0] = 0.0f; out.values[1] = 0.0f; out.values[2] = -1.0f;
+    } else if (name == "back") {
+        out.values[0] = 0.0f; out.values[1] = 0.0f; out.values[2] = 1.0f;
+    } else if (name == "one") {
+        out.values[0] = 1.0f; out.values[1] = 1.0f; out.values[2] = 1.0f;
+    } else if (name == "zero") {
+        out.values[0] = 0.0f; out.values[1] = 0.0f; out.values[2] = 0.0f;
+    } else {
+        return false;
+    }
+    out.any = true;
+    return true;
+}
+
+ParsedValue ParseInitializer(const std::vector<Tok>& toks, size_t begin, size_t end,
+                             ScriptFieldType type) {
+    ParsedValue result;
+    if (type == ScriptFieldType::Vector3) {
+        bool negateNext = false;
+        int index = 0;
+        for (size_t i = begin; i < end; ++i) {
+            const Tok& t = toks[i];
+            if (t.kind == TokKind::Punct) {
+                if (t.text == "-") {
+                    negateNext = true;
+                } else if (t.text == "+") {
+                    // sign only
+                }
+                continue;
+            }
+            if (t.kind == TokKind::Ident) {
+                ParsedValue constant;
+                if (IsVectorConstant(t.text, constant)) {
+                    for (int k = 0; k < 3; ++k) {
+                        result.values[k] = constant.values[k];
+                    }
+                    result.any = true;
+                    break;
+                }
+                if (negateNext) {
+                    negateNext = false;
+                }
+                continue;
+            }
+            if (t.kind == TokKind::Number && index < 3) {
+                float v = 0.0f;
+                if (ParseFloatToken(t.text, v)) {
+                    result.values[index++] = negateNext ? -v : v;
+                    result.any = true;
+                }
+                negateNext = false;
+            }
+        }
+        return result;
+    }
+    for (size_t i = begin; i < end; ++i) {
+        const Tok& t = toks[i];
+        if (t.kind == TokKind::Number) {
+            float v = 0.0f;
+            if (ParseFloatToken(t.text, v)) {
+                if (type == ScriptFieldType::Int) {
+                    v = static_cast<float>(static_cast<int>(v));
+                } else if (type == ScriptFieldType::Bool) {
+                    v = v != 0.0f ? 1.0f : 0.0f;
+                }
+                result.values[0] = v;
+                result.any = true;
+                return result;
+            }
+        } else if (t.kind == TokKind::Ident) {
+            if (t.text == "true") {
+                result.values[0] = 1.0f;
+                result.any = true;
+                return result;
+            }
+            if (t.text == "false") {
+                result.values[0] = 0.0f;
+                result.any = true;
+                return result;
+            }
+        } else if (t.text == "-") {
+            if (i + 1 < end && toks[i + 1].kind == TokKind::Number) {
+                float v = 0.0f;
+                if (ParseFloatToken(toks[i + 1].text, v)) {
+                    if (type == ScriptFieldType::Int) {
+                        v = static_cast<float>(static_cast<int>(v));
+                    }
+                    result.values[0] = -v;
+                    result.any = true;
+                    return result;
+                }
+            }
+        }
+    }
+    return result;
+}
+
+// Returns index just past `}` matching the `{` at openIndex, or toks.size().
+size_t MatchBrace(const std::vector<Tok>& toks, size_t openIndex) {
+    int depth = 0;
+    for (size_t i = openIndex; i < toks.size(); ++i) {
+        if (toks[i].kind != TokKind::Punct) {
+            continue;
+        }
+        if (toks[i].text == "{") {
+            ++depth;
+        } else if (toks[i].text == "}") {
+            --depth;
+            if (depth == 0) {
+                return i + 1;
+            }
+        }
+    }
+    return toks.size();
+}
+
+void ParseComponentBody(const std::vector<Tok>& toks, size_t bodyBegin, size_t bodyEnd,
+                        const std::string& className, const std::string& relativePath,
+                        std::vector<ScriptClassInfo>& classes) {
+    ScriptClassInfo info;
+    info.name = className;
+    info.sourcePath = relativePath;
+
+    int depth = 1;
+    size_t i = bodyBegin;
+    while (i < bodyEnd) {
+        const Tok& t = toks[i];
+        if (t.kind == TokKind::Punct) {
+            if (t.text == "{") {
+                ++depth;
+            } else if (t.text == "}") {
+                if (depth > 0) {
+                    --depth;
+                }
+            }
+            ++i;
+            continue;
+        }
+        if (depth != 1) {
+            ++i;
+            continue;
+        }
+        // Match: [IE::]Vector3|float|double|int|bool  name  (=|{?|;)
+        ScriptFieldType fieldType = ScriptFieldType::Float;
+        bool typeOk = false;
+        size_t nameIndex = 0;
+        if (t.kind == TokKind::Ident && t.text == "IE") {
+            if (i + 3 < bodyEnd && toks[i + 1].text == "::" &&
+                toks[i + 2].kind == TokKind::Ident && toks[i + 2].text == "Vector3" &&
+                toks[i + 3].kind == TokKind::Ident) {
+                fieldType = ScriptFieldType::Vector3;
+                typeOk = true;
+                nameIndex = i + 3;
+            }
+        } else if (t.kind == TokKind::Ident) {
+            if (t.text == "Vector3") {
+                fieldType = ScriptFieldType::Vector3;
+                typeOk = true;
+                nameIndex = i + 1;
+            } else if (t.text == "float" || t.text == "double") {
+                fieldType = ScriptFieldType::Float;
+                typeOk = true;
+                nameIndex = i + 1;
+            } else if (t.text == "int") {
+                fieldType = ScriptFieldType::Int;
+                typeOk = true;
+                nameIndex = i + 1;
+            } else if (t.text == "bool") {
+                fieldType = ScriptFieldType::Bool;
+                typeOk = true;
+                nameIndex = i + 1;
+            }
+        }
+        if (!typeOk || nameIndex + 1 >= bodyEnd) {
+            ++i;
+            continue;
+        }
+        const Tok& nameTok = toks[nameIndex];
+        const Tok& after = toks[nameIndex + 1];
+        const bool afterValid =
+            after.kind == TokKind::Punct &&
+            (after.text == "=" || after.text == ";" || after.text == "{" ||
+             after.text == "(");
+        if (nameTok.kind != TokKind::Ident || !afterValid) {
+            ++i;
+            continue;
+        }
+        // Method declaration: identifier immediately followed by '('.
+        if (after.text == "(") {
+            ++i;
+            continue;
+        }
+        ScriptFieldInfo field;
+        field.name = nameTok.text;
+        field.type = fieldType;
+
+        size_t valueBegin = nameIndex + 2;
+        size_t valueEnd = valueBegin;
+        size_t next = nameIndex + 1;
+        if (after.text == ";") {
+            next = nameIndex + 2;
+        } else if (after.text == "=") {
+            // Scan to the terminating ';' at this declaration's brace depth.
+            int localDepth = 0;
+            size_t j = nameIndex + 2;
+            valueBegin = j;
+            for (; j < bodyEnd; ++j) {
+                const Tok& tj = toks[j];
+                if (tj.kind != TokKind::Punct) {
+                    continue;
+                }
+                if (tj.text == "{" || tj.text == "(") {
+                    ++localDepth;
+                } else if (tj.text == "}" || tj.text == ")") {
+                    if (localDepth > 0) {
+                        --localDepth;
+                    }
+                } else if (tj.text == ";" && localDepth == 0) {
+                    break;
+                }
+            }
+            valueEnd = std::min(j, bodyEnd);
+            next = std::min(j + 1, bodyEnd);
+        } else if (after.text == "{") {
+            const size_t close = MatchBrace(toks, nameIndex + 1);
+            valueBegin = nameIndex + 2;
+            valueEnd = close > 0 ? close - 1 : close;
+            next = close < bodyEnd && toks[close].text == ";" ? close + 1 : close;
+        }
+        const ParsedValue parsed = ParseInitializer(toks, valueBegin, valueEnd, fieldType);
+        for (int k = 0; k < 3; ++k) {
+            field.defaultValues[k] = parsed.values[k];
+        }
+        info.fields.push_back(std::move(field));
+        i = std::max(next, i + 1);
+    }
+    classes.push_back(std::move(info));
+}
+
+std::wstring Utf8ToWide(const std::string& text) {
+    if (text.empty()) {
+        return {};
+    }
+    const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(),
+                                         static_cast<int>(text.size()), nullptr, 0);
+    std::wstring out(static_cast<size_t>(std::max(0, size)), L'\0');
+    if (size > 0) {
+        MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                            out.data(), size);
+    }
+    return out;
+}
+
+std::string Utf8FromWide(const std::wstring& wide) {
+    if (wide.empty()) {
+        return {};
+    }
+    const int size = WideCharToMultiByte(CP_UTF8, 0, wide.data(),
+                                         static_cast<int>(wide.size()), nullptr, 0,
+                                         nullptr, nullptr);
+    std::string out(static_cast<size_t>(std::max(0, size)), '\0');
+    if (size > 0) {
+        WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+                            out.data(), size, nullptr, nullptr);
+    }
+    return out;
+}
+
+std::string CodePageToUtf8(const std::string& bytes, unsigned int codePage) {
+    if (bytes.empty()) {
+        return {};
+    }
+    const int wideSize = MultiByteToWideChar(codePage, 0, bytes.data(),
+                                             static_cast<int>(bytes.size()), nullptr, 0);
+    if (wideSize <= 0) {
+        return bytes;
+    }
+    std::wstring wide(static_cast<size_t>(wideSize), L'\0');
+    MultiByteToWideChar(codePage, 0, bytes.data(), static_cast<int>(bytes.size()),
+                        wide.data(), wideSize);
+    return Utf8FromWide(wide);
+}
+
+std::string TrimText(const std::string& text) {
+    size_t a = 0;
+    size_t b = text.size();
+    while (a < b && std::isspace(static_cast<unsigned char>(text[a])) != 0) {
+        ++a;
+    }
+    while (b > a && std::isspace(static_cast<unsigned char>(text[b - 1])) != 0) {
+        --b;
+    }
+    return text.substr(a, b - a);
+}
+
+std::string LowerAscii(std::string text) {
+    for (char& c : text) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return text;
+}
+
+bool RunProcessCapture(const std::wstring& application, std::wstring commandLine,
+                       const std::filesystem::path& cwd, std::string* output,
+                       DWORD* exitCode) {
+    if (output) {
+        output->clear();
+    }
+    if (exitCode) {
+        *exitCode = 1;
+    }
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE readPipe = nullptr;
+    HANDLE writePipe = nullptr;
+    if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) {
+        return false;
+    }
+    SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+    HANDLE nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             &sa, OPEN_EXISTING, 0, nullptr);
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdInput = nul != INVALID_HANDLE_VALUE ? nul : nullptr;
+    si.hStdOutput = writePipe;
+    si.hStdError = writePipe;
+    PROCESS_INFORMATION pi{};
+    std::wstring mutableCommand = commandLine;
+    const std::filesystem::path cwdAbs = std::filesystem::absolute(cwd);
+    const BOOL ok = CreateProcessW(application.empty() ? nullptr : application.c_str(),
+                                   mutableCommand.data(), nullptr, nullptr, TRUE,
+                                   CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                                   nullptr, cwdAbs.c_str(), &si, &pi);
+    CloseHandle(writePipe);
+    if (nul != INVALID_HANDLE_VALUE) {
+        CloseHandle(nul);
+    }
+    if (!ok) {
+        CloseHandle(readPipe);
+        return false;
+    }
+    std::string raw;
+    char buffer[4096];
+    DWORD read = 0;
+    while (ReadFile(readPipe, buffer, sizeof(buffer), &read, nullptr) && read > 0) {
+        raw.append(buffer, read);
+    }
+    CloseHandle(readPipe);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (exitCode) {
+        *exitCode = code;
+    }
+    if (output) {
+        *output = CodePageToUtf8(raw, GetOEMCP());
+        if (output->find('\xEF') == std::string::npos &&
+            output->find("error") == std::string::npos &&
+            output->find("warning") == std::string::npos) {
+            const std::string alt = CodePageToUtf8(raw, CP_UTF8);
+            if (!alt.empty()) {
+                *output = alt;
+            }
+        }
+    }
+    return true;
+}
+
+std::wstring QuoteArg(const std::wstring& value) {
+    return L"\"" + value + L"\"";
+}
+
+std::string EscapeCppString(const std::string& text) {
+    std::string out;
+    for (char c : text) {
+        if (c == '\\' || c == '"') {
+            out.push_back('\\');
+            out.push_back(c);
+        } else if (c == '\n') {
+            out += "\\n";
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+std::string PathWithForwardSlashes(const std::filesystem::path& path) {
+    return Utf8FromWide(std::filesystem::absolute(path).generic_wstring());
+}
+
+std::filesystem::path RuntimeHeaderPath() {
+    const std::filesystem::path fromDefine =
+        std::filesystem::path(Utf8ToWide(INTRO_SOURCE_DIR)) / L"src" / L"runtime" / L"IE.h";
+    if (std::filesystem::is_regular_file(fromDefine)) {
+        return fromDefine;
+    }
+    // Fallback: executable's working directory.
+    return std::filesystem::current_path() / L"src" / L"runtime" / L"IE.h";
+}
+
+std::string NormalizeDiagnostic(std::string line, const std::string& projectRoot) {
+    if (!projectRoot.empty()) {
+        for (const char* prefix : {"", "/"}) {
+            std::string root = projectRoot + prefix;
+            size_t pos = 0;
+            while ((pos = line.find(root, pos)) != std::string::npos) {
+                line.replace(pos, root.size(), "");
+            }
+        }
+    }
+    for (char& c : line) {
+        if (c == '\\') {
+            c = '/';
+        }
+        if (c == '\r' || c == '\n' || c == '\t') {
+            c = ' ';
+        }
+    }
+    return TrimText(line);
+}
+
+// ---------------------------------------------------------------------------
+// Glue source generation
+// ---------------------------------------------------------------------------
+
+std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
+                               const std::vector<std::string>& absoluteScripts) {
+    std::ostringstream out;
+    const std::string ieHeader = PathWithForwardSlashes(RuntimeHeaderPath());
+    out << "// Generated by Intro Engine - do not edit.\n";
+    out << "#include \"" << EscapeCppString(ieHeader) << "\"\n";
+    for (const std::string& script : absoluteScripts) {
+        out << "#include \"" << EscapeCppString(script) << "\"\n";
+    }
+    out << "\n";
+
+    for (size_t c = 0; c < classes.size(); ++c) {
+        const ScriptClassInfo& cls = classes[c];
+        out << "static IE::Component* ie_create_" << c << "() { return new " << cls.name
+            << "(); }\n";
+        for (size_t f = 0; f < cls.fields.size(); ++f) {
+            const ScriptFieldInfo& field = cls.fields[f];
+            out << "static void ie_get_" << c << "_" << f
+                << "(IE::Component* c, double* out) { auto* s = static_cast<" << cls.name
+                << "*>(c);\n";
+            switch (field.type) {
+            case ScriptFieldType::Int:
+                out << "    out[0] = static_cast<double>(s->" << field.name << ");\n";
+                break;
+            case ScriptFieldType::Bool:
+                out << "    out[0] = s->" << field.name << " ? 1.0 : 0.0;\n";
+                break;
+            case ScriptFieldType::Vector3:
+                out << "    out[0] = s->" << field.name << ".x; out[1] = s->" << field.name
+                    << ".y; out[2] = s->" << field.name << ".z;\n";
+                break;
+            case ScriptFieldType::Float:
+            default:
+                out << "    out[0] = s->" << field.name << ";\n";
+                break;
+            }
+            out << "}\n";
+            out << "static void ie_set_" << c << "_" << f
+                << "(IE::Component* c, const double* in) { auto* s = static_cast<"
+                << cls.name << "*>(c);\n";
+            switch (field.type) {
+            case ScriptFieldType::Int:
+                out << "    s->" << field.name << " = static_cast<int>(in[0]);\n";
+                break;
+            case ScriptFieldType::Bool:
+                out << "    s->" << field.name << " = in[0] != 0.0;\n";
+                break;
+            case ScriptFieldType::Vector3:
+                out << "    s->" << field.name << ".x = static_cast<float>(in[0]); s->"
+                    << field.name << ".y = static_cast<float>(in[1]); s->" << field.name
+                    << ".z = static_cast<float>(in[2]);\n";
+                break;
+            case ScriptFieldType::Float:
+            default:
+                out << "    s->" << field.name << " = static_cast<float>(in[0]);\n";
+                break;
+            }
+            out << "}\n";
+        }
+        out << "\n";
+    }
+
+    out << "namespace {\nstruct IE_GlueField { const char* name; int type; "
+           "void (*get)(IE::Component*, double*); void (*set)(IE::Component*, const double*); };\n"
+           "struct IE_GlueClass { const char* name; const char* source; int fieldCount; "
+           "const IE_GlueField* fields; IE::Component* (*create)(); };\n\n";
+    for (size_t c = 0; c < classes.size(); ++c) {
+        const ScriptClassInfo& cls = classes[c];
+        if (cls.fields.empty()) {
+            continue;
+        }
+        out << "static const IE_GlueField ie_fields_" << c << "[] = {\n";
+        for (size_t f = 0; f < cls.fields.size(); ++f) {
+            out << "    {\"" << EscapeCppString(cls.fields[f].name) << "\", "
+                << static_cast<int>(cls.fields[f].type) << ", &ie_get_" << c << "_" << f
+                << ", &ie_set_" << c << "_" << f << "},\n";
+        }
+        out << "};\n";
+    }
+    out << "static const IE_GlueClass ie_classes[] = {\n";
+    if (classes.empty()) {
+        out << "    {\"\", \"\", 0, nullptr, nullptr},\n";
+    }
+    for (size_t c = 0; c < classes.size(); ++c) {
+        const ScriptClassInfo& cls = classes[c];
+        out << "    {\"" << EscapeCppString(cls.name) << "\", \""
+            << EscapeCppString(cls.sourcePath) << "\", " << cls.fields.size() << ", "
+            << (cls.fields.empty() ? std::string("nullptr") : "ie_fields_" + std::to_string(c))
+            << ", &ie_create_" << c << "},\n";
+    }
+    out << "};\n";
+    out << "const int ie_classCount = " << classes.size() << ";\n";
+    out << "} // namespace\n\n";
+
+    out << "static void ie_InitRuntime(bool (*getKey)(int)) { IE::Detail::g_getKey = getKey; }\n";
+    out << "static void ie_SetDeltaTime(float dt) { IE::Detail::g_deltaTime = dt; IE::Time::deltaTime = dt; }\n";
+    out << "static int ie_GetClassCount() { return ie_classCount; }\n";
+    out << "static const char* ie_GetClassName(int index) { "
+           "return index >= 0 && index < ie_classCount ? ie_classes[index].name : nullptr; }\n";
+    out << "static int ie_GetFieldCount(int c) { "
+           "return c >= 0 && c < ie_classCount ? ie_classes[c].fieldCount : 0; }\n";
+    out << "static const char* ie_GetFieldName(int c, int f) { "
+           "return c >= 0 && c < ie_classCount && f >= 0 && f < ie_classes[c].fieldCount "
+           "? ie_classes[c].fields[f].name : nullptr; }\n";
+    out << "static int ie_GetFieldType(int c, int f) { "
+           "return c >= 0 && c < ie_classCount && f >= 0 && f < ie_classes[c].fieldCount "
+           "? ie_classes[c].fields[f].type : 0; }\n";
+    out << "static void ie_GetFieldValue(int c, IE::Component* comp, int f, double* out) { "
+           "if (c >= 0 && c < ie_classCount && f >= 0 && f < ie_classes[c].fieldCount) "
+           "ie_classes[c].fields[f].get(comp, out); }\n";
+    out << "static void ie_SetFieldValue(int c, IE::Component* comp, int f, const double* in) { "
+           "if (c >= 0 && c < ie_classCount && f >= 0 && f < ie_classes[c].fieldCount) "
+           "ie_classes[c].fields[f].set(comp, in); }\n";
+    out << "static IE::Component* ie_Create(int c) { "
+           "return c >= 0 && c < ie_classCount ? ie_classes[c].create() : nullptr; }\n";
+    out << "static void ie_Destroy(int c, IE::Component* comp) { "
+           "if (comp) delete static_cast<IE::Component*>(comp); (void)c; }\n";
+    out << "static void ie_AttachTransform(IE::Component* comp, IE::Transform* transform) { "
+           "if (comp) comp->transform_ = transform; }\n";
+    out << "static void ie_CallStart(IE::Component* comp) { if (comp) comp->Start(); }\n";
+    out << "static void ie_CallUpdate(IE::Component* comp) { if (comp) comp->Update(); }\n";
+    out << "static void ie_CallDestroy(IE::Component* comp) { if (comp) comp->Destroy(); }\n\n";
+    out << "extern \"C\" __declspec(dllexport) const IE::ScriptApi* IE_GetScriptApi() {\n"
+           "    static const IE::ScriptApi api = {\n"
+           "        &ie_InitRuntime, &ie_SetDeltaTime, &ie_GetClassCount, &ie_GetClassName,\n"
+           "        &ie_GetFieldCount, &ie_GetFieldName, &ie_GetFieldType, &ie_GetFieldValue,\n"
+           "        &ie_SetFieldValue, &ie_Create, &ie_Destroy, &ie_AttachTransform,\n"
+           "        &ie_CallStart, &ie_CallUpdate, &ie_CallDestroy};\n"
+           "    return &api;\n"
+           "}\n";
+    return out.str();
+}
+
+} // namespace
+
+const char* ScriptFieldTypeName(ScriptFieldType type) {
+    switch (type) {
+    case ScriptFieldType::Float:
+        return "float";
+    case ScriptFieldType::Int:
+        return "int";
+    case ScriptFieldType::Bool:
+        return "bool";
+    case ScriptFieldType::Vector3:
+        return "Vector3";
+    }
+    return "float";
+}
+
+ScriptParseResult ParseScriptSource(const std::string& source,
+                                    const std::string& relativePath) {
+    ScriptParseResult result;
+    const std::vector<Tok> toks = Tokenize(source);
+    for (size_t i = 0; i + 2 < toks.size(); ++i) {
+        if (toks[i].kind != TokKind::Ident || toks[i].text != "class") {
+            continue;
+        }
+        if (toks[i + 1].kind != TokKind::Ident) {
+            continue;
+        }
+        const std::string className = toks[i + 1].text;
+        size_t j = i + 2;
+        if (j < toks.size() && toks[j].kind == TokKind::Ident && toks[j].text == "final") {
+            ++j;
+        }
+        if (j >= toks.size() || toks[j].text != ":") {
+            continue;
+        }
+        ++j;
+        bool derivesComponent = false;
+        size_t brace = toks.size();
+        while (j < toks.size()) {
+            const Tok& tj = toks[j];
+            if (tj.kind == TokKind::Punct && tj.text == "{") {
+                brace = j;
+                break;
+            }
+            if (tj.kind == TokKind::Punct && tj.text == ";") {
+                break;
+            }
+            if (tj.kind == TokKind::Ident && tj.text == "Component") {
+                derivesComponent = true;
+            }
+            ++j;
+        }
+        if (!derivesComponent || brace >= toks.size()) {
+            continue;
+        }
+        const size_t close = MatchBrace(toks, brace);
+        if (close >= toks.size()) {
+            result.errors.push_back("脚本 " + relativePath + " 中的组件类 " + className +
+                                    " 缺少结束大括号 '}'");
+            return result;
+        }
+        ParseComponentBody(toks, brace + 1, close - 1, className, relativePath,
+                           result.classes);
+        i = close - 1;
+    }
+    if (result.classes.empty()) {
+        result.errors.push_back("脚本 " + relativePath +
+                                " 中没有找到继承自 IE::Component 的组件类");
+    }
+    return result;
+}
+
+std::filesystem::path ScriptBuildDir(const std::filesystem::path& projectRoot) {
+    return projectRoot / L".intro_build";
+}
+
+std::filesystem::path ScriptLibraryPath(const std::filesystem::path& projectRoot) {
+    return ScriptBuildDir(projectRoot) / L"IntroScripts.dll";
+}
+
+ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot,
+                                        const SceneDocument& scene) {
+    ScriptBuildResult result;
+    const std::filesystem::path buildDir = ScriptBuildDir(projectRoot);
+    std::error_code ec;
+    std::filesystem::create_directories(buildDir, ec);
+
+    const std::string projectRootUtf8 = Utf8FromWide(projectRoot.wstring());
+
+    // Gather attached script paths in stable order, de-duplicated.
+    std::vector<std::string> scriptPaths;
+    for (const SceneObject& object : scene.Objects()) {
+        for (const SceneScriptInstance& script : object.scripts) {
+            if (script.path.empty()) {
+                continue;
+            }
+            if (std::find(scriptPaths.begin(), scriptPaths.end(), script.path) ==
+                scriptPaths.end()) {
+                scriptPaths.push_back(script.path);
+            }
+        }
+    }
+
+    std::vector<std::string> absoluteScripts;
+    std::vector<ScriptClassInfo> classes;
+    bool parseFailed = false;
+    for (const std::string& rel : scriptPaths) {
+        const std::filesystem::path abs =
+            (projectRoot / std::filesystem::path(Utf8ToWide(rel))).lexically_normal();
+        if (!std::filesystem::is_regular_file(abs, ec)) {
+            result.messages.push_back(
+                {ScriptMessage::Kind::Error, "找不到脚本文件：" + rel});
+            parseFailed = true;
+            continue;
+        }
+        std::ifstream in(abs, std::ios::binary);
+        std::ostringstream buffer;
+        buffer << in.rdbuf();
+        const ScriptParseResult parsed = ParseScriptSource(buffer.str(), rel);
+        if (!parsed.errors.empty()) {
+            for (const std::string& error : parsed.errors) {
+                result.messages.push_back({ScriptMessage::Kind::Error, error});
+            }
+            parseFailed = true;
+        }
+        for (const ScriptClassInfo& cls : parsed.classes) {
+            classes.push_back(cls);
+        }
+        absoluteScripts.push_back(PathWithForwardSlashes(abs));
+    }
+    if (parseFailed) {
+        result.success = false;
+        result.summary = "脚本解析失败";
+        return result;
+    }
+
+    const std::filesystem::path gluePath = buildDir / L"generated_components.cpp";
+    {
+        std::ofstream out(gluePath, std::ios::binary | std::ios::trunc);
+        const std::string glue = GenerateGlueSource(classes, absoluteScripts);
+        out.write(glue.data(), static_cast<std::streamsize>(glue.size()));
+    }
+    const std::filesystem::path dllPath = ScriptLibraryPath(projectRoot);
+    result.classes = classes;
+    result.didCompile = true;
+
+    // Locate Visual Studio through vswhere (never opens a window).
+    std::filesystem::path vswhere;
+    wchar_t pf86[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"ProgramFiles(x86)", pf86, MAX_PATH) > 0) {
+        vswhere = std::filesystem::path(pf86) / L"Microsoft Visual Studio" / L"Installer" /
+                  L"vswhere.exe";
+    }
+    if (vswhere.empty() || !std::filesystem::is_regular_file(vswhere, ec)) {
+        vswhere = L"C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe";
+    }
+    if (!std::filesystem::is_regular_file(vswhere, ec)) {
+        result.messages.push_back(
+            {ScriptMessage::Kind::Error, "找不到 vswhere.exe，无法定位 Visual Studio C++ 编译器"});
+        result.summary = "脚本编译失败";
+        return result;
+    }
+
+    std::wstring installPath;
+    {
+        std::wstring cmd = QuoteArg(vswhere.wstring()) +
+                           L" -latest -products * -requires "
+                           L"Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property "
+                           L"installationPath";
+        std::string output;
+        DWORD exitCode = 0;
+        if (!RunProcessCapture(L"", cmd, projectRoot, &output, &exitCode) || exitCode != 0) {
+            result.messages.push_back(
+                {ScriptMessage::Kind::Error, "无法运行 vswhere.exe 定位 Visual Studio"});
+            result.summary = "脚本编译失败";
+            return result;
+        }
+        std::string trimmed = TrimText(output);
+        // Take the first non-empty line (vswhere may print several installs).
+        const size_t nl = trimmed.find('\n');
+        if (nl != std::string::npos) {
+            trimmed = TrimText(trimmed.substr(0, nl));
+        }
+        installPath = Utf8ToWide(trimmed);
+    }
+    const std::filesystem::path vcvars =
+        std::filesystem::path(installPath) / L"VC" / L"Auxiliary" / L"Build" /
+        L"vcvars64.bat";
+    if (installPath.empty() || !std::filesystem::is_regular_file(vcvars, ec)) {
+        result.messages.push_back(
+            {ScriptMessage::Kind::Error,
+             "找不到 Visual Studio C++ 生成工具（vcvars64.bat）"});
+        result.summary = "脚本编译失败";
+        return result;
+    }
+
+    const std::filesystem::path runtimeDir =
+        RuntimeHeaderPath().parent_path();
+    std::wostringstream command;
+    command << L"cmd.exe /d /s /c \"\"" << vcvars.wstring()
+            << L"\" >nul && cl /nologo /std:c++17 /EHsc /utf-8 /LD /O2 "
+            << L"/I\"" << runtimeDir.generic_wstring() << L"\" "
+            << QuoteArg(gluePath.generic_wstring()) << L" /Fe:"
+            << QuoteArg(dllPath.generic_wstring()) << L" /Fo:"
+            << QuoteArg(buildDir.generic_wstring() + L"/") << L"\"";
+    std::string rawOutput;
+    DWORD exitCode = 1;
+    const bool ran =
+        RunProcessCapture(L"", command.str(), projectRoot, &rawOutput, &exitCode);
+    if (!ran) {
+        result.messages.push_back(
+            {ScriptMessage::Kind::Error, "无法启动 C++ 编译器进程"});
+        result.summary = "脚本编译失败";
+        return result;
+    }
+
+    // Parse compiler diagnostics.
+    std::istringstream lines(rawOutput);
+    std::string line;
+    int errorCount = 0;
+    int warningCount = 0;
+    while (std::getline(lines, line)) {
+        const std::string trimmed = TrimText(line);
+        if (trimmed.empty()) {
+            continue;
+        }
+        const std::string lower = LowerAscii(trimmed);
+        if (lower.find("microsoft (r)") != std::string::npos ||
+            lower.find("copyright (c)") != std::string::npos ||
+            lower.find("vcvars64.bat") != std::string::npos) {
+            continue;
+        }
+        const bool isError = lower.find("error c") != std::string::npos ||
+                             lower.find("error lnk") != std::string::npos ||
+                             lower.find("fatal error") != std::string::npos ||
+                             lower.find("error d") != std::string::npos;
+        const bool isWarning = lower.find("warning c") != std::string::npos ||
+                               lower.find("warning lnk") != std::string::npos;
+        if (isError) {
+            ++errorCount;
+            result.messages.push_back(
+                {ScriptMessage::Kind::Error, NormalizeDiagnostic(trimmed, projectRootUtf8)});
+        } else if (isWarning) {
+            ++warningCount;
+            result.messages.push_back(
+                {ScriptMessage::Kind::Warning, NormalizeDiagnostic(trimmed, projectRootUtf8)});
+        }
+    }
+    result.success = exitCode == 0 && errorCount == 0;
+    if (result.success) {
+        result.summary = "编译成功：" + std::to_string(classes.size()) + " 个组件类";
+        if (warningCount > 0) {
+            result.summary += "，" + std::to_string(warningCount) + " 条警告";
+        }
+        return result;
+    }
+    if (errorCount == 0) {
+        result.messages.push_back({ScriptMessage::Kind::Error,
+                                   "编译器退出码 " + std::to_string(exitCode) +
+                                       "，未解析到具体诊断信息"});
+    }
+    result.summary = "编译失败：" + std::to_string(std::max(1, errorCount)) + " 个错误";
+    return result;
+}
+
+// ---------------------------------------------------------------------------
+// ScriptLibrary
+// ---------------------------------------------------------------------------
+
+ScriptLibrary::~ScriptLibrary() {
+    Unload();
+}
+
+bool ScriptLibrary::Load(const std::filesystem::path& dllPath, std::string* error) {
+    Unload();
+    HMODULE module = LoadLibraryW(dllPath.c_str());
+    if (!module) {
+        if (error) {
+            *error = "无法加载脚本库：" + Utf8FromWide(dllPath.wstring());
+        }
+        return false;
+    }
+    using GetApiFn = const IE::ScriptApi* (*)();
+    GetApiFn getApi = reinterpret_cast<GetApiFn>(
+        reinterpret_cast<void*>(GetProcAddress(module, "IE_GetScriptApi")));
+    if (!getApi) {
+        FreeLibrary(module);
+        if (error) {
+            *error = "脚本库缺少 IE_GetScriptApi 导出";
+        }
+        return false;
+    }
+    const IE::ScriptApi* api = getApi();
+    if (!api || !api->GetClassCount || !api->Create || !api->CallUpdate) {
+        FreeLibrary(module);
+        if (error) {
+            *error = "脚本库接口不完整";
+        }
+        return false;
+    }
+    module_ = module;
+    api_ = api;
+    classNames_.clear();
+    const int count = api->GetClassCount();
+    for (int i = 0; i < count; ++i) {
+        const char* name = api->GetClassName ? api->GetClassName(i) : nullptr;
+        classNames_.push_back(name ? name : "");
+    }
+    return true;
+}
+
+void ScriptLibrary::Unload() {
+    if (module_) {
+        FreeLibrary(static_cast<HMODULE>(module_));
+    }
+    module_ = nullptr;
+    api_ = nullptr;
+    classNames_.clear();
+}
+
+int ScriptLibrary::FindClass(const std::string& className) const {
+    for (size_t i = 0; i < classNames_.size(); ++i) {
+        if (classNames_[i] == className) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+} // namespace intro

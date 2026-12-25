@@ -287,6 +287,23 @@ const char* SceneCameraProjectionName(SceneCameraProjection projection);
 // Localized names shown by the editor UI.
 const char* SceneCameraProjectionDisplayName(SceneCameraProjection projection);
 
+// One editable field of a C++ script component, as written by the user's
+// source code (for example `float speed = 5.0f;`). Scalars use value[0];
+// Vector3 fields use value[0..2].
+struct SceneScriptField {
+    std::string name;
+    float value[3] = {0.0f, 0.0f, 0.0f};
+};
+
+// A user C++ component attached to an object. The script lives under
+// Assets/Scripts (path is project-relative) and is compiled into
+// .intro_build/IntroScripts.dll.
+struct SceneScriptInstance {
+    std::string path;
+    std::string className;
+    std::vector<SceneScriptField> fields;
+};
+
 struct SceneObject {
     int id = 0;
     std::string name;
@@ -311,6 +328,9 @@ struct SceneObject {
     // Set on built-in shapes so serialization and the outliner know whether a
     // mesh object was created as a Cube or a Sphere.
     std::optional<SceneShapeKind> shapeKind;
+    // Attached C++ script components (independent from the built-in component
+    // enum list above).
+    std::vector<SceneScriptInstance> scripts;
 
     bool IsMeshLike() const { return mesh.has_value() || !meshRenderers.empty(); }
 };
