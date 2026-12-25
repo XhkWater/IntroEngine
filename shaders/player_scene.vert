@@ -8,7 +8,7 @@ layout(location = 3) in vec3 aTint;
 layout(push_constant) uniform PlayerScenePush {
     mat4 uViewProjection;
     vec4 uCamera;        // perspective: eye xyz + 1; orthographic: toward-viewer xyz + 0
-    vec4 uLightDirection;
+    vec4 uLightInfo;     // x = scene light count (0 uses the studio fallback)
     vec4 uMaterial;      // metallic, smoothness, emission.r, emission.g
     vec4 uMaterial2;     // emission.b, reserved
 } pc;

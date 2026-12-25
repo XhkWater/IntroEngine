@@ -97,6 +97,17 @@ private:
         VkDeviceMemory vertexMemory = VK_NULL_HANDLE;
         void* vertexMapped = nullptr;
         size_t vertexCapacity = 0;
+
+        VkImage shadowImage = VK_NULL_HANDLE;
+        VkDeviceMemory shadowMemory = VK_NULL_HANDLE;
+        VkImageView shadowView = VK_NULL_HANDLE;
+        std::vector<VkImageView> shadowLayerViews;
+        std::vector<VkFramebuffer> shadowFramebuffers;
+
+        VkDescriptorSet lightingSet = VK_NULL_HANDLE;
+        VkBuffer lightBuffer = VK_NULL_HANDLE;
+        VkDeviceMemory lightMemory = VK_NULL_HANDLE;
+        void* lightMapped = nullptr;
     };
 
     struct TextureEntry {
@@ -115,8 +126,30 @@ private:
         float material2[4]{};
     };
 
+    // std430 mirror of PlayerLight in shaders/player_scene.frag. Every member
+    // is a vec4 (or a mat4 array) so the C++ and GLSL layouts stay identical.
+    struct alignas(16) PreparedLight {
+        float colorIntensity[4]{};
+        float positionType[4]{}; // position.xyz, SceneLightType
+        float forwardShadow[4]{}; // forward.xyz, SceneShadowType
+        float lightParams[4]{}; // range, spotAngle, innerSpotAngle, indirectMultiplier
+        float areaParams[4]{}; // width, height, radius, SceneAreaLightShape
+        float shadowParams[4]{}; // strength, bias, normalBias, nearPlane
+        float areaRight[4]{}; // right.xyz, first shadow-map layer (-1 when unshadowed)
+        float areaUp[4]{}; // up.xyz, shadow-map layer count
+        float shadowMatrices[6][16]{}; // column-major light view-projection
+        float shadowDepth[4]{}; // far, directional bias, reserved, reserved
+    };
+    static_assert(sizeof(PreparedLight) == 528, "PreparedLight layout changed");
+    static constexpr uint32_t kMaxLights = 32;
+    static constexpr uint32_t kMaxShadowLayers = 12;
+    static constexpr uint32_t kShadowMapSize = 1024;
+
     bool CreateRenderPass();
     bool CreatePipeline();
+    bool CreateShadowRenderPass();
+    bool CreateShadowPipeline();
+    bool CreateLightingSet(FrameResources& frame);
     bool EnsureTargets(FrameResources& frame, uint32_t width, uint32_t height);
     void DestroyFrameResources(FrameResources& frame);
     bool EnsureVertexCapacity(FrameResources& frame, size_t bytes);
@@ -131,10 +164,16 @@ private:
 
     VkRenderPass renderPass_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout descriptorSetLayout_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout lightingSetLayout_ = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
     VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
     VkSampler sampler_ = VK_NULL_HANDLE;
+    VkSampler shadowSampler_ = VK_NULL_HANDLE;
+
+    VkRenderPass shadowRenderPass_ = VK_NULL_HANDLE;
+    VkPipelineLayout shadowPipelineLayout_ = VK_NULL_HANDLE;
+    VkPipeline shadowPipeline_ = VK_NULL_HANDLE;
 
     std::vector<FrameResources> frames_;
     std::unordered_map<const SceneTexture*, std::unique_ptr<TextureEntry>> textures_;
@@ -149,8 +188,12 @@ private:
     std::vector<PreparedBatch> preparedBatches_;
     float preparedViewProjection_[16]{};
     float preparedCamera_[4]{};
-    float preparedLight_[4]{};
+    float preparedLightInfo_[4]{}; // x = scene light count
     float preparedBackground_[4]{};
+    std::vector<PreparedLight> preparedLights_;
+    uint32_t preparedShadowLayerCount_ = 0;
+    bool loggedLightLimit_ = false;
+    bool loggedShadowLimit_ = false;
 };
 
 } // namespace intro

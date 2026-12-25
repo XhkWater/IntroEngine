@@ -131,8 +131,13 @@ set(PLAYER_SCENE_VERT_SPV "${SPV_DIR}/player_scene.vert.spv")
 set(PLAYER_SCENE_FRAG_SPV "${SPV_DIR}/player_scene.frag.spv")
 set(EMBEDDED_PLAYER_SCENE_VERT "${GENERATED_DIR}/player_scene_vert.h")
 set(EMBEDDED_PLAYER_SCENE_FRAG "${GENERATED_DIR}/player_scene_frag.h")
+set(PLAYER_SHADOW_VERT_SPV "${SPV_DIR}/player_shadow.vert.spv")
+set(PLAYER_SHADOW_FRAG_SPV "${SPV_DIR}/player_shadow.frag.spv")
+set(EMBEDDED_PLAYER_SHADOW_VERT "${GENERATED_DIR}/player_shadow_vert.h")
+set(EMBEDDED_PLAYER_SHADOW_FRAG "${GENERATED_DIR}/player_shadow_frag.h")
 add_custom_command(
     OUTPUT "${EMBEDDED_PLAYER_SCENE_VERT}" "${EMBEDDED_PLAYER_SCENE_FRAG}"
+           "${EMBEDDED_PLAYER_SHADOW_VERT}" "${EMBEDDED_PLAYER_SHADOW_FRAG}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${SPV_DIR}"
     COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/player_scene.vert" -o "${PLAYER_SCENE_VERT_SPV}"
     COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/player_scene.frag" -o "${PLAYER_SCENE_FRAG_SPV}"
@@ -146,14 +151,29 @@ add_custom_command(
         -DARRAY_NAME=kPlayerSceneFragSpirv
         -DOUT=${EMBEDDED_PLAYER_SCENE_FRAG}
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv_single.cmake"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/player_shadow.vert" -o "${PLAYER_SHADOW_VERT_SPV}"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/player_shadow.frag" -o "${PLAYER_SHADOW_FRAG_SPV}"
+    COMMAND ${CMAKE_COMMAND}
+        -DIN=${PLAYER_SHADOW_VERT_SPV}
+        -DARRAY_NAME=kPlayerShadowVertSpirv
+        -DOUT=${EMBEDDED_PLAYER_SHADOW_VERT}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv_single.cmake"
+    COMMAND ${CMAKE_COMMAND}
+        -DIN=${PLAYER_SHADOW_FRAG_SPV}
+        -DARRAY_NAME=kPlayerShadowFragSpirv
+        -DOUT=${EMBEDDED_PLAYER_SHADOW_FRAG}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv_single.cmake"
     DEPENDS
         "${SHADER_DIR}/player_scene.vert"
         "${SHADER_DIR}/player_scene.frag"
+        "${SHADER_DIR}/player_shadow.vert"
+        "${SHADER_DIR}/player_shadow.frag"
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv_single.cmake"
     COMMENT "Compiling and embedding the player GPU scene shaders"
     VERBATIM
 )
-add_custom_target(intro_player_scene DEPENDS "${EMBEDDED_PLAYER_SCENE_VERT}" "${EMBEDDED_PLAYER_SCENE_FRAG}")
+add_custom_target(intro_player_scene DEPENDS "${EMBEDDED_PLAYER_SCENE_VERT}" "${EMBEDDED_PLAYER_SCENE_FRAG}"
+    "${EMBEDDED_PLAYER_SHADOW_VERT}" "${EMBEDDED_PLAYER_SHADOW_FRAG}")
 
 # ---------------------------------------------------------------------------
 # Application

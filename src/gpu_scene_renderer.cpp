@@ -4,6 +4,8 @@
 #include "platform.h"
 #include "player_scene_frag.h"
 #include "player_scene_vert.h"
+#include "player_shadow_frag.h"
+#include "player_shadow_vert.h"
 #include "scene.h"
 #include "scene_material.h"
 #include "scene_texture.h"
@@ -31,7 +33,7 @@ constexpr size_t kTextureSoftLimit = 64u;
 struct ScenePushConstants {
     float viewProjection[16]; // column-major for GLSL
     float camera[4];          // perspective: eye.xyz + 1; ortho: toward-viewer xyz + 0
-    float lightDirection[4];
+    float lightInfo[4];       // x = scene light count
     float material[4];        // metallic, smoothness, emission.r, emission.g
     float material2[4];       // emission.b, reserved...
 };
@@ -113,6 +115,52 @@ void BuildViewProjection(const GpuSceneCamera& camera, float aspect,
     }
 }
 
+void StoreColumnMajor(const float rowMajor[16], float columnMajor[16]) {
+    for (int row = 0; row < 4; ++row) {
+        for (int col = 0; col < 4; ++col) {
+            columnMajor[col * 4 + row] = rowMajor[row * 4 + col];
+        }
+    }
+}
+
+// Builds an orthonormal camera basis around a light's emission axis. Scene
+// geometry is Z-up, so +Z is the natural up reference except for near-vertical
+// lights.
+void BuildLightBasis(const Vec3& forward, Vec3& right, Vec3& up) {
+    Vec3 reference = std::fabs(forward.z) < 0.999f ? Vec3{0.0f, 0.0f, 1.0f}
+                                                    : Vec3{0.0f, 1.0f, 0.0f};
+    right = Normalize3(Cross3(forward, reference));
+    if (Dot3(right, right) < 0.5f) {
+        right = Normalize3(Cross3(forward, Vec3{1.0f, 0.0f, 0.0f}));
+    }
+    up = Normalize3(Cross3(right, forward));
+    if (Dot3(up, up) < 0.5f) {
+        up = {0.0f, 0.0f, 1.0f};
+    }
+}
+
+// `projectionRowMajor` is built with the same flipped-Y convention as
+// BuildViewProjection: y_ndc = -y_view / size. The light view is then combined
+// and transposed to the column-major layout consumed by GLSL.
+void BuildShadowViewProjection(const Vec3& eye, const Vec3& right, const Vec3& up,
+                               const Vec3& forward, const float projectionRowMajor[16],
+                               float outColumnMajor[16]) {
+    const float view[16] = {
+        right.x, right.y, right.z, -Dot3(right, eye),
+        up.x, up.y, up.z, -Dot3(up, eye),
+        forward.x, forward.y, forward.z, -Dot3(forward, eye),
+        0.0f, 0.0f, 0.0f, 1.0f,
+    };
+    float rowMajor[16]{};
+    MulRowMajor(projectionRowMajor, view, rowMajor);
+    StoreColumnMajor(rowMajor, outColumnMajor);
+}
+
+Vec3 NormalizeOr(const Vec3& value, const Vec3& fallback) {
+    const Vec3 normalized = Normalize3(value);
+    return Dot3(normalized, normalized) > 0.5f ? normalized : fallback;
+}
+
 std::vector<int> BuildFaceRendererOwners(const SceneObject& object) {
     if (!object.mesh.has_value() || object.meshRenderers.empty()) {
         return {};
@@ -181,15 +229,37 @@ bool GpuSceneRenderer::Initialize() {
         return false;
     }
 
-    VkDescriptorPoolSize poolSize{};
-    poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSize.descriptorCount = kMaxTextureEntries;
+    VkDescriptorSetLayoutBinding lightingBindings[2]{};
+    lightingBindings[0].binding = 0;
+    lightingBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    lightingBindings[0].descriptorCount = 1;
+    lightingBindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    lightingBindings[1].binding = 1;
+    lightingBindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    lightingBindings[1].descriptorCount = 1;
+    lightingBindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutCreateInfo lightingLayoutInfo{};
+    lightingLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    lightingLayoutInfo.bindingCount = 2;
+    lightingLayoutInfo.pBindings = lightingBindings;
+    if (vkCreateDescriptorSetLayout(context_.device, &lightingLayoutInfo, nullptr,
+                                    &lightingSetLayout_) != VK_SUCCESS) {
+        LogError("Could not create the player scene lighting descriptor layout");
+        Shutdown();
+        return false;
+    }
+
+    VkDescriptorPoolSize poolSizes[2]{};
+    poolSizes[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    poolSizes[0].descriptorCount = kMaxTextureEntries + kFramesInFlight;
+    poolSizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    poolSizes[1].descriptorCount = kFramesInFlight;
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-    poolInfo.maxSets = kMaxTextureEntries;
-    poolInfo.poolSizeCount = 1;
-    poolInfo.pPoolSizes = &poolSize;
+    poolInfo.maxSets = kMaxTextureEntries + kFramesInFlight;
+    poolInfo.poolSizeCount = 2;
+    poolInfo.pPoolSizes = poolSizes;
     if (vkCreateDescriptorPool(context_.device, &poolInfo, nullptr, &descriptorPool_) !=
         VK_SUCCESS) {
         LogError("Could not create the player scene material descriptor pool");
@@ -215,6 +285,19 @@ bool GpuSceneRenderer::Initialize() {
         return false;
     }
 
+    VkSamplerCreateInfo shadowSamplerInfo = samplerInfo;
+    shadowSamplerInfo.compareEnable = VK_TRUE;
+    shadowSamplerInfo.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    shadowSamplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    shadowSamplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    shadowSamplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    if (vkCreateSampler(context_.device, &shadowSamplerInfo, nullptr, &shadowSampler_) !=
+        VK_SUCCESS) {
+        LogError("Could not create the player scene shadow sampler");
+        Shutdown();
+        return false;
+    }
+
     frames_.resize(kFramesInFlight);
     solidTexture_ = MakeSceneTextureFromRGBA("PlayerSolidWhite", 1, 1,
                                              std::vector<uint8_t>{255, 255, 255, 255});
@@ -225,7 +308,8 @@ bool GpuSceneRenderer::Initialize() {
         return false;
     }
 
-    if (!CreateRenderPass() || !CreatePipeline()) {
+    if (!CreateRenderPass() || !CreatePipeline() || !CreateShadowRenderPass() ||
+        !CreateShadowPipeline()) {
         Shutdown();
         return false;
     }
@@ -328,8 +412,9 @@ bool GpuSceneRenderer::CreatePipeline() {
     pushRange.size = sizeof(ScenePushConstants);
     VkPipelineLayoutCreateInfo layoutInfo{};
     layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    layoutInfo.setLayoutCount = 1;
-    layoutInfo.pSetLayouts = &descriptorSetLayout_;
+    const VkDescriptorSetLayout setLayouts[2] = {descriptorSetLayout_, lightingSetLayout_};
+    layoutInfo.setLayoutCount = 2;
+    layoutInfo.pSetLayouts = setLayouts;
     layoutInfo.pushConstantRangeCount = 1;
     layoutInfo.pPushConstantRanges = &pushRange;
     if (vkCreatePipelineLayout(context_.device, &layoutInfo, nullptr, &pipelineLayout_) !=
@@ -438,6 +523,221 @@ bool GpuSceneRenderer::CreatePipeline() {
     return true;
 }
 
+bool GpuSceneRenderer::CreateShadowRenderPass() {
+    VkAttachmentDescription depth{};
+    depth.format = VK_FORMAT_D32_SFLOAT;
+    depth.samples = VK_SAMPLE_COUNT_1_BIT;
+    depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    depth.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    depth.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    // EnsureTargets transitions every layer to SHADER_READ_ONLY once at
+    // creation. A descriptor covers the whole array, so unused layers must
+    // already be in the layout named by the sampler even when no shadow light
+    // ever touches them.
+    depth.initialLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    depth.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+    VkAttachmentReference depthRef{};
+    depthRef.attachment = 0;
+    depthRef.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 0;
+    subpass.pDepthStencilAttachment = &depthRef;
+
+    VkSubpassDependency dependency{};
+    dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
+    dependency.dstSubpass = 0;
+    dependency.srcStageMask = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+    dependency.dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                              VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    dependency.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+
+    VkRenderPassCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    info.attachmentCount = 1;
+    info.pAttachments = &depth;
+    info.subpassCount = 1;
+    info.pSubpasses = &subpass;
+    info.dependencyCount = 1;
+    info.pDependencies = &dependency;
+    if (vkCreateRenderPass(context_.device, &info, nullptr, &shadowRenderPass_) !=
+        VK_SUCCESS) {
+        LogError("Could not create the player shadow-map render pass");
+        return false;
+    }
+    return true;
+}
+
+bool GpuSceneRenderer::CreateShadowPipeline() {
+    auto makeModule = [&](const unsigned char* code, size_t size) {
+        VkShaderModuleCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        info.codeSize = size;
+        info.pCode = reinterpret_cast<const uint32_t*>(code);
+        VkShaderModule module = VK_NULL_HANDLE;
+        if (vkCreateShaderModule(context_.device, &info, nullptr, &module) != VK_SUCCESS) {
+            return static_cast<VkShaderModule>(VK_NULL_HANDLE);
+        }
+        return module;
+    };
+    VkShaderModule vertexModule = makeModule(kPlayerShadowVertSpirv,
+                                             sizeof(kPlayerShadowVertSpirv));
+    VkShaderModule fragmentModule = makeModule(kPlayerShadowFragSpirv,
+                                               sizeof(kPlayerShadowFragSpirv));
+    if (vertexModule == VK_NULL_HANDLE || fragmentModule == VK_NULL_HANDLE) {
+        LogError("Could not create the player shadow-map shader modules");
+        if (vertexModule) vkDestroyShaderModule(context_.device, vertexModule, nullptr);
+        if (fragmentModule) vkDestroyShaderModule(context_.device, fragmentModule, nullptr);
+        return false;
+    }
+
+    VkPushConstantRange pushRange{};
+    pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    pushRange.offset = 0;
+    pushRange.size = 64;
+    VkPipelineLayoutCreateInfo layoutInfo{};
+    layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges = &pushRange;
+    if (vkCreatePipelineLayout(context_.device, &layoutInfo, nullptr,
+                               &shadowPipelineLayout_) != VK_SUCCESS) {
+        LogError("Could not create the player shadow-map pipeline layout");
+        vkDestroyShaderModule(context_.device, vertexModule, nullptr);
+        vkDestroyShaderModule(context_.device, fragmentModule, nullptr);
+        return false;
+    }
+
+    VkVertexInputBindingDescription binding{};
+    binding.binding = 0;
+    binding.stride = sizeof(SceneVertex);
+    binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+    VkVertexInputAttributeDescription positionAttribute{};
+    positionAttribute.location = 0;
+    positionAttribute.binding = 0;
+    positionAttribute.format = VK_FORMAT_R32G32B32_SFLOAT;
+    positionAttribute.offset = offsetof(SceneVertex, px);
+    VkPipelineVertexInputStateCreateInfo vertexInput{};
+    vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    vertexInput.vertexBindingDescriptionCount = 1;
+    vertexInput.pVertexBindingDescriptions = &binding;
+    vertexInput.vertexAttributeDescriptionCount = 1;
+    vertexInput.pVertexAttributeDescriptions = &positionAttribute;
+    VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
+    inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+    inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo viewportState{};
+    viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+    viewportState.viewportCount = 1;
+    viewportState.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rasterization{};
+    rasterization.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    rasterization.polygonMode = VK_POLYGON_MODE_FILL;
+    rasterization.cullMode = VK_CULL_MODE_NONE;
+    rasterization.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rasterization.lineWidth = 1.0f;
+    // Slope-scaled depth bias is required because the player uses shadow maps,
+    // while the editor ray-casts exact geometry. Without it a sloped receiver
+    // partially occludes itself across neighbouring shadow texels (acne).
+    rasterization.depthBiasEnable = VK_TRUE;
+    rasterization.depthBiasConstantFactor = 1.0f;
+    rasterization.depthBiasSlopeFactor = 1.5f;
+    VkPipelineMultisampleStateCreateInfo multisample{};
+    multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo depthStencil{};
+    depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    depthStencil.depthTestEnable = VK_TRUE;
+    depthStencil.depthWriteEnable = VK_TRUE;
+    depthStencil.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    VkPipelineColorBlendStateCreateInfo colorBlend{};
+    colorBlend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    const VkDynamicState dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT,
+                                             VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamicState{};
+    dynamicState.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    dynamicState.dynamicStateCount = 2;
+    dynamicState.pDynamicStates = dynamicStates;
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vertexModule;
+    stages[0].pName = "main";
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = fragmentModule;
+    stages[1].pName = "main";
+    VkGraphicsPipelineCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    info.stageCount = 2;
+    info.pStages = stages;
+    info.pVertexInputState = &vertexInput;
+    info.pInputAssemblyState = &inputAssembly;
+    info.pViewportState = &viewportState;
+    info.pRasterizationState = &rasterization;
+    info.pMultisampleState = &multisample;
+    info.pDepthStencilState = &depthStencil;
+    info.pColorBlendState = &colorBlend;
+    info.pDynamicState = &dynamicState;
+    info.layout = shadowPipelineLayout_;
+    info.renderPass = shadowRenderPass_;
+    info.subpass = 0;
+    const VkResult result = vkCreateGraphicsPipelines(context_.device, VK_NULL_HANDLE, 1,
+                                                      &info, nullptr, &shadowPipeline_);
+    vkDestroyShaderModule(context_.device, vertexModule, nullptr);
+    vkDestroyShaderModule(context_.device, fragmentModule, nullptr);
+    if (result != VK_SUCCESS) {
+        LogError("Could not create the player shadow-map pipeline (%d)",
+                 static_cast<int>(result));
+        return false;
+    }
+    return true;
+}
+
+bool GpuSceneRenderer::CreateLightingSet(FrameResources& frame) {
+    if (frame.lightingSet != VK_NULL_HANDLE || frame.lightBuffer == VK_NULL_HANDLE ||
+        frame.shadowView == VK_NULL_HANDLE) {
+        return frame.lightingSet != VK_NULL_HANDLE;
+    }
+    VkDescriptorSetAllocateInfo allocate{};
+    allocate.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    allocate.descriptorPool = descriptorPool_;
+    allocate.descriptorSetCount = 1;
+    allocate.pSetLayouts = &lightingSetLayout_;
+    if (vkAllocateDescriptorSets(context_.device, &allocate, &frame.lightingSet) !=
+        VK_SUCCESS) {
+        LogError("Could not allocate the player scene lighting descriptor set");
+        frame.lightingSet = VK_NULL_HANDLE;
+        return false;
+    }
+
+    VkDescriptorBufferInfo bufferInfo{};
+    bufferInfo.buffer = frame.lightBuffer;
+    bufferInfo.offset = 0;
+    bufferInfo.range = VK_WHOLE_SIZE;
+    VkDescriptorImageInfo imageInfo{};
+    imageInfo.sampler = shadowSampler_;
+    imageInfo.imageView = frame.shadowView;
+    imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkWriteDescriptorSet writes[2]{};
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].dstSet = frame.lightingSet;
+    writes[0].dstBinding = 0;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[0].descriptorCount = 1;
+    writes[0].pBufferInfo = &bufferInfo;
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstSet = frame.lightingSet;
+    writes[1].dstBinding = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[1].descriptorCount = 1;
+    writes[1].pImageInfo = &imageInfo;
+    vkUpdateDescriptorSets(context_.device, 2, writes, 0, nullptr);
+    return true;
+}
+
 bool GpuSceneRenderer::EnsureTargets(FrameResources& frame, uint32_t width, uint32_t height) {
     if (frame.colorImage != VK_NULL_HANDLE && frame.framebuffer != VK_NULL_HANDLE &&
         frame.extent.width == width && frame.extent.height == height) {
@@ -527,6 +827,139 @@ bool GpuSceneRenderer::EnsureTargets(FrameResources& frame, uint32_t width, uint
         DestroyFrameResources(frame);
         return false;
     }
+
+    // One layer per shadow-casting view (six for point lights). All layers of
+    // a frame live in one sampled depth array so the fragment shader can pick
+    // a light's face without rebinding descriptors.
+    const uint32_t shadowLayerCount = kMaxShadowLayers;
+    VkImageCreateInfo shadowInfo{};
+    shadowInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    shadowInfo.imageType = VK_IMAGE_TYPE_2D;
+    shadowInfo.format = VK_FORMAT_D32_SFLOAT;
+    shadowInfo.extent = {kShadowMapSize, kShadowMapSize, 1};
+    shadowInfo.mipLevels = 1;
+    shadowInfo.arrayLayers = shadowLayerCount;
+    shadowInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    shadowInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    shadowInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                       VK_IMAGE_USAGE_SAMPLED_BIT;
+    shadowInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    shadowInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (vkCreateImage(context_.device, &shadowInfo, nullptr, &frame.shadowImage) !=
+        VK_SUCCESS) {
+        LogError("Could not create the player shadow-map array");
+        DestroyFrameResources(frame);
+        return false;
+    }
+    VkMemoryRequirements shadowRequirements{};
+    vkGetImageMemoryRequirements(context_.device, frame.shadowImage, &shadowRequirements);
+    VkMemoryAllocateInfo shadowAllocate{};
+    shadowAllocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    shadowAllocate.allocationSize = shadowRequirements.size;
+    shadowAllocate.memoryTypeIndex = context_.FindMemoryType(
+        shadowRequirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vkAllocateMemory(context_.device, &shadowAllocate, nullptr, &frame.shadowMemory) !=
+            VK_SUCCESS ||
+        vkBindImageMemory(context_.device, frame.shadowImage, frame.shadowMemory, 0) !=
+            VK_SUCCESS) {
+        LogError("Could not allocate the player shadow-map array");
+        DestroyFrameResources(frame);
+        return false;
+    }
+    VkImageViewCreateInfo shadowViewInfo{};
+    shadowViewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    shadowViewInfo.image = frame.shadowImage;
+    shadowViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+    shadowViewInfo.format = VK_FORMAT_D32_SFLOAT;
+    shadowViewInfo.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, shadowLayerCount};
+    if (vkCreateImageView(context_.device, &shadowViewInfo, nullptr, &frame.shadowView) !=
+        VK_SUCCESS) {
+        LogError("Could not create the player shadow-map array view");
+        DestroyFrameResources(frame);
+        return false;
+    }
+    {
+        VkCommandBuffer command = context_.BeginSingleTimeCommands();
+        VkImageMemoryBarrier initialBarrier{};
+        initialBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        initialBarrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        initialBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        initialBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        initialBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        initialBarrier.image = frame.shadowImage;
+        initialBarrier.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0,
+                                           shadowLayerCount};
+        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0,
+                             nullptr, 1, &initialBarrier);
+        context_.EndSingleTimeCommands(command);
+    }
+    frame.shadowLayerViews.resize(shadowLayerCount, VK_NULL_HANDLE);
+    frame.shadowFramebuffers.resize(shadowLayerCount, VK_NULL_HANDLE);
+    for (uint32_t layer = 0; layer < shadowLayerCount; ++layer) {
+        VkImageViewCreateInfo layerViewInfo = shadowViewInfo;
+        layerViewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        layerViewInfo.subresourceRange.baseArrayLayer = layer;
+        layerViewInfo.subresourceRange.layerCount = 1;
+        if (vkCreateImageView(context_.device, &layerViewInfo, nullptr,
+                              &frame.shadowLayerViews[layer]) != VK_SUCCESS) {
+            LogError("Could not create a player shadow-map layer view");
+            DestroyFrameResources(frame);
+            return false;
+        }
+        VkFramebufferCreateInfo shadowFramebufferInfo{};
+        shadowFramebufferInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        shadowFramebufferInfo.renderPass = shadowRenderPass_;
+        shadowFramebufferInfo.attachmentCount = 1;
+        shadowFramebufferInfo.pAttachments = &frame.shadowLayerViews[layer];
+        shadowFramebufferInfo.width = kShadowMapSize;
+        shadowFramebufferInfo.height = kShadowMapSize;
+        shadowFramebufferInfo.layers = 1;
+        if (vkCreateFramebuffer(context_.device, &shadowFramebufferInfo, nullptr,
+                                &frame.shadowFramebuffers[layer]) != VK_SUCCESS) {
+            LogError("Could not create a player shadow-map framebuffer");
+            DestroyFrameResources(frame);
+            return false;
+        }
+    }
+
+    const VkDeviceSize lightBytes = sizeof(PreparedLight) * kMaxLights;
+    VkBufferCreateInfo lightBufferInfo{};
+    lightBufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    lightBufferInfo.size = lightBytes;
+    lightBufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    lightBufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(context_.device, &lightBufferInfo, nullptr, &frame.lightBuffer) !=
+        VK_SUCCESS) {
+        LogError("Could not create the player light buffer");
+        DestroyFrameResources(frame);
+        return false;
+    }
+    VkMemoryRequirements lightRequirements{};
+    vkGetBufferMemoryRequirements(context_.device, frame.lightBuffer, &lightRequirements);
+    VkMemoryAllocateInfo lightAllocate{};
+    lightAllocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    lightAllocate.allocationSize = lightRequirements.size;
+    lightAllocate.memoryTypeIndex =
+        context_.FindMemoryType(lightRequirements.memoryTypeBits,
+                                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (vkAllocateMemory(context_.device, &lightAllocate, nullptr, &frame.lightMemory) !=
+            VK_SUCCESS ||
+        vkBindBufferMemory(context_.device, frame.lightBuffer, frame.lightMemory, 0) !=
+            VK_SUCCESS ||
+        vkMapMemory(context_.device, frame.lightMemory, 0, lightRequirements.size, 0,
+                    &frame.lightMapped) != VK_SUCCESS) {
+        frame.lightMapped = nullptr;
+        LogError("Could not map the player light buffer");
+        DestroyFrameResources(frame);
+        return false;
+    }
+    if (!CreateLightingSet(frame)) {
+        DestroyFrameResources(frame);
+        return false;
+    }
+
     frame.extent = {width, height};
     return true;
 }
@@ -795,6 +1228,11 @@ bool GpuSceneRenderer::PrepareFrame(const SceneDocument& scene, const GpuSceneCa
     usedTextures_.clear();
     preparedVertices_.clear();
     preparedBatches_.clear();
+    preparedLights_.clear();
+    preparedLightInfo_[0] = 0.0f;
+    preparedLightInfo_[1] = 0.0f;
+    preparedLightInfo_[2] = 0.0f;
+    preparedLightInfo_[3] = 0.0f;
 
     struct RendererStyle {
         TextureEntry* texture = nullptr;
@@ -812,6 +1250,7 @@ bool GpuSceneRenderer::PrepareFrame(const SceneDocument& scene, const GpuSceneCa
 
     std::vector<BatchBuild> builds;
     builds.reserve(scene.Objects().size() * 2u + 4u);
+    std::vector<Vec3> casterWorldPoints;
     constexpr float kDefaultMetallic = 0.0f;
     constexpr float kDefaultSmoothness = 0.5f;
     const Vec3 kDefaultSolidTint{0.84f, 0.86f, 0.90f};
@@ -827,6 +1266,9 @@ bool GpuSceneRenderer::PrepareFrame(const SceneDocument& scene, const GpuSceneCa
         const Mat4 world = scene.WorldMatrix(object.id);
         const float determinantSign = Determinant3(world) < 0.0f ? -1.0f : 1.0f;
         const std::vector<int> owners = BuildFaceRendererOwners(object);
+        for (const Vec3& vertex : mesh.vertices) {
+            casterWorldPoints.push_back(WorldPoint(world, vertex));
+        }
 
         std::vector<RendererStyle> styles(object.meshRenderers.size());
         for (size_t rendererIndex = 0; rendererIndex < object.meshRenderers.size();
@@ -1059,6 +1501,214 @@ bool GpuSceneRenderer::PrepareFrame(const SceneDocument& scene, const GpuSceneCa
         return false;
     }
 
+    struct PlayerSceneLight {
+        const SceneLight* light = nullptr;
+        Vec3 position{};
+        Vec3 forward{0.0f, 0.0f, -1.0f};
+        Vec3 right{1.0f, 0.0f, 0.0f};
+        Vec3 up{0.0f, 1.0f, 0.0f};
+    };
+    std::vector<PlayerSceneLight> sceneLights;
+    for (const SceneObject& object : scene.Objects()) {
+        if (!object.light.has_value()) {
+            continue;
+        }
+        PlayerSceneLight item;
+        item.light = &*object.light;
+        const Mat4 world = scene.WorldMatrix(object.id);
+        item.position = {world.m[0][3], world.m[1][3], world.m[2][3]};
+        item.right = NormalizeOr({world.m[0][0], world.m[1][0], world.m[2][0]},
+                                 {1.0f, 0.0f, 0.0f});
+        item.up = NormalizeOr({world.m[0][1], world.m[1][1], world.m[2][1]},
+                              {0.0f, 1.0f, 0.0f});
+        // Like Unity lights, emission runs along the Transform's local -Z.
+        item.forward = NormalizeOr({-world.m[0][2], -world.m[1][2], -world.m[2][2]},
+                                   {0.0f, 0.0f, -1.0f});
+        sceneLights.push_back(item);
+    }
+    if (sceneLights.size() > kMaxLights) {
+        if (!loggedLightLimit_) {
+            loggedLightLimit_ = true;
+            LogError("Player scene has more than %u lights; extra lights are ignored",
+                     kMaxLights);
+        }
+    }
+    const size_t lightCount = std::min(sceneLights.size(), static_cast<size_t>(kMaxLights));
+    preparedLights_.resize(lightCount);
+    for (size_t i = 0; i < lightCount; ++i) {
+        const PlayerSceneLight& item = sceneLights[i];
+        const SceneLight& light = *item.light;
+        PreparedLight& data = preparedLights_[i];
+        data.colorIntensity[0] = light.color.x;
+        data.colorIntensity[1] = light.color.y;
+        data.colorIntensity[2] = light.color.z;
+        data.colorIntensity[3] = light.intensity;
+        data.positionType[0] = item.position.x;
+        data.positionType[1] = item.position.y;
+        data.positionType[2] = item.position.z;
+        data.positionType[3] = static_cast<float>(light.type);
+        data.forwardShadow[0] = item.forward.x;
+        data.forwardShadow[1] = item.forward.y;
+        data.forwardShadow[2] = item.forward.z;
+        data.forwardShadow[3] = static_cast<float>(light.shadowType);
+        data.lightParams[0] = light.range;
+        data.lightParams[1] = light.spotAngle;
+        data.lightParams[2] = light.innerSpotAngle;
+        data.lightParams[3] = light.indirectMultiplier;
+        data.areaParams[0] = light.areaWidth;
+        data.areaParams[1] = light.areaHeight;
+        data.areaParams[2] = light.areaRadius;
+        data.areaParams[3] = static_cast<float>(light.areaShape);
+        data.shadowParams[0] = light.shadowStrength;
+        data.shadowParams[1] = light.shadowBias;
+        data.shadowParams[2] = light.shadowNormalBias;
+        data.shadowParams[3] = light.shadowNearPlane;
+        data.areaRight[0] = item.right.x;
+        data.areaRight[1] = item.right.y;
+        data.areaRight[2] = item.right.z;
+        data.areaRight[3] = -1.0f;
+        data.areaUp[0] = item.up.x;
+        data.areaUp[1] = item.up.y;
+        data.areaUp[2] = item.up.z;
+        data.areaUp[3] = 0.0f;
+    }
+    preparedLightInfo_[0] = static_cast<float>(preparedLights_.size());
+
+    // Allocate shadow-map layers in scene order. Point lights need six faces;
+    // directional and spot lights use one. Area lights never cast shadows,
+    // matching the editor viewport.
+    uint32_t nextShadowLayer = 0;
+    const bool hasCasterGeometry = !casterWorldPoints.empty();
+    for (size_t i = 0; i < preparedLights_.size(); ++i) {
+        PreparedLight& data = preparedLights_[i];
+        const SceneLight& light = *sceneLights[i].light;
+        if (!(light.intensity > 0.0f) || light.type == SceneLightType::Area ||
+            light.shadowType == SceneShadowType::NoShadows || !(light.shadowStrength > 0.0f) ||
+            !hasCasterGeometry) {
+            continue;
+        }
+        const uint32_t layerCount = light.type == SceneLightType::Point ? 6u : 1u;
+        if (nextShadowLayer + layerCount > kMaxShadowLayers) {
+            if (!loggedShadowLimit_) {
+                loggedShadowLimit_ = true;
+                LogError("Player scene needs more than %u shadow-map layers; extra "
+                         "shadow casters are lit without shadows",
+                         kMaxShadowLayers);
+            }
+            continue;
+        }
+
+        const Vec3 forward = NormalizeOr({data.forwardShadow[0], data.forwardShadow[1],
+                                          data.forwardShadow[2]},
+                                         {0.0f, 0.0f, -1.0f});
+        bool built = false;
+        if (light.type == SceneLightType::Directional) {
+            Vec3 right{};
+            Vec3 up{};
+            BuildLightBasis(forward, right, up);
+            float minX = std::numeric_limits<float>::infinity();
+            float maxX = -std::numeric_limits<float>::infinity();
+            float minY = minX;
+            float maxY = maxX;
+            float minZ = minX;
+            float maxZ = maxX;
+            for (const Vec3& point : casterWorldPoints) {
+                const float x = Dot3(right, point);
+                const float y = Dot3(up, point);
+                const float z = Dot3(forward, point);
+                minX = std::min(minX, x);
+                maxX = std::max(maxX, x);
+                minY = std::min(minY, y);
+                maxY = std::max(maxY, y);
+                minZ = std::min(minZ, z);
+                maxZ = std::max(maxZ, z);
+            }
+            if (std::isfinite(minX) && maxX > minX && maxY > minY) {
+                const float centerX = (minX + maxX) * 0.5f;
+                const float centerY = (minY + maxY) * 0.5f;
+                const float padding =
+                    std::max(0.02f, 0.02f * std::max(maxX - minX, maxY - minY));
+                const float halfWidth = (maxX - minX) * 0.5f + padding;
+                const float halfHeight = (maxY - minY) * 0.5f + padding;
+                const float depthPadding = std::max(0.05f, 0.05f * (maxZ - minZ));
+                const float nearPlane = minZ - depthPadding;
+                const float farPlane = maxZ + depthPadding;
+                if (farPlane > nearPlane + 0.001f) {
+                    float projection[16]{};
+                    projection[0] = 1.0f / halfWidth;
+                    projection[3] = -centerX / halfWidth;
+                    projection[5] = -1.0f / halfHeight;
+                    projection[7] = centerY / halfHeight;
+                    projection[10] = 1.0f / (farPlane - nearPlane);
+                    projection[11] = -nearPlane / (farPlane - nearPlane);
+                    projection[15] = 1.0f;
+                    BuildShadowViewProjection({}, right, up, forward, projection,
+                                              data.shadowMatrices[0]);
+                    const float tMin =
+                        std::max(0.0005f, std::max(0.0f, light.shadowBias) * 0.01f);
+                    data.shadowParams[3] = nearPlane;
+                    data.shadowDepth[0] = farPlane;
+                    data.shadowDepth[1] = tMin / (farPlane - nearPlane);
+                    built = true;
+                }
+            }
+        } else {
+            const float nearPlane = std::max(0.01f, light.shadowNearPlane);
+            const float farPlane = light.range;
+            if (farPlane > nearPlane + 0.001f) {
+                float projection[16]{};
+                if (light.type == SceneLightType::Spot) {
+                    const float halfAngle =
+                        std::clamp(light.spotAngle, 1.0f, 179.0f) * 0.5f * kPi / 180.0f;
+                    const float tanHalf = std::tan(halfAngle);
+                    if (tanHalf > 1.0e-5f) {
+                        projection[0] = 1.0f / tanHalf;
+                        projection[5] = -1.0f / tanHalf;
+                        projection[10] = farPlane / (farPlane - nearPlane);
+                        projection[11] = -(farPlane * nearPlane) / (farPlane - nearPlane);
+                        projection[14] = 1.0f;
+                        BuildShadowViewProjection(sceneLights[i].position, sceneLights[i].right,
+                                                  sceneLights[i].up, forward, projection,
+                                                  data.shadowMatrices[0]);
+                        built = true;
+                    }
+                } else if (light.type == SceneLightType::Point) {
+                    projection[0] = 1.0f;
+                    projection[5] = -1.0f;
+                    projection[10] = farPlane / (farPlane - nearPlane);
+                    projection[11] = -(farPlane * nearPlane) / (farPlane - nearPlane);
+                    projection[14] = 1.0f;
+                    const Vec3 faceDirections[6] = {
+                        {1.0f, 0.0f, 0.0f}, {-1.0f, 0.0f, 0.0f},
+                        {0.0f, 1.0f, 0.0f}, {0.0f, -1.0f, 0.0f},
+                        {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, -1.0f},
+                    };
+                    for (int face = 0; face < 6; ++face) {
+                        Vec3 faceRight{};
+                        Vec3 faceUp{};
+                        BuildLightBasis(faceDirections[face], faceRight, faceUp);
+                        BuildShadowViewProjection(sceneLights[i].position, faceRight, faceUp,
+                                                  faceDirections[face], projection,
+                                                  data.shadowMatrices[face]);
+                    }
+                    built = true;
+                }
+                if (built) {
+                    data.shadowParams[3] = nearPlane;
+                    data.shadowDepth[0] = farPlane;
+                    data.shadowDepth[1] = 0.0f;
+                }
+            }
+        }
+        if (!built) {
+            continue;
+        }
+        data.areaRight[3] = static_cast<float>(nextShadowLayer);
+        data.areaUp[3] = static_cast<float>(layerCount);
+        nextShadowLayer += layerCount;
+    }
+    preparedShadowLayerCount_ = nextShadowLayer;
+
     BuildViewProjection(camera, static_cast<float>(width) / static_cast<float>(height),
                         preparedViewProjection_);
     if (camera.perspective) {
@@ -1074,13 +1724,6 @@ bool GpuSceneRenderer::PrepareFrame(const SceneDocument& scene, const GpuSceneCa
         preparedCamera_[2] = -camera.forward.z;
         preparedCamera_[3] = 0.0f;
     }
-    // Without scene lights the editor viewport uses this fixed neutral studio
-    // key; keeping it identical makes player and editor textures read alike.
-    const Vec3 light = Normalize3(Vec3{-0.35f, -0.55f, 0.78f});
-    preparedLight_[0] = light.x;
-    preparedLight_[1] = light.y;
-    preparedLight_[2] = light.z;
-    preparedLight_[3] = 0.0f;
     preparedBackground_[0] = std::clamp(camera.background.x, 0.0f, 1.0f);
     preparedBackground_[1] = std::clamp(camera.background.y, 0.0f, 1.0f);
     preparedBackground_[2] = std::clamp(camera.background.z, 0.0f, 1.0f);
@@ -1109,11 +1752,79 @@ bool GpuSceneRenderer::RecordFrame(VkCommandBuffer commandBuffer, uint32_t frame
         }
         std::memcpy(frame.vertexMapped, preparedVertices_.data(), bytes);
     }
+    if (frame.lightMapped != nullptr && !preparedLights_.empty()) {
+        std::memcpy(frame.lightMapped, preparedLights_.data(),
+                    preparedLights_.size() * sizeof(PreparedLight));
+    }
 
     ScenePushConstants push{};
     std::memcpy(push.viewProjection, preparedViewProjection_, sizeof(push.viewProjection));
     std::memcpy(push.camera, preparedCamera_, sizeof(push.camera));
-    std::memcpy(push.lightDirection, preparedLight_, sizeof(push.lightDirection));
+    std::memcpy(push.lightInfo, preparedLightInfo_, sizeof(push.lightInfo));
+
+    // Shadow maps are cleared, filled with the scene's world-space triangles
+    // and left in SHADER_READ_ONLY for the main scene pass. Only allocated
+    // layers are touched; point lights consume six consecutive layers.
+    if (preparedShadowLayerCount_ > 0 && !preparedVertices_.empty()) {
+        VkClearValue depthClear{};
+        depthClear.depthStencil.depth = 1.0f;
+        VkViewport shadowViewport{};
+        shadowViewport.width = static_cast<float>(kShadowMapSize);
+        shadowViewport.height = static_cast<float>(kShadowMapSize);
+        shadowViewport.minDepth = 0.0f;
+        shadowViewport.maxDepth = 1.0f;
+        VkRect2D shadowScissor{{0, 0}, {kShadowMapSize, kShadowMapSize}};
+        const VkDeviceSize vertexOffset = 0;
+        const uint32_t totalVertexCount = static_cast<uint32_t>(preparedVertices_.size());
+        for (const PreparedLight& light : preparedLights_) {
+            const int layerBase = static_cast<int>(light.areaRight[3] + 0.5f);
+            const int layerCount = static_cast<int>(light.areaUp[3] + 0.5f);
+            if (layerBase < 0 || layerCount <= 0) {
+                continue;
+            }
+            for (int face = 0; face < layerCount; ++face) {
+                const int layer = layerBase + face;
+                if (layer < 0 || layer >= static_cast<int>(frame.shadowFramebuffers.size())) {
+                    continue;
+                }
+                VkRenderPassBeginInfo begin{};
+                begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+                begin.renderPass = shadowRenderPass_;
+                begin.framebuffer = frame.shadowFramebuffers[static_cast<size_t>(layer)];
+                begin.renderArea = shadowScissor;
+                begin.clearValueCount = 1;
+                begin.pClearValues = &depthClear;
+                vkCmdBeginRenderPass(commandBuffer, &begin, VK_SUBPASS_CONTENTS_INLINE);
+                vkCmdSetViewport(commandBuffer, 0, 1, &shadowViewport);
+                vkCmdSetScissor(commandBuffer, 0, 1, &shadowScissor);
+                vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                  shadowPipeline_);
+                vkCmdBindVertexBuffers(commandBuffer, 0, 1, &frame.vertexBuffer,
+                                       &vertexOffset);
+                vkCmdPushConstants(commandBuffer, shadowPipelineLayout_,
+                                   VK_SHADER_STAGE_VERTEX_BIT, 0, 64,
+                                   light.shadowMatrices[face]);
+                vkCmdDraw(commandBuffer, totalVertexCount, 1, 0, 0);
+                vkCmdEndRenderPass(commandBuffer);
+            }
+        }
+        VkImageMemoryBarrier shadowBarrier{};
+        shadowBarrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        shadowBarrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        shadowBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        shadowBarrier.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        shadowBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        shadowBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        shadowBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        shadowBarrier.image = frame.shadowImage;
+        shadowBarrier.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0,
+                                          preparedShadowLayerCount_};
+        vkCmdPipelineBarrier(commandBuffer,
+                             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                 VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
+                             nullptr, 1, &shadowBarrier);
+    }
 
     VkClearValue clears[2]{};
     std::memcpy(clears[0].color.float32, preparedBackground_, sizeof(preparedBackground_));
@@ -1140,6 +1851,10 @@ bool GpuSceneRenderer::RecordFrame(VkCommandBuffer commandBuffer, uint32_t frame
         vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
         const VkDeviceSize offset = 0;
         vkCmdBindVertexBuffers(commandBuffer, 0, 1, &frame.vertexBuffer, &offset);
+        if (frame.lightingSet != VK_NULL_HANDLE) {
+            vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    pipelineLayout_, 1, 1, &frame.lightingSet, 0, nullptr);
+        }
         for (const PreparedBatch& batch : preparedBatches_) {
             if (batch.vertexCount == 0 || batch.texture == nullptr ||
                 batch.texture->descriptorSet == VK_NULL_HANDLE) {
@@ -1276,6 +1991,15 @@ void GpuSceneRenderer::DestroyFrameResources(FrameResources& frame) {
     }
     const VkDevice device = context_.device;
     if (frame.framebuffer) vkDestroyFramebuffer(device, frame.framebuffer, nullptr);
+    for (VkFramebuffer shadowFramebuffer : frame.shadowFramebuffers) {
+        if (shadowFramebuffer) vkDestroyFramebuffer(device, shadowFramebuffer, nullptr);
+    }
+    for (VkImageView layerView : frame.shadowLayerViews) {
+        if (layerView) vkDestroyImageView(device, layerView, nullptr);
+    }
+    if (frame.shadowView) vkDestroyImageView(device, frame.shadowView, nullptr);
+    if (frame.shadowImage) vkDestroyImage(device, frame.shadowImage, nullptr);
+    if (frame.shadowMemory) vkFreeMemory(device, frame.shadowMemory, nullptr);
     if (frame.colorView) vkDestroyImageView(device, frame.colorView, nullptr);
     if (frame.depthView) vkDestroyImageView(device, frame.depthView, nullptr);
     if (frame.colorImage) vkDestroyImage(device, frame.colorImage, nullptr);
@@ -1285,6 +2009,12 @@ void GpuSceneRenderer::DestroyFrameResources(FrameResources& frame) {
     if (frame.vertexMapped) vkUnmapMemory(device, frame.vertexMemory);
     if (frame.vertexBuffer) vkDestroyBuffer(device, frame.vertexBuffer, nullptr);
     if (frame.vertexMemory) vkFreeMemory(device, frame.vertexMemory, nullptr);
+    if (frame.lightingSet && descriptorPool_ != VK_NULL_HANDLE) {
+        vkFreeDescriptorSets(device, descriptorPool_, 1, &frame.lightingSet);
+    }
+    if (frame.lightMapped) vkUnmapMemory(device, frame.lightMemory);
+    if (frame.lightBuffer) vkDestroyBuffer(device, frame.lightBuffer, nullptr);
+    if (frame.lightMemory) vkFreeMemory(device, frame.lightMemory, nullptr);
     frame = FrameResources{};
 }
 
@@ -1292,6 +2022,7 @@ void GpuSceneRenderer::Shutdown() {
     if (context_.device == VK_NULL_HANDLE) {
         frames_.clear();
         textures_.clear();
+        preparedLights_.clear();
         prepared_ = false;
         return;
     }
@@ -1307,6 +2038,7 @@ void GpuSceneRenderer::Shutdown() {
     usedTextures_.clear();
     preparedVertices_.clear();
     preparedBatches_.clear();
+    preparedLights_.clear();
     prepared_ = false;
     solidTexture_.reset();
     previewTexture_.reset();
@@ -1319,14 +2051,29 @@ void GpuSceneRenderer::Shutdown() {
         vkDestroySampler(context_.device, sampler_, nullptr);
         sampler_ = VK_NULL_HANDLE;
     }
+    if (shadowSampler_) {
+        vkDestroySampler(context_.device, shadowSampler_, nullptr);
+        shadowSampler_ = VK_NULL_HANDLE;
+    }
     if (pipeline_) vkDestroyPipeline(context_.device, pipeline_, nullptr);
     if (pipelineLayout_) vkDestroyPipelineLayout(context_.device, pipelineLayout_, nullptr);
+    if (shadowPipeline_) vkDestroyPipeline(context_.device, shadowPipeline_, nullptr);
+    if (shadowPipelineLayout_)
+        vkDestroyPipelineLayout(context_.device, shadowPipelineLayout_, nullptr);
+    if (shadowRenderPass_)
+        vkDestroyRenderPass(context_.device, shadowRenderPass_, nullptr);
     if (descriptorSetLayout_)
         vkDestroyDescriptorSetLayout(context_.device, descriptorSetLayout_, nullptr);
+    if (lightingSetLayout_)
+        vkDestroyDescriptorSetLayout(context_.device, lightingSetLayout_, nullptr);
     if (renderPass_) vkDestroyRenderPass(context_.device, renderPass_, nullptr);
     pipeline_ = VK_NULL_HANDLE;
     pipelineLayout_ = VK_NULL_HANDLE;
+    shadowPipeline_ = VK_NULL_HANDLE;
+    shadowPipelineLayout_ = VK_NULL_HANDLE;
+    shadowRenderPass_ = VK_NULL_HANDLE;
     descriptorSetLayout_ = VK_NULL_HANDLE;
+    lightingSetLayout_ = VK_NULL_HANDLE;
     renderPass_ = VK_NULL_HANDLE;
     initialized_ = false;
 }
