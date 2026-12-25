@@ -1406,6 +1406,7 @@ private:
     bool AttachScriptFileToSceneObject(Panel& panel, int objectId,
                                        const std::filesystem::path& source);
     void CompileProjectScriptsForPanel(Panel& panel);
+    void CompileProjectScriptsForDocument(const SceneDocument& doc);
     bool DropImageFileOnMaterialInspectorAt(Panel& panel, float x, float y,
                                             const std::vector<std::filesystem::path>& paths);
     void FinishPaste(Panel& panel, const std::filesystem::path& targetDirectory,

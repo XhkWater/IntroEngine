@@ -1,4 +1,4 @@
-﻿#include "editor_workspace.h"
+#include "editor_workspace.h"
 
 #include "draw.h"
 #include "font.h"
@@ -1940,8 +1940,12 @@ void EditorWorkspace::CompileProjectScriptsForPanel(Panel& panel) {
     if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
         return;
     }
+    CompileProjectScriptsForDocument(panel.scene.doc);
+}
+
+void EditorWorkspace::CompileProjectScriptsForDocument(const SceneDocument& doc) {
     InvalidateScriptInfoCache();
-    lastScriptBuild_ = intro::CompileProjectScripts(projectRoot_, panel.scene.doc);
+    lastScriptBuild_ = intro::CompileProjectScripts(projectRoot_, doc);
     scriptDebugLog_.clear();
     scriptDebugLog_.push_back("[" + lastScriptBuild_.summary + "]");
     for (const intro::ScriptMessage& message : lastScriptBuild_.messages) {
@@ -1960,6 +1964,50 @@ void EditorWorkspace::CompileProjectScriptsForPanel(Panel& panel) {
             LogInfo("Script compile: %s", message.text.c_str());
         }
     }
+
+    // The player always starts the project's default scene through that
+    // scene's default camera. Block "编译" (and therefore "运行") when there is
+    // no such scene or camera, instead of letting the player fail at startup.
+    // Prefer the in-memory copy so an explicit default-camera change works
+    // before the scene has been saved again.
+    const auto addRunBlockingError = [&](const std::string& text) {
+        if (lastScriptBuild_.summary.empty() ||
+            lastScriptBuild_.summary.rfind("编译成功", 0) == 0) {
+            lastScriptBuild_.summary = "编译失败：默认场景未就绪";
+        }
+        lastScriptBuild_.success = false;
+        lastScriptBuild_.messages.push_back({intro::ScriptMessage::Kind::Error, text});
+        scriptDebugLog_.push_back("[错误] " + text);
+        LogWarn("Script compile blocked: %s", text.c_str());
+    };
+    const std::filesystem::path defaultScene = DefaultScenePath();
+    if (defaultScene.empty()) {
+        addRunBlockingError("项目没有默认场景，无法运行；请先在项目中添加场景并设置默认场景");
+    } else {
+        const SceneDocument* defaultDoc = nullptr;
+        SceneDocument loadedDefault;
+        for (const auto& panel : panels_) {
+            if (panel->type == PanelType::SceneEditor && panel->scene.loaded &&
+                SamePathIgnoringCase(panel->scenePath, defaultScene)) {
+                defaultDoc = &panel->scene.doc;
+                break;
+            }
+        }
+        if (!defaultDoc) {
+            if (loadedDefault.LoadFromFile(defaultScene)) {
+                defaultDoc = &loadedDefault;
+            } else {
+                addRunBlockingError("默认场景加载失败：" +
+                                    platform::PathToUtf8(defaultScene));
+            }
+        }
+        if (defaultDoc && defaultDoc->DefaultCameraId() < 0) {
+            addRunBlockingError("默认场景 " +
+                                platform::PathToUtf8(defaultScene.filename()) +
+                                " 没有默认相机，无法运行；请在场景属性中设置默认相机后重新编译");
+        }
+    }
+
     LogInfo("Script build finished: %s", lastScriptBuild_.summary.c_str());
     ShowScriptOutput(0);
 }
@@ -1971,31 +2019,33 @@ void EditorWorkspace::ShowScriptOutput(int tab) {
 }
 
 void EditorWorkspace::CompileProjectScriptsFromMenu() {
+    const std::filesystem::path defaultScene = DefaultScenePath();
     Panel* target = nullptr;
-    if (Panel* active = FindPanel(activePanelId_)) {
-        if (active->type == PanelType::SceneEditor && active->scene.loaded) {
-            target = active;
-        }
-    }
-    if (!target) {
-        for (auto& panel : panels_) {
-            if (panel->type == PanelType::SceneEditor && panel->scene.loaded) {
-                target = panel.get();
-                break;
-            }
+    for (auto& panel : panels_) {
+        if (panel->type == PanelType::SceneEditor && panel->scene.loaded &&
+            SamePathIgnoringCase(panel->scenePath, defaultScene)) {
+            target = panel.get();
+            break;
         }
     }
     if (target) {
         CompileProjectScriptsForPanel(*target);
         return;
     }
+    SceneDocument defaultDoc;
+    if (!defaultScene.empty() && defaultDoc.LoadFromFile(defaultScene)) {
+        CompileProjectScriptsForDocument(defaultDoc);
+        return;
+    }
     lastScriptBuild_ = intro::ScriptBuildResult{};
     lastScriptBuild_.success = false;
     lastScriptBuild_.summary = "编译失败";
     lastScriptBuild_.messages.push_back(
-        {intro::ScriptMessage::Kind::Error, "没有打开且已加载的场景，无法确定要编译的脚本"});
+        {intro::ScriptMessage::Kind::Error,
+         defaultScene.empty() ? "项目没有默认场景，无法确定要编译和运行的场景"
+                              : "默认场景加载失败：" + platform::PathToUtf8(defaultScene)});
     scriptDebugLog_.clear();
-    scriptDebugLog_.push_back("[编译失败] 没有打开且已加载的场景");
+    scriptDebugLog_.push_back("[编译失败] " + lastScriptBuild_.messages.back().text);
     ShowScriptOutput(0);
 }
 
