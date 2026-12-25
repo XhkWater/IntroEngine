@@ -1,4 +1,4 @@
-#include "editor_workspace.h"
+﻿#include "editor_workspace.h"
 
 #include "draw.h"
 #include "font.h"
@@ -8640,7 +8640,7 @@ void EditorWorkspace::DrawSceneMeshModeBar(DrawList& drawList, const Panel& pane
     }
     const bool interactive = !actionMenu_.open && modal_.kind == ModalKind::None &&
                              propertyPopup_.kind == PropertyPopupKind::None &&
-                             propertyEdit_.field == ScenePropertyField::None;
+                             !HasScenePropertyEdit();
     const SceneViewportMode activeMode = state.materialMode
                                              ? SceneViewportMode::Material
                                              : (state.editMode ? SceneViewportMode::Edit
@@ -8775,7 +8775,7 @@ void EditorWorkspace::DrawSceneMaterialPalette(DrawList& drawList, const Panel& 
     }
     const bool interactive = !actionMenu_.open && modal_.kind == ModalKind::None &&
                              propertyPopup_.kind == PropertyPopupKind::None &&
-                             propertyEdit_.field == ScenePropertyField::None;
+                             !HasScenePropertyEdit();
     const int highlighted = SceneMaterialHighlightedRenderer(panel.id);
     const int px = Px(12.0f);
     const int keyPx = Px(10.5f);
@@ -10227,7 +10227,7 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
                               transformModal_.target == SceneTransformTarget::UvElements;
     const bool interactive = !actionMenu_.open && modal_.kind == ModalKind::None &&
                              propertyPopup_.kind == PropertyPopupKind::None &&
-                             propertyEdit_.field == ScenePropertyField::None &&
+                             !HasScenePropertyEdit() &&
                              draggingPanelId_ < 0 && !sceneFly_.active && !transforming;
     const int boldPx = Px(13.0f);
     const int smallPx = Px(11.0f);
@@ -10666,7 +10666,7 @@ void EditorWorkspace::DrawSceneEditToolbar(DrawList& drawList, const Panel& pane
         HasSubdivisibleMeshSelection(*object->mesh, state.editSelectMode, state.editSelected);
     const bool interactive = !actionMenu_.open && modal_.kind == ModalKind::None &&
                              propertyPopup_.kind == PropertyPopupKind::None &&
-                             propertyEdit_.field == ScenePropertyField::None &&
+                             !HasScenePropertyEdit() &&
                              !sceneSubdivide_.active;
     const float radius = S(9.0f);
     const float hairline = std::max(1.0f, S(1.0f));

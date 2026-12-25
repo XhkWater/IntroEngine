@@ -14,6 +14,7 @@
 #include "common.h"
 #include "code_editor.h"
 #include "scene.h"
+#include "scripting.h"
 #include "shortcuts.h"
 #include "text_edit.h"
 #include "theme.h"
@@ -580,9 +581,11 @@ public:
         return "[" + transformModal_.numericText.substr(0, cursor) + "|" +
                transformModal_.numericText.substr(cursor) + "]";
     }
-    bool ScenePropertyEditActive() const {
-        return propertyEdit_.field != ScenePropertyField::None;
+    bool HasScenePropertyEdit() const {
+        return propertyEdit_.field != ScenePropertyField::None ||
+               propertyEdit_.scriptInstance >= 0;
     }
+    bool ScenePropertyEditActive() const { return HasScenePropertyEdit(); }
     std::string ScenePropertyEditText() const { return propertyEdit_.text; }
     std::string ScenePropertyError() const { return propertyEdit_.error; }
     // Blender-style Edit Mode (Tab). All helpers are transient view state and
@@ -849,6 +852,21 @@ private:
         Rect materialFileButton{};
     };
 
+    struct SceneScriptFieldLayout {
+        int instance = 0;
+        int field = 0;
+        int component = -1; // -1 for scalars, 0..2 for Vector3 components
+        int type = 0;
+        Rect rect{};
+    };
+
+    struct SceneScriptLayout {
+        Rect card{};
+        Rect header{};
+        Rect removeButton{};
+        std::vector<SceneScriptFieldLayout> fields;
+    };
+
     struct ScenePropertyLayout {
         Rect nameField{};
         Rect componentsHeader{};
@@ -866,6 +884,8 @@ private:
         Rect cameraCard{};
         Rect cameraHeader{};
         Rect cameraRemoveButton{};
+        // One card per attached C++ script component, in attach order.
+        std::vector<SceneScriptLayout> scripts;
         Rect addComponentButton{};
         Rect fields[static_cast<int>(ScenePropertyField::Count)]{};
         float contentHeight = 0.0f;
@@ -961,6 +981,12 @@ private:
         bool restoreMeshRenderer = false;
         // Which Mesh Renderer card the edited field belongs to.
         int rendererIndex = 0;
+        // Script field edit coordinates: scriptInstance >= 0 means the edit
+        // targets object->scripts[scriptInstance].fields[scriptField].
+        int scriptInstance = -1;
+        int scriptField = -1;
+        int scriptComponent = -1;
+        float originalScriptValue[3] = {0.0f, 0.0f, 0.0f};
         std::string error;
         bool dirtyBefore = false;
         float scrollX = 0.0f;
@@ -1648,6 +1674,16 @@ private:
     bool ApplyScenePropertyText(Panel& panel, const std::string& text, bool reportError);
     Rect ScenePropertyFieldRect(const Panel& panel, ScenePropertyField field,
                                 int rendererIndex = 0) const;
+    Rect ScenePropertyEditFieldRect(const Panel& panel) const;
+    void StartSceneScriptFieldEdit(Panel& panel, int instanceIndex, int fieldIndex,
+                                   int component, SceneScriptFieldLayout layoutField);
+    // Parsed metadata for a project script (cached per path).
+    const intro::ScriptClassInfo* FindScriptClassInfo(const std::string& scriptPath,
+                                                      const std::string& className);
+    int ScriptFieldType(const SceneScriptInstance& script, int fieldIndex);
+    void InvalidateScriptInfoCache() { scriptInfoCache_.clear(); }
+    std::map<std::string, intro::ScriptParseResult> scriptInfoCache_;
+    std::map<std::string, bool> scriptInfoParsed_;
     // Enum dropdowns and the add-component picker.
     void OpenPropertyDropdown(Panel& panel, ScenePropertyField field, int rendererIndex = 0);
     void OpenComponentPicker(Panel& panel);

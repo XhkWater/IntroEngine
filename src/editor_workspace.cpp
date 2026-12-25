@@ -6666,12 +6666,11 @@ void EditorWorkspace::UpdateCursor() {
                       : CursorType::Arrow;
         return;
     }
-    if (propertyEdit_.field != ScenePropertyField::None) {
+    if (HasScenePropertyEdit()) {
         const Panel* editPanel = FindPanel(propertyEdit_.panelId);
         Rect field;
         if (editPanel && editPanel->type == PanelType::SceneEditor) {
-            field = ScenePropertyFieldRect(propertyEdit_.panelId, propertyEdit_.field,
-                                           propertyEdit_.rendererIndex);
+            field = ScenePropertyEditFieldRect(*editPanel);
         }
         cursor_ = (field.w > 0.0f && field.h > 0.0f && field.contains(mouseX_, mouseY_))
                       ? CursorType::IBeam
@@ -9605,7 +9604,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
-    if (propertyEdit_.field != ScenePropertyField::None) {
+    if (HasScenePropertyEdit()) {
         UpdateScenePropertyEditInput(input);
         ComputeLayout();
         LayoutActionMenu();
@@ -10055,7 +10054,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         activeSplitter_.node == nullptr && activeSceneSplitter_.panelId < 0 &&
         activeSceneSideSplitter_.panelId < 0 && activeSceneUvSplitter_.panelId < 0 &&
         press_.kind == PressKind::None && inlineEdit_.kind == InlineEditKind::None &&
-        propertyEdit_.field == ScenePropertyField::None &&
+        !HasScenePropertyEdit() &&
         propertyPopup_.kind == PropertyPopupKind::None && modal_.kind == ModalKind::None &&
         !actionMenu_.open && !transformModal_.active;
     if (materialGestureFree) {

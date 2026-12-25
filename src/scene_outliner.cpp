@@ -1,4 +1,4 @@
-#include "editor_workspace.h"
+﻿#include "editor_workspace.h"
 
 #include "draw.h"
 #include "font.h"
@@ -345,7 +345,7 @@ bool EditorWorkspace::RequestEditorExit() {
     if (exitApproved_) {
         return true;
     }
-    if (propertyEdit_.field != ScenePropertyField::None) {
+    if (HasScenePropertyEdit()) {
         ConfirmScenePropertyEdit(true);
     }
     if ((modal_.kind == ModalKind::UnsavedSceneChanges ||
@@ -415,7 +415,7 @@ bool EditorWorkspace::RequestClosePanel(int panelId) {
         ClosePanelInternal(panelId);
         return true;
     }
-    if (propertyEdit_.panelId == panelId && propertyEdit_.field != ScenePropertyField::None) {
+    if (propertyEdit_.panelId == panelId && HasScenePropertyEdit()) {
         ConfirmScenePropertyEdit(true);
     }
     const std::filesystem::path filename = panel->scenePath.filename();
@@ -1113,7 +1113,7 @@ void EditorWorkspace::NormalizeOutlinerSelection(Panel& panel) {
         !doc.IsObject(state.selectionAnchor)) {
         state.selectionAnchor = -1;
     }
-    if (propertyEdit_.panelId == panel.id && propertyEdit_.field != ScenePropertyField::None &&
+    if (propertyEdit_.panelId == panel.id && HasScenePropertyEdit() &&
         !doc.IsObject(propertyEdit_.objectId)) {
         CancelScenePropertyEdit();
     }
@@ -2445,7 +2445,7 @@ void EditorWorkspace::DrawOutlinerRow(DrawList& drawList, const Panel& panel, in
     const bool hovered = draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
                          outlinerDragPanelId_ < 0 && modal_.kind == ModalKind::None &&
                          inlineEdit_.kind == InlineEditKind::None && !actionMenu_.open &&
-                         propertyEdit_.field == ScenePropertyField::None && !overClose &&
+                         !HasScenePropertyEdit() && !overClose &&
                          rowRect.contains(mouseX_, mouseY_) &&
                          listRect.contains(mouseX_, mouseY_);
     if (selected) {

@@ -9,11 +9,14 @@
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <limits>
+#include <sstream>
 #include <string>
 
 namespace intro {
@@ -1032,6 +1035,54 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
                                      std::max(headerH, cameraBottom - y)};
                 y = cameraBottom;
             }
+            // ---- Attached C++ script components ---------------------------
+            for (size_t scriptIndex = 0; scriptIndex < active->scripts.size(); ++scriptIndex) {
+                const SceneScriptInstance& script = active->scripts[scriptIndex];
+                y += S(8.0f);
+                SceneScriptLayout scriptLayout;
+                placeHeader(scriptLayout.header, scriptLayout.removeButton);
+                float scriptBottom = scriptLayout.header.bottom();
+                float rowY = scriptLayout.header.bottom() + S(4.0f);
+                const float rowW = std::max(S(24.0f), innerRight - fieldsX);
+                const float gap = S(4.0f);
+                const float vectorW = std::max(S(18.0f), (rowW - gap * 2.0f) / 3.0f);
+                bool anyField = false;
+                for (size_t fieldIndex = 0; fieldIndex < script.fields.size(); ++fieldIndex) {
+                    anyField = true;
+                    const int type = ScriptFieldType(script, static_cast<int>(fieldIndex));
+                    if (type == static_cast<int>(intro::ScriptFieldType::Vector3)) {
+                        for (int component = 0; component < 3; ++component) {
+                            SceneScriptFieldLayout fieldLayout;
+                            fieldLayout.instance = static_cast<int>(scriptIndex);
+                            fieldLayout.field = static_cast<int>(fieldIndex);
+                            fieldLayout.component = component;
+                            fieldLayout.type = type;
+                            fieldLayout.rect = {
+                                fieldsX + static_cast<float>(component) * (vectorW + gap), rowY,
+                                vectorW, rowH};
+                            scriptLayout.fields.push_back(fieldLayout);
+                        }
+                    } else {
+                        SceneScriptFieldLayout fieldLayout;
+                        fieldLayout.instance = static_cast<int>(scriptIndex);
+                        fieldLayout.field = static_cast<int>(fieldIndex);
+                        fieldLayout.component = -1;
+                        fieldLayout.type = type;
+                        fieldLayout.rect = {fieldsX, rowY, rowW, rowH};
+                        scriptLayout.fields.push_back(fieldLayout);
+                    }
+                    rowY += step;
+                }
+                if (anyField) {
+                    scriptBottom = rowY - step + rowH + S(6.0f);
+                } else {
+                    scriptBottom = scriptLayout.header.bottom() + S(8.0f);
+                }
+                scriptLayout.card = {prop.x + padX, y, contentW,
+                                     std::max(headerH, scriptBottom - y)};
+                layout.scripts.push_back(std::move(scriptLayout));
+                y = scriptBottom;
+            }
             // Add-component button sits under the last component card.
             y += S(10.0f);
             layout.addComponentButton = {innerLeft, y, innerW, S(30.0f)};
@@ -1309,6 +1360,120 @@ void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField fi
     RefreshScenePropertyEditScroll();
 }
 
+void EditorWorkspace::StartSceneScriptFieldEdit(Panel& panel, int instanceIndex, int fieldIndex,
+                                                int component,
+                                                SceneScriptFieldLayout layoutField) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
+        return;
+    }
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || instanceIndex < 0 ||
+        static_cast<size_t>(instanceIndex) >= object->scripts.size()) {
+        return;
+    }
+    SceneScriptInstance& script = object->scripts[static_cast<size_t>(instanceIndex)];
+    if (fieldIndex < 0 || static_cast<size_t>(fieldIndex) >= script.fields.size()) {
+        return;
+    }
+    if (layoutField.rect.w <= 1.0f || layoutField.rect.h <= 1.0f) {
+        return;
+    }
+    SceneScriptField& field = script.fields[static_cast<size_t>(fieldIndex)];
+    const int element = component >= 0 && component < 3 ? component : 0;
+    propertyEdit_ = PropertyEditState{};
+    propertyEdit_.field = ScenePropertyField::None;
+    propertyEdit_.panelId = panel.id;
+    propertyEdit_.objectId = state.activeObject;
+    propertyEdit_.scriptInstance = instanceIndex;
+    propertyEdit_.scriptField = fieldIndex;
+    propertyEdit_.scriptComponent = component;
+    propertyEdit_.dirtyBefore = state.dirty;
+    propertyEdit_.blinkStart = time_;
+    propertyEdit_.mouseSelecting = false;
+    propertyEdit_.scrollX = 0.0f;
+    for (int i = 0; i < 3; ++i) {
+        propertyEdit_.originalScriptValue[i] = field.value[i];
+    }
+    propertyEdit_.originalValue = field.value[element];
+    const int type = layoutField.type;
+    if (type == static_cast<int>(intro::ScriptFieldType::Bool)) {
+        propertyEdit_.text = field.value[element] != 0.0f ? "true" : "false";
+    } else if (type == static_cast<int>(intro::ScriptFieldType::Int)) {
+        propertyEdit_.text = std::to_string(static_cast<int>(field.value[element]));
+    } else {
+        propertyEdit_.text = FormatSceneNumber(field.value[element]);
+    }
+    propertyEdit_.originalText = propertyEdit_.text;
+    propertyEdit_.SelectAll();
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    state.typeAheadPrefix.clear();
+    RefreshScenePropertyEditScroll();
+}
+
+const intro::ScriptClassInfo* EditorWorkspace::FindScriptClassInfo(const std::string& scriptPath,
+                                                                   const std::string& className) {
+    if (scriptPath.empty()) {
+        return nullptr;
+    }
+    if (scriptInfoParsed_.find(scriptPath) == scriptInfoParsed_.end()) {
+        scriptInfoParsed_[scriptPath] = true;
+        intro::ScriptParseResult parsed;
+        const std::filesystem::path abs =
+            projectRoot_ / platform::Utf8ToWide(scriptPath);
+        std::ifstream in(abs, std::ios::binary);
+        if (in) {
+            std::ostringstream buffer;
+            buffer << in.rdbuf();
+            parsed = intro::ParseScriptSource(buffer.str(), scriptPath);
+        }
+        scriptInfoCache_[scriptPath] = std::move(parsed);
+    }
+    const auto it = scriptInfoCache_.find(scriptPath);
+    if (it == scriptInfoCache_.end()) {
+        return nullptr;
+    }
+    for (const intro::ScriptClassInfo& cls : it->second.classes) {
+        if (cls.name == className) {
+            return &cls;
+        }
+    }
+    return nullptr;
+}
+
+int EditorWorkspace::ScriptFieldType(const SceneScriptInstance& script, int fieldIndex) {
+    if (fieldIndex >= 0 && static_cast<size_t>(fieldIndex) < script.fields.size()) {
+        const intro::ScriptClassInfo* cls = FindScriptClassInfo(script.path, script.className);
+        if (cls && static_cast<size_t>(fieldIndex) < cls->fields.size()) {
+            return static_cast<int>(cls->fields[static_cast<size_t>(fieldIndex)].type);
+        }
+    }
+    return static_cast<int>(intro::ScriptFieldType::Float);
+}
+
+Rect EditorWorkspace::ScenePropertyEditFieldRect(const Panel& panel) const {
+    if (propertyEdit_.scriptInstance >= 0) {
+        const ScenePropertyLayout& layout = panel.scene.propertyLayout;
+        if (propertyEdit_.scriptInstance < static_cast<int>(layout.scripts.size())) {
+            const SceneScriptLayout& scriptLayout =
+                layout.scripts[static_cast<size_t>(propertyEdit_.scriptInstance)];
+            for (const SceneScriptFieldLayout& field : scriptLayout.fields) {
+                if (field.field == propertyEdit_.scriptField &&
+                    ((propertyEdit_.scriptComponent < 0 && field.component < 0) ||
+                     field.component == propertyEdit_.scriptComponent)) {
+                    return field.rect;
+                }
+            }
+        }
+        return {};
+    }
+    if (propertyEdit_.field == ScenePropertyField::None) {
+        return {};
+    }
+    return ScenePropertyFieldRect(panel, propertyEdit_.field, propertyEdit_.rendererIndex);
+}
+
 void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& input) {
     if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
         return;
@@ -1403,6 +1568,31 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
         state.lastClickTime = -10000.0;
         ClampScenePropertiesScroll(panel);
         return;
+    }
+    for (size_t scriptIndex = 0; scriptIndex < state.propertyLayout.scripts.size();
+         ++scriptIndex) {
+        const SceneScriptLayout& scriptLayout = state.propertyLayout.scripts[scriptIndex];
+        if (scriptLayout.removeButton.w > 1.0f &&
+            scriptLayout.removeButton.contains(input.mouseX, input.mouseY)) {
+            SceneObject* object = state.doc.FindObject(state.activeObject);
+            if (object && scriptIndex < object->scripts.size()) {
+                CancelScenePropertyEdit();
+                object->scripts.erase(object->scripts.begin() +
+                                      static_cast<std::ptrdiff_t>(scriptIndex));
+                MarkSceneDirty(panel);
+                CommitSceneHistory(panel, "移除脚本组件");
+            }
+            return;
+        }
+        for (const SceneScriptFieldLayout& fieldLayout : scriptLayout.fields) {
+            if (fieldLayout.rect.w <= 1.0f || fieldLayout.rect.h <= 1.0f ||
+                !fieldLayout.rect.contains(input.mouseX, input.mouseY)) {
+                continue;
+            }
+            StartSceneScriptFieldEdit(panel, fieldLayout.instance, fieldLayout.field,
+                                      fieldLayout.component, fieldLayout);
+            return;
+        }
     }
     for (int index = 0; index < static_cast<int>(ScenePropertyField::Count); ++index) {
         const Rect fieldRect = state.propertyLayout.fields[index];
@@ -2004,7 +2194,7 @@ bool EditorWorkspace::PropertyPopupItemEnabled(int index) const {
 
 bool EditorWorkspace::ApplyScenePropertyText(Panel& panel, const std::string& text,
                                              bool reportError) {
-    if (propertyEdit_.field == ScenePropertyField::None || panel.type != PanelType::SceneEditor ||
+    if (!HasScenePropertyEdit() || panel.type != PanelType::SceneEditor ||
         !panel.scene.loaded || propertyEdit_.panelId != panel.id) {
         return false;
     }
@@ -2012,6 +2202,55 @@ bool EditorWorkspace::ApplyScenePropertyText(Panel& panel, const std::string& te
     SceneObject* object = state.doc.FindObject(propertyEdit_.objectId);
     if (!object) {
         return false;
+    }
+    if (propertyEdit_.scriptInstance >= 0) {
+        if (propertyEdit_.scriptInstance >= static_cast<int>(object->scripts.size())) {
+            return false;
+        }
+        SceneScriptInstance& script =
+            object->scripts[static_cast<size_t>(propertyEdit_.scriptInstance)];
+        if (propertyEdit_.scriptField < 0 ||
+            propertyEdit_.scriptField >= static_cast<int>(script.fields.size())) {
+            return false;
+        }
+        SceneScriptField& field = script.fields[static_cast<size_t>(propertyEdit_.scriptField)];
+        const int type = ScriptFieldType(script, propertyEdit_.scriptField);
+        const int element = propertyEdit_.scriptComponent >= 0 &&
+                                    propertyEdit_.scriptComponent < 3
+                                ? propertyEdit_.scriptComponent
+                                : 0;
+        float value = 0.0f;
+        if (type == static_cast<int>(intro::ScriptFieldType::Bool)) {
+            std::string lowered;
+            for (char c : text) {
+                if (std::isspace(static_cast<unsigned char>(c)) == 0) {
+                    lowered.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+                }
+            }
+            if (lowered == "true" || lowered == "1") {
+                value = 1.0f;
+            } else if (lowered == "false" || lowered == "0") {
+                value = 0.0f;
+            } else {
+                if (reportError) {
+                    propertyEdit_.error = "请输入 true 或 false";
+                }
+                return false;
+            }
+        } else {
+            if (!ParseSceneNumber(text, value)) {
+                if (reportError) {
+                    propertyEdit_.error = "请输入有效数字";
+                }
+                return false;
+            }
+            if (type == static_cast<int>(intro::ScriptFieldType::Int)) {
+                value = static_cast<float>(static_cast<int>(std::lround(value)));
+            }
+        }
+        propertyEdit_.error.clear();
+        field.value[element] = value;
+        return true;
     }
     if (propertyEdit_.field == ScenePropertyField::Name) {
         const std::string previous = object->name;
@@ -2194,18 +2433,31 @@ bool EditorWorkspace::ApplyScenePropertyText(Panel& panel, const std::string& te
 }
 
 void EditorWorkspace::CancelScenePropertyEdit() {
-    if (propertyEdit_.field == ScenePropertyField::None) {
+    if (!HasScenePropertyEdit()) {
         propertyEdit_ = PropertyEditState{};
         return;
     }
     if (Panel* panel = FindPanel(propertyEdit_.panelId)) {
         if (panel->type == PanelType::SceneEditor && panel->scene.loaded &&
-            (propertyEdit_.field == ScenePropertyField::Name ||
+            (propertyEdit_.scriptInstance >= 0 || propertyEdit_.field == ScenePropertyField::Name ||
              IsTransformField(propertyEdit_.field) || IsLightField(propertyEdit_.field) ||
              IsCameraField(propertyEdit_.field) ||
              IsMeshRendererField(propertyEdit_.field))) {
             if (SceneObject* object = panel->scene.doc.FindObject(propertyEdit_.objectId)) {
-                if (propertyEdit_.field == ScenePropertyField::Name) {
+                if (propertyEdit_.scriptInstance >= 0) {
+                    if (propertyEdit_.scriptInstance < static_cast<int>(object->scripts.size())) {
+                        SceneScriptInstance& script =
+                            object->scripts[static_cast<size_t>(propertyEdit_.scriptInstance)];
+                        if (propertyEdit_.scriptField >= 0 &&
+                            propertyEdit_.scriptField < static_cast<int>(script.fields.size())) {
+                            SceneScriptField& field =
+                                script.fields[static_cast<size_t>(propertyEdit_.scriptField)];
+                            for (int i = 0; i < 3; ++i) {
+                                field.value[i] = propertyEdit_.originalScriptValue[i];
+                            }
+                        }
+                    }
+                } else if (propertyEdit_.field == ScenePropertyField::Name) {
                     // The name field renames live while typing; Esc must put
                     // the old name back instead of leaving a half-typed name.
                     if (object->name != propertyEdit_.originalText) {
@@ -2249,7 +2501,7 @@ void EditorWorkspace::CancelScenePropertyEdit() {
 }
 
 void EditorWorkspace::ConfirmScenePropertyEdit(bool blur) {
-    if (propertyEdit_.field == ScenePropertyField::None) {
+    if (!HasScenePropertyEdit()) {
         propertyEdit_ = PropertyEditState{};
         return;
     }
@@ -2257,6 +2509,47 @@ void EditorWorkspace::ConfirmScenePropertyEdit(bool blur) {
     if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
         !panel->scene.loaded) {
         propertyEdit_ = PropertyEditState{};
+        return;
+    }
+    if (propertyEdit_.scriptInstance >= 0) {
+        if (ApplyScenePropertyText(*panel, propertyEdit_.text, true)) {
+            const SceneObject* object = panel->scene.doc.FindObject(propertyEdit_.objectId);
+            bool changed = false;
+            std::string label = "脚本属性";
+            if (object && propertyEdit_.scriptInstance < static_cast<int>(object->scripts.size())) {
+                const SceneScriptInstance& script =
+                    object->scripts[static_cast<size_t>(propertyEdit_.scriptInstance)];
+                if (propertyEdit_.scriptField >= 0 &&
+                    propertyEdit_.scriptField < static_cast<int>(script.fields.size())) {
+                    const SceneScriptField& field =
+                        script.fields[static_cast<size_t>(propertyEdit_.scriptField)];
+                    const int first = propertyEdit_.scriptComponent >= 0 &&
+                                              propertyEdit_.scriptComponent < 3
+                                          ? propertyEdit_.scriptComponent
+                                          : 0;
+                    const int last = propertyEdit_.scriptComponent >= 0 &&
+                                             propertyEdit_.scriptComponent < 3
+                                         ? first
+                                         : 2;
+                    for (int i = first; i <= last; ++i) {
+                        changed = changed ||
+                                  field.value[i] != propertyEdit_.originalScriptValue[i];
+                    }
+                    label = "脚本属性 " + field.name;
+                }
+            }
+            propertyEdit_ = PropertyEditState{};
+            ClampScenePropertiesScroll(*panel);
+            if (changed) {
+                CommitSceneHistory(*panel, label);
+            } else {
+                SyncSceneDirtyFromSaved(*panel);
+            }
+        } else if (blur) {
+            propertyEdit_ = PropertyEditState{};
+        } else {
+            RefreshScenePropertyEditScroll();
+        }
         return;
     }
     if (propertyEdit_.field == ScenePropertyField::Name) {
@@ -2316,25 +2609,31 @@ void EditorWorkspace::ConfirmScenePropertyEdit(bool blur) {
 }
 
 void EditorWorkspace::RefreshScenePropertyEditScroll() {
-    if (propertyEdit_.field == ScenePropertyField::None) {
+    if (!HasScenePropertyEdit()) {
         return;
     }
     Panel* panel = FindPanel(propertyEdit_.panelId);
     if (!panel || panel->type != PanelType::SceneEditor) {
         return;
     }
+    Rect field;
+    float inset = 0.0f;
     const int index = static_cast<int>(propertyEdit_.field);
-    if (index < 0 || index >= static_cast<int>(ScenePropertyField::Count)) {
-        return;
+    if (propertyEdit_.scriptInstance >= 0) {
+        field = ScenePropertyEditFieldRect(*panel);
+        inset = S(8.0f);
+    } else {
+        if (index < 0 || index >= static_cast<int>(ScenePropertyField::Count)) {
+            return;
+        }
+        field = ScenePropertyFieldRect(*panel, propertyEdit_.field, propertyEdit_.rendererIndex);
+        inset = S(TextInsetForField(*this, propertyEdit_.field));
     }
-    const Rect field =
-        ScenePropertyFieldRect(*panel, propertyEdit_.field, propertyEdit_.rendererIndex);
     if (field.w <= 1.0f || field.h <= 1.0f) {
         propertyEdit_.scrollX = 0.0f;
         return;
     }
     const int inputPx = Px(13.0f);
-    const float inset = S(TextInsetForField(*this, propertyEdit_.field));
     const float maxWidth = std::max(0.0f, field.w - inset - S(6.0f));
     const float caretX =
         fonts_.MeasurePrefix(propertyEdit_.text, propertyEdit_.caret, kFaceRegular, inputPx);
@@ -2350,21 +2649,26 @@ void EditorWorkspace::RefreshScenePropertyEditScroll() {
 
 size_t EditorWorkspace::ScenePropertyEditCaretFromMouse(float mouseX) const {
     const Panel* panel = FindPanel(propertyEdit_.panelId);
-    if (!panel || panel->type != PanelType::SceneEditor ||
-        propertyEdit_.field == ScenePropertyField::None) {
+    if (!panel || panel->type != PanelType::SceneEditor || !HasScenePropertyEdit()) {
         return propertyEdit_.caret;
     }
+    Rect field;
+    float inset = 0.0f;
     const int index = static_cast<int>(propertyEdit_.field);
-    if (index < 0 || index >= static_cast<int>(ScenePropertyField::Count)) {
-        return propertyEdit_.caret;
+    if (propertyEdit_.scriptInstance >= 0) {
+        field = ScenePropertyEditFieldRect(*panel);
+        inset = S(8.0f);
+    } else {
+        if (index < 0 || index >= static_cast<int>(ScenePropertyField::Count)) {
+            return propertyEdit_.caret;
+        }
+        field = ScenePropertyFieldRect(*panel, propertyEdit_.field, propertyEdit_.rendererIndex);
+        inset = S(TextInsetForField(*this, propertyEdit_.field));
     }
-    const Rect field =
-        ScenePropertyFieldRect(*panel, propertyEdit_.field, propertyEdit_.rendererIndex);
     if (field.w <= 1.0f || field.h <= 1.0f) {
         return propertyEdit_.caret;
     }
     const int inputPx = Px(13.0f);
-    const float inset = S(TextInsetForField(*this, propertyEdit_.field));
     const float local = mouseX - field.x - inset + propertyEdit_.scrollX;
     if (local <= 0.0f) {
         return 0;
@@ -2387,7 +2691,7 @@ size_t EditorWorkspace::ScenePropertyEditCaretFromMouse(float mouseX) const {
 }
 
 void EditorWorkspace::UpdateScenePropertyEditInput(const UiInput& input) {
-    if (propertyEdit_.field == ScenePropertyField::None) {
+    if (!HasScenePropertyEdit()) {
         return;
     }
     Panel* panel = FindPanel(propertyEdit_.panelId);
@@ -2395,14 +2699,15 @@ void EditorWorkspace::UpdateScenePropertyEditInput(const UiInput& input) {
         propertyEdit_ = PropertyEditState{};
         return;
     }
-    const int index = static_cast<int>(propertyEdit_.field);
-    if (index < 0 || index >= static_cast<int>(ScenePropertyField::Count)) {
-        propertyEdit_ = PropertyEditState{};
-        return;
+    if (propertyEdit_.scriptInstance < 0) {
+        const int index = static_cast<int>(propertyEdit_.field);
+        if (index < 0 || index >= static_cast<int>(ScenePropertyField::Count)) {
+            propertyEdit_ = PropertyEditState{};
+            return;
+        }
     }
     if (input.mousePressed || input.mousePressedRight) {
-        const Rect field =
-            ScenePropertyFieldRect(*panel, propertyEdit_.field, propertyEdit_.rendererIndex);
+        const Rect field = ScenePropertyEditFieldRect(*panel);
         if (!input.mousePressedRight && field.w > 0.0f && field.h > 0.0f &&
             field.contains(input.mouseX, input.mouseY)) {
             const size_t clicked = ScenePropertyEditCaretFromMouse(input.mouseX);
@@ -2527,7 +2832,7 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
     const bool overlayOpen = actionMenu_.open || draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 ||
                              outlinerDragPanelId_ >= 0 || modal_.kind != ModalKind::None ||
                              inlineEdit_.kind != InlineEditKind::None ||
-                             propertyEdit_.field != ScenePropertyField::None ||
+                             HasScenePropertyEdit() ||
                              propertyPopup_.kind != PropertyPopupKind::None;
 
     auto fieldEditing = [&](ScenePropertyField field, int rendererIndex = 0) {
@@ -2535,38 +2840,13 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                propertyEdit_.objectId == active->id &&
                propertyEdit_.rendererIndex == rendererIndex;
     };
-    auto drawEditableField = [&](const Rect& field, ScenePropertyField fieldId,
-                                 const std::string& displayText, int rendererIndex = 0) {
-        if (field.w <= 1.0f || field.h <= 1.0f) {
-            return;
-        }
-        const bool editing = fieldEditing(fieldId, rendererIndex);
+    auto drawInputField = [&](const Rect& field, bool editing, float inset,
+                              const std::string& displayText) {
         Color border = editing ? (propertyEdit_.error.empty() ? theme_.fieldBorderFocus
                                                               : theme_.danger)
                                : theme_.fieldBorder;
         drawList.AddRoundedRect(field, S(5.0f), theme_.fieldBg);
         drawList.AddRoundedRectOutline(field, S(5.0f), std::max(1.0f, S(1.0f)), border);
-        const float inset = S(TextInsetForField(*this, fieldId));
-        if (fieldId == ScenePropertyField::LightColor && active->light.has_value()) {
-            // Unity-style Color swatch: the editable value beside it is the
-            // hex colour (#RRGGBB) and updates the swatch live.
-            const float swatchSize = std::min(S(14.0f), field.h - S(8.0f));
-            const Rect swatch{field.x + S(7.0f), field.y + (field.h - swatchSize) * 0.5f,
-                              swatchSize, swatchSize};
-            drawList.AddRoundedRect(swatch, S(3.0f),
-                                    SceneLightSwatchColor(*active->light));
-            drawList.AddRoundedRectOutline(swatch, S(3.0f), std::max(1.0f, S(1.0f)),
-                                           WithAlpha(theme_.textDim, 190));
-        } else if (fieldId == ScenePropertyField::CameraBackgroundColor &&
-                   active->camera.has_value()) {
-            const float swatchSize = std::min(S(14.0f), field.h - S(8.0f));
-            const Rect swatch{field.x + S(7.0f), field.y + (field.h - swatchSize) * 0.5f,
-                              swatchSize, swatchSize};
-            drawList.AddRoundedRect(swatch, S(3.0f),
-                                    SceneRgbSwatchColor(active->camera->backgroundColor));
-            drawList.AddRoundedRectOutline(swatch, S(3.0f), std::max(1.0f, S(1.0f)),
-                                           WithAlpha(theme_.textDim, 190));
-        }
         if (editing) {
             RefreshScenePropertyEditScroll();
             const float textStart = field.x + inset - propertyEdit_.scrollX;
@@ -2610,6 +2890,46 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                                            kFaceRegular, inputPx, theme_.text, maxWidth);
             }
         }
+    };
+    auto drawEditableField = [&](const Rect& field, ScenePropertyField fieldId,
+                                 const std::string& displayText, int rendererIndex = 0) {
+        if (field.w <= 1.0f || field.h <= 1.0f) {
+            return;
+        }
+        if (fieldId == ScenePropertyField::LightColor && active->light.has_value()) {
+            // Unity-style Color swatch: the editable value beside it is the
+            // hex colour (#RRGGBB) and updates the swatch live.
+            const float swatchSize = std::min(S(14.0f), field.h - S(8.0f));
+            const Rect swatch{field.x + S(7.0f), field.y + (field.h - swatchSize) * 0.5f,
+                              swatchSize, swatchSize};
+            drawList.AddRoundedRect(swatch, S(3.0f),
+                                    SceneLightSwatchColor(*active->light));
+            drawList.AddRoundedRectOutline(swatch, S(3.0f), std::max(1.0f, S(1.0f)),
+                                           WithAlpha(theme_.textDim, 190));
+        } else if (fieldId == ScenePropertyField::CameraBackgroundColor &&
+                   active->camera.has_value()) {
+            const float swatchSize = std::min(S(14.0f), field.h - S(8.0f));
+            const Rect swatch{field.x + S(7.0f), field.y + (field.h - swatchSize) * 0.5f,
+                              swatchSize, swatchSize};
+            drawList.AddRoundedRect(swatch, S(3.0f),
+                                    SceneRgbSwatchColor(active->camera->backgroundColor));
+            drawList.AddRoundedRectOutline(swatch, S(3.0f), std::max(1.0f, S(1.0f)),
+                                           WithAlpha(theme_.textDim, 190));
+        }
+        drawInputField(field, fieldEditing(fieldId, rendererIndex),
+                       S(TextInsetForField(*this, fieldId)), displayText);
+    };
+    auto drawScriptField = [&](const SceneScriptFieldLayout& scriptField, const Rect& field,
+                               const std::string& displayText) {
+        if (field.w <= 1.0f || field.h <= 1.0f) {
+            return;
+        }
+        const bool editing = propertyEdit_.scriptInstance == scriptField.instance &&
+                             propertyEdit_.scriptField == scriptField.field &&
+                             propertyEdit_.scriptComponent == scriptField.component &&
+                             propertyEdit_.panelId == panel.id &&
+                             propertyEdit_.objectId == active->id;
+        drawInputField(field, editing, S(8.0f), displayText);
     };
     auto drawOptionField = [&](const Rect& field, const std::string& displayText, bool locked,
                                ScenePropertyField fieldId = ScenePropertyField::None) {
@@ -3155,6 +3475,92 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                 }
             }
         }
+        // Attached C++ script components.
+        for (size_t scriptIndex = 0;
+             scriptIndex < active->scripts.size() && scriptIndex < layout.scripts.size();
+             ++scriptIndex) {
+            const SceneScriptInstance& script = active->scripts[scriptIndex];
+            const SceneScriptLayout& scriptLayout = layout.scripts[scriptIndex];
+            if (scriptLayout.card.w <= 1.0f || scriptLayout.card.h <= 1.0f) {
+                continue;
+            }
+            drawList.AddRoundedRect(scriptLayout.card, S(7.0f), WithAlpha(theme_.navBg, 150));
+            drawList.AddRoundedRectOutline(scriptLayout.card, S(7.0f), std::max(1.0f, S(1.0f)),
+                                           theme_.divider);
+            const Rect header = scriptLayout.header;
+            if (header.w > 0.0f && header.h > 0.0f) {
+                const bool headerHover = !overlayOpen && header.contains(mouseX_, mouseY_);
+                const Rect chevron{header.x + S(2.0f), header.center().y - chevronSize * 0.5f,
+                                   chevronSize, chevronSize};
+                icons::Chevron(drawList, chevron, true,
+                               headerHover ? theme_.text : theme_.textDim);
+                const std::string title = script.className.empty() ? script.path : script.className;
+                drawList.AddTextEllipsized(fonts_, header.x + S(22.0f),
+                                           BaselineInRect(header, kFaceBold, titlePx), title,
+                                           kFaceBold, titlePx, theme_.text,
+                                           std::max(0.0f, header.w - S(30.0f)));
+                const float titleWidth = fonts_.Measure(title, kFaceBold, titlePx);
+                const float subX = header.x + S(22.0f) + titleWidth + S(8.0f);
+                const Rect removeButton = scriptLayout.removeButton;
+                const float subRight =
+                    removeButton.w > 1.0f ? removeButton.x - S(4.0f) : header.right();
+                const Rect subRect{subX, header.y, std::max(0.0f, subRight - subX), header.h};
+                if (subRect.w > S(4.0f)) {
+                    drawList.AddTextEllipsized(fonts_, subRect.x,
+                                               BaselineInRect(subRect, kFaceRegular, bodyPx),
+                                               script.path, kFaceRegular, bodyPx,
+                                               theme_.textFaint, subRect.w);
+                }
+                if (removeButton.w > 1.0f && removeButton.h > 1.0f) {
+                    const bool removeHover =
+                        !overlayOpen && removeButton.contains(mouseX_, mouseY_);
+                    if (removeHover) {
+                        drawList.AddRoundedRect(removeButton, S(5.0f),
+                                                WithAlpha(theme_.danger, 34));
+                    }
+                    icons::Close(drawList, removeButton.inset(S(5.0f)),
+                                 removeHover ? theme_.danger : theme_.textDim);
+                }
+            }
+            for (const SceneScriptFieldLayout& fieldLayout : scriptLayout.fields) {
+                if (fieldLayout.instance < 0 ||
+                    static_cast<size_t>(fieldLayout.instance) >= active->scripts.size()) {
+                    continue;
+                }
+                const SceneScriptInstance& owner =
+                    active->scripts[static_cast<size_t>(fieldLayout.instance)];
+                if (fieldLayout.field < 0 ||
+                    static_cast<size_t>(fieldLayout.field) >= owner.fields.size()) {
+                    continue;
+                }
+                const SceneScriptField& field =
+                    owner.fields[static_cast<size_t>(fieldLayout.field)];
+                const int element = fieldLayout.component >= 0 && fieldLayout.component < 3
+                                        ? fieldLayout.component
+                                        : 0;
+                if (fieldLayout.component <= 0) {
+                    const Rect labelRect{prop.x + padX + S(8.0f), fieldLayout.rect.y,
+                                         std::max(0.0f, fieldLayout.rect.x -
+                                                            (prop.x + padX + S(8.0f)) - S(4.0f)),
+                                         fieldLayout.rect.h};
+                    if (labelRect.w > 0.0f) {
+                        drawList.AddTextEllipsized(
+                            fonts_, labelRect.x,
+                            BaselineInRect(labelRect, kFaceRegular, bodyPx), field.name,
+                            kFaceRegular, bodyPx, theme_.textDim, labelRect.w);
+                    }
+                }
+                std::string display;
+                if (fieldLayout.type == static_cast<int>(intro::ScriptFieldType::Bool)) {
+                    display = field.value[element] != 0.0f ? "true" : "false";
+                } else if (fieldLayout.type == static_cast<int>(intro::ScriptFieldType::Int)) {
+                    display = std::to_string(static_cast<int>(field.value[element]));
+                } else {
+                    display = FormatSceneNumber(field.value[element]);
+                }
+                drawScriptField(fieldLayout, fieldLayout.rect, display);
+            }
+        }
         // Add-component affordance below the last component card.
         const Rect addButton = layout.addComponentButton;
         if (addButton.w > 1.0f && addButton.h > 1.0f) {
@@ -3176,11 +3582,10 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
     }
     drawList.ResetScissor();
 
-    if (propertyEdit_.field != ScenePropertyField::None && propertyEdit_.panelId == panel.id &&
+    if (HasScenePropertyEdit() && propertyEdit_.panelId == panel.id &&
         propertyEdit_.objectId == active->id && !propertyEdit_.error.empty()) {
         const int errorPx = Px(12.0f);
-        const Rect field = ScenePropertyFieldRect(panel, propertyEdit_.field,
-                                                  propertyEdit_.rendererIndex);
+        const Rect field = ScenePropertyEditFieldRect(panel);
         const float errorWidth = fonts_.Measure(propertyEdit_.error, kFaceRegular, errorPx);
         const float boxWidth =
             std::min(std::max(S(48.0f), errorWidth + S(14.0f)),
