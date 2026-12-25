@@ -5,6 +5,8 @@ Intro Engine 的起始页 / 启动器。使用 **C++17 + Vulkan + CMake + MSVC**
 没有使用 ImGui、Qt 或其他 UI 框架。字体通过 `stb_truetype` 动态烘焙成字形图集，图标全部
 由圆角矩形、圆环、折线和多边形实时绘制。
 
+> **中文完整教程（v0.1.0）：[tutorial.pdf](tutorial.pdf)** — 从 GitHub Releases 下载开始，覆盖项目、场景、灯光、材质、网格、C++ 脚本、运行调试、无窗口验证与 Debug / Release 构建。
+
 ## 功能
 
 - 主题颜色：个性设置中可选“跟随系统 / 浅色 / 深色”，选择保存到
