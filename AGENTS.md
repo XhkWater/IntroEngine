@@ -12,4 +12,6 @@ TODO要一个一个的更新，不要做完全部之后再一起更新
 
 写完在github上发Release，版本始终v0.1.0
 
+每次改完功能要更新tutorial.pdf
+
 如果你的AGENT是deepseek harness，最好不要让上下文占用超过70%
