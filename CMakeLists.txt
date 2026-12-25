@@ -181,6 +181,8 @@ add_executable(IntroEngine WIN32
     src/scripting.cpp
     src/scripting.h
     src/runtime/IE.h
+    src/player.cpp
+    src/player.h
     src/editor_layout.cpp
     src/editor_layout.h
     src/settings_page.cpp

@@ -1,0 +1,19 @@
+#pragma once
+
+#include <filesystem>
+
+namespace intro {
+
+// Standalone player window: `IntroEngine.exe --run <projectRoot>`.
+// Loads the project's default scene and compiled script library
+// (.intro_build/IntroScripts.dll), renders through the default camera and
+// ticks the attached C++ components. Progress / errors are appended to
+// <projectRoot>/.intro_build/run.log for the editor's debug panel.
+//
+// `hiddenWindow` + `maxFrames` are an automation hook: the real window and
+// renderer are still created, but the window is never shown and the loop exits
+// after that many frames. Normal launches pass false / 0.
+int RunPlayer(const std::filesystem::path& projectRoot, bool hiddenWindow = false,
+              int maxFrames = 0);
+
+} // namespace intro

@@ -2,6 +2,7 @@
 #include "common.h"
 #include "log.h"
 #include "platform.h"
+#include "player.h"
 #include "preview.h"
 #include "vk_context.h"
 
@@ -72,6 +73,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     bool smokeEditor = false;
     bool previewMode = false;
     bool selfTestMode = false;
+    bool runMode = false;
+    bool runHeadless = false;
+    int runFrames = 0;
+    std::filesystem::path runProject;
     std::filesystem::path previewDir = L"previews";
     std::filesystem::path selfTestDir =
         std::filesystem::temp_directory_path() / L"IntroEngineSelfTest";
@@ -96,12 +101,30 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 selfTestDir = intro::platform::PathFromUtf8(arguments[i + 1]);
                 ++i;
             }
+        } else if (argument == "--run") {
+            if (i + 1 < arguments.size() && arguments[i + 1].rfind("--", 0) != 0) {
+                runMode = true;
+                runProject = intro::platform::PathFromUtf8(arguments[i + 1]);
+                ++i;
+            }
+        } else if (argument == "--headless") {
+            runHeadless = true;
+        } else if (argument == "--run-frames") {
+            if (i + 1 < arguments.size()) {
+                try {
+                    runFrames = std::max(0, std::stoi(arguments[i + 1]));
+                    ++i;
+                } catch (...) {
+                }
+            }
         }
     }
 
     int exitCode = 0;
     try {
-        if (selfTestMode) {
+        if (runMode) {
+            exitCode = intro::RunPlayer(runProject, runHeadless, runFrames);
+        } else if (selfTestMode) {
             exitCode = intro::RunSelfTest(selfTestDir);
         } else if (smokeEditor) {
             exitCode = intro::RunEditorWindowSmokeTest(validation);
