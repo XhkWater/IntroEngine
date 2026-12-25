@@ -588,6 +588,9 @@ public:
     bool ScenePropertyEditActive() const { return HasScenePropertyEdit(); }
     std::string ScenePropertyEditText() const { return propertyEdit_.text; }
     std::string ScenePropertyError() const { return propertyEdit_.error; }
+    // 运行 menu commands: compile the active scene's C++ scripts / launch the
+    // standalone player window.
+    void CompileProjectScriptsFromMenu();
     // Blender-style Edit Mode (Tab). All helpers are transient view state and
     // never mark the scene dirty by themselves.
     bool SceneEditModeActive(int panelId) const;
@@ -1760,6 +1763,22 @@ private:
     // Last script build result shown in the output / diagnostics drawer.
     intro::ScriptBuildResult lastScriptBuild_;
     std::vector<std::string> scriptDebugLog_;
+    // Output drawer (运行 → 编译 / 运行 diagnostics).
+    struct ScriptOutputLayout {
+        Rect drawer{};
+        Rect header{};
+        Rect tabCompile{};
+        Rect tabDebug{};
+        Rect close{};
+        Rect content{};
+    };
+    ScriptOutputLayout ComputeScriptOutputLayout() const;
+    void DrawScriptOutput(DrawList& drawList);
+    void UpdateScriptOutputInput(const UiInput& input);
+    void ShowScriptOutput(int tab);
+    bool scriptOutputVisible_ = false;
+    int scriptOutputTab_ = 0;
+    float scriptOutputScroll_ = 0.0f;
     int fileDropNodeId_ = -1;
     float rowDragStartX_ = 0.0f;
     float rowDragStartY_ = 0.0f;

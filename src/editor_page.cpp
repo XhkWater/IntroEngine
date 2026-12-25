@@ -583,6 +583,12 @@ void EditorPage::ExecuteMenuItem(int menu, int index) {
         }
         return;
     }
+    if (menu == 2) {
+        if (index == 0) {
+            workspace_.CompileProjectScriptsFromMenu();
+        }
+        return;
+    }
     if (menu != 4) {
         return;
     }

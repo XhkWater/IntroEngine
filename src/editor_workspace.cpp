@@ -1,4 +1,4 @@
-#include "editor_workspace.h"
+﻿#include "editor_workspace.h"
 
 #include "draw.h"
 #include "font.h"
@@ -1961,6 +1961,211 @@ void EditorWorkspace::CompileProjectScriptsForPanel(Panel& panel) {
         }
     }
     LogInfo("Script build finished: %s", lastScriptBuild_.summary.c_str());
+    ShowScriptOutput(0);
+}
+
+void EditorWorkspace::ShowScriptOutput(int tab) {
+    scriptOutputVisible_ = true;
+    scriptOutputTab_ = std::clamp(tab, 0, 1);
+    scriptOutputScroll_ = 0.0f;
+}
+
+void EditorWorkspace::CompileProjectScriptsFromMenu() {
+    Panel* target = nullptr;
+    if (Panel* active = FindPanel(activePanelId_)) {
+        if (active->type == PanelType::SceneEditor && active->scene.loaded) {
+            target = active;
+        }
+    }
+    if (!target) {
+        for (auto& panel : panels_) {
+            if (panel->type == PanelType::SceneEditor && panel->scene.loaded) {
+                target = panel.get();
+                break;
+            }
+        }
+    }
+    if (target) {
+        CompileProjectScriptsForPanel(*target);
+        return;
+    }
+    lastScriptBuild_ = intro::ScriptBuildResult{};
+    lastScriptBuild_.success = false;
+    lastScriptBuild_.summary = "编译失败";
+    lastScriptBuild_.messages.push_back(
+        {intro::ScriptMessage::Kind::Error, "没有打开且已加载的场景，无法确定要编译的脚本"});
+    scriptDebugLog_.clear();
+    scriptDebugLog_.push_back("[编译失败] 没有打开且已加载的场景");
+    ShowScriptOutput(0);
+}
+
+EditorWorkspace::ScriptOutputLayout EditorWorkspace::ComputeScriptOutputLayout() const {
+    const Rect work = WorkArea();
+    ScriptOutputLayout layout;
+    const float w = std::min(S(720.0f), std::max(S(260.0f), work.w - S(24.0f)));
+    const float h = std::min(S(212.0f), std::max(S(120.0f), work.h - S(24.0f)));
+    layout.drawer = {work.right() - w - S(12.0f), work.bottom() - h - S(12.0f), w, h};
+    layout.header = {layout.drawer.x, layout.drawer.y, w, S(38.0f)};
+    layout.tabCompile = {layout.drawer.x + S(68.0f), layout.drawer.y + S(7.0f), S(58.0f),
+                         S(24.0f)};
+    layout.tabDebug = {layout.tabCompile.right() + S(4.0f), layout.drawer.y + S(7.0f),
+                       S(58.0f), S(24.0f)};
+    layout.close = {layout.drawer.right() - S(30.0f), layout.drawer.y + S(8.0f), S(22.0f),
+                    S(22.0f)};
+    layout.content = {layout.drawer.x + S(14.0f), layout.header.bottom() + S(6.0f),
+                      layout.drawer.w - S(28.0f), std::max(0.0f, layout.drawer.h - S(50.0f))};
+    return layout;
+}
+
+void EditorWorkspace::UpdateScriptOutputInput(const UiInput& input) {
+    const ScriptOutputLayout layout = ComputeScriptOutputLayout();
+    if (input.mousePressed) {
+        if (layout.tabCompile.contains(input.mouseX, input.mouseY)) {
+            scriptOutputTab_ = 0;
+            scriptOutputScroll_ = 0.0f;
+        } else if (layout.tabDebug.contains(input.mouseX, input.mouseY)) {
+            scriptOutputTab_ = 1;
+            scriptOutputScroll_ = 0.0f;
+        } else if (layout.close.contains(input.mouseX, input.mouseY)) {
+            scriptOutputVisible_ = false;
+        }
+    }
+    if (std::fabs(input.scrollY) > 0.001f && layout.content.contains(input.mouseX, input.mouseY)) {
+        scriptOutputScroll_ = std::max(0.0f, scriptOutputScroll_ - input.scrollY * 3.0f);
+    }
+}
+
+void EditorWorkspace::DrawScriptOutput(DrawList& drawList) {
+    if (!scriptOutputVisible_) {
+        return;
+    }
+    const ScriptOutputLayout layout = ComputeScriptOutputLayout();
+    const Rect drawer = layout.drawer;
+    if (drawer.w <= 1.0f || drawer.h <= 1.0f) {
+        return;
+    }
+    // Soft shadow, surface and hairline border.
+    drawList.AddRoundedRect({drawer.x + S(2.0f), drawer.y + S(8.0f), drawer.w, drawer.h},
+                            S(12.0f), WithAlpha(theme_.shadow, 70));
+    drawList.AddRoundedRect(drawer, S(12.0f), theme_.dialogBg);
+    drawList.AddRoundedRectOutline(drawer, S(12.0f), std::max(1.0f, S(1.0f)),
+                                   theme_.dialogBorder);
+    drawList.AddRect({drawer.x + S(1.0f), layout.header.bottom() - S(1.0f),
+                      drawer.w - S(2.0f), std::max(1.0f, S(1.0f))}, theme_.divider);
+
+    const int titlePx = Px(13.0f);
+    drawList.AddText(fonts_, drawer.x + S(14.0f),
+                     BaselineInRect(layout.header, kFaceBold, titlePx), "输出", kFaceBold,
+                     titlePx, theme_.text);
+
+    const int tabPx = Px(12.0f);
+    auto drawTab = [&](const Rect& rect, const char* label, int index) {
+        const bool active = scriptOutputTab_ == index;
+        const bool hovered = drawer.contains(mouseX_, mouseY_) &&
+                             rect.contains(mouseX_, mouseY_);
+        if (active) {
+            drawList.AddRoundedRect(rect, S(6.0f), Mix(theme_.fieldBg, theme_.accent, 0.16f));
+            drawList.AddRoundedRectOutline(rect, S(6.0f), std::max(1.0f, S(1.0f)),
+                                           WithAlpha(theme_.accent, 170));
+        } else if (hovered) {
+            drawList.AddRoundedRect(rect, S(6.0f), theme_.rowHover);
+        }
+        const float textWidth = fonts_.Measure(label, active ? kFaceBold : kFaceRegular, tabPx);
+        drawList.AddText(fonts_, rect.center().x - textWidth * 0.5f,
+                         BaselineInRect(rect, active ? kFaceBold : kFaceRegular, tabPx), label,
+                         active ? kFaceBold : kFaceRegular, tabPx,
+                         active ? theme_.accent : theme_.textDim);
+    };
+    drawTab(layout.tabCompile, "编译", 0);
+    drawTab(layout.tabDebug, "调试", 1);
+
+    const bool closeHover = drawer.contains(mouseX_, mouseY_) &&
+                            layout.close.contains(mouseX_, mouseY_);
+    if (closeHover) {
+        drawList.AddRoundedRect(layout.close, S(5.0f), theme_.rowHover);
+    }
+    icons::Close(drawList, layout.close.inset(S(4.0f)),
+                 closeHover ? theme_.text : theme_.textDim);
+
+    // Collect the visible lines with a semantic colour.
+    struct Line {
+        std::string text;
+        Color color;
+    };
+    std::vector<Line> lines;
+    if (scriptOutputTab_ == 0) {
+        if (lastScriptBuild_.summary.empty() && lastScriptBuild_.messages.empty()) {
+            lines.push_back(
+                {"尚无编译记录。将 .cpp 拖到场景物体上，或使用 运行 → 编译。", theme_.textFaint});
+        } else {
+            if (!lastScriptBuild_.summary.empty()) {
+                lines.push_back({lastScriptBuild_.summary,
+                                 lastScriptBuild_.success ? Color{0x3F, 0xB9, 0x50, 255}
+                                                          : theme_.danger});
+            }
+            for (const intro::ScriptMessage& message : lastScriptBuild_.messages) {
+                Color color = theme_.textDim;
+                std::string prefix;
+                if (message.kind == intro::ScriptMessage::Kind::Error) {
+                    color = theme_.danger;
+                    prefix = "错误  ";
+                } else if (message.kind == intro::ScriptMessage::Kind::Warning) {
+                    color = Color{0xE6, 0xA2, 0x3C, 255};
+                    prefix = "警告  ";
+                } else {
+                    prefix = "信息  ";
+                }
+                lines.push_back({prefix + message.text, color});
+            }
+        }
+    } else {
+        if (scriptDebugLog_.empty()) {
+            lines.push_back({"暂无调试信息。运行场景后，脚本日志会显示在这里。", theme_.textFaint});
+        } else {
+            for (const std::string& entry : scriptDebugLog_) {
+                Color color = theme_.textDim;
+                if (entry.rfind("[错误]", 0) == 0 || entry.rfind("[编译失败]", 0) == 0) {
+                    color = theme_.danger;
+                } else if (entry.rfind("[警告]", 0) == 0) {
+                    color = Color{0xE6, 0xA2, 0x3C, 255};
+                } else if (entry.rfind("[运行]", 0) == 0) {
+                    color = theme_.accent;
+                }
+                lines.push_back({entry, color});
+            }
+        }
+    }
+    const Rect content = layout.content;
+    const float lineH = S(20.0f);
+    const int visibleLines = std::max(1, static_cast<int>(content.h / lineH));
+    const float maxScroll =
+        static_cast<float>(std::max(0, static_cast<int>(lines.size()) - visibleLines));
+    scriptOutputScroll_ = std::clamp(scriptOutputScroll_, 0.0f, maxScroll);
+    drawList.SetScissor(content);
+    const int px = Px(12.0f);
+    const int first = static_cast<int>(scriptOutputScroll_);
+    for (int row = 0; row < visibleLines && first + row < static_cast<int>(lines.size());
+         ++row) {
+        const Line& line = lines[static_cast<size_t>(first + row)];
+        const Rect rowRect{content.x, content.y + static_cast<float>(row) * lineH, content.w,
+                           lineH};
+        drawList.AddTextEllipsized(fonts_, rowRect.x,
+                                   BaselineInRect(rowRect, kFaceRegular, px), line.text,
+                                   kFaceRegular, px, line.color, rowRect.w - S(8.0f));
+    }
+    drawList.ResetScissor();
+    if (maxScroll > 0.0f) {
+        const float trackX = content.right() + S(4.0f);
+        const float trackTop = content.y;
+        const float trackH = content.h;
+        drawList.AddRoundedRect({trackX, trackTop, S(3.0f), trackH}, S(1.5f),
+                                WithAlpha(theme_.divider, 130));
+        const float thumbH = std::max(S(16.0f), trackH * static_cast<float>(visibleLines) /
+                                                          static_cast<float>(lines.size()));
+        const float thumbY =
+            trackTop + (trackH - thumbH) * (scriptOutputScroll_ / maxScroll);
+        drawList.AddRoundedRect({trackX, thumbY, S(3.0f), thumbH}, S(1.5f), theme_.textDim);
+    }
 }
 
 bool EditorWorkspace::DropMaterialFileOnSceneRendererAt(
@@ -9806,6 +10011,23 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
+    if (scriptOutputVisible_) {
+        const ScriptOutputLayout outputLayout = ComputeScriptOutputLayout();
+        if (outputLayout.drawer.contains(input.mouseX, input.mouseY)) {
+            UpdateScriptOutputInput(input);
+            ComputeLayout();
+            LayoutActionMenu();
+            LayoutModal();
+            hoverSplitterIndex_ = -1;
+            cursor_ = (outputLayout.tabCompile.contains(mouseX_, mouseY_) ||
+                       outputLayout.tabDebug.contains(mouseX_, mouseY_) ||
+                       outputLayout.close.contains(mouseX_, mouseY_))
+                          ? CursorType::Hand
+                          : CursorType::Arrow;
+            return cursor_;
+        }
+    }
+
     if (actionMenu_.open) {
         if (input.mousePressedRight) {
             DismissActionMenu();
@@ -10726,6 +10948,7 @@ void EditorWorkspace::Draw(DrawList& drawList) {
         DrawOutlinerDragOverlay(drawList);
     }
     DrawActionOverlay(drawList);
+    DrawScriptOutput(drawList);
     DrawModal(drawList);
 }
 
