@@ -3,6 +3,7 @@
 #include "common.h"
 #include "draw.h"
 #include "font.h"
+#include "gpu_scene_renderer.h"
 #include "log.h"
 #include "platform.h"
 #include "scene.h"
@@ -13,13 +14,11 @@
 
 #include <GLFW/glfw3.h>
 #include <nlohmann/json.hpp>
-#include <stb_image_write.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
-#include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -31,67 +30,22 @@ namespace {
 using json = nlohmann::json;
 
 // ---------------------------------------------------------------------------
-// Small vector helpers (local to the player's software rasteriser)
+// GPU scene camera
 // ---------------------------------------------------------------------------
 
-Vec3 Add(const Vec3& a, const Vec3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
-Vec3 Sub(const Vec3& a, const Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
-Vec3 Scale(const Vec3& v, float s) { return {v.x * s, v.y * s, v.z * s}; }
-float Dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-Vec3 Cross(const Vec3& a, const Vec3& b) {
+Vec3 Add3(const Vec3& a, const Vec3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Vec3 Sub3(const Vec3& a, const Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec3 Scale3(const Vec3& v, float s) { return {v.x * s, v.y * s, v.z * s}; }
+float Dot3(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Vec3 Cross3(const Vec3& a, const Vec3& b) {
     return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
 }
-Vec3 Normalize(const Vec3& v) {
-    const float length = std::sqrt(Dot(v, v));
-    return length > 1.0e-12f ? Scale(v, 1.0f / length) : Vec3{};
+Vec3 Normalize3(const Vec3& v) {
+    const float length = std::sqrt(Dot3(v, v));
+    return length > 1.0e-12f ? Scale3(v, 1.0f / length) : Vec3{};
 }
 
-uint8_t Channel(float value) {
-    return static_cast<uint8_t>(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f);
-}
-
-// A pleasant, stable colour per object id so shapes are easy to tell apart.
-Color ObjectColor(int id) {
-    const float hue = std::fmod(0.07f + 0.61803398875f * static_cast<float>(id), 1.0f);
-    const float s = 0.48f;
-    const float v = 0.92f;
-    const float h6 = hue * 6.0f;
-    const int sector = static_cast<int>(std::floor(h6)) % 6;
-    const float f = h6 - std::floor(h6);
-    const float p = v * (1.0f - s);
-    const float q = v * (1.0f - s * f);
-    const float t = v * (1.0f - s * (1.0f - f));
-    float r = v, g = v, b = v;
-    switch (sector) {
-    case 0: r = v; g = t; b = p; break;
-    case 1: r = q; g = v; b = p; break;
-    case 2: r = p; g = v; b = t; break;
-    case 3: r = p; g = q; b = v; break;
-    case 4: r = t; g = p; b = v; break;
-    default: r = v; g = p; b = q; break;
-    }
-    return {Channel(r), Channel(g), Channel(b), 255};
-}
-
-// ---------------------------------------------------------------------------
-// Software rasteriser: perspective / orthographic camera, near-plane clip,
-// z-buffer and flat two-sided lambert shading.
-// ---------------------------------------------------------------------------
-
-struct RenderCamera {
-    Vec3 eye{};
-    Vec3 forward{0.0f, 0.0f, -1.0f};
-    Vec3 right{1.0f, 0.0f, 0.0f};
-    Vec3 up{0.0f, 1.0f, 0.0f};
-    bool perspective = true;
-    float tanHalfFov = 1.0f;
-    float orthoSize = 5.0f;
-    float nearPlane = 0.05f;
-    float farPlane = 1000.0f;
-    Vec3 background{0.19215687f, 0.30196078f, 0.47450980f};
-};
-
-bool BuildCamera(const SceneDocument& doc, RenderCamera& out) {
+bool BuildGpuCamera(const SceneDocument& doc, GpuSceneCamera& out) {
     const int cameraId = doc.DefaultCameraId();
     if (cameraId < 0) {
         return false;
@@ -105,25 +59,25 @@ bool BuildCamera(const SceneDocument& doc, RenderCamera& out) {
     const Vec3 rawRight{world.m[0][0], world.m[1][0], world.m[2][0]};
     const Vec3 rawUp{world.m[0][1], world.m[1][1], world.m[2][1]};
     const Vec3 rawBack{world.m[0][2], world.m[1][2], world.m[2][2]};
-    Vec3 forward = Normalize(Scale(rawBack, -1.0f));
-    if (Dot(forward, forward) < 0.5f) {
+    Vec3 forward = Normalize3(Scale3(rawBack, -1.0f));
+    if (Dot3(forward, forward) < 0.5f) {
         forward = {0.0f, 0.0f, -1.0f};
     }
-    Vec3 right = Normalize(Sub(rawRight, Scale(forward, Dot(rawRight, forward))));
-    if (Dot(right, right) < 0.5f) {
-        right = Normalize(Cross(forward, rawUp));
+    Vec3 right = Normalize3(Sub3(rawRight, Scale3(forward, Dot3(rawRight, forward))));
+    if (Dot3(right, right) < 0.5f) {
+        right = Normalize3(Cross3(forward, rawUp));
     }
-    if (Dot(right, right) < 0.5f) {
+    if (Dot3(right, right) < 0.5f) {
         right = {1.0f, 0.0f, 0.0f};
     }
-    Vec3 up = Normalize(Cross(right, forward));
-    if (Dot(up, up) < 0.5f) {
+    Vec3 up = Normalize3(Cross3(right, forward));
+    if (Dot3(up, up) < 0.5f) {
         up = {0.0f, 1.0f, 0.0f};
     }
     const auto finiteOr = [](float value, float fallback) {
         return std::isfinite(value) ? value : fallback;
     };
-    out = RenderCamera{};
+    out = GpuSceneCamera{};
     out.eye = {world.m[0][3], world.m[1][3], world.m[2][3]};
     out.right = right;
     out.up = up;
@@ -138,193 +92,6 @@ bool BuildCamera(const SceneDocument& doc, RenderCamera& out) {
                       finiteOr(camera.backgroundColor.y, 0.30196078f),
                       finiteOr(camera.backgroundColor.z, 0.47450980f)};
     return true;
-}
-
-Vec3 WorldPoint(const Mat4& m, const Vec3& p) {
-    return {m.m[0][0] * p.x + m.m[0][1] * p.y + m.m[0][2] * p.z + m.m[0][3],
-            m.m[1][0] * p.x + m.m[1][1] * p.y + m.m[1][2] * p.z + m.m[1][3],
-            m.m[2][0] * p.x + m.m[2][1] * p.y + m.m[2][2] * p.z + m.m[2][3]};
-}
-
-Vec3 ToCamera(const RenderCamera& camera, const Vec3& world) {
-    const Vec3 rel = Sub(world, camera.eye);
-    return {Dot(rel, camera.right), Dot(rel, camera.up), Dot(rel, camera.forward)};
-}
-
-// Clips a camera-space triangle against z >= near. Returns the number of
-// vertices (3 or 4).
-int ClipNear(const Vec3 in[3], float nearPlane, Vec3 out[4]) {
-    int count = 0;
-    for (int i = 0; i < 3; ++i) {
-        const Vec3& current = in[i];
-        const Vec3& next = in[(i + 1) % 3];
-        const bool currentInside = current.z >= nearPlane;
-        const bool nextInside = next.z >= nearPlane;
-        if (currentInside) {
-            out[count++] = current;
-        }
-        if (currentInside != nextInside) {
-            const float delta = next.z - current.z;
-            const float t = std::fabs(delta) > 1.0e-12f ? (nearPlane - current.z) / delta : 0.0f;
-            out[count++] = {current.x + (next.x - current.x) * t,
-                            current.y + (next.y - current.y) * t, nearPlane};
-        }
-    }
-    return count;
-}
-
-void RasterizeTriangle(const Vec3 camPos[3], Color color, const RenderCamera& camera, int width,
-                       int height, Color* pixels, float* depth) {
-    const float halfW = static_cast<float>(width) * 0.5f;
-    const float halfH = static_cast<float>(height) * 0.5f;
-    const float focal = halfH / camera.tanHalfFov;
-    const float orthoScale = halfH / camera.orthoSize;
-    float sx[3];
-    float sy[3];
-    for (int i = 0; i < 3; ++i) {
-        if (camera.perspective) {
-            const float inv = 1.0f / camPos[i].z;
-            sx[i] = halfW + camPos[i].x * inv * focal;
-            sy[i] = halfH - camPos[i].y * inv * focal;
-        } else {
-            sx[i] = halfW + camPos[i].x * orthoScale;
-            sy[i] = halfH - camPos[i].y * orthoScale;
-        }
-    }
-    const float area = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sy[1] - sy[0]) * (sx[2] - sx[0]);
-    if (!(std::fabs(area) > 1.0e-7f)) {
-        return;
-    }
-    const float minXf = std::min({sx[0], sx[1], sx[2]});
-    const float maxXf = std::max({sx[0], sx[1], sx[2]});
-    const float minYf = std::min({sy[0], sy[1], sy[2]});
-    const float maxYf = std::max({sy[0], sy[1], sy[2]});
-    const int minX = std::max(0, static_cast<int>(std::floor(minXf)));
-    const int maxX = std::min(width - 1, static_cast<int>(std::ceil(maxXf)));
-    const int minY = std::max(0, static_cast<int>(std::floor(minYf)));
-    const int maxY = std::min(height - 1, static_cast<int>(std::ceil(maxYf)));
-    if (minX > maxX || minY > maxY) {
-        return;
-    }
-    const float invArea = 1.0f / area;
-    const float z0 = camPos[0].z;
-    const float z1 = camPos[1].z;
-    const float z2 = camPos[2].z;
-    for (int y = minY; y <= maxY; ++y) {
-        const float py = static_cast<float>(y) + 0.5f;
-        for (int x = minX; x <= maxX; ++x) {
-            const float px = static_cast<float>(x) + 0.5f;
-            const float w0 =
-                ((sx[1] - px) * (sy[2] - py) - (sy[1] - py) * (sx[2] - px)) * invArea;
-            if (w0 < -1.0e-5f) {
-                continue;
-            }
-            const float w1 =
-                ((sx[2] - px) * (sy[0] - py) - (sy[2] - py) * (sx[0] - px)) * invArea;
-            if (w1 < -1.0e-5f) {
-                continue;
-            }
-            const float w2 = 1.0f - w0 - w1;
-            if (w2 < -1.0e-5f) {
-                continue;
-            }
-            float z = 0.0f;
-            if (camera.perspective) {
-                const float invZ = w0 / z0 + w1 / z1 + w2 / z2;
-                if (!(invZ > 1.0e-12f)) {
-                    continue;
-                }
-                z = 1.0f / invZ;
-            } else {
-                z = w0 * z0 + w1 * z1 + w2 * z2;
-            }
-            if (z < camera.nearPlane || z > camera.farPlane) {
-                continue;
-            }
-            const size_t index = static_cast<size_t>(y) * static_cast<size_t>(width) +
-                                 static_cast<size_t>(x);
-            if (z < depth[index]) {
-                depth[index] = z;
-                pixels[index] = color;
-            }
-        }
-    }
-}
-
-void RenderScene(const SceneDocument& doc, const RenderCamera& camera, int width, int height,
-                 std::vector<Color>& pixels, std::vector<float>& depth) {
-    pixels.resize(static_cast<size_t>(width) * static_cast<size_t>(height));
-    depth.assign(pixels.size(), std::numeric_limits<float>::infinity());
-    const Color background{Channel(camera.background.x), Channel(camera.background.y),
-                           Channel(camera.background.z), 255};
-    std::fill(pixels.begin(), pixels.end(), background);
-
-    // Directional key light fixed relative to the camera: above-left behind
-    // the viewer, so faces facing the camera are always readable.
-    const Vec3 lightDir =
-        Normalize(Add(Add(Scale(camera.right, -0.45f), Scale(camera.up, 0.70f)),
-                      Scale(camera.forward, -0.55f)));
-
-    for (const SceneObject& object : doc.Objects()) {
-        if (!object.mesh.has_value() || !SceneObjectHasEnabledMeshRenderer(object)) {
-            continue;
-        }
-        const SceneMesh& mesh = *object.mesh;
-        if (mesh.vertices.empty() || mesh.polygons.empty()) {
-            continue;
-        }
-        const Mat4 world = doc.WorldMatrix(object.id);
-        std::vector<Vec3> worldVerts;
-        worldVerts.reserve(mesh.vertices.size());
-        for (const Vec3& vertex : mesh.vertices) {
-            worldVerts.push_back(WorldPoint(world, vertex));
-        }
-        const std::vector<uint32_t> triangles = SceneMeshTriangles(mesh);
-        if (triangles.empty()) {
-            continue;
-        }
-        const Color base = ObjectColor(object.id);
-        for (size_t t = 0; t + 2 < triangles.size(); t += 3) {
-            const uint32_t ia = triangles[t];
-            const uint32_t ib = triangles[t + 1];
-            const uint32_t ic = triangles[t + 2];
-            if (ia >= worldVerts.size() || ib >= worldVerts.size() || ic >= worldVerts.size()) {
-                continue;
-            }
-            const Vec3& wa = worldVerts[ia];
-            const Vec3& wb = worldVerts[ib];
-            const Vec3& wc = worldVerts[ic];
-            Vec3 normal = Normalize(Cross(Sub(wb, wa), Sub(wc, wa)));
-            if (Dot(normal, normal) < 0.5f) {
-                continue;
-            }
-            const Vec3 centroid = Scale(Add(Add(wa, wb), wc), 1.0f / 3.0f);
-            if (Dot(normal, Sub(camera.eye, centroid)) < 0.0f) {
-                normal = Scale(normal, -1.0f);
-            }
-            const float lambert = std::max(0.0f, Dot(normal, lightDir));
-            const float shade = 0.36f + 0.64f * lambert;
-            const Color shaded{Channel(static_cast<float>(base.r) / 255.0f * shade),
-                               Channel(static_cast<float>(base.g) / 255.0f * shade),
-                               Channel(static_cast<float>(base.b) / 255.0f * shade), 255};
-
-            Vec3 camTri[3] = {ToCamera(camera, wa), ToCamera(camera, wb), ToCamera(camera, wc)};
-            if (camTri[0].z < camera.nearPlane && camTri[1].z < camera.nearPlane &&
-                camTri[2].z < camera.nearPlane) {
-                continue;
-            }
-            Vec3 clipped[4];
-            int count = ClipNear(camTri, camera.nearPlane, clipped);
-            if (count < 3) {
-                continue;
-            }
-            for (int i = 1; i + 1 < count; ++i) {
-                const Vec3 tri[3] = {clipped[0], clipped[i], clipped[i + 1]};
-                RasterizeTriangle(tri, shaded, camera, width, height, pixels.data(),
-                                  depth.data());
-            }
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -629,6 +396,13 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         vulkan->Shutdown();
         return shutdown(6, "[错误] 运行窗口渲染器初始化失败");
     }
+    auto gpuScene = std::make_unique<GpuSceneRenderer>(*vulkan);
+    if (!gpuScene->Initialize()) {
+        gpuScene.reset();
+        renderer.reset();
+        vulkan->Shutdown();
+        return shutdown(6, "[错误] GPU 场景渲染器初始化失败");
+    }
     const Theme theme = MakeTheme(true);
     DrawList drawList;
 
@@ -640,14 +414,13 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         glfwShowWindow(window);
     }
 
-    std::vector<Color> pixels;
-    std::vector<float> depth;
     double lastTime = glfwGetTime();
     double fpsStart = lastTime;
     int fpsFrames = 0;
     float fps = 0.0f;
     bool runtimeError = false;
     bool captureWritten = false;
+    bool presentRetryLogged = false;
 
     int frameCount = 0;
     while (!glfwWindowShouldClose(window) && (maxFrames <= 0 || frameCount < maxFrames)) {
@@ -718,21 +491,17 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             break;
         }
 
-        // ---- Render the scene through the default camera ---------------
-        int renderWidth = std::min(fbWidth, 1280);
-        int renderHeight = std::max(1, static_cast<int>(std::lround(
-                                            static_cast<double>(fbHeight) * renderWidth / fbWidth)));
-        if (renderHeight > 800) {
-            renderWidth = std::max(
-                1, static_cast<int>(std::lround(static_cast<double>(renderWidth) * 800 /
-                                                renderHeight)));
-            renderHeight = 800;
+        // ---- Render the scene on the GPU through the default camera ----
+        GpuSceneCamera camera;
+        if (!BuildGpuCamera(doc, camera)) {
+            camera = GpuSceneCamera{};
         }
-        RenderCamera camera;
-        if (!BuildCamera(doc, camera)) {
-            camera = RenderCamera{};
+        if (!gpuScene->Render(doc, camera, static_cast<uint32_t>(fbWidth),
+                              static_cast<uint32_t>(fbHeight))) {
+            logLine("[错误] GPU 场景渲染失败");
+            exitCode = 8;
+            break;
         }
-        RenderScene(doc, camera, renderWidth, renderHeight, pixels, depth);
         if (!capturePath.empty() && !captureWritten &&
             (maxFrames <= 0 || frameCount == maxFrames)) {
             captureWritten = true;
@@ -742,9 +511,9 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                 std::filesystem::create_directories(parent, captureEc);
             }
             const std::string captureUtf8 = platform::PathToUtf8(capturePath);
-            if (stbi_write_png(captureUtf8.c_str(), renderWidth, renderHeight, 4,
-                               pixels.data(), renderWidth * 4) == 0) {
-                logLine("[警告] 无法写入运行截图：" + captureUtf8);
+            std::string captureError;
+            if (!gpuScene->CapturePng(capturePath, &captureError)) {
+                logLine("[警告] " + captureError);
             } else {
                 logLine("[运行] 已写入运行截图：" + captureUtf8);
             }
@@ -764,10 +533,6 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         }
 
         drawList.Clear();
-        drawList.AddImage({0.0f, 0.0f, static_cast<float>(fbWidth),
-                           static_cast<float>(fbHeight)},
-                          static_cast<uint32_t>(renderWidth),
-                          static_cast<uint32_t>(renderHeight), pixels.data());
 
         char overlay[256]{};
         std::snprintf(overlay, sizeof(overlay), "运行中  ·  %s  ·  Esc 退出  ·  %.0f FPS",
@@ -780,14 +545,20 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         drawList.AddText(fonts, textX, baseline, overlay, FontAtlas::kFaceRegular, textPx,
                          Color{255, 255, 255, 235});
 
-        if (!renderer->RenderWindow(drawList, fonts, theme.editorBg)) {
+        if (!renderer->RenderWindow(drawList, fonts, theme.editorBg,
+                                     gpuScene->ColorView())) {
             // A transient out-of-date swapchain (resize) is retried next frame.
+            if (!presentRetryLogged) {
+                presentRetryLogged = true;
+                logLine("[警告] 运行窗口呈现暂不可用，正在重试");
+            }
             glfwWaitEventsTimeout(0.016);
         }
     }
 
     destroyRuntime();
     library.Unload();
+    gpuScene.reset();
     renderer.reset();
     vulkan->Shutdown();
     vulkan.reset();

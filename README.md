@@ -748,11 +748,13 @@ Intro Engine 的起始页 / 启动器。使用 **C++17 + Vulkan + CMake + MSVC**
   中补全，不修改源文件）。编译产物为 `<项目>/.intro_build/generated_components.cpp` 与 `IntroScripts.dll`。
 - **编译与运行**：`运行 → 编译` 编译项目默认场景（`project.intro` 的 `defaultScene`）里挂载的脚本；
   默认场景不存在或该场景没有默认相机时会在编译输出中报错并阻止运行。`运行 → 运行` 会先重新编译，
-  成功后启动独立运行窗口（`IntroEngine.exe --run <项目>`），用默认场景的默认相机渲染并逐帧调用组件；
+  成功后启动独立运行窗口（`IntroEngine.exe --run <项目>`），用默认场景的默认相机渲染并逐帧调用组件。
+  场景由 Vulkan 图形管线在 GPU 上完成投影、裁剪、光栅化、深度测试与光照，GPU 场景图像直接合成到窗口
+  并以 UI 叠加显示，不再由 CPU 光栅化场景像素；
   `Esc` 关闭。编辑器右下角的输出面板包含“编译”和“调试”两页，显示编译错误 / 警告 / 成功摘要，调试页实时
   追加 `<项目>/.intro_build/run.log` 并显示运行进程退出码。
 - **无窗口运行验证**：`IntroEngine.exe --run <项目> --headless --run-frames N --run-capture frame.png`
-  仍会创建窗口与渲染器，但不显示窗口，跑满 N 帧后退出并把最后一帧软件渲染画面保存为 PNG。
+  仍会创建窗口与渲染器，但不显示窗口，跑满 N 帧后退出并把最后一帧 GPU 渲染画面保存为 PNG。
 
 ## 环境要求
 

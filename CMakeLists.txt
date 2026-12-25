@@ -60,11 +60,13 @@ add_custom_command(
     COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/ui_solid.frag" -o "${SPV_DIR}/ui_solid.frag.spv"
     COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/ui_text.frag" -o "${SPV_DIR}/ui_text.frag.spv"
     COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/ui_image.frag" -o "${SPV_DIR}/ui_image.frag.spv"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/ui_background.vert" -o "${SPV_DIR}/ui_background.vert.spv"
     COMMAND ${CMAKE_COMMAND}
         -DVERT=${SPV_DIR}/ui.vert.spv
         -DSOLID=${SPV_DIR}/ui_solid.frag.spv
         -DTEXT=${SPV_DIR}/ui_text.frag.spv
         -DIMAGE=${SPV_DIR}/ui_image.frag.spv
+        -DBACKGROUND=${SPV_DIR}/ui_background.vert.spv
         -DOUT=${EMBEDDED_SHADERS}
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv.cmake"
     DEPENDS
@@ -72,6 +74,7 @@ add_custom_command(
         "${SHADER_DIR}/ui_solid.frag"
         "${SHADER_DIR}/ui_text.frag"
         "${SHADER_DIR}/ui_image.frag"
+        "${SHADER_DIR}/ui_background.vert"
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv.cmake"
     COMMENT "Compiling and embedding UI shaders"
     VERBATIM
@@ -117,6 +120,35 @@ add_custom_command(
     VERBATIM
 )
 add_custom_target(intro_material_shaders DEPENDS "${EMBEDDED_MATERIAL}")
+
+# GPU scene renderer for the standalone player (vertex/fragment pipeline).
+set(PLAYER_SCENE_VERT_SPV "${SPV_DIR}/player_scene.vert.spv")
+set(PLAYER_SCENE_FRAG_SPV "${SPV_DIR}/player_scene.frag.spv")
+set(EMBEDDED_PLAYER_SCENE_VERT "${GENERATED_DIR}/player_scene_vert.h")
+set(EMBEDDED_PLAYER_SCENE_FRAG "${GENERATED_DIR}/player_scene_frag.h")
+add_custom_command(
+    OUTPUT "${EMBEDDED_PLAYER_SCENE_VERT}" "${EMBEDDED_PLAYER_SCENE_FRAG}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${SPV_DIR}"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/player_scene.vert" -o "${PLAYER_SCENE_VERT_SPV}"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/player_scene.frag" -o "${PLAYER_SCENE_FRAG_SPV}"
+    COMMAND ${CMAKE_COMMAND}
+        -DIN=${PLAYER_SCENE_VERT_SPV}
+        -DARRAY_NAME=kPlayerSceneVertSpirv
+        -DOUT=${EMBEDDED_PLAYER_SCENE_VERT}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv_single.cmake"
+    COMMAND ${CMAKE_COMMAND}
+        -DIN=${PLAYER_SCENE_FRAG_SPV}
+        -DARRAY_NAME=kPlayerSceneFragSpirv
+        -DOUT=${EMBEDDED_PLAYER_SCENE_FRAG}
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv_single.cmake"
+    DEPENDS
+        "${SHADER_DIR}/player_scene.vert"
+        "${SHADER_DIR}/player_scene.frag"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv_single.cmake"
+    COMMENT "Compiling and embedding the player GPU scene shaders"
+    VERBATIM
+)
+add_custom_target(intro_player_scene DEPENDS "${EMBEDDED_PLAYER_SCENE_VERT}" "${EMBEDDED_PLAYER_SCENE_FRAG}")
 
 # ---------------------------------------------------------------------------
 # Application
@@ -183,6 +215,8 @@ add_executable(IntroEngine WIN32
     src/runtime/IE.h
     src/player.cpp
     src/player.h
+    src/gpu_scene_renderer.cpp
+    src/gpu_scene_renderer.h
     src/editor_layout.cpp
     src/editor_layout.h
     src/settings_page.cpp
@@ -206,10 +240,13 @@ add_executable(IntroEngine WIN32
     "${EMBEDDED_GPU_SHADOW}"
     "${EMBEDDED_MATERIAL}"
     "${EMBEDDED_SHADERS}"
+    "${EMBEDDED_PLAYER_SCENE_VERT}"
+    "${EMBEDDED_PLAYER_SCENE_FRAG}"
 )
 add_dependencies(IntroEngine intro_shaders)
 add_dependencies(IntroEngine intro_gpu_shaders)
 add_dependencies(IntroEngine intro_material_shaders)
+add_dependencies(IntroEngine intro_player_scene)
 
 target_include_directories(IntroEngine PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"

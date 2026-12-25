@@ -522,13 +522,17 @@ bool UiRenderer::CreatePipelines() {
         CreateShaderModule(context_.device, kUiTextSpirv, sizeof(kUiTextSpirv));
     VkShaderModule imageModule =
         CreateShaderModule(context_.device, kUiImageSpirv, sizeof(kUiImageSpirv));
+    VkShaderModule backgroundModule =
+        CreateShaderModule(context_.device, kUiBackgroundSpirv, sizeof(kUiBackgroundSpirv));
     if (vertexModule == VK_NULL_HANDLE || solidModule == VK_NULL_HANDLE ||
-        textModule == VK_NULL_HANDLE || imageModule == VK_NULL_HANDLE) {
+        textModule == VK_NULL_HANDLE || imageModule == VK_NULL_HANDLE ||
+        backgroundModule == VK_NULL_HANDLE) {
         LogError("Could not create UI shader modules");
         if (vertexModule) vkDestroyShaderModule(context_.device, vertexModule, nullptr);
         if (solidModule) vkDestroyShaderModule(context_.device, solidModule, nullptr);
         if (textModule) vkDestroyShaderModule(context_.device, textModule, nullptr);
         if (imageModule) vkDestroyShaderModule(context_.device, imageModule, nullptr);
+        if (backgroundModule) vkDestroyShaderModule(context_.device, backgroundModule, nullptr);
         return false;
     }
 
@@ -550,6 +554,7 @@ bool UiRenderer::CreatePipelines() {
         vkDestroyShaderModule(context_.device, solidModule, nullptr);
         vkDestroyShaderModule(context_.device, textModule, nullptr);
         vkDestroyShaderModule(context_.device, imageModule, nullptr);
+        vkDestroyShaderModule(context_.device, backgroundModule, nullptr);
         return false;
     }
 
@@ -678,10 +683,36 @@ bool UiRenderer::CreatePipelines() {
         success = false;
     }
 
+    // GPU scene backdrop: a vertex-buffer-free fullscreen triangle sampling an
+    // external image, drawn with the existing image fragment shader.
+    VkPipelineVertexInputStateCreateInfo emptyVertexInput{};
+    emptyVertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    VkPipelineColorBlendAttachmentState opaqueAttachment = blendAttachment;
+    opaqueAttachment.blendEnable = VK_FALSE;
+    VkPipelineColorBlendStateCreateInfo opaqueBlend = colorBlend;
+    opaqueBlend.pAttachments = &opaqueAttachment;
+    VkPipelineDepthStencilStateCreateInfo noDepth = depthStencil;
+    noDepth.depthTestEnable = VK_FALSE;
+    noDepth.depthWriteEnable = VK_FALSE;
+    VkPipelineShaderStageCreateInfo backgroundStages[2] = {stages[0], stages[1]};
+    backgroundStages[0].module = backgroundModule;
+    backgroundStages[1].module = imageModule;
+    VkGraphicsPipelineCreateInfo backgroundInfo = pipelineInfo;
+    backgroundInfo.pStages = backgroundStages;
+    backgroundInfo.pVertexInputState = &emptyVertexInput;
+    backgroundInfo.pColorBlendState = &opaqueBlend;
+    backgroundInfo.pDepthStencilState = &noDepth;
+    if (success && vkCreateGraphicsPipelines(context_.device, VK_NULL_HANDLE, 1, &backgroundInfo,
+                                             nullptr, &backgroundPipeline_) != VK_SUCCESS) {
+        LogError("Could not create the GPU scene background composite pipeline");
+        success = false;
+    }
+
     vkDestroyShaderModule(context_.device, vertexModule, nullptr);
     vkDestroyShaderModule(context_.device, solidModule, nullptr);
     vkDestroyShaderModule(context_.device, textModule, nullptr);
     vkDestroyShaderModule(context_.device, imageModule, nullptr);
+    vkDestroyShaderModule(context_.device, backgroundModule, nullptr);
     return success;
 }
 
@@ -860,11 +891,13 @@ bool UiRenderer::CreateFrameResources() {
 
     VkDescriptorPoolSize poolSize{};
     poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSize.descriptorCount = frameCount_ * (1u + static_cast<uint32_t>(kMaxBitmapImagesPerFrame));
+    poolSize.descriptorCount =
+        frameCount_ * (1u + static_cast<uint32_t>(kMaxBitmapImagesPerFrame)) + 1u;
 
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    poolInfo.maxSets = frameCount_ * (1u + static_cast<uint32_t>(kMaxBitmapImagesPerFrame));
+    poolInfo.maxSets =
+        frameCount_ * (1u + static_cast<uint32_t>(kMaxBitmapImagesPerFrame)) + 1u;
     poolInfo.poolSizeCount = 1;
     poolInfo.pPoolSizes = &poolSize;
     if (vkCreateDescriptorPool(context_.device, &poolInfo, nullptr, &descriptorPool_) !=
@@ -1252,6 +1285,47 @@ bool UiRenderer::EnsureFrameBitmap(FrameResources& frame, size_t index, uint32_t
     return true;
 }
 
+bool UiRenderer::PrepareBackground(VkImageView view) {
+    if (view == VK_NULL_HANDLE) {
+        backgroundView_ = VK_NULL_HANDLE;
+        return true;
+    }
+    if (backgroundPipeline_ == VK_NULL_HANDLE) {
+        return false;
+    }
+    if (backgroundView_ == view && backgroundDescriptorSet_ != VK_NULL_HANDLE) {
+        return true;
+    }
+    if (backgroundDescriptorSet_ == VK_NULL_HANDLE) {
+        VkDescriptorSetAllocateInfo allocateInfo{};
+        allocateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        allocateInfo.descriptorPool = descriptorPool_;
+        allocateInfo.descriptorSetCount = 1;
+        allocateInfo.pSetLayouts = &descriptorSetLayout_;
+        if (vkAllocateDescriptorSets(context_.device, &allocateInfo,
+                                     &backgroundDescriptorSet_) != VK_SUCCESS) {
+            LogError("vkAllocateDescriptorSets (GPU scene background) failed");
+            return false;
+        }
+    }
+    VkDescriptorImageInfo imageInfo{};
+    // The scene image is rendered at swapchain resolution; nearest sampling
+    // keeps its pixels exact while compositing the fullscreen backdrop.
+    imageInfo.sampler = bitmapSampler_;
+    imageInfo.imageView = view;
+    imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkWriteDescriptorSet write{};
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = backgroundDescriptorSet_;
+    write.dstBinding = 0;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.descriptorCount = 1;
+    write.pImageInfo = &imageInfo;
+    vkUpdateDescriptorSets(context_.device, 1, &write, 0, nullptr);
+    backgroundView_ = view;
+    return true;
+}
+
 bool UiRenderer::UploadBitmapImages(FrameResources& frame, const DrawList& drawList) {
     const std::vector<DrawImage>& images = drawList.Images();
     for (FrameBitmap& bitmap : frame.bitmaps) {
@@ -1332,7 +1406,8 @@ bool UiRenderer::UploadBitmapImages(FrameResources& frame, const DrawList& drawL
 }
 
 void UiRenderer::RecordDraw(VkCommandBuffer commandBuffer, VkFramebuffer framebuffer,
-                            const DrawList& drawList, Color clearColor) {
+                            const DrawList& drawList, Color clearColor,
+                            VkImageView backgroundView) {
     FrameResources& frame = frames_[frameIndex_];
     // Upload this frame's software-rendered bitmaps before opening the render
     // pass. The copies read from this frame's own staging buffer, so another
@@ -1410,6 +1485,16 @@ void UiRenderer::RecordDraw(VkCommandBuffer commandBuffer, VkFramebuffer framebu
     vkCmdPushConstants(commandBuffer, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0,
                        sizeof(screen), screen);
 
+    if (backgroundView != VK_NULL_HANDLE && backgroundPipeline_ != VK_NULL_HANDLE &&
+        backgroundDescriptorSet_ != VK_NULL_HANDLE) {
+        // Fullscreen triangle first, so all UI glyphs / overlays draw on top.
+        vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          backgroundPipeline_);
+        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_,
+                                0, 1, &backgroundDescriptorSet_, 0, nullptr);
+        vkCmdDraw(commandBuffer, 3, 1, 0, 0);
+    }
+
     PrimitiveKind boundKind = static_cast<PrimitiveKind>(255);
     for (const DrawCommand& command : drawList.Commands()) {
         if (command.count == 0) {
@@ -1462,7 +1547,8 @@ void UiRenderer::RecordDraw(VkCommandBuffer commandBuffer, VkFramebuffer framebu
     vkCmdEndRenderPass(commandBuffer);
 }
 
-bool UiRenderer::RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color clearColor) {
+bool UiRenderer::RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color clearColor,
+                              VkImageView backgroundView) {
     if (offscreen_ || swapchain_ == VK_NULL_HANDLE) {
         return false;
     }
@@ -1499,7 +1585,8 @@ bool UiRenderer::RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color 
         return false;
     }
 
-    if (!UploadGlyphs(fonts) || !UploadVertices(drawList) ||
+    if (!PrepareBackground(backgroundView) || !UploadGlyphs(fonts) ||
+        !UploadVertices(drawList) ||
         !UploadBitmapImages(frame, drawList)) {
         return false;
     }
@@ -1509,7 +1596,8 @@ bool UiRenderer::RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color 
     VkCommandBufferBeginInfo beginInfo{};
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     vkBeginCommandBuffer(frame.commandBuffer, &beginInfo);
-    RecordDraw(frame.commandBuffer, framebuffers_[imageIndex], drawList, clearColor);
+    RecordDraw(frame.commandBuffer, framebuffers_[imageIndex], drawList, clearColor,
+               backgroundView);
     vkEndCommandBuffer(frame.commandBuffer);
 
     if (imageIndex >= imageRenderFinished_.size()) {
@@ -1576,7 +1664,8 @@ bool UiRenderer::RenderOffscreen(const DrawList& drawList, FontAtlas& fonts, Col
     if (vkBeginCommandBuffer(frame.commandBuffer, &beginInfo) != VK_SUCCESS) {
         return false;
     }
-    RecordDraw(frame.commandBuffer, framebuffers_.front(), drawList, clearColor);
+    RecordDraw(frame.commandBuffer, framebuffers_.front(), drawList, clearColor,
+               VK_NULL_HANDLE);
 
     VkBufferImageCopy copy{};
     copy.bufferOffset = 0;
@@ -1824,6 +1913,10 @@ void UiRenderer::Shutdown() {
     if (imagePipeline_ != VK_NULL_HANDLE) {
         vkDestroyPipeline(context_.device, imagePipeline_, nullptr);
         imagePipeline_ = VK_NULL_HANDLE;
+    }
+    if (backgroundPipeline_ != VK_NULL_HANDLE) {
+        vkDestroyPipeline(context_.device, backgroundPipeline_, nullptr);
+        backgroundPipeline_ = VK_NULL_HANDLE;
     }
     if (pipelineLayout_ != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(context_.device, pipelineLayout_, nullptr);

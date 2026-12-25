@@ -24,7 +24,11 @@ public:
     bool InitializeWindow(GLFWwindow* window);
     bool InitializeOffscreen(VkExtent2D extent);
 
-    bool RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color clearColor);
+    // `backgroundView`, when non-null, is a GPU scene image already in
+    // SHADER_READ_ONLY_OPTIMAL layout and the same size as the swapchain. It
+    // is composited behind the UI draw list without a CPU readback.
+    bool RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color clearColor,
+                      VkImageView backgroundView = VK_NULL_HANDLE);
     bool RenderOffscreen(const DrawList& drawList, FontAtlas& fonts, Color clearColor,
                          const std::string& pngPath);
 
@@ -85,8 +89,10 @@ private:
     bool UploadVertices(const DrawList& drawList);
     bool UploadBitmapImages(FrameResources& frame, const DrawList& drawList);
     bool EnsureFrameBitmap(FrameResources& frame, size_t index, uint32_t width, uint32_t height);
+    bool PrepareBackground(VkImageView view);
     void RecordDraw(VkCommandBuffer commandBuffer, VkFramebuffer framebuffer,
-                    const DrawList& drawList, Color clearColor);
+                    const DrawList& drawList, Color clearColor,
+                    VkImageView backgroundView = VK_NULL_HANDLE);
     bool EnsureStagingCapacity(VkDeviceSize bytes);
     bool EnsureVertexCapacity(FrameResources& frame, VkDeviceSize bytes);
 
@@ -115,11 +121,14 @@ private:
     VkPipeline solidPipeline_ = VK_NULL_HANDLE;
     VkPipeline textPipeline_ = VK_NULL_HANDLE;
     VkPipeline imagePipeline_ = VK_NULL_HANDLE;
+    VkPipeline backgroundPipeline_ = VK_NULL_HANDLE;
 
     VkDescriptorSetLayout descriptorSetLayout_ = VK_NULL_HANDLE;
     VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkSampler bitmapSampler_ = VK_NULL_HANDLE;
+    VkDescriptorSet backgroundDescriptorSet_ = VK_NULL_HANDLE;
+    VkImageView backgroundView_ = VK_NULL_HANDLE;
 
     VkImage fontImage_ = VK_NULL_HANDLE;
     VkDeviceMemory fontMemory_ = VK_NULL_HANDLE;

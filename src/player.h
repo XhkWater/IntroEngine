@@ -13,8 +13,8 @@ namespace intro {
 // `hiddenWindow` + `maxFrames` are an automation hook: the real window and
 // renderer are still created, but the window is never shown and the loop exits
 // after that many frames. `capturePath`, when non-empty, saves the final
-// software-rendered frame as PNG for visual verification. Normal launches
-// pass false / 0 / {}.
+// GPU-rendered frame as PNG for visual verification. Normal launches pass
+// false / 0 / {}.
 int RunPlayer(const std::filesystem::path& projectRoot, bool hiddenWindow = false,
               int maxFrames = 0, const std::filesystem::path& capturePath = {});
 
