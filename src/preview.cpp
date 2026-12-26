@@ -3512,6 +3512,61 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             "Assets/Scripts/bad-marked.cpp");
         check(!markedPrivate.errors.empty(),
               "IE_FIELD on a non-public member is reported as a parse error");
+
+        const ScriptParseResult typed = ParseScriptSource(
+            "class TypedComponent : public IE::Component {\n"
+            "public:\n"
+            "    IE_FIELD ::IE::Vector3 offset{1.0f, 2.0f, 3.0f};\n"
+            "    IE_FIELD unsigned int count = 3;\n"
+            "    IE_FIELD unsigned long long big = 4;\n"
+            "    IE_FIELD short small = -2;\n"
+            "    IE_FIELD long int wide = 5;\n"
+            "    IE_FIELD std::int32_t i32 = 6;\n"
+            "    IE_FIELD ::std::uint32_t u32 = 7;\n"
+            "    IE_FIELD size_t length = 8;\n"
+            "    IE_FIELD std::size_t length2 = 9;\n"
+            "    IE_FIELD std::uint64_t big2 = 10;\n"
+            "    IE_FIELD signed short int small2 = 11;\n"
+            "};\n",
+            "Assets/Scripts/typed.cpp");
+        check(typed.errors.empty() && typed.classes.size() == 1 &&
+                  typed.classes[0].fields.size() == 11 &&
+                  typed.classes[0].fields[0].name == "offset" &&
+                  typed.classes[0].fields[0].type == ScriptFieldType::Vector3 &&
+                  typed.classes[0].fields[1].name == "count" &&
+                  typed.classes[0].fields[1].type == ScriptFieldType::Int &&
+                  typed.classes[0].fields[10].name == "small2",
+              "script parser accepts ::IE::Vector3 and common integer type spellings");
+
+        const ScriptParseResult unicodeField = ParseScriptSource(
+            "class UnicodeComponent : public IE::Component {\n"
+            "public:\n"
+            "    IE_FIELD float 速度 = 3.0f;\n"
+            "};\n",
+            "Assets/Scripts/unicode.cpp");
+        check(unicodeField.errors.empty() && unicodeField.classes.size() == 1 &&
+                  unicodeField.classes[0].fields.size() == 1 &&
+                  unicodeField.classes[0].fields[0].name == "速度",
+              "script parser accepts UTF-8 identifiers as field names");
+
+        const ScriptParseResult rawStrings = ParseScriptSource(
+            "static const char* kFake = R\"(\n"
+            "class Fake : public IE::Component {\n"
+            "public:\n"
+            "    IE_FIELD float ghost = 1.0f;\n"
+            "    const char* quote = \"hello\";\n"
+            "};\n"
+            ")\";\n"
+            "class RealComponent : public IE::Component {\n"
+            "public:\n"
+            "    IE_FIELD float real = 2.0f;\n"
+            "};\n",
+            "Assets/Scripts/raw.cpp");
+        check(rawStrings.errors.empty() && rawStrings.classes.size() == 1 &&
+                  rawStrings.classes[0].name == "RealComponent" &&
+                  rawStrings.classes[0].fields.size() == 1 &&
+                  rawStrings.classes[0].fields[0].name == "real",
+              "raw string literals do not leak fake classes or fields into the parser");
     }
 
     const std::filesystem::path tempRoot =

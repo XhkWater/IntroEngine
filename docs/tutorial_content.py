@@ -503,8 +503,8 @@ BLOCKS += [
     ]),
     ("code", "C++ · Assets/Scripts/DemoSpinner.cpp", r'''class DemoSpinner : public IE::Component {
 public:
-    float turnSpeed = 60.0f;   // 度/秒
-    float liftSpeed = 0.5f;    // 按住空格时的上升速度
+    IE_FIELD float turnSpeed = 60.0f;   // 度/秒
+    IE_FIELD float liftSpeed = 0.5f;    // 按住空格时的上升速度
 
     void Update() {
         IE::Transform* t = GetComponent<IE::Transform>();
@@ -522,10 +522,12 @@ public:
     }
 };'''),
     ("p", "这段代码故意保持很短：只有一个组件类、两个可调浮点参数和一个 `Update`。不需要写 `main`，不需要自己 `#include \"IE.h\"`，也不需要手工创建 DLL 项目；引擎会把 `IE.h`、该源文件与自动生成的字段胶水合并编译。文件保存为 UTF-8（代码编辑器保存就是 UTF-8），中文注释不会影响编译。"),
+    ("p", "**IE_FIELD 是参数标记。** 在字段前写 `IE_FIELD`，例如 `IE_FIELD float turnSpeed = 60.0f;`，这个 public 字段才进入属性面板。一个类只要用了 `IE_FIELD`，就只暴露带标记的字段，其它 public 成员只是普通 C++ 代码；完全不写 `IE_FIELD` 的旧脚本仍会识别所有受支持的 public 字段（本教程示例已改用标记写法）。字段类型支持 `float` / `double` / 整数 / `bool` / `IE::Vector3`；整数可以是 `int`、`signed` / `unsigned`、`short` / `long` / `long long` 的组合，或 `std::int32_t`、`std::uint64_t`、`std::size_t` 等标准别名（`IE::Vector3` 前可以加 `::`），中文等 UTF-8 字段名也可以。字段必须位于 `public:` 区；标在 private / protected 或不支持的类型上会在编译输出里报解析错误。"),
+    ("p", "**保存即同步。** 在代码编辑器按 `Ctrl+S` 实际保存 `.cpp` 后，引擎会自动重新解析字段并重新编译 `IntroScripts.dll`，属性面板立即增删字段卡片：新字段使用源码里的默认值，仍存在的同名字段保留你在面板里改过的值，场景会被标记为已修改。自动编译成功时不会主动打开输出抽屉，失败时才显示编译输出。用外部编辑器保存的文件约 0.4 秒内也会被检测到；只输入未保存不会改变面板。"),
     ("h2", "9.3 逐段读懂 DemoSpinner"),
     ("table", ["代码", "含义"], [
         ["`class DemoSpinner : public IE::Component {`", "定义一个继承自 `IE::Component` 的组件。基类里的虚函数 `Start` / `Update` / `Destroy` 都可以省略；这里只重写了 `Update`。类定义末尾的 `;` 在引擎生成的胶水里自动补全，源文件省略也不改你的原文。"],
-        ["`float turnSpeed = 60.0f;`", "公开的 `float` 数据成员会成为属性面板里的可编辑参数，默认值为 60。`liftSpeed`、`int`、`bool` 和 `IE::Vector3` 同理；简单字面量默认值最利于引擎解析。"],
+        ["`IE_FIELD float turnSpeed = 60.0f;`", "带 `IE_FIELD` 标记的 public 数据成员会成为属性面板里的可编辑参数，默认值为 60；没有标记的 public 字段只是普通成员。`liftSpeed` 及 `double`、整数（`unsigned` / `long long` / `std::int32_t` 等拼写）、`bool`、`IE::Vector3`（可写成 `::IE::Vector3`）同理；简单字面量默认值最利于引擎读取。完全不写 `IE_FIELD` 的类仍会自动识别受支持的 public 字段。"],
         ["`void Update() { ... }`", "每帧调用一次，帧率不固定；不要在这里假定每帧恰好 1/60 秒。需要固定节奏时乘以 `IE::Time::deltaTime`，不要累积“帧数当秒数”。"],
         ["`IE::Transform* t = GetComponent<IE::Transform>();`", "取得引擎拥有的该物体 Transform 指针。位置、旋转、缩放分别是 `.position`、`.rotation`、`.scale`（都是 `IE::Vector3`，分量为 `.x/.y/.z`）。`GetComponent<T>()` 也支持任意继承自 `IE::Component` 的脚本组件类；同类有多个实例时任取一个，没有时返回 `nullptr`。"],
         ["`rotation.y += turnSpeed * IE::Time::deltaTime;`", "角度按度处理；每秒转 60°，一帧 dt=1/60 秒就增加约 1°。与旋转相关的轴使用 `.x/.y/.z` 分量，不要用无时间步的逐帧常量。"],
@@ -551,7 +553,7 @@ public:
     ("figure", "runtime.png", "图 9-1　教程示例 DemoSpinner 在无窗口模式下运行 60 帧后的 GPU 截帧。这个 PNG 只截取场景合成图，不含运行窗口左上角的“运行中”叠字；正常窗口会显示叠字与 16:10 画面。", 15.0),
     ("p", "运行窗口的 Esc 键从本版本起不再关闭窗口，所以脚本可以把 `IE::KeyCode::Escape` 当作普通输入。退出运行窗口请点标题栏关闭按钮或按 **Alt+F4**。同一个编辑器同时只能有一个由“运行”菜单启动的运行进程；再次点“运行”会提示先关闭已有的运行窗口。关闭运行窗口后，编辑器的调试页显示“运行进程已退出（退出码 0）”，回到编辑状态。"),
     ("h2", "9.6 本教程实际验证了什么"),
-    ("p", "为避免把“看起来能编译”的示例写进教程，本次编写时用从 `v0.1.0` 源码重新构建的 Release 和 Debug 做了校验：两个版本都成功链接；两份 `--self-test` 分别在无可见窗口模式下完成，均 `RESULT PASS`、失败数 0；Release 的 `--preview --validation` 报告 `validation errors: 0`。示例脚本按上面的 `DemoSpinner` 代码和 `turnSpeed=60`、`liftSpeed=0.5` 的挂载字段编译成 DLL，以 `--run ... --headless --run-frames 1` 与 `--run-frames 60` 各运行一次，两次都退出码 0，`run.log` 记录“已加载脚本库：1 个组件类”和“挂载组件：DemoSpinner → 正方体”，第 60 帧的截帧与第 1 帧相比像素确实变化。自测还用同一个物体的四个脚本组件实例（其中两个同类）验证了 `GetComponent` / `GetComponents` 的跨类型查询、同类型多实例返回与 `Transform::forward()/right()/up()` 按旋转角得到的方向。验证使用无窗口模式，没有弹出运行窗口抢占桌面。"),
+    ("p", "为避免把“看起来能编译”的示例写进教程，本次编写时用从 `v0.1.0` 源码重新构建的 Release 和 Debug 做了校验：两个版本都成功链接；两份 `--self-test` 分别在无可见窗口模式下完成，均 `RESULT PASS`、失败数 0；Release 的 `--preview --validation` 报告 `validation errors: 0`。示例脚本按上面的 `DemoSpinner` 代码和 `turnSpeed=60`、`liftSpeed=0.5` 的挂载字段编译成 DLL，以 `--run ... --headless --run-frames 1` 与 `--run-frames 60` 各运行一次，两次都退出码 0，`run.log` 记录“已加载脚本库：1 个组件类”和“挂载组件：DemoSpinner → 正方体”，第 60 帧的截帧与第 1 帧相比像素确实变化。自测还用同一个物体的四个脚本组件实例（其中两个同类）验证了 `GetComponent` / `GetComponents` 的跨类型查询、同类型多实例返回与 `Transform::forward()/right()/up()` 按旋转角得到的方向；并覆盖 `IE_FIELD` 只暴露标记字段、公共整数类型拼写、UTF-8 字段名、原始字符串不泄漏伪声明，以及保存 `.cpp` 后字段自动同步。验证使用无窗口模式，没有弹出运行窗口抢占桌面。"),
     ("h2", "9.7 生命周期、输入与时间速查"),
     ("table", ["你想做的事", "写法 / 注意"], [
         ["读取当前物体位置", "`auto* t = GetComponent<IE::Transform>(); t->position`；先判空，脚本实例在运行期间非空。"],
@@ -569,7 +571,7 @@ public:
     ("table", ["现象 / 原因", "处理"], [
         ["提示“没有找到继承自 IE::Component 的组件类”", "类必须直接写成 `class 名字 : public IE::Component { ... }`；拼错 `IE::Component` 或忘记继承都找不到。检查右花括号是否配对、是否写成了普通函数。"],
         ["编译报找不到 `IE.h` / 找不到 `vswhere.exe`", "按 9.1：完整解压官方 ZIP 并从含 `src\\runtime\\IE.h` 的文件夹启动 EXE，或把 Release EXE 放进 v0.1.0 源码根目录并从该目录启动；机器装好 Visual Studio C++ 工作负载。"],
-        ["属性面板没有字段，或字段默认值不是预期", "字段使用支持的简单类型（float / int / bool / IE::Vector3），默认值尽量写字面量。引擎的字段解析器不是完整 C++ 编译器；复杂初始化放在 `Start()` 里。"],
+        ["属性面板没有字段，或字段默认值不是预期", "字段必须在 `public:` 区；类里用了 `IE_FIELD` 时写 `IE_FIELD float speed = 5.0f;`。支持 float / double / 整数（含 signed、unsigned、short、long、long long、std::int32_t、std::uint64_t、std::size_t 等）/ bool / IE::Vector3（可带 `::`），默认值尽量写字面量。`IE_FIELD` 写在 private / protected 或不可用类型上会报解析错误。解析器不是完整 C++ 编译器：预处理指令、宏生成的字段、类型别名和复杂初始化暂不识别；把复杂初始化放进 `Start()`。"],
         ["字面编译过了但运行没有旋转", "先 `Ctrl+S` 保存场景，再 `Ctrl+F5` 运行；运行加载磁盘上的默认场景，编译用的内存态不保证写盘。确认挂载的是 Default Scene 里的正方体，并查看调试页是否提示找不到类。"],
         ["按住空格不动 / 按 Esc 窗口没关", "要让运行窗口获得键盘焦点，且鼠标不在编辑器面板；Esc 现在只作为普通键，关闭请用 Alt+F4 或标题栏 X。检查是否用了 GetKey 与正确的 KeyCode。"],
         ["逐帧转得忽快忽慢 / 只在 120Hz 上速度翻倍", "把每帧常量改成乘 `IE::Time::deltaTime`；不要用帧计数当秒。"],

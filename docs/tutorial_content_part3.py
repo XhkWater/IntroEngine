@@ -309,7 +309,7 @@ MORE_BLOCKS += [
     ("h2", "C.2 接下来可以练什么"),
     ("bullets", [
         "**做一个三物体转盘场景**：在 `Main.iscene` 里放一个大正方体做底座、两个球体，能分别控制旋转或移动的多个组件。",
-        "**打磨可调组件**：给物体添加 `float frequency` 与 `float amplitude`，在 `Update` 里用 `std::sin` 和 `deltaTime` 实现升降；把参数改成 UI 里可直接调的实验值。记住“字段类型简单、默认值简单、按时间步进”三个原则。",
+"**打磨可调组件**：给物体添加 `IE_FIELD float frequency` 与 `IE_FIELD float amplitude`（`IE_FIELD` 让它们成为属性面板参数），在 `Update` 里用 `std::sin` 和 `deltaTime` 实现升降；把参数改成 UI 里可直接调的实验值。记住“字段类型简单、默认值简单、按时间步进”三个原则。",
         "**建立保存与版本习惯**：场景、材质、脚本分别 `Ctrl+S` 或自动保存；复制整个项目目录到备份位置；如果使用 Git，至少要跟踪 `project.intro`、`Assets/`，不要提交 `.intro_build` 或 `Textures/Baked` 的临时输出（除非你明确需要）。",
         "**做对比实验**：对同一个正方体保存两份材质（实时计算 vs 烘焙），比较运行截帧；对软/硬阴影、平滑/平直着色也各跑一次，保留截图与参数。",
     ]),

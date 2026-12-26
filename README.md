@@ -768,8 +768,12 @@ Intro Engine 的起始页 / 启动器。使用 **C++17 + Vulkan + CMake + MSVC**
   `IE_FIELD int count = 3;`。`IE_FIELD` 是 `IE.h` 里的空宏，编译器看到的仍是一条普通成员声明；脚本构建会为
   带标记的字段生成字段表和 getter/setter，属性面板可编辑它们。一个类只要用了 `IE_FIELD`，就只暴露带标记的字段
   （未标记的 public 字段只是普通 C++ 成员）；完全不写 `IE_FIELD` 的旧脚本仍识别所有受支持的 public 字段，
-  以兼容旧项目。字段类型限 `float` / `double` / `int` / `bool` / `IE::Vector3`，且必须在 `public:` 区；
-  标在 private / protected 或不受支持的类型上会得到明确的解析错误。`Start()`、`Update()`、`Destroy()` 都可以省略。
+  以兼容旧项目。字段类型限 `float` / `double` / 整数 / `bool` / `IE::Vector3`，且必须在 `public:` 区
+  （`IE::Vector3` 可带全局 `::`）。整数除 `int` 外还接受 `signed` / `unsigned`、`short` / `long` /
+  `long long` 的各种组合，以及 `std::int32_t`、`std::uint64_t`、`std::size_t` 等固定宽度/标准别名；它们统一
+  作为整数参数显示（编辑器的数值范围仍是现有的整数参数范围）。字段名支持 UTF-8（例如中文），原始字符串字面量
+  里的文本不会被当作声明。标在 private / protected 或不受支持的类型上会得到明确的解析错误。
+  `Start()`、`Update()`、`Destroy()` 都可以省略。
   `GetComponent<T>()` 支持 `IE::Transform` 与任意脚本组件类：同一物体上
   同类型有多个实例时返回其中一个，没有时返回 `nullptr`；`GetComponents<T>()` 返回该物体上全部同类型组件的
   `std::vector<T*>`（没有时为空）。`IE::Transform` 可直接读写 position / rotation / scale，

@@ -44,11 +44,42 @@ struct Tok {
 };
 
 bool IsIdentStart(char c) {
-    return std::isalpha(static_cast<unsigned char>(c)) != 0 || c == '_' || c == '$';
+    const unsigned char byte = static_cast<unsigned char>(c);
+    // Bytes >= 0x80 are part of UTF-8 encoded identifiers (for example a
+    // Chinese field name). Accepting any such byte as an identifier character
+    // keeps the tokenizer byte-oriented while letting MSVC's /utf-8 source
+    // handling validate the actual Unicode identifier.
+    return std::isalpha(byte) != 0 || byte >= 0x80 || c == '_' || c == '$';
 }
 
 bool IsIdentChar(char c) {
-    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_' || c == '$';
+    const unsigned char byte = static_cast<unsigned char>(c);
+    return std::isalnum(byte) != 0 || byte >= 0x80 || c == '_' || c == '$';
+}
+
+// Recognizes the start of a C++ raw string literal (R"delim(...)delim",
+// including u8R / uR / UR / LR prefixes) and returns the index of its opening
+// double quote. Ordinary string prefixes (L"...", u8"...") deliberately do
+// not match: they are handled by the normal quoted-literal path.
+bool IsRawStringStart(const std::string& src, size_t i, size_t n, size_t& quoteIndex) {
+    size_t j = i;
+    if (i + 1 < n && src[i] == 'u' && src[i + 1] == '8') {
+        j = i + 2;
+    } else if (src[i] == 'u' || src[i] == 'U' || src[i] == 'L' || src[i] == 'R') {
+        j = i + 1;
+    } else {
+        return false;
+    }
+    if (j + 1 < n && src[j] == 'R' && src[j + 1] == '"') {
+        quoteIndex = j + 1;
+        return true;
+    }
+    // No prefix: the caller already stands on 'R'.
+    if (src[i] == 'R' && i + 1 < n && src[i + 1] == '"') {
+        quoteIndex = i + 1;
+        return true;
+    }
+    return false;
 }
 
 std::vector<Tok> Tokenize(const std::string& src) {
@@ -76,9 +107,35 @@ std::vector<Tok> Tokenize(const std::string& src) {
             i = std::min(n, i + 2);
             continue;
         }
+        if (c == 'R' || c == 'u' || c == 'U' || c == 'L') {
+            size_t quoteIndex = 0;
+            if (IsRawStringStart(src, i, n, quoteIndex)) {
+                const size_t start = i;
+                size_t j = quoteIndex + 1;
+                std::string delimiter;
+                while (j < n && src[j] != '(' && src[j] != ')' && src[j] != '\\' &&
+                       std::isspace(static_cast<unsigned char>(src[j])) == 0) {
+                    delimiter.push_back(src[j]);
+                    ++j;
+                }
+                if (j < n && src[j] == '(') {
+                    const std::string terminator = ")" + delimiter + "\"";
+                    const size_t closing = src.find(terminator, j + 1);
+                    if (closing != std::string::npos) {
+                        i = closing + terminator.size();
+                        out.push_back({TokKind::Punct, "\"\"", start, i});
+                        continue;
+                    }
+                }
+                // Malformed or unterminated raw literal: do not tokenize its
+                // contents as code (which could otherwise invent classes or
+                // fields). The real C++ compiler will report the syntax error.
+                i = n;
+                out.push_back({TokKind::Punct, "\"\"", start, i});
+                continue;
+            }
+        }
         if (c == '"' || c == '\'') {
-            // Skip string/char literal including raw string prefixes are rare
-            // enough for component declarations; plain literals suffice.
             const char quote = c;
             const size_t start = i;
             ++i;
@@ -333,7 +390,17 @@ size_t SkipAttributes(const std::vector<Tok>& toks, size_t i, size_t end) {
 
 bool ParseFieldTypeAt(const std::vector<Tok>& toks, size_t& i, size_t end,
                       ScriptFieldType& type) {
-    if (i >= end || toks[i].kind != TokKind::Ident) {
+    if (i >= end) {
+        return false;
+    }
+    // A global-scope qualifier is valid on any qualified type name:
+    // `::IE::Vector3`, `::std::int32_t`, `::size_t`, ...
+    if (toks[i].kind == TokKind::Punct && toks[i].text == "::") {
+        ++i;
+        if (i >= end || toks[i].kind != TokKind::Ident) {
+            return false;
+        }
+    } else if (toks[i].kind != TokKind::Ident) {
         return false;
     }
     const std::string& word = toks[i].text;
@@ -347,14 +414,82 @@ bool ParseFieldTypeAt(const std::vector<Tok>& toks, size_t& i, size_t end,
         }
         return false;
     }
+    const auto isIntAlias = [](const std::string& name) {
+        return name == "int8_t" || name == "uint8_t" || name == "int16_t" ||
+               name == "uint16_t" || name == "int32_t" || name == "uint32_t" ||
+               name == "int64_t" || name == "uint64_t" || name == "intptr_t" ||
+               name == "uintptr_t" || name == "ptrdiff_t" || name == "size_t" ||
+               name == "intmax_t" || name == "uintmax_t";
+    };
+    if (word == "std") {
+        if (i + 2 >= end || toks[i + 1].kind != TokKind::Punct ||
+            toks[i + 1].text != "::" || toks[i + 2].kind != TokKind::Ident) {
+            return false;
+        }
+        const std::string& alias = toks[i + 2].text;
+        if (alias == "float_t" || alias == "double_t") {
+            type = ScriptFieldType::Float;
+            i += 3;
+            return true;
+        }
+        if (!isIntAlias(alias)) {
+            return false;
+        }
+        type = ScriptFieldType::Int;
+        i += 3;
+        return true;
+    }
+    if (isIntAlias(word)) {
+        type = ScriptFieldType::Int;
+        ++i;
+        return true;
+    }
     if (word == "Vector3") {
         type = ScriptFieldType::Vector3;
     } else if (word == "float" || word == "double") {
         type = ScriptFieldType::Float;
-    } else if (word == "int") {
-        type = ScriptFieldType::Int;
     } else if (word == "bool") {
         type = ScriptFieldType::Bool;
+    } else if (word == "int" || word == "short" || word == "long" ||
+               word == "signed" || word == "unsigned") {
+        // Built-in integer specifier sequences: int, unsigned, long long,
+        // signed short int, unsigned long long int, ...  All map to the
+        // single Int parameter type; the generated setter casts to the
+        // member's real declared type (see GenerateGlueSource), so widths and
+        // signedness are preserved by the C++ compiler.
+        size_t j = i;
+        const bool hasSign =
+            toks[j].text == "signed" || toks[j].text == "unsigned";
+        if (hasSign) {
+            ++j;
+        }
+        if (j < end && toks[j].kind == TokKind::Ident) {
+            const std::string& specifier = toks[j].text;
+            if (specifier == "short") {
+                ++j;
+                if (j < end && toks[j].kind == TokKind::Ident &&
+                    toks[j].text == "int") {
+                    ++j;
+                }
+            } else if (specifier == "long") {
+                ++j;
+                if (j < end && toks[j].kind == TokKind::Ident &&
+                    toks[j].text == "long") {
+                    ++j;
+                }
+                if (j < end && toks[j].kind == TokKind::Ident &&
+                    toks[j].text == "int") {
+                    ++j;
+                }
+            } else if (specifier == "int") {
+                ++j;
+            } else if (!hasSign) {
+                return false;
+            }
+        }
+        type = ScriptFieldType::Int;
+        i = j;
+        return true;
     } else {
         return false;
     }
@@ -1102,7 +1237,9 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
                 << cls.name << "*>(c);\n";
             switch (field.type) {
             case ScriptFieldType::Int:
-                out << "    s->" << field.name << " = static_cast<int>(in[0]);\n";
+                out << "    s->" << field.name
+                    << " = static_cast<std::remove_cv_t<decltype(s->" << field.name
+                    << ")>>(in[0]);\n";
                 break;
             case ScriptFieldType::Bool:
                 out << "    s->" << field.name << " = in[0] != 0.0;\n";
@@ -1114,7 +1251,9 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
                 break;
             case ScriptFieldType::Float:
             default:
-                out << "    s->" << field.name << " = static_cast<float>(in[0]);\n";
+                out << "    s->" << field.name
+                    << " = static_cast<std::remove_cv_t<decltype(s->" << field.name
+                    << ")>>(in[0]);\n";
                 break;
             }
             out << "}\n";
