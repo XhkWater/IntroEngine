@@ -4160,8 +4160,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         clickEditor(editor, fileTitle.center().x, fileTitle.center().y, 2.8);
         check(editor.MenuOpen() && editor.OpenMenuIndex() == 0, "file menu opens");
         check(!editor.MenuItemRect(0, 2).empty() && !editor.MenuItemRect(0, 4).empty() &&
-                  !editor.MenuItemRect(0, 5).empty() && editor.MenuItemRect(0, 6).empty(),
-              "file menu has add/open/save/save-as/package and add-script-type");
+                  editor.MenuItemRect(0, 5).empty(),
+              "file menu has add/open/save/save-as/package only (association and append removed)");
         const Rect saveItem = editor.MenuItemRect(0, 2);
         clickEditor(editor, saveItem.center().x, saveItem.center().y, 2.9);
         check(!editor.MenuOpen() && settingsRequests == 1,
@@ -4364,48 +4364,6 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             }
             check(typingEditor.CompletionOpen() && typingHasNearbyint,
                   "typing two letters automatically opens code completion");
-        }
-
-        // File -> 添加脚本类型: creates a uniquely named component template
-        // under Assets/Scripts and opens it in the code editor.
-        {
-            const std::filesystem::path templateProject = workRoot / L"template-project";
-            std::filesystem::create_directories(templateProject / L"Assets" / L"Scripts", ec);
-            EditorPage templateEditor(fonts);
-            templateEditor.SetProjectRoot(templateProject);
-            templateEditor.SetViewport(1280.0f, 800.0f, 1.0f);
-            templateEditor.SetTheme(MakeTheme(true));
-            UiInput templateIdle;
-            templateIdle.time = 20.0;
-            templateIdle.mouseX = 640.0f;
-            templateIdle.mouseY = 500.0f;
-            (void)templateEditor.Update(templateIdle);
-            const Rect templateFileTitle = templateEditor.MenuTitleRect(0);
-            clickEditor(templateEditor, templateFileTitle.center().x,
-                        templateFileTitle.center().y, 20.1);
-            const Rect scriptTypeItem = templateEditor.MenuItemRect(0, 5);
-            clickEditor(templateEditor, scriptTypeItem.center().x,
-                        scriptTypeItem.center().y, 20.2);
-            const std::filesystem::path templateFile =
-                templateProject / L"Assets" / L"Scripts" / L"NewScript.cpp";
-            std::ifstream templateIn(templateFile, std::ios::binary);
-            const std::string templateText((std::istreambuf_iterator<char>(templateIn)),
-                                           std::istreambuf_iterator<char>());
-            const bool templateWritten =
-                std::filesystem::is_regular_file(templateFile, ec) &&
-                templateText.find("class NewScript : public IE::Component") !=
-                    std::string::npos &&
-                templateText.find("IE_FIELD float speed = 1.0f;") != std::string::npos &&
-                templateText.find("GetComponent<IE::Transform>()") != std::string::npos &&
-                templateText.find("void Update()") != std::string::npos;
-            std::string templateError;
-            const std::filesystem::path secondTemplate =
-                templateEditor.Workspace().CreateScriptFromTemplate(&templateError);
-            check(templateWritten && !scriptTypeItem.empty() &&
-                      secondTemplate.filename() == L"NewScript2.cpp" &&
-                      std::filesystem::is_regular_file(secondTemplate, ec) &&
-                      templateError.empty(),
-                  "File -> 添加脚本类型 creates the NewScript template, opens it, and picks a unique second name");
         }
 
         const std::filesystem::path workspaceProject = workRoot / L"workspace-project";
@@ -5318,6 +5276,14 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
 
             const Rect confirmButton = addPage.ConfirmButtonRect();
             clickAdd(confirmButton.center().x, confirmButton.center().y, 11.4);
+            if (addConfirms != 1 || addCancels != 0) {
+                report << "add confirm debug: confirms=" << addConfirms
+                       << " cancels=" << addCancels << " error=" << addPage.NameError()
+                       << " name=" << addPage.FileName() << " type="
+                       << addPage.SelectedType() << " file="
+                       << std::filesystem::exists(addProject / L"Scenes" / L"hero.cpp", ec)
+                       << "\n";
+            }
             check(addConfirms == 1 && addCancels == 0,
                   "add dialog confirm button requests closing");
             const Rect cancelButton = addPage.CancelButtonRect();
@@ -5710,6 +5676,136 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                              wrongConfirm.center().y, 22.6);
             check(wrongFolderConfirms == 0 && !materialWrongFolderPage.NameError().empty(),
                   "a material target outside Materials is rejected with a clear name error");
+        }
+
+        {
+            // File -> Add: the second 脚本 card now writes a real C++ component
+            // template whose class name comes from the entered file name.
+            const std::filesystem::path scriptProject = workRoot / L"script-template-project";
+            std::filesystem::create_directories(scriptProject / L"Scripts", ec);
+            AddPage scriptTemplatePage(fonts, scriptProject);
+            scriptTemplatePage.SetTheme(MakeTheme(true));
+            scriptTemplatePage.SetViewport(860.0f, 560.0f, 1.0f);
+            scriptTemplatePage.PreloadFonts();
+            int scriptConfirms = 0;
+            int scriptCreatedCount = 0;
+            std::filesystem::path createdScript;
+            scriptTemplatePage.onConfirm = [&]() { ++scriptConfirms; };
+            scriptTemplatePage.onScriptCreated = [&](const std::filesystem::path& path) {
+                ++scriptCreatedCount;
+                createdScript = path;
+            };
+            auto clickScriptPage = [](AddPage& page, float x, float y, double time) {
+                UiInput down;
+                down.time = time;
+                down.mouseX = x;
+                down.mouseY = y;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                (void)page.Update(down);
+                UiInput up = down;
+                up.time = time + 0.05;
+                up.mouseDown = false;
+                up.mousePressed = false;
+                up.mouseReleased = true;
+                (void)page.Update(up);
+            };
+            auto typeScriptName = [&](AddPage& page, const std::string& text, double time) {
+                const Rect field = page.NameFieldRect();
+                clickScriptPage(page, field.right() - 12.0f, field.center().y, time);
+                UiInput selectAll;
+                selectAll.time = time + 0.1;
+                selectAll.ctrl = true;
+                selectAll.keys = {GLFW_KEY_LEFT_CONTROL, GLFW_KEY_A};
+                (void)page.Update(selectAll);
+                UiInput typed;
+                typed.time = time + 0.2;
+                size_t at = 0;
+                while (at < text.size()) {
+                    typed.chars.push_back(Utf8Decode(text, at));
+                }
+                (void)page.Update(typed);
+            };
+            UiInput scriptIdle;
+            scriptIdle.time = 23.0;
+            (void)scriptTemplatePage.Update(scriptIdle);
+            const Rect scriptCard = scriptTemplatePage.TypeCardRect(1);
+            clickScriptPage(scriptTemplatePage, scriptCard.center().x, scriptCard.center().y,
+                            23.1);
+            check(scriptTemplatePage.SelectedType() == 1 &&
+                      scriptTemplatePage.FileName() == "新脚本",
+                  "selecting the 脚本 card updates the default name");
+            for (int i = 0; i < scriptTemplatePage.FolderRowCount(); ++i) {
+                if (scriptTemplatePage.FolderRowName(i) == "Scripts") {
+                    const Rect row = scriptTemplatePage.FolderRowRect(i);
+                    clickScriptPage(scriptTemplatePage, row.x + 80.0f, row.center().y, 23.2);
+                    break;
+                }
+            }
+            typeScriptName(scriptTemplatePage, "DemoScript", 23.3);
+            check(scriptTemplatePage.SelectedPath() == scriptProject / L"Scripts" &&
+                      scriptTemplatePage.FileName() == "DemoScript",
+                  "the script card accepts a target folder and a class/file name");
+            const Rect scriptConfirm = scriptTemplatePage.ConfirmButtonRect();
+            clickScriptPage(scriptTemplatePage, scriptConfirm.center().x,
+                            scriptConfirm.center().y, 23.6);
+            const std::filesystem::path scriptPath =
+                scriptProject / L"Scripts" / L"DemoScript.cpp";
+            std::ifstream scriptIn(scriptPath, std::ios::binary);
+            const std::string scriptText((std::istreambuf_iterator<char>(scriptIn)),
+                                         std::istreambuf_iterator<char>());
+            const std::string expectedScriptTemplate =
+                "class DemoScript : public IE::Component {\n"
+                "public:\n"
+                "    void Start() {\n"
+                "\n"
+                "    }\n"
+                "\n"
+                "    void Update() {\n"
+                "\n"
+                "    }\n"
+                "\n"
+                "    void Destroy() {\n"
+                "\n"
+                "    }\n"
+                "}\n";
+            if (!(scriptConfirms == 1 && scriptCreatedCount == 1 &&
+                  createdScript == scriptPath &&
+                  std::filesystem::is_regular_file(scriptPath, ec) &&
+                  scriptText == expectedScriptTemplate)) {
+                report << "script template debug: confirms=" << scriptConfirms
+                       << " count=" << scriptCreatedCount
+                       << " created=" << platform::PathToUtf8(createdScript)
+                       << " expected=" << platform::PathToUtf8(scriptPath)
+                       << " exists=" << std::filesystem::exists(scriptPath, ec)
+                       << " size=" << scriptText.size()
+                       << " error=" << scriptTemplatePage.NameError() << "\n";
+            }
+            check(scriptConfirms == 1 && scriptCreatedCount == 1 &&
+                      createdScript == scriptPath &&
+                      std::filesystem::is_regular_file(scriptPath, ec) &&
+                      scriptText == expectedScriptTemplate,
+                  "confirming the 脚本 card creates DemoScript.cpp with the requested class template and reports it");
+
+            AddPage invalidScriptPage(fonts, scriptProject);
+            invalidScriptPage.SetTheme(MakeTheme(true));
+            invalidScriptPage.SetViewport(860.0f, 560.0f, 1.0f);
+            invalidScriptPage.PreloadFonts();
+            int invalidScriptConfirms = 0;
+            invalidScriptPage.onConfirm = [&]() { ++invalidScriptConfirms; };
+            UiInput invalidIdle;
+            invalidIdle.time = 23.7;
+            (void)invalidScriptPage.Update(invalidIdle);
+            const Rect invalidScriptCard = invalidScriptPage.TypeCardRect(1);
+            clickScriptPage(invalidScriptPage, invalidScriptCard.center().x,
+                            invalidScriptCard.center().y, 23.8);
+            typeScriptName(invalidScriptPage, "bad-name", 23.9);
+            const Rect invalidScriptConfirm = invalidScriptPage.ConfirmButtonRect();
+            clickScriptPage(invalidScriptPage, invalidScriptConfirm.center().x,
+                            invalidScriptConfirm.center().y, 24.2);
+            check(invalidScriptConfirms == 0 && !invalidScriptPage.NameError().empty() &&
+                      !std::filesystem::exists(scriptProject / L"bad-name.cpp", ec),
+                  "a script class name that is not a valid C++ identifier is rejected");
         }
 
         {

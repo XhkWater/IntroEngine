@@ -839,6 +839,11 @@ void EditorWindow::OpenAdd() {
             workspace.BindMaterialFile(panelId, materialPath);
         }
     };
+    add->onScriptCreated = [this](const std::filesystem::path& scriptPath) {
+        if (page_) {
+            page_->Workspace().OpenCodeFileInPanel(scriptPath);
+        }
+    };
     addWindow_ = std::move(add);
 }
 

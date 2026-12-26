@@ -27,6 +27,7 @@ constexpr float kTypeCardHeight = 136.0f;
 constexpr float kTypeCardGap = 12.0f;
 constexpr float kFolderRowHeight = 28.0f;
 constexpr int kTypeCount = 3;
+constexpr int kTypeScript = 1;
 constexpr int kTypeMaterial = 2;
 constexpr int kActionCount = static_cast<int>(AddExplorerAction::Count);
 constexpr const wchar_t* kPendingEntryKey = L"\x0001add-inline-entry";
@@ -84,6 +85,42 @@ const char* DefaultNameForType(int index) {
     default:
         return "";
     }
+}
+
+bool IsValidScriptClassName(const std::string& name) {
+    if (name.empty()) {
+        return false;
+    }
+    for (size_t i = 0; i < name.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(name[i]);
+        const bool first = i == 0;
+        const bool asciiOk =
+            first ? (std::isalpha(c) != 0 || c == '_')
+                  : (std::isalnum(c) != 0 || c == '_');
+        // Match the scripting tokenizer: bytes >= 0x80 are UTF-8 identifier
+        // bytes, so names such as “新脚本” / “旋转器” are allowed.
+        if (!asciiOk && c < 0x80) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string BuildScriptTemplate(const std::string& className) {
+    return "class " + className + " : public IE::Component {\n" +
+           "public:\n" +
+           "    void Start() {\n" +
+           "\n" +
+           "    }\n" +
+           "\n" +
+           "    void Update() {\n" +
+           "\n" +
+           "    }\n" +
+           "\n" +
+           "    void Destroy() {\n" +
+           "\n" +
+           "    }\n" +
+           "}\n";
 }
 
 const char* ExplorerActionLabel(AddExplorerAction action) {
@@ -819,13 +856,8 @@ void AddPage::CancelPathEdit() {
 }
 
 void AddPage::ConfirmAdd() {
-    if (selectedType_ == 1) {
-        if (onConfirm) {
-            onConfirm();
-        }
-        return;
-    }
     const bool materialType = selectedType_ == kTypeMaterial;
+    const bool scriptType = selectedType_ == kTypeScript;
     if (!rootValid_ || selectedPath_.empty()) {
         nameError_ = "目标文件夹不可用";
         return;
@@ -853,7 +885,7 @@ void AddPage::ConfirmAdd() {
     }
     std::string fileName = base;
     const std::string lowerName = ToLowerAscii(fileName);
-    const std::string suffix = materialType ? ".imaterial" : ".iscene";
+    const std::string suffix = materialType ? ".imaterial" : (scriptType ? ".cpp" : ".iscene");
     const bool hasSuffix = lowerName.size() >= suffix.size() &&
                            lowerName.compare(lowerName.size() - suffix.size(), suffix.size(),
                                              suffix) == 0;
@@ -876,6 +908,16 @@ void AddPage::ConfirmAdd() {
         nameError_ = "同名文件已存在";
         return;
     }
+    std::string scriptClassName;
+    if (scriptType) {
+        scriptClassName = fileName.size() > suffix.size()
+                              ? fileName.substr(0, fileName.size() - suffix.size())
+                              : fileName;
+        if (!IsValidScriptClassName(scriptClassName)) {
+            nameError_ = "脚本类名必须是合法的 C++ 标识符";
+            return;
+        }
+    }
     std::ofstream out(target, std::ios::binary | std::ios::trunc);
     if (!out) {
         nameError_ = "无法创建文件";
@@ -885,6 +927,9 @@ void AddPage::ConfirmAdd() {
         // Real starting blueprint: the same six-node forge-copper example
         // loaded by the material editor, so the new document renders at once.
         const std::string text = material::SerializeGraph(material::MakeDefaultGraph());
+        out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    } else if (scriptType) {
+        const std::string text = BuildScriptTemplate(scriptClassName);
         out.write(text.data(), static_cast<std::streamsize>(text.size()));
     } else {
         out << "{}\n";
@@ -898,6 +943,10 @@ void AddPage::ConfirmAdd() {
     if (materialType) {
         if (onMaterialCreated) {
             onMaterialCreated(target);
+        }
+    } else if (scriptType) {
+        if (onScriptCreated) {
+            onScriptCreated(target);
         }
     } else {
         if (onSceneCreated) {

@@ -53,6 +53,8 @@ public:
     std::function<void(const std::filesystem::path&)> onSceneCreated;
     // Called after a valid .imaterial blueprint has been created on disk.
     std::function<void(const std::filesystem::path&)> onMaterialCreated;
+    // Called after a script template .cpp file has been created on disk.
+    std::function<void(const std::filesystem::path&)> onScriptCreated;
 
     // Test/preview hook: replace the Windows Recycle Bin move.
     void SetRecycleBinHandlerForPreview(

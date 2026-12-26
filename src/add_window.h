@@ -48,6 +48,8 @@ public:
     std::function<void(const std::filesystem::path&)> onSceneCreated;
     // Forwarded from the page after a valid material blueprint was created.
     std::function<void(const std::filesystem::path&)> onMaterialCreated;
+    // Forwarded from the page after a script template was created.
+    std::function<void(const std::filesystem::path&)> onScriptCreated;
 
 private:
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
