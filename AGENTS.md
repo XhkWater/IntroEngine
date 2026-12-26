@@ -4,14 +4,10 @@ Release和Debug版本都要编译
 
 TODO要一个一个的更新，不要做完全部之后再一起更新
 
-如果改了文件，就提交到github
-
-如果这个文件变了，也提交到github
+如果你改了文件，或者用户改了文件，就提交到github
 
 鼓励使用网络搜索，但不是必须的
 
-写完在github上发Release，版本始终v0.1.0
-
-每次改完功能要更新tutorial.pdf
+如果用户没明确要求，不要动tutorial.pdf、github release、README.md
 
 如果你的AGENT是deepseek harness，最好不要让上下文占用超过70%
