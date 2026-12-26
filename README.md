@@ -773,6 +773,14 @@ Intro Engine 的起始页 / 启动器。使用 **C++17 + Vulkan + CMake + MSVC**
   GLFW 一致），并提供 Z 轴朝上的 `IE::Vector3::up` 等方向常量（up/down = ±Z，right/left = ±X，forward/back = ±Y）
   与 `IE::Time::deltaTime`。示例代码省略类定义末尾的 `;` 也能编译（只在生成胶水
   中补全，不修改源文件）。编译产物为 `<项目>/.intro_build/generated_components.cpp` 与 `IntroScripts.dll`。
+  参数按 C++ 声明解析：只收集 `public` 区中的非静态、非 `const` 实例字段（`struct` 逐成员默认 public，
+  `class` 默认 private）；`private` / `protected`、`static`、`const`、指针、引用、数组等不会成为参数。
+  除了 `float speed = 5.0f;`，也支持 `float a = 1, b{2};`、`IE::Vector3 v{...}`、`float x(1.0f);`、
+  `[[maybe_unused]]`、跨行声明与注释等常见写法；方法和嵌套类型中的声明不会被误认识别。
+  **保存 `.cpp`（Ctrl+S、`文件 → 保存` 或关闭时的保存提示）后**会自动重新解析参数并重新编译
+  `IntroScripts.dll`：属性面板立即同步字段卡片（仍存在的同名字段保留在面板里改过的值，新字段取源码默认值，
+  已删除的字段随之移除），场景会标记为已修改；成功时不会打开输出抽屉，编译失败时才显示编译输出。
+  用外部编辑器保存的脚本也会在约 0.4 秒内被轮询发现并按同样流程处理；只输入未保存不会触发。
 - **编译与运行**：`运行 → 编译` 编译项目默认场景（`project.intro` 的 `defaultScene`）里挂载的脚本；
   默认场景不存在或该场景没有默认相机时会在编译输出中报错并阻止运行。`运行 → 运行` 会先重新编译，
   成功后启动独立运行窗口（`IntroEngine.exe --run <项目>`），用默认场景的默认相机渲染并逐帧调用组件。

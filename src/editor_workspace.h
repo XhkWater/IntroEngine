@@ -1414,6 +1414,22 @@ private:
                                        const std::filesystem::path& source);
     void CompileProjectScriptsForPanel(Panel& panel);
     void CompileProjectScriptsForDocument(const SceneDocument& doc);
+    // Script hot-sync: after a .cpp component is saved, re-parse it, refresh
+    // the attached SceneScriptInstance field lists (keeping user-edited
+    // values for fields that still exist) and rebuild IntroScripts.dll.
+    // Called both from the editor's own save path and from the disk poller
+    // that notices saves made by other programs.
+    void HandleSavedScriptFiles(const std::vector<std::filesystem::path>& savedPaths);
+    void SyncSceneScriptFields(const std::string& relativePath,
+                               const intro::ScriptParseResult& parsed);
+    void PollScriptFileChanges(double time);
+    struct ScriptDiskState {
+        std::uint64_t writeTime = 0;
+        std::uint64_t size = 0;
+    };
+    static ScriptDiskState ReadScriptDiskState(const std::filesystem::path& path);
+    std::map<std::string, ScriptDiskState> scriptDiskState_;
+    double lastScriptDiskPollTime_ = -1000.0;
     bool DropImageFileOnMaterialInspectorAt(Panel& panel, float x, float y,
                                             const std::vector<std::filesystem::path>& paths);
     void FinishPaste(Panel& panel, const std::filesystem::path& targetDirectory,
@@ -1699,7 +1715,10 @@ private:
     const intro::ScriptClassInfo* FindScriptClassInfo(const std::string& scriptPath,
                                                       const std::string& className);
     int ScriptFieldType(const SceneScriptInstance& script, int fieldIndex);
-    void InvalidateScriptInfoCache() { scriptInfoCache_.clear(); }
+    void InvalidateScriptInfoCache() {
+        scriptInfoCache_.clear();
+        scriptInfoParsed_.clear();
+    }
     std::map<std::string, intro::ScriptParseResult> scriptInfoCache_;
     std::map<std::string, bool> scriptInfoParsed_;
     // Enum dropdowns and the add-component picker.

@@ -293,126 +293,430 @@ size_t MatchBrace(const std::vector<Tok>& toks, size_t openIndex) {
     return toks.size() + 1;
 }
 
+// Skips a balanced pair of punctuation tokens starting at openIndex and
+// returns the index just past the matching close token. `end` is returned
+// when the pair is not closed before the end of the class body, so callers
+// can never run past the class while looking for an initializer's ';'.
+size_t SkipBalanced(const std::vector<Tok>& toks, size_t openIndex, size_t end,
+                    const char* openToken, const char* closeToken) {
+    int depth = 0;
+    for (size_t i = openIndex; i < end; ++i) {
+        if (toks[i].kind != TokKind::Punct) {
+            continue;
+        }
+        if (toks[i].text == openToken) {
+            ++depth;
+        } else if (toks[i].text == closeToken) {
+            --depth;
+            if (depth == 0) {
+                return i + 1;
+            }
+        }
+    }
+    return end;
+}
+
+// C++11 attributes (`[[maybe_unused]]`) may sit before/after a member
+// declarator. Tokenization splits the two '[' into separate tokens, so a
+// plain balanced-bracket skip covers nested attributes as well.
+size_t SkipAttributes(const std::vector<Tok>& toks, size_t i, size_t end) {
+    while (i + 1 < end && toks[i].kind == TokKind::Punct && toks[i].text == "[" &&
+           toks[i + 1].kind == TokKind::Punct && toks[i + 1].text == "[") {
+        const size_t after = SkipBalanced(toks, i, end, "[", "]");
+        if (after <= i + 1) {
+            return i;
+        }
+        i = after;
+    }
+    return i;
+}
+
+bool ParseFieldTypeAt(const std::vector<Tok>& toks, size_t& i, size_t end,
+                      ScriptFieldType& type) {
+    if (i >= end || toks[i].kind != TokKind::Ident) {
+        return false;
+    }
+    const std::string& word = toks[i].text;
+    if (word == "IE") {
+        if (i + 2 < end && toks[i + 1].kind == TokKind::Punct &&
+            toks[i + 1].text == "::" && toks[i + 2].kind == TokKind::Ident &&
+            toks[i + 2].text == "Vector3") {
+            type = ScriptFieldType::Vector3;
+            i += 3;
+            return true;
+        }
+        return false;
+    }
+    if (word == "Vector3") {
+        type = ScriptFieldType::Vector3;
+    } else if (word == "float" || word == "double") {
+        type = ScriptFieldType::Float;
+    } else if (word == "int") {
+        type = ScriptFieldType::Int;
+    } else if (word == "bool") {
+        type = ScriptFieldType::Bool;
+    } else {
+        return false;
+    }
+    ++i;
+    return true;
+}
+
+// Direct-initialized members such as `float speed(5.0f);` are valid C++ but
+// their `(...)` looks exactly like a member function parameter list. Only
+// accept the form when the contents are a literal constant (numbers, signs,
+// true/false, or a Vector3 direction constant) and nothing that could be a
+// parameter type/name. This keeps `float GetSpeed() const;` out of the field
+// list while still accepting the normal direct-initializer spelling.
+bool LooksLikeConstantInitializer(const std::vector<Tok>& toks, size_t begin, size_t end,
+                                  ScriptFieldType type) {
+    if (begin >= end) {
+        return false;
+    }
+    const ParsedValue parsed = ParseInitializer(toks, begin, end, type);
+    if (!parsed.any) {
+        return false;
+    }
+    for (size_t i = begin; i < end; ++i) {
+        if (toks[i].kind != TokKind::Ident) {
+            continue;
+        }
+        if (type == ScriptFieldType::Vector3) {
+            ParsedValue constant;
+            if (IsVectorConstant(toks[i].text, constant)) {
+                continue;
+            }
+            return false;
+        }
+        if (toks[i].text == "true" || toks[i].text == "false") {
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+// Parses one public data-member declaration starting at `begin`:
+//
+//   [mutable|volatile|alignas(..)|[[attr]]] <type>
+//       name [= init | {init} | (init)]  [, name2 [= init] ...] ;
+//
+// On success `after` is the index just past the terminating ';' and `out`
+// receives every declarator of the declaration (C++ allows `float a = 1, b;`
+// in one declaration). Returns false for anything that is not a plain
+// editable instance field: functions, typedefs, nested types, static/const
+// members, pointers/references/arrays and unsupported types. The caller then
+// skips the whole member with SkipClassMember().
+bool TryParsePublicFieldDeclaration(const std::vector<Tok>& toks, size_t begin, size_t end,
+                                    std::vector<ScriptFieldInfo>& out, size_t& after) {
+    size_t i = begin;
+    for (;;) {
+        const size_t before = i;
+        i = SkipAttributes(toks, i, end);
+        if (i < end && toks[i].kind == TokKind::Ident &&
+            (toks[i].text == "mutable" || toks[i].text == "volatile")) {
+            ++i;
+        } else if (i + 1 < end && toks[i].kind == TokKind::Ident &&
+                   toks[i].text == "alignas" && toks[i + 1].text == "(") {
+            i = SkipBalanced(toks, i + 1, end, "(", ")");
+        }
+        if (i == before) {
+            break;
+        }
+    }
+
+    ScriptFieldType type = ScriptFieldType::Float;
+    if (!ParseFieldTypeAt(toks, i, end, type)) {
+        return false;
+    }
+
+    std::vector<ScriptFieldInfo> parsed;
+    const auto commit = [&]() {
+        for (ScriptFieldInfo& field : parsed) {
+            out.push_back(std::move(field));
+        }
+    };
+    // Skips one declarator we don't expose (pointer/reference/array/bit-field)
+    // while still accepting plain parameters from the same declaration, e.g.
+    // `float speed = 1.0f, *alias = nullptr;`. Returns 1 when the ';' ended the
+    // whole statement (with the supported fields committed), 0 when the next
+    // declarator starts after a ',', and -1 when this is not a field
+    // declaration we should touch (a function body or the class end).
+    const auto skipUnsupportedDeclarator = [&](size_t from) -> int {
+        int parenDepth = 0;
+        int bracketDepth = 0;
+        bool sawAssignment = false;
+        for (size_t j = from; j < end; ++j) {
+            const Tok& token = toks[j];
+            if (token.kind != TokKind::Punct) {
+                continue;
+            }
+            if (token.text == "(") {
+                ++parenDepth;
+            } else if (token.text == ")") {
+                if (parenDepth > 0) {
+                    --parenDepth;
+                }
+            } else if (token.text == "[") {
+                ++bracketDepth;
+            } else if (token.text == "]") {
+                if (bracketDepth > 0) {
+                    --bracketDepth;
+                }
+            } else if (parenDepth == 0 && bracketDepth == 0) {
+                if (token.text == ",") {
+                    i = j + 1;
+                    return 0;
+                }
+                if (token.text == ";") {
+                    after = j + 1;
+                    commit();
+                    return 1;
+                }
+                if (token.text == "=") {
+                    sawAssignment = true;
+                    continue;
+                }
+                if (token.text == "{") {
+                    if (!sawAssignment) {
+                        return -1;
+                    }
+                    // An initializer such as `int indices[3] = {0, 1, 2}`.
+                    const size_t close = SkipBalanced(toks, j, end, "{", "}");
+                    if (close >= end) {
+                        return -1;
+                    }
+                    j = close - 1; // the loop's ++j lands after the '}'
+                }
+            }
+        }
+        return -1;
+    };
+    for (;;) {
+        i = SkipAttributes(toks, i, end);
+        if (i >= end) {
+            return false;
+        }
+        if (toks[i].kind != TokKind::Ident) {
+            const bool pointerLike =
+                toks[i].kind == TokKind::Punct &&
+                (toks[i].text == "*" || toks[i].text == "&" || toks[i].text == "[" ||
+                 toks[i].text == "(");
+            if (pointerLike) {
+                const int skipped = skipUnsupportedDeclarator(i);
+                if (skipped == 1) {
+                    return true;
+                }
+                if (skipped == 0) {
+                    continue;
+                }
+            }
+            return false;
+        }
+        ScriptFieldInfo field;
+        field.name = toks[i].text;
+        field.type = type;
+        ++i;
+        i = SkipAttributes(toks, i, end);
+        if (i >= end || toks[i].kind != TokKind::Punct) {
+            return false;
+        }
+        if (toks[i].text == "[" || toks[i].text == ":") {
+            const int skipped = skipUnsupportedDeclarator(i);
+            if (skipped == 1) {
+                return true;
+            }
+            if (skipped == 0) {
+                continue;
+            }
+            return false;
+        }
+
+        if (toks[i].text == ";") {
+            parsed.push_back(std::move(field));
+            after = i + 1;
+            commit();
+            return true;
+        }
+        if (toks[i].text == ",") {
+            parsed.push_back(std::move(field));
+            ++i;
+            continue;
+        }
+        if (toks[i].text == "=") {
+            const size_t valueBegin = i + 1;
+            size_t j = valueBegin;
+            int parenDepth = 0;
+            int bracketDepth = 0;
+            int braceDepth = 0;
+            for (; j < end; ++j) {
+                const Tok& token = toks[j];
+                if (token.kind != TokKind::Punct) {
+                    continue;
+                }
+                if (token.text == "(") {
+                    ++parenDepth;
+                } else if (token.text == ")") {
+                    if (parenDepth > 0) {
+                        --parenDepth;
+                    }
+                } else if (token.text == "[") {
+                    ++bracketDepth;
+                } else if (token.text == "]") {
+                    if (bracketDepth > 0) {
+                        --bracketDepth;
+                    }
+                } else if (token.text == "{") {
+                    ++braceDepth;
+                } else if (token.text == "}") {
+                    if (braceDepth > 0) {
+                        --braceDepth;
+                    }
+                } else if (parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 &&
+                           (token.text == "," || token.text == ";")) {
+                    break;
+                }
+            }
+            const ParsedValue value = ParseInitializer(toks, valueBegin, j, type);
+            for (int k = 0; k < 3; ++k) {
+                field.defaultValues[k] = value.values[k];
+            }
+            parsed.push_back(std::move(field));
+            if (j >= end) {
+                after = end;
+                commit();
+                return true;
+            }
+            if (toks[j].text == ";") {
+                after = j + 1;
+                commit();
+                return true;
+            }
+            i = j + 1; // another declarator after ','
+            continue;
+        }
+        if (toks[i].text == "{" || toks[i].text == "(") {
+            const char* openToken = toks[i].text == "{" ? "{" : "(";
+            const char* closeToken = toks[i].text == "{" ? "}" : ")";
+            const size_t close = SkipBalanced(toks, i, end, openToken, closeToken);
+            if (close <= i + 1 || close >= end) {
+                return false;
+            }
+            if (toks[i].text == "(" &&
+                !LooksLikeConstantInitializer(toks, i + 1, close - 1, type)) {
+                return false;
+            }
+            const ParsedValue value = ParseInitializer(toks, i + 1, close - 1, type);
+            for (int k = 0; k < 3; ++k) {
+                field.defaultValues[k] = value.values[k];
+            }
+            parsed.push_back(std::move(field));
+            if (toks[close].text == ";") {
+                after = close + 1;
+                commit();
+                return true;
+            }
+            if (toks[close].text == ",") {
+                i = close + 1;
+                continue;
+            }
+            return false;
+        }
+        // Pointers, references, arrays, bit-fields and anything else are not
+        // editable scalar parameters of the script ABI.
+        return false;
+    }
+}
+
+// Skips one non-field class member (function declaration/definition, typedef,
+// nested type, access label, ...) without walking into its body. A function
+// definition ends at the '}' closing its body; a declaration ends at ';'.
+size_t SkipClassMember(const std::vector<Tok>& toks, size_t start, size_t end) {
+    int parenDepth = 0;
+    int bracketDepth = 0;
+    for (size_t i = start; i < end; ++i) {
+        const Tok& token = toks[i];
+        if (token.kind != TokKind::Punct) {
+            continue;
+        }
+        if (token.text == "(") {
+            ++parenDepth;
+        } else if (token.text == ")") {
+            if (parenDepth > 0) {
+                --parenDepth;
+            }
+        } else if (token.text == "[") {
+            ++bracketDepth;
+        } else if (token.text == "]") {
+            if (bracketDepth > 0) {
+                --bracketDepth;
+            }
+        } else if (parenDepth == 0 && bracketDepth == 0) {
+            if (token.text == ";") {
+                return i + 1;
+            }
+            if (token.text == "{") {
+                const size_t after = SkipBalanced(toks, i, end, "{", "}");
+                if (after >= end) {
+                    return end;
+                }
+                // `struct Inner { ... };` / `enum { ... };` include the ';'.
+                if (toks[after].kind == TokKind::Punct && toks[after].text == ";") {
+                    return after + 1;
+                }
+                // A function body usually has no ';' after it. An initializer
+                // brace opened by a declaration we don't expose still has its
+                // own ';' after the '}', which the next iteration consumes.
+                return after;
+            }
+        }
+    }
+    return end;
+}
+
 void ParseComponentBody(const std::vector<Tok>& toks, size_t bodyBegin, size_t bodyEnd,
-                        const std::string& className, const std::string& relativePath,
+                        bool defaultPublic, const std::string& className,
+                        const std::string& relativePath,
                         std::vector<ScriptClassInfo>& classes) {
     ScriptClassInfo info;
     info.name = className;
     info.sourcePath = relativePath;
 
-    int depth = 1;
+    enum class Access { Private, Protected, Public };
+    Access access = defaultPublic ? Access::Public : Access::Private;
     size_t i = bodyBegin;
     while (i < bodyEnd) {
-        const Tok& t = toks[i];
-        if (t.kind == TokKind::Punct) {
-            if (t.text == "{") {
-                ++depth;
-            } else if (t.text == "}") {
-                if (depth > 0) {
-                    --depth;
+        const Tok& token = toks[i];
+        if (token.kind == TokKind::Punct && token.text == ";") {
+            ++i;
+            continue;
+        }
+        if (token.kind == TokKind::Ident) {
+            const std::string& word = token.text;
+            const bool isAccessWord =
+                word == "public" || word == "private" || word == "protected";
+            if (isAccessWord && i + 1 < bodyEnd && toks[i + 1].kind == TokKind::Punct &&
+                toks[i + 1].text == ":") {
+                access = word == "public"
+                             ? Access::Public
+                             : (word == "protected" ? Access::Protected : Access::Private);
+                i += 2;
+                continue;
+            }
+        }
+        if (access == Access::Public) {
+            std::vector<ScriptFieldInfo> fields;
+            size_t after = i;
+            if (TryParsePublicFieldDeclaration(toks, i, bodyEnd, fields, after) &&
+                after > i) {
+                for (ScriptFieldInfo& field : fields) {
+                    info.fields.push_back(std::move(field));
                 }
-            }
-            ++i;
-            continue;
-        }
-        if (depth != 1) {
-            ++i;
-            continue;
-        }
-        // Match: [IE::]Vector3|float|double|int|bool  name  (=|{?|;)
-        ScriptFieldType fieldType = ScriptFieldType::Float;
-        bool typeOk = false;
-        size_t nameIndex = 0;
-        if (t.kind == TokKind::Ident && t.text == "IE") {
-            if (i + 3 < bodyEnd && toks[i + 1].text == "::" &&
-                toks[i + 2].kind == TokKind::Ident && toks[i + 2].text == "Vector3" &&
-                toks[i + 3].kind == TokKind::Ident) {
-                fieldType = ScriptFieldType::Vector3;
-                typeOk = true;
-                nameIndex = i + 3;
-            }
-        } else if (t.kind == TokKind::Ident) {
-            if (t.text == "Vector3") {
-                fieldType = ScriptFieldType::Vector3;
-                typeOk = true;
-                nameIndex = i + 1;
-            } else if (t.text == "float" || t.text == "double") {
-                fieldType = ScriptFieldType::Float;
-                typeOk = true;
-                nameIndex = i + 1;
-            } else if (t.text == "int") {
-                fieldType = ScriptFieldType::Int;
-                typeOk = true;
-                nameIndex = i + 1;
-            } else if (t.text == "bool") {
-                fieldType = ScriptFieldType::Bool;
-                typeOk = true;
-                nameIndex = i + 1;
+                i = after;
+                continue;
             }
         }
-        if (!typeOk || nameIndex + 1 >= bodyEnd) {
-            ++i;
-            continue;
-        }
-        const Tok& nameTok = toks[nameIndex];
-        const Tok& after = toks[nameIndex + 1];
-        const bool afterValid =
-            after.kind == TokKind::Punct &&
-            (after.text == "=" || after.text == ";" || after.text == "{" ||
-             after.text == "(");
-        if (nameTok.kind != TokKind::Ident || !afterValid) {
-            ++i;
-            continue;
-        }
-        // Method declaration: identifier immediately followed by '('.
-        if (after.text == "(") {
-            ++i;
-            continue;
-        }
-        ScriptFieldInfo field;
-        field.name = nameTok.text;
-        field.type = fieldType;
-
-        size_t valueBegin = nameIndex + 2;
-        size_t valueEnd = valueBegin;
-        size_t next = nameIndex + 1;
-        if (after.text == ";") {
-            next = nameIndex + 2;
-        } else if (after.text == "=") {
-            // Scan to the terminating ';' at this declaration's brace depth.
-            int localDepth = 0;
-            size_t j = nameIndex + 2;
-            valueBegin = j;
-            for (; j < bodyEnd; ++j) {
-                const Tok& tj = toks[j];
-                if (tj.kind != TokKind::Punct) {
-                    continue;
-                }
-                if (tj.text == "{" || tj.text == "(") {
-                    ++localDepth;
-                } else if (tj.text == "}" || tj.text == ")") {
-                    if (localDepth > 0) {
-                        --localDepth;
-                    }
-                } else if (tj.text == ";" && localDepth == 0) {
-                    break;
-                }
-            }
-            valueEnd = std::min(j, bodyEnd);
-            next = std::min(j + 1, bodyEnd);
-        } else if (after.text == "{") {
-            const size_t close = MatchBrace(toks, nameIndex + 1);
-            valueBegin = nameIndex + 2;
-            valueEnd = close > 0 && close <= toks.size() ? close - 1 : bodyEnd;
-            next = close <= toks.size() && close < bodyEnd && toks[close].text == ";"
-                       ? close + 1
-                       : std::min(close, bodyEnd);
-        }
-        const ParsedValue parsed = ParseInitializer(toks, valueBegin, valueEnd, fieldType);
-        for (int k = 0; k < 3; ++k) {
-            field.defaultValues[k] = parsed.values[k];
-        }
-        info.fields.push_back(std::move(field));
+        const size_t next = SkipClassMember(toks, i, bodyEnd);
         i = std::max(next, i + 1);
     }
     classes.push_back(std::move(info));
@@ -866,9 +1170,13 @@ ScriptParseResult ParseScriptSource(const std::string& source,
     ScriptParseResult result;
     const std::vector<Tok> toks = Tokenize(source);
     for (size_t i = 0; i + 2 < toks.size(); ++i) {
-        if (toks[i].kind != TokKind::Ident || toks[i].text != "class") {
+        if (toks[i].kind != TokKind::Ident ||
+            (toks[i].text != "class" && toks[i].text != "struct")) {
             continue;
         }
+        // `struct` members are public until the first access specifier;
+        // `class` members start out private, just like in C++.
+        const bool defaultPublic = toks[i].text == "struct";
         if (toks[i + 1].kind != TokKind::Ident) {
             continue;
         }
@@ -906,8 +1214,8 @@ ScriptParseResult ParseScriptSource(const std::string& source,
                                     " 缺少结束大括号 '}'");
             return result;
         }
-        ParseComponentBody(toks, brace + 1, close - 1, className, relativePath,
-                           result.classes);
+        ParseComponentBody(toks, brace + 1, close - 1, defaultPublic, className,
+                           relativePath, result.classes);
         i = close - 1;
     }
     if (result.classes.empty()) {
@@ -926,7 +1234,7 @@ std::filesystem::path ScriptLibraryPath(const std::filesystem::path& projectRoot
 }
 
 ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot,
-                                        const SceneDocument& scene) {
+                                        const std::vector<const SceneDocument*>& scenes) {
     ScriptBuildResult result;
     // Paths handed to cmd.exe/cl must be absolute: the compiler runs with the
     // project root as its working directory, so a relative glue path would be
@@ -942,14 +1250,19 @@ ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot
 
     // Gather attached script paths in stable order, de-duplicated.
     std::vector<std::string> scriptPaths;
-    for (const SceneObject& object : scene.Objects()) {
-        for (const SceneScriptInstance& script : object.scripts) {
-            if (script.path.empty()) {
-                continue;
-            }
-            if (std::find(scriptPaths.begin(), scriptPaths.end(), script.path) ==
-                scriptPaths.end()) {
-                scriptPaths.push_back(script.path);
+    for (const SceneDocument* scene : scenes) {
+        if (!scene) {
+            continue;
+        }
+        for (const SceneObject& object : scene->Objects()) {
+            for (const SceneScriptInstance& script : object.scripts) {
+                if (script.path.empty()) {
+                    continue;
+                }
+                if (std::find(scriptPaths.begin(), scriptPaths.end(), script.path) ==
+                    scriptPaths.end()) {
+                    scriptPaths.push_back(script.path);
+                }
             }
         }
     }
@@ -1126,6 +1439,12 @@ ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot
     }
     result.summary = "编译失败：" + std::to_string(std::max(1, errorCount)) + " 个错误";
     return result;
+}
+
+ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot,
+                                        const SceneDocument& scene) {
+    return CompileProjectScripts(projectRoot,
+                                 std::vector<const SceneDocument*>{&scene});
 }
 
 // ---------------------------------------------------------------------------

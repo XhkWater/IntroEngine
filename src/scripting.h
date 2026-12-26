@@ -38,7 +38,9 @@ struct ScriptParseResult {
 };
 
 // Parses user C++ source for classes deriving from IE::Component and their
-// public data fields (float / double / int / bool / IE::Vector3).
+// public data fields (float / double / int / bool / IE::Vector3). Fields in
+// private/protected sections, static/const members and non-value members
+// (pointers, references, arrays) are not exposed as editable parameters.
 ScriptParseResult ParseScriptSource(const std::string& source,
                                     const std::string& relativePath);
 
@@ -67,6 +69,11 @@ struct ScriptBuildResult {
 // <projectRoot>/.intro_build/IntroScripts.dll and returns parsed diagnostics.
 ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot,
                                         const SceneDocument& scene);
+// Same as above, but compiles the union of the scripts attached in every
+// document. `nullptr` entries are ignored. Used by the editor's auto-compile
+// after a script is saved so every open scene stays in sync.
+ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot,
+                                        const std::vector<const SceneDocument*>& scenes);
 
 // Path of the compiled script library for a project.
 std::filesystem::path ScriptLibraryPath(const std::filesystem::path& projectRoot);

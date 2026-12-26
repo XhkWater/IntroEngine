@@ -3422,6 +3422,60 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
     check(ContainsCaseInsensitive("Neon Runner", "neon"), "case-insensitive search");
     check(Utf8PrevIndex(encoded, encoded.size()) < encoded.size(), "UTF-8 caret movement");
 
+    // C++ component parameter discovery: only public data members become
+    // inspector parameters, and common declaration spellings are accepted.
+    {
+        const ScriptParseResult parsed = ParseScriptSource(
+            "class MyComponent : public IE::Component {\n"
+            "    float hiddenDefault = 1.0f;\n"
+            "public:\n"
+            "    float speed = 5.0f, test{5.1f};\n"
+            "    IE::Vector3 offset = {1.0f, 2.0f, 3.0f};\n"
+            "    float* alias = nullptr;\n"
+            "private:\n"
+            "    int secret = 7;\n"
+            "public:\n"
+            "    bool flag(true);\n"
+            "    float GetSpeed() { return speed; }\n"
+            "};\n",
+            "Assets/Scripts/test.cpp");
+        bool fieldsOk = parsed.classes.size() == 1 &&
+                        parsed.classes[0].fields.size() == 4;
+        if (fieldsOk) {
+            const std::vector<ScriptFieldInfo>& fields = parsed.classes[0].fields;
+            const auto has = [&](const char* name) {
+                return std::find_if(fields.begin(), fields.end(),
+                                    [&](const ScriptFieldInfo& field) {
+                                        return field.name == name;
+                                    }) != fields.end();
+            };
+            fieldsOk = has("speed") && has("test") && has("offset") && has("flag") &&
+                       !has("hiddenDefault") && !has("alias") && !has("secret") &&
+                       !has("GetSpeed");
+            if (fieldsOk) {
+                const auto testField =
+                    std::find_if(fields.begin(), fields.end(), [](const ScriptFieldInfo& field) {
+                        return field.name == "test";
+                    });
+                fieldsOk = std::fabs(testField->defaultValues[0] - 5.1f) < 1e-4f;
+            }
+        }
+        check(fieldsOk,
+              "script parser exposes only public fields with multi-declarator and brace/paren initializers");
+        const ScriptParseResult structParsed = ParseScriptSource(
+            "struct PlainComponent : public IE::Component {\n"
+            "    int count = 3;\n"
+            "private:\n"
+            "    float hidden = 1.0f;\n"
+            "};\n",
+            "Assets/Scripts/plain.cpp");
+        check(structParsed.classes.size() == 1 &&
+                  structParsed.classes[0].fields.size() == 1 &&
+                  structParsed.classes[0].fields[0].name == "count" &&
+                  structParsed.classes[0].fields[0].type == ScriptFieldType::Int,
+              "script parser treats struct members as public by default");
+    }
+
     const std::filesystem::path tempRoot =
         std::filesystem::temp_directory_path() / L"IntroEngineSelfTest";
     // Keep generated projects and settings in a subfolder: the report file

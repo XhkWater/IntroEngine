@@ -1448,6 +1448,9 @@ bool CodeEditor::SaveTab(int index, std::string* error) {
     tab->dirty = false;
     error_.clear();
     LogInfo("Saved code file '%s'", platform::PathToUtf8(tab->path).c_str());
+    if (onFileSaved) {
+        onFileSaved(tab->path);
+    }
     return true;
 }
 

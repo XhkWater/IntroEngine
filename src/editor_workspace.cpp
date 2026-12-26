@@ -827,6 +827,9 @@ void EditorWorkspace::SetProjectRoot(const std::filesystem::path& root) {
     clipboardPaths_.clear();
     clipboardCut_ = false;
     clipboardSequenceAtCopy_ = 0;
+    scriptDiskState_.clear();
+    lastScriptDiskPollTime_ = -1000.0;
+    InvalidateScriptInfoCache();
     ComputeLayout();
     for (auto& panel : panels_) {
         if (panel->type == PanelType::FileExplorer) {
@@ -2050,6 +2053,297 @@ void EditorWorkspace::ShowScriptOutput(int tab) {
     scriptOutputVisible_ = true;
     scriptOutputTab_ = std::clamp(tab, 0, 1);
     scriptOutputScroll_ = 0.0f;
+}
+
+EditorWorkspace::ScriptDiskState EditorWorkspace::ReadScriptDiskState(
+    const std::filesystem::path& path) {
+    EditorWorkspace::ScriptDiskState state;
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info)) {
+        return state;
+    }
+    state.writeTime = (static_cast<std::uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) |
+                      static_cast<std::uint64_t>(info.ftLastWriteTime.dwLowDateTime);
+    state.size = (static_cast<std::uint64_t>(info.nFileSizeHigh) << 32) |
+                 static_cast<std::uint64_t>(info.nFileSizeLow);
+    return state;
+}
+
+void EditorWorkspace::SyncSceneScriptFields(const std::string& relativePath,
+                                            const intro::ScriptParseResult& parsed) {
+    for (auto& panel : panels_) {
+        if (panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+            continue;
+        }
+        bool panelChanged = false;
+        for (const SceneObject& objectRef : panel->scene.doc.Objects()) {
+            SceneObject* objectPtr = panel->scene.doc.FindObject(objectRef.id);
+            if (!objectPtr) {
+                continue;
+            }
+            SceneObject& object = *objectPtr;
+            for (SceneScriptInstance& script : object.scripts) {
+                if (!PathIsSame(platform::PathFromUtf8(script.path),
+                                platform::PathFromUtf8(relativePath))) {
+                    continue;
+                }
+                const intro::ScriptClassInfo* info = nullptr;
+                for (const intro::ScriptClassInfo& cls : parsed.classes) {
+                    if (cls.name == script.className) {
+                        info = &cls;
+                        break;
+                    }
+                }
+                if (!info) {
+                    LogWarn("Saved script '%s' no longer defines component class '%s'",
+                            relativePath.c_str(), script.className.c_str());
+                    continue;
+                }
+                std::vector<SceneScriptField> merged;
+                merged.reserve(info->fields.size());
+                for (const intro::ScriptFieldInfo& fieldInfo : info->fields) {
+                    SceneScriptField field;
+                    field.name = fieldInfo.name;
+                    for (int k = 0; k < 3; ++k) {
+                        field.value[k] = fieldInfo.defaultValues[k];
+                    }
+                    // Keep values the user set in the inspector for fields
+                    // that survive the source edit; new fields start at the
+                    // default parsed from their declaration.
+                    for (const SceneScriptField& old : script.fields) {
+                        if (old.name == field.name) {
+                            for (int k = 0; k < 3; ++k) {
+                                field.value[k] = old.value[k];
+                            }
+                            break;
+                        }
+                    }
+                    merged.push_back(std::move(field));
+                }
+                bool same = merged.size() == script.fields.size();
+                if (same) {
+                    for (size_t i = 0; i < merged.size(); ++i) {
+                        const SceneScriptField& a = merged[i];
+                        const SceneScriptField& b = script.fields[i];
+                        if (a.name != b.name || a.value[0] != b.value[0] ||
+                            a.value[1] != b.value[1] || a.value[2] != b.value[2]) {
+                            same = false;
+                            break;
+                        }
+                    }
+                }
+                if (same) {
+                    continue;
+                }
+                script.fields = std::move(merged);
+                panelChanged = true;
+            }
+        }
+        if (panelChanged) {
+            MarkSceneDirty(*panel);
+        }
+    }
+}
+
+void EditorWorkspace::HandleSavedScriptFiles(
+    const std::vector<std::filesystem::path>& savedPaths) {
+    if (projectRoot_.empty() || savedPaths.empty()) {
+        return;
+    }
+    std::error_code rootError;
+    const std::filesystem::path root =
+        std::filesystem::absolute(projectRoot_, rootError).lexically_normal();
+    if (rootError) {
+        return;
+    }
+    std::vector<std::string> candidates;
+    for (const std::filesystem::path& saved : savedPaths) {
+        if (saved.empty() || !IsScriptFilePath(saved)) {
+            continue;
+        }
+        std::error_code ec;
+        const std::filesystem::path absolute =
+            std::filesystem::absolute(saved, ec).lexically_normal();
+        if (ec || !PathIsInsideOrEqualIgnoringCase(absolute, root)) {
+            continue;
+        }
+        const std::filesystem::path relative =
+            std::filesystem::relative(absolute, root, ec).lexically_normal();
+        if (ec || relative.empty() || relative.begin()->wstring() == L"..") {
+            continue;
+        }
+        const std::string relativeUtf8 = platform::PathToUtf8(relative.generic_wstring());
+        // The disk poller compares the same path spelling the scene stores.
+        scriptDiskState_[relativeUtf8] = ReadScriptDiskState(absolute);
+        if (std::find(candidates.begin(), candidates.end(), relativeUtf8) ==
+            candidates.end()) {
+            candidates.push_back(relativeUtf8);
+        }
+    }
+    if (candidates.empty()) {
+        return;
+    }
+
+    std::vector<std::string> attachedPaths;
+    for (const auto& panel : panels_) {
+        if (panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+            continue;
+        }
+        for (const SceneObject& object : panel->scene.doc.Objects()) {
+            for (const SceneScriptInstance& script : object.scripts) {
+                for (const std::string& candidate : candidates) {
+                    if (!PathIsSame(platform::PathFromUtf8(script.path),
+                                    platform::PathFromUtf8(candidate))) {
+                        continue;
+                    }
+                    if (std::find(attachedPaths.begin(), attachedPaths.end(), candidate) ==
+                        attachedPaths.end()) {
+                        attachedPaths.push_back(candidate);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    // Saving a stand-alone helper .cpp (not attached to any loaded scene)
+    // must not trigger a script build.
+    if (attachedPaths.empty()) {
+        return;
+    }
+
+    // A script-property text box may be mid-edit. Commit (or discard invalid
+    // input) before the field indices are rebuilt from the new metadata.
+    if (propertyEdit_.scriptInstance >= 0) {
+        ConfirmScenePropertyEdit(true);
+    }
+
+    for (const std::string& relative : attachedPaths) {
+        scriptInfoCache_.erase(relative);
+        scriptInfoParsed_.erase(relative);
+        const std::filesystem::path absolute =
+            (root / platform::PathFromUtf8(relative)).lexically_normal();
+        std::ifstream input(absolute, std::ios::binary);
+        if (!input) {
+            LogWarn("Saved script '%s' could not be re-read", relative.c_str());
+            continue;
+        }
+        std::ostringstream buffer;
+        buffer << input.rdbuf();
+        const intro::ScriptParseResult parsed =
+            intro::ParseScriptSource(buffer.str(), relative);
+        for (const std::string& error : parsed.errors) {
+            LogWarn("Script parse error after save: %s", error.c_str());
+        }
+        SyncSceneScriptFields(relative, parsed);
+    }
+
+    std::vector<const SceneDocument*> documents;
+    for (const auto& panel : panels_) {
+        if (panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+            continue;
+        }
+        bool usesSavedScript = false;
+        for (const SceneObject& object : panel->scene.doc.Objects()) {
+            for (const SceneScriptInstance& script : object.scripts) {
+                for (const std::string& attached : attachedPaths) {
+                    if (PathIsSame(platform::PathFromUtf8(script.path),
+                                   platform::PathFromUtf8(attached))) {
+                        usesSavedScript = true;
+                        break;
+                    }
+                }
+                if (usesSavedScript) {
+                    break;
+                }
+            }
+            if (usesSavedScript) {
+                break;
+            }
+        }
+        if (usesSavedScript) {
+            documents.push_back(&panel->scene.doc);
+        }
+    }
+    lastScriptBuild_ = intro::CompileProjectScripts(root, documents);
+    scriptDebugLog_.clear();
+    scriptDebugLog_.push_back("[" + lastScriptBuild_.summary + "]");
+    for (const intro::ScriptMessage& message : lastScriptBuild_.messages) {
+        std::string line;
+        if (message.kind == intro::ScriptMessage::Kind::Error) {
+            line = "[错误] " + message.text;
+            LogWarn("Script compile error: %s", message.text.c_str());
+        } else if (message.kind == intro::ScriptMessage::Kind::Warning) {
+            line = "[警告] " + message.text;
+            LogInfo("Script compile: %s", message.text.c_str());
+        } else {
+            line = "[信息] " + message.text;
+            LogInfo("Script compile: %s", message.text.c_str());
+        }
+        scriptDebugLog_.push_back(std::move(line));
+    }
+    if (!scriptDebugLog_.empty()) {
+        scriptDebugLog_.front() = "[" + lastScriptBuild_.summary + "]";
+    }
+    LogInfo("Script auto-build finished: %s", lastScriptBuild_.summary.c_str());
+    // Successful saves rebuild quietly; failures open the compile output so
+    // the diagnostic is visible without having to run the project.
+    if (!lastScriptBuild_.success) {
+        ShowScriptOutput(0);
+    }
+}
+
+void EditorWorkspace::PollScriptFileChanges(double time) {
+    if (projectRoot_.empty()) {
+        return;
+    }
+    if (lastScriptDiskPollTime_ >= 0.0 && time >= lastScriptDiskPollTime_ &&
+        time - lastScriptDiskPollTime_ < 0.4) {
+        return;
+    }
+    lastScriptDiskPollTime_ = time;
+    std::error_code rootError;
+    const std::filesystem::path root =
+        std::filesystem::absolute(projectRoot_, rootError).lexically_normal();
+    if (rootError) {
+        return;
+    }
+    std::vector<std::filesystem::path> changed;
+    for (const auto& panel : panels_) {
+        if (panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+            continue;
+        }
+        for (const SceneObject& object : panel->scene.doc.Objects()) {
+            for (const SceneScriptInstance& script : object.scripts) {
+                if (script.path.empty()) {
+                    continue;
+                }
+                const std::filesystem::path absolute =
+                    (root / platform::PathFromUtf8(script.path)).lexically_normal();
+                const ScriptDiskState state = ReadScriptDiskState(absolute);
+                if (state.writeTime == 0 && state.size == 0) {
+                    continue; // missing file: compiling reports this on demand
+                }
+                const auto it = scriptDiskState_.find(script.path);
+                if (it == scriptDiskState_.end()) {
+                    // First sighting only seeds the baseline; merely opening a
+                    // scene must not rebuild its scripts.
+                    scriptDiskState_[script.path] = state;
+                    continue;
+                }
+                if (it->second.writeTime == state.writeTime &&
+                    it->second.size == state.size) {
+                    continue;
+                }
+                scriptDiskState_[script.path] = state;
+                if (std::find(changed.begin(), changed.end(), absolute) == changed.end()) {
+                    changed.push_back(absolute);
+                }
+            }
+        }
+    }
+    if (!changed.empty()) {
+        HandleSavedScriptFiles(changed);
+    }
 }
 
 void EditorWorkspace::CompileProjectScriptsFromMenu() {
@@ -5455,6 +5749,9 @@ int EditorWorkspace::OpenPanel(PanelType type) {
         panel->code->SetTheme(theme_);
         panel->code->SetScale(scale_);
         panel->code->SetProjectRoot(projectRoot_);
+        panel->code->onFileSaved = [this](const std::filesystem::path& savedPath) {
+            HandleSavedScriptFiles(std::vector<std::filesystem::path>{savedPath});
+        };
     }
     const int newId = panel->id;
     panels_.push_back(std::move(panel));
@@ -5929,6 +6226,9 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
                 panel->code->SetTheme(theme_);
                 panel->code->SetScale(scale_);
                 panel->code->SetProjectRoot(projectRoot_);
+                panel->code->onFileSaved = [this](const std::filesystem::path& savedPath) {
+                    HandleSavedScriptFiles(std::vector<std::filesystem::path>{savedPath});
+                };
                 for (const std::filesystem::path& file : parsedNode->codeFiles) {
                     std::string error;
                     if (!panel->code->OpenFile(file, &error)) {
@@ -10154,6 +10454,7 @@ bool EditorWorkspace::HandleCodeEditorInput(const UiInput& input) {
 
 CursorType EditorWorkspace::Update(const UiInput& input) {
     PollRunProcessLog();
+    PollScriptFileChanges(input.time);
     mouseX_ = input.mouseX;
     mouseY_ = input.mouseY;
     hoverSceneObjectId_ = -1;

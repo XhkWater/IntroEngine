@@ -88,6 +88,10 @@ public:
     bool SaveActive(std::string* error = nullptr);
     bool SaveTab(int index, std::string* error = nullptr);
     int SaveAll();
+    // Called after a tab has been written successfully (Ctrl+S, SaveAll or
+    // the workspace's save menu). The host uses this to hot-sync C++ scripts
+    // after an actual save, never for unsaved editor text.
+    std::function<void(const std::filesystem::path&)> onFileSaved;
     bool RequestCloseTab(int index, bool force = false);
     void ForceCloseTab(int index);
     void SetActiveTab(int index);
