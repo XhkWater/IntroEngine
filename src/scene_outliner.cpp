@@ -1,4 +1,4 @@
-﻿#include "editor_workspace.h"
+#include "editor_workspace.h"
 
 #include "draw.h"
 #include "font.h"
@@ -240,6 +240,28 @@ void EditorWorkspace::LoadSceneDocument(Panel& panel) {
     if (loadedCamera.valid) {
         ApplySceneEditorCamera(panel.view, loadedCamera);
         panel.scene.savedEditorCamera = CaptureSceneEditorCamera(panel.view);
+    }
+    // Older scenes did not record field types; the script source is the
+    // authority for them. Refreshing here keeps bool / Vector fields (even a
+    // legacy vector that was saved as a single number) serialized correctly
+    // without marking the document dirty.
+    for (const SceneObject& objectRef : panel.scene.doc.Objects()) {
+        SceneObject* object = panel.scene.doc.FindObject(objectRef.id);
+        if (!object) {
+            continue;
+        }
+        for (SceneScriptInstance& script : object->scripts) {
+            const intro::ScriptClassInfo* cls =
+                FindScriptClassInfo(script.path, script.className);
+            if (!cls) {
+                continue;
+            }
+            for (size_t i = 0; i < script.fields.size() && i < cls->fields.size(); ++i) {
+                if (script.fields[i].name == cls->fields[i].name) {
+                    script.fields[i].type = static_cast<int>(cls->fields[i].type);
+                }
+            }
+        }
     }
     panel.scene.loaded = true;
     panel.scene.dirty = false;

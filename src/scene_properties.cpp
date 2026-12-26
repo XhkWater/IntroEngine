@@ -1045,13 +1045,24 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
                 float rowY = scriptLayout.header.bottom() + S(4.0f);
                 const float rowW = std::max(S(24.0f), innerRight - fieldsX);
                 const float gap = S(4.0f);
-                const float vectorW = std::max(S(18.0f), (rowW - gap * 2.0f) / 3.0f);
                 bool anyField = false;
                 for (size_t fieldIndex = 0; fieldIndex < script.fields.size(); ++fieldIndex) {
                     anyField = true;
                     const int type = ScriptFieldType(script, static_cast<int>(fieldIndex));
-                    if (type == static_cast<int>(intro::ScriptFieldType::Vector3)) {
-                        for (int component = 0; component < 3; ++component) {
+                    int components = 1;
+                    if (type == static_cast<int>(intro::ScriptFieldType::Vector2)) {
+                        components = 2;
+                    } else if (type == static_cast<int>(intro::ScriptFieldType::Vector3)) {
+                        components = 3;
+                    } else if (type == static_cast<int>(intro::ScriptFieldType::Vector4)) {
+                        components = 4;
+                    }
+                    if (components > 1) {
+                        const float vectorW = std::max(
+                            S(18.0f),
+                            (rowW - gap * static_cast<float>(components - 1)) /
+                                static_cast<float>(components));
+                        for (int component = 0; component < components; ++component) {
                             SceneScriptFieldLayout fieldLayout;
                             fieldLayout.instance = static_cast<int>(scriptIndex);
                             fieldLayout.field = static_cast<int>(fieldIndex);
@@ -1380,7 +1391,7 @@ void EditorWorkspace::StartSceneScriptFieldEdit(Panel& panel, int instanceIndex,
         return;
     }
     SceneScriptField& field = script.fields[static_cast<size_t>(fieldIndex)];
-    const int element = component >= 0 && component < 3 ? component : 0;
+    const int element = component >= 0 && component < 4 ? component : 0;
     propertyEdit_ = PropertyEditState{};
     propertyEdit_.field = ScenePropertyField::None;
     propertyEdit_.panelId = panel.id;
@@ -1392,15 +1403,18 @@ void EditorWorkspace::StartSceneScriptFieldEdit(Panel& panel, int instanceIndex,
     propertyEdit_.blinkStart = time_;
     propertyEdit_.mouseSelecting = false;
     propertyEdit_.scrollX = 0.0f;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         propertyEdit_.originalScriptValue[i] = field.value[i];
     }
+    propertyEdit_.originalScriptText = field.text;
     propertyEdit_.originalValue = field.value[element];
     const int type = layoutField.type;
     if (type == static_cast<int>(intro::ScriptFieldType::Bool)) {
         propertyEdit_.text = field.value[element] != 0.0f ? "true" : "false";
     } else if (type == static_cast<int>(intro::ScriptFieldType::Int)) {
         propertyEdit_.text = std::to_string(static_cast<int>(field.value[element]));
+    } else if (type == static_cast<int>(intro::ScriptFieldType::String)) {
+        propertyEdit_.text = field.text;
     } else {
         propertyEdit_.text = FormatSceneNumber(field.value[element]);
     }
@@ -1447,6 +1461,11 @@ int EditorWorkspace::ScriptFieldType(const SceneScriptInstance& script, int fiel
         const intro::ScriptClassInfo* cls = FindScriptClassInfo(script.path, script.className);
         if (cls && static_cast<size_t>(fieldIndex) < cls->fields.size()) {
             return static_cast<int>(cls->fields[static_cast<size_t>(fieldIndex)].type);
+        }
+        const int stored = script.fields[static_cast<size_t>(fieldIndex)].type;
+        if (stored >= static_cast<int>(intro::ScriptFieldType::Float) &&
+            stored <= static_cast<int>(intro::ScriptFieldType::Vector4)) {
+            return stored;
         }
     }
     return static_cast<int>(intro::ScriptFieldType::Float);
@@ -2215,8 +2234,13 @@ bool EditorWorkspace::ApplyScenePropertyText(Panel& panel, const std::string& te
         }
         SceneScriptField& field = script.fields[static_cast<size_t>(propertyEdit_.scriptField)];
         const int type = ScriptFieldType(script, propertyEdit_.scriptField);
+        if (type == static_cast<int>(intro::ScriptFieldType::String)) {
+            field.text = text;
+            propertyEdit_.error.clear();
+            return true;
+        }
         const int element = propertyEdit_.scriptComponent >= 0 &&
-                                    propertyEdit_.scriptComponent < 3
+                                    propertyEdit_.scriptComponent < 4
                                 ? propertyEdit_.scriptComponent
                                 : 0;
         float value = 0.0f;
@@ -2452,9 +2476,10 @@ void EditorWorkspace::CancelScenePropertyEdit() {
                             propertyEdit_.scriptField < static_cast<int>(script.fields.size())) {
                             SceneScriptField& field =
                                 script.fields[static_cast<size_t>(propertyEdit_.scriptField)];
-                            for (int i = 0; i < 3; ++i) {
+                            for (int i = 0; i < 4; ++i) {
                                 field.value[i] = propertyEdit_.originalScriptValue[i];
                             }
+                            field.text = propertyEdit_.originalScriptText;
                         }
                     }
                 } else if (propertyEdit_.field == ScenePropertyField::Name) {
@@ -2523,17 +2548,26 @@ void EditorWorkspace::ConfirmScenePropertyEdit(bool blur) {
                     propertyEdit_.scriptField < static_cast<int>(script.fields.size())) {
                     const SceneScriptField& field =
                         script.fields[static_cast<size_t>(propertyEdit_.scriptField)];
-                    const int first = propertyEdit_.scriptComponent >= 0 &&
-                                              propertyEdit_.scriptComponent < 3
-                                          ? propertyEdit_.scriptComponent
-                                          : 0;
-                    const int last = propertyEdit_.scriptComponent >= 0 &&
-                                             propertyEdit_.scriptComponent < 3
-                                         ? first
-                                         : 2;
-                    for (int i = first; i <= last; ++i) {
-                        changed = changed ||
-                                  field.value[i] != propertyEdit_.originalScriptValue[i];
+                    const int type = ScriptFieldType(script, propertyEdit_.scriptField);
+                    if (type == static_cast<int>(intro::ScriptFieldType::String)) {
+                        changed = field.text != propertyEdit_.originalScriptText;
+                    } else {
+                        int components = 1;
+                        if (type == static_cast<int>(intro::ScriptFieldType::Vector2)) {
+                            components = 2;
+                        } else if (type == static_cast<int>(intro::ScriptFieldType::Vector3)) {
+                            components = 3;
+                        } else if (type == static_cast<int>(intro::ScriptFieldType::Vector4)) {
+                            components = 4;
+                        }
+                        const bool singleComponent = propertyEdit_.scriptComponent >= 0 &&
+                                                     propertyEdit_.scriptComponent < components;
+                        const int first = singleComponent ? propertyEdit_.scriptComponent : 0;
+                        const int last = singleComponent ? first : components - 1;
+                        for (int i = first; i <= last; ++i) {
+                            changed = changed ||
+                                      field.value[i] != propertyEdit_.originalScriptValue[i];
+                        }
                     }
                     label = "脚本属性 " + field.name;
                 }
@@ -3535,7 +3569,7 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                 }
                 const SceneScriptField& field =
                     owner.fields[static_cast<size_t>(fieldLayout.field)];
-                const int element = fieldLayout.component >= 0 && fieldLayout.component < 3
+                const int element = fieldLayout.component >= 0 && fieldLayout.component < 4
                                         ? fieldLayout.component
                                         : 0;
                 if (fieldLayout.component <= 0) {
@@ -3555,6 +3589,9 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                     display = field.value[element] != 0.0f ? "true" : "false";
                 } else if (fieldLayout.type == static_cast<int>(intro::ScriptFieldType::Int)) {
                     display = std::to_string(static_cast<int>(field.value[element]));
+                } else if (fieldLayout.type ==
+                           static_cast<int>(intro::ScriptFieldType::String)) {
+                    display = field.text;
                 } else {
                     display = FormatSceneNumber(field.value[element]);
                 }

@@ -1948,9 +1948,11 @@ bool EditorWorkspace::AttachScriptFileToSceneObject(Panel& panel, int objectId,
         for (const intro::ScriptFieldInfo& fieldInfo : cls.fields) {
             SceneScriptField field;
             field.name = fieldInfo.name;
-            for (int i = 0; i < 3; ++i) {
+            field.type = static_cast<int>(fieldInfo.type);
+            for (int i = 0; i < 4; ++i) {
                 field.value[i] = fieldInfo.defaultValues[i];
             }
+            field.text = fieldInfo.defaultString;
             instance.fields.push_back(std::move(field));
         }
         object->scripts.push_back(std::move(instance));
@@ -2104,16 +2106,21 @@ void EditorWorkspace::SyncSceneScriptFields(const std::string& relativePath,
                 for (const intro::ScriptFieldInfo& fieldInfo : info->fields) {
                     SceneScriptField field;
                     field.name = fieldInfo.name;
-                    for (int k = 0; k < 3; ++k) {
+                    field.type = static_cast<int>(fieldInfo.type);
+                    for (int k = 0; k < 4; ++k) {
                         field.value[k] = fieldInfo.defaultValues[k];
                     }
+                    field.text = fieldInfo.defaultString;
                     // Keep values the user set in the inspector for fields
                     // that survive the source edit; new fields start at the
                     // default parsed from their declaration.
                     for (const SceneScriptField& old : script.fields) {
                         if (old.name == field.name) {
-                            for (int k = 0; k < 3; ++k) {
+                            for (int k = 0; k < 4; ++k) {
                                 field.value[k] = old.value[k];
+                            }
+                            if (field.type == static_cast<int>(intro::ScriptFieldType::String)) {
+                                field.text = old.text;
                             }
                             break;
                         }
@@ -2125,8 +2132,10 @@ void EditorWorkspace::SyncSceneScriptFields(const std::string& relativePath,
                     for (size_t i = 0; i < merged.size(); ++i) {
                         const SceneScriptField& a = merged[i];
                         const SceneScriptField& b = script.fields[i];
-                        if (a.name != b.name || a.value[0] != b.value[0] ||
-                            a.value[1] != b.value[1] || a.value[2] != b.value[2]) {
+                        if (a.name != b.name || a.type != b.type ||
+                            a.value[0] != b.value[0] || a.value[1] != b.value[1] ||
+                            a.value[2] != b.value[2] || a.value[3] != b.value[3] ||
+                            a.text != b.text) {
                             same = false;
                             break;
                         }

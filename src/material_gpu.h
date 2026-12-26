@@ -28,17 +28,18 @@ struct alignas(16) MaterialGpuNode {
     int imageHeight = 0;
     float params[material::kParamCount]{};
     int inputLink[material::kMaxNodeInputs]{-1, -1, -1, -1, -1, -1};
-    int padTail0 = 0;
-    int padTail1 = 0;
+    // Dense output slots: -1 for outputs with no consumer, otherwise an index
+    // into the evaluator's vec4 outs[kMaxOutputSlots] table.
+    int outputSlot[material::kMaxNodeOutputs]{-1, -1, -1, -1, -1, -1};
 };
-static_assert(sizeof(MaterialGpuNode) == 192, "Material GPU node layout changed");
+static_assert(sizeof(MaterialGpuNode) == 208, "Material GPU node layout changed");
 
 struct alignas(16) MaterialGpuLink {
     int from = 0;
     int fromPin = 0;
     int to = 0;
     int toPin = 0;
-    int pad0 = 0;
+    int fromSlot = -1;
     int pad1 = 0;
     int pad2 = 0;
     int pad3 = 0;

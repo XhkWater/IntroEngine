@@ -18,12 +18,16 @@ enum class ScriptFieldType : int {
     Int = 1,
     Bool = 2,
     Vector3 = 3,
+    String = 4,
+    Vector2 = 5,
+    Vector4 = 6,
 };
 
 struct ScriptFieldInfo {
     std::string name;
     ScriptFieldType type = ScriptFieldType::Float;
-    float defaultValues[3] = {0.0f, 0.0f, 0.0f};
+    float defaultValues[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    std::string defaultString;
 };
 
 struct ScriptClassInfo {
@@ -38,9 +42,10 @@ struct ScriptParseResult {
 };
 
 // Parses user C++ source for classes deriving from IE::Component and their
-// public data fields (float / double / int / bool / IE::Vector3). Fields in
-// private/protected sections, static/const members and non-value members
-// (pointers, references, arrays) are not exposed as editable parameters.
+// public data fields (float / double / int / bool / IE::Vector2 / Vector3 /
+// Vector4 / std::string). Fields in private/protected sections, static/const
+// members and non-value members (pointers, references, arrays) are not
+// exposed as editable parameters.
 ScriptParseResult ParseScriptSource(const std::string& source,
                                     const std::string& relativePath);
 

@@ -289,10 +289,14 @@ const char* SceneCameraProjectionDisplayName(SceneCameraProjection projection);
 
 // One editable field of a C++ script component, as written by the user's
 // source code (for example `float speed = 5.0f;`). Scalars use value[0];
-// Vector3 fields use value[0..2].
+// Vector2 / Vector3 / Vector4 fields use value[0..1] / value[0..2] /
+// value[0..3]; std::string fields use text. type is ScriptFieldType (-1 when
+// an old scene did not record it and the script source has not been parsed).
 struct SceneScriptField {
     std::string name;
-    float value[3] = {0.0f, 0.0f, 0.0f};
+    int type = -1;
+    float value[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    std::string text;
 };
 
 // A user C++ component attached to an object. The script lives under

@@ -326,15 +326,23 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                 if (!fieldName) {
                     continue;
                 }
+                const int fieldType = api->GetFieldType ? api->GetFieldType(classIndex, f) : 0;
                 for (const SceneScriptField& field : script.fields) {
                     if (field.name != fieldName) {
                         continue;
                     }
-                    const double values[3] = {static_cast<double>(field.value[0]),
-                                              static_cast<double>(field.value[1]),
-                                              static_cast<double>(field.value[2])};
-                    if (api->SetFieldValue) {
-                        api->SetFieldValue(classIndex, component, f, values);
+                    if (fieldType == static_cast<int>(ScriptFieldType::String)) {
+                        if (api->SetFieldString) {
+                            api->SetFieldString(classIndex, component, f, field.text.c_str());
+                        }
+                    } else {
+                        const double values[4] = {static_cast<double>(field.value[0]),
+                                                  static_cast<double>(field.value[1]),
+                                                  static_cast<double>(field.value[2]),
+                                                  static_cast<double>(field.value[3])};
+                        if (api->SetFieldValue) {
+                            api->SetFieldValue(classIndex, component, f, values);
+                        }
                     }
                     break;
                 }

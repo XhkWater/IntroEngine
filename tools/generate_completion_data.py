@@ -33,7 +33,8 @@ def main() -> None:
     add("IE_FIELD", "macro: marks an inspector field", "Macro", "")
     add("std", "namespace", "Namespace", "")
 
-    for name in ("Vector3", "Transform", "KeyCode", "Component", "ScriptApi", "Time", "Input", "Detail"):
+    for name in ("Vector2", "Vector3", "Vector4", "Transform", "KeyCode", "Component",
+                 "ScriptApi", "Time", "Input", "Detail"):
         kind = "Enum" if name == "KeyCode" else ("Namespace" if name == "Detail" else "Type")
         add(name, name, kind, "IE")
 
@@ -50,12 +51,21 @@ def main() -> None:
         add(name, "KeyCode alias", "Constant", "IE")
 
     members: dict[str, list[tuple[str, str, str]]] = {
+        "Vector2": [
+            ("x", "float", "Field"), ("y", "float", "Field"),
+            ("zero", "const Vector2", "Constant"), ("one", "const Vector2", "Constant"),
+        ],
         "Vector3": [
             ("x", "float", "Field"), ("y", "float", "Field"), ("z", "float", "Field"),
             ("zero", "const Vector3", "Constant"), ("one", "const Vector3", "Constant"),
             ("up", "const Vector3", "Constant"), ("down", "const Vector3", "Constant"),
             ("left", "const Vector3", "Constant"), ("right", "const Vector3", "Constant"),
             ("forward", "const Vector3", "Constant"), ("back", "const Vector3", "Constant"),
+        ],
+        "Vector4": [
+            ("x", "float", "Field"), ("y", "float", "Field"),
+            ("z", "float", "Field"), ("w", "float", "Field"),
+            ("zero", "const Vector4", "Constant"), ("one", "const Vector4", "Constant"),
         ],
         "Transform": [
             ("position", "Vector3", "Field"), ("rotation", "Vector3", "Field"),
@@ -101,6 +111,8 @@ def main() -> None:
             ("CallUpdate", "void (*)(Component*)", "Field"),
             ("CallDestroy", "void (*)(Component*)", "Field"),
             ("InitComponentLookup", "void (*)(...)", "Field"),
+            ("GetFieldString", "const char* (*)(int,Component*,int)", "Field"),
+            ("SetFieldString", "void (*)(int,Component*,int,const char*)", "Field"),
         ],
         "Detail": [
             ("RotateEulerDegrees", "Vector3 RotateEulerDegrees(const Vector3&,const Vector3&)", "Method"),

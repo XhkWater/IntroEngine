@@ -41,7 +41,129 @@ struct Tok {
     // text without changing line numbers or user-authored formatting.
     size_t begin = 0;
     size_t end = 0;
+    // Decoded contents for quoted / raw string literals (kind remains Punct
+    // with text == "\"\"" so the rest of the lightweight parser can keep
+    // treating literals as opaque tokens).
+    std::string literal;
 };
+
+std::string DecodeQuotedLiteral(const std::string& src, size_t start, size_t end) {
+    size_t quote = start;
+    while (quote < end && src[quote] != '"') {
+        ++quote;
+    }
+    if (quote >= end) {
+        return {};
+    }
+    const bool raw = quote > start && src[quote - 1] == 'R';
+    if (raw) {
+        const size_t open = src.find('(', quote + 1);
+        if (open == std::string::npos || open >= end) {
+            return {};
+        }
+        const std::string delimiter = src.substr(quote + 1, open - quote - 1);
+        const std::string terminator = ")" + delimiter + "\"";
+        if (end < terminator.size()) {
+            return {};
+        }
+        const size_t close = end - terminator.size();
+        if (close <= open || src.compare(close, terminator.size(), terminator) != 0) {
+            return {};
+        }
+        return src.substr(open + 1, close - open - 1);
+    }
+    if (end <= quote + 2) {
+        return {};
+    }
+    std::string out;
+    const size_t contentEnd = end - 1;
+    for (size_t i = quote + 1; i < contentEnd; ++i) {
+        const char c = src[i];
+        if (c != '\\' || i + 1 >= contentEnd) {
+            out.push_back(c);
+            continue;
+        }
+        const char e = src[++i];
+        switch (e) {
+        case 'n': out.push_back('\n'); break;
+        case 'r': out.push_back('\r'); break;
+        case 't': out.push_back('\t'); break;
+        case 'a': out.push_back('\a'); break;
+        case 'b': out.push_back('\b'); break;
+        case 'f': out.push_back('\f'); break;
+        case 'v': out.push_back('\v'); break;
+        case '\\': out.push_back('\\'); break;
+        case '"': out.push_back('"'); break;
+        case '\'': out.push_back('\''); break;
+        case '?': out.push_back('?'); break;
+        case 'x': {
+            int value = 0;
+            int digits = 0;
+            while (i + 1 < contentEnd && digits < 2) {
+                const char h = src[i + 1];
+                int d = -1;
+                if (h >= '0' && h <= '9') d = h - '0';
+                else if (h >= 'a' && h <= 'f') d = h - 'a' + 10;
+                else if (h >= 'A' && h <= 'F') d = h - 'A' + 10;
+                if (d < 0) break;
+                value = value * 16 + d;
+                ++i;
+                ++digits;
+            }
+            out.push_back(static_cast<char>(value));
+            break;
+        }
+        case 'u':
+        case 'U': {
+            const int digits = e == 'u' ? 4 : 8;
+            unsigned int cp = 0;
+            int got = 0;
+            for (int k = 0; k < digits && i + 1 < contentEnd; ++k) {
+                const char h = src[i + 1];
+                int d = -1;
+                if (h >= '0' && h <= '9') d = h - '0';
+                else if (h >= 'a' && h <= 'f') d = h - 'a' + 10;
+                else if (h >= 'A' && h <= 'F') d = h - 'A' + 10;
+                if (d < 0) break;
+                cp = cp * 16 + static_cast<unsigned int>(d);
+                ++i;
+                ++got;
+            }
+            if (got == digits) {
+                if (cp <= 0x7F) {
+                    out.push_back(static_cast<char>(cp));
+                } else if (cp <= 0x7FF) {
+                    out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+                    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                } else if (cp <= 0xFFFF) {
+                    out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+                    out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                } else if (cp <= 0x10FFFF) {
+                    out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+                    out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+                    out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+                }
+            }
+            break;
+        }
+        default:
+            if (e >= '0' && e <= '7') {
+                int value = e - '0';
+                for (int k = 0; k < 2 && i + 1 < contentEnd &&
+                                src[i + 1] >= '0' && src[i + 1] <= '7'; ++k) {
+                    value = value * 8 + (src[++i] - '0');
+                }
+                out.push_back(static_cast<char>(value));
+            } else {
+                out.push_back(e);
+            }
+            break;
+        }
+    }
+    return out;
+}
 
 bool IsIdentStart(char c) {
     const unsigned char byte = static_cast<unsigned char>(c);
@@ -123,7 +245,8 @@ std::vector<Tok> Tokenize(const std::string& src) {
                     const size_t closing = src.find(terminator, j + 1);
                     if (closing != std::string::npos) {
                         i = closing + terminator.size();
-                        out.push_back({TokKind::Punct, "\"\"", start, i});
+                        out.push_back({TokKind::Punct, "\"\"", start, i,
+                                       DecodeQuotedLiteral(src, start, i)});
                         continue;
                     }
                 }
@@ -131,7 +254,8 @@ std::vector<Tok> Tokenize(const std::string& src) {
                 // contents as code (which could otherwise invent classes or
                 // fields). The real C++ compiler will report the syntax error.
                 i = n;
-                out.push_back({TokKind::Punct, "\"\"", start, i});
+                out.push_back({TokKind::Punct, "\"\"", start, i,
+                               DecodeQuotedLiteral(src, start, i)});
                 continue;
             }
         }
@@ -150,7 +274,9 @@ std::vector<Tok> Tokenize(const std::string& src) {
                 }
                 ++i;
             }
-            out.push_back({TokKind::Punct, "\"\"", start, i});
+            out.push_back({TokKind::Punct, "\"\"", start, i,
+                           quote == '"' ? DecodeQuotedLiteral(src, start, i)
+                                        : std::string()});
             continue;
         }
         if (IsIdentStart(c)) {
@@ -218,7 +344,8 @@ bool ParseFloatToken(const std::string& text, float& out) {
 }
 
 struct ParsedValue {
-    float values[3] = {0.0f, 0.0f, 0.0f};
+    float values[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    std::string text;
     bool any = false;
 };
 
@@ -249,7 +376,22 @@ bool IsVectorConstant(const std::string& name, ParsedValue& out) {
 ParsedValue ParseInitializer(const std::vector<Tok>& toks, size_t begin, size_t end,
                              ScriptFieldType type) {
     ParsedValue result;
-    if (type == ScriptFieldType::Vector3) {
+    if (type == ScriptFieldType::String) {
+        for (size_t i = begin; i < end; ++i) {
+            const Tok& t = toks[i];
+            if (t.kind == TokKind::Punct && t.text == "\"\"") {
+                result.text = t.literal;
+                result.any = true;
+                break;
+            }
+        }
+        return result;
+    }
+    if (type == ScriptFieldType::Vector2 || type == ScriptFieldType::Vector3 ||
+        type == ScriptFieldType::Vector4) {
+        const int maxComponents = type == ScriptFieldType::Vector2
+                                      ? 2
+                                      : (type == ScriptFieldType::Vector3 ? 3 : 4);
         bool negateNext = false;
         int index = 0;
         for (size_t i = begin; i < end; ++i) {
@@ -262,7 +404,7 @@ ParsedValue ParseInitializer(const std::vector<Tok>& toks, size_t begin, size_t 
                 }
                 continue;
             }
-            if (t.kind == TokKind::Ident) {
+            if (t.kind == TokKind::Ident && type == ScriptFieldType::Vector3) {
                 ParsedValue constant;
                 if (IsVectorConstant(t.text, constant)) {
                     for (int k = 0; k < 3; ++k) {
@@ -276,7 +418,7 @@ ParsedValue ParseInitializer(const std::vector<Tok>& toks, size_t begin, size_t 
                 }
                 continue;
             }
-            if (t.kind == TokKind::Number && index < 3) {
+            if (t.kind == TokKind::Number && index < maxComponents) {
                 float v = 0.0f;
                 if (ParseFloatToken(t.text, v)) {
                     result.values[index++] = negateNext ? -v : v;
@@ -407,8 +549,12 @@ bool ParseFieldTypeAt(const std::vector<Tok>& toks, size_t& i, size_t end,
     if (word == "IE") {
         if (i + 2 < end && toks[i + 1].kind == TokKind::Punct &&
             toks[i + 1].text == "::" && toks[i + 2].kind == TokKind::Ident &&
-            toks[i + 2].text == "Vector3") {
-            type = ScriptFieldType::Vector3;
+            (toks[i + 2].text == "Vector2" || toks[i + 2].text == "Vector3" ||
+             toks[i + 2].text == "Vector4")) {
+            type = toks[i + 2].text == "Vector2"
+                       ? ScriptFieldType::Vector2
+                       : (toks[i + 2].text == "Vector3" ? ScriptFieldType::Vector3
+                                                        : ScriptFieldType::Vector4);
             i += 3;
             return true;
         }
@@ -432,6 +578,11 @@ bool ParseFieldTypeAt(const std::vector<Tok>& toks, size_t& i, size_t end,
             i += 3;
             return true;
         }
+        if (alias == "string") {
+            type = ScriptFieldType::String;
+            i += 3;
+            return true;
+        }
         if (!isIntAlias(alias)) {
             return false;
         }
@@ -444,8 +595,10 @@ bool ParseFieldTypeAt(const std::vector<Tok>& toks, size_t& i, size_t end,
         ++i;
         return true;
     }
-    if (word == "Vector3") {
-        type = ScriptFieldType::Vector3;
+    if (word == "Vector2" || word == "Vector3" || word == "Vector4") {
+        type = word == "Vector2" ? ScriptFieldType::Vector2
+                                 : (word == "Vector3" ? ScriptFieldType::Vector3
+                                                      : ScriptFieldType::Vector4);
     } else if (word == "float" || word == "double") {
         type = ScriptFieldType::Float;
     } else if (word == "bool") {
@@ -722,9 +875,10 @@ bool TryParsePublicFieldDeclaration(const std::vector<Tok>& toks, size_t begin, 
                 }
             }
             const ParsedValue value = ParseInitializer(toks, valueBegin, j, type);
-            for (int k = 0; k < 3; ++k) {
+            for (int k = 0; k < 4; ++k) {
                 field.defaultValues[k] = value.values[k];
             }
+            field.defaultString = value.text;
             parsed.push_back(std::move(field));
             if (j >= end) {
                 after = end;
@@ -751,9 +905,10 @@ bool TryParsePublicFieldDeclaration(const std::vector<Tok>& toks, size_t begin, 
                 return false;
             }
             const ParsedValue value = ParseInitializer(toks, i + 1, close - 1, type);
-            for (int k = 0; k < 3; ++k) {
+            for (int k = 0; k < 4; ++k) {
                 field.defaultValues[k] = value.values[k];
             }
+            field.defaultString = value.text;
             parsed.push_back(std::move(field));
             if (toks[close].text == ";") {
                 after = close + 1;
@@ -875,7 +1030,8 @@ void ParseComponentBody(const std::vector<Tok>& toks, size_t bodyBegin, size_t b
                     errors->push_back(
                         "脚本 " + relativePath + " 的组件类 " + className +
                         "：IE_FIELD 只能标记受支持的 public 实例字段（float / double / int / "
-                        "bool / IE::Vector3；不能是 static、const、指针、引用或数组）");
+                        "bool / IE::Vector2 / IE::Vector3 / IE::Vector4 / std::string；"
+                        "不能是 static、const、指针、引用或数组）");
                     i = after;
                     continue;
                 }
@@ -895,7 +1051,8 @@ void ParseComponentBody(const std::vector<Tok>& toks, size_t bodyBegin, size_t b
                 errors->push_back(
                     "脚本 " + relativePath + " 的组件类 " + className +
                     "：IE_FIELD 只能标记受支持的 public 实例字段（float / double / int / "
-                    "bool / IE::Vector3；不能是 static、const、指针、引用或数组）");
+                    "bool / IE::Vector2 / IE::Vector3 / IE::Vector4 / std::string；"
+                    "不能是 static、const、指针、引用或数组）");
             }
         }
         const size_t next = SkipClassMember(toks, i, bodyEnd);
@@ -1226,6 +1383,18 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
                 out << "    out[0] = s->" << field.name << ".x; out[1] = s->" << field.name
                     << ".y; out[2] = s->" << field.name << ".z;\n";
                 break;
+            case ScriptFieldType::Vector2:
+                out << "    out[0] = s->" << field.name << ".x; out[1] = s->" << field.name
+                    << ".y;\n";
+                break;
+            case ScriptFieldType::Vector4:
+                out << "    out[0] = s->" << field.name << ".x; out[1] = s->" << field.name
+                    << ".y; out[2] = s->" << field.name << ".z; out[3] = s->" << field.name
+                    << ".w;\n";
+                break;
+            case ScriptFieldType::String:
+                out << "    (void)out;\n";
+                break;
             case ScriptFieldType::Float:
             default:
                 out << "    out[0] = s->" << field.name << ";\n";
@@ -1249,6 +1418,19 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
                     << field.name << ".y = static_cast<float>(in[1]); s->" << field.name
                     << ".z = static_cast<float>(in[2]);\n";
                 break;
+            case ScriptFieldType::Vector2:
+                out << "    s->" << field.name << ".x = static_cast<float>(in[0]); s->"
+                    << field.name << ".y = static_cast<float>(in[1]);\n";
+                break;
+            case ScriptFieldType::Vector4:
+                out << "    s->" << field.name << ".x = static_cast<float>(in[0]); s->"
+                    << field.name << ".y = static_cast<float>(in[1]); s->" << field.name
+                    << ".z = static_cast<float>(in[2]); s->" << field.name
+                    << ".w = static_cast<float>(in[3]);\n";
+                break;
+            case ScriptFieldType::String:
+                out << "    (void)in;\n";
+                break;
             case ScriptFieldType::Float:
             default:
                 out << "    s->" << field.name
@@ -1257,12 +1439,22 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
                 break;
             }
             out << "}\n";
+            if (field.type == ScriptFieldType::String) {
+                out << "static const char* ie_getstr_" << c << "_" << f
+                    << "(IE::Component* c) { auto* s = static_cast<" << cls.name
+                    << "*>(c); return s->" << field.name << ".c_str(); }\n";
+                out << "static void ie_setstr_" << c << "_" << f
+                    << "(IE::Component* c, const char* v) { auto* s = static_cast<"
+                    << cls.name << "*>(c); s->" << field.name << " = v ? v : \"\"; }\n";
+            }
         }
         out << "\n";
     }
 
     out << "namespace {\nstruct IE_GlueField { const char* name; int type; "
-           "void (*get)(IE::Component*, double*); void (*set)(IE::Component*, const double*); };\n"
+           "void (*get)(IE::Component*, double*); void (*set)(IE::Component*, const double*); "
+           "const char* (*getString)(IE::Component*); "
+           "void (*setString)(IE::Component*, const char*); };\n"
            "struct IE_GlueClass { const char* name; const char* source; int fieldCount; "
            "const IE_GlueField* fields; IE::Component* (*create)(); };\n\n";
     for (size_t c = 0; c < classes.size(); ++c) {
@@ -1272,9 +1464,16 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
         }
         out << "static const IE_GlueField ie_fields_" << c << "[] = {\n";
         for (size_t f = 0; f < cls.fields.size(); ++f) {
+            const bool isString = cls.fields[f].type == ScriptFieldType::String;
             out << "    {\"" << EscapeCppString(cls.fields[f].name) << "\", "
                 << static_cast<int>(cls.fields[f].type) << ", &ie_get_" << c << "_" << f
-                << ", &ie_set_" << c << "_" << f << "},\n";
+                << ", &ie_set_" << c << "_" << f << ", "
+                << (isString ? "&ie_getstr_" + std::to_string(c) + "_" + std::to_string(f)
+                             : std::string("nullptr"))
+                << ", "
+                << (isString ? "&ie_setstr_" + std::to_string(c) + "_" + std::to_string(f)
+                             : std::string("nullptr"))
+                << "},\n";
         }
         out << "};\n";
     }
@@ -1312,6 +1511,13 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
     out << "static void ie_SetFieldValue(int c, IE::Component* comp, int f, const double* in) { "
            "if (c >= 0 && c < ie_classCount && f >= 0 && f < ie_classes[c].fieldCount) "
            "ie_classes[c].fields[f].set(comp, in); }\n";
+    out << "static const char* ie_GetFieldString(int c, IE::Component* comp, int f) { "
+           "if (c >= 0 && c < ie_classCount && f >= 0 && f < ie_classes[c].fieldCount && "
+           "ie_classes[c].fields[f].getString) return ie_classes[c].fields[f].getString(comp); "
+           "return nullptr; }\n";
+    out << "static void ie_SetFieldString(int c, IE::Component* comp, int f, const char* v) { "
+           "if (c >= 0 && c < ie_classCount && f >= 0 && f < ie_classes[c].fieldCount && "
+           "ie_classes[c].fields[f].setString) ie_classes[c].fields[f].setString(comp, v); }\n";
     out << "static IE::Component* ie_Create(int c) { "
            "return c >= 0 && c < ie_classCount ? ie_classes[c].create() : nullptr; }\n";
     out << "static void ie_Destroy(int c, IE::Component* comp) { "
@@ -1330,8 +1536,12 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
            "        &ie_InitRuntime, &ie_SetDeltaTime, &ie_GetClassCount, &ie_GetClassName,\n"
            "        &ie_GetFieldCount, &ie_GetFieldName, &ie_GetFieldType, &ie_GetFieldValue,\n"
            "        &ie_SetFieldValue, &ie_Create, &ie_Destroy, &ie_AttachTransform,\n"
-           "        &ie_CallStart, &ie_CallUpdate, &ie_CallDestroy, &ie_InitComponentLookup};\n"
+           "        &ie_CallStart, &ie_CallUpdate, &ie_CallDestroy, &ie_InitComponentLookup,\n"
+           "        &ie_GetFieldString, &ie_SetFieldString};\n"
            "    return &api;\n"
+           "}\n";
+    out << "extern \"C\" __declspec(dllexport) int IE_GetScriptApiVersion() {\n"
+           "    return IE::kScriptApiVersion;\n"
            "}\n";
     return out.str();
 }
@@ -1348,6 +1558,12 @@ const char* ScriptFieldTypeName(ScriptFieldType type) {
         return "bool";
     case ScriptFieldType::Vector3:
         return "Vector3";
+    case ScriptFieldType::String:
+        return "string";
+    case ScriptFieldType::Vector2:
+        return "Vector2";
+    case ScriptFieldType::Vector4:
+        return "Vector4";
     }
     return "float";
 }
@@ -1658,6 +1874,16 @@ bool ScriptLibrary::Load(const std::filesystem::path& dllPath, std::string* erro
         FreeLibrary(module);
         if (error) {
             *error = "脚本库缺少 IE_GetScriptApi 导出";
+        }
+        return false;
+    }
+    using GetApiVersionFn = int (*)();
+    GetApiVersionFn getVersion = reinterpret_cast<GetApiVersionFn>(
+        reinterpret_cast<void*>(GetProcAddress(module, "IE_GetScriptApiVersion")));
+    if (!getVersion || getVersion() != IE::kScriptApiVersion) {
+        FreeLibrary(module);
+        if (error) {
+            *error = "脚本库版本过旧，请在编辑器中重新编译脚本后再运行";
         }
         return false;
     }

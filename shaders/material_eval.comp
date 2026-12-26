@@ -13,6 +13,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 const int MAX_NODES = 32;
 const int MAX_LINKS = 64;
+const int MAX_OUTPUT_SLOTS = 64; // = kMaxOutputSlots (one vec4 per linked output pin)
 
 const int NODE_TEXCOORD = 0;
 const int NODE_MAPPING = 1;
@@ -53,8 +54,7 @@ struct Node {
     int imageHeight;
     float params[36];
     int inputLink[6];
-    int pad3;
-    int pad4;
+    int outputSlot[6]; // dense slot per output pin, -1 when the pin has no consumer
 };
 
 struct Link {
@@ -62,7 +62,7 @@ struct Link {
     int fromPin;
     int to;
     int toPin;
-    int pad0;
+    int fromSlot;
     int pad1;
     int pad2;
     int pad3;
@@ -142,13 +142,23 @@ vec3 cosinePalette(float t) {
 // Graph evaluation (topological order packed by the CPU)
 // ---------------------------------------------------------------------------
 
-vec4 readInput(int nodeIndex, int pin, vec4 fallback, in vec4 outs[MAX_NODES * 2]) {
+vec4 readInput(int nodeIndex, int pin, vec4 fallback, in vec4 outs[MAX_OUTPUT_SLOTS]) {
     int linkIndex = nodes[nodeIndex].inputLink[pin];
     if (linkIndex < 0 || linkIndex >= pc.linkCount) {
         return fallback;
     }
     Link link = links[linkIndex];
-    return outs[link.from * 2 + link.fromPin];
+    if (link.fromSlot < 0 || link.fromSlot >= MAX_OUTPUT_SLOTS) {
+        return fallback;
+    }
+    return outs[link.fromSlot];
+}
+
+void writeOut(inout vec4 outs[MAX_OUTPUT_SLOTS], int nodeIndex, int pin, vec4 value) {
+    int slot = nodes[nodeIndex].outputSlot[pin];
+    if (slot >= 0 && slot < MAX_OUTPUT_SLOTS) {
+        outs[slot] = value;
+    }
 }
 
 vec4 colorFallback(int nodeIndex, int slot) {
@@ -309,8 +319,8 @@ vec4 sampleImageNode(int nodeIndex, vec2 uv, int extension, int interpolation) {
     return mix(mix(c00, c10, tx), mix(c01, c11, tx), ty);
 }
 
-void evalGraph(vec2 uv, out vec4 outs[MAX_NODES * 2]) {
-    for (int i = 0; i < MAX_NODES * 2; ++i) {
+void evalGraph(vec2 uv, out vec4 outs[MAX_OUTPUT_SLOTS]) {
+    for (int i = 0; i < MAX_OUTPUT_SLOTS; ++i) {
         outs[i] = vec4(0.0);
     }
     vec4 surfaceVector = vec4(uv, 0.0, 1.0);
@@ -322,8 +332,8 @@ void evalGraph(vec2 uv, out vec4 outs[MAX_NODES * 2]) {
         float in3 = nodes[i].params[P_IN3];
         float in4 = nodes[i].params[P_IN4];
         if (type == NODE_TEXCOORD) {
-            outs[i * 2] = surfaceVector;
-            outs[i * 2 + 1] = surfaceVector;
+            writeOut(outs, i, 0, surfaceVector);
+            writeOut(outs, i, 1, surfaceVector);
         } else if (type == NODE_MAPPING) {
             vec3 v = readInput(i, 0, surfaceVector, outs).xyz;
             vec2 q = v.xy - vec2(0.5);
@@ -333,8 +343,9 @@ void evalGraph(vec2 uv, out vec4 outs[MAX_NODES * 2]) {
             q = vec2(q.x * cs - q.y * sn, q.x * sn + q.y * cs);
             q *= vec2(in1, in2);
             q += vec2(0.5 + in3, 0.5 + in4);
-            outs[i * 2] = vec4(q, v.z, 1.0);
-            outs[i * 2 + 1] = outs[i * 2];
+            vec4 mapped = vec4(q, v.z, 1.0);
+            writeOut(outs, i, 0, mapped);
+            writeOut(outs, i, 1, mapped);
         } else if (type == NODE_NOISE) {
             vec2 v = readInput(i, 0, surfaceVector, outs).xy;
             float scale = readInput(i, 1, vec4(in0), outs).x;
@@ -342,8 +353,8 @@ void evalGraph(vec2 uv, out vec4 outs[MAX_NODES * 2]) {
             float roughness = clamp(readInput(i, 3, vec4(in2), outs).x, 0.0, 1.0);
             float distortion = readInput(i, 4, vec4(in3), outs).x;
             float fac = clamp(fbm(v * max(scale, 0.0001), detail, roughness, distortion), 0.0, 1.0);
-            outs[i * 2] = vec4(fac, fac, fac, 1.0);
-            outs[i * 2 + 1] = vec4(vec3(fac), 1.0);
+            writeOut(outs, i, 0, vec4(fac, fac, fac, 1.0));
+            writeOut(outs, i, 1, vec4(vec3(fac), 1.0));
         } else if (type == NODE_VORONOI) {
             vec2 v = readInput(i, 0, surfaceVector, outs).xy;
             float scale = max(readInput(i, 1, vec4(in0), outs).x, 0.0001);
@@ -366,8 +377,8 @@ void evalGraph(vec2 uv, out vec4 outs[MAX_NODES * 2]) {
                 }
             }
             float distanceValue = clamp(sqrt(best), 0.0, 1.0);
-            outs[i * 2] = vec4(distanceValue, distanceValue, distanceValue, 1.0);
-            outs[i * 2 + 1] = vec4(cellColor, 1.0);
+            writeOut(outs, i, 0, vec4(distanceValue, distanceValue, distanceValue, 1.0));
+            writeOut(outs, i, 1, vec4(cellColor, 1.0));
         } else if (type == NODE_WAVE) {
             vec2 v = readInput(i, 0, surfaceVector, outs).xy;
             float scale = max(readInput(i, 1, vec4(in0), outs).x, 0.0001);
@@ -379,8 +390,8 @@ void evalGraph(vec2 uv, out vec4 outs[MAX_NODES * 2]) {
             float phase = coord * scale * TAU + wobble * distortion * 4.0;
             float fac = 0.5 + 0.5 * sin(phase);
             fac = pow(clamp(fac, 0.0, 1.0), 1.0);
-            outs[i * 2] = vec4(fac, fac, fac, 1.0);
-            outs[i * 2 + 1] = vec4(vec3(fac), 1.0);
+            writeOut(outs, i, 0, vec4(fac, fac, fac, 1.0));
+            writeOut(outs, i, 1, vec4(vec3(fac), 1.0));
         } else if (type == NODE_CHECKER) {
             vec3 v = readInput(i, 0, surfaceVector, outs).xyz;
             float scale = max(readInput(i, 1, vec4(in0), outs).x, 0.0001);
@@ -390,52 +401,60 @@ void evalGraph(vec2 uv, out vec4 outs[MAX_NODES * 2]) {
             vec3 colorA = readInput(i, 2, colorFallback(i, P_COLOR_A), outs).rgb;
             vec3 colorB = readInput(i, 3, colorFallback(i, P_COLOR_B), outs).rgb;
             vec3 c = parity < 0.5 ? colorA : colorB;
-            outs[i * 2] = vec4(c, 1.0);
-            outs[i * 2 + 1] = vec4(1.0 - parity, 1.0 - parity, 1.0 - parity, 1.0);
+            writeOut(outs, i, 0, vec4(c, 1.0));
+            writeOut(outs, i, 1, vec4(1.0 - parity, 1.0 - parity, 1.0 - parity, 1.0));
         } else if (type == NODE_COLOR_RAMP) {
             float fac = readInput(i, 0, vec4(in0), outs).x;
             vec3 c = evaluateRamp(i, fac);
-            outs[i * 2] = vec4(c, 1.0);
-            outs[i * 2 + 1] = outs[i * 2];
+            writeOut(outs, i, 0, vec4(c, 1.0));
+            writeOut(outs, i, 1, vec4(c, 1.0));
         } else if (type == NODE_MIX_COLOR) {
             float factor = readInput(i, 0, vec4(in0), outs).x;
             vec3 a = readInput(i, 1, colorFallback(i, P_COLOR_A), outs).rgb;
             vec3 b = readInput(i, 2, colorFallback(i, P_COLOR_B), outs).rgb;
             int mixMode = int(nodes[i].params[P_MODE] + 0.5);
             vec3 c = blendColor(a, b, factor, mixMode);
-            outs[i * 2] = vec4(c, 1.0);
-            outs[i * 2 + 1] = outs[i * 2];
+            writeOut(outs, i, 0, vec4(c, 1.0));
+            writeOut(outs, i, 1, vec4(c, 1.0));
         } else if (type == NODE_MATH) {
             float a = readInput(i, 0, vec4(in0), outs).x;
             float b = readInput(i, 1, vec4(in1), outs).x;
             float result = evaluateMath(a, b, int(nodes[i].params[P_MODE] + 0.5));
-            outs[i * 2] = vec4(result, result, result, 1.0);
-            outs[i * 2 + 1] = outs[i * 2];
+            writeOut(outs, i, 0, vec4(result, result, result, 1.0));
+            writeOut(outs, i, 1, vec4(result, result, result, 1.0));
         } else if (type == NODE_IMAGE) {
             bool missing = nodes[i].imageTexelOffset < 0 || nodes[i].imageWidth <= 0 ||
                            nodes[i].imageHeight <= 0 || nodes[i].imageTexelOffset >= pc.textureTexelCount;
             if (missing) {
                 // Missing or undecodable images stay visibly wrong (magenta)
                 // and report a zero factor instead of silently turning black.
-                outs[i * 2] = vec4(1.0, 0.0, 1.0, 1.0);
-                outs[i * 2 + 1] = vec4(0.0, 0.0, 0.0, 1.0);
+                writeOut(outs, i, 0, vec4(1.0, 0.0, 1.0, 1.0));
+                writeOut(outs, i, 1, vec4(0.0, 0.0, 0.0, 1.0));
+                writeOut(outs, i, 2, vec4(1.0, 1.0, 1.0, 1.0)); // R
+                writeOut(outs, i, 3, vec4(0.0));                // G
+                writeOut(outs, i, 4, vec4(1.0, 1.0, 1.0, 1.0)); // B
+                writeOut(outs, i, 5, vec4(0.0));                // A
             } else {
                 vec2 v = readInput(i, 0, surfaceVector, outs).xy;
                 int extension = int(nodes[i].params[P_MODE] + 0.5);
                 int interpolation = int(nodes[i].params[P_IMAGE_INTERPOLATION] + 0.5);
                 vec4 texel = sampleImageNode(i, v, extension, interpolation);
                 float factor = dot(texel.rgb, vec3(0.2126, 0.7152, 0.0722));
-                outs[i * 2] = vec4(texel.rgb, 1.0);
-                outs[i * 2 + 1] = vec4(factor, factor, factor, 1.0);
+                writeOut(outs, i, 0, vec4(texel.rgb, 1.0));
+                writeOut(outs, i, 1, vec4(factor, factor, factor, 1.0));
+                writeOut(outs, i, 2, vec4(texel.r, texel.r, texel.r, 1.0));
+                writeOut(outs, i, 3, vec4(texel.g, texel.g, texel.g, 1.0));
+                writeOut(outs, i, 4, vec4(texel.b, texel.b, texel.b, 1.0));
+                writeOut(outs, i, 5, vec4(texel.a, texel.a, texel.a, 1.0));
             }
         } else if (type == NODE_BUMP) {
             // Bump perturbs the shading normal. The derivatives are sampled
             // across neighbouring UV positions in the shading / bake stage.
-            outs[i * 2] = vec4(0.0, 0.0, 1.0, 1.0);
-            outs[i * 2 + 1] = outs[i * 2];
+            writeOut(outs, i, 0, vec4(0.0, 0.0, 1.0, 1.0));
+            writeOut(outs, i, 1, vec4(0.0, 0.0, 1.0, 1.0));
         } else if (type == NODE_PRINCIPLED) {
-            outs[i * 2] = vec4(1.0);
-            outs[i * 2 + 1] = vec4(1.0);
+            writeOut(outs, i, 0, vec4(1.0));
+            writeOut(outs, i, 1, vec4(1.0));
         }
     }
 }
@@ -555,7 +574,7 @@ vec3 renderPreview(vec2 uvCoord) {
             vec3 geoN = normalize(p);
             vec3 view = -rd;
 
-            vec4 outs[MAX_NODES * 2];
+            vec4 outs[MAX_OUTPUT_SLOTS];
             evalGraph(uvCoord, outs);
 
             vec3 baseSrgb = vec3(0.16, 0.17, 0.20);
@@ -586,8 +605,8 @@ vec3 renderPreview(vec2 uvCoord) {
                     uvU.x -= 1.0;
                 }
                 vec2 uvV = vec2(uvCoord.x, uvCoord.y + eps);
-                vec4 outsU[MAX_NODES * 2];
-                vec4 outsV[MAX_NODES * 2];
+                vec4 outsU[MAX_OUTPUT_SLOTS];
+                vec4 outsV[MAX_OUTPUT_SLOTS];
                 evalGraph(uvU, outsU);
                 evalGraph(vec2(uvCoord.x, min(uvCoord.y + eps, 0.9995)), outsV);
                 vec4 fallback = vec4(nodes[bump].params[P_IN0]);
@@ -666,7 +685,7 @@ vec3 renderPreview(vec2 uvCoord) {
 // Bake modes
 // ---------------------------------------------------------------------------
 
-vec3 bakedNormal(vec2 uvCoord, in vec4 outs[MAX_NODES * 2]) {
+vec3 bakedNormal(vec2 uvCoord, in vec4 outs[MAX_OUTPUT_SLOTS]) {
     if (pc.surfaceNode < 0 || pc.bumpNode < 0) {
         return vec3(0.5, 0.5, 1.0);
     }
@@ -680,8 +699,8 @@ vec3 bakedNormal(vec2 uvCoord, in vec4 outs[MAX_NODES * 2]) {
         uvU.x -= 1.0;
     }
     vec2 uvV = vec2(uvCoord.x, min(uvCoord.y + epsY, 1.0));
-    vec4 outsU[MAX_NODES * 2];
-    vec4 outsV[MAX_NODES * 2];
+    vec4 outsU[MAX_OUTPUT_SLOTS];
+    vec4 outsV[MAX_OUTPUT_SLOTS];
     evalGraph(uvU, outsU);
     evalGraph(uvV, outsV);
     vec4 fallback = vec4(nodes[bump].params[P_IN0]);
@@ -697,7 +716,7 @@ vec3 bakedNormal(vec2 uvCoord, in vec4 outs[MAX_NODES * 2]) {
 }
 
 vec3 renderBake(vec2 uvCoord) {
-    vec4 outs[MAX_NODES * 2];
+    vec4 outs[MAX_OUTPUT_SLOTS];
     evalGraph(uvCoord, outs);
     int s = pc.surfaceNode;
     if (pc.mode == 5) {

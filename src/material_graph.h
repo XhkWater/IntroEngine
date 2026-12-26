@@ -13,7 +13,11 @@ constexpr int kParamCount = 36;
 constexpr int kMaxNodes = 32;
 constexpr int kMaxLinks = 64;
 constexpr int kMaxNodeInputs = 6;
-constexpr int kMaxNodeOutputs = 2;
+constexpr int kMaxNodeOutputs = 6;
+// Dense output-slot table used by the GPU evaluator. Every linked output
+// consumes one slot, so this equals kMaxLinks. Keep in sync with
+// MAX_OUTPUT_SLOTS in shaders/material_eval.comp.
+constexpr int kMaxOutputSlots = 64;
 
 // Keep these numeric values in sync with shaders/material_eval.comp.
 enum class NodeType : int {

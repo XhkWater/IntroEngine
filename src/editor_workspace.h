@@ -865,7 +865,7 @@ private:
     struct SceneScriptFieldLayout {
         int instance = 0;
         int field = 0;
-        int component = -1; // -1 for scalars, 0..2 for Vector3 components
+        int component = -1; // -1 for scalars/strings, 0..N-1 for vector components
         int type = 0;
         Rect rect{};
     };
@@ -996,7 +996,8 @@ private:
         int scriptInstance = -1;
         int scriptField = -1;
         int scriptComponent = -1;
-        float originalScriptValue[3] = {0.0f, 0.0f, 0.0f};
+        float originalScriptValue[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        std::string originalScriptText;
         std::string error;
         bool dirtyBefore = false;
         float scrollX = 0.0f;

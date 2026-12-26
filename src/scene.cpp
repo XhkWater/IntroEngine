@@ -1,5 +1,6 @@
 #include "scene.h"
 #include "scene_material.h"
+#include "scripting.h"
 
 #include <algorithm>
 #include <cctype>
@@ -2599,11 +2600,38 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
                 entry["class"] = script.className;
                 json fields = json::object();
                 for (const SceneScriptField& field : script.fields) {
-                    const bool vector = field.value[1] != 0.0f || field.value[2] != 0.0f;
-                    if (vector) {
+                    switch (static_cast<ScriptFieldType>(field.type)) {
+                    case ScriptFieldType::String:
+                        fields[field.name] = field.text;
+                        break;
+                    case ScriptFieldType::Vector2:
+                        fields[field.name] = {field.value[0], field.value[1]};
+                        break;
+                    case ScriptFieldType::Vector3:
                         fields[field.name] = {field.value[0], field.value[1], field.value[2]};
-                    } else {
-                        fields[field.name] = field.value[0];
+                        break;
+                    case ScriptFieldType::Vector4:
+                        fields[field.name] = {field.value[0], field.value[1], field.value[2],
+                                              field.value[3]};
+                        break;
+                    case ScriptFieldType::Float:
+                    case ScriptFieldType::Int:
+                    case ScriptFieldType::Bool:
+                    default: {
+                        // Legacy scenes without a recorded type: preserve the
+                        // old heuristic (a scalar unless a later component is
+                        // non-zero, in which case write the three-component
+                        // vector).
+                        const bool vector = field.value[1] != 0.0f ||
+                                            field.value[2] != 0.0f;
+                        if (vector) {
+                            fields[field.name] = {field.value[0], field.value[1],
+                                                  field.value[2]};
+                        } else {
+                            fields[field.name] = field.value[0];
+                        }
+                        break;
+                    }
                     }
                 }
                 entry["fields"] = std::move(fields);
@@ -3336,13 +3364,27 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                             field.name = it.key();
                             const json& value = it.value();
                             if (value.is_number()) {
+                                field.type = static_cast<int>(ScriptFieldType::Float);
                                 field.value[0] = JsonNumber(value, 0.0f);
                             } else if (value.is_array()) {
-                                for (size_t i = 0; i < 3 && i < value.size(); ++i) {
+                                if (value.size() == 2) {
+                                    field.type = static_cast<int>(ScriptFieldType::Vector2);
+                                } else if (value.size() == 3) {
+                                    field.type = static_cast<int>(ScriptFieldType::Vector3);
+                                } else if (value.size() >= 4) {
+                                    field.type = static_cast<int>(ScriptFieldType::Vector4);
+                                } else {
+                                    field.type = static_cast<int>(ScriptFieldType::Float);
+                                }
+                                for (size_t i = 0; i < 4 && i < value.size(); ++i) {
                                     field.value[i] = JsonNumber(value[i], 0.0f);
                                 }
                             } else if (value.is_boolean()) {
+                                field.type = static_cast<int>(ScriptFieldType::Bool);
                                 field.value[0] = value.get<bool>() ? 1.0f : 0.0f;
+                            } else if (value.is_string()) {
+                                field.type = static_cast<int>(ScriptFieldType::String);
+                                field.text = value.get<std::string>();
                             }
                             script.fields.push_back(std::move(field));
                         }

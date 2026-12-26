@@ -767,6 +767,11 @@ bool BuildMaterialGpuGraph(const material::Graph& graph,
         const int source = FindNodeIndex(graph, nodeId);
         return source >= 0 ? idToIndex[static_cast<size_t>(source)] : -1;
     };
+    // Outputs are stored densely: only (node, pin) pairs referenced by an
+    // accepted link get one of the 64 vec4 slots. This keeps the evaluator's
+    // local output table small even though Image Texture now exposes six pins.
+    std::map<std::pair<int, int>, int> outputSlotByNodePin;
+    int nextOutputSlot = 0;
     for (const GraphLink& link : graph.links) {
         const int from = packedIndex(link.fromNode);
         const int to = packedIndex(link.toNode);
@@ -783,11 +788,25 @@ bool BuildMaterialGpuGraph(const material::Graph& graph,
         if (static_cast<int>(outLinks.size()) >= kMaxLinks) {
             return false;
         }
+        const std::pair<int, int> outputKey{from, link.fromPin};
+        auto slotIt = outputSlotByNodePin.find(outputKey);
+        int fromSlot = -1;
+        if (slotIt == outputSlotByNodePin.end()) {
+            if (nextOutputSlot >= kMaxOutputSlots) {
+                return false;
+            }
+            fromSlot = nextOutputSlot++;
+            outputSlotByNodePin.emplace(outputKey, fromSlot);
+            outNodes[static_cast<size_t>(from)].outputSlot[link.fromPin] = fromSlot;
+        } else {
+            fromSlot = slotIt->second;
+        }
         MaterialGpuLink packedLink;
         packedLink.from = from;
         packedLink.fromPin = link.fromPin;
         packedLink.to = to;
         packedLink.toPin = link.toPin;
+        packedLink.fromSlot = fromSlot;
         const int packedLinkIndex = static_cast<int>(outLinks.size());
         outLinks.push_back(packedLink);
         if (outNodes[static_cast<size_t>(to)].inputLink[link.toPin] >= 0) {

@@ -17,6 +17,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <string>
 #include <type_traits>
 #include <typeinfo>
 #include <vector>
@@ -28,12 +29,33 @@
 // metadata pass reads the marker and adds the declaration to the component's
 // field table; the generated glue still accesses the member directly, so it
 // must live in a public section and use one of float / double / int / bool /
-// IE::Vector3. A class that uses IE_FIELD exposes only its marked fields;
-// unmarked fields stay ordinary C++ members. Scripts with no IE_FIELD at all
-// keep the legacy rule and expose every supported public data member.
+// IE::Vector2 / IE::Vector3 / IE::Vector4 / std::string. A class that uses
+// IE_FIELD exposes only its marked fields; unmarked fields stay ordinary C++
+// members. Scripts with no IE_FIELD at all keep the legacy rule and expose
+// every supported public data member.
 #define IE_FIELD
 
 namespace IE {
+
+struct Vector2 {
+    float x = 0.0f;
+    float y = 0.0f;
+
+    Vector2() = default;
+    Vector2(float px, float py) : x(px), y(py) {}
+
+    Vector2 operator+(const Vector2& o) const { return {x + o.x, y + o.y}; }
+    Vector2 operator-(const Vector2& o) const { return {x - o.x, y - o.y}; }
+    Vector2 operator-() const { return {-x, -y}; }
+    Vector2 operator*(float s) const { return {x * s, y * s}; }
+    Vector2 operator/(float s) const { return {x / s, y / s}; }
+    Vector2& operator+=(const Vector2& o) { x += o.x; y += o.y; return *this; }
+    Vector2& operator-=(const Vector2& o) { x -= o.x; y -= o.y; return *this; }
+    Vector2& operator*=(float s) { x *= s; y *= s; return *this; }
+
+    static const Vector2 zero;
+    static const Vector2 one;
+};
 
 struct Vector3 {
     float x = 0.0f;
@@ -75,6 +97,44 @@ inline const Vector3 Vector3::forward{0.0f, 1.0f, 0.0f};
 inline const Vector3 Vector3::back{0.0f, -1.0f, 0.0f};
 
 inline Vector3 operator*(float s, const Vector3& v) { return v * s; }
+
+struct Vector4 {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float w = 0.0f;
+
+    Vector4() = default;
+    Vector4(float px, float py, float pz, float pw) : x(px), y(py), z(pz), w(pw) {}
+
+    Vector4 operator+(const Vector4& o) const {
+        return {x + o.x, y + o.y, z + o.z, w + o.w};
+    }
+    Vector4 operator-(const Vector4& o) const {
+        return {x - o.x, y - o.y, z - o.z, w - o.w};
+    }
+    Vector4 operator-() const { return {-x, -y, -z, -w}; }
+    Vector4 operator*(float s) const { return {x * s, y * s, z * s, w * s}; }
+    Vector4 operator/(float s) const { return {x / s, y / s, z / s, w / s}; }
+    Vector4& operator+=(const Vector4& o) {
+        x += o.x; y += o.y; z += o.z; w += o.w; return *this;
+    }
+    Vector4& operator-=(const Vector4& o) {
+        x -= o.x; y -= o.y; z -= o.z; w -= o.w; return *this;
+    }
+    Vector4& operator*=(float s) { x *= s; y *= s; z *= s; w *= s; return *this; }
+
+    static const Vector4 zero;
+    static const Vector4 one;
+};
+
+inline const Vector2 Vector2::zero{0.0f, 0.0f};
+inline const Vector2 Vector2::one{1.0f, 1.0f};
+inline Vector2 operator*(float s, const Vector2& v) { return v * s; }
+
+inline const Vector4 Vector4::zero{0.0f, 0.0f, 0.0f, 0.0f};
+inline const Vector4 Vector4::one{1.0f, 1.0f, 1.0f, 1.0f};
+inline Vector4 operator*(float s, const Vector4& v) { return v * s; }
 
 namespace Detail {
 
@@ -423,7 +483,11 @@ inline std::vector<T*> Component::GetComponents() {
 }
 
 // ABI shared between the editor / player host and the generated script glue.
-// Field type codes: 0 = float, 1 = int, 2 = bool, 3 = Vector3 (double[3]).
+// Field type codes: 0 = float, 1 = int, 2 = bool, 3 = Vector3 (double[3]),
+// 4 = std::string, 5 = Vector2 (double[2]), 6 = Vector4 (double[4]).
+// Numeric fields use GetFieldValue / SetFieldValue with one double per
+// component (out[0] for scalars); strings use GetFieldString / SetFieldString.
+constexpr int kScriptApiVersion = 2;
 struct ScriptApi {
     void (*InitRuntime)(bool (*getKey)(int));
     void (*SetDeltaTime)(float);
@@ -445,8 +509,15 @@ struct ScriptApi {
     // Installs the host lookups backing GetComponent<T> / GetComponents<T>.
     void (*InitComponentLookup)(Detail::FindComponentFn findComponent,
                                 Detail::FindComponentsFn findComponents);
+    // String parameters (field type 4). GetFieldString returns the current
+    // value (valid until that field is changed or the component is destroyed);
+    // SetFieldString copies the UTF-8 value, with nullptr treated as empty.
+    const char* (*GetFieldString)(int classIndex, Component* component, int fieldIndex);
+    void (*SetFieldString)(int classIndex, Component* component, int fieldIndex,
+                           const char* value);
 };
 
 } // namespace IE
 
 extern "C" __declspec(dllexport) const IE::ScriptApi* IE_GetScriptApi();
+extern "C" __declspec(dllexport) int IE_GetScriptApiVersion();

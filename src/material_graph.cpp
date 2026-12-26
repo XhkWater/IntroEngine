@@ -159,9 +159,13 @@ std::vector<NodeDesc> BuildNodeInfos() {
         setColor(d, 0xB85C46);
         d.inputCount = 1;
         d.inputs[0] = {"向量", PinKind::Vector, -1};
-        d.outputCount = 2;
+        d.outputCount = 6;
         d.outputs[0] = {"颜色", PinKind::Color, -1};
         d.outputs[1] = {"系数", PinKind::Float, -1};
+        d.outputs[2] = {"R", PinKind::Float, -1};
+        d.outputs[3] = {"G", PinKind::Float, -1};
+        d.outputs[4] = {"B", PinKind::Float, -1};
+        d.outputs[5] = {"Alpha", PinKind::Float, -1};
         d.params = {
             {"图片", ParamKind::Image, -1, 0.0f, 0.0f, -1, EnumKind::None},
             {"插值", ParamKind::Enum, kSlotImageInterpolation, 0.0f, 2.0f, -1,

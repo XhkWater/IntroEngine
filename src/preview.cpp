@@ -3567,6 +3567,40 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   rawStrings.classes[0].fields.size() == 1 &&
                   rawStrings.classes[0].fields[0].name == "real",
               "raw string literals do not leak fake classes or fields into the parser");
+
+        const ScriptParseResult expandedTypes = ParseScriptSource(
+            "class ExpandedTypes : public IE::Component {\n"
+            "public:\n"
+            "    IE_FIELD IE::Vector2 uv{1.5f, -2.0f};\n"
+            "    IE_FIELD IE::Vector4 tint = {-0.5f, 0.25f, 0.75f, 1.0f};\n"
+            "    IE_FIELD std::string label = \"hello\\nworld\";\n"
+            "    IE_FIELD ::std::string raw = R\"tag(raw \"quoted\" text)tag\";\n"
+            "    IE_FIELD IE::Vector3 origin{0.0f, 0.0f, 0.0f};\n"
+            "    IE_FIELD std::string empty;\n"
+            "};\n",
+            "Assets/Scripts/expanded.cpp");
+        bool expandedOk = expandedTypes.errors.empty() &&
+                          expandedTypes.classes.size() == 1 &&
+                          expandedTypes.classes[0].fields.size() == 6;
+        if (expandedOk) {
+            const std::vector<ScriptFieldInfo>& ef = expandedTypes.classes[0].fields;
+            expandedOk = ef[0].type == ScriptFieldType::Vector2 &&
+                         std::fabs(ef[0].defaultValues[0] - 1.5f) < 0.0001f &&
+                         std::fabs(ef[0].defaultValues[1] + 2.0f) < 0.0001f &&
+                         ef[1].type == ScriptFieldType::Vector4 &&
+                         std::fabs(ef[1].defaultValues[0] + 0.5f) < 0.0001f &&
+                         std::fabs(ef[1].defaultValues[1] - 0.25f) < 0.0001f &&
+                         std::fabs(ef[1].defaultValues[2] - 0.75f) < 0.0001f &&
+                         std::fabs(ef[1].defaultValues[3] - 1.0f) < 0.0001f &&
+                         ef[2].type == ScriptFieldType::String &&
+                         ef[2].defaultString == "hello\nworld" &&
+                         ef[3].type == ScriptFieldType::String &&
+                         ef[3].defaultString == "raw \"quoted\" text" &&
+                         ef[4].type == ScriptFieldType::Vector3 &&
+                         ef[5].type == ScriptFieldType::String && ef[5].defaultString.empty();
+        }
+        check(expandedOk,
+              "script parser accepts IE::Vector2 / Vector4 and std::string defaults (escapes, raw strings)");
     }
 
     const std::filesystem::path tempRoot =
@@ -17325,13 +17359,29 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                     imageModelOk = imageModelOk &&
                                    std::string(material::NodeInfo(material::NodeType::Image).title) ==
                                        "图片纹理" &&
-                                   material::NodeInfo(material::NodeType::Image).outputCount == 2 &&
+                                   material::NodeInfo(material::NodeType::Image).outputCount == 6 &&
                                    material::NodeInfo(material::NodeType::Image).inputs[0].kind ==
                                        material::PinKind::Vector &&
                                    material::NodeInfo(material::NodeType::Image).outputs[0].kind ==
                                        material::PinKind::Color &&
                                    material::NodeInfo(material::NodeType::Image).outputs[1].kind ==
                                        material::PinKind::Float &&
+                                   material::NodeInfo(material::NodeType::Image).outputs[2].kind ==
+                                       material::PinKind::Float &&
+                                   material::NodeInfo(material::NodeType::Image).outputs[3].kind ==
+                                       material::PinKind::Float &&
+                                   material::NodeInfo(material::NodeType::Image).outputs[4].kind ==
+                                       material::PinKind::Float &&
+                                   material::NodeInfo(material::NodeType::Image).outputs[5].kind ==
+                                       material::PinKind::Float &&
+                                   std::string(material::NodeInfo(material::NodeType::Image)
+                                                   .outputs[2].name) == "R" &&
+                                   std::string(material::NodeInfo(material::NodeType::Image)
+                                                   .outputs[3].name) == "G" &&
+                                   std::string(material::NodeInfo(material::NodeType::Image)
+                                                   .outputs[4].name) == "B" &&
+                                   std::string(material::NodeInfo(material::NodeType::Image)
+                                                   .outputs[5].name) == "Alpha" &&
                                    material::EnumOptionCount(material::EnumKind::ImageExtension) == 4 &&
                                    interpolationOptions.size() == 3 &&
                                    std::string(interpolationOptions[0]) == "线性" &&
@@ -17364,6 +17414,33 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                         oldFormat);
                 check(imageModelOk && imageRoundTrip && oldFormatAccepted,
                       "Image Texture node serializes its path, tiling and 线性/三次型/最近 interpolation; older graphs still load");
+
+                // R / G / B / Alpha are scalar (Float) outputs and must connect
+                // to one-dimensional inputs such as Math A/B or Roughness.
+                material::Graph channelGraph;
+                const int channelImage =
+                    material::AddNode(channelGraph, material::NodeType::Image, 0.0f, 0.0f);
+                const int channelMath =
+                    material::AddNode(channelGraph, material::NodeType::Math, 220.0f, 0.0f);
+                const int channelSurface = material::AddNode(
+                    channelGraph, material::NodeType::Principled, 440.0f, 0.0f);
+                const int channelOutput =
+                    material::AddNode(channelGraph, material::NodeType::Output, 660.0f, 0.0f);
+                bool channelsConnect = channelImage > 0 && channelMath > 0 &&
+                                       channelSurface > 0 && channelOutput > 0;
+                channelsConnect =
+                    channelsConnect &&
+                    material::Connect(channelGraph, channelImage, 2, channelMath, 0) &&
+                    material::Connect(channelGraph, channelImage, 3, channelMath, 1) &&
+                    material::Connect(channelGraph, channelMath, 0, channelSurface, 1) &&
+                    material::Connect(channelGraph, channelImage, 5, channelSurface, 2) &&
+                    material::Connect(channelGraph, channelSurface, 0, channelOutput, 0);
+                // A color pin still may not feed a scalar input directly.
+                channelsConnect =
+                    channelsConnect && !material::CanConnect(channelGraph, channelImage, 0,
+                                                             channelMath, 0);
+                check(channelsConnect && channelGraph.links.size() == 5,
+                      "Image Texture R/G/B/Alpha scalar pins connect to one-dimensional inputs");
             }
 
             material::Graph rampGraph;
@@ -19407,6 +19484,65 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                     directHeight[3].r == 255;
                 check(lumaOk,
                       "Image Texture.Factor (Rec.709 luminance) feeds Float pins and Material Output.Height");
+
+                // R / G / B / Alpha scalar outputs must each carry their own
+                // channel through the dense GPU output-slot table.
+                bool scalarChannelsExact = true;
+                for (int channel = 0; channel < 4 && scalarChannelsExact; ++channel) {
+                    material::Graph channelGraph;
+                    const int channelImage =
+                        material::AddNode(channelGraph, material::NodeType::Image, 0.0f, 0.0f);
+                    const int channelOutput = material::AddNode(
+                        channelGraph, material::NodeType::Output, 240.0f, 0.0f);
+                    material::GraphNode* channelInput =
+                        material::FindNode(channelGraph, channelImage);
+                    if (!channelInput) {
+                        scalarChannelsExact = false;
+                        break;
+                    }
+                    channelInput->imagePath = "Textures/quadrants.png";
+                    channelInput->params[material::kSlotMode] = 0.0f;
+                    const bool channelLinked =
+                        material::Connect(channelGraph, channelImage, 2 + channel,
+                                          channelOutput, 1);
+                    std::vector<MaterialGpuNode> channelNodes;
+                    std::vector<MaterialGpuLink> channelLinks;
+                    std::vector<MaterialGpuImage> channelImages;
+                    int channelSurface = -1;
+                    int channelBump = -1;
+                    std::string channelError;
+                    std::vector<Color> channelPixels;
+                    const bool channelPacked = channelLinked &&
+                        BuildMaterialGpuGraph(channelGraph, channelNodes, channelLinks,
+                                              channelSurface, channelBump, imageRoot,
+                                              &channelImages, &channelError);
+                    const bool channelEvaluated = channelPacked && channelError.empty() &&
+                        EvaluateMaterialGpu(channelNodes, channelLinks, 2, 2,
+                                            MaterialComputeMode::Height, channelSurface,
+                                            channelBump, channelPixels, &channelError,
+                                            &channelImages);
+                    // The 2x2 fixture is red, green, blue, white; alpha is 255.
+                    // expected[pixel][channel]: red, green, blue, white texels.
+                    const int expected[4][4] = {{255, 0, 0, 255},
+                                                {0, 255, 0, 255},
+                                                {0, 0, 255, 255},
+                                                {255, 255, 255, 255}};
+                    if (!channelEvaluated || channelPixels.size() != 4) {
+                        scalarChannelsExact = false;
+                        break;
+                    }
+                    for (int pixel = 0; pixel < 4; ++pixel) {
+                        const Color& p = channelPixels[static_cast<size_t>(pixel)];
+                        if (p.r != expected[pixel][channel] ||
+                            p.g != expected[pixel][channel] ||
+                            p.b != expected[pixel][channel]) {
+                            scalarChannelsExact = false;
+                            break;
+                        }
+                    }
+                }
+                check(scalarChannelsExact,
+                      "Image Texture R/G/B/Alpha pins sample their own scalar channel on the GPU");
 
                 // Missing files produce a diagnostic and a visible magenta placeholder.
                 material::Graph brokenGraph = imageGraph;
@@ -22735,6 +22871,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                               "class SpinCheck : public IE::Component {\n"
                               "public:\n"
                               "    bool checked = false;\n"
+                              "    IE_FIELD IE::Vector2 uv = {0.25f, -0.5f};\n"
+                              "    IE_FIELD IE::Vector4 tint{0.1f, 0.2f, 0.3f, 0.4f};\n"
+                              "    IE_FIELD std::string label = \"default\";\n"
                               "\n"
                               "    void Update() {\n"
                               "        IE::Transform* t = GetComponent<IE::Transform>();\n"
@@ -22780,8 +22919,27 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                               "        ok = ok && GetComponent<SpinCheck>() == this;\n"
                               "        ok = ok && self.size() == 1 && self[0] == this;\n"
                               "        ok = ok && every.size() == 4;\n"
+                              "        IE::Vector2 p2{1.0f, 2.0f};\n"
+                              "        p2 += IE::Vector2{2.0f, 3.0f};\n"
+                              "        IE::Vector2 p2b = p2 * 2.0f - IE::Vector2::one;\n"
+                              "        IE::Vector4 p4{1.0f, 2.0f, 3.0f, 4.0f};\n"
+                              "        p4 -= IE::Vector4{0.5f, 0.5f, 0.5f, 0.5f};\n"
+                              "        IE::Vector4 p4b = p4 / 2.0f + IE::Vector4::one;\n"
+                              "        bool apiTypes = std::fabs(p2b.x - 5.0f) < eps &&\n"
+                              "                        std::fabs(p2b.y - 9.0f) < eps &&\n"
+                              "                        std::fabs(p4b.x - 1.25f) < eps &&\n"
+                              "                        std::fabs(p4b.w - 2.75f) < eps;\n"
+                              "        bool fieldsSet = std::fabs(uv.x - 7.5f) < eps &&\n"
+                              "                          std::fabs(uv.y + 3.0f) < eps &&\n"
+                              "                          std::fabs(tint.x - 0.25f) < eps &&\n"
+                              "                          std::fabs(tint.y - 0.5f) < eps &&\n"
+                              "                          std::fabs(tint.z - 0.75f) < eps &&\n"
+                              "                          std::fabs(tint.w - 1.0f) < eps &&\n"
+                              "                          label == \"hello 世界\";\n"
+                              "        ok = ok && apiTypes && fieldsSet;\n"
                               "        std::ofstream out(\"api_check.txt\", std::ios::trunc);\n"
                               "        out << (ok ? \"PASS\" : \"FAIL\") << \" dirs=\" << dirs\n"
+                              "            << \" apiTypes=\" << apiTypes << \" fieldsSet=\" << fieldsSet\n"
                               "            << \" allA=\" << allA.size() << \" allB=\" << allB.size()\n"
                               "            << \" every=\" << every.size() << \"\\n\";\n"
                               "    }\n"
@@ -22803,6 +22961,25 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                     SceneScriptInstance instance;
                     instance.path = "Assets/Scripts/SpinCheck.cpp";
                     instance.className = "SpinCheck";
+                    SceneScriptField uvField;
+                    uvField.name = "uv";
+                    uvField.type = static_cast<int>(ScriptFieldType::Vector2);
+                    uvField.value[0] = 7.5f;
+                    uvField.value[1] = -3.0f;
+                    instance.fields.push_back(uvField);
+                    SceneScriptField tintField;
+                    tintField.name = "tint";
+                    tintField.type = static_cast<int>(ScriptFieldType::Vector4);
+                    tintField.value[0] = 0.25f;
+                    tintField.value[1] = 0.5f;
+                    tintField.value[2] = 0.75f;
+                    tintField.value[3] = 1.0f;
+                    instance.fields.push_back(tintField);
+                    SceneScriptField labelField;
+                    labelField.name = "label";
+                    labelField.type = static_cast<int>(ScriptFieldType::String);
+                    labelField.text = "hello 世界";
+                    instance.fields.push_back(labelField);
                     spinCube->scripts.push_back(std::move(instance));
                     SceneScriptInstance helperA;
                     helperA.path = "Assets/Scripts/SpinCheck.cpp";
