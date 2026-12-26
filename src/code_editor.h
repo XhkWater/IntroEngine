@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "common.h"
+#include "code_completion.h"
 #include "text_edit.h"
 #include "theme.h"
 #include "ui_types.h"
@@ -185,6 +186,18 @@ public:
     void UndoForPreview();
     void RedoForPreview();
 
+    // Code-completion popup (C++ and Intro Engine script API). Exposed for
+    // previews and self-tests; the visible UI is driven by the normal input
+    // path (typing, Ctrl+Space, Up/Down, Enter/Tab, Escape, mouse).
+    void OpenCompletionForPreview();
+    void SetCaretForPreview(std::size_t offset);
+    bool CompletionOpen() const { return completion_.open; }
+    int CompletionItemCount() const { return static_cast<int>(completion_.result.items.size()); }
+    std::string CompletionLabelAt(int index) const;
+    std::string CompletionDetailAt(int index) const;
+    int CompletionSelectedIndex() const { return completion_.selected; }
+    Rect CompletionPopupRect() const;
+
 private:
     struct UndoState {
         std::string text;
@@ -321,6 +334,15 @@ private:
     bool HandleEditorKeys(const UiInput& input);
     bool HandleTabShortcuts(const UiInput& input);
     bool HandleMouse(const UiInput& input);
+    void RefreshCompletion(bool explicitRequest);
+    void CloseCompletion();
+    void AcceptCompletion(int index = -1);
+    bool HandleCompletionKey(const UiInput& input);
+    void MoveCompletionSelection(int delta);
+    bool CompletionCursorInCode() const;
+    Rect ComputeCompletionPopupRect() const;
+    int CompletionIndexAt(float x, float y) const;
+    void DrawCompletionPopup(DrawList& drawList);
     void SelectWordAt(Tab& tab, size_t offset);
     void SelectLineAt(Tab& tab, size_t offset);
     void ShowFind(bool replace);
@@ -394,6 +416,13 @@ private:
     double lastClickTime_ = -10000.0;
     size_t lastClickOffset_ = 0;
     int lastClickCount_ = 0;
+
+    struct CompletionState {
+        bool open = false;
+        CompletionResult result;
+        int selected = 0;
+        int firstVisible = 0;
+    } completion_;
 };
 
 } // namespace intro

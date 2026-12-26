@@ -8,41 +8,54 @@
 
 namespace intro {
 
-// Result of "File -> Package". On success the standalone player executable is
-// written to <projectRoot>/build/<project name>.exe. The exe is the editor
-// executable with a compressed-free, self-contained archive of the project
-// (project.intro, assets, sources and the statically linked IntroScripts.dll)
-// appended after the PE image.
+// Name of the small manifest written next to a packaged player executable.
+// Its presence tells the engine executable that it is a folder-packaged player
+// and should run the project in its own directory instead of opening the
+// editor. The packaged folder is fully extracted on disk; nothing is embedded
+// in the EXE or unpacked at launch.
+inline constexpr wchar_t kPackageMarkerFileName[] = L".intro_packaged";
+
+// Result of "File -> Package". On success the runnable game lives in
+// <projectRoot>/build/<project name>/:
+//   <project name>.exe   copy of the editor executable
+//   .intro_packaged      folder-package marker
+//   project.intro        project files and assets at their original paths
+//   .intro_build/IntroScripts.dll
+//   ...
 struct PackageResult {
     bool success = false;
     bool cancelled = false;
     std::string summary;
     std::vector<std::string> messages;
+    // Path of the packaged player EXE (inside the output folder).
     std::filesystem::path outputPath;
+    // Sum of the copied project file bytes (not including the engine EXE).
     std::uint64_t payloadBytes = 0;
+    // Number of copied project files (including IntroScripts.dll).
     std::size_t fileCount = 0;
 };
 
-enum class EmbeddedPackageStatus {
-    None,  // The exe has no Intro Engine package appended (normal editor).
-    Ready, // The payload was found and extracted; extractedRoot is runnable.
-    Error, // A package footer was found but the payload is damaged/unusable.
+enum class PackagedPlayerStatus {
+    None,  // No .intro_packaged marker next to the EXE (ordinary editor).
+    Ready, // Marker and project.intro exist; run the folder directly.
+    Error, // Marker exists but the packaged folder is incomplete.
 };
 
-// Project name used for the packaged exe. Reads "name" from project.intro when
-// present, otherwise uses the project folder name, and strips characters that
-// are not valid in a Windows file name.
+// Project name used for the packaged folder and EXE. Reads "name" from
+// project.intro when present, otherwise uses the project folder name, and
+// strips characters that are not valid in a Windows file name.
 std::string PackageProjectDisplayName(const std::filesystem::path& projectRoot);
 
 // <projectRoot>/build
 std::filesystem::path PackageOutputDirectory(const std::filesystem::path& projectRoot);
 
-// Builds the standalone executable for a project.
+// Builds the folder package for a project. No self-extracting archive is
+// produced: the output folder is ready to run as-is.
 //
 // Steps: compile the default scene's scripts (static CRT), collect project
-// files (without build/ and the old .intro_build/ outputs), append the archive
-// to a copy of playerExePath (the currently running editor when empty), and
-// atomically replace <projectRoot>/build/<name>.exe.
+// files (without build/ and the old .intro_build/ outputs) into a staging
+// folder, copy the engine executable next to them, write the folder marker,
+// then replace <projectRoot>/build/<name>/ as a whole.
 //
 // `progress` is invoked from the calling thread with short status lines.
 PackageResult PackageProject(
@@ -50,16 +63,9 @@ PackageResult PackageProject(
     const std::filesystem::path& playerExePath = {},
     const std::function<void(const std::string&)>& progress = {});
 
-// Default per-user extraction directory for an embedded package
-// (%LOCALAPPDATA%/IntroEngine/packaged by default, or the directory named by
-// INTRO_PACKAGE_EXTRACT_ROOT when set - used by tests).
-std::filesystem::path EmbeddedPackageBaseDirectory();
-
-// Finds a package appended to exePath and extracts it below
-// EmbeddedPackageBaseDirectory(). Extraction is cached per payload hash, so a
-// second launch of the same packaged exe reuses the files.
-EmbeddedPackageStatus ExtractEmbeddedPackage(const std::filesystem::path& exePath,
-                                             std::filesystem::path& extractedRoot,
-                                             std::string& error);
+// Checks whether exePath sits in a packaged folder.
+PackagedPlayerStatus FindPackagedPlayer(const std::filesystem::path& exePath,
+                                        std::filesystem::path& projectRoot,
+                                        std::string& error);
 
 } // namespace intro

@@ -152,7 +152,8 @@ Rect PackagePage::PlatformCardRect(int index) const {
 }
 
 std::string PackagePage::OutputFileName() const {
-    return "build\\" + PackageProjectDisplayName(projectRoot_) + ".exe";
+    const std::string name = PackageProjectDisplayName(projectRoot_);
+    return "build\\" + name + "\\" + name + ".exe";
 }
 
 void PackagePage::StartPackaging() {
@@ -317,7 +318,7 @@ void PackagePage::Draw(DrawList& drawList) {
     const int subtitlePx = Px(13.0f);
     drawList.AddText(fonts_, layout_.subtitle.x,
                      BaselineInRect(layout_.subtitle, kFaceRegular, subtitlePx),
-                     "选择一个平台，将项目打包为可在其他 Windows 电脑直接运行的独立 EXE",
+                     "选择一个平台，将项目打包为可在其他 Windows 电脑直接运行的文件夹",
                      kFaceRegular, subtitlePx, theme_.textDim);
 
     const int labelPx = Px(13.0f);
@@ -441,8 +442,8 @@ void PackagePage::Draw(DrawList& drawList) {
                       Px(12.0f), theme_.textDim, S(20.0f), contentBottom - S(26.0f));
         float hintY = y + S(2.0f);
         AppendWrapped(drawList,
-                      "这个 EXE 已内嵌项目资源与脚本库，复制到其他 Windows 电脑即可直接运行，"
-                      "无需安装 Visual C++ 运行库。",
+                      "整个输出文件夹就是可运行的游戏，无需解压；复制整个文件夹到其他 Windows "
+                      "电脑即可直接运行，无需安装 Visual C++ 运行库。",
                       contentX, hintY, contentWidth, kFaceRegular, Px(12.0f),
                       theme_.textDim, S(20.0f), contentBottom);
     } else if (phase_ == Phase::Failed) {
@@ -482,8 +483,8 @@ void PackagePage::Draw(DrawList& drawList) {
                          "准备就绪", kFaceBold, headerPx, theme_.text);
         float y = headerY + S(34.0f);
         AppendWrapped(drawList,
-                      "打包会重新编译默认场景的脚本，并把项目文件和脚本库内嵌到引擎 EXE 中。"
-                      "如果 build 文件夹不存在会自动创建。",
+                      "打包会重新编译默认场景的脚本，并把项目文件、脚本库和引擎 EXE 复制到同一个"
+                      "输出文件夹；不会生成自解压 EXE。如果 build 文件夹不存在会自动创建。",
                       contentX, y, contentWidth, kFaceRegular, bodyPx, theme_.textDim, bodyStep,
                       contentBottom - S(50.0f));
         AppendWrapped(drawList, "输出位置：" + OutputFileName(), contentX, y, contentWidth,

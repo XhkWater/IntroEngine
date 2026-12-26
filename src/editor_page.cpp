@@ -2,6 +2,7 @@
 
 #include "draw.h"
 #include "font.h"
+#include "log.h"
 
 #include <GLFW/glfw3.h>
 
@@ -37,6 +38,7 @@ const MenuEntry kFileEntries[] = {
     {"保存", ShortcutAction::Save},
     {"另存为", ShortcutAction::SaveAs},
     {"打包", ShortcutAction::Count},
+    {"添加脚本类型", ShortcutAction::Count},
 };
 
 const MenuEntry kEditEntries[] = {
@@ -65,7 +67,7 @@ const MenuEntry kViewEntries[] = {
 };
 
 const MenuSpec kMenus[5] = {
-    {"文件", kFileEntries, 5},
+    {"文件", kFileEntries, 6},
     {"编辑", kEditEntries, 6},
     {"运行", kRunEntries, 2},
     {"项目", kProjectEntries, 1},
@@ -558,6 +560,13 @@ void EditorPage::ExecuteMenuItem(int menu, int index) {
     if (menu == 0 && index == 4) {
         if (onOpenPackage) {
             onOpenPackage();
+        }
+        return;
+    }
+    if (menu == 0 && index == 5) {
+        std::string error;
+        if (workspace_.CreateScriptFromTemplate(&error).empty() && !error.empty()) {
+            LogWarn("Could not create script type: %s", error.c_str());
         }
         return;
     }

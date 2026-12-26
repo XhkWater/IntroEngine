@@ -366,6 +366,10 @@ public:
     // Opens a source file in the active code panel, or the first code panel,
     // creating a new code panel when none exists. Returns the panel id.
     int OpenCodeFileInPanel(const std::filesystem::path& path);
+    // File -> 添加脚本类型: creates a uniquely named C++ component from the
+    // built-in template under Assets/Scripts, opens it in the code editor and
+    // returns its absolute path (empty on failure, with *error set).
+    std::filesystem::path CreateScriptFromTemplate(std::string* error = nullptr);
     bool CodeDirty(int panelId) const;
     bool SaveCode(int panelId);
     bool SaveActiveCode();

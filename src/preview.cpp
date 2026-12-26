@@ -4160,8 +4160,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         clickEditor(editor, fileTitle.center().x, fileTitle.center().y, 2.8);
         check(editor.MenuOpen() && editor.OpenMenuIndex() == 0, "file menu opens");
         check(!editor.MenuItemRect(0, 2).empty() && !editor.MenuItemRect(0, 4).empty() &&
-                  editor.MenuItemRect(0, 5).empty(),
-              "file menu has add/open/save/save-as/package only (association and append removed)");
+                  !editor.MenuItemRect(0, 5).empty() && editor.MenuItemRect(0, 6).empty(),
+              "file menu has add/open/save/save-as/package and add-script-type");
         const Rect saveItem = editor.MenuItemRect(0, 2);
         clickEditor(editor, saveItem.center().x, saveItem.center().y, 2.9);
         check(!editor.MenuOpen() && settingsRequests == 1,
@@ -4246,6 +4246,166 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             (void)animEditor.Update(frame);
             check(animEditor.MenuAnimation() <= 0.001f,
                   "top menu fade-out animation completes");
+        }
+
+        // Code completion: engine API members, IE:: / std:: scopes, standard
+        // library names, auto-trigger on typing, keyboard accept and Esc.
+        {
+            CodeEditor completionEditor(fonts);
+            completionEditor.SetScale(1.0f);
+            const Rect completionBody{0.0f, 0.0f, 960.0f, 620.0f};
+            auto hasCompletionItem = [&](const char* label) {
+                for (int i = 0; i < completionEditor.CompletionItemCount(); ++i) {
+                    if (completionEditor.CompletionLabelAt(i) == label) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+
+            const std::string transformSource =
+                "IE::Transform* t = nullptr;\nvoid Demo() {\n    t->\n}\n";
+            const std::size_t transformCaret = transformSource.find("t->") + 3;
+            completionEditor.OpenBufferForPreview("complete.cpp", transformSource,
+                                                   CodeLanguage::Cpp);
+            completionEditor.SetCaretForPreview(transformCaret);
+            completionEditor.Layout(completionBody);
+            completionEditor.OpenCompletionForPreview();
+            const bool transformMembers =
+                completionEditor.CompletionOpen() &&
+                hasCompletionItem("position") && hasCompletionItem("rotation") &&
+                hasCompletionItem("forward") && hasCompletionItem("GetComponent") == false;
+            DrawList completionDraw;
+            completionEditor.Draw(completionDraw, completionBody);
+            const bool completionDraws =
+                !completionEditor.CompletionPopupRect().empty() &&
+                !completionDraw.Vertices().empty();
+            check(transformMembers && completionDraws,
+                  "completion after t-> lists IE::Transform fields/methods and draws a popup");
+
+            completionEditor.OpenBufferForPreview(
+                "string-member.cpp", "std::string name;\nname.", CodeLanguage::Cpp);
+            completionEditor.SetCaretForPreview(25);
+            completionEditor.OpenCompletionForPreview();
+            const bool stringMembers = hasCompletionItem("substr") &&
+                                       hasCompletionItem("push_back") &&
+                                       hasCompletionItem("c_str") &&
+                                       hasCompletionItem("Position") == false;
+            const std::string autoSource =
+                "void F() {\n    auto* t = GetComponent<IE::Transform>();\n    t->\n}\n";
+            completionEditor.OpenBufferForPreview("auto-member.cpp", autoSource,
+                                                   CodeLanguage::Cpp);
+            completionEditor.SetCaretForPreview(autoSource.rfind("t->") + 3);
+            completionEditor.OpenCompletionForPreview();
+            const bool autoMembers = hasCompletionItem("position") &&
+                                     hasCompletionItem("substr") == false;
+            check(stringMembers && autoMembers,
+                  "member completion infers std::string variables and auto GetComponent<T>() types");
+
+            completionEditor.OpenBufferForPreview("scope.cpp", "IE::", CodeLanguage::Cpp);
+            completionEditor.SetCaretForPreview(4);
+            completionEditor.OpenCompletionForPreview();
+            const bool ieScope = hasCompletionItem("Vector3") &&
+                                 hasCompletionItem("Transform") &&
+                                 hasCompletionItem("KeyCode") &&
+                                 hasCompletionItem("KEY_SPACE");
+
+            completionEditor.OpenBufferForPreview("std.cpp", "std::", CodeLanguage::Cpp);
+            completionEditor.SetCaretForPreview(5);
+            completionEditor.OpenCompletionForPreview();
+            const bool stdScope = hasCompletionItem("vector") &&
+                                  hasCompletionItem("string") &&
+                                  hasCompletionItem("sort") &&
+                                  hasCompletionItem("nearbyint");
+
+            completionEditor.OpenBufferForPreview("globals.cpp", "ne", CodeLanguage::Cpp);
+            completionEditor.SetCaretForPreview(2);
+            completionEditor.OpenCompletionForPreview();
+            const bool stdGlobals = hasCompletionItem("nearbyint") &&
+                                    hasCompletionItem("negate") &&
+                                    hasCompletionItem("next") &&
+                                    hasCompletionItem("NewScript") == false;
+            check(ieScope && stdScope && stdGlobals,
+                  "completion covers IE:: engine symbols, std:: names and global C++ library names");
+
+            completionEditor.OpenBufferForPreview("accept.cpp", "std::vec", CodeLanguage::Cpp);
+            completionEditor.SetCaretForPreview(8);
+            completionEditor.OpenCompletionForPreview();
+            const bool acceptCandidate = completionEditor.CompletionOpen() &&
+                                         completionEditor.CompletionSelectedIndex() == 0 &&
+                                         completionEditor.CompletionLabelAt(0) == "vector";
+            UiInput acceptCompletion;
+            acceptCompletion.time = 200.0;
+            acceptCompletion.keys = {GLFW_KEY_ENTER};
+            (void)completionEditor.Update(acceptCompletion, completionBody, true);
+            check(acceptCandidate && !completionEditor.CompletionOpen() &&
+                      completionEditor.ActiveText() == "std::vector",
+                  "Enter accepts the selected completion and replaces the typed prefix");
+
+            completionEditor.OpenBufferForPreview("escape.cpp", "std::", CodeLanguage::Cpp);
+            completionEditor.SetCaretForPreview(5);
+            completionEditor.OpenCompletionForPreview();
+            UiInput closeCompletion;
+            closeCompletion.time = 201.0;
+            closeCompletion.keys = {GLFW_KEY_ESCAPE};
+            (void)completionEditor.Update(closeCompletion, completionBody, true);
+            check(!completionEditor.CompletionOpen(), "Escape closes the completion popup");
+
+            CodeEditor typingEditor(fonts);
+            typingEditor.OpenBufferForPreview("typing.cpp", "", CodeLanguage::Cpp);
+            UiInput typing;
+            typing.time = 1.0;
+            typing.chars = {'n', 'e'};
+            (void)typingEditor.Update(typing, completionBody, true);
+            bool typingHasNearbyint = false;
+            for (int i = 0; i < typingEditor.CompletionItemCount(); ++i) {
+                typingHasNearbyint =
+                    typingHasNearbyint || typingEditor.CompletionLabelAt(i) == "nearbyint";
+            }
+            check(typingEditor.CompletionOpen() && typingHasNearbyint,
+                  "typing two letters automatically opens code completion");
+        }
+
+        // File -> 添加脚本类型: creates a uniquely named component template
+        // under Assets/Scripts and opens it in the code editor.
+        {
+            const std::filesystem::path templateProject = workRoot / L"template-project";
+            std::filesystem::create_directories(templateProject / L"Assets" / L"Scripts", ec);
+            EditorPage templateEditor(fonts);
+            templateEditor.SetProjectRoot(templateProject);
+            templateEditor.SetViewport(1280.0f, 800.0f, 1.0f);
+            templateEditor.SetTheme(MakeTheme(true));
+            UiInput templateIdle;
+            templateIdle.time = 20.0;
+            templateIdle.mouseX = 640.0f;
+            templateIdle.mouseY = 500.0f;
+            (void)templateEditor.Update(templateIdle);
+            const Rect templateFileTitle = templateEditor.MenuTitleRect(0);
+            clickEditor(templateEditor, templateFileTitle.center().x,
+                        templateFileTitle.center().y, 20.1);
+            const Rect scriptTypeItem = templateEditor.MenuItemRect(0, 5);
+            clickEditor(templateEditor, scriptTypeItem.center().x,
+                        scriptTypeItem.center().y, 20.2);
+            const std::filesystem::path templateFile =
+                templateProject / L"Assets" / L"Scripts" / L"NewScript.cpp";
+            std::ifstream templateIn(templateFile, std::ios::binary);
+            const std::string templateText((std::istreambuf_iterator<char>(templateIn)),
+                                           std::istreambuf_iterator<char>());
+            const bool templateWritten =
+                std::filesystem::is_regular_file(templateFile, ec) &&
+                templateText.find("class NewScript : public IE::Component") !=
+                    std::string::npos &&
+                templateText.find("IE_FIELD float speed = 1.0f;") != std::string::npos &&
+                templateText.find("GetComponent<IE::Transform>()") != std::string::npos &&
+                templateText.find("void Update()") != std::string::npos;
+            std::string templateError;
+            const std::filesystem::path secondTemplate =
+                templateEditor.Workspace().CreateScriptFromTemplate(&templateError);
+            check(templateWritten && !scriptTypeItem.empty() &&
+                      secondTemplate.filename() == L"NewScript2.cpp" &&
+                      std::filesystem::is_regular_file(secondTemplate, ec) &&
+                      templateError.empty(),
+                  "File -> 添加脚本类型 creates the NewScript template, opens it, and picks a unique second name");
         }
 
         const std::filesystem::path workspaceProject = workRoot / L"workspace-project";
@@ -22166,7 +22326,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             const PackageResult rejected = PackageProject(noCameraProject.path);
             noCameraRejected =
                 !rejected.success && !rejected.summary.empty() &&
-                !std::filesystem::exists(noCameraProject.path / L"build" / L"NoCameraCheck.exe",
+                !std::filesystem::exists(noCameraProject.path / L"build" / L"NoCameraCheck",
                                          ec);
         }
         check(noCameraRejected,
@@ -22240,9 +22400,12 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             pageFinished = packagePage.WaitForPackagingForPreview();
             pagePacked = pageStarted && pageFinished && packagePage.Succeeded() &&
                          std::filesystem::is_regular_file(
-                             packageProject.path / L"build" / L"PackageCheck.exe", ec);
+                             packageProject.path / L"build" / L"PackageCheck" /
+                                 L"PackageCheck.exe",
+                             ec);
             pageStatusHasOutput =
-                packagePage.StatusLine().find("build\\PackageCheck.exe") != std::string::npos;
+                packagePage.StatusLine().find("build\\PackageCheck\\PackageCheck.exe") !=
+                std::string::npos;
             if (pageFinished) {
                 DrawList doneDraw;
                 packagePage.Draw(doneDraw);
@@ -22257,11 +22420,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 }
             }
             check(pagePacked && pageStillBusyBeforeResult && pageStatusHasOutput,
-                  "clicking 打包 builds build\\PackageCheck.exe and reports success in the window");
+                  "clicking 打包 builds build\\PackageCheck\\PackageCheck.exe and reports success in the window");
         }
 
         const std::filesystem::path packageExe =
-            packageProject.path / L"build" / L"PackageCheck.exe";
+            packageProject.path / L"build" / L"PackageCheck" / L"PackageCheck.exe";
         const bool packageExeExists = std::filesystem::is_regular_file(packageExe, ec);
 
         // Read the PE import directory (data directory 1) and make sure the
@@ -22364,75 +22527,43 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         check(packageExeExists && !packageImports.empty() && !hasVcRuntimeImport,
               "packaged EXE imports no Visual C++ runtime DLL (static CRT)");
 
-        // Extract the appended archive into an isolated cache. The second call
-        // must reuse it (same hash directory), and a normal editor executable
-        // (no footer) must be reported as having no embedded package.
-        wchar_t previousExtractRoot[32768]{};
-        const DWORD previousExtractLength = GetEnvironmentVariableW(
-            L"INTRO_PACKAGE_EXTRACT_ROOT", previousExtractRoot, 32768);
-        const bool hadPreviousExtractRoot = previousExtractLength > 0 &&
-                                            previousExtractLength < 32768;
-        const std::wstring previousExtractValue(previousExtractRoot,
-                                                hadPreviousExtractRoot
-                                                    ? previousExtractLength
-                                                    : 0);
-        const std::filesystem::path extractBase = workRoot / L"package-extract";
-        SetEnvironmentVariableW(L"INTRO_PACKAGE_EXTRACT_ROOT", extractBase.c_str());
-
-        bool extractReady = false;
-        bool extractFilesOk = false;
-        bool extractCached = false;
+        // Folder package checks. The output directory must already contain
+        // everything needed to run (no archive appended to the EXE and no
+        // extraction cache). A folder marker makes the copied EXE act as the
+        // player, while an ordinary editor EXE has no marker.
+        const std::filesystem::path packageDir = packageExe.parent_path();
+        bool folderReady = false;
+        bool folderHasProject = false;
+        bool folderHasScene = false;
+        bool folderHasScripts = false;
+        bool folderHasMarker = false;
+        bool folderHasNestedBuild = false;
         bool editorHasNoPackage = false;
         bool brokenPackageDetected = false;
-        std::filesystem::path extractedRoot;
-        EmbeddedPackageStatus extractStatus = EmbeddedPackageStatus::None;
-        std::string extractError;
-        bool extractHasProject = false;
-        bool extractHasScene = false;
-        bool extractHasScripts = false;
-        bool extractHasBuild = false;
+        std::filesystem::path detectedRoot;
+        PackagedPlayerStatus folderStatus = PackagedPlayerStatus::None;
+        std::string folderError;
         if (packageExeExists) {
-            extractStatus =
-                ExtractEmbeddedPackage(packageExe, extractedRoot, extractError);
-            extractReady = extractStatus == EmbeddedPackageStatus::Ready &&
-                           !extractedRoot.empty() && extractError.empty();
-            extractHasProject =
-                !extractedRoot.empty() &&
-                std::filesystem::is_regular_file(extractedRoot / L"project.intro", ec);
-            extractHasScene =
-                !extractedRoot.empty() &&
-                std::filesystem::is_regular_file(
-                    extractedRoot / L"Assets" / L"Scenes" / L"Main.iscene", ec);
-            extractHasScripts =
-                !extractedRoot.empty() &&
-                std::filesystem::is_regular_file(
-                    extractedRoot / L".intro_build" / L"IntroScripts.dll", ec);
-            extractHasBuild =
-                !extractedRoot.empty() && std::filesystem::exists(extractedRoot / L"build", ec);
-            if (!extractReady || !extractHasProject || !extractHasScene ||
-                !extractHasScripts || extractHasBuild) {
-                report << "package extract debug: status=" << static_cast<int>(extractStatus)
-                       << " root=" << platform::PathToUtf8(extractedRoot)
-                       << " error=" << extractError
-                       << " project=" << extractHasProject << " scene=" << extractHasScene
-                       << " scripts=" << extractHasScripts << " build=" << extractHasBuild
-                       << "\n";
-            }
-            if (extractReady) {
-                extractFilesOk =
-                    std::filesystem::is_regular_file(extractedRoot / L"project.intro", ec) &&
-                    std::filesystem::is_regular_file(
-                        extractedRoot / L"Assets" / L"Scenes" / L"Main.iscene", ec) &&
-                    std::filesystem::is_regular_file(
-                        extractedRoot / L".intro_build" / L"IntroScripts.dll", ec) &&
-                    !std::filesystem::exists(extractedRoot / L"build", ec);
-                std::filesystem::path cachedRoot;
-                std::string cachedError;
-                extractCached =
-                    ExtractEmbeddedPackage(packageExe, cachedRoot, cachedError) ==
-                        EmbeddedPackageStatus::Ready &&
-                    cachedRoot == extractedRoot &&
-                    std::filesystem::is_regular_file(cachedRoot / L"project.intro", ec);
+            folderHasProject =
+                std::filesystem::is_regular_file(packageDir / L"project.intro", ec);
+            folderHasScene = std::filesystem::is_regular_file(
+                packageDir / L"Assets" / L"Scenes" / L"Main.iscene", ec);
+            folderHasScripts = std::filesystem::is_regular_file(
+                packageDir / L".intro_build" / L"IntroScripts.dll", ec);
+            folderHasMarker = std::filesystem::is_regular_file(
+                packageDir / kPackageMarkerFileName, ec);
+            folderHasNestedBuild = std::filesystem::exists(packageDir / L"build", ec);
+            folderStatus = FindPackagedPlayer(packageExe, detectedRoot, folderError);
+            folderReady = folderStatus == PackagedPlayerStatus::Ready &&
+                          detectedRoot == packageDir && folderError.empty();
+            if (!folderReady || !folderHasProject || !folderHasScene ||
+                !folderHasScripts || !folderHasMarker || folderHasNestedBuild) {
+                report << "package folder debug: status=" << static_cast<int>(folderStatus)
+                       << " root=" << platform::PathToUtf8(detectedRoot)
+                       << " error=" << folderError
+                       << " project=" << folderHasProject << " scene=" << folderHasScene
+                       << " scripts=" << folderHasScripts << " marker=" << folderHasMarker
+                       << " nestedBuild=" << folderHasNestedBuild << "\n";
             }
             wchar_t modulePath[32768]{};
             const DWORD moduleLength = GetModuleFileNameW(nullptr, modulePath, 32768);
@@ -22440,30 +22571,28 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 std::filesystem::path noneRoot;
                 std::string noneError;
                 editorHasNoPackage =
-                    ExtractEmbeddedPackage(std::filesystem::path(modulePath), noneRoot,
-                                           noneError) == EmbeddedPackageStatus::None;
+                    FindPackagedPlayer(std::filesystem::path(modulePath), noneRoot,
+                                       noneError) == PackagedPlayerStatus::None;
             }
-            // Damage the payload-size field while keeping the footer magic: a
-            // packaged EXE with a broken archive must be reported as an error,
-            // not silently treated as a normal editor.
-            const std::filesystem::path brokenExe = workRoot / L"PackageCheck-broken.exe";
+            // A folder that has the marker but lost project.intro must be an
+            // explicit error, not silently treated as a normal editor.
+            const std::filesystem::path brokenDir = workRoot / L"PackageCheck-broken";
             std::error_code copyEc;
-            std::filesystem::copy_file(packageExe, brokenExe,
+            std::filesystem::create_directories(brokenDir, copyEc);
+            std::filesystem::copy_file(packageExe, brokenDir / L"PackageCheck.exe",
                                        std::filesystem::copy_options::overwrite_existing,
                                        copyEc);
+            copyEc.clear();
+            std::filesystem::copy_file(
+                packageDir / kPackageMarkerFileName,
+                brokenDir / kPackageMarkerFileName,
+                std::filesystem::copy_options::overwrite_existing, copyEc);
             if (!copyEc) {
-                std::fstream corrupt(brokenExe, std::ios::binary | std::ios::in | std::ios::out);
-                if (corrupt) {
-                    const char invalidSize[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
-                    corrupt.seekp(-16, std::ios::end);
-                    corrupt.write(invalidSize, 8);
-                    corrupt.close();
-                }
                 std::filesystem::path brokenRoot;
                 std::string brokenError;
                 brokenPackageDetected =
-                    ExtractEmbeddedPackage(brokenExe, brokenRoot, brokenError) ==
-                        EmbeddedPackageStatus::Error &&
+                    FindPackagedPlayer(brokenDir / L"PackageCheck.exe", brokenRoot,
+                                       brokenError) == PackagedPlayerStatus::Error &&
                     !brokenError.empty();
             }
         }
@@ -22472,7 +22601,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         // payload, loads the /MT script library and renders frames.
         bool spinCreated = false;
         bool spinPackaged = false;
-        bool spinExtracted = false;
+        bool spinFolderReady = false;
         bool spinRan = false;
         bool spinLoadedScript = false;
         bool spinApiOk = false;
@@ -22592,7 +22721,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 const bool spinSaved = spinDoc.SaveToFile(spinScene);
 
                 const PackageResult spinResult = PackageProject(spinProject.path);
-                const std::filesystem::path spinExe = spinProject.path / L"build" / L"SpinCheck.exe";
+                const std::filesystem::path spinExe =
+                    spinProject.path / L"build" / L"SpinCheck" / L"SpinCheck.exe";
+                const std::filesystem::path spinPackageDir = spinExe.parent_path();
                 spinPackaged = spinSaved && spinResult.success &&
                                std::filesystem::is_regular_file(spinExe, ec);
                 if (!spinPackaged) {
@@ -22601,11 +22732,16 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                         report << "  " << line << "\n";
                     }
                 } else {
-                    std::filesystem::path spinExtractRoot;
-                    std::string spinExtractError;
-                    spinExtracted =
-                        ExtractEmbeddedPackage(spinExe, spinExtractRoot, spinExtractError) ==
-                        EmbeddedPackageStatus::Ready;
+                    std::filesystem::path spinRoot;
+                    std::string spinRootError;
+                    spinFolderReady =
+                        FindPackagedPlayer(spinExe, spinRoot, spinRootError) ==
+                            PackagedPlayerStatus::Ready &&
+                        spinRoot == spinPackageDir &&
+                        std::filesystem::is_regular_file(spinRoot / L"project.intro", ec) &&
+                        std::filesystem::is_regular_file(
+                            spinRoot / L".intro_build" / L"IntroScripts.dll", ec) &&
+                        std::filesystem::is_regular_file(spinRoot / kPackageMarkerFileName, ec);
                     std::wstring command = L"\"" + spinExe.wstring() +
                                            L"\" --headless --run-frames 2";
                     STARTUPINFOW startup{};
@@ -22613,7 +22749,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                     startup.dwFlags = STARTF_USESHOWWINDOW;
                     startup.wShowWindow = SW_HIDE;
                     PROCESS_INFORMATION process{};
-                    if (spinExtracted &&
+                    if (spinFolderReady &&
                         CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
                                        CREATE_UNICODE_ENVIRONMENT, nullptr,
                                        spinProject.path.c_str(), &startup, &process)) {
@@ -22625,7 +22761,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                         CloseHandle(process.hThread);
                         CloseHandle(process.hProcess);
                         spinRan = wait == WAIT_OBJECT_0 && spinExit == 0;
-                        std::ifstream runLog(spinExtractRoot / L".intro_build" / L"run.log",
+                        std::ifstream runLog(spinPackageDir / L".intro_build" / L"run.log",
                                              std::ios::binary);
                         const std::string logText((std::istreambuf_iterator<char>(runLog)),
                                                   std::istreambuf_iterator<char>());
@@ -22648,20 +22784,15 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                 }
             }
         }
-        check(spinCreated && spinPackaged && spinExtracted && spinRan && spinLoadedScript &&
+        check(spinCreated && spinPackaged && spinFolderReady && spinRan && spinLoadedScript &&
                   spinApiOk,
-              "a packaged project with a C++ component runs headless from the EXE itself, and GetComponent/GetComponents/Transform directions work across component types");
+              "a folder-packaged project with a C++ component runs headless from its EXE, and GetComponent/GetComponents/Transform directions work across component types");
 
-        if (hadPreviousExtractRoot) {
-            SetEnvironmentVariableW(L"INTRO_PACKAGE_EXTRACT_ROOT",
-                                    previousExtractValue.c_str());
-        } else {
-            SetEnvironmentVariableW(L"INTRO_PACKAGE_EXTRACT_ROOT", nullptr);
-        }
-        check(extractReady && extractFilesOk,
-              "embedded archive extracts project.intro, the default scene and IntroScripts.dll (no build folder)");
-        check(extractCached && editorHasNoPackage && brokenPackageDetected,
-              "embedded extraction is cached per payload hash; an editor EXE has no package and a damaged payload is an error");
+        check(folderReady && folderHasProject && folderHasScene && folderHasScripts &&
+                  folderHasMarker && !folderHasNestedBuild,
+              "folder package is ready on disk: project, scene, IntroScripts.dll and marker next to the EXE (no nested build)");
+        check(editorHasNoPackage && brokenPackageDetected,
+              "an editor EXE has no package marker and a folder package without project.intro is reported as an error");
     }
 
     platform::SetClipboardUtf8(originalClipboard);

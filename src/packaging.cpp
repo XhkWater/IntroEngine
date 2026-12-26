@@ -9,10 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
-#include <cstdio>
-#include <cstring>
 #include <fstream>
-#include <limits>
 #include <memory>
 #include <sstream>
 #include <system_error>
@@ -26,76 +23,10 @@ namespace {
 namespace fs = std::filesystem;
 using json = nlohmann::json;
 
-constexpr char kArchiveMagic[4] = {'I', 'E', 'P', 'K'};
-constexpr std::uint32_t kArchiveVersion = 1;
-constexpr char kFooterMagic[8] = {'I', 'E', 'P', 'K', 'G', '0', '0', '1'};
-constexpr std::uint64_t kFooterSize = 16; // payload size (u64) + magic (8)
-
-struct ArchiveEntry {
+struct SourceEntry {
     std::string relative;
     fs::path absolute;
-    std::uint64_t size = 0;
 };
-
-void AppendU32(std::vector<std::uint8_t>& out, std::uint32_t value) {
-    for (int i = 0; i < 4; ++i) {
-        out.push_back(static_cast<std::uint8_t>((value >> (8 * i)) & 0xFF));
-    }
-}
-
-void AppendU64(std::vector<std::uint8_t>& out, std::uint64_t value) {
-    for (int i = 0; i < 8; ++i) {
-        out.push_back(static_cast<std::uint8_t>((value >> (8 * i)) & 0xFF));
-    }
-}
-
-bool ReadU32(const std::uint8_t* data, std::size_t size, std::size_t& at, std::uint32_t& value) {
-    if (at > size || size - at < 4) {
-        return false;
-    }
-    value = 0;
-    for (int i = 0; i < 4; ++i) {
-        value |= static_cast<std::uint32_t>(data[at + i]) << (8 * i);
-    }
-    at += 4;
-    return true;
-}
-
-bool ReadU64(const std::uint8_t* data, std::size_t size, std::size_t& at, std::uint64_t& value) {
-    if (at > size || size - at < 8) {
-        return false;
-    }
-    value = 0;
-    for (int i = 0; i < 8; ++i) {
-        value |= static_cast<std::uint64_t>(data[at + i]) << (8 * i);
-    }
-    at += 8;
-    return true;
-}
-
-bool ReadFileBytes(const fs::path& path, std::vector<std::uint8_t>& out, std::string& error) {
-    std::ifstream input(path, std::ios::binary);
-    if (!input) {
-        error = "无法读取文件：" + platform::PathToUtf8(path);
-        return false;
-    }
-    input.seekg(0, std::ios::end);
-    const std::streamoff end = input.tellg();
-    if (end < 0) {
-        error = "无法确定文件大小：" + platform::PathToUtf8(path);
-        return false;
-    }
-    input.seekg(0, std::ios::beg);
-    out.resize(static_cast<std::size_t>(end));
-    if (!out.empty()) {
-        input.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size()));
-        if (static_cast<std::size_t>(input.gcount()) != out.size()) {
-            error = "读取文件不完整：" + platform::PathToUtf8(path);
-            return false;
-        }
-    }
-    return true;
-}
 
 std::string LowerExtension(const fs::path& path) {
     return ToLowerAscii(platform::PathToUtf8(path.extension()));
@@ -241,80 +172,18 @@ std::string RelativeWithSlashes(const fs::path& path, const fs::path& root) {
     return text;
 }
 
-std::string HashHex(std::uint64_t value) {
-    char buffer[32]{};
-    std::snprintf(buffer, sizeof(buffer), "%016llx",
-                  static_cast<unsigned long long>(value));
-    return buffer;
-}
-
-std::uint64_t Fnv1a64(const std::uint8_t* data, std::size_t size) {
-    std::uint64_t hash = 1469598103934665603ull;
-    for (std::size_t i = 0; i < size; ++i) {
-        hash ^= data[i];
-        hash *= 1099511628211ull;
-    }
-    return hash;
-}
-
-bool ParseArchiveHeader(const std::vector<std::uint8_t>& payload, std::string& name,
-                        std::uint32_t& fileCount, std::size_t& at) {
-    at = 0;
-    if (payload.size() < 12 || std::memcmp(payload.data(), kArchiveMagic, 4) != 0) {
+bool CopyOneFile(const fs::path& source, const fs::path& destination, std::string& error) {
+    std::error_code ec;
+    fs::create_directories(destination.parent_path(), ec);
+    if (ec) {
+        error = "无法创建输出目录：" + platform::PathToUtf8(destination.parent_path()) + "（" +
+                ec.message() + "）";
         return false;
     }
-    at = 4;
-    std::uint32_t version = 0;
-    std::uint32_t nameLength = 0;
-    if (!ReadU32(payload.data(), payload.size(), at, version) || version != kArchiveVersion) {
+    fs::copy_file(source, destination, fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+        error = "无法复制文件 " + platform::PathToUtf8(source) + "（" + ec.message() + "）";
         return false;
-    }
-    if (!ReadU32(payload.data(), payload.size(), at, nameLength) || nameLength > 1024 ||
-        payload.size() - at < nameLength) {
-        return false;
-    }
-    name.assign(reinterpret_cast<const char*>(payload.data() + at), nameLength);
-    at += nameLength;
-    if (!ReadU32(payload.data(), payload.size(), at, fileCount) || fileCount > 1000000) {
-        return false;
-    }
-    return true;
-}
-
-bool IsSafeRelativeArchivePath(const std::string& raw) {
-    if (raw.empty() || raw.size() > 4096) {
-        return false;
-    }
-    if (raw.front() == '/' || raw.front() == '\\') {
-        return false;
-    }
-    std::string text = raw;
-    for (char& c : text) {
-        if (c == '\\') {
-            c = '/';
-        }
-    }
-    if (text.size() >= 2 && text[1] == ':') {
-        return false;
-    }
-    std::size_t start = 0;
-    while (start <= text.size()) {
-        std::size_t slash = text.find('/', start);
-        const std::string part =
-            text.substr(start, slash == std::string::npos ? std::string::npos : slash - start);
-        if (part.empty() || part == "." || part == "..") {
-            return false;
-        }
-        for (unsigned char c : part) {
-            if (c < 0x20 || c == ':' || c == '<' || c == '>' || c == '"' || c == '|' ||
-                c == '?' || c == '*') {
-                return false;
-            }
-        }
-        if (slash == std::string::npos) {
-            break;
-        }
-        start = slash + 1;
     }
     return true;
 }
@@ -357,15 +226,27 @@ PackageResult PackageProject(const fs::path& projectRootIn,
         }
         LogInfo("Package: %s", text.c_str());
     };
+
+    std::error_code ec;
+    const fs::path projectRoot = fs::absolute(projectRootIn, ec).lexically_normal();
+    const fs::path outputDir =
+        projectRoot / L"build" / platform::Utf8ToWide(PackageProjectDisplayName(projectRoot));
+    const fs::path stagingDir =
+        projectRoot / L"build" /
+        platform::Utf8ToWide(PackageProjectDisplayName(projectRoot) + ".packaging.tmp");
+    bool stagingActive = false;
+
     const auto fail = [&](const std::string& text) {
         result.success = false;
         result.summary = "打包失败：" + text;
         report("[错误] " + text);
+        if (stagingActive) {
+            std::error_code cleanupEc;
+            fs::remove_all(stagingDir, cleanupEc);
+        }
         return result;
     };
 
-    std::error_code ec;
-    const fs::path projectRoot = fs::absolute(projectRootIn, ec).lexically_normal();
     if (ec || !fs::is_directory(projectRoot, ec)) {
         return fail("项目文件夹不存在");
     }
@@ -390,7 +271,7 @@ PackageResult PackageProject(const fs::path& projectRootIn,
                     " 没有默认相机，无法打包");
     }
 
-    // --- Script library (static CRT, bundled into the archive) ---
+    // --- Script library (static CRT, shipped next to the project files) ---
     report("正在编译脚本…");
     const ScriptBuildResult scriptBuild = CompileProjectScripts(projectRoot, defaultDoc);
     if (!scriptBuild.success) {
@@ -408,8 +289,30 @@ PackageResult PackageProject(const fs::path& projectRootIn,
         return fail("脚本编译成功但没有生成 .intro_build/IntroScripts.dll");
     }
 
-    // --- Collect files (top-level build outputs and caches are excluded) ---
-    std::vector<ArchiveEntry> entries;
+    // --- Locate the engine executable used as the player ---
+    fs::path playerExe = playerExePathIn;
+    if (playerExe.empty()) {
+        wchar_t modulePath[32768]{};
+        const DWORD length = GetModuleFileNameW(nullptr, modulePath, 32768);
+        if (length == 0 || length >= 32768) {
+            return fail("无法取得引擎可执行文件路径");
+        }
+        playerExe = fs::path(modulePath);
+    }
+    if (!fs::is_regular_file(playerExe, ec)) {
+        return fail("找不到引擎可执行文件");
+    }
+    {
+        std::ifstream signature(playerExe, std::ios::binary);
+        char mz[2]{};
+        signature.read(mz, 2);
+        if (!signature || mz[0] != 'M' || mz[1] != 'Z') {
+            return fail("引擎可执行文件格式无效");
+        }
+    }
+
+    // --- Collect project files (top-level build outputs and caches excluded) ---
+    std::vector<SourceEntry> entries;
     fs::recursive_directory_iterator it(
         projectRoot, fs::directory_options::skip_permission_denied, ec);
     const fs::recursive_directory_iterator end;
@@ -432,299 +335,117 @@ PackageResult PackageProject(const fs::path& projectRootIn,
                 it.disable_recursion_pending();
             }
         } else if (entry.is_regular_file(entryEc)) {
-            ArchiveEntry archiveEntry;
-            archiveEntry.relative = relative;
-            archiveEntry.absolute = entry.path();
-            archiveEntry.size = entry.file_size(entryEc);
-            entries.push_back(std::move(archiveEntry));
+            SourceEntry sourceEntry;
+            sourceEntry.relative = relative;
+            sourceEntry.absolute = entry.path();
+            entries.push_back(std::move(sourceEntry));
         }
         it.increment(ec);
         if (ec) {
             return fail("遍历项目文件夹失败：" + ec.message());
         }
     }
-
-    constexpr const char* kScriptRelative = ".intro_build/IntroScripts.dll";
-    const bool scriptListed =
-        std::any_of(entries.begin(), entries.end(), [](const ArchiveEntry& entry) {
-            return entry.relative == kScriptRelative;
-        });
-    if (!scriptListed) {
-        ArchiveEntry scriptEntry;
-        scriptEntry.relative = kScriptRelative;
-        scriptEntry.absolute = scriptDll;
-        scriptEntry.size = fs::file_size(scriptDll, ec);
-        entries.push_back(std::move(scriptEntry));
-    }
     std::sort(entries.begin(), entries.end(),
-              [](const ArchiveEntry& a, const ArchiveEntry& b) {
+              [](const SourceEntry& a, const SourceEntry& b) {
                   return a.relative < b.relative;
               });
-    result.fileCount = entries.size();
 
-    // --- Build archive in memory ---
-    std::vector<std::uint8_t> payload;
-    payload.reserve(64 + 40 * entries.size());
-    payload.insert(payload.end(), kArchiveMagic, kArchiveMagic + 4);
-    AppendU32(payload, kArchiveVersion);
-    AppendU32(payload, static_cast<std::uint32_t>(packageName.size()));
-    payload.insert(payload.end(), packageName.begin(), packageName.end());
-    AppendU32(payload, static_cast<std::uint32_t>(entries.size()));
-    for (const ArchiveEntry& entry : entries) {
-        std::vector<std::uint8_t> bytes;
-        std::string readError;
-        if (!ReadFileBytes(entry.absolute, bytes, readError)) {
-            return fail(readError);
-        }
-        AppendU32(payload, static_cast<std::uint32_t>(entry.relative.size()));
-        payload.insert(payload.end(), entry.relative.begin(), entry.relative.end());
-        AppendU64(payload, static_cast<std::uint64_t>(bytes.size()));
-        payload.insert(payload.end(), bytes.begin(), bytes.end());
-    }
-    result.payloadBytes = payload.size();
-
-    report("正在写入 build\\" + packageName + ".exe…");
-    fs::path playerExe = playerExePathIn;
-    if (playerExe.empty()) {
-        wchar_t modulePath[32768]{};
-        const DWORD length = GetModuleFileNameW(nullptr, modulePath, 32768);
-        if (length == 0 || length >= 32768) {
-            return fail("无法取得引擎可执行文件路径");
-        }
-        playerExe = fs::path(modulePath);
-    }
-    std::vector<std::uint8_t> executable;
-    std::string readError;
-    if (!ReadFileBytes(playerExe, executable, readError)) {
-        return fail("无法读取引擎可执行文件");
-    }
-    if (executable.size() < 2 || executable[0] != 'M' || executable[1] != 'Z') {
-        return fail("引擎可执行文件格式无效");
-    }
-
-    const fs::path buildDir = projectRoot / L"build";
-    fs::create_directories(buildDir, ec);
+    // --- Build the folder in a staging directory ---
+    report("正在复制项目文件到 build\\" + packageName + "…");
+    fs::remove_all(stagingDir, ec);
+    ec.clear();
+    fs::create_directories(stagingDir, ec);
     if (ec) {
-        return fail("无法创建 build 文件夹：" + ec.message());
+        return fail("无法创建打包目录：" + platform::PathToUtf8(stagingDir) + "（" +
+                    ec.message() + "）");
     }
-    const fs::path outputPath = buildDir / platform::Utf8ToWide(packageName + ".exe");
-    const fs::path tempPath = buildDir / platform::Utf8ToWide(packageName + ".exe.tmp");
+    stagingActive = true;
+
+    for (const SourceEntry& entry : entries) {
+        const fs::path destination = stagingDir / platform::Utf8ToWide(entry.relative);
+        std::string copyError;
+        if (!CopyOneFile(entry.absolute, destination, copyError)) {
+            return fail(copyError);
+        }
+        result.payloadBytes += fs::file_size(entry.absolute, ec);
+        ec.clear();
+        ++result.fileCount;
+    }
+
+    // The freshly built script library is always shipped even though the
+    // project-local .intro_build cache itself is not copied.
     {
-        std::ofstream out(tempPath, std::ios::binary | std::ios::trunc);
-        if (!out) {
-            return fail("无法写入 build 文件夹（请检查权限，或目标 exe 是否正在运行）");
+        std::string copyError;
+        if (!CopyOneFile(scriptDll, stagingDir / L".intro_build" / L"IntroScripts.dll",
+                         copyError)) {
+            return fail(copyError);
         }
-        out.write(reinterpret_cast<const char*>(executable.data()),
-                  static_cast<std::streamsize>(executable.size()));
-        out.write(reinterpret_cast<const char*>(payload.data()),
-                  static_cast<std::streamsize>(payload.size()));
-        std::vector<std::uint8_t> footer;
-        AppendU64(footer, static_cast<std::uint64_t>(payload.size()));
-        footer.insert(footer.end(), kFooterMagic, kFooterMagic + 8);
-        out.write(reinterpret_cast<const char*>(footer.data()),
-                  static_cast<std::streamsize>(footer.size()));
-        out.flush();
-        if (!out) {
-            out.close();
-            fs::remove(tempPath, ec);
-            return fail("写入打包文件失败（请检查磁盘空间与权限）");
+        result.payloadBytes += fs::file_size(scriptDll, ec);
+        ec.clear();
+        ++result.fileCount;
+    }
+
+    const fs::path exeName = platform::Utf8ToWide(packageName + ".exe");
+    {
+        std::string copyError;
+        if (!CopyOneFile(playerExe, stagingDir / exeName, copyError)) {
+            return fail(copyError);
         }
     }
-    if (!MoveFileExW(tempPath.c_str(), outputPath.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        const DWORD moveError = GetLastError();
-        fs::remove(tempPath, ec);
-        if (moveError == ERROR_SHARING_VIOLATION || moveError == ERROR_ACCESS_DENIED ||
-            moveError == ERROR_LOCK_VIOLATION) {
-            return fail("无法覆盖 build\\" + packageName +
-                        ".exe：文件正在运行或被占用，请先关闭它");
+    {
+        std::ofstream marker(stagingDir / kPackageMarkerFileName, std::ios::binary | std::ios::trunc);
+        if (!marker) {
+            return fail("无法写入打包标记文件");
         }
-        return fail("无法写入 build\\" + packageName + ".exe（Win32 错误 " +
-                    std::to_string(static_cast<unsigned long>(moveError)) + "）");
+        marker << "IntroEngine folder package\n"
+               << "format=1\n"
+               << "project=" << packageName << "\n";
+        marker.flush();
+        if (!marker) {
+            return fail("写入打包标记文件失败");
+        }
     }
+
+    // --- Replace the previous package with the finished staging folder ---
+    report("正在写入 build\\" + packageName + "…");
+    fs::remove_all(outputDir, ec);
+    if (ec) {
+        return fail("无法覆盖 build\\" + packageName +
+                    "：文件正在运行或被占用，请先关闭它（" + ec.message() + "）");
+    }
+    fs::rename(stagingDir, outputDir, ec);
+    if (ec) {
+        return fail("无法写入 build\\" + packageName + "（" + ec.message() + "）");
+    }
+    stagingActive = false;
 
     result.success = true;
-    result.outputPath = outputPath;
-    result.summary = "打包成功：build\\" + packageName + ".exe";
-    report("[信息] 打包完成，已写入 build\\" + packageName + ".exe（" +
-           std::to_string(result.fileCount) + " 个文件）");
+    result.outputPath = outputDir / exeName;
+    result.summary = "打包成功：build\\" + packageName + "\\" + packageName + ".exe";
+    report("[信息] 打包完成，已写入 build\\" + packageName + "\\（共 " +
+           std::to_string(result.fileCount) + " 个项目文件与引擎 EXE）");
     return result;
 }
 
-fs::path EmbeddedPackageBaseDirectory() {
-    wchar_t overridePath[32768]{};
-    const DWORD overrideLength =
-        GetEnvironmentVariableW(L"INTRO_PACKAGE_EXTRACT_ROOT", overridePath, 32768);
-    if (overrideLength > 0 && overrideLength < 32768) {
-        return fs::path(overridePath);
-    }
-    wchar_t localAppData[32768]{};
-    const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, 32768);
-    fs::path base;
-    if (length > 0 && length < 32768) {
-        base = fs::path(localAppData);
-    } else {
-        std::error_code ec;
-        base = fs::temp_directory_path(ec);
-    }
-    return base / L"IntroEngine" / L"packaged";
-}
-
-EmbeddedPackageStatus ExtractEmbeddedPackage(const fs::path& exePathIn,
-                                             fs::path& extractedRoot, std::string& error) {
-    extractedRoot.clear();
+PackagedPlayerStatus FindPackagedPlayer(const fs::path& exePathIn,
+                                        fs::path& projectRoot, std::string& error) {
+    projectRoot.clear();
     error.clear();
     std::error_code ec;
-    const fs::path exePath = exePathIn;
-    const std::uintmax_t fileSize = fs::file_size(exePath, ec);
-    if (ec || fileSize < kFooterSize) {
-        return EmbeddedPackageStatus::None;
-    }
-
-    std::uint64_t payloadSize = 0;
-    {
-        std::ifstream input(exePath, std::ios::binary);
-        if (!input) {
-            return EmbeddedPackageStatus::None;
-        }
-        input.seekg(static_cast<std::streamoff>(fileSize - kFooterSize), std::ios::beg);
-        std::uint8_t footer[kFooterSize]{};
-        input.read(reinterpret_cast<char*>(footer), kFooterSize);
-        if (static_cast<std::size_t>(input.gcount()) != kFooterSize ||
-            std::memcmp(footer + 8, kFooterMagic, 8) != 0) {
-            return EmbeddedPackageStatus::None;
-        }
-        for (int i = 0; i < 8; ++i) {
-            payloadSize |= static_cast<std::uint64_t>(footer[i]) << (8 * i);
-        }
-    }
-
-    const std::uint64_t payloadEnd = static_cast<std::uint64_t>(fileSize) - kFooterSize;
-    if (payloadSize == 0 || payloadSize > payloadEnd ||
-        payloadSize > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max())) {
-        error = "内嵌打包数据大小无效，文件可能已损坏";
-        return EmbeddedPackageStatus::Error;
-    }
-    const std::uint64_t payloadOffset = payloadEnd - payloadSize;
-
-    std::vector<std::uint8_t> payload(static_cast<std::size_t>(payloadSize));
-    {
-        std::ifstream input(exePath, std::ios::binary);
-        if (!input) {
-            error = "无法打开程序文件读取内嵌数据";
-            return EmbeddedPackageStatus::Error;
-        }
-        input.seekg(static_cast<std::streamoff>(payloadOffset), std::ios::beg);
-        input.read(reinterpret_cast<char*>(payload.data()),
-                   static_cast<std::streamsize>(payload.size()));
-        if (static_cast<std::size_t>(input.gcount()) != payload.size()) {
-            error = "读取内嵌打包数据失败";
-            return EmbeddedPackageStatus::Error;
-        }
-    }
-
-    std::string packageName;
-    std::uint32_t fileCount = 0;
-    std::size_t at = 0;
-    if (!ParseArchiveHeader(payload, packageName, fileCount, at)) {
-        error = "内嵌打包数据格式无效，文件可能已损坏";
-        return EmbeddedPackageStatus::Error;
-    }
-    const std::string safeName = SanitizeFileComponent(packageName, "IntroProject");
-
-    const std::string hash = HashHex(Fnv1a64(payload.data(), payload.size()));
-    const fs::path cacheDir = EmbeddedPackageBaseDirectory() / platform::Utf8ToWide(hash);
-    const fs::path root = cacheDir / platform::Utf8ToWide(safeName);
-    const fs::path markerPath = cacheDir / L".intro_package";
-    const std::string markerText = hash + "\n" + safeName + "\n";
-
-    // Fast path: a previous launch of the same payload already extracted it.
-    {
-        std::ifstream marker(markerPath, std::ios::binary);
-        if (marker) {
-            std::ostringstream buffer;
-            buffer << marker.rdbuf();
-            if (buffer.str() == markerText &&
-                fs::is_regular_file(root / L"project.intro", ec) &&
-                fs::is_regular_file(root / L".intro_build" / L"IntroScripts.dll", ec)) {
-                extractedRoot = root;
-                return EmbeddedPackageStatus::Ready;
-            }
-        }
-    }
-
-    fs::remove_all(cacheDir, ec);
-    ec.clear();
-    fs::create_directories(root, ec);
+    const fs::path exePath = fs::absolute(exePathIn, ec).lexically_normal();
     if (ec) {
-        error = "无法创建解包目录：" + platform::PathToUtf8(cacheDir) + "（" + ec.message() + "）";
-        return EmbeddedPackageStatus::Error;
+        return PackagedPlayerStatus::None;
     }
-
-    const auto failExtract = [&](const std::string& text) {
-        error = text;
-        std::error_code cleanupEc;
-        fs::remove_all(cacheDir, cleanupEc);
-        return EmbeddedPackageStatus::Error;
-    };
-
-    for (std::uint32_t i = 0; i < fileCount; ++i) {
-        std::uint32_t pathLength = 0;
-        std::uint64_t dataSize = 0;
-        if (!ReadU32(payload.data(), payload.size(), at, pathLength) || pathLength == 0 ||
-            pathLength > 4096 || payload.size() - at < pathLength) {
-            return failExtract("内嵌打包数据已损坏（文件表不完整）");
-        }
-        const std::string relative(reinterpret_cast<const char*>(payload.data() + at),
-                                   pathLength);
-        at += pathLength;
-        if (!ReadU64(payload.data(), payload.size(), at, dataSize) ||
-            dataSize > payload.size() - at) {
-            return failExtract("内嵌打包数据已损坏（文件 “" + relative + "” 不完整）");
-        }
-        if (!IsSafeRelativeArchivePath(relative)) {
-            return failExtract("内嵌打包数据包含非法路径：" + relative);
-        }
-        std::string normalized = relative;
-        for (char& c : normalized) {
-            if (c == '\\') {
-                c = '/';
-            }
-        }
-        const fs::path target = root / platform::Utf8ToWide(normalized);
-        std::error_code pathEc;
-        fs::create_directories(target.parent_path(), pathEc);
-        if (pathEc) {
-            return failExtract("无法创建解包目录：" + platform::PathToUtf8(target.parent_path()));
-        }
-        std::ofstream out(target, std::ios::binary | std::ios::trunc);
-        if (!out) {
-            return failExtract("无法写入解包文件：" + platform::PathToUtf8(target));
-        }
-        if (dataSize > 0) {
-            out.write(reinterpret_cast<const char*>(payload.data() + at),
-                      static_cast<std::streamsize>(dataSize));
-        }
-        at += static_cast<std::size_t>(dataSize);
-        out.flush();
-        if (!out) {
-            return failExtract("写入解包文件失败：" + platform::PathToUtf8(target));
-        }
+    const fs::path directory = exePath.parent_path();
+    if (!fs::is_regular_file(directory / kPackageMarkerFileName, ec)) {
+        return PackagedPlayerStatus::None;
     }
-    if (at != payload.size()) {
-        return failExtract("内嵌打包数据末尾有多余内容，文件可能已损坏");
+    if (!fs::is_regular_file(directory / L"project.intro", ec)) {
+        error = "打包目录缺少 project.intro，无法启动打包后的程序";
+        return PackagedPlayerStatus::Error;
     }
-
-    {
-        std::ofstream marker(markerPath, std::ios::binary | std::ios::trunc);
-        marker << markerText;
-        marker.flush();
-        if (!marker) {
-            return failExtract("无法写入解包标记文件");
-        }
-    }
-    extractedRoot = root;
-    return EmbeddedPackageStatus::Ready;
+    projectRoot = directory;
+    return PackagedPlayerStatus::Ready;
 }
 
 } // namespace intro

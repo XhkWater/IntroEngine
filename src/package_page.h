@@ -21,8 +21,8 @@ class FontAtlas;
 
 // Content of the File -> Package window: a platform tab list (currently only
 // Windows; icon on the left, label on the right) and a "打包" button that
-// creates <project>/build/<project name>.exe. Packaging runs on a worker
-// thread so the window keeps repainting while the scripts are compiled.
+// creates the runnable folder <project>/build/<project name>/. Packaging runs
+// on a worker thread so the window keeps repainting while scripts compile.
 class PackagePage {
 public:
     explicit PackagePage(FontAtlas& fonts, std::filesystem::path projectRoot = {});
