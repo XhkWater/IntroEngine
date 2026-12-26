@@ -7,7 +7,7 @@
 // Example:
 //   class MyComponent : public IE::Component {
 //   public:
-//       float speed = 5.0f;
+//       IE_FIELD float speed = 5.0f;
 //       void Update() {
 //           if (IE::Input::GetKey(IE::KeyCode::Space))
 //               GetComponent<IE::Transform>()->position +=
@@ -19,6 +19,18 @@
 #include <cstddef>
 #include <typeinfo>
 #include <vector>
+
+// Marks the data member that follows as an inspector-editable component
+// parameter, for example:
+//   IE_FIELD float speed = 5.0f;
+// The C++ compiler sees this macro expand to nothing. Intro Engine's script
+// metadata pass reads the marker and adds the declaration to the component's
+// field table; the generated glue still accesses the member directly, so it
+// must live in a public section and use one of float / double / int / bool /
+// IE::Vector3. A class that uses IE_FIELD exposes only its marked fields;
+// unmarked fields stay ordinary C++ members. Scripts with no IE_FIELD at all
+// keep the legacy rule and expose every supported public data member.
+#define IE_FIELD
 
 namespace IE {
 

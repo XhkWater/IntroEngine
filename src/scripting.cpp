@@ -408,21 +408,30 @@ bool LooksLikeConstantInitializer(const std::vector<Tok>& toks, size_t begin, si
 // members, pointers/references/arrays and unsupported types. The caller then
 // skips the whole member with SkipClassMember().
 bool TryParsePublicFieldDeclaration(const std::vector<Tok>& toks, size_t begin, size_t end,
-                                    std::vector<ScriptFieldInfo>& out, size_t& after) {
+                                    std::vector<ScriptFieldInfo>& out, size_t& after,
+                                    bool* hasFieldMarker = nullptr) {
     size_t i = begin;
+    bool annotated = false;
     for (;;) {
         const size_t before = i;
         i = SkipAttributes(toks, i, end);
-        if (i < end && toks[i].kind == TokKind::Ident &&
-            (toks[i].text == "mutable" || toks[i].text == "volatile")) {
-            ++i;
-        } else if (i + 1 < end && toks[i].kind == TokKind::Ident &&
-                   toks[i].text == "alignas" && toks[i + 1].text == "(") {
-            i = SkipBalanced(toks, i + 1, end, "(", ")");
+        if (i < end && toks[i].kind == TokKind::Ident) {
+            if (toks[i].text == "IE_FIELD") {
+                annotated = true;
+                ++i;
+            } else if (toks[i].text == "mutable" || toks[i].text == "volatile") {
+                ++i;
+            } else if (toks[i].text == "alignas" && i + 1 < end &&
+                       toks[i + 1].text == "(") {
+                i = SkipBalanced(toks, i + 1, end, "(", ")");
+            }
         }
         if (i == before) {
             break;
         }
+    }
+    if (hasFieldMarker != nullptr) {
+        *hasFieldMarker = annotated;
     }
 
     ScriptFieldType type = ScriptFieldType::Float;
@@ -677,13 +686,20 @@ size_t SkipClassMember(const std::vector<Tok>& toks, size_t start, size_t end) {
 void ParseComponentBody(const std::vector<Tok>& toks, size_t bodyBegin, size_t bodyEnd,
                         bool defaultPublic, const std::string& className,
                         const std::string& relativePath,
-                        std::vector<ScriptClassInfo>& classes) {
+                        std::vector<ScriptClassInfo>& classes,
+                        std::vector<std::string>* errors) {
     ScriptClassInfo info;
     info.name = className;
     info.sourcePath = relativePath;
 
     enum class Access { Private, Protected, Public };
     Access access = defaultPublic ? Access::Public : Access::Private;
+    std::vector<ScriptFieldInfo> allFields;
+    std::vector<ScriptFieldInfo> markedFields;
+    // A class that uses IE_FIELD at least once is explicit: only its marked
+    // public fields become parameters. Classes without the marker keep the
+    // legacy auto-discovery rule so existing scripts continue to work.
+    bool explicitFields = false;
     size_t i = bodyBegin;
     while (i < bodyEnd) {
         const Tok& token = toks[i];
@@ -704,21 +720,53 @@ void ParseComponentBody(const std::vector<Tok>& toks, size_t bodyBegin, size_t b
                 continue;
             }
         }
+        const bool startsWithFieldMarker =
+            token.kind == TokKind::Ident && token.text == "IE_FIELD";
+        if (startsWithFieldMarker && access != Access::Public) {
+            if (errors != nullptr) {
+                errors->push_back("脚本 " + relativePath + " 的组件类 " + className +
+                                  "：IE_FIELD 只能用于 public 成员");
+            }
+            i = std::max(SkipClassMember(toks, i, bodyEnd), i + 1);
+            continue;
+        }
         if (access == Access::Public) {
             std::vector<ScriptFieldInfo> fields;
             size_t after = i;
-            if (TryParsePublicFieldDeclaration(toks, i, bodyEnd, fields, after) &&
+            bool annotated = false;
+            if (TryParsePublicFieldDeclaration(toks, i, bodyEnd, fields, after, &annotated) &&
                 after > i) {
+                if (annotated && fields.empty() && errors != nullptr) {
+                    errors->push_back(
+                        "脚本 " + relativePath + " 的组件类 " + className +
+                        "：IE_FIELD 只能标记受支持的 public 实例字段（float / double / int / "
+                        "bool / IE::Vector3；不能是 static、const、指针、引用或数组）");
+                    i = after;
+                    continue;
+                }
+                if (annotated) {
+                    explicitFields = true;
+                }
                 for (ScriptFieldInfo& field : fields) {
-                    info.fields.push_back(std::move(field));
+                    if (annotated) {
+                        markedFields.push_back(field);
+                    }
+                    allFields.push_back(std::move(field));
                 }
                 i = after;
                 continue;
+            }
+            if (startsWithFieldMarker && errors != nullptr) {
+                errors->push_back(
+                    "脚本 " + relativePath + " 的组件类 " + className +
+                    "：IE_FIELD 只能标记受支持的 public 实例字段（float / double / int / "
+                    "bool / IE::Vector3；不能是 static、const、指针、引用或数组）");
             }
         }
         const size_t next = SkipClassMember(toks, i, bodyEnd);
         i = std::max(next, i + 1);
     }
+    info.fields = explicitFields ? std::move(markedFields) : std::move(allFields);
     classes.push_back(std::move(info));
 }
 
@@ -1215,7 +1263,7 @@ ScriptParseResult ParseScriptSource(const std::string& source,
             return result;
         }
         ParseComponentBody(toks, brace + 1, close - 1, defaultPublic, className,
-                           relativePath, result.classes);
+                           relativePath, result.classes, &result.errors);
         i = close - 1;
     }
     if (result.classes.empty()) {

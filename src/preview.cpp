@@ -3474,6 +3474,44 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                   structParsed.classes[0].fields[0].name == "count" &&
                   structParsed.classes[0].fields[0].type == ScriptFieldType::Int,
               "script parser treats struct members as public by default");
+
+        const ScriptParseResult marked = ParseScriptSource(
+            "class MarkedComponent : public IE::Component {\n"
+            "public:\n"
+            "    float plain = 1.0f;\n"
+            "    IE_FIELD float speed = 5.0f;\n"
+            "    IE_FIELD int count = 3;\n"
+            "    IE_FIELD IE::Vector3 offset{1.0f, 2.0f, 3.0f};\n"
+            "    IE_FIELD float a = 1.0f, b{2.0f};\n"
+            "    float GetSpeed() { return speed; }\n"
+            "};\n",
+            "Assets/Scripts/marked.cpp");
+        bool markedOk = marked.errors.empty() && marked.classes.size() == 1 &&
+                        marked.classes[0].fields.size() == 5;
+        if (markedOk) {
+            const std::vector<ScriptFieldInfo>& fields = marked.classes[0].fields;
+            const auto has = [&](const char* name) {
+                return std::find_if(fields.begin(), fields.end(),
+                                    [&](const ScriptFieldInfo& field) {
+                                        return field.name == name;
+                                    }) != fields.end();
+            };
+            markedOk = has("speed") && has("count") && has("offset") && has("a") &&
+                       has("b") && !has("plain") && !has("GetSpeed");
+        }
+        check(markedOk,
+              "IE_FIELD selects only marked public fields and accepts vector/multi-declarator forms");
+
+        const ScriptParseResult markedPrivate = ParseScriptSource(
+            "class BadMarked : public IE::Component {\n"
+            "private:\n"
+            "    IE_FIELD float hidden = 1.0f;\n"
+            "public:\n"
+            "    IE_FIELD float shown = 2.0f;\n"
+            "};\n",
+            "Assets/Scripts/bad-marked.cpp");
+        check(!markedPrivate.errors.empty(),
+              "IE_FIELD on a non-public member is reported as a parse error");
     }
 
     const std::filesystem::path tempRoot =

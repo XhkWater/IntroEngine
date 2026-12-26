@@ -764,8 +764,13 @@ Intro Engine 的起始页 / 启动器。使用 **C++17 + Vulkan + CMake + MSVC**
 
 - **C++ 自定义组件**：把 `.cpp` 拖到场景编辑器的物体上即可挂载并自动编译；项目外的脚本会先复制到
   `Assets/Scripts/`，场景只保存项目相对路径。组件写成 `class MyComponent : public IE::Component { ... }`，
-  其中的 `float` / `int` / `bool` / `IE::Vector3` 公共字段会作为参数显示在属性面板并可编辑；`Start()`、
-  `Update()`、`Destroy()` 都可以省略。`GetComponent<T>()` 支持 `IE::Transform` 与任意脚本组件类：同一物体上
+  要暴露给属性面板的字段在 `public:` 区用 `IE_FIELD` 标记，例如 `IE_FIELD float speed = 5.0f;`、
+  `IE_FIELD int count = 3;`。`IE_FIELD` 是 `IE.h` 里的空宏，编译器看到的仍是一条普通成员声明；脚本构建会为
+  带标记的字段生成字段表和 getter/setter，属性面板可编辑它们。一个类只要用了 `IE_FIELD`，就只暴露带标记的字段
+  （未标记的 public 字段只是普通 C++ 成员）；完全不写 `IE_FIELD` 的旧脚本仍识别所有受支持的 public 字段，
+  以兼容旧项目。字段类型限 `float` / `double` / `int` / `bool` / `IE::Vector3`，且必须在 `public:` 区；
+  标在 private / protected 或不受支持的类型上会得到明确的解析错误。`Start()`、`Update()`、`Destroy()` 都可以省略。
+  `GetComponent<T>()` 支持 `IE::Transform` 与任意脚本组件类：同一物体上
   同类型有多个实例时返回其中一个，没有时返回 `nullptr`；`GetComponents<T>()` 返回该物体上全部同类型组件的
   `std::vector<T*>`（没有时为空）。`IE::Transform` 可直接读写 position / rotation / scale，
   `forward()` / `back()` / `right()` / `left()` / `up()` / `down()` 按 `rotation` 的 XYZ 欧拉角（单位度）
