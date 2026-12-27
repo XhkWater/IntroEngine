@@ -1106,6 +1106,9 @@ void TryParseVariablesAt(DocumentIndex& index, std::size_t start, std::size_t li
         return true;
     };
     std::size_t cursor = at;
+    if (cursor >= limit) {
+        return;
+    }
     if (tokens[cursor].text == "(") {
         return; // function declaration, not a variable
     }
