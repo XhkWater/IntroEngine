@@ -1324,7 +1324,11 @@ private:
     void AdvanceAnimations(double time);
 
     void InitExplorer(Panel& panel);
+    std::vector<FileEntry> ReadExplorerDirectory(
+        const std::filesystem::path& directory) const;
     void EnsureDirectoryLoaded(ExplorerState& state, const std::filesystem::path& directory);
+    void PollExplorerChanges(double time);
+    bool SyncExplorerWithDisk(Panel& panel);
     void RebuildExplorerRows(Panel& panel);
     void AppendExplorerRows(Panel& panel, const std::filesystem::path& directory, int depth);
     void ClampExplorerScroll(Panel& panel);
@@ -1884,6 +1888,7 @@ private:
     std::function<bool(const std::filesystem::path&)> recycleBinHandler_;
     double time_ = 0.0;
     double lastCodeFileSyncTime_ = -1.0;
+    double lastExplorerSyncTime_ = -1.0;
     double lastAnimTime_ = 0.0;
     bool hasAnimTime_ = false;
     std::vector<std::filesystem::path> clipboardPaths_;

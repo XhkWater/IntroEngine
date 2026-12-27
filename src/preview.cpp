@@ -5553,6 +5553,53 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         }
 
         {
+            const std::filesystem::path liveRoot = workRoot / L"explorer-live-project";
+            std::filesystem::create_directories(liveRoot / L"sub", ec);
+            auto writeLiveFile = [](const std::filesystem::path& path) {
+                std::ofstream out(path, std::ios::binary | std::ios::trunc);
+                out << "x\n";
+            };
+            writeLiveFile(liveRoot / L"initial.txt");
+            writeLiveFile(liveRoot / L"sub" / L"child.txt");
+            EditorWorkspace liveWs(fonts, liveRoot);
+            liveWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            liveWs.SetTheme(MakeTheme(false));
+            const int livePanel = liveWs.OpenPanel(PanelType::FileExplorer);
+            liveWs.ExpandExplorerPathForPreview(livePanel, liveRoot / L"sub");
+            auto liveRow = [&](const char* name) {
+                for (int i = 0; i < liveWs.ExplorerRowCount(livePanel); ++i) {
+                    if (liveWs.ExplorerRowName(livePanel, i) == name) {
+                        return i;
+                    }
+                }
+                return -1;
+            };
+            UiInput liveFrame;
+            liveFrame.time = 100.0;
+            liveFrame.mouseX = 4.0f;
+            liveFrame.mouseY = 4.0f;
+            (void)liveWs.Update(liveFrame);
+            liveFrame.time = 100.05;
+            (void)liveWs.Update(liveFrame);
+            writeLiveFile(liveRoot / L"external.txt");
+            std::filesystem::create_directories(liveRoot / L"newdir", ec);
+            std::filesystem::remove(liveRoot / L"initial.txt", ec);
+            writeLiveFile(liveRoot / L"sub" / L"nested.txt");
+            liveFrame.time = 100.3;
+            (void)liveWs.Update(liveFrame);
+            check(liveRow("external.txt") >= 0 && liveRow("newdir") >= 0 &&
+                      liveRow("nested.txt") >= 0 && liveRow("initial.txt") < 0,
+                  "the file explorer refreshes created, deleted and nested external files without a manual refresh");
+            std::filesystem::rename(liveRoot / L"external.txt", liveRoot / L"renamed.txt", ec);
+            std::filesystem::remove_all(liveRoot / L"newdir", ec);
+            liveFrame.time = 100.6;
+            (void)liveWs.Update(liveFrame);
+            check(liveRow("renamed.txt") >= 0 && liveRow("external.txt") < 0 &&
+                      liveRow("newdir") < 0,
+                  "the file explorer refreshes external renames and folder removals automatically");
+        }
+
+        {
             // A changed attached script is queued without compiling. Focusing
             // the scene editor (or regaining window focus there) rebuilds the
             // library and remounts fields from the successful build metadata.

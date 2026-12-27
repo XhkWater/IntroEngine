@@ -6983,12 +6983,8 @@ void EditorWorkspace::InitExplorer(Panel& panel) {
     RebuildExplorerRows(panel);
 }
 
-void EditorWorkspace::EnsureDirectoryLoaded(ExplorerState& state,
-                                            const std::filesystem::path& directory) {
-    const std::wstring key = directory.wstring();
-    if (state.cache.find(key) != state.cache.end()) {
-        return;
-    }
+std::vector<EditorWorkspace::FileEntry> EditorWorkspace::ReadExplorerDirectory(
+    const std::filesystem::path& directory) const {
     std::vector<FileEntry> entries;
     std::error_code ec;
     std::filesystem::directory_iterator iterator(
@@ -7023,7 +7019,103 @@ void EditorWorkspace::EnsureDirectoryLoaded(ExplorerState& state,
         }
         return a.name < b.name;
     });
-    state.cache.emplace(key, std::move(entries));
+    return entries;
+}
+
+void EditorWorkspace::EnsureDirectoryLoaded(ExplorerState& state,
+                                            const std::filesystem::path& directory) {
+    const std::wstring key = directory.wstring();
+    if (state.cache.find(key) != state.cache.end()) {
+        return;
+    }
+    state.cache.emplace(key, ReadExplorerDirectory(directory));
+}
+
+void EditorWorkspace::PollExplorerChanges(double time) {
+    if (lastExplorerSyncTime_ >= 0.0 && time >= lastExplorerSyncTime_ &&
+        time - lastExplorerSyncTime_ < 0.2) {
+        return;
+    }
+    lastExplorerSyncTime_ = time;
+    for (auto& panel : panels_) {
+        if (panel->type != PanelType::FileExplorer) {
+            continue;
+        }
+        if (SyncExplorerWithDisk(*panel)) {
+            RebuildExplorerRows(*panel);
+        }
+    }
+}
+
+bool EditorWorkspace::SyncExplorerWithDisk(Panel& panel) {
+    ExplorerState& state = panel.explorer;
+    if (state.root.empty()) {
+        return false;
+    }
+    std::error_code ec;
+    const bool hasRoot = std::filesystem::exists(state.root, ec);
+    const bool rootValid = hasRoot && std::filesystem::is_directory(state.root, ec);
+    bool changed = false;
+    if (hasRoot != state.hasRoot || rootValid != state.rootValid) {
+        state.hasRoot = hasRoot;
+        state.rootValid = rootValid;
+        changed = true;
+    }
+    if (!state.rootValid) {
+        if (!state.cache.empty()) {
+            state.cache.clear();
+            changed = true;
+        }
+        return changed;
+    }
+    // Check the root and every expanded directory. Collapsed directories are
+    // rescanned when expanded, so watching them would only add I/O.
+    std::vector<std::filesystem::path> directories;
+    directories.push_back(state.root);
+    for (auto it = state.expanded.begin(); it != state.expanded.end();) {
+        if (*it == state.rootKey) {
+            ++it;
+            continue;
+        }
+        const std::filesystem::path directory(*it);
+        if (std::filesystem::is_directory(directory, ec)) {
+            directories.push_back(directory);
+            ++it;
+        } else {
+            // Removed directories should not auto-expand again if recreated.
+            it = state.expanded.erase(it);
+            changed = true;
+        }
+    }
+    for (const std::filesystem::path& directory : directories) {
+        std::vector<FileEntry> entries = ReadExplorerDirectory(directory);
+        const std::wstring key = directory.wstring();
+        auto found = state.cache.find(key);
+        if (found == state.cache.end()) {
+            state.cache.emplace(key, std::move(entries));
+            changed = true;
+            continue;
+        }
+        const std::vector<FileEntry>& old = found->second;
+        bool same = old.size() == entries.size();
+        if (same) {
+            for (std::size_t i = 0; i < old.size(); ++i) {
+                if (old[i].isDirectory != entries[i].isDirectory ||
+                    !SamePathIgnoringCase(old[i].path, entries[i].path)) {
+                    same = false;
+                    break;
+                }
+            }
+        }
+        if (!same) {
+            found->second = std::move(entries);
+            changed = true;
+        }
+    }
+    if (changed) {
+        state.rowsDirty = true;
+    }
+    return changed;
 }
 
 void EditorWorkspace::AppendExplorerRows(Panel& panel, const std::filesystem::path& directory,
@@ -10731,6 +10823,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
     PollScriptFileChanges(input.time);
+    PollExplorerChanges(input.time);
     if (!pendingScriptSyncPaths_.empty()) {
         // Flush as soon as the window and a loaded scene editor are focused,
         // independently of how the panel/window focus transition happened.
