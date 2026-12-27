@@ -303,6 +303,10 @@
         const Rect ringPanel = ringWs.PanelRect(rp);
         ringMove(ringPanel.x + ringPanel.w * 0.27f, ringPanel.y + 300.0f);
         ringKeys({GLFW_KEY_TAB});
+        // Re-assert the orthographic top view after the mode/selection
+        // interactions above: this is the view the regression screenshot uses.
+        ringWs.SetSceneViewForPreview(rp, 0.0f, 1.57079633f, 5.0f,
+                                      Vec3{0.0f, 0.0f, 0.0f}, false);
         const bool ringSetup = ringSaved && cutterRow >= 0 && targetRow >= 0 &&
                                ringWs.SceneEditModeActive(rp) &&
                                ringWs.ActiveObjectId(rp) == ringTarget;
@@ -335,6 +339,44 @@
         const double originalRingArea = ringArea(ringTargetBefore);
         const SceneMesh ringAfter =
             ringWs.SceneObjectMesh(rp, ringCutter);
+        int topPolygonCount = 0;
+        std::set<uint32_t> topVertices;
+        std::map<uint64_t, int> topEdgeUses;
+        for (const std::vector<uint32_t>& polygon : ringProjected.polygons) {
+            bool onTop = true;
+            for (uint32_t index : polygon) {
+                if (index >= ringProjected.vertices.size() ||
+                    std::fabs(ringProjected.vertices[index].z - 0.5f) > 1.0e-4f) {
+                    onTop = false;
+                    break;
+                }
+            }
+            if (!onTop) {
+                continue;
+            }
+            ++topPolygonCount;
+            for (size_t i = 0; i < polygon.size(); ++i) {
+                const uint32_t a = polygon[i];
+                const uint32_t b = polygon[(i + 1) % polygon.size()];
+                topVertices.insert(a);
+                const uint32_t low = std::min(a, b);
+                const uint32_t high = std::max(a, b);
+                ++topEdgeUses[(static_cast<uint64_t>(low) << 32) | high];
+            }
+        }
+        int topBoundaryEdges = 0;
+        int topInteriorEdges = 0;
+        int topNonManifoldEdges = 0;
+        for (const auto& [key, uses] : topEdgeUses) {
+            (void)key;
+            if (uses == 1) {
+                ++topBoundaryEdges;
+            } else if (uses == 2) {
+                ++topInteriorEdges;
+            } else {
+                ++topNonManifoldEdges;
+            }
+        }
         check(ringSetup && ringAvailable && ringApplied &&
                   ringProjected.polygons.size() > 6 &&
                   SceneMeshValidPolygonCount(ringProjected) ==
@@ -346,6 +388,18 @@
                   ringAfter.polygons.empty() &&
                   ringWs.SceneHistoryLabelAt(rp, ringBeforeCut + 1) == "投影切割",
               "a wire-only 圆环 becomes a usable projection cutter and partitions the cube without altering the cutter");
+        check(topPolygonCount == 3 && topVertices.size() == 28 &&
+                  topEdgeUses.size() == 30 && topBoundaryEdges == 4 &&
+                  topInteriorEdges == 26 && topNonManifoldEdges == 0,
+              "a centered ring cuts the cube top into one clean inner n-gon and two outer regions, not a radial fan (topPolys=" +
+                  std::to_string(topPolygonCount) + ", topVerts=" +
+                  std::to_string(topVertices.size()) + ", topEdges=" +
+                  std::to_string(topEdgeUses.size()) + ", boundary=" +
+                  std::to_string(topBoundaryEdges) + ", interior=" +
+                  std::to_string(topInteriorEdges) + ", nonManifold=" +
+                  std::to_string(topNonManifoldEdges) + ", totalPolys=" +
+                  std::to_string(ringProjected.polygons.size()) + ", totalVerts=" +
+                  std::to_string(ringProjected.vertices.size()) + ")");
         ringKeys({GLFW_KEY_Z}, true);
         const SceneMesh ringUndone = ringWs.SceneObjectMesh(rp, ringTarget);
         check(ringUndone.vertices.size() == 8 && ringUndone.polygons.size() == 6,

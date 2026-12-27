@@ -2612,6 +2612,657 @@ void ProjectionCutSplitByConvex(const std::vector<Vec2>& polygon,
     }
 }
 
+float ProjectionCutCross(const Vec2& a, const Vec2& b, const Vec2& c) {
+    return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+
+bool ProjectionCutPointInConvex(const std::vector<Vec2>& polygon, const Vec2& point,
+                                float tolerance = 1.0e-6f) {
+    if (polygon.size() < 3) {
+        return false;
+    }
+    const float orientation = ProjectionCutSignedArea(polygon) >= 0.0f ? 1.0f : -1.0f;
+    for (size_t i = 0; i < polygon.size(); ++i) {
+        const Vec2& a = polygon[i];
+        const Vec2& b = polygon[(i + 1) % polygon.size()];
+        const float edgeX = b.x - a.x;
+        const float edgeY = b.y - a.y;
+        const float length = std::sqrt(edgeX * edgeX + edgeY * edgeY);
+        if (length <= 1.0e-9f) {
+            continue;
+        }
+        const float side = edgeX * (point.y - a.y) - edgeY * (point.x - a.x);
+        if (side * orientation < -tolerance * length) {
+            return false;
+        }
+    }
+    return true;
+}
+
+Vec2 ProjectionCutLerp(const Vec2& a, const Vec2& b, float t) {
+    return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
+}
+
+bool ProjectionCutPointNear(const Vec2& a, const Vec2& b, float tolerance = 1.0e-5f) {
+    return std::fabs(a.x - b.x) + std::fabs(a.y - b.y) <= tolerance;
+}
+
+// Adds a bridge endpoint to a convex ring, reusing an existing corner when it
+// is the same point. Returns the corner index in the possibly expanded ring.
+size_t ProjectionCutInsertRingPoint(std::vector<Vec2>& ring, const Vec2& point) {
+    for (size_t i = 0; i < ring.size(); ++i) {
+        if (ProjectionCutPointNear(ring[i], point)) {
+            return i;
+        }
+    }
+    for (size_t i = 0; i < ring.size(); ++i) {
+        const Vec2& a = ring[i];
+        const Vec2& b = ring[(i + 1) % ring.size()];
+        const float edgeX = b.x - a.x;
+        const float edgeY = b.y - a.y;
+        const float length = std::sqrt(edgeX * edgeX + edgeY * edgeY);
+        if (length <= 1.0e-9f) {
+            continue;
+        }
+        if (std::fabs(ProjectionCutCross(a, b, point)) > 1.0e-5f * length) {
+            continue;
+        }
+        const float along = (point.x - a.x) * edgeX + (point.y - a.y) * edgeY;
+        if (along < -1.0e-5f || along > length * length + 1.0e-5f) {
+            continue;
+        }
+        ring.insert(ring.begin() + static_cast<std::ptrdiff_t>(i + 1), point);
+        return i + 1;
+    }
+    return static_cast<size_t>(-1);
+}
+
+void ProjectionCutAppendRingPath(std::vector<Vec2>& out, const std::vector<Vec2>& ring,
+                                 size_t from, size_t to, bool forward) {
+    const size_t count = ring.size();
+    size_t index = from;
+    out.push_back(ring[index]);
+    while (index != to) {
+        index = forward ? (index + 1) % count : (index + count - 1) % count;
+        out.push_back(ring[index]);
+    }
+}
+
+bool ProjectionCutAppendOutsidePolygon(const std::vector<Vec2>& polygon,
+                                       std::vector<std::vector<Vec2>>& outside) {
+    if (polygon.size() < 3 || std::fabs(ProjectionCutSignedArea(polygon)) <= 1.0e-8f) {
+        return false;
+    }
+    std::set<std::pair<long long, long long>> distinct;
+    for (const Vec2& point : polygon) {
+        distinct.insert({static_cast<long long>(std::llround(point.x * 100000.0f)),
+                         static_cast<long long>(std::llround(point.y * 100000.0f))});
+    }
+    if (distinct.size() != polygon.size()) {
+        return false;
+    }
+    std::vector<Vec2> oriented = polygon;
+    if (ProjectionCutSignedArea(oriented) < 0.0f) {
+        std::reverse(oriented.begin(), oriented.end());
+    }
+    outside.push_back(std::move(oriented));
+    return true;
+}
+
+// Polygon minus an interior convex loop. The annulus has a hole, but a mesh
+// polygon cannot repeat a corner or carry a hole loop. Cut the annulus with
+// two bridges up to its outer boundary. Prefer a diagonal between existing
+// outer corners (the face triangulation diagonal for a quad) so the result
+// matches Blender's knife-project topology; fall back to left/right rays when
+// the outer polygon is itself a triangle.
+bool ProjectionCutAnnulusPolygons(const std::vector<Vec2>& polygon,
+                                  const std::vector<Vec2>& hole,
+                                  std::vector<std::vector<Vec2>>& outside) {
+    const size_t outerCount = polygon.size();
+    const size_t holeCount = hole.size();
+    if (outerCount < 3 || holeCount < 3) {
+        return false;
+    }
+    const auto ringIndex = [](const std::vector<Vec2>& ring,
+                              const Vec2& point) -> size_t {
+        for (size_t i = 0; i < ring.size(); ++i) {
+            if (ProjectionCutPointNear(ring[i], point)) {
+                return i;
+            }
+        }
+        return static_cast<size_t>(-1);
+    };
+
+    // Try every non-adjacent outer corner pair as a chord. A chord that
+    // crosses the convex hole splits the annulus into exactly two simple
+    // polygons with one short bridge on each side of the hole.
+    for (size_t i = 0; i < outerCount; ++i) {
+        for (size_t j = i + 1; j < outerCount; ++j) {
+            if (j == i + 1 || (i == 0 && j + 1 == outerCount)) {
+                continue;
+            }
+            const Vec2& a = polygon[i];
+            const Vec2& b = polygon[j];
+            const float dx = b.x - a.x;
+            const float dy = b.y - a.y;
+            std::vector<float> crossings;
+            for (size_t k = 0; k < holeCount; ++k) {
+                const Vec2& c = hole[k];
+                const Vec2& d = hole[(k + 1) % holeCount];
+                const float ex = d.x - c.x;
+                const float ey = d.y - c.y;
+                const float denominator = dx * ey - dy * ex;
+                if (std::fabs(denominator) <= 1.0e-10f) {
+                    continue;
+                }
+                const float t = ((c.x - a.x) * ey - (c.y - a.y) * ex) / denominator;
+                const float u = ((c.x - a.x) * dy - (c.y - a.y) * dx) / denominator;
+                if (t < -1.0e-6f || t > 1.0f + 1.0e-6f || u < -1.0e-6f ||
+                    u > 1.0f + 1.0e-6f) {
+                    continue;
+                }
+                crossings.push_back(std::clamp(t, 0.0f, 1.0f));
+            }
+            std::sort(crossings.begin(), crossings.end());
+            crossings.erase(
+                std::unique(crossings.begin(), crossings.end(),
+                            [](float x, float y) { return std::fabs(x - y) <= 1.0e-6f; }),
+                crossings.end());
+            if (crossings.size() < 2) {
+                continue;
+            }
+            const float t0 = crossings.front();
+            const float t1 = crossings.back();
+            const Vec2 h0 = ProjectionCutLerp(a, b, t0);
+            const Vec2 h1 = ProjectionCutLerp(a, b, t1);
+            if (!ProjectionCutPointInConvex(
+                    hole, ProjectionCutLerp(h0, h1, 0.5f))) {
+                continue;
+            }
+
+            std::vector<Vec2> holeRing = hole;
+            if (ProjectionCutInsertRingPoint(holeRing, h0) ==
+                    static_cast<size_t>(-1) ||
+                ProjectionCutInsertRingPoint(holeRing, h1) ==
+                    static_cast<size_t>(-1)) {
+                continue;
+            }
+            // Inserting h1 may have shifted h0's index, so locate both
+            // bridge endpoints again in the final expanded ring.
+            const size_t hole0 = ringIndex(holeRing, h0);
+            const size_t hole1 = ringIndex(holeRing, h1);
+            if (hole0 == static_cast<size_t>(-1) ||
+                hole1 == static_cast<size_t>(-1) || hole0 == hole1) {
+                continue;
+            }
+
+            std::vector<std::vector<Vec2>> candidate;
+            std::vector<Vec2> first;
+            ProjectionCutAppendRingPath(first, polygon, j, i, true);
+            ProjectionCutAppendRingPath(first, holeRing, hole0, hole1, false);
+            std::vector<Vec2> second;
+            ProjectionCutAppendRingPath(second, polygon, i, j, true);
+            ProjectionCutAppendRingPath(second, holeRing, hole1, hole0, false);
+            // The hole paths include both endpoints, so the closing edge is
+            // already the bridge back to the first outer corner.
+            if (ProjectionCutAppendOutsidePolygon(first, candidate) &&
+                ProjectionCutAppendOutsidePolygon(second, candidate)) {
+                outside.insert(outside.end(), std::make_move_iterator(candidate.begin()),
+                               std::make_move_iterator(candidate.end()));
+                return true;
+            }
+        }
+    }
+
+    // Outer polygon is a triangle (or no corner chord crossed the hole):
+    // send a horizontal bridge from each side of the hole to the outer ring.
+    size_t rightIndex = 0;
+    size_t leftIndex = 0;
+    for (size_t k = 1; k < holeCount; ++k) {
+        if (hole[k].x > hole[rightIndex].x) {
+            rightIndex = k;
+        }
+        if (hole[k].x < hole[leftIndex].x) {
+            leftIndex = k;
+        }
+    }
+    if (rightIndex == leftIndex) {
+        return false;
+    }
+    const auto horizontalHit = [&](float y, float originX, bool toRight,
+                                   Vec2& hit) -> bool {
+        bool found = false;
+        float bestX = toRight ? std::numeric_limits<float>::max()
+                              : -std::numeric_limits<float>::max();
+        for (size_t k = 0; k < outerCount; ++k) {
+            const Vec2& a = polygon[k];
+            const Vec2& b = polygon[(k + 1) % outerCount];
+            const float dy = b.y - a.y;
+            if (std::fabs(dy) <= 1.0e-9f) {
+                continue;
+            }
+            const float t = (y - a.y) / dy;
+            if (t < -1.0e-6f || t > 1.0f + 1.0e-6f) {
+                continue;
+            }
+            const float x = a.x + (b.x - a.x) * t;
+            if (toRight ? x <= originX + 1.0e-6f : x >= originX - 1.0e-6f) {
+                continue;
+            }
+            if (toRight ? x < bestX : x > bestX) {
+                bestX = x;
+                hit = {x, y};
+                found = true;
+            }
+        }
+        return found;
+    };
+    Vec2 outerRight{};
+    Vec2 outerLeft{};
+    if (!horizontalHit(hole[rightIndex].y, hole[rightIndex].x, true, outerRight) ||
+        !horizontalHit(hole[leftIndex].y, hole[leftIndex].x, false, outerLeft)) {
+        return false;
+    }
+
+    std::vector<Vec2> outerRing = polygon;
+    if (ProjectionCutInsertRingPoint(outerRing, outerRight) ==
+            static_cast<size_t>(-1) ||
+        ProjectionCutInsertRingPoint(outerRing, outerLeft) ==
+            static_cast<size_t>(-1)) {
+        return false;
+    }
+    const size_t outerRightIndex = ringIndex(outerRing, outerRight);
+    const size_t outerLeftIndex = ringIndex(outerRing, outerLeft);
+    if (outerRightIndex == static_cast<size_t>(-1) ||
+        outerLeftIndex == static_cast<size_t>(-1) ||
+        outerRightIndex == outerLeftIndex) {
+        return false;
+    }
+
+    std::vector<std::vector<Vec2>> candidate;
+    std::vector<Vec2> first;
+    ProjectionCutAppendRingPath(first, outerRing, outerLeftIndex, outerRightIndex, true);
+    ProjectionCutAppendRingPath(first, hole, rightIndex, leftIndex, false);
+    std::vector<Vec2> second;
+    ProjectionCutAppendRingPath(second, outerRing, outerRightIndex, outerLeftIndex, true);
+    ProjectionCutAppendRingPath(second, hole, leftIndex, rightIndex, false);
+    if (!ProjectionCutAppendOutsidePolygon(first, candidate) ||
+        !ProjectionCutAppendOutsidePolygon(second, candidate)) {
+        return false;
+    }
+    outside.insert(outside.end(), std::make_move_iterator(candidate.begin()),
+                   std::make_move_iterator(candidate.end()));
+    return true;
+}
+
+// Computes polygon \ clip as simple, counter-clockwise polygons for a convex
+// clip loop. The old partitioning routine also produced a correct area, but
+// emitted every half-plane cell separately. On a triangle that leaves a fan of
+// radial edges from every loop vertex; this boundary walk keeps only the real
+// region borders and the two bridge edges needed to describe a hole.
+bool ProjectionCutSubtractConvex(const std::vector<Vec2>& polygon,
+                                 const std::vector<Vec2>& clip,
+                                 std::vector<std::vector<Vec2>>& outside) {
+    outside.clear();
+    if (polygon.size() < 3 || clip.size() < 3) {
+        return false;
+    }
+    std::vector<Vec2> poly = polygon;
+    std::vector<Vec2> hole = clip;
+    if (ProjectionCutSignedArea(poly) < 0.0f) {
+        std::reverse(poly.begin(), poly.end());
+    }
+    if (ProjectionCutSignedArea(hole) < 0.0f) {
+        std::reverse(hole.begin(), hole.end());
+    }
+    if (std::fabs(ProjectionCutSignedArea(poly)) <= 1.0e-8f ||
+        std::fabs(ProjectionCutSignedArea(hole)) <= 1.0e-8f) {
+        return false;
+    }
+    const size_t polyCount = poly.size();
+    const size_t holeCount = hole.size();
+    std::vector<std::vector<float>> polyParams(polyCount);
+    std::vector<std::vector<float>> holeParams(holeCount);
+    for (std::vector<float>& params : polyParams) {
+        params = {0.0f, 1.0f};
+    }
+    for (std::vector<float>& params : holeParams) {
+        params = {0.0f, 1.0f};
+    }
+
+    for (size_t i = 0; i < polyCount; ++i) {
+        const Vec2& a = poly[i];
+        const Vec2& b = poly[(i + 1) % polyCount];
+        const float rx = b.x - a.x;
+        const float ry = b.y - a.y;
+        for (size_t j = 0; j < holeCount; ++j) {
+            const Vec2& c = hole[j];
+            const Vec2& d = hole[(j + 1) % holeCount];
+            const float sx = d.x - c.x;
+            const float sy = d.y - c.y;
+            const float denominator = rx * sy - ry * sx;
+            const float qx = c.x - a.x;
+            const float qy = c.y - a.y;
+            if (std::fabs(denominator) <= 1.0e-10f) {
+                // Collinear overlap touches a whole boundary segment at
+                // once; the simple two-pointer walk cannot classify it.
+                const float qLength = std::sqrt(rx * rx + ry * ry);
+                if (qLength > 1.0e-9f &&
+                    std::fabs(qx * ry - qy * rx) <= 1.0e-5f * qLength) {
+                    const float cAlong = (c.x - a.x) * rx + (c.y - a.y) * ry;
+                    const float dAlong = (d.x - a.x) * rx + (d.y - a.y) * ry;
+                    const float lengthSquared = rx * rx + ry * ry;
+                    if (std::max(cAlong, dAlong) > 1.0e-5f &&
+                        std::min(cAlong, dAlong) < lengthSquared - 1.0e-5f) {
+                        return false;
+                    }
+                }
+                continue;
+            }
+            const float t = (qx * sy - qy * sx) / denominator;
+            const float u = (qx * ry - qy * rx) / denominator;
+            constexpr float kParameterTolerance = 1.0e-6f;
+            if (t < -kParameterTolerance || t > 1.0f + kParameterTolerance ||
+                u < -kParameterTolerance || u > 1.0f + kParameterTolerance) {
+                continue;
+            }
+            // A clip corner lying exactly on a target edge reports the
+            // crossing a few ULPs before/after that corner. Snap those near
+            // endpoints or they create an extra zero-length boundary segment
+            // and make the outgoing-edge walk look ambiguous.
+            const float snappedT =
+                t <= 1.0e-5f ? 0.0f : (t >= 1.0f - 1.0e-5f ? 1.0f : t);
+            const float snappedU =
+                u <= 1.0e-5f ? 0.0f : (u >= 1.0f - 1.0e-5f ? 1.0f : u);
+            polyParams[i].push_back(snappedT);
+            holeParams[j].push_back(snappedU);
+        }
+    }
+
+    bool hasSplit = false;
+    const auto sortParameters = [&](std::vector<float>& params) {
+        std::sort(params.begin(), params.end());
+        params.erase(
+            std::unique(params.begin(), params.end(),
+                        [](float x, float y) { return std::fabs(x - y) <= 1.0e-6f; }),
+            params.end());
+    };
+    for (std::vector<float>& params : polyParams) {
+        sortParameters(params);
+        for (float value : params) {
+            if (value > 1.0e-5f && value < 1.0f - 1.0e-5f) {
+                hasSplit = true;
+            }
+        }
+    }
+    for (std::vector<float>& params : holeParams) {
+        sortParameters(params);
+        for (float value : params) {
+            if (value > 1.0e-5f && value < 1.0f - 1.0e-5f) {
+                hasSplit = true;
+            }
+        }
+    }
+
+    bool clipInsidePoly = true;
+    for (const Vec2& point : hole) {
+        if (!ProjectionCutPointInConvex(poly, point)) {
+            clipInsidePoly = false;
+            break;
+        }
+    }
+    bool polyInsideClip = true;
+    for (const Vec2& point : poly) {
+        if (!ProjectionCutPointInConvex(hole, point)) {
+            polyInsideClip = false;
+            break;
+        }
+    }
+    if (!hasSplit) {
+        if (clipInsidePoly && !polyInsideClip) {
+            return ProjectionCutAnnulusPolygons(poly, hole, outside);
+        }
+        if (polyInsideClip) {
+            return true;
+        }
+        if (!clipInsidePoly) {
+            // With no boundary crossing and no containment, the two convex
+            // polygons are disjoint and the target triangle is unchanged.
+            outside.push_back(poly);
+            return true;
+        }
+        return false;
+    }
+
+    struct BoundarySegment {
+        Vec2 a;
+        Vec2 b;
+    };
+    std::vector<BoundarySegment> segments;
+    for (size_t i = 0; i < polyCount; ++i) {
+        const Vec2& a = poly[i];
+        const Vec2& b = poly[(i + 1) % polyCount];
+        const std::vector<float>& params = polyParams[i];
+        for (size_t k = 0; k + 1 < params.size(); ++k) {
+            if (params[k + 1] - params[k] <= 1.0e-7f) {
+                continue;
+            }
+            const Vec2 start = ProjectionCutLerp(a, b, params[k]);
+            const Vec2 end = ProjectionCutLerp(a, b, params[k + 1]);
+            if (!ProjectionCutPointInConvex(
+                    hole, ProjectionCutLerp(start, end, 0.5f))) {
+                segments.push_back({start, end});
+            }
+        }
+    }
+    for (size_t j = 0; j < holeCount; ++j) {
+        const Vec2& a = hole[j];
+        const Vec2& b = hole[(j + 1) % holeCount];
+        const std::vector<float>& params = holeParams[j];
+        for (size_t k = 0; k + 1 < params.size(); ++k) {
+            if (params[k + 1] - params[k] <= 1.0e-7f) {
+                continue;
+            }
+            const Vec2 start = ProjectionCutLerp(a, b, params[k]);
+            const Vec2 end = ProjectionCutLerp(a, b, params[k + 1]);
+            if (ProjectionCutPointInConvex(
+                    poly, ProjectionCutLerp(start, end, 0.5f))) {
+                // Traverse the hole boundary clockwise so the kept region
+                // stays on the left, exactly like the outer boundary walk.
+                segments.push_back({end, start});
+            }
+        }
+    }
+    if (segments.empty()) {
+        return polyInsideClip;
+    }
+    using PointKey = std::pair<long long, long long>;
+    const auto pointKey = [](const Vec2& point) -> PointKey {
+        constexpr float kQuantize = 100000.0f;
+        return {static_cast<long long>(std::llround(point.x * kQuantize)),
+                static_cast<long long>(std::llround(point.y * kQuantize))};
+    };
+    std::map<PointKey, std::vector<size_t>> outgoing;
+    for (size_t i = 0; i < segments.size(); ++i) {
+        outgoing[pointKey(segments[i].a)].push_back(i);
+    }
+    std::vector<bool> used(segments.size(), false);
+    std::vector<std::vector<Vec2>> candidates;
+    for (size_t startEdge = 0; startEdge < segments.size(); ++startEdge) {
+        if (used[startEdge]) {
+            continue;
+        }
+        const PointKey startKey = pointKey(segments[startEdge].a);
+        std::vector<Vec2> loop;
+        loop.push_back(segments[startEdge].a);
+        size_t currentEdge = startEdge;
+        size_t guard = 0;
+        bool closed = false;
+        while (guard++ <= segments.size()) {
+            if (used[currentEdge]) {
+                return false;
+            }
+            used[currentEdge] = true;
+            const Vec2 end = segments[currentEdge].b;
+            const PointKey endKey = pointKey(end);
+            if (endKey == startKey) {
+                closed = true;
+                break;
+            }
+            loop.push_back(end);
+            size_t nextEdge = segments.size();
+            for (size_t candidate : outgoing[endKey]) {
+                if (used[candidate]) {
+                    continue;
+                }
+                if (nextEdge != segments.size()) {
+                    // A tangential touch gives the boundary walk two
+                    // possible continuations; use the general cell fallback
+                    // rather than risk a crossing loop.
+                    return false;
+                }
+                nextEdge = candidate;
+            }
+            if (nextEdge == segments.size()) {
+                return false;
+            }
+            currentEdge = nextEdge;
+        }
+        if (!closed) {
+            return false;
+        }
+        std::vector<Vec2> cleaned;
+        cleaned.reserve(loop.size());
+        for (const Vec2& point : loop) {
+            if (cleaned.empty() || !ProjectionCutPointNear(cleaned.back(), point, 1.0e-6f)) {
+                cleaned.push_back(point);
+            }
+        }
+        if (cleaned.size() > 1 &&
+            ProjectionCutPointNear(cleaned.front(), cleaned.back(), 1.0e-6f)) {
+            cleaned.pop_back();
+        }
+        if (cleaned.size() < 3) {
+            continue;
+        }
+        std::vector<std::vector<Vec2>> candidate;
+        if (!ProjectionCutAppendOutsidePolygon(cleaned, candidate)) {
+            return false;
+        }
+        candidates.insert(candidates.end(), std::make_move_iterator(candidate.begin()),
+                          std::make_move_iterator(candidate.end()));
+    }
+    outside = std::move(candidates);
+    return true;
+}
+
+struct ProjectionCutOutputPolygon {
+    std::vector<uint32_t> polygon;
+    std::vector<Vec2> uvs;
+};
+
+// The clean loop boolean runs on each triangle of a target face. Adjacent
+// triangles both produce an "inside the loop" piece; cancel their shared
+// diagonal so a ring in the middle of a quad becomes one n-gon interior
+// instead of two half-disks with a visible triangulation seam.
+std::vector<ProjectionCutOutputPolygon> ProjectionCutMergeOutputPolygons(
+    const std::vector<ProjectionCutOutputPolygon>& pieces) {
+    if (pieces.size() <= 1) {
+        return pieces;
+    }
+    const auto directedKey = [](uint32_t a, uint32_t b) {
+        return (static_cast<uint64_t>(a) << 32) | b;
+    };
+    std::map<uint64_t, int> directedCounts;
+    for (const ProjectionCutOutputPolygon& piece : pieces) {
+        for (size_t i = 0; i < piece.polygon.size(); ++i) {
+            ++directedCounts[directedKey(piece.polygon[i],
+                                         piece.polygon[(i + 1) % piece.polygon.size()])];
+        }
+    }
+    std::map<uint64_t, int> removals;
+    for (const auto& [key, count] : directedCounts) {
+        const uint32_t a = static_cast<uint32_t>(key >> 32);
+        const uint32_t b = static_cast<uint32_t>(key);
+        if (a >= b) {
+            continue;
+        }
+        const auto reverse = directedCounts.find(directedKey(b, a));
+        if (reverse == directedCounts.end()) {
+            continue;
+        }
+        const int common = std::min(count, reverse->second);
+        if (common > 0) {
+            removals[key] = common;
+            removals[directedKey(b, a)] = common;
+        }
+    }
+    if (removals.empty()) {
+        return pieces;
+    }
+
+    std::map<uint32_t, uint32_t> nextVertex;
+    std::unordered_map<uint32_t, Vec2> uvByVertex;
+    for (const ProjectionCutOutputPolygon& piece : pieces) {
+        for (size_t i = 0; i < piece.polygon.size(); ++i) {
+            const uint32_t a = piece.polygon[i];
+            const uint32_t b = piece.polygon[(i + 1) % piece.polygon.size()];
+            uvByVertex.emplace(a, i < piece.uvs.size() ? piece.uvs[i] : Vec2{});
+            const uint64_t key = directedKey(a, b);
+            const auto removal = removals.find(key);
+            if (removal != removals.end() && removal->second > 0) {
+                --removal->second;
+                continue;
+            }
+            if (nextVertex.count(a) > 0) {
+                // Two boundary loops touching at one corner cannot be
+                // represented as one simple polygon; keep the unmerged cells.
+                return pieces;
+            }
+            nextVertex.emplace(a, b);
+        }
+    }
+    if (nextVertex.empty()) {
+        return pieces;
+    }
+
+    std::vector<ProjectionCutOutputPolygon> merged;
+    while (!nextVertex.empty()) {
+        const uint32_t start = nextVertex.begin()->first;
+        ProjectionCutOutputPolygon polygon;
+        uint32_t current = start;
+        bool closed = false;
+        const size_t remainingEdges = nextVertex.size();
+        for (size_t guard = 0; guard <= remainingEdges; ++guard) {
+            polygon.polygon.push_back(current);
+            const auto uv = uvByVertex.find(current);
+            if (uv == uvByVertex.end()) {
+                return pieces;
+            }
+            polygon.uvs.push_back(uv->second);
+            const auto next = nextVertex.find(current);
+            if (next == nextVertex.end()) {
+                return pieces;
+            }
+            current = next->second;
+            nextVertex.erase(next);
+            if (current == start) {
+                closed = true;
+                break;
+            }
+        }
+        if (!closed || polygon.polygon.size() < 3) {
+            return pieces;
+        }
+        std::set<uint32_t> distinct(polygon.polygon.begin(), polygon.polygon.end());
+        if (distinct.size() != polygon.polygon.size()) {
+            return pieces;
+        }
+        merged.push_back(std::move(polygon));
+    }
+    return merged;
+}
+
 // Returns the chord cut out of a convex polygon by a wire-edge segment. A
 // segment that starts or ends strictly inside the polygon is a partial slit;
 // only boundary-to-boundary chords are accepted here. Closed wire loops are
@@ -2946,6 +3597,9 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
     bool didSplit = false;
     const size_t oldPolygonCount = old.polygons.size();
     std::vector<Vec2> targetScreen(3);
+    const bool cleanSingleLoop =
+        cutterTriangles.empty() && cutterSegments.empty() &&
+        cutterLoops.size() == 1 && cutterLoops.front().points.size() >= 3;
     for (size_t face = 0; face < old.polygons.size(); ++face) {
         const std::vector<uint32_t>& polygon = old.polygons[face];
         if (polygon.size() < 3) {
@@ -2955,6 +3609,7 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
             SceneMeshTriangulatePolygon(old.vertices, polygon);
         const std::vector<Vec2>& faceUVs =
             face < old.polygonUVs.size() ? old.polygonUVs[face] : std::vector<Vec2>{};
+        std::vector<ProjectionCutOutputPolygon> pendingLoopInterior;
         for (size_t t = 0; t + 2 < triangles.size(); t += 3) {
             int corners[3] = {-1, -1, -1};
             Vec3 local[3];
@@ -3068,6 +3723,89 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
             std::vector<Vec2> original = {Vec2{0.0f, 0.0f},
                                           Vec2{edge01Length, 0.0f},
                                           toPlane(world[2])};
+            const float denom = 2.0f * ProjectionCutSignedArea(original);
+            const auto pieceToPolygon =
+                [&](const std::vector<Vec2>& piece, std::vector<uint32_t>& outPolygon,
+                    std::vector<Vec2>& outUVs) -> bool {
+                outPolygon.clear();
+                outUVs.clear();
+                if (piece.size() < 3 || std::fabs(denom) <= 1.0e-10f) {
+                    return false;
+                }
+                outPolygon.reserve(piece.size());
+                outUVs.reserve(piece.size());
+                bool validPiece = true;
+                for (const Vec2& point : piece) {
+                    const float w1 =
+                        ((point.x - original[0].x) * (original[2].y - original[0].y) -
+                         (point.y - original[0].y) *
+                             (original[2].x - original[0].x)) /
+                        denom;
+                    const float w2 =
+                        ((original[1].x - original[0].x) * (point.y - original[0].y) -
+                         (original[1].y - original[0].y) *
+                             (point.x - original[0].x)) /
+                        denom;
+                    const float w0 = 1.0f - w1 - w2;
+                    if (!std::isfinite(w0) || !std::isfinite(w1) ||
+                        !std::isfinite(w2)) {
+                        validPiece = false;
+                        break;
+                    }
+                    // Clamp only tiny numerical excursions; a real outside
+                    // vertex would indicate a bad arrangement and is skipped.
+                    const float minW = std::min(w0, std::min(w1, w2));
+                    if (minW < -1.0e-3f) {
+                        validPiece = false;
+                        break;
+                    }
+                    const float c0 = std::max(0.0f, w0);
+                    const float c1 = std::max(0.0f, w1);
+                    const float c2 = std::max(0.0f, w2);
+                    const float sum = c0 + c1 + c2;
+                    if (sum <= 1.0e-8f) {
+                        validPiece = false;
+                        break;
+                    }
+                    const Vec3 localPoint = MeshScale(
+                        MeshAdd(MeshAdd(MeshScale(local[0], c0), MeshScale(local[1], c1)),
+                                MeshScale(local[2], c2)),
+                        1.0f / sum);
+                    const Vec2 uvPoint{
+                        (uv[0].x * c0 + uv[1].x * c1 + uv[2].x * c2) / sum,
+                        (uv[0].y * c0 + uv[1].y * c1 + uv[2].y * c2) / sum};
+                    if (!std::isfinite(localPoint.x) || !std::isfinite(localPoint.y) ||
+                        !std::isfinite(localPoint.z) || !std::isfinite(uvPoint.x) ||
+                        !std::isfinite(uvPoint.y)) {
+                        validPiece = false;
+                        break;
+                    }
+                    const uint32_t outIndex = vertexIndex(localPoint);
+                    // The quantised interning grid can collapse two corners
+                    // that the 2D clipper kept (for example where a projected
+                    // wire loop crosses a target edge). Drop the duplicate
+                    // corner instead of discarding the whole face.
+                    if (!outPolygon.empty() && outPolygon.back() == outIndex) {
+                        continue;
+                    }
+                    outPolygon.push_back(outIndex);
+                    outUVs.push_back(uvPoint);
+                }
+                if (outPolygon.size() > 1 && outPolygon.front() == outPolygon.back()) {
+                    outPolygon.pop_back();
+                    if (!outUVs.empty()) {
+                        outUVs.pop_back();
+                    }
+                }
+                if (!validPiece || outPolygon.size() < 3) {
+                    return false;
+                }
+                // A fan-tessellated boundary can retain a tiny corner that
+                // rounds to the same interning index; never emit a degenerate
+                // polygon with repeated vertices.
+                std::set<uint32_t> distinct(outPolygon.begin(), outPolygon.end());
+                return distinct.size() == outPolygon.size();
+            };
             std::vector<std::vector<Vec2>> pieces;
             pieces.push_back(original);
             for (const ProjectionCutTriangle& cutter : cutterTriangles) {
@@ -3164,6 +3902,30 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
                 }
                 std::vector<std::vector<Vec2>> nextPieces;
                 for (const std::vector<Vec2>& piece : pieces) {
+                    if (cleanSingleLoop) {
+                        std::vector<std::vector<Vec2>> outside;
+                        if (ProjectionCutSubtractConvex(piece, cleaned, outside)) {
+                            std::vector<std::vector<Vec2>> inside;
+                            std::vector<Vec2> clipped;
+                            ProjectionCutClipConvex(piece, cleaned, clipped);
+                            if (!clipped.empty()) {
+                                inside.push_back(std::move(clipped));
+                            }
+                            if (!inside.empty() && !outside.empty()) {
+                                didSplit = true;
+                            }
+                            for (const std::vector<Vec2>& cell : inside) {
+                                ProjectionCutOutputPolygon output;
+                                if (pieceToPolygon(cell, output.polygon, output.uvs)) {
+                                    pendingLoopInterior.push_back(std::move(output));
+                                }
+                            }
+                            for (std::vector<Vec2>& cell : outside) {
+                                nextPieces.push_back(std::move(cell));
+                            }
+                            continue;
+                        }
+                    }
                     std::vector<std::vector<Vec2>> inside;
                     std::vector<std::vector<Vec2>> outside;
                     ProjectionCutSplitByConvex(piece, cleaned, inside, outside);
@@ -3194,96 +3956,22 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
                 pieces.swap(nextPieces);
             }
             for (const std::vector<Vec2>& piece : pieces) {
-                const float area = ProjectionCutSignedArea(piece);
-                if (piece.size() < 3 || std::fabs(area) <= 1.0e-8f) {
-                    continue;
-                }
-                // Twice the triangle area is the determinant of the two
-                // barycentric basis edges (the w1/w2 formulas below already
-                // contain one cross product each).
-                const float denom = 2.0f * ProjectionCutSignedArea(original);
-                if (std::fabs(denom) <= 1.0e-10f) {
-                    continue;
-                }
                 std::vector<uint32_t> outPolygon;
                 std::vector<Vec2> outUVs;
-                outPolygon.reserve(piece.size());
-                outUVs.reserve(piece.size());
-                bool validPiece = true;
-                for (const Vec2& point : piece) {
-                    const float w1 =
-                        ((point.x - original[0].x) * (original[2].y - original[0].y) -
-                         (point.y - original[0].y) *
-                             (original[2].x - original[0].x)) /
-                        denom;
-                    const float w2 =
-                        ((original[1].x - original[0].x) * (point.y - original[0].y) -
-                         (original[1].y - original[0].y) *
-                             (point.x - original[0].x)) /
-                        denom;
-                    const float w0 = 1.0f - w1 - w2;
-                    if (!std::isfinite(w0) || !std::isfinite(w1) ||
-                        !std::isfinite(w2)) {
-                        validPiece = false;
-                        break;
-                    }
-                    // Clamp only tiny numerical excursions; a real outside
-                    // vertex would indicate a bad arrangement and is skipped.
-                    const float minW = std::min(w0, std::min(w1, w2));
-                    if (minW < -1.0e-3f) {
-                        validPiece = false;
-                        break;
-                    }
-                    const float c0 = std::max(0.0f, w0);
-                    const float c1 = std::max(0.0f, w1);
-                    const float c2 = std::max(0.0f, w2);
-                    const float sum = c0 + c1 + c2;
-                    if (sum <= 1.0e-8f) {
-                        validPiece = false;
-                        break;
-                    }
-                    const Vec3 localPoint = MeshScale(
-                        MeshAdd(MeshAdd(MeshScale(local[0], c0), MeshScale(local[1], c1)),
-                                MeshScale(local[2], c2)),
-                        1.0f / sum);
-                    const Vec2 uvPoint{
-                        (uv[0].x * c0 + uv[1].x * c1 + uv[2].x * c2) / sum,
-                        (uv[0].y * c0 + uv[1].y * c1 + uv[2].y * c2) / sum};
-                    if (!std::isfinite(localPoint.x) || !std::isfinite(localPoint.y) ||
-                        !std::isfinite(localPoint.z) || !std::isfinite(uvPoint.x) ||
-                        !std::isfinite(uvPoint.y)) {
-                        validPiece = false;
-                        break;
-                    }
-                    const uint32_t outIndex = vertexIndex(localPoint);
-                    // The quantised interning grid can collapse two corners
-                    // that the 2D clipper kept (for example where a projected
-                    // wire loop crosses a target edge). Drop the duplicate
-                    // corner instead of discarding the whole face.
-                    if (!outPolygon.empty() && outPolygon.back() == outIndex) {
-                        continue;
-                    }
-                    outPolygon.push_back(outIndex);
-                    outUVs.push_back(uvPoint);
-                }
-                if (outPolygon.size() > 1 && outPolygon.front() == outPolygon.back()) {
-                    outPolygon.pop_back();
-                    if (!outUVs.empty()) {
-                        outUVs.pop_back();
-                    }
-                }
-                if (!validPiece || outPolygon.size() < 3) {
-                    continue;
-                }
-                // A fan-tessellated boundary can retain a tiny corner that
-                // rounds to the same interning index; never emit a degenerate
-                // polygon with repeated vertices.
-                std::set<uint32_t> distinct(outPolygon.begin(), outPolygon.end());
-                if (distinct.size() != outPolygon.size()) {
+                if (!pieceToPolygon(piece, outPolygon, outUVs)) {
                     continue;
                 }
                 next.polygons.push_back(std::move(outPolygon));
                 next.polygonUVs.push_back(std::move(outUVs));
+                outOwner.push_back(face < owners.size() ? owners[face] : 0);
+            }
+        }
+        if (!pendingLoopInterior.empty()) {
+            std::vector<ProjectionCutOutputPolygon> merged =
+                ProjectionCutMergeOutputPolygons(pendingLoopInterior);
+            for (ProjectionCutOutputPolygon& output : merged) {
+                next.polygons.push_back(std::move(output.polygon));
+                next.polygonUVs.push_back(std::move(output.uvs));
                 outOwner.push_back(face < owners.size() ? owners[face] : 0);
             }
         }
