@@ -206,6 +206,12 @@ void EditorWorkspace::RestoreSceneHistoryEntry(Panel& panel, int index) {
     if (transformModal_.panelId == panel.id) {
         transformModal_ = SceneTransformModalState{};
     }
+    if (sceneKnife_.active && sceneKnife_.panelId == panel.id) {
+        CancelSceneKnife();
+    }
+    if (sceneDeleteMenu_.open && sceneDeleteMenu_.panelId == panel.id) {
+        CloseSceneMeshDeleteMenu();
+    }
     if (sceneUvBox_.active && sceneUvBox_.panelId == panel.id) {
         sceneUvBox_ = SceneUvBoxState{};
     }

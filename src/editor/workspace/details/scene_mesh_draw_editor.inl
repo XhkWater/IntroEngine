@@ -456,6 +456,8 @@ void EditorWorkspace::DrawSceneEditToolbar(DrawList& drawList, const Panel& pane
         return;
     }
     const Rect subdivideButton = SceneEditSubdivideButtonRect(panel.id);
+    const Rect knifeButton = SceneEditKnifeButtonRect(panel.id);
+    const Rect connectButton = SceneEditConnectButtonRect(panel.id);
     const SceneObject* object = state.doc.FindObject(state.editObjectId);
     const bool hasGeometry = object && object->mesh.has_value();
     const bool hasSelection = hasGeometry && !state.editSelected.empty();
@@ -465,15 +467,20 @@ void EditorWorkspace::DrawSceneEditToolbar(DrawList& drawList, const Panel& pane
     const bool canSubdivide =
         hasGeometry &&
         HasSubdivisibleMeshSelection(*object->mesh, state.editSelectMode, state.editSelected);
+    const bool cutting = sceneKnife_.active && sceneKnife_.panelId == panel.id;
+    const bool canConnect = hasGeometry &&
+                            state.editSelectMode == SceneMeshSelectMode::Vertex &&
+                            state.editSelected.size() >= 2;
     const bool interactive = !actionMenu_.open && modal_.kind == ModalKind::None &&
                              propertyPopup_.kind == PropertyPopupKind::None &&
                              !HasScenePropertyEdit() &&
-                             !sceneSubdivide_.active;
+                             !sceneSubdivide_.active && !sceneKnife_.active &&
+                             !sceneDeleteMenu_.open;
     const float radius = S(9.0f);
     const float hairline = std::max(1.0f, S(1.0f));
     const auto drawToolButton = [&](const Rect& button, ShortcutAction action,
                                     const char* label, bool enabled, bool active,
-                                    bool subdivideGlyph) {
+                                    int glyph) {
         if (button.w <= 1.0f || button.h <= 1.0f) {
             return;
         }
@@ -501,8 +508,12 @@ void EditorWorkspace::DrawSceneEditToolbar(DrawList& drawList, const Panel& pane
         const float iconSize = S(18.0f);
         const Rect iconBox{button.center().x - iconSize * 0.5f, button.y + S(5.0f),
                            iconSize, iconSize};
-        if (subdivideGlyph) {
+        if (glyph == 1) {
             DrawSubdivideGlyph(drawList, iconBox, content);
+        } else if (glyph == 2) {
+            DrawKnifeGlyph(drawList, iconBox, content);
+        } else if (glyph == 3) {
+            DrawConnectGlyph(drawList, iconBox, content);
         } else {
             DrawExtrudeGlyph(drawList, iconBox, content);
         }
@@ -529,9 +540,13 @@ void EditorWorkspace::DrawSceneEditToolbar(DrawList& drawList, const Panel& pane
         }
     };
     drawToolButton(extrudeButton, ShortcutAction::MeshEditExtrude, "挤出", hasSelection,
-                   extruding, false);
+                   extruding, 0);
     drawToolButton(subdivideButton, ShortcutAction::MeshEditSubdivide, "细分", canSubdivide,
-                   subdividing, true);
+                   subdividing, 1);
+    drawToolButton(knifeButton, ShortcutAction::MeshEditKnife, "裁切", hasGeometry, cutting,
+                   2);
+    drawToolButton(connectButton, ShortcutAction::MeshEditConnectVertexPath, "连接顶点",
+                   canConnect, false, 3);
 }
 
 void EditorWorkspace::DrawSceneSubdivideHud(DrawList& drawList, const Panel& panel) {
@@ -557,7 +572,8 @@ void EditorWorkspace::DrawSceneSubdivideHud(DrawList& drawList, const Panel& pan
 void EditorWorkspace::DrawSceneMeshHud(DrawList& drawList, const Panel& panel) {
     const SceneUiState& state = panel.scene;
     if ((!state.editMode && !state.materialMode) ||
-        (state.editMode && (transformModal_.active || sceneSubdivide_.active))) {
+        (state.editMode &&
+         (transformModal_.active || sceneSubdivide_.active || sceneKnife_.active))) {
         return;
     }
     const SceneObject* object = state.doc.FindObject(state.editObjectId);
@@ -617,6 +633,8 @@ void EditorWorkspace::DrawSceneMeshHud(DrawList& drawList, const Panel& panel) {
               Shortcuts().Display(ShortcutAction::SceneScale) + " 变换 · " +
               Shortcuts().Display(ShortcutAction::MeshEditExtrude) + " 挤出 · " +
               Shortcuts().Display(ShortcutAction::MeshEditSubdivide) + " 细分 · " +
+              Shortcuts().Display(ShortcutAction::MeshEditKnife) + " 裁切 · " +
+              Shortcuts().Display(ShortcutAction::MeshEditConnectVertexPath) + " 连接顶点 · " +
               Shortcuts().Display(ShortcutAction::MeshEditDelete) + "/" +
               Shortcuts().Display(ShortcutAction::MeshEditDeleteAlt) + " 删除 · " +
               Shortcuts().Display(ShortcutAction::MeshEditToggle) + " 退出编辑";

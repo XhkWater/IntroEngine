@@ -86,6 +86,9 @@ enum class ShortcutAction : int {
     MeshEditInvertSelection,
     MeshEditExtrude,
     MeshEditSubdivide,
+    // Blender-style Knife topology tool (K) and Connect Vertex Path (J).
+    MeshEditKnife,
+    MeshEditConnectVertexPath,
     MeshEditDelete,
     MeshEditDeleteAlt,
     // Material Mode (the first nine Mesh Renderers carry a shortcut)

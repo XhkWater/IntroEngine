@@ -1107,6 +1107,7 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     // Edit Mode draws its wireframe and orange element selection above the
     // shaded surfaces, then the mode toolbar / status sits above the scene.
     DrawSceneMeshEditOverlay(drawList, panel);
+    DrawSceneKnifeOverlay(drawList, panel);
 
     // Blender-style orientation gizmo in the top-right corner: coloured X/Y/Z
     // handles plus darker opposite handles, sorted back to front.
@@ -1204,5 +1205,7 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     DrawSceneTransformHud(drawList, panel);
     DrawSceneFlyHud(drawList, panel);
     DrawSceneSubdivideHud(drawList, panel);
+    DrawSceneKnifeHud(drawList, panel);
+    DrawSceneMeshDeleteMenu(drawList, panel);
     drawList.ResetScissor();
 }

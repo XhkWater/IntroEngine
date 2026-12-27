@@ -263,6 +263,20 @@ enum class SceneMeshSelectMode {
     Face = 2,
 };
 
+// One clicked Knife point. Snapped points reference a visible vertex or an
+// original mesh edge (canonical parameter from the lower vertex id); free
+// points only carry their viewport position. `screen` is where the point was
+// placed (or the projected snapped position) and drives the cut preview.
+struct SceneKnifePoint {
+    Vec3 local{};
+    Vec2 screen{};
+    bool onVertex = false;
+    uint32_t vertex = 0;
+    bool onEdge = false;
+    uint64_t edgeKey = 0;
+    float edgeT = 0.0f;
+};
+
 constexpr int kSceneMeshSubdivideMinCuts = 1;
 
 enum class SceneTransformTarget {
@@ -656,6 +670,19 @@ public:
     // The compact cut-count bar at the bottom of the 3D viewport (the same
     // place and style as the G / R / S numeric HUD).
     Rect SceneSubdivideBarRect() const;
+    // Blender-style Knife topology tool (K) and Connect Vertex Path (J).
+    bool SceneKnifeActive() const { return sceneKnife_.active; }
+    int SceneKnifePointCount() const {
+        return sceneKnife_.active ? static_cast<int>(sceneKnife_.points.size()) : 0;
+    }
+    bool SceneKnifeXray() const { return sceneKnife_.active && sceneKnife_.xray; }
+    Rect SceneEditKnifeButtonRect(int panelId) const;
+    Rect SceneEditConnectButtonRect(int panelId) const;
+    // Delete menu shown for Edge / Face selections (删除 / 融并边 / 融并面).
+    bool SceneMeshDeleteMenuOpen() const { return sceneDeleteMenu_.open; }
+    int SceneMeshDeleteMenuItemCount() const { return sceneDeleteMenu_.open ? 2 : 0; }
+    Rect SceneMeshDeleteMenuItemRect(int panelId, int index) const;
+    std::string SceneMeshDeleteMenuItemLabel(int panelId, int index) const;
     // Material Mode (材质设置): only polygon faces are selectable and the
     // floating palette lists one button per Mesh Renderer with its 编号.
     // The first nine renderers carry a 1..9 shortcut badge, later ones none.
@@ -972,6 +999,11 @@ private:
         int editObjectId = -1;
         SceneMeshSelectMode editSelectMode = SceneMeshSelectMode::Vertex;
         std::set<int> editSelected;
+        // Vertex selection order (most recently selected last), used by
+        // Connect Vertex Path when more than two vertices are selected. It is
+        // kept in sync by click picking; box / all / converted selections
+        // clear it because they have no Blender-style selection history.
+        std::vector<int> editSelectOrder;
         int editHover = -1;
         // Blender-style UV editor selection. Vertex ids index the welded UV
         // vertex lattice, edge ids index UV edges and face ids are polygon
@@ -1114,6 +1146,42 @@ private:
 
     SceneSubdivideState sceneSubdivide_;
     int sceneSubdivideCuts_ = kSceneMeshSubdivideMinCuts;
+
+    // Blender-style Knife topology tool session. The mesh is only replaced on
+    // confirm, so Esc needs no restore; the snapshots let a failed confirm
+    // roll back exactly.
+    struct SceneKnifeState {
+        bool active = false;
+        int panelId = -1;
+        int objectId = -1;
+        SceneMesh originalMesh;
+        std::vector<SceneMeshRenderer> originalRenderers;
+        std::set<int> originalSelection;
+        int originalHover = -1;
+        bool dirtyBefore = false;
+        std::vector<SceneKnifePoint> points;
+        bool hoverValid = false;
+        bool hoverOnFirst = false;
+        SceneKnifePoint hover{};
+        double lastClickTime = -10000.0;
+        float lastClickX = 0.0f;
+        float lastClickY = 0.0f;
+        bool xray = false;
+    };
+
+    // Two-item popup shown when Delete / X is pressed with an Edge or Face
+    // selection: 删除 (the old delete) or 融并边 / 融并面 (Blender Dissolve).
+    struct SceneDeleteMenuState {
+        bool open = false;
+        int panelId = -1;
+        SceneMeshSelectMode mode = SceneMeshSelectMode::Edge;
+        Rect rect{};
+        Rect items[2]{};
+        int hoverItem = -1;
+    };
+
+    SceneKnifeState sceneKnife_;
+    SceneDeleteMenuState sceneDeleteMenu_;
 
     // Left-button press / drag in the 3D view. A press that never crosses the
     // drag threshold is a click pick; a longer drag becomes a marquee box.
@@ -1562,6 +1630,31 @@ private:
     std::string SceneSubdivideHudText() const;
     Rect SceneSubdivideHudRect(const Panel& panel) const;
     void DrawSceneSubdivideHud(DrawList& drawList, const Panel& panel);
+    // Blender-style Knife (K): click points on visible edges / vertices (or
+    // free points), Enter / double click / clicking the first point applies,
+    // Esc / right click cancels, Backspace removes the last point.
+    bool TryStartSceneKnife(const UiInput& input);
+    bool BeginSceneKnife(Panel& panel);
+    void UpdateSceneKnifeInput(const UiInput& input);
+    bool PickSceneKnifePoint(const Panel& panel, float x, float y, SceneKnifePoint& out,
+                             bool snapMidpoint, bool freeMode) const;
+    bool ConfirmSceneKnife(bool closeLoop);
+    void CancelSceneKnife();
+    std::string SceneKnifeHudText() const;
+    Rect SceneKnifeHudRect(const Panel& panel) const;
+    void DrawSceneKnifeOverlay(DrawList& drawList, const Panel& panel);
+    void DrawSceneKnifeHud(DrawList& drawList, const Panel& panel);
+    // Blender-style Connect Vertex Path (J).
+    bool TryStartSceneConnectVertexPath(const UiInput& input);
+    bool ConnectSceneMeshVertexPath(Panel& panel);
+    // Delete menu for Edge / Face selections and Dissolve.
+    bool OpenSceneMeshDeleteMenu(Panel& panel);
+    void CloseSceneMeshDeleteMenu();
+    void UpdateSceneDeleteMenuInput(const UiInput& input);
+    void DrawSceneMeshDeleteMenu(DrawList& drawList, const Panel& panel);
+    Rect SceneDeleteMenuItemRect(const Panel& panel, int index) const;
+    bool ApplySceneMeshDeleteMenuItem(Panel& panel, int index);
+    bool DissolveSceneMeshEditSelection(Panel& panel);
     void UpdateSceneTransformModal(const UiInput& input);
     void ApplySceneTransformModalAt(float mouseX, float mouseY);
     void ApplySceneTransformModalNumeric();

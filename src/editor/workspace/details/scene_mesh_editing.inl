@@ -197,6 +197,7 @@ bool EditorWorkspace::EnterSceneMeshEditMode(Panel& panel) {
     state.materialMode = false;
     state.editObjectId = state.activeObject;
     state.editSelected.clear();
+    state.editSelectOrder.clear();
     state.editHover = -1;
     state.lastClickId = -1;
     state.lastClickTime = -10000.0;
@@ -207,6 +208,12 @@ bool EditorWorkspace::EnterSceneMeshEditMode(Panel& panel) {
 
 void EditorWorkspace::ExitSceneMeshEditMode(Panel& panel) {
     SceneUiState& state = panel.scene;
+    if (sceneKnife_.active && sceneKnife_.panelId == panel.id) {
+        CancelSceneKnife();
+    }
+    if (sceneDeleteMenu_.open && sceneDeleteMenu_.panelId == panel.id) {
+        CloseSceneMeshDeleteMenu();
+    }
     if (!state.editMode && state.editObjectId < 0 && state.editSelected.empty()) {
         state.editHover = -1;
         return;
@@ -219,6 +226,7 @@ void EditorWorkspace::ExitSceneMeshEditMode(Panel& panel) {
     if (!state.materialMode) {
         state.editObjectId = -1;
         state.editSelected.clear();
+        state.editSelectOrder.clear();
         state.editHover = -1;
         hoverSceneObjectId_ = -1;
         if (sceneMarquee_.meshEdit && sceneMarquee_.panelId == panel.id) {
@@ -274,6 +282,7 @@ bool EditorWorkspace::EnterSceneMaterialMode(Panel& panel) {
     state.uvSelected.clear();
     state.uvHover = -1;
     state.editSelected.clear();
+    state.editSelectOrder.clear();
     state.editHover = -1;
     state.lastClickId = -1;
     state.lastClickTime = -10000.0;
@@ -284,6 +293,12 @@ bool EditorWorkspace::EnterSceneMaterialMode(Panel& panel) {
 
 void EditorWorkspace::ExitSceneMaterialMode(Panel& panel) {
     SceneUiState& state = panel.scene;
+    if (sceneKnife_.active && sceneKnife_.panelId == panel.id) {
+        CancelSceneKnife();
+    }
+    if (sceneDeleteMenu_.open && sceneDeleteMenu_.panelId == panel.id) {
+        CloseSceneMeshDeleteMenu();
+    }
     if (!state.materialMode) {
         return;
     }
@@ -304,6 +319,7 @@ void EditorWorkspace::ExitSceneMaterialMode(Panel& panel) {
     state.editObjectId = -1;
     panel.uvView = UvEditorView{};
     state.editSelected.clear();
+    state.editSelectOrder.clear();
     state.editHover = -1;
     state.uvSelected.clear();
     state.uvHover = -1;
@@ -397,6 +413,20 @@ void EditorWorkspace::NormalizeSceneMeshEditState(Panel& panel) {
     if (state.editHover < 0 || static_cast<size_t>(state.editHover) >= count) {
         state.editHover = -1;
     }
+    if (state.editSelectMode != SceneMeshSelectMode::Vertex) {
+        state.editSelectOrder.clear();
+    } else {
+        std::vector<int> kept;
+        kept.reserve(state.editSelectOrder.size());
+        for (int index : state.editSelectOrder) {
+            if (index >= 0 && static_cast<size_t>(index) < count &&
+                state.editSelected.count(index) > 0 &&
+                std::find(kept.begin(), kept.end(), index) == kept.end()) {
+                kept.push_back(index);
+            }
+        }
+        state.editSelectOrder = std::move(kept);
+    }
 }
 
 void EditorWorkspace::ConvertSceneMeshEditSelection(Panel& panel, SceneMeshSelectMode from,
@@ -405,6 +435,7 @@ void EditorWorkspace::ConvertSceneMeshEditSelection(Panel& panel, SceneMeshSelec
     SceneObject* object = state.doc.FindObject(state.editObjectId);
     if (!object || !object->mesh.has_value()) {
         state.editSelected.clear();
+        state.editSelectOrder.clear();
         return;
     }
     const SceneMesh& mesh = *object->mesh;
@@ -515,6 +546,7 @@ void EditorWorkspace::ConvertSceneMeshEditSelection(Panel& panel, SceneMeshSelec
         }
     }
     state.editSelected = std::move(converted);
+    state.editSelectOrder.clear();
     state.editHover = -1;
 }
 
@@ -731,6 +763,32 @@ Rect EditorWorkspace::SceneEditSubdivideButtonRect(int panelId) const {
         return {};
     }
     return ComputeEditSubdivideButton(body, scale_);
+}
+
+Rect EditorWorkspace::SceneEditKnifeButtonRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        !panel->scene.editMode) {
+        return {};
+    }
+    const Rect body = SceneMeshViewportBody(*panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return {};
+    }
+    return ComputeEditKnifeButton(body, scale_);
+}
+
+Rect EditorWorkspace::SceneEditConnectButtonRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        !panel->scene.editMode) {
+        return {};
+    }
+    const Rect body = SceneMeshViewportBody(*panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return {};
+    }
+    return ComputeEditConnectButton(body, scale_);
 }
 
 std::vector<Rect> EditorWorkspace::SceneMaterialButtonRects(const Panel& panel) const {
@@ -1165,10 +1223,12 @@ void EditorWorkspace::ApplySceneMeshEditClick(Panel& panel, float x, float y, bo
     if (hit < 0) {
         if (!shift && !ctrl) {
             state.editSelected.clear();
+            state.editSelectOrder.clear();
         }
         state.editHover = -1;
         return;
     }
+    const bool wasSelected = state.editSelected.count(hit) > 0;
     if (shift || ctrl) {
         if (state.editSelected.count(hit) > 0) {
             state.editSelected.erase(hit);
@@ -1178,6 +1238,23 @@ void EditorWorkspace::ApplySceneMeshEditClick(Panel& panel, float x, float y, bo
     } else {
         state.editSelected.clear();
         state.editSelected.insert(hit);
+    }
+    if (state.editSelectMode == SceneMeshSelectMode::Vertex && !state.materialMode) {
+        if (shift || ctrl) {
+            if (wasSelected) {
+                state.editSelectOrder.erase(
+                    std::remove(state.editSelectOrder.begin(), state.editSelectOrder.end(), hit),
+                    state.editSelectOrder.end());
+            } else if (std::find(state.editSelectOrder.begin(), state.editSelectOrder.end(),
+                                 hit) == state.editSelectOrder.end()) {
+                state.editSelectOrder.push_back(hit);
+            }
+        } else {
+            state.editSelectOrder.clear();
+            state.editSelectOrder.push_back(hit);
+        }
+    } else {
+        state.editSelectOrder.clear();
     }
     state.editHover = hit;
     if (state.materialMode) {
@@ -1263,6 +1340,12 @@ void EditorWorkspace::ApplySceneMeshEditBox(Panel& panel, const Rect& box, bool 
         }
     } else {
         state.editSelected = std::move(hits);
+    }
+    // A box selection has no click order, so only a single hit carries a
+    // usable selection history for Connect Vertex Path.
+    state.editSelectOrder.clear();
+    if (state.editSelectMode == SceneMeshSelectMode::Vertex && state.editSelected.size() == 1) {
+        state.editSelectOrder.push_back(*state.editSelected.begin());
     }
     state.editHover = -1;
     if (state.materialMode) {
@@ -1458,6 +1541,7 @@ bool EditorWorkspace::DeleteSceneMeshEditSelection(Panel& panel) {
     // same surviving faces after vertices / edges / faces were deleted.
     RemapMeshRendererFaces(*object, oldToNewPolygon);
     state.editSelected.clear();
+    state.editSelectOrder.clear();
     state.editHover = -1;
     state.lastClickId = -1;
     state.lastClickTime = -10000.0;
@@ -1621,6 +1705,7 @@ bool EditorWorkspace::StartSceneExtrudeModal(Panel& panel) {
     *object->mesh = std::move(built.mesh);
     object->meshRenderers = std::move(built.renderers);
     state.editSelected = std::move(built.selection);
+    state.editSelectOrder.clear();
     state.editHover = -1;
     state.lastClickId = -1;
     state.lastClickTime = -10000.0;
@@ -1738,6 +1823,7 @@ bool EditorWorkspace::BeginSceneSubdivide(Panel& panel) {
     *object->mesh = std::move(built.mesh);
     object->meshRenderers = std::move(built.renderers);
     state.editSelected = std::move(built.selection);
+    state.editSelectOrder.clear();
     state.editHover = -1;
     state.lastClickId = -1;
     state.lastClickTime = -10000.0;
@@ -1772,6 +1858,7 @@ void EditorWorkspace::SetSceneSubdivideCuts(Panel& panel, int cuts) {
     *object->mesh = std::move(built.mesh);
     object->meshRenderers = std::move(built.renderers);
     panel.scene.editSelected = std::move(built.selection);
+    panel.scene.editSelectOrder.clear();
     panel.scene.editHover = -1;
     panel.scene.dirty = true;
     sceneSubdivide_.cuts = clamped;
@@ -1960,4 +2047,946 @@ void EditorWorkspace::UpdateSceneSubdivideInput(const UiInput& input) {
     if (confirm) {
         ConfirmSceneSubdivide();
     }
+}
+
+// ---------------------------------------------------------------------------
+// Blender-style Knife topology tool (K)
+//
+// The session only collects cut points; the mesh is replaced when the cut is
+// confirmed. Clicking a visible vertex snaps exactly to it, clicking a visible
+// edge inserts a point on that edge, and clicking elsewhere places a free
+// point. Enter / Space / double click / clicking the first point applies the
+// cut, Backspace or Ctrl+Z removes the last point, Esc cancels and right click
+// finishes the current path and starts a new one. Shift snaps to the middle
+// of an edge, Ctrl temporarily disables snapping and V toggles X-ray cutting
+// through hidden faces.
+// ---------------------------------------------------------------------------
+
+bool EditorWorkspace::TryStartSceneKnife(const UiInput& input) {
+    if (input.mousePressed || input.mousePressedRight || input.mousePressedMiddle) {
+        return false;
+    }
+    if (input.ctrl || input.alt) {
+        return false;
+    }
+    if (!MatchesShortcut(input, ShortcutAction::MeshEditKnife)) {
+        return false;
+    }
+    Panel* panel = PanelAt(mouseX_, mouseY_);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded || !panel->scene.editMode || panel->scene.materialMode) {
+        return false;
+    }
+    const Rect body = SceneMeshViewportBody(*panel);
+    if (!body.contains(mouseX_, mouseY_)) {
+        return false;
+    }
+    return BeginSceneKnife(*panel);
+}
+
+bool EditorWorkspace::BeginSceneKnife(Panel& panel) {
+    SceneUiState& state = panel.scene;
+    if (!state.editMode || state.materialMode) {
+        return false;
+    }
+    SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!object || !object->mesh.has_value() || object->mesh->vertices.empty()) {
+        return false;
+    }
+    const Rect body = SceneMeshViewportBody(panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return false;
+    }
+    if (sceneDeleteMenu_.open) {
+        CloseSceneMeshDeleteMenu();
+    }
+    SceneKnifeState modal;
+    modal.active = true;
+    modal.panelId = panel.id;
+    modal.objectId = object->id;
+    modal.originalMesh = *object->mesh;
+    modal.originalRenderers = object->meshRenderers;
+    modal.originalSelection = state.editSelected;
+    modal.originalHover = state.editHover;
+    modal.dirtyBefore = state.dirty;
+    sceneKnife_ = std::move(modal);
+    state.editHover = -1;
+    return true;
+}
+
+bool EditorWorkspace::PickSceneKnifePoint(const Panel& panel, float x, float y,
+                                          SceneKnifePoint& out, bool snapMidpoint,
+                                          bool freeMode) const {
+    if (freeMode) {
+        return false;
+    }
+    const SceneUiState& state = panel.scene;
+    const SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!object || !object->mesh.has_value()) {
+        return false;
+    }
+    const SceneMesh& mesh = *object->mesh;
+    const SceneMeshEditOverlayCache& cache = EnsureSceneMeshEditOverlayCache(panel);
+    const std::vector<SceneMeshEdge>& edges = cache.edges;
+    const std::vector<MeshEditCachedEdge>& views = cache.edgeViews;
+    const Vec2 mouse{x, y};
+    const auto pointAt = [](const MeshEditCachedEdge& view, float t) {
+        return Vec2{view.a.x + (view.b.x - view.a.x) * t,
+                    view.a.y + (view.b.y - view.a.y) * t};
+    };
+    const auto parameterAt = [](const Vec2& a, const Vec2& b, const Vec2& p) {
+        const float dx = b.x - a.x;
+        const float dy = b.y - a.y;
+        const float lengthSq = dx * dx + dy * dy;
+        if (lengthSq < 1.0e-8f) {
+            return 0.0f;
+        }
+        return std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSq, 0.0f, 1.0f);
+    };
+    const auto makeEdgePoint = [&](int edgeIndex, float parameter, const Vec2& hit) {
+        const SceneMeshEdge& edge = edges[static_cast<size_t>(edgeIndex)];
+        out = SceneKnifePoint{};
+        out.onEdge = true;
+        out.edgeKey = MeshEdgeKey(edge.a, edge.b);
+        out.edgeT = edge.a < edge.b ? parameter : 1.0f - parameter;
+        out.local = MeshAdd(MeshScale(mesh.vertices[edge.a], 1.0f - parameter),
+                            MeshScale(mesh.vertices[edge.b], parameter));
+        out.screen = hit;
+    };
+
+    if (snapMidpoint) {
+        int bestEdge = -1;
+        float bestDistance = S(24.0f);
+        float bestDepth = std::numeric_limits<float>::max();
+        Vec2 bestHit{};
+        for (size_t i = 0; i < edges.size(); ++i) {
+            const SceneMeshEdge& edge = edges[i];
+            if (edge.a >= mesh.vertices.size() || edge.b >= mesh.vertices.size()) {
+                continue;
+            }
+            const MeshEditCachedEdge& view = views[i];
+            if (!view.projected) {
+                continue;
+            }
+            // Snap to the real 3D midpoint of the edge, projected into the view.
+            const Vec3 midLocal = MeshAdd(MeshScale(mesh.vertices[edge.a], 0.5f),
+                                          MeshScale(mesh.vertices[edge.b], 0.5f));
+            Vec2 midpoint{};
+            float midDepth = 0.0f;
+            if (!MeshProjectWorld(cache.camera,
+                                  MeshTransformPoint(cache.world, midLocal), midpoint,
+                                  &midDepth)) {
+                continue;
+            }
+            bool midpointVisible = false;
+            for (const auto& span : view.spans) {
+                const Vec2 a = pointAt(view, span.first);
+                const Vec2 b = pointAt(view, span.second);
+                if (DistanceToSegment(midpoint, a, b) <= S(1.5f)) {
+                    midpointVisible = true;
+                    break;
+                }
+            }
+            if (!midpointVisible) {
+                continue;
+            }
+            const float dx = midpoint.x - mouse.x;
+            const float dy = midpoint.y - mouse.y;
+            const float distance = std::sqrt(dx * dx + dy * dy);
+            if (distance < bestDistance - 0.05f ||
+                (std::fabs(distance - bestDistance) <= 0.05f && midDepth < bestDepth)) {
+                bestDistance = distance;
+                bestDepth = midDepth;
+                bestEdge = static_cast<int>(i);
+                bestHit = midpoint;
+            }
+        }
+        if (bestEdge >= 0) {
+            makeEdgePoint(bestEdge, 0.5f, bestHit);
+            return true;
+        }
+    }
+
+    int bestVertex = -1;
+    float bestDistanceSq = S(9.0f) * S(9.0f);
+    float bestDepth = std::numeric_limits<float>::max();
+    for (size_t i = 0; i < mesh.vertices.size(); ++i) {
+        if (!cache.vertexView.visible[i]) {
+            continue;
+        }
+        const Vec2& screen = cache.vertexView.screen[i];
+        const float dx = screen.x - mouse.x;
+        const float dy = screen.y - mouse.y;
+        const float distanceSq = dx * dx + dy * dy;
+        const float depth = cache.vertexView.depth[i];
+        if (distanceSq < bestDistanceSq - 0.01f ||
+            (std::fabs(distanceSq - bestDistanceSq) <= 0.01f && depth < bestDepth)) {
+            bestDistanceSq = distanceSq;
+            bestDepth = depth;
+            bestVertex = static_cast<int>(i);
+        }
+    }
+    if (bestVertex >= 0) {
+        out = SceneKnifePoint{};
+        out.onVertex = true;
+        out.vertex = static_cast<uint32_t>(bestVertex);
+        out.local = mesh.vertices[static_cast<size_t>(bestVertex)];
+        out.screen = cache.vertexView.screen[static_cast<size_t>(bestVertex)];
+        return true;
+    }
+
+    int bestEdge = -1;
+    float bestDistance = S(8.0f);
+    float bestParameter = 0.0f;
+    float bestEdgeDepth = std::numeric_limits<float>::max();
+    Vec2 bestHit{};
+    for (size_t i = 0; i < edges.size(); ++i) {
+        const MeshEditCachedEdge& view = views[i];
+        if (!view.projected) {
+            continue;
+        }
+        for (const auto& span : view.spans) {
+            const Vec2 a = pointAt(view, span.first);
+            const Vec2 b = pointAt(view, span.second);
+            const float distance = DistanceToSegment(mouse, a, b);
+            if (distance > bestDistance + 0.05f) {
+                continue;
+            }
+            const float local = parameterAt(a, b, mouse);
+            const Vec2 hit{a.x + (b.x - a.x) * local, a.y + (b.y - a.y) * local};
+            const float parameter = span.first + (span.second - span.first) * local;
+            const float depth = MeshEditDepthAlong(view.depthA, view.depthB, parameter,
+                                                   cache.camera.perspective);
+            if (distance < bestDistance - 0.05f ||
+                (std::fabs(distance - bestDistance) <= 0.05f && depth < bestEdgeDepth)) {
+                bestDistance = distance;
+                bestEdgeDepth = depth;
+                bestEdge = static_cast<int>(i);
+                bestParameter = parameter;
+                bestHit = hit;
+            }
+        }
+    }
+    if (bestEdge >= 0) {
+        // Convert the screen-space crossing parameter to the linear parameter
+        // along the 3D edge so the placed point is exactly on the edge and the
+        // cut station interpolates positions / UVs perspective-correctly.
+        float localParameter = bestParameter;
+        const MeshEditCachedEdge& view = views[static_cast<size_t>(bestEdge)];
+        if (cache.camera.perspective && view.depthA > 1.0e-6f && view.depthB > 1.0e-6f) {
+            const float w = (1.0f - bestParameter) / view.depthA +
+                            bestParameter / view.depthB;
+            if (w > 1.0e-12f) {
+                localParameter = (bestParameter / view.depthB) / w;
+            }
+        }
+        makeEdgePoint(bestEdge, localParameter, bestHit);
+        return true;
+    }
+    return false;
+}
+
+bool EditorWorkspace::ConfirmSceneKnife(bool closeLoop) {
+    if (!sceneKnife_.active) {
+        return false;
+    }
+    SceneKnifeState finished = std::move(sceneKnife_);
+    sceneKnife_ = SceneKnifeState{};
+    Panel* panel = FindPanel(finished.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return false;
+    }
+    SceneUiState& state = panel->scene;
+    SceneObject* object = state.doc.FindObject(finished.objectId);
+    if (!object || !object->mesh.has_value() || !state.editMode ||
+        state.editObjectId != finished.objectId || finished.points.size() < 2) {
+        return false;
+    }
+    const Rect body = SceneMeshViewportBody(*panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return false;
+    }
+    const MeshEditCamera camera = BuildMeshEditCamera(panel->view, body);
+    const Mat4 world = state.doc.WorldMatrix(object->id);
+    const SceneMeshEditOverlayCache& cache = EnsureSceneMeshEditOverlayCache(*panel);
+    MeshKnifeCutView view;
+    view.depthMap = &cache.depthMap;
+    view.objectKey = cache.objectKey;
+    view.occlude = !finished.xray;
+    MeshKnifeBuild built = BuildMeshKnife(*object, finished.points, closeLoop,
+                                          state.editSelectMode, camera, world, view);
+    if (!built.ok) {
+        return false;
+    }
+    *object->mesh = std::move(built.mesh);
+    object->meshRenderers = std::move(built.renderers);
+    state.editSelected = std::move(built.selection);
+    state.editSelectOrder.clear();
+    state.editHover = -1;
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    state.dirty = true;
+    RefreshSceneTitle(*panel);
+    std::string label = "裁切";
+    if (built.cutCount > 1) {
+        label += " " + std::to_string(built.cutCount) + " 刀";
+    }
+    CommitSceneHistory(*panel, label);
+    return true;
+}
+
+void EditorWorkspace::CancelSceneKnife() {
+    sceneKnife_ = SceneKnifeState{};
+}
+
+void EditorWorkspace::UpdateSceneKnifeInput(const UiInput& input) {
+    Panel* panel = FindPanel(sceneKnife_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        CancelSceneKnife();
+        return;
+    }
+    SceneUiState& state = panel->scene;
+    SceneObject* object = state.doc.FindObject(sceneKnife_.objectId);
+    if (!object || !object->mesh.has_value() || !state.editMode ||
+        state.editObjectId != sceneKnife_.objectId) {
+        CancelSceneKnife();
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        CancelSceneKnife();
+        return;
+    }
+    const Rect body = SceneMeshViewportBody(*panel);
+    const bool overBody = body.w > 0.0f && body.h > 0.0f &&
+                          body.contains(input.mouseX, input.mouseY);
+
+    if (!input.ctrl && !input.alt && ContainsKey(input, GLFW_KEY_V)) {
+        sceneKnife_.xray = !sceneKnife_.xray;
+    }
+    if ((ContainsKey(input, GLFW_KEY_BACKSPACE) ||
+         (input.ctrl && ContainsKey(input, GLFW_KEY_Z))) &&
+        !sceneKnife_.points.empty()) {
+        sceneKnife_.points.pop_back();
+        sceneKnife_.lastClickTime = -10000.0;
+    }
+    const bool confirmKey = ContainsKey(input, GLFW_KEY_ENTER) ||
+                            ContainsKey(input, GLFW_KEY_KP_ENTER) ||
+                            ContainsKey(input, GLFW_KEY_SPACE);
+
+    sceneKnife_.hoverValid = false;
+    sceneKnife_.hoverOnFirst = false;
+    SceneKnifePoint hover{};
+    if (overBody &&
+        PickSceneKnifePoint(*panel, input.mouseX, input.mouseY, hover, input.shift,
+                            input.ctrl)) {
+        sceneKnife_.hoverValid = true;
+        sceneKnife_.hover = hover;
+    }
+    if (overBody && sceneKnife_.points.size() >= 3) {
+        const Vec2 first = sceneKnife_.points.front().screen;
+        const float dx = input.mouseX - first.x;
+        const float dy = input.mouseY - first.y;
+        if (dx * dx + dy * dy <= S(9.0f) * S(9.0f)) {
+            sceneKnife_.hoverOnFirst = true;
+        }
+    }
+
+    if (input.mousePressed) {
+        // Double click closes the loop back to the first point and applies.
+        if (sceneKnife_.points.size() >= 2 && input.time - sceneKnife_.lastClickTime <= 0.35 &&
+            std::fabs(input.mouseX - sceneKnife_.lastClickX) <= S(5.0f) &&
+            std::fabs(input.mouseY - sceneKnife_.lastClickY) <= S(5.0f)) {
+            (void)ConfirmSceneKnife(true);
+            return;
+        }
+        if (sceneKnife_.hoverOnFirst) {
+            (void)ConfirmSceneKnife(true);
+            return;
+        }
+        if (overBody) {
+            SceneKnifePoint point{};
+            if (!PickSceneKnifePoint(*panel, input.mouseX, input.mouseY, point, input.shift,
+                                     input.ctrl)) {
+                point = SceneKnifePoint{};
+                point.screen = {input.mouseX, input.mouseY};
+            }
+            bool duplicate = false;
+            if (!sceneKnife_.points.empty()) {
+                const Vec2& last = sceneKnife_.points.back().screen;
+                const float dx = last.x - point.screen.x;
+                const float dy = last.y - point.screen.y;
+                duplicate = dx * dx + dy * dy <= S(3.0f) * S(3.0f);
+            }
+            if (!duplicate) {
+                sceneKnife_.points.push_back(point);
+            }
+            sceneKnife_.lastClickTime = input.time;
+            sceneKnife_.lastClickX = input.mouseX;
+            sceneKnife_.lastClickY = input.mouseY;
+        }
+        return;
+    }
+    // Freehand drag: while the button is held, crossing another visible edge
+    // adds that edge point to the path, like Blender's knife drag-cut.
+    if (input.mouseDown && !input.mousePressed && !sceneKnife_.points.empty() &&
+        overBody) {
+        SceneKnifePoint point{};
+        if (PickSceneKnifePoint(*panel, input.mouseX, input.mouseY, point, input.shift,
+                                input.ctrl)) {
+            const Vec2& last = sceneKnife_.points.back().screen;
+            const float dx = last.x - point.screen.x;
+            const float dy = last.y - point.screen.y;
+            if (dx * dx + dy * dy > S(4.0f) * S(4.0f)) {
+                sceneKnife_.points.push_back(point);
+                sceneKnife_.lastClickTime = -10000.0;
+            }
+        }
+    }
+    if (input.mousePressedRight) {
+        // Right click finishes the current path and starts a new cut, like
+        // Blender's Knife; with fewer than two points it leaves the tool.
+        if (sceneKnife_.points.size() >= 2 && ConfirmSceneKnife(false)) {
+            (void)BeginSceneKnife(*panel);
+        } else {
+            CancelSceneKnife();
+        }
+        return;
+    }
+    if (confirmKey) {
+        if (sceneKnife_.points.size() >= 2) {
+            (void)ConfirmSceneKnife(false);
+        }
+    }
+}
+
+std::string EditorWorkspace::SceneKnifeHudText() const {
+    if (!sceneKnife_.active) {
+        return {};
+    }
+    std::string status = "裁切 (" + Shortcuts().Display(ShortcutAction::MeshEditKnife) +
+                         ")   切割点 " + std::to_string(sceneKnife_.points.size());
+    if (sceneKnife_.xray) {
+        status += "   X 射线：开";
+    }
+    status += "   Enter/双击 确认 · 点击起点闭合 · Backspace 撤销 · Esc 取消 · "
+              "Shift 中点吸附 · Ctrl 关闭吸附 · V X射线";
+    return status;
+}
+
+Rect EditorWorkspace::SceneKnifeHudRect(const Panel& panel) const {
+    if (!sceneKnife_.active || sceneKnife_.panelId != panel.id) {
+        return {};
+    }
+    const Rect body = SceneMeshViewportBody(panel);
+    if (body.w <= S(40.0f) || body.h <= S(40.0f)) {
+        return {};
+    }
+    const std::string status = SceneKnifeHudText();
+    const int hudPx = Px(13.0f);
+    const float textWidth = fonts_.Measure(status, kMeshFaceRegular, hudPx);
+    return {body.x + S(12.0f), body.bottom() - S(46.0f),
+            std::min(textWidth + S(24.0f), std::max(S(40.0f), body.w - S(24.0f))),
+            S(32.0f)};
+}
+
+void EditorWorkspace::DrawSceneKnifeOverlay(DrawList& drawList, const Panel& panel) {
+    if (!sceneKnife_.active || sceneKnife_.panelId != panel.id) {
+        return;
+    }
+    const Rect body = SceneMeshViewportBody(panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return;
+    }
+    drawList.SetScissor(body);
+    const Color line{0x9C, 0xE8, 0x5A, 255};
+    const Color glow{0x9C, 0xE8, 0x5A, 46};
+    const Color rubber{0xFF, 0xFF, 0xFF, 210};
+    const auto& points = sceneKnife_.points;
+    for (size_t i = 0; i + 1 < points.size(); ++i) {
+        drawList.AddLineGradient(points[i].screen, points[i + 1].screen, S(6.0f), glow, glow);
+        drawList.AddLineGradient(points[i].screen, points[i + 1].screen,
+                                 std::max(1.6f, S(2.0f)), line, line);
+    }
+    if (!points.empty() && body.contains(mouseX_, mouseY_)) {
+        Vec2 end{mouseX_, mouseY_};
+        if (sceneKnife_.hoverOnFirst) {
+            end = points.front().screen;
+        } else if (sceneKnife_.hoverValid) {
+            end = sceneKnife_.hover.screen;
+        }
+        const Vec2 start = points.back().screen;
+        if (std::fabs(start.x - end.x) + std::fabs(start.y - end.y) > 0.5f) {
+            drawList.AddLineGradient(start, end, std::max(1.2f, S(1.5f)), rubber, rubber);
+        }
+    }
+    const auto drawHandle = [&](const Vec2& p, float size, const Color& fill,
+                                const Color& rim) {
+        const Rect box{p.x - size * 0.5f, p.y - size * 0.5f, size, size};
+        drawList.AddRect({box.x - 1.0f, box.y - 1.0f, box.w + 2.0f, box.h + 2.0f}, rim);
+        drawList.AddRect(box, fill);
+    };
+    for (const SceneKnifePoint& point : points) {
+        drawHandle(point.screen, std::max(5.0f, S(6.0f)), line,
+                   Color{0x10, 0x18, 0x0C, 255});
+    }
+    if (!points.empty() && sceneKnife_.hoverOnFirst) {
+        drawList.AddCircle(points.front().screen, S(10.0f), WithAlpha(line, 90), 24);
+    }
+    if (sceneKnife_.hoverValid && !sceneKnife_.hoverOnFirst) {
+        drawHandle(sceneKnife_.hover.screen, std::max(5.0f, S(6.0f)),
+                   Color{0xFF, 0xFF, 0xFF, 235}, line);
+    }
+    drawList.SetScissor(body);
+}
+
+void EditorWorkspace::DrawSceneKnifeHud(DrawList& drawList, const Panel& panel) {
+    if (!sceneKnife_.active || sceneKnife_.panelId != panel.id) {
+        return;
+    }
+    const Rect hud = SceneKnifeHudRect(panel);
+    if (hud.w <= 1.0f || hud.h <= 1.0f) {
+        return;
+    }
+    drawList.AddRoundedRect(hud, S(7.0f), Color{0x14, 0x1C, 0x10, 238});
+    drawList.AddRoundedRectOutline(hud, S(7.0f), std::max(1.0f, S(1.0f)),
+                                   WithAlpha(Color{0x9C, 0xE8, 0x5A, 255}, 220));
+    const int hudPx = Px(13.0f);
+    drawList.AddTextEllipsized(fonts_, hud.x + S(12.0f),
+                               BaselineInRect(hud, kMeshFaceRegular, hudPx),
+                               SceneKnifeHudText(), kMeshFaceRegular, hudPx,
+                               Color{0xF2, 0xFA, 0xEC, 255}, hud.w - S(24.0f));
+}
+
+// ---------------------------------------------------------------------------
+// Blender-style Connect Vertex Path (J)
+//
+// Two selected vertices are connected by an edge; when they do not share a
+// face the straight line between them splits the faces it crosses, exactly
+// like a two-point knife cut (independent of occlusion). With more vertices
+// the click order is followed; when every consecutive pair is already
+// connected the path is closed, like Blender's operator.
+// ---------------------------------------------------------------------------
+
+bool EditorWorkspace::TryStartSceneConnectVertexPath(const UiInput& input) {
+    if (input.mousePressed || input.mousePressedRight || input.mousePressedMiddle) {
+        return false;
+    }
+    if (input.ctrl || input.alt) {
+        return false;
+    }
+    if (!MatchesShortcut(input, ShortcutAction::MeshEditConnectVertexPath)) {
+        return false;
+    }
+    Panel* panel = PanelAt(mouseX_, mouseY_);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded || !panel->scene.editMode || panel->scene.materialMode) {
+        return false;
+    }
+    const Rect body = SceneMeshViewportBody(*panel);
+    if (!body.contains(mouseX_, mouseY_)) {
+        return false;
+    }
+    return ConnectSceneMeshVertexPath(*panel);
+}
+
+bool EditorWorkspace::ConnectSceneMeshVertexPath(Panel& panel) {
+    SceneUiState& state = panel.scene;
+    if (!state.editMode || state.materialMode ||
+        state.editSelectMode != SceneMeshSelectMode::Vertex) {
+        return false;
+    }
+    SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!object || !object->mesh.has_value()) {
+        return false;
+    }
+    const size_t vertexCount = object->mesh->vertices.size();
+    std::vector<int> ordered;
+    if (state.editSelected.size() == 2) {
+        for (int index : state.editSelected) {
+            if (index >= 0 && static_cast<size_t>(index) < vertexCount) {
+                ordered.push_back(index);
+            }
+        }
+    } else if (state.editSelected.size() > 2) {
+        if (state.editSelectOrder.size() != state.editSelected.size()) {
+            return false; // no usable selection order (Blender reports the same)
+        }
+        for (int index : state.editSelectOrder) {
+            if (index < 0 || static_cast<size_t>(index) >= vertexCount ||
+                state.editSelected.count(index) == 0) {
+                return false;
+            }
+            ordered.push_back(index);
+        }
+    }
+    if (ordered.size() < 2) {
+        return false;
+    }
+    const Rect body = SceneMeshViewportBody(panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return false;
+    }
+    const MeshEditCamera camera = BuildMeshEditCamera(panel.view, body);
+    const Mat4 world = state.doc.WorldMatrix(object->id);
+    SceneObject working = *object;
+
+    const auto hasEdge = [](const SceneMesh& mesh, uint32_t a, uint32_t b) {
+        if (a == b) {
+            return true;
+        }
+        const uint64_t key = MeshEdgeKey(a, b);
+        const std::vector<SceneMeshEdge> edges = SceneMeshEdges(mesh);
+        for (const SceneMeshEdge& edge : edges) {
+            if (MeshEdgeKey(edge.a, edge.b) == key) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto isWireVertex = [](const SceneMesh& mesh, uint32_t vertex) {
+        for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+            for (uint32_t corner : polygon) {
+                if (corner == vertex) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+    bool anyWire = false;
+    for (int index : ordered) {
+        if (isWireVertex(*working.mesh, static_cast<uint32_t>(index))) {
+            anyWire = true;
+        }
+    }
+    MeshKnifeCutView view;
+    view.occlude = false;
+    std::set<int> selection;
+    int changed = 0;
+    const auto connectPair = [&](uint32_t a, uint32_t b) -> bool {
+        if (a == b) {
+            return false;
+        }
+        if (hasEdge(*working.mesh, a, b)) {
+            selection.insert(static_cast<int>(a));
+            selection.insert(static_cast<int>(b));
+            return false;
+        }
+        if (anyWire) {
+            working.mesh->wireEdges.push_back({std::min(a, b), std::max(a, b)});
+            selection.insert(static_cast<int>(a));
+            selection.insert(static_cast<int>(b));
+            return true;
+        }
+        // Both vertices on the same face: split that face (and every other
+        // shared face) directly along the chord, like Blender's connect-pair
+        // operator. This never cuts unrelated hidden faces.
+        std::vector<size_t> sharedFaces;
+        for (size_t p = 0; p < working.mesh->polygons.size(); ++p) {
+            const std::vector<uint32_t>& poly = working.mesh->polygons[p];
+            bool hasA = false;
+            bool hasB = false;
+            for (uint32_t corner : poly) {
+                hasA = hasA || corner == a;
+                hasB = hasB || corner == b;
+            }
+            if (hasA && hasB) {
+                sharedFaces.push_back(p);
+            }
+        }
+        if (!sharedFaces.empty()) {
+            bool changedHere = false;
+            for (size_t p : sharedFaces) {
+                const std::vector<int> owners = BuildFaceRendererOwners(working);
+                const int owner = p < owners.size() ? owners[p] : 0;
+                const size_t newIndex = SplitMeshPolygonAlongChord(*working.mesh, p, a, b);
+                if (newIndex == std::numeric_limits<size_t>::max()) {
+                    continue;
+                }
+                MeshAssignNewPolygonToRenderer(working.meshRenderers, owner,
+                                               static_cast<uint32_t>(newIndex));
+                selection.insert(static_cast<int>(a));
+                selection.insert(static_cast<int>(b));
+                changedHere = true;
+            }
+            return changedHere;
+        }
+        std::vector<SceneKnifePoint> points(2);
+        points[0].onVertex = true;
+        points[0].vertex = a;
+        points[0].local = working.mesh->vertices[a];
+        points[1].onVertex = true;
+        points[1].vertex = b;
+        points[1].local = working.mesh->vertices[b];
+        MeshKnifeBuild built = BuildMeshKnife(working, points, false,
+                                              SceneMeshSelectMode::Vertex, camera, world, view);
+        if (!built.ok) {
+            return false;
+        }
+        *working.mesh = std::move(built.mesh);
+        working.meshRenderers = std::move(built.renderers);
+        selection.insert(built.selection.begin(), built.selection.end());
+        return true;
+    };
+    for (size_t i = 0; i + 1 < ordered.size(); ++i) {
+        if (connectPair(static_cast<uint32_t>(ordered[i]),
+                        static_cast<uint32_t>(ordered[i + 1]))) {
+            ++changed;
+        }
+    }
+    if (changed == 0) {
+        // Existing loops: close the selection, like Blender.
+        if (connectPair(static_cast<uint32_t>(ordered.back()),
+                        static_cast<uint32_t>(ordered.front()))) {
+            ++changed;
+        }
+    }
+    if (changed == 0) {
+        return false;
+    }
+    *object->mesh = std::move(*working.mesh);
+    object->meshRenderers = std::move(working.meshRenderers);
+    state.editSelected = std::move(selection);
+    state.editSelectOrder.clear();
+    state.editHover = -1;
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    state.dirty = true;
+    RefreshSceneTitle(panel);
+    CommitSceneHistory(panel, "连接顶点");
+    NormalizeSceneMeshEditState(panel);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Delete menu for Edge / Face selections: 删除 (the original delete) or
+// 融并边 / 融并面 (Blender's Dissolve Edges / Dissolve Faces).
+// ---------------------------------------------------------------------------
+
+bool EditorWorkspace::OpenSceneMeshDeleteMenu(Panel& panel) {
+    SceneUiState& state = panel.scene;
+    if (!state.editMode || state.materialMode || state.editSelected.empty() ||
+        state.editSelectMode == SceneMeshSelectMode::Vertex) {
+        return false;
+    }
+    const SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!object || !object->mesh.has_value()) {
+        return false;
+    }
+    const Rect body = SceneMeshViewportBody(panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return false;
+    }
+    SceneDeleteMenuState menu;
+    menu.open = true;
+    menu.panelId = panel.id;
+    menu.mode = state.editSelectMode;
+    const float width = S(176.0f);
+    const float itemHeight = S(30.0f);
+    const float padding = S(4.0f);
+    const float height = itemHeight * 2.0f + padding * 2.0f;
+    float x = mouseX_ + S(6.0f);
+    float y = mouseY_ + S(6.0f);
+    x = std::clamp(x, body.x + S(4.0f),
+                   std::max(body.x + S(4.0f), body.right() - width - S(4.0f)));
+    y = std::clamp(y, body.y + S(4.0f),
+                   std::max(body.y + S(4.0f), body.bottom() - height - S(4.0f)));
+    menu.rect = {x, y, width, height};
+    menu.items[0] = {x + padding, y + padding, width - padding * 2.0f, itemHeight};
+    menu.items[1] = {x + padding, y + padding + itemHeight, width - padding * 2.0f,
+                     itemHeight};
+    menu.hoverItem = -1;
+    sceneDeleteMenu_ = menu;
+    return true;
+}
+
+void EditorWorkspace::CloseSceneMeshDeleteMenu() {
+    sceneDeleteMenu_ = SceneDeleteMenuState{};
+}
+
+Rect EditorWorkspace::SceneDeleteMenuItemRect(const Panel& panel, int index) const {
+    if (!sceneDeleteMenu_.open || sceneDeleteMenu_.panelId != panel.id || index < 0 ||
+        index > 1) {
+        return {};
+    }
+    return sceneDeleteMenu_.items[index];
+}
+
+Rect EditorWorkspace::SceneMeshDeleteMenuItemRect(int panelId, int index) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return {};
+    }
+    return SceneDeleteMenuItemRect(*panel, index);
+}
+
+std::string EditorWorkspace::SceneMeshDeleteMenuItemLabel(int panelId, int index) const {
+    if (!sceneDeleteMenu_.open || sceneDeleteMenu_.panelId != panelId) {
+        return {};
+    }
+    if (index == 0) {
+        return "删除";
+    }
+    if (index == 1) {
+        return sceneDeleteMenu_.mode == SceneMeshSelectMode::Edge ? "融并边" : "融并面";
+    }
+    return {};
+}
+
+bool EditorWorkspace::ApplySceneMeshDeleteMenuItem(Panel& panel, int index) {
+    if (index == 0) {
+        return DeleteSceneMeshEditSelection(panel);
+    }
+    if (index == 1) {
+        return DissolveSceneMeshEditSelection(panel);
+    }
+    return false;
+}
+
+void EditorWorkspace::UpdateSceneDeleteMenuInput(const UiInput& input) {
+    Panel* panel = FindPanel(sceneDeleteMenu_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        !panel->scene.editMode) {
+        CloseSceneMeshDeleteMenu();
+        return;
+    }
+    SceneUiState& state = panel->scene;
+    if (state.editSelectMode != sceneDeleteMenu_.mode || state.editSelected.empty()) {
+        CloseSceneMeshDeleteMenu();
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        CloseSceneMeshDeleteMenu();
+        return;
+    }
+    sceneDeleteMenu_.hoverItem = -1;
+    for (int i = 0; i < 2; ++i) {
+        if (sceneDeleteMenu_.items[i].contains(input.mouseX, input.mouseY)) {
+            sceneDeleteMenu_.hoverItem = i;
+        }
+    }
+    if (input.mousePressedRight) {
+        CloseSceneMeshDeleteMenu();
+        return;
+    }
+    if (input.mousePressed) {
+        if (sceneDeleteMenu_.hoverItem >= 0) {
+            const int item = sceneDeleteMenu_.hoverItem;
+            CloseSceneMeshDeleteMenu();
+            (void)ApplySceneMeshDeleteMenuItem(*panel, item);
+        } else {
+            CloseSceneMeshDeleteMenu();
+        }
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ENTER) || ContainsKey(input, GLFW_KEY_KP_ENTER)) {
+        const int item = sceneDeleteMenu_.hoverItem >= 0 ? sceneDeleteMenu_.hoverItem : 0;
+        CloseSceneMeshDeleteMenu();
+        (void)ApplySceneMeshDeleteMenuItem(*panel, item);
+    }
+}
+
+void EditorWorkspace::DrawSceneMeshDeleteMenu(DrawList& drawList, const Panel& panel) {
+    if (!sceneDeleteMenu_.open || sceneDeleteMenu_.panelId != panel.id) {
+        return;
+    }
+    const Rect rect = sceneDeleteMenu_.rect;
+    if (rect.w <= 1.0f || rect.h <= 1.0f) {
+        return;
+    }
+    drawList.AddRect({rect.x + S(2.0f), rect.y + S(4.0f), rect.w, rect.h},
+                     Color{0, 0, 0, 70});
+    drawList.AddRoundedRect(rect, S(7.0f), Color{0x1F, 0x1B, 0x18, 250});
+    drawList.AddRoundedRectOutline(rect, S(7.0f), std::max(1.0f, S(1.0f)),
+                                   Color{0x8A, 0x59, 0x30, 235});
+    const int labelPx = Px(12.5f);
+    for (int i = 0; i < 2; ++i) {
+        const Rect item = sceneDeleteMenu_.items[i];
+        const bool hovered = sceneDeleteMenu_.hoverItem == i;
+        if (hovered) {
+            drawList.AddRoundedRect(item, S(5.0f), Color{0xE8, 0x82, 0x22, 255});
+        }
+        const std::string label =
+            i == 0 ? "删除"
+                   : (sceneDeleteMenu_.mode == SceneMeshSelectMode::Edge ? "融并边"
+                                                                         : "融并面");
+        const Color color = hovered ? Color{255, 255, 255, 255}
+                                    : Color{0xF4, 0xEA, 0xDF, 248};
+        drawList.AddText(fonts_, item.x + S(12.0f),
+                         BaselineInRect(item, kMeshFaceBold, labelPx), label, kMeshFaceBold,
+                         labelPx, color);
+        const char* hint = i == 0
+                               ? "Delete"
+                               : (sceneDeleteMenu_.mode == SceneMeshSelectMode::Edge
+                                      ? "Dissolve Edges"
+                                      : "Dissolve Faces");
+        const int hintPx = Px(10.0f);
+        const float hintWidth = fonts_.Measure(hint, kMeshFaceRegular, hintPx);
+        if (hintWidth < item.w - S(80.0f)) {
+            drawList.AddText(fonts_, item.right() - S(10.0f) - hintWidth,
+                             BaselineInRect(item, kMeshFaceRegular, hintPx), hint,
+                             kMeshFaceRegular, hintPx, WithAlpha(color, 150));
+        }
+    }
+}
+
+bool EditorWorkspace::DissolveSceneMeshEditSelection(Panel& panel) {
+    SceneUiState& state = panel.scene;
+    if (!state.editMode || state.materialMode || state.editSelected.empty()) {
+        return false;
+    }
+    SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!object || !object->mesh.has_value()) {
+        return false;
+    }
+    MeshDissolveBuild built;
+    std::string label;
+    if (state.editSelectMode == SceneMeshSelectMode::Edge) {
+        built = BuildMeshDissolveEdges(*object, state.editSelected);
+        label = "融并边";
+        if (built.ok) {
+            // In Edge select mode the boundary edges of the merged face(s)
+            // become the selection, like Blender's face-to-edge flush.
+            std::set<uint64_t> keys;
+            for (int face : built.mergedFaces) {
+                if (face < 0 ||
+                    static_cast<size_t>(face) >= built.mesh.polygons.size()) {
+                    continue;
+                }
+                const std::vector<uint32_t>& poly =
+                    built.mesh.polygons[static_cast<size_t>(face)];
+                for (size_t i = 0; i < poly.size(); ++i) {
+                    keys.insert(MeshEdgeKey(poly[i], poly[(i + 1) % poly.size()]));
+                }
+            }
+            std::set<int> edgeSelection;
+            const std::vector<SceneMeshEdge> edges = SceneMeshEdges(built.mesh);
+            for (size_t i = 0; i < edges.size(); ++i) {
+                if (keys.count(MeshEdgeKey(edges[i].a, edges[i].b)) > 0) {
+                    edgeSelection.insert(static_cast<int>(i));
+                }
+            }
+            built.mergedFaces = std::move(edgeSelection);
+        }
+    } else if (state.editSelectMode == SceneMeshSelectMode::Face) {
+        built = BuildMeshDissolveFaces(*object, state.editSelected);
+        label = "融并面";
+    } else {
+        return false;
+    }
+    if (!built.ok) {
+        return false;
+    }
+    *object->mesh = std::move(built.mesh);
+    object->meshRenderers = std::move(built.renderers);
+    state.editSelected = std::move(built.mergedFaces);
+    state.editSelectOrder.clear();
+    state.editHover = -1;
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    state.dirty = true;
+    RefreshSceneTitle(panel);
+    CommitSceneHistory(panel, label);
+    NormalizeSceneMeshEditState(panel);
+    return true;
 }

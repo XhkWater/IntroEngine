@@ -222,6 +222,8 @@ ShortcutCategory ShortcutActionCategory(ShortcutAction action) {
     case ShortcutAction::MeshEditInvertSelection:
     case ShortcutAction::MeshEditExtrude:
     case ShortcutAction::MeshEditSubdivide:
+    case ShortcutAction::MeshEditKnife:
+    case ShortcutAction::MeshEditConnectVertexPath:
     case ShortcutAction::MeshEditDelete:
     case ShortcutAction::MeshEditDeleteAlt:
         return ShortcutCategory::MeshEdit;
@@ -380,6 +382,10 @@ const char* ShortcutActionId(ShortcutAction action) {
         return "mesh_edit.extrude";
     case ShortcutAction::MeshEditSubdivide:
         return "mesh_edit.subdivide";
+    case ShortcutAction::MeshEditKnife:
+        return "mesh_edit.knife";
+    case ShortcutAction::MeshEditConnectVertexPath:
+        return "mesh_edit.connect_vertex_path";
     case ShortcutAction::MeshEditDelete:
         return "mesh_edit.delete";
     case ShortcutAction::MeshEditDeleteAlt:
@@ -527,6 +533,10 @@ const char* ShortcutActionLabel(ShortcutAction action) {
         return "挤出";
     case ShortcutAction::MeshEditSubdivide:
         return "细分";
+    case ShortcutAction::MeshEditKnife:
+        return "裁切";
+    case ShortcutAction::MeshEditConnectVertexPath:
+        return "连接顶点路径";
     case ShortcutAction::MeshEditDelete:
         return "删除所选元素";
     case ShortcutAction::MeshEditDeleteAlt:
@@ -888,6 +898,12 @@ KeyBinding ShortcutManager::DefaultBinding(ShortcutAction action) {
         break;
     case ShortcutAction::MeshEditSubdivide:
         binding.key = GLFW_KEY_D;
+        break;
+    case ShortcutAction::MeshEditKnife:
+        binding.key = GLFW_KEY_K;
+        break;
+    case ShortcutAction::MeshEditConnectVertexPath:
+        binding.key = GLFW_KEY_J;
         break;
     case ShortcutAction::MeshEditDelete:
         binding.key = GLFW_KEY_X;

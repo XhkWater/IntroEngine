@@ -1551,6 +1551,1391 @@ bool HasSubdivisibleMeshSelection(const SceneMesh& mesh, SceneMeshSelectMode mod
     return false;
 }
 
+// ---------------------------------------------------------------------------
+// Blender-style Knife topology tool (K), Connect Vertex Path (J) and
+// Dissolve Edges / Faces (Delete menu).
+//
+// The knife cuts in the view plane: every clicked point is snapped to a
+// visible vertex, lies on a visible edge, or is a free viewport point. Each
+// cut segment is intersected with the projected polygons; the faces it crosses
+// are split along the chord, new vertices are inserted into every face that
+// shares a crossed edge (no T-junctions) and positions / UVs are interpolated
+// linearly. Hidden faces are only cut with X-ray enabled.
+// ---------------------------------------------------------------------------
+
+struct MeshKnifeStation {
+    float t = 0.0f; // canonical parameter from the lower to the higher vertex id
+    uint32_t vertex = 0;
+};
+
+struct MeshKnifeEvent {
+    float t = 0.0f;      // along the cut segment
+    int kind = 0;        // 0 vertex, 1 edge, 2 interior point
+    uint32_t vertex = 0; // vertex events
+    size_t edge = 0;     // edge events: polygon corner index
+    float edgeS = 0.0f;  // edge events: parameter from the corner to the next
+    Vec3 local{};
+    Vec2 screen{};
+};
+
+struct MeshKnifeCutView {
+    const MeshEditDepthMap* depthMap = nullptr;
+    uint64_t objectKey = 0;
+    bool occlude = true;
+};
+
+struct MeshKnifeBuild {
+    bool ok = false;
+    SceneMesh mesh;
+    std::vector<SceneMeshRenderer> renderers;
+    std::set<int> selection;
+    int cutCount = 0;
+    int newVertexCount = 0;
+};
+
+bool MeshPointInPolygon2D(const Vec2& p, const std::vector<Vec2>& loop) {
+    bool inside = false;
+    const size_t count = loop.size();
+    for (size_t i = 0, j = count - 1; i < count; j = i++) {
+        const Vec2& a = loop[i];
+        const Vec2& b = loop[j];
+        if (((a.y > p.y) != (b.y > p.y)) &&
+            (p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x)) {
+            inside = !inside;
+        }
+    }
+    return inside;
+}
+
+// Splits polygon p along the chord between two of its existing corners (the
+// Connect Vertex Path case where both vertices share a face). Returns the
+// index of the appended polygon, or SIZE_MAX when the corners are already
+// adjacent and nothing was split.
+size_t SplitMeshPolygonAlongChord(SceneMesh& mesh, size_t p, uint32_t a, uint32_t b) {
+    if (p >= mesh.polygons.size() || p >= mesh.polygonUVs.size()) {
+        return std::numeric_limits<size_t>::max();
+    }
+    std::vector<uint32_t>& loop = mesh.polygons[p];
+    std::vector<Vec2>& uv = mesh.polygonUVs[p];
+    const size_t n = loop.size();
+    if (n < 3 || uv.size() != n || a == b) {
+        return std::numeric_limits<size_t>::max();
+    }
+    int ia = -1;
+    int ib = -1;
+    for (size_t i = 0; i < n; ++i) {
+        if (loop[i] == a) {
+            ia = static_cast<int>(i);
+        }
+        if (loop[i] == b) {
+            ib = static_cast<int>(i);
+        }
+    }
+    if (ia < 0 || ib < 0 || ia == ib) {
+        return std::numeric_limits<size_t>::max();
+    }
+    const size_t i = static_cast<size_t>(std::min(ia, ib));
+    const size_t j = static_cast<size_t>(std::max(ia, ib));
+    if (j == i + 1 || (i == 0 && j == n - 1)) {
+        return std::numeric_limits<size_t>::max();
+    }
+    std::vector<uint32_t> pieceA(loop.begin() + static_cast<std::ptrdiff_t>(i),
+                                 loop.begin() + static_cast<std::ptrdiff_t>(j + 1));
+    std::vector<Vec2> uvA(uv.begin() + static_cast<std::ptrdiff_t>(i),
+                          uv.begin() + static_cast<std::ptrdiff_t>(j + 1));
+    std::vector<uint32_t> pieceB;
+    std::vector<Vec2> uvB;
+    for (size_t k = j; k < n; ++k) {
+        pieceB.push_back(loop[k]);
+        uvB.push_back(uv[k]);
+    }
+    for (size_t k = 0; k <= i; ++k) {
+        pieceB.push_back(loop[k]);
+        uvB.push_back(uv[k]);
+    }
+    if (pieceA.size() < 3 || pieceB.size() < 3) {
+        return std::numeric_limits<size_t>::max();
+    }
+    loop = std::move(pieceA);
+    uv = std::move(uvA);
+    const size_t newIndex = mesh.polygons.size();
+    mesh.polygons.push_back(std::move(pieceB));
+    mesh.polygonUVs.push_back(std::move(uvB));
+    return newIndex;
+}
+
+// One Knife session on a working copy of the mesh. Vertex indices of the
+// original mesh never move, so cut points captured by the modal (vertex ids /
+// original edge keys) stay valid for the whole build.
+struct MeshKnifeBuilder {
+    SceneMesh mesh;
+    std::vector<int> faceOrigin; // original polygon index of every working face
+    std::vector<int> faceOwner;  // renderer index of every working face
+    std::map<uint64_t, std::vector<MeshKnifeStation>> stations; // original edge -> stations
+    std::unordered_map<uint32_t, uint64_t> stationEdge;
+    std::unordered_map<uint32_t, float> stationT;
+    std::set<uint64_t> chordEdges;
+    std::set<uint32_t> chordVertices;
+    std::set<size_t> cutFaces;
+    std::set<uint32_t> newVertices;
+    std::vector<Vec2> screen;
+    std::vector<float> depth;
+    std::vector<bool> projected;
+    MeshEditCamera camera{};
+    Mat4 world = IdentityMat4();
+    Mat4 worldInverse = IdentityMat4();
+    bool haveWorldInverse = false;
+    MeshKnifeCutView view{};
+    int cutCount = 0;
+
+    void EnsureScreen() {
+        const size_t count = mesh.vertices.size();
+        if (screen.size() >= count) {
+            return;
+        }
+        const size_t old = screen.size();
+        screen.resize(count);
+        depth.resize(count, 0.0f);
+        projected.resize(count, false);
+        for (size_t i = old; i < count; ++i) {
+            const Vec3 worldPoint = MeshTransformPoint(world, mesh.vertices[i]);
+            projected[i] = MeshProjectWorld(camera, worldPoint, screen[i], &depth[i]);
+        }
+    }
+
+    uint32_t CreateStation(uint64_t key, float t) {
+        t = std::clamp(t, 0.0f, 1.0f);
+        const uint32_t low = static_cast<uint32_t>(key >> 32);
+        const uint32_t high = static_cast<uint32_t>(key & 0xFFFFFFFFull);
+        if (low == high || low >= mesh.vertices.size() || high >= mesh.vertices.size()) {
+            return 0;
+        }
+        std::vector<MeshKnifeStation>& list = stations[key];
+        for (const MeshKnifeStation& station : list) {
+            if (std::fabs(station.t - t) <= 1.0e-4f) {
+                return station.vertex;
+            }
+        }
+        const Vec3 position = MeshAdd(MeshScale(mesh.vertices[low], 1.0f - t),
+                                      MeshScale(mesh.vertices[high], t));
+        const uint32_t vertex = static_cast<uint32_t>(mesh.vertices.size());
+        mesh.vertices.push_back(position);
+        newVertices.insert(vertex);
+        list.push_back({t, vertex});
+        std::sort(list.begin(), list.end(), [](const MeshKnifeStation& a,
+                                               const MeshKnifeStation& b) {
+            return a.t < b.t;
+        });
+        stationEdge[vertex] = key;
+        stationT[vertex] = t;
+        EnsureScreen();
+        return vertex;
+    }
+
+    // Resolves the original edge a polygon sub-edge (a, b) belongs to and the
+    // canonical parameters of both endpoints on it. Returns false for chords
+    // (edges created by the knife itself) and non-original connections.
+    bool EdgeOriginalInfo(uint32_t a, uint32_t b, uint64_t& key, float& ta,
+                          float& tb) const {
+        if (a == b) {
+            return false;
+        }
+        const uint64_t direct = MeshEdgeKey(a, b);
+        if (chordEdges.count(direct) > 0) {
+            return false;
+        }
+        const auto ita = stationEdge.find(a);
+        const auto itb = stationEdge.find(b);
+        if (ita != stationEdge.end()) {
+            key = ita->second;
+            ta = stationT.at(a);
+            if (itb != stationEdge.end()) {
+                if (itb->second != key) {
+                    return false;
+                }
+                tb = stationT.at(b);
+            } else {
+                const uint32_t low = static_cast<uint32_t>(key >> 32);
+                const uint32_t high = static_cast<uint32_t>(key & 0xFFFFFFFFull);
+                if (b == low) {
+                    tb = 0.0f;
+                } else if (b == high) {
+                    tb = 1.0f;
+                } else {
+                    return false;
+                }
+            }
+        } else if (itb != stationEdge.end()) {
+            key = itb->second;
+            tb = stationT.at(b);
+            const uint32_t low = static_cast<uint32_t>(key >> 32);
+            const uint32_t high = static_cast<uint32_t>(key & 0xFFFFFFFFull);
+            if (a == low) {
+                ta = 0.0f;
+            } else if (a == high) {
+                ta = 1.0f;
+            } else {
+                return false;
+            }
+        } else {
+            key = direct;
+            const uint32_t low = std::min(a, b);
+            ta = a == low ? 0.0f : 1.0f;
+            tb = b == low ? 0.0f : 1.0f;
+        }
+        return chordEdges.count(key) == 0;
+    }
+
+    void InsertStations(std::vector<uint32_t>& poly, std::vector<Vec2>& uv) const {
+        const size_t n = poly.size();
+        if (n < 3 || uv.size() != n) {
+            return;
+        }
+        bool any = false;
+        for (size_t i = 0; i < n && !any; ++i) {
+            uint64_t key;
+            float ta = 0.0f;
+            float tb = 0.0f;
+            if (EdgeOriginalInfo(poly[i], poly[(i + 1) % n], key, ta, tb) &&
+                stations.find(key) != stations.end()) {
+                any = true;
+            }
+        }
+        if (!any) {
+            return;
+        }
+        std::vector<uint32_t> nextPoly;
+        std::vector<Vec2> nextUV;
+        nextPoly.reserve(n + 4);
+        nextUV.reserve(n + 4);
+        for (size_t i = 0; i < n; ++i) {
+            const uint32_t a = poly[i];
+            const uint32_t b = poly[(i + 1) % n];
+            const Vec2 ua = uv[i];
+            const Vec2 ub = uv[(i + 1) % n];
+            nextPoly.push_back(a);
+            nextUV.push_back(ua);
+            uint64_t key;
+            float ta = 0.0f;
+            float tb = 0.0f;
+            if (!EdgeOriginalInfo(a, b, key, ta, tb) || std::fabs(tb - ta) < 1.0e-8f) {
+                continue;
+            }
+            const auto found = stations.find(key);
+            if (found == stations.end()) {
+                continue;
+            }
+            const std::vector<MeshKnifeStation>& list = found->second;
+            if (tb > ta) {
+                for (const MeshKnifeStation& station : list) {
+                    if (station.t <= ta + 1.0e-5f || station.t >= tb - 1.0e-5f) {
+                        continue;
+                    }
+                    const float localT = (station.t - ta) / (tb - ta);
+                    nextPoly.push_back(station.vertex);
+                    nextUV.push_back({ua.x + (ub.x - ua.x) * localT,
+                                      ua.y + (ub.y - ua.y) * localT});
+                }
+            } else {
+                for (auto it = list.rbegin(); it != list.rend(); ++it) {
+                    if (it->t >= ta - 1.0e-5f || it->t <= tb + 1.0e-5f) {
+                        continue;
+                    }
+                    const float localT = (it->t - ta) / (tb - ta);
+                    nextPoly.push_back(it->vertex);
+                    nextUV.push_back({ua.x + (ub.x - ua.x) * localT,
+                                      ua.y + (ub.y - ua.y) * localT});
+                }
+            }
+        }
+        poly = std::move(nextPoly);
+        uv = std::move(nextUV);
+    }
+
+    void InsertStationsAt(size_t p) {
+        if (p >= mesh.polygons.size() || p >= mesh.polygonUVs.size()) {
+            return;
+        }
+        InsertStations(mesh.polygons[p], mesh.polygonUVs[p]);
+    }
+
+    int CornerIndex(size_t p, uint32_t vertex) const {
+        const std::vector<uint32_t>& poly = mesh.polygons[p];
+        for (size_t i = 0; i < poly.size(); ++i) {
+            if (poly[i] == vertex) {
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    }
+
+    // Converts a screen-space parameter along a projected edge into the linear
+    // parameter along the 3D edge. Perspective projection does not preserve
+    // ratios along a line, so the screen crossing parameter (for example
+    // 0.5117) differs from the real 3D midpoint (0.5). Positions, edge
+    // stations and UVs all use the perspective-correct value.
+    float EdgeLocalParameter(uint32_t a, uint32_t b, float s) const {
+        if (!camera.perspective || a >= depth.size() || b >= depth.size()) {
+            return s;
+        }
+        const float da = depth[a];
+        const float db = depth[b];
+        if (da <= 1.0e-6f || db <= 1.0e-6f) {
+            return s;
+        }
+        const float w = (1.0f - s) / da + s / db;
+        if (w <= 1.0e-12f) {
+            return s;
+        }
+        return (s / db) / w;
+    }
+
+    // Intersects the view ray through `s` with the plane of polygon `p`.
+    bool InteriorLocal(size_t p, const Vec2& s, Vec3& local) const {
+        if (p >= mesh.polygons.size()) {
+            return false;
+        }
+        const std::vector<uint32_t>& poly = mesh.polygons[p];
+        if (poly.size() < 3) {
+            return false;
+        }
+        const Vec3 normalLocal = MeshPolygonNormalLocal(mesh.vertices, poly);
+        Vec3 normalWorld = MeshTransformDirection(world, normalLocal);
+        const float normalLength = std::sqrt(MeshDot(normalWorld, normalWorld));
+        if (normalLength < 1.0e-12f) {
+            return false;
+        }
+        normalWorld = MeshScale(normalWorld, 1.0f / normalLength);
+        const Vec3 planePoint = MeshTransformPoint(world, mesh.vertices[poly[0]]);
+        Vec3 origin;
+        Vec3 direction;
+        if (camera.perspective) {
+            origin = camera.eye;
+            direction = MeshNormalize(MeshAdd(
+                MeshAdd(MeshScale(camera.forward, camera.focal),
+                        MeshScale(camera.right, s.x - camera.center.x)),
+                MeshScale(camera.up, -(s.y - camera.center.y))));
+        } else {
+            origin = MeshAdd(
+                MeshAdd(camera.eye, MeshScale(camera.right,
+                                              (s.x - camera.center.x) / camera.orthoScale)),
+                MeshScale(camera.up, -(s.y - camera.center.y) / camera.orthoScale));
+            direction = camera.forward;
+        }
+        const float denom = MeshDot(direction, normalWorld);
+        if (std::fabs(denom) < 1.0e-7f) {
+            return false;
+        }
+        const float tRay = MeshDot(MeshSub(planePoint, origin), normalWorld) / denom;
+        if (camera.perspective && tRay <= 0.0f) {
+            return false;
+        }
+        const Vec3 hitWorld = MeshAdd(origin, MeshScale(direction, tRay));
+        local = haveWorldInverse ? MeshTransformPoint(worldInverse, hitWorld) : hitWorld;
+        return true;
+    }
+
+    // Creates an interior cut vertex and interpolates its UV from the corner
+    // triangle of the polygon that contains the screen point.
+    bool CreateInteriorVertex(size_t p, const Vec2& s, uint32_t& outVertex, Vec2& outUV) {
+        Vec3 local{};
+        if (!InteriorLocal(p, s, local)) {
+            return false;
+        }
+        const std::vector<uint32_t>& poly = mesh.polygons[p];
+        const std::vector<Vec2>& uv = mesh.polygonUVs[p];
+        if (uv.size() != poly.size()) {
+            return false;
+        }
+        const std::vector<uint32_t> triangles =
+            SceneMeshTriangulatePolygon(mesh.vertices, poly);
+        bool haveUV = false;
+        for (size_t t = 0; t + 2 < triangles.size() && !haveUV; t += 3) {
+            const int ia = CornerIndex(p, triangles[t]);
+            const int ib = CornerIndex(p, triangles[t + 1]);
+            const int ic = CornerIndex(p, triangles[t + 2]);
+            if (ia < 0 || ib < 0 || ic < 0) {
+                continue;
+            }
+            const Vec2 pa = screen[triangles[t]];
+            const Vec2 pb = screen[triangles[t + 1]];
+            const Vec2 pc = screen[triangles[t + 2]];
+            const float area = MeshEditScreenEdge(pa, pb, pc);
+            if (std::fabs(area) < 1.0e-6f) {
+                continue;
+            }
+            const float w0 = MeshEditScreenEdge(pb, pc, s) / area;
+            const float w1 = MeshEditScreenEdge(pc, pa, s) / area;
+            const float w2 = MeshEditScreenEdge(pa, pb, s) / area;
+            if (w0 < -1.0e-4f || w1 < -1.0e-4f || w2 < -1.0e-4f) {
+                continue;
+            }
+            float wa = w0;
+            float wb = w1;
+            float wc = w2;
+            if (camera.perspective) {
+                const float za = depth[triangles[t]];
+                const float zb = depth[triangles[t + 1]];
+                const float zc = depth[triangles[t + 2]];
+                if (za > 1.0e-6f && zb > 1.0e-6f && zc > 1.0e-6f) {
+                    wa /= za;
+                    wb /= zb;
+                    wc /= zc;
+                    const float sum = wa + wb + wc;
+                    if (sum > 1.0e-12f) {
+                        wa /= sum;
+                        wb /= sum;
+                        wc /= sum;
+                    }
+                }
+            }
+            const Vec2& ua = uv[static_cast<size_t>(ia)];
+            const Vec2& ub = uv[static_cast<size_t>(ib)];
+            const Vec2& uc = uv[static_cast<size_t>(ic)];
+            outUV = {ua.x * wa + ub.x * wb + uc.x * wc,
+                     ua.y * wa + ub.y * wb + uc.y * wc};
+            haveUV = true;
+        }
+        if (!haveUV) {
+            Vec2 sum{0.0f, 0.0f};
+            for (const Vec2& corner : uv) {
+                sum.x += corner.x;
+                sum.y += corner.y;
+            }
+            const float count = static_cast<float>(std::max<size_t>(1, uv.size()));
+            outUV = {sum.x / count, sum.y / count};
+        }
+        outVertex = static_cast<uint32_t>(mesh.vertices.size());
+        mesh.vertices.push_back(local);
+        newVertices.insert(outVertex);
+        EnsureScreen();
+        return true;
+    }
+
+    void ComputeEvents(size_t p, const Vec2& A, const Vec2& B,
+                       std::vector<MeshKnifeEvent>& events) const {
+        events.clear();
+        const std::vector<uint32_t>& poly = mesh.polygons[p];
+        const size_t n = poly.size();
+        if (n < 3) {
+            return;
+        }
+        std::vector<Vec2> loop(n);
+        for (size_t i = 0; i < n; ++i) {
+            const uint32_t v = poly[i];
+            if (v >= projected.size() || !projected[v]) {
+                return;
+            }
+            loop[i] = screen[v];
+        }
+        const Vec2 r{B.x - A.x, B.y - A.y};
+        const float lengthSq = r.x * r.x + r.y * r.y;
+        if (lengthSq < 1.0e-8f) {
+            return;
+        }
+        const float length = std::sqrt(lengthSq);
+        const float eps = 0.08f;
+        const auto param = [&](const Vec2& P) {
+            return ((P.x - A.x) * r.x + (P.y - A.y) * r.y) / lengthSq;
+        };
+        const auto perpendicular = [&](const Vec2& P) {
+            return std::fabs((P.x - A.x) * r.y - (P.y - A.y) * r.x) / length;
+        };
+        for (size_t i = 0; i < n; ++i) {
+            const float t = param(loop[i]);
+            if (t < -1.0e-4f || t > 1.0f + 1.0e-4f || perpendicular(loop[i]) > eps) {
+                continue;
+            }
+            MeshKnifeEvent event;
+            event.t = std::clamp(t, 0.0f, 1.0f);
+            event.kind = 0;
+            event.vertex = poly[i];
+            event.edge = i;
+            event.local = mesh.vertices[poly[i]];
+            event.screen = loop[i];
+            events.push_back(event);
+        }
+        for (size_t i = 0; i < n; ++i) {
+            const uint32_t a = poly[i];
+            const uint32_t b = poly[(i + 1) % n];
+            if (chordEdges.count(MeshEdgeKey(a, b)) > 0) {
+                continue;
+            }
+            const Vec2 pa = loop[i];
+            const Vec2 pb = loop[(i + 1) % n];
+            const Vec2 sv{pb.x - pa.x, pb.y - pa.y};
+            const float denom = r.x * sv.y - r.y * sv.x;
+            if (std::fabs(denom) < 1.0e-9f) {
+                continue;
+            }
+            const Vec2 qp{pa.x - A.x, pa.y - A.y};
+            const float t = (qp.x * sv.y - qp.y * sv.x) / denom;
+            const float s = (qp.x * r.y - qp.y * r.x) / denom;
+            if (t <= 1.0e-4f || t >= 1.0f - 1.0e-4f || s <= 1.0e-4f ||
+                s >= 1.0f - 1.0e-4f) {
+                continue;
+            }
+            bool nearVertex = false;
+            for (const MeshKnifeEvent& event : events) {
+                if (event.kind == 0 && std::fabs(event.t - t) <= 1.0e-3f) {
+                    nearVertex = true;
+                    break;
+                }
+            }
+            if (nearVertex) {
+                continue;
+            }
+            MeshKnifeEvent event;
+            event.t = t;
+            event.kind = 1;
+            event.edge = i;
+            const float s3d = EdgeLocalParameter(a, b, s);
+            event.edgeS = s3d;
+            event.local = MeshAdd(MeshScale(mesh.vertices[a], 1.0f - s3d),
+                                  MeshScale(mesh.vertices[b], s3d));
+            event.screen = {pa.x + sv.x * s, pa.y + sv.y * s};
+            events.push_back(event);
+        }
+        // Free endpoints that fall inside this polygon start / end a cut there.
+        const auto addInterior = [&](const Vec2& P, float t) {
+            if (!MeshPointInPolygon2D(P, loop)) {
+                return;
+            }
+            Vec3 local{};
+            if (!InteriorLocal(p, P, local)) {
+                return;
+            }
+            MeshKnifeEvent event;
+            event.t = t;
+            event.kind = 2;
+            event.local = local;
+            event.screen = P;
+            events.push_back(event);
+        };
+        addInterior(A, 0.0f);
+        addInterior(B, 1.0f);
+        std::sort(events.begin(), events.end(), [](const MeshKnifeEvent& x,
+                                                   const MeshKnifeEvent& y) {
+            if (x.t != y.t) {
+                return x.t < y.t;
+            }
+            return x.kind < y.kind;
+        });
+        std::vector<MeshKnifeEvent> unique;
+        unique.reserve(events.size());
+        for (const MeshKnifeEvent& event : events) {
+            if (!unique.empty() && std::fabs(unique.back().t - event.t) <= 1.0e-4f) {
+                continue;
+            }
+            unique.push_back(event);
+        }
+        events = std::move(unique);
+    }
+
+    bool SplitPolygonAt(size_t p, const MeshKnifeEvent& e1, const MeshKnifeEvent& e2,
+                        size_t& outNewIndex) {
+        if (e1.kind == 2 && e2.kind == 2) {
+            return false;
+        }
+        const std::vector<uint32_t> polyBefore = mesh.polygons[p];
+        uint32_t v1 = e1.vertex;
+        uint32_t v2 = e2.vertex;
+        uint32_t interior1 = 0;
+        uint32_t interior2 = 0;
+        Vec2 interiorUV1{};
+        Vec2 interiorUV2{};
+        if (e1.kind == 2 && !CreateInteriorVertex(p, e1.screen, interior1, interiorUV1)) {
+            return false;
+        }
+        if (e2.kind == 2 && !CreateInteriorVertex(p, e2.screen, interior2, interiorUV2)) {
+            return false;
+        }
+        const auto makeEdgeStation = [&](const MeshKnifeEvent& event) -> uint32_t {
+            if (event.edge >= polyBefore.size()) {
+                return 0;
+            }
+            const uint32_t a = polyBefore[event.edge];
+            const uint32_t b = polyBefore[(event.edge + 1) % polyBefore.size()];
+            uint64_t key = 0;
+            float ta = 0.0f;
+            float tb = 0.0f;
+            if (!EdgeOriginalInfo(a, b, key, ta, tb)) {
+                return 0;
+            }
+            return CreateStation(key, ta + (tb - ta) * event.edgeS);
+        };
+        if (e1.kind == 1) {
+            v1 = makeEdgeStation(e1);
+            if (v1 == 0) {
+                return false;
+            }
+        }
+        if (e2.kind == 1) {
+            v2 = makeEdgeStation(e2);
+            if (v2 == 0) {
+                return false;
+            }
+        }
+        InsertStationsAt(p);
+        const size_t n = mesh.polygons[p].size();
+        const std::vector<uint32_t>& L = mesh.polygons[p];
+        const std::vector<Vec2>& U = mesh.polygonUVs[p];
+        if (U.size() != n) {
+            return false;
+        }
+        const int pos1 = e1.kind == 2 ? -1 : CornerIndex(p, v1);
+        const int pos2 = e2.kind == 2 ? -1 : CornerIndex(p, v2);
+        if ((e1.kind != 2 && pos1 < 0) || (e2.kind != 2 && pos2 < 0)) {
+            return false;
+        }
+        std::vector<uint32_t> A;
+        std::vector<uint32_t> B;
+        std::vector<Vec2> UA;
+        std::vector<Vec2> UB;
+        if (e1.kind != 2 && e2.kind != 2) {
+            if (pos1 == pos2) {
+                return false;
+            }
+            const size_t i = static_cast<size_t>(std::min(pos1, pos2));
+            const size_t j = static_cast<size_t>(std::max(pos1, pos2));
+            for (size_t k = i; k <= j; ++k) {
+                A.push_back(L[k]);
+                UA.push_back(U[k]);
+            }
+            for (size_t k = j; k < n; ++k) {
+                B.push_back(L[k]);
+                UB.push_back(U[k]);
+            }
+            for (size_t k = 0; k <= i; ++k) {
+                B.push_back(L[k]);
+                UB.push_back(U[k]);
+            }
+            if (A.size() < 3 || B.size() < 3) {
+                return false;
+            }
+        } else if (e1.kind == 2) {
+            const size_t py = static_cast<size_t>(pos2);
+            A.push_back(interior1);
+            UA.push_back(interiorUV1);
+            for (size_t k = py; k < n; ++k) {
+                A.push_back(L[k]);
+                UA.push_back(U[k]);
+            }
+            for (size_t k = 0; k <= py; ++k) {
+                A.push_back(L[k]);
+                UA.push_back(U[k]);
+            }
+            const size_t before = (py + n - 1) % n;
+            B = {interior1, L[before], v2};
+            UB = {interiorUV1, U[before], U[py]};
+        } else {
+            const size_t px = static_cast<size_t>(pos1);
+            A.push_back(L[px]);
+            UA.push_back(U[px]);
+            for (size_t k = px + 1; k < n; ++k) {
+                A.push_back(L[k]);
+                UA.push_back(U[k]);
+            }
+            for (size_t k = 0; k <= px; ++k) {
+                A.push_back(L[k]);
+                UA.push_back(U[k]);
+            }
+            A.push_back(interior2);
+            UA.push_back(interiorUV2);
+            const size_t before = (px + n - 1) % n;
+            B = {v1, interior2, L[before]};
+            UB = {U[px], interiorUV2, U[before]};
+        }
+        const uint32_t chordA = e1.kind == 2 ? interior1 : v1;
+        const uint32_t chordB = e2.kind == 2 ? interior2 : v2;
+        mesh.polygons[p] = std::move(A);
+        mesh.polygonUVs[p] = std::move(UA);
+        outNewIndex = mesh.polygons.size();
+        mesh.polygons.push_back(std::move(B));
+        mesh.polygonUVs.push_back(std::move(UB));
+        faceOrigin.push_back(faceOrigin[p]);
+        faceOwner.push_back(faceOwner[p]);
+        chordEdges.insert(MeshEdgeKey(chordA, chordB));
+        chordVertices.insert(chordA);
+        chordVertices.insert(chordB);
+        cutFaces.insert(p);
+        cutFaces.insert(outNewIndex);
+        ++cutCount;
+        return true;
+    }
+
+    void ProcessPolygon(size_t p, const Vec2& A, const Vec2& B, int level) {
+        if (level > 16 || p >= mesh.polygons.size()) {
+            return;
+        }
+        InsertStationsAt(p);
+        if (mesh.polygons[p].size() < 3) {
+            return;
+        }
+        std::vector<MeshKnifeEvent> events;
+        ComputeEvents(p, A, B, events);
+        if (events.size() < 2) {
+            return;
+        }
+        std::vector<Vec2> loop;
+        loop.reserve(mesh.polygons[p].size());
+        for (uint32_t vertex : mesh.polygons[p]) {
+            loop.push_back(screen[vertex]);
+        }
+        for (size_t k = 0; k + 1 < events.size(); ++k) {
+            const MeshKnifeEvent& e1 = events[k];
+            const MeshKnifeEvent& e2 = events[k + 1];
+            if (e1.kind == 0 && e2.kind == 0) {
+                const int i1 = CornerIndex(p, e1.vertex);
+                const int i2 = CornerIndex(p, e2.vertex);
+                if (i1 >= 0 && i2 >= 0) {
+                    const int n = static_cast<int>(loop.size());
+                    const int diff = std::abs(i1 - i2);
+                    if (diff == 1 || diff == n - 1) {
+                        continue; // the chord already is a polygon edge
+                    }
+                }
+            }
+            const float tm = (e1.t + e2.t) * 0.5f;
+            if (tm <= 1.0e-5f || tm >= 1.0f - 1.0e-5f) {
+                continue;
+            }
+            const Vec2 mid{A.x + (B.x - A.x) * tm, A.y + (B.y - A.y) * tm};
+            if (!MeshPointInPolygon2D(mid, loop)) {
+                continue;
+            }
+            if (view.occlude && view.depthMap != nullptr && view.depthMap->width > 0) {
+                const Vec3 midLocal = MeshAdd(MeshScale(e1.local, 0.5f),
+                                              MeshScale(e2.local, 0.5f));
+                Vec2 midScreen{};
+                float midDepth = 0.0f;
+                if (MeshProjectWorld(camera, MeshTransformPoint(world, midLocal), midScreen,
+                                     &midDepth)) {
+                    const std::vector<int> own{faceOrigin[p]};
+                    if (view.depthMap->Occluded(midScreen.x, midScreen.y, midDepth, 0.0f,
+                                                view.objectKey, &own)) {
+                        continue;
+                    }
+                }
+            }
+            size_t newIndex = 0;
+            if (SplitPolygonAt(p, e1, e2, newIndex)) {
+                ProcessPolygon(p, A, B, level + 1);
+                ProcessPolygon(newIndex, A, B, level + 1);
+                return;
+            }
+        }
+    }
+
+    void ProcessSegment(const Vec2& A, const Vec2& B) {
+        const size_t count = mesh.polygons.size();
+        for (size_t p = 0; p < count; ++p) {
+            ProcessPolygon(p, A, B, 0);
+        }
+    }
+};
+
+MeshKnifeBuild BuildMeshKnife(const SceneObject& object,
+                              const std::vector<SceneKnifePoint>& points, bool closed,
+                              SceneMeshSelectMode mode, const MeshEditCamera& camera,
+                              const Mat4& world, const MeshKnifeCutView& view) {
+    MeshKnifeBuild result;
+    if (!object.mesh.has_value() || points.size() < 2) {
+        return result;
+    }
+    MeshKnifeBuilder builder;
+    builder.mesh = *object.mesh;
+    SceneMeshEnsureUVs(builder.mesh);
+    builder.camera = camera;
+    builder.world = world;
+    builder.view = view;
+    builder.haveWorldInverse = InvertMat4(world, builder.worldInverse);
+    builder.faceOrigin.resize(builder.mesh.polygons.size());
+    for (size_t i = 0; i < builder.faceOrigin.size(); ++i) {
+        builder.faceOrigin[i] = static_cast<int>(i);
+    }
+    builder.faceOwner = BuildFaceRendererOwners(object);
+    builder.faceOwner.resize(builder.mesh.polygons.size(), 0);
+    builder.EnsureScreen();
+
+    std::vector<uint32_t> pointVertices(points.size(), 0);
+    for (size_t i = 0; i < points.size(); ++i) {
+        const SceneKnifePoint& point = points[i];
+        if (point.onEdge) {
+            pointVertices[i] = builder.CreateStation(point.edgeKey, point.edgeT);
+        } else if (point.onVertex) {
+            pointVertices[i] = point.vertex;
+        }
+    }
+    std::vector<Vec2> pointScreen(points.size());
+    for (size_t i = 0; i < points.size(); ++i) {
+        const SceneKnifePoint& point = points[i];
+        if (point.onVertex || point.onEdge) {
+            const uint32_t vertex = pointVertices[i];
+            if (vertex >= builder.projected.size() || !builder.projected[vertex]) {
+                return result;
+            }
+            pointScreen[i] = builder.screen[vertex];
+        } else {
+            pointScreen[i] = point.screen;
+        }
+    }
+    const size_t segmentCount = closed ? points.size() : points.size() - 1;
+    for (size_t i = 0; i < segmentCount; ++i) {
+        const Vec2& A = pointScreen[i];
+        const Vec2& B = pointScreen[(i + 1) % points.size()];
+        if (std::fabs(A.x - B.x) + std::fabs(A.y - B.y) < 1.0e-4f) {
+            continue;
+        }
+        builder.ProcessSegment(A, B);
+    }
+    if (builder.cutCount <= 0) {
+        return result;
+    }
+    // Neighbouring faces that were not themselves crossed still share the
+    // split edges; insert every station into them so the mesh stays watertight.
+    for (size_t p = 0; p < builder.mesh.polygons.size(); ++p) {
+        builder.InsertStationsAt(p);
+    }
+    result.ok = true;
+    result.cutCount = builder.cutCount;
+    result.newVertexCount = static_cast<int>(builder.newVertices.size());
+    result.mesh = std::move(builder.mesh);
+    result.renderers = object.meshRenderers;
+    if (!result.renderers.empty()) {
+        std::vector<std::vector<uint32_t>> owned(result.renderers.size());
+        const size_t faceCount =
+            std::min(builder.faceOwner.size(), result.mesh.polygons.size());
+        for (size_t face = 0; face < faceCount; ++face) {
+            const int owner = std::clamp(builder.faceOwner[face], 0,
+                                         static_cast<int>(result.renderers.size()) - 1);
+            owned[static_cast<size_t>(owner)].push_back(static_cast<uint32_t>(face));
+        }
+        for (size_t r = 0; r < result.renderers.size(); ++r) {
+            result.renderers[r].faces = std::move(owned[r]);
+        }
+    }
+    if (mode == SceneMeshSelectMode::Vertex) {
+        for (uint32_t vertex : builder.chordVertices) {
+            result.selection.insert(static_cast<int>(vertex));
+        }
+        for (uint32_t vertex : builder.newVertices) {
+            result.selection.insert(static_cast<int>(vertex));
+        }
+    } else if (mode == SceneMeshSelectMode::Edge) {
+        const std::vector<SceneMeshEdge> edges = SceneMeshEdges(result.mesh);
+        for (size_t i = 0; i < edges.size(); ++i) {
+            if (builder.chordEdges.count(MeshEdgeKey(edges[i].a, edges[i].b)) > 0) {
+                result.selection.insert(static_cast<int>(i));
+            }
+        }
+    } else {
+        for (size_t face : builder.cutFaces) {
+            if (face < result.mesh.polygons.size()) {
+                result.selection.insert(static_cast<int>(face));
+            }
+        }
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------------------
+// Dissolve Edges / Dissolve Faces (Blender's Delete menu alternatives).
+// ---------------------------------------------------------------------------
+
+struct MeshDissolveFace {
+    std::vector<uint32_t> poly;
+    std::vector<Vec2> uv;
+    int owner = 0;
+};
+
+struct MeshDissolveBuild {
+    bool ok = false;
+    SceneMesh mesh;
+    std::vector<SceneMeshRenderer> renderers;
+    // New polygons created by merging faces (empty for a boundary-edge-only
+    // dissolve). The caller maps these to the active selection mode.
+    std::set<int> mergedFaces;
+    int mergedCount = 0;
+};
+
+struct MeshDisjointSet {
+    std::vector<int> parent;
+    explicit MeshDisjointSet(size_t count) : parent(count) {
+        for (size_t i = 0; i < count; ++i) {
+            parent[i] = static_cast<int>(i);
+        }
+    }
+    int Find(int x) {
+        while (parent[static_cast<size_t>(x)] != x) {
+            parent[static_cast<size_t>(x)] = parent[static_cast<size_t>(parent[static_cast<size_t>(x)])];
+            x = parent[static_cast<size_t>(x)];
+        }
+        return x;
+    }
+    void Unite(int a, int b) {
+        a = Find(a);
+        b = Find(b);
+        if (a != b) {
+            parent[static_cast<size_t>(b)] = a;
+        }
+    }
+};
+
+// Cancels interior directed edges of a face region and chains the remaining
+// boundary arcs into polygon loops (one per boundary loop).
+bool MeshDissolveBuildLoops(const std::vector<MeshDissolveFace>& faces,
+                            const std::vector<size_t>& members,
+                            std::vector<std::vector<uint32_t>>& loops,
+                            std::vector<std::vector<Vec2>>& loopUVs) {
+    struct Arc {
+        uint32_t a = 0;
+        uint32_t b = 0;
+        Vec2 uv{};
+    };
+    std::map<uint64_t, std::vector<Arc>> arcs;
+    for (size_t f : members) {
+        const std::vector<uint32_t>& poly = faces[f].poly;
+        const std::vector<Vec2>& uv = faces[f].uv;
+        if (poly.size() < 3 || uv.size() != poly.size()) {
+            return false;
+        }
+        for (size_t i = 0; i < poly.size(); ++i) {
+            const Arc arc{poly[i], poly[(i + 1) % poly.size()], uv[i]};
+            if (arc.a == arc.b) {
+                continue;
+            }
+            arcs[MeshEdgeKey(arc.a, arc.b)].push_back(arc);
+        }
+    }
+    std::vector<Arc> boundary;
+    for (auto& entry : arcs) {
+        std::vector<Arc>& list = entry.second;
+        std::vector<bool> dead(list.size(), false);
+        for (size_t i = 0; i < list.size(); ++i) {
+            for (size_t j = i + 1; j < list.size(); ++j) {
+                if (!dead[i] && !dead[j] && list[i].a == list[j].b &&
+                    list[i].b == list[j].a) {
+                    dead[i] = true;
+                    dead[j] = true;
+                    break;
+                }
+            }
+        }
+        for (size_t i = 0; i < list.size(); ++i) {
+            if (!dead[i]) {
+                boundary.push_back(list[i]);
+            }
+        }
+    }
+    if (boundary.empty()) {
+        return false; // closed region (no boundary): cannot dissolve
+    }
+    std::unordered_map<uint32_t, std::vector<size_t>> byStart;
+    for (size_t i = 0; i < boundary.size(); ++i) {
+        byStart[boundary[i].a].push_back(i);
+    }
+    std::vector<bool> used(boundary.size(), false);
+    for (size_t i = 0; i < boundary.size(); ++i) {
+        if (used[i]) {
+            continue;
+        }
+        std::vector<uint32_t> loop;
+        std::vector<Vec2> loopUV;
+        const uint32_t start = boundary[i].a;
+        size_t current = i;
+        bool closed = false;
+        for (size_t guard = 0; guard <= boundary.size(); ++guard) {
+            if (used[current]) {
+                return false;
+            }
+            used[current] = true;
+            loop.push_back(boundary[current].a);
+            loopUV.push_back(boundary[current].uv);
+            const uint32_t next = boundary[current].b;
+            if (next == start) {
+                closed = true;
+                break;
+            }
+            size_t pick = std::numeric_limits<size_t>::max();
+            const auto found = byStart.find(next);
+            if (found != byStart.end()) {
+                for (size_t candidate : found->second) {
+                    if (!used[candidate]) {
+                        pick = candidate;
+                        break;
+                    }
+                }
+            }
+            if (pick == std::numeric_limits<size_t>::max()) {
+                break;
+            }
+            current = pick;
+        }
+        if (!closed || loop.size() < 3) {
+            return false;
+        }
+        loops.push_back(std::move(loop));
+        loopUVs.push_back(std::move(loopUV));
+    }
+    return !loops.empty();
+}
+
+void MeshDissolveAssignRenderers(const SceneObject& object,
+                                 const std::vector<int>& faceOwners,
+                                 MeshDissolveBuild& result) {
+    result.renderers = object.meshRenderers;
+    if (result.renderers.empty()) {
+        return;
+    }
+    std::vector<std::vector<uint32_t>> owned(result.renderers.size());
+    for (size_t face = 0; face < faceOwners.size() && face < result.mesh.polygons.size();
+         ++face) {
+        const int owner = std::clamp(faceOwners[face], 0,
+                                     static_cast<int>(result.renderers.size()) - 1);
+        owned[static_cast<size_t>(owner)].push_back(static_cast<uint32_t>(face));
+    }
+    for (size_t r = 0; r < result.renderers.size(); ++r) {
+        result.renderers[r].faces = std::move(owned[r]);
+    }
+}
+
+MeshDissolveBuild BuildMeshDissolveEdges(const SceneObject& object,
+                                         const std::set<int>& selected) {
+    MeshDissolveBuild result;
+    if (!object.mesh.has_value()) {
+        return result;
+    }
+    SceneMesh old = *object.mesh;
+    SceneMeshEnsureUVs(old);
+    const std::vector<int> owners = BuildFaceRendererOwners(object);
+    const std::vector<SceneMeshEdge> edges = SceneMeshEdges(old);
+    std::set<uint64_t> selectedKeys;
+    for (int index : selected) {
+        if (index >= 0 && static_cast<size_t>(index) < edges.size()) {
+            selectedKeys.insert(MeshEdgeKey(edges[index].a, edges[index].b));
+        }
+    }
+    if (selectedKeys.empty()) {
+        return result;
+    }
+    std::map<uint64_t, std::vector<size_t>> edgeFaces;
+    for (size_t p = 0; p < old.polygons.size(); ++p) {
+        const std::vector<uint32_t>& poly = old.polygons[p];
+        if (poly.size() < 3) {
+            continue;
+        }
+        bool valid = true;
+        for (uint32_t corner : poly) {
+            if (corner >= old.vertices.size()) {
+                valid = false;
+                break;
+            }
+        }
+        if (!valid) {
+            continue;
+        }
+        for (size_t i = 0; i < poly.size(); ++i) {
+            const uint32_t a = poly[i];
+            const uint32_t b = poly[(i + 1) % poly.size()];
+            if (a != b) {
+                edgeFaces[MeshEdgeKey(a, b)].push_back(p);
+            }
+        }
+    }
+    bool boundaryCollapsed = false;
+    bool wireRemoved = false;
+    MeshDisjointSet dsu(old.vertices.size());
+    for (uint64_t key : selectedKeys) {
+        const auto found = edgeFaces.find(key);
+        const size_t incidence = found == edgeFaces.end() ? 0 : found->second.size();
+        if (incidence == 1) {
+            dsu.Unite(static_cast<int>(key >> 32),
+                      static_cast<int>(key & 0xFFFFFFFFull));
+            boundaryCollapsed = true;
+        } else if (incidence == 0) {
+            wireRemoved = true;
+        }
+    }
+    // Merge the vertices of every selected boundary edge (Blender collapses a
+    // boundary edge to one vertex and drops the face corner).
+    std::vector<Vec3> sums(old.vertices.size(), Vec3{});
+    std::vector<int> counts(old.vertices.size(), 0);
+    for (size_t i = 0; i < old.vertices.size(); ++i) {
+        const int root = dsu.Find(static_cast<int>(i));
+        sums[static_cast<size_t>(root)] =
+            MeshAdd(sums[static_cast<size_t>(root)], old.vertices[i]);
+        ++counts[static_cast<size_t>(root)];
+    }
+    std::vector<int> groupIndex(old.vertices.size(), -1);
+    std::vector<int> remap(old.vertices.size(), -1);
+    SceneMesh collapsed;
+    collapsed.smoothShading = old.smoothShading;
+    for (size_t i = 0; i < old.vertices.size(); ++i) {
+        const int root = dsu.Find(static_cast<int>(i));
+        if (groupIndex[static_cast<size_t>(root)] < 0) {
+            groupIndex[static_cast<size_t>(root)] =
+                static_cast<int>(collapsed.vertices.size());
+            collapsed.vertices.push_back(MeshScale(
+                sums[static_cast<size_t>(root)],
+                1.0f / static_cast<float>(std::max(1, counts[static_cast<size_t>(root)]))));
+        }
+        remap[i] = groupIndex[static_cast<size_t>(root)];
+    }
+    std::vector<MeshDissolveFace> faces;
+    for (size_t p = 0; p < old.polygons.size(); ++p) {
+        const std::vector<uint32_t>& poly = old.polygons[p];
+        if (poly.size() < 3) {
+            continue;
+        }
+        bool valid = true;
+        for (uint32_t corner : poly) {
+            if (corner >= remap.size()) {
+                valid = false;
+                break;
+            }
+        }
+        if (!valid) {
+            continue;
+        }
+        MeshDissolveFace face;
+        face.owner = p < owners.size() ? owners[p] : 0;
+        for (size_t i = 0; i < poly.size(); ++i) {
+            const int mapped = remap[poly[i]];
+            if (!face.poly.empty() && face.poly.back() == static_cast<uint32_t>(mapped)) {
+                continue;
+            }
+            face.poly.push_back(static_cast<uint32_t>(mapped));
+            face.uv.push_back(p < old.polygonUVs.size() && i < old.polygonUVs[p].size()
+                                  ? old.polygonUVs[p][i]
+                                  : Vec2{});
+        }
+        while (face.poly.size() > 1 && face.poly.front() == face.poly.back()) {
+            face.poly.pop_back();
+            face.uv.pop_back();
+        }
+        if (face.poly.size() < 3) {
+            continue;
+        }
+        faces.push_back(std::move(face));
+    }
+    std::map<uint64_t, std::vector<size_t>> collapsedEdgeFaces;
+    for (size_t f = 0; f < faces.size(); ++f) {
+        const std::vector<uint32_t>& poly = faces[f].poly;
+        for (size_t i = 0; i < poly.size(); ++i) {
+            const uint32_t a = poly[i];
+            const uint32_t b = poly[(i + 1) % poly.size()];
+            if (a != b) {
+                collapsedEdgeFaces[MeshEdgeKey(a, b)].push_back(f);
+            }
+        }
+    }
+    // Merge the faces around every selected interior edge. Only edges that
+    // had two or more faces before the collapse take part.
+    std::set<uint64_t> mergeKeys;
+    for (uint64_t key : selectedKeys) {
+        const auto found = edgeFaces.find(key);
+        if (found == edgeFaces.end() || found->second.size() < 2) {
+            continue;
+        }
+        const uint32_t a = static_cast<uint32_t>(key >> 32);
+        const uint32_t b = static_cast<uint32_t>(key & 0xFFFFFFFFull);
+        if (a >= remap.size() || b >= remap.size()) {
+            continue;
+        }
+        const uint32_t na = static_cast<uint32_t>(remap[a]);
+        const uint32_t nb = static_cast<uint32_t>(remap[b]);
+        if (na != nb) {
+            mergeKeys.insert(MeshEdgeKey(na, nb));
+        }
+    }
+    MeshDisjointSet faceDsu(faces.size());
+    for (uint64_t key : mergeKeys) {
+        const auto found = collapsedEdgeFaces.find(key);
+        if (found == collapsedEdgeFaces.end()) {
+            continue;
+        }
+        const std::vector<size_t>& list = found->second;
+        for (size_t i = 1; i < list.size(); ++i) {
+            faceDsu.Unite(static_cast<int>(list[0]), static_cast<int>(list[i]));
+        }
+    }
+    std::map<int, std::vector<size_t>> components;
+    for (size_t f = 0; f < faces.size(); ++f) {
+        components[faceDsu.Find(static_cast<int>(f))].push_back(f);
+    }
+    SceneMesh next;
+    next.smoothShading = old.smoothShading;
+    next.vertices = std::move(collapsed.vertices);
+    std::vector<int> outOwner;
+    for (const auto& entry : components) {
+        const std::vector<size_t>& members = entry.second;
+        bool merged = members.size() > 1;
+        std::vector<std::vector<uint32_t>> loops;
+        std::vector<std::vector<Vec2>> loopUVs;
+        if (merged && !MeshDissolveBuildLoops(faces, members, loops, loopUVs)) {
+            merged = false;
+            loops.clear();
+            loopUVs.clear();
+        }
+        if (merged) {
+            const int owner = faces[members.front()].owner;
+            for (size_t k = 0; k < loops.size(); ++k) {
+                result.mergedFaces.insert(static_cast<int>(next.polygons.size()));
+                next.polygons.push_back(std::move(loops[k]));
+                next.polygonUVs.push_back(std::move(loopUVs[k]));
+                outOwner.push_back(owner);
+                ++result.mergedCount;
+            }
+        } else {
+            for (size_t f : members) {
+                next.polygons.push_back(faces[f].poly);
+                next.polygonUVs.push_back(faces[f].uv);
+                outOwner.push_back(faces[f].owner);
+            }
+        }
+    }
+    // Wire-only edges: dissolved when selected, remapped otherwise.
+    std::set<uint64_t> polygonEdges;
+    for (const std::vector<uint32_t>& poly : next.polygons) {
+        for (size_t i = 0; i < poly.size(); ++i) {
+            polygonEdges.insert(MeshEdgeKey(poly[i], poly[(i + 1) % poly.size()]));
+        }
+    }
+    std::set<uint64_t> wireKeys;
+    for (const SceneMeshEdge& wire : old.wireEdges) {
+        if (wire.a >= remap.size() || wire.b >= remap.size() || wire.a == wire.b) {
+            continue;
+        }
+        if (selectedKeys.count(MeshEdgeKey(wire.a, wire.b)) > 0) {
+            continue;
+        }
+        const uint32_t a = static_cast<uint32_t>(remap[wire.a]);
+        const uint32_t b = static_cast<uint32_t>(remap[wire.b]);
+        if (a == b) {
+            continue;
+        }
+        const uint64_t key = MeshEdgeKey(a, b);
+        if (polygonEdges.count(key) == 0) {
+            wireKeys.insert(key);
+        }
+    }
+    for (uint64_t key : wireKeys) {
+        next.wireEdges.push_back({static_cast<uint32_t>(key >> 32),
+                                  static_cast<uint32_t>(key & 0xFFFFFFFFull)});
+    }
+    if (result.mergedCount == 0 && !boundaryCollapsed && !wireRemoved) {
+        return result;
+    }
+    result.ok = true;
+    result.mesh = std::move(next);
+    MeshDissolveAssignRenderers(object, outOwner, result);
+    return result;
+}
+
+MeshDissolveBuild BuildMeshDissolveFaces(const SceneObject& object,
+                                         const std::set<int>& selected) {
+    MeshDissolveBuild result;
+    if (!object.mesh.has_value()) {
+        return result;
+    }
+    SceneMesh old = *object.mesh;
+    SceneMeshEnsureUVs(old);
+    const std::vector<int> owners = BuildFaceRendererOwners(object);
+    std::set<size_t> chosen;
+    for (int index : selected) {
+        if (index >= 0 && static_cast<size_t>(index) < old.polygons.size() &&
+            old.polygons[static_cast<size_t>(index)].size() >= 3) {
+            chosen.insert(static_cast<size_t>(index));
+        }
+    }
+    if (chosen.size() < 2) {
+        return result;
+    }
+    std::vector<MeshDissolveFace> faces(old.polygons.size());
+    for (size_t p = 0; p < old.polygons.size(); ++p) {
+        faces[p].poly = old.polygons[p];
+        faces[p].uv = p < old.polygonUVs.size() ? old.polygonUVs[p] : std::vector<Vec2>{};
+        faces[p].owner = p < owners.size() ? owners[p] : 0;
+        if (faces[p].uv.size() != faces[p].poly.size()) {
+            faces[p].uv.assign(faces[p].poly.size(), Vec2{});
+        }
+    }
+    std::map<uint64_t, std::vector<size_t>> edgeChosen;
+    for (size_t p : chosen) {
+        const std::vector<uint32_t>& poly = faces[p].poly;
+        for (size_t i = 0; i < poly.size(); ++i) {
+            const uint32_t a = poly[i];
+            const uint32_t b = poly[(i + 1) % poly.size()];
+            if (a != b) {
+                edgeChosen[MeshEdgeKey(a, b)].push_back(p);
+            }
+        }
+    }
+    MeshDisjointSet faceDsu(faces.size());
+    for (const auto& entry : edgeChosen) {
+        const std::vector<size_t>& list = entry.second;
+        for (size_t i = 1; i < list.size(); ++i) {
+            faceDsu.Unite(static_cast<int>(list[0]), static_cast<int>(list[i]));
+        }
+    }
+    std::map<int, std::vector<size_t>> components;
+    for (size_t p : chosen) {
+        components[faceDsu.Find(static_cast<int>(p))].push_back(p);
+    }
+    std::map<int, std::vector<std::vector<uint32_t>>> componentLoops;
+    std::map<int, std::vector<std::vector<Vec2>>> componentLoopUVs;
+    for (const auto& entry : components) {
+        if (entry.second.size() < 2) {
+            continue;
+        }
+        std::vector<std::vector<uint32_t>> loops;
+        std::vector<std::vector<Vec2>> loopUVs;
+        if (MeshDissolveBuildLoops(faces, entry.second, loops, loopUVs)) {
+            componentLoops[entry.first] = std::move(loops);
+            componentLoopUVs[entry.first] = std::move(loopUVs);
+        }
+    }
+    if (componentLoops.empty()) {
+        return result;
+    }
+    SceneMesh next;
+    next.smoothShading = old.smoothShading;
+    next.vertices = old.vertices;
+    std::vector<int> outOwner;
+    std::set<int> emitted;
+    for (size_t p = 0; p < faces.size(); ++p) {
+        const bool isChosen = chosen.count(p) > 0;
+        if (isChosen) {
+            const int root = faceDsu.Find(static_cast<int>(p));
+            const auto found = componentLoops.find(root);
+            if (found != componentLoops.end()) {
+                if (emitted.insert(root).second) {
+                    const std::vector<size_t>& members = components[root];
+                    const int owner = faces[members.front()].owner;
+                    const std::vector<std::vector<uint32_t>>& loops = found->second;
+                    const std::vector<std::vector<Vec2>>& loopUVs = componentLoopUVs[root];
+                    for (size_t k = 0; k < loops.size() && k < loopUVs.size(); ++k) {
+                        result.mergedFaces.insert(static_cast<int>(next.polygons.size()));
+                        next.polygons.push_back(loops[k]);
+                        next.polygonUVs.push_back(loopUVs[k]);
+                        outOwner.push_back(owner);
+                    }
+                }
+                continue;
+            }
+        }
+        next.polygons.push_back(faces[p].poly);
+        next.polygonUVs.push_back(faces[p].uv);
+        outOwner.push_back(faces[p].owner);
+    }
+    result.ok = true;
+    result.mesh = std::move(next);
+    result.mergedCount = static_cast<int>(result.mergedFaces.size());
+    MeshDissolveAssignRenderers(object, outOwner, result);
+    return result;
+}
+
 // Compact geometric glyphs for the vertex / edge / face segments. Drawing
 // them from primitives keeps the toolbar sharp at every DPI without labels.
 void DrawMeshSelectGlyph(DrawList& drawList, const Rect& box, SceneMeshSelectMode mode,
@@ -1639,6 +3024,52 @@ Rect ComputeEditSubdivideButton(const Rect& body, float scale) {
     const auto scaled = [scale](float value) { return std::round(value * scale); };
     const Rect extrude = ComputeEditExtrudeButton(body, scale);
     return {extrude.x, extrude.bottom() + scaled(8.0f), extrude.w, extrude.h};
+}
+
+// Knife glyph: a scalpel-like diagonal blade with a small cut handle.
+void DrawKnifeGlyph(DrawList& drawList, const Rect& box, Color color) {
+    const float size = std::min(box.w, box.h);
+    const Vec2 center = box.center();
+    const float thickness = std::max(1.3f, size * 0.085f);
+    const Vec2 tip{center.x - size * 0.40f, center.y + size * 0.36f};
+    const Vec2 heel{center.x + size * 0.30f, center.y - size * 0.34f};
+    drawList.AddLine(tip, heel, thickness, color);
+    const float dx = heel.x - tip.x;
+    const float dy = heel.y - tip.y;
+    const float length = std::max(1.0e-4f, std::sqrt(dx * dx + dy * dy));
+    const Vec2 dir{dx / length, dy / length};
+    const Vec2 normal{-dir.y, dir.x};
+    const Vec2 bladeBase{tip.x + dir.x * size * 0.62f, tip.y + dir.y * size * 0.62f};
+    const Vec2 bladeTip{bladeBase.x + normal.x * size * 0.20f,
+                        bladeBase.y + normal.y * size * 0.20f};
+    drawList.AddLine(tip, bladeTip, thickness * 0.8f, color);
+    drawList.AddLine(bladeTip, bladeBase, thickness * 0.8f, color);
+    drawList.AddCircle(heel, std::max(1.6f, size * 0.10f), color, 16);
+}
+
+// Connect glyph: two vertex dots joined by a fresh diagonal edge.
+void DrawConnectGlyph(DrawList& drawList, const Rect& box, Color color) {
+    const float size = std::min(box.w, box.h);
+    const Vec2 center = box.center();
+    const float thickness = std::max(1.3f, size * 0.085f);
+    const Vec2 a{center.x - size * 0.26f, center.y + size * 0.24f};
+    const Vec2 b{center.x + size * 0.26f, center.y - size * 0.24f};
+    drawList.AddLine(a, b, thickness, color);
+    drawList.AddCircle(a, std::max(2.0f, size * 0.12f), color, 16);
+    drawList.AddCircle(b, std::max(2.0f, size * 0.12f), color, 16);
+    drawList.AddCircle(center, std::max(1.2f, size * 0.065f), WithAlpha(color, 210), 12);
+}
+
+Rect ComputeEditKnifeButton(const Rect& body, float scale) {
+    const auto scaled = [scale](float value) { return std::round(value * scale); };
+    const Rect subdivide = ComputeEditSubdivideButton(body, scale);
+    return {subdivide.x, subdivide.bottom() + scaled(8.0f), subdivide.w, subdivide.h};
+}
+
+Rect ComputeEditConnectButton(const Rect& body, float scale) {
+    const auto scaled = [scale](float value) { return std::round(value * scale); };
+    const Rect knife = ComputeEditKnifeButton(body, scale);
+    return {knife.x, knife.bottom() + scaled(8.0f), knife.w, knife.h};
 }
 
 // Compact floating capsule at the top-left of the 3D view. It always lists the

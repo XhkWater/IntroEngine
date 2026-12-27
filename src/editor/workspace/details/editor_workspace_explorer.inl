@@ -1136,6 +1136,10 @@ void EditorWorkspace::UpdateCursor() {
             cursor_ = CursorType::Arrow;
             return;
         }
+        if (sceneKnife_.active || sceneDeleteMenu_.open) {
+            cursor_ = CursorType::Arrow;
+            return;
+        }
         Vec3 gizmoDir;
         if (SceneGizmoHit(*panel, mouseX_, mouseY_, gizmoDir)) {
             cursor_ = CursorType::Hand;

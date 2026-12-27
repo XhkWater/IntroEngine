@@ -744,6 +744,16 @@
 
         // Delete in Edit Mode removes mesh elements, never the active object.
         sendKeys({GLFW_KEY_DELETE});
+        const Rect faceDeleteItem = ws.SceneMeshDeleteMenuItemRect(panel, 0);
+        check(ws.SceneMeshDeleteMenuOpen() && ws.SceneMeshDeleteMenuItemCount() == 2 &&
+                  ws.SceneMeshDeleteMenuItemLabel(panel, 0) == "删除" &&
+                  ws.SceneMeshDeleteMenuItemLabel(panel, 1) == "融并面" &&
+                  faceDeleteItem.w > 1.0f && faceDeleteItem.h > 1.0f &&
+                  ws.SceneObjectMesh(panel, cubeId).polygons.size() == 6,
+              "Delete in Face select opens the 删除 / 融并面 menu without touching the mesh yet");
+        if (faceDeleteItem.w > 1.0f) {
+            clickAt(faceDeleteItem.center().x, faceDeleteItem.center().y);
+        }
         SceneMesh afterFaceDelete = ws.SceneObjectMesh(panel, cubeId);
         check(ws.SceneEditModeActive(panel) && ws.SceneEditObjectId(panel) == cubeId &&
                   ws.ActiveObjectId(panel) == cubeId && ws.SceneDirty(panel) &&
@@ -767,6 +777,10 @@
         sendKeys({GLFW_KEY_Z}, true, false, false);
         clickAt(topFace.x, topFace.y);
         sendKeys({GLFW_KEY_X});
+        const Rect singleFaceDeleteItem = ws.SceneMeshDeleteMenuItemRect(panel, 0);
+        if (singleFaceDeleteItem.w > 1.0f) {
+            clickAt(singleFaceDeleteItem.center().x, singleFaceDeleteItem.center().y);
+        }
         check(ws.SceneEditModeActive(panel) && ws.ActiveObjectId(panel) == cubeId &&
                   ws.SceneMeshEditSelectedCount(panel) == 0 &&
                   ws.SceneHistoryLabelAt(panel, ws.SceneHistoryIndex(panel)) == "删除面" &&
@@ -778,6 +792,10 @@
         check(ws.SceneMeshEditSelectedCount(panel) == 6,
               "A selects all six faces before deleting the whole mesh");
         sendKeys({GLFW_KEY_DELETE});
+        const Rect allFaceDeleteItem = ws.SceneMeshDeleteMenuItemRect(panel, 0);
+        if (allFaceDeleteItem.w > 1.0f) {
+            clickAt(allFaceDeleteItem.center().x, allFaceDeleteItem.center().y);
+        }
         check(ws.SceneEditModeActive(panel) && ws.ActiveObjectId(panel) == cubeId &&
                   ws.SceneMeshEditSelectedCount(panel) == 0 && ws.SceneDirty(panel) &&
                   ws.SceneObjectMesh(panel, cubeId).vertices.empty() &&
@@ -819,6 +837,16 @@
                   ws.SceneMeshEditSelectedCount(panel) == 12,
               "Edge select can select all twelve polygon edges");
         sendKeys({GLFW_KEY_X});
+        const Rect edgeDeleteItem = ws.SceneMeshDeleteMenuItemRect(panel, 0);
+        check(ws.SceneMeshDeleteMenuOpen() && ws.SceneMeshDeleteMenuItemCount() == 2 &&
+                  ws.SceneMeshDeleteMenuItemLabel(panel, 0) == "删除" &&
+                  ws.SceneMeshDeleteMenuItemLabel(panel, 1) == "融并边" &&
+                  edgeDeleteItem.w > 1.0f &&
+                  ws.SceneObjectMesh(panel, cubeId).polygons.size() == 6,
+              "X in Edge select opens the 删除 / 融并边 menu without deleting anything yet");
+        if (edgeDeleteItem.w > 1.0f) {
+            clickAt(edgeDeleteItem.center().x, edgeDeleteItem.center().y);
+        }
         check(ws.SceneEditModeActive(panel) && ws.ActiveObjectId(panel) == cubeId &&
                   ws.SceneObjectMesh(panel, cubeId).vertices.empty() &&
                   ws.SceneObjectMesh(panel, cubeId).polygons.empty() &&
