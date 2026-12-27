@@ -1836,7 +1836,7 @@ bool EditorWorkspace::DropMaterialFileAt(float x, float y, const std::filesystem
     ComputeLayout();
     Panel* panel = PanelAt(x, y);
     if (!panel || panel->type != PanelType::MaterialGraph ||
-        !panel->headerRect.contains(x, y)) {
+        !panel->rect.contains(x, y)) {
         return false;
     }
     std::error_code ec;
@@ -2959,6 +2959,10 @@ bool EditorWorkspace::DropExternalFilesAt(float x, float y,
     if (panel && panel->type == PanelType::MaterialGraph &&
         DropImageFileOnMaterialInspectorAt(*panel, x, y, paths)) {
         activePanelId_ = panel->id;
+        return true;
+    }
+    if (panel && panel->type == PanelType::MaterialGraph && paths.size() == 1 &&
+        DropMaterialFileAt(x, y, paths.front())) {
         return true;
     }
     if (!panel || panel->type != PanelType::FileExplorer || !panel->explorer.rootValid) {
@@ -7577,9 +7581,9 @@ bool EditorWorkspace::UpdateFileDropTarget() {
                 return true;
             }
         }
-        // Opening a material only accepts drops on the blueprint title bar.
-        if (panel->headerRect.contains(mouseX_, mouseY_) &&
-            singleValidFile(IsMaterialFilePath) != nullptr) {
+        // A material file can be dropped anywhere on the material panel,
+        // including the toolbar, node canvas and inspector pane.
+        if (singleValidFile(IsMaterialFilePath) != nullptr) {
             fileDropPanelId_ = panel->id;
             fileDropKind_ = FileDropKind::MaterialPanel;
             return true;
@@ -13414,7 +13418,9 @@ void EditorWorkspace::DrawFileDragOverlay(DrawList& drawList) {
                               target->type == PanelType::MaterialGraph)) {
             dropTargetsScene = target->type == PanelType::SceneEditor;
             dropTargetsMaterial = target->type == PanelType::MaterialGraph;
-            const Rect highlight = target->headerRect.inset(S(2.0f));
+            const Rect highlight = dropTargetsMaterial
+                                       ? target->rect.inset(S(2.0f))
+                                       : target->headerRect.inset(S(2.0f));
             if (highlight.w > 1.0f && highlight.h > 1.0f) {
                 drawList.SetScissor(target->rect);
                 drawList.AddRoundedRect(highlight, S(6.0f),

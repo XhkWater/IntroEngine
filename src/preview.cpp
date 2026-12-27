@@ -19045,6 +19045,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         std::filesystem::create_directories(materialRoot / L"Materials", ec);
         const std::filesystem::path openedMaterialPath =
             materialRoot / L"Materials" / L"brushed_steel.imaterial";
+        const std::filesystem::path bodyMaterialPath =
+            materialRoot / L"Materials" / L"body_material.imaterial";
         const std::filesystem::path brokenMaterialPath =
             materialRoot / L"Materials" / L"broken_material.imaterial";
         {
@@ -19056,6 +19058,17 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             }
             std::ofstream out(openedMaterialPath, std::ios::binary | std::ios::trunc);
             const std::string text = material::SerializeGraph(openedGraph);
+            out.write(text.data(), static_cast<std::streamsize>(text.size()));
+        }
+        {
+            material::Graph bodyGraph = material::MakeDefaultGraph();
+            for (material::GraphNode& node : bodyGraph.nodes) {
+                if (node.type == material::NodeType::Noise) {
+                    node.params[material::kSlotInput0] = 3.5f;
+                }
+            }
+            std::ofstream out(bodyMaterialPath, std::ios::binary | std::ios::trunc);
+            const std::string text = material::SerializeGraph(bodyGraph);
             out.write(text.data(), static_cast<std::streamsize>(text.size()));
         }
         {
@@ -19160,11 +19173,20 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       !materialPicker.IsOpen(),
                   "the self-drawn material picker lists .imaterial files and confirms the selected document");
 
-            const Rect openBody = openWs.PanelRect(openPanel);
+            const Rect openPanelRect = openWs.PanelRect(openPanel);
+            const Rect openBody{openPanelRect.x, openHeader.bottom(), openPanelRect.w,
+                                openPanelRect.h - openHeader.h};
+            check(openBody.h > 100.0f &&
+                      openWs.DropExternalFilesAt(openBody.center().x, openBody.center().y,
+                                                 {bodyMaterialPath}) &&
+                      openWs.PanelTitleAt(0) == "body_material.imaterial" &&
+                      openEditor->MaterialFilePath() == bodyMaterialPath,
+                  "dropping an .imaterial file anywhere on the material panel opens it");
             check(!openWs.DropMaterialFileAt(openBody.center().x, openBody.center().y,
-                                             openedMaterialPath) &&
-                      openWs.PanelTitleAt(0) == "brushed_steel.imaterial",
-                  "dropping a material file on the graph body does not open it");
+                                             brokenMaterialPath) &&
+                      openWs.PanelTitleAt(0) == "body_material.imaterial" &&
+                      openEditor->MaterialFilePath() == bodyMaterialPath,
+                  "an unreadable material dropped on the panel body keeps the current material open");
             check(openWs.DropMaterialFileAt(openHeader.center().x, openHeader.center().y,
                                             openedMaterialPath) &&
                       openWs.PanelTitleAt(0) == "brushed_steel.imaterial" &&
@@ -19214,16 +19236,23 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             settle.mouseY = 400.0f;
             (void)materialDropWs.Update(settle);
             int materialRow = -1;
+            int bodyMaterialRow = -1;
             for (int i = 0; i < materialDropWs.ExplorerRowCount(dropExplorer); ++i) {
                 if (materialDropWs.ExplorerRowName(dropExplorer, i) ==
                     "brushed_steel.imaterial") {
                     materialRow = i;
-                    break;
+                } else if (materialDropWs.ExplorerRowName(dropExplorer, i) ==
+                           "body_material.imaterial") {
+                    bodyMaterialRow = i;
                 }
             }
             const Rect materialRowRect = materialRow >= 0
                                              ? materialDropWs.ExplorerRowRect(dropExplorer, materialRow)
                                              : Rect{};
+            const Rect bodyMaterialRowRect =
+                bodyMaterialRow >= 0
+                    ? materialDropWs.ExplorerRowRect(dropExplorer, bodyMaterialRow)
+                    : Rect{};
             const Rect dropTitle = materialDropWs.PanelHeaderRect(dropMaterial);
             check(materialRow >= 0 && materialRowRect.w > 1.0f && materialRowRect.h > 1.0f &&
                       materialDropWs.PanelTitleAt(1) == "材质编辑器",
@@ -19268,6 +19297,40 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             }
             check(dragOpened,
                   "dragging brushed_steel.imaterial from the explorer onto the material title bar opens that material file");
+
+            const Rect dropPanelRect = materialDropWs.PanelRect(dropMaterial);
+            const Rect dropBodyRect{dropPanelRect.x, dropTitle.bottom(), dropPanelRect.w,
+                                    dropPanelRect.h - dropTitle.h};
+            bool bodyDragOpened = false;
+            if (bodyMaterialRow >= 0 && bodyMaterialRowRect.h > 1.0f &&
+                dropBodyRect.h > 100.0f) {
+                UiInput bodyDown;
+                bodyDown.time = 63.3;
+                bodyDown.mouseX = bodyMaterialRowRect.x + 80.0f;
+                bodyDown.mouseY = bodyMaterialRowRect.center().y;
+                bodyDown.mouseDown = true;
+                bodyDown.mousePressed = true;
+                (void)materialDropWs.Update(bodyDown);
+                UiInput bodyMove = bodyDown;
+                bodyMove.time = 63.35;
+                bodyMove.mousePressed = false;
+                bodyMove.mouseX = dropBodyRect.center().x;
+                bodyMove.mouseY = dropBodyRect.center().y;
+                (void)materialDropWs.Update(bodyMove);
+                const bool bodyDragStarted = materialDropWs.IsDraggingFiles();
+                UiInput bodyUp = bodyMove;
+                bodyUp.time = 63.4;
+                bodyUp.mouseDown = false;
+                bodyUp.mouseReleased = true;
+                (void)materialDropWs.Update(bodyUp);
+                MaterialEditor* bodyEditor = materialDropWs.MaterialPanel(dropMaterial);
+                bodyDragOpened =
+                    bodyDragStarted && !materialDropWs.IsDraggingFiles() && bodyEditor &&
+                    bodyEditor->MaterialFilePath() == bodyMaterialPath &&
+                    materialDropWs.PanelTitleAt(1) == "body_material.imaterial";
+            }
+            check(bodyDragOpened,
+                  "dragging an .imaterial from the explorer onto the material panel body binds it there");
         }
 
         EditorWorkspace materialWs(fonts, materialRoot);
