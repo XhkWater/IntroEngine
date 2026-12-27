@@ -355,9 +355,11 @@
             sClick(cubePoint.x, cubePoint.y, true);
             check(sw.ActionMenuOpen() && sw.ActiveObjectId(sp) == cubeId &&
                       sw.ActionMenuLabelAt(3) == "平滑着色" &&
-                      sw.ActionMenuLabelAt(4) == "场景设置" &&
-                      sw.ActionMenuItemEnabled(3) && sw.ActionMenuLabelAt(5).empty(),
-                  "right-clicking an unselected flat cube selects it and shows only 平滑着色 before 场景设置");
+                      sw.ActionMenuLabelAt(4) == "自动平滑着色" &&
+                      sw.ActionMenuLabelAt(5) == "场景设置" &&
+                      sw.ActionMenuItemEnabled(3) && sw.ActionMenuItemEnabled(4) &&
+                      sw.ActionMenuLabelAt(6).empty(),
+                  "right-clicking an unselected flat cube selects it and shows 平滑着色 then 自动平滑着色 before 场景设置");
             const Rect smoothItem = sw.ActionMenuItemRect(3);
             sClick(smoothItem.center().x, smoothItem.center().y);
             check(!sw.ActionMenuOpen() && sw.SceneObjectMesh(sp, cubeId).smoothShading &&
@@ -385,8 +387,9 @@
             sClick(cubePoint.x, cubePoint.y, true);
             check(sw.ActionMenuOpen() && sw.ActiveObjectId(sp) == cubeId &&
                       sw.ActionMenuLabelAt(3) == "平直着色" &&
-                      sw.ActionMenuLabelAt(4) == "场景设置" && sw.ActionMenuItemEnabled(3),
-                  "right-clicking the already smooth cube hides 平滑着色 and shows only 平直着色 before 场景设置");
+                      sw.ActionMenuLabelAt(4) == "自动平滑着色" &&
+                      sw.ActionMenuLabelAt(5) == "场景设置" && sw.ActionMenuItemEnabled(3),
+                  "right-clicking the already smooth cube hides 平滑着色 and shows 平直着色 then 自动平滑着色 before 场景设置");
             const Rect flatItem = sw.ActionMenuItemRect(3);
             sClick(flatItem.center().x, flatItem.center().y);
             check(!sw.ActionMenuOpen() && !sw.SceneObjectMesh(sp, cubeId).smoothShading &&

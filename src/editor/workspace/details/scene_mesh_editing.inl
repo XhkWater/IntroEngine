@@ -821,7 +821,7 @@ bool EditorWorkspace::SceneMeshProjectionCutAvailable(int panelId) const {
         }
         const SceneObject* cutter = state.doc.FindObject(id);
         if (cutter && cutter->mesh.has_value() && !cutter->mesh->vertices.empty() &&
-            !cutter->mesh->polygons.empty()) {
+            (!cutter->mesh->polygons.empty() || !cutter->mesh->wireEdges.empty())) {
             return true;
         }
     }
@@ -846,7 +846,7 @@ bool EditorWorkspace::ApplySceneProjectionCut(int panelId) {
         }
         const SceneObject* cutter = state.doc.FindObject(id);
         if (cutter && cutter->mesh.has_value() && !cutter->mesh->vertices.empty() &&
-            !cutter->mesh->polygons.empty()) {
+            (!cutter->mesh->polygons.empty() || !cutter->mesh->wireEdges.empty())) {
             cutters.push_back(cutter);
         }
     }

@@ -588,50 +588,15 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         const bool selected = state.selected.count(object.id) > 0 || state.activeObject == object.id;
         const bool hovered = hoverSceneObjectId_ == object.id && !editing && !material;
         // Blender-style Shade Smooth: average every face's (area-weighted
-        // Newell) outward normal onto its corners. Shared vertices make the
-        // normals continuous across edges, which the rasteriser interpolates
-        // per pixel. Edit Mode keeps its flat per-face shading so the wire and
-        // orange selection overlays stay crisp.
+        // Newell) outward normal onto its corners. Shade Auto Smooth uses the
+        // same data but splits the corner fans at edges above its angle
+        // threshold, so sharp edges keep two separate normals. Edit Mode keeps
+        // its flat per-face shading so the wire and orange selection overlays
+        // stay crisp.
         const bool smoothEnabled = mesh.smoothShading && !editing;
-        std::vector<Vec3> smoothVertexNormals;
-        if (smoothEnabled) {
-            smoothVertexNormals.assign(mesh.vertices.size(), Vec3{});
-            for (const std::vector<uint32_t>& polygon : mesh.polygons) {
-                if (polygon.size() < 3) {
-                    continue;
-                }
-                bool polygonValid = true;
-                for (uint32_t corner : polygon) {
-                    if (corner >= mesh.vertices.size()) {
-                        polygonValid = false;
-                        break;
-                    }
-                }
-                if (!polygonValid) {
-                    continue;
-                }
-                Vec3 rawFaceNormal{};
-                for (size_t corner = 0; corner < polygon.size(); ++corner) {
-                    const Vec3 a = MeshTransformPoint(world, mesh.vertices[polygon[corner]]);
-                    const Vec3 b = MeshTransformPoint(
-                        world, mesh.vertices[polygon[(corner + 1) % polygon.size()]]);
-                    rawFaceNormal.x += (a.y - b.y) * (a.z + b.z);
-                    rawFaceNormal.y += (a.z - b.z) * (a.x + b.x);
-                    rawFaceNormal.z += (a.x - b.x) * (a.y + b.y);
-                }
-                if (MeshDot(rawFaceNormal, rawFaceNormal) < 1.0e-16f) {
-                    continue;
-                }
-                const Vec3 weightedNormal = MeshScale(rawFaceNormal, determinantSign);
-                for (uint32_t corner : polygon) {
-                    smoothVertexNormals[corner] =
-                        MeshAdd(smoothVertexNormals[corner], weightedNormal);
-                }
-            }
-            for (Vec3& normal : smoothVertexNormals) {
-                normal = MeshNormalize(normal);
-            }
-        }
+        const std::vector<std::vector<Vec3>> smoothCornerNormals =
+            smoothEnabled ? SceneMeshShadingNormals(mesh, world)
+                          : std::vector<std::vector<Vec3>>{};
         std::vector<std::array<uint32_t, 3>> frontTriangles;
         // Shade one polygon as one face. Triangulation is only a rasterisation
         // detail: after editing, a quad can become non-planar, and shading its
@@ -839,6 +804,20 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                     : SceneMeshDefaultFaceUVs(mesh.vertices, polygon);
             const std::vector<Vec2>& polygonUVs =
                 fallbackUVs.empty() ? mesh.polygonUVs[polygonIndex] : fallbackUVs;
+            const auto smoothCornerNormal = [&](uint32_t vertex) {
+                if (polygonIndex < smoothCornerNormals.size()) {
+                    const std::vector<Vec3>& normals = smoothCornerNormals[polygonIndex];
+                    for (size_t corner = 0;
+                         corner < polygon.size() && corner < normals.size(); ++corner) {
+                        const Vec3& normal = normals[corner];
+                        if (polygon[corner] == vertex &&
+                            MeshDot(normal, normal) > 0.5f) {
+                            return normal;
+                        }
+                    }
+                }
+                return outwardNormal;
+            };
             const auto transformedUV = [&](uint32_t vertex) {
                 for (size_t corner = 0; corner < polygon.size(); ++corner) {
                     if (polygon[corner] == vertex) {
@@ -873,18 +852,9 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 Vec3 normalB = outwardNormal;
                 Vec3 normalC = outwardNormal;
                 if (smoothEnabled) {
-                    if (ia < smoothVertexNormals.size() &&
-                        MeshDot(smoothVertexNormals[ia], smoothVertexNormals[ia]) > 0.5f) {
-                        normalA = smoothVertexNormals[ia];
-                    }
-                    if (ib < smoothVertexNormals.size() &&
-                        MeshDot(smoothVertexNormals[ib], smoothVertexNormals[ib]) > 0.5f) {
-                        normalB = smoothVertexNormals[ib];
-                    }
-                    if (ic < smoothVertexNormals.size() &&
-                        MeshDot(smoothVertexNormals[ic], smoothVertexNormals[ic]) > 0.5f) {
-                        normalC = smoothVertexNormals[ic];
-                    }
+                    normalA = smoothCornerNormal(ia);
+                    normalB = smoothCornerNormal(ib);
+                    normalC = smoothCornerNormal(ic);
                 }
                 // Keep the part of a triangle in front of the near plane. A
                 // first-person camera inside a mesh has every surrounding wall

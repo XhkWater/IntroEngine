@@ -593,6 +593,7 @@ MeshSubdivideBuild BuildMeshSubdivide(const SceneObject& object, SceneMeshSelect
 
     SceneMesh next;
     next.smoothShading = old.smoothShading;
+    next.autoSmoothAngle = old.autoSmoothAngle;
     next.vertices = old.vertices;
 
     // Every selected edge starts with the requested CUTS interior stations.
@@ -2454,6 +2455,17 @@ struct ProjectionCutTriangle {
     Vec3 w[3]{};
 };
 
+struct ProjectionCutSegment {
+    Vec3 w[2]{};
+};
+
+struct ProjectionCutLoop {
+    // Ordered world-space points of a closed wire loop. A convex loop is
+    // clipped as one region (rather than decomposed into fan triangles, which
+    // can multiply degenerate boundary cells on every triangle pass).
+    std::vector<Vec3> points;
+};
+
 struct MeshProjectionCutBuild {
     bool ok = false;
     SceneMesh mesh;
@@ -2600,6 +2612,260 @@ void ProjectionCutSplitByConvex(const std::vector<Vec2>& polygon,
     }
 }
 
+// Returns the chord cut out of a convex polygon by a wire-edge segment. A
+// segment that starts or ends strictly inside the polygon is a partial slit;
+// only boundary-to-boundary chords are accepted here. Closed wire loops are
+// handled as filled regions before this runs, so their interior is already
+// partitioned along the loop.
+bool ProjectionCutChordForSegment(const std::vector<Vec2>& polygon, const Vec2& p0,
+                                  const Vec2& p1, Vec2& q0, Vec2& q1) {
+    if (polygon.size() < 3) {
+        return false;
+    }
+    const Vec2 direction{p1.x - p0.x, p1.y - p0.y};
+    if (direction.x * direction.x + direction.y * direction.y <= 1.0e-16f) {
+        return false;
+    }
+    const float orientation = ProjectionCutSignedArea(polygon) >= 0.0f ? 1.0f : -1.0f;
+    const auto edgeSide = [&](const Vec2& a, const Vec2& b, const Vec2& p) {
+        return orientation * ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x));
+    };
+    float tMin = 0.0f;
+    float tMax = 1.0f;
+    for (size_t i = 0; i < polygon.size(); ++i) {
+        const Vec2& a = polygon[i];
+        const Vec2& b = polygon[(i + 1) % polygon.size()];
+        const float side0 = edgeSide(a, b, p0);
+        const float side1 = edgeSide(a, b, p1);
+        const float delta = side1 - side0;
+        if (std::fabs(delta) <= 1.0e-12f) {
+            if (side0 < -1.0e-7f) {
+                return false;
+            }
+            continue;
+        }
+        const float t = -side0 / delta;
+        if (delta > 0.0f) {
+            tMin = std::max(tMin, t);
+        } else {
+            tMax = std::min(tMax, t);
+        }
+        if (tMin > tMax) {
+            return false;
+        }
+    }
+    if (tMax - tMin <= 1.0e-6f) {
+        return false;
+    }
+    const auto strictlyInside = [&](const Vec2& point) {
+        for (size_t i = 0; i < polygon.size(); ++i) {
+            const Vec2& a = polygon[i];
+            const Vec2& b = polygon[(i + 1) % polygon.size()];
+            const float length = std::sqrt((b.x - a.x) * (b.x - a.x) +
+                                           (b.y - a.y) * (b.y - a.y));
+            if (length <= 1.0e-9f) {
+                continue;
+            }
+            if (edgeSide(a, b, point) / length <= 1.0e-5f) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if ((tMin <= 1.0e-6f && strictlyInside(p0)) ||
+        (tMax >= 1.0f - 1.0e-6f && strictlyInside(p1))) {
+        return false;
+    }
+    q0 = {p0.x + direction.x * tMin, p0.y + direction.y * tMin};
+    q1 = {p0.x + direction.x * tMax, p0.y + direction.y * tMax};
+    return true;
+}
+
+void ProjectionCutSplitBySegment(const std::vector<std::vector<Vec2>>& pieces,
+                                 const Vec2& p0, const Vec2& p1,
+                                 std::vector<std::vector<Vec2>>& out, bool& didSplit) {
+    out.clear();
+    for (const std::vector<Vec2>& piece : pieces) {
+        Vec2 q0{};
+        Vec2 q1{};
+        if (!ProjectionCutChordForSegment(piece, p0, p1, q0, q1)) {
+            out.push_back(piece);
+            continue;
+        }
+        std::vector<Vec2> left;
+        std::vector<Vec2> right;
+        ProjectionCutClipHalfPlane(piece, q0, q1, true, left);
+        ProjectionCutClipHalfPlane(piece, q0, q1, false, right);
+        if (left.size() >= 3 && right.size() >= 3 &&
+            std::fabs(ProjectionCutSignedArea(left)) > 1.0e-8f &&
+            std::fabs(ProjectionCutSignedArea(right)) > 1.0e-8f) {
+            out.push_back(std::move(left));
+            out.push_back(std::move(right));
+            didSplit = true;
+        } else {
+            out.push_back(piece);
+        }
+    }
+}
+
+// Collects cutter wire geometry. A closed wire loop is a filled cutter outline
+// (the 圆环 primitive), so its interior becomes a projection region just like
+// a cutter polygon. Open wire chains stay line segments and cut chords across
+// the target faces they cross. A convex loop is kept as one clip region (fan
+// triangulating a 24+ vertex loop created many numerically duplicate boundary
+// cells); non-convex loops fall back to SceneMeshTriangulatePolygon, matching
+// the existing n-gon cutter behaviour.
+void AppendProjectionCutWireGeometry(const SceneMesh& mesh, const Mat4& world,
+                                     std::vector<ProjectionCutTriangle>& triangles,
+                                     std::vector<ProjectionCutLoop>& loops,
+                                     std::vector<ProjectionCutSegment>& segments,
+                                     size_t maxTriangles) {
+    const size_t vertexCount = mesh.vertices.size();
+    if (vertexCount == 0 || mesh.wireEdges.empty()) {
+        return;
+    }
+    const auto edgeKey = [](uint32_t a, uint32_t b) {
+        const uint32_t low = std::min(a, b);
+        const uint32_t high = std::max(a, b);
+        return (static_cast<uint64_t>(low) << 32) | high;
+    };
+    struct WireEdge {
+        uint32_t a = 0;
+        uint32_t b = 0;
+    };
+    std::vector<WireEdge> edges;
+    std::vector<std::vector<uint32_t>> adjacency(vertexCount);
+    std::set<uint64_t> seen;
+    for (const SceneMeshEdge& wire : mesh.wireEdges) {
+        if (wire.a == wire.b || wire.a >= vertexCount || wire.b >= vertexCount) {
+            continue;
+        }
+        const uint64_t key = edgeKey(wire.a, wire.b);
+        if (!seen.insert(key).second) {
+            continue;
+        }
+        edges.push_back({wire.a, wire.b});
+        adjacency[wire.a].push_back(wire.b);
+        adjacency[wire.b].push_back(wire.a);
+    }
+    std::set<uint64_t> processed;
+    std::set<uint64_t> loopEdges;
+    for (const WireEdge& edge : edges) {
+        const uint64_t startKey = edgeKey(edge.a, edge.b);
+        if (processed.count(startKey) > 0) {
+            continue;
+        }
+        std::vector<uint32_t> loop;
+        std::vector<uint64_t> walk;
+        loop.push_back(edge.a);
+        uint32_t previous = edge.a;
+        uint32_t current = edge.b;
+        processed.insert(startKey);
+        walk.push_back(startKey);
+        bool closed = false;
+        for (size_t guard = 0; guard <= edges.size(); ++guard) {
+            if (current == edge.a) {
+                closed = loop.size() >= 3;
+                break;
+            }
+            if (adjacency[current].size() != 2) {
+                break;
+            }
+            loop.push_back(current);
+            const uint32_t next = adjacency[current][0] == previous
+                                      ? adjacency[current][1]
+                                      : adjacency[current][0];
+            const uint64_t key = edgeKey(current, next);
+            if (processed.count(key) > 0) {
+                break;
+            }
+            processed.insert(key);
+            walk.push_back(key);
+            previous = current;
+            current = next;
+        }
+        if (!closed) {
+            continue;
+        }
+        loopEdges.insert(walk.begin(), walk.end());
+        Vec3 newell{};
+        for (size_t i = 0; i < loop.size(); ++i) {
+            const Vec3& current = mesh.vertices[loop[i]];
+            const Vec3& next = mesh.vertices[loop[(i + 1) % loop.size()]];
+            newell.x += (current.y - next.y) * (current.z + next.z);
+            newell.y += (current.z - next.z) * (current.x + next.x);
+            newell.z += (current.x - next.x) * (current.y + next.y);
+        }
+        const float ax = std::fabs(newell.x);
+        const float ay = std::fabs(newell.y);
+        const float az = std::fabs(newell.z);
+        std::vector<Vec2> planar;
+        planar.reserve(loop.size());
+        for (uint32_t index : loop) {
+            const Vec3& p = mesh.vertices[index];
+            if (az >= ax && az >= ay) {
+                planar.push_back({p.x, p.y});
+            } else if (ay >= ax) {
+                planar.push_back({p.x, p.z});
+            } else {
+                planar.push_back({p.y, p.z});
+            }
+        }
+        const float signedArea = ProjectionCutSignedArea(planar);
+        bool convex = std::fabs(signedArea) > 1.0e-12f;
+        if (convex) {
+            const float orientation = signedArea > 0.0f ? 1.0f : -1.0f;
+            for (size_t i = 0; i < planar.size() && convex; ++i) {
+                const Vec2& a = planar[(i + planar.size() - 1) % planar.size()];
+                const Vec2& b = planar[i];
+                const Vec2& c = planar[(i + 1) % planar.size()];
+                const float cross =
+                    (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+                if (cross * orientation < -1.0e-7f) {
+                    convex = false;
+                }
+            }
+        }
+        if (convex) {
+            ProjectionCutLoop cutLoop;
+            cutLoop.points.reserve(loop.size());
+            for (uint32_t index : loop) {
+                cutLoop.points.push_back(MeshTransformPoint(world, mesh.vertices[index]));
+            }
+            loops.push_back(std::move(cutLoop));
+            continue;
+        }
+        const std::vector<uint32_t> loopTriangles =
+            SceneMeshTriangulatePolygon(mesh.vertices, loop);
+        for (size_t i = 0; i + 2 < loopTriangles.size() &&
+                           triangles.size() < maxTriangles;
+             i += 3) {
+            ProjectionCutTriangle triangle;
+            bool valid = true;
+            for (int k = 0; k < 3; ++k) {
+                const uint32_t index = loopTriangles[i + static_cast<size_t>(k)];
+                if (index >= vertexCount) {
+                    valid = false;
+                    break;
+                }
+                triangle.w[k] = MeshTransformPoint(world, mesh.vertices[index]);
+            }
+            if (valid) {
+                triangles.push_back(triangle);
+            }
+        }
+    }
+    for (const WireEdge& edge : edges) {
+        if (loopEdges.count(edgeKey(edge.a, edge.b)) > 0) {
+            continue;
+        }
+        ProjectionCutSegment segment;
+        segment.w[0] = MeshTransformPoint(world, mesh.vertices[edge.a]);
+        segment.w[1] = MeshTransformPoint(world, mesh.vertices[edge.b]);
+        segments.push_back(segment);
+    }
+}
+
 } // namespace
 
 MeshProjectionCutBuild BuildMeshProjectionCut(
@@ -2615,6 +2881,8 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
     SceneMeshEnsureUVs(old);
     const std::vector<int> owners = BuildFaceRendererOwners(target);
     std::vector<ProjectionCutTriangle> cutterTriangles;
+    std::vector<ProjectionCutLoop> cutterLoops;
+    std::vector<ProjectionCutSegment> cutterSegments;
     constexpr size_t kMaxCutterTriangles = 60000;
     for (const SceneObject* cutter : cutters) {
         if (!cutter || !cutter->mesh.has_value() || cutter->id == target.id) {
@@ -2647,13 +2915,16 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
                 }
             }
         }
+        AppendProjectionCutWireGeometry(cutterMesh, cutterWorld, cutterTriangles,
+                                        cutterLoops, cutterSegments, kMaxCutterTriangles);
     }
-    if (cutterTriangles.empty()) {
+    if (cutterTriangles.empty() && cutterLoops.empty() && cutterSegments.empty()) {
         return result;
     }
 
     SceneMesh next;
     next.smoothShading = old.smoothShading;
+    next.autoSmoothAngle = old.autoSmoothAngle;
     std::vector<int> outOwner;
     std::map<std::tuple<long long, long long, long long>, uint32_t> vertexMap;
     const auto vertexIndex = [&](const Vec3& local) -> uint32_t {
@@ -2847,6 +3118,81 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
                     break;
                 }
             }
+            for (const ProjectionCutLoop& loop : cutterLoops) {
+                if (pieces.empty()) {
+                    break;
+                }
+                if (loop.points.size() < 3) {
+                    continue;
+                }
+                std::vector<Vec2> clip;
+                clip.reserve(loop.points.size());
+                bool loopValid = true;
+                for (const Vec3& point : loop.points) {
+                    Vec2 projected{};
+                    if (!projectToPlane(point, projected)) {
+                        loopValid = false;
+                        break;
+                    }
+                    clip.push_back(projected);
+                }
+                if (!loopValid) {
+                    continue;
+                }
+                std::vector<Vec2> cleaned;
+                cleaned.reserve(clip.size());
+                for (const Vec2& point : clip) {
+                    if (cleaned.empty() ||
+                        std::fabs(cleaned.back().x - point.x) +
+                                std::fabs(cleaned.back().y - point.y) >
+                            1.0e-7f) {
+                        cleaned.push_back(point);
+                    }
+                }
+                if (cleaned.size() > 1 &&
+                    std::fabs(cleaned.front().x - cleaned.back().x) +
+                            std::fabs(cleaned.front().y - cleaned.back().y) <=
+                        1.0e-7f) {
+                    cleaned.pop_back();
+                }
+                const float clipArea = ProjectionCutSignedArea(cleaned);
+                if (cleaned.size() < 3 || std::fabs(clipArea) <= 1.0e-8f) {
+                    continue;
+                }
+                if (clipArea < 0.0f) {
+                    std::reverse(cleaned.begin(), cleaned.end());
+                }
+                std::vector<std::vector<Vec2>> nextPieces;
+                for (const std::vector<Vec2>& piece : pieces) {
+                    std::vector<std::vector<Vec2>> inside;
+                    std::vector<std::vector<Vec2>> outside;
+                    ProjectionCutSplitByConvex(piece, cleaned, inside, outside);
+                    if (!inside.empty() && !outside.empty()) {
+                        didSplit = true;
+                    }
+                    for (std::vector<Vec2>& cell : inside) {
+                        nextPieces.push_back(std::move(cell));
+                    }
+                    for (std::vector<Vec2>& cell : outside) {
+                        nextPieces.push_back(std::move(cell));
+                    }
+                }
+                pieces.swap(nextPieces);
+            }
+            for (const ProjectionCutSegment& segment : cutterSegments) {
+                if (pieces.empty()) {
+                    break;
+                }
+                Vec2 start{};
+                Vec2 end{};
+                if (!projectToPlane(segment.w[0], start) ||
+                    !projectToPlane(segment.w[1], end)) {
+                    continue;
+                }
+                std::vector<std::vector<Vec2>> nextPieces;
+                ProjectionCutSplitBySegment(pieces, start, end, nextPieces, didSplit);
+                pieces.swap(nextPieces);
+            }
             for (const std::vector<Vec2>& piece : pieces) {
                 const float area = ProjectionCutSignedArea(piece);
                 if (piece.size() < 3 || std::fabs(area) <= 1.0e-8f) {
@@ -2909,8 +3255,22 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
                         validPiece = false;
                         break;
                     }
-                    outPolygon.push_back(vertexIndex(localPoint));
+                    const uint32_t outIndex = vertexIndex(localPoint);
+                    // The quantised interning grid can collapse two corners
+                    // that the 2D clipper kept (for example where a projected
+                    // wire loop crosses a target edge). Drop the duplicate
+                    // corner instead of discarding the whole face.
+                    if (!outPolygon.empty() && outPolygon.back() == outIndex) {
+                        continue;
+                    }
+                    outPolygon.push_back(outIndex);
                     outUVs.push_back(uvPoint);
+                }
+                if (outPolygon.size() > 1 && outPolygon.front() == outPolygon.back()) {
+                    outPolygon.pop_back();
+                    if (!outUVs.empty()) {
+                        outUVs.pop_back();
+                    }
                 }
                 if (!validPiece || outPolygon.size() < 3) {
                     continue;
@@ -3268,6 +3628,7 @@ MeshDissolveBuild BuildMeshDissolveEdges(const SceneObject& object,
     std::vector<int> remap(old.vertices.size(), -1);
     SceneMesh collapsed;
     collapsed.smoothShading = old.smoothShading;
+    collapsed.autoSmoothAngle = old.autoSmoothAngle;
     for (size_t i = 0; i < old.vertices.size(); ++i) {
         const int root = dsu.Find(static_cast<int>(i));
         if (groupIndex[static_cast<size_t>(root)] < 0) {
@@ -3363,6 +3724,7 @@ MeshDissolveBuild BuildMeshDissolveEdges(const SceneObject& object,
     }
     SceneMesh next;
     next.smoothShading = old.smoothShading;
+    next.autoSmoothAngle = old.autoSmoothAngle;
     next.vertices = std::move(collapsed.vertices);
     std::vector<int> outOwner;
     for (const auto& entry : components) {
@@ -3503,6 +3865,7 @@ MeshDissolveBuild BuildMeshDissolveFaces(const SceneObject& object,
     }
     SceneMesh next;
     next.smoothShading = old.smoothShading;
+    next.autoSmoothAngle = old.autoSmoothAngle;
     next.vertices = old.vertices;
     std::vector<int> outOwner;
     std::set<int> emitted;

@@ -97,45 +97,12 @@ bool GpuSceneRenderer::PrepareFrame(const SceneDocument& scene, const GpuSceneCa
             }
         }
 
-        // The editor's Shade Smooth averages area-weighted outward face
-        // normals onto every shared vertex. Keep that here so smooth spheres
-        // and other curved surfaces no longer show one normal per triangle.
-        std::vector<Vec3> smoothVertexNormals;
-        if (mesh.smoothShading) {
-            smoothVertexNormals.assign(mesh.vertices.size(), Vec3{});
-            for (const std::vector<uint32_t>& polygon : mesh.polygons) {
-                if (polygon.size() < 3) {
-                    continue;
-                }
-                bool valid = true;
-                for (uint32_t corner : polygon) {
-                    if (corner >= mesh.vertices.size()) {
-                        valid = false;
-                        break;
-                    }
-                }
-                if (!valid) {
-                    continue;
-                }
-                Vec3 normal{};
-                for (size_t corner = 0; corner < polygon.size(); ++corner) {
-                    const Vec3 a = WorldPoint(world, mesh.vertices[polygon[corner]]);
-                    const Vec3 b = WorldPoint(
-                        world, mesh.vertices[polygon[(corner + 1) % polygon.size()]]);
-                    normal.x += (a.y - b.y) * (a.z + b.z);
-                    normal.y += (a.z - b.z) * (a.x + b.x);
-                    normal.z += (a.x - b.x) * (a.y + b.y);
-                }
-                normal = Scale3(normal, determinantSign);
-                for (uint32_t corner : polygon) {
-                    smoothVertexNormals[corner] =
-                        Add3(smoothVertexNormals[corner], normal);
-                }
-            }
-            for (Vec3& normal : smoothVertexNormals) {
-                normal = Normalize3(normal);
-            }
-        }
+        // Same corner normals as the editor viewport: plain Shade Smooth
+        // averages every face at a shared vertex, while Shade Auto Smooth
+        // splits the fans at edges sharper than its angle threshold.
+        const std::vector<std::vector<Vec3>> smoothCornerNormals =
+            mesh.smoothShading ? SceneMeshShadingNormals(mesh, world)
+                               : std::vector<std::vector<Vec3>>{};
 
         // One batch per renderer of this object; polygons may switch owner in
         // any order, so vertices are appended to the owner's batch.
@@ -210,6 +177,19 @@ bool GpuSceneRenderer::PrepareFrame(const SceneDocument& scene, const GpuSceneCa
                 }
                 return Vec2{};
             };
+            const auto smoothCornerNormal = [&](uint32_t vertex) {
+                if (polygonIndex < smoothCornerNormals.size()) {
+                    const std::vector<Vec3>& normals = smoothCornerNormals[polygonIndex];
+                    for (size_t corner = 0;
+                         corner < polygon.size() && corner < normals.size(); ++corner) {
+                        if (polygon[corner] == vertex &&
+                            Dot3(normals[corner], normals[corner]) > 0.5f) {
+                            return normals[corner];
+                        }
+                    }
+                }
+                return outward;
+            };
 
             const int owner = polygonIndex < owners.size() ? owners[polygonIndex] : 0;
             BatchBuild& batch = batchForRenderer(owner);
@@ -233,16 +213,13 @@ bool GpuSceneRenderer::PrepareFrame(const SceneDocument& scene, const GpuSceneCa
                 Vec3 normalB = faceShadingNormal;
                 Vec3 normalC = faceShadingNormal;
                 if (mesh.smoothShading) {
-                    const auto smoothNormal = [&](uint32_t index) {
-                        Vec3 normal = smoothVertexNormals[index];
-                        if (Dot3(normal, normal) < 0.5f) {
-                            normal = outward;
-                        }
+                    const auto oriented = [&](uint32_t index) {
+                        const Vec3 normal = smoothCornerNormal(index);
                         return frontFacing ? normal : Scale3(normal, -1.0f);
                     };
-                    normalA = smoothNormal(ia);
-                    normalB = smoothNormal(ib);
-                    normalC = smoothNormal(ic);
+                    normalA = oriented(ia);
+                    normalB = oriented(ib);
+                    normalC = oriented(ic);
                 }
 
                 const Vec2 uva = cornerUV(ia);

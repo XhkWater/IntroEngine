@@ -84,6 +84,7 @@ namespace intro {
 #include "details/self_test_material_gpu.inl"
 #include "details/self_test_camera.inl"
 #include "details/self_test_solid_shading.inl"
+#include "details/self_test_auto_smooth.inl"
 #include "details/self_test_code_editor.inl"
 #include "details/self_test_appearance.inl"
 #include "details/self_test_packaging.inl"

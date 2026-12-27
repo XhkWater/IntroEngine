@@ -220,3 +220,253 @@
                   noCutterWs.SceneHistoryIndex(np) == noCutterHistory,
               "投影切割 refuses to modify the mesh when no cutter object is selected");
     }
+
+    if (fontOk) {
+        // A wire-only cutter (the built-in 圆环 has no polygon faces) closes
+        // into a projected outline. Its loop must behave like a filled cutter
+        // region instead of being ignored by the availability check and the
+        // triangle-only projector.
+        const std::filesystem::path ringScenePath =
+            workRoot / L"projection-cut-wire-ring.iscene";
+        SceneDocument ringDoc;
+        const int ringTarget = ringDoc.AddCubeObject(ringDoc.RootCollection());
+        const int ringCutter = ringDoc.AddRingObject(ringDoc.RootCollection(), 24);
+        if (SceneObject* ring = ringDoc.FindObject(ringCutter)) {
+            ring->transform.position = {0.0f, 0.0f, 0.8f};
+            ring->transform.scale = {0.55f, 0.55f, 1.0f};
+        }
+        const SceneMesh ringBefore = ringDoc.FindObject(ringCutter)->mesh.value_or(SceneMesh{});
+        const SceneMesh ringTargetBefore =
+            ringDoc.FindObject(ringTarget)->mesh.value_or(SceneMesh{});
+        const bool ringSaved = ringDoc.SaveToFile(ringScenePath);
+        EditorWorkspace ringWs(fonts, workRoot);
+        ringWs.SetViewport(1280.0f, 800.0f, 1.0f);
+        ringWs.SetTheme(MakeTheme(true));
+        const int rp = ringWs.OpenSceneEditor(ringScenePath);
+        UiInput ringIdle;
+        ringIdle.time = 3900.0;
+        ringIdle.mouseX = 640.0f;
+        ringIdle.mouseY = 400.0f;
+        (void)ringWs.Update(ringIdle);
+        double ringTime = 3900.0;
+        const auto ringMove = [&](float x, float y) {
+            ringIdle.mouseX = x;
+            ringIdle.mouseY = y;
+            UiInput hover = ringIdle;
+            hover.time = ringTime += 0.05;
+            (void)ringWs.Update(hover);
+        };
+        const auto ringClick = [&](float x, float y, bool ctrl = false) {
+            ringMove(x, y);
+            UiInput down = ringIdle;
+            down.time = ringTime += 0.05;
+            down.ctrl = ctrl;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)ringWs.Update(down);
+            UiInput up = down;
+            up.time = ringTime += 0.05;
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)ringWs.Update(up);
+        };
+        const auto ringKeys = [&](std::vector<int> keys, bool ctrl = false) {
+            UiInput in = ringIdle;
+            in.time = ringTime += 0.05;
+            in.ctrl = ctrl;
+            in.keys = std::move(keys);
+            (void)ringWs.Update(in);
+        };
+        const auto ringRow = [&](const std::string& name) {
+            for (int i = 0; i < ringWs.OutlinerRowCount(rp); ++i) {
+                if (!ringWs.OutlinerRowIsCollection(rp, i) &&
+                    ringWs.OutlinerRowName(rp, i) == name) {
+                    return i;
+                }
+            }
+            return -1;
+        };
+        ringWs.SetSceneViewForPreview(rp, 0.0f, 1.57079633f, 5.0f, Vec3{0.0f, 0.0f, 0.0f},
+                                      false);
+        (void)ringWs.Update(ringIdle);
+        const int cutterRow = ringRow("圆环");
+        const int targetRow = ringRow("正方体");
+        if (cutterRow >= 0) {
+            const Rect row = ringWs.OutlinerRowRect(rp, cutterRow);
+            ringClick(row.center().x, row.center().y);
+        }
+        if (targetRow >= 0) {
+            const Rect row = ringWs.OutlinerRowRect(rp, targetRow);
+            ringClick(row.center().x, row.center().y, true);
+        }
+        const Rect ringPanel = ringWs.PanelRect(rp);
+        ringMove(ringPanel.x + ringPanel.w * 0.27f, ringPanel.y + 300.0f);
+        ringKeys({GLFW_KEY_TAB});
+        const bool ringSetup = ringSaved && cutterRow >= 0 && targetRow >= 0 &&
+                               ringWs.SceneEditModeActive(rp) &&
+                               ringWs.ActiveObjectId(rp) == ringTarget;
+        const bool ringAvailable = ringWs.SceneMeshProjectionCutAvailable(rp);
+        const Rect ringButton = ringWs.SceneEditProjectionCutButtonRect(rp);
+        const int ringBeforeCut = ringWs.SceneHistoryIndex(rp);
+        const bool ringApplied = ringSetup && ringAvailable &&
+                                 ringButton.w > 1.0f && ringButton.h > 1.0f &&
+                                 ringWs.ApplySceneProjectionCut(rp);
+        const SceneMesh ringProjected = ringWs.SceneObjectMesh(rp, ringTarget);
+        const auto ringArea = [](const SceneMesh& mesh) {
+            double area = 0.0;
+            for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+                const std::vector<uint32_t> triangles =
+                    SceneMeshTriangulatePolygon(mesh.vertices, polygon);
+                for (size_t i = 0; i + 2 < triangles.size(); i += 3) {
+                    const Vec3& a = mesh.vertices[triangles[i]];
+                    const Vec3& b = mesh.vertices[triangles[i + 1]];
+                    const Vec3& c = mesh.vertices[triangles[i + 2]];
+                    const Vec3 ab{b.x - a.x, b.y - a.y, b.z - a.z};
+                    const Vec3 ac{c.x - a.x, c.y - a.y, c.z - a.z};
+                    const Vec3 n{ab.y * ac.z - ab.z * ac.y, ab.z * ac.x - ab.x * ac.z,
+                                 ab.x * ac.y - ab.y * ac.x};
+                    area += 0.5 * std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+                }
+            }
+            return area;
+        };
+        const double projectedRingArea = ringArea(ringProjected);
+        const double originalRingArea = ringArea(ringTargetBefore);
+        const SceneMesh ringAfter =
+            ringWs.SceneObjectMesh(rp, ringCutter);
+        check(ringSetup && ringAvailable && ringApplied &&
+                  ringProjected.polygons.size() > 6 &&
+                  SceneMeshValidPolygonCount(ringProjected) ==
+                      ringProjected.polygons.size() &&
+                  SceneMeshHasValidUVs(ringProjected) &&
+                  std::fabs(projectedRingArea - originalRingArea) < 1.0e-3 &&
+                  ringAfter.vertices.size() == ringBefore.vertices.size() &&
+                  ringAfter.wireEdges.size() == ringBefore.wireEdges.size() &&
+                  ringAfter.polygons.empty() &&
+                  ringWs.SceneHistoryLabelAt(rp, ringBeforeCut + 1) == "投影切割",
+              "a wire-only 圆环 becomes a usable projection cutter and partitions the cube without altering the cutter");
+        ringKeys({GLFW_KEY_Z}, true);
+        const SceneMesh ringUndone = ringWs.SceneObjectMesh(rp, ringTarget);
+        check(ringUndone.vertices.size() == 8 && ringUndone.polygons.size() == 6,
+              "Ctrl+Z restores the cube after a wire-loop projection cut");
+    }
+
+    if (fontOk) {
+        // An open wire chain has no interior to fill. Its projected segments
+        // must still cut boundary-to-boundary chords across the target.
+        const std::filesystem::path edgeScenePath =
+            workRoot / L"projection-cut-wire-edge.iscene";
+        SceneDocument edgeDoc;
+        const int edgeTarget = edgeDoc.AddCubeObject(edgeDoc.RootCollection());
+        const int edgeCutter = edgeDoc.AddRingObject(edgeDoc.RootCollection(), 3);
+        if (SceneObject* cutter = edgeDoc.FindObject(edgeCutter)) {
+            SceneMesh edgeMesh;
+            edgeMesh.vertices = {{-0.75f, 0.0f, 0.8f}, {0.75f, 0.0f, 0.8f}};
+            edgeMesh.wireEdges = {{0, 1}};
+            cutter->mesh = std::move(edgeMesh);
+        }
+        const SceneMesh edgeTargetBefore =
+            edgeDoc.FindObject(edgeTarget)->mesh.value_or(SceneMesh{});
+        const bool edgeSaved = edgeDoc.SaveToFile(edgeScenePath);
+        EditorWorkspace edgeWs(fonts, workRoot);
+        edgeWs.SetViewport(1280.0f, 800.0f, 1.0f);
+        edgeWs.SetTheme(MakeTheme(true));
+        const int ep = edgeWs.OpenSceneEditor(edgeScenePath);
+        UiInput edgeIdle;
+        edgeIdle.time = 4000.0;
+        edgeIdle.mouseX = 640.0f;
+        edgeIdle.mouseY = 400.0f;
+        (void)edgeWs.Update(edgeIdle);
+        double edgeTime = 4000.0;
+        const auto edgeMove = [&](float x, float y) {
+            edgeIdle.mouseX = x;
+            edgeIdle.mouseY = y;
+            UiInput hover = edgeIdle;
+            hover.time = edgeTime += 0.05;
+            (void)edgeWs.Update(hover);
+        };
+        const auto edgeClick = [&](float x, float y, bool ctrl = false) {
+            edgeMove(x, y);
+            UiInput down = edgeIdle;
+            down.time = edgeTime += 0.05;
+            down.ctrl = ctrl;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            (void)edgeWs.Update(down);
+            UiInput up = down;
+            up.time = edgeTime += 0.05;
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            (void)edgeWs.Update(up);
+        };
+        const auto edgeKeys = [&](std::vector<int> keys, bool ctrl = false) {
+            UiInput in = edgeIdle;
+            in.time = edgeTime += 0.05;
+            in.ctrl = ctrl;
+            in.keys = std::move(keys);
+            (void)edgeWs.Update(in);
+        };
+        const auto edgeRow = [&](const std::string& name) {
+            for (int i = 0; i < edgeWs.OutlinerRowCount(ep); ++i) {
+                if (!edgeWs.OutlinerRowIsCollection(ep, i) &&
+                    edgeWs.OutlinerRowName(ep, i) == name) {
+                    return i;
+                }
+            }
+            return -1;
+        };
+        edgeWs.SetSceneViewForPreview(ep, 0.0f, 1.57079633f, 5.0f, Vec3{0.0f, 0.0f, 0.0f},
+                                      false);
+        (void)edgeWs.Update(edgeIdle);
+        const int edgeCutterRow = edgeRow("圆环");
+        const int edgeTargetRow = edgeRow("正方体");
+        if (edgeCutterRow >= 0) {
+            const Rect row = edgeWs.OutlinerRowRect(ep, edgeCutterRow);
+            edgeClick(row.center().x, row.center().y);
+        }
+        if (edgeTargetRow >= 0) {
+            const Rect row = edgeWs.OutlinerRowRect(ep, edgeTargetRow);
+            edgeClick(row.center().x, row.center().y, true);
+        }
+        const Rect edgePanel = edgeWs.PanelRect(ep);
+        edgeMove(edgePanel.x + edgePanel.w * 0.27f, edgePanel.y + 300.0f);
+        edgeKeys({GLFW_KEY_TAB});
+        const bool edgeSetup = edgeSaved && edgeCutterRow >= 0 && edgeTargetRow >= 0 &&
+                               edgeWs.SceneEditModeActive(ep) &&
+                               edgeWs.ActiveObjectId(ep) == edgeTarget &&
+                               edgeWs.SceneMeshProjectionCutAvailable(ep);
+        const bool edgeApplied = edgeSetup && edgeWs.ApplySceneProjectionCut(ep);
+        const SceneMesh edgeProjected = edgeWs.SceneObjectMesh(ep, edgeTarget);
+        const auto edgeArea = [](const SceneMesh& mesh) {
+            double area = 0.0;
+            for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+                const std::vector<uint32_t> triangles =
+                    SceneMeshTriangulatePolygon(mesh.vertices, polygon);
+                for (size_t i = 0; i + 2 < triangles.size(); i += 3) {
+                    const Vec3& a = mesh.vertices[triangles[i]];
+                    const Vec3& b = mesh.vertices[triangles[i + 1]];
+                    const Vec3& c = mesh.vertices[triangles[i + 2]];
+                    const Vec3 ab{b.x - a.x, b.y - a.y, b.z - a.z};
+                    const Vec3 ac{c.x - a.x, c.y - a.y, c.z - a.z};
+                    const Vec3 n{ab.y * ac.z - ab.z * ac.y, ab.z * ac.x - ab.x * ac.z,
+                                 ab.x * ac.y - ab.y * ac.x};
+                    area += 0.5 * std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+                }
+            }
+            return area;
+        };
+        check(edgeSetup && edgeApplied && edgeProjected.polygons.size() > 6 &&
+                  SceneMeshValidPolygonCount(edgeProjected) ==
+                      edgeProjected.polygons.size() &&
+                  SceneMeshHasValidUVs(edgeProjected) &&
+                  std::fabs(edgeArea(edgeProjected) - edgeArea(edgeTargetBefore)) <
+                      1.0e-3 &&
+                  edgeWs.SceneHistoryLabelAt(ep, edgeWs.SceneHistoryIndex(ep)) ==
+                      "投影切割",
+              "an open wire edge projects as a boundary-to-boundary chord and cuts the cube");
+        edgeKeys({GLFW_KEY_Z}, true);
+        check(edgeWs.SceneObjectMesh(ep, edgeTarget).polygons.size() == 6,
+              "Ctrl+Z restores the cube after an open wire-edge projection cut");
+    }

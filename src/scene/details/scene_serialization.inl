@@ -92,6 +92,9 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
             if (mesh.smoothShading) {
                 data["smoothShading"] = true;
             }
+            if (mesh.smoothShading && mesh.autoSmoothAngle > 0.0f) {
+                data["autoSmoothAngle"] = mesh.autoSmoothAngle;
+            }
             item["mesh"] = std::move(data);
         }
         if (!object.meshRenderers.empty()) {
@@ -623,6 +626,14 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                 }
                 if (data.contains("smoothShading") && data["smoothShading"].is_boolean()) {
                     mesh.smoothShading = data["smoothShading"].get<bool>();
+                }
+                if (data.contains("autoSmoothAngle") && data["autoSmoothAngle"].is_number()) {
+                    const float angle = JsonNumber(
+                        data["autoSmoothAngle"], std::numeric_limits<float>::quiet_NaN());
+                    if (std::isfinite(angle) && angle > 0.0f) {
+                        mesh.autoSmoothAngle = std::clamp(angle, 0.0f, 180.0f);
+                        mesh.smoothShading = true;
+                    }
                 }
                 SceneMeshEnsureUVs(mesh);
                 if (!mesh.vertices.empty() &&

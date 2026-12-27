@@ -148,7 +148,15 @@ struct SceneMesh {
     // This is mesh data, so it is copied, undone / redone and saved with the
     // scene. Older files without the field load as flat shaded.
     bool smoothShading = false;
+    // Blender-style "Shade Auto Smooth": when > 0 (degrees), smooth shading is
+    // only interpolated across edges whose adjacent face normals differ by at
+    // most this angle. Sharper edges keep their separate face normals. Zero
+    // means disabled; smoothShading then behaves as the plain all-smooth mode.
+    float autoSmoothAngle = 0.0f;
 };
+
+// Blender's Shade Auto Smooth operator uses a 30 degree angle.
+constexpr float kSceneMeshAutoSmoothAngle = 30.0f;
 
 // Which built-in primitive a shape was created from. The geometry itself is
 // always stored in `SceneObject::mesh`; this only keeps the .iscene "type"
@@ -221,6 +229,14 @@ bool SceneMeshHasValidUVs(const SceneMesh& mesh);
 void SceneMeshResetUVs(SceneMesh& mesh);
 void SceneMeshEnsureUVs(SceneMesh& mesh);
 std::vector<SceneMeshEdge> SceneMeshEdges(const SceneMesh& mesh);
+// World-space shading normals, one per polygon corner (parallel to
+// `polygons` and `polygonUVs`). Empty when the mesh is flat shaded. With
+// autoSmoothAngle > 0 the corners around a vertex are split into smooth fans
+// across edges whose face angle exceeds the threshold, like Blender's Smooth
+// by Angle / Auto Smooth modifier. Degenerate corners are left as zero vectors
+// and callers fall back to the polygon's flat outward normal.
+std::vector<std::vector<Vec3>> SceneMeshShadingNormals(const SceneMesh& mesh,
+                                                       const Mat4& world);
 // Number of stored polygons that are valid loops (>= 3 distinct corners, all
 // indices inside `vertices`).
 size_t SceneMeshValidPolygonCount(const SceneMesh& mesh);

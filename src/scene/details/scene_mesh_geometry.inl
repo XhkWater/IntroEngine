@@ -620,6 +620,246 @@ std::vector<uint32_t> SceneMeshTriangulatePolygon(const std::vector<Vec3>& verti
     return result;
 }
 
+std::vector<std::vector<Vec3>> SceneMeshShadingNormals(const SceneMesh& mesh,
+                                                       const Mat4& world) {
+    if (!mesh.smoothShading || mesh.polygons.empty() || mesh.vertices.empty()) {
+        return {};
+    }
+    std::vector<std::vector<Vec3>> result(mesh.polygons.size());
+    const auto transformPoint = [&world](const Vec3& p) {
+        return Vec3{
+            world.m[0][0] * p.x + world.m[0][1] * p.y + world.m[0][2] * p.z + world.m[0][3],
+            world.m[1][0] * p.x + world.m[1][1] * p.y + world.m[1][2] * p.z + world.m[1][3],
+            world.m[2][0] * p.x + world.m[2][1] * p.y + world.m[2][2] * p.z + world.m[2][3]};
+    };
+    const float determinant =
+        world.m[0][0] * (world.m[1][1] * world.m[2][2] - world.m[1][2] * world.m[2][1]) -
+        world.m[0][1] * (world.m[1][0] * world.m[2][2] - world.m[1][2] * world.m[2][0]) +
+        world.m[0][2] * (world.m[1][0] * world.m[2][1] - world.m[1][1] * world.m[2][0]);
+    const float orientation = determinant < 0.0f ? -1.0f : 1.0f;
+    const size_t polygonCount = mesh.polygons.size();
+    const size_t vertexCount = mesh.vertices.size();
+    std::vector<Vec3> weighted(polygonCount);
+    std::vector<Vec3> unit(polygonCount);
+    std::vector<uint8_t> valid(polygonCount, 0);
+    for (size_t p = 0; p < polygonCount; ++p) {
+        const std::vector<uint32_t>& polygon = mesh.polygons[p];
+        result[p].assign(polygon.size(), Vec3{});
+        if (polygon.size() < 3) {
+            continue;
+        }
+        bool indicesValid = true;
+        for (uint32_t corner : polygon) {
+            if (corner >= vertexCount) {
+                indicesValid = false;
+                break;
+            }
+        }
+        if (!indicesValid) {
+            continue;
+        }
+        Vec3 normal{};
+        for (size_t corner = 0; corner < polygon.size(); ++corner) {
+            const Vec3 a = transformPoint(mesh.vertices[polygon[corner]]);
+            const Vec3 b = transformPoint(
+                mesh.vertices[polygon[(corner + 1) % polygon.size()]]);
+            normal.x += (a.y - b.y) * (a.z + b.z);
+            normal.y += (a.z - b.z) * (a.x + b.x);
+            normal.z += (a.x - b.x) * (a.y + b.y);
+        }
+        normal.x *= orientation;
+        normal.y *= orientation;
+        normal.z *= orientation;
+        const float lengthSquared =
+            normal.x * normal.x + normal.y * normal.y + normal.z * normal.z;
+        if (lengthSquared <= 1.0e-16f) {
+            continue;
+        }
+        const float length = std::sqrt(lengthSquared);
+        weighted[p] = normal;
+        unit[p] = {normal.x / length, normal.y / length, normal.z / length};
+        valid[p] = 1;
+    }
+
+    const float angle =
+        std::isfinite(mesh.autoSmoothAngle) ? mesh.autoSmoothAngle : 0.0f;
+    if (angle <= 0.0f) {
+        std::vector<Vec3> sums(vertexCount);
+        for (size_t p = 0; p < polygonCount; ++p) {
+            if (!valid[p]) {
+                continue;
+            }
+            for (uint32_t corner : mesh.polygons[p]) {
+                sums[corner].x += weighted[p].x;
+                sums[corner].y += weighted[p].y;
+                sums[corner].z += weighted[p].z;
+            }
+        }
+        for (Vec3& sum : sums) {
+            const float lengthSquared =
+                sum.x * sum.x + sum.y * sum.y + sum.z * sum.z;
+            if (lengthSquared > 1.0e-20f) {
+                const float inverseLength = 1.0f / std::sqrt(lengthSquared);
+                sum = {sum.x * inverseLength, sum.y * inverseLength,
+                       sum.z * inverseLength};
+            } else {
+                sum = {};
+            }
+        }
+        for (size_t p = 0; p < polygonCount; ++p) {
+            if (!valid[p]) {
+                continue;
+            }
+            for (size_t corner = 0; corner < mesh.polygons[p].size(); ++corner) {
+                const Vec3& sum = sums[mesh.polygons[p][corner]];
+                result[p][corner] =
+                    (sum.x * sum.x + sum.y * sum.y + sum.z * sum.z) > 0.5f
+                        ? sum
+                        : unit[p];
+            }
+        }
+        return result;
+    }
+
+    const float thresholdDegrees = std::clamp(angle, 0.0f, 180.0f);
+    const float cosineThreshold = std::cos(thresholdDegrees * kPi / 180.0f);
+    const auto edgeKey = [](uint32_t a, uint32_t b) {
+        const uint32_t low = std::min(a, b);
+        const uint32_t high = std::max(a, b);
+        return (static_cast<uint64_t>(low) << 32) | high;
+    };
+    std::unordered_map<uint64_t, std::vector<int>> edgeFaces;
+    std::vector<std::vector<int>> incident(vertexCount);
+    for (size_t p = 0; p < polygonCount; ++p) {
+        if (!valid[p]) {
+            continue;
+        }
+        const std::vector<uint32_t>& polygon = mesh.polygons[p];
+        for (size_t corner = 0; corner < polygon.size(); ++corner) {
+            incident[polygon[corner]].push_back(static_cast<int>(p));
+            const uint32_t a = polygon[corner];
+            const uint32_t b = polygon[(corner + 1) % polygon.size()];
+            if (a == b) {
+                continue;
+            }
+            std::vector<int>& faces = edgeFaces[edgeKey(a, b)];
+            if (faces.empty() || faces.back() != static_cast<int>(p)) {
+                faces.push_back(static_cast<int>(p));
+            }
+        }
+    }
+    std::vector<std::vector<uint64_t>> vertexEdges(vertexCount);
+    for (const auto& entry : edgeFaces) {
+        const uint32_t a = static_cast<uint32_t>(entry.first >> 32);
+        const uint32_t b = static_cast<uint32_t>(entry.first & 0xFFFFFFFFull);
+        vertexEdges[a].push_back(entry.first);
+        vertexEdges[b].push_back(entry.first);
+    }
+    for (size_t v = 0; v < vertexCount; ++v) {
+        std::vector<int>& faces = incident[v];
+        std::sort(faces.begin(), faces.end());
+        faces.erase(std::unique(faces.begin(), faces.end()), faces.end());
+        if (faces.empty()) {
+            continue;
+        }
+        const int faceCount = static_cast<int>(faces.size());
+        std::vector<int> parent(static_cast<size_t>(faceCount));
+        for (int i = 0; i < faceCount; ++i) {
+            parent[static_cast<size_t>(i)] = i;
+        }
+        const auto findRoot = [&parent](int index) {
+            while (parent[static_cast<size_t>(index)] != index) {
+                parent[static_cast<size_t>(index)] =
+                    parent[static_cast<size_t>(parent[static_cast<size_t>(index)])];
+                index = parent[static_cast<size_t>(index)];
+            }
+            return index;
+        };
+        const auto localIndex = [&faces](int face) {
+            for (size_t i = 0; i < faces.size(); ++i) {
+                if (faces[i] == face) {
+                    return static_cast<int>(i);
+                }
+            }
+            return -1;
+        };
+        for (uint64_t key : vertexEdges[v]) {
+            const auto found = edgeFaces.find(key);
+            if (found == edgeFaces.end()) {
+                continue;
+            }
+            const std::vector<int>& around = found->second;
+            for (size_t i = 0; i < around.size(); ++i) {
+                if (!valid[static_cast<size_t>(around[i])]) {
+                    continue;
+                }
+                for (size_t j = i + 1; j < around.size(); ++j) {
+                    if (!valid[static_cast<size_t>(around[j])]) {
+                        continue;
+                    }
+                    const Vec3& normalA = unit[static_cast<size_t>(around[i])];
+                    const Vec3& normalB = unit[static_cast<size_t>(around[j])];
+                    const float dot = normalA.x * normalB.x + normalA.y * normalB.y +
+                                      normalA.z * normalB.z;
+                    if (dot + 1.0e-6f < cosineThreshold) {
+                        continue;
+                    }
+                    const int a = localIndex(around[i]);
+                    const int b = localIndex(around[j]);
+                    if (a < 0 || b < 0) {
+                        continue;
+                    }
+                    const int rootA = findRoot(a);
+                    const int rootB = findRoot(b);
+                    if (rootA != rootB) {
+                        parent[static_cast<size_t>(rootB)] = rootA;
+                    }
+                }
+            }
+        }
+        std::vector<Vec3> sums(static_cast<size_t>(faceCount));
+        for (int i = 0; i < faceCount; ++i) {
+            const int root = findRoot(i);
+            const Vec3& normal = weighted[static_cast<size_t>(faces[static_cast<size_t>(i)])];
+            sums[static_cast<size_t>(root)].x += normal.x;
+            sums[static_cast<size_t>(root)].y += normal.y;
+            sums[static_cast<size_t>(root)].z += normal.z;
+        }
+        for (int i = 0; i < faceCount; ++i) {
+            const int root = findRoot(i);
+            const Vec3& sum = sums[static_cast<size_t>(root)];
+            const float lengthSquared =
+                sum.x * sum.x + sum.y * sum.y + sum.z * sum.z;
+            if (lengthSquared <= 1.0e-20f) {
+                continue;
+            }
+            const float inverseLength = 1.0f / std::sqrt(lengthSquared);
+            const Vec3 normal{sum.x * inverseLength, sum.y * inverseLength,
+                              sum.z * inverseLength};
+            const int face = faces[static_cast<size_t>(i)];
+            const std::vector<uint32_t>& polygon = mesh.polygons[static_cast<size_t>(face)];
+            for (size_t corner = 0; corner < polygon.size(); ++corner) {
+                if (polygon[corner] == v) {
+                    result[static_cast<size_t>(face)][corner] = normal;
+                }
+            }
+        }
+    }
+    for (size_t p = 0; p < polygonCount; ++p) {
+        if (!valid[p]) {
+            continue;
+        }
+        for (size_t corner = 0; corner < result[p].size(); ++corner) {
+            Vec3& normal = result[p][corner];
+            if (normal.x * normal.x + normal.y * normal.y + normal.z * normal.z <=
+                1.0e-20f) {
+                normal = unit[p];
+            }
+        }
+    }
+    return result;
+}
+
 std::vector<uint32_t> SceneMeshTriangles(const SceneMesh& mesh) {
     std::vector<uint32_t> triangles;
     size_t corners = 0;

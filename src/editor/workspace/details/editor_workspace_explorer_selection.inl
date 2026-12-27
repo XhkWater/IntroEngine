@@ -701,8 +701,10 @@ bool EditorWorkspace::SetSelectedSceneObjectsSmoothShading(int panelId, bool smo
         if (!object || !object->mesh.has_value() || object->mesh->polygons.empty()) {
             continue;
         }
-        if (object->mesh->smoothShading != smooth) {
+        if (object->mesh->smoothShading != smooth ||
+            object->mesh->autoSmoothAngle != 0.0f) {
             object->mesh->smoothShading = smooth;
+            object->mesh->autoSmoothAngle = 0.0f;
             changed = true;
         }
     }
@@ -710,6 +712,40 @@ bool EditorWorkspace::SetSelectedSceneObjectsSmoothShading(int panelId, bool smo
         return false;
     }
     CommitSceneHistory(*panel, smooth ? "平滑着色" : "平直着色");
+    return true;
+}
+
+bool EditorWorkspace::SetSelectedSceneObjectsAutoSmoothShading(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded) {
+        return false;
+    }
+    SceneUiState& state = panel->scene;
+    if (state.editMode || state.materialMode) {
+        return false;
+    }
+    std::set<int> targets = state.selected;
+    if (state.activeObject >= 0) {
+        targets.insert(state.activeObject);
+    }
+    bool changed = false;
+    for (int id : targets) {
+        SceneObject* object = state.doc.FindObject(id);
+        if (!object || !object->mesh.has_value() || object->mesh->polygons.empty()) {
+            continue;
+        }
+        if (!object->mesh->smoothShading ||
+            object->mesh->autoSmoothAngle != kSceneMeshAutoSmoothAngle) {
+            object->mesh->smoothShading = true;
+            object->mesh->autoSmoothAngle = kSceneMeshAutoSmoothAngle;
+            changed = true;
+        }
+    }
+    if (!changed) {
+        return false;
+    }
+    CommitSceneHistory(*panel, "自动平滑着色");
     return true;
 }
 
@@ -1282,7 +1318,8 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             const int count = ContextMenuItemCount();
             bool canSmooth = false;
             bool canFlatten = false;
-            SceneContextShadeState(canSmooth, canFlatten);
+            bool canAutoSmooth = false;
+            SceneContextShadeState(canSmooth, canFlatten, canAutoSmooth);
             if (pressedItem >= 1 && pressedItem < count &&
                 actionMenu_.items[pressedItem].contains(mx, my) &&
                 actionMenu_.enabled[pressedItem]) {
@@ -1295,11 +1332,39 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
                     return;
                 }
                 if (pressedItem >= 3) {
-                    const bool smooth = canSmooth && pressedItem == 3;
+                    // The visible shade entries are packed in this fixed order
+                    // after 添加 / 追加 / 关联: 平滑着色, 平直着色,
+                    // 自动平滑着色. Each unavailable entry is omitted.
+                    int shadeAction = -1;
+                    int cursor = 3;
+                    if (canSmooth) {
+                        if (pressedItem == cursor) {
+                            shadeAction = 0;
+                        }
+                        ++cursor;
+                    }
+                    if (canFlatten) {
+                        if (pressedItem == cursor) {
+                            shadeAction = 1;
+                        }
+                        ++cursor;
+                    }
+                    if (canAutoSmooth) {
+                        if (pressedItem == cursor) {
+                            shadeAction = 2;
+                        }
+                        ++cursor;
+                    }
                     const int targetPanel = actionMenu_.panelId;
                     DismissActionMenu();
                     if (Panel* target = FindPanel(targetPanel)) {
-                        (void)SetSelectedSceneObjectsSmoothShading(target->id, smooth);
+                        if (shadeAction == 0) {
+                            (void)SetSelectedSceneObjectsSmoothShading(target->id, true);
+                        } else if (shadeAction == 1) {
+                            (void)SetSelectedSceneObjectsSmoothShading(target->id, false);
+                        } else if (shadeAction == 2) {
+                            (void)SetSelectedSceneObjectsAutoSmoothShading(target->id);
+                        }
                     }
                     return;
                 }

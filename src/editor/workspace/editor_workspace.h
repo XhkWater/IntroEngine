@@ -454,8 +454,12 @@ public:
     // object of a scene panel. Records one history entry ("平滑着色" /
     // "平直着色") when at least one mesh actually changed. Returns false in
     // Edit / UV material mode, without a selected mesh or when already in the
-    // requested shading state.
+    // requested shading state. Both actions clear the auto-smooth angle.
     bool SetSelectedSceneObjectsSmoothShading(int panelId, bool smooth);
+    // Blender's Shade Auto Smooth: smooth shading, but vertex normals only
+    // bridge edges whose dihedral angle is within the 30 degree threshold.
+    // Records one "自动平滑着色" history entry when at least one mesh changed.
+    bool SetSelectedSceneObjectsAutoSmoothShading(int panelId);
     // Scene editing history. Every committed edit is one entry; the entry at
     // SceneHistoryIndex is the document currently on screen. Undo / redo move
     // through the entries, and JumpSceneHistory restores any entry directly
@@ -1487,7 +1491,8 @@ private:
     bool TryOpenSceneContextMenu(float x, float y);
     void OpenSceneDropMenu(Panel& panel, float x, float y);
     int ContextMenuItemCount() const;
-    void SceneContextShadeState(bool& canSmooth, bool& canFlatten) const;
+    void SceneContextShadeState(bool& canSmooth, bool& canFlatten,
+                                bool& canAutoSmooth) const;
     const char* ContextMenuLabel(int index) const;
     const char* ContextMenuShortcut(int index) const;
     bool ContextMenuHasSeparatorAfter(int index) const;

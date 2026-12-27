@@ -677,9 +677,11 @@ Rect EditorWorkspace::PanelCloseRect(int panelId) const {
     return panel ? panel->closeRect : Rect{};
 }
 
-void EditorWorkspace::SceneContextShadeState(bool& canSmooth, bool& canFlatten) const {
+void EditorWorkspace::SceneContextShadeState(bool& canSmooth, bool& canFlatten,
+                                             bool& canAutoSmooth) const {
     canSmooth = false;
     canFlatten = false;
+    canAutoSmooth = false;
     const Panel* panel = FindPanel(actionMenu_.panelId);
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
         panel->scene.editMode || panel->scene.materialMode) {
@@ -695,10 +697,19 @@ void EditorWorkspace::SceneContextShadeState(bool& canSmooth, bool& canFlatten) 
         if (!object || !object->mesh.has_value() || object->mesh->polygons.empty()) {
             continue;
         }
-        if (object->mesh->smoothShading) {
-            canFlatten = true;
-        } else {
+        const bool smooth = object->mesh->smoothShading;
+        const bool autoSmooth = smooth && object->mesh->autoSmoothAngle > 0.0f;
+        // Keep the existing "hide a shading action that would do nothing"
+        // behaviour. Auto Smooth is reachable from both plain modes, and each
+        // plain mode can replace an auto-smooth mesh.
+        if (!smooth || autoSmooth) {
             canSmooth = true;
+        }
+        if (smooth) {
+            canFlatten = true;
+        }
+        if (!autoSmooth) {
+            canAutoSmooth = true;
         }
     }
 }
@@ -710,8 +721,10 @@ int EditorWorkspace::ContextMenuItemCount() const {
         // entries are omitted entirely instead of being shown faded out.
         bool canSmooth = false;
         bool canFlatten = false;
-        SceneContextShadeState(canSmooth, canFlatten);
-        return 4 + (canSmooth ? 1 : 0) + (canFlatten ? 1 : 0);
+        bool canAutoSmooth = false;
+        SceneContextShadeState(canSmooth, canFlatten, canAutoSmooth);
+        return 4 + (canSmooth ? 1 : 0) + (canFlatten ? 1 : 0) +
+               (canAutoSmooth ? 1 : 0);
     }
     case ContextMenuKind::SceneDrop:
         return 2;
@@ -783,7 +796,8 @@ const char* EditorWorkspace::ContextMenuLabel(int index) const {
         }
         bool canSmooth = false;
         bool canFlatten = false;
-        SceneContextShadeState(canSmooth, canFlatten);
+        bool canAutoSmooth = false;
+        SceneContextShadeState(canSmooth, canFlatten, canAutoSmooth);
         int cursor = 3;
         if (canSmooth) {
             if (index == cursor) {
@@ -794,6 +808,12 @@ const char* EditorWorkspace::ContextMenuLabel(int index) const {
         if (canFlatten) {
             if (index == cursor) {
                 return "平直着色";
+            }
+            ++cursor;
+        }
+        if (canAutoSmooth) {
+            if (index == cursor) {
+                return "自动平滑着色";
             }
             ++cursor;
         }
