@@ -1,0 +1,1080 @@
+std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
+    json document;
+    document["version"] = 1;
+    document["rootCollection"] = rootId_;
+    json collections = json::array();
+    for (const SceneCollection& collection : collections_) {
+        json item;
+        item["id"] = collection.id;
+        item["name"] = collection.name;
+        if (collection.id == rootId_) {
+            item["parent"] = nullptr;
+        } else {
+            item["parent"] = collection.parentCollectionId;
+        }
+        collections.push_back(std::move(item));
+    }
+    document["collections"] = std::move(collections);
+
+    json objects = json::array();
+    for (const SceneObject& object : objects_) {
+        json item;
+        item["id"] = object.id;
+        item["name"] = object.name;
+        if (object.IsMeshLike()) {
+            item["type"] = object.shapeKind.has_value() &&
+                                   *object.shapeKind == SceneShapeKind::Sphere
+                               ? "Sphere"
+                               : "Cube";
+        } else if (object.light.has_value()) {
+            item["type"] = "Light";
+        } else if (object.camera.has_value()) {
+            item["type"] = "Camera";
+        } else {
+            item["type"] = "Empty";
+        }
+        item["collection"] = object.collectionId;
+        if (object.parentObjectId >= 0) {
+            item["parent"] = object.parentObjectId;
+        } else {
+            item["parent"] = nullptr;
+        }
+        // Only stored when a parenting mode produced an inverse correction.
+        // Older scenes without the field load it as the identity matrix.
+        if (!Mat4IsIdentity(object.parentInverse)) {
+            item["parentInverse"] = Mat4Json(object.parentInverse);
+        }
+        // Every object owns exactly one Transform; shape objects add Mesh and
+        // one or more MeshRenderer entries, lights add Unity's Light component.
+        // The name is an object property, not a component.
+        json components = json::array();
+        for (SceneComponentType component : object.components) {
+            components.push_back(SceneComponentTypeName(component));
+        }
+        item["components"] = std::move(components);
+        json transform;
+        transform["position"] = Vec3Json(object.transform.position);
+        transform["rotation"] = Vec3Json(object.transform.rotation);
+        transform["scale"] = Vec3Json(object.transform.scale);
+        item["transform"] = std::move(transform);
+        if (object.mesh.has_value()) {
+            const SceneMesh& mesh = *object.mesh;
+            json data;
+            json vertices = json::array();
+            for (const Vec3& vertex : mesh.vertices) {
+                vertices.push_back(Vec3Json(vertex));
+            }
+            data["vertices"] = std::move(vertices);
+            json polygons = json::array();
+            for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+                polygons.push_back(polygon);
+            }
+            data["polygons"] = std::move(polygons);
+            if (SceneMeshHasValidUVs(mesh)) {
+                json uvs = json::array();
+                for (const std::vector<Vec2>& polygonUVs : mesh.polygonUVs) {
+                    json face = json::array();
+                    for (const Vec2& uv : polygonUVs) {
+                        face.push_back({uv.x, uv.y});
+                    }
+                    uvs.push_back(std::move(face));
+                }
+                data["uvs"] = std::move(uvs);
+            }
+            if (!mesh.wireEdges.empty()) {
+                json edges = json::array();
+                for (const SceneMeshEdge& edge : mesh.wireEdges) {
+                    edges.push_back({edge.a, edge.b});
+                }
+                data["edges"] = std::move(edges);
+            }
+            // Only written when enabled so existing flat-shaded files keep
+            // their exact on-disk shape.
+            if (mesh.smoothShading) {
+                data["smoothShading"] = true;
+            }
+            item["mesh"] = std::move(data);
+        }
+        if (!object.meshRenderers.empty()) {
+            json renderers = json::array();
+            for (const SceneMeshRenderer& renderer : object.meshRenderers) {
+                json data;
+                data["id"] = renderer.id;
+                data["materialFile"] = renderer.materialFile;
+                data["materialMode"] = SceneMaterialModeName(renderer.materialMode);
+                // Which faces this renderer draws lives here, in the renderer
+                // itself, never as a per-face renderer index on the mesh.
+                data["faces"] = renderer.faces;
+                renderers.push_back(std::move(data));
+            }
+            item["meshRenderers"] = std::move(renderers);
+        }
+        if (object.light.has_value()) {
+            const SceneLight& light = *object.light;
+            json data;
+            data["type"] = SceneLightTypeName(light.type);
+            data["color"] = Vec3Json(light.color);
+            data["mode"] = SceneLightModeName(light.mode);
+            data["intensity"] = light.intensity;
+            data["indirectMultiplier"] = light.indirectMultiplier;
+            data["range"] = light.range;
+            data["spotAngle"] = light.spotAngle;
+            data["innerSpotAngle"] = light.innerSpotAngle;
+            data["shape"] = SceneAreaLightShapeName(light.areaShape);
+            data["width"] = light.areaWidth;
+            data["height"] = light.areaHeight;
+            data["radius"] = light.areaRadius;
+            data["shadowType"] = SceneShadowTypeName(light.shadowType);
+            data["shadowStrength"] = light.shadowStrength;
+            data["shadowBias"] = light.shadowBias;
+            data["shadowNormalBias"] = light.shadowNormalBias;
+            data["shadowNearPlane"] = light.shadowNearPlane;
+            item["light"] = std::move(data);
+        }
+        if (object.camera.has_value()) {
+            const SceneCamera& camera = *object.camera;
+            json data;
+            data["backgroundColor"] = Vec3Json(camera.backgroundColor);
+            data["projection"] = SceneCameraProjectionName(camera.projection);
+            data["fieldOfView"] = camera.fieldOfView;
+            data["orthographicSize"] = camera.orthographicSize;
+            data["nearClipPlane"] = camera.nearClipPlane;
+            data["farClipPlane"] = camera.farClipPlane;
+            data["rect"] = {{"x", camera.rect.x},
+                            {"y", camera.rect.y},
+                            {"width", camera.rect.width},
+                            {"height", camera.rect.height}};
+            item["camera"] = std::move(data);
+        }
+        if (!object.scripts.empty()) {
+            json scripts = json::array();
+            for (const SceneScriptInstance& script : object.scripts) {
+                json entry;
+                entry["path"] = script.path;
+                entry["class"] = script.className;
+                json fields = json::object();
+                for (const SceneScriptField& field : script.fields) {
+                    switch (static_cast<ScriptFieldType>(field.type)) {
+                    case ScriptFieldType::String:
+                        fields[field.name] = field.text;
+                        break;
+                    case ScriptFieldType::Vector2:
+                        fields[field.name] = {field.value[0], field.value[1]};
+                        break;
+                    case ScriptFieldType::Vector3:
+                        fields[field.name] = {field.value[0], field.value[1], field.value[2]};
+                        break;
+                    case ScriptFieldType::Vector4:
+                        fields[field.name] = {field.value[0], field.value[1], field.value[2],
+                                              field.value[3]};
+                        break;
+                    case ScriptFieldType::Float:
+                    case ScriptFieldType::Int:
+                    case ScriptFieldType::Bool:
+                    default: {
+                        // Legacy scenes without a recorded type: preserve the
+                        // old heuristic (a scalar unless a later component is
+                        // non-zero, in which case write the three-component
+                        // vector).
+                        const bool vector = field.value[1] != 0.0f ||
+                                            field.value[2] != 0.0f;
+                        if (vector) {
+                            fields[field.name] = {field.value[0], field.value[1],
+                                                  field.value[2]};
+                        } else {
+                            fields[field.name] = field.value[0];
+                        }
+                        break;
+                    }
+                    }
+                }
+                entry["fields"] = std::move(fields);
+                scripts.push_back(std::move(entry));
+            }
+            item["scripts"] = std::move(scripts);
+        }
+        objects.push_back(std::move(item));
+    }
+    document["objects"] = std::move(objects);
+    if (defaultCameraId_ > 0) {
+        const SceneObject* camera = FindObject(defaultCameraId_);
+        if (camera && camera->camera.has_value()) {
+            document["defaultCamera"] = defaultCameraId_;
+        }
+    }
+    if (editorCamera != nullptr && editorCamera->valid) {
+        document["editorCamera"] = EditorCameraJson(*editorCamera);
+    }
+    return document.dump(2) + "\n";
+}
+
+bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* editorCamera) {
+    Reset();
+    if (editorCamera != nullptr) {
+        *editorCamera = SceneEditorCamera{};
+    }
+    bool blank = true;
+    for (char c : text) {
+        if (std::isspace(static_cast<unsigned char>(c)) == 0) {
+            blank = false;
+            break;
+        }
+    }
+    if (blank) {
+        return false;
+    }
+    json document;
+    try {
+        document = json::parse(text);
+    } catch (...) {
+        return false;
+    }
+    if (!document.is_object()) {
+        return false;
+    }
+    if (editorCamera != nullptr && document.contains("editorCamera") &&
+        document["editorCamera"].is_object()) {
+        const json& camera = document["editorCamera"];
+        const Vec3 invalid{std::numeric_limits<float>::quiet_NaN(),
+                           std::numeric_limits<float>::quiet_NaN(),
+                           std::numeric_limits<float>::quiet_NaN()};
+        const Vec3 position = ParseVec3(camera, "position", invalid);
+        const Vec3 rawDirection = ParseVec3(camera, "direction", invalid);
+        const Vec3 direction = Vec3Normalize(rawDirection);
+        const float distance = camera.contains("distance")
+                                   ? JsonNumber(camera["distance"],
+                                                std::numeric_limits<float>::quiet_NaN())
+                                   : std::numeric_limits<float>::quiet_NaN();
+        const bool positionFinite = std::isfinite(position.x) &&
+                                    std::isfinite(position.y) &&
+                                    std::isfinite(position.z);
+        const bool directionFinite = std::isfinite(direction.x) &&
+                                     std::isfinite(direction.y) &&
+                                     std::isfinite(direction.z) &&
+                                     Vec3LengthSquared(direction) > 0.25f;
+        if (positionFinite && directionFinite && std::isfinite(distance) &&
+            distance > 1.0e-4f) {
+            SceneEditorCamera parsed;
+            parsed.position = position;
+            parsed.direction = direction;
+            parsed.distance = distance;
+            if (camera.contains("yaw") && camera.contains("pitch")) {
+                const float yaw = JsonNumber(camera["yaw"],
+                                             std::numeric_limits<float>::quiet_NaN());
+                const float pitch = JsonNumber(camera["pitch"],
+                                               std::numeric_limits<float>::quiet_NaN());
+                if (std::isfinite(yaw) && std::isfinite(pitch)) {
+                    parsed.yaw = yaw;
+                    parsed.pitch = pitch;
+                    parsed.hasOrbitAngles = true;
+                }
+            }
+            parsed.perspective =
+                camera.contains("perspective") && camera["perspective"].is_boolean()
+                    ? camera["perspective"].get<bool>()
+                    : true;
+            parsed.valid = true;
+            *editorCamera = parsed;
+        }
+    }
+
+    collections_.clear();
+    objects_.clear();
+    std::unordered_set<int> usedIds;
+    int maxId = 0;
+
+    if (document.contains("collections") && document["collections"].is_array()) {
+        for (const json& item : document["collections"]) {
+            if (!item.is_object() || !item.contains("id") || !item["id"].is_number_integer()) {
+                continue;
+            }
+            const int id = item["id"].get<int>();
+            if (id <= 0 || usedIds.count(id) > 0) {
+                continue;
+            }
+            SceneCollection collection;
+            collection.id = id;
+            collection.name = item.value("name", std::string(kDefaultCollectionName));
+            if (collection.name.empty()) {
+                collection.name = kDefaultCollectionName;
+            }
+            if (item.contains("parent") && item["parent"].is_number_integer()) {
+                collection.parentCollectionId = item["parent"].get<int>();
+            }
+            collections_.push_back(std::move(collection));
+            usedIds.insert(id);
+            maxId = std::max(maxId, id);
+        }
+    }
+
+    int root = 0;
+    if (document.contains("rootCollection") && document["rootCollection"].is_number_integer()) {
+        const int candidate = document["rootCollection"].get<int>();
+        if (usedIds.count(candidate) > 0) {
+            root = candidate;
+        }
+    }
+    if (root == 0) {
+        for (const SceneCollection& collection : collections_) {
+            if (collection.parentCollectionId == -1 ||
+                collection.parentCollectionId == collection.id ||
+                usedIds.count(collection.parentCollectionId) == 0) {
+                root = collection.id;
+                break;
+            }
+        }
+    }
+    if (root == 0 && !collections_.empty()) {
+        root = collections_.front().id;
+    }
+    if (root == 0) {
+        root = maxId + 1;
+        collections_.insert(collections_.begin(), {root, kRootCollectionName, -1});
+        usedIds.insert(root);
+        maxId = std::max(maxId, root);
+    }
+    rootId_ = root;
+
+    for (SceneCollection& collection : collections_) {
+        if (collection.id == rootId_) {
+            collection.parentCollectionId = -1;
+        } else if (collection.parentCollectionId == -1 ||
+                   collection.parentCollectionId == collection.id ||
+                   !FindCollection(collection.parentCollectionId)) {
+            collection.parentCollectionId = rootId_;
+        }
+    }
+    // Break any parent cycles by attaching the offending collections to root.
+    for (SceneCollection& collection : collections_) {
+        if (collection.id == rootId_) {
+            continue;
+        }
+        std::unordered_set<int> seen;
+        int current = collection.id;
+        size_t guard = 0;
+        while (current != rootId_ && current != -1 && guard++ <= collections_.size()) {
+            if (!seen.insert(current).second) {
+                FindCollection(collection.id)->parentCollectionId = rootId_;
+                break;
+            }
+            const SceneCollection* next = FindCollection(current);
+            if (!next) {
+                FindCollection(collection.id)->parentCollectionId = rootId_;
+                break;
+            }
+            current = next->parentCollectionId;
+        }
+        if (current == -1 && collection.id != rootId_) {
+            FindCollection(collection.id)->parentCollectionId = rootId_;
+        }
+    }
+    // The root must be first for deterministic serialization.
+    auto rootIt = FindCollectionIt(rootId_);
+    if (rootIt != collections_.end() && rootIt != collections_.begin()) {
+        SceneCollection rootCopy = *rootIt;
+        collections_.erase(rootIt);
+        collections_.insert(collections_.begin(), rootCopy);
+    }
+
+    if (document.contains("objects") && document["objects"].is_array()) {
+        for (const json& item : document["objects"]) {
+            if (!item.is_object() || !item.contains("id") || !item["id"].is_number_integer()) {
+                continue;
+            }
+            const int id = item["id"].get<int>();
+            if (id <= 0 || usedIds.count(id) > 0) {
+                continue;
+            }
+            SceneObject object;
+            object.id = id;
+            object.name = item.value("name", std::string(kDefaultObjectName));
+            if (object.name.empty()) {
+                object.name = kDefaultObjectName;
+            }
+            object.collectionId = item.value("collection", rootId_);
+            if (!FindCollection(object.collectionId)) {
+                object.collectionId = rootId_;
+            }
+            if (item.contains("parent") && item["parent"].is_number_integer()) {
+                object.parentObjectId = item["parent"].get<int>();
+            }
+            if (item.contains("transform") && item["transform"].is_object()) {
+                const json& transform = item["transform"];
+                object.transform.position =
+                    ParseVec3(transform, "position", SceneTransform{}.position);
+                object.transform.rotation =
+                    ParseVec3(transform, "rotation", SceneTransform{}.rotation);
+                object.transform.scale = ParseVec3(transform, "scale", SceneTransform{}.scale);
+            }
+            if (item.contains("parentInverse")) {
+                Mat4 inverse;
+                if (ParseMat4(item["parentInverse"], inverse)) {
+                    object.parentInverse = inverse;
+                }
+            }
+            // Legacy / hand-edited scenes may list components in any order,
+            // duplicate Transform or omit the list entirely. Remember whether
+            // Mesh / MeshRenderer / Light were requested; the physical data
+            // below decides what is owned, and CanonicalizeComponents
+            // restores the invariant.
+            bool listedMesh = false;
+            int listedMeshRendererCount = 0;
+            bool listedLight = false;
+            bool listedCamera = false;
+            if (item.contains("components") && item["components"].is_array()) {
+                for (const json& component : item["components"]) {
+                    if (!component.is_string()) {
+                        continue;
+                    }
+                    const std::string name = component.get<std::string>();
+                    if (name == "Light") {
+                        listedLight = true;
+                    } else if (name == "Camera") {
+                        listedCamera = true;
+                    } else if (name == "Mesh") {
+                        listedMesh = true;
+                    } else if (name == "MeshRenderer" || name == "Mesh Renderer") {
+                        ++listedMeshRendererCount;
+                    }
+                }
+            }
+            const std::string declaredType =
+                item.value("type", std::string("Empty"));
+            if (item.contains("mesh") && item["mesh"].is_object()) {
+                const json& data = item["mesh"];
+                SceneMesh mesh;
+                constexpr size_t kMaxMeshVertices = 65536;
+                constexpr size_t kMaxMeshPolygons = 65536;
+                constexpr size_t kMaxMeshPolygonCorners = 300000;
+                if (data.contains("vertices") && data["vertices"].is_array()) {
+                    for (const json& entry : data["vertices"]) {
+                        if (mesh.vertices.size() >= kMaxMeshVertices) {
+                            break;
+                        }
+                        if (!entry.is_array() || entry.size() < 3 || !entry[0].is_number() ||
+                            !entry[1].is_number() || !entry[2].is_number()) {
+                            continue;
+                        }
+                        const float x =
+                            JsonNumber(entry[0], std::numeric_limits<float>::quiet_NaN());
+                        const float y =
+                            JsonNumber(entry[1], std::numeric_limits<float>::quiet_NaN());
+                        const float z =
+                            JsonNumber(entry[2], std::numeric_limits<float>::quiet_NaN());
+                        if (std::isfinite(x) && std::isfinite(y) && std::isfinite(z)) {
+                            mesh.vertices.push_back({x, y, z});
+                        }
+                    }
+                }
+                auto parseIndex = [](const json& entry, uint32_t& out) {
+                    if (!entry.is_number_integer()) {
+                        return false;
+                    }
+                    if (entry.is_number_unsigned()) {
+                        const uint64_t index = entry.get<uint64_t>();
+                        if (index > std::numeric_limits<uint32_t>::max()) {
+                            return false;
+                        }
+                        out = static_cast<uint32_t>(index);
+                        return true;
+                    }
+                    const int64_t index = entry.get<int64_t>();
+                    if (index < 0 ||
+                        index > static_cast<int64_t>(std::numeric_limits<uint32_t>::max())) {
+                        return false;
+                    }
+                    out = static_cast<uint32_t>(index);
+                    return true;
+                };
+                size_t storedCorners = 0;
+                if (data.contains("polygons") && data["polygons"].is_array()) {
+                    // Primary format: every face is a closed corner loop, so a
+                    // quad or n-gon stays one polygon all the way to disk.
+                    for (const json& entry : data["polygons"]) {
+                        if (mesh.polygons.size() >= kMaxMeshPolygons ||
+                            storedCorners >= kMaxMeshPolygonCorners) {
+                            break;
+                        }
+                        if (!entry.is_array() || entry.size() < 3 ||
+                            entry.size() > kMaxMeshPolygonCorners - storedCorners) {
+                            continue;
+                        }
+                        std::vector<uint32_t> polygon;
+                        polygon.reserve(entry.size());
+                        bool ok = true;
+                        for (const json& corner : entry) {
+                            uint32_t index = 0;
+                            if (!parseIndex(corner, index)) {
+                                ok = false;
+                                break;
+                            }
+                            polygon.push_back(index);
+                        }
+                        // Drop loops with out-of-range or repeated corners,
+                        // keeping only real polygons in the document.
+                        if (ok && IsValidMeshPolygon(mesh.vertices, polygon)) {
+                            storedCorners += polygon.size();
+                            mesh.polygons.push_back(std::move(polygon));
+                        }
+                    }
+                } else if (data.contains("triangles") && data["triangles"].is_array()) {
+                    // Backwards compatibility: older .iscene files stored a
+                    // flat triangle list. Each surviving triangle becomes a
+                    // three-corner polygon.
+                    constexpr size_t kMaxLegacyTriangleIndices = 300000;
+                    std::vector<uint32_t> raw;
+                    raw.reserve(std::min(data["triangles"].size(),
+                                         kMaxLegacyTriangleIndices));
+                    for (const json& entry : data["triangles"]) {
+                        if (raw.size() >= kMaxLegacyTriangleIndices) {
+                            break;
+                        }
+                        uint32_t index = 0;
+                        raw.push_back(parseIndex(entry, index)
+                                          ? index
+                                          : std::numeric_limits<uint32_t>::max());
+                    }
+                    for (size_t i = 0; i + 2 < raw.size(); i += 3) {
+                        std::vector<uint32_t> triangle{raw[i], raw[i + 1], raw[i + 2]};
+                        if (IsValidMeshPolygon(mesh.vertices, triangle)) {
+                            mesh.polygons.push_back(std::move(triangle));
+                        }
+                    }
+                    // The built-in cube used to be saved as twelve triangles.
+                    // Recognise that exact topology and restore its six quads
+                    // so old scenes open with real polygon faces too.
+                    static const uint32_t kLegacyCubeTopology[36] = {
+                        0, 3, 2, 0, 2, 1, 4, 5, 6, 4, 6, 7,
+                        0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2,
+                        0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5,
+                    };
+                    bool legacyCube = mesh.polygons.size() == 12;
+                    for (size_t i = 0; legacyCube && i < 12; ++i) {
+                        const std::vector<uint32_t>& face = mesh.polygons[i];
+                        legacyCube = face.size() == 3 &&
+                                     face[0] == kLegacyCubeTopology[i * 3] &&
+                                     face[1] == kLegacyCubeTopology[i * 3 + 1] &&
+                                     face[2] == kLegacyCubeTopology[i * 3 + 2];
+                    }
+                    if (legacyCube) {
+                        mesh.polygons = MakeCubeSceneMesh().polygons;
+                    }
+                }
+                if (data.contains("edges") && data["edges"].is_array()) {
+                    // Wire-only edges (for example from extruding single
+                    // vertices) are stored as index pairs above the polygons.
+                    constexpr size_t kMaxWireEdges = 200000;
+                    for (const json& entry : data["edges"]) {
+                        if (mesh.wireEdges.size() >= kMaxWireEdges) {
+                            break;
+                        }
+                        if (!entry.is_array() || entry.size() != 2) {
+                            continue;
+                        }
+                        uint32_t a = 0;
+                        uint32_t b = 0;
+                        if (!parseIndex(entry[0], a) || !parseIndex(entry[1], b) || a == b ||
+                            a >= mesh.vertices.size() || b >= mesh.vertices.size()) {
+                            continue;
+                        }
+                        if (a > b) {
+                            std::swap(a, b);
+                        }
+                        mesh.wireEdges.push_back({a, b});
+                    }
+                }
+                if (data.contains("uvs") && data["uvs"].is_array() &&
+                    data["uvs"].size() == mesh.polygons.size()) {
+                    bool validLayer = true;
+                    std::vector<std::vector<Vec2>> parsedUVs;
+                    parsedUVs.reserve(mesh.polygons.size());
+                    for (size_t p = 0; p < mesh.polygons.size() && validLayer; ++p) {
+                        const json& face = data["uvs"][p];
+                        if (!face.is_array() || face.size() != mesh.polygons[p].size()) {
+                            validLayer = false;
+                            break;
+                        }
+                        std::vector<Vec2> uvs;
+                        uvs.reserve(face.size());
+                        for (const json& entry : face) {
+                            if (!entry.is_array() || entry.size() < 2 ||
+                                !entry[0].is_number() || !entry[1].is_number()) {
+                                validLayer = false;
+                                break;
+                            }
+                            const float u = JsonNumber(entry[0],
+                                                       std::numeric_limits<float>::quiet_NaN());
+                            const float v = JsonNumber(entry[1],
+                                                       std::numeric_limits<float>::quiet_NaN());
+                            if (!std::isfinite(u) || !std::isfinite(v)) {
+                                validLayer = false;
+                                break;
+                            }
+                            uvs.push_back({std::clamp(u, -1024.0f, 1024.0f),
+                                           std::clamp(v, -1024.0f, 1024.0f)});
+                        }
+                        if (!validLayer) {
+                            break;
+                        }
+                        parsedUVs.push_back(std::move(uvs));
+                    }
+                    if (validLayer) {
+                        mesh.polygonUVs = std::move(parsedUVs);
+                    }
+                }
+                if (data.contains("smoothShading") && data["smoothShading"].is_boolean()) {
+                    mesh.smoothShading = data["smoothShading"].get<bool>();
+                }
+                SceneMeshEnsureUVs(mesh);
+                if (!mesh.vertices.empty() &&
+                    (!mesh.polygons.empty() || !mesh.wireEdges.empty())) {
+                    object.mesh = std::move(mesh);
+                }
+            }
+            const bool declaredSphere = declaredType == "Sphere";
+            const bool declaredShape = declaredType == "Cube" || declaredSphere;
+            if (!object.mesh.has_value() && (listedMesh || declaredShape)) {
+                object.mesh = declaredSphere ? MakeSphereSceneMesh() : MakeCubeSceneMesh();
+            }
+            if (object.mesh.has_value()) {
+                object.shapeKind =
+                    declaredSphere ? SceneShapeKind::Sphere : SceneShapeKind::Cube;
+            }
+            const size_t polygonCount =
+                object.mesh.has_value() ? object.mesh->polygons.size() : 0;
+            // Parses the shared renderer fields. Returns whether the entry
+            // carried an explicit "faces" list; the legacy single-renderer
+            // format has none and defaults to all polygons.
+            const auto parseRenderer = [&](const json& data, bool& hasFaces) {
+                SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
+                hasFaces = false;
+                if (data.contains("id") && data["id"].is_string()) {
+                    renderer.id = data["id"].get<std::string>();
+                }
+                if (data.contains("materialFile") && data["materialFile"].is_string()) {
+                    renderer.materialFile =
+                        TrimSceneMaterialFile(data["materialFile"].get<std::string>());
+                    if (renderer.materialFile.size() > 260) {
+                        renderer.materialFile.resize(260);
+                    }
+                }
+                if (data.contains("materialMode") && data["materialMode"].is_string()) {
+                    SceneMaterialMode parsedMode = renderer.materialMode;
+                    if (ParseSceneMaterialModeName(data["materialMode"].get<std::string>(),
+                                                   parsedMode)) {
+                        renderer.materialMode = parsedMode;
+                    }
+                }
+                if (data.contains("faces") && data["faces"].is_array()) {
+                    hasFaces = true;
+                    for (const json& entry : data["faces"]) {
+                        if (!entry.is_number_integer()) {
+                            continue;
+                        }
+                        const int64_t face = entry.get<int64_t>();
+                        if (face >= 0 && static_cast<uint64_t>(face) < polygonCount) {
+                            renderer.faces.push_back(static_cast<uint32_t>(face));
+                        }
+                    }
+                }
+                return renderer;
+            };
+            struct ParsedRenderer {
+                SceneMeshRenderer renderer;
+                bool hasFaces = false;
+            };
+            std::vector<ParsedRenderer> parsedRenderers;
+            if (item.contains("meshRenderers") && item["meshRenderers"].is_array()) {
+                constexpr size_t kMaxMeshRenderers = 256;
+                for (const json& entry : item["meshRenderers"]) {
+                    if (parsedRenderers.size() >= kMaxMeshRenderers) {
+                        break;
+                    }
+                    if (!entry.is_object()) {
+                        continue;
+                    }
+                    ParsedRenderer parsed;
+                    parsed.renderer = parseRenderer(entry, parsed.hasFaces);
+                    parsedRenderers.push_back(std::move(parsed));
+                }
+            } else if (item.contains("meshRenderer") && item["meshRenderer"].is_object()) {
+                ParsedRenderer parsed;
+                parsed.renderer = parseRenderer(item["meshRenderer"], parsed.hasFaces);
+                parsedRenderers.push_back(std::move(parsed));
+            }
+            if (parsedRenderers.empty() && (listedMeshRendererCount > 0 || declaredShape)) {
+                const int count = std::max(listedMeshRendererCount, 1);
+                for (int i = 0; i < count; ++i) {
+                    ParsedRenderer parsed;
+                    parsed.renderer = MakeDefaultSceneMeshRenderer();
+                    parsedRenderers.push_back(std::move(parsed));
+                }
+            }
+            // Repair ids and face ownership: ids are trimmed, non-empty and
+            // unique per object; each polygon belongs to at most one renderer;
+            // a renderer without an explicit face list defaults to all faces
+            // only when it is the first one.
+            std::unordered_set<uint32_t> claimedFaces;
+            for (size_t r = 0; r < parsedRenderers.size(); ++r) {
+                SceneMeshRenderer renderer = std::move(parsedRenderers[r].renderer);
+                std::string normalized;
+                std::string ignored;
+                bool validId = NormalizeMeshRendererId(renderer.id, normalized, ignored);
+                bool duplicateId = false;
+                if (validId) {
+                    for (const SceneMeshRenderer& existing : object.meshRenderers) {
+                        if (existing.id == normalized) {
+                            duplicateId = true;
+                            break;
+                        }
+                    }
+                }
+                if (validId && !duplicateId) {
+                    renderer.id = normalized;
+                } else if (validId) {
+                    // A repeated 编号 is repaired with a numeric suffix that
+                    // keeps the user's original text.
+                    renderer.id = SceneObjectUniqueMeshRendererId(object, normalized);
+                } else {
+                    renderer.id = SceneObjectUniqueMeshRendererId(
+                        object, r == 0 ? std::string("默认")
+                                       : "材质 " + std::to_string(r + 1));
+                }
+                std::vector<uint32_t> faces;
+                if (parsedRenderers[r].hasFaces) {
+                    std::sort(renderer.faces.begin(), renderer.faces.end());
+                    renderer.faces.erase(std::unique(renderer.faces.begin(), renderer.faces.end()),
+                                         renderer.faces.end());
+                    for (uint32_t face : renderer.faces) {
+                        if (claimedFaces.insert(face).second) {
+                            faces.push_back(face);
+                        }
+                    }
+                } else if (r == 0) {
+                    for (size_t p = 0; p < polygonCount; ++p) {
+                        claimedFaces.insert(static_cast<uint32_t>(p));
+                        faces.push_back(static_cast<uint32_t>(p));
+                    }
+                }
+                renderer.faces = std::move(faces);
+                object.meshRenderers.push_back(std::move(renderer));
+            }
+            if (item.contains("light") && item["light"].is_object()) {
+                const json& data = item["light"];
+                static const char* const kTypes[] = {"Directional", "Point", "Spot", "Area"};
+                static const char* const kModes[] = {"Realtime", "Mixed", "Baked"};
+                static const char* const kShapes[] = {"Rectangle", "Disc"};
+                static const char* const kShadows[] = {"No Shadows", "Hard Shadows",
+                                                       "Soft Shadows"};
+                const auto type = static_cast<SceneLightType>(ParseEnumValue(
+                    data.value("type", json("Point")), kTypes, 4,
+                    static_cast<int>(SceneLightType::Point)));
+                SceneLight light = MakeDefaultSceneLight(type);
+                light.type = type;
+                if (data.contains("color")) {
+                    const Vec3 color = ParseVec3(data, "color", light.color);
+                    light.color = {std::clamp(color.x, 0.0f, 1.0f),
+                                   std::clamp(color.y, 0.0f, 1.0f),
+                                   std::clamp(color.z, 0.0f, 1.0f)};
+                }
+                light.mode = static_cast<SceneLightMode>(ParseEnumValue(
+                    data.value("mode", json(SceneLightModeName(light.mode))), kModes, 3,
+                    static_cast<int>(light.mode)));
+                light.intensity = std::max(0.0f, JsonNumber(data.value("intensity", json(light.intensity)), light.intensity));
+                light.indirectMultiplier = std::max(
+                    0.0f, JsonNumber(data.value("indirectMultiplier", json(light.indirectMultiplier)),
+                                     light.indirectMultiplier));
+                const float range =
+                    JsonNumber(data.value("range", json(light.range)), light.range);
+                light.range = range > 0.0001f ? range : 10.0f;
+                light.spotAngle = std::clamp(
+                    JsonNumber(data.value("spotAngle", json(light.spotAngle)), light.spotAngle),
+                    1.0f, 179.0f);
+                light.innerSpotAngle = std::clamp(
+                    JsonNumber(data.value("innerSpotAngle", json(light.innerSpotAngle)),
+                               light.innerSpotAngle),
+                    0.0f, light.spotAngle);
+                light.areaShape = static_cast<SceneAreaLightShape>(ParseEnumValue(
+                    data.value("shape", json(SceneAreaLightShapeName(light.areaShape))), kShapes,
+                    2, static_cast<int>(light.areaShape)));
+                const float width =
+                    JsonNumber(data.value("width", json(light.areaWidth)), light.areaWidth);
+                const float height =
+                    JsonNumber(data.value("height", json(light.areaHeight)), light.areaHeight);
+                const float radius =
+                    JsonNumber(data.value("radius", json(light.areaRadius)), light.areaRadius);
+                light.areaWidth = width > 0.0001f ? width : 1.0f;
+                light.areaHeight = height > 0.0001f ? height : 1.0f;
+                light.areaRadius = radius > 0.0001f ? radius : 1.0f;
+                light.shadowType = static_cast<SceneShadowType>(ParseEnumValue(
+                    data.value("shadowType", json(SceneShadowTypeName(light.shadowType))),
+                    kShadows, 3, static_cast<int>(light.shadowType)));
+                light.shadowStrength = std::clamp(
+                    JsonNumber(data.value("shadowStrength", json(light.shadowStrength)),
+                               light.shadowStrength),
+                    0.0f, 1.0f);
+                light.shadowBias = std::clamp(
+                    JsonNumber(data.value("shadowBias", json(light.shadowBias)), light.shadowBias),
+                    0.0f, 2.0f);
+                light.shadowNormalBias = std::clamp(
+                    JsonNumber(data.value("shadowNormalBias", json(light.shadowNormalBias)),
+                               light.shadowNormalBias),
+                    0.0f, 3.0f);
+                light.shadowNearPlane = std::clamp(
+                    JsonNumber(data.value("shadowNearPlane", json(light.shadowNearPlane)),
+                               light.shadowNearPlane),
+                    0.1f, 10.0f);
+                if (type == SceneLightType::Area) {
+                    light.mode = SceneLightMode::Baked;
+                }
+                object.light = light;
+            } else if (listedLight || declaredType == "Light") {
+                // A Light component without stored data (or a bare "Light"
+                // object) receives Unity's default Point light.
+                object.light = MakeDefaultSceneLight(SceneLightType::Point);
+            }
+            if (item.contains("camera") && item["camera"].is_object()) {
+                const json& data = item["camera"];
+                SceneCamera camera = MakeDefaultSceneCamera();
+                if (data.contains("backgroundColor")) {
+                    const Vec3 color =
+                        ParseVec3(data, "backgroundColor", camera.backgroundColor);
+                    camera.backgroundColor = {std::clamp(color.x, 0.0f, 1.0f),
+                                              std::clamp(color.y, 0.0f, 1.0f),
+                                              std::clamp(color.z, 0.0f, 1.0f)};
+                }
+                if (data.contains("projection")) {
+                    static const char* const kProjections[] = {"Perspective", "Orthographic"};
+                    camera.projection = static_cast<SceneCameraProjection>(ParseEnumValue(
+                        data["projection"], kProjections, 2,
+                        static_cast<int>(camera.projection)));
+                } else if (data.contains("orthographic") && data["orthographic"].is_boolean()) {
+                    camera.projection = data["orthographic"].get<bool>()
+                                            ? SceneCameraProjection::Orthographic
+                                            : SceneCameraProjection::Perspective;
+                }
+                camera.fieldOfView = std::clamp(
+                    JsonNumber(data.value("fieldOfView", json(camera.fieldOfView)),
+                               camera.fieldOfView),
+                    1.0f, 179.0f);
+                const float orthoSize =
+                    JsonNumber(data.value("orthographicSize", json(camera.orthographicSize)),
+                               camera.orthographicSize);
+                camera.orthographicSize = orthoSize > 0.0001f ? orthoSize : 5.0f;
+                const float nearPlane =
+                    JsonNumber(data.value("nearClipPlane", json(camera.nearClipPlane)),
+                               camera.nearClipPlane);
+                camera.nearClipPlane = nearPlane > 0.0001f ? nearPlane : 0.3f;
+                const float farPlane =
+                    JsonNumber(data.value("farClipPlane", json(camera.farClipPlane)),
+                               camera.farClipPlane);
+                camera.farClipPlane =
+                    farPlane > camera.nearClipPlane + 0.0001f
+                        ? farPlane
+                        : std::max(1000.0f, camera.nearClipPlane + 1.0f);
+                if (data.contains("rect")) {
+                    const json& rect = data["rect"];
+                    float x = camera.rect.x;
+                    float y = camera.rect.y;
+                    float width = camera.rect.width;
+                    float height = camera.rect.height;
+                    if (rect.is_object()) {
+                        x = JsonNumber(rect.value("x", json(x)), x);
+                        y = JsonNumber(rect.value("y", json(y)), y);
+                        width = JsonNumber(rect.value("width", json(width)), width);
+                        height = JsonNumber(rect.value("height", json(height)), height);
+                    } else if (rect.is_array() && rect.size() >= 4) {
+                        x = JsonNumber(rect[0], x);
+                        y = JsonNumber(rect[1], y);
+                        width = JsonNumber(rect[2], width);
+                        height = JsonNumber(rect[3], height);
+                    }
+                    camera.rect.x = std::clamp(x, 0.0f, 1.0f);
+                    camera.rect.y = std::clamp(y, 0.0f, 1.0f);
+                    camera.rect.width =
+                        width > 0.0f ? std::clamp(width, 1.0e-4f, 1.0f) : 1.0f;
+                    camera.rect.height =
+                        height > 0.0f ? std::clamp(height, 1.0e-4f, 1.0f) : 1.0f;
+                }
+                object.camera = camera;
+            } else if (listedCamera || declaredType == "Camera") {
+                object.camera = MakeDefaultSceneCamera();
+            }
+            if (item.contains("scripts") && item["scripts"].is_array()) {
+                for (const json& entry : item["scripts"]) {
+                    if (!entry.is_object() || object.scripts.size() >= 64) {
+                        continue;
+                    }
+                    SceneScriptInstance script;
+                    script.path = entry.value("path", std::string());
+                    script.className = entry.value("class", std::string());
+                    if (script.path.empty() || script.className.empty()) {
+                        continue;
+                    }
+                    if (entry.contains("fields") && entry["fields"].is_object()) {
+                        for (auto it = entry["fields"].begin();
+                             it != entry["fields"].end(); ++it) {
+                            SceneScriptField field;
+                            field.name = it.key();
+                            const json& value = it.value();
+                            if (value.is_number()) {
+                                field.type = static_cast<int>(ScriptFieldType::Float);
+                                field.value[0] = JsonNumber(value, 0.0f);
+                            } else if (value.is_array()) {
+                                if (value.size() == 2) {
+                                    field.type = static_cast<int>(ScriptFieldType::Vector2);
+                                } else if (value.size() == 3) {
+                                    field.type = static_cast<int>(ScriptFieldType::Vector3);
+                                } else if (value.size() >= 4) {
+                                    field.type = static_cast<int>(ScriptFieldType::Vector4);
+                                } else {
+                                    field.type = static_cast<int>(ScriptFieldType::Float);
+                                }
+                                for (size_t i = 0; i < 4 && i < value.size(); ++i) {
+                                    field.value[i] = JsonNumber(value[i], 0.0f);
+                                }
+                            } else if (value.is_boolean()) {
+                                field.type = static_cast<int>(ScriptFieldType::Bool);
+                                field.value[0] = value.get<bool>() ? 1.0f : 0.0f;
+                            } else if (value.is_string()) {
+                                field.type = static_cast<int>(ScriptFieldType::String);
+                                field.text = value.get<std::string>();
+                            }
+                            script.fields.push_back(std::move(field));
+                        }
+                    }
+                    object.scripts.push_back(std::move(script));
+                }
+            }
+            CanonicalizeComponents(object);
+            objects_.push_back(std::move(object));
+            usedIds.insert(id);
+            maxId = std::max(maxId, id);
+        }
+    }
+    nextId_ = maxId + 1;
+
+    for (SceneObject& object : objects_) {
+        if (object.parentObjectId == object.id || !FindObject(object.parentObjectId)) {
+            object.parentObjectId = -1;
+            object.parentInverse = IdentityMat4();
+            continue;
+        }
+        if (object.parentObjectId == -1) {
+            continue;
+        }
+        bool cycle = false;
+        int current = object.parentObjectId;
+        size_t guard = 0;
+        while (current != -1 && guard++ <= objects_.size()) {
+            if (current == object.id) {
+                cycle = true;
+                break;
+            }
+            const SceneObject* parent = FindObject(current);
+            if (!parent) {
+                break;
+            }
+            current = parent->parentObjectId;
+        }
+        if (cycle) {
+            object.parentObjectId = -1;
+            object.parentInverse = IdentityMat4();
+        }
+    }
+    // A child object always shares its parent's collection.
+    std::function<void(int, int)> syncCollection = [&](int objectId, int collectionId) {
+        SceneObject* object = FindObject(objectId);
+        if (!object) {
+            return;
+        }
+        object->collectionId = collectionId;
+        const std::vector<int> children = ChildObjectIds(objectId);
+        for (int child : children) {
+            syncCollection(child, collectionId);
+        }
+    };
+    for (const SceneObject& object : objects_) {
+        if (object.parentObjectId == -1) {
+            const int collection =
+                FindCollection(object.collectionId) ? object.collectionId : rootId_;
+            syncCollection(object.id, collection);
+        }
+    }
+    if (document.contains("defaultCamera") && document["defaultCamera"].is_number_integer()) {
+        const int cameraId = document["defaultCamera"].get<int>();
+        const SceneObject* camera = FindObject(cameraId);
+        defaultCameraId_ = (camera && camera->camera.has_value()) ? cameraId : -1;
+    }
+    return true;
+}
+
+bool SceneDocument::LoadFromFile(const std::filesystem::path& path,
+                                 SceneEditorCamera* editorCamera) {
+    Reset();
+    if (editorCamera != nullptr) {
+        *editorCamera = SceneEditorCamera{};
+    }
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        return false;
+    }
+    std::ostringstream buffer;
+    buffer << stream.rdbuf();
+    return LoadFromJson(buffer.str(), editorCamera);
+}
+
+bool SceneDocument::SaveToFile(const std::filesystem::path& path,
+                               const SceneEditorCamera* editorCamera) const {
+    if (path.empty()) {
+        return false;
+    }
+    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+    if (!stream) {
+        return false;
+    }
+    stream << ToJson(editorCamera);
+    stream.flush();
+    return stream.good();
+}
+
+bool SceneDocument::SaveEditorCameraOnly(const std::filesystem::path& path,
+                                         const SceneEditorCamera& editorCamera) {
+    if (path.empty() || !editorCamera.valid) {
+        return false;
+    }
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        return false;
+    }
+    std::ostringstream buffer;
+    buffer << input.rdbuf();
+    input.close();
+    const std::string text = buffer.str();
+    bool blank = true;
+    for (char c : text) {
+        if (std::isspace(static_cast<unsigned char>(c)) == 0) {
+            blank = false;
+            break;
+        }
+    }
+    json document = json::object();
+    if (!blank) {
+        try {
+            document = json::parse(text);
+        } catch (...) {
+            return false;
+        }
+        if (!document.is_object()) {
+            return false;
+        }
+    }
+    document["editorCamera"] = EditorCameraJson(editorCamera);
+    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+    if (!stream) {
+        return false;
+    }
+    stream << document.dump(2) << '\n';
+    stream.flush();
+    return stream.good();
+}

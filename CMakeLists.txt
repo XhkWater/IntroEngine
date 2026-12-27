@@ -61,11 +61,11 @@ set(EMBEDDED_SHADERS "${GENERATED_DIR}/ui_shaders.h")
 add_custom_command(
     OUTPUT "${EMBEDDED_SHADERS}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${SPV_DIR}"
-    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/ui.vert" -o "${SPV_DIR}/ui.vert.spv"
-    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/ui_solid.frag" -o "${SPV_DIR}/ui_solid.frag.spv"
-    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/ui_text.frag" -o "${SPV_DIR}/ui_text.frag.spv"
-    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/ui_image.frag" -o "${SPV_DIR}/ui_image.frag.spv"
-    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/ui_background.vert" -o "${SPV_DIR}/ui_background.vert.spv"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/ui/ui.vert" -o "${SPV_DIR}/ui.vert.spv"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/ui/ui_solid.frag" -o "${SPV_DIR}/ui_solid.frag.spv"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/ui/ui_text.frag" -o "${SPV_DIR}/ui_text.frag.spv"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/ui/ui_image.frag" -o "${SPV_DIR}/ui_image.frag.spv"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/ui/ui_background.vert" -o "${SPV_DIR}/ui_background.vert.spv"
     COMMAND ${CMAKE_COMMAND}
         -DVERT=${SPV_DIR}/ui.vert.spv
         -DSOLID=${SPV_DIR}/ui_solid.frag.spv
@@ -75,11 +75,11 @@ add_custom_command(
         -DOUT=${EMBEDDED_SHADERS}
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv.cmake"
     DEPENDS
-        "${SHADER_DIR}/ui.vert"
-        "${SHADER_DIR}/ui_solid.frag"
-        "${SHADER_DIR}/ui_text.frag"
-        "${SHADER_DIR}/ui_image.frag"
-        "${SHADER_DIR}/ui_background.vert"
+        "${SHADER_DIR}/ui/ui.vert"
+        "${SHADER_DIR}/ui/ui_solid.frag"
+        "${SHADER_DIR}/ui/ui_text.frag"
+        "${SHADER_DIR}/ui/ui_image.frag"
+        "${SHADER_DIR}/ui/ui_background.vert"
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv.cmake"
     COMMENT "Compiling and embedding UI shaders"
     VERBATIM
@@ -92,14 +92,14 @@ set(EMBEDDED_GPU_SHADOW "${GENERATED_DIR}/gpu_shadow_shader.h")
 add_custom_command(
     OUTPUT "${EMBEDDED_GPU_SHADOW}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${SPV_DIR}"
-    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/shadow_visibility.comp" -o "${GPU_SHADOW_SPV}"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/shadow/shadow_visibility.comp" -o "${GPU_SHADOW_SPV}"
     COMMAND ${CMAKE_COMMAND}
         -DIN=${GPU_SHADOW_SPV}
         -DARRAY_NAME=kGpuShadowSpirv
         -DOUT=${EMBEDDED_GPU_SHADOW}
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv_single.cmake"
     DEPENDS
-        "${SHADER_DIR}/shadow_visibility.comp"
+        "${SHADER_DIR}/shadow/shadow_visibility.comp"
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv_single.cmake"
     COMMENT "Compiling and embedding GPU shadow compute shader"
     VERBATIM
@@ -112,14 +112,14 @@ set(EMBEDDED_MATERIAL "${GENERATED_DIR}/material_eval_shader.h")
 add_custom_command(
     OUTPUT "${EMBEDDED_MATERIAL}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${SPV_DIR}"
-    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/material_eval.comp" -o "${MATERIAL_SPV}"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/material/material_eval.comp" -o "${MATERIAL_SPV}"
     COMMAND ${CMAKE_COMMAND}
         -DIN=${MATERIAL_SPV}
         -DARRAY_NAME=kMaterialEvalSpirv
         -DOUT=${EMBEDDED_MATERIAL}
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv_single.cmake"
     DEPENDS
-        "${SHADER_DIR}/material_eval.comp"
+        "${SHADER_DIR}/material/material_eval.comp"
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv_single.cmake"
     COMMENT "Compiling and embedding GPU material evaluator"
     VERBATIM
@@ -139,8 +139,8 @@ add_custom_command(
     OUTPUT "${EMBEDDED_PLAYER_SCENE_VERT}" "${EMBEDDED_PLAYER_SCENE_FRAG}"
            "${EMBEDDED_PLAYER_SHADOW_VERT}" "${EMBEDDED_PLAYER_SHADOW_FRAG}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${SPV_DIR}"
-    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/player_scene.vert" -o "${PLAYER_SCENE_VERT_SPV}"
-    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/player_scene.frag" -o "${PLAYER_SCENE_FRAG_SPV}"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/player/scene/player_scene.vert" -o "${PLAYER_SCENE_VERT_SPV}"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/player/scene/player_scene.frag" -o "${PLAYER_SCENE_FRAG_SPV}"
     COMMAND ${CMAKE_COMMAND}
         -DIN=${PLAYER_SCENE_VERT_SPV}
         -DARRAY_NAME=kPlayerSceneVertSpirv
@@ -151,8 +151,8 @@ add_custom_command(
         -DARRAY_NAME=kPlayerSceneFragSpirv
         -DOUT=${EMBEDDED_PLAYER_SCENE_FRAG}
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv_single.cmake"
-    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/player_shadow.vert" -o "${PLAYER_SHADOW_VERT_SPV}"
-    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/player_shadow.frag" -o "${PLAYER_SHADOW_FRAG_SPV}"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/player/shadow/player_shadow.vert" -o "${PLAYER_SHADOW_VERT_SPV}"
+    COMMAND "${GLSLANG_VALIDATOR}" -V --target-env vulkan1.2 "${SHADER_DIR}/player/shadow/player_shadow.frag" -o "${PLAYER_SHADOW_FRAG_SPV}"
     COMMAND ${CMAKE_COMMAND}
         -DIN=${PLAYER_SHADOW_VERT_SPV}
         -DARRAY_NAME=kPlayerShadowVertSpirv
@@ -164,10 +164,10 @@ add_custom_command(
         -DOUT=${EMBEDDED_PLAYER_SHADOW_FRAG}
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv_single.cmake"
     DEPENDS
-        "${SHADER_DIR}/player_scene.vert"
-        "${SHADER_DIR}/player_scene.frag"
-        "${SHADER_DIR}/player_shadow.vert"
-        "${SHADER_DIR}/player_shadow.frag"
+        "${SHADER_DIR}/player/scene/player_scene.vert"
+        "${SHADER_DIR}/player/scene/player_scene.frag"
+        "${SHADER_DIR}/player/shadow/player_shadow.vert"
+        "${SHADER_DIR}/player/shadow/player_shadow.frag"
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_spv_single.cmake"
     COMMENT "Compiling and embedding the player GPU scene shaders"
     VERBATIM
@@ -179,98 +179,98 @@ add_custom_target(intro_player_scene DEPENDS "${EMBEDDED_PLAYER_SCENE_VERT}" "${
 # Application
 # ---------------------------------------------------------------------------
 add_executable(IntroEngine WIN32
-    src/main.cpp
-    src/app.cpp
-    src/app.h
-    src/common.h
-    src/log.cpp
-    src/log.h
-    src/platform.cpp
-    src/platform.h
-    src/project_store.cpp
-    src/project_store.h
-    src/font.cpp
-    src/font.h
-    src/draw.cpp
-    src/draw.h
-    src/file_picker.cpp
-    src/file_picker.h
-    src/file_picker_window.cpp
-    src/file_picker_window.h
-    src/value_settings_window.cpp
-    src/value_settings_window.h
-    src/icons.cpp
-    src/icons.h
-    src/theme.cpp
-    src/theme.h
-    src/text_edit.cpp
-    src/text_edit.h
-    src/ui_types.h
-    src/shortcuts.cpp
-    src/shortcuts.h
-    src/vk_context.cpp
-    src/vk_context.h
-    src/vk_renderer.cpp
-    src/vk_renderer.h
-    src/start_page.cpp
-    src/start_page.h
-    src/editor_page.cpp
-    src/editor_page.h
-    src/add_page.cpp
-    src/add_page.h
-    src/add_window.cpp
-    src/add_window.h
-    src/package_page.cpp
-    src/package_page.h
-    src/package_window.cpp
-    src/package_window.h
-    src/packaging.cpp
-    src/packaging.h
-    src/editor_workspace.cpp
-    src/editor_workspace.h
-    src/code_editor.cpp
-    src/code_editor.h
-    src/code_completion.cpp
-    src/code_completion.h
-    src/completion_data.inc
-    src/scene.cpp
-    src/scene.h
-    src/scene_texture.cpp
-    src/scene_texture.h
-    src/scene_material.cpp
-    src/scene_material.h
-    src/scene_mesh_edit.cpp
-    src/scene_history.cpp
-    src/scene_outliner.cpp
-    src/scene_properties.cpp
-    src/scene_projection.h
-    src/scripting.cpp
-    src/scripting.h
-    src/runtime/IE.h
-    src/player.cpp
-    src/player.h
-    src/gpu_scene_renderer.cpp
-    src/gpu_scene_renderer.h
-    src/editor_layout.cpp
-    src/editor_layout.h
-    src/settings_page.cpp
-    src/settings_page.h
-    src/settings_window.cpp
-    src/settings_window.h
-    src/tray.cpp
-    src/tray.h
-    src/editor_window.cpp
-    src/editor_window.h
-    src/preview.cpp
-    src/preview.h
-    src/gpu_shadow.cpp
-    src/gpu_shadow.h
-    src/material_graph.cpp
-    src/material_graph.h
-    src/material_gpu.cpp
-    src/material_gpu.h
-    src/material_editor.cpp
-    src/material_editor.h
+    src/app/main.cpp
+    src/app/app.cpp
+    src/app/app.h
+    src/core/common.h
+    src/core/log.cpp
+    src/core/log.h
+    src/core/platform.cpp
+    src/core/platform.h
+    src/project/project_store.cpp
+    src/project/project_store.h
+    src/render/font.cpp
+    src/render/font.h
+    src/render/draw.cpp
+    src/render/draw.h
+    src/ui/dialogs/file_picker.cpp
+    src/ui/dialogs/file_picker.h
+    src/ui/dialogs/file_picker_window.cpp
+    src/ui/dialogs/file_picker_window.h
+    src/ui/dialogs/value_settings_window.cpp
+    src/ui/dialogs/value_settings_window.h
+    src/render/icons.cpp
+    src/render/icons.h
+    src/render/theme.cpp
+    src/render/theme.h
+    src/ui/text_edit.cpp
+    src/ui/text_edit.h
+    src/core/ui_types.h
+    src/ui/shortcuts.cpp
+    src/ui/shortcuts.h
+    src/render/vk_context.cpp
+    src/render/vk_context.h
+    src/render/vk_renderer.cpp
+    src/render/vk_renderer.h
+    src/ui/pages/start_page.cpp
+    src/ui/pages/start_page.h
+    src/ui/pages/editor_page.cpp
+    src/ui/pages/editor_page.h
+    src/ui/pages/add_page.cpp
+    src/ui/pages/add_page.h
+    src/ui/dialogs/add_window.cpp
+    src/ui/dialogs/add_window.h
+    src/ui/pages/package_page.cpp
+    src/ui/pages/package_page.h
+    src/ui/dialogs/package_window.cpp
+    src/ui/dialogs/package_window.h
+    src/project/packaging.cpp
+    src/project/packaging.h
+    src/editor/workspace/editor_workspace.cpp
+    src/editor/workspace/editor_workspace.h
+    src/editor/code/code_editor.cpp
+    src/editor/code/code_editor.h
+    src/editor/code/code_completion.cpp
+    src/editor/code/code_completion.h
+    src/editor/code/completion_data.inc
+    src/scene/scene.cpp
+    src/scene/scene.h
+    src/scene/scene_texture.cpp
+    src/scene/scene_texture.h
+    src/scene/scene_material.cpp
+    src/scene/scene_material.h
+    src/editor/workspace/scene_mesh_edit.cpp
+    src/scene/scene_history.cpp
+    src/editor/workspace/scene_outliner.cpp
+    src/editor/workspace/scene_properties.cpp
+    src/render/scene_projection.h
+    src/script/scripting.cpp
+    src/script/scripting.h
+    src/script/runtime/IE.h
+    src/player/player.cpp
+    src/player/player.h
+    src/render/gpu/gpu_scene_renderer.cpp
+    src/render/gpu/gpu_scene_renderer.h
+    src/editor/editor_layout.cpp
+    src/editor/editor_layout.h
+    src/ui/pages/settings_page.cpp
+    src/ui/pages/settings_page.h
+    src/ui/dialogs/settings_window.cpp
+    src/ui/dialogs/settings_window.h
+    src/app/tray.cpp
+    src/app/tray.h
+    src/editor/editor_window.cpp
+    src/editor/editor_window.h
+    src/tests/preview.cpp
+    src/tests/preview.h
+    src/render/gpu/gpu_shadow.cpp
+    src/render/gpu/gpu_shadow.h
+    src/material/material_graph.cpp
+    src/material/material_graph.h
+    src/material/material_gpu.cpp
+    src/material/material_gpu.h
+    src/material/material_editor.cpp
+    src/material/material_editor.h
     "${EMBEDDED_GPU_SHADOW}"
     "${EMBEDDED_MATERIAL}"
     "${EMBEDDED_SHADERS}"

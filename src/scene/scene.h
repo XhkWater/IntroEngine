@@ -1,0 +1,536 @@
+#pragma once
+
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "core/common.h"
+#include "scene/scene_texture.h"
+
+namespace intro {
+
+// An Empty object only owns a Transform component. Rotation is stored as
+// Euler angles in degrees (the unit shown by the properties panel).
+struct SceneTransform {
+    Vec3 position{0.0f, 0.0f, 0.0f};
+    Vec3 rotation{0.0f, 0.0f, 0.0f};
+    Vec3 scale{1.0f, 1.0f, 1.0f};
+};
+
+// Observation camera of the scene editor, stored alongside the scene objects
+// so reopening a scene restores the exact viewport position and facing. It is
+// editor metadata rather than a scene component and does not affect dirtiness.
+struct SceneEditorCamera {
+    Vec3 position{};
+    Vec3 direction{0.0f, 0.0f, -1.0f};
+    float distance = 14.0f;
+    // Orbit yaw / pitch keep the roll (up vector) well defined even when
+    // looking straight up or down. They are optional in hand-written files.
+    float yaw = 0.0f;
+    float pitch = 0.0f;
+    bool hasOrbitAngles = false;
+    bool perspective = true;
+    bool valid = false;
+};
+
+// Components an object can own. Every object owns exactly one Transform and
+// may optionally own one Mesh, any number of MeshRenderer components, one
+// Light and one Camera. The list is kept in canonical order: Transform, Mesh,
+// MeshRenderer..., Light, Camera (one MeshRenderer entry per renderer, in
+// renderer order).
+enum class SceneComponentType : int {
+    Transform = 0,
+    Mesh = 1,
+    MeshRenderer = 2,
+    Light = 3,
+    Camera = 4,
+};
+
+const char* SceneComponentTypeName(SceneComponentType type);
+// Localized inspector title. The serialized *Name above stays in English.
+const char* SceneComponentDisplayName(SceneComponentType type);
+
+// Row-major 4x4 matrix. Translation lives in m[0..2][3], matching Blender's
+// column-vector convention: world = parentWorld * parentInverse * local.
+struct Mat4 {
+    float m[4][4]{};
+};
+
+inline Mat4 IdentityMat4() {
+    Mat4 result;
+    for (int i = 0; i < 4; ++i) {
+        result.m[i][i] = 1.0f;
+    }
+    return result;
+}
+
+Mat4 MultiplyMat4(const Mat4& a, const Mat4& b);
+// Returns false for singular matrices and leaves `out` untouched.
+bool InvertMat4(const Mat4& input, Mat4& out);
+Mat4 SceneLocalMatrix(const SceneTransform& transform);
+SceneTransform DecomposeSceneMatrix(const Mat4& matrix);
+bool Mat4IsIdentity(const Mat4& matrix, float epsilon = 1.0e-5f);
+
+// Blender's "Set Parent To" choices. Object keeps the child's local
+// transform and computes the parent-inverse correction, KeepTransform
+// additionally bakes the child's world transform into its local transform,
+// WithoutInverse clears the correction (and the local location), and
+// KeepTransformWithoutInverse compensates for the parent's transform while
+// keeping the parent-inverse matrix as close to identity as possible.
+enum class SceneParentMode : int {
+    Object = 0,
+    KeepTransform = 1,
+    WithoutInverse = 2,
+    KeepTransformWithoutInverse = 3,
+};
+
+// Unity's Light component. An Empty object owns only a Transform; a light
+// object owns Transform + Light. The four light types share one component
+// layout and Unity's serialized property names, units and inspector defaults.
+enum class SceneLightType : int {
+    Directional = 0,
+    Point = 1,
+    Spot = 2,
+    Area = 3,
+};
+
+enum class SceneLightMode : int {
+    Realtime = 0,
+    Mixed = 1,
+    Baked = 2,
+};
+
+enum class SceneAreaLightShape : int {
+    Rectangle = 0,
+    Disc = 1,
+};
+
+enum class SceneShadowType : int {
+    NoShadows = 0,
+    HardShadows = 1,
+    SoftShadows = 2,
+};
+
+// Unity-style mesh component data. The cube shape owns a shared box topology
+// in local space; the vertices are real editable geometry, used both by the
+// shaded mesh renderer and by the Blender-style Edit Mode.
+//
+// Like Blender's mesh data, the stored faces are polygons (n-gons): every
+// entry in `polygons` is an ordered loop of vertex indices with at least three
+// corners, wound counter-clockwise when seen from the outside. A cube stores
+// six quads, not twelve triangles; triangles are produced only on demand for
+// rasterisation (SceneMeshTriangles) so a face is selected, highlighted and
+// transformed as one polygon.
+struct SceneMeshEdge {
+    uint32_t a = 0;
+    uint32_t b = 0;
+};
+
+struct SceneMesh {
+    std::vector<Vec3> vertices;
+    std::vector<std::vector<uint32_t>> polygons;
+    // Per-corner UV coordinates, parallel to `polygons` and `polygonUVs[p]`
+    // has one (u, v) per polygon corner. This is Blender's UV loop layer: a
+    // vertex shared by three cube faces carries three different UVs, so every
+    // face can display the whole texture without seams. Empty layers are
+    // repaired with SceneMeshEnsureUVs() when an older file is loaded.
+    std::vector<std::vector<Vec2>> polygonUVs;
+    // Optional wire-only edges (a < b). Extruding single vertices creates
+    // Blender-style edges that do not belong to a face yet; they are drawn,
+    // picked and selected in Edit Mode just like polygon border edges.
+    // SceneMeshEdges() returns these together with all polygon borders.
+    std::vector<SceneMeshEdge> wireEdges;
+    // Blender-style object shading mode (Object -> Shade Smooth / Shade Flat).
+    // When true the viewport interpolates averaged per-vertex normals across
+    // every face; when false each polygon keeps its own flat (Newell) normal.
+    // This is mesh data, so it is copied, undone / redone and saved with the
+    // scene. Older files without the field load as flat shaded.
+    bool smoothShading = false;
+};
+
+// Which built-in primitive a shape was created from. The geometry itself is
+// always stored in `SceneObject::mesh`; this only keeps the .iscene "type"
+// and the editor's shape identity (Cube / Sphere) intact across saves.
+enum class SceneShapeKind : int {
+    Cube = 0,
+    Sphere = 1,
+};
+
+// Where a Mesh Renderer obtains its material maps. Realtime evaluates the
+// node graph on the GPU when the material is first used and whenever the file
+// changes; Baked loads the PNGs produced by the material editor's bake tab.
+enum class SceneMaterialMode : int {
+    Realtime = 0,
+    Baked = 1,
+};
+
+// Mesh Renderer settings. The renderer owns only its user-visible 编号 (unique
+// among the renderers of one object), its material binding (file + evaluation
+// mode) and the list of polygon indices it draws. A renderer bound to a
+// material file takes all of its surface appearance from that material graph;
+// a freshly created renderer starts with no material file and draws with the
+// built-in white Blender-solid-mode material instead.
+struct SceneMeshRenderer {
+    std::string id = "默认";
+    std::string materialFile;
+    SceneMaterialMode materialMode = SceneMaterialMode::Realtime;
+    // Face ownership data, assigned in UV 材质 mode. The first renderer also
+    // draws every face not listed in any renderer.
+    std::vector<uint32_t> faces;
+};
+
+// A unit cube centred on its local origin (side length 1, Z up), wound
+// counter-clockwise when viewed from outside.
+SceneMesh MakeCubeSceneMesh();
+// Resolution of the built-in UV sphere: 32 longitude segments and 16 latitude
+// bands. Every stored polygon is a real triangle (960 in total, 482 shared
+// vertices), so the sphere is a closed triangle mesh rather than a quad mesh.
+constexpr int kSceneSphereSegments = 32;
+constexpr int kSceneSphereStacks = 16;
+// A unit-diameter UV sphere (radius 0.5) centred on its local origin, Z up.
+// The vertices are shared across neighbouring triangles; UVs are stored per
+// polygon corner and use Unity/Blender-style longitude/latitude projection.
+// All triangles are wound counter-clockwise when viewed from outside.
+SceneMesh MakeSphereSceneMesh(int segments = kSceneSphereSegments,
+                              int stacks = kSceneSphereStacks);
+SceneMeshRenderer MakeDefaultSceneMeshRenderer();
+// UV helpers. Default UVs use an upright per-face box projection normalised to
+// 0..1, so a newly created cube shows one whole texture per face.
+std::vector<Vec2> SceneMeshDefaultFaceUVs(const std::vector<Vec3>& vertices,
+                                          const std::vector<uint32_t>& polygon);
+std::vector<std::vector<Vec2>> SceneMeshDefaultUVs(const SceneMesh& mesh);
+bool SceneMeshHasValidUVs(const SceneMesh& mesh);
+void SceneMeshResetUVs(SceneMesh& mesh);
+void SceneMeshEnsureUVs(SceneMesh& mesh);
+std::vector<SceneMeshEdge> SceneMeshEdges(const SceneMesh& mesh);
+// Number of stored polygons that are valid loops (>= 3 distinct corners, all
+// indices inside `vertices`).
+size_t SceneMeshValidPolygonCount(const SceneMesh& mesh);
+// Ear-clips one polygon into triangles. The returned list holds indices into
+// `vertices` (three per triangle); a degenerate or invalid polygon yields none.
+std::vector<uint32_t> SceneMeshTriangulatePolygon(const std::vector<Vec3>& vertices,
+                                                  const std::vector<uint32_t>& polygon);
+// Triangulated view of the whole mesh for rendering and picking. This is a
+// derived cache only; the document never stores it.
+std::vector<uint32_t> SceneMeshTriangles(const SceneMesh& mesh);
+size_t SceneMeshValidTriangleCount(const SceneMesh& mesh);
+size_t SceneMeshBoundaryEdgeCount(const SceneMesh& mesh);
+
+struct SceneLight {
+    SceneLightType type = SceneLightType::Point;
+    Vec3 color{1.0f, 0.95686275f, 0.83921570f}; // sRGB, like Unity Color
+    SceneLightMode mode = SceneLightMode::Realtime;
+    float intensity = 1.0f;
+    float indirectMultiplier = 1.0f;
+    float range = 10.0f;          // Point / Spot
+    float spotAngle = 30.0f;      // Spot (outer cone angle in degrees)
+    float innerSpotAngle = 21.80208f; // Spot, URP inner cone angle
+    SceneAreaLightShape areaShape = SceneAreaLightShape::Rectangle; // Area
+    float areaWidth = 1.0f;       // Area, Rectangle
+    float areaHeight = 1.0f;      // Area, Rectangle
+    float areaRadius = 1.0f;      // Area, Disc
+    SceneShadowType shadowType = SceneShadowType::SoftShadows;
+    float shadowStrength = 1.0f;  // 0..1
+    float shadowBias = 0.05f;     // 0..2
+    float shadowNormalBias = 0.4f; // 0..3
+    float shadowNearPlane = 0.2f; // 0.1..10
+};
+
+// Light defaults for a newly created object of the given type. Directional
+// lights start at half intensity; Point, Spot and Area at 1. Area lights use
+// the Baked mode (their Mode dropdown is fixed, as in Unity's Light Inspector).
+SceneLight MakeDefaultSceneLight(SceneLightType type);
+const char* SceneLightTypeName(SceneLightType type);
+const char* SceneLightModeName(SceneLightMode mode);
+const char* SceneAreaLightShapeName(SceneAreaLightShape shape);
+const char* SceneShadowTypeName(SceneShadowType type);
+// Localized names shown by the editor UI. The *Name functions above stay in
+// English because they are the values written to .iscene files.
+const char* SceneLightTypeDisplayName(SceneLightType type);
+const char* SceneLightModeDisplayName(SceneLightMode mode);
+const char* SceneAreaLightShapeDisplayName(SceneAreaLightShape shape);
+const char* SceneShadowTypeDisplayName(SceneShadowType type);
+
+// Unity's Camera component (Built-in Render Pipeline). Only the fields that
+// affect this engine's viewport preview are kept: blue-gray background,
+// perspective 60° FOV, 0.3..1000 clipping planes and a full normalized
+// viewport rect.
+enum class SceneCameraProjection : int {
+    Perspective = 0,
+    Orthographic = 1,
+};
+
+// Normalized viewport rectangle (Unity's Camera.rect).
+struct SceneCameraRect {
+    float x = 0.0f;
+    float y = 0.0f;
+    float width = 1.0f;
+    float height = 1.0f;
+};
+
+struct SceneCamera {
+    // sRGB, like Unity's Camera.backgroundColor (RGB; alpha is not used here).
+    Vec3 backgroundColor{0.19215687f, 0.30196078f, 0.47450980f};
+    SceneCameraProjection projection = SceneCameraProjection::Perspective;
+    float fieldOfView = 60.0f;       // Perspective, vertical degrees
+    float orthographicSize = 5.0f;   // Orthographic, half the view height
+    float nearClipPlane = 0.3f;
+    float farClipPlane = 1000.0f;
+    SceneCameraRect rect;
+};
+
+SceneCamera MakeDefaultSceneCamera();
+// Serialized English values written to .iscene files.
+const char* SceneCameraProjectionName(SceneCameraProjection projection);
+// Localized names shown by the editor UI.
+const char* SceneCameraProjectionDisplayName(SceneCameraProjection projection);
+
+// One editable field of a C++ script component, as written by the user's
+// source code (for example `float speed = 5.0f;`). Scalars use value[0];
+// Vector2 / Vector3 / Vector4 fields use value[0..1] / value[0..2] /
+// value[0..3]; std::string fields use text. type is ScriptFieldType (-1 when
+// an old scene did not record it and the script source has not been parsed).
+struct SceneScriptField {
+    std::string name;
+    int type = -1;
+    float value[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    std::string text;
+};
+
+// A user C++ component attached to an object. The script lives under
+// Assets/Scripts (path is project-relative) and is compiled into
+// .intro_build/IntroScripts.dll.
+struct SceneScriptInstance {
+    std::string path;
+    std::string className;
+    std::vector<SceneScriptField> fields;
+};
+
+struct SceneObject {
+    int id = 0;
+    std::string name;
+    int collectionId = 0;
+    int parentObjectId = -1;
+    SceneTransform transform;
+    Mat4 parentInverse = IdentityMat4();
+    // Ordered component list. Always contains exactly one Transform; Light is
+    // present only when `light` holds the component's data.
+    std::vector<SceneComponentType> components{SceneComponentType::Transform};
+    // Present on shape objects (the built-in 正方体 starts with both).
+    std::optional<SceneMesh> mesh;
+    // Zero or more renderers, in property-card / shortcut-number order. The
+    // first renderer is the default one for every polygon of the mesh.
+    std::vector<SceneMeshRenderer> meshRenderers;
+    // Present on light objects only; objects without a Light leave this
+    // disengaged.
+    std::optional<SceneLight> light;
+    // Present on camera objects (and on other objects the user adds a Camera
+    // component to); objects without a Camera leave this disengaged.
+    std::optional<SceneCamera> camera;
+    // Set on built-in shapes so serialization and the outliner know whether a
+    // mesh object was created as a Cube or a Sphere.
+    std::optional<SceneShapeKind> shapeKind;
+    // Attached C++ script components (independent from the built-in component
+    // enum list above).
+    std::vector<SceneScriptInstance> scripts;
+
+    bool IsMeshLike() const { return mesh.has_value() || !meshRenderers.empty(); }
+};
+
+// A unique default 编号 for a new renderer on `object`: "默认" for the first
+// renderer, "材质 2", "材质 3", ... for later ones (skipping taken ids).
+std::string SceneObjectUniqueMeshRendererId(const SceneObject& object,
+                                            const std::string& preferred);
+// Index of the renderer that draws the given polygon, or -1 when the object
+// has no renderer at all. Faces not listed in any renderer belong to the first
+// renderer, which is the "all faces use the first renderer" default.
+int SceneMeshRendererIndexForFace(const SceneObject& object, size_t polygonIndex);
+// True when at least one renderer is enabled (used for object picking and the
+// fallback cube marker in the viewport).
+bool SceneObjectHasEnabledMeshRenderer(const SceneObject& object);
+// Re-indexes every renderer's face list after mesh topology edits. Entries of
+// oldToNewPolygon are the new polygon index, or a negative value when that
+// polygon was removed.
+void RemapMeshRendererFaces(SceneObject& object, const std::vector<int>& oldToNewPolygon);
+
+struct SceneCollection {
+    int id = 0;
+    std::string name;
+    int parentCollectionId = -1;
+};
+
+// Snapshot used by the outliner's copy / cut / paste commands. It stores the
+// subtree by value so a copied item can be pasted more than once and into
+// another scene panel.
+struct SceneClipboard {
+    struct ObjectEntry {
+        int sourceId = 0;
+        SceneObject data;
+    };
+    struct CollectionEntry {
+        int sourceId = 0;
+        SceneCollection data;
+    };
+    struct RootEntry {
+        bool collection = false;
+        int sourceId = 0;
+    };
+    std::vector<ObjectEntry> objects;
+    std::vector<CollectionEntry> collections;
+    std::vector<RootEntry> roots;
+    bool cut = false;
+
+    bool Empty() const { return roots.empty(); }
+};
+
+// Scene data model for .iscene files.
+//
+// The scene is a containment tree: the root collection contains nested
+// collections and objects; objects may in turn contain child objects. Every
+// object belongs to exactly one collection and a child object always lives in
+// the same collection as its parent object. Collection ids and object ids are
+// unique within one document so the outliner can use a single id for selection.
+class SceneDocument {
+public:
+    SceneDocument();
+
+    void Reset();
+
+    // Scene settings: the default camera. When no explicit camera is stored,
+    // the first camera object created in the scene is used; if the scene has
+    // no camera at all the default is -1.
+    int FirstCameraObjectId() const;
+    int DefaultCameraId() const;
+    int ExplicitDefaultCameraId() const { return defaultCameraId_; }
+    bool SetDefaultCameraId(int id, bool* changed = nullptr);
+
+    int RootCollection() const { return rootId_; }
+    const std::vector<SceneCollection>& Collections() const { return collections_; }
+    const std::vector<SceneObject>& Objects() const { return objects_; }
+
+    SceneCollection* FindCollection(int id);
+    const SceneCollection* FindCollection(int id) const;
+    SceneObject* FindObject(int id);
+    const SceneObject* FindObject(int id) const;
+    bool IsCollection(int id) const { return FindCollection(id) != nullptr; }
+    bool IsObject(int id) const { return FindObject(id) != nullptr; }
+
+    std::string UniqueObjectName(const std::string& base) const;
+    std::string UniqueCollectionName(const std::string& base) const;
+
+    // Creates an Empty object with default Transform in the given collection.
+    int AddEmptyObject(int collectionId);
+    // Creates a 正方体 shape: Transform + Mesh (unit cube) + MeshRenderer.
+    int AddCubeObject(int collectionId);
+    // Creates a 球体 shape: Transform + Mesh (triangle sphere) + MeshRenderer.
+    int AddSphereObject(int collectionId);
+    // Creates an object owning Transform + Light with Unity's defaults for
+    // the requested light type in the given collection.
+    int AddLightObject(int collectionId, SceneLightType type);
+    // Creates a 相机 object owning Transform + Camera with Unity's defaults.
+    int AddCameraObject(int collectionId);
+    // Creates a collection nested inside the given collection.
+    int AddCollection(int parentCollectionId);
+    bool RenameObject(int id, const std::string& newName, std::string& error);
+    bool RenameCollection(int id, const std::string& newName, std::string& error);
+
+    // Deletes an object together with its child objects.
+    bool DeleteObject(int id);
+    // Deletes a collection, its nested collections and all objects inside them.
+    bool DeleteCollection(int id);
+
+    bool CanMoveCollection(int collectionId, int newParentCollectionId) const;
+    bool MoveCollection(int collectionId, int newParentCollectionId);
+    bool CanMoveObjectToObject(int objectId, int newParentObjectId) const;
+    // Moves an object (with its children) into a collection and unparents it.
+    bool MoveObjectToCollection(int objectId, int collectionId);
+    // Parents an object to another object and moves its subtree into the
+    // parent's collection using the default Blender "Object" mode.
+    bool MoveObjectToObject(int objectId, int newParentObjectId);
+    // Blender-style parenting: reparents objectId under parentObjectId with
+    // one of the four Set Parent To modes. Returns false for invalid ids or
+    // when the parent is inside the child's subtree.
+    bool SetObjectParent(int objectId, int parentObjectId, SceneParentMode mode);
+    bool ClearObjectParent(int objectId);
+    bool IsAncestorObject(int ancestorId, int objectId) const;
+    bool IsAncestorCollection(int ancestorId, int collectionId) const;
+
+    // Local TRS matrix and evaluated world matrix (parentWorld * parentInverse
+    // * local). Missing objects yield the identity matrix.
+    Mat4 LocalMatrix(int objectId) const;
+    Mat4 WorldMatrix(int objectId) const;
+
+    std::vector<int> ChildCollectionIds(int parentCollectionId) const;
+    std::vector<int> RootObjectIdsInCollection(int collectionId) const;
+    std::vector<int> ChildObjectIds(int parentObjectId) const;
+    // Object ids of the whole subtree, including objectId itself.
+    std::vector<int> ObjectSubtreeIds(int objectId) const;
+
+    std::vector<int> TopLevelIds(const std::vector<int>& ids) const;
+
+    // Component management. AddComponent / RemoveComponent validate the
+    // invariants: Transform can neither be added twice nor removed, Mesh,
+    // Light and Camera can each be owned at most once, while MeshRenderer may
+    // be added any number of times. Adding Mesh to an object without geometry
+    // assigns the default unit cube. RemoveComponent(MeshRenderer) removes the last
+    // renderer; RemoveMeshRenderer removes a specific one. `error` receives a
+    // user-facing reason.
+    bool HasComponent(int objectId, SceneComponentType type) const;
+    int ComponentCount(int objectId) const;
+    bool AddComponent(int objectId, SceneComponentType type, std::string& error);
+    bool RemoveComponent(int objectId, SceneComponentType type, std::string& error);
+    // Mesh Renderer list editing. Renderer ids are trimmed strings of 1..32
+    // characters and must be unique within the owning object.
+    bool RenameMeshRenderer(int objectId, int rendererIndex, const std::string& newId,
+                            std::string& error);
+    // Removes one renderer. The faces it drew fall back to the first remaining
+    // renderer so no geometry silently disappears while a renderer exists.
+    bool RemoveMeshRenderer(int objectId, int rendererIndex, std::string& error);
+    // Assigns the given polygon indices to one renderer: they are removed from
+    // every other renderer of the object and stored, sorted, in the target.
+    // `changed` (optional) reports whether any face list actually changed.
+    bool AssignFacesToMeshRenderer(int objectId, int rendererIndex,
+                                   const std::vector<int>& polygonIndices,
+                                   bool* changed = nullptr);
+
+    void CopySelectionToClipboard(const std::vector<int>& ids, SceneClipboard& out) const;
+    // Pastes the snapshot into a collection, or parents pasted objects to
+    // targetObjectId when it is valid. Returns the new top-level ids.
+    std::vector<int> PasteClipboard(SceneClipboard& clip, int targetCollectionId,
+                                    int targetObjectId);
+
+    // When editorCamera is non-null and valid, ToJson / SaveToFile embed an
+    // "editorCamera" object with the observation camera's position and facing.
+    std::string ToJson(const SceneEditorCamera* editorCamera = nullptr) const;
+    // Invalid or empty documents are replaced by a fresh scene containing only
+    // the root collection. Returns false when the input could not be parsed.
+    // LoadFromJson / LoadFromFile fill editorCamera when the file carries a
+    // valid camera and clear it otherwise; the document itself is unaffected.
+    bool LoadFromJson(const std::string& text, SceneEditorCamera* editorCamera = nullptr);
+    bool LoadFromFile(const std::filesystem::path& path,
+                      SceneEditorCamera* editorCamera = nullptr);
+    bool SaveToFile(const std::filesystem::path& path,
+                    const SceneEditorCamera* editorCamera = nullptr) const;
+    // Updates only the "editorCamera" record of an existing scene file and
+    // leaves all on-disk objects / collections untouched. Used when a scene
+    // editor or the project closes: the observation camera is view state worth
+    // restoring even when unsaved document edits are being discarded. Returns
+    // false (without touching the file) when the file cannot be parsed.
+    static bool SaveEditorCameraOnly(const std::filesystem::path& path,
+                                     const SceneEditorCamera& editorCamera);
+
+private:
+    int AllocateId() { return nextId_++; }
+    std::vector<SceneObject>::iterator FindObjectIt(int id);
+    std::vector<SceneCollection>::iterator FindCollectionIt(int id);
+
+    std::vector<SceneCollection> collections_;
+    std::vector<SceneObject> objects_;
+    int rootId_ = 1;
+    int nextId_ = 2;
+    int defaultCameraId_ = -1;
+};
+
+} // namespace intro

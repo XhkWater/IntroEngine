@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate src/completion_data.inc from src/runtime/IE.h.
+"""Regenerate src/editor/code/completion_data.inc from src/script/runtime/IE.h.
 
 Run from the repository root after adding or renaming engine script API
 symbols:
@@ -7,7 +7,7 @@ symbols:
     python tools/generate_completion_data.py
 
 The generated table feeds the code editor's C++ completion popup. Standard
-library and keyword data live in src/code_completion.cpp.
+library and keyword data live in src/editor/code/code_completion.cpp.
 """
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-HEADER = ROOT / "src" / "runtime" / "IE.h"
-OUTPUT = ROOT / "src" / "completion_data.inc"
+HEADER = ROOT / "src" / "script" / "runtime" / "IE.h"
+OUTPUT = ROOT / "src" / "editor" / "code" / "completion_data.inc"
 
 
 def main() -> None:
@@ -140,7 +140,7 @@ def main() -> None:
 
     seen: set[tuple[str, str, str]] = set()
     lines = [
-        "// Generated from src/runtime/IE.h by tools/generate_completion_data.py. Do not edit by hand."
+        "// Generated from src/script/runtime/IE.h by tools/generate_completion_data.py. Do not edit by hand."
     ]
     for label, detail, kind, scope in symbols:
         key = (label, kind, scope)

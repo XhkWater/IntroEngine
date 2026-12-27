@@ -15,7 +15,7 @@ MORE_BLOCKS += [
         ["Vulkan SDK", "从 LunarG 官网安装，安装完成后重新打开终端，`VULKAN_SDK` 指向 SDK 根目录", "`echo $env:VULKAN_SDK`（PowerShell）；应能看到 `include`、`Lib`、`Bin` 等。"],
         ["CMake", "3.25 或更高", "`cmake --version`。"],
         ["Ninja", "通常随 VS 的 CMake 组件提供；`build.bat` 会在 PATH 中找不到时补上 VS 自带路径", "`ninja --version`；手动构建时如找不到，就先进入 VS 开发者命令行。"],
-        ["源码", "`git clone https://github.com/XhkWater/IntroEngine.git` 后 `git checkout v0.1.0`，或从 Releases 对应标签的 Code → Download ZIP", "仓库根目录应能看到 `CMakeLists.txt`、`build.bat`、`src\\runtime\\IE.h`、`third_party\\`。"],
+        ["源码", "`git clone https://github.com/XhkWater/IntroEngine.git` 后 `git checkout v0.1.0`，或从 Releases 对应标签的 Code → Download ZIP", "仓库根目录应能看到 `CMakeLists.txt`、`build.bat`、`src\\script\\runtime\\IE.h`、`third_party\\`。"],
     ], [2.5, 8.1, 5.8], 8.7),
     ("p", "仓库自带的 `third_party` 有 GLFW 3.4、`stb` 字形/PNG 写入库和 `nlohmann/json`；不需要 vcpkg、Node.js 或额外的包管理器。Vulkan 头文件、loader 和 `glslangValidator` 来自 Vulkan SDK，构建时所有着色器（UI、阴影 Compute、材质 Compute、运行器场景管线）会编译为 SPIR-V 并嵌入 EXE；所以最终只有一个可执行文件，不依赖单独的 `.spv` 文件。"),
     ("h2", "13.2 一条命令构建 Release：build.bat"),
@@ -58,22 +58,44 @@ $p = Start-Process $rel -ArgumentList @(
 Get-Content ".\build\previews\preview-report.txt" -Tail 6"""),
     ("p", "本次编写时的验证结果：Release 与 Debug 均从源码配置并成功链接（已静态链接 MSVC 运行库，体积随源码版本变化）；两份 `--self-test` 各自串行运行，结果均为 `RESULT PASS`（现包含“文件 → 打包”的文件夹产物、打包后 EXE 直接加载脚本库的无窗口端到端验证、三级脚本日志与虚拟鼠标、脚本删除清理、本文件/继承成员代码提示、聚焦场景重挂载、材质整面板拖放，以及“文件 → 添加脚本类型”）；Release 的 `--preview --validation` 报告 `RESULT PASS`，`validation errors: 0`，且 GPU 材质计算产生了预览与烘焙。你的硬件/驱动可能让耗时和具体 GPU 统计不同，但 `RESULT PASS` 与退出码 0 应一致。"),
     ("h2", "13.6 发布 v0.1.0 资产与校验"),
-    ("p", "本仓库的版本约定是 Release 标签与发布始终使用 **v0.1.0**；更新时替换同名标签/Release 下的同名资产，不创建新的版本号。Releases 只上传一个 `IntroEngine-v0.1.0-win64.zip`：压缩包内顶层目录为 `IntroEngine-v0.1.0-win64\\`，其中 `IntroEngine-v0.1.0-win64-Release.exe` 与 `IntroEngine-v0.1.0-win64-Debug.exe` 位于根目录，`src\\runtime\\IE.h`、`tutorial.pdf` 与 `LICENSE` 一起打包，保证 `src` 与 EXE 同级。发布说明应写明对应的源码提交、日期、本次变化、Release/Debug 验证结果，以及这个 ZIP 的 SHA-256。"),
-    ("code", "PowerShell · 打包 v0.1.0 发布 ZIP 并计算 SHA-256", r"""$stage = ".\build\release-zip\IntroEngine-v0.1.0-win64"
+    ("p", "本仓库的版本约定是 Release 标签与发布始终使用 **v0.1.0**；更新时替换同名标签/Release 下的同名资产，不创建新的版本号。Releases 只上传一个 `IntroEngine-v0.1.0-win64.zip`：压缩包内顶层目录为 `IntroEngine-v0.1.0-win64\\`，其中 `IntroEngine-v0.1.0-win64-Release.exe` 与 `IntroEngine-v0.1.0-win64-Debug.exe` 位于根目录，`src\\script\\runtime\\IE.h`、`tutorial.pdf` 与 `LICENSE` 一起打包，保证 `src` 与 EXE 同级。发布说明应写明对应的源码提交、日期、本次变化、Release/Debug 验证结果，以及这个 ZIP 的 SHA-256。"),
+    ("code", "PowerShell · 打包 v0.1.0 发布 ZIP 并计算 SHA-256", r'''$stage = ".\build\release-zip\IntroEngine-v0.1.0-win64"
 Remove-Item ".\build\release-zip" -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item ".\build\IntroEngine-v0.1.0-win64.zip" -Force -ErrorAction SilentlyContinue
-New-Item "$stage\src\runtime" -ItemType Directory -Force | Out-Null
+New-Item "$stage\src\script\runtime" -ItemType Directory -Force | Out-Null
 Copy-Item ".\build\release\IntroEngine.exe" "$stage\IntroEngine-v0.1.0-win64-Release.exe"
 Copy-Item ".\build\debug\IntroEngine.exe" "$stage\IntroEngine-v0.1.0-win64-Debug.exe"
-Copy-Item ".\src\runtime\IE.h" "$stage\src\runtime\IE.h"
+Copy-Item ".\src\script\runtime\IE.h" "$stage\src\script\runtime\IE.h"
 Copy-Item ".\tutorial.pdf", ".\LICENSE" $stage
 Compress-Archive -Path $stage -DestinationPath ".\build\IntroEngine-v0.1.0-win64.zip" -Force
 $zip = Get-Item ".\build\IntroEngine-v0.1.0-win64.zip"
 $h = Get-FileHash $zip.FullName -Algorithm SHA256
-"{0}  {1}  {2} bytes" -f $h.Hash, $zip.Name, $zip.Length"""),
-    ("p", "上传前核对：Assets 中只有一个 `IntroEngine-v0.1.0-win64.zip`，不再单独上传 EXE 或 PDF；压缩包里两个 EXE 位于根目录，`src\\runtime\\IE.h` 与它们同级，并且没有混入 PDB / OBJ 或临时测试文件。GitHub Release 上的资产名会作为下载文件名；下载后的测试应从 Release 页面重新下载 ZIP、解压并从解压目录运行一次，而不是只测本机输出目录。校验哈希时只比较十六进制哈希本身，大小写不敏感；教程正文里的哈希以 Release 页面说明为准。"),
+"{0}  {1}  {2} bytes" -f $h.Hash, $zip.Name, $zip.Length"'''),
+    ("p", "上传前核对：Assets 中只有一个 `IntroEngine-v0.1.0-win64.zip`，不再单独上传 EXE 或 PDF；压缩包里两个 EXE 位于根目录，`src\\script\\runtime\\IE.h` 与它们同级，并且没有混入 PDB / OBJ 或临时测试文件。GitHub Release 上的资产名会作为下载文件名；下载后的测试应从 Release 页面重新下载 ZIP、解压并从解压目录运行一次，而不是只测本机输出目录。校验哈希时只比较十六进制哈希本身，大小写不敏感；教程正文里的哈希以 Release 页面说明为准。"),
     ("note", "注意", ["发布前不要使用旧的可执行文件冒充新构建：先确认 `git rev-parse --short HEAD` 与版本号，重新构建 Debug 与 Release，再运行自测/预览。发布说明中的哈希必须由**最终要上传的 ZIP** 计算；上传后不要再用别的构建结果替换同名资产而不更新说明。"]),
     ("note", "核对", ["[ ] 能从普通终端运行 `build.bat` 得到 `build\\IntroEngine.exe`。", "[ ] 能在 VS 开发者命令行中用独立目录分别配置并构建 Release 与 Debug。", "[ ] 两个版本都跑过自测且都是 `RESULT PASS`；Release 预览验证错误为 0。", "[ ] 能为最终的 ZIP 计算 SHA-256，并知道 v0.1.0 Release 只用这一个 ZIP 更新说明与同名资产。"]),
+    ("h2", "13.7 2026-12-27 的目录重构与行数统计"),
+    ("p", "这次重构没有改业务功能。`src/` 不再直接堆放文件，而是按职责分到以下多级目录；`shaders/` 也按材质、运行器场景/阴影、GPU 阴影和 UI 分组。编译器仍从 `src/` 根目录解析 `#include`，所以源文件使用 `core/...`、`editor/...` 这类路径，而不是旧的平铺文件名。"),
+    ("table", ["目录", "内容"], [
+        ["`src/app/`、`src/core/`", "程序入口、应用生命周期、托盘；日志、平台封装、公共类型。"],
+        ["`src/editor/`", "编辑器布局与窗口；`code/` 放代码编辑器与补全，`workspace/` 放工作区、场景编辑、场景大纲和属性。"],
+        ["`src/render/`", "绘图、字体、图标、主题、Vulkan 与 UI 渲染；`gpu/` 放 GPU 场景渲染和 GPU 阴影。"],
+        ["`src/scene/`、`src/material/`", "场景数据、历史、材质与贴图；材质图、GPU 求值与材质编辑器。"],
+        ["`src/script/`、`src/player/`", "脚本解析/编译与 `runtime/IE.h`；运行时播放器。"],
+        ["`src/project/`、`src/ui/`、`src/tests/`", "项目存储与打包；`ui/dialogs/` 对话框、`ui/pages/` 页面；预览与自测。"],
+        ["`shaders/material/`、`shaders/shadow/`", "材质计算与阴影可见性计算着色器。"],
+        ["`shaders/player/scene/`、`shaders/player/shadow/`、`shaders/ui/`", "运行器场景与阴影着色器；UI 顶点、纯色、文字、图片和背景着色器。"],
+    ], [5.0, 11.4], 8.8),
+    ("bullets", [
+        "**拆分规则**：把 11 个超过 2000 行的 `.cpp` 拆成 56 个 `parts/<名称>_partNN.ipp` 实现片段（最大的片段 1,580 行），由同名 `.cpp` 按顺序 `#include`。片段与入口共享同一个翻译单元，保留了原来的匿名命名空间和静态函数作用域；不要单独编译 `.ipp`。",
+        "**构建入口**：`CMakeLists.txt` 已同步全部源文件与着色器的子目录路径。以后新增独立 `.cpp` 或着色器时，仍要按新路径登记；只新增或调整 `.ipp` 片段则不需要单独加入 `target_sources`。",
+        "**运行时头文件**：源码构建和官方 ZIP 都在 `src/script/runtime/IE.h`；脚本编译器仍先找构建时源码目录，然后在当前工作目录兼容旧版 `src/runtime/IE.h`，最后回退到新位置。",
+    ]),
+    ("p", "**总代码行数**（包括空行和注释）：`src/` 148 个文件、106,897 行；`shaders/` 11 个文件、1,688 行；合计 **159 个文件、108,585 行**。统计范围是 `src/` 与 `shaders/` 下的 `.cpp`、`.h`、`.hpp`、`.ipp`、`.inc`、`.c`、`.cc`、`.cxx`、`.glsl`、`.vert`、`.frag`、`.comp`，不包含 `build/`、`third_party/`、文档和预览图。重构前是 108,576 行；净增的 9 行来自运行时头文件查找的路径兼容逻辑，原功能的非包含代码未改。"),
+    ("code", "PowerShell · 重新统计源文件、头文件与着色器行数", r'''$ext = @('.cpp','.h','.hpp','.ipp','.inc','.c','.cc','.cxx','.glsl','.vert','.frag','.comp')
+$files = Get-ChildItem src,shaders -Recurse -File | Where-Object { $_.Extension -in $ext }
+$lines = ($files | ForEach-Object { (Get-Content -LiteralPath $_.FullName).Count } | Measure-Object -Sum).Sum
+"files=$($files.Count) lines=$lines"'''),
 ]
 
 # ---------------------------------------------------------------------------
@@ -93,7 +115,7 @@ MORE_BLOCKS += [
     ("h2", "14.2 脚本编译阶段"),
     ("table", ["输出 / 现象", "原因与处理"], [
         ["`找不到 vswhere.exe` 或 `找不到 Visual Studio C++ 生成工具`", "没有装 Visual Studio C++ 工作负载。安装后重新打开引擎；引擎通过固定位置找 vswhere，不需要你手动配置 PATH。"],
-        ["“找不到运行时头文件” / `fatal error C1083: 无法打开包括文件: ...IE.h`", "完整解压官方 ZIP 并从含 `src\\runtime\\IE.h` 与 EXE 的文件夹启动，或把 Release EXE 放进 v0.1.0 源码根目录并从该目录启动（使 `src\\runtime\\IE.h` 在当前工作目录下的回退路径存在）；不要把 EXE 单独移到别处。"],
+        ["“找不到运行时头文件” / `fatal error C1083: 无法打开包括文件: ...IE.h`", "完整解压官方 ZIP 并从含 `src\\script\\runtime\\IE.h` 与 EXE 的文件夹启动，或把 Release EXE 放进 v0.1.0 源码根目录并从该目录启动（使 `src\\script\\runtime\\IE.h` 在当前工作目录下存在；引擎也兼容旧版 `src\\runtime\\IE.h` 位置）；不要把 EXE 单独移到别处。"],
         ["`error C...` / `error LNK...`", "看编译页第一条错误：通常是 C++ 语法、未包含 `<cmath>`、辅助头路径或自动生成的字段类型不支持。改完源文件 `Ctrl+S`，再编译。"],
         ["编译页提示“默认场景未就绪 / 没有默认相机”", "到“项目 → 项目设置”确认 `defaultScene` 存在，再到目标场景右键 →“场景设置”指定默认相机并保存。"],
         ["挂载后没有脚本卡片", "先确认拖到的是 3D 视口里的物体表面；源文件放在项目内 `Assets\\Scripts` 或由外部拖入复制；打开编译页看解析是否报“没有找到组件类”。外部脚本复制后再拖一次。"],
