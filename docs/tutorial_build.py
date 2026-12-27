@@ -91,7 +91,7 @@ def make_cover() -> Path:
 
     # Version pills.
     pill_y = 624
-    for text, x in (("v0.1.0", 112), ("Windows 10 / 11 x64", 278)):
+    for text, x in (("v0.1.1", 112), ("Windows 10 / 11 x64", 278)):
         tw = int(draw.textlength(text, font=f_pill))
         draw.rounded_rectangle((x, pill_y, x + tw + 52, pill_y + 62), 31,
                                fill=(20, 58, 83, 220), outline=(62, 132, 155, 180), width=2)
@@ -116,10 +116,10 @@ def make_cover() -> Path:
                            outline=(66, 139, 160, 210), width=3)
     draw.rounded_rectangle((x0 + 24, y0 + 24, x0 + 284, y0 + 79), 27,
                            fill=(8, 25, 40, 200), outline=(75, 177, 187, 170), width=2)
-    draw.text((x0 + 46, y0 + 32), "v0.1.0 · 场景灯光预览", font=f_tiny, fill=(192, 235, 240))
+    draw.text((x0 + 46, y0 + 32), "v0.1.1 · 场景灯光预览", font=f_tiny, fill=(192, 235, 240))
 
     cap_y = y0 + sh + 34
-    draw.text((x0 + 4, cap_y), "图为重新构建后的 v0.1.0 预览：点光源照亮正方体，阴影参与视口明暗。",
+    draw.text((x0 + 4, cap_y), "图为重新构建后的 v0.1.1 预览：点光源照亮正方体，阴影参与视口明暗。",
               font=f_tiny, fill=(135, 163, 185))
     draw.line((112, 2110, w - 112, 2110), fill=(91, 127, 150, 100), width=2)
     draw.text((112, 2150), "GitHub  ·  XhkWater / IntroEngine", font=f_sub, fill=(176, 201, 219))
@@ -614,7 +614,7 @@ def add_header_footer(section):
     hp.paragraph_format.space_after = Pt(0)
     r = hp.add_run("Intro Engine 中文完整教程")
     set_run_font(r, size=8.1, color=MUTED)
-    r = hp.add_run("\tv0.1.0 · 从 Release 下载到运行")
+    r = hp.add_run("\tv0.1.1 · 从 Release 下载到运行")
     set_run_font(r, size=8.1, color=MUTED)
     bottom_border(hp, "BBCEDD", 5, 3)
     fp = section.footer.paragraphs[0]
@@ -636,11 +636,11 @@ def build(page_map):
     doc = Document()
     setup_styles(doc)
     props = doc.core_properties
-    props.title = "Intro Engine 中文完整教程（v0.1.0）"
+    props.title = "Intro Engine 中文完整教程（v0.1.1）"
     props.subject = "从 GitHub Release 下载到场景、材质、C++ 脚本与运行调试"
     props.author = "XhkWater"
-    props.keywords = "Intro Engine, Vulkan, 中文教程, v0.1.0, C++"
-    props.comments = "与 Intro Engine v0.1.0 对应；仅中文。"
+    props.keywords = "Intro Engine, Vulkan, 中文教程, v0.1.1, C++"
+    props.comments = "与 Intro Engine v0.1.1 对应；仅中文。"
     sec = doc.sections[0]
     sec.page_width = Cm(21.0); sec.page_height = Cm(29.7)
     sec.left_margin = Cm(0); sec.right_margin = Cm(0)

@@ -15,7 +15,7 @@ MORE_BLOCKS += [
         ["Vulkan SDK", "从 LunarG 官网安装，安装完成后重新打开终端，`VULKAN_SDK` 指向 SDK 根目录", "`echo $env:VULKAN_SDK`（PowerShell）；应能看到 `include`、`Lib`、`Bin` 等。"],
         ["CMake", "3.25 或更高", "`cmake --version`。"],
         ["Ninja", "通常随 VS 的 CMake 组件提供；`build.bat` 会在 PATH 中找不到时补上 VS 自带路径", "`ninja --version`；手动构建时如找不到，就先进入 VS 开发者命令行。"],
-        ["源码", "`git clone https://github.com/XhkWater/IntroEngine.git` 后 `git checkout v0.1.0`，或从 Releases 对应标签的 Code → Download ZIP", "仓库根目录应能看到 `CMakeLists.txt`、`build.bat`、`src\\script\\runtime\\IE.h`、`third_party\\`。"],
+        ["源码", "`git clone https://github.com/XhkWater/IntroEngine.git` 后 `git checkout v0.1.1`，或从 Releases 对应标签的 Code → Download ZIP", "仓库根目录应能看到 `CMakeLists.txt`、`build.bat`、`src\\script\\runtime\\IE.h`、`third_party\\`。"],
     ], [2.5, 8.1, 5.8], 8.7),
     ("p", "仓库自带的 `third_party` 有 GLFW 3.4、`stb` 字形/PNG 写入库和 `nlohmann/json`；不需要 vcpkg、Node.js 或额外的包管理器。Vulkan 头文件、loader 和 `glslangValidator` 来自 Vulkan SDK，构建时所有着色器（UI、阴影 Compute、材质 Compute、运行器场景管线）会编译为 SPIR-V 并嵌入 EXE；所以最终只有一个可执行文件，不依赖单独的 `.spv` 文件。"),
     ("h2", "13.2 一条命令构建 Release：build.bat"),
@@ -56,24 +56,24 @@ $p = Start-Process $rel -ArgumentList @(
 ) -Wait -PassThru
 "Release preview exit = $($p.ExitCode)"
 Get-Content ".\build\previews\preview-report.txt" -Tail 6"""),
-    ("p", "本次编写时的验证结果：Release 与 Debug 均从源码配置并成功链接（已静态链接 MSVC 运行库，体积随源码版本变化）；两份 `--self-test` 各自串行运行，结果均为 `RESULT PASS`（现包含“文件 → 打包”的文件夹产物、打包后 EXE 直接加载脚本库的无窗口端到端验证、三级脚本日志与虚拟鼠标、脚本删除清理、本文件/继承成员代码提示、聚焦场景重挂载、材质整面板拖放，以及“文件 → 添加脚本类型”）；Release 的 `--preview --validation` 报告 `RESULT PASS`，`validation errors: 0`，且 GPU 材质计算产生了预览与烘焙。你的硬件/驱动可能让耗时和具体 GPU 统计不同，但 `RESULT PASS` 与退出码 0 应一致。"),
-    ("h2", "13.6 发布 v0.1.0 资产与校验"),
-    ("p", "本仓库的版本约定是 Release 标签与发布始终使用 **v0.1.0**；更新时替换同名标签/Release 下的同名资产，不创建新的版本号。Releases 只上传一个 `IntroEngine-v0.1.0-win64.zip`：压缩包内顶层目录为 `IntroEngine-v0.1.0-win64\\`，其中 `IntroEngine-v0.1.0-win64-Release.exe` 与 `IntroEngine-v0.1.0-win64-Debug.exe` 位于根目录，`src\\script\\runtime\\IE.h`、`tutorial.pdf` 与 `LICENSE` 一起打包，保证 `src` 与 EXE 同级。发布说明应写明对应的源码提交、日期、本次变化、Release/Debug 验证结果，以及这个 ZIP 的 SHA-256。"),
-    ("code", "PowerShell · 打包 v0.1.0 发布 ZIP 并计算 SHA-256", r'''$stage = ".\build\release-zip\IntroEngine-v0.1.0-win64"
+    ("p", "本次编写时的验证结果：Release 与 Debug 均从 v0.1.1 对应源码重新构建并成功链接（已静态链接 MSVC 运行库，体积随源码版本变化）；两份 `--self-test` 各自串行运行，均为 `RESULT PASS`、**各 1494 项 PASS / 0 项 FAIL**。自测包含 v0.1.1 的平面/圆形/圆环、裁切、连接顶点路径、融并共面检查、投影切割的可见面与未切面保留、30° 自动平滑及持久化，也保留“文件 → 打包”文件夹产物、打包后 EXE 直接加载脚本库的无窗口端到端验证、三级脚本日志与虚拟鼠标、脚本删除清理、本文件/继承成员代码提示、聚焦场景重挂载、材质整面板拖放与脚本类型模板。Release 的 `--preview --validation` 不涉及本次网格功能，发布说明以实际运行结果为准。你的硬件/驱动可能让耗时和具体 GPU 统计不同，但 `RESULT PASS` 与退出码 0 应一致。"),
+    ("h2", "13.6 发布 v0.1.1 资产与校验"),
+    ("p", "本仓库的 Release 标签使用 **v0.1.1**（上一版为 v0.1.0）；每次发布只上传一个 `IntroEngine-v0.1.1-win64.zip`。压缩包内顶层目录为 `IntroEngine-v0.1.1-win64\\`，其中 `IntroEngine-v0.1.1-win64-Release.exe` 与 `IntroEngine-v0.1.1-win64-Debug.exe` 位于根目录，`src\\script\\runtime\\IE.h`、`tutorial.pdf` 与 `LICENSE` 一起打包，保证 `src` 与 EXE 同级。发布说明应写明对应的源码提交、日期、本次变化、Release/Debug 验证结果，以及这个 ZIP 的 SHA-256。"),
+    ("code", "PowerShell · 打包 v0.1.1 发布 ZIP 并计算 SHA-256", r'''$stage = ".\build\release-zip\IntroEngine-v0.1.1-win64"
 Remove-Item ".\build\release-zip" -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item ".\build\IntroEngine-v0.1.0-win64.zip" -Force -ErrorAction SilentlyContinue
+Remove-Item ".\build\IntroEngine-v0.1.1-win64.zip" -Force -ErrorAction SilentlyContinue
 New-Item "$stage\src\script\runtime" -ItemType Directory -Force | Out-Null
-Copy-Item ".\build\release\IntroEngine.exe" "$stage\IntroEngine-v0.1.0-win64-Release.exe"
-Copy-Item ".\build\debug\IntroEngine.exe" "$stage\IntroEngine-v0.1.0-win64-Debug.exe"
+Copy-Item ".\build\release\IntroEngine.exe" "$stage\IntroEngine-v0.1.1-win64-Release.exe"
+Copy-Item ".\build\debug\IntroEngine.exe" "$stage\IntroEngine-v0.1.1-win64-Debug.exe"
 Copy-Item ".\src\script\runtime\IE.h" "$stage\src\script\runtime\IE.h"
 Copy-Item ".\tutorial.pdf", ".\LICENSE" $stage
-Compress-Archive -Path $stage -DestinationPath ".\build\IntroEngine-v0.1.0-win64.zip" -Force
-$zip = Get-Item ".\build\IntroEngine-v0.1.0-win64.zip"
+Compress-Archive -Path $stage -DestinationPath ".\build\IntroEngine-v0.1.1-win64.zip" -Force
+$zip = Get-Item ".\build\IntroEngine-v0.1.1-win64.zip"
 $h = Get-FileHash $zip.FullName -Algorithm SHA256
 "{0}  {1}  {2} bytes" -f $h.Hash, $zip.Name, $zip.Length"'''),
-    ("p", "上传前核对：Assets 中只有一个 `IntroEngine-v0.1.0-win64.zip`，不再单独上传 EXE 或 PDF；压缩包里两个 EXE 位于根目录，`src\\script\\runtime\\IE.h` 与它们同级，并且没有混入 PDB / OBJ 或临时测试文件。GitHub Release 上的资产名会作为下载文件名；下载后的测试应从 Release 页面重新下载 ZIP、解压并从解压目录运行一次，而不是只测本机输出目录。校验哈希时只比较十六进制哈希本身，大小写不敏感；教程正文里的哈希以 Release 页面说明为准。"),
+    ("p", "上传前核对：Assets 中只有一个 `IntroEngine-v0.1.1-win64.zip`，不再单独上传 EXE 或 PDF；压缩包里两个 EXE 位于根目录，`src\\script\\runtime\\IE.h` 与它们同级，并且没有混入 PDB / OBJ 或临时测试文件。GitHub Release 上的资产名会作为下载文件名；下载后的测试应从 Release 页面重新下载 ZIP、解压并从解压目录运行一次，而不是只测本机输出目录。校验哈希时只比较十六进制哈希本身，大小写不敏感；教程正文里的哈希以 Release 页面说明为准。"),
     ("note", "注意", ["发布前不要使用旧的可执行文件冒充新构建：先确认 `git rev-parse --short HEAD` 与版本号，重新构建 Debug 与 Release，再运行自测/预览。发布说明中的哈希必须由**最终要上传的 ZIP** 计算；上传后不要再用别的构建结果替换同名资产而不更新说明。"]),
-    ("note", "核对", ["[ ] 能从普通终端运行 `build.bat` 得到 `build\\IntroEngine.exe`。", "[ ] 能在 VS 开发者命令行中用独立目录分别配置并构建 Release 与 Debug。", "[ ] 两个版本都跑过自测且都是 `RESULT PASS`；Release 预览验证错误为 0。", "[ ] 能为最终的 ZIP 计算 SHA-256，并知道 v0.1.0 Release 只用这一个 ZIP 更新说明与同名资产。"]),
+    ("note", "核对", ["[ ] 能从普通终端运行 `build.bat` 得到 `build\\IntroEngine.exe`。", "[ ] 能在 VS 开发者命令行中用独立目录分别配置并构建 Release 与 Debug。", "[ ] 两个版本都跑过自测且都是 `RESULT PASS`；Release 预览验证错误为 0。", "[ ] 能为最终的 ZIP 计算 SHA-256，并知道 v0.1.1 Release 只用这一个 ZIP 更新说明与同名资产。"]),
     ("h2", "13.7 2026-12-27 的目录重构、语义实现单元与行数统计"),
     ("p", "这次重构没有改业务功能。`src/` 不再直接堆放文件，而是按职责分到以下多级目录；`shaders/` 也按材质、运行器场景/阴影、GPU 阴影和 UI 分组。编译器仍从 `src/` 根目录解析 `#include`，所以源文件使用 `core/...`、`editor/...` 这类路径，而不是旧的平铺文件名。"),
     ("table", ["目录", "内容"], [
@@ -93,6 +93,15 @@ $h = Get-FileHash $zip.FullName -Algorithm SHA256
         "**运行时头文件**：源码构建和官方 ZIP 都在 `src/script/runtime/IE.h`；脚本编译器仍先找构建时源码目录，然后在当前工作目录兼容旧版 `src/runtime/IE.h`，最后回退到新位置。",
     ]),
     ("p", "**总代码行数**（包括空行和注释）：`src/` 191 个文件、107,010 行；`shaders/` 11 个文件、1,688 行；合计 **202 个文件、108,698 行**。统计范围是 `src/` 与 `shaders/` 下的 `.cpp`、`.h`、`.hpp`、`.inl`、`.inc`、`.c`、`.cc`、`.cxx`、`.glsl`、`.vert`、`.frag`、`.comp`，不包含 `build/`、`third_party/`、文档和预览图。最初平铺源码为 108,576 行；本版新增的说明、入口 include 和拆分边界空行使总数变为 108,698 行，逐行对比确认原功能的非空代码保持一致。"),
+    ("h2", "13.8 v0.1.1 的网格与交互更新清单"),
+    ("bullets", [
+        "**基础网格与添加菜单**：新增平面、圆形、圆环三种可编辑网格；圆环仅由闭合 `wireEdges` 构成，没有多边形面，拖动时用线框实时预览。平面子菜单修复为点击展开后保持打开，能稳定选择。",
+        "**编辑模式工具**：`K` 裁切（边吸附、中点、X-Ray、折线路径、闭合与确认）、`J` 连接顶点路径；`X/Delete` 删除菜单提供仅删除、融并边、融并面，非共面融并被拒绝。左缘新增对应按钮，快捷键可在个性设置中重绑。",
+        "**投影切割**：`P` 或左缘按钮；切割体与目标同时选中，目标为活动物体并进入编辑模式。新增闭合线框（圆环）区域切割与开放线框弦切，清理内部 n-gon 与外部桥接拓扑；目标面自身遮挡测试防止切到背面；未切到的面恢复原多边形和 UV。",
+        "**自动平滑着色**：右键菜单新增“自动平滑着色”，默认 30°；角度内的面共享平滑法线，角度外保留锐利边；设置 `autoSmoothAngle` 随 `.iscene` 保存，支持撤销/重做，编辑器和运行器一致。",
+        "**其他交互修复**：场景视图方向轴点击更可靠；分隔条拖到边缘时正确环绕；文件树自动刷新、行移动/复制、脚本重挂载、补全、日志/虚拟鼠标与材质拖放等前序功能保留。",
+        "**验证与发布**：Debug/Release 都编译，两份无窗口自测各 1494 项通过、0 项失败；v0.1.1 发布资产只含一个 ZIP，说明中记录源码提交、变更、验证与最终 SHA-256。没有修改不相关的 `temp.cpp`、`pathnorm.obj`。",
+    ]),
     ("code", "PowerShell · 重新统计源文件、头文件与着色器行数", r'''$ext = @('.cpp','.h','.hpp','.inl','.inc','.c','.cc','.cxx','.glsl','.vert','.frag','.comp')
 $files = Get-ChildItem src,shaders -Recurse -File | Where-Object { $_.Extension -in $ext }
 $lines = ($files | ForEach-Object { (Get-Content -LiteralPath $_.FullName).Count } | Measure-Object -Sum).Sum
@@ -116,7 +125,7 @@ MORE_BLOCKS += [
     ("h2", "14.2 脚本编译阶段"),
     ("table", ["输出 / 现象", "原因与处理"], [
         ["`找不到 vswhere.exe` 或 `找不到 Visual Studio C++ 生成工具`", "没有装 Visual Studio C++ 工作负载。安装后重新打开引擎；引擎通过固定位置找 vswhere，不需要你手动配置 PATH。"],
-        ["“找不到运行时头文件” / `fatal error C1083: 无法打开包括文件: ...IE.h`", "完整解压官方 ZIP 并从含 `src\\script\\runtime\\IE.h` 与 EXE 的文件夹启动，或把 Release EXE 放进 v0.1.0 源码根目录并从该目录启动（使 `src\\script\\runtime\\IE.h` 在当前工作目录下存在；引擎也兼容旧版 `src\\runtime\\IE.h` 位置）；不要把 EXE 单独移到别处。"],
+        ["“找不到运行时头文件” / `fatal error C1083: 无法打开包括文件: ...IE.h`", "完整解压官方 ZIP 并从含 `src\\script\\runtime\\IE.h` 与 EXE 的文件夹启动，或把 Release EXE 放进 v0.1.1 源码根目录并从该目录启动（使 `src\\script\\runtime\\IE.h` 在当前工作目录下存在；引擎也兼容旧版 `src\\runtime\\IE.h` 位置）；不要把 EXE 单独移到别处。"],
         ["`error C...` / `error LNK...`", "看编译页第一条错误：通常是 C++ 语法、未包含 `<cmath>`、辅助头路径或自动生成的字段类型不支持。改完源文件 `Ctrl+S`，再编译。"],
         ["编译页提示“默认场景未就绪 / 没有默认相机”", "到“项目 → 项目设置”确认 `defaultScene` 存在，再到目标场景右键 →“场景设置”指定默认相机并保存。"],
         ["挂载后没有脚本卡片", "先确认拖到的是 3D 视口里的物体表面；源文件放在项目内 `Assets\\Scripts` 或由外部拖入复制；打开编译页看解析是否报“没有找到组件类”。外部脚本复制后再拖一次。"],
@@ -128,7 +137,7 @@ MORE_BLOCKS += [
         "**窗口没有出现**：先看是否已有一个运行窗口；若编译失败会阻止启动；若启动失败看调试页。运行窗口可能被编辑器盖住，检查任务栏。",
         "**运行窗口全空或看不到物体**：在编辑器选中默认相机按 `.` 预览，检查相机位置、旋转、FOV/正交大小、裁剪面与背景；确认运行的是默认场景，不是旁边打开的场景。",
         "**脚本不生效**：保存默认场景后再运行；确认物体上脚本卡片里的字段值已按预期修改；确认类名前没有拼写差异。无窗口截帧可用来确认对象是否真的动了。",
-        "**按 Esc 不能退出**：这是 v0.1.0 的行为，Esc 交给脚本用；Alt+F4 / 标题栏 X 才是关闭。",
+        "**按 Esc 不能退出**：这是 v0.1.1 的行为，Esc 交给脚本用；Alt+F4 / 标题栏 X 才是关闭。",
         "**运行窗口卡住/最小化后恢复慢**：先恢复窗口或移动到可见位置；必要时关闭运行窗口重新运行。GPU 驱动异常导致退出码 9 时重启编辑器或电脑，并查看全局日志。",
     ]),
     ("h2", "14.4 材质与画面问题"),
@@ -137,7 +146,7 @@ MORE_BLOCKS += [
         ["Mesh Renderer 显示“未指定材质文件”", "这是白色实体材质，不是错误。要上材质就点“选择”或把 `.imaterial` 拖到文件名/按钮上。"],
         ["切到“烘焙”后表面变成 UV 网格预览", "对应的 `Textures\\Baked\\<名称>_BaseColor.png` 尚未生成，或名称不匹配。切回实时计算并烘焙一次，确认文件名前缀与材质名（不含 `.imaterial`）一致；烘焙完成后重新选择烘焙。"],
         ["物体很黑，只有高光，没有灯的感觉", "先确认场景有非零强度灯光；再看灯的世界位置、范围、聚光角度与朝向，是否被父级缩放/旋转带偏。注意导入的材质只是基础色贴图，不会自动包含灯光。"],
-        ["预览球正常但场景表面没有法线细节", "v0.1.0 的场景着色不消费切线空间法线/高度贴图；这些通道保留在烘焙输出里。当前外观主要由基础色、平均粗糙度/金属度、平均自发光和几何法线决定。"],
+        ["预览球正常但场景表面没有法线细节", "v0.1.1 的场景着色不消费切线空间法线/高度贴图；这些通道保留在烘焙输出里。当前外观主要由基础色、平均粗糙度/金属度、平均自发光和几何法线决定。"],
         ["地面网格或编辑辅助出现在预览/截帧", "编辑器视口会画网格、轴、图标与选中描边，运行器和 `--run --headless` 截帧应不画这些。若截帧里有它们，核对截图是不是来自编辑器截屏而不是运行截帧，或确认执行的是 `--run` 而非其他模式。"],
     ], [6.0, 10.4], 8.7),
     ("h2", "14.5 项目与配置恢复"),
@@ -151,7 +160,7 @@ MORE_BLOCKS += [
     ("h2", "14.6 提交问题前的最小信息"),
     ("p", "把下面这些内容打包给维护者，比只发“打不开”有用得多。先删掉或遮盖你不想公开的个人信息、用户名路径和私有项目内容，再在公开 Issue 里附上日志摘录："),
     ("bullets", [
-        "版本：`v0.1.0`，下载的是 Release 还是 Debug；如从源码构建，附 `git rev-parse HEAD` 和编译器版本。",
+        "版本：`v0.1.1`，下载的是 Release 还是 Debug；如从源码构建，附 `git rev-parse HEAD` 和编译器版本。",
         "环境：Windows 版本、CPU/GPU 型号与驱动版本、显示器缩放比例；是否在远程桌面/虚拟机。",
         "复现步骤：从打开哪个项目、哪一步操作开始，在某个按钮/快捷键后发生；是否每次都能复现。",
         "错误证据：输出抽屉编译页的最后 20 行、`.intro_build\\run.log`、`%LOCALAPPDATA%\\IntroEngine\\introengine.log` 的对应时间片段、退出码；有问题的那一个 `.cpp`、`.iscene` 或 `.imaterial` 最小版本（先备份、去掉私有数据）。",
@@ -162,7 +171,7 @@ MORE_BLOCKS += [
         "通过“文件 → 打包”可以生成不依赖安装目录的可运行 Windows 文件夹（第 15 章）；但只支持 Windows x64，打包时仍需要本机的 Visual Studio C++ 工具链，且没有内置物理/音频/动画/网络系统。",
         "脚本 `GetComponent` / `GetComponents` 可查询 Transform 和任意自定义脚本组件类（同类多个时任取一个 / 返回全部），但内置灯光、相机、网格和材质还没有脚本类型；自定义脚本不能在属性面板外提供任意控件，也不能直接改变材质图和相机参数。",
         "菜单“文件 → 打开 / 另存为”、“编辑 → 搜索”是占位；编辑器中没有全局搜索对话框。",
-        "区域光没有阴影并固定为烘焙模式；法线/高度等材质通道在 v0.1.0 运行器中尚未逐像素消费。",
+        "区域光没有阴影并固定为烘焙模式；法线/高度等材质通道在 v0.1.1 运行器中尚未逐像素消费。",
         "只提供 Windows x64 构建；界面、文档与编译诊断主要为中文，不承诺跨平台运行。",
     ]),
     ("note", "小结", ["先定位是**启动器、场景编辑、脚本编译、运行还是 GPU** 哪一段，再沿输出和退出码查。关掉进程、备份项目、按日志说话；不要用删除用户项目或全局配置的方式做第一步尝试。"]),
@@ -237,7 +246,7 @@ Get-Content ".\build\MyGame\.intro_build\run.log" -Tail 20"""),
 # ---------------------------------------------------------------------------
 MORE_BLOCKS += [
     ("h1", "附录 A 默认快捷键速查"),
-    ("lead", "下表是 v0.1.0 的默认绑定；你可以在“个性设置”里重绑，界面会显示当前值。数字小键盘按键标为“小键盘 N”，主键盘数字标为普通数字。`Ctrl+O`、`Ctrl+Shift+S`（全局菜单另存为）、`Ctrl+Shift+P` 等虽出现在快捷键列表，但对应菜单是占位，见第 4 章。"),
+    ("lead", "下表是 v0.1.1 的默认绑定；你可以在“个性设置”里重绑，界面会显示当前值。数字小键盘按键标为“小键盘 N”，主键盘数字标为普通数字。`Ctrl+O`、`Ctrl+Shift+S`（全局菜单另存为）、`Ctrl+Shift+P` 等虽出现在快捷键列表，但对应菜单是占位，见第 4 章。"),
     ("table", ["编辑器", "默认键", "说明"], [
         ["添加", "`Ctrl+T`", "打开场景/脚本/材质添加窗口。"],
         ["保存", "`Ctrl+S`", "保存当前代码标签，否则保存当前场景；材质图自动保存。"],
@@ -267,6 +276,8 @@ MORE_BLOCKS += [
         ["进出编辑模式 / 退出到物体模式", "`Tab`", "只有当前物体有非空 Mesh 时能进入。"],
         ["选择模式与全选", "`1` 顶点 / `2` 边 / `3` 面；`A` 全选、`Alt+A` 取消、`Alt+I` 反选", "切换模式会尽量保留并转换已有选择；全选等作用于当前模式的元素。"],
         ["移动 / 旋转 / 缩放 / 挤出 / 细分", "`G` / `R` / `S` / `E` / `D`", "按 X/Y/Z 约束世界轴，数字键输入精确值，Enter/左键确认，Esc/右键取消。"],
+        ["裁切 / 连接顶点路径 / 投影切割", "`K` / `J` / `P`", "裁切时单击落点、Enter/空格/双击确认、Esc 取消，`V` 切换 X-Ray；连接顶点需选中同一面边界上的两个点；投影切割先选中切割体和目标物体。"],
+        ["删除 / 融并菜单", "`Delete` 或 `X`", "菜单可选择只删除所选元素，或融并共面的边/面；融并面不会合并弯折面。"],
         ["删除选中网格元素", "`Delete` 或 `X`", "不能用于删除场景物体。"],
     ], [4.2, 4.3, 7.9], 8.9),
     ("table", ["UV 材质模式", "默认键", "说明"], [
@@ -331,7 +342,7 @@ MORE_BLOCKS += [
     ("lead", "把下面这份清单当作一次完整的验收。每勾选一项，你都应能在磁盘上指出对应文件、在编辑器里重新打开并看到结果。"),
     ("h2", "C.1 端到端验收清单"),
     ("steps", [
-        "从 GitHub Releases 的 v0.1.0 页面下载唯一的 `IntroEngine-v0.1.0-win64.zip`；SHA-256 校验通过，完整解压后从解压目录的 Release EXE 正常打开启动器。",
+        "从 GitHub Releases 的 v0.1.1 页面下载唯一的 `IntroEngine-v0.1.1-win64.zip`；SHA-256 校验通过，完整解压后从解压目录的 Release EXE 正常打开启动器。",
         "创建 `HelloIntro`；磁盘上有 `project.intro`、`Assets\\Scenes\\Main.iscene`、`Assets\\Materials`、`Assets\\Scripts`；起始页点击名称能进入编辑器。",
         "在 `Main.iscene` 添加点光源，设置颜色/强度/范围/软阴影；选中相机按 `.` 检查构图；保存后运行看到物体与灯光。",
         "创建 `PracticeCopper`，调整噪波与颜色渐变，实时预览正常；完成至少 BaseColor 烘焙并绑定到正方体 Mesh Renderer；切换“实时计算 / 烘焙”时能解释正常或回退现象。",
@@ -349,6 +360,6 @@ MORE_BLOCKS += [
     ]),
     ("h2", "C.3 文档与资源"),
     ("p", "仓库的 `README.md` 是功能最全的参考，涵盖本教程没有逐项展开的菜单动画、UV 细节、文件操作边界与实现说明；源码位于同仓库的 `src/`、`shaders/` 与 `third_party/`。遇到界面行为和描述不一致时，以当前源码与实际 Release 资产为准，并在备份项目的前提下记录复现步骤。"),
-    ("p", "本教程中的截图来自重新构建后的 v0.1.0 无窗口预览和示例运行截帧，不是从网络复制的旧版本界面。由于预览场景使用样例数据（如 `shapes.iscene`、烤铜釉等），图中的文件名、灯光/物体数量和材质名不要求与 `HelloIntro` 一一对应；请把它们当作功能区位置和操作效果的参考。"),
+    ("p", "本教程中的截图来自重新构建后的 v0.1.1 无窗口预览和示例运行截帧，不是从网络复制的旧版本界面。由于预览场景使用样例数据（如 `shapes.iscene`、烤铜釉等），图中的文件名、灯光/物体数量和材质名不要求与 `HelloIntro` 一一对应；请把它们当作功能区位置和操作效果的参考。"),
     ("note", "小结", ["你已经走完从 Release 下载到可重复构建与验证的闭环。后续最有价值的练习不是继续加按钮，而是把一个小组件、一个材质和一段启动流程做得可复现：保存、复跑、对比、留下日志。"]),
 ]

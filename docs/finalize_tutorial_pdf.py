@@ -52,10 +52,10 @@ def main() -> None:
         writer.add_outline_item(title, page_number - 1)
 
     writer.add_metadata({
-        "/Title": "Intro Engine 中文完整教程（v0.1.0）",
+        "/Title": "Intro Engine 中文完整教程（v0.1.1）",
         "/Author": "XhkWater",
         "/Subject": "从 GitHub Release 下载到场景、材质、C++ 脚本与运行调试",
-        "/Keywords": "Intro Engine, Vulkan, 中文教程, v0.1.0, C++, Release",
+        "/Keywords": "Intro Engine, Vulkan, 中文教程, v0.1.1, C++, Release",
         "/Creator": "Intro Engine tutorial build",
         "/Producer": "python-docx + LibreOffice + pypdf",
     })
