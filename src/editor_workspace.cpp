@@ -1865,6 +1865,12 @@ bool EditorWorkspace::DropScriptFileOnSceneObjectAt(
     return false;
 }
 
+bool EditorWorkspace::AttachScriptFileForPreview(int panelId, int objectId,
+                                                 const std::filesystem::path& source) {
+    Panel* panel = FindPanel(panelId);
+    return panel && AttachScriptFileToSceneObject(*panel, objectId, source);
+}
+
 bool EditorWorkspace::AttachScriptFileToSceneObject(Panel& panel, int objectId,
                                                     const std::filesystem::path& source) {
     if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
@@ -1881,10 +1887,12 @@ bool EditorWorkspace::AttachScriptFileToSceneObject(Panel& panel, int objectId,
     }
 
     // Scripts dropped from outside the project are copied into Assets/Scripts
-    // first, so the scene always references a project-relative file.
+    // first, so the scene always references a project-relative file. Files
+    // already inside the project keep their own path instead of being copied
+    // into a numbered duplicate.
     std::filesystem::path storedPath = source;
     const std::filesystem::path scriptsDir = projectRoot_ / L"Assets" / L"Scripts";
-    if (!PathIsInsideOrEqualIgnoringCase(projectRoot_, source)) {
+    if (!PathIsInsideOrEqualIgnoringCase(source, projectRoot_)) {
         std::filesystem::create_directories(scriptsDir, ec);
         const std::filesystem::path destination = UniqueCopyTarget(source, scriptsDir);
         if (destination.empty()) {

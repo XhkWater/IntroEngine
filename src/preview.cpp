@@ -5508,6 +5508,51 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         }
 
         {
+            ProjectStore attachStore(workRoot / L"attach-in-project-store");
+            Project attachProject;
+            std::string attachError;
+            const bool attachCreated =
+                attachStore.CreateProject("AttachInProject", workRoot, attachProject,
+                                          attachError, ProjectTemplate::Empty);
+            check(attachCreated, "in-project script attach test project created");
+            if (attachCreated) {
+                const std::filesystem::path attachScriptDir =
+                    attachProject.path / L"Assets" / L"Scripts";
+                std::filesystem::create_directories(attachScriptDir, ec);
+                const std::filesystem::path attachScript = attachScriptDir / L"Direct.cpp";
+                {
+                    std::ofstream out(attachScript, std::ios::binary | std::ios::trunc);
+                    out << "class Direct : public IE::Component {\n"
+                           "public:\n"
+                           "    IE_FIELD float speed = 1.0f;\n"
+                           "};\n";
+                }
+                const std::filesystem::path attachScene =
+                    attachProject.path / L"Assets" / L"Scenes" / L"Main.iscene";
+                SceneDocument attachDoc;
+                const bool attachSceneLoaded = attachDoc.LoadFromFile(attachScene);
+                const int attachObjectId =
+                    attachSceneLoaded && !attachDoc.Objects().empty()
+                        ? attachDoc.Objects().front().id
+                        : -1;
+                EditorWorkspace attachWs(fonts, attachProject.path);
+                attachWs.SetViewport(1280.0f, 800.0f, 1.0f);
+                attachWs.SetTheme(MakeTheme(false));
+                const int attachPanel = attachWs.OpenSceneEditor(attachScene);
+                const bool attachOk =
+                    attachObjectId >= 0 &&
+                    attachWs.AttachScriptFileForPreview(attachPanel, attachObjectId, attachScript);
+                SceneScriptField attachSpeed;
+                const bool attachHasField =
+                    attachOk && attachWs.SceneObjectScriptFieldForPreview(
+                                    attachPanel, attachObjectId, 0, "speed", &attachSpeed);
+                check(attachOk && attachHasField &&
+                          !std::filesystem::exists(attachScriptDir / L"Direct (2).cpp", ec),
+                      "attaching a script already inside the project uses the original file without copying");
+            }
+        }
+
+        {
             // A changed attached script is queued without compiling. Focusing
             // the scene editor (or regaining window focus there) rebuilds the
             // library and remounts fields from the successful build metadata.

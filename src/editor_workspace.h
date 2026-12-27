@@ -485,6 +485,8 @@ public:
     int OutlinerActiveCollectionId(int panelId) const;
     int SceneObjectCount(int panelId) const;
     int SceneObjectScriptCount(int panelId, int objectId) const;
+    bool AttachScriptFileForPreview(int panelId, int objectId,
+                                    const std::filesystem::path& source);
     bool SceneObjectScriptFieldForPreview(int panelId, int objectId, int scriptIndex,
                                           const std::string& fieldName,
                                           SceneScriptField* out) const;
