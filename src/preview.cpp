@@ -5481,6 +5481,184 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         }
 
         {
+            // A changed attached script is queued without compiling. Focusing
+            // the scene editor (or regaining window focus there) rebuilds the
+            // library and remounts fields from the successful build metadata.
+            ProjectStore focusStore(workRoot / L"focus-sync-store");
+            Project focusProject;
+            std::string focusError;
+            const bool focusCreated =
+                focusStore.CreateProject("FocusSync", workRoot, focusProject, focusError,
+                                         ProjectTemplate::Empty);
+            check(focusCreated, "focus-sync test project created");
+            if (focusCreated) {
+                const std::filesystem::path focusScriptDir =
+                    focusProject.path / L"Assets" / L"Scripts";
+                std::filesystem::create_directories(focusScriptDir, ec);
+                const std::filesystem::path focusScript = focusScriptDir / L"FocusSync.cpp";
+                auto writeFocusScript = [&](const char* text) {
+                    std::ofstream out(focusScript, std::ios::binary | std::ios::trunc);
+                    out << text;
+                };
+                writeFocusScript(
+                    "class FocusSync : public IE::Component {\n"
+                    "public:\n"
+                    "    float speed = 1.0f;\n"
+                    "    float retyped = 7.5f;\n"
+                    "    float doomed = 4.0f;\n"
+                    "};\n");
+                const std::filesystem::path focusScene =
+                    focusProject.path / L"Assets" / L"Scenes" / L"Main.iscene";
+                SceneDocument focusDoc;
+                const bool focusSceneLoaded = focusDoc.LoadFromFile(focusScene);
+                int focusObjectId = -1;
+                if (focusSceneLoaded && !focusDoc.Objects().empty()) {
+                    focusObjectId = focusDoc.Objects().front().id;
+                    SceneObject* object = focusDoc.FindObject(focusObjectId);
+                    SceneScriptInstance instance;
+                    instance.path = "Assets/Scripts/FocusSync.cpp";
+                    instance.className = "FocusSync";
+                    SceneScriptField speed;
+                    speed.name = "speed";
+                    speed.type = static_cast<int>(ScriptFieldType::Float);
+                    speed.value[0] = 12.0f;
+                    instance.fields.push_back(speed);
+                    SceneScriptField retyped;
+                    retyped.name = "retyped";
+                    retyped.type = static_cast<int>(ScriptFieldType::Float);
+                    retyped.value[0] = 9.5f;
+                    instance.fields.push_back(retyped);
+                    SceneScriptField doomed;
+                    doomed.name = "doomed";
+                    doomed.type = static_cast<int>(ScriptFieldType::Float);
+                    doomed.value[0] = 3.0f;
+                    instance.fields.push_back(doomed);
+                    object->scripts.push_back(std::move(instance));
+                }
+                const bool focusFixture =
+                    focusSceneLoaded && focusObjectId >= 0 && focusDoc.SaveToFile(focusScene);
+                check(focusFixture, "focus-sync fixture has editable script fields");
+                if (focusFixture) {
+                    EditorWorkspace focusWs(fonts, focusProject.path);
+                    focusWs.SetViewport(1280.0f, 800.0f, 1.0f);
+                    focusWs.SetTheme(MakeTheme(false));
+                    const int focusScenePanel = focusWs.OpenSceneEditor(focusScene);
+                    const int focusCodePanel = focusWs.OpenPanel(PanelType::CodeEditor);
+                    focusWs.FocusPanelForPreview(focusScenePanel);
+                    UiInput focusIdle;
+                    focusIdle.time = 80.0;
+                    focusIdle.mouseX = 4.0f;
+                    focusIdle.mouseY = 4.0f;
+                    (void)focusWs.Update(focusIdle);
+                    focusWs.FocusPanelForPreview(focusCodePanel);
+                    writeFocusScript(
+                        "class FocusSync : public IE::Component {\n"
+                        "public:\n"
+                        "    float speed = 5.0f;\n"
+                        "    int retyped = 4;\n"
+                        "    float added = 2.0f;\n"
+                        "};\n");
+                    UiInput focusChanged;
+                    focusChanged.time = 81.0;
+                    focusChanged.mouseX = 4.0f;
+                    focusChanged.mouseY = 4.0f;
+                    (void)focusWs.Update(focusChanged);
+                    const bool deferredUntilFocus =
+                        !focusWs.LastScriptBuildResult().didCompile;
+                    check(deferredUntilFocus,
+                          "a changed attached script does not compile while a code editor is focused");
+                    focusWs.FocusPanelForPreview(focusScenePanel);
+                    const bool focusCompiled =
+                        focusWs.LastScriptBuildResult().success &&
+                        focusWs.LastScriptBuildResult().didCompile;
+                    check(deferredUntilFocus && focusCompiled,
+                          "focusing the scene editor rebuilds the changed attached script");
+                    SceneScriptField memorySpeed;
+                    SceneScriptField memoryRetyped;
+                    SceneScriptField memoryAdded;
+                    const bool memoryFields =
+                        focusWs.SceneObjectScriptFieldForPreview(
+                            focusScenePanel, focusObjectId, 0, "speed", &memorySpeed) &&
+                        focusWs.SceneObjectScriptFieldForPreview(
+                            focusScenePanel, focusObjectId, 0, "retyped", &memoryRetyped) &&
+                        focusWs.SceneObjectScriptFieldForPreview(
+                            focusScenePanel, focusObjectId, 0, "added", &memoryAdded);
+                    SceneScriptField unusedField;
+                    const bool removedField =
+                        !focusWs.SceneObjectScriptFieldForPreview(
+                            focusScenePanel, focusObjectId, 0, "doomed", &unusedField);
+                    (void)focusWs.SaveScene(focusScenePanel);
+                    SceneDocument focusLoaded;
+                    auto fieldNamed = [](const SceneDocument& doc, int objectId,
+                                         const char* name) -> const SceneScriptField* {
+                        const SceneObject* object = doc.FindObject(objectId);
+                        if (!object || object->scripts.empty()) {
+                            return nullptr;
+                        }
+                        for (const SceneScriptField& field : object->scripts.front().fields) {
+                            if (field.name == name) {
+                                return &field;
+                            }
+                        }
+                        return nullptr;
+                    };
+                    const bool focusLoadedOk = focusLoaded.LoadFromFile(focusScene);
+                    const SceneScriptField* speedAfter =
+                        focusLoadedOk ? fieldNamed(focusLoaded, focusObjectId, "speed") : nullptr;
+                    const SceneScriptField* retypedAfter =
+                        focusLoadedOk ? fieldNamed(focusLoaded, focusObjectId, "retyped") : nullptr;
+                    const SceneScriptField* addedAfter =
+                        focusLoadedOk ? fieldNamed(focusLoaded, focusObjectId, "added") : nullptr;
+                    check(focusLoadedOk && memoryFields && removedField &&
+                              memorySpeed.type == static_cast<int>(ScriptFieldType::Float) &&
+                              std::fabs(memorySpeed.value[0] - 12.0f) < 0.0001f &&
+                              memoryRetyped.type == static_cast<int>(ScriptFieldType::Int) &&
+                              std::fabs(memoryRetyped.value[0] - 4.0f) < 0.0001f &&
+                              memoryAdded.type == static_cast<int>(ScriptFieldType::Float) &&
+                              std::fabs(memoryAdded.value[0] - 2.0f) < 0.0001f &&
+                              speedAfter &&
+                              speedAfter->type == static_cast<int>(ScriptFieldType::Float) &&
+                              std::fabs(speedAfter->value[0] - 12.0f) < 0.0001f &&
+                              retypedAfter &&
+                              std::fabs(retypedAfter->value[0] - 4.0f) < 0.0001f &&
+                              addedAfter &&
+                              std::fabs(addedAfter->value[0] - 2.0f) < 0.0001f &&
+                              fieldNamed(focusLoaded, focusObjectId, "doomed") == nullptr,
+                          "remount keeps same-type values, resets type changes and adds/removes fields");
+
+                    focusWs.NotifyEditorWindowFocus(false);
+                    writeFocusScript(
+                        "class FocusSync : public IE::Component {\n"
+                        "public:\n"
+                        "    float speed = 5.0f;\n"
+                        "    int retyped = 4;\n"
+                        "    float added = 2.0f;\n"
+                        "    float regained = 6.0f;\n"
+                        "};\n");
+                    UiInput focusLost;
+                    focusLost.time = 82.0;
+                    focusLost.mouseX = 4.0f;
+                    focusLost.mouseY = 4.0f;
+                    (void)focusWs.Update(focusLost);
+                    (void)focusWs.SaveScene(focusScenePanel);
+                    SceneDocument beforeWindowFocus;
+                    const bool pendingWhileUnfocused =
+                        beforeWindowFocus.LoadFromFile(focusScene) &&
+                        fieldNamed(beforeWindowFocus, focusObjectId, "regained") == nullptr;
+                    focusWs.NotifyEditorWindowFocus(true);
+                    (void)focusWs.SaveScene(focusScenePanel);
+                    SceneDocument afterWindowFocus;
+                    const bool windowFocusFlushed =
+                        afterWindowFocus.LoadFromFile(focusScene) &&
+                        fieldNamed(afterWindowFocus, focusObjectId, "regained") != nullptr;
+                    check(pendingWhileUnfocused && windowFocusFlushed &&
+                              focusWs.LastScriptBuildResult().success,
+                          "an unfocused editor defers script remount until the scene window regains focus");
+                }
+            }
+        }
+
+        {
             const std::filesystem::path addProject = workRoot / L"add-project";
             std::filesystem::create_directories(addProject / L"Scenes", ec);
             std::filesystem::create_directories(addProject / L"Scripts" / L"Nested", ec);

@@ -863,6 +863,29 @@ int EditorWorkspace::SceneObjectScriptCount(int panelId, int objectId) const {
     return object ? static_cast<int>(object->scripts.size()) : 0;
 }
 
+bool EditorWorkspace::SceneObjectScriptFieldForPreview(
+    int panelId, int objectId, int scriptIndex, const std::string& fieldName,
+    SceneScriptField* out) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return false;
+    }
+    const SceneObject* object = panel->scene.doc.FindObject(objectId);
+    if (!object || scriptIndex < 0 ||
+        scriptIndex >= static_cast<int>(object->scripts.size())) {
+        return false;
+    }
+    for (const SceneScriptField& field : object->scripts[scriptIndex].fields) {
+        if (field.name == fieldName) {
+            if (out) {
+                *out = field;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 int EditorWorkspace::SceneCollectionCount(int panelId) const {
     const Panel* panel = FindPanel(panelId);
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {

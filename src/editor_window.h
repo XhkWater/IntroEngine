@@ -151,6 +151,7 @@ private:
     // physical pointer; glfwGetCursorPos reports an unbounded virtual cursor
     // whose frame-to-frame delta steers the camera.
     bool flyCursorCaptured_ = false;
+    bool windowFocused_ = true;
     bool flyRawMouseMotion_ = false;
     bool flyPointerTracking_ = false;
     double flyPointerPrevX_ = 0.0;

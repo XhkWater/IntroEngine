@@ -655,6 +655,12 @@ bool EditorWindow::RenderFrame() {
         glfwGetWindowAttrib(window_, GLFW_ICONIFIED) == GLFW_TRUE;
     const bool focused =
         glfwGetWindowAttrib(window_, GLFW_FOCUSED) == GLFW_TRUE;
+    if (focused != windowFocused_) {
+        windowFocused_ = focused;
+        if (page_) {
+            page_->Workspace().NotifyEditorWindowFocus(focused);
+        }
+    }
     // Losing focus must never leave the pointer captured or the camera flying
     // on stale key state; cancel the navigation and put the view back.
     if (flyCursorCaptured_ && (!focused || iconified)) {

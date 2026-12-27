@@ -2219,34 +2219,29 @@ EditorWorkspace::ScriptDiskState EditorWorkspace::ReadScriptDiskState(
     return state;
 }
 
-void EditorWorkspace::SyncSceneScriptFields(const std::string& relativePath,
-                                            const intro::ScriptParseResult& parsed) {
+void EditorWorkspace::RemountSceneScriptFields(
+    const std::vector<intro::ScriptClassInfo>& classes) {
     for (auto& panel : panels_) {
         if (panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
             continue;
         }
         bool panelChanged = false;
-        for (const SceneObject& objectRef : panel->scene.doc.Objects()) {
-            SceneObject* objectPtr = panel->scene.doc.FindObject(objectRef.id);
-            if (!objectPtr) {
+        for (const SceneObject& snapshot : panel->scene.doc.Objects()) {
+            SceneObject* object = panel->scene.doc.FindObject(snapshot.id);
+            if (!object) {
                 continue;
             }
-            SceneObject& object = *objectPtr;
-            for (SceneScriptInstance& script : object.scripts) {
-                if (!PathIsSame(platform::PathFromUtf8(script.path),
-                                platform::PathFromUtf8(relativePath))) {
-                    continue;
-                }
+            for (SceneScriptInstance& script : object->scripts) {
                 const intro::ScriptClassInfo* info = nullptr;
-                for (const intro::ScriptClassInfo& cls : parsed.classes) {
-                    if (cls.name == script.className) {
+                for (const intro::ScriptClassInfo& cls : classes) {
+                    if (cls.name == script.className &&
+                        PathIsSame(platform::PathFromUtf8(cls.sourcePath),
+                                   platform::PathFromUtf8(script.path))) {
                         info = &cls;
                         break;
                     }
                 }
                 if (!info) {
-                    LogWarn("Saved script '%s' no longer defines component class '%s'",
-                            relativePath.c_str(), script.className.c_str());
                     continue;
                 }
                 std::vector<SceneScriptField> merged;
@@ -2259,19 +2254,21 @@ void EditorWorkspace::SyncSceneScriptFields(const std::string& relativePath,
                         field.value[k] = fieldInfo.defaultValues[k];
                     }
                     field.text = fieldInfo.defaultString;
-                    // Keep values the user set in the inspector for fields
-                    // that survive the source edit; new fields start at the
-                    // default parsed from their declaration.
+                    // Preserve inspector values only when both name and type
+                    // are unchanged; a type change starts from the new default.
                     for (const SceneScriptField& old : script.fields) {
-                        if (old.name == field.name) {
+                        if (old.name != field.name) {
+                            continue;
+                        }
+                        if (old.type == field.type || old.type < 0) {
                             for (int k = 0; k < 4; ++k) {
                                 field.value[k] = old.value[k];
                             }
                             if (field.type == static_cast<int>(intro::ScriptFieldType::String)) {
                                 field.text = old.text;
                             }
-                            break;
                         }
+                        break;
                     }
                     merged.push_back(std::move(field));
                 }
@@ -2289,11 +2286,10 @@ void EditorWorkspace::SyncSceneScriptFields(const std::string& relativePath,
                         }
                     }
                 }
-                if (same) {
-                    continue;
+                if (!same) {
+                    script.fields = std::move(merged);
+                    panelChanged = true;
                 }
-                script.fields = std::move(merged);
-                panelChanged = true;
             }
         }
         if (panelChanged) {
@@ -2313,7 +2309,6 @@ void EditorWorkspace::HandleSavedScriptFiles(
     if (rootError) {
         return;
     }
-    std::vector<std::string> candidates;
     for (const std::filesystem::path& saved : savedPaths) {
         if (saved.empty() || !IsScriptFilePath(saved)) {
             continue;
@@ -2330,123 +2325,93 @@ void EditorWorkspace::HandleSavedScriptFiles(
             continue;
         }
         const std::string relativeUtf8 = platform::PathToUtf8(relative.generic_wstring());
-        // The disk poller compares the same path spelling the scene stores.
         scriptDiskState_[relativeUtf8] = ReadScriptDiskState(absolute);
-        if (std::find(candidates.begin(), candidates.end(), relativeUtf8) ==
-            candidates.end()) {
-            candidates.push_back(relativeUtf8);
-        }
-    }
-    if (candidates.empty()) {
-        return;
-    }
-
-    std::vector<std::string> attachedPaths;
-    for (const auto& panel : panels_) {
-        if (panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
-            continue;
-        }
-        for (const SceneObject& object : panel->scene.doc.Objects()) {
-            for (const SceneScriptInstance& script : object.scripts) {
-                for (const std::string& candidate : candidates) {
-                    if (!PathIsSame(platform::PathFromUtf8(script.path),
-                                    platform::PathFromUtf8(candidate))) {
-                        continue;
-                    }
-                    if (std::find(attachedPaths.begin(), attachedPaths.end(), candidate) ==
-                        attachedPaths.end()) {
-                        attachedPaths.push_back(candidate);
-                    }
-                    break;
-                }
+        bool attached = false;
+        for (const auto& panel : panels_) {
+            if (panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+                continue;
             }
-        }
-    }
-    // Saving a stand-alone helper .cpp (not attached to any loaded scene)
-    // must not trigger a script build.
-    if (attachedPaths.empty()) {
-        return;
-    }
-
-    // A script-property text box may be mid-edit. Commit (or discard invalid
-    // input) before the field indices are rebuilt from the new metadata.
-    if (propertyEdit_.scriptInstance >= 0) {
-        ConfirmScenePropertyEdit(true);
-    }
-
-    for (const std::string& relative : attachedPaths) {
-        scriptInfoCache_.erase(relative);
-        scriptInfoParsed_.erase(relative);
-        const std::filesystem::path absolute =
-            (root / platform::PathFromUtf8(relative)).lexically_normal();
-        std::ifstream input(absolute, std::ios::binary);
-        if (!input) {
-            LogWarn("Saved script '%s' could not be re-read", relative.c_str());
-            continue;
-        }
-        std::ostringstream buffer;
-        buffer << input.rdbuf();
-        const intro::ScriptParseResult parsed =
-            intro::ParseScriptSource(buffer.str(), relative);
-        for (const std::string& error : parsed.errors) {
-            LogWarn("Script parse error after save: %s", error.c_str());
-        }
-        SyncSceneScriptFields(relative, parsed);
-    }
-
-    std::vector<const SceneDocument*> documents;
-    for (const auto& panel : panels_) {
-        if (panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
-            continue;
-        }
-        bool usesSavedScript = false;
-        for (const SceneObject& object : panel->scene.doc.Objects()) {
-            for (const SceneScriptInstance& script : object.scripts) {
-                for (const std::string& attached : attachedPaths) {
-                    if (PathIsSame(platform::PathFromUtf8(script.path),
-                                   platform::PathFromUtf8(attached))) {
-                        usesSavedScript = true;
+            for (const SceneObject& object : panel->scene.doc.Objects()) {
+                for (const SceneScriptInstance& script : object.scripts) {
+                    if (PathIsSame(platform::PathFromUtf8(script.path), relative)) {
+                        attached = true;
                         break;
                     }
                 }
-                if (usesSavedScript) {
+                if (attached) {
                     break;
                 }
             }
-            if (usesSavedScript) {
+            if (attached) {
                 break;
             }
         }
-        if (usesSavedScript) {
-            documents.push_back(&panel->scene.doc);
+        // Saving a stand-alone helper file not attached to any loaded scene
+        // does not schedule a rebuild.
+        if (attached) {
+            pendingScriptSyncPaths_.insert(relativeUtf8);
         }
     }
-    lastScriptBuild_ = intro::CompileProjectScripts(root, documents);
-    scriptDebugLog_.clear();
-    scriptDebugLog_.push_back("[" + lastScriptBuild_.summary + "]");
-    for (const intro::ScriptMessage& message : lastScriptBuild_.messages) {
-        std::string line;
-        if (message.kind == intro::ScriptMessage::Kind::Error) {
-            line = "[错误] " + message.text;
-            LogWarn("Script compile error: %s", message.text.c_str());
-        } else if (message.kind == intro::ScriptMessage::Kind::Warning) {
-            line = "[警告] " + message.text;
-            LogInfo("Script compile: %s", message.text.c_str());
-        } else {
-            line = "[信息] " + message.text;
-            LogInfo("Script compile: %s", message.text.c_str());
-        }
-        scriptDebugLog_.push_back(std::move(line));
+    if (pendingScriptSyncPaths_.empty()) {
+        return;
     }
-    if (!scriptDebugLog_.empty()) {
-        scriptDebugLog_.front() = "[" + lastScriptBuild_.summary + "]";
+    RequestPendingScriptSync();
+}
+
+void EditorWorkspace::RequestPendingScriptSync() {
+    if (pendingScriptSyncPaths_.empty() || !editorWindowFocused_) {
+        return;
     }
-    LogInfo("Script auto-build finished: %s", lastScriptBuild_.summary.c_str());
-    // Successful saves rebuild quietly; failures open the compile output so
-    // the diagnostic is visible without having to run the project.
-    if (!lastScriptBuild_.success) {
-        ShowScriptOutput(0);
+    Panel* active = FindPanel(activePanelId_);
+    if (!active || active->type != PanelType::SceneEditor || !active->scene.loaded) {
+        return;
     }
+    FlushPendingScriptSync();
+}
+
+void EditorWorkspace::FlushPendingScriptSync() {
+    if (pendingScriptSyncPaths_.empty() || !editorWindowFocused_) {
+        return;
+    }
+    Panel* active = FindPanel(activePanelId_);
+    if (!active || active->type != PanelType::SceneEditor || !active->scene.loaded) {
+        return;
+    }
+    if (propertyEdit_.scriptInstance >= 0) {
+        ConfirmScenePropertyEdit(true);
+    }
+    const size_t pendingCount = pendingScriptSyncPaths_.size();
+    pendingScriptSyncPaths_.clear();
+    LogInfo("Rebuilding %zu pending script file(s) after scene focus",
+            pendingCount);
+    CompileLoadedSceneScripts(true);
+    // Only a successful compile may remount components. A failed build keeps
+    // the previous field metadata so user-edited inspector values survive.
+    if (lastScriptBuild_.success) {
+        RemountSceneScriptFields(lastScriptBuild_.classes);
+    }
+}
+
+void EditorWorkspace::NotifyEditorWindowFocus(bool focused) {
+    if (editorWindowFocused_ == focused) {
+        return;
+    }
+    editorWindowFocused_ = focused;
+    if (focused) {
+        RequestPendingScriptSync();
+    }
+}
+
+void EditorWorkspace::FocusPanelForPreview(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel) {
+        return;
+    }
+    activePanelId_ = panelId;
+    editorWindowFocused_ = true;
+    lastFocusedScenePanelId_ =
+        panel->type == PanelType::SceneEditor && panel->scene.loaded ? panel->id : -1;
+    RequestPendingScriptSync();
 }
 
 void EditorWorkspace::PollScriptFileChanges(double time) {
@@ -10623,6 +10588,20 @@ bool EditorWorkspace::HandleCodeEditorInput(const UiInput& input) {
 
 CursorType EditorWorkspace::Update(const UiInput& input) {
     PollRunProcessLog();
+    {
+        Panel* focusedPanel = FindPanel(activePanelId_);
+        const int focusedSceneId =
+            focusedPanel && focusedPanel->type == PanelType::SceneEditor &&
+                    focusedPanel->scene.loaded
+                ? focusedPanel->id
+                : -1;
+        if (focusedSceneId != lastFocusedScenePanelId_) {
+            lastFocusedScenePanelId_ = focusedSceneId;
+            if (focusedSceneId >= 0) {
+                RequestPendingScriptSync();
+            }
+        }
+    }
     PollScriptFileChanges(input.time);
     mouseX_ = input.mouseX;
     mouseY_ = input.mouseY;

@@ -485,6 +485,9 @@ public:
     int OutlinerActiveCollectionId(int panelId) const;
     int SceneObjectCount(int panelId) const;
     int SceneObjectScriptCount(int panelId, int objectId) const;
+    bool SceneObjectScriptFieldForPreview(int panelId, int objectId, int scriptIndex,
+                                          const std::string& fieldName,
+                                          SceneScriptField* out) const;
     int SceneCollectionCount(int panelId) const;
     bool SceneHasObject(int panelId, int objectId) const;
     bool SceneHasCollection(int panelId, int collectionId) const;
@@ -597,6 +600,12 @@ public:
     // standalone player window.
     void CompileProjectScriptsFromMenu();
     void RunProjectScriptsFromMenu();
+    // Called by the editor window on focus transitions. Pending script rebuilds
+    // wait until the window and a scene editor are focused again.
+    void NotifyEditorWindowFocus(bool focused);
+    // Preview / self-test hook: make a panel active and run focus-triggered
+    // script sync immediately (the host window focus is assumed).
+    void FocusPanelForPreview(int panelId);
     const intro::ScriptBuildResult& LastScriptBuildResult() const { return lastScriptBuild_; }
     const std::vector<std::string>& ScriptDebugLogLines() const { return scriptDebugLog_; }
     // Blender-style Edit Mode (Tab). All helpers are transient view state and
@@ -1423,14 +1432,14 @@ private:
     // is one of `targets`, across all loaded scene editor panels.
     void RemoveScriptComponentsForDeletedPaths(
         const std::vector<std::filesystem::path>& targets);
-    // Script hot-sync: after a .cpp component is saved, re-parse it, refresh
-    // the attached SceneScriptInstance field lists (keeping user-edited
-    // values for fields that still exist) and rebuild IntroScripts.dll.
-    // Called both from the editor's own save path and from the disk poller
-    // that notices saves made by other programs.
+    // Script hot-sync: after a .cpp component is saved, remember it and flush
+    // the rebuild when the scene editor (and window) is focused. The field
+    // lists are remounted from the successful build result, preserving values
+    // for fields whose name and type survived.
     void HandleSavedScriptFiles(const std::vector<std::filesystem::path>& savedPaths);
-    void SyncSceneScriptFields(const std::string& relativePath,
-                               const intro::ScriptParseResult& parsed);
+    void RemountSceneScriptFields(const std::vector<intro::ScriptClassInfo>& classes);
+    void RequestPendingScriptSync();
+    void FlushPendingScriptSync();
     void PollScriptFileChanges(double time);
     struct ScriptDiskState {
         std::uint64_t writeTime = 0;
@@ -1438,6 +1447,9 @@ private:
     };
     static ScriptDiskState ReadScriptDiskState(const std::filesystem::path& path);
     std::map<std::string, ScriptDiskState> scriptDiskState_;
+    std::set<std::string> pendingScriptSyncPaths_;
+    int lastFocusedScenePanelId_ = -1;
+    bool editorWindowFocused_ = true;
     double lastScriptDiskPollTime_ = -1000.0;
     bool DropImageFileOnMaterialInspectorAt(Panel& panel, float x, float y,
                                             const std::vector<std::filesystem::path>& paths);
