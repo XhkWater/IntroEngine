@@ -3730,6 +3730,7 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
     next.autoSmoothAngle = old.autoSmoothAngle;
     std::vector<int> outOwner;
     std::map<std::tuple<long long, long long, long long>, uint32_t> vertexMap;
+    std::vector<std::tuple<long long, long long, long long>> faceVertexKeys;
     const auto vertexIndex = [&](const Vec3& local) -> uint32_t {
         constexpr float kQuantize = 100000.0f;
         const auto key = std::make_tuple(
@@ -3743,6 +3744,7 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
         const uint32_t index = static_cast<uint32_t>(next.vertices.size());
         next.vertices.push_back(local);
         vertexMap.emplace(key, index);
+        faceVertexKeys.push_back(key);
         return index;
     };
 
@@ -3757,6 +3759,12 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
         if (polygon.size() < 3) {
             continue;
         }
+        const size_t faceVertexStart = next.vertices.size();
+        const size_t facePolygonStart = next.polygons.size();
+        const size_t faceUVStart = next.polygonUVs.size();
+        const size_t faceOwnerStart = outOwner.size();
+        faceVertexKeys.clear();
+        bool faceSplit = false;
         const std::vector<uint32_t> triangles =
             SceneMeshTriangulatePolygon(old.vertices, polygon);
         const std::vector<Vec2>& faceUVs =
@@ -4024,6 +4032,7 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
                     ProjectionCutSplitByConvex(piece, clip, inside, outside);
                     if (!inside.empty() && !outside.empty()) {
                         didSplit = true;
+                        faceSplit = true;
                     }
                     for (std::vector<Vec2>& cell : inside) {
                         nextPieces.push_back(std::move(cell));
@@ -4094,6 +4103,7 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
                             }
                             if (!inside.empty() && !outside.empty()) {
                                 didSplit = true;
+                                faceSplit = true;
                             }
                             for (const std::vector<Vec2>& cell : inside) {
                                 ProjectionCutOutputPolygon output;
@@ -4112,6 +4122,7 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
                     ProjectionCutSplitByConvex(piece, cleaned, inside, outside);
                     if (!inside.empty() && !outside.empty()) {
                         didSplit = true;
+                        faceSplit = true;
                     }
                     for (std::vector<Vec2>& cell : inside) {
                         nextPieces.push_back(std::move(cell));
@@ -4133,7 +4144,12 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
                     continue;
                 }
                 std::vector<std::vector<Vec2>> nextPieces;
-                ProjectionCutSplitBySegment(pieces, start, end, nextPieces, didSplit);
+                bool segmentSplit = false;
+                ProjectionCutSplitBySegment(pieces, start, end, nextPieces, segmentSplit);
+                if (segmentSplit) {
+                    didSplit = true;
+                    faceSplit = true;
+                }
                 pieces.swap(nextPieces);
             }
             for (const std::vector<Vec2>& piece : pieces) {
@@ -4155,6 +4171,28 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
                 next.polygonUVs.push_back(std::move(output.uvs));
                 outOwner.push_back(face < owners.size() ? owners[face] : 0);
             }
+        }
+        if (!faceSplit) {
+            // The per-triangle projector tessellates every face it visits so a
+            // cut can be applied. If this face was hidden, missed every cutter
+            // or was covered without an actual split, discard those temporary
+            // triangles and restore the original polygon and its UVs intact.
+            next.vertices.resize(faceVertexStart);
+            next.polygons.resize(facePolygonStart);
+            next.polygonUVs.resize(faceUVStart);
+            outOwner.resize(faceOwnerStart);
+            for (const std::tuple<long long, long long, long long>& key : faceVertexKeys) {
+                vertexMap.erase(key);
+            }
+            faceVertexKeys.clear();
+            std::vector<uint32_t> originalPolygon;
+            originalPolygon.reserve(polygon.size());
+            for (uint32_t vertex : polygon) {
+                originalPolygon.push_back(vertexIndex(old.vertices[vertex]));
+            }
+            next.polygons.push_back(std::move(originalPolygon));
+            next.polygonUVs.push_back(faceUVs);
+            outOwner.push_back(face < owners.size() ? owners[face] : 0);
         }
     }
     if (!didSplit || next.polygons.empty()) {

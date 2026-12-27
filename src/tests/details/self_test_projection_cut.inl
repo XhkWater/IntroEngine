@@ -172,7 +172,7 @@
                 ++hiddenBottomPolygons;
             }
         }
-        check(hiddenBottomPolygons == 2 && hiddenBottomVertices.size() == 4,
+        check(hiddenBottomPolygons == 1 && hiddenBottomVertices.size() == 4,
               "a top-view plane cutter leaves the hidden bottom face uncut");
         const SceneMesh cutterMeshAfter =
             projectionWs.SceneObjectMesh(pp, cutterPlane);
@@ -425,10 +425,10 @@
         check(topPolygonCount == 3 && topVertices.size() == 28 &&
                   topEdgeUses.size() == 30 && topBoundaryEdges == 4 &&
                   topInteriorEdges == 26 && topNonManifoldEdges == 0 &&
-                  ringProjected.polygons.size() == 13 &&
+                  ringProjected.polygons.size() == 8 &&
                   ringProjected.vertices.size() == 32 &&
-                  bottomPolygonCount == 2 && bottomVertices.size() == 4,
-              "a centered ring cuts only the visible cube top into one clean inner n-gon and two outer regions; the hidden bottom stays untouched (topPolys=" +
+                  bottomPolygonCount == 1 && bottomVertices.size() == 4,
+              "a centered ring cuts only the visible cube top into one clean inner n-gon and two outer regions; uncut side/bottom faces stay original quads (topPolys=" +
                   std::to_string(topPolygonCount) + ", topVerts=" +
                   std::to_string(topVertices.size()) + ", topEdges=" +
                   std::to_string(topEdgeUses.size()) + ", boundary=" +
