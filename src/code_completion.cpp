@@ -1166,10 +1166,16 @@ bool ParseClassDefinitionAt(DocumentIndex& index, std::size_t keywordIndex,
                 if (tokens[k].text == "<") {
                     break;
                 }
+                if (tokens[k].text == "::") {
+                    if (!name.empty()) {
+                        name += "::";
+                    }
+                    continue;
+                }
                 if (tokens[k].ident && tokens[k].text != "public" &&
                     tokens[k].text != "private" && tokens[k].text != "protected" &&
                     tokens[k].text != "virtual") {
-                    name = tokens[k].text;
+                    name += tokens[k].text;
                 }
             }
             if (!name.empty()) {
@@ -1768,6 +1774,32 @@ void AddCandidate(std::vector<Candidate>& candidates, const CompletionItem& item
     candidates.push_back(std::move(candidate));
 }
 
+void AddEngineMembersForScope(const char* scope, bool staticOnly,
+                              std::vector<Candidate>& candidates,
+                              const std::string& prefix, int priority, int& order,
+                              std::unordered_set<std::string>& emitted) {
+    if (scope == nullptr || scope[0] == '\0' || staticOnly) {
+        return;
+    }
+    const std::size_t count = sizeof(kEngineSymbols) / sizeof(kEngineSymbols[0]);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (std::string_view(kEngineSymbols[i].scope) != scope) {
+            continue;
+        }
+        const char* label = kEngineSymbols[i].label;
+        if (label == nullptr || label[0] == '\0' ||
+            !emitted.insert(label).second) {
+            continue;
+        }
+        CompletionItem item;
+        item.label = label;
+        item.detail = kEngineSymbols[i].detail;
+        item.insertText = label;
+        item.kind = kEngineSymbols[i].kind;
+        AddCandidate(candidates, item, prefix, priority, order++);
+    }
+}
+
 void AddUserMembers(const DocumentIndex& index, const std::string& typeName,
                     bool includeNonPublic, bool staticOnly,
                     std::vector<Candidate>& candidates, const std::string& prefix,
@@ -1810,7 +1842,20 @@ void AddUserMembers(const DocumentIndex& index, const std::string& typeName,
             AddCandidate(candidates, item, prefix, priority, order++);
         }
         for (const std::string& base : current->bases) {
-            pending.push_back(LastTypeSegment(base));
+            const bool engineQualified = base.rfind("IE::", 0) == 0;
+            const UserType* userBase =
+                engineQualified ? nullptr : FindIndexedType(index, LastTypeSegment(base));
+            if (userBase) {
+                pending.push_back(userBase->name);
+                continue;
+            }
+            // Script components inherit Start/Update/Destroy, GetComponent /
+            // GetComponents and the transform_ field from IE::Component. Those
+            // symbols live in the built-in table rather than this file.
+            const std::string scope =
+                engineQualified ? base : (base.empty() ? base : "IE::" + base);
+            AddEngineMembersForScope(scope.c_str(), staticOnly, candidates, prefix,
+                                     priority, order, emitted);
         }
         (void)owner;
     }

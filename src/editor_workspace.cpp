@@ -2429,6 +2429,49 @@ void EditorWorkspace::PollScriptFileChanges(double time) {
     if (rootError) {
         return;
     }
+    // A first sighting normally only seeds the baseline, but the scene may
+    // carry stale fields if the script was changed before the poller saw it
+    // (for example while the scene was closed). Queue those for remount.
+    auto sourceDiffersFromScene = [](const std::filesystem::path& absolute,
+                                     const SceneScriptInstance& script) {
+        std::ifstream input(absolute, std::ios::binary);
+        if (!input) {
+            return false;
+        }
+        std::ostringstream buffer;
+        buffer << input.rdbuf();
+        const intro::ScriptParseResult parsed =
+            intro::ParseScriptSource(buffer.str(), script.path);
+        if (!parsed.errors.empty()) {
+            return true;
+        }
+        const intro::ScriptClassInfo* info = nullptr;
+        for (const intro::ScriptClassInfo& cls : parsed.classes) {
+            if (cls.name == script.className) {
+                info = &cls;
+                break;
+            }
+        }
+        if (!info || info->fields.size() != script.fields.size()) {
+            return true;
+        }
+        // Saved scenes serialize script fields alphabetically, so compare the
+        // metadata by field name rather than by declaration order.
+        for (const intro::ScriptFieldInfo& parsedField : info->fields) {
+            const SceneScriptField* sceneField = nullptr;
+            for (const SceneScriptField& field : script.fields) {
+                if (field.name == parsedField.name) {
+                    sceneField = &field;
+                    break;
+                }
+            }
+            if (!sceneField ||
+                sceneField->type != static_cast<int>(parsedField.type)) {
+                return true;
+            }
+        }
+        return false;
+    };
     std::vector<std::filesystem::path> changed;
     std::vector<std::filesystem::path> deleted;
     for (const auto& panel : panels_) {
@@ -2455,9 +2498,14 @@ void EditorWorkspace::PollScriptFileChanges(double time) {
                     continue;
                 }
                 if (it == scriptDiskState_.end()) {
-                    // First sighting only seeds the baseline; merely opening a
-                    // scene must not rebuild its scripts.
+                    // First sighting seeds the baseline; only fields that
+                    // already disagree with the current source schedule a sync.
                     scriptDiskState_[script.path] = state;
+                    if (sourceDiffersFromScene(absolute, script) &&
+                        std::find(changed.begin(), changed.end(), absolute) ==
+                            changed.end()) {
+                        changed.push_back(absolute);
+                    }
                     continue;
                 }
                 if (it->second.writeTime == state.writeTime &&
@@ -7694,6 +7742,7 @@ void EditorWorkspace::PerformFileDrop(Panel& targetPanel,
         }
         EraseExplorerSelectionPaths(source);
         SyncCodeTabsForRename(source, destination);
+        SyncScriptPathsForRename(source, destination);
         destinations.push_back(destination);
     }
     if (!destinations.empty()) {
@@ -10115,6 +10164,7 @@ void EditorWorkspace::FinishRename(Panel& panel, const std::filesystem::path& ol
     EnsureExplorerRowVisible(panel, state.selectedKey);
     RefreshOtherExplorers(panel.id);
     SyncCodeTabsForRename(oldPath, newPath);
+    SyncScriptPathsForRename(oldPath, newPath);
 }
 
 void EditorWorkspace::FinishDelete(Panel& panel, const std::filesystem::path& target) {
@@ -10140,6 +10190,71 @@ void EditorWorkspace::FinishDelete(Panel& panel, const std::filesystem::path& ta
     ClampExplorerScroll(panel);
     RefreshOtherExplorers(panel.id);
     SyncCodeTabsForRemoval(target);
+}
+
+void EditorWorkspace::SyncScriptPathsForRename(const std::filesystem::path& oldPath,
+                                               const std::filesystem::path& newPath) {
+    if (projectRoot_.empty() || oldPath.empty() || newPath.empty()) {
+        return;
+    }
+    std::error_code ec;
+    const std::filesystem::path root =
+        std::filesystem::absolute(projectRoot_, ec).lexically_normal();
+    if (ec) {
+        return;
+    }
+    const std::filesystem::path oldAbsolute =
+        std::filesystem::absolute(oldPath, ec).lexically_normal();
+    if (ec) {
+        return;
+    }
+    const std::filesystem::path newAbsolute =
+        std::filesystem::absolute(newPath, ec).lexically_normal();
+    if (ec) {
+        return;
+    }
+    std::vector<std::filesystem::path> movedScripts;
+    for (auto& panel : panels_) {
+        if (panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+            continue;
+        }
+        bool panelChanged = false;
+        for (const SceneObject& snapshot : panel->scene.doc.Objects()) {
+            SceneObject* object = panel->scene.doc.FindObject(snapshot.id);
+            if (!object) {
+                continue;
+            }
+            for (SceneScriptInstance& script : object->scripts) {
+                if (script.path.empty()) {
+                    continue;
+                }
+                const std::filesystem::path scriptAbsolute =
+                    (root / platform::PathFromUtf8(script.path)).lexically_normal();
+                const std::filesystem::path mapped =
+                    TranslatePathPrefix(scriptAbsolute, oldAbsolute, newAbsolute).lexically_normal();
+                if (SamePathIgnoringCase(mapped, scriptAbsolute)) {
+                    continue;
+                }
+                std::error_code relativeEc;
+                const std::filesystem::path relative =
+                    std::filesystem::relative(mapped, root, relativeEc).lexically_normal();
+                if (relativeEc || relative.empty() || relative.begin()->wstring() == L"..") {
+                    continue;
+                }
+                scriptDiskState_.erase(script.path);
+                script.path = platform::PathToUtf8(relative.generic_wstring());
+                movedScripts.push_back(mapped);
+                panelChanged = true;
+            }
+        }
+        if (panelChanged) {
+            MarkSceneDirty(*panel);
+            CommitSceneHistory(*panel, "重命名脚本");
+        }
+    }
+    if (!movedScripts.empty()) {
+        HandleSavedScriptFiles(movedScripts);
+    }
 }
 
 void EditorWorkspace::SyncCodeTabsForRename(const std::filesystem::path& oldPath,
@@ -10304,6 +10419,7 @@ void EditorWorkspace::PasteExplorerClipboard(Panel& panel) {
             }
             EraseExplorerSelectionPaths(source);
             SyncCodeTabsForRename(source, destination);
+            SyncScriptPathsForRename(source, destination);
         } else {
             std::filesystem::copy(source, destination,
                                   std::filesystem::copy_options::recursive, opEc);
@@ -10607,6 +10723,11 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
     PollScriptFileChanges(input.time);
+    if (!pendingScriptSyncPaths_.empty()) {
+        // Flush as soon as the window and a loaded scene editor are focused,
+        // independently of how the panel/window focus transition happened.
+        RequestPendingScriptSync();
+    }
     mouseX_ = input.mouseX;
     mouseY_ = input.mouseY;
     hoverSceneObjectId_ = -1;

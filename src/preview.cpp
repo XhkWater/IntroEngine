@@ -4526,6 +4526,33 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                       findCompletion(bareMembers, "Health") &&
                       findCompletion(thisMembers, "shield"),
                   "unqualified and this-> completion include own and inherited members with member access");
+
+            const std::string componentSource =
+                "class Spin : public IE::Component {\n"
+                "public:\n"
+                "    void Update() {\n"
+                "        Get\n"
+                "        this->Get\n"
+                "    }\n"
+                "};\n"
+                "Spin* spinPtr = nullptr;\n"
+                "void Outside() { spinPtr->Get }\n";
+            const std::size_t bareGetCaret = componentSource.find("        Get") + 11;
+            CompletionResult bareComponentMembers =
+                completionsAt(componentSource, bareGetCaret);
+            const std::size_t thisGetCaret = componentSource.find("this->Get") + 9;
+            CompletionResult thisComponentMembers =
+                completionsAt(componentSource, thisGetCaret);
+            const std::size_t pointerGetCaret = componentSource.find("spinPtr->Get") + 12;
+            CompletionResult pointerComponentMembers =
+                completionsAt(componentSource, pointerGetCaret);
+            check(findCompletion(bareComponentMembers, "GetComponent") &&
+                      findCompletion(bareComponentMembers, "GetComponents") &&
+                      findCompletion(thisComponentMembers, "GetComponent") &&
+                      findCompletion(thisComponentMembers, "GetComponents") &&
+                      findCompletion(pointerComponentMembers, "GetComponent") &&
+                      findCompletion(pointerComponentMembers, "GetComponents"),
+                  "components inheriting IE::Component offer GetComponent/GetComponents completion");
         }
 
         const std::filesystem::path workspaceProject = workRoot / L"workspace-project";
@@ -5550,6 +5577,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                     focusIdle.mouseX = 4.0f;
                     focusIdle.mouseY = 4.0f;
                     (void)focusWs.Update(focusIdle);
+                    check(!focusWs.LastScriptBuildResult().didCompile,
+                          "focus-sync baseline does not trigger a rebuild on first poll");
                     focusWs.FocusPanelForPreview(focusCodePanel);
                     writeFocusScript(
                         "class FocusSync : public IE::Component {\n"
@@ -5654,6 +5683,33 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                     check(pendingWhileUnfocused && windowFocusFlushed &&
                               focusWs.LastScriptBuildResult().success,
                           "an unfocused editor defers script remount until the scene window regains focus");
+
+                    // A script changed before this workspace had a disk
+                    // baseline (for example while the scene was closed) must
+                    // still remount its fields on the first scene focus.
+                    writeFocusScript(
+                        "class FocusSync : public IE::Component {\n"
+                        "public:\n"
+                        "    float speed = 5.0f;\n"
+                        "    int retyped = 4;\n"
+                        "    float added = 2.0f;\n"
+                        "    float regained = 6.0f;\n"
+                        "    float late = 3.0f;\n"
+                        "};\n");
+                    EditorWorkspace staleWs(fonts, focusProject.path);
+                    staleWs.SetViewport(1280.0f, 800.0f, 1.0f);
+                    staleWs.SetTheme(MakeTheme(false));
+                    const int staleScenePanel = staleWs.OpenSceneEditor(focusScene);
+                    UiInput staleUpdate;
+                    staleUpdate.time = 90.0;
+                    staleUpdate.mouseX = 4.0f;
+                    staleUpdate.mouseY = 4.0f;
+                    (void)staleWs.Update(staleUpdate);
+                    SceneScriptField staleLate;
+                    check(staleWs.LastScriptBuildResult().success &&
+                              staleWs.SceneObjectScriptFieldForPreview(
+                                  staleScenePanel, focusObjectId, 0, "late", &staleLate),
+                          "a script changed before the first disk poll remounts on scene focus");
                 }
             }
         }

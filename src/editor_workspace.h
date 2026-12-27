@@ -1410,6 +1410,11 @@ private:
     // Keeps code editor tabs in sync with files renamed / deleted on disk.
     void SyncCodeTabsForRename(const std::filesystem::path& oldPath,
                                const std::filesystem::path& newPath);
+    // Updates attached scene script references when their source file or a
+    // parent folder is renamed/moved inside the project, then queues a
+    // focus-triggered rebuild/remount from the new path.
+    void SyncScriptPathsForRename(const std::filesystem::path& oldPath,
+                                  const std::filesystem::path& newPath);
     void SyncCodeTabsForRemoval(const std::filesystem::path& path);
     // Periodically detects files deleted or renamed outside the editor.
     void PruneCodeFiles();
