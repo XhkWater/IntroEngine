@@ -410,7 +410,7 @@
               "融并边 removes the shared edge, merges the two adjacent quads into one six-corner face and selects its six boundary edges");
         kKeys({GLFW_KEY_Z}, true);
 
-        // ---- Delete menu: Dissolve Faces merges two selected quads ----------
+        // ---- Delete menu: Dissolve Faces rejects two bent cube sides -------
         kKeys({GLFW_KEY_3});
         Vec2 kTopFace{};
         Vec2 kFrontFace{};
@@ -421,6 +421,7 @@
         kClick(kFrontFace.x, kFrontFace.y, true);
         check(kFacesLocated && knifeWs.SceneMeshEditSelectedCount(kp) == 2,
               "the top and front cube faces are selected for Dissolve Faces");
+        const int kBeforeRejectedFaceDissolve = knifeWs.SceneHistoryIndex(kp);
         kKeys({GLFW_KEY_X});
         const Rect kDissolveFaceItem = knifeWs.SceneMeshDeleteMenuItemRect(kp, 1);
         check(knifeWs.SceneMeshDeleteMenuOpen() &&
@@ -428,19 +429,13 @@
                   knifeWs.SceneObjectMesh(kp, kCubeId).polygons.size() == 6,
               "X on a face selection opens the 删除 / 融并面 menu without changing the mesh yet");
         kClick(kDissolveFaceItem.center().x, kDissolveFaceItem.center().y);
-        SceneMesh kDissolvedFace = knifeWs.SceneObjectMesh(kp, kCubeId);
-        int kMergedCorners = 0;
-        for (const std::vector<uint32_t>& poly : kDissolvedFace.polygons) {
-            kMergedCorners = std::max(kMergedCorners, static_cast<int>(poly.size()));
-        }
-        check(kDissolvedFace.vertices.size() == 8 && kDissolvedFace.polygons.size() == 5 &&
-                  kMergedCorners == 6 && SceneMeshValidPolygonCount(kDissolvedFace) == 5 &&
-                  SceneMeshHasValidUVs(kDissolvedFace) &&
-                  knifeWs.SceneMeshEditSelectedCount(kp) == 1 &&
-                  knifeWs.SceneHistoryLabelAt(kp, knifeWs.SceneHistoryIndex(kp)) ==
-                      "融并面",
-              "融并面 merges the two selected faces into one six-corner face, keeps it selected and records 融并面");
-        kKeys({GLFW_KEY_Z}, true);
+        const SceneMesh kRejectedFaceDissolve = knifeWs.SceneObjectMesh(kp, kCubeId);
+        check(kRejectedFaceDissolve.vertices.size() == 8 &&
+                  kRejectedFaceDissolve.polygons.size() == 6 &&
+                  knifeWs.SceneMeshEditSelectedCount(kp) == 2 &&
+                  knifeWs.SceneHistoryIndex(kp) == kBeforeRejectedFaceDissolve &&
+                  !knifeWs.SceneMeshDeleteMenuOpen(),
+              "融并面 rejects two cube faces that are not coplanar and leaves topology, selection and history untouched");
 
         // ---- Esc dismisses the Delete menu without changing anything --------
         kClick(kTopFace.x, kTopFace.y);
@@ -514,11 +509,12 @@
             up.mouseReleased = true;
             (void)gridWs.Update(up);
         };
-        const auto gKeys = [&](std::vector<int> keys) {
+        const auto gKeys = [&](std::vector<int> keys, bool ctrl = false) {
             UiInput in;
             in.time = gt += 0.05;
             in.mouseX = gi.mouseX;
             in.mouseY = gi.mouseY;
+            in.ctrl = ctrl;
             in.keys = std::move(keys);
             (void)gridWs.Update(in);
         };
@@ -562,6 +558,32 @@
                       "连接顶点" &&
                   gridWs.SceneMeshEditSelectedCount(gp) == 3,
               "J between two vertices across a shared edge cuts both quads along the straight line, adds the shared-edge midpoint vertex and selects the path's three vertices");
+
+        // ---- Coplanar faces still merge into one flat polygon --------------
+        gKeys({GLFW_KEY_Z}, true);
+        gKeys({GLFW_KEY_3});
+        Vec2 gFirstFace{};
+        Vec2 gSecondFace{};
+        const bool gFacePointsLocated =
+            gridWs.SceneMeshElementScreenPosition(gp, SceneMeshSelectMode::Face, 0,
+                                                  gFirstFace) &&
+            gridWs.SceneMeshElementScreenPosition(gp, SceneMeshSelectMode::Face, 1,
+                                                  gSecondFace);
+        gClick(gFirstFace.x, gFirstFace.y);
+        gClick(gSecondFace.x, gSecondFace.y, true);
+        gKeys({GLFW_KEY_X});
+        const Rect gDissolveFaceItem = gridWs.SceneMeshDeleteMenuItemRect(gp, 1);
+        if (gDissolveFaceItem.w > 1.0f) {
+            gClick(gDissolveFaceItem.center().x, gDissolveFaceItem.center().y);
+        }
+        const SceneMesh gDissolvedFaces = gridWs.SceneObjectMesh(gp, gridId);
+        check(gFacePointsLocated && gDissolvedFaces.polygons.size() == 1 &&
+                  gDissolvedFaces.polygons[0].size() == 6 &&
+                  SceneMeshValidPolygonCount(gDissolvedFaces) == 1 &&
+                  SceneMeshHasValidUVs(gDissolvedFaces) &&
+                  gridWs.SceneHistoryLabelAt(gp, gridWs.SceneHistoryIndex(gp)) ==
+                      "融并面",
+              "融并面 merges two coplanar neighbouring quads into one six-corner polygon");
     }
 
     // ---- Dissolve Edges on a boundary edge collapses the quad to a triangle -

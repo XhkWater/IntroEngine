@@ -2482,6 +2482,59 @@ struct MeshDisjointSet {
     }
 };
 
+// Dissolving two neighbouring polygons is only geometrically valid while they
+// describe one flat region.  In particular, merging two cube sides would make
+// a bent n-gon, so keep those faces separate and reject the operation instead.
+bool MeshDissolveFacesAreCoplanar(const std::vector<Vec3>& vertices,
+                                  const std::vector<size_t>& members,
+                                  const std::vector<MeshDissolveFace>& faces) {
+    if (members.empty()) {
+        return false;
+    }
+    const std::vector<uint32_t>& first = faces[members.front()].poly;
+    const Vec3 normal = MeshPolygonNormalLocal(vertices, first);
+    const float normalLength = std::sqrt(MeshDot(normal, normal));
+    if (!std::isfinite(normalLength) || normalLength <= 1.0e-8f) {
+        return false;
+    }
+    const Vec3 unitNormal = MeshScale(normal, 1.0f / normalLength);
+    const Vec3 origin = vertices[first.front()];
+    float extent = 1.0f;
+    for (size_t member : members) {
+        const std::vector<uint32_t>& polygon = faces[member].poly;
+        if (polygon.size() < 3) {
+            return false;
+        }
+        const Vec3 memberNormal = MeshPolygonNormalLocal(vertices, polygon);
+        const float memberLength = std::sqrt(MeshDot(memberNormal, memberNormal));
+        if (!std::isfinite(memberLength) || memberLength <= 1.0e-8f) {
+            return false;
+        }
+        const float alignment =
+            std::fabs(MeshDot(unitNormal, MeshScale(memberNormal, 1.0f / memberLength)));
+        if (alignment < 0.9995f) {
+            return false;
+        }
+        for (uint32_t corner : polygon) {
+            if (corner >= vertices.size()) {
+                return false;
+            }
+            const Vec3 offset{
+                vertices[corner].x - origin.x,
+                vertices[corner].y - origin.y,
+                vertices[corner].z - origin.z,
+            };
+            extent = std::max(extent, std::fabs(offset.x));
+            extent = std::max(extent, std::fabs(offset.y));
+            extent = std::max(extent, std::fabs(offset.z));
+            if (std::fabs(MeshDot(unitNormal, offset)) > 1.0e-4f * extent) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 // Cancels interior directed edges of a face region and chains the remaining
 // boundary arcs into polygon loops (one per boundary loop).
 bool MeshDissolveBuildLoops(const std::vector<MeshDissolveFace>& faces,
@@ -2888,6 +2941,11 @@ MeshDissolveBuild BuildMeshDissolveFaces(const SceneObject& object,
     for (const auto& entry : components) {
         if (entry.second.size() < 2) {
             continue;
+        }
+        // A non-planar group must reject the entire dissolve rather than
+        // silently merging some faces and leaving a bent n-gon behind.
+        if (!MeshDissolveFacesAreCoplanar(old.vertices, entry.second, faces)) {
+            return result;
         }
         std::vector<std::vector<uint32_t>> loops;
         std::vector<std::vector<Vec2>> loopUVs;
