@@ -81,8 +81,8 @@
             }
             return -1;
         };
-        // Top view: a small plane in front of the cube projects a square onto
-        // its top and bottom faces.
+        // Top view: a small plane in front of the cube projects a square only
+        // onto the visible top face, never through to the hidden bottom face.
         projectionWs.SetSceneViewForPreview(pp, 0.0f, 1.57079633f, 5.0f,
                                             Vec3{0.0f, 0.0f, 0.0f}, false);
         (void)projectionWs.Update(projectionIdle);
@@ -156,6 +156,24 @@
                   projectionWs.SceneHistoryIndex(pp) == beforeCut + 1 &&
                   projectionWs.SceneHistoryLabelAt(pp, beforeCut + 1) == "投影切割",
               "投影切割 projects the selected plane from the current view onto the cube, partitions the mesh and records one 投影切割 history step");
+        int hiddenBottomPolygons = 0;
+        std::set<uint32_t> hiddenBottomVertices;
+        for (const std::vector<uint32_t>& polygon : projectedMesh.polygons) {
+            bool onBottom = true;
+            for (uint32_t index : polygon) {
+                if (index >= projectedMesh.vertices.size() ||
+                    std::fabs(projectedMesh.vertices[index].z + 0.5f) > 1.0e-4f) {
+                    onBottom = false;
+                    break;
+                }
+                hiddenBottomVertices.insert(index);
+            }
+            if (onBottom) {
+                ++hiddenBottomPolygons;
+            }
+        }
+        check(hiddenBottomPolygons == 2 && hiddenBottomVertices.size() == 4,
+              "a top-view plane cutter leaves the hidden bottom face uncut");
         const SceneMesh cutterMeshAfter =
             projectionWs.SceneObjectMesh(pp, cutterPlane);
         check(cutterMeshAfter.vertices.size() == cutterMeshBefore.vertices.size() &&
@@ -364,6 +382,22 @@
                 ++topEdgeUses[(static_cast<uint64_t>(low) << 32) | high];
             }
         }
+        int bottomPolygonCount = 0;
+        std::set<uint32_t> bottomVertices;
+        for (const std::vector<uint32_t>& polygon : ringProjected.polygons) {
+            bool onBottom = true;
+            for (uint32_t index : polygon) {
+                if (index >= ringProjected.vertices.size() ||
+                    std::fabs(ringProjected.vertices[index].z + 0.5f) > 1.0e-4f) {
+                    onBottom = false;
+                    break;
+                }
+                bottomVertices.insert(index);
+            }
+            if (onBottom) {
+                ++bottomPolygonCount;
+            }
+        }
         int topBoundaryEdges = 0;
         int topInteriorEdges = 0;
         int topNonManifoldEdges = 0;
@@ -390,8 +424,11 @@
               "a wire-only 圆环 becomes a usable projection cutter and partitions the cube without altering the cutter");
         check(topPolygonCount == 3 && topVertices.size() == 28 &&
                   topEdgeUses.size() == 30 && topBoundaryEdges == 4 &&
-                  topInteriorEdges == 26 && topNonManifoldEdges == 0,
-              "a centered ring cuts the cube top into one clean inner n-gon and two outer regions, not a radial fan (topPolys=" +
+                  topInteriorEdges == 26 && topNonManifoldEdges == 0 &&
+                  ringProjected.polygons.size() == 13 &&
+                  ringProjected.vertices.size() == 32 &&
+                  bottomPolygonCount == 2 && bottomVertices.size() == 4,
+              "a centered ring cuts only the visible cube top into one clean inner n-gon and two outer regions; the hidden bottom stays untouched (topPolys=" +
                   std::to_string(topPolygonCount) + ", topVerts=" +
                   std::to_string(topVertices.size()) + ", topEdges=" +
                   std::to_string(topEdgeUses.size()) + ", boundary=" +
@@ -399,7 +436,9 @@
                   std::to_string(topInteriorEdges) + ", nonManifold=" +
                   std::to_string(topNonManifoldEdges) + ", totalPolys=" +
                   std::to_string(ringProjected.polygons.size()) + ", totalVerts=" +
-                  std::to_string(ringProjected.vertices.size()) + ")");
+                  std::to_string(ringProjected.vertices.size()) + ", bottomPolys=" +
+                  std::to_string(bottomPolygonCount) + ", bottomVerts=" +
+                  std::to_string(bottomVertices.size()) + ")");
         ringKeys({GLFW_KEY_Z}, true);
         const SceneMesh ringUndone = ringWs.SceneObjectMesh(rp, ringTarget);
         check(ringUndone.vertices.size() == 8 && ringUndone.polygons.size() == 6,

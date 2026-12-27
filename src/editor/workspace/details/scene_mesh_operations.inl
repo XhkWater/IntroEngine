@@ -2444,11 +2444,12 @@ MeshKnifeBuild BuildMeshKnife(const SceneObject& object,
 // Knife Project-style projection cut.
 //
 // Every triangle of every selected cutter object is projected along the
-// editor camera rays onto the plane of each target triangle.  A target
-// triangle is partitioned into convex cells by those projected cutter
-// triangles (inside the cutter silhouette / outside it).  This keeps the
-// result independent of cutter winding/backfaces, cuts through the whole
-// target, and preserves positions and UVs by barycentric interpolation.
+// editor camera rays onto the plane of each visible target triangle. A target
+// triangle is partitioned into regions by those projected cutter triangles and
+// loop outlines (inside the cutter silhouette / outside it). Self-occluded
+// target triangles are left unchanged, matching Blender's default Knife
+// Project with Cut Through disabled. Positions and UVs are preserved by
+// barycentric interpolation.
 // ---------------------------------------------------------------------------
 
 struct ProjectionCutTriangle {
@@ -3517,6 +3518,95 @@ void AppendProjectionCutWireGeometry(const SceneMesh& mesh, const Mat4& world,
     }
 }
 
+bool ProjectionCutRayHitsTriangle(const Vec3& origin, const Vec3& direction,
+                                  const ProjectionCutTriangle& triangle, float& distance) {
+    const Vec3& a = triangle.w[0];
+    const Vec3& b = triangle.w[1];
+    const Vec3& c = triangle.w[2];
+    const Vec3 edge1 = MeshSub(b, a);
+    const Vec3 edge2 = MeshSub(c, a);
+    const Vec3 p = MeshCross(direction, edge2);
+    const float determinant = MeshDot(edge1, p);
+    if (std::fabs(determinant) <= 1.0e-10f) {
+        return false;
+    }
+    const float inverse = 1.0f / determinant;
+    const Vec3 offset = MeshSub(origin, a);
+    const float u = MeshDot(offset, p) * inverse;
+    if (u < -1.0e-5f || u > 1.0f + 1.0e-5f) {
+        return false;
+    }
+    const Vec3 q = MeshCross(offset, edge1);
+    const float v = MeshDot(direction, q) * inverse;
+    if (v < -1.0e-5f || u + v > 1.0f + 1.0e-5f) {
+        return false;
+    }
+    distance = MeshDot(edge2, q) * inverse;
+    return true;
+}
+
+// Ray visibility for one sample inside a target triangle. Orthographic rays
+// start on the camera plane at a point aligned with the sample; perspective
+// rays start at the eye. Any target triangle strictly before the sample is an
+// occluder. The sample triangle itself is hit at exactly its own depth and is
+// therefore not an occluder.
+bool ProjectionCutSampleVisible(
+    const MeshEditCamera& camera, const Vec3& sample,
+    const std::vector<ProjectionCutTriangle>& occluders) {
+    Vec3 origin{};
+    Vec3 direction{};
+    float sampleDistance = 0.0f;
+    if (camera.perspective) {
+        const Vec3 toSample = MeshSub(sample, camera.eye);
+        sampleDistance = std::sqrt(MeshDot(toSample, toSample));
+        if (sampleDistance <= camera.nearPlane ||
+            sampleDistance <= 1.0e-6f) {
+            return false;
+        }
+        origin = camera.eye;
+        direction = MeshScale(toSample, 1.0f / sampleDistance);
+    } else {
+        sampleDistance = MeshDot(MeshSub(sample, camera.eye), camera.forward);
+        if (sampleDistance <= camera.nearPlane) {
+            return false;
+        }
+        direction = camera.forward;
+        origin = MeshSub(sample, MeshScale(direction, sampleDistance));
+    }
+    const float depthEpsilon = std::max(1.0e-4f, sampleDistance * 1.0e-4f);
+    for (const ProjectionCutTriangle& triangle : occluders) {
+        float distance = 0.0f;
+        if (ProjectionCutRayHitsTriangle(origin, direction, triangle, distance) &&
+            distance > 1.0e-4f && distance < sampleDistance - depthEpsilon) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Knife Project's default (non-"Cut Through") behaviour: only target geometry
+// that is not hidden by an earlier target surface receives the projected cut.
+// Visibility is purely depth-based (a visible back-face still counts, as in
+// Blender), and a face with any visible interior sample is processed. Test the
+// centroid and three interior points so partly occluded faces still count.
+bool ProjectionCutTriangleVisible(
+    const MeshEditCamera& camera, const Vec3& a, const Vec3& b, const Vec3& c,
+    const std::vector<ProjectionCutTriangle>& occluders) {
+    const Vec3 centre = MeshScale(MeshAdd(MeshAdd(a, b), c), 1.0f / 3.0f);
+    const Vec3 samples[4] = {
+        centre,
+        MeshAdd(MeshScale(centre, 0.65f), MeshScale(a, 0.35f)),
+        MeshAdd(MeshScale(centre, 0.65f), MeshScale(b, 0.35f)),
+        MeshAdd(MeshScale(centre, 0.65f), MeshScale(c, 0.35f)),
+    };
+    for (const Vec3& sample : samples) {
+        if (ProjectionCutSampleVisible(camera, sample, occluders)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 MeshProjectionCutBuild BuildMeshProjectionCut(
@@ -3572,6 +3662,68 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
     if (cutterTriangles.empty() && cutterLoops.empty() && cutterSegments.empty()) {
         return result;
     }
+
+    // Every original target triangle doubles as an occluder for the visibility
+    // test below. It is also the depth reference for an unmodified fallback
+    // triangle, so hidden surfaces stay untouched.
+    std::vector<ProjectionCutTriangle> targetTriangles;
+    targetTriangles.reserve(old.polygons.size() * 2);
+    for (const std::vector<uint32_t>& polygon : old.polygons) {
+        const std::vector<uint32_t> triangleIndices =
+            SceneMeshTriangulatePolygon(old.vertices, polygon);
+        for (size_t t = 0; t + 2 < triangleIndices.size(); t += 3) {
+            ProjectionCutTriangle triangle;
+            bool valid = true;
+            for (int k = 0; k < 3; ++k) {
+                const uint32_t index = triangleIndices[t + static_cast<size_t>(k)];
+                if (index >= old.vertices.size()) {
+                    valid = false;
+                    break;
+                }
+                triangle.w[k] = MeshTransformPoint(targetWorld, old.vertices[index]);
+            }
+            if (valid) {
+                targetTriangles.push_back(triangle);
+            }
+        }
+    }
+
+    // Screen-space bounds of every cutter feature. A target triangle whose
+    // projected bounds miss the cutter entirely cannot be changed, so it can
+    // skip both the splitter and the visibility ray tests.
+    bool cutterScreenComplete = true;
+    bool cutterScreenAny = false;
+    float cutterMinX = std::numeric_limits<float>::max();
+    float cutterMinY = std::numeric_limits<float>::max();
+    float cutterMaxX = -std::numeric_limits<float>::max();
+    float cutterMaxY = -std::numeric_limits<float>::max();
+    const auto includeCutterScreenPoint = [&](const Vec3& point) {
+        Vec2 screen{};
+        if (!MeshProjectWorld(camera, point, screen)) {
+            cutterScreenComplete = false;
+            return;
+        }
+        cutterScreenAny = true;
+        cutterMinX = std::min(cutterMinX, screen.x);
+        cutterMinY = std::min(cutterMinY, screen.y);
+        cutterMaxX = std::max(cutterMaxX, screen.x);
+        cutterMaxY = std::max(cutterMaxY, screen.y);
+    };
+    for (const ProjectionCutTriangle& triangle : cutterTriangles) {
+        includeCutterScreenPoint(triangle.w[0]);
+        includeCutterScreenPoint(triangle.w[1]);
+        includeCutterScreenPoint(triangle.w[2]);
+    }
+    for (const ProjectionCutLoop& loop : cutterLoops) {
+        for (const Vec3& point : loop.points) {
+            includeCutterScreenPoint(point);
+        }
+    }
+    for (const ProjectionCutSegment& segment : cutterSegments) {
+        includeCutterScreenPoint(segment.w[0]);
+        includeCutterScreenPoint(segment.w[1]);
+    }
+    const bool useCutterScreenBounds = cutterScreenComplete && cutterScreenAny;
 
     SceneMesh next;
     next.smoothShading = old.smoothShading;
@@ -3669,6 +3821,28 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
             if (std::fabs(screenArea) < 1.0e-3f) {
                 appendFallbackTriangle();
                 continue;
+            }
+            if (useCutterScreenBounds) {
+                const float targetMinX =
+                    std::min(targetScreen[0].x,
+                             std::min(targetScreen[1].x, targetScreen[2].x));
+                const float targetMinY =
+                    std::min(targetScreen[0].y,
+                             std::min(targetScreen[1].y, targetScreen[2].y));
+                const float targetMaxX =
+                    std::max(targetScreen[0].x,
+                             std::max(targetScreen[1].x, targetScreen[2].x));
+                const float targetMaxY =
+                    std::max(targetScreen[0].y,
+                             std::max(targetScreen[1].y, targetScreen[2].y));
+                constexpr float kScreenMargin = 1.0f;
+                if (targetMaxX < cutterMinX - kScreenMargin ||
+                    targetMaxY < cutterMinY - kScreenMargin ||
+                    targetMinX > cutterMaxX + kScreenMargin ||
+                    targetMinY > cutterMaxY + kScreenMargin) {
+                    appendFallbackTriangle();
+                    continue;
+                }
             }
             const Vec3 edge01 = MeshSub(world[1], world[0]);
             const Vec3 edge02 = MeshSub(world[2], world[0]);
@@ -3806,6 +3980,13 @@ MeshProjectionCutBuild BuildMeshProjectionCut(
                 std::set<uint32_t> distinct(outPolygon.begin(), outPolygon.end());
                 return distinct.size() == outPolygon.size();
             };
+            // Match Blender's default Knife Project (Cut Through off):
+            // occluded target triangles are left exactly as they were.
+            if (!ProjectionCutTriangleVisible(camera, world[0], world[1], world[2],
+                                             targetTriangles)) {
+                appendFallbackTriangle();
+                continue;
+            }
             std::vector<std::vector<Vec2>> pieces;
             pieces.push_back(original);
             for (const ProjectionCutTriangle& cutter : cutterTriangles) {
