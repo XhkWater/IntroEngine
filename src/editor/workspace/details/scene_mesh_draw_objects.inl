@@ -514,11 +514,35 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         }
     }
     for (const SceneObject& object : doc.Objects()) {
-        if (!object.mesh.has_value() || object.mesh->polygons.empty()) {
+        if (!object.mesh.has_value()) {
             continue;
         }
         const bool editing = state.editMode && state.editObjectId == object.id;
         const bool material = state.materialMode && state.editObjectId == object.id;
+        if (object.mesh->polygons.empty()) {
+            // Wire-only meshes (the 圆环 primitive) have no surfaces to shade.
+            // Emit their edges to the outline pass so they stay visible in
+            // Object Mode; Edit Mode draws its own wire / vertex overlay.
+            if (!editing && !material && !object.mesh->wireEdges.empty()) {
+                const Mat4 world = doc.WorldMatrix(object.id);
+                const bool selected =
+                    state.selected.count(object.id) > 0 || state.activeObject == object.id;
+                const bool hovered = hoverSceneObjectId_ == object.id;
+                const Color color = selected ? WithAlpha(theme_.accent, 240)
+                                             : (hovered ? Color{0xF3, 0xF6, 0xFB, 250}
+                                                        : Color{0xC9, 0xCF, 0xDA, 230});
+                for (const SceneMeshEdge& edge : object.mesh->wireEdges) {
+                    if (edge.a >= object.mesh->vertices.size() ||
+                        edge.b >= object.mesh->vertices.size()) {
+                        continue;
+                    }
+                    outlines.push_back(
+                        {MeshTransformPoint(world, object.mesh->vertices[edge.a]),
+                         MeshTransformPoint(world, object.mesh->vertices[edge.b]), color});
+                }
+            }
+            continue;
+        }
         const bool rendered = SceneObjectHasEnabledMeshRenderer(object);
         if (!editing && !material && !rendered) {
             continue;

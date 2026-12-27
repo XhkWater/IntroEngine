@@ -485,8 +485,7 @@ int SceneDocument::AddCircleObject(int collectionId, int vertices) {
     return objects_.back().id;
 }
 
-int SceneDocument::AddRingObject(int collectionId, int vertices,
-                                 float innerRadiusRatio) {
+int SceneDocument::AddRingObject(int collectionId, int vertices) {
     if (!IsCollection(collectionId)) {
         collectionId = rootId_;
     }
@@ -495,7 +494,7 @@ int SceneDocument::AddRingObject(int collectionId, int vertices,
     object.name = UniqueObjectName("圆环");
     object.collectionId = collectionId;
     object.parentObjectId = -1;
-    object.mesh = MakeRingSceneMesh(vertices, innerRadiusRatio);
+    object.mesh = MakeRingSceneMesh(vertices);
     object.shapeKind = SceneShapeKind::Ring;
     SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
     renderer.id = "默认";

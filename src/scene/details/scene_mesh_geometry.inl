@@ -274,31 +274,25 @@ SceneMesh MakeCircleSceneMesh(int vertices) {
     return mesh;
 }
 
-SceneMesh MakeRingSceneMesh(int vertices, float innerRadiusRatio) {
+SceneMesh MakeRingSceneMesh(int vertices) {
     vertices = std::clamp(vertices, kSceneCircleMinVertices, kSceneCircleMaxVertices);
-    innerRadiusRatio = std::clamp(innerRadiusRatio, 0.05f, 0.95f);
-    const float outerRadius = 0.5f;
-    const float innerRadius = outerRadius * innerRadiusRatio;
     SceneMesh mesh;
-    mesh.vertices.reserve(static_cast<size_t>(vertices) * 2);
-    for (int ring = 0; ring < 2; ++ring) {
-        const float radius = ring == 0 ? outerRadius : innerRadius;
-        for (int i = 0; i < vertices; ++i) {
-            const float angle = kPi * 0.25f + 2.0f * kPi * static_cast<float>(i) /
-                                static_cast<float>(vertices);
-            mesh.vertices.push_back(
-                {radius * std::cos(angle), radius * std::sin(angle), 0.0f});
-        }
-    }
-    mesh.polygons.reserve(static_cast<size_t>(vertices));
+    mesh.vertices.reserve(static_cast<size_t>(vertices));
     for (int i = 0; i < vertices; ++i) {
-        const int next = (i + 1) % vertices;
-        mesh.polygons.push_back({static_cast<uint32_t>(i),
-                                 static_cast<uint32_t>(next),
-                                 static_cast<uint32_t>(vertices + next),
-                                 static_cast<uint32_t>(vertices + i)});
+        // Same angular layout as Circle, so a four-vertex ring is an
+        // axis-aligned square outline around the matching square circle.
+        const float angle = kPi * 0.25f + 2.0f * kPi * static_cast<float>(i) /
+                            static_cast<float>(vertices);
+        mesh.vertices.push_back({0.5f * std::cos(angle), 0.5f * std::sin(angle), 0.0f});
     }
-    SceneMeshResetUVs(mesh);
+    // A real ring is only points and lines: one closed loop of wire edges and
+    // no polygon faces.
+    mesh.wireEdges.reserve(static_cast<size_t>(vertices));
+    for (int i = 0; i < vertices; ++i) {
+        const uint32_t a = static_cast<uint32_t>(i);
+        const uint32_t b = static_cast<uint32_t>((i + 1) % vertices);
+        mesh.wireEdges.push_back({std::min(a, b), std::max(a, b)});
+    }
     return mesh;
 }
 

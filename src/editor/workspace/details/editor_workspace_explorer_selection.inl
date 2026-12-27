@@ -613,8 +613,13 @@ bool EditorWorkspace::TryOpenSceneContextMenu(float x, float y) {
         const int hit = PickSceneObject(*panel, x, y);
         if (hit >= 0 && state.selected.count(hit) == 0) {
             const SceneObject* object = state.doc.FindObject(hit);
-            if (object && object->mesh.has_value() && !object->mesh->polygons.empty() &&
-                SceneObjectHasEnabledMeshRenderer(*object)) {
+            const bool shadedMesh =
+                object && object->mesh.has_value() && !object->mesh->polygons.empty() &&
+                SceneObjectHasEnabledMeshRenderer(*object);
+            const bool wireMesh =
+                object && object->mesh.has_value() && object->mesh->polygons.empty() &&
+                !object->mesh->wireEdges.empty();
+            if (shadedMesh || wireMesh) {
                 FinalizeSceneViewportSelection(*panel, {hit}, hit);
             }
         }
@@ -1234,6 +1239,12 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
                     choice = pressedSubmenuItem == 0
                                  ? 5
                                  : (pressedSubmenuItem == 1 ? 6 : -1);
+                } else if (parentItem == 4) {
+                    // 平面 lists 平面 / 圆形 / 圆环.  Circle and Ring open
+                    // their 顶点数 panel with the default requested count.
+                    choice = pressedSubmenuItem >= 0 && pressedSubmenuItem < 3
+                                 ? 8 + pressedSubmenuItem
+                                 : -1;
                 }
                 DismissActionMenu();
                 if (targetPanel && choice >= 0) {

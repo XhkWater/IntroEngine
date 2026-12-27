@@ -199,16 +199,16 @@ constexpr int kSceneSphereStacks = 16;
 SceneMesh MakeSphereSceneMesh(int segments = kSceneSphereSegments,
                               int stacks = kSceneSphereStacks);
 // Flat Z-up plane primitives. Plane is a centred 1x1 quad, Circle is a single
-// n-gon disc and Ring is an annulus made from n quads. Both circles have an
-// outer radius of 0.5 and accept 3..512 vertices; with 4 vertices the Circle
-// is an exact square and the Ring is a square annulus.
+// n-gon disc and Ring is a closed wire loop: n vertices joined by n wire-only
+// edges, with no polygon faces. Both circles have a radius of 0.5 and accept
+// 3..512 vertices; with 4 vertices the Circle is an exact square and the Ring
+// is an axis-aligned square outline.
 constexpr int kSceneCircleDefaultVertices = 32;
 constexpr int kSceneCircleMinVertices = 3;
 constexpr int kSceneCircleMaxVertices = 512;
 SceneMesh MakePlaneSceneMesh();
 SceneMesh MakeCircleSceneMesh(int vertices = kSceneCircleDefaultVertices);
-SceneMesh MakeRingSceneMesh(int vertices = kSceneCircleDefaultVertices,
-                            float innerRadiusRatio = 0.5f);
+SceneMesh MakeRingSceneMesh(int vertices = kSceneCircleDefaultVertices);
 // Serialized .iscene "type" string ("Cube", "Sphere", "Plane", "Circle", "Ring").
 const char* SceneShapeTypeName(SceneShapeKind kind);
 SceneMeshRenderer MakeDefaultSceneMeshRenderer();
@@ -446,8 +446,7 @@ public:
     // requested vertex count (clamped to 3..512); 4 produces a square.
     int AddPlaneObject(int collectionId);
     int AddCircleObject(int collectionId, int vertices = kSceneCircleDefaultVertices);
-    int AddRingObject(int collectionId, int vertices = kSceneCircleDefaultVertices,
-                      float innerRadiusRatio = 0.5f);
+    int AddRingObject(int collectionId, int vertices = kSceneCircleDefaultVertices);
     // Creates an object owning Transform + Light with Unity's defaults for
     // the requested light type in the given collection.
     int AddLightObject(int collectionId, SceneLightType type);

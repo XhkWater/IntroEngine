@@ -404,10 +404,9 @@ bool EditorWorkspace::ContextMenuItemHasSubmenu(int index) const {
         return index == 0;
     }
     if (actionMenu_.kind == ContextMenuKind::SceneAdd) {
-        // Level 1: 空物体 and 相机 (appended after the existing categories) are
-        // ungrouped objects listed directly; 光源 and 形状 open flyouts with
-        // their concrete objects.
-        return index == 1 || index == 2;
+        // Level 1: 空物体 and 相机 are ungrouped objects listed directly;
+        // 光源, 形状 and 平面 open flyouts with their concrete objects.
+        return index == 1 || index == 2 || index == 4;
     }
     if (actionMenu_.kind == ContextMenuKind::Outliner) {
         return index == static_cast<int>(OutlinerAction::AddObject) ||

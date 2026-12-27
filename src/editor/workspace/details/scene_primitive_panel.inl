@@ -22,6 +22,70 @@ int ParseScenePrimitiveVertexCount(const std::string& text, int fallback) {
         static_cast<long long>(kSceneCircleMaxVertices)));
 }
 
+// Draws the shape that 创建 / Enter would insert, in its final local space at
+// the world origin.  The circle preview is its translucent n-gon plus outline;
+// the ring preview is the closed wire loop with a dot at every vertex.
+void DrawScenePrimitivePreviewGeometry(DrawList& drawList, const ViewportCamera& camera,
+                                       const SceneMesh& mesh, float scale, Color accent) {
+    if (mesh.vertices.empty()) {
+        return;
+    }
+    const float nearClip = 0.05f;
+    for (const std::vector<uint32_t>& polygon : mesh.polygons) {
+        if (polygon.size() < 3) {
+            continue;
+        }
+        std::vector<Vec2> points;
+        points.reserve(polygon.size());
+        bool visible = true;
+        for (uint32_t index : polygon) {
+            if (index >= mesh.vertices.size()) {
+                visible = false;
+                break;
+            }
+            const Vec3 cameraPoint = ToCameraSpace(camera, mesh.vertices[index]);
+            if (camera.perspective && cameraPoint.z < nearClip) {
+                visible = false;
+                break;
+            }
+            points.push_back(ProjectCameraPoint(camera, cameraPoint));
+        }
+        if (visible) {
+            drawList.AddPolygonFan(points.data(), static_cast<int>(points.size()),
+                                   WithAlpha(accent, 58));
+        }
+    }
+    const Color lineColor = WithAlpha(accent, 240);
+    const float lineWidth = std::max(1.6f, scale * 2.0f);
+    for (const SceneMeshEdge& edge : SceneMeshEdges(mesh)) {
+        if (edge.a >= mesh.vertices.size() || edge.b >= mesh.vertices.size()) {
+            continue;
+        }
+        Vec2 a{};
+        Vec2 b{};
+        float depthA = 0.0f;
+        float depthB = 0.0f;
+        if (!ProjectSceneSegmentWithDepth(camera, mesh.vertices[edge.a],
+                                          mesh.vertices[edge.b], a, b, depthA, depthB,
+                                          nearClip)) {
+            continue;
+        }
+        drawList.AddLine(a, b, lineWidth, lineColor);
+    }
+    // A wire ring is "points and lines": show the vertices while the count is
+    // being edited so the live topology change is immediately visible.
+    if (mesh.polygons.empty()) {
+        const float dotRadius = std::max(2.0f, scale * 2.4f);
+        for (const Vec3& vertex : mesh.vertices) {
+            const Vec3 cameraPoint = ToCameraSpace(camera, vertex);
+            if (camera.perspective && cameraPoint.z < nearClip) {
+                continue;
+            }
+            drawList.AddCircle(ProjectCameraPoint(camera, cameraPoint), dotRadius, lineColor, 14);
+        }
+    }
+}
+
 } // namespace
 
 std::string EditorWorkspace::ScenePrimitivePanelVertexText() const {
@@ -60,6 +124,20 @@ Rect EditorWorkspace::ScenePrimitivePanelConfirmRect() const {
     return scenePrimitivePanel_.active ? scenePrimitivePanel_.confirm : Rect{};
 }
 
+const SceneMesh* EditorWorkspace::ScenePrimitivePanelPreviewMesh() const {
+    return scenePrimitivePanel_.active ? &scenePrimitivePanel_.preview : nullptr;
+}
+
+void EditorWorkspace::RefreshScenePrimitivePanelPreview() {
+    ScenePrimitivePanelState& state = scenePrimitivePanel_;
+    if (!state.active) {
+        return;
+    }
+    const int vertices = ScenePrimitivePanelVertexCount();
+    state.preview = state.choice == 9 ? MakeCircleSceneMesh(vertices)
+                                      : MakeRingSceneMesh(vertices);
+}
+
 void EditorWorkspace::LayoutScenePrimitivePanel() {
     ScenePrimitivePanelState& state = scenePrimitivePanel_;
     if (!state.active) {
@@ -74,12 +152,15 @@ void EditorWorkspace::LayoutScenePrimitivePanel() {
     const Rect body = SceneMeshViewportBody(*panel);
     const float width = std::min(S(360.0f), std::max(S(240.0f), body.w - S(16.0f)));
     const float height = S(166.0f);
+    // The 顶点数 panel sits in the bottom-left corner of the 3D viewport so the
+    // live preview in the middle stays readable while the count is adjusted.
+    const float margin = S(16.0f);
     const float minX = body.x + S(8.0f);
     const float minY = body.y + S(8.0f);
-    const float x = std::clamp(body.center().x - width * 0.5f, minX,
-                               std::max(minX, body.right() - width - S(8.0f)));
-    const float y = std::clamp(body.center().y - height * 0.5f, minY,
-                               std::max(minY, body.bottom() - height - S(8.0f)));
+    const float x = std::clamp(body.x + margin, minX,
+                               std::max(minX, body.right() - width - margin));
+    const float y = std::clamp(body.bottom() - height - margin, minY,
+                               std::max(minY, body.bottom() - height - margin));
     state.rect = {x, y, width, height};
     const float fieldY = state.rect.y + S(60.0f);
     const float fieldHeight = S(34.0f);
@@ -116,6 +197,7 @@ bool EditorWorkspace::OpenScenePrimitivePanel(Panel& panel, int collectionId, in
     state.textSelected = true;
     scenePrimitivePanel_ = std::move(state);
     activePanelId_ = panel.id;
+    RefreshScenePrimitivePanelPreview();
     LayoutScenePrimitivePanel();
     return scenePrimitivePanel_.active;
 }
@@ -133,6 +215,7 @@ void EditorWorkspace::StepScenePrimitivePanelVertexCount(int delta) {
                                 kSceneCircleMaxVertices);
     scenePrimitivePanel_.text = std::to_string(next);
     scenePrimitivePanel_.textSelected = true;
+    RefreshScenePrimitivePanelPreview();
 }
 
 bool EditorWorkspace::ConfirmScenePrimitivePanel() {
@@ -251,6 +334,7 @@ void EditorWorkspace::UpdateScenePrimitivePanelInput(const UiInput& input) {
             }
         }
     }
+    RefreshScenePrimitivePanelPreview();
 }
 
 void EditorWorkspace::DrawScenePrimitivePanel(DrawList& drawList, const Panel& panel) {
@@ -266,6 +350,10 @@ void EditorWorkspace::DrawScenePrimitivePanel(DrawList& drawList, const Panel& p
     const bool circle = state.choice == 9;
     // Dim only the geometry viewport; the modal itself sits above it.
     drawList.AddRect(body, Color{0, 0, 0, 82});
+    {
+        const ViewportCamera camera = BuildViewportCamera(panel.view, body);
+        DrawScenePrimitivePreviewGeometry(drawList, camera, state.preview, scale_, theme_.accent);
+    }
     drawList.AddRoundedRect({rect.x + S(3.0f), rect.y + S(7.0f), rect.w, rect.h},
                             S(12.0f), Color{0, 0, 0, 95});
     drawList.AddRoundedRect(rect, S(12.0f), theme_.menuBg);

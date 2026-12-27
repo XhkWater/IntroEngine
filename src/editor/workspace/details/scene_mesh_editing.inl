@@ -183,7 +183,7 @@ bool EditorWorkspace::EnterSceneMeshEditMode(Panel& panel) {
     SceneUiState& state = panel.scene;
     SceneObject* object = state.doc.FindObject(state.activeObject);
     if (!object || !object->mesh.has_value() || object->mesh->vertices.empty() ||
-        object->mesh->polygons.empty()) {
+        (object->mesh->polygons.empty() && object->mesh->wireEdges.empty())) {
         return false;
     }
     if (state.materialMode) {

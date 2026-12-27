@@ -409,8 +409,11 @@ void EditorWorkspace::DrawSceneMeshModeBar(DrawList& drawList, const Panel& pane
                                              : (state.editMode ? SceneViewportMode::Edit
                                                                : SceneViewportMode::Object);
     const SceneObject* active = state.doc.FindObject(state.activeObject);
-    const bool canEdit = active && active->mesh.has_value() && !active->mesh->polygons.empty();
-    const bool canMaterial = canEdit && !active->meshRenderers.empty();
+    const bool canEdit = active && active->mesh.has_value() &&
+                         (!active->mesh->polygons.empty() || !active->mesh->wireEdges.empty());
+    const bool canMaterial = active && active->mesh.has_value() &&
+                             !active->mesh->polygons.empty() &&
+                             !active->meshRenderers.empty();
     const bool edit = activeMode == SceneViewportMode::Edit;
     const bool material = activeMode == SceneViewportMode::Material;
     const float radius = S(9.0f);

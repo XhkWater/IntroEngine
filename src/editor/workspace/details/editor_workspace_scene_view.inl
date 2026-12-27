@@ -401,7 +401,65 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y,
         const float inverse = w0 / za + w1 / zb + w2 / zc;
         return inverse > 0.0f ? 1.0f / inverse : std::numeric_limits<float>::max();
     };
+    int bestWireId = -1;
+    float bestWireDepth = 1.0e30f;
+    float bestWireDistanceSq = 1.0e30f;
     for (const SceneObject& object : doc.Objects()) {
+        if (object.mesh.has_value() && object.mesh->polygons.empty() &&
+            !object.mesh->wireEdges.empty()) {
+            // Wire-only meshes (圆环) are picked against their projected
+            // wire edges, with a small screen-space tolerance, instead of the
+            // pivot marker used for empty / unrendered objects.
+            const SceneMesh& mesh = *object.mesh;
+            const Mat4 world = doc.WorldMatrix(object.id);
+            auto transformPoint = [&](const Vec3& p) {
+                return Vec3{world.m[0][0] * p.x + world.m[0][1] * p.y + world.m[0][2] * p.z + world.m[0][3],
+                            world.m[1][0] * p.x + world.m[1][1] * p.y + world.m[1][2] * p.z + world.m[1][3],
+                            world.m[2][0] * p.x + world.m[2][1] * p.y + world.m[2][2] * p.z + world.m[2][3]};
+            };
+            const float hitRadius = S(7.0f);
+            for (const SceneMeshEdge& edge : mesh.wireEdges) {
+                if (edge.a == edge.b || edge.a >= mesh.vertices.size() ||
+                    edge.b >= mesh.vertices.size()) {
+                    continue;
+                }
+                Vec2 a{};
+                Vec2 b{};
+                float depthA = 0.0f;
+                float depthB = 0.0f;
+                if (!ProjectSceneSegmentWithDepth(camera, transformPoint(mesh.vertices[edge.a]),
+                                                  transformPoint(mesh.vertices[edge.b]), a, b,
+                                                  depthA, depthB, 0.05f)) {
+                    continue;
+                }
+                const float dx = b.x - a.x;
+                const float dy = b.y - a.y;
+                const float lengthSq = dx * dx + dy * dy;
+                const float t = lengthSq > 1.0e-8f
+                                    ? std::clamp(((x - a.x) * dx + (y - a.y) * dy) / lengthSq,
+                                                 0.0f, 1.0f)
+                                    : 0.0f;
+                const float nearestX = a.x + dx * t;
+                const float nearestY = a.y + dy * t;
+                const float distanceSq =
+                    (x - nearestX) * (x - nearestX) + (y - nearestY) * (y - nearestY);
+                if (distanceSq > hitRadius * hitRadius) {
+                    continue;
+                }
+                const float depth =
+                    camera.perspective
+                        ? 1.0f / std::max(1.0e-6f, (1.0f - t) / depthA + t / depthB)
+                        : depthA + (depthB - depthA) * t;
+                if (bestWireId < 0 || depth < bestWireDepth - 0.0001f ||
+                    (std::fabs(depth - bestWireDepth) <= 0.0001f &&
+                     distanceSq < bestWireDistanceSq - 0.01f)) {
+                    bestWireId = object.id;
+                    bestWireDepth = depth;
+                    bestWireDistanceSq = distanceSq;
+                }
+            }
+            continue;
+        }
         // Shaded meshes are picked against their actual projected triangles,
         // not just a marker at the pivot.
         if (object.mesh.has_value() && SceneObjectHasEnabledMeshRenderer(object) &&
@@ -499,6 +557,13 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y,
             *hitPoint = bestMarkerWorld;
         }
         return bestMarkerId;
+    }
+    if (bestWireId >= 0 &&
+        (bestMeshId < 0 || bestWireDepth < bestMeshDepth - 0.0001f)) {
+        if (hitPoint != nullptr) {
+            *hitPoint = worldAtScreen(bestWireDepth);
+        }
+        return bestWireId;
     }
     if (bestMeshId >= 0 && hitPoint != nullptr) {
         *hitPoint = bestMeshWorld;

@@ -703,6 +703,9 @@ public:
     Rect ScenePrimitivePanelPlusRect() const;
     Rect ScenePrimitivePanelCancelRect() const;
     Rect ScenePrimitivePanelConfirmRect() const;
+    // The mesh that will be created if the panel is confirmed.  It is rebuilt
+    // immediately whenever the requested vertex count changes.
+    const SceneMesh* ScenePrimitivePanelPreviewMesh() const;
     bool ConfirmScenePrimitivePanel();
     void CancelScenePrimitivePanel();
     // Material Mode (材质设置): only polygon faces are selectable and the
@@ -1220,6 +1223,8 @@ private:
         Rect plus{};
         Rect cancel{};
         Rect confirm{};
+        // Live geometry preview for the current vertex count.
+        SceneMesh preview{};
     };
 
     ScenePrimitivePanelState scenePrimitivePanel_;
@@ -1831,6 +1836,7 @@ private:
                           int vertexCount = 0);
     bool OpenScenePrimitivePanel(Panel& panel, int collectionId, int choice);
     void LayoutScenePrimitivePanel();
+    void RefreshScenePrimitivePanelPreview();
     void UpdateScenePrimitivePanelInput(const UiInput& input);
     void StepScenePrimitivePanelVertexCount(int delta);
     void DrawScenePrimitivePanel(DrawList& drawList, const Panel& panel);

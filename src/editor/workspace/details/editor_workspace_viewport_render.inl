@@ -851,9 +851,13 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
             if (!object.light.has_value()) {
                 const bool editing = (panel.scene.editMode || panel.scene.materialMode) &&
                                      panel.scene.editObjectId == object.id;
+                const bool wireMesh = object.mesh.has_value() &&
+                                      object.mesh->polygons.empty() &&
+                                      !object.mesh->wireEdges.empty();
                 const bool renderedMesh =
-                    object.mesh.has_value() && SceneObjectHasEnabledMeshRenderer(object) &&
-                    SceneMeshValidTriangleCount(*object.mesh) > 0;
+                    wireMesh || (object.mesh.has_value() &&
+                                 SceneObjectHasEnabledMeshRenderer(object) &&
+                                 SceneMeshValidTriangleCount(*object.mesh) > 0);
                 if ((renderedMesh || editing) && object.IsMeshLike()) {
                     continue; // Drawn as shaded geometry (and overlay in Edit Mode).
                 }
