@@ -4398,6 +4398,134 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             }
             check(typingEditor.CompletionOpen() && typingHasNearbyint,
                   "typing two letters automatically opens code completion");
+
+            // User-defined member completion: fields, methods, inherited
+            // members, pointer receivers, chains, scope lookup and this->.
+            const std::string memberSource =
+                "struct Unit {\n"
+                "    int health = 100;\n"
+                "    std::string name;\n"
+                "    int value = 1;\n"
+                "protected:\n"
+                "    int shield = 2;\n"
+                "public:\n"
+                "    int Health() const;\n"
+                "    void Heal(int amount);\n"
+                "};\n"
+                "struct Holder {\n"
+                "    Unit unit;\n"
+                "    static int count;\n"
+                "    static Holder Create();\n"
+                "};\n"
+                "struct Derived : public Unit {\n"
+                "public:\n"
+                "    int own = 1;\n"
+                "    int Health() const;\n"
+                "};\n"
+                "Unit unit;\n"
+                "Unit* p = &unit;\n"
+                "Holder h;\n"
+                "Derived d;\n"
+                "void Test() {\n"
+                "    h.unit.\n"
+                "    p->\n"
+                "    d.\n"
+                "    Derived::\n"
+                "    Unit copy = unit;\n"
+                "    copy.\n"
+                "}\n";
+            auto findCompletion = [](const CompletionResult& completion,
+                                     const char* label) -> const CompletionItem* {
+                for (const CompletionItem& item : completion.items) {
+                    if (item.label == label) {
+                        return &item;
+                    }
+                }
+                return nullptr;
+            };
+            auto completionsAt = [&](const std::string& source,
+                                     std::size_t caret) {
+                return CppCompletions(source, caret);
+            };
+            const std::size_t unitCaret = memberSource.rfind("h.unit.") + 7;
+            CompletionResult unitMembers = completionsAt(memberSource, unitCaret);
+            const CompletionItem* healthItem = findCompletion(unitMembers, "health");
+            const CompletionItem* nameItem = findCompletion(unitMembers, "name");
+            const CompletionItem* healItem = findCompletion(unitMembers, "Heal");
+            check(healthItem && healthItem->kind == CompletionKind::Field &&
+                      healthItem->detail == "int" && nameItem &&
+                      nameItem->kind == CompletionKind::Field && healItem &&
+                      healItem->kind == CompletionKind::Method &&
+                      healItem->insertText == "Heal" &&
+                      !findCompletion(unitMembers, "shield") &&
+                      !findCompletion(unitMembers, "substr"),
+                  "completion lists a user object's fields and methods without unrelated built-ins");
+
+            const std::size_t pointerCaret = memberSource.rfind("p->") + 3;
+            CompletionResult pointerMembers = completionsAt(memberSource, pointerCaret);
+            const std::size_t chainCaret = memberSource.rfind("h.unit.") + 7;
+            CompletionResult chain = completionsAt(memberSource, chainCaret);
+            check(findCompletion(pointerMembers, "Health") &&
+                      findCompletion(chain, "health") &&
+                      findCompletion(chain, "Heal"),
+                  "completion resolves pointer receivers and holder.unit member chains");
+
+            const std::size_t derivedCaret = memberSource.rfind("    d.") + 6;
+            CompletionResult derivedMembers = completionsAt(memberSource, derivedCaret);
+            int healthCount = 0;
+            const CompletionItem* derivedHealth = nullptr;
+            for (const CompletionItem& item : derivedMembers.items) {
+                if (item.label == "Health") {
+                    ++healthCount;
+                    if (!derivedHealth) {
+                        derivedHealth = &item;
+                    }
+                }
+            }
+            check(findCompletion(derivedMembers, "own") &&
+                      findCompletion(derivedMembers, "health") &&
+                      findCompletion(derivedMembers, "Heal") &&
+                      healthCount == 1 && derivedHealth &&
+                      derivedHealth->detail.find("Health") != std::string::npos &&
+                      !findCompletion(derivedMembers, "shield"),
+                  "completion includes public inherited members and prefers the derived override");
+
+            const std::string scopeSource =
+                "struct Holder { static int count; static Holder Create(); Unit unit; };\nHolder::";
+            CompletionResult staticMembers =
+                completionsAt(scopeSource, scopeSource.size());
+            check(findCompletion(staticMembers, "count") &&
+                      findCompletion(staticMembers, "Create") &&
+                      !findCompletion(staticMembers, "unit"),
+                  "Type:: completion lists only static members");
+
+            const std::string acceptSource =
+                "struct Unit { int health; };\nUnit unit;\nvoid F() { unit.he }";
+            const std::size_t acceptCaret = acceptSource.rfind("he }") + 2;
+            CompletionResult acceptMembers = completionsAt(acceptSource, acceptCaret);
+            const CompletionItem* acceptHealth = findCompletion(acceptMembers, "health");
+            check(acceptHealth && acceptMembers.replaceStart == acceptCaret - 2 &&
+                      acceptMembers.replaceEnd == acceptCaret &&
+                      acceptMembers.prefix == "he" &&
+                      acceptHealth->insertText == "health",
+                  "accepting a member completion replaces only the typed member prefix");
+
+            const std::string insideSource =
+                "struct Unit { int health; protected: int shield; public: int Health() const; };\n"
+                "struct Inside : public Unit {\n"
+                "public:\n"
+                "    int own = 1;\n"
+                "    int Ping() { return he; }\n"
+                "    int Safe() { return this->sh; }\n"
+                "};\n";
+            const std::size_t bareCaret = insideSource.rfind("he;") + 2;
+            CompletionResult bareMembers = completionsAt(insideSource, bareCaret);
+            const std::size_t thisCaret = insideSource.rfind("sh;") + 2;
+            CompletionResult thisMembers = completionsAt(insideSource, thisCaret);
+            check(findCompletion(bareMembers, "health") &&
+                      findCompletion(bareMembers, "Health") &&
+                      findCompletion(thisMembers, "shield"),
+                  "unqualified and this-> completion include own and inherited members with member access");
         }
 
         const std::filesystem::path workspaceProject = workRoot / L"workspace-project";
