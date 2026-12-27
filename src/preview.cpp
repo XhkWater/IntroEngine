@@ -5600,6 +5600,85 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         }
 
         {
+            CodeEditor lineEditor(fonts);
+            lineEditor.SetScale(1.0f);
+            const Rect lineBody{0.0f, 0.0f, 820.0f, 520.0f};
+            double lineTime = 300.0;
+            auto pressLineKey = [&](int key, bool alt, bool shift) {
+                UiInput input;
+                input.time = lineTime;
+                lineTime += 0.1;
+                input.alt = alt;
+                input.shift = shift;
+                input.keys.push_back(GLFW_KEY_LEFT_ALT);
+                input.keys.push_back(GLFW_KEY_LEFT_SHIFT);
+                input.keys.push_back(key);
+                (void)lineEditor.Update(input, lineBody, true);
+            };
+            lineEditor.OpenBufferForPreview("move-lines.cpp", "one\ntwo\nthree\nfour",
+                                            CodeLanguage::Cpp);
+            lineEditor.SetCaretForPreview(8 + 2);
+            pressLineKey(GLFW_KEY_UP, true, false);
+            check(lineEditor.ActiveText() == "one\nthree\ntwo\nfour" &&
+                      lineEditor.ActiveLine() == 2 && lineEditor.ActiveColumn() == 3,
+                  "Alt+Up moves the current line up and keeps the caret column on it");
+            pressLineKey(GLFW_KEY_DOWN, true, false);
+            check(lineEditor.ActiveText() == "one\ntwo\nthree\nfour" &&
+                      lineEditor.ActiveLine() == 3 && lineEditor.ActiveColumn() == 3,
+                  "Alt+Down moves the current line back down with the caret");
+            pressLineKey(GLFW_KEY_DOWN, true, false);
+            check(lineEditor.ActiveText() == "one\ntwo\nfour\nthree" &&
+                      lineEditor.ActiveLine() == 4 && lineEditor.ActiveColumn() == 3,
+                  "Alt+Down swaps the line with the following line");
+            pressLineKey(GLFW_KEY_DOWN, true, false);
+            check(lineEditor.ActiveText() == "one\ntwo\nfour\nthree" &&
+                      lineEditor.ActiveLine() == 4,
+                  "Alt+Down on the last line leaves the buffer unchanged");
+            lineEditor.SetCaretForPreview(0);
+            pressLineKey(GLFW_KEY_UP, true, false);
+            check(lineEditor.ActiveText() == "one\ntwo\nfour\nthree" &&
+                      lineEditor.ActiveLine() == 1,
+                  "Alt+Up on the first line leaves the buffer unchanged");
+            lineEditor.UndoForPreview();
+            check(lineEditor.ActiveText() == "one\ntwo\nthree\nfour",
+                  "moving lines is a single undoable edit");
+
+            lineEditor.OpenBufferForPreview("copy-lines.cpp", "alpha\nbeta\ngamma",
+                                            CodeLanguage::Cpp);
+            lineEditor.SetCaretForPreview(6 + 2);
+            pressLineKey(GLFW_KEY_UP, true, true);
+            check(lineEditor.ActiveText() == "alpha\nbeta\nbeta\ngamma" &&
+                      lineEditor.ActiveLine() == 2 && lineEditor.ActiveColumn() == 3,
+                  "Shift+Alt+Up copies the current line above and keeps the caret on the upper copy");
+            pressLineKey(GLFW_KEY_DOWN, true, true);
+            check(lineEditor.ActiveText() == "alpha\nbeta\nbeta\nbeta\ngamma" &&
+                      lineEditor.ActiveLine() == 3 && lineEditor.ActiveColumn() == 3,
+                  "Shift+Alt+Down copies the current line below and moves the caret to the lower copy");
+
+            lineEditor.OpenBufferForPreview("copy-selection.cpp", "a\nb\nc\nd\n",
+                                            CodeLanguage::Cpp);
+            lineEditor.SetCaretForPreview(2);
+            pressLineKey(GLFW_KEY_DOWN, false, true);
+            pressLineKey(GLFW_KEY_DOWN, false, true);
+            pressLineKey(GLFW_KEY_DOWN, true, true);
+            check(lineEditor.ActiveText() == "a\nb\nc\nb\nc\nd\n" &&
+                      lineEditor.ActiveSelectedText() == "b\nc\n" &&
+                      lineEditor.ActiveLine() == 6,
+                  "Shift+Alt+Down copies all selected lines and keeps the lower block selected");
+
+            lineEditor.OpenBufferForPreview("move-selection.cpp", "a\nb\nc\nd\ne",
+                                            CodeLanguage::Cpp);
+            lineEditor.SetCaretForPreview(4);
+            pressLineKey(GLFW_KEY_DOWN, false, true);
+            pressLineKey(GLFW_KEY_DOWN, false, true);
+            pressLineKey(GLFW_KEY_UP, true, false);
+            check(lineEditor.ActiveText() == "a\nc\nd\nb\ne" &&
+                      lineEditor.ActiveSelectedText() == "c\nd\n" &&
+                      lineEditor.ActiveLine() == 4,
+                  "Alt+Up moves the entire selected line block with the selection preserved");
+        }
+
+        {
             // A changed attached script is queued without compiling. Focusing
             // the scene editor (or regaining window focus there) rebuilds the
             // library and remounts fields from the successful build metadata.

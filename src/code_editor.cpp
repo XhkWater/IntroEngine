@@ -2031,6 +2031,124 @@ void CodeEditor::MoveVertical(Tab& tab, int deltaLines, bool extend) {
     EnsureCaretVisible();
 }
 
+void CodeEditor::ShiftLines(Tab& tab, int delta, bool copy) {
+    if (delta != -1 && delta != 1) {
+        return;
+    }
+    EnsureLineStarts(tab);
+    const int lineCount = LineCount(tab);
+    const bool hasSelection = tab.caret != tab.anchor;
+    const size_t selStart = std::min(tab.caret, tab.anchor);
+    const size_t selEnd = std::max(tab.caret, tab.anchor);
+    int firstLine = static_cast<int>(LineIndexForOffset(tab, selStart));
+    int lastLine = static_cast<int>(LineIndexForOffset(tab, selEnd));
+    bool endAtNextLineStart = false;
+    if (hasSelection && selEnd > selStart && lastLine > firstLine &&
+        selEnd == LineStart(tab, lastLine)) {
+        --lastLine;
+        endAtNextLineStart = true;
+    }
+    if (!copy) {
+        if ((delta < 0 && firstLine == 0) || (delta > 0 && lastLine == lineCount - 1)) {
+            return;
+        }
+    }
+
+    const size_t startColumn = selStart - LineStart(tab, firstLine);
+    const size_t endColumn = endAtNextLineStart ? 0 : selEnd - LineStart(tab, lastLine);
+
+    std::vector<std::string> lines;
+    lines.reserve(static_cast<size_t>(lineCount) + 1);
+    size_t lineStart = 0;
+    while (lineStart <= tab.text.size()) {
+        const size_t newline = tab.text.find('\n', lineStart);
+        if (newline == std::string::npos) {
+            lines.push_back(tab.text.substr(lineStart));
+            break;
+        }
+        lines.push_back(tab.text.substr(lineStart, newline - lineStart));
+        lineStart = newline + 1;
+    }
+    if (firstLine < 0 || lastLine >= static_cast<int>(lines.size())) {
+        return;
+    }
+
+    int newFirstLine = firstLine;
+    int newLastLine = lastLine;
+    if (copy) {
+        lines.insert(lines.begin() + lastLine + 1, lines.begin() + firstLine,
+                     lines.begin() + lastLine + 1);
+        if (delta > 0) {
+            const int blockLength = lastLine - firstLine + 1;
+            newFirstLine += blockLength;
+            newLastLine += blockLength;
+        }
+    } else if (delta < 0) {
+        const std::string previous = lines[static_cast<size_t>(firstLine - 1)];
+        for (int line = firstLine; line <= lastLine; ++line) {
+            lines[static_cast<size_t>(line - 1)] = lines[static_cast<size_t>(line)];
+        }
+        lines[static_cast<size_t>(lastLine)] = previous;
+        --newFirstLine;
+        --newLastLine;
+    } else {
+        const std::string next = lines[static_cast<size_t>(lastLine + 1)];
+        for (int line = lastLine; line >= firstLine; --line) {
+            lines[static_cast<size_t>(line + 1)] = lines[static_cast<size_t>(line)];
+        }
+        lines[static_cast<size_t>(firstLine)] = next;
+        ++newFirstLine;
+        ++newLastLine;
+    }
+
+    std::vector<size_t> newLineStarts(lines.size());
+    size_t total = 0;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        newLineStarts[i] = total;
+        total += lines[i].size() + (i + 1 < lines.size() ? 1 : 0);
+    }
+    std::string newText;
+    newText.reserve(total);
+    for (size_t i = 0; i < lines.size(); ++i) {
+        if (i > 0) {
+            newText.push_back('\n');
+        }
+        newText += lines[i];
+    }
+    auto offsetAt = [&](int line, size_t column) {
+        if (line < 0) {
+            return static_cast<size_t>(0);
+        }
+        if (line >= static_cast<int>(lines.size())) {
+            return newText.size();
+        }
+        const size_t lineStartOffset = newLineStarts[static_cast<size_t>(line)];
+        const size_t maxColumn = lines[static_cast<size_t>(line)].size();
+        return lineStartOffset + std::min(column, maxColumn);
+    };
+
+    const size_t newStartOffset = offsetAt(newFirstLine, startColumn);
+    size_t newEndOffset = offsetAt(newLastLine, endColumn);
+    if (endAtNextLineStart) {
+        newEndOffset = offsetAt(newLastLine + 1, 0);
+    }
+    const bool forward = tab.caret >= tab.anchor;
+    const UndoState before = Capture(tab);
+    tab.text = std::move(newText);
+    if (forward) {
+        tab.anchor = newStartOffset;
+        tab.caret = newEndOffset;
+    } else {
+        tab.anchor = newEndOffset;
+        tab.caret = newStartOffset;
+    }
+    MarkChanged(tab, before);
+    EnsureLineStarts(tab);
+    CloseCompletion();
+    tab.blinkStart = time_;
+    EnsureCaretVisible();
+}
+
 void CodeEditor::InsertNewline(Tab& tab) {
     const UndoState before = Capture(tab);
     const size_t selStart = std::min(tab.caret, tab.anchor);
@@ -3620,6 +3738,11 @@ bool CodeEditor::HandleEditorKeys(const UiInput& input) {
             continue;
         }
         if (input.alt) {
+            if (key == GLFW_KEY_UP) {
+                ShiftLines(*tab, -1, input.shift);
+            } else if (key == GLFW_KEY_DOWN) {
+                ShiftLines(*tab, 1, input.shift);
+            }
             continue;
         }
         switch (key) {

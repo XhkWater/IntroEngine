@@ -290,6 +290,7 @@ private:
     void MoveVertical(Tab& tab, int deltaLines, bool extend);
     void MoveHome(Tab& tab, bool extend, bool documentStart);
     void MoveEnd(Tab& tab, bool extend, bool documentEnd);
+    void ShiftLines(Tab& tab, int delta, bool copy);
     void GotoOffset(Tab& tab, size_t offset, bool extend = false);
     void SetCaretToTabLine(Tab& tab, int line, int column);
 
