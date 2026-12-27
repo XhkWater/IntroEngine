@@ -56,7 +56,7 @@ $p = Start-Process $rel -ArgumentList @(
 ) -Wait -PassThru
 "Release preview exit = $($p.ExitCode)"
 Get-Content ".\build\previews\preview-report.txt" -Tail 6"""),
-    ("p", "本次编写时的验证结果：Release 与 Debug 均从源码配置并成功链接（已静态链接 MSVC 运行库，体积随源码版本变化）；两份 `--self-test` 各自串行运行，结果均为 `RESULT PASS`（现包含“文件 → 打包”的文件夹产物、打包后 EXE 直接加载脚本库的无窗口端到端验证，以及代码提示与“文件 → 添加脚本类型”）；Release 的 `--preview --validation` 报告 `RESULT PASS`，`validation errors: 0`，且 GPU 材质计算产生了预览与烘焙。你的硬件/驱动可能让耗时和具体 GPU 统计不同，但 `RESULT PASS` 与退出码 0 应一致。"),
+    ("p", "本次编写时的验证结果：Release 与 Debug 均从源码配置并成功链接（已静态链接 MSVC 运行库，体积随源码版本变化）；两份 `--self-test` 各自串行运行，结果均为 `RESULT PASS`（现包含“文件 → 打包”的文件夹产物、打包后 EXE 直接加载脚本库的无窗口端到端验证、三级脚本日志与虚拟鼠标、脚本删除清理、本文件/继承成员代码提示、聚焦场景重挂载、材质整面板拖放，以及“文件 → 添加脚本类型”）；Release 的 `--preview --validation` 报告 `RESULT PASS`，`validation errors: 0`，且 GPU 材质计算产生了预览与烘焙。你的硬件/驱动可能让耗时和具体 GPU 统计不同，但 `RESULT PASS` 与退出码 0 应一致。"),
     ("h2", "13.6 发布 v0.1.0 资产与校验"),
     ("p", "本仓库的版本约定是 Release 标签与发布始终使用 **v0.1.0**；更新时替换同名标签/Release 下的同名资产，不创建新的版本号。Releases 只上传一个 `IntroEngine-v0.1.0-win64.zip`：压缩包内顶层目录为 `IntroEngine-v0.1.0-win64\\`，其中 `IntroEngine-v0.1.0-win64-Release.exe` 与 `IntroEngine-v0.1.0-win64-Debug.exe` 位于根目录，`src\\runtime\\IE.h`、`tutorial.pdf` 与 `LICENSE` 一起打包，保证 `src` 与 EXE 同级。发布说明应写明对应的源码提交、日期、本次变化、Release/Debug 验证结果，以及这个 ZIP 的 SHA-256。"),
     ("code", "PowerShell · 打包 v0.1.0 发布 ZIP 并计算 SHA-256", r"""$stage = ".\build\release-zip\IntroEngine-v0.1.0-win64"
