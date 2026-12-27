@@ -445,6 +445,70 @@ int SceneDocument::AddSphereObject(int collectionId) {
     return objects_.back().id;
 }
 
+int SceneDocument::AddPlaneObject(int collectionId) {
+    if (!IsCollection(collectionId)) {
+        collectionId = rootId_;
+    }
+    SceneObject object;
+    object.id = AllocateId();
+    object.name = UniqueObjectName("平面");
+    object.collectionId = collectionId;
+    object.parentObjectId = -1;
+    object.mesh = MakePlaneSceneMesh();
+    object.shapeKind = SceneShapeKind::Plane;
+    SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
+    renderer.id = "默认";
+    renderer.faces.push_back(0);
+    object.meshRenderers.push_back(std::move(renderer));
+    CanonicalizeComponents(object);
+    objects_.push_back(std::move(object));
+    return objects_.back().id;
+}
+
+int SceneDocument::AddCircleObject(int collectionId, int vertices) {
+    if (!IsCollection(collectionId)) {
+        collectionId = rootId_;
+    }
+    SceneObject object;
+    object.id = AllocateId();
+    object.name = UniqueObjectName("圆形");
+    object.collectionId = collectionId;
+    object.parentObjectId = -1;
+    object.mesh = MakeCircleSceneMesh(vertices);
+    object.shapeKind = SceneShapeKind::Circle;
+    SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
+    renderer.id = "默认";
+    renderer.faces.push_back(0);
+    object.meshRenderers.push_back(std::move(renderer));
+    CanonicalizeComponents(object);
+    objects_.push_back(std::move(object));
+    return objects_.back().id;
+}
+
+int SceneDocument::AddRingObject(int collectionId, int vertices,
+                                 float innerRadiusRatio) {
+    if (!IsCollection(collectionId)) {
+        collectionId = rootId_;
+    }
+    SceneObject object;
+    object.id = AllocateId();
+    object.name = UniqueObjectName("圆环");
+    object.collectionId = collectionId;
+    object.parentObjectId = -1;
+    object.mesh = MakeRingSceneMesh(vertices, innerRadiusRatio);
+    object.shapeKind = SceneShapeKind::Ring;
+    SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
+    renderer.id = "默认";
+    renderer.faces.reserve(object.mesh->polygons.size());
+    for (size_t p = 0; p < object.mesh->polygons.size(); ++p) {
+        renderer.faces.push_back(static_cast<uint32_t>(p));
+    }
+    object.meshRenderers.push_back(std::move(renderer));
+    CanonicalizeComponents(object);
+    objects_.push_back(std::move(object));
+    return objects_.back().id;
+}
+
 int SceneDocument::AddLightObject(int collectionId, SceneLightType type) {
     if (!IsCollection(collectionId)) {
         collectionId = rootId_;

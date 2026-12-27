@@ -160,7 +160,7 @@
                       ws.ActionSubmenuLabelAt(1) == "光源" &&
                       ws.ActionSubmenuLabelAt(2) == "形状" &&
                       ws.ActionSubmenuLabelAt(3) == "相机" &&
-                      ws.ActionSubmenuLabelAt(4).empty() && subItem.w > 0.0f &&
+                      ws.ActionSubmenuLabelAt(4) == "平面" && subItem.w > 0.0f &&
                       ws.ActionSubmenuItemRect(1).w > 0.0f &&
                       ws.ActionSubmenuItemRect(2).w > 0.0f &&
                       ws.ActionSubmenuItemRect(3).w > 0.0f && !ws.ActionChildMenuOpen() &&
@@ -324,7 +324,7 @@
                 addMenuOpened && ws.ActionMenuLabelAt(0) == "空物体" &&
                 ws.ActionMenuLabelAt(1) == "光源" &&
                 ws.ActionMenuLabelAt(2) == "形状" && ws.ActionMenuLabelAt(3) == "相机" &&
-                ws.ActionMenuLabelAt(4).empty() &&
+                ws.ActionMenuLabelAt(4) == "平面" &&
                 addMenuItem.w > 0.0f && ws.ActionMenuItemRect(1).w > 0.0f &&
                 ws.ActionMenuItemRect(2).w > 0.0f && ws.ActionMenuItemRect(3).w > 0.0f &&
                 !ws.ActionSubmenuOpen();
@@ -347,7 +347,7 @@
             check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "空物体" &&
                       ws.ActionMenuLabelAt(1) == "光源" &&
                       ws.ActionMenuLabelAt(2) == "形状" && ws.ActionMenuLabelAt(3) == "相机" &&
-                      ws.ActionMenuLabelAt(4).empty() &&
+                      ws.ActionMenuLabelAt(4) == "平面" &&
                       ws.ActionMenuItemRect(0).w > 0.0f && !ws.ActionSubmenuOpen(),
                   "Ctrl+Alt+N opens a first-level menu with 空物体 and the 光源 category, with no lights listed yet");
             {
@@ -407,7 +407,7 @@
                       ws.ActionSubmenuLabelAt(1) == "光源" &&
                       ws.ActionSubmenuLabelAt(2) == "形状" &&
                       ws.ActionSubmenuLabelAt(3) == "相机" &&
-                      ws.ActionSubmenuLabelAt(4).empty() &&
+                      ws.ActionSubmenuLabelAt(4) == "平面" &&
                       addSubItem.w > 0.0f &&
                       ws.SceneObjectCount(panel) == objectCountBeforeAddChoice,
                   "right-click 添加物体 opens the same object chooser without creating anything yet");

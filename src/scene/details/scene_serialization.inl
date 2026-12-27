@@ -23,10 +23,8 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
         item["id"] = object.id;
         item["name"] = object.name;
         if (object.IsMeshLike()) {
-            item["type"] = object.shapeKind.has_value() &&
-                                   *object.shapeKind == SceneShapeKind::Sphere
-                               ? "Sphere"
-                               : "Cube";
+            item["type"] =
+                SceneShapeTypeName(object.shapeKind.value_or(SceneShapeKind::Cube));
         } else if (object.light.has_value()) {
             item["type"] = "Light";
         } else if (object.camera.has_value()) {
@@ -632,14 +630,40 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                     object.mesh = std::move(mesh);
                 }
             }
-            const bool declaredSphere = declaredType == "Sphere";
-            const bool declaredShape = declaredType == "Cube" || declaredSphere;
-            if (!object.mesh.has_value() && (listedMesh || declaredShape)) {
-                object.mesh = declaredSphere ? MakeSphereSceneMesh() : MakeCubeSceneMesh();
+            std::optional<SceneShapeKind> declaredShape;
+            if (declaredType == "Cube") {
+                declaredShape = SceneShapeKind::Cube;
+            } else if (declaredType == "Sphere") {
+                declaredShape = SceneShapeKind::Sphere;
+            } else if (declaredType == "Plane") {
+                declaredShape = SceneShapeKind::Plane;
+            } else if (declaredType == "Circle") {
+                declaredShape = SceneShapeKind::Circle;
+            } else if (declaredType == "Ring") {
+                declaredShape = SceneShapeKind::Ring;
+            }
+            if (!object.mesh.has_value() && (listedMesh || declaredShape.has_value())) {
+                switch (declaredShape.value_or(SceneShapeKind::Cube)) {
+                case SceneShapeKind::Sphere:
+                    object.mesh = MakeSphereSceneMesh();
+                    break;
+                case SceneShapeKind::Plane:
+                    object.mesh = MakePlaneSceneMesh();
+                    break;
+                case SceneShapeKind::Circle:
+                    object.mesh = MakeCircleSceneMesh();
+                    break;
+                case SceneShapeKind::Ring:
+                    object.mesh = MakeRingSceneMesh();
+                    break;
+                case SceneShapeKind::Cube:
+                default:
+                    object.mesh = MakeCubeSceneMesh();
+                    break;
+                }
             }
             if (object.mesh.has_value()) {
-                object.shapeKind =
-                    declaredSphere ? SceneShapeKind::Sphere : SceneShapeKind::Cube;
+                object.shapeKind = declaredShape.value_or(SceneShapeKind::Cube);
             }
             const size_t polygonCount =
                 object.mesh.has_value() ? object.mesh->polygons.size() : 0;

@@ -96,6 +96,14 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
                 UpdateCursor();
                 return true;
             }
+            const Rect projectionButton = SceneEditProjectionCutButtonRect(panel->id);
+            if (projectionButton.w > 0.0f &&
+                projectionButton.contains(input.mouseX, input.mouseY)) {
+                (void)ApplySceneProjectionCut(panel->id);
+                ComputeLayout();
+                UpdateCursor();
+                return true;
+            }
             state.editHover = -1;
             if (TryBeginSceneMeshEditDrag(*panel, input)) {
                 return true;
@@ -172,6 +180,7 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
                         MatchesShortcut(input, ShortcutAction::MeshEditSubdivide) ||
                         MatchesShortcut(input, ShortcutAction::MeshEditKnife) ||
                         MatchesShortcut(input, ShortcutAction::MeshEditConnectVertexPath) ||
+                        MatchesShortcut(input, ShortcutAction::MeshEditKnifeProject) ||
                         MatchesShortcut(input, ShortcutAction::MeshEditDelete) ||
                         MatchesShortcut(input, ShortcutAction::MeshEditDeleteAlt))) {
                 // Material Mode never edits geometry or objects; consume these
@@ -238,7 +247,8 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
                    MatchesShortcut(input, ShortcutAction::MeshEditExtrude) ||
                    MatchesShortcut(input, ShortcutAction::MeshEditSubdivide) ||
                    MatchesShortcut(input, ShortcutAction::MeshEditKnife) ||
-                   MatchesShortcut(input, ShortcutAction::MeshEditConnectVertexPath)) {
+                   MatchesShortcut(input, ShortcutAction::MeshEditConnectVertexPath) ||
+                   MatchesShortcut(input, ShortcutAction::MeshEditKnifeProject)) {
             // TryStartSceneTransformModal and TryStartSceneExtrudeModal already
             // had the first chance. With nothing selected these are a harmless
             // no-op instead of leaking into the outliner's type-ahead search.

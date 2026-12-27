@@ -2440,6 +2440,550 @@ MeshKnifeBuild BuildMeshKnife(const SceneObject& object,
 }
 
 // ---------------------------------------------------------------------------
+// Knife Project-style projection cut.
+//
+// Every triangle of every selected cutter object is projected along the
+// editor camera rays onto the plane of each target triangle.  A target
+// triangle is partitioned into convex cells by those projected cutter
+// triangles (inside the cutter silhouette / outside it).  This keeps the
+// result independent of cutter winding/backfaces, cuts through the whole
+// target, and preserves positions and UVs by barycentric interpolation.
+// ---------------------------------------------------------------------------
+
+struct ProjectionCutTriangle {
+    Vec3 w[3]{};
+};
+
+struct MeshProjectionCutBuild {
+    bool ok = false;
+    SceneMesh mesh;
+    std::vector<SceneMeshRenderer> renderers;
+    std::set<int> selection;
+    int cutCount = 0;
+};
+
+namespace {
+
+float ProjectionCutSignedArea(const std::vector<Vec2>& polygon) {
+    float twiceArea = 0.0f;
+    for (size_t i = 0; i < polygon.size(); ++i) {
+        const Vec2& a = polygon[i];
+        const Vec2& b = polygon[(i + 1) % polygon.size()];
+        twiceArea += a.x * b.y - b.x * a.y;
+    }
+    return twiceArea * 0.5f;
+}
+
+void ProjectionCutBounds(const std::vector<Vec2>& polygon, float& minX, float& minY,
+                         float& maxX, float& maxY) {
+    minX = minY = std::numeric_limits<float>::max();
+    maxX = maxY = -std::numeric_limits<float>::max();
+    for (const Vec2& point : polygon) {
+        minX = std::min(minX, point.x);
+        minY = std::min(minY, point.y);
+        maxX = std::max(maxX, point.x);
+        maxY = std::max(maxY, point.y);
+    }
+}
+
+bool ProjectionCutBoundsOverlap(const std::vector<Vec2>& a, const std::vector<Vec2>& b) {
+    float aminX = 0.0f;
+    float aminY = 0.0f;
+    float amaxX = 0.0f;
+    float amaxY = 0.0f;
+    float bminX = 0.0f;
+    float bminY = 0.0f;
+    float bmaxX = 0.0f;
+    float bmaxY = 0.0f;
+    ProjectionCutBounds(a, aminX, aminY, amaxX, amaxY);
+    ProjectionCutBounds(b, bminX, bminY, bmaxX, bmaxY);
+    constexpr float kMargin = 1.0e-6f;
+    return amaxX >= bminX - kMargin && amaxY >= bminY - kMargin &&
+           bmaxX >= aminX - kMargin && bmaxY >= aminY - kMargin;
+}
+
+// Sutherland-Hodgman against one directed half-plane.  With keepLeft the
+// result is the part of `polygon` inside the edge a->b; otherwise it is the
+// part on the other side.  The corner list is kept duplicate-free at the
+// crossing points so convex cells stay clean even at high DPI.
+void ProjectionCutClipHalfPlane(const std::vector<Vec2>& polygon, const Vec2& a,
+                                const Vec2& b, bool keepLeft,
+                                std::vector<Vec2>& out) {
+    out.clear();
+    if (polygon.size() < 3) {
+        return;
+    }
+    const float edgeX = b.x - a.x;
+    const float edgeY = b.y - a.y;
+    const auto side = [&](const Vec2& p) {
+        const float value = edgeX * (p.y - a.y) - edgeY * (p.x - a.x);
+        return keepLeft ? value : -value;
+    };
+    constexpr float kEpsilon = 1.0e-7f;
+    for (size_t i = 0; i < polygon.size(); ++i) {
+        const Vec2& s = polygon[i];
+        const Vec2& e = polygon[(i + 1) % polygon.size()];
+        const float ds = side(s);
+        const float de = side(e);
+        const bool insideS = ds >= -kEpsilon;
+        const bool insideE = de >= -kEpsilon;
+        if (insideS != insideE) {
+            const float denom = ds - de;
+            const float t = std::fabs(denom) > 1.0e-12f
+                                ? std::clamp(ds / denom, 0.0f, 1.0f)
+                                : 0.0f;
+            out.push_back({s.x + (e.x - s.x) * t, s.y + (e.y - s.y) * t});
+        }
+        if (insideE) {
+            out.push_back(e);
+        }
+    }
+    // Remove consecutive duplicates (including the closing couple).
+    std::vector<Vec2> unique;
+    unique.reserve(out.size());
+    for (const Vec2& point : out) {
+        if (unique.empty() ||
+            std::fabs(unique.back().x - point.x) + std::fabs(unique.back().y - point.y) >
+                1.0e-7f) {
+            unique.push_back(point);
+        }
+    }
+    if (unique.size() > 1 &&
+        std::fabs(unique.front().x - unique.back().x) +
+                std::fabs(unique.front().y - unique.back().y) <=
+            1.0e-7f) {
+        unique.pop_back();
+    }
+    out = std::move(unique);
+}
+
+void ProjectionCutClipConvex(const std::vector<Vec2>& polygon,
+                             const std::vector<Vec2>& convex,
+                             std::vector<Vec2>& out) {
+    out = polygon;
+    for (size_t i = 0; i < convex.size() && out.size() >= 3; ++i) {
+        std::vector<Vec2> next;
+        ProjectionCutClipHalfPlane(out, convex[i], convex[(i + 1) % convex.size()],
+                                   true, next);
+        out = std::move(next);
+    }
+    if (std::fabs(ProjectionCutSignedArea(out)) <= 1.0e-8f) {
+        out.clear();
+    }
+}
+
+// Partition convex `polygon` into `inside` (the part covered by convex `clip`)
+// and disjoint `outside` pieces.  The outside pieces are produced by clipping
+// against the previous clip half-planes but the current opposite half-plane,
+// so their union is exactly polygon \ clip and no cell is duplicated.
+void ProjectionCutSplitByConvex(const std::vector<Vec2>& polygon,
+                                const std::vector<Vec2>& clip,
+                                std::vector<std::vector<Vec2>>& inside,
+                                std::vector<std::vector<Vec2>>& outside) {
+    std::vector<Vec2> in;
+    ProjectionCutClipConvex(polygon, clip, in);
+    if (!in.empty()) {
+        inside.push_back(std::move(in));
+    }
+    std::vector<Vec2> remaining = polygon;
+    for (size_t i = 0; i < clip.size() && remaining.size() >= 3; ++i) {
+        std::vector<Vec2> piece;
+        ProjectionCutClipHalfPlane(remaining, clip[i], clip[(i + 1) % clip.size()],
+                                   false, piece);
+        if (piece.size() >= 3 && std::fabs(ProjectionCutSignedArea(piece)) > 1.0e-8f) {
+            outside.push_back(std::move(piece));
+        }
+        std::vector<Vec2> next;
+        ProjectionCutClipHalfPlane(remaining, clip[i], clip[(i + 1) % clip.size()],
+                                   true, next);
+        remaining = std::move(next);
+    }
+}
+
+} // namespace
+
+MeshProjectionCutBuild BuildMeshProjectionCut(
+    const SceneObject& target, const SceneDocument& document,
+    const std::vector<const SceneObject*>& cutters, SceneMeshSelectMode mode,
+    const MeshEditCamera& camera, const Mat4& targetWorld) {
+    MeshProjectionCutBuild result;
+    if (!target.mesh.has_value() || target.mesh->vertices.empty() ||
+        target.mesh->polygons.empty() || cutters.empty()) {
+        return result;
+    }
+    SceneMesh old = *target.mesh;
+    SceneMeshEnsureUVs(old);
+    const std::vector<int> owners = BuildFaceRendererOwners(target);
+    std::vector<ProjectionCutTriangle> cutterTriangles;
+    constexpr size_t kMaxCutterTriangles = 60000;
+    for (const SceneObject* cutter : cutters) {
+        if (!cutter || !cutter->mesh.has_value() || cutter->id == target.id) {
+            continue;
+        }
+        const SceneMesh& cutterMesh = *cutter->mesh;
+        const Mat4 cutterWorld = document.WorldMatrix(cutter->id);
+        for (const std::vector<uint32_t>& polygon : cutterMesh.polygons) {
+            if (polygon.size() < 3 || cutterTriangles.size() >= kMaxCutterTriangles) {
+                continue;
+            }
+            const std::vector<uint32_t> triangles =
+                SceneMeshTriangulatePolygon(cutterMesh.vertices, polygon);
+            for (size_t t = 0; t + 2 < triangles.size() &&
+                               cutterTriangles.size() < kMaxCutterTriangles;
+                 t += 3) {
+                ProjectionCutTriangle triangle;
+                bool valid = true;
+                for (int k = 0; k < 3; ++k) {
+                    const uint32_t index = triangles[t + static_cast<size_t>(k)];
+                    if (index >= cutterMesh.vertices.size()) {
+                        valid = false;
+                        break;
+                    }
+                    triangle.w[k] =
+                        MeshTransformPoint(cutterWorld, cutterMesh.vertices[index]);
+                }
+                if (valid) {
+                    cutterTriangles.push_back(triangle);
+                }
+            }
+        }
+    }
+    if (cutterTriangles.empty()) {
+        return result;
+    }
+
+    SceneMesh next;
+    next.smoothShading = old.smoothShading;
+    std::vector<int> outOwner;
+    std::map<std::tuple<long long, long long, long long>, uint32_t> vertexMap;
+    const auto vertexIndex = [&](const Vec3& local) -> uint32_t {
+        constexpr float kQuantize = 100000.0f;
+        const auto key = std::make_tuple(
+            static_cast<long long>(std::llround(local.x * kQuantize)),
+            static_cast<long long>(std::llround(local.y * kQuantize)),
+            static_cast<long long>(std::llround(local.z * kQuantize)));
+        const auto found = vertexMap.find(key);
+        if (found != vertexMap.end()) {
+            return found->second;
+        }
+        const uint32_t index = static_cast<uint32_t>(next.vertices.size());
+        next.vertices.push_back(local);
+        vertexMap.emplace(key, index);
+        return index;
+    };
+
+    bool didSplit = false;
+    const size_t oldPolygonCount = old.polygons.size();
+    std::vector<Vec2> targetScreen(3);
+    for (size_t face = 0; face < old.polygons.size(); ++face) {
+        const std::vector<uint32_t>& polygon = old.polygons[face];
+        if (polygon.size() < 3) {
+            continue;
+        }
+        const std::vector<uint32_t> triangles =
+            SceneMeshTriangulatePolygon(old.vertices, polygon);
+        const std::vector<Vec2>& faceUVs =
+            face < old.polygonUVs.size() ? old.polygonUVs[face] : std::vector<Vec2>{};
+        for (size_t t = 0; t + 2 < triangles.size(); t += 3) {
+            int corners[3] = {-1, -1, -1};
+            Vec3 local[3];
+            Vec3 world[3];
+            Vec2 uv[3];
+            bool valid = true;
+            for (int k = 0; k < 3; ++k) {
+                const uint32_t vertex = triangles[t + static_cast<size_t>(k)];
+                if (vertex >= old.vertices.size()) {
+                    valid = false;
+                    break;
+                }
+                for (size_t c = 0; c < polygon.size(); ++c) {
+                    if (polygon[c] == vertex) {
+                        corners[k] = static_cast<int>(c);
+                        break;
+                    }
+                }
+                if (corners[k] < 0 || static_cast<size_t>(corners[k]) >= faceUVs.size()) {
+                    valid = false;
+                    break;
+                }
+                local[k] = old.vertices[vertex];
+                world[k] = MeshTransformPoint(targetWorld, local[k]);
+                uv[k] = faceUVs[static_cast<size_t>(corners[k])];
+            }
+            if (!valid) {
+                continue;
+            }
+            const auto appendFallbackTriangle = [&]() {
+                std::vector<uint32_t> triangle;
+                triangle.reserve(3);
+                for (int k = 0; k < 3; ++k) {
+                    triangle.push_back(vertexIndex(local[k]));
+                }
+                if (triangle[0] == triangle[1] || triangle[1] == triangle[2] ||
+                    triangle[0] == triangle[2]) {
+                    return;
+                }
+                next.polygons.push_back(std::move(triangle));
+                next.polygonUVs.push_back({uv[0], uv[1], uv[2]});
+                outOwner.push_back(face < owners.size() ? owners[face] : 0);
+            };
+            // An edge-on (or otherwise non-projectable) face has no usable
+            // projected area, but it must still survive the cut unchanged.
+            if (!MeshProjectWorld(camera, world[0], targetScreen[0]) ||
+                !MeshProjectWorld(camera, world[1], targetScreen[1]) ||
+                !MeshProjectWorld(camera, world[2], targetScreen[2])) {
+                appendFallbackTriangle();
+                continue;
+            }
+            const float screenArea =
+                (targetScreen[1].x - targetScreen[0].x) *
+                    (targetScreen[2].y - targetScreen[0].y) -
+                (targetScreen[1].y - targetScreen[0].y) *
+                    (targetScreen[2].x - targetScreen[0].x);
+            if (std::fabs(screenArea) < 1.0e-3f) {
+                appendFallbackTriangle();
+                continue;
+            }
+            const Vec3 edge01 = MeshSub(world[1], world[0]);
+            const Vec3 edge02 = MeshSub(world[2], world[0]);
+            const Vec3 rawNormal = MeshCross(edge01, edge02);
+            const float normalLength = std::sqrt(MeshDot(rawNormal, rawNormal));
+            if (normalLength < 1.0e-10f) {
+                appendFallbackTriangle();
+                continue;
+            }
+            const Vec3 planeNormal = MeshScale(rawNormal, 1.0f / normalLength);
+            const float edge01Length = std::sqrt(MeshDot(edge01, edge01));
+            if (edge01Length < 1.0e-10f) {
+                appendFallbackTriangle();
+                continue;
+            }
+            const Vec3 planeU = MeshScale(edge01, 1.0f / edge01Length);
+            const Vec3 planeV = MeshCross(planeNormal, planeU);
+            const auto toPlane = [&](const Vec3& point) {
+                const Vec3 offset = MeshSub(point, world[0]);
+                return Vec2{MeshDot(offset, planeU), MeshDot(offset, planeV)};
+            };
+            const auto projectToPlane = [&](const Vec3& point, Vec2& out) {
+                Vec3 rayOrigin;
+                Vec3 rayDirection;
+                if (camera.perspective) {
+                    const Vec3 relative = MeshSub(point, camera.eye);
+                    const float ahead = MeshDot(relative, camera.forward);
+                    const float length = std::sqrt(MeshDot(relative, relative));
+                    if (ahead <= 1.0e-5f || length <= 1.0e-7f) {
+                        return false;
+                    }
+                    rayOrigin = camera.eye;
+                    rayDirection = MeshScale(relative, 1.0f / length);
+                } else {
+                    rayOrigin = point;
+                    rayDirection = camera.forward;
+                }
+                const float denom = MeshDot(rayDirection, planeNormal);
+                if (std::fabs(denom) < 1.0e-7f) {
+                    return false;
+                }
+                const float distance =
+                    MeshDot(MeshSub(world[0], rayOrigin), planeNormal) / denom;
+                if (camera.perspective && distance <= 1.0e-5f) {
+                    return false;
+                }
+                const Vec3 hit = MeshAdd(rayOrigin, MeshScale(rayDirection, distance));
+                out = toPlane(hit);
+                return std::isfinite(out.x) && std::isfinite(out.y);
+            };
+
+            std::vector<Vec2> original = {Vec2{0.0f, 0.0f},
+                                          Vec2{edge01Length, 0.0f},
+                                          toPlane(world[2])};
+            std::vector<std::vector<Vec2>> pieces;
+            pieces.push_back(original);
+            for (const ProjectionCutTriangle& cutter : cutterTriangles) {
+                std::vector<Vec2> clip(3);
+                if (!projectToPlane(cutter.w[0], clip[0]) ||
+                    !projectToPlane(cutter.w[1], clip[1]) ||
+                    !projectToPlane(cutter.w[2], clip[2])) {
+                    continue;
+                }
+                float area = ProjectionCutSignedArea(clip);
+                if (std::fabs(area) <= 1.0e-8f) {
+                    continue;
+                }
+                if (area < 0.0f) {
+                    std::swap(clip[1], clip[2]);
+                }
+                bool overlapsAny = false;
+                for (const std::vector<Vec2>& piece : pieces) {
+                    if (ProjectionCutBoundsOverlap(piece, clip)) {
+                        overlapsAny = true;
+                        break;
+                    }
+                }
+                if (!overlapsAny) {
+                    continue;
+                }
+                std::vector<std::vector<Vec2>> nextPieces;
+                for (const std::vector<Vec2>& piece : pieces) {
+                    if (!ProjectionCutBoundsOverlap(piece, clip)) {
+                        nextPieces.push_back(piece);
+                        continue;
+                    }
+                    std::vector<std::vector<Vec2>> inside;
+                    std::vector<std::vector<Vec2>> outside;
+                    ProjectionCutSplitByConvex(piece, clip, inside, outside);
+                    if (!inside.empty() && !outside.empty()) {
+                        didSplit = true;
+                    }
+                    for (std::vector<Vec2>& cell : inside) {
+                        nextPieces.push_back(std::move(cell));
+                    }
+                    for (std::vector<Vec2>& cell : outside) {
+                        nextPieces.push_back(std::move(cell));
+                    }
+                }
+                pieces.swap(nextPieces);
+                if (pieces.empty()) {
+                    break;
+                }
+            }
+            for (const std::vector<Vec2>& piece : pieces) {
+                const float area = ProjectionCutSignedArea(piece);
+                if (piece.size() < 3 || std::fabs(area) <= 1.0e-8f) {
+                    continue;
+                }
+                // Twice the triangle area is the determinant of the two
+                // barycentric basis edges (the w1/w2 formulas below already
+                // contain one cross product each).
+                const float denom = 2.0f * ProjectionCutSignedArea(original);
+                if (std::fabs(denom) <= 1.0e-10f) {
+                    continue;
+                }
+                std::vector<uint32_t> outPolygon;
+                std::vector<Vec2> outUVs;
+                outPolygon.reserve(piece.size());
+                outUVs.reserve(piece.size());
+                bool validPiece = true;
+                for (const Vec2& point : piece) {
+                    const float w1 =
+                        ((point.x - original[0].x) * (original[2].y - original[0].y) -
+                         (point.y - original[0].y) *
+                             (original[2].x - original[0].x)) /
+                        denom;
+                    const float w2 =
+                        ((original[1].x - original[0].x) * (point.y - original[0].y) -
+                         (original[1].y - original[0].y) *
+                             (point.x - original[0].x)) /
+                        denom;
+                    const float w0 = 1.0f - w1 - w2;
+                    if (!std::isfinite(w0) || !std::isfinite(w1) ||
+                        !std::isfinite(w2)) {
+                        validPiece = false;
+                        break;
+                    }
+                    // Clamp only tiny numerical excursions; a real outside
+                    // vertex would indicate a bad arrangement and is skipped.
+                    const float minW = std::min(w0, std::min(w1, w2));
+                    if (minW < -1.0e-3f) {
+                        validPiece = false;
+                        break;
+                    }
+                    const float c0 = std::max(0.0f, w0);
+                    const float c1 = std::max(0.0f, w1);
+                    const float c2 = std::max(0.0f, w2);
+                    const float sum = c0 + c1 + c2;
+                    if (sum <= 1.0e-8f) {
+                        validPiece = false;
+                        break;
+                    }
+                    const Vec3 localPoint = MeshScale(
+                        MeshAdd(MeshAdd(MeshScale(local[0], c0), MeshScale(local[1], c1)),
+                                MeshScale(local[2], c2)),
+                        1.0f / sum);
+                    const Vec2 uvPoint{
+                        (uv[0].x * c0 + uv[1].x * c1 + uv[2].x * c2) / sum,
+                        (uv[0].y * c0 + uv[1].y * c1 + uv[2].y * c2) / sum};
+                    if (!std::isfinite(localPoint.x) || !std::isfinite(localPoint.y) ||
+                        !std::isfinite(localPoint.z) || !std::isfinite(uvPoint.x) ||
+                        !std::isfinite(uvPoint.y)) {
+                        validPiece = false;
+                        break;
+                    }
+                    outPolygon.push_back(vertexIndex(localPoint));
+                    outUVs.push_back(uvPoint);
+                }
+                if (!validPiece || outPolygon.size() < 3) {
+                    continue;
+                }
+                // A fan-tessellated boundary can retain a tiny corner that
+                // rounds to the same interning index; never emit a degenerate
+                // polygon with repeated vertices.
+                std::set<uint32_t> distinct(outPolygon.begin(), outPolygon.end());
+                if (distinct.size() != outPolygon.size()) {
+                    continue;
+                }
+                next.polygons.push_back(std::move(outPolygon));
+                next.polygonUVs.push_back(std::move(outUVs));
+                outOwner.push_back(face < owners.size() ? owners[face] : 0);
+            }
+        }
+    }
+    if (!didSplit || next.polygons.empty()) {
+        return result;
+    }
+
+    // Wire-only edges keep their geometry; their endpoints are interned with
+    // the same map so they follow the new topology.
+    for (const SceneMeshEdge& wire : old.wireEdges) {
+        if (wire.a >= old.vertices.size() || wire.b >= old.vertices.size() ||
+            wire.a == wire.b) {
+            continue;
+        }
+        const uint32_t a = vertexIndex(old.vertices[wire.a]);
+        const uint32_t b = vertexIndex(old.vertices[wire.b]);
+        if (a != b) {
+            next.wireEdges.push_back({a, b});
+        }
+    }
+
+    result.ok = true;
+    result.mesh = std::move(next);
+    result.renderers = target.meshRenderers;
+    if (!result.renderers.empty()) {
+        std::vector<std::vector<uint32_t>> owned(result.renderers.size());
+        for (size_t face = 0; face < outOwner.size() &&
+                              face < result.mesh.polygons.size();
+             ++face) {
+            const int owner =
+                std::clamp(outOwner[face], 0,
+                           static_cast<int>(result.renderers.size()) - 1);
+            owned[static_cast<size_t>(owner)].push_back(static_cast<uint32_t>(face));
+        }
+        for (size_t r = 0; r < result.renderers.size(); ++r) {
+            result.renderers[r].faces = std::move(owned[r]);
+        }
+    }
+    if (mode == SceneMeshSelectMode::Vertex) {
+        for (size_t i = 0; i < result.mesh.vertices.size(); ++i) {
+            result.selection.insert(static_cast<int>(i));
+        }
+    } else if (mode == SceneMeshSelectMode::Edge) {
+        const std::vector<SceneMeshEdge> edges = SceneMeshEdges(result.mesh);
+        for (size_t i = 0; i < edges.size(); ++i) {
+            result.selection.insert(static_cast<int>(i));
+        }
+    } else {
+        for (size_t i = 0; i < result.mesh.polygons.size(); ++i) {
+            result.selection.insert(static_cast<int>(i));
+        }
+    }
+    result.cutCount = std::max(
+        1, static_cast<int>(result.mesh.polygons.size()) -
+               static_cast<int>(oldPolygonCount));
+    return result;
+}
+
+// ---------------------------------------------------------------------------
 // Dissolve Edges / Dissolve Faces (Blender's Delete menu alternatives).
 // ---------------------------------------------------------------------------
 
@@ -3118,6 +3662,30 @@ void DrawConnectGlyph(DrawList& drawList, const Rect& box, Color color) {
     drawList.AddCircle(center, std::max(1.2f, size * 0.065f), WithAlpha(color, 210), 12);
 }
 
+// Knife Project glyph: a projected outline above an already-cut mesh edge, with
+// two short rays showing the view direction of the cut.
+void DrawProjectionCutGlyph(DrawList& drawList, const Rect& box, Color color) {
+    const float size = std::min(box.w, box.h);
+    const Vec2 center = box.center();
+    const float thickness = std::max(1.2f, size * 0.075f);
+    const Vec2 a{center.x - size * 0.34f, center.y - size * 0.18f};
+    const Vec2 b{center.x + size * 0.34f, center.y - size * 0.18f};
+    const Vec2 c{center.x + size * 0.18f, center.y + size * 0.34f};
+    const Vec2 d{center.x - size * 0.18f, center.y + size * 0.34f};
+    drawList.AddLine(a, b, thickness, color);
+    drawList.AddLine(b, c, thickness, color);
+    drawList.AddLine(c, d, thickness, color);
+    drawList.AddLine(d, a, thickness, color);
+    const Vec2 lowA{center.x - size * 0.36f, center.y + size * 0.06f};
+    const Vec2 lowB{center.x + size * 0.36f, center.y + size * 0.06f};
+    const Vec2 cutA{center.x - size * 0.10f, center.y + size * 0.06f};
+    const Vec2 cutB{center.x + size * 0.24f, center.y + size * 0.24f};
+    drawList.AddLine(lowA, lowB, thickness * 0.85f, WithAlpha(color, 215));
+    drawList.AddLine(cutA, cutB, thickness, color);
+    drawList.AddCircle(lowA, std::max(1.3f, size * 0.075f), color, 12);
+    drawList.AddCircle(lowB, std::max(1.3f, size * 0.075f), color, 12);
+}
+
 Rect ComputeEditKnifeButton(const Rect& body, float scale) {
     const auto scaled = [scale](float value) { return std::round(value * scale); };
     const Rect subdivide = ComputeEditSubdivideButton(body, scale);
@@ -3128,6 +3696,12 @@ Rect ComputeEditConnectButton(const Rect& body, float scale) {
     const auto scaled = [scale](float value) { return std::round(value * scale); };
     const Rect knife = ComputeEditKnifeButton(body, scale);
     return {knife.x, knife.bottom() + scaled(8.0f), knife.w, knife.h};
+}
+
+Rect ComputeEditProjectionCutButton(const Rect& body, float scale) {
+    const auto scaled = [scale](float value) { return std::round(value * scale); };
+    const Rect connect = ComputeEditConnectButton(body, scale);
+    return {connect.x, connect.bottom() + scaled(8.0f), connect.w, connect.h};
 }
 
 // Compact floating capsule at the top-left of the 3D view. It always lists the

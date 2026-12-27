@@ -270,6 +270,16 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
+    if (scenePrimitivePanel_.active) {
+        UpdateScenePrimitivePanelInput(input);
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
+    }
+
     if (transformModal_.active) {
         UpdateSceneTransformModal(input);
         ComputeLayout();
@@ -317,6 +327,15 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     }
 
     if (TryStartSceneConnectVertexPath(input)) {
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
+    }
+
+    if (TryStartSceneProjectionCut(input)) {
         ComputeLayout();
         LayoutActionMenu();
         LayoutModal();

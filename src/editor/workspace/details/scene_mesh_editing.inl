@@ -791,6 +791,93 @@ Rect EditorWorkspace::SceneEditConnectButtonRect(int panelId) const {
     return ComputeEditConnectButton(body, scale_);
 }
 
+Rect EditorWorkspace::SceneEditProjectionCutButtonRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        !panel->scene.editMode) {
+        return {};
+    }
+    const Rect body = SceneMeshViewportBody(*panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return {};
+    }
+    return ComputeEditProjectionCutButton(body, scale_);
+}
+
+bool EditorWorkspace::SceneMeshProjectionCutAvailable(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        !panel->scene.editMode || panel->scene.materialMode) {
+        return false;
+    }
+    const SceneUiState& state = panel->scene;
+    const SceneObject* target = state.doc.FindObject(state.editObjectId);
+    if (!target || !target->mesh.has_value() || target->mesh->polygons.empty()) {
+        return false;
+    }
+    for (int id : state.selected) {
+        if (id == state.editObjectId) {
+            continue;
+        }
+        const SceneObject* cutter = state.doc.FindObject(id);
+        if (cutter && cutter->mesh.has_value() && !cutter->mesh->vertices.empty() &&
+            !cutter->mesh->polygons.empty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool EditorWorkspace::ApplySceneProjectionCut(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded || !panel->scene.editMode || panel->scene.materialMode) {
+        return false;
+    }
+    SceneUiState& state = panel->scene;
+    SceneObject* target = state.doc.FindObject(state.editObjectId);
+    if (!target || !target->mesh.has_value() || target->mesh->polygons.empty()) {
+        return false;
+    }
+    std::vector<const SceneObject*> cutters;
+    for (int id : state.selected) {
+        if (id == state.editObjectId) {
+            continue;
+        }
+        const SceneObject* cutter = state.doc.FindObject(id);
+        if (cutter && cutter->mesh.has_value() && !cutter->mesh->vertices.empty() &&
+            !cutter->mesh->polygons.empty()) {
+            cutters.push_back(cutter);
+        }
+    }
+    if (cutters.empty()) {
+        return false;
+    }
+    const Rect body = SceneMeshViewportBody(*panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return false;
+    }
+    const MeshEditCamera camera = BuildMeshEditCamera(panel->view, body);
+    const Mat4 world = state.doc.WorldMatrix(target->id);
+    MeshProjectionCutBuild built = BuildMeshProjectionCut(
+        *target, state.doc, cutters, state.editSelectMode, camera, world);
+    if (!built.ok) {
+        return false;
+    }
+    *target->mesh = std::move(built.mesh);
+    target->meshRenderers = std::move(built.renderers);
+    state.editSelected = std::move(built.selection);
+    state.editSelectOrder.clear();
+    state.editHover = -1;
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    state.dirty = true;
+    RefreshSceneTitle(*panel);
+    CommitSceneHistory(*panel, "投影切割");
+    NormalizeSceneMeshEditState(*panel);
+    return true;
+}
+
 std::vector<Rect> EditorWorkspace::SceneMaterialButtonRects(const Panel& panel) const {
     std::vector<Rect> rects;
     const SceneUiState& state = panel.scene;
@@ -2587,6 +2674,26 @@ bool EditorWorkspace::TryStartSceneConnectVertexPath(const UiInput& input) {
         return false;
     }
     return ConnectSceneMeshVertexPath(*panel);
+}
+
+bool EditorWorkspace::TryStartSceneProjectionCut(const UiInput& input) {
+    if (input.mousePressed || input.mousePressedRight || input.mousePressedMiddle ||
+        input.ctrl || input.alt) {
+        return false;
+    }
+    if (!MatchesShortcut(input, ShortcutAction::MeshEditKnifeProject)) {
+        return false;
+    }
+    Panel* panel = PanelAt(mouseX_, mouseY_);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded || !panel->scene.editMode || panel->scene.materialMode) {
+        return false;
+    }
+    if (!SceneMeshViewportBody(*panel).contains(mouseX_, mouseY_)) {
+        return false;
+    }
+    (void)ApplySceneProjectionCut(panel->id);
+    return true;
 }
 
 bool EditorWorkspace::ConnectSceneMeshVertexPath(Panel& panel) {

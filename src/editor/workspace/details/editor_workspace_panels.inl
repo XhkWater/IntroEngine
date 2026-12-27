@@ -716,7 +716,7 @@ int EditorWorkspace::ContextMenuItemCount() const {
     case ContextMenuKind::SceneDrop:
         return 2;
     case ContextMenuKind::SceneAdd:
-        return 4;
+        return 5;
     case ContextMenuKind::OutlinerParent:
         return 4;
     case ContextMenuKind::Outliner:

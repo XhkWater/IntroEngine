@@ -219,7 +219,7 @@
         sendKeys({GLFW_KEY_N}, true, false, true);
         check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "空物体" &&
                   ws.ActionMenuLabelAt(1) == "光源" && ws.ActionMenuLabelAt(2) == "形状" &&
-                  ws.ActionMenuLabelAt(3) == "相机" && ws.ActionMenuLabelAt(4).empty(),
+                  ws.ActionMenuLabelAt(3) == "相机" && ws.ActionMenuLabelAt(4) == "平面",
               "the Ctrl+Alt+N chooser is ready for component and transform tests");
         {
             const Rect emptyItem = ws.ActionMenuItemRect(0);

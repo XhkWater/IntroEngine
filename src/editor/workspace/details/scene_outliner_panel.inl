@@ -198,6 +198,9 @@ void EditorWorkspace::ResetSceneState(Panel& panel) {
     propertyEdit_ = PropertyEditState{};
     propertyPopup_ = PropertyPopupState{};
     transformModal_ = SceneTransformModalState{};
+    if (scenePrimitivePanel_.active && scenePrimitivePanel_.panelId == panel.id) {
+        CancelScenePrimitivePanel();
+    }
     if (sceneMarquee_.panelId == panel.id) {
         sceneMarquee_ = SceneMarqueeState{};
     }

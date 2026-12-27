@@ -429,7 +429,8 @@ bool EditorWorkspace::StartOutlinerRename(Panel& panel, int targetId) {
     return true;
 }
 
-int EditorWorkspace::AddOutlinerObject(Panel& panel, int collectionId, int choice) {
+int EditorWorkspace::AddOutlinerObject(Panel& panel, int collectionId, int choice,
+                                       int vertexCount) {
     if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
         !panel.scene.loaded) {
         return -1;
@@ -440,6 +441,12 @@ int EditorWorkspace::AddOutlinerObject(Panel& panel, int collectionId, int choic
     }
     if (!state.doc.IsCollection(collectionId)) {
         collectionId = state.doc.RootCollection();
+    }
+    if (choice == 9 || choice == 10) {
+        if (vertexCount <= 0) {
+            (void)OpenScenePrimitivePanel(panel, collectionId, choice);
+            return -1;
+        }
     }
     int id = -1;
     if (choice == 0) {
@@ -452,6 +459,12 @@ int EditorWorkspace::AddOutlinerObject(Panel& panel, int collectionId, int choic
         id = state.doc.AddSphereObject(collectionId);
     } else if (choice == 7) {
         id = state.doc.AddCameraObject(collectionId);
+    } else if (choice == 8) {
+        id = state.doc.AddPlaneObject(collectionId);
+    } else if (choice == 9) {
+        id = state.doc.AddCircleObject(collectionId, vertexCount);
+    } else if (choice == 10) {
+        id = state.doc.AddRingObject(collectionId, vertexCount);
     }
     if (id < 0) {
         return -1;
@@ -478,6 +491,12 @@ int EditorWorkspace::AddOutlinerObject(Panel& panel, int collectionId, int choic
         historyLabel = "添加球体";
     } else if (choice == 7) {
         historyLabel = "添加相机";
+    } else if (choice == 8) {
+        historyLabel = "添加平面";
+    } else if (choice == 9) {
+        historyLabel = "添加圆形";
+    } else if (choice == 10) {
+        historyLabel = "添加圆环";
     } else if (choice >= 1 && choice <= 4) {
         historyLabel =
             std::string("添加") +

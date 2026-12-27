@@ -500,7 +500,7 @@
                   uiWs.ActionMenuLabelAt(1) == "光源" &&
                   uiWs.ActionMenuLabelAt(2) == "形状" &&
                   uiWs.ActionMenuLabelAt(3) == "相机" &&
-                  uiWs.ActionMenuLabelAt(4).empty() && !uiWs.ActionSubmenuOpen(),
+                  uiWs.ActionMenuLabelAt(4) == "平面" && !uiWs.ActionSubmenuOpen(),
               "the new-object menu offers 相机 directly on the first level like 空物体, not as a category");
         {
             const Rect cameraItem = uiWs.ActionMenuItemRect(3);
@@ -664,7 +664,7 @@
                       uiWs.ActionSubmenuLabelAt(1) == "光源" &&
                       uiWs.ActionSubmenuLabelAt(2) == "形状" &&
                       uiWs.ActionSubmenuLabelAt(3) == "相机" &&
-                      uiWs.ActionSubmenuLabelAt(4).empty(),
+                      uiWs.ActionSubmenuLabelAt(4) == "平面",
                   "the viewport 添加 flyout lists the ungrouped 相机 alongside 空物体");
             const Rect cameraChoice = uiWs.ActionSubmenuItemRect(3);
             clickAt(cameraChoice.center().x, cameraChoice.center().y);
@@ -686,7 +686,7 @@
                   uiWs.ActionMenuLabelAt(1) == "光源" &&
                   uiWs.ActionMenuLabelAt(2) == "形状" &&
                   uiWs.ActionMenuLabelAt(3) == "相机" &&
-                  uiWs.ActionMenuLabelAt(4).empty(),
+                  uiWs.ActionMenuLabelAt(4) == "平面",
               "the new-object chooser is ready to add a sphere from the 形状 category");
         {
             const Rect shapeCategory = uiWs.ActionMenuItemRect(2);

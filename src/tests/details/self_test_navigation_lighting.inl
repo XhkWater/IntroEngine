@@ -502,10 +502,11 @@
                           ws.ActionSubmenuLabelAt(1) == "光源" &&
                           ws.ActionSubmenuLabelAt(2) == "形状" &&
                           ws.ActionSubmenuLabelAt(3) == "相机" &&
-                          ws.ActionSubmenuLabelAt(4).empty() &&
+                          ws.ActionSubmenuLabelAt(4) == "平面" &&
                           ws.ActionSubmenuItemRect(0).w > 0.0f &&
                           ws.ActionSubmenuItemRect(1).w > 0.0f &&
-                          ws.ActionSubmenuItemRect(3).w > 0.0f && !ws.ActionChildMenuOpen(),
+                          ws.ActionSubmenuItemRect(3).w > 0.0f &&
+                          ws.ActionSubmenuItemRect(4).w > 0.0f && !ws.ActionChildMenuOpen(),
                       "添加 opens the object chooser with 空物体, the 光源 / 形状 categories and the ungrouped 相机 on its first level");
                 const Rect categoryItem = ws.ActionSubmenuItemRect(1);
                 hoverAt(categoryItem.center().x, categoryItem.center().y);
@@ -550,7 +551,7 @@
                           ws.ActionMenuLabelAt(1) == "光源" &&
                           ws.ActionMenuLabelAt(2) == "形状" &&
                           ws.ActionMenuLabelAt(3) == "相机" &&
-                          ws.ActionMenuLabelAt(4).empty() && !ws.ActionSubmenuOpen(),
+                          ws.ActionMenuLabelAt(4) == "平面" && !ws.ActionSubmenuOpen(),
                       "Ctrl+Alt+N opens the object chooser with 空物体, 光源, 形状 and the ungrouped 相机");
                 const Rect categoryItem = ws.ActionMenuItemRect(1);
                 hoverAt(categoryItem.center().x, categoryItem.center().y);
@@ -582,7 +583,7 @@
                           ws.ActionMenuLabelAt(1) == "光源" &&
                           ws.ActionMenuLabelAt(2) == "形状" &&
                           ws.ActionMenuLabelAt(3) == "相机" &&
-                          ws.ActionMenuLabelAt(4).empty() && !ws.ActionSubmenuOpen(),
+                          ws.ActionMenuLabelAt(4) == "平面" && !ws.ActionSubmenuOpen(),
                       "Ctrl+Alt+N opens the first-level object chooser with 空物体, 光源, 形状 and 相机");
                 const Rect categoryItem = ws.ActionMenuItemRect(1);
                 // The first level and its flyout must touch with no gap.

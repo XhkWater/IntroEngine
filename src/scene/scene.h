@@ -156,6 +156,9 @@ struct SceneMesh {
 enum class SceneShapeKind : int {
     Cube = 0,
     Sphere = 1,
+    Plane = 2,
+    Circle = 3,
+    Ring = 4,
 };
 
 // Where a Mesh Renderer obtains its material maps. Realtime evaluates the
@@ -195,6 +198,19 @@ constexpr int kSceneSphereStacks = 16;
 // All triangles are wound counter-clockwise when viewed from outside.
 SceneMesh MakeSphereSceneMesh(int segments = kSceneSphereSegments,
                               int stacks = kSceneSphereStacks);
+// Flat Z-up plane primitives. Plane is a centred 1x1 quad, Circle is a single
+// n-gon disc and Ring is an annulus made from n quads. Both circles have an
+// outer radius of 0.5 and accept 3..512 vertices; with 4 vertices the Circle
+// is an exact square and the Ring is a square annulus.
+constexpr int kSceneCircleDefaultVertices = 32;
+constexpr int kSceneCircleMinVertices = 3;
+constexpr int kSceneCircleMaxVertices = 512;
+SceneMesh MakePlaneSceneMesh();
+SceneMesh MakeCircleSceneMesh(int vertices = kSceneCircleDefaultVertices);
+SceneMesh MakeRingSceneMesh(int vertices = kSceneCircleDefaultVertices,
+                            float innerRadiusRatio = 0.5f);
+// Serialized .iscene "type" string ("Cube", "Sphere", "Plane", "Circle", "Ring").
+const char* SceneShapeTypeName(SceneShapeKind kind);
 SceneMeshRenderer MakeDefaultSceneMeshRenderer();
 // UV helpers. Default UVs use an upright per-face box projection normalised to
 // 0..1, so a newly created cube shows one whole texture per face.
@@ -426,6 +442,12 @@ public:
     int AddCubeObject(int collectionId);
     // Creates a 球体 shape: Transform + Mesh (triangle sphere) + MeshRenderer.
     int AddSphereObject(int collectionId);
+    // Creates a flat plane / circle / ring mesh shape. Circle and ring use the
+    // requested vertex count (clamped to 3..512); 4 produces a square.
+    int AddPlaneObject(int collectionId);
+    int AddCircleObject(int collectionId, int vertices = kSceneCircleDefaultVertices);
+    int AddRingObject(int collectionId, int vertices = kSceneCircleDefaultVertices,
+                      float innerRadiusRatio = 0.5f);
     // Creates an object owning Transform + Light with Unity's defaults for
     // the requested light type in the given collection.
     int AddLightObject(int collectionId, SceneLightType type);

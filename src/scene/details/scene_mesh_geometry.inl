@@ -243,6 +243,81 @@ SceneMesh MakeSphereSceneMesh(int segments, int stacks) {
     return mesh;
 }
 
+SceneMesh MakePlaneSceneMesh() {
+    SceneMesh mesh;
+    mesh.vertices = {
+        {-0.5f, -0.5f, 0.0f},
+        {0.5f, -0.5f, 0.0f},
+        {0.5f, 0.5f, 0.0f},
+        {-0.5f, 0.5f, 0.0f},
+    };
+    mesh.polygons = {{0, 1, 2, 3}};
+    SceneMeshResetUVs(mesh);
+    return mesh;
+}
+
+SceneMesh MakeCircleSceneMesh(int vertices) {
+    vertices = std::clamp(vertices, kSceneCircleMinVertices, kSceneCircleMaxVertices);
+    SceneMesh mesh;
+    mesh.vertices.reserve(static_cast<size_t>(vertices));
+    std::vector<uint32_t> polygon;
+    polygon.reserve(static_cast<size_t>(vertices));
+    for (int i = 0; i < vertices; ++i) {
+        // Start at 45 degrees so a four-vertex circle is an axis-aligned square.
+        const float angle = kPi * 0.25f + 2.0f * kPi * static_cast<float>(i) /
+                            static_cast<float>(vertices);
+        mesh.vertices.push_back({0.5f * std::cos(angle), 0.5f * std::sin(angle), 0.0f});
+        polygon.push_back(static_cast<uint32_t>(i));
+    }
+    mesh.polygons.push_back(std::move(polygon));
+    SceneMeshResetUVs(mesh);
+    return mesh;
+}
+
+SceneMesh MakeRingSceneMesh(int vertices, float innerRadiusRatio) {
+    vertices = std::clamp(vertices, kSceneCircleMinVertices, kSceneCircleMaxVertices);
+    innerRadiusRatio = std::clamp(innerRadiusRatio, 0.05f, 0.95f);
+    const float outerRadius = 0.5f;
+    const float innerRadius = outerRadius * innerRadiusRatio;
+    SceneMesh mesh;
+    mesh.vertices.reserve(static_cast<size_t>(vertices) * 2);
+    for (int ring = 0; ring < 2; ++ring) {
+        const float radius = ring == 0 ? outerRadius : innerRadius;
+        for (int i = 0; i < vertices; ++i) {
+            const float angle = kPi * 0.25f + 2.0f * kPi * static_cast<float>(i) /
+                                static_cast<float>(vertices);
+            mesh.vertices.push_back(
+                {radius * std::cos(angle), radius * std::sin(angle), 0.0f});
+        }
+    }
+    mesh.polygons.reserve(static_cast<size_t>(vertices));
+    for (int i = 0; i < vertices; ++i) {
+        const int next = (i + 1) % vertices;
+        mesh.polygons.push_back({static_cast<uint32_t>(i),
+                                 static_cast<uint32_t>(next),
+                                 static_cast<uint32_t>(vertices + next),
+                                 static_cast<uint32_t>(vertices + i)});
+    }
+    SceneMeshResetUVs(mesh);
+    return mesh;
+}
+
+const char* SceneShapeTypeName(SceneShapeKind kind) {
+    switch (kind) {
+    case SceneShapeKind::Cube:
+        return "Cube";
+    case SceneShapeKind::Sphere:
+        return "Sphere";
+    case SceneShapeKind::Plane:
+        return "Plane";
+    case SceneShapeKind::Circle:
+        return "Circle";
+    case SceneShapeKind::Ring:
+        return "Ring";
+    }
+    return "Cube";
+}
+
 SceneMeshRenderer MakeDefaultSceneMeshRenderer() {
     return SceneMeshRenderer{};
 }

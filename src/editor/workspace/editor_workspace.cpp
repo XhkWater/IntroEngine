@@ -34,6 +34,7 @@ namespace intro {
 #include "details/editor_workspace_scripts.inl"
 #include "details/editor_workspace_scene_view.inl"
 #include "details/editor_workspace_scene_tools.inl"
+#include "details/scene_primitive_panel.inl"
 #include "details/editor_workspace_panels.inl"
 #include "details/editor_workspace_explorer.inl"
 #include "details/editor_workspace_explorer_selection.inl"

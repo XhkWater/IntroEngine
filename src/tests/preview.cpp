@@ -74,6 +74,8 @@ namespace intro {
 #include "details/self_test_subdivide.inl"
 #include "details/self_test_knife_tools.inl"
 #include "details/self_test_editor_view_modes.inl"
+#include "details/self_test_flat_primitives.inl"
+#include "details/self_test_projection_cut.inl"
 #include "details/self_test_inward_extrude.inl"
 #include "details/self_test_uv_assignment.inl"
 #include "details/self_test_material_graph.inl"

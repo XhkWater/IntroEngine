@@ -424,13 +424,16 @@ int EditorWorkspace::ContextMenuSubmenuCount() const {
         if (actionMenu_.submenuParentItem == 2) {
             return 2;
         }
+        if (actionMenu_.submenuParentItem == 4) {
+            return 3;
+        }
     }
     if (actionMenu_.kind == ContextMenuKind::Scene && actionMenu_.submenuParentItem == 0) {
-        return 4;
+        return 5;
     }
     if (actionMenu_.kind == ContextMenuKind::Outliner) {
         if (actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::AddObject)) {
-            return 4;
+            return 5;
         }
         if (actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::SetChildObject)) {
             return 4;
@@ -449,6 +452,8 @@ const char* EditorWorkspace::SceneAddChoiceLabel(int index) const {
         return "形状";
     case 3:
         return "相机";
+    case 4:
+        return "平面";
     default:
         return "";
     }
@@ -457,6 +462,18 @@ const char* EditorWorkspace::SceneAddChoiceLabel(int index) const {
 const char* EditorWorkspace::ContextMenuChildLabel(int index) const {
     if (actionMenu_.childParentSubItem == 2) {
         return index == 0 ? "正方体" : (index == 1 ? "球体" : "");
+    }
+    if (actionMenu_.childParentSubItem == 4) {
+        switch (index) {
+        case 0:
+            return "平面";
+        case 1:
+            return "圆形";
+        case 2:
+            return "圆环";
+        default:
+            return "";
+        }
     }
     switch (index) {
     case 0:
@@ -481,6 +498,10 @@ const char* EditorWorkspace::ContextMenuSubmenuLabel(int index) const {
         actionMenu_.submenuParentItem == 2) {
         return index == 0 ? "正方体" : (index == 1 ? "球体" : "");
     }
+    if (actionMenu_.kind == ContextMenuKind::SceneAdd &&
+        actionMenu_.submenuParentItem == 4) {
+        return index == 0 ? "平面" : (index == 1 ? "圆形" : (index == 2 ? "圆环" : ""));
+    }
     if (actionMenu_.kind == ContextMenuKind::Outliner &&
         actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::SetChildObject)) {
         switch (index) {
@@ -504,9 +525,9 @@ bool EditorWorkspace::ContextMenuSubmenuItemHasChild(int index) const {
         (actionMenu_.kind == ContextMenuKind::Scene && actionMenu_.submenuParentItem == 0) ||
         (actionMenu_.kind == ContextMenuKind::Outliner &&
          actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::AddObject));
-    // Entries 1 and 2 are the 光源 and 形状 categories; 0 空物体 and 3 相机
-    // are created directly without a category.
-    return chooserSubmenu && (index == 1 || index == 2);
+    // Entries 1, 2 and 4 are the 光源 / 形状 / 平面 categories; 0 空物体 and
+    // 3 相机 are created directly without a category.
+    return chooserSubmenu && (index == 1 || index == 2 || index == 4);
 }
 
 int EditorWorkspace::ContextMenuChildCount() const {
@@ -516,6 +537,9 @@ int EditorWorkspace::ContextMenuChildCount() const {
     }
     if (actionMenu_.childParentSubItem == 2) {
         return 2;
+    }
+    if (actionMenu_.childParentSubItem == 4) {
+        return 3;
     }
     return 4;
 }

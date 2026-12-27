@@ -678,11 +678,33 @@ public:
     bool SceneKnifeXray() const { return sceneKnife_.active && sceneKnife_.xray; }
     Rect SceneEditKnifeButtonRect(int panelId) const;
     Rect SceneEditConnectButtonRect(int panelId) const;
+    // Blender-style Knife Project: the active edit mesh is cut by every other
+    // selected mesh object, projected along the current view.  Cutters must be
+    // selected together with the edit object in Object / Edit Mode.
+    Rect SceneEditProjectionCutButtonRect(int panelId) const;
+    bool SceneMeshProjectionCutAvailable(int panelId) const;
+    bool ApplySceneProjectionCut(int panelId);
     // Delete menu shown for Edge / Face selections (删除 / 融并边 / 融并面).
     bool SceneMeshDeleteMenuOpen() const { return sceneDeleteMenu_.open; }
     int SceneMeshDeleteMenuItemCount() const { return sceneDeleteMenu_.open ? 2 : 0; }
     Rect SceneMeshDeleteMenuItemRect(int panelId, int index) const;
     std::string SceneMeshDeleteMenuItemLabel(int panelId, int index) const;
+    // 平面 object category: the small numeric panel opened before creating a
+    // 圆形 or 圆环.  Its field accepts 3..512 vertices; 4 creates a square.
+    bool ScenePrimitivePanelActive() const { return scenePrimitivePanel_.active; }
+    int ScenePrimitivePanelKind() const {
+        return scenePrimitivePanel_.active ? scenePrimitivePanel_.choice : -1;
+    }
+    std::string ScenePrimitivePanelVertexText() const;
+    int ScenePrimitivePanelVertexCount() const;
+    Rect ScenePrimitivePanelRect() const;
+    Rect ScenePrimitivePanelFieldRect() const;
+    Rect ScenePrimitivePanelMinusRect() const;
+    Rect ScenePrimitivePanelPlusRect() const;
+    Rect ScenePrimitivePanelCancelRect() const;
+    Rect ScenePrimitivePanelConfirmRect() const;
+    bool ConfirmScenePrimitivePanel();
+    void CancelScenePrimitivePanel();
     // Material Mode (材质设置): only polygon faces are selectable and the
     // floating palette lists one button per Mesh Renderer with its 编号.
     // The first nine renderers carry a 1..9 shortcut badge, later ones none.
@@ -1183,6 +1205,25 @@ private:
     SceneKnifeState sceneKnife_;
     SceneDeleteMenuState sceneDeleteMenu_;
 
+    // Floating 顶点数 panel shown when 圆形 / 圆环 is picked from the 平面
+    // category.  The object is only inserted after 创建 confirms the count.
+    struct ScenePrimitivePanelState {
+        bool active = false;
+        int panelId = -1;
+        int collectionId = -1;
+        int choice = 9; // 9 = 圆形, 10 = 圆环
+        std::string text = "32";
+        bool textSelected = true;
+        Rect rect{};
+        Rect field{};
+        Rect minus{};
+        Rect plus{};
+        Rect cancel{};
+        Rect confirm{};
+    };
+
+    ScenePrimitivePanelState scenePrimitivePanel_;
+
     // Left-button press / drag in the 3D view. A press that never crosses the
     // drag threshold is a click pick; a longer drag becomes a marquee box.
     struct SceneMarqueeState {
@@ -1646,6 +1687,7 @@ private:
     void DrawSceneKnifeHud(DrawList& drawList, const Panel& panel);
     // Blender-style Connect Vertex Path (J).
     bool TryStartSceneConnectVertexPath(const UiInput& input);
+    bool TryStartSceneProjectionCut(const UiInput& input);
     bool ConnectSceneMeshVertexPath(Panel& panel);
     // Delete menu for Edge / Face selections and Dissolve.
     bool OpenSceneMeshDeleteMenu(Panel& panel);
@@ -1783,8 +1825,15 @@ private:
     // Scene outliner actions, clipboard and drag / drop
     // Adds the object chosen in the shared object chooser: 0 = Empty,
     // 1..4 = Directional / Point / Spot / Area light, 5 = Cube, 6 = Sphere,
-    // 7 = Camera.
-    int AddOutlinerObject(Panel& panel, int collectionId, int choice);
+    // 7 = Camera, 8 = Plane, 9 = Circle, 10 = Ring.  Circle / Ring with
+    // vertexCount <= 0 open the 顶点数 panel instead of creating immediately.
+    int AddOutlinerObject(Panel& panel, int collectionId, int choice,
+                          int vertexCount = 0);
+    bool OpenScenePrimitivePanel(Panel& panel, int collectionId, int choice);
+    void LayoutScenePrimitivePanel();
+    void UpdateScenePrimitivePanelInput(const UiInput& input);
+    void StepScenePrimitivePanelVertexCount(int delta);
+    void DrawScenePrimitivePanel(DrawList& drawList, const Panel& panel);
     int AddOutlinerNewCollection(Panel& panel, int parentCollectionId);
     void ExecuteOutlinerAction(Panel& panel, OutlinerAction action);
     bool OutlinerCanEditSelection(const Panel& panel) const;

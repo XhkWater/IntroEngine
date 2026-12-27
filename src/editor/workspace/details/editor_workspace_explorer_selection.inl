@@ -1192,12 +1192,20 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
         if (pressedChildItem >= 0 && pressedChildItem < ContextMenuChildCount() &&
             actionMenu_.childItems[pressedChildItem].contains(mx, my) &&
             actionMenu_.childEnabled[pressedChildItem]) {
-            // Child menu entries: 光源 lists the four lights (choices 1..4),
-            // 形状 lists 正方体 (choice 5) and 球体 (choice 6).
-            const int choice =
-                actionMenu_.childParentSubItem == 2
-                    ? (pressedChildItem == 0 ? 5 : (pressedChildItem == 1 ? 6 : -1))
-                    : 1 + pressedChildItem;
+            // Child menu entries: 光源 lists the four lights (1..4), 形状
+            // lists 正方体 / 球体 (5..6) and 平面 lists 平面 / 圆形 / 圆环
+            // (8..10).  Circle and Ring open their 顶点数 panel first.
+            int choice = -1;
+            if (actionMenu_.childParentSubItem == 2) {
+                choice = pressedChildItem == 0 ? 5 : (pressedChildItem == 1 ? 6 : -1);
+            } else if (actionMenu_.childParentSubItem == 4) {
+                choice = pressedChildItem == 0 ? 8
+                                               : (pressedChildItem == 1
+                                                      ? 9
+                                                      : (pressedChildItem == 2 ? 10 : -1));
+            } else {
+                choice = 1 + pressedChildItem;
+            }
             const int targetCollection = actionMenu_.contextCollectionId;
             Panel* targetPanel = FindPanel(actionMenu_.panelId);
             DismissActionMenu();
@@ -1213,7 +1221,8 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             const int parentItem = actionMenu_.submenuParentItem;
             if (kind == ContextMenuKind::SceneAdd) {
                 // Ctrl+Alt+N opens the object chooser: 光源 directly lists the
-                // four lights and 形状 directly lists 正方体 / 球体.
+                // four lights, 形状 lists 正方体 / 球体 and 平面 lists
+                // 平面 / 圆形 / 圆环.
                 const int targetCollection = actionMenu_.contextCollectionId;
                 Panel* targetPanel = FindPanel(actionMenu_.panelId);
                 int choice = -1;
@@ -1234,8 +1243,8 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
                        (kind == ContextMenuKind::Outliner &&
                         parentItem == static_cast<int>(OutlinerAction::AddObject))) {
                 // Object chooser submenu: entry 0 is 空物体 and entry 3 is the
-                // ungrouped 相机. Entries 1 (光源) and 2 (形状) are handled by
-                // the child flyout above.
+                // ungrouped 相机. Entries 1/2/4 (光源 / 形状 / 平面) are
+                // handled by the child flyout above.
                 const int targetCollection = actionMenu_.contextCollectionId;
                 Panel* targetPanel = FindPanel(actionMenu_.panelId);
                 DismissActionMenu();
