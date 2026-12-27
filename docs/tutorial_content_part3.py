@@ -56,7 +56,7 @@ $p = Start-Process $rel -ArgumentList @(
 ) -Wait -PassThru
 "Release preview exit = $($p.ExitCode)"
 Get-Content ".\build\previews\preview-report.txt" -Tail 6"""),
-    ("p", "本次编写时的验证结果：Release 与 Debug 均从 v0.1.1 对应源码重新构建并成功链接（已静态链接 MSVC 运行库，体积随源码版本变化）；两份 `--self-test` 各自串行运行，均为 `RESULT PASS`、**各 1494 项 PASS / 0 项 FAIL**。自测包含 v0.1.1 的平面/圆形/圆环、裁切、连接顶点路径、融并共面检查、投影切割的可见面与未切面保留、30° 自动平滑及持久化，也保留“文件 → 打包”文件夹产物、打包后 EXE 直接加载脚本库的无窗口端到端验证、三级脚本日志与虚拟鼠标、脚本删除清理、本文件/继承成员代码提示、聚焦场景重挂载、材质整面板拖放与脚本类型模板。Release 的 `--preview --validation` 不涉及本次网格功能，发布说明以实际运行结果为准。你的硬件/驱动可能让耗时和具体 GPU 统计不同，但 `RESULT PASS` 与退出码 0 应一致。"),
+    ("p", "本次编写时的验证结果：Release 与 Debug 均从 v0.1.1 对应源码重新构建并成功链接（已静态链接 MSVC 运行库，体积随源码版本变化）；两份 `--self-test` 各自串行运行，均为 `RESULT PASS`、**各 1494 项 PASS / 0 项 FAIL**。自测包含 v0.1.1 的平面/圆形/圆环、裁切、连接顶点路径、融并共面检查、投影切割的可见面与未切面保留、30° 自动平滑及持久化，也保留“文件 → 打包”文件夹产物、打包后 EXE 直接加载脚本库的无窗口端到端验证、三级脚本日志与虚拟鼠标、脚本删除清理、本文件/继承成员代码提示、聚焦场景重挂载、材质整面板拖放与脚本类型模板。Release 的 `--preview --validation` 不涉及本次网格功能，发布说明以实际运行结果为准。你的硬件/驱动可能让耗时和具体 GPU 统计不同，但 `RESULT PASS` 与退出码 0 应一致。2026-12-27 晚刷新教程截图时又用当前源码重新构建 Release/Debug、串行复跑自测与预览，仍为两个 `RESULT PASS`（各 1494 项 PASS）、预览 `RESULT PASS` 且 `validation errors: 0`；更新后的 ZIP 哈希与大小见 Release 说明。"),
     ("h2", "13.6 发布 v0.1.1 资产与校验"),
     ("p", "本仓库的 Release 标签使用 **v0.1.1**（上一版为 v0.1.0）；每次发布只上传一个 `IntroEngine-v0.1.1-win64.zip`。压缩包内顶层目录为 `IntroEngine-v0.1.1-win64\\`，其中 `IntroEngine-v0.1.1-win64-Release.exe` 与 `IntroEngine-v0.1.1-win64-Debug.exe` 位于根目录，`src\\script\\runtime\\IE.h`、`tutorial.pdf` 与 `LICENSE` 一起打包，保证 `src` 与 EXE 同级。发布说明应写明对应的源码提交、日期、本次变化、Release/Debug 验证结果，以及这个 ZIP 的 SHA-256。"),
     ("code", "PowerShell · 打包 v0.1.1 发布 ZIP 并计算 SHA-256", r'''$stage = ".\build\release-zip\IntroEngine-v0.1.1-win64"
@@ -101,6 +101,7 @@ $h = Get-FileHash $zip.FullName -Algorithm SHA256
         "**自动平滑着色**：右键菜单新增“自动平滑着色”，默认 30°；角度内的面共享平滑法线，角度外保留锐利边；设置 `autoSmoothAngle` 随 `.iscene` 保存，支持撤销/重做，编辑器和运行器一致。",
         "**其他交互修复**：场景视图方向轴点击更可靠；分隔条拖到边缘时正确环绕；文件树自动刷新、行移动/复制、脚本重挂载、补全、日志/虚拟鼠标与材质拖放等前序功能保留。",
         "**验证与发布**：Debug/Release 都编译，两份无窗口自测各 1494 项通过、0 项失败；v0.1.1 发布资产只含一个 ZIP，说明中记录源码提交、变更、验证与最终 SHA-256。没有修改不相关的 `temp.cpp`、`pathnorm.obj`。",
+        "**教程截图与发布包同步**：用 v0.1.1 Release 的 `--preview` 重新截取界面图（包括带“裁切 / 连接顶点 / 投影切割”按钮的新版编辑模式）和 `DemoSpinner` 无窗口运行截帧，更新图 8-1 的说明与正文；重新生成 `tutorial.pdf` 后原位替换 v0.1.1 发布 ZIP 内的同名文档，并同步 Release 说明中的 SHA-256 与大小。",
     ]),
     ("code", "PowerShell · 重新统计源文件、头文件与着色器行数", r'''$ext = @('.cpp','.h','.hpp','.inl','.inc','.c','.cc','.cxx','.glsl','.vert','.frag','.comp')
 $files = Get-ChildItem src,shaders -Recurse -File | Where-Object { $_.Extension -in $ext }
@@ -360,6 +361,6 @@ MORE_BLOCKS += [
     ]),
     ("h2", "C.3 文档与资源"),
     ("p", "仓库的 `README.md` 是功能最全的参考，涵盖本教程没有逐项展开的菜单动画、UV 细节、文件操作边界与实现说明；源码位于同仓库的 `src/`、`shaders/` 与 `third_party/`。遇到界面行为和描述不一致时，以当前源码与实际 Release 资产为准，并在备份项目的前提下记录复现步骤。"),
-    ("p", "本教程中的截图来自重新构建后的 v0.1.1 无窗口预览和示例运行截帧，不是从网络复制的旧版本界面。由于预览场景使用样例数据（如 `shapes.iscene`、烤铜釉等），图中的文件名、灯光/物体数量和材质名不要求与 `HelloIntro` 一一对应；请把它们当作功能区位置和操作效果的参考。"),
+    ("p", "本教程中的界面图是在 2026-12-27 用 v0.1.1 Release 的 `--preview` 无窗口模式重新截取的：图 8-1 已显示当前的“裁切 / 连接顶点 / 投影切割”按钮和底部快捷键提示；运行截帧则由教程示例 `DemoSpinner` 以 `--run --headless --run-frames 60 --run-capture` 重新生成。它们不是从网络复制的旧版本界面。由于预览场景使用样例数据（如 `shapes.iscene`、烤铜釉等），图中的文件名、灯光/物体数量和材质名不要求与 `HelloIntro` 一一对应；请把它们当作功能区位置和操作效果的参考。"),
     ("note", "小结", ["你已经走完从 Release 下载到可重复构建与验证的闭环。后续最有价值的练习不是继续加按钮，而是把一个小组件、一个材质和一段启动流程做得可复现：保存、复跑、对比、留下日志。"]),
 ]
