@@ -2051,6 +2051,154 @@ void EditorWorkspace::CompileProjectScriptsForDocument(const SceneDocument& doc)
     ShowScriptOutput(0);
 }
 
+void EditorWorkspace::CompileLoadedSceneScripts(bool showOnFailure) {
+    InvalidateScriptInfoCache();
+    std::vector<const SceneDocument*> documents;
+    for (const auto& panel : panels_) {
+        if (panel->type == PanelType::SceneEditor && panel->scene.loaded) {
+            documents.push_back(&panel->scene.doc);
+        }
+    }
+    lastScriptBuild_ = intro::CompileProjectScripts(projectRoot_, documents);
+    scriptDebugLog_.clear();
+    scriptDebugLog_.push_back("[" + lastScriptBuild_.summary + "]");
+    for (const intro::ScriptMessage& message : lastScriptBuild_.messages) {
+        std::string line;
+        if (message.kind == intro::ScriptMessage::Kind::Error) {
+            line = "[错误] " + message.text;
+            LogWarn("Script compile error: %s", message.text.c_str());
+        } else if (message.kind == intro::ScriptMessage::Kind::Warning) {
+            line = "[警告] " + message.text;
+            LogInfo("Script compile: %s", message.text.c_str());
+        } else {
+            line = "[信息] " + message.text;
+            LogInfo("Script compile: %s", message.text.c_str());
+        }
+        scriptDebugLog_.push_back(std::move(line));
+    }
+    if (!scriptDebugLog_.empty()) {
+        scriptDebugLog_.front() = "[" + lastScriptBuild_.summary + "]";
+    }
+    LogInfo("Script rebuild finished: %s", lastScriptBuild_.summary.c_str());
+    if (!lastScriptBuild_.success && showOnFailure) {
+        ShowScriptOutput(0);
+    }
+}
+
+void EditorWorkspace::RemoveScriptComponentsForDeletedPaths(
+    const std::vector<std::filesystem::path>& targets) {
+    if (projectRoot_.empty() || targets.empty()) {
+        return;
+    }
+    std::error_code rootError;
+    const std::filesystem::path root =
+        std::filesystem::absolute(projectRoot_, rootError).lexically_normal();
+    if (rootError) {
+        return;
+    }
+    std::vector<std::filesystem::path> normalizedTargets;
+    for (const std::filesystem::path& target : targets) {
+        if (target.empty()) {
+            continue;
+        }
+        std::error_code targetError;
+        std::filesystem::path absolute = std::filesystem::absolute(target, targetError);
+        if (targetError) {
+            absolute = target;
+        }
+        normalizedTargets.push_back(absolute.lexically_normal());
+    }
+    if (normalizedTargets.empty()) {
+        return;
+    }
+
+    bool removedAny = false;
+    std::vector<std::string> removedRelativePaths;
+    for (auto& panel : panels_) {
+        if (panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+            continue;
+        }
+        struct PendingRemoval {
+            int objectId = -1;
+            std::vector<std::string> scriptPaths;
+        };
+        std::vector<PendingRemoval> removals;
+        for (const SceneObject& snapshot : panel->scene.doc.Objects()) {
+            PendingRemoval removal;
+            removal.objectId = snapshot.id;
+            for (const SceneScriptInstance& script : snapshot.scripts) {
+                if (script.path.empty()) {
+                    continue;
+                }
+                const std::filesystem::path scriptPath =
+                    (root / platform::PathFromUtf8(script.path)).lexically_normal();
+                for (const std::filesystem::path& target : normalizedTargets) {
+                    if (PathIsSame(scriptPath, target) ||
+                        PathIsInsideOrEqualIgnoringCase(scriptPath, target)) {
+                        removal.scriptPaths.push_back(script.path);
+                        break;
+                    }
+                }
+            }
+            if (!removal.scriptPaths.empty()) {
+                removals.push_back(std::move(removal));
+            }
+        }
+        if (removals.empty()) {
+            continue;
+        }
+        if (propertyEdit_.scriptInstance >= 0) {
+            CancelScenePropertyEdit();
+        }
+        bool panelChanged = false;
+        for (const PendingRemoval& removal : removals) {
+            SceneObject* object = panel->scene.doc.FindObject(removal.objectId);
+            if (!object) {
+                continue;
+            }
+            const size_t before = object->scripts.size();
+            object->scripts.erase(
+                std::remove_if(object->scripts.begin(), object->scripts.end(),
+                               [&](const SceneScriptInstance& script) {
+                                   const std::filesystem::path scriptPath =
+                                       (root / platform::PathFromUtf8(script.path))
+                                           .lexically_normal();
+                                   for (const std::filesystem::path& target :
+                                        normalizedTargets) {
+                                       if (PathIsSame(scriptPath, target) ||
+                                           PathIsInsideOrEqualIgnoringCase(scriptPath, target)) {
+                                           return true;
+                                       }
+                                   }
+                                   return false;
+                               }),
+                object->scripts.end());
+            if (object->scripts.size() != before) {
+                panelChanged = true;
+                removedAny = true;
+                for (const std::string& path : removal.scriptPaths) {
+                    if (std::find(removedRelativePaths.begin(), removedRelativePaths.end(),
+                                  path) == removedRelativePaths.end()) {
+                        removedRelativePaths.push_back(path);
+                    }
+                }
+            }
+        }
+        if (panelChanged) {
+            MarkSceneDirty(*panel);
+            CommitSceneHistory(*panel, "移除脚本组件");
+        }
+    }
+    if (!removedAny) {
+        return;
+    }
+    for (const std::string& path : removedRelativePaths) {
+        scriptDiskState_.erase(path);
+    }
+    InvalidateScriptInfoCache();
+    CompileLoadedSceneScripts(true);
+}
+
 void EditorWorkspace::ShowScriptOutput(int tab) {
     scriptOutputVisible_ = true;
     scriptOutputTab_ = std::clamp(tab, 0, 1);
@@ -2317,6 +2465,7 @@ void EditorWorkspace::PollScriptFileChanges(double time) {
         return;
     }
     std::vector<std::filesystem::path> changed;
+    std::vector<std::filesystem::path> deleted;
     for (const auto& panel : panels_) {
         if (panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
             continue;
@@ -2329,10 +2478,17 @@ void EditorWorkspace::PollScriptFileChanges(double time) {
                 const std::filesystem::path absolute =
                     (root / platform::PathFromUtf8(script.path)).lexically_normal();
                 const ScriptDiskState state = ReadScriptDiskState(absolute);
-                if (state.writeTime == 0 && state.size == 0) {
-                    continue; // missing file: compiling reports this on demand
-                }
                 const auto it = scriptDiskState_.find(script.path);
+                if (state.writeTime == 0 && state.size == 0) {
+                    // A file present on an earlier poll that has disappeared was
+                    // deleted or moved externally. Never-before-seen missing
+                    // files stay untouched until an explicit compile.
+                    if (it != scriptDiskState_.end() && it->second.writeTime != 0 &&
+                        std::find(deleted.begin(), deleted.end(), absolute) == deleted.end()) {
+                        deleted.push_back(absolute);
+                    }
+                    continue;
+                }
                 if (it == scriptDiskState_.end()) {
                     // First sighting only seeds the baseline; merely opening a
                     // scene must not rebuild its scripts.
@@ -2352,6 +2508,9 @@ void EditorWorkspace::PollScriptFileChanges(double time) {
     }
     if (!changed.empty()) {
         HandleSavedScriptFiles(changed);
+    }
+    if (!deleted.empty()) {
+        RemoveScriptComponentsForDeletedPaths(deleted);
     }
 }
 
@@ -9990,6 +10149,7 @@ void EditorWorkspace::FinishRename(Panel& panel, const std::filesystem::path& ol
 }
 
 void EditorWorkspace::FinishDelete(Panel& panel, const std::filesystem::path& target) {
+    RemoveScriptComponentsForDeletedPaths({target});
     ExplorerState& state = panel.explorer;
     for (auto it = clipboardPaths_.begin(); it != clipboardPaths_.end();) {
         if (PathIsInsideOrEqualIgnoringCase(*it, target)) {

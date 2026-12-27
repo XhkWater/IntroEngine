@@ -854,6 +854,15 @@ int EditorWorkspace::SceneObjectCount(int panelId) const {
     return static_cast<int>(panel->scene.doc.Objects().size());
 }
 
+int EditorWorkspace::SceneObjectScriptCount(int panelId, int objectId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return 0;
+    }
+    const SceneObject* object = panel->scene.doc.FindObject(objectId);
+    return object ? static_cast<int>(object->scripts.size()) : 0;
+}
+
 int EditorWorkspace::SceneCollectionCount(int panelId) const {
     const Panel* panel = FindPanel(panelId);
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {

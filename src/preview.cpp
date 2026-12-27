@@ -5214,6 +5214,145 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         }
 
         {
+            // Deleting a script removes every attached instance from all
+            // loaded scene panels, keeps unrelated components, and is one
+            // undoable scene edit per panel.
+            ProjectStore scriptDeleteStore(workRoot / L"script-delete-store");
+            Project scriptDeleteProject;
+            std::string scriptDeleteError;
+            const bool scriptDeleteCreated =
+                scriptDeleteStore.CreateProject("ScriptDelete", workRoot, scriptDeleteProject,
+                                                scriptDeleteError, ProjectTemplate::Empty);
+            check(scriptDeleteCreated, "script deletion test project created");
+            if (scriptDeleteCreated) {
+                const std::filesystem::path scriptDir =
+                    scriptDeleteProject.path / L"Assets" / L"Scripts";
+                std::filesystem::create_directories(scriptDir, ec);
+                {
+                    std::ofstream doomed(scriptDir / L"Doomed.cpp", std::ios::binary | std::ios::trunc);
+                    doomed << "class Doomed : public IE::Component {\n"
+                              "public:\n"
+                              "    float speed = 2.0f;\n"
+                              "};\n";
+                    std::ofstream keep(scriptDir / L"Keep.cpp", std::ios::binary | std::ios::trunc);
+                    keep << "class Keep : public IE::Component {\n"
+                            "public:\n"
+                            "    int count = 1;\n"
+                            "};\n";
+                }
+                const std::filesystem::path scenePath =
+                    scriptDeleteProject.path / L"Assets" / L"Scenes" / L"Main.iscene";
+                SceneDocument scriptDeleteDoc;
+                const bool scriptDeleteLoaded = scriptDeleteDoc.LoadFromFile(scenePath);
+                std::vector<int> scriptDeleteObjects;
+                if (scriptDeleteLoaded) {
+                    for (const SceneObject& object : scriptDeleteDoc.Objects()) {
+                        scriptDeleteObjects.push_back(object.id);
+                    }
+                }
+                auto attachScript = [&](int objectId, const char* path, const char* className) {
+                    SceneObject* object = scriptDeleteDoc.FindObject(objectId);
+                    if (object) {
+                        SceneScriptInstance instance;
+                        instance.path = path;
+                        instance.className = className;
+                        object->scripts.push_back(std::move(instance));
+                    }
+                };
+                bool scriptDeleteAttached = scriptDeleteLoaded &&
+                                            scriptDeleteObjects.size() >= 2;
+                if (scriptDeleteAttached) {
+                    attachScript(scriptDeleteObjects[0], "Assets/Scripts/Doomed.cpp", "Doomed");
+                    attachScript(scriptDeleteObjects[0], "Assets/Scripts/Keep.cpp", "Keep");
+                    attachScript(scriptDeleteObjects[1], "Assets/Scripts/Doomed.cpp", "Doomed");
+                    scriptDeleteAttached = scriptDeleteDoc.SaveToFile(scenePath);
+                }
+                check(scriptDeleteAttached,
+                      "script deletion fixture has Doomed attached to two objects and Keep on one");
+                if (scriptDeleteAttached) {
+                    EditorWorkspace scriptDeleteWs(fonts, scriptDeleteProject.path);
+                    scriptDeleteWs.SetViewport(1280.0f, 800.0f, 1.0f);
+                    scriptDeleteWs.SetTheme(MakeTheme(false));
+                    const int scenePanel = scriptDeleteWs.OpenSceneEditor(scenePath);
+                    const int explorerPanel = scriptDeleteWs.OpenPanel(PanelType::FileExplorer);
+                    (void)scriptDeleteWs.ExpandExplorerPathForPreview(
+                        explorerPanel, scriptDeleteProject.path / L"Assets");
+                    (void)scriptDeleteWs.ExpandExplorerPathForPreview(explorerPanel, scriptDir);
+                    std::filesystem::path scriptTrash = workRoot / L"script-delete-trash";
+                    std::filesystem::remove_all(scriptTrash, ec);
+                    std::filesystem::create_directories(scriptTrash, ec);
+                    scriptDeleteWs.SetRecycleBinHandlerForPreview(
+                        [&](const std::filesystem::path& target) {
+                            std::error_code moveEc;
+                            const std::filesystem::path dest = scriptTrash / target.filename();
+                            std::filesystem::remove_all(dest, moveEc);
+                            std::filesystem::rename(target, dest, moveEc);
+                            return !moveEc;
+                        });
+                    UiInput scriptDeleteIdle;
+                    scriptDeleteIdle.time = 70.0;
+                    scriptDeleteIdle.mouseX = 4.0f;
+                    scriptDeleteIdle.mouseY = 4.0f;
+                    (void)scriptDeleteWs.Update(scriptDeleteIdle);
+                    const int doomedRow =
+                        FindExplorerRowForPreview(scriptDeleteWs, explorerPanel, "Doomed.cpp");
+                    bool scriptDeleteClicked = false;
+                    if (doomedRow >= 0) {
+                        const Rect row = scriptDeleteWs.ExplorerRowRect(explorerPanel, doomedRow);
+                        UiInput down;
+                        down.time = 70.1;
+                        down.mouseX = row.center().x;
+                        down.mouseY = row.center().y;
+                        down.mouseDown = true;
+                        down.mousePressed = true;
+                        (void)scriptDeleteWs.Update(down);
+                        UiInput up;
+                        up.time = 70.15;
+                        up.mouseX = row.center().x;
+                        up.mouseY = row.center().y;
+                        up.mouseReleased = true;
+                        (void)scriptDeleteWs.Update(up);
+                        UiInput del;
+                        del.time = 70.2;
+                        del.mouseX = row.center().x;
+                        del.mouseY = row.center().y;
+                        del.keys = {GLFW_KEY_DELETE};
+                        (void)scriptDeleteWs.Update(del);
+                        scriptDeleteClicked = true;
+                    }
+                    const bool deletedState =
+                        scriptDeleteClicked && scenePanel >= 0 &&
+                        scriptDeleteWs.SceneObjectScriptCount(scenePanel,
+                                                              scriptDeleteObjects[0]) == 1 &&
+                        scriptDeleteWs.SceneObjectScriptCount(scenePanel,
+                                                              scriptDeleteObjects[1]) == 0;
+                    check(deletedState,
+                          "deleting a script removes its component from every object and keeps other scripts");
+                    const int historyIndex = scriptDeleteWs.SceneHistoryIndex(scenePanel);
+                    check(deletedState && historyIndex >= 0 &&
+                              scriptDeleteWs.SceneHistoryLabelAt(scenePanel, historyIndex) ==
+                                  "移除脚本组件",
+                          "automatically removing deleted scripts is recorded as a scene history edit");
+                    std::filesystem::remove(scriptDir / L"Keep.cpp", ec);
+                    UiInput externalDelete;
+                    externalDelete.time = 71.0;
+                    externalDelete.mouseX = 4.0f;
+                    externalDelete.mouseY = 4.0f;
+                    (void)scriptDeleteWs.Update(externalDelete);
+                    const bool externalRemoved =
+                        scriptDeleteWs.SceneObjectScriptCount(scenePanel,
+                                                              scriptDeleteObjects[0]) == 0;
+                    check(externalRemoved,
+                          "a script deleted outside the editor also removes its components on the next poll");
+                    check(scriptDeleteWs.UndoSceneHistory(scenePanel) &&
+                              scriptDeleteWs.SceneObjectScriptCount(
+                                  scenePanel, scriptDeleteObjects[0]) == 1,
+                          "undo restores the script component removed by external deletion");
+                }
+            }
+        }
+
+        {
             const std::filesystem::path addProject = workRoot / L"add-project";
             std::filesystem::create_directories(addProject / L"Scenes", ec);
             std::filesystem::create_directories(addProject / L"Scripts" / L"Nested", ec);

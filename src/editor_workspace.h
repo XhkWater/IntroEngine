@@ -329,7 +329,7 @@ public:
     // given id. Returns false (leaving the previous graph/title untouched)
     // when the path is not a readable material document.
     bool BindMaterialFile(int panelId, const std::filesystem::path& path);
-    // Opens a dropped .imaterial file on the material panel title bar.
+    // Opens a dropped .imaterial file anywhere on the material panel.
     bool DropMaterialFileAt(float x, float y, const std::filesystem::path& path);
     // Copies files/folders dropped from Windows Explorer or the desktop into
     // the file explorer panel under the point (onto its hovered folder, the
@@ -484,6 +484,7 @@ public:
     int ActiveObjectId(int panelId) const;
     int OutlinerActiveCollectionId(int panelId) const;
     int SceneObjectCount(int panelId) const;
+    int SceneObjectScriptCount(int panelId, int objectId) const;
     int SceneCollectionCount(int panelId) const;
     bool SceneHasObject(int panelId, int objectId) const;
     bool SceneHasCollection(int panelId, int collectionId) const;
@@ -1415,6 +1416,13 @@ private:
                                        const std::filesystem::path& source);
     void CompileProjectScriptsForPanel(Panel& panel);
     void CompileProjectScriptsForDocument(const SceneDocument& doc);
+    // Rebuilds the script library from every loaded scene and refreshes the
+    // output / diagnostic log. Used after deleting scripts and by focus sync.
+    void CompileLoadedSceneScripts(bool showOnFailure);
+    // Removes every component instance whose source file (or source folder)
+    // is one of `targets`, across all loaded scene editor panels.
+    void RemoveScriptComponentsForDeletedPaths(
+        const std::vector<std::filesystem::path>& targets);
     // Script hot-sync: after a .cpp component is saved, re-parse it, refresh
     // the attached SceneScriptInstance field lists (keeping user-edited
     // values for fields that still exist) and rebuild IntroScripts.dll.
