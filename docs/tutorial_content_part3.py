@@ -74,7 +74,7 @@ $h = Get-FileHash $zip.FullName -Algorithm SHA256
     ("p", "上传前核对：Assets 中只有一个 `IntroEngine-v0.1.0-win64.zip`，不再单独上传 EXE 或 PDF；压缩包里两个 EXE 位于根目录，`src\\script\\runtime\\IE.h` 与它们同级，并且没有混入 PDB / OBJ 或临时测试文件。GitHub Release 上的资产名会作为下载文件名；下载后的测试应从 Release 页面重新下载 ZIP、解压并从解压目录运行一次，而不是只测本机输出目录。校验哈希时只比较十六进制哈希本身，大小写不敏感；教程正文里的哈希以 Release 页面说明为准。"),
     ("note", "注意", ["发布前不要使用旧的可执行文件冒充新构建：先确认 `git rev-parse --short HEAD` 与版本号，重新构建 Debug 与 Release，再运行自测/预览。发布说明中的哈希必须由**最终要上传的 ZIP** 计算；上传后不要再用别的构建结果替换同名资产而不更新说明。"]),
     ("note", "核对", ["[ ] 能从普通终端运行 `build.bat` 得到 `build\\IntroEngine.exe`。", "[ ] 能在 VS 开发者命令行中用独立目录分别配置并构建 Release 与 Debug。", "[ ] 两个版本都跑过自测且都是 `RESULT PASS`；Release 预览验证错误为 0。", "[ ] 能为最终的 ZIP 计算 SHA-256，并知道 v0.1.0 Release 只用这一个 ZIP 更新说明与同名资产。"]),
-    ("h2", "13.7 2026-12-27 的目录重构与行数统计"),
+    ("h2", "13.7 2026-12-27 的目录重构、语义实现单元与行数统计"),
     ("p", "这次重构没有改业务功能。`src/` 不再直接堆放文件，而是按职责分到以下多级目录；`shaders/` 也按材质、运行器场景/阴影、GPU 阴影和 UI 分组。编译器仍从 `src/` 根目录解析 `#include`，所以源文件使用 `core/...`、`editor/...` 这类路径，而不是旧的平铺文件名。"),
     ("table", ["目录", "内容"], [
         ["`src/app/`、`src/core/`", "程序入口、应用生命周期、托盘；日志、平台封装、公共类型。"],
@@ -87,12 +87,13 @@ $h = Get-FileHash $zip.FullName -Algorithm SHA256
         ["`shaders/player/scene/`、`shaders/player/shadow/`、`shaders/ui/`", "运行器场景与阴影着色器；UI 顶点、纯色、文字、图片和背景着色器。"],
     ], [5.0, 11.4], 8.8),
     ("bullets", [
-        "**拆分规则**：把 11 个超过 2000 行的 `.cpp` 拆成 56 个 `parts/<名称>_partNN.ipp` 实现片段（最大的片段 1,580 行），由同名 `.cpp` 按顺序 `#include`。片段与入口共享同一个翻译单元，保留了原来的匿名命名空间和静态函数作用域；不要单独编译 `.ipp`。",
-        "**构建入口**：`CMakeLists.txt` 已同步全部源文件与着色器的子目录路径。以后新增独立 `.cpp` 或着色器时，仍要按新路径登记；只新增或调整 `.ipp` 片段则不需要单独加入 `target_sources`。",
+        "**按功能拆分**：把 11 个超过 2000 行的 `.cpp` 按功能拆成 99 个语义命名的实现单元，放在对应模块的 `details/` 下（最大的单元 1,963 行），例如 `code_editor_search.inl`、`editor_workspace_explorer.inl`、`scene_serialization.inl`、`self_test_material_gpu.inl`。入口 `.cpp` 按顺序 `#include` 这些单元；它们共享入口的翻译单元与内部辅助函数，保留了原来的匿名命名空间和静态函数作用域。不要单独编译 `.inl`。",
+        "**命名与边界**：单元按文件/标签页、编辑命令、搜索替换、代码补全、渲染、输入、序列化、自测主题等功能划分，每个文件开头用一行说明职责，不再使用 `_partNN` 这类纯序号文件。",
+        "**构建入口**：`CMakeLists.txt` 已同步全部独立 `.cpp` 与着色器的子目录路径。以后新增独立 `.cpp` 或着色器时，仍要按新路径登记；只新增或调整 `details/*.inl` 实现单元则不需要单独加入 `target_sources`。",
         "**运行时头文件**：源码构建和官方 ZIP 都在 `src/script/runtime/IE.h`；脚本编译器仍先找构建时源码目录，然后在当前工作目录兼容旧版 `src/runtime/IE.h`，最后回退到新位置。",
     ]),
-    ("p", "**总代码行数**（包括空行和注释）：`src/` 148 个文件、106,897 行；`shaders/` 11 个文件、1,688 行；合计 **159 个文件、108,585 行**。统计范围是 `src/` 与 `shaders/` 下的 `.cpp`、`.h`、`.hpp`、`.ipp`、`.inc`、`.c`、`.cc`、`.cxx`、`.glsl`、`.vert`、`.frag`、`.comp`，不包含 `build/`、`third_party/`、文档和预览图。重构前是 108,576 行；净增的 9 行来自运行时头文件查找的路径兼容逻辑，原功能的非包含代码未改。"),
-    ("code", "PowerShell · 重新统计源文件、头文件与着色器行数", r'''$ext = @('.cpp','.h','.hpp','.ipp','.inc','.c','.cc','.cxx','.glsl','.vert','.frag','.comp')
+    ("p", "**总代码行数**（包括空行和注释）：`src/` 191 个文件、107,010 行；`shaders/` 11 个文件、1,688 行；合计 **202 个文件、108,698 行**。统计范围是 `src/` 与 `shaders/` 下的 `.cpp`、`.h`、`.hpp`、`.inl`、`.inc`、`.c`、`.cc`、`.cxx`、`.glsl`、`.vert`、`.frag`、`.comp`，不包含 `build/`、`third_party/`、文档和预览图。最初平铺源码为 108,576 行；本版新增的说明、入口 include 和拆分边界空行使总数变为 108,698 行，逐行对比确认原功能的非空代码保持一致。"),
+    ("code", "PowerShell · 重新统计源文件、头文件与着色器行数", r'''$ext = @('.cpp','.h','.hpp','.inl','.inc','.c','.cc','.cxx','.glsl','.vert','.frag','.comp')
 $files = Get-ChildItem src,shaders -Recurse -File | Where-Object { $_.Extension -in $ext }
 $lines = ($files | ForEach-Object { (Get-Content -LiteralPath $_.FullName).Count } | Measure-Object -Sum).Sum
 "files=$($files.Count) lines=$lines"'''),

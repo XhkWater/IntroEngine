@@ -1,4 +1,4 @@
-﻿#include "editor/workspace/editor_workspace.h"
+#include "editor/workspace/editor_workspace.h"
 
 #include "render/draw.h"
 #include "render/font.h"
@@ -31,12 +31,15 @@
 #include <vector>
 
 namespace intro {
-#include "parts/scene_mesh_edit_part01.ipp"
-#include "parts/scene_mesh_edit_part02.ipp"
-#include "parts/scene_mesh_edit_part03.ipp"
-#include "parts/scene_mesh_edit_part04.ipp"
-#include "parts/scene_mesh_edit_part05.ipp"
-#include "parts/scene_mesh_edit_part06.ipp"
-#include "parts/scene_mesh_edit_part07.ipp"
-#include "parts/scene_mesh_edit_part08.ipp"
+
+#include "details/scene_mesh_support.inl"
+#include "details/scene_mesh_camera.inl"
+#include "details/scene_mesh_shading.inl"
+#include "details/scene_mesh_raster.inl"
+#include "details/scene_mesh_operations.inl"
+#include "details/scene_mesh_editing.inl"
+#include "details/scene_mesh_draw_objects.inl"
+#include "details/scene_mesh_overlay.inl"
+#include "details/scene_mesh_uv_editor.inl"
+#include "details/scene_mesh_draw_editor.inl"
 } // namespace intro

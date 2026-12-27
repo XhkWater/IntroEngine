@@ -24,6 +24,10 @@
 #include <vector>
 
 namespace intro {
-#include "parts/gpu_scene_renderer_part01.ipp"
-#include "parts/gpu_scene_renderer_part02.ipp"
+
+#include "details/gpu_scene_renderer_support.inl"
+#include "details/gpu_scene_renderer_pipelines.inl"
+#include "details/gpu_scene_renderer_lighting.inl"
+#include "details/gpu_scene_renderer_resources.inl"
+#include "details/gpu_scene_renderer_frame.inl"
 } // namespace intro

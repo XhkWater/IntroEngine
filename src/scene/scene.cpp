@@ -18,7 +18,11 @@
 #include <nlohmann/json.hpp>
 
 namespace intro {
-#include "parts/scene_part01.ipp"
-#include "parts/scene_part02.ipp"
-#include "parts/scene_part03.ipp"
+
+#include "details/scene_support.inl"
+#include "details/scene_mesh_geometry.inl"
+#include "details/scene_light_camera.inl"
+#include "details/scene_document.inl"
+#include "details/scene_hierarchy_clipboard.inl"
+#include "details/scene_serialization.inl"
 } // namespace intro

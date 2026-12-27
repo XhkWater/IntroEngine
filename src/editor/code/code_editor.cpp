@@ -18,8 +18,12 @@
 #include <unordered_set>
 
 namespace intro {
-#include "parts/code_editor_part01.ipp"
-#include "parts/code_editor_part02.ipp"
-#include "parts/code_editor_part03.ipp"
-#include "parts/code_editor_part04.ipp"
+
+#include "details/code_editor_language.inl"
+#include "details/code_editor_documents.inl"
+#include "details/code_editor_editing.inl"
+#include "details/code_editor_search.inl"
+#include "details/code_editor_completion.inl"
+#include "details/code_editor_input.inl"
+#include "details/code_editor_render.inl"
 } // namespace intro

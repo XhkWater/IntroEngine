@@ -6,6 +6,8 @@
 #include <unordered_set>
 
 namespace intro {
-#include "parts/code_completion_part01.ipp"
-#include "parts/code_completion_part02.ipp"
+
+#include "details/code_completion_symbols.inl"
+#include "details/code_completion_document_index.inl"
+#include "details/code_completion_engine.inl"
 } // namespace intro

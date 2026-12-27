@@ -1,0 +1,615 @@
+// Property-panel layout, scroll clamping, field rectangles, and edit startup.
+void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
+    SceneUiState& state = panel.scene;
+    ScenePropertyLayout layout;
+    const Rect prop = ScenePropertiesRect(panel);
+    if (prop.w <= 0.0f || prop.h <= 0.0f) {
+        state.propertyLayout = layout;
+        return;
+    }
+    const float padX = S(12.0f);
+    const float contentW = std::max(0.0f, prop.w - padX * 2.0f);
+    const float innerLeft = prop.x + padX + S(8.0f);
+    const float innerRight = prop.x + padX + contentW - S(8.0f);
+    const float innerW = std::max(0.0f, innerRight - innerLeft);
+    const float labelCol = std::min(S(62.0f), innerW * 0.30f);
+    const float fieldsX = innerLeft + labelCol;
+    const float baseTop = prop.y + S(8.0f) - state.propertiesScroll;
+    float y = baseTop + S(24.0f) + S(6.0f);
+    const SceneObject* active =
+        state.loaded ? state.doc.FindObject(state.activeObject) : nullptr;
+    if (active) {
+        if (state.meshRendererExpanded.size() != active->meshRenderers.size()) {
+            state.meshRendererExpanded.resize(active->meshRenderers.size(), true);
+        }
+        layout.nameField = {fieldsX, y, std::max(0.0f, innerRight - fieldsX), S(28.0f)};
+        layout.fields[static_cast<int>(ScenePropertyField::Name)] = layout.nameField;
+        y = layout.nameField.bottom() + S(10.0f);
+        layout.componentsHeader = {prop.x + padX, y, contentW, S(24.0f)};
+        y = layout.componentsHeader.bottom() + S(4.0f);
+        if (state.componentsExpanded) {
+            const float headerH = S(36.0f);
+            const float rowH = S(24.0f);
+            const float step = S(29.0f);
+            const float removeSize = S(22.0f);
+            const auto placeHeader = [&](Rect& header, Rect& removeButton) {
+                header = {innerLeft, y + S(6.0f), innerW, S(24.0f)};
+                removeButton = {header.right() - removeSize - S(2.0f),
+                                header.center().y - removeSize * 0.5f, removeSize, removeSize};
+            };
+
+            // ---- Transform (always owned, never removable) ----------------
+            layout.transformHeader = {innerLeft, y + S(6.0f), innerW, S(24.0f)};
+            float bottom = y + headerH;
+            if (state.transformExpanded) {
+                float rowY = layout.transformHeader.bottom() + S(4.0f);
+                const float gap = S(4.0f);
+                const float fieldW = std::max(S(24.0f), (innerRight - fieldsX - gap * 2.0f) / 3.0f);
+                for (int row = 0; row < 3; ++row) {
+                    for (int column = 0; column < 3; ++column) {
+                        const int index = 1 + row * 3 + column;
+                        layout.fields[index] = {fieldsX + static_cast<float>(column) * (fieldW + gap),
+                                                rowY, fieldW, rowH};
+                    }
+                    rowY += step;
+                }
+                bottom = rowY - step + rowH + S(8.0f);
+            } else {
+                bottom = layout.transformHeader.bottom() + S(8.0f);
+            }
+            layout.transformCard = {prop.x + padX, y, contentW, std::max(headerH, bottom - y)};
+            y = bottom;
+
+            // ---- Mesh (read-only topology statistics) ---------------------
+            if (active->mesh.has_value()) {
+                y += S(8.0f);
+                placeHeader(layout.meshHeader, layout.meshRemoveButton);
+                float meshBottom = y + headerH;
+                if (state.meshExpanded) {
+                    const float infoStep = S(27.0f);
+                    const float rowY = layout.meshHeader.bottom() + S(5.0f);
+                    const float infoHeight = infoStep * 3.0f + rowH + S(4.0f);
+                    layout.meshInfo = {innerLeft, rowY, innerW, infoHeight};
+                    meshBottom = rowY + infoHeight + S(6.0f);
+                } else {
+                    meshBottom = layout.meshHeader.bottom() + S(8.0f);
+                }
+                layout.meshCard = {prop.x + padX, y, contentW,
+                                   std::max(headerH, meshBottom - y)};
+                y = meshBottom;
+            }
+
+            // ---- Mesh Renderers (one card per renderer, in order) ---------
+            for (size_t rendererIndex = 0; rendererIndex < active->meshRenderers.size();
+                 ++rendererIndex) {
+                y += S(8.0f);
+                SceneMeshRendererLayout rendererLayout;
+                placeHeader(rendererLayout.header, rendererLayout.removeButton);
+                float rendererBottom = y + headerH;
+                if (state.meshRendererExpanded[rendererIndex]) {
+                    float rowY = rendererLayout.header.bottom() + S(4.0f);
+                    const float fieldW = std::max(S(24.0f), innerRight - fieldsX);
+                    const float buttonW = std::min(S(54.0f), fieldW);
+                    const float buttonGap = S(6.0f);
+                    for (const SceneMeshRendererRow& row : BuildSceneMeshRendererRows()) {
+                        if (row.field == ScenePropertyField::MeshRendererMaterialFile) {
+                            const Rect button{fieldsX + fieldW - buttonW, rowY, buttonW, rowH};
+                            rendererLayout.materialFileButton = button;
+                            rendererLayout.fields[static_cast<int>(row.field)] = {
+                                fieldsX, rowY,
+                                std::max(0.0f, fieldW - buttonW - buttonGap), rowH};
+                        } else {
+                            rendererLayout.fields[static_cast<int>(row.field)] = {
+                                fieldsX, rowY, fieldW, rowH};
+                        }
+                        rowY += step;
+                    }
+                    // Status line: resolved material / evaluation feedback.
+                    rendererLayout.statusText = {fieldsX, rowY - S(2.0f), fieldW, S(20.0f)};
+                    rendererBottom = rendererLayout.statusText.bottom() + S(6.0f);
+                } else {
+                    rendererBottom = rendererLayout.header.bottom() + S(8.0f);
+                }
+                rendererLayout.card = {prop.x + padX, y, contentW,
+                                       std::max(headerH, rendererBottom - y)};
+                layout.meshRenderers.push_back(rendererLayout);
+                y = rendererBottom;
+            }
+
+            // ---- Light (Unity-style Light component) ----------------------
+            if (active->light.has_value()) {
+                y += S(8.0f);
+                placeHeader(layout.lightHeader, layout.lightRemoveButton);
+                float lightBottom = y + headerH;
+                if (state.lightExpanded) {
+                    float rowY = layout.lightHeader.bottom() + S(4.0f);
+                    const float fieldW = std::max(S(24.0f), innerRight - fieldsX);
+                    for (const SceneLightRow& row : BuildSceneLightRows(*active)) {
+                        layout.fields[static_cast<int>(row.field)] = {fieldsX, rowY, fieldW, rowH};
+                        rowY += step;
+                    }
+                    lightBottom = rowY - step + rowH + S(8.0f);
+                } else {
+                    lightBottom = layout.lightHeader.bottom() + S(8.0f);
+                }
+                layout.lightCard = {prop.x + padX, y, contentW,
+                                    std::max(headerH, lightBottom - y)};
+                y = lightBottom;
+            }
+            // ---- Camera (Unity-style Camera component) ----------------------
+            if (active->camera.has_value()) {
+                y += S(8.0f);
+                placeHeader(layout.cameraHeader, layout.cameraRemoveButton);
+                float cameraBottom = y + headerH;
+                if (state.cameraExpanded) {
+                    float rowY = layout.cameraHeader.bottom() + S(4.0f);
+                    const float fieldW = std::max(S(24.0f), innerRight - fieldsX);
+                    for (const SceneCameraRow& row : BuildSceneCameraRows(*active)) {
+                        layout.fields[static_cast<int>(row.field)] = {fieldsX, rowY, fieldW, rowH};
+                        rowY += step;
+                    }
+                    cameraBottom = rowY - step + rowH + S(8.0f);
+                } else {
+                    cameraBottom = layout.cameraHeader.bottom() + S(8.0f);
+                }
+                layout.cameraCard = {prop.x + padX, y, contentW,
+                                     std::max(headerH, cameraBottom - y)};
+                y = cameraBottom;
+            }
+            // ---- Attached C++ script components ---------------------------
+            for (size_t scriptIndex = 0; scriptIndex < active->scripts.size(); ++scriptIndex) {
+                const SceneScriptInstance& script = active->scripts[scriptIndex];
+                y += S(8.0f);
+                SceneScriptLayout scriptLayout;
+                placeHeader(scriptLayout.header, scriptLayout.removeButton);
+                float scriptBottom = scriptLayout.header.bottom();
+                float rowY = scriptLayout.header.bottom() + S(4.0f);
+                const float rowW = std::max(S(24.0f), innerRight - fieldsX);
+                const float gap = S(4.0f);
+                bool anyField = false;
+                for (size_t fieldIndex = 0; fieldIndex < script.fields.size(); ++fieldIndex) {
+                    anyField = true;
+                    const int type = ScriptFieldType(script, static_cast<int>(fieldIndex));
+                    int components = 1;
+                    if (type == static_cast<int>(intro::ScriptFieldType::Vector2)) {
+                        components = 2;
+                    } else if (type == static_cast<int>(intro::ScriptFieldType::Vector3)) {
+                        components = 3;
+                    } else if (type == static_cast<int>(intro::ScriptFieldType::Vector4)) {
+                        components = 4;
+                    }
+                    if (components > 1) {
+                        const float vectorW = std::max(
+                            S(18.0f),
+                            (rowW - gap * static_cast<float>(components - 1)) /
+                                static_cast<float>(components));
+                        for (int component = 0; component < components; ++component) {
+                            SceneScriptFieldLayout fieldLayout;
+                            fieldLayout.instance = static_cast<int>(scriptIndex);
+                            fieldLayout.field = static_cast<int>(fieldIndex);
+                            fieldLayout.component = component;
+                            fieldLayout.type = type;
+                            fieldLayout.rect = {
+                                fieldsX + static_cast<float>(component) * (vectorW + gap), rowY,
+                                vectorW, rowH};
+                            scriptLayout.fields.push_back(fieldLayout);
+                        }
+                    } else {
+                        SceneScriptFieldLayout fieldLayout;
+                        fieldLayout.instance = static_cast<int>(scriptIndex);
+                        fieldLayout.field = static_cast<int>(fieldIndex);
+                        fieldLayout.component = -1;
+                        fieldLayout.type = type;
+                        fieldLayout.rect = {fieldsX, rowY, rowW, rowH};
+                        scriptLayout.fields.push_back(fieldLayout);
+                    }
+                    rowY += step;
+                }
+                if (anyField) {
+                    scriptBottom = rowY - step + rowH + S(6.0f);
+                } else {
+                    scriptBottom = scriptLayout.header.bottom() + S(8.0f);
+                }
+                scriptLayout.card = {prop.x + padX, y, contentW,
+                                     std::max(headerH, scriptBottom - y)};
+                layout.scripts.push_back(std::move(scriptLayout));
+                y = scriptBottom;
+            }
+            // Add-component button sits under the last component card.
+            y += S(10.0f);
+            layout.addComponentButton = {innerLeft, y, innerW, S(30.0f)};
+            y = layout.addComponentButton.bottom() + S(8.0f);
+        }
+    }
+    const float used = y - baseTop;
+    layout.contentHeight = active ? used + S(18.0f) : std::max(prop.h, used + S(10.0f));
+    state.propertyLayout = layout;
+}
+
+void EditorWorkspace::ClampScenePropertiesScroll(Panel& panel) {
+    SceneUiState& state = panel.scene;
+    LayoutSceneProperties(panel);
+    const Rect prop = ScenePropertiesRect(panel);
+    const float maxScroll = std::max(0.0f, state.propertyLayout.contentHeight - std::max(0.0f, prop.h));
+    const float clamped = std::clamp(state.propertiesScroll, 0.0f, maxScroll);
+    if (std::fabs(clamped - state.propertiesScroll) > 0.01f) {
+        state.propertiesScroll = clamped;
+        LayoutSceneProperties(panel);
+    } else {
+        state.propertiesScroll = clamped;
+    }
+}
+
+void EditorWorkspace::ScrollSceneProperties(Panel& panel, float delta) {
+    panel.scene.propertiesScroll += delta;
+    ClampScenePropertiesScroll(panel);
+}
+
+Rect EditorWorkspace::ScenePropertyFieldRect(const Panel& panel, ScenePropertyField field,
+                                             int rendererIndex) const {
+    const int index = static_cast<int>(field);
+    if (index < 0 || index >= static_cast<int>(ScenePropertyField::Count)) {
+        return {};
+    }
+    const ScenePropertyLayout& layout = panel.scene.propertyLayout;
+    if (IsMeshRendererField(field)) {
+        if (rendererIndex < 0 ||
+            static_cast<size_t>(rendererIndex) >= layout.meshRenderers.size()) {
+            return {};
+        }
+        return layout.meshRenderers[static_cast<size_t>(rendererIndex)].fields[index];
+    }
+    return layout.fields[index];
+}
+
+Rect EditorWorkspace::ScenePropertyFieldRect(int panelId, ScenePropertyField field,
+                                             int rendererIndex) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    return ScenePropertyFieldRect(*panel, field, rendererIndex);
+}
+
+Rect EditorWorkspace::SceneMeshRendererMaterialButtonRect(int panelId, int rendererIndex) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    const ScenePropertyLayout& layout = panel->scene.propertyLayout;
+    if (rendererIndex < 0 || static_cast<size_t>(rendererIndex) >= layout.meshRenderers.size()) {
+        return {};
+    }
+    return layout.meshRenderers[static_cast<size_t>(rendererIndex)].materialFileButton;
+}
+
+Rect EditorWorkspace::SceneTransformHeaderRect(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    return panel->scene.propertyLayout.transformHeader;
+}
+
+Rect EditorWorkspace::SceneLightHeaderRect(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    return panel->scene.propertyLayout.lightHeader;
+}
+
+Rect EditorWorkspace::SceneCameraHeaderRect(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    return panel->scene.propertyLayout.cameraHeader;
+}
+
+Rect EditorWorkspace::SceneMeshHeaderRect(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    return panel->scene.propertyLayout.meshHeader;
+}
+
+Rect EditorWorkspace::SceneMeshRendererHeaderRect(int panelId, int rendererIndex) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    const ScenePropertyLayout& layout = panel->scene.propertyLayout;
+    if (rendererIndex < 0 || static_cast<size_t>(rendererIndex) >= layout.meshRenderers.size()) {
+        return {};
+    }
+    return layout.meshRenderers[static_cast<size_t>(rendererIndex)].header;
+}
+
+Rect EditorWorkspace::SceneAddComponentRect(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    return panel->scene.propertyLayout.addComponentButton;
+}
+
+Rect EditorWorkspace::SceneLightRemoveRect(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    return panel->scene.propertyLayout.lightRemoveButton;
+}
+
+Rect EditorWorkspace::SceneCameraRemoveRect(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    return panel->scene.propertyLayout.cameraRemoveButton;
+}
+
+Rect EditorWorkspace::SceneMeshRemoveRect(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    return panel->scene.propertyLayout.meshRemoveButton;
+}
+
+Rect EditorWorkspace::SceneMeshRendererRemoveRect(int panelId, int rendererIndex) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    ClampScenePropertiesScroll(*panel);
+    const ScenePropertyLayout& layout = panel->scene.propertyLayout;
+    if (rendererIndex < 0 || static_cast<size_t>(rendererIndex) >= layout.meshRenderers.size()) {
+        return {};
+    }
+    return layout.meshRenderers[static_cast<size_t>(rendererIndex)].removeButton;
+}
+
+std::shared_ptr<const SceneMaterialRuntime> EditorWorkspace::SceneRendererMaterialRuntime(
+    int panelId, int objectId, int rendererIndex) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return nullptr;
+    }
+    const SceneObject* object = panel->scene.doc.FindObject(objectId);
+    if (!object || rendererIndex < 0 ||
+        static_cast<size_t>(rendererIndex) >= object->meshRenderers.size()) {
+        return nullptr;
+    }
+    const SceneMeshRenderer& renderer = object->meshRenderers[static_cast<size_t>(rendererIndex)];
+    return AcquireSceneMaterialRuntime(projectRoot_, renderer.materialFile, renderer.materialMode);
+}
+
+void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField field,
+                                             int rendererIndex) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded ||
+        field == ScenePropertyField::None || IsSceneEnumField(field) ||
+        IsMeshRendererToggle(field)) {
+        return;
+    }
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object) {
+        return;
+    }
+    const Rect fieldRect = ScenePropertyFieldRect(panel, field, rendererIndex);
+    if (fieldRect.w <= 1.0f || fieldRect.h <= 1.0f) {
+        return;
+    }
+    propertyEdit_ = PropertyEditState{};
+    propertyEdit_.field = field;
+    propertyEdit_.panelId = panel.id;
+    propertyEdit_.objectId = state.activeObject;
+    propertyEdit_.rendererIndex = rendererIndex;
+    propertyEdit_.dirtyBefore = state.dirty;
+    propertyEdit_.blinkStart = time_;
+    propertyEdit_.mouseSelecting = false;
+    propertyEdit_.scrollX = 0.0f;
+    if (IsLightField(field)) {
+        if (!object->light.has_value()) {
+            propertyEdit_ = PropertyEditState{};
+            return;
+        }
+        // Light edits remember the whole component so Esc (or a rejected
+        // value) restores it exactly, including inner-angle clamping.
+        propertyEdit_.restoreLight = true;
+        propertyEdit_.originalLight = *object->light;
+    }
+    if (IsCameraField(field)) {
+        if (!object->camera.has_value()) {
+            propertyEdit_ = PropertyEditState{};
+            return;
+        }
+        // Camera edits snapshot the whole component so Esc / rejected values
+        // restore every field, including related near/far and rect values.
+        propertyEdit_.restoreCamera = true;
+        propertyEdit_.originalCamera = *object->camera;
+    }
+    if (IsMeshRendererField(field)) {
+        if (rendererIndex < 0 ||
+            static_cast<size_t>(rendererIndex) >= object->meshRenderers.size()) {
+            propertyEdit_ = PropertyEditState{};
+            return;
+        }
+        propertyEdit_.restoreMeshRenderer = true;
+        propertyEdit_.originalMeshRenderer = object->meshRenderers[static_cast<size_t>(rendererIndex)];
+    }
+    if (field == ScenePropertyField::Name) {
+        propertyEdit_.text = object->name;
+        propertyEdit_.originalText = object->name;
+    } else if (field == ScenePropertyField::LightColor) {
+        propertyEdit_.text = FormatLightHexColor(object->light->color);
+        propertyEdit_.originalText = propertyEdit_.text;
+    } else if (field == ScenePropertyField::CameraBackgroundColor) {
+        propertyEdit_.text = FormatLightHexColor(object->camera->backgroundColor);
+        propertyEdit_.originalText = propertyEdit_.text;
+    } else if (field == ScenePropertyField::MeshRendererMaterialFile) {
+        propertyEdit_.text =
+            object->meshRenderers[static_cast<size_t>(rendererIndex)].materialFile;
+        propertyEdit_.originalText = propertyEdit_.text;
+    } else if (field == ScenePropertyField::MeshRendererId) {
+        propertyEdit_.text = object->meshRenderers[static_cast<size_t>(rendererIndex)].id;
+        propertyEdit_.originalText = propertyEdit_.text;
+    } else if (IsMeshRendererField(field)) {
+        const float value = SceneMeshRendererFieldValue(
+            object->meshRenderers[static_cast<size_t>(rendererIndex)], field);
+        propertyEdit_.originalValue = value;
+        propertyEdit_.text = FormatSceneNumber(value);
+        propertyEdit_.originalText = propertyEdit_.text;
+    } else if (IsCameraField(field)) {
+        const float value = SceneCameraFieldValue(*object->camera, field);
+        propertyEdit_.originalValue = value;
+        propertyEdit_.text = FormatSceneNumber(value);
+        propertyEdit_.originalText = propertyEdit_.text;
+    } else {
+        const float value = SceneFieldValue(*object, field);
+        propertyEdit_.originalValue = value;
+        propertyEdit_.text = FormatSceneNumber(value);
+        propertyEdit_.originalText = propertyEdit_.text;
+    }
+    propertyEdit_.SelectAll();
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    state.typeAheadPrefix.clear();
+    RefreshScenePropertyEditScroll();
+}
+
+void EditorWorkspace::StartSceneScriptFieldEdit(Panel& panel, int instanceIndex, int fieldIndex,
+                                                int component,
+                                                SceneScriptFieldLayout layoutField) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
+        return;
+    }
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || instanceIndex < 0 ||
+        static_cast<size_t>(instanceIndex) >= object->scripts.size()) {
+        return;
+    }
+    SceneScriptInstance& script = object->scripts[static_cast<size_t>(instanceIndex)];
+    if (fieldIndex < 0 || static_cast<size_t>(fieldIndex) >= script.fields.size()) {
+        return;
+    }
+    if (layoutField.rect.w <= 1.0f || layoutField.rect.h <= 1.0f) {
+        return;
+    }
+    SceneScriptField& field = script.fields[static_cast<size_t>(fieldIndex)];
+    const int element = component >= 0 && component < 4 ? component : 0;
+    propertyEdit_ = PropertyEditState{};
+    propertyEdit_.field = ScenePropertyField::None;
+    propertyEdit_.panelId = panel.id;
+    propertyEdit_.objectId = state.activeObject;
+    propertyEdit_.scriptInstance = instanceIndex;
+    propertyEdit_.scriptField = fieldIndex;
+    propertyEdit_.scriptComponent = component;
+    propertyEdit_.dirtyBefore = state.dirty;
+    propertyEdit_.blinkStart = time_;
+    propertyEdit_.mouseSelecting = false;
+    propertyEdit_.scrollX = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+        propertyEdit_.originalScriptValue[i] = field.value[i];
+    }
+    propertyEdit_.originalScriptText = field.text;
+    propertyEdit_.originalValue = field.value[element];
+    const int type = layoutField.type;
+    if (type == static_cast<int>(intro::ScriptFieldType::Bool)) {
+        propertyEdit_.text = field.value[element] != 0.0f ? "true" : "false";
+    } else if (type == static_cast<int>(intro::ScriptFieldType::Int)) {
+        propertyEdit_.text = std::to_string(static_cast<int>(field.value[element]));
+    } else if (type == static_cast<int>(intro::ScriptFieldType::String)) {
+        propertyEdit_.text = field.text;
+    } else {
+        propertyEdit_.text = FormatSceneNumber(field.value[element]);
+    }
+    propertyEdit_.originalText = propertyEdit_.text;
+    propertyEdit_.SelectAll();
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    state.typeAheadPrefix.clear();
+    RefreshScenePropertyEditScroll();
+}
+
+const intro::ScriptClassInfo* EditorWorkspace::FindScriptClassInfo(const std::string& scriptPath,
+                                                                   const std::string& className) {
+    if (scriptPath.empty()) {
+        return nullptr;
+    }
+    if (scriptInfoParsed_.find(scriptPath) == scriptInfoParsed_.end()) {
+        scriptInfoParsed_[scriptPath] = true;
+        intro::ScriptParseResult parsed;
+        const std::filesystem::path abs =
+            projectRoot_ / platform::Utf8ToWide(scriptPath);
+        std::ifstream in(abs, std::ios::binary);
+        if (in) {
+            std::ostringstream buffer;
+            buffer << in.rdbuf();
+            parsed = intro::ParseScriptSource(buffer.str(), scriptPath);
+        }
+        scriptInfoCache_[scriptPath] = std::move(parsed);
+    }
+    const auto it = scriptInfoCache_.find(scriptPath);
+    if (it == scriptInfoCache_.end()) {
+        return nullptr;
+    }
+    for (const intro::ScriptClassInfo& cls : it->second.classes) {
+        if (cls.name == className) {
+            return &cls;
+        }
+    }
+    return nullptr;
+}
+
+int EditorWorkspace::ScriptFieldType(const SceneScriptInstance& script, int fieldIndex) {
+    if (fieldIndex >= 0 && static_cast<size_t>(fieldIndex) < script.fields.size()) {
+        const intro::ScriptClassInfo* cls = FindScriptClassInfo(script.path, script.className);
+        if (cls && static_cast<size_t>(fieldIndex) < cls->fields.size()) {
+            return static_cast<int>(cls->fields[static_cast<size_t>(fieldIndex)].type);
+        }
+        const int stored = script.fields[static_cast<size_t>(fieldIndex)].type;
+        if (stored >= static_cast<int>(intro::ScriptFieldType::Float) &&
+            stored <= static_cast<int>(intro::ScriptFieldType::Vector4)) {
+            return stored;
+        }
+    }
+    return static_cast<int>(intro::ScriptFieldType::Float);
+}
+
+Rect EditorWorkspace::ScenePropertyEditFieldRect(const Panel& panel) const {
+    if (propertyEdit_.scriptInstance >= 0) {
+        const ScenePropertyLayout& layout = panel.scene.propertyLayout;
+        if (propertyEdit_.scriptInstance < static_cast<int>(layout.scripts.size())) {
+            const SceneScriptLayout& scriptLayout =
+                layout.scripts[static_cast<size_t>(propertyEdit_.scriptInstance)];
+            for (const SceneScriptFieldLayout& field : scriptLayout.fields) {
+                if (field.field == propertyEdit_.scriptField &&
+                    ((propertyEdit_.scriptComponent < 0 && field.component < 0) ||
+                     field.component == propertyEdit_.scriptComponent)) {
+                    return field.rect;
+                }
+            }
+        }
+        return {};
+    }
+    if (propertyEdit_.field == ScenePropertyField::None) {
+        return {};
+    }
+    return ScenePropertyFieldRect(panel, propertyEdit_.field, propertyEdit_.rendererIndex);
+}

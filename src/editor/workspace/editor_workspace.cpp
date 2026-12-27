@@ -27,14 +27,18 @@
 #include <nlohmann/json.hpp>
 
 namespace intro {
-#include "parts/editor_workspace_part01.ipp"
-#include "parts/editor_workspace_part02.ipp"
-#include "parts/editor_workspace_part03.ipp"
-#include "parts/editor_workspace_part04.ipp"
-#include "parts/editor_workspace_part05.ipp"
-#include "parts/editor_workspace_part06.ipp"
-#include "parts/editor_workspace_part07.ipp"
-#include "parts/editor_workspace_part08.ipp"
-#include "parts/editor_workspace_part09.ipp"
-#include "parts/editor_workspace_part10.ipp"
+
+#include "details/editor_workspace_core.inl"
+#include "details/editor_workspace_layout.inl"
+#include "details/editor_workspace_scenes.inl"
+#include "details/editor_workspace_scripts.inl"
+#include "details/editor_workspace_scene_view.inl"
+#include "details/editor_workspace_scene_tools.inl"
+#include "details/editor_workspace_panels.inl"
+#include "details/editor_workspace_explorer.inl"
+#include "details/editor_workspace_explorer_selection.inl"
+#include "details/editor_workspace_explorer_editing.inl"
+#include "details/editor_workspace_input.inl"
+#include "details/editor_workspace_viewport_render.inl"
+#include "details/editor_workspace_chrome_render.inl"
 } // namespace intro

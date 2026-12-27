@@ -14,6 +14,10 @@
 #include <utility>
 
 namespace intro {
-#include "parts/scene_outliner_part01.ipp"
-#include "parts/scene_outliner_part02.ipp"
+
+#include "details/scene_outliner_panel.inl"
+#include "details/scene_outliner_rows.inl"
+#include "details/scene_outliner_selection.inl"
+#include "details/scene_outliner_actions.inl"
+#include "details/scene_outliner_render.inl"
 } // namespace intro

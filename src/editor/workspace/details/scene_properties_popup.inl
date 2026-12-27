@@ -1,0 +1,824 @@
+// Property popup layout/input and text-edit apply/cancel/confirm flow.
+void EditorWorkspace::LayoutPropertyPopup() {
+    if (propertyPopup_.kind == PropertyPopupKind::None) {
+        return;
+    }
+    Panel* panel = FindPanel(propertyPopup_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded) {
+        ClosePropertyPopup();
+        return;
+    }
+    SceneUiState& state = panel->scene;
+    const SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || state.activeObject != propertyPopup_.objectId) {
+        ClosePropertyPopup();
+        return;
+    }
+    Rect anchor{};
+    if (propertyPopup_.kind == PropertyPopupKind::Dropdown) {
+        const int index = static_cast<int>(propertyPopup_.field);
+        if (index < 0 || index >= static_cast<int>(ScenePropertyField::Count) ||
+            !IsSceneEnumField(propertyPopup_.field)) {
+            ClosePropertyPopup();
+            return;
+        }
+        if (propertyPopup_.field == ScenePropertyField::MeshRendererMaterialMode) {
+            const int rendererIndex = propertyPopup_.rendererIndex;
+            if (rendererIndex < 0 ||
+                static_cast<size_t>(rendererIndex) >= object->meshRenderers.size() ||
+                static_cast<size_t>(rendererIndex) >= state.propertyLayout.meshRenderers.size()) {
+                ClosePropertyPopup();
+                return;
+            }
+            anchor = state.propertyLayout.meshRenderers[static_cast<size_t>(rendererIndex)]
+                         .fields[index];
+            propertyPopup_.selectedIndex = static_cast<int>(
+                object->meshRenderers[static_cast<size_t>(rendererIndex)].materialMode);
+        } else if (IsCameraField(propertyPopup_.field)) {
+            if (!object->camera.has_value() || !IsCameraEnumField(propertyPopup_.field)) {
+                ClosePropertyPopup();
+                return;
+            }
+            anchor = state.propertyLayout.fields[index];
+            propertyPopup_.selectedIndex = SceneEnumCurrentIndex(*object, propertyPopup_.field);
+        } else {
+            if (!object->light.has_value()) {
+                ClosePropertyPopup();
+                return;
+            }
+            anchor = state.propertyLayout.fields[index];
+            propertyPopup_.selectedIndex = SceneEnumCurrentIndex(*object, propertyPopup_.field);
+        }
+    } else {
+        anchor = state.propertyLayout.addComponentButton;
+        const SceneComponentType* types = kComponentPickerTypes;
+        for (int i = 0; i < kComponentPickerCount; ++i) {
+            const bool owned = state.doc.HasComponent(propertyPopup_.objectId, types[i]);
+            if (types[i] == SceneComponentType::MeshRenderer) {
+                // Keep the repeatable Mesh Renderer entry in sync every time
+                // the picker is laid out.
+                propertyPopup_.enabled[i] = true;
+                propertyPopup_.hints[i] = owned ? "可添加多个" : "";
+            } else {
+                propertyPopup_.enabled[i] =
+                    types[i] != SceneComponentType::Transform && !owned;
+                propertyPopup_.hints[i] = types[i] == SceneComponentType::Transform
+                                              ? "已有（唯一）"
+                                              : (owned ? "已有" : "");
+            }
+        }
+    }
+    if (anchor.w <= 1.0f || anchor.h <= 1.0f) {
+        ClosePropertyPopup();
+        return;
+    }
+    propertyPopup_.anchor = anchor;
+    const int count = std::clamp(propertyPopup_.itemCount, 0, kMaxPropertyPopupItems);
+    const float itemHeight = S(30.0f);
+    const float padding = S(5.0f);
+    const float gap = S(2.0f);
+    const float labelPxSize = 13.0f;
+    const int labelPx = Px(labelPxSize);
+    const int hintPx = Px(11.0f);
+    float desiredWidth = std::max(anchor.w, S(132.0f));
+    for (int i = 0; i < count; ++i) {
+        const float labelWidth =
+            fonts_.Measure(propertyPopup_.labels[i], kFaceRegular, labelPx);
+        float hintWidth = 0.0f;
+        if (!propertyPopup_.hints[i].empty()) {
+            hintWidth = fonts_.Measure(propertyPopup_.hints[i], kFaceRegular, hintPx) + S(14.0f);
+        }
+        const float checkWidth =
+            propertyPopup_.kind == PropertyPopupKind::Dropdown ? S(26.0f) : 0.0f;
+        desiredWidth = std::max(desiredWidth, labelWidth + hintWidth + checkWidth + S(30.0f));
+    }
+    const Rect area = WorkArea();
+    const float maxWidth = std::max(S(100.0f), area.w - S(12.0f));
+    const float popupWidth = std::min(desiredWidth, maxWidth);
+    const float popupHeight = padding * 2.0f + itemHeight * static_cast<float>(count);
+    float x = anchor.x;
+    x = std::clamp(x, area.x + S(6.0f),
+                   std::max(area.x + S(6.0f), area.right() - popupWidth - S(6.0f)));
+    float y = anchor.bottom() + gap;
+    if (y + popupHeight > area.bottom() - S(6.0f)) {
+        y = anchor.y - popupHeight - gap;
+    }
+    y = std::clamp(y, area.y + S(4.0f),
+                   std::max(area.y + S(4.0f), area.bottom() - popupHeight - S(6.0f)));
+    propertyPopup_.rect = {x, y, popupWidth, popupHeight};
+    for (int i = 0; i < kMaxPropertyPopupItems; ++i) {
+        propertyPopup_.items[i] = {};
+    }
+    for (int i = 0; i < count; ++i) {
+        propertyPopup_.items[i] = {x + padding, y + padding + itemHeight * static_cast<float>(i),
+                                   popupWidth - padding * 2.0f, itemHeight};
+    }
+}
+
+void EditorWorkspace::UpdatePropertyPopupInput(const UiInput& input) {
+    if (propertyPopup_.kind == PropertyPopupKind::None) {
+        return;
+    }
+    LayoutPropertyPopup();
+    if (propertyPopup_.kind == PropertyPopupKind::None) {
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        ClosePropertyPopup();
+        return;
+    }
+    if (input.mousePressedRight) {
+        ClosePropertyPopup();
+        return;
+    }
+    if (std::fabs(input.scrollX) > 0.0001f || std::fabs(input.scrollY) > 0.0001f) {
+        ClosePropertyPopup();
+        return;
+    }
+    const float mx = input.mouseX;
+    const float my = input.mouseY;
+    if (input.mousePressed) {
+        propertyPopup_.pressedItem = -1;
+        if (!propertyPopup_.rect.contains(mx, my)) {
+            ClosePropertyPopup();
+            return;
+        }
+        for (int i = 0; i < propertyPopup_.itemCount; ++i) {
+            if (propertyPopup_.items[i].contains(mx, my)) {
+                if (propertyPopup_.enabled[i]) {
+                    propertyPopup_.pressedItem = i;
+                }
+                break;
+            }
+        }
+    }
+    if (input.mouseReleased) {
+        const int item = propertyPopup_.pressedItem;
+        propertyPopup_.pressedItem = -1;
+        if (item < 0 || item >= propertyPopup_.itemCount ||
+            !propertyPopup_.items[item].contains(mx, my) ||
+            !propertyPopup_.enabled[item]) {
+            return;
+        }
+        const PropertyPopupKind kind = propertyPopup_.kind;
+        const ScenePropertyField field = propertyPopup_.field;
+        const int rendererIndex = propertyPopup_.rendererIndex;
+        Panel* panel = FindPanel(propertyPopup_.panelId);
+        ClosePropertyPopup();
+        if (!panel || panel->type != PanelType::SceneEditor) {
+            return;
+        }
+        if (kind == PropertyPopupKind::Dropdown) {
+            (void)SetScenePropertyEnum(*panel, field, item, rendererIndex);
+        } else if (kind == PropertyPopupKind::ComponentPicker) {
+            const SceneComponentType type =
+                item >= 0 && item < kComponentPickerCount
+                    ? kComponentPickerTypes[item]
+                    : SceneComponentType::Transform;
+            (void)AddComponentToActiveObject(*panel, type);
+        }
+    }
+}
+
+Rect EditorWorkspace::PropertyPopupItemRect(int index) const {
+    if (propertyPopup_.kind == PropertyPopupKind::None || index < 0 ||
+        index >= propertyPopup_.itemCount || index >= kMaxPropertyPopupItems) {
+        return {};
+    }
+    return propertyPopup_.items[index];
+}
+
+std::string EditorWorkspace::PropertyPopupItemLabelAt(int index) const {
+    if (propertyPopup_.kind == PropertyPopupKind::None || index < 0 ||
+        index >= propertyPopup_.itemCount || index >= kMaxPropertyPopupItems) {
+        return {};
+    }
+    return propertyPopup_.labels[index];
+}
+
+std::string EditorWorkspace::PropertyPopupItemHintAt(int index) const {
+    if (propertyPopup_.kind == PropertyPopupKind::None || index < 0 ||
+        index >= propertyPopup_.itemCount || index >= kMaxPropertyPopupItems) {
+        return {};
+    }
+    return propertyPopup_.hints[index];
+}
+
+bool EditorWorkspace::PropertyPopupItemEnabled(int index) const {
+    if (propertyPopup_.kind == PropertyPopupKind::None || index < 0 ||
+        index >= propertyPopup_.itemCount || index >= kMaxPropertyPopupItems) {
+        return false;
+    }
+    return propertyPopup_.enabled[index];
+}
+
+bool EditorWorkspace::ApplyScenePropertyText(Panel& panel, const std::string& text,
+                                             bool reportError) {
+    if (!HasScenePropertyEdit() || panel.type != PanelType::SceneEditor ||
+        !panel.scene.loaded || propertyEdit_.panelId != panel.id) {
+        return false;
+    }
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(propertyEdit_.objectId);
+    if (!object) {
+        return false;
+    }
+    if (propertyEdit_.scriptInstance >= 0) {
+        if (propertyEdit_.scriptInstance >= static_cast<int>(object->scripts.size())) {
+            return false;
+        }
+        SceneScriptInstance& script =
+            object->scripts[static_cast<size_t>(propertyEdit_.scriptInstance)];
+        if (propertyEdit_.scriptField < 0 ||
+            propertyEdit_.scriptField >= static_cast<int>(script.fields.size())) {
+            return false;
+        }
+        SceneScriptField& field = script.fields[static_cast<size_t>(propertyEdit_.scriptField)];
+        const int type = ScriptFieldType(script, propertyEdit_.scriptField);
+        if (type == static_cast<int>(intro::ScriptFieldType::String)) {
+            field.text = text;
+            propertyEdit_.error.clear();
+            return true;
+        }
+        const int element = propertyEdit_.scriptComponent >= 0 &&
+                                    propertyEdit_.scriptComponent < 4
+                                ? propertyEdit_.scriptComponent
+                                : 0;
+        float value = 0.0f;
+        if (type == static_cast<int>(intro::ScriptFieldType::Bool)) {
+            std::string lowered;
+            for (char c : text) {
+                if (std::isspace(static_cast<unsigned char>(c)) == 0) {
+                    lowered.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+                }
+            }
+            if (lowered == "true" || lowered == "1") {
+                value = 1.0f;
+            } else if (lowered == "false" || lowered == "0") {
+                value = 0.0f;
+            } else {
+                if (reportError) {
+                    propertyEdit_.error = "请输入 true 或 false";
+                }
+                return false;
+            }
+        } else {
+            if (!ParseSceneNumber(text, value)) {
+                if (reportError) {
+                    propertyEdit_.error = "请输入有效数字";
+                }
+                return false;
+            }
+            if (type == static_cast<int>(intro::ScriptFieldType::Int)) {
+                value = static_cast<float>(static_cast<int>(std::lround(value)));
+            }
+        }
+        propertyEdit_.error.clear();
+        field.value[element] = value;
+        return true;
+    }
+    if (propertyEdit_.field == ScenePropertyField::Name) {
+        const std::string previous = object->name;
+        std::string error;
+        if (!state.doc.RenameObject(propertyEdit_.objectId, text, error)) {
+            if (reportError) {
+                propertyEdit_.error = error.empty() ? "名称无效" : error;
+            }
+            return false;
+        }
+        propertyEdit_.error.clear();
+        const SceneObject* renamed = state.doc.FindObject(propertyEdit_.objectId);
+        if (renamed && renamed->name != previous) {
+            MarkSceneDirty(panel);
+            state.rowsDirty = true;
+            RebuildOutlinerRows(panel);
+            EnsureOutlinerRowVisible(panel, propertyEdit_.objectId);
+        }
+        return true;
+    }
+    if (IsMeshRendererField(propertyEdit_.field)) {
+        if (propertyEdit_.rendererIndex < 0 ||
+            static_cast<size_t>(propertyEdit_.rendererIndex) >= object->meshRenderers.size()) {
+            return false;
+        }
+        SceneMeshRenderer& renderer =
+            object->meshRenderers[static_cast<size_t>(propertyEdit_.rendererIndex)];
+        if (propertyEdit_.field == ScenePropertyField::MeshRendererId) {
+            std::string error;
+            if (!state.doc.RenameMeshRenderer(propertyEdit_.objectId,
+                                              propertyEdit_.rendererIndex, text, error)) {
+                propertyEdit_.error = error.empty() ? "编号无效" : error;
+                return false;
+            }
+            propertyEdit_.error.clear();
+        } else if (propertyEdit_.field == ScenePropertyField::MeshRendererMaterialFile) {
+            const std::string trimmed = TrimSceneMaterialFile(text);
+            if (trimmed.size() > 260) {
+                if (reportError) {
+                    propertyEdit_.error = "材质文件名过长";
+                }
+                return false;
+            }
+            for (const char c : trimmed) {
+                if (static_cast<unsigned char>(c) < 0x20) {
+                    if (reportError) {
+                        propertyEdit_.error = "材质文件名包含无效字符";
+                    }
+                    return false;
+                }
+            }
+            if (!trimmed.empty() &&
+                ResolveSceneMaterialPath(projectRoot_, trimmed).empty()) {
+                if (reportError) {
+                    propertyEdit_.error = "材质文件路径无效";
+                }
+                return false;
+            }
+            propertyEdit_.error.clear();
+            renderer.materialFile = trimmed;
+        } else {
+            if (reportError) {
+                propertyEdit_.error = "不支持的属性";
+            }
+            return false;
+        }
+        const bool changed = propertyEdit_.restoreMeshRenderer &&
+                             !SameMeshRendererValues(renderer,
+                                                     propertyEdit_.originalMeshRenderer);
+        const bool shouldDirty = propertyEdit_.dirtyBefore || changed;
+        if (state.dirty != shouldDirty) {
+            state.dirty = shouldDirty;
+            RefreshSceneTitle(panel);
+        }
+        return true;
+    }
+    if (IsLightField(propertyEdit_.field)) {
+        if (!object->light.has_value()) {
+            return false;
+        }
+        SceneLight& light = *object->light;
+        if (propertyEdit_.field == ScenePropertyField::LightColor) {
+            Vec3 color;
+            if (!ParseLightHexColor(text, color)) {
+                if (reportError) {
+                    propertyEdit_.error = "请输入 #RRGGBB 颜色";
+                }
+                return false;
+            }
+            propertyEdit_.error.clear();
+            light.color = color;
+        } else {
+            float value = 0.0f;
+            if (!ParseSceneNumber(text, value)) {
+                if (reportError) {
+                    propertyEdit_.error = "请输入有效数字";
+                }
+                return false;
+            }
+            std::string validationError;
+            if (!SetSceneLightFieldValue(light, propertyEdit_.field, value, validationError)) {
+                if (reportError) {
+                    propertyEdit_.error = validationError.empty() ? "数值超出允许范围"
+                                                                  : validationError;
+                }
+                return false;
+            }
+            propertyEdit_.error.clear();
+        }
+        const bool changed =
+            propertyEdit_.restoreLight && !SameLightValues(light, propertyEdit_.originalLight);
+        const bool shouldDirty = propertyEdit_.dirtyBefore || changed;
+        if (state.dirty != shouldDirty) {
+            state.dirty = shouldDirty;
+            RefreshSceneTitle(panel);
+        }
+        return true;
+    }
+    if (IsCameraField(propertyEdit_.field)) {
+        if (!object->camera.has_value()) {
+            return false;
+        }
+        SceneCamera& camera = *object->camera;
+        if (propertyEdit_.field == ScenePropertyField::CameraBackgroundColor) {
+            Vec3 color;
+            if (!ParseLightHexColor(text, color)) {
+                if (reportError) {
+                    propertyEdit_.error = "请输入 #RRGGBB 颜色";
+                }
+                return false;
+            }
+            propertyEdit_.error.clear();
+            camera.backgroundColor = color;
+        } else {
+            float value = 0.0f;
+            if (!ParseSceneNumber(text, value)) {
+                if (reportError) {
+                    propertyEdit_.error = "请输入有效数字";
+                }
+                return false;
+            }
+            std::string validationError;
+            if (!SetSceneCameraFieldValue(camera, propertyEdit_.field, value, validationError)) {
+                if (reportError) {
+                    propertyEdit_.error = validationError.empty() ? "数值超出允许范围"
+                                                                  : validationError;
+                }
+                return false;
+            }
+            propertyEdit_.error.clear();
+        }
+        const bool changed =
+            propertyEdit_.restoreCamera && !SameCameraValues(camera, propertyEdit_.originalCamera);
+        const bool shouldDirty = propertyEdit_.dirtyBefore || changed;
+        if (state.dirty != shouldDirty) {
+            state.dirty = shouldDirty;
+            RefreshSceneTitle(panel);
+        }
+        return true;
+    }
+    float value = 0.0f;
+    if (!ParseSceneNumber(text, value)) {
+        if (reportError) {
+            propertyEdit_.error = "请输入有效数字";
+        }
+        return false;
+    }
+    propertyEdit_.error.clear();
+    const float previous = SceneFieldValue(*object, propertyEdit_.field);
+    if (value != previous) {
+        SetSceneFieldValue(*object, propertyEdit_.field, value);
+    }
+    const bool shouldDirty =
+        propertyEdit_.dirtyBefore || value != propertyEdit_.originalValue;
+    if (state.dirty != shouldDirty) {
+        state.dirty = shouldDirty;
+        RefreshSceneTitle(panel);
+    }
+    return true;
+}
+
+void EditorWorkspace::CancelScenePropertyEdit() {
+    if (!HasScenePropertyEdit()) {
+        propertyEdit_ = PropertyEditState{};
+        return;
+    }
+    if (Panel* panel = FindPanel(propertyEdit_.panelId)) {
+        if (panel->type == PanelType::SceneEditor && panel->scene.loaded &&
+            (propertyEdit_.scriptInstance >= 0 || propertyEdit_.field == ScenePropertyField::Name ||
+             IsTransformField(propertyEdit_.field) || IsLightField(propertyEdit_.field) ||
+             IsCameraField(propertyEdit_.field) ||
+             IsMeshRendererField(propertyEdit_.field))) {
+            if (SceneObject* object = panel->scene.doc.FindObject(propertyEdit_.objectId)) {
+                if (propertyEdit_.scriptInstance >= 0) {
+                    if (propertyEdit_.scriptInstance < static_cast<int>(object->scripts.size())) {
+                        SceneScriptInstance& script =
+                            object->scripts[static_cast<size_t>(propertyEdit_.scriptInstance)];
+                        if (propertyEdit_.scriptField >= 0 &&
+                            propertyEdit_.scriptField < static_cast<int>(script.fields.size())) {
+                            SceneScriptField& field =
+                                script.fields[static_cast<size_t>(propertyEdit_.scriptField)];
+                            for (int i = 0; i < 4; ++i) {
+                                field.value[i] = propertyEdit_.originalScriptValue[i];
+                            }
+                            field.text = propertyEdit_.originalScriptText;
+                        }
+                    }
+                } else if (propertyEdit_.field == ScenePropertyField::Name) {
+                    // The name field renames live while typing; Esc must put
+                    // the old name back instead of leaving a half-typed name.
+                    if (object->name != propertyEdit_.originalText) {
+                        std::string ignored;
+                        if (panel->scene.doc.RenameObject(propertyEdit_.objectId,
+                                                          propertyEdit_.originalText, ignored)) {
+                            panel->scene.rowsDirty = true;
+                            RebuildOutlinerRows(*panel);
+                            EnsureOutlinerRowVisible(*panel, propertyEdit_.objectId);
+                        }
+                    }
+                } else if (IsLightField(propertyEdit_.field)) {
+                    if (propertyEdit_.restoreLight && object->light.has_value()) {
+                        *object->light = propertyEdit_.originalLight;
+                    }
+                } else if (IsCameraField(propertyEdit_.field)) {
+                    if (propertyEdit_.restoreCamera && object->camera.has_value()) {
+                        *object->camera = propertyEdit_.originalCamera;
+                    }
+                } else if (IsMeshRendererField(propertyEdit_.field)) {
+                    if (propertyEdit_.restoreMeshRenderer &&
+                        propertyEdit_.rendererIndex >= 0 &&
+                        static_cast<size_t>(propertyEdit_.rendererIndex) <
+                            object->meshRenderers.size()) {
+                        object->meshRenderers[static_cast<size_t>(propertyEdit_.rendererIndex)] =
+                            propertyEdit_.originalMeshRenderer;
+                    }
+                } else if (SceneFieldValue(*object, propertyEdit_.field) !=
+                           propertyEdit_.originalValue) {
+                    SetSceneFieldValue(*object, propertyEdit_.field, propertyEdit_.originalValue);
+                }
+            }
+            const bool shouldDirty = propertyEdit_.dirtyBefore;
+            if (panel->scene.dirty != shouldDirty) {
+                panel->scene.dirty = shouldDirty;
+                RefreshSceneTitle(*panel);
+            }
+        }
+    }
+    propertyEdit_ = PropertyEditState{};
+}
+
+void EditorWorkspace::ConfirmScenePropertyEdit(bool blur) {
+    if (!HasScenePropertyEdit()) {
+        propertyEdit_ = PropertyEditState{};
+        return;
+    }
+    Panel* panel = FindPanel(propertyEdit_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
+        !panel->scene.loaded) {
+        propertyEdit_ = PropertyEditState{};
+        return;
+    }
+    if (propertyEdit_.scriptInstance >= 0) {
+        if (ApplyScenePropertyText(*panel, propertyEdit_.text, true)) {
+            const SceneObject* object = panel->scene.doc.FindObject(propertyEdit_.objectId);
+            bool changed = false;
+            std::string label = "脚本属性";
+            if (object && propertyEdit_.scriptInstance < static_cast<int>(object->scripts.size())) {
+                const SceneScriptInstance& script =
+                    object->scripts[static_cast<size_t>(propertyEdit_.scriptInstance)];
+                if (propertyEdit_.scriptField >= 0 &&
+                    propertyEdit_.scriptField < static_cast<int>(script.fields.size())) {
+                    const SceneScriptField& field =
+                        script.fields[static_cast<size_t>(propertyEdit_.scriptField)];
+                    const int type = ScriptFieldType(script, propertyEdit_.scriptField);
+                    if (type == static_cast<int>(intro::ScriptFieldType::String)) {
+                        changed = field.text != propertyEdit_.originalScriptText;
+                    } else {
+                        int components = 1;
+                        if (type == static_cast<int>(intro::ScriptFieldType::Vector2)) {
+                            components = 2;
+                        } else if (type == static_cast<int>(intro::ScriptFieldType::Vector3)) {
+                            components = 3;
+                        } else if (type == static_cast<int>(intro::ScriptFieldType::Vector4)) {
+                            components = 4;
+                        }
+                        const bool singleComponent = propertyEdit_.scriptComponent >= 0 &&
+                                                     propertyEdit_.scriptComponent < components;
+                        const int first = singleComponent ? propertyEdit_.scriptComponent : 0;
+                        const int last = singleComponent ? first : components - 1;
+                        for (int i = first; i <= last; ++i) {
+                            changed = changed ||
+                                      field.value[i] != propertyEdit_.originalScriptValue[i];
+                        }
+                    }
+                    label = "脚本属性 " + field.name;
+                }
+            }
+            propertyEdit_ = PropertyEditState{};
+            ClampScenePropertiesScroll(*panel);
+            if (changed) {
+                CommitSceneHistory(*panel, label);
+            } else {
+                SyncSceneDirtyFromSaved(*panel);
+            }
+        } else if (blur) {
+            propertyEdit_ = PropertyEditState{};
+        } else {
+            RefreshScenePropertyEditScroll();
+        }
+        return;
+    }
+    if (propertyEdit_.field == ScenePropertyField::Name) {
+        if (ApplyScenePropertyText(*panel, propertyEdit_.text, true)) {
+            const SceneObject* object = panel->scene.doc.FindObject(propertyEdit_.objectId);
+            const bool changed = object && object->name != propertyEdit_.originalText;
+            propertyEdit_ = PropertyEditState{};
+            ClampScenePropertiesScroll(*panel);
+            if (changed) {
+                CommitSceneHistory(*panel, ScenePropertyHistoryLabel(ScenePropertyField::Name));
+            } else {
+                SyncSceneDirtyFromSaved(*panel);
+            }
+        } else if (blur) {
+            propertyEdit_ = PropertyEditState{};
+        }
+        return;
+    }
+    if (ApplyScenePropertyText(*panel, propertyEdit_.text, true)) {
+        const ScenePropertyField field = propertyEdit_.field;
+        const SceneObject* object = panel->scene.doc.FindObject(propertyEdit_.objectId);
+        bool changed = false;
+        if (object) {
+            if (IsLightField(field)) {
+                changed = propertyEdit_.restoreLight && object->light.has_value() &&
+                          !SameLightValues(*object->light, propertyEdit_.originalLight);
+            } else if (IsCameraField(field)) {
+                changed = propertyEdit_.restoreCamera && object->camera.has_value() &&
+                          !SameCameraValues(*object->camera, propertyEdit_.originalCamera);
+            } else if (IsMeshRendererField(field)) {
+                changed = propertyEdit_.restoreMeshRenderer &&
+                          propertyEdit_.rendererIndex >= 0 &&
+                          static_cast<size_t>(propertyEdit_.rendererIndex) <
+                              object->meshRenderers.size() &&
+                          !SameMeshRendererValues(
+                              object->meshRenderers[static_cast<size_t>(propertyEdit_.rendererIndex)],
+                                                  propertyEdit_.originalMeshRenderer);
+            } else {
+                changed = SceneFieldValue(*object, field) != propertyEdit_.originalValue;
+            }
+        }
+        propertyEdit_ = PropertyEditState{};
+        ClampScenePropertiesScroll(*panel);
+        if (changed) {
+            CommitSceneHistory(*panel, ScenePropertyHistoryLabel(field));
+        } else {
+            SyncSceneDirtyFromSaved(*panel);
+        }
+    } else if (propertyEdit_.field == ScenePropertyField::MeshRendererId && !blur) {
+        // Keep an invalid / duplicate 编号 open with its red error instead of
+        // silently discarding what the user typed.
+        RefreshScenePropertyEditScroll();
+    } else {
+        CancelScenePropertyEdit();
+        ClampScenePropertiesScroll(*panel);
+    }
+}
+
+void EditorWorkspace::RefreshScenePropertyEditScroll() {
+    if (!HasScenePropertyEdit()) {
+        return;
+    }
+    Panel* panel = FindPanel(propertyEdit_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return;
+    }
+    Rect field;
+    float inset = 0.0f;
+    const int index = static_cast<int>(propertyEdit_.field);
+    if (propertyEdit_.scriptInstance >= 0) {
+        field = ScenePropertyEditFieldRect(*panel);
+        inset = S(8.0f);
+    } else {
+        if (index < 0 || index >= static_cast<int>(ScenePropertyField::Count)) {
+            return;
+        }
+        field = ScenePropertyFieldRect(*panel, propertyEdit_.field, propertyEdit_.rendererIndex);
+        inset = S(TextInsetForField(*this, propertyEdit_.field));
+    }
+    if (field.w <= 1.0f || field.h <= 1.0f) {
+        propertyEdit_.scrollX = 0.0f;
+        return;
+    }
+    const int inputPx = Px(13.0f);
+    const float maxWidth = std::max(0.0f, field.w - inset - S(6.0f));
+    const float caretX =
+        fonts_.MeasurePrefix(propertyEdit_.text, propertyEdit_.caret, kFaceRegular, inputPx);
+    if (caretX - propertyEdit_.scrollX > maxWidth) {
+        propertyEdit_.scrollX = caretX - maxWidth;
+    } else if (caretX - propertyEdit_.scrollX < 0.0f) {
+        propertyEdit_.scrollX = caretX;
+    }
+    const float textWidth = fonts_.Measure(propertyEdit_.text, kFaceRegular, inputPx);
+    propertyEdit_.scrollX =
+        std::clamp(propertyEdit_.scrollX, 0.0f, std::max(0.0f, textWidth - maxWidth));
+}
+
+size_t EditorWorkspace::ScenePropertyEditCaretFromMouse(float mouseX) const {
+    const Panel* panel = FindPanel(propertyEdit_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !HasScenePropertyEdit()) {
+        return propertyEdit_.caret;
+    }
+    Rect field;
+    float inset = 0.0f;
+    const int index = static_cast<int>(propertyEdit_.field);
+    if (propertyEdit_.scriptInstance >= 0) {
+        field = ScenePropertyEditFieldRect(*panel);
+        inset = S(8.0f);
+    } else {
+        if (index < 0 || index >= static_cast<int>(ScenePropertyField::Count)) {
+            return propertyEdit_.caret;
+        }
+        field = ScenePropertyFieldRect(*panel, propertyEdit_.field, propertyEdit_.rendererIndex);
+        inset = S(TextInsetForField(*this, propertyEdit_.field));
+    }
+    if (field.w <= 1.0f || field.h <= 1.0f) {
+        return propertyEdit_.caret;
+    }
+    const int inputPx = Px(13.0f);
+    const float local = mouseX - field.x - inset + propertyEdit_.scrollX;
+    if (local <= 0.0f) {
+        return 0;
+    }
+    size_t cursor = 0;
+    size_t best = 0;
+    float bestDistance = local;
+    while (cursor < propertyEdit_.text.size()) {
+        const size_t next = Utf8NextIndex(propertyEdit_.text, cursor);
+        const float width =
+            fonts_.MeasurePrefix(propertyEdit_.text, next, kFaceRegular, inputPx);
+        const float distance = std::fabs(local - width);
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            best = next;
+        }
+        cursor = next;
+    }
+    return best;
+}
+
+void EditorWorkspace::UpdateScenePropertyEditInput(const UiInput& input) {
+    if (!HasScenePropertyEdit()) {
+        return;
+    }
+    Panel* panel = FindPanel(propertyEdit_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        propertyEdit_ = PropertyEditState{};
+        return;
+    }
+    if (propertyEdit_.scriptInstance < 0) {
+        const int index = static_cast<int>(propertyEdit_.field);
+        if (index < 0 || index >= static_cast<int>(ScenePropertyField::Count)) {
+            propertyEdit_ = PropertyEditState{};
+            return;
+        }
+    }
+    if (input.mousePressed || input.mousePressedRight) {
+        const Rect field = ScenePropertyEditFieldRect(*panel);
+        if (!input.mousePressedRight && field.w > 0.0f && field.h > 0.0f &&
+            field.contains(input.mouseX, input.mouseY)) {
+            const size_t clicked = ScenePropertyEditCaretFromMouse(input.mouseX);
+            if (input.shift) {
+                propertyEdit_.caret = clicked;
+            } else {
+                propertyEdit_.SetCaret(clicked);
+            }
+            propertyEdit_.blinkStart = time_;
+            propertyEdit_.mouseSelecting = true;
+            RefreshScenePropertyEditScroll();
+            return;
+        }
+        propertyEdit_.mouseSelecting = false;
+        ConfirmScenePropertyEdit(true);
+        return;
+    }
+    if (input.mouseReleased) {
+        propertyEdit_.mouseSelecting = false;
+    }
+    if (propertyEdit_.mouseSelecting && input.mouseDown) {
+        propertyEdit_.caret = ScenePropertyEditCaretFromMouse(input.mouseX);
+        propertyEdit_.blinkStart = time_;
+        RefreshScenePropertyEditScroll();
+    }
+
+    if (MatchesShortcut(input, ShortcutAction::Save)) {
+        ConfirmScenePropertyEdit(false);
+        if (propertyEdit_.field == ScenePropertyField::None) {
+            if (Panel* target = FindPanel(panel->id)) {
+                (void)SaveScenePanel(*target);
+            }
+        } else {
+            RefreshScenePropertyEditScroll();
+        }
+        return;
+    }
+
+    if (input.keys.empty() && input.chars.empty()) {
+        RefreshScenePropertyEditScroll();
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        propertyEdit_.mouseSelecting = false;
+        CancelScenePropertyEdit();
+        ClampScenePropertiesScroll(*panel);
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ENTER) || ContainsKey(input, GLFW_KEY_KP_ENTER)) {
+        propertyEdit_.mouseSelecting = false;
+        ConfirmScenePropertyEdit(false);
+        return;
+    }
+
+    const std::string beforeText = propertyEdit_.text;
+    const size_t beforeCaret = propertyEdit_.caret;
+    const size_t beforeAnchor = propertyEdit_.anchor;
+    TextEditLimits limits;
+    limits.maxCodepoints = propertyEdit_.field == ScenePropertyField::Name ? 120 : 32;
+    limits.tabToSpace = false;
+    bool changed = TextEditHandleKeys(propertyEdit_, input, limits);
+    changed = TextEditHandleChars(propertyEdit_, input, limits) || changed;
+    if (propertyEdit_.text != beforeText || propertyEdit_.caret != beforeCaret ||
+        propertyEdit_.anchor != beforeAnchor) {
+        propertyEdit_.blinkStart = time_;
+    }
+    if (changed) {
+        propertyEdit_.error.clear();
+        if (propertyEdit_.field != ScenePropertyField::Name) {
+            (void)ApplyScenePropertyText(*panel, propertyEdit_.text, false);
+        }
+    }
+    RefreshScenePropertyEditScroll();
+}
+
+// ---------------------------------------------------------------------------
+// Properties drawing
+// ---------------------------------------------------------------------------

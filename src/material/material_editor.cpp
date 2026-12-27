@@ -27,8 +27,11 @@
 #include <utility>
 
 namespace intro {
-#include "parts/material_editor_part01.ipp"
-#include "parts/material_editor_part02.ipp"
-#include "parts/material_editor_part03.ipp"
-#include "parts/material_editor_part04.ipp"
+
+#include "details/material_editor_support.inl"
+#include "details/material_editor_impl.inl"
+#include "details/material_editor_document.inl"
+#include "details/material_editor_interaction.inl"
+#include "details/material_editor_render.inl"
+#include "details/material_editor_api.inl"
 } // namespace intro

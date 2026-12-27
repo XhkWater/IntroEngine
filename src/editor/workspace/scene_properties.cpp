@@ -20,7 +20,10 @@
 #include <string>
 
 namespace intro {
-#include "parts/scene_properties_part01.ipp"
-#include "parts/scene_properties_part02.ipp"
-#include "parts/scene_properties_part03.ipp"
+
+#include "details/scene_properties_fields.inl"
+#include "details/scene_properties_layout.inl"
+#include "details/scene_properties_interaction.inl"
+#include "details/scene_properties_popup.inl"
+#include "details/scene_properties_render.inl"
 } // namespace intro

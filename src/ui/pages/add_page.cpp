@@ -17,6 +17,10 @@
 #include <utility>
 
 namespace intro {
-#include "parts/add_page_part01.ipp"
-#include "parts/add_page_part02.ipp"
+
+#include "details/add_page_support.inl"
+#include "details/add_page_tree.inl"
+#include "details/add_page_inline_edit.inl"
+#include "details/add_page_actions.inl"
+#include "details/add_page_render.inl"
 } // namespace intro
