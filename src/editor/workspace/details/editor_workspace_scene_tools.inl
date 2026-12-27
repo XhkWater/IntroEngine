@@ -57,6 +57,16 @@ void EditorWorkspace::UpdateScenePointerWrap(const UiInput& input) {
         sceneWrapButtons_ = bits;
     }
     const auto pressPanel = [&](float x, float y) -> int {
+        // A splitter can overlap the outer edge of SceneBodyRect by half of
+        // its hit thickness.  That press belongs to the layout resize, not to
+        // the 3D view: capturing it for pointer wrapping makes a rightward
+        // drag jump to the opposite side of the viewport instead of resizing.
+        if (input.mousePressed &&
+            (FindSplitterAt(x, y) >= 0 || SceneSplitterAt(x, y) >= 0 ||
+             SceneHorizontalSplitterAt(x, y) >= 0 ||
+             SceneMaterialUvSplitterAt(x, y) >= 0)) {
+            return -1;
+        }
         Panel* panel = PanelAt(x, y);
         if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
             !panel->scene.loaded) {

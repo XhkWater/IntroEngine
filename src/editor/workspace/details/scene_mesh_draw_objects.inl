@@ -17,6 +17,13 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
         !panel->scene.loaded) {
         return false;
     }
+    // The view-orientation gizmo overlays the viewport in every scene mode.
+    // Let its click reach HandleSceneViewportInput before Edit / UV Material
+    // mode attempts a mesh or UV selection on the very same press.
+    Vec3 gizmoDir{};
+    if (input.mousePressed && SceneGizmoHit(*panel, mouseX_, mouseY_, gizmoDir)) {
+        return false;
+    }
     // Let the generic marquee driver finish a release once a mesh-edit drag
     // has started.
     if (sceneMarquee_.pressed && sceneMarquee_.meshEdit) {
