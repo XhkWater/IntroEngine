@@ -1528,6 +1528,12 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
            "IE::Detail::FindComponentsFn findComponents) { "
            "IE::Detail::g_findComponent = findComponent; "
            "IE::Detail::g_findComponents = findComponents; }\n";
+    out << "static void ie_InitDebug(IE::Detail::DebugLogFn log) { "
+           "IE::Detail::g_debugLog = log; }\n";
+    out << "static void ie_InitMouse(IE::Detail::GetMousePositionFn getPosition, "
+           "IE::Detail::SetMousePositionFn setPosition) { "
+           "IE::Detail::g_getMousePosition = getPosition; "
+           "IE::Detail::g_setMousePosition = setPosition; }\n";
     out << "static void ie_CallStart(IE::Component* comp) { if (comp) comp->Start(); }\n";
     out << "static void ie_CallUpdate(IE::Component* comp) { if (comp) comp->Update(); }\n";
     out << "static void ie_CallDestroy(IE::Component* comp) { if (comp) comp->Destroy(); }\n\n";
@@ -1537,7 +1543,7 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
            "        &ie_GetFieldCount, &ie_GetFieldName, &ie_GetFieldType, &ie_GetFieldValue,\n"
            "        &ie_SetFieldValue, &ie_Create, &ie_Destroy, &ie_AttachTransform,\n"
            "        &ie_CallStart, &ie_CallUpdate, &ie_CallDestroy, &ie_InitComponentLookup,\n"
-           "        &ie_GetFieldString, &ie_SetFieldString};\n"
+           "        &ie_GetFieldString, &ie_SetFieldString, &ie_InitDebug, &ie_InitMouse};\n"
            "    return &api;\n"
            "}\n";
     out << "extern \"C\" __declspec(dllexport) int IE_GetScriptApiVersion() {\n"

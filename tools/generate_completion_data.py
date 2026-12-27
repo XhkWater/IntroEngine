@@ -34,7 +34,7 @@ def main() -> None:
     add("std", "namespace", "Namespace", "")
 
     for name in ("Vector2", "Vector3", "Vector4", "Transform", "KeyCode", "Component",
-                 "ScriptApi", "Time", "Input", "Detail"):
+                 "ScriptApi", "Time", "Input", "Debug", "Detail"):
         kind = "Enum" if name == "KeyCode" else ("Namespace" if name == "Detail" else "Type")
         add(name, name, kind, "IE")
 
@@ -85,6 +85,14 @@ def main() -> None:
         "Input": [
             ("GetKey", "static bool GetKey(KeyCode key)", "Method"),
             ("GetKeyDown", "static bool GetKeyDown(KeyCode key)", "Method"),
+            ("TryGetMousePosition", "static bool TryGetMousePosition(Vector2& position)", "Method"),
+            ("GetMousePosition", "static Vector2 GetMousePosition()", "Method"),
+            ("SetMousePosition", "static bool SetMousePosition(float x, float y)", "Method"),
+        ],
+        "Debug": [
+            ("Info", "static void Info(const std::string& message)", "Method"),
+            ("Warn", "static void Warn(const std::string& message)", "Method"),
+            ("Error", "static void Error(const std::string& message)", "Method"),
         ],
         "Component": [
             ("Start", "virtual void Start()", "Method"),
@@ -113,12 +121,17 @@ def main() -> None:
             ("InitComponentLookup", "void (*)(...)", "Field"),
             ("GetFieldString", "const char* (*)(int,Component*,int)", "Field"),
             ("SetFieldString", "void (*)(int,Component*,int,const char*)", "Field"),
+            ("InitDebug", "void (*)(Detail::DebugLogFn)", "Field"),
+            ("InitMouse", "void (*)(Detail::GetMousePositionFn,Detail::SetMousePositionFn)", "Field"),
         ],
         "Detail": [
             ("RotateEulerDegrees", "Vector3 RotateEulerDegrees(const Vector3&,const Vector3&)", "Method"),
             ("g_getKey", "GetKeyFn", "Field"), ("g_deltaTime", "float", "Field"),
             ("g_findComponent", "FindComponentFn", "Field"),
             ("g_findComponents", "FindComponentsFn", "Field"),
+            ("g_debugLog", "DebugLogFn", "Field"),
+            ("g_getMousePosition", "GetMousePositionFn", "Field"),
+            ("g_setMousePosition", "SetMousePositionFn", "Field"),
         ],
     }
     for cls, items in members.items():

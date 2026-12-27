@@ -1681,7 +1681,7 @@ std::string ResolveIndexedVariableType(const DocumentIndex& index,
             best = &variable;
         }
     }
-    return best && best->type != "auto" ? best->type : std::string();
+    return best && LastTypeSegment(best->type) != "auto" ? best->type : std::string();
 }
 
 std::size_t LastTokenBefore(const DocumentIndex& index, std::size_t offset) {

@@ -23282,6 +23282,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         bool spinRan = false;
         bool spinLoadedScript = false;
         bool spinApiOk = false;
+        bool spinDebugLogged = false;
         {
             std::filesystem::create_directories(workRoot / L"package-store-spin", ec);
             ProjectStore spinStore(workRoot / L"package-store-spin");
@@ -23381,10 +23382,23 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                               "                          std::fabs(tint.z - 0.75f) < eps &&\n"
                               "                          std::fabs(tint.w - 1.0f) < eps &&\n"
                               "                          label == \"hello 世界\";\n"
-                              "        ok = ok && apiTypes && fieldsSet;\n"
+                              "        IE::Vector2 beforeMouse{9.0f, 9.0f};\n"
+                              "        bool mouseBefore = IE::Input::TryGetMousePosition(beforeMouse) &&\n"
+                              "                           std::fabs(beforeMouse.x) < eps &&\n"
+                              "                           std::fabs(beforeMouse.y) < eps;\n"
+                              "        bool mouseSet = IE::Input::SetMousePosition(123.0f, 45.0f);\n"
+                              "        IE::Vector2 movedMouse = IE::Input::GetMousePosition();\n"
+                              "        bool mouseOk = mouseBefore && mouseSet &&\n"
+                              "                       std::fabs(movedMouse.x - 123.0f) < eps &&\n"
+                              "                       std::fabs(movedMouse.y - 45.0f) < eps;\n"
+                              "        IE::Debug::Info(\"debug info 100% literal\");\n"
+                              "        IE::Debug::Warn(\"debug warn literal\");\n"
+                              "        IE::Debug::Error(\"debug error literal\");\n"
+                              "        ok = ok && apiTypes && fieldsSet && mouseOk;\n"
                               "        std::ofstream out(\"api_check.txt\", std::ios::trunc);\n"
                               "        out << (ok ? \"PASS\" : \"FAIL\") << \" dirs=\" << dirs\n"
                               "            << \" apiTypes=\" << apiTypes << \" fieldsSet=\" << fieldsSet\n"
+                              "            << \" mouseOk=\" << mouseOk\n"
                               "            << \" allA=\" << allA.size() << \" allB=\" << allB.size()\n"
                               "            << \" every=\" << every.size() << \"\\n\";\n"
                               "    }\n"
@@ -23484,6 +23498,11 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                         const std::string logText((std::istreambuf_iterator<char>(runLog)),
                                                   std::istreambuf_iterator<char>());
                         spinLoadedScript = logText.find("4 个组件类") != std::string::npos;
+                        spinDebugLogged =
+                            logText.find("[脚本] debug info 100% literal") !=
+                                std::string::npos &&
+                            logText.find("[脚本] debug warn literal") != std::string::npos &&
+                            logText.find("[脚本] debug error literal") != std::string::npos;
                         std::ifstream apiResult(spinProject.path / L"api_check.txt",
                                                 std::ios::binary);
                         const std::string apiText(
@@ -23492,6 +23511,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
                         spinApiOk = apiText.find("PASS") == 0;
                         if (!spinApiOk) {
                             report << "script API check: " << apiText << "\n";
+                        }
+                        if (!spinDebugLogged) {
+                            report << "script debug log missing:\n" << logText << "\n";
                         }
                         if (!spinRan || !spinLoadedScript) {
                             report << "spin packaged run: wait=" << wait
@@ -23503,8 +23525,8 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             }
         }
         check(spinCreated && spinPackaged && spinFolderReady && spinRan && spinLoadedScript &&
-                  spinApiOk,
-              "a folder-packaged project with a C++ component runs headless from its EXE, and GetComponent/GetComponents/Transform directions work across component types");
+                  spinApiOk && spinDebugLogged,
+              "a folder-packaged project with a C++ component runs headless from its EXE, and GetComponent, Transform, debug logging and virtual mouse APIs work");
 
         check(folderReady && folderHasProject && folderHasScene && folderHasScripts &&
                   folderHasMarker && !folderHasNestedBuild,

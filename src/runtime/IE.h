@@ -362,6 +362,12 @@ using FindComponentsFn = int (*)(Component* source, const char* typeName,
                                  Component** out, int capacity);
 inline FindComponentFn g_findComponent = nullptr;
 inline FindComponentsFn g_findComponents = nullptr;
+using DebugLogFn = void (*)(int level, const char* utf8Message);
+inline DebugLogFn g_debugLog = nullptr;
+using GetMousePositionFn = bool (*)(float* x, float* y);
+using SetMousePositionFn = bool (*)(float x, float y);
+inline GetMousePositionFn g_getMousePosition = nullptr;
+inline SetMousePositionFn g_setMousePosition = nullptr;
 } // namespace Detail
 
 struct Time {
@@ -386,6 +392,60 @@ struct Input {
         const bool pressed = down && !previous[code];
         previous[code] = down;
         return pressed;
+    }
+    // Mouse cursor position in run-window content coordinates: top-left is
+    // (0, 0), x grows right and y grows down. TryGetMousePosition leaves
+    // `position` untouched when no runtime host callback is installed.
+    static bool TryGetMousePosition(Vector2& position) {
+        if (Detail::g_getMousePosition == nullptr) {
+            return false;
+        }
+        float x = 0.0f;
+        float y = 0.0f;
+        if (!Detail::g_getMousePosition(&x, &y) || !std::isfinite(x) ||
+            !std::isfinite(y)) {
+            return false;
+        }
+        position = Vector2{x, y};
+        return true;
+    }
+    static Vector2 GetMousePosition() {
+        Vector2 position{};
+        (void)TryGetMousePosition(position);
+        return position;
+    }
+    // Returns true when the request was accepted by the runtime host. The
+    // headless player keeps a virtual cursor; a visible player moves the OS
+    // cursor inside its window (which may be outside the client area).
+    static bool SetMousePosition(float x, float y) {
+        if (Detail::g_setMousePosition == nullptr || !std::isfinite(x) ||
+            !std::isfinite(y)) {
+            return false;
+        }
+        return Detail::g_setMousePosition(x, y);
+    }
+    static bool SetMousePosition(const Vector2& position) {
+        return SetMousePosition(position.x, position.y);
+    }
+};
+
+// Debug output from a running script. Levels are informational only:
+// Error logs an error but does not abort the frame or change the exit code.
+struct Debug {
+    static void Info(const std::string& message) {
+        if (Detail::g_debugLog != nullptr) {
+            Detail::g_debugLog(0, message.c_str());
+        }
+    }
+    static void Warn(const std::string& message) {
+        if (Detail::g_debugLog != nullptr) {
+            Detail::g_debugLog(1, message.c_str());
+        }
+    }
+    static void Error(const std::string& message) {
+        if (Detail::g_debugLog != nullptr) {
+            Detail::g_debugLog(2, message.c_str());
+        }
     }
 };
 
@@ -487,7 +547,7 @@ inline std::vector<T*> Component::GetComponents() {
 // 4 = std::string, 5 = Vector2 (double[2]), 6 = Vector4 (double[4]).
 // Numeric fields use GetFieldValue / SetFieldValue with one double per
 // component (out[0] for scalars); strings use GetFieldString / SetFieldString.
-constexpr int kScriptApiVersion = 2;
+constexpr int kScriptApiVersion = 3;
 struct ScriptApi {
     void (*InitRuntime)(bool (*getKey)(int));
     void (*SetDeltaTime)(float);
@@ -515,6 +575,11 @@ struct ScriptApi {
     const char* (*GetFieldString)(int classIndex, Component* component, int fieldIndex);
     void (*SetFieldString)(int classIndex, Component* component, int fieldIndex,
                            const char* value);
+    // Script logging and cursor access. Append-only ABI: keep existing fields
+    // in their original order and bump kScriptApiVersion for new entries.
+    void (*InitDebug)(Detail::DebugLogFn log);
+    void (*InitMouse)(Detail::GetMousePositionFn getPosition,
+                      Detail::SetMousePositionFn setPosition);
 };
 
 } // namespace IE

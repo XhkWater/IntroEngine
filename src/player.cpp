@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -158,6 +159,10 @@ std::filesystem::path ResolveDefaultScene(const std::filesystem::path& projectRo
 // ---------------------------------------------------------------------------
 
 GLFWwindow* g_playerWindow = nullptr;
+bool g_playerVirtualMouse = false;
+float g_playerVirtualMouseX = 0.0f;
+float g_playerVirtualMouseY = 0.0f;
+std::function<void(const std::string&)> g_playerLogLine;
 
 bool PlayerGetKey(int key) {
     if (!g_playerWindow || key < 0) {
@@ -165,6 +170,65 @@ bool PlayerGetKey(int key) {
     }
     const int state = glfwGetKey(g_playerWindow, key);
     return state == GLFW_PRESS || state == GLFW_REPEAT;
+}
+
+void PlayerDebugLog(int level, const char* message) {
+    const char* text = message != nullptr ? message : "";
+    std::string line;
+    if (level == 0) {
+        line = "[信息] [脚本] " + std::string(text);
+    } else if (level == 1) {
+        line = "[警告] [脚本] " + std::string(text);
+    } else if (level == 2) {
+        line = "[错误] [脚本] " + std::string(text);
+    } else {
+        return;
+    }
+    if (g_playerLogLine) {
+        g_playerLogLine(line);
+    } else if (level == 1) {
+        LogWarn("%s", line.c_str());
+    } else if (level == 2) {
+        LogError("%s", line.c_str());
+    } else {
+        LogInfo("%s", line.c_str());
+    }
+}
+
+bool PlayerGetMousePosition(float* x, float* y) {
+    if (x == nullptr || y == nullptr) {
+        return false;
+    }
+    if (g_playerVirtualMouse) {
+        *x = g_playerVirtualMouseX;
+        *y = g_playerVirtualMouseY;
+        return true;
+    }
+    if (g_playerWindow == nullptr) {
+        return false;
+    }
+    double cursorX = 0.0;
+    double cursorY = 0.0;
+    glfwGetCursorPos(g_playerWindow, &cursorX, &cursorY);
+    *x = static_cast<float>(cursorX);
+    *y = static_cast<float>(cursorY);
+    return true;
+}
+
+bool PlayerSetMousePosition(float x, float y) {
+    if (!std::isfinite(x) || !std::isfinite(y)) {
+        return false;
+    }
+    if (g_playerVirtualMouse) {
+        g_playerVirtualMouseX = x;
+        g_playerVirtualMouseY = y;
+        return true;
+    }
+    if (g_playerWindow == nullptr) {
+        return false;
+    }
+    glfwSetCursorPos(g_playerWindow, static_cast<double>(x), static_cast<double>(y));
+    return true;
 }
 
 struct RuntimeInstance {
@@ -444,6 +508,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         }
         destroyRuntime();
         library.Unload();
+        g_playerLogLine = nullptr;
         g_playerWindow = nullptr;
         glfwDestroyWindow(window);
         glfwTerminate();
@@ -476,6 +541,16 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
 
     if (api->InitRuntime) {
         api->InitRuntime(&PlayerGetKey);
+    }
+    g_playerLogLine = logLine;
+    g_playerVirtualMouse = hiddenWindow;
+    g_playerVirtualMouseX = 0.0f;
+    g_playerVirtualMouseY = 0.0f;
+    if (api->InitDebug) {
+        api->InitDebug(&PlayerDebugLog);
+    }
+    if (api->InitMouse) {
+        api->InitMouse(&PlayerGetMousePosition, &PlayerSetMousePosition);
     }
     api->SetDeltaTime(0.0f);
     if (!hiddenWindow) {
