@@ -1,4 +1,20 @@
 // Scene viewport state, projection/hit testing, selection, and viewport input.
+namespace {
+bool SameBoneJoint(const SceneBoneJointSelection& a, const SceneBoneJointSelection& b) {
+    return a.objectId == b.objectId && a.boneIndex == b.boneIndex && a.tail == b.tail;
+}
+
+bool ContainsBoneJoint(const std::vector<SceneBoneJointSelection>& joints,
+                       const SceneBoneJointSelection& joint) {
+    for (const SceneBoneJointSelection& item : joints) {
+        if (SameBoneJoint(item, joint)) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
 const std::filesystem::path& EditorWorkspace::ScenePath(int panelId) const {
     const Panel* panel = FindPanel(panelId);
     static const std::filesystem::path kEmpty;
@@ -764,6 +780,7 @@ void EditorWorkspace::FinalizeSceneViewportSelection(Panel& panel,
     state.selected = valid;
     state.activeObject = active;
     state.selectedBoneJoint = SceneBoneJointSelection{};
+    state.selectedBoneJoints.clear();
     state.activeCollection = doc.RootCollection();
     state.selectionAnchor = active >= 0 ? active : -1;
     if (active >= 0) {
@@ -802,14 +819,38 @@ void EditorWorkspace::ApplySceneViewportClick(Panel& panel, float x, float y, bo
         state.lastClickTime = -10000.0;
         return;
     }
-    if (!state.editMode && !state.materialMode && !shift && !ctrl) {
+    if (!state.editMode && !state.materialMode && !state.poseMode) {
         // Object Mode joint picking has priority over the owning mesh so a
         // bone's head / tail dot can be grabbed directly in the viewport.
+        // Shift adds joints and Ctrl toggles them, matching the object marquee.
         const SceneBoneJointSelection joint = PickSceneBoneJointAt(panel, x, y);
         if (joint.Valid()) {
-            FinalizeSceneViewportSelection(panel, {joint.objectId}, joint.objectId);
-            state.selectedBoneJoint = joint;
-            state.selectedBone = joint.boneIndex;
+            if ((shift || ctrl) && state.activeObject == joint.objectId &&
+                state.selected.count(joint.objectId) > 0) {
+                std::vector<SceneBoneJointSelection>& joints = state.selectedBoneJoints;
+                if (state.selectedBoneJoint.Valid() && joints.empty()) {
+                    joints.push_back(state.selectedBoneJoint);
+                }
+                const bool already = ContainsBoneJoint(joints, joint);
+                if (ctrl && already) {
+                    joints.erase(std::remove_if(joints.begin(), joints.end(),
+                                                [&](const SceneBoneJointSelection& item) {
+                                                    return SameBoneJoint(item, joint);
+                                                }),
+                                 joints.end());
+                } else if (!already) {
+                    joints.push_back(joint);
+                }
+                state.selectedBoneJoint =
+                    joints.empty() ? SceneBoneJointSelection{} : joints.back();
+                state.selectedBone =
+                    state.selectedBoneJoint.Valid() ? state.selectedBoneJoint.boneIndex : -1;
+            } else {
+                FinalizeSceneViewportSelection(panel, {joint.objectId}, joint.objectId);
+                state.selectedBoneJoint = joint;
+                state.selectedBoneJoints = {joint};
+                state.selectedBone = joint.boneIndex;
+            }
             state.lastClickId = -1;
             state.lastClickTime = -10000.0;
             return;
@@ -1037,6 +1078,100 @@ void EditorWorkspace::ApplySceneViewportMarquee(Panel& panel, const Rect& box, b
         return;
     }
     const ViewportCamera camera = BuildViewportCamera(panel.view, body);
+    // Object Mode: a box around bone joints selects those joints first. If it
+    // contains none, the same drag remains the existing object marquee.
+    if (!state.editMode && !state.materialMode) {
+        const SceneObject* activeObject = doc.FindObject(state.activeObject);
+        if (activeObject && !activeObject->bones.empty() &&
+            state.selected.count(activeObject->id) > 0) {
+            const Mat4 world = doc.WorldMatrix(activeObject->id);
+            const std::vector<Mat4> poses =
+                SceneBonePoseMatrices(doc, activeObject->id);
+            const auto transformPoint = [](const Mat4& matrix, const Vec3& p) {
+                return Vec3{matrix.m[0][0] * p.x + matrix.m[0][1] * p.y +
+                                matrix.m[0][2] * p.z + matrix.m[0][3],
+                            matrix.m[1][0] * p.x + matrix.m[1][1] * p.y +
+                                matrix.m[1][2] * p.z + matrix.m[1][3],
+                            matrix.m[2][0] * p.x + matrix.m[2][1] * p.y +
+                                matrix.m[2][2] * p.z + matrix.m[2][3]};
+            };
+            struct JointHit {
+                SceneBoneJointSelection joint;
+                float depth = 0.0f;
+            };
+            std::vector<JointHit> hits;
+            for (size_t b = 0; b < activeObject->bones.size() && b < poses.size(); ++b) {
+                const SceneBone& bone = activeObject->bones[b];
+                for (int end = 0; end < 2; ++end) {
+                    const bool tail = end == 1;
+                    const Vec3 jointLocal =
+                        transformPoint(poses[b], tail ? bone.tail : bone.head);
+                    const Vec3 cameraPoint =
+                        ToCameraSpace(camera, transformPoint(world, jointLocal));
+                    if (camera.perspective && cameraPoint.z < 0.05f) {
+                        continue;
+                    }
+                    const Vec2 screen = ProjectCameraPoint(camera, cameraPoint);
+                    if (screen.x >= box.x && screen.x <= box.right() &&
+                        screen.y >= box.y && screen.y <= box.bottom()) {
+                        hits.push_back({{activeObject->id, static_cast<int>(b), tail},
+                                        cameraPoint.z});
+                    }
+                }
+            }
+            if (!hits.empty()) {
+                std::sort(hits.begin(), hits.end(), [](const JointHit& a, const JointHit& b) {
+                    if (std::fabs(a.depth - b.depth) > 0.0001f) {
+                        return a.depth < b.depth;
+                    }
+                    if (a.joint.boneIndex != b.joint.boneIndex) {
+                        return a.joint.boneIndex < b.joint.boneIndex;
+                    }
+                    return a.joint.tail < b.joint.tail;
+                });
+                std::vector<SceneBoneJointSelection> joints;
+                if ((shift || ctrl) &&
+                    (state.selectedBoneJoints.empty() ||
+                     (state.selectedBoneJoints.front().objectId == activeObject->id))) {
+                    joints = state.selectedBoneJoints;
+                    if (joints.empty() && state.selectedBoneJoint.Valid()) {
+                        joints.push_back(state.selectedBoneJoint);
+                    }
+                }
+                for (const JointHit& hit : hits) {
+                    const bool already = ContainsBoneJoint(joints, hit.joint);
+                    if (ctrl) {
+                        if (already) {
+                            joints.erase(
+                                std::remove_if(joints.begin(), joints.end(),
+                                               [&](const SceneBoneJointSelection& item) {
+                                                   return SameBoneJoint(item, hit.joint);
+                                               }),
+                                joints.end());
+                        } else {
+                            joints.push_back(hit.joint);
+                        }
+                    } else if (!already) {
+                        joints.push_back(hit.joint);
+                    }
+                }
+                if (!joints.empty()) {
+                    const bool frontSelected = ContainsBoneJoint(joints, hits.front().joint);
+                    state.selectedBoneJoints = joints;
+                    state.selectedBoneJoint =
+                        frontSelected ? hits.front().joint : joints.back();
+                    state.selectedBone = state.selectedBoneJoint.boneIndex;
+                } else {
+                    state.selectedBoneJoints.clear();
+                    state.selectedBoneJoint = SceneBoneJointSelection{};
+                    state.selectedBone = -1;
+                }
+                state.lastClickId = -1;
+                state.lastClickTime = -10000.0;
+                return;
+            }
+        }
+    }
     struct Hit {
         int id = -1;
         float depth = 0.0f;

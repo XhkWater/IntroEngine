@@ -197,6 +197,7 @@ bool EditorWorkspace::EnterSceneMeshEditMode(Panel& panel) {
     }
     panel.view.cameraPreview = SceneCameraPreviewState{};
     state.selectedBoneJoint = SceneBoneJointSelection{};
+    state.selectedBoneJoints.clear();
     state.editMode = true;
     state.materialMode = false;
     state.editObjectId = state.activeObject;
@@ -276,6 +277,7 @@ bool EditorWorkspace::EnterSceneMaterialMode(Panel& panel) {
     }
     panel.view.cameraPreview = SceneCameraPreviewState{};
     state.selectedBoneJoint = SceneBoneJointSelection{};
+    state.selectedBoneJoints.clear();
     state.editMode = false;
     state.materialMode = true;
     state.editObjectId = state.activeObject;
@@ -356,6 +358,7 @@ bool EditorWorkspace::EnterScenePoseMode(Panel& panel) {
     }
     panel.view.cameraPreview = SceneCameraPreviewState{};
     state.selectedBoneJoint = SceneBoneJointSelection{};
+    state.selectedBoneJoints.clear();
     state.poseMode = true;
     state.editObjectId = state.activeObject;
     if (state.selectedBone < 0 ||
@@ -432,6 +435,24 @@ SceneBoneJointSelection EditorWorkspace::SceneSelectedBoneJoint(int panelId) con
     return panel && panel->type == PanelType::SceneEditor
                ? panel->scene.selectedBoneJoint
                : SceneBoneJointSelection{};
+}
+
+int EditorWorkspace::SceneSelectedBoneJointCount(int panelId) const {
+    const std::vector<SceneBoneJointSelection> joints = SceneSelectedBoneJoints(panelId);
+    return static_cast<int>(joints.size());
+}
+
+std::vector<SceneBoneJointSelection> EditorWorkspace::SceneSelectedBoneJoints(
+    int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return {};
+    }
+    std::vector<SceneBoneJointSelection> joints = panel->scene.selectedBoneJoints;
+    if (joints.empty() && panel->scene.selectedBoneJoint.Valid()) {
+        joints.push_back(panel->scene.selectedBoneJoint);
+    }
+    return joints;
 }
 
 bool EditorWorkspace::SceneObjectBoneEndpoints(int panelId, int objectId, int boneIndex,
@@ -541,15 +562,25 @@ void EditorWorkspace::NormalizeSceneMeshEditState(Panel& panel) {
     }
     if (!state.editMode) {
         state.editHover = -1;
-        if (state.selectedBoneJoint.Valid()) {
-            const SceneObject* object =
-                state.doc.FindObject(state.selectedBoneJoint.objectId);
-            if (!object || state.activeObject != state.selectedBoneJoint.objectId ||
-                state.selectedBoneJoint.boneIndex < 0 ||
-                static_cast<size_t>(state.selectedBoneJoint.boneIndex) >=
-                    object->bones.size()) {
-                state.selectedBoneJoint = SceneBoneJointSelection{};
+        if (state.selectedBoneJoints.empty() && state.selectedBoneJoint.Valid()) {
+            state.selectedBoneJoints.push_back(state.selectedBoneJoint);
+        }
+        for (auto it = state.selectedBoneJoints.begin();
+             it != state.selectedBoneJoints.end();) {
+            const SceneObject* object = state.doc.FindObject(it->objectId);
+            const bool valid = object && state.activeObject == it->objectId &&
+                               it->boneIndex >= 0 &&
+                               static_cast<size_t>(it->boneIndex) < object->bones.size();
+            if (!valid) {
+                it = state.selectedBoneJoints.erase(it);
+            } else {
+                ++it;
             }
+        }
+        if (!state.selectedBoneJoints.empty()) {
+            state.selectedBoneJoint = state.selectedBoneJoints.back();
+        } else {
+            state.selectedBoneJoint = SceneBoneJointSelection{};
         }
         return;
     }

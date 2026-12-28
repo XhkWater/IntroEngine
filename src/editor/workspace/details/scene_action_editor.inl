@@ -3453,7 +3453,20 @@ void EditorWorkspace::DrawSceneBones(DrawList& drawList, const Panel& panel) {
             continue;
         }
         const bool active = object.id == panel.scene.activeObject;
-        const SceneBoneJointSelection selectedJoint = panel.scene.selectedBoneJoint;
+        std::vector<SceneBoneJointSelection> selectedJoints =
+            panel.scene.selectedBoneJoints;
+        if (selectedJoints.empty() && panel.scene.selectedBoneJoint.Valid()) {
+            selectedJoints.push_back(panel.scene.selectedBoneJoint);
+        }
+        const auto jointIsSelected = [&](int boneIndex, bool tail) {
+            for (const SceneBoneJointSelection& joint : selectedJoints) {
+                if (joint.objectId == object.id && joint.boneIndex == boneIndex &&
+                    joint.tail == tail) {
+                    return true;
+                }
+            }
+            return false;
+        };
         const Mat4 world = doc.WorldMatrix(object.id);
         const std::vector<Mat4> poses = SceneBonePoseMatrices(doc, object.id);
         for (size_t b = 0; b < object.bones.size(); ++b) {
@@ -3464,12 +3477,8 @@ void EditorWorkspace::DrawSceneBones(DrawList& drawList, const Panel& panel) {
             const Vec3 worldHead = transformPoint(world, localHead);
             const Vec3 worldTail = transformPoint(world, localTail);
             const bool selected = active && panel.scene.selectedBone == static_cast<int>(b);
-            const bool headJointSelected =
-                selectedJoint.Valid() && selectedJoint.objectId == object.id &&
-                selectedJoint.boneIndex == static_cast<int>(b) && !selectedJoint.tail;
-            const bool tailJointSelected =
-                selectedJoint.Valid() && selectedJoint.objectId == object.id &&
-                selectedJoint.boneIndex == static_cast<int>(b) && selectedJoint.tail;
+            const bool headJointSelected = jointIsSelected(static_cast<int>(b), false);
+            const bool tailJointSelected = jointIsSelected(static_cast<int>(b), true);
             const Color color =
                 selected ? Color{0xFF, 0xD9, 0x6A, 255}
                          : (active ? WithAlpha(theme_.accent, 235)

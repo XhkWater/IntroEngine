@@ -425,6 +425,160 @@
                   "属性面板可启用 Child Of、选择目标物体 / 骨骼并设置或清除逆矩阵");
         }
 
+        // Object Mode bone-joint multi-selection: Shift/Ctrl clicks, a box
+        // marquee, and one G modal moving every selected endpoint together.
+        SceneDocument multiDoc;
+        const int multiCube = multiDoc.AddCubeObject(multiDoc.RootCollection());
+        SceneObject* multiObject = multiDoc.FindObject(multiCube);
+        multiObject->name = "多选骨骼";
+        SceneBone multiA;
+        multiA.name = "A";
+        multiA.head = {0.0f, 0.0f, 0.0f};
+        multiA.tail = {3.0f, 0.0f, 0.0f};
+        SceneBone multiB;
+        multiB.name = "B";
+        multiB.parent = 0;
+        multiB.head = {3.0f, 0.0f, 0.0f};
+        multiB.tail = {3.0f, 0.0f, 3.0f};
+        SceneBone multiC;
+        multiC.name = "C";
+        multiC.head = {-3.0f, 0.0f, 0.0f};
+        multiC.tail = {-3.0f, 0.0f, 2.0f};
+        multiObject->bones = {multiA, multiB, multiC};
+        const std::filesystem::path multiPath = workRoot / L"bone-multi.iscene";
+        const bool multiSaved = multiDoc.SaveToFile(multiPath);
+        if (fontOk && multiSaved) {
+            EditorWorkspace multiWs(fonts, workRoot);
+            multiWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            multiWs.SetTheme(MakeTheme(true));
+            const int multiPanel = multiWs.OpenSceneEditor(multiPath);
+            double multiTime = 400.0;
+            float multiMouseX = 16.0f;
+            float multiMouseY = 16.0f;
+            const auto multiUpdate = [&](UiInput in) {
+                in.time = multiTime;
+                in.mouseX = multiMouseX;
+                in.mouseY = multiMouseY;
+                multiTime += 0.05;
+                (void)multiWs.Update(in);
+            };
+            const auto multiClickAt = [&](float x, float y, bool shift, bool ctrl) {
+                multiMouseX = x;
+                multiMouseY = y;
+                UiInput down;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                down.shift = shift;
+                down.ctrl = ctrl;
+                multiUpdate(down);
+                UiInput up;
+                up.mouseReleased = true;
+                multiUpdate(up);
+            };
+            multiUpdate(UiInput{});
+            for (int row = 0; row < multiWs.OutlinerRowCount(multiPanel); ++row) {
+                if (multiWs.OutlinerRowId(multiPanel, row) == multiCube) {
+                    const Rect rowRect = multiWs.OutlinerRowRect(multiPanel, row);
+                    multiClickAt(rowRect.center().x, rowRect.center().y, false, false);
+                    break;
+                }
+            }
+            multiUpdate(UiInput{});
+            Vec2 aHeadScreen{};
+            Vec2 bTailScreen{};
+            Vec2 cHeadScreen{};
+            Vec2 cTailScreen{};
+            const bool multiJointsProjected =
+                multiWs.SceneBoneJointScreenPosition(multiPanel, multiCube, 0, false,
+                                                     &aHeadScreen) &&
+                multiWs.SceneBoneJointScreenPosition(multiPanel, multiCube, 1, true,
+                                                     &bTailScreen) &&
+                multiWs.SceneBoneJointScreenPosition(multiPanel, multiCube, 2, false,
+                                                     &cHeadScreen) &&
+                multiWs.SceneBoneJointScreenPosition(multiPanel, multiCube, 2, true,
+                                                     &cTailScreen);
+            multiClickAt(aHeadScreen.x, aHeadScreen.y, false, false);
+            multiClickAt(bTailScreen.x, bTailScreen.y, true, false);
+            std::vector<SceneBoneJointSelection> shiftJoints =
+                multiWs.SceneSelectedBoneJoints(multiPanel);
+            bool shiftSelectedBoth =
+                shiftJoints.size() == 2 &&
+                shiftJoints[0].boneIndex == 0 && !shiftJoints[0].tail &&
+                shiftJoints[1].boneIndex == 1 && shiftJoints[1].tail;
+            Vec3 multiAHeadBefore{};
+            Vec3 multiBHeadBefore{};
+            Vec3 multiBTailBefore{};
+            Vec3 multiCHeadBefore{};
+            Vec3 multiCTailBefore{};
+            (void)multiWs.SceneObjectBoneEndpoints(multiPanel, multiCube, 0,
+                                                   &multiAHeadBefore, nullptr);
+            (void)multiWs.SceneObjectBoneEndpoints(multiPanel, multiCube, 1,
+                                                   &multiBHeadBefore, &multiBTailBefore);
+            (void)multiWs.SceneObjectBoneEndpoints(multiPanel, multiCube, 2,
+                                                   &multiCHeadBefore, &multiCTailBefore);
+            const Vec3 multiObjectPosition = multiWs.SceneObjectPosition(multiPanel, multiCube);
+            UiInput multiGKey;
+            multiGKey.keys = {GLFW_KEY_G};
+            multiUpdate(multiGKey);
+            const bool multiGrabStarted =
+                multiWs.SceneTransformModalActive() &&
+                multiWs.SceneTransformModalMode() == SceneTransformMode::Grab;
+            multiClickAt(aHeadScreen.x + 32.0f, aHeadScreen.y + 14.0f, false, false);
+            Vec3 multiAHeadAfter{};
+            Vec3 multiBHeadAfter{};
+            Vec3 multiBTailAfter{};
+            Vec3 multiCHeadAfter{};
+            Vec3 multiCTailAfter{};
+            (void)multiWs.SceneObjectBoneEndpoints(multiPanel, multiCube, 0,
+                                                   &multiAHeadAfter, nullptr);
+            (void)multiWs.SceneObjectBoneEndpoints(multiPanel, multiCube, 1,
+                                                   &multiBHeadAfter, &multiBTailAfter);
+            (void)multiWs.SceneObjectBoneEndpoints(multiPanel, multiCube, 2,
+                                                   &multiCHeadAfter, &multiCTailAfter);
+            const bool multiGrabMovedBoth =
+                multiGrabStarted &&
+                !skeletonNear(multiAHeadAfter, multiAHeadBefore, 0.01f) &&
+                !skeletonNear(multiBTailAfter, multiBTailBefore, 0.01f) &&
+                skeletonNear(multiBHeadAfter, multiBHeadBefore) &&
+                skeletonNear(multiCHeadAfter, multiCHeadBefore) &&
+                skeletonNear(multiCTailAfter, multiCTailBefore) &&
+                skeletonNear(multiWs.SceneObjectPosition(multiPanel, multiCube),
+                             multiObjectPosition);
+
+            // Plain box drag around the two endpoints of bone C. No object
+            // selection changes and no other joint is touched.
+            const float boxLeft = std::min(cHeadScreen.x, cTailScreen.x) - 7.0f;
+            const float boxRight = std::max(cHeadScreen.x, cTailScreen.x) + 7.0f;
+            const float boxTop = std::min(cHeadScreen.y, cTailScreen.y) - 7.0f;
+            const float boxBottom = std::max(cHeadScreen.y, cTailScreen.y) + 7.0f;
+            multiMouseX = boxLeft;
+            multiMouseY = boxTop;
+            UiInput multiDown;
+            multiDown.mouseDown = true;
+            multiDown.mousePressed = true;
+            multiUpdate(multiDown);
+            multiMouseX = boxRight;
+            multiMouseY = boxBottom;
+            UiInput multiDrag;
+            multiDrag.mouseDown = true;
+            multiUpdate(multiDrag);
+            UiInput multiUp;
+            multiUp.mouseReleased = true;
+            multiUpdate(multiUp);
+            std::vector<SceneBoneJointSelection> boxJoints =
+                multiWs.SceneSelectedBoneJoints(multiPanel);
+            bool boxSelectedC =
+                boxJoints.size() == 2 &&
+                ((boxJoints[0].boneIndex == 2 && !boxJoints[0].tail &&
+                  boxJoints[1].boneIndex == 2 && boxJoints[1].tail) ||
+                 (boxJoints[0].boneIndex == 2 && boxJoints[0].tail &&
+                  boxJoints[1].boneIndex == 2 && !boxJoints[1].tail));
+            check(multiJointsProjected && shiftSelectedBoth && multiGrabMovedBoth,
+                  "物体模式 Shift 点选多个骨骼端点，G 同时移动所有选中端点");
+            check(multiJointsProjected && boxSelectedC,
+                  "物体模式框选可选中矩形内的多个骨骼端点");
+        }
+
         if (fontOk) {
             EditorWorkspace poseWs(fonts, workRoot);
             poseWs.SetViewport(1280.0f, 800.0f, 1.0f);

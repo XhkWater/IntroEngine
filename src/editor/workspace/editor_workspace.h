@@ -175,6 +175,16 @@ struct SceneBoneJointSelection {
     bool Valid() const { return objectId >= 0 && boneIndex >= 0; }
 };
 
+// One rest joint captured when a multi-joint G starts. `inversePose` maps the
+// pointer delta back through the bone's evaluated pose into rest space.
+struct SceneBoneJointSnapshot {
+    int objectId = -1;
+    int boneIndex = -1;
+    bool tail = false;
+    Vec3 original{};
+    Mat4 inversePose = IdentityMat4();
+};
+
 // Live look-through state of the selected Camera component. Previewing never
 // edits the observation camera below: the orbit view is left untouched and
 // becomes visible again as soon as the preview ends.
@@ -788,6 +798,8 @@ public:
     std::vector<Vec3> SceneObjectDeformedVertices(int panelId, int objectId) const;
     // Object Mode bone-joint selection and G editing hooks / introspection.
     SceneBoneJointSelection SceneSelectedBoneJoint(int panelId) const;
+    int SceneSelectedBoneJointCount(int panelId) const;
+    std::vector<SceneBoneJointSelection> SceneSelectedBoneJoints(int panelId) const;
     bool SceneObjectBoneEndpoints(int panelId, int objectId, int boneIndex,
                                   Vec3* head, Vec3* tail) const;
     bool SceneBoneJointScreenPosition(int panelId, int objectId, int boneIndex, bool tail,
@@ -1181,6 +1193,9 @@ private:
         std::set<int> collapsedBones;
         // Object Mode joint selection (head or tail) for in-place G editing.
         SceneBoneJointSelection selectedBoneJoint;
+        // All selected bone joints, in selection order. `selectedBoneJoint`
+        // mirrors the most recently selected entry for older callers.
+        std::vector<SceneBoneJointSelection> selectedBoneJoints;
         // Blender-style Edit Mode state. Transient, per scene-editor panel.
         bool editMode = false;
         // 材质设置 mode. Shares editObjectId / editSelected / editHover with
@@ -1313,6 +1328,8 @@ private:
         bool boneJointTail = false;
         Vec3 boneJointOriginal{};
         Mat4 boneJointInversePose = IdentityMat4();
+        // Multi-joint Object Mode G (including box / Shift selection).
+        std::vector<SceneBoneJointSnapshot> boneJoints;
         bool dirtyBefore = false;
         bool changed = false;
         Vec3 lastDelta{};

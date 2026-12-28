@@ -464,33 +464,56 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
         transformModal_ = std::move(modal);
         return true;
     }
-    if (state.selectedBoneJoint.Valid()) {
+    std::vector<SceneBoneJointSelection> selectedJoints = state.selectedBoneJoints;
+    if (selectedJoints.empty() && state.selectedBoneJoint.Valid()) {
+        selectedJoints.push_back(state.selectedBoneJoint);
+    }
+    if (!selectedJoints.empty()) {
         if (mode != SceneTransformMode::Grab) {
             return false;
         }
-        const SceneBoneJointSelection joint = state.selectedBoneJoint;
+        const SceneBoneJointSelection joint = selectedJoints.front();
         const SceneObject* object = doc.FindObject(joint.objectId);
-        if (!object || joint.boneIndex < 0 ||
-            static_cast<size_t>(joint.boneIndex) >= object->bones.size()) {
+        if (!object) {
             return false;
         }
-        const SceneBone& bone = object->bones[static_cast<size_t>(joint.boneIndex)];
         const std::vector<Mat4> poses = SceneBonePoseMatrices(doc, object->id);
-        const Mat4& pose = poses[static_cast<size_t>(joint.boneIndex)];
         const auto transformPoint = [](const Mat4& matrix, const Vec3& p) {
             return Vec3{matrix.m[0][0] * p.x + matrix.m[0][1] * p.y +
                             matrix.m[0][2] * p.z + matrix.m[0][3],
                         matrix.m[1][0] * p.x + matrix.m[1][1] * p.y +
                             matrix.m[1][2] * p.z + matrix.m[1][3],
-                        matrix.m[2][0] * p.x + matrix.m[2][1] * p.y +
+                            matrix.m[2][0] * p.x + matrix.m[2][1] * p.y +
                             matrix.m[2][2] * p.z + matrix.m[2][3]};
         };
-        const Vec3 restPoint = joint.tail ? bone.tail : bone.head;
-        const Vec3 localPoint = transformPoint(pose, restPoint);
+        // Snapshot every selected endpoint, including the per-joint inverse
+        // pose so all of them follow the same pointer delta at their own depth.
+        std::vector<SceneBoneJointSnapshot> snapshots;
+        for (const SceneBoneJointSelection& selected : selectedJoints) {
+            if (selected.objectId != object->id || selected.boneIndex < 0 ||
+                static_cast<size_t>(selected.boneIndex) >= object->bones.size() ||
+                static_cast<size_t>(selected.boneIndex) >= poses.size()) {
+                continue;
+            }
+            const SceneBone& selectedBone =
+                object->bones[static_cast<size_t>(selected.boneIndex)];
+            SceneBoneJointSnapshot snapshot;
+            snapshot.objectId = object->id;
+            snapshot.boneIndex = selected.boneIndex;
+            snapshot.tail = selected.tail;
+            snapshot.original = selected.tail ? selectedBone.tail : selectedBone.head;
+            (void)InvertMat4(poses[static_cast<size_t>(selected.boneIndex)],
+                             snapshot.inversePose);
+            snapshots.push_back(snapshot);
+        }
+        if (snapshots.empty()) {
+            return false;
+        }
+        const SceneBoneJointSnapshot& primarySnapshot = snapshots.front();
+        const Mat4& primaryPose = poses[static_cast<size_t>(primarySnapshot.boneIndex)];
+        const Vec3 localPoint = transformPoint(primaryPose, primarySnapshot.original);
         const Mat4 world = doc.WorldMatrix(object->id);
         const Vec3 pivot = transformPoint(world, localPoint);
-        Mat4 inversePose = IdentityMat4();
-        (void)InvertMat4(pose, inversePose);
         const ViewportCamera camera = BuildViewportCamera(panel->view, body);
         SceneTransformModalState modal;
         modal.active = true;
@@ -512,10 +535,11 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
         }
         modal.dirtyBefore = state.dirty;
         modal.boneJointObjectId = object->id;
-        modal.boneJointIndex = joint.boneIndex;
-        modal.boneJointTail = joint.tail;
-        modal.boneJointOriginal = restPoint;
-        modal.boneJointInversePose = inversePose;
+        modal.boneJointIndex = primarySnapshot.boneIndex;
+        modal.boneJointTail = primarySnapshot.tail;
+        modal.boneJointOriginal = primarySnapshot.original;
+        modal.boneJointInversePose = primarySnapshot.inversePose;
+        modal.boneJoints = std::move(snapshots);
         transformModal_ = std::move(modal);
         return true;
     }
@@ -834,42 +858,53 @@ void EditorWorkspace::ApplySceneTransformModalDelta(const Vec3& delta, float ang
         return;
     }
     if (transformModal_.target == SceneTransformTarget::BoneJoint) {
-        SceneObject* object = doc.FindObject(transformModal_.boneJointObjectId);
-        const int boneIndex = transformModal_.boneJointIndex;
-        if (!object || boneIndex < 0 ||
-            static_cast<size_t>(boneIndex) >= object->bones.size()) {
-            transformModal_.changed = false;
-            return;
+        std::vector<SceneBoneJointSnapshot> snapshots = transformModal_.boneJoints;
+        if (snapshots.empty()) {
+            SceneBoneJointSnapshot legacy;
+            legacy.objectId = transformModal_.boneJointObjectId;
+            legacy.boneIndex = transformModal_.boneJointIndex;
+            legacy.tail = transformModal_.boneJointTail;
+            legacy.original = transformModal_.boneJointOriginal;
+            legacy.inversePose = transformModal_.boneJointInversePose;
+            snapshots.push_back(legacy);
         }
-        SceneBone& bone = object->bones[static_cast<size_t>(boneIndex)];
-        Vec3* point = transformModal_.boneJointTail ? &bone.tail : &bone.head;
-        const Vec3 original = transformModal_.boneJointOriginal;
-        Vec3 next = original;
-        if (!identityDelta) {
-            const Mat4 world = doc.WorldMatrix(object->id);
-            Mat4 worldInverse = IdentityMat4();
-            if (InvertMat4(world, worldInverse)) {
-                const Vec3 worldPoint = transformModal_.pivot + appliedDelta;
-                const auto transformPoint = [](const Mat4& matrix, const Vec3& p) {
-                    return Vec3{matrix.m[0][0] * p.x + matrix.m[0][1] * p.y +
-                                    matrix.m[0][2] * p.z + matrix.m[0][3],
-                                matrix.m[1][0] * p.x + matrix.m[1][1] * p.y +
-                                    matrix.m[1][2] * p.z + matrix.m[1][3],
-                                matrix.m[2][0] * p.x + matrix.m[2][1] * p.y +
-                                    matrix.m[2][2] * p.z + matrix.m[2][3]};
-                };
-                const Vec3 localPoint = transformPoint(worldInverse, worldPoint);
-                next = transformPoint(transformModal_.boneJointInversePose, localPoint);
-                if (!std::isfinite(next.x) || !std::isfinite(next.y) ||
-                    !std::isfinite(next.z)) {
-                    next = original;
+        const auto transformPoint = [](const Mat4& matrix, const Vec3& p) {
+            return Vec3{matrix.m[0][0] * p.x + matrix.m[0][1] * p.y +
+                            matrix.m[0][2] * p.z + matrix.m[0][3],
+                        matrix.m[1][0] * p.x + matrix.m[1][1] * p.y +
+                            matrix.m[1][2] * p.z + matrix.m[1][3],
+                        matrix.m[2][0] * p.x + matrix.m[2][1] * p.y +
+                            matrix.m[2][2] * p.z + matrix.m[2][3]};
+        };
+        bool changed = false;
+        for (const SceneBoneJointSnapshot& snapshot : snapshots) {
+            SceneObject* object = doc.FindObject(snapshot.objectId);
+            if (!object || snapshot.boneIndex < 0 ||
+                static_cast<size_t>(snapshot.boneIndex) >= object->bones.size()) {
+                continue;
+            }
+            SceneBone& bone = object->bones[static_cast<size_t>(snapshot.boneIndex)];
+            Vec3* point = snapshot.tail ? &bone.tail : &bone.head;
+            Vec3 next = snapshot.original;
+            if (!identityDelta) {
+                const Mat4 world = doc.WorldMatrix(object->id);
+                Mat4 worldInverse = IdentityMat4();
+                if (InvertMat4(world, worldInverse)) {
+                    const Vec3 localPoint =
+                        transformPoint(worldInverse, transformModal_.pivot + appliedDelta);
+                    next = transformPoint(snapshot.inversePose, localPoint);
+                    if (!std::isfinite(next.x) || !std::isfinite(next.y) ||
+                        !std::isfinite(next.z)) {
+                        next = snapshot.original;
+                    }
                 }
             }
+            *point = next;
+            changed = changed ||
+                      std::fabs(next.x - snapshot.original.x) > 1.0e-5f ||
+                      std::fabs(next.y - snapshot.original.y) > 1.0e-5f ||
+                      std::fabs(next.z - snapshot.original.z) > 1.0e-5f;
         }
-        *point = next;
-        const bool changed = std::fabs(next.x - original.x) > 1.0e-5f ||
-                             std::fabs(next.y - original.y) > 1.0e-5f ||
-                             std::fabs(next.z - original.z) > 1.0e-5f;
         transformModal_.changed = changed;
         const bool dirty = transformModal_.dirtyBefore || changed;
         if (state.dirty != dirty) {
@@ -1252,13 +1287,21 @@ void EditorWorkspace::CancelSceneTransformModal() {
                 }
             }
             if (transformModal_.target == SceneTransformTarget::BoneJoint) {
-                if (SceneObject* object =
-                        state.doc.FindObject(transformModal_.boneJointObjectId)) {
-                    const int index = transformModal_.boneJointIndex;
-                    if (index >= 0 && static_cast<size_t>(index) < object->bones.size()) {
-                        SceneBone& bone = object->bones[static_cast<size_t>(index)];
-                        (transformModal_.boneJointTail ? bone.tail : bone.head) =
-                            transformModal_.boneJointOriginal;
+                std::vector<SceneBoneJointSnapshot> snapshots = transformModal_.boneJoints;
+                if (snapshots.empty()) {
+                    SceneBoneJointSnapshot legacy;
+                    legacy.objectId = transformModal_.boneJointObjectId;
+                    legacy.boneIndex = transformModal_.boneJointIndex;
+                    legacy.tail = transformModal_.boneJointTail;
+                    legacy.original = transformModal_.boneJointOriginal;
+                    snapshots.push_back(legacy);
+                }
+                for (const SceneBoneJointSnapshot& snapshot : snapshots) {
+                    SceneObject* object = state.doc.FindObject(snapshot.objectId);
+                    if (object && snapshot.boneIndex >= 0 &&
+                        static_cast<size_t>(snapshot.boneIndex) < object->bones.size()) {
+                        SceneBone& bone = object->bones[static_cast<size_t>(snapshot.boneIndex)];
+                        (snapshot.tail ? bone.tail : bone.head) = snapshot.original;
                     }
                 }
             }
