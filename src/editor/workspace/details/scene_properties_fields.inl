@@ -87,7 +87,7 @@ bool IsCameraField(ScenePropertyField field) {
 
 bool IsBoneField(ScenePropertyField field) {
     return static_cast<int>(field) >= static_cast<int>(ScenePropertyField::BoneHeadX) &&
-           static_cast<int>(field) <= static_cast<int>(ScenePropertyField::BoneTailZ);
+           static_cast<int>(field) <= static_cast<int>(ScenePropertyField::BoneRotationZ);
 }
 
 bool IsMeshRendererToggle(ScenePropertyField field) {
@@ -529,6 +529,10 @@ const char* ScenePropertyHistoryLabel(ScenePropertyField field) {
     case ScenePropertyField::BoneTailY:
     case ScenePropertyField::BoneTailZ:
         return "修改骨骼终点";
+    case ScenePropertyField::BoneRotationX:
+    case ScenePropertyField::BoneRotationY:
+    case ScenePropertyField::BoneRotationZ:
+        return "修改骨骼姿态旋转";
     default:
         return "修改属性";
     }
@@ -740,13 +744,18 @@ float SceneFieldValue(const SceneObject& object, ScenePropertyField field,
             return 0.0f;
         }
         const SceneBone& bone = object.bones[static_cast<size_t>(boneIndex)];
-        const bool tail = static_cast<int>(field) >=
-                          static_cast<int>(ScenePropertyField::BoneTailX);
-        const int base = tail ? static_cast<int>(ScenePropertyField::BoneTailX)
-                              : static_cast<int>(ScenePropertyField::BoneHeadX);
-        const Vec3& vector = tail ? bone.tail : bone.head;
+        const int value = static_cast<int>(field);
+        const Vec3* vector = &bone.head;
+        int base = static_cast<int>(ScenePropertyField::BoneHeadX);
+        if (value >= static_cast<int>(ScenePropertyField::BoneRotationX)) {
+            vector = &bone.rotation;
+            base = static_cast<int>(ScenePropertyField::BoneRotationX);
+        } else if (value >= static_cast<int>(ScenePropertyField::BoneTailX)) {
+            vector = &bone.tail;
+            base = static_cast<int>(ScenePropertyField::BoneTailX);
+        }
         const int axis = static_cast<int>(field) - base;
-        return axis == 0 ? vector.x : (axis == 1 ? vector.y : vector.z);
+        return axis == 0 ? vector->x : (axis == 1 ? vector->y : vector->z);
     }
     if (IsLightField(field)) {
         return object.light ? SceneLightFieldValue(*object.light, field) : 0.0f;
@@ -793,18 +802,23 @@ void SetSceneFieldValue(SceneObject& object, ScenePropertyField field, float val
             return;
         }
         SceneBone& bone = object.bones[static_cast<size_t>(boneIndex)];
-        const bool tail = static_cast<int>(field) >=
-                          static_cast<int>(ScenePropertyField::BoneTailX);
-        const int base = tail ? static_cast<int>(ScenePropertyField::BoneTailX)
-                              : static_cast<int>(ScenePropertyField::BoneHeadX);
-        Vec3& vector = tail ? bone.tail : bone.head;
+        const int fieldValue = static_cast<int>(field);
+        Vec3* vector = &bone.head;
+        int base = static_cast<int>(ScenePropertyField::BoneHeadX);
+        if (fieldValue >= static_cast<int>(ScenePropertyField::BoneRotationX)) {
+            vector = &bone.rotation;
+            base = static_cast<int>(ScenePropertyField::BoneRotationX);
+        } else if (fieldValue >= static_cast<int>(ScenePropertyField::BoneTailX)) {
+            vector = &bone.tail;
+            base = static_cast<int>(ScenePropertyField::BoneTailX);
+        }
         const int axis = static_cast<int>(field) - base;
         if (axis == 0) {
-            vector.x = value;
+            vector->x = value;
         } else if (axis == 1) {
-            vector.y = value;
+            vector->y = value;
         } else {
-            vector.z = value;
+            vector->z = value;
         }
         return;
     }

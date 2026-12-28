@@ -410,6 +410,60 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
         transformModal_ = std::move(modal);
         return true;
     }
+    if (state.poseMode) {
+        if (mode != SceneTransformMode::Rotate) {
+            return false;
+        }
+        const SceneObject* object = doc.FindObject(state.editObjectId);
+        const int boneIndex = state.selectedBone;
+        if (!object || boneIndex < 0 ||
+            static_cast<size_t>(boneIndex) >= object->bones.size()) {
+            return false;
+        }
+        const std::vector<Mat4> poses = SceneBonePoseMatrices(object->bones);
+        const SceneBone& bone = object->bones[static_cast<size_t>(boneIndex)];
+        const Mat4& pose = poses[static_cast<size_t>(boneIndex)];
+        const Vec3 localHead{
+            pose.m[0][0] * bone.head.x + pose.m[0][1] * bone.head.y +
+                pose.m[0][2] * bone.head.z + pose.m[0][3],
+            pose.m[1][0] * bone.head.x + pose.m[1][1] * bone.head.y +
+                pose.m[1][2] * bone.head.z + pose.m[1][3],
+            pose.m[2][0] * bone.head.x + pose.m[2][1] * bone.head.y +
+                pose.m[2][2] * bone.head.z + pose.m[2][3]};
+        const Mat4 world = doc.WorldMatrix(object->id);
+        const Vec3 pivot{
+            world.m[0][0] * localHead.x + world.m[0][1] * localHead.y +
+                world.m[0][2] * localHead.z + world.m[0][3],
+            world.m[1][0] * localHead.x + world.m[1][1] * localHead.y +
+                world.m[1][2] * localHead.z + world.m[1][3],
+            world.m[2][0] * localHead.x + world.m[2][1] * localHead.y +
+                world.m[2][2] * localHead.z + world.m[2][3]};
+        const ViewportCamera camera = BuildViewportCamera(panel->view, body);
+        SceneTransformModalState modal;
+        modal.active = true;
+        modal.panelId = panel->id;
+        modal.target = SceneTransformTarget::PoseBone;
+        modal.mode = mode;
+        modal.axis = SceneTransformAxis::None;
+        modal.startMouseX = mouseX_;
+        modal.startMouseY = mouseY_;
+        modal.pivot = pivot;
+        modal.cameraRight = camera.right;
+        modal.cameraUp = camera.up;
+        modal.cameraForward = camera.forward;
+        if (camera.perspective) {
+            const float depth = std::max(0.05f, Dot(pivot - camera.eye, camera.forward));
+            modal.unitsPerPixel = depth / std::max(camera.focal, 1.0f);
+        } else {
+            modal.unitsPerPixel = 1.0f / std::max(camera.orthoScale, 1.0e-6f);
+        }
+        modal.dirtyBefore = state.dirty;
+        modal.poseBoneObjectId = object->id;
+        modal.poseBoneIndex = boneIndex;
+        modal.poseBoneOriginalRotation = bone.rotation;
+        transformModal_ = std::move(modal);
+        return true;
+    }
     // Transform selected objects; a selected parent already moves its
     // children, so only top-level selected roots are transformed directly.
     std::vector<int> ids;
@@ -724,6 +778,47 @@ void EditorWorkspace::ApplySceneTransformModalDelta(const Vec3& delta, float ang
         }
         return;
     }
+    if (transformModal_.target == SceneTransformTarget::PoseBone) {
+        SceneObject* object = doc.FindObject(transformModal_.poseBoneObjectId);
+        const int boneIndex = transformModal_.poseBoneIndex;
+        if (!object || boneIndex < 0 ||
+            static_cast<size_t>(boneIndex) >= object->bones.size()) {
+            transformModal_.changed = false;
+            return;
+        }
+        const Vec3 original = transformModal_.poseBoneOriginalRotation;
+        Vec3 next = original;
+        if (!identityDelta) {
+            // Convert the view-plane rotation from world space into the
+            // object-local rest space of the bone's Euler rotation.
+            const Mat4 world = doc.WorldMatrix(object->id);
+            Mat4 worldInverse = IdentityMat4();
+            if (InvertMat4(world, worldInverse)) {
+                const Mat4 localDelta =
+                    MultiplyMat4(MultiplyMat4(worldInverse, deltaMatrix), world);
+                SceneTransform rotationOnly;
+                rotationOnly.rotation = original;
+                const Mat4 rotated =
+                    MultiplyMat4(localDelta, SceneLocalMatrix(rotationOnly));
+                next = DecomposeSceneMatrix(rotated).rotation;
+                if (!std::isfinite(next.x) || !std::isfinite(next.y) ||
+                    !std::isfinite(next.z)) {
+                    next = original;
+                }
+            }
+        }
+        object->bones[static_cast<size_t>(boneIndex)].rotation = next;
+        const bool changed = std::fabs(next.x - original.x) > 1.0e-5f ||
+                             std::fabs(next.y - original.y) > 1.0e-5f ||
+                             std::fabs(next.z - original.z) > 1.0e-5f;
+        transformModal_.changed = changed;
+        const bool dirty = transformModal_.dirtyBefore || changed;
+        if (state.dirty != dirty) {
+            state.dirty = dirty;
+            RefreshSceneTitle(*panel);
+        }
+        return;
+    }
     bool changed = false;
     for (size_t i = 0; i < transformModal_.objectIds.size(); ++i) {
         SceneObject* object = doc.FindObject(transformModal_.objectIds[i]);
@@ -981,6 +1076,8 @@ void EditorWorkspace::ConfirmSceneTransformModal() {
     const bool uvTarget = transformModal_.target == SceneTransformTarget::UvElements;
     const bool areaLightTarget =
         transformModal_.target == SceneTransformTarget::AreaLightEmitter;
+    const bool poseBoneTarget =
+        transformModal_.target == SceneTransformTarget::PoseBone;
     const size_t vertexCount = transformModal_.meshVertexIndices.size();
     const std::string extrudeLabel = transformModal_.extrudeLabel;
     transformModal_ = SceneTransformModalState{};
@@ -993,6 +1090,8 @@ void EditorWorkspace::ConfirmSceneTransformModal() {
             historyLabel = mode == SceneTransformMode::Grab
                                ? "移动 UV"
                                : (mode == SceneTransformMode::Rotate ? "旋转 UV" : "缩放 UV");
+        } else if (poseBoneTarget) {
+            historyLabel = "旋转骨骼";
         } else if (areaLightTarget) {
             historyLabel = objectCount > 1 ? "缩放 " + std::to_string(objectCount) + " 个区域光"
                                            : "缩放发光区域";
@@ -1035,6 +1134,16 @@ void EditorWorkspace::CancelSceneTransformModal() {
                         // the Light component, so restore its exact emitter
                         // dimensions here.
                         object->light = transformModal_.lightOriginals[i];
+                    }
+                }
+            }
+            if (transformModal_.target == SceneTransformTarget::PoseBone) {
+                if (SceneObject* object =
+                        state.doc.FindObject(transformModal_.poseBoneObjectId)) {
+                    const int index = transformModal_.poseBoneIndex;
+                    if (index >= 0 && static_cast<size_t>(index) < object->bones.size()) {
+                        object->bones[static_cast<size_t>(index)].rotation =
+                            transformModal_.poseBoneOriginalRotation;
                     }
                 }
             }

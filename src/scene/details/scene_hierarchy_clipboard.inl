@@ -1,4 +1,99 @@
 // Hierarchy queries, selection copy/paste, and local/world transforms.
+Mat4 SceneBoneAtHeadMatrix(const SceneBone& bone) {
+    // T(head) * R * T(-head). A zero rotation collapses to identity, which
+    // keeps the rest pose exact regardless of bone length or head position.
+    SceneTransform rotation;
+    rotation.rotation = bone.rotation;
+    const Mat4 rotate = SceneLocalMatrix(rotation);
+    Mat4 matrix = rotate;
+    const float head[3] = {bone.head.x, bone.head.y, bone.head.z};
+    for (int row = 0; row < 3; ++row) {
+        const float rotatedHead = rotate.m[row][0] * bone.head.x +
+                                  rotate.m[row][1] * bone.head.y +
+                                  rotate.m[row][2] * bone.head.z;
+        matrix.m[row][3] = head[row] - rotatedHead;
+    }
+    return matrix;
+}
+
+std::vector<Mat4> SceneBonePoseMatrices(const std::vector<SceneBone>& bones) {
+    const size_t count = bones.size();
+    std::vector<Mat4> matrices(count, IdentityMat4());
+    std::vector<uint8_t> state(count, 0);
+    std::function<void(size_t)> visit = [&](size_t index) {
+        if (index >= count || state[index] == 2) {
+            return;
+        }
+        if (state[index] == 1) {
+            return; // A cycle is cut at this edge and treated as a root.
+        }
+        state[index] = 1;
+        Mat4 parentPose = IdentityMat4();
+        const int parent = bones[index].parent;
+        if (parent >= 0 && static_cast<size_t>(parent) < count &&
+            static_cast<size_t>(parent) != index) {
+            visit(static_cast<size_t>(parent));
+            if (state[static_cast<size_t>(parent)] == 2) {
+                parentPose = matrices[static_cast<size_t>(parent)];
+            }
+        }
+        matrices[index] = MultiplyMat4(parentPose, SceneBoneAtHeadMatrix(bones[index]));
+        state[index] = 2;
+    };
+    for (size_t i = 0; i < count; ++i) {
+        visit(i);
+    }
+    return matrices;
+}
+
+Vec3 SceneBoneClosestPointOnSegment(const Vec3& point, const Vec3& head, const Vec3& tail) {
+    const Vec3 segment{tail.x - head.x, tail.y - head.y, tail.z - head.z};
+    const float lengthSq = segment.x * segment.x + segment.y * segment.y + segment.z * segment.z;
+    if (lengthSq <= 1.0e-12f) {
+        return head;
+    }
+    const float px = point.x - head.x;
+    const float py = point.y - head.y;
+    const float pz = point.z - head.z;
+    const float t = std::clamp((px * segment.x + py * segment.y + pz * segment.z) / lengthSq,
+                               0.0f, 1.0f);
+    return Vec3{head.x + segment.x * t, head.y + segment.y * t, head.z + segment.z * t};
+}
+
+std::vector<Vec3> SceneDeformedMeshVertices(const SceneObject& object) {
+    std::vector<Vec3> result;
+    if (!object.mesh.has_value() || object.bones.empty()) {
+        return result;
+    }
+    const std::vector<Mat4> poses = SceneBonePoseMatrices(object.bones);
+    result.reserve(object.mesh->vertices.size());
+    for (const Vec3& vertex : object.mesh->vertices) {
+        size_t nearest = 0;
+        float nearestDistanceSq = std::numeric_limits<float>::max();
+        for (size_t b = 0; b < object.bones.size(); ++b) {
+            const Vec3 closest = SceneBoneClosestPointOnSegment(
+                vertex, object.bones[b].head, object.bones[b].tail);
+            const float dx = vertex.x - closest.x;
+            const float dy = vertex.y - closest.y;
+            const float dz = vertex.z - closest.z;
+            const float distanceSq = dx * dx + dy * dy + dz * dz;
+            if (distanceSq < nearestDistanceSq) {
+                nearestDistanceSq = distanceSq;
+                nearest = b;
+            }
+        }
+        const Mat4& pose = poses[nearest];
+        result.push_back(Vec3{
+            pose.m[0][0] * vertex.x + pose.m[0][1] * vertex.y + pose.m[0][2] * vertex.z +
+                pose.m[0][3],
+            pose.m[1][0] * vertex.x + pose.m[1][1] * vertex.y + pose.m[1][2] * vertex.z +
+                pose.m[1][3],
+            pose.m[2][0] * vertex.x + pose.m[2][1] * vertex.y + pose.m[2][2] * vertex.z +
+                pose.m[2][3]});
+    }
+    return result;
+}
+
 Mat4 SceneDocument::LocalMatrix(int objectId) const {
     const SceneObject* object = FindObject(objectId);
     return object ? SceneLocalMatrix(object->transform) : IdentityMat4();

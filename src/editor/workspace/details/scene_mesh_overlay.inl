@@ -404,18 +404,23 @@ void EditorWorkspace::DrawSceneMeshModeBar(DrawList& drawList, const Panel& pane
     const bool interactive = !actionMenu_.open && modal_.kind == ModalKind::None &&
                              propertyPopup_.kind == PropertyPopupKind::None &&
                              !HasScenePropertyEdit();
-    const SceneViewportMode activeMode = state.materialMode
-                                             ? SceneViewportMode::Material
-                                             : (state.editMode ? SceneViewportMode::Edit
-                                                               : SceneViewportMode::Object);
+    const SceneViewportMode activeMode = state.poseMode
+                                             ? SceneViewportMode::Pose
+                                             : (state.materialMode
+                                                    ? SceneViewportMode::Material
+                                                    : (state.editMode
+                                                           ? SceneViewportMode::Edit
+                                                           : SceneViewportMode::Object));
     const SceneObject* active = state.doc.FindObject(state.activeObject);
     const bool canEdit = active && active->mesh.has_value() &&
                          (!active->mesh->polygons.empty() || !active->mesh->wireEdges.empty());
     const bool canMaterial = active && active->mesh.has_value() &&
                              !active->mesh->polygons.empty() &&
                              !active->meshRenderers.empty();
+    const bool canPose = active && !active->bones.empty();
     const bool edit = activeMode == SceneViewportMode::Edit;
     const bool material = activeMode == SceneViewportMode::Material;
+    const bool pose = activeMode == SceneViewportMode::Pose;
     const float radius = S(9.0f);
     const float hairline = std::max(1.0f, S(1.0f));
     // One glass capsule holds all three viewport modes. Its tint follows the
@@ -423,33 +428,39 @@ void EditorWorkspace::DrawSceneMeshModeBar(DrawList& drawList, const Panel& pane
     // cool blue for material assignment.
     const Color barFill = edit ? Color{0x27, 0x21, 0x1C, 247}
                                : (material ? Color{0x18, 0x22, 0x31, 247}
-                                           : Color{0x1F, 0x22, 0x29, 246});
+                                           : (pose ? Color{0x18, 0x2A, 0x25, 247}
+                                                   : Color{0x1F, 0x22, 0x29, 246}));
     const Color barBorder = edit ? Color{0x8A, 0x59, 0x30, 228}
                                  : (material ? Color{0x2F, 0x5F, 0x96, 235}
-                                             : Color{0x4B, 0x50, 0x5C, 228});
+                                             : (pose ? Color{0x2F, 0x8E, 0x72, 235}
+                                                     : Color{0x4B, 0x50, 0x5C, 228}));
     drawList.AddRoundedRect(capsule.bar, radius, barFill);
     drawList.AddRoundedRectOutline(capsule.bar, radius, hairline, barBorder);
 
-    static const char* const kLabels[3] = {"物体模式", "编辑模式", "UV 材质"};
+    static const char* const kLabels[kSceneViewportModeCount] = {
+        "物体模式", "编辑模式", "UV 材质", "姿态模式"};
     const int buttonPx = Px(12.0f);
     const float iconSize = S(14.0f);
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < kSceneViewportModeCount; ++i) {
         const Rect segment = capsule.segments[i];
         if (segment.w <= 1.0f) {
             continue;
         }
         const bool activeSegment = static_cast<int>(activeMode) == i;
-        const bool enabled = i == 0 || (i == 1 && canEdit) || (i == 2 && canMaterial);
+        const bool enabled = i == 0 || (i == 1 && canEdit) ||
+                             (i == 2 && canMaterial) || (i == 3 && canPose);
         const bool hovered = interactive && enabled && segment.contains(mouseX_, mouseY_);
         const float segmentRadius = S(7.0f);
         if (activeSegment) {
             const Color activeFill = i == 1   ? Color{0xE8, 0x82, 0x22, 255}
                                      : (i == 2 ? Color{0x2F, 0x7F, 0xE0, 255}
-                                               : Color{0x3A, 0x3F, 0x4B, 255});
+                                               : (i == 3 ? Color{0x2B, 0xA5, 0x83, 255}
+                                                         : Color{0x3A, 0x3F, 0x4B, 255}));
             drawList.AddRoundedRect(segment, segmentRadius, activeFill);
             const Color activeEdge = i == 1   ? Color{0xFF, 0xD4, 0xA4, 130}
                                      : (i == 2 ? Color{0xB8, 0xDA, 0xFF, 130}
-                                               : Color{0x9A, 0xA3, 0xB4, 110});
+                                               : (i == 3 ? Color{0xB4, 0xF5, 0xDF, 130}
+                                                         : Color{0x9A, 0xA3, 0xB4, 110}));
             drawList.AddRoundedRectOutline(segment, segmentRadius, hairline, activeEdge);
         } else if (hovered) {
             drawList.AddRoundedRect(segment, segmentRadius, kMeshSegmentHover);
@@ -467,7 +478,7 @@ void EditorWorkspace::DrawSceneMeshModeBar(DrawList& drawList, const Panel& pane
             icons::Cube(drawList, iconBox, glyphColor);
         } else if (i == 1) {
             DrawMeshSelectGlyph(drawList, iconBox, SceneMeshSelectMode::Vertex, glyphColor);
-        } else {
+        } else if (i == 2) {
             // Material glyph: three overlapping paint swatches.
             const Color palette[3] = {Color{0xF2, 0x7A, 0x6B, 255},
                                       Color{0xF5, 0xC5, 0x5A, 255},
@@ -482,6 +493,15 @@ void EditorWorkspace::DrawSceneMeshModeBar(DrawList& drawList, const Panel& pane
                 color.a = static_cast<uint8_t>(std::lround(255.0f * alpha));
                 drawList.AddCircle(points[c], S(3.9f), color, 20);
             }
+        } else {
+            // Pose glyph: a simple two-joint bone.
+            const Vec2 center = iconBox.center();
+            const Vec2 a{center.x - S(4.4f), center.y + S(3.6f)};
+            const Vec2 b{center.x + S(4.4f), center.y - S(3.6f)};
+            drawList.AddLine(a, b, std::max(1.5f, S(1.8f)),
+                             WithAlpha(glyphColor, enabled || activeSegment ? 255 : 120));
+            drawList.AddCircle(a, S(2.5f), glyphColor, 10);
+            drawList.AddCircle(b, S(2.5f), glyphColor, 10);
         }
         drawList.AddText(fonts_, segment.x + S(10.0f) + iconSize + S(6.0f),
                          BaselineInRect(segment, kMeshFaceBold, buttonPx), kLabels[i],

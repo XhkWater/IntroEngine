@@ -352,6 +352,13 @@ struct SceneBone {
     Vec3 rotation{0.0f, 0.0f, 0.0f};
 };
 
+// Evaluates the skeleton's local-to-object pose matrices. Each bone rotates
+// around its rest head by `rotation`, and a child's matrix is multiplied by
+// its parent's matrix, so moving a parent bone carries the whole chain. Cycles
+// and out-of-range parents are treated as roots. Identity rotations always
+// produce identity matrices.
+std::vector<Mat4> SceneBonePoseMatrices(const std::vector<SceneBone>& bones);
+
 struct SceneObject {
     int id = 0;
     std::string name;
@@ -384,6 +391,13 @@ struct SceneObject {
 
     bool IsMeshLike() const { return mesh.has_value() || !meshRenderers.empty(); }
 };
+
+// Blender-style automatic envelope skinning: every rest-mesh vertex is bound
+// rigidly to the nearest bone segment (ties keep the earlier bone). The
+// returned positions are in object-local space and include parent -> child
+// pose propagation. Empty when the object has no mesh or no bones; an
+// all-zero pose returns the rest vertices unchanged.
+std::vector<Vec3> SceneDeformedMeshVertices(const SceneObject& object);
 
 // A unique default 编号 for a new renderer on `object`: "默认" for the first
 // renderer, "材质 2", "材质 3", ... for later ones (skipping taken ids).

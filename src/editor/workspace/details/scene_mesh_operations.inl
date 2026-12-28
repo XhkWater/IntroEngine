@@ -4975,11 +4975,11 @@ Rect ComputeEditProjectionCutButton(const Rect& body, float scale) {
 }
 
 // Compact floating capsule at the top-left of the 3D view. It always lists the
-// three viewport modes (物体模式 / 编辑模式 / 材质设置); in Edit Mode the three
+// four viewport modes (物体模式 / 编辑模式 / UV 材质 / 姿态模式); in Edit Mode the three
 // icon-only vertex / edge / face segments follow after a hairline divider.
 struct ModeCapsuleGeometry {
     Rect bar{};
-    Rect segments[3]{};
+    Rect segments[kSceneViewportModeCount]{};
     Rect tabs[3]{};
     float dividerX = 0.0f;
 };
@@ -4992,7 +4992,8 @@ ModeCapsuleGeometry ComputeModeCapsule(const FontAtlas& fonts, float scale, cons
     }
     const auto scaled = [scale](float value) { return std::round(value * scale); };
     const int px = std::max(1, static_cast<int>(std::lround(12.0f * scale)));
-    static const char* const kLabels[3] = {"物体模式", "编辑模式", "UV 材质"};
+    static const char* const kLabels[kSceneViewportModeCount] = {
+        "物体模式", "编辑模式", "UV 材质", "姿态模式"};
     const float height = scaled(30.0f);
     const float pad = scaled(3.0f);
     const float insetX = scaled(10.0f);
@@ -5003,7 +5004,7 @@ ModeCapsuleGeometry ComputeModeCapsule(const FontAtlas& fonts, float scale, cons
     const float barX = x;
     const float y = body.y + scaled(36.0f);
     x += pad;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < kSceneViewportModeCount; ++i) {
         const float textWidth = fonts.Measure(kLabels[i], kMeshFaceBold, px);
         const float width = sidePad * 2.0f + icon + iconGap + textWidth;
         geometry.segments[i] = {x, y + pad, width, height - pad * 2.0f};

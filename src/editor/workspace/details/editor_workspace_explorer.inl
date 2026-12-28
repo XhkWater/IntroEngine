@@ -1219,7 +1219,7 @@ void EditorWorkspace::UpdateCursor() {
             return;
         }
         if (panel->scene.loaded) {
-            for (int i = 0; i < 3; ++i) {
+            for (int i = 0; i < kSceneViewportModeCount; ++i) {
                 const Rect segment =
                     SceneViewportModeRect(panel->id, static_cast<SceneViewportMode>(i));
                 if (segment.w > 0.0f && segment.contains(mouseX_, mouseY_)) {

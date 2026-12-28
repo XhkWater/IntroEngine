@@ -3101,40 +3101,6 @@ void EditorWorkspace::DrawSceneBones(DrawList& drawList, const Panel& panel) {
         return;
     }
     const ViewportCamera camera = BuildViewportCamera(panel.view, body);
-    const auto rotateEuler = [](Vec3 v, const Vec3& degrees) {
-        const float d2r = 0.017453292519943295f;
-        const float rx = degrees.x * d2r;
-        const float ry = degrees.y * d2r;
-        const float rz = degrees.z * d2r;
-        // X axis
-        {
-            const float c = std::cos(rx);
-            const float s = std::sin(rx);
-            const float y = v.y * c - v.z * s;
-            const float z = v.y * s + v.z * c;
-            v.y = y;
-            v.z = z;
-        }
-        // Y axis
-        {
-            const float c = std::cos(ry);
-            const float s = std::sin(ry);
-            const float x = v.x * c + v.z * s;
-            const float z = -v.x * s + v.z * c;
-            v.x = x;
-            v.z = z;
-        }
-        // Z axis
-        {
-            const float c = std::cos(rz);
-            const float s = std::sin(rz);
-            const float x = v.x * c - v.y * s;
-            const float y = v.x * s + v.y * c;
-            v.x = x;
-            v.y = y;
-        }
-        return v;
-    };
     const auto transformPoint = [](const Mat4& matrix, const Vec3& p) {
         return Vec3{matrix.m[0][0] * p.x + matrix.m[0][1] * p.y + matrix.m[0][2] * p.z +
                         matrix.m[0][3],
@@ -3149,15 +3115,12 @@ void EditorWorkspace::DrawSceneBones(DrawList& drawList, const Panel& panel) {
         }
         const bool active = object.id == panel.scene.activeObject;
         const Mat4 world = doc.WorldMatrix(object.id);
+        const std::vector<Mat4> poses = SceneBonePoseMatrices(object.bones);
         for (size_t b = 0; b < object.bones.size(); ++b) {
             const SceneBone& bone = object.bones[b];
-            const Vec3 localHead = bone.head;
-            const Vec3 rotated = rotateEuler(
-                Vec3{bone.tail.x - bone.head.x, bone.tail.y - bone.head.y,
-                     bone.tail.z - bone.head.z},
-                bone.rotation);
-            const Vec3 localTail{bone.head.x + rotated.x, bone.head.y + rotated.y,
-                                 bone.head.z + rotated.z};
+            const Mat4& pose = poses[b];
+            const Vec3 localHead = transformPoint(pose, bone.head);
+            const Vec3 localTail = transformPoint(pose, bone.tail);
             const Vec3 worldHead = transformPoint(world, localHead);
             const Vec3 worldTail = transformPoint(world, localTail);
             const bool selected = active && panel.scene.selectedBone == static_cast<int>(b);

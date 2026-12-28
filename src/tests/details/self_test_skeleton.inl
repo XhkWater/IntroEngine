@@ -1,0 +1,214 @@
+    // Skeleton pose propagation, automatic skinning, and Blender-style pose mode.
+    {
+        const auto skeletonTransformPoint = [](const Mat4& matrix, const Vec3& p) {
+            return Vec3{matrix.m[0][0] * p.x + matrix.m[0][1] * p.y +
+                            matrix.m[0][2] * p.z + matrix.m[0][3],
+                        matrix.m[1][0] * p.x + matrix.m[1][1] * p.y +
+                            matrix.m[1][2] * p.z + matrix.m[1][3],
+                        matrix.m[2][0] * p.x + matrix.m[2][1] * p.y +
+                            matrix.m[2][2] * p.z + matrix.m[2][3]};
+        };
+        const auto skeletonNear = [](const Vec3& a, const Vec3& b,
+                                     float tolerance = 0.001f) {
+            return std::fabs(a.x - b.x) <= tolerance &&
+                   std::fabs(a.y - b.y) <= tolerance &&
+                   std::fabs(a.z - b.z) <= tolerance;
+        };
+        SceneBone rootBone;
+        rootBone.name = "根骨骼";
+        rootBone.head = {0.0f, 0.0f, -1.0f};
+        rootBone.tail = {0.0f, 0.0f, 0.0f};
+        SceneBone childBone;
+        childBone.name = "子骨骼";
+        childBone.parent = 0;
+        childBone.head = {0.0f, 0.0f, 0.0f};
+        childBone.tail = {0.0f, 0.0f, 1.0f};
+        std::vector<SceneBone> skeleton{rootBone, childBone};
+        const std::vector<Mat4> restPoses = SceneBonePoseMatrices(skeleton);
+        bool restIdentity = restPoses.size() == 2;
+        for (const Mat4& pose : restPoses) {
+            restIdentity = restIdentity && Mat4IsIdentity(pose);
+        }
+        skeleton[0].rotation = {90.0f, 0.0f, 0.0f};
+        const std::vector<Mat4> parentPoses = SceneBonePoseMatrices(skeleton);
+        const Vec3 carriedHead =
+            skeletonTransformPoint(parentPoses[1], skeleton[1].head);
+        const Vec3 carriedTail =
+            skeletonTransformPoint(parentPoses[1], skeleton[1].tail);
+        check(restIdentity && skeletonNear(carriedHead, {0.0f, -1.0f, -1.0f}) &&
+                  skeletonNear(carriedTail, {0.0f, -2.0f, -1.0f}),
+              "posing a parent bone carries its child bone's head and tail");
+
+        skeleton[0].rotation = {0.0f, 0.0f, 0.0f};
+        skeleton[1].rotation = {90.0f, 0.0f, 0.0f};
+        const std::vector<Mat4> childPoses = SceneBonePoseMatrices(skeleton);
+        check(skeletonNear(skeletonTransformPoint(childPoses[1], skeleton[1].head),
+                           {0.0f, 0.0f, 0.0f}) &&
+                  skeletonNear(skeletonTransformPoint(childPoses[1], skeleton[1].tail),
+                               {0.0f, -1.0f, 0.0f}),
+              "a child bone rotates around its own rest head");
+
+        SceneObject skinned;
+        skinned.id = 7;
+        skinned.name = "蒙皮立方体";
+        skinned.mesh = MakeCubeSceneMesh();
+        skinned.bones = {rootBone, childBone};
+        skinned.bones[0].rotation = {90.0f, 0.0f, 0.0f};
+        const std::vector<Vec3> posedRoot = SceneDeformedMeshVertices(skinned);
+        bool rootDeformsEntireMesh =
+            posedRoot.size() == skinned.mesh->vertices.size();
+        for (size_t i = 0; i < posedRoot.size() && rootDeformsEntireMesh; ++i) {
+            const Vec3& rest = skinned.mesh->vertices[i];
+            // Root bone pivot is (0, 0, -1): rotate around X by +90 degrees.
+            rootDeformsEntireMesh =
+                skeletonNear(posedRoot[i], {rest.x, -(rest.z + 1.0f), rest.y - 1.0f});
+        }
+        check(rootDeformsEntireMesh,
+              "rotating the root bone carries its own vertices and the child-bound vertices through the child bone");
+
+        skinned.bones[0].rotation = {0.0f, 0.0f, 0.0f};
+        skinned.bones[1].rotation = {90.0f, 0.0f, 0.0f};
+        const std::vector<Vec3> posedChild = SceneDeformedMeshVertices(skinned);
+        bool childDeformsUpperVertices = posedChild.size() == skinned.mesh->vertices.size();
+        bool lowerStayed = false;
+        bool upperMoved = false;
+        for (size_t i = 0; i < posedChild.size() && childDeformsUpperVertices; ++i) {
+            const Vec3& rest = skinned.mesh->vertices[i];
+            if (rest.z < -0.1f) {
+                lowerStayed = lowerStayed || skeletonNear(posedChild[i], rest);
+            } else if (rest.z > 0.1f) {
+                upperMoved = upperMoved ||
+                             skeletonNear(posedChild[i], {rest.x, -rest.z, rest.y});
+            }
+        }
+        check(childDeformsUpperVertices && lowerStayed && upperMoved,
+              "posing only a child bone deforms the vertices nearest it without moving the parent's vertices");
+
+        SceneDocument skeletonDoc;
+        const int skeletonCube = skeletonDoc.AddCubeObject(skeletonDoc.RootCollection());
+        SceneObject* skeletonObject = skeletonDoc.FindObject(skeletonCube);
+        skeletonObject->bones = skinned.bones;
+        skeletonObject->bones[0].rotation = {25.0f, 10.0f, 0.0f};
+        const std::filesystem::path skeletonPath = workRoot / L"skeleton.iscene";
+        SceneDocument reloadedSkeleton;
+        const bool skeletonSaved =
+            skeletonDoc.SaveToFile(skeletonPath) &&
+            reloadedSkeleton.LoadFromFile(skeletonPath);
+        const SceneObject* reloadedObject =
+            reloadedSkeleton.FindObject(skeletonCube);
+        check(skeletonSaved && reloadedObject && reloadedObject->bones.size() == 2 &&
+                  reloadedObject->bones[1].parent == 0 &&
+                  skeletonNear(reloadedObject->bones[0].rotation,
+                               {25.0f, 10.0f, 0.0f}),
+              "bone hierarchy and pose rotations survive saving and reloading the scene");
+
+        if (fontOk) {
+            EditorWorkspace poseWs(fonts, workRoot);
+            poseWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            poseWs.SetTheme(MakeTheme(true));
+            const int posePanel = poseWs.OpenSceneEditor(skeletonPath);
+            double poseTime = 3000.0;
+            float poseMouseX = 640.0f;
+            float poseMouseY = 400.0f;
+            const auto poseUpdate = [&](UiInput in) {
+                in.time = poseTime;
+                in.mouseX = poseMouseX;
+                in.mouseY = poseMouseY;
+                poseTime += 0.05;
+                (void)poseWs.Update(in);
+            };
+            const auto poseClick = [&](float x, float y) {
+                poseMouseX = x;
+                poseMouseY = y;
+                UiInput down;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                poseUpdate(down);
+                UiInput up;
+                up.mouseReleased = true;
+                poseUpdate(up);
+            };
+            const auto poseKeys = [&](std::vector<int> keys) {
+                UiInput in;
+                in.keys = std::move(keys);
+                poseUpdate(in);
+            };
+            const auto poseText = [&](const std::string& text) {
+                UiInput in;
+                for (unsigned char c : text) {
+                    in.chars.push_back(static_cast<uint32_t>(c));
+                }
+                poseUpdate(in);
+            };
+            UiInput poseIdle;
+            poseUpdate(poseIdle);
+            int poseRow = -1;
+            for (int row = 0; row < poseWs.OutlinerRowCount(posePanel); ++row) {
+                if (poseWs.OutlinerRowId(posePanel, row) == skeletonCube) {
+                    poseRow = row;
+                }
+            }
+            if (poseRow >= 0) {
+                const Rect rowRect = poseWs.OutlinerRowRect(posePanel, poseRow);
+                poseClick(rowRect.x + rowRect.w * 0.45f, rowRect.center().y);
+            }
+            const Rect poseModeRect =
+                poseWs.SceneViewportModeRect(posePanel, SceneViewportMode::Pose);
+            if (poseModeRect.w > 0.0f) {
+                poseClick(poseModeRect.center().x, poseModeRect.center().y);
+            }
+            const bool poseEntered = poseWs.ScenePoseModeActive(posePanel) &&
+                                     poseWs.SceneSelectedBone(posePanel) == 0;
+            Rect boneRotationX =
+                poseWs.ScenePropertyFieldRect(posePanel, ScenePropertyField::BoneRotationX);
+            for (int attempt = 0; attempt < 48; ++attempt) {
+                const Rect prop = poseWs.ScenePropertiesRect(posePanel);
+                if (boneRotationX.w > 1.0f && boneRotationX.h > 1.0f &&
+                    boneRotationX.y >= prop.y + 34.0f &&
+                    boneRotationX.bottom() <= prop.bottom() - 1.0f) {
+                    break;
+                }
+                poseMouseX = prop.center().x;
+                poseMouseY = prop.center().y;
+                UiInput wheel;
+                wheel.scrollY = boneRotationX.y < prop.y + 34.0f ? 1.0f : -1.0f;
+                poseUpdate(wheel);
+                boneRotationX =
+                    poseWs.ScenePropertyFieldRect(posePanel, ScenePropertyField::BoneRotationX);
+            }
+            if (boneRotationX.w > 0.0f) {
+                poseClick(boneRotationX.center().x, boneRotationX.center().y);
+                UiInput selectAll;
+                selectAll.ctrl = true;
+                selectAll.keys = {GLFW_KEY_A};
+                poseUpdate(selectAll);
+                poseText("90");
+                poseKeys({GLFW_KEY_ENTER});
+            }
+            Vec3 posedRotation{};
+            const bool rotationRead = poseWs.SceneObjectBoneRotation(
+                posePanel, skeletonCube, 0, &posedRotation);
+            const std::vector<Vec3> uiDeformed =
+                poseWs.SceneObjectDeformedVertices(posePanel, skeletonCube);
+            const SceneMesh restCube = MakeCubeSceneMesh();
+            bool poseChangedMesh = uiDeformed.size() == restCube.vertices.size();
+            bool anyVertexMoved = false;
+            for (size_t i = 0; i < uiDeformed.size() && poseChangedMesh; ++i) {
+                anyVertexMoved = anyVertexMoved ||
+                                 !skeletonNear(uiDeformed[i], restCube.vertices[i]);
+            }
+            check(poseEntered, "姿态模式 can be entered from the viewport mode capsule");
+            check(boneRotationX.w > 0.0f && rotationRead &&
+                      std::fabs(posedRotation.x - 90.0f) < 0.01f,
+                  "姿态模式 exposes editable bone rotation fields in the inspector");
+            check(poseChangedMesh && anyVertexMoved,
+                  "rotating a bone in the 姿态模式 inspector deforms the mesh");
+            if (const Rect objectModeRect =
+                    poseWs.SceneViewportModeRect(posePanel, SceneViewportMode::Object);
+                objectModeRect.w > 0.0f) {
+                poseClick(objectModeRect.center().x, objectModeRect.center().y);
+            }
+            check(!poseWs.ScenePoseModeActive(posePanel),
+                  "switching back to 物体模式 leaves 姿态模式");
+        }
+    }

@@ -839,8 +839,8 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                 }
                 if (state.selectedBone >= 0 &&
                     static_cast<size_t>(state.selectedBone) < active->bones.size()) {
-                    static const char* kBoneRowLabels[2] = {"起点", "终点"};
-                    for (int row = 0; row < 2; ++row) {
+                    static const char* kBoneRowLabels[3] = {"起点", "终点", "姿态"};
+                    for (int row = 0; row < 3; ++row) {
                         const int firstIndex =
                             static_cast<int>(ScenePropertyField::BoneHeadX) + row * 3;
                         const Rect firstField = layout.fields[firstIndex];

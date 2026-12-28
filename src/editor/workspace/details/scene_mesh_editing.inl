@@ -192,6 +192,9 @@ bool EditorWorkspace::EnterSceneMeshEditMode(Panel& panel) {
         // there starts with the regular vertex select.
         state.editSelectMode = SceneMeshSelectMode::Vertex;
     }
+    if (state.poseMode) {
+        ExitScenePoseMode(panel);
+    }
     panel.view.cameraPreview = SceneCameraPreviewState{};
     state.editMode = true;
     state.materialMode = false;
@@ -264,6 +267,9 @@ bool EditorWorkspace::EnterSceneMaterialMode(Panel& panel) {
     if (state.editMode) {
         ExitSceneMeshEditMode(panel);
     }
+    if (state.poseMode) {
+        ExitScenePoseMode(panel);
+    }
     if (state.materialMode && state.editObjectId != state.activeObject) {
         ExitSceneMaterialMode(panel);
     }
@@ -330,6 +336,94 @@ void EditorWorkspace::ExitSceneMaterialMode(Panel& panel) {
     }
 }
 
+bool EditorWorkspace::EnterScenePoseMode(Panel& panel) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded) {
+        return false;
+    }
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || object->bones.empty()) {
+        return false;
+    }
+    if (state.editMode) {
+        ExitSceneMeshEditMode(panel);
+    }
+    if (state.materialMode) {
+        ExitSceneMaterialMode(panel);
+    }
+    panel.view.cameraPreview = SceneCameraPreviewState{};
+    state.poseMode = true;
+    state.editObjectId = state.activeObject;
+    if (state.selectedBone < 0 ||
+        static_cast<size_t>(state.selectedBone) >= object->bones.size()) {
+        state.selectedBone = 0;
+    }
+    state.editHover = -1;
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    state.typeAheadPrefix.clear();
+    state.typeAheadTime = -10000.0;
+    return true;
+}
+
+void EditorWorkspace::ExitScenePoseMode(Panel& panel) {
+    SceneUiState& state = panel.scene;
+    if (transformModal_.active && transformModal_.panelId == panel.id &&
+        transformModal_.target == SceneTransformTarget::PoseBone) {
+        CancelSceneTransformModal();
+    }
+    if (!state.poseMode) {
+        return;
+    }
+    state.poseMode = false;
+    state.editObjectId = -1;
+    state.selectedBone = -1;
+    hoverSceneObjectId_ = -1;
+    if (sceneMarquee_.pressed && sceneMarquee_.panelId == panel.id) {
+        sceneMarquee_ = SceneMarqueeState{};
+    }
+}
+
+bool EditorWorkspace::ScenePoseModeActive(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::SceneEditor && panel->scene.poseMode;
+}
+
+int EditorWorkspace::SceneSelectedBone(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::SceneEditor && panel->scene.poseMode
+               ? panel->scene.selectedBone
+               : -1;
+}
+
+bool EditorWorkspace::SceneObjectBoneRotation(int panelId, int objectId, int boneIndex,
+                                              Vec3* out) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return false;
+    }
+    const SceneObject* object = panel->scene.doc.FindObject(objectId);
+    if (!object || boneIndex < 0 ||
+        static_cast<size_t>(boneIndex) >= object->bones.size()) {
+        return false;
+    }
+    if (out != nullptr) {
+        *out = object->bones[static_cast<size_t>(boneIndex)].rotation;
+    }
+    return true;
+}
+
+std::vector<Vec3> EditorWorkspace::SceneObjectDeformedVertices(int panelId,
+                                                              int objectId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return {};
+    }
+    const SceneObject* object = panel->scene.doc.FindObject(objectId);
+    return object ? SceneDeformedMeshVertices(*object) : std::vector<Vec3>{};
+}
+
 bool EditorWorkspace::SetSceneViewportMode(Panel& panel, SceneViewportMode mode) {
     SceneUiState& state = panel.scene;
     switch (mode) {
@@ -340,7 +434,10 @@ bool EditorWorkspace::SetSceneViewportMode(Panel& panel, SceneViewportMode mode)
         if (state.materialMode) {
             ExitSceneMaterialMode(panel);
         }
-        return !state.editMode && !state.materialMode;
+        if (state.poseMode) {
+            ExitScenePoseMode(panel);
+        }
+        return !state.editMode && !state.materialMode && !state.poseMode;
     case SceneViewportMode::Edit:
         if (state.editMode) {
             return true;
@@ -348,18 +445,38 @@ bool EditorWorkspace::SetSceneViewportMode(Panel& panel, SceneViewportMode mode)
         if (state.materialMode) {
             ExitSceneMaterialMode(panel);
         }
+        if (state.poseMode) {
+            ExitScenePoseMode(panel);
+        }
         return EnterSceneMeshEditMode(panel);
     case SceneViewportMode::Material:
         if (state.materialMode) {
             return true;
         }
         return EnterSceneMaterialMode(panel);
+    case SceneViewportMode::Pose:
+        if (state.poseMode) {
+            return true;
+        }
+        return EnterScenePoseMode(panel);
     }
     return false;
 }
 
 void EditorWorkspace::NormalizeSceneMeshEditState(Panel& panel) {
     SceneUiState& state = panel.scene;
+    if (state.poseMode) {
+        SceneObject* object = state.doc.FindObject(state.editObjectId);
+        if (!object || object->bones.empty() || state.activeObject != state.editObjectId) {
+            ExitScenePoseMode(panel);
+            return;
+        }
+        if (state.selectedBone < 0 ||
+            static_cast<size_t>(state.selectedBone) >= object->bones.size()) {
+            state.selectedBone = 0;
+        }
+        return;
+    }
     if (state.materialMode) {
         SceneObject* object = state.doc.FindObject(state.editObjectId);
         if (!object || !object->mesh.has_value() || object->mesh->polygons.empty() ||
@@ -717,7 +834,7 @@ Rect EditorWorkspace::SceneViewportModeRect(int panelId, SceneViewportMode mode)
     }
     const Rect body = SceneMeshViewportBody(*panel);
     const int index = static_cast<int>(mode);
-    if (index < 0 || index > 2) {
+    if (index < 0 || index >= kSceneViewportModeCount) {
         return {};
     }
     const ModeCapsuleGeometry capsule =

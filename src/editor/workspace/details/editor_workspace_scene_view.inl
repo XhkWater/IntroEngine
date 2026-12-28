@@ -412,7 +412,12 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y,
             // Wire-only meshes (圆环) are picked against their projected
             // wire edges, with a small screen-space tolerance, instead of the
             // pivot marker used for empty / unrendered objects.
-            const SceneMesh& mesh = *object.mesh;
+            SceneMesh posedMesh;
+            if (!object.bones.empty()) {
+                posedMesh = *object.mesh;
+                posedMesh.vertices = SceneDeformedMeshVertices(object);
+            }
+            const SceneMesh& mesh = object.bones.empty() ? *object.mesh : posedMesh;
             const Mat4 world = doc.WorldMatrix(object.id);
             auto transformPoint = [&](const Vec3& p) {
                 return Vec3{world.m[0][0] * p.x + world.m[0][1] * p.y + world.m[0][2] * p.z + world.m[0][3],
@@ -466,7 +471,12 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y,
         // not just a marker at the pivot.
         if (object.mesh.has_value() && SceneObjectHasEnabledMeshRenderer(object) &&
             SceneMeshValidTriangleCount(*object.mesh) > 0) {
-            const SceneMesh& mesh = *object.mesh;
+            SceneMesh posedMesh;
+            if (!object.bones.empty()) {
+                posedMesh = *object.mesh;
+                posedMesh.vertices = SceneDeformedMeshVertices(object);
+            }
+            const SceneMesh& mesh = object.bones.empty() ? *object.mesh : posedMesh;
             const Mat4 world = doc.WorldMatrix(object.id);
             const auto determinant = [&]() {
                 return world.m[0][0] * (world.m[1][1] * world.m[2][2] -
@@ -600,12 +610,15 @@ void EditorWorkspace::UpdateSceneViewportHover() {
     if (SceneGizmoHit(*panel, mouseX_, mouseY_, gizmoDir)) {
         return;
     }
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < kSceneViewportModeCount; ++i) {
         const Rect segment =
             SceneViewportModeRect(panel->id, static_cast<SceneViewportMode>(i));
         if (segment.w > 0.0f && segment.contains(mouseX_, mouseY_)) {
             return;
         }
+    }
+    if (panel->scene.poseMode) {
+        return;
     }
     if (panel->scene.editMode || panel->scene.materialMode) {
         for (int i = 0; i < 3; ++i) {
@@ -780,6 +793,14 @@ void EditorWorkspace::ApplySceneViewportClick(Panel& panel, float x, float y, bo
     }
     SceneUiState& state = panel.scene;
     SceneDocument& doc = state.doc;
+    if (state.poseMode) {
+        // Pose Mode clicks select bones in the active object's skeleton rather
+        // than replacing the object selection and leaving the mode.
+        state.selectedBone = PickSceneBoneAt(panel, x, y);
+        state.lastClickId = -1;
+        state.lastClickTime = -10000.0;
+        return;
+    }
     const int hit = PickSceneObject(panel, x, y);
     if (hit < 0) {
         if (shift || ctrl) {
@@ -823,6 +844,69 @@ void EditorWorkspace::ApplySceneViewportClick(Panel& panel, float x, float y, bo
     FinalizeSceneViewportSelection(panel, base, hit);
 }
 
+int EditorWorkspace::PickSceneBoneAt(const Panel& panel, float x, float y) const {
+    if (!panel.scene.poseMode || !panel.scene.loaded) {
+        return -1;
+    }
+    const SceneObject* object = panel.scene.doc.FindObject(panel.scene.editObjectId);
+    if (!object || object->bones.empty()) {
+        return -1;
+    }
+    const Rect body = SceneMeshViewportBody(panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return -1;
+    }
+    const ViewportCamera camera = BuildViewportCamera(panel.view, body);
+    const Mat4 world = panel.scene.doc.WorldMatrix(object->id);
+    const std::vector<Mat4> poses = SceneBonePoseMatrices(object->bones);
+    const auto transformPoint = [](const Mat4& matrix, const Vec3& p) {
+        return Vec3{matrix.m[0][0] * p.x + matrix.m[0][1] * p.y + matrix.m[0][2] * p.z +
+                        matrix.m[0][3],
+                    matrix.m[1][0] * p.x + matrix.m[1][1] * p.y + matrix.m[1][2] * p.z +
+                        matrix.m[1][3],
+                    matrix.m[2][0] * p.x + matrix.m[2][1] * p.y + matrix.m[2][2] * p.z +
+                        matrix.m[2][3]};
+    };
+    int bestBone = -1;
+    float bestDistanceSq = S(9.0f) * S(9.0f);
+    float bestDepth = 1.0e30f;
+    for (size_t b = 0; b < object->bones.size(); ++b) {
+        const Vec3 worldHead =
+            transformPoint(world, transformPoint(poses[b], object->bones[b].head));
+        const Vec3 worldTail =
+            transformPoint(world, transformPoint(poses[b], object->bones[b].tail));
+        Vec2 a{};
+        Vec2 c{};
+        float depthA = 0.0f;
+        float depthB = 0.0f;
+        if (!ProjectSceneSegmentWithDepth(camera, worldHead, worldTail, a, c, depthA, depthB,
+                                          0.05f)) {
+            continue;
+        }
+        const float dx = c.x - a.x;
+        const float dy = c.y - a.y;
+        const float lengthSq = dx * dx + dy * dy;
+        const float t = lengthSq > 1.0e-8f
+                            ? std::clamp(((x - a.x) * dx + (y - a.y) * dy) / lengthSq, 0.0f, 1.0f)
+                            : 0.0f;
+        const float nearestX = a.x + dx * t;
+        const float nearestY = a.y + dy * t;
+        const float distanceSq =
+            (x - nearestX) * (x - nearestX) + (y - nearestY) * (y - nearestY);
+        if (distanceSq > S(9.0f) * S(9.0f)) {
+            continue;
+        }
+        const float depth = depthA + (depthB - depthA) * t;
+        if (distanceSq < bestDistanceSq - 0.01f ||
+            (std::fabs(distanceSq - bestDistanceSq) <= 0.01f && depth < bestDepth)) {
+            bestDistanceSq = distanceSq;
+            bestDepth = depth;
+            bestBone = static_cast<int>(b);
+        }
+    }
+    return bestBone;
+}
+
 void EditorWorkspace::ApplySceneViewportMarquee(Panel& panel, const Rect& box, bool shift,
                                                 bool ctrl) {
     if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
@@ -830,6 +914,9 @@ void EditorWorkspace::ApplySceneViewportMarquee(Panel& panel, const Rect& box, b
     }
     SceneUiState& state = panel.scene;
     SceneDocument& doc = state.doc;
+    if (state.poseMode) {
+        return;
+    }
     const Rect body = SceneBodyRect(panel);
     if (body.w <= 0.0f || body.h <= 0.0f) {
         return;

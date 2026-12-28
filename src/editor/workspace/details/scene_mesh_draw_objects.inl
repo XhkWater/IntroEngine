@@ -39,8 +39,8 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
     bool handled = false;
 
     if (input.mousePressed && overBody) {
-        // Mode capsule: 物体模式 | 编辑模式 | 材质设置.
-        for (int i = 0; i < 3; ++i) {
+        // Mode capsule: 物体模式 | 编辑模式 | UV 材质 | 姿态模式.
+        for (int i = 0; i < kSceneViewportModeCount; ++i) {
             const Rect segment =
                 SceneViewportModeRect(panel->id, static_cast<SceneViewportMode>(i));
             if (segment.w > 0.0f && segment.contains(input.mouseX, input.mouseY)) {
@@ -124,6 +124,8 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
             if (TryBeginSceneMeshEditDrag(*panel, input)) {
                 return true;
             }
+        } else if (state.poseMode) {
+            state.editHover = -1;
         }
     }
 
@@ -134,10 +136,27 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
             ExitSceneMeshEditMode(*panel);
         } else if (state.materialMode) {
             ExitSceneMaterialMode(*panel);
+        } else if (state.poseMode) {
+            ExitScenePoseMode(*panel);
         } else {
             (void)EnterSceneMeshEditMode(*panel);
         }
         handled = true;
+    } else if (state.poseMode) {
+        // Pose Mode owns R (TryStartSceneTransformModal). G / S have no pose
+        // channel in this engine yet and are consumed so they cannot leak to
+        // object transforms while posing.
+        if (MatchesShortcut(input, ShortcutAction::SceneGrab) ||
+            MatchesShortcut(input, ShortcutAction::SceneScale) ||
+            MatchesShortcut(input, ShortcutAction::MeshEditExtrude) ||
+            MatchesShortcut(input, ShortcutAction::MeshEditSubdivide) ||
+            MatchesShortcut(input, ShortcutAction::MeshEditKnife) ||
+            MatchesShortcut(input, ShortcutAction::MeshEditConnectVertexPath) ||
+            MatchesShortcut(input, ShortcutAction::MeshEditKnifeProject) ||
+            MatchesShortcut(input, ShortcutAction::MeshEditDelete) ||
+            MatchesShortcut(input, ShortcutAction::MeshEditDeleteAlt)) {
+            handled = true;
+        }
     } else if (state.materialMode) {
         // Material Mode: 1..9 (main row only) assign the selected faces.
         for (int i = 0; i < 9; ++i) {
@@ -377,7 +396,15 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 object.meshRenderers.empty()) {
                 continue;
             }
-            const SceneMesh& mesh = *object.mesh;
+            SceneMesh posedMesh;
+            if (!object.bones.empty() &&
+                !(state.editMode && state.editObjectId == object.id)) {
+                posedMesh = *object.mesh;
+                posedMesh.vertices = SceneDeformedMeshVertices(object);
+            }
+            const bool poseMesh = !object.bones.empty() &&
+                                  !(state.editMode && state.editObjectId == object.id);
+            const SceneMesh& mesh = poseMesh ? posedMesh : *object.mesh;
             const Mat4 world = doc.WorldMatrix(object.id);
             const std::vector<int> owners = BuildFaceRendererOwners(object);
             MeshShadowObject caster;
@@ -526,20 +553,26 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             // Object Mode; Edit Mode draws its own wire / vertex overlay.
             if (!editing && !material && !object.mesh->wireEdges.empty()) {
                 const Mat4 world = doc.WorldMatrix(object.id);
+                SceneMesh posedMesh;
+                if (!object.bones.empty()) {
+                    posedMesh = *object.mesh;
+                    posedMesh.vertices = SceneDeformedMeshVertices(object);
+                }
+                const SceneMesh& mesh = object.bones.empty() ? *object.mesh : posedMesh;
                 const bool selected =
                     state.selected.count(object.id) > 0 || state.activeObject == object.id;
                 const bool hovered = hoverSceneObjectId_ == object.id;
                 const Color color = selected ? WithAlpha(theme_.accent, 240)
                                              : (hovered ? Color{0xF3, 0xF6, 0xFB, 250}
                                                         : Color{0xC9, 0xCF, 0xDA, 230});
-                for (const SceneMeshEdge& edge : object.mesh->wireEdges) {
-                    if (edge.a >= object.mesh->vertices.size() ||
-                        edge.b >= object.mesh->vertices.size()) {
+                for (const SceneMeshEdge& edge : mesh.wireEdges) {
+                    if (edge.a >= mesh.vertices.size() ||
+                        edge.b >= mesh.vertices.size()) {
                         continue;
                     }
                     outlines.push_back(
-                        {MeshTransformPoint(world, object.mesh->vertices[edge.a]),
-                         MeshTransformPoint(world, object.mesh->vertices[edge.b]), color});
+                        {MeshTransformPoint(world, mesh.vertices[edge.a]),
+                         MeshTransformPoint(world, mesh.vertices[edge.b]), color});
                 }
             }
             continue;
@@ -559,7 +592,13 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             rendererMaterials.push_back(
                 AcquireSceneMaterialRuntime(projectRoot_, item.materialFile, item.materialMode));
         }
-        const SceneMesh& mesh = *object.mesh;
+        SceneMesh posedMesh;
+        if (!object.bones.empty() && !editing) {
+            posedMesh = *object.mesh;
+            posedMesh.vertices = SceneDeformedMeshVertices(object);
+        }
+        const bool poseMesh = !object.bones.empty() && !editing;
+        const SceneMesh& mesh = poseMesh ? posedMesh : *object.mesh;
         const Mat4 world = doc.WorldMatrix(object.id);
         const float determinantSign = MeshDet3(world) < 0.0f ? -1.0f : 1.0f;
         const bool convexClosed = MeshIsConvexClosed(mesh);

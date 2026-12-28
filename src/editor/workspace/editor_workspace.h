@@ -142,7 +142,10 @@ enum class ScenePropertyField : int {
     BoneTailX = 43,
     BoneTailY = 44,
     BoneTailZ = 45,
-    Count = 46,
+    BoneRotationX = 46,
+    BoneRotationY = 47,
+    BoneRotationZ = 48,
+    Count = 49,
 };
 
 // Top-left mode capsule of the 3D viewport. Object Mode selects whole objects,
@@ -151,7 +154,9 @@ enum class SceneViewportMode {
     Object = 0,
     Edit = 1,
     Material = 2,
+    Pose = 3,
 };
+constexpr int kSceneViewportModeCount = 4;
 
 // Live look-through state of the selected Camera component. Previewing never
 // edits the observation camera below: the orbit view is left untouched and
@@ -316,6 +321,8 @@ enum class SceneTransformTarget {
     // S on area lights resizes the emitting surface (Width / Height or
     // Radius) instead of scaling the object's Transform.
     AreaLightEmitter,
+    // R in Pose Mode rotates the selected bone around its rest head.
+    PoseBone,
 };
 
 // The dockable panel area below the editor menu bar.
@@ -743,6 +750,13 @@ public:
     double SceneActionPlayhead(int panelId) const;
     int SceneActionKeyframeCount(int panelId) const;
     bool SceneActionPlaying(int panelId) const;
+    // Blender-style Pose Mode: selected bones are edited in place while the
+    // skinned mesh follows their parent-propagated rotations.
+    bool ScenePoseModeActive(int panelId) const;
+    int SceneSelectedBone(int panelId) const;
+    bool SceneObjectBoneRotation(int panelId, int objectId, int boneIndex,
+                                 Vec3* out) const;
+    std::vector<Vec3> SceneObjectDeformedVertices(int panelId, int objectId) const;
     // Named action clips of a scene panel's action editor.
     std::string SceneActionName(int panelId) const;
     std::vector<std::string> SceneActionNames(int panelId) const;
@@ -1104,6 +1118,10 @@ private:
         // Edit Mode, but is always in Face select and never edits geometry.
         // editMode and materialMode are mutually exclusive.
         bool materialMode = false;
+        // Pose Mode is mutually exclusive with Edit Mode and Material Mode.
+        // It edits the active object's selected bone rotation through R and
+        // the pose fields in the properties panel.
+        bool poseMode = false;
         int editObjectId = -1;
         SceneMeshSelectMode editSelectMode = SceneMeshSelectMode::Vertex;
         std::set<int> editSelected;
@@ -1210,6 +1228,11 @@ private:
         Vec2 uvPivot{};
         std::vector<std::pair<int, int>> uvCorners;
         std::vector<Vec2> uvOriginals;
+        // Pose Mode bone rotation modal (R). Esc restores the exact Euler
+        // rotation that was stored before the drag started.
+        int poseBoneObjectId = -1;
+        int poseBoneIndex = -1;
+        Vec3 poseBoneOriginalRotation{};
         bool dirtyBefore = false;
         bool changed = false;
         Vec3 lastDelta{};
@@ -1882,6 +1905,9 @@ private:
     bool SetSceneViewportMode(Panel& panel, SceneViewportMode mode);
     bool EnterSceneMaterialMode(Panel& panel);
     void ExitSceneMaterialMode(Panel& panel);
+    bool EnterScenePoseMode(Panel& panel);
+    void ExitScenePoseMode(Panel& panel);
+    int PickSceneBoneAt(const Panel& panel, float x, float y) const;
     bool SceneMeshInteractionActive(const Panel& panel) const;
     void NormalizeSceneMeshEditState(Panel& panel);
     void SetSceneMeshEditSelectionMode(Panel& panel, SceneMeshSelectMode mode);

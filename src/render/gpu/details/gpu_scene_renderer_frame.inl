@@ -46,7 +46,15 @@ bool GpuSceneRenderer::PrepareFrame(const SceneDocument& scene, const GpuSceneCa
         if (!object.mesh.has_value() || !SceneObjectHasEnabledMeshRenderer(object)) {
             continue;
         }
-        const SceneMesh& mesh = *object.mesh;
+        SceneMesh posedMesh;
+        if (!object.bones.empty()) {
+            posedMesh = *object.mesh;
+            std::vector<Vec3> deformed = SceneDeformedMeshVertices(object);
+            if (!deformed.empty()) {
+                posedMesh.vertices = std::move(deformed);
+            }
+        }
+        const SceneMesh& mesh = object.bones.empty() ? *object.mesh : posedMesh;
         if (mesh.vertices.empty() || mesh.polygons.empty()) {
             continue;
         }

@@ -1030,6 +1030,17 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                         bone.parent = -1;
                     }
                 }
+                for (size_t i = 0; i < object.bones.size(); ++i) {
+                    int current = object.bones[i].parent;
+                    size_t guard = 0;
+                    while (current >= 0 && guard++ <= object.bones.size()) {
+                        if (static_cast<size_t>(current) == i) {
+                            object.bones[i].parent = -1;
+                            break;
+                        }
+                        current = object.bones[static_cast<size_t>(current)].parent;
+                    }
+                }
             }
             CanonicalizeComponents(object);
             objects_.push_back(std::move(object));

@@ -235,7 +235,7 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
                     const float gap = S(4.0f);
                     const float fieldW = std::max(
                         S(24.0f), (innerRight - fieldsX - gap * 2.0f) / 3.0f);
-                    for (int row = 0; row < 2; ++row) {
+                    for (int row = 0; row < 3; ++row) {
                         for (int column = 0; column < 3; ++column) {
                             const int index = static_cast<int>(
                                                   ScenePropertyField::BoneHeadX) +
