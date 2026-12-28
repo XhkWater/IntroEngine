@@ -1020,6 +1020,26 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
 
+    if (press_.kind == PressKind::BoneRow && input.mouseDown &&
+        boneDragPanelId_ < 0) {
+        const float dx = mouseX_ - rowDragStartX_;
+        const float dy = mouseY_ - rowDragStartY_;
+        const float threshold = S(kPanelDragThreshold);
+        if (dx * dx + dy * dy >= threshold * threshold) {
+            if (Panel* panel = FindPanel(press_.panelId)) {
+                if (panel->type == PanelType::SceneEditor && panel->scene.loaded) {
+                    boneDragPanelId_ = panel->id;
+                    boneDragObjectId_ = panel->scene.activeObject;
+                    boneDragIndex_ = press_.boneIndex;
+                    boneDropTargetIndex_ = -2;
+                    boneDropValid_ = false;
+                    UpdateBoneDropTarget();
+                }
+            }
+            press_ = PressState{};
+        }
+    }
+
     if (draggingPanelId_ >= 0 && (input.mouseDown || input.mouseReleased)) {
         UpdateDropTarget();
     }
@@ -1029,6 +1049,9 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     if (outlinerDragPanelId_ >= 0 && (input.mouseDown || input.mouseReleased)) {
         UpdateOutlinerDropTarget();
     }
+    if (boneDragPanelId_ >= 0 && (input.mouseDown || input.mouseReleased)) {
+        UpdateBoneDropTarget();
+    }
 
     UpdateSceneViewportSelection(input);
     if (input.mouseReleased) {
@@ -1036,7 +1059,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     }
 
     if (std::fabs(input.scrollY) > 0.0001f && draggingPanelId_ < 0 &&
-        draggingFilesPanelId_ < 0 &&
+        draggingFilesPanelId_ < 0 && boneDragPanelId_ < 0 &&
         activeSplitter_.node == nullptr) {
         if (Panel* panel = PanelAt(mouseX_, mouseY_)) {
             if (panel->type == PanelType::FileExplorer) {
@@ -1205,6 +1228,17 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             if (sceneViewDropPanel) {
                 activePanelId_ = sceneViewDropPanel->id;
                 OpenSceneDropMenu(*sceneViewDropPanel, mouseX_, mouseY_);
+            }
+        } else if (boneDragPanelId_ >= 0) {
+            const int dragPanelId = boneDragPanelId_;
+            const int draggedBone = boneDragIndex_;
+            const int targetBone = boneDropTargetIndex_;
+            const bool valid = boneDropValid_;
+            CancelBoneDrag();
+            press_ = PressState{};
+            Panel* dragPanel = FindPanel(dragPanelId);
+            if (valid && dragPanel && dragPanel->type == PanelType::SceneEditor) {
+                (void)PerformBoneDrop(*dragPanel, draggedBone, targetBone);
             }
         } else if (outlinerDragPanelId_ >= 0) {
             const int dragPanelId = outlinerDragPanelId_;

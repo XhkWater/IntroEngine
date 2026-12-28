@@ -42,7 +42,8 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
     }
     const ScenePropertyLayout& layout = state.propertyLayout;
     const bool overlayOpen = actionMenu_.open || draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 ||
-                             outlinerDragPanelId_ >= 0 || modal_.kind != ModalKind::None ||
+                             outlinerDragPanelId_ >= 0 || boneDragPanelId_ >= 0 ||
+                             modal_.kind != ModalKind::None ||
                              inlineEdit_.kind != InlineEditKind::None ||
                              HasScenePropertyEdit() ||
                              propertyPopup_.kind != PropertyPopupKind::None;
@@ -831,6 +832,16 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                             drawList.AddRoundedRect(row, S(4.0f),
                                                     WithAlpha(theme_.rowHover, 150));
                     }
+                    const bool dropHere =
+                        boneDragPanelId_ == panel.id && boneDropTargetIndex_ == boneIndex;
+                    if (dropHere) {
+                        const Color highlight =
+                            boneDropValid_ ? theme_.accent : theme_.danger;
+                        drawList.AddRoundedRect(row, S(4.0f),
+                                                WithAlpha(highlight, boneDropValid_ ? 52 : 34));
+                        drawList.AddRoundedRectOutline(row, S(4.0f),
+                                                       std::max(1.0f, S(1.3f)), highlight);
+                    }
                     const float indent = row.x + S(8.0f) + static_cast<float>(depth) * S(13.0f);
                     bool hasChildren = false;
                     if (isRootRow) {
@@ -894,28 +905,6 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                                 FormatSceneNumber(SceneFieldValue(
                                     *active, fieldId, state.selectedBone)));
                         }
-                    }
-                    if (layout.boneParentButton.w > 1.0f &&
-                        layout.boneParentButton.h > 1.0f) {
-                        const SceneBone& selectedBone =
-                            active->bones[static_cast<size_t>(state.selectedBone)];
-                        const std::string parentName =
-                            selectedBone.parent >= 0 &&
-                                    static_cast<size_t>(selectedBone.parent) < active->bones.size()
-                                ? active->bones[static_cast<size_t>(selectedBone.parent)].name
-                                : std::string("无（根骨骼）");
-                        const Rect labelRect{
-                            prop.x + padX + S(8.0f), layout.boneParentButton.y,
-                            std::max(0.0f, layout.boneParentButton.x -
-                                               (prop.x + padX + S(8.0f)) - S(4.0f)),
-                            layout.boneParentButton.h};
-                        if (labelRect.w > 0.0f) {
-                            drawList.AddTextEllipsized(
-                                fonts_, labelRect.x,
-                                BaselineInRect(labelRect, kFaceRegular, bodyPx), "父级",
-                                kFaceRegular, bodyPx, theme_.textDim, labelRect.w);
-                        }
-                        drawOptionField(layout.boneParentButton, parentName, false);
                     }
                     const SceneBone& constraintBone =
                         active->bones[static_cast<size_t>(state.selectedBone)];
@@ -1053,6 +1042,14 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                                      BaselineInRect(addBone, kFaceRegular, bodyPx),
                                      "添加骨骼", kFaceRegular, bodyPx,
                                      addHover ? theme_.text : theme_.textDim);
+                    const Rect hintRect{addBone.x + S(2.0f),
+                                        addBone.bottom() + S(3.0f), addBone.w - S(4.0f),
+                                        S(16.0f)};
+                    drawList.AddTextEllipsized(
+                        fonts_, hintRect.x,
+                        BaselineInRect(hintRect, kFaceRegular, bodyPx),
+                        "拖动骨骼到另一根骨骼上设置父级 · 拖到「根」解除",
+                        kFaceRegular, bodyPx, theme_.textFaint, hintRect.w);
                 }
             }
         }
@@ -1098,6 +1095,7 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                                    kFaceRegular, errorPx, theme_.danger, box.w - S(14.0f));
     }
     DrawPropertyPopup(drawList, panel);
+    DrawBoneDragOverlay(drawList, panel);
 }
 
 void EditorWorkspace::DrawPropertyPopup(DrawList& drawList, const Panel& panel) {
@@ -1125,8 +1123,7 @@ void EditorWorkspace::DrawPropertyPopup(DrawList& drawList, const Panel& panel) 
         const bool enabled = propertyPopup_.enabled[i];
         const bool hovered = enabled && item.contains(mouseX_, mouseY_);
         const bool pressed = hovered && propertyPopup_.pressedItem == i;
-        const bool selected = (propertyPopup_.kind == PropertyPopupKind::Dropdown ||
-                               propertyPopup_.kind == PropertyPopupKind::BoneParentPicker) &&
+        const bool selected = propertyPopup_.kind == PropertyPopupKind::Dropdown &&
                               propertyPopup_.selectedIndex == i;
         if (pressed) {
             drawList.AddRoundedRect(item, S(6.0f), WithAlpha(theme_.accent, 80));
@@ -1155,6 +1152,59 @@ void EditorWorkspace::DrawPropertyPopup(DrawList& drawList, const Panel& panel) 
             icons::Check(drawList, checkRect, theme_.accent);
         }
     }
+}
+
+void EditorWorkspace::DrawBoneDragOverlay(DrawList& drawList, const Panel& panel) {
+    if (boneDragPanelId_ != panel.id || boneDragIndex_ < 0) {
+        return;
+    }
+    const SceneObject* object = panel.scene.doc.FindObject(boneDragObjectId_);
+    if (!object || static_cast<size_t>(boneDragIndex_) >= object->bones.size()) {
+        return;
+    }
+    const SceneBone& dragged = object->bones[static_cast<size_t>(boneDragIndex_)];
+    std::string label;
+    Color border = theme_.menuBorder;
+    Color textColor = theme_.text;
+    if (boneDropTargetIndex_ == -2) {
+        label = "拖动「" + dragged.name + "」到目标骨骼";
+    } else if (boneDropTargetIndex_ == -1) {
+        label = boneDropValid_ ? "设为根骨骼（无父级）" : "已经是根骨骼";
+        border = boneDropValid_ ? theme_.accent : theme_.menuBorder;
+        textColor = boneDropValid_ ? theme_.text : theme_.textDim;
+    } else if (boneDropTargetIndex_ >= 0 &&
+               static_cast<size_t>(boneDropTargetIndex_) < object->bones.size()) {
+        const std::string& parentName =
+            object->bones[static_cast<size_t>(boneDropTargetIndex_)].name;
+        label = boneDropValid_ ? "设为「" + parentName + "」的子骨骼"
+                               : "不能把「" + parentName + "」设为父级";
+        border = boneDropValid_ ? theme_.accent : theme_.danger;
+        textColor = boneDropValid_ ? theme_.text : theme_.danger;
+    } else {
+        return;
+    }
+    const int px = Px(12.0f);
+    const float textWidth = fonts_.Measure(label, kFaceRegular, px);
+    const float width = std::max(S(120.0f), textWidth + S(32.0f));
+    const float height = S(30.0f);
+    const Rect area = WorkArea();
+    float x = mouseX_ + S(14.0f);
+    float y = mouseY_ + S(16.0f);
+    if (x + width > area.right() - S(6.0f)) {
+        x = mouseX_ - width - S(10.0f);
+    }
+    if (y + height > area.bottom() - S(6.0f)) {
+        y = mouseY_ - height - S(10.0f);
+    }
+    const Rect chip{std::max(area.x + S(4.0f), x), std::max(area.y + S(4.0f), y), width,
+                    height};
+    drawList.AddRoundedRect({chip.x + S(1.0f), chip.y + S(2.0f), chip.w, chip.h}, S(8.0f),
+                            WithAlpha(theme_.shadow, 180));
+    drawList.AddRoundedRect(chip, S(8.0f), WithAlpha(theme_.menuBg, 242));
+    drawList.AddRoundedRectOutline(chip, S(8.0f), std::max(1.0f, S(1.0f)), border);
+    drawList.AddTextEllipsized(fonts_, chip.x + S(13.0f),
+                               BaselineInRect(chip, kFaceRegular, px), label, kFaceRegular, px,
+                               textColor, chip.w - S(26.0f));
 }
 
 void EditorWorkspace::DrawActionSubmenu(DrawList& drawList, float alpha, float slide) {

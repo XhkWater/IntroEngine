@@ -216,6 +216,7 @@ void EditorWorkspace::ResetPanelsForPreview() {
     outlinerDragIds_.clear();
     outlinerDropTargetId_ = -1;
     outlinerDropValid_ = false;
+    CancelBoneDrag();
     ComputeLayout();
 }
 
@@ -248,6 +249,7 @@ void EditorWorkspace::CancelDragState() {
     outlinerDragIds_.clear();
     outlinerDropTargetId_ = -1;
     outlinerDropValid_ = false;
+    CancelBoneDrag();
     sceneMarquee_ = SceneMarqueeState{};
     hoverSceneObjectId_ = -1;
 }

@@ -610,10 +610,9 @@ public:
     bool SceneObjectHasComponent(int panelId, int objectId, SceneComponentType type) const;
     int SceneObjectComponentCount(int panelId, int objectId) const;
     Rect ScenePropertyFieldRect(int panelId, ScenePropertyField field, int rendererIndex = 0);
-    // Skeleton tree editing hooks: row rectangles (boneIndex -1 is 根), the
-    // parent chooser button, and the persisted parent of one bone.
+    // Skeleton tree editing hooks: row rectangles (boneIndex -1 is 根) and the
+    // persisted parent of one bone. Parents are edited by dragging rows.
     Rect SceneBoneRowRect(int panelId, int boneIndex) const;
-    Rect SceneBoneParentButtonRect(int panelId) const;
     bool SceneObjectBoneParent(int panelId, int objectId, int boneIndex, int* parent) const;
     bool SceneObjectBoneChildOf(int panelId, int objectId, int boneIndex,
                                 SceneBoneChildOf* constraint) const;
@@ -637,9 +636,6 @@ public:
     bool PropertyDropdownOpen() const { return propertyPopup_.kind == PropertyPopupKind::Dropdown; }
     bool ComponentPickerOpen() const {
         return propertyPopup_.kind == PropertyPopupKind::ComponentPicker;
-    }
-    bool BoneParentPickerOpen() const {
-        return propertyPopup_.kind == PropertyPopupKind::BoneParentPicker;
     }
     ScenePropertyField PropertyDropdownField() const {
         return propertyPopup_.kind == PropertyPopupKind::Dropdown ? propertyPopup_.field
@@ -925,6 +921,9 @@ public:
     bool IsDraggingOutliner() const {
         return outlinerDragPanelId_ >= 0 && !outlinerDragIds_.empty();
     }
+    bool SceneBoneDragActive() const { return boneDragPanelId_ >= 0; }
+    int SceneBoneDropTarget() const { return boneDropTargetIndex_; }
+    bool SceneBoneDropValid() const { return boneDropValid_; }
     int OutlinerDragPanelId() const { return outlinerDragPanelId_; }
     const std::vector<int>& OutlinerDragObjectIds() const { return outlinerDragIds_; }
     int ExplorerRowCount(int panelId) const;
@@ -979,6 +978,7 @@ private:
         Chevron,
         OutlinerRow,
         OutlinerChevron,
+        BoneRow,
     };
 
     enum class InlineEditKind {
@@ -1010,7 +1010,6 @@ private:
         None,
         Dropdown,
         ComponentPicker,
-        BoneParentPicker,
         BoneTargetObjectPicker,
         BoneTargetBonePicker,
     };
@@ -1020,6 +1019,7 @@ private:
         int panelId = -1;
         std::wstring rowKey;
         int outlinerId = -1;
+        int boneIndex = -1;
         bool shift = false;
         bool ctrl = false;
     };
@@ -1125,7 +1125,6 @@ private:
         // Bone index shown by each tree row (-1 is the synthetic 根 row).
         std::vector<int> boneRowBones;
         std::vector<int> boneRowDepth;
-        Rect boneParentButton{};
         Rect boneConstraintToggle{};
         Rect boneTargetObjectButton{};
         Rect boneTargetBoneButton{};
@@ -2235,8 +2234,9 @@ private:
     // Enum dropdowns and the add-component picker.
     void OpenPropertyDropdown(Panel& panel, ScenePropertyField field, int rendererIndex = 0);
     void OpenComponentPicker(Panel& panel);
-    void OpenBoneParentPicker(Panel& panel, Rect anchor);
-    bool ApplyBoneParentChoice(Panel& panel, int optionIndex);
+    void UpdateBoneDropTarget();
+    bool PerformBoneDrop(Panel& panel, int boneIndex, int parentBone);
+    void CancelBoneDrag();
     bool ToggleBoneChildOfConstraint(Panel& panel);
     bool ApplyBoneChildOfInverse(Panel& panel, bool clear);
     void ClosePropertyPopup();
@@ -2258,6 +2258,7 @@ private:
                          const Rect& listRect);
     void DrawScenePropertiesPanel(DrawList& drawList, Panel& panel);
     void DrawPropertyPopup(DrawList& drawList, const Panel& panel);
+    void DrawBoneDragOverlay(DrawList& drawList, const Panel& panel);
     void DrawActionSubmenu(DrawList& drawList, float alpha, float slide);
     void DrawActionChildSubmenu(DrawList& drawList, float alpha, float slide);
 
@@ -2395,6 +2396,13 @@ private:
     bool outlinerDropValid_ = false;
     float outlinerDragStartX_ = 0.0f;
     float outlinerDragStartY_ = 0.0f;
+    // Skeleton tree drag: a bone row is dragged onto another bone row (or the
+    // synthetic 根 row to clear its parent). Target -2 means no drop row.
+    int boneDragPanelId_ = -1;
+    int boneDragObjectId_ = -1;
+    int boneDragIndex_ = -1;
+    int boneDropTargetIndex_ = -2;
+    bool boneDropValid_ = false;
     struct SceneSideSplitterState {
         int panelId = -1;
         float grabOffset = 0.0f;

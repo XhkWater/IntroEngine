@@ -1002,15 +1002,18 @@ void EditorWorkspace::UpdateHoverSplitter() {
                                      ? -1
                                      : SceneSplitterAt(mouseX_, mouseY_);
     hoverSceneSideSplitterPanelId_ =
-        (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 || outlinerDragPanelId_ >= 0)
+        (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 || outlinerDragPanelId_ >= 0 ||
+         boneDragPanelId_ >= 0)
             ? -1
             : SceneHorizontalSplitterAt(mouseX_, mouseY_);
     hoverSceneUvSplitterPanelId_ =
-        (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 || outlinerDragPanelId_ >= 0)
+        (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 || outlinerDragPanelId_ >= 0 ||
+         boneDragPanelId_ >= 0)
             ? -1
             : SceneMaterialUvSplitterAt(mouseX_, mouseY_);
     hoverSceneActionSplitterPanelId_ =
-        (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 || outlinerDragPanelId_ >= 0)
+        (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 || outlinerDragPanelId_ >= 0 ||
+         boneDragPanelId_ >= 0)
             ? -1
             : SceneActionSplitterAt(mouseX_, mouseY_);
 }
@@ -1122,7 +1125,8 @@ void EditorWorkspace::UpdateCursor() {
         cursor_ = CursorType::Arrow;
         return;
     }
-    if (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 || outlinerDragPanelId_ >= 0) {
+    if (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 || outlinerDragPanelId_ >= 0 ||
+        boneDragPanelId_ >= 0) {
         cursor_ = CursorType::Hand;
         return;
     }

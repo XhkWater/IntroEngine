@@ -287,12 +287,6 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
                         }
                         rowY += step;
                     }
-                    // Parent chooser: same click-to-open tree relation editor
-                    // as the outliner, without leaving the inspector.
-                    layout.boneParentButton = {fieldsX, rowY,
-                                               std::max(S(40.0f), innerRight - fieldsX),
-                                               rowH};
-                    rowY += step;
                     // Blender-style Child Of constraint editor. It sits in the
                     // same card as the selected bone so the hierarchy and the
                     // constraint that can override it stay visually together.
@@ -341,7 +335,9 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
                     }
                 }
                 layout.boneAddButton = {innerLeft, rowY, innerW, S(26.0f)};
-                boneBottom = layout.boneAddButton.bottom() + S(6.0f);
+                // One faint instruction line keeps drag-to-parent discoverable
+                // without adding another control to the card.
+                boneBottom = layout.boneAddButton.bottom() + S(22.0f);
             } else {
                 boneBottom = layout.boneHeader.bottom() + S(8.0f);
             }
@@ -386,13 +382,6 @@ Rect EditorWorkspace::SceneBoneRowRect(int panelId, int boneIndex) const {
         }
     }
     return {};
-}
-
-Rect EditorWorkspace::SceneBoneParentButtonRect(int panelId) const {
-    const Panel* panel = FindPanel(panelId);
-    return panel && panel->type == PanelType::SceneEditor
-               ? panel->scene.propertyLayout.boneParentButton
-               : Rect{};
 }
 
 bool EditorWorkspace::SceneObjectBoneParent(int panelId, int objectId, int boneIndex,

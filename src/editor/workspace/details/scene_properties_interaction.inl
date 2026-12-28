@@ -115,15 +115,18 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
                     return;
                 }
                 state.selectedBone = boneIndex;
+                // Keep the press pending so a drag past the panel's threshold
+                // can turn this tree row into a reparent operation. A release
+                // without movement is still just a bone selection.
+                press_.kind = PressKind::BoneRow;
+                press_.panelId = panel.id;
+                press_.boneIndex = boneIndex;
+                rowDragStartX_ = input.mouseX;
+                rowDragStartY_ = input.mouseY;
                 state.lastClickId = -1;
                 state.lastClickTime = -10000.0;
                 return;
             }
-        }
-        if (state.propertyLayout.boneParentButton.w > 1.0f &&
-            state.propertyLayout.boneParentButton.contains(input.mouseX, input.mouseY)) {
-            OpenBoneParentPicker(panel, state.propertyLayout.boneParentButton);
-            return;
         }
     }
     if (state.componentsExpanded && state.propertyLayout.lightRemoveButton.w > 1.0f &&
@@ -473,101 +476,66 @@ void EditorWorkspace::OpenComponentPicker(Panel& panel) {
     LayoutPropertyPopup();
 }
 
-namespace {
-std::vector<int> BoneParentPickerChoices(const std::vector<SceneBone>& bones, int boneIndex) {
-    std::vector<int> choices;
-    if (boneIndex < 0 || static_cast<size_t>(boneIndex) >= bones.size()) {
-        return choices;
-    }
-    const int currentParent = bones[static_cast<size_t>(boneIndex)].parent;
-    for (size_t candidate = 0; candidate < bones.size(); ++candidate) {
-        const int index = static_cast<int>(candidate);
-        if (index == boneIndex) {
-            continue;
-        }
-        if (index == currentParent ||
-            SceneBoneCanSetParent(bones, boneIndex, index)) {
-            choices.push_back(index);
-        }
-    }
-    return choices;
+void EditorWorkspace::CancelBoneDrag() {
+    boneDragPanelId_ = -1;
+    boneDragObjectId_ = -1;
+    boneDragIndex_ = -1;
+    boneDropTargetIndex_ = -2;
+    boneDropValid_ = false;
 }
-} // namespace
 
-void EditorWorkspace::OpenBoneParentPicker(Panel& panel, Rect anchor) {
-    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
+void EditorWorkspace::UpdateBoneDropTarget() {
+    boneDropTargetIndex_ = -2;
+    boneDropValid_ = false;
+    Panel* panel = FindPanel(boneDragPanelId_);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        panel->scene.activeObject != boneDragObjectId_) {
         return;
     }
-    SceneUiState& state = panel.scene;
+    SceneUiState& state = panel->scene;
     const SceneObject* object = state.doc.FindObject(state.activeObject);
-    if (!object || state.selectedBone < 0 ||
-        static_cast<size_t>(state.selectedBone) >= object->bones.size()) {
+    if (!object || boneDragIndex_ < 0 ||
+        static_cast<size_t>(boneDragIndex_) >= object->bones.size() ||
+        !state.componentsExpanded || !state.bonesExpanded) {
         return;
     }
-    const std::vector<int> choices =
-        BoneParentPickerChoices(object->bones, state.selectedBone);
-    // The popup has a fixed slot count. Keep 根 plus as many valid parents as
-    // fit; skeletons beyond this size can still be edited through the scene
-    // file or by first simplifying other branches.
-    const int room = std::min<int>(static_cast<int>(choices.size()),
-                                   kMaxPropertyPopupItems - 1);
-    propertyPopup_ = PropertyPopupState{};
-    propertyPopup_.kind = PropertyPopupKind::BoneParentPicker;
-    propertyPopup_.panelId = panel.id;
-    propertyPopup_.objectId = state.activeObject;
-    propertyPopup_.anchor = anchor;
-    propertyPopup_.labels[0] = "设为根骨骼";
-    propertyPopup_.enabled[0] = true;
-    propertyPopup_.selectedIndex = object->bones[static_cast<size_t>(state.selectedBone)].parent < 0
-                                       ? 0
-                                       : -1;
-    propertyPopup_.itemCount = 1;
-    for (int i = 0; i < room; ++i) {
-        const int boneIndex = choices[static_cast<size_t>(i)];
-        propertyPopup_.boneChoices.push_back(boneIndex);
-        propertyPopup_.labels[1 + i] = object->bones[static_cast<size_t>(boneIndex)].name;
-        propertyPopup_.hints[1 + i] =
-            boneIndex == object->bones[static_cast<size_t>(state.selectedBone)].parent
-                ? "当前"
-                : "";
-        propertyPopup_.enabled[1 + i] = true;
-        if (boneIndex == object->bones[static_cast<size_t>(state.selectedBone)].parent) {
-            propertyPopup_.selectedIndex = 1 + i;
+    const ScenePropertyLayout& layout = state.propertyLayout;
+    int target = -2;
+    for (size_t row = 0;
+         row < layout.boneRows.size() && row < layout.boneRowBones.size(); ++row) {
+        if (layout.boneRows[row].contains(mouseX_, mouseY_)) {
+            target = layout.boneRowBones[row];
+            break;
         }
-        ++propertyPopup_.itemCount;
     }
-    LayoutPropertyPopup();
+    if (target == -2) {
+        return;
+    }
+    boneDropTargetIndex_ = target;
+    // Dropping on 根 clears the parent. Dropping on a bone must be a real
+    // change and must not make the dragged bone an ancestor of itself.
+    boneDropValid_ = target == -1
+                         ? object->bones[static_cast<size_t>(boneDragIndex_)].parent != -1
+                         : SceneBoneCanSetParent(object->bones, boneDragIndex_, target);
 }
 
-bool EditorWorkspace::ApplyBoneParentChoice(Panel& panel, int optionIndex) {
+bool EditorWorkspace::PerformBoneDrop(Panel& panel, int boneIndex, int parentBone) {
     if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
         return false;
     }
     SceneUiState& state = panel.scene;
     SceneObject* object = state.doc.FindObject(state.activeObject);
-    if (!object || state.selectedBone < 0 ||
-        static_cast<size_t>(state.selectedBone) >= object->bones.size() ||
-        optionIndex < 0) {
+    if (!object || !SceneBoneSetParent(object->bones, boneIndex, parentBone)) {
         return false;
     }
-    int newParent = -1;
-    if (optionIndex > 0) {
-        const std::vector<int> choices =
-            BoneParentPickerChoices(object->bones, state.selectedBone);
-        if (static_cast<size_t>(optionIndex - 1) >= choices.size()) {
-            return false;
-        }
-        newParent = choices[static_cast<size_t>(optionIndex - 1)];
-    }
-    if (!SceneBoneSetParent(object->bones, state.selectedBone, newParent)) {
-        return optionIndex == 0 &&
-               object->bones[static_cast<size_t>(state.selectedBone)].parent < 0;
-    }
+    // Reveal the new parent branch and keep the dragged bone as the active
+    // bone so its hierarchy/constraint card stays in view after the drop.
     state.collapsedBones.clear();
+    state.selectedBone = boneIndex;
     MarkSceneDirty(panel);
     LayoutSceneProperties(panel);
     ClampScenePropertiesScroll(panel);
-    CommitSceneHistory(panel, "修改骨骼父级");
+    CommitSceneHistory(panel, "设置骨骼父级");
     return true;
 }
 

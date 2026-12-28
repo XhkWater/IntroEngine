@@ -103,7 +103,7 @@
               "bone hierarchy and pose rotations survive saving and reloading the scene");
 
         // Reparenting keeps rest coordinates, rejects parent cycles, and is
-        // exposed as a scene-outliner style tree with a parent chooser.
+        // exposed as a scene-outliner style tree edited by dragging rows.
         std::vector<SceneBone> reparented = skinned.bones;
         reparented[1].rotation = {0.0f, 0.0f, 0.0f};
         const bool cycleRejected = !SceneBoneSetParent(reparented, 0, 1) &&
@@ -178,41 +178,92 @@
                 treeUpdate(wheel);
             }
             treeClick(childRow);
-            Rect parentButton = treeWs.SceneBoneParentButtonRect(treePanel);
-            for (int attempt = 0; attempt < 40; ++attempt) {
-                parentButton = treeWs.SceneBoneParentButtonRect(treePanel);
-                if (parentButton.w > 1.0f && parentButton.h > 1.0f &&
-                    parentButton.y >= treeProp.y + 34.0f &&
-                    parentButton.bottom() <= treeProp.bottom() - 1.0f) {
-                    break;
+            const auto ensureBoneRow = [&](int boneIndex) {
+                Rect row = treeWs.SceneBoneRowRect(treePanel, boneIndex);
+                for (int attempt = 0; attempt < 40; ++attempt) {
+                    row = treeWs.SceneBoneRowRect(treePanel, boneIndex);
+                    if (row.w > 1.0f && row.h > 1.0f &&
+                        row.y >= treeProp.y + 34.0f &&
+                        row.bottom() <= treeProp.bottom() - 1.0f) {
+                        break;
+                    }
+                    treeMouseX = treeProp.center().x;
+                    treeMouseY = treeProp.center().y;
+                    UiInput wheel;
+                    wheel.scrollY = row.y < treeProp.y + 34.0f ? 1.0f : -1.0f;
+                    treeUpdate(wheel);
                 }
-                treeMouseX = treeProp.center().x;
-                treeMouseY = treeProp.center().y;
-                UiInput wheel;
-                wheel.scrollY = parentButton.y < treeProp.y + 34.0f ? 1.0f : -1.0f;
-                treeUpdate(wheel);
-            }
-            treeClick(parentButton);
-            const bool pickerOpen = treeWs.BoneParentPickerOpen() &&
-                                    treeWs.PropertyPopupItemCount() == 2 &&
-                                    treeWs.PropertyPopupItemLabelAt(0) == "设为根骨骼" &&
-                                    treeWs.PropertyPopupItemLabelAt(1) == "根骨骼";
-            const Rect rootOption = treeWs.PropertyPopupItemRect(0);
-            treeClick(rootOption);
+                return row;
+            };
+            const auto dragBoneRow = [&](int boneIndex, int targetBoneIndex,
+                                         int* observedTarget, bool* observedValid) {
+                const Rect source = ensureBoneRow(boneIndex);
+                const Rect target = ensureBoneRow(targetBoneIndex);
+                if (source.w <= 1.0f || target.w <= 1.0f) {
+                    return false;
+                }
+                treeMouseX = source.center().x;
+                treeMouseY = source.center().y;
+                UiInput down;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                treeUpdate(down);
+                // Cross the drag threshold first, then hover the target row so
+                // the release goes through the real drop-target code path.
+                treeMouseX = (source.center().x + target.center().x) * 0.5f;
+                treeMouseY = (source.center().y + target.center().y) * 0.5f;
+                UiInput move;
+                move.mouseDown = true;
+                treeUpdate(move);
+                treeMouseX = target.center().x;
+                treeMouseY = target.center().y;
+                treeUpdate(move);
+                if (observedTarget != nullptr) {
+                    *observedTarget = treeWs.SceneBoneDropTarget();
+                }
+                if (observedValid != nullptr) {
+                    *observedValid = treeWs.SceneBoneDropValid();
+                }
+                UiInput up;
+                up.mouseReleased = true;
+                treeUpdate(up);
+                return true;
+            };
+            int observedTarget = -9;
+            bool observedValid = false;
+            const bool startedToRoot =
+                dragBoneRow(1, -1, &observedTarget, &observedValid) &&
+                observedTarget == -1 && observedValid;
             int parentAfterRoot = 0;
             const bool unparented =
                 treeWs.SceneObjectBoneParent(treePanel, skeletonCube, 1, &parentAfterRoot) &&
                 parentAfterRoot == -1;
-            treeClick(treeWs.SceneBoneParentButtonRect(treePanel));
-            const bool pickerReopened = treeWs.BoneParentPickerOpen() &&
-                                        treeWs.PropertyPopupItemCount() == 2;
-            treeClick(treeWs.PropertyPopupItemRect(1));
+            observedTarget = -9;
+            observedValid = false;
+            const bool startedToBone =
+                dragBoneRow(1, 0, &observedTarget, &observedValid) &&
+                observedTarget == 0 && observedValid;
             int parentAfterAttach = -1;
-            const bool reparentedThroughUi =
+            const bool reparentedByDrag =
                 treeWs.SceneObjectBoneParent(treePanel, skeletonCube, 1, &parentAfterAttach) &&
                 parentAfterAttach == 0;
-            check(pickerOpen && unparented && pickerReopened && reparentedThroughUi,
-                  "骨骼树和父级选择器可在属性面板中解除 / 重新设置父骨骼");
+            // Bone 0 is now the parent of bone 1; dragging bone 0 onto its
+            // child must highlight as invalid and leave both parents untouched.
+            observedTarget = -9;
+            observedValid = true;
+            const bool cycleDragStarted = dragBoneRow(0, 1, &observedTarget, &observedValid);
+            int parentZeroAfterCycle = -9;
+            int parentOneAfterCycle = -9;
+            const bool cycleRejectedByDrag =
+                cycleDragStarted && observedTarget == 1 && !observedValid &&
+                treeWs.SceneObjectBoneParent(treePanel, skeletonCube, 0,
+                                             &parentZeroAfterCycle) &&
+                treeWs.SceneObjectBoneParent(treePanel, skeletonCube, 1,
+                                             &parentOneAfterCycle) &&
+                parentZeroAfterCycle == -1 && parentOneAfterCycle == 0;
+            check(startedToRoot && unparented && startedToBone && reparentedByDrag &&
+                      cycleRejectedByDrag,
+                  "骨骼树支持拖到另一根骨骼设为子骨骼、拖到根解除父级，并拒绝拖成循环");
         }
 
         // Blender-style Child Of: a bone follows another object (optionally a

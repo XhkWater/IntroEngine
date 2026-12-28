@@ -16,6 +16,9 @@ void EditorWorkspace::BindScene(Panel& panel, const std::filesystem::path& scene
         outlinerDropTargetId_ = -1;
         outlinerDropValid_ = false;
     }
+    if (boneDragPanelId_ == panel.id) {
+        CancelBoneDrag();
+    }
     if (sceneMarquee_.panelId == panel.id) {
         sceneMarquee_ = SceneMarqueeState{};
     }
@@ -43,6 +46,9 @@ void EditorWorkspace::PruneMissingScenes() {
                 outlinerDragIds_.clear();
                 outlinerDropTargetId_ = -1;
                 outlinerDropValid_ = false;
+            }
+            if (boneDragPanelId_ == panel->id) {
+                CancelBoneDrag();
             }
             panel->scenePath.clear();
             ResetSceneState(*panel);
