@@ -819,9 +819,6 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                                    b < layout.boneRowBones.size(); ++b) {
                     const Rect& row = layout.boneRows[b];
                     const int boneIndex = layout.boneRowBones[b];
-                    const int depth = b < layout.boneRowDepth.size()
-                                          ? layout.boneRowDepth[b]
-                                          : 0;
                     const bool isRootRow = boneIndex < 0;
                     const bool selected = !isRootRow && state.selectedBone == boneIndex;
                     if (selected) {
@@ -842,7 +839,6 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                         drawList.AddRoundedRectOutline(row, S(4.0f),
                                                        std::max(1.0f, S(1.3f)), highlight);
                     }
-                    const float indent = row.x + S(8.0f) + static_cast<float>(depth) * S(13.0f);
                     bool hasChildren = false;
                     if (isRootRow) {
                         hasChildren = !active->bones.empty();
@@ -856,14 +852,16 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                     }
                     if (hasChildren) {
                         const bool collapsed = state.collapsedBones.count(boneIndex) > 0;
-                        const Rect chevron{indent, row.center().y - S(5.0f), S(10.0f), S(10.0f)};
+                        const Rect hit = BoneRowChevronRect(panel, b);
+                        const Rect chevron{hit.x + S(3.0f), hit.center().y - S(5.0f),
+                                           S(10.0f), S(10.0f)};
                         icons::Chevron(drawList, chevron, !collapsed,
                                        selected ? theme_.accent : theme_.textDim);
                     }
                     std::string label = isRootRow
                                             ? std::string("根")
                                             : active->bones[static_cast<size_t>(boneIndex)].name;
-                    const float textX = indent + (hasChildren ? S(15.0f) : S(3.0f));
+                    const float textX = BoneRowLabelX(panel, b);
                     drawList.AddTextEllipsized(
                         fonts_, textX,
                         BaselineInRect(row, kFaceRegular, bodyPx), label, kFaceRegular,

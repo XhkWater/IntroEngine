@@ -613,6 +613,11 @@ public:
     // Skeleton tree editing hooks: row rectangles (boneIndex -1 is 根) and the
     // persisted parent of one bone. Parents are edited by dragging rows.
     Rect SceneBoneRowRect(int panelId, int boneIndex) const;
+    // Skeleton-tree disclosure hit rect (empty when the row has no chevron)
+    // and the text origin used by DrawScenePropertiesPanel for that row.
+    Rect SceneBoneChevronRect(int panelId, int boneIndex) const;
+    float SceneBoneLabelX(int panelId, int boneIndex) const;
+    bool SceneBoneCollapsed(int panelId, int boneIndex) const;
     bool SceneObjectBoneParent(int panelId, int objectId, int boneIndex, int* parent) const;
     bool SceneObjectBoneChildOf(int panelId, int objectId, int boneIndex,
                                 SceneBoneChildOf* constraint) const;
@@ -2205,6 +2210,8 @@ private:
 
     // Scene properties panel
     void LayoutSceneProperties(Panel& panel);
+    Rect BoneRowChevronRect(const Panel& panel, size_t rowIndex) const;
+    float BoneRowLabelX(const Panel& panel, size_t rowIndex) const;
     void ClampScenePropertiesScroll(Panel& panel);
     void ScrollSceneProperties(Panel& panel, float delta);
     void HandleScenePropertiesPress(Panel& panel, const UiInput& input);

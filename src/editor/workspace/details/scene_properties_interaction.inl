@@ -77,12 +77,8 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
                 const int boneIndex = b < state.propertyLayout.boneRowBones.size()
                                           ? state.propertyLayout.boneRowBones[b]
                                           : -1;
-                const int depth = b < state.propertyLayout.boneRowDepth.size()
-                                      ? state.propertyLayout.boneRowDepth[b]
-                                      : 0;
                 const Rect& row = state.propertyLayout.boneRows[b];
-                const Rect chevron{row.x + S(8.0f) + static_cast<float>(depth) * S(13.0f),
-                                   row.center().y - S(9.0f), S(18.0f), S(18.0f)};
+                const Rect chevron = BoneRowChevronRect(panel, b);
                 if (boneIndex == -1) {
                     // Clicking the disclosure triangle next to 根 folds or
                     // unfolds every root bone's branch.

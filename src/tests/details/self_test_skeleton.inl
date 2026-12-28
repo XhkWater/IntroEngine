@@ -264,6 +264,40 @@
             check(startedToRoot && unparented && startedToBone && reparentedByDrag &&
                       cycleRejectedByDrag,
                   "骨骼树支持拖到另一根骨骼设为子骨骼、拖到根解除父级，并拒绝拖成循环");
+            // Disclosure triangle: the parent's chevron hides / restores the
+            // child row, while the child label stays a full extra tree step to
+            // the right even though the child itself has no arrow.
+            const bool childIndentedPastParent =
+                treeWs.SceneBoneRowRect(treePanel, 1).w > 1.0f &&
+                treeWs.SceneBoneChevronRect(treePanel, 1).w <= 1.0f &&
+                treeWs.SceneBoneLabelX(treePanel, 1) -
+                        treeWs.SceneBoneLabelX(treePanel, 0) >=
+                    15.0f;
+            const Rect parentChevron = treeWs.SceneBoneChevronRect(treePanel, 0);
+            treeClick(parentChevron);
+            const bool parentCollapsedAfterClick =
+                treeWs.SceneBoneCollapsed(treePanel, 0);
+            const bool childHiddenByChevron =
+                parentChevron.w > 1.0f && parentCollapsedAfterClick &&
+                treeWs.SceneBoneRowRect(treePanel, 1).w <= 1.0f &&
+                treeWs.SceneBoneRowRect(treePanel, 0).w > 1.0f;
+            treeClick(treeWs.SceneBoneChevronRect(treePanel, 0));
+            const bool childShownAgain =
+                treeWs.SceneBoneRowRect(treePanel, 1).w > 1.0f;
+            const Rect rootChevron = treeWs.SceneBoneChevronRect(treePanel, -1);
+            treeClick(rootChevron);
+            const bool rootHidesAllBones =
+                rootChevron.w > 1.0f &&
+                treeWs.SceneBoneRowRect(treePanel, -1).w > 1.0f &&
+                treeWs.SceneBoneRowRect(treePanel, 0).w <= 1.0f &&
+                treeWs.SceneBoneRowRect(treePanel, 1).w <= 1.0f;
+            treeClick(treeWs.SceneBoneChevronRect(treePanel, -1));
+            const bool rootShowsBonesAgain =
+                treeWs.SceneBoneRowRect(treePanel, 0).w > 1.0f &&
+                treeWs.SceneBoneRowRect(treePanel, 1).w > 1.0f;
+            check(childIndentedPastParent && childHiddenByChevron && childShownAgain &&
+                      rootHidesAllBones && rootShowsBonesAgain,
+                  "骨骼折叠箭头可隐藏 / 展开子骨骼，无箭头的子骨骼仍保持明显缩进");
         }
 
         // Blender-style Child Of: a bone follows another object (optionally a

@@ -257,9 +257,12 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
                             visitBone(static_cast<int>(root), 0);
                         }
                     }
-                    for (size_t root = 0; root < active->bones.size(); ++root) {
-                        visitBone(static_cast<int>(root), 0); // orphans / malformed cycles
-                    }
+                    // Do NOT walk every remaining bone as a fallback root here:
+                    // a child skipped because an ancestor is collapsed would
+                    // come straight back as a top-level row, making the
+                    // disclosure triangle look broken. Valid skeletons always
+                    // reach every bone from a root, and cycle-producing edits /
+                    // loads are rejected before they reach the layout.
                 }
                 layout.boneRows.push_back({innerLeft, rowY, innerW, rowH});
                 layout.boneRowBones.push_back(-1);
@@ -370,6 +373,28 @@ void EditorWorkspace::ClampScenePropertiesScroll(Panel& panel) {
     }
 }
 
+Rect EditorWorkspace::BoneRowChevronRect(const Panel& panel, size_t rowIndex) const {
+    const ScenePropertyLayout& layout = panel.scene.propertyLayout;
+    if (rowIndex >= layout.boneRows.size() || rowIndex >= layout.boneRowDepth.size()) {
+        return {};
+    }
+    const Rect& row = layout.boneRows[rowIndex];
+    // Every depth reserves a full 16 px arrow slot before the label. A child
+    // without children of its own therefore remains one 18 px step to the
+    // right of its parent's label instead of sliding back under the arrow.
+    const float slotX =
+        row.x + S(8.0f) + static_cast<float>(layout.boneRowDepth[rowIndex]) * S(18.0f);
+    return {slotX, row.center().y - S(9.0f), S(16.0f), S(18.0f)};
+}
+
+float EditorWorkspace::BoneRowLabelX(const Panel& panel, size_t rowIndex) const {
+    const ScenePropertyLayout& layout = panel.scene.propertyLayout;
+    if (rowIndex >= layout.boneRows.size() || rowIndex >= layout.boneRowDepth.size()) {
+        return 0.0f;
+    }
+    return BoneRowChevronRect(panel, rowIndex).x + S(16.0f);
+}
+
 Rect EditorWorkspace::SceneBoneRowRect(int panelId, int boneIndex) const {
     const Panel* panel = FindPanel(panelId);
     if (!panel || panel->type != PanelType::SceneEditor) {
@@ -382,6 +407,62 @@ Rect EditorWorkspace::SceneBoneRowRect(int panelId, int boneIndex) const {
         }
     }
     return {};
+}
+
+Rect EditorWorkspace::SceneBoneChevronRect(int panelId, int boneIndex) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return {};
+    }
+    const SceneObject* object =
+        panel->scene.doc.FindObject(panel->scene.activeObject);
+    if (boneIndex == -1) {
+        if (!object || object->bones.empty()) {
+            return {};
+        }
+    } else {
+        if (!object || boneIndex < 0 ||
+            static_cast<size_t>(boneIndex) >= object->bones.size()) {
+            return {};
+        }
+        bool hasChildren = false;
+        for (const SceneBone& candidate : object->bones) {
+            if (candidate.parent == boneIndex) {
+                hasChildren = true;
+                break;
+            }
+        }
+        if (!hasChildren) {
+            return {};
+        }
+    }
+    const ScenePropertyLayout& layout = panel->scene.propertyLayout;
+    for (size_t i = 0; i < layout.boneRowBones.size(); ++i) {
+        if (layout.boneRowBones[i] == boneIndex) {
+            return BoneRowChevronRect(*panel, i);
+        }
+    }
+    return {};
+}
+
+float EditorWorkspace::SceneBoneLabelX(int panelId, int boneIndex) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return 0.0f;
+    }
+    const ScenePropertyLayout& layout = panel->scene.propertyLayout;
+    for (size_t i = 0; i < layout.boneRowBones.size(); ++i) {
+        if (layout.boneRowBones[i] == boneIndex) {
+            return BoneRowLabelX(*panel, i);
+        }
+    }
+    return 0.0f;
+}
+
+bool EditorWorkspace::SceneBoneCollapsed(int panelId, int boneIndex) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::SceneEditor &&
+           panel->scene.collapsedBones.count(boneIndex) > 0;
 }
 
 bool EditorWorkspace::SceneObjectBoneParent(int panelId, int objectId, int boneIndex,
