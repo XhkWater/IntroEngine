@@ -358,6 +358,14 @@ struct SceneBone {
 // and out-of-range parents are treated as roots. Identity rotations always
 // produce identity matrices.
 std::vector<Mat4> SceneBonePoseMatrices(const std::vector<SceneBone>& bones);
+// Returns true when `newParent` is a valid, different parent for `boneIndex`
+// and does not introduce a bone-parent cycle.
+bool SceneBoneCanSetParent(const std::vector<SceneBone>& bones, int boneIndex,
+                           int newParent);
+// Reparents one bone while keeping its rest-space head/tail coordinates.
+// Returns false (and changes nothing) for invalid indices, the current parent,
+// or a parent that is the bone itself / one of its descendants.
+bool SceneBoneSetParent(std::vector<SceneBone>& bones, int boneIndex, int newParent);
 
 struct SceneObject {
     int id = 0;

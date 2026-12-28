@@ -46,6 +46,43 @@ std::vector<Mat4> SceneBonePoseMatrices(const std::vector<SceneBone>& bones) {
     return matrices;
 }
 
+bool SceneBoneCanSetParent(const std::vector<SceneBone>& bones, int boneIndex,
+                           int newParent) {
+    if (boneIndex < 0 || static_cast<size_t>(boneIndex) >= bones.size()) {
+        return false;
+    }
+    if (newParent == bones[static_cast<size_t>(boneIndex)].parent) {
+        return false;
+    }
+    if (newParent < 0) {
+        return true;
+    }
+    if (newParent == boneIndex || static_cast<size_t>(newParent) >= bones.size()) {
+        return false;
+    }
+    // Walk up from the prospective parent. Reaching the bone being moved means
+    // the new edge would close a cycle.
+    int current = newParent;
+    for (size_t guard = 0; current >= 0 && guard <= bones.size(); ++guard) {
+        if (current == boneIndex) {
+            return false;
+        }
+        if (static_cast<size_t>(current) >= bones.size()) {
+            break;
+        }
+        current = bones[static_cast<size_t>(current)].parent;
+    }
+    return true;
+}
+
+bool SceneBoneSetParent(std::vector<SceneBone>& bones, int boneIndex, int newParent) {
+    if (!SceneBoneCanSetParent(bones, boneIndex, newParent)) {
+        return false;
+    }
+    bones[static_cast<size_t>(boneIndex)].parent = newParent;
+    return true;
+}
+
 Vec3 SceneBoneClosestPointOnSegment(const Vec3& point, const Vec3& head, const Vec3& tail) {
     const Vec3 segment{tail.x - head.x, tail.y - head.y, tail.z - head.z};
     const float lengthSq = segment.x * segment.x + segment.y * segment.y + segment.z * segment.z;

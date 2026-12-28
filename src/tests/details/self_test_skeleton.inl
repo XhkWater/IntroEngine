@@ -102,6 +102,119 @@
                                {25.0f, 10.0f, 0.0f}),
               "bone hierarchy and pose rotations survive saving and reloading the scene");
 
+        // Reparenting keeps rest coordinates, rejects parent cycles, and is
+        // exposed as a scene-outliner style tree with a parent chooser.
+        std::vector<SceneBone> reparented = skinned.bones;
+        reparented[1].rotation = {0.0f, 0.0f, 0.0f};
+        const bool cycleRejected = !SceneBoneSetParent(reparented, 0, 1) &&
+                                   reparented[0].parent == -1;
+        const bool detached = SceneBoneSetParent(reparented, 1, -1) &&
+                              reparented[1].parent == -1 &&
+                              skeletonNear(reparented[1].head, skinned.bones[1].head) &&
+                              skeletonNear(reparented[1].tail, skinned.bones[1].tail);
+        reparented[0].rotation = {90.0f, 0.0f, 0.0f};
+        const std::vector<Mat4> detachedPoses = SceneBonePoseMatrices(reparented);
+        const bool detachedIgnoresFormerParent =
+            skeletonNear(skeletonTransformPoint(detachedPoses[1], reparented[1].tail),
+                         {0.0f, 0.0f, 1.0f});
+        const bool attachedAgain = SceneBoneSetParent(reparented, 1, 0) &&
+                                   reparented[1].parent == 0;
+        check(cycleRejected && detached && detachedIgnoresFormerParent && attachedAgain,
+              "骨骼可重新设置父子级，阻止循环，并立即按新父子关系传递姿态");
+
+        if (fontOk) {
+            EditorWorkspace treeWs(fonts, workRoot);
+            treeWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            treeWs.SetTheme(MakeTheme(true));
+            const int treePanel = treeWs.OpenSceneEditor(skeletonPath);
+            double treeTime = 100.0;
+            float treeMouseX = 16.0f;
+            float treeMouseY = 16.0f;
+            const auto treeUpdate = [&](UiInput in) {
+                in.time = treeTime;
+                in.mouseX = treeMouseX;
+                in.mouseY = treeMouseY;
+                treeTime += 0.05;
+                (void)treeWs.Update(in);
+            };
+            const auto treeClick = [&](const Rect& rect) {
+                if (rect.w <= 1.0f || rect.h <= 1.0f) {
+                    return;
+                }
+                treeMouseX = rect.center().x;
+                treeMouseY = rect.center().y;
+                UiInput down;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                treeUpdate(down);
+                UiInput up;
+                up.mouseReleased = true;
+                treeUpdate(up);
+            };
+            treeUpdate(UiInput{});
+            int treeRow = -1;
+            for (int row = 0; row < treeWs.OutlinerRowCount(treePanel); ++row) {
+                if (treeWs.OutlinerRowId(treePanel, row) == skeletonCube) {
+                    treeRow = row;
+                }
+            }
+            if (treeRow >= 0) {
+                treeClick(treeWs.OutlinerRowRect(treePanel, treeRow));
+            }
+            treeUpdate(UiInput{});
+            Rect childRow = treeWs.SceneBoneRowRect(treePanel, 1);
+            const Rect treeProp = treeWs.ScenePropertiesRect(treePanel);
+            for (int attempt = 0; attempt < 40; ++attempt) {
+                childRow = treeWs.SceneBoneRowRect(treePanel, 1);
+                if (childRow.w > 1.0f && childRow.h > 1.0f &&
+                    childRow.y >= treeProp.y + 34.0f &&
+                    childRow.bottom() <= treeProp.bottom() - 1.0f) {
+                    break;
+                }
+                treeMouseX = treeProp.center().x;
+                treeMouseY = treeProp.center().y;
+                UiInput wheel;
+                wheel.scrollY = childRow.y < treeProp.y + 34.0f ? 1.0f : -1.0f;
+                treeUpdate(wheel);
+            }
+            treeClick(childRow);
+            Rect parentButton = treeWs.SceneBoneParentButtonRect(treePanel);
+            for (int attempt = 0; attempt < 40; ++attempt) {
+                parentButton = treeWs.SceneBoneParentButtonRect(treePanel);
+                if (parentButton.w > 1.0f && parentButton.h > 1.0f &&
+                    parentButton.y >= treeProp.y + 34.0f &&
+                    parentButton.bottom() <= treeProp.bottom() - 1.0f) {
+                    break;
+                }
+                treeMouseX = treeProp.center().x;
+                treeMouseY = treeProp.center().y;
+                UiInput wheel;
+                wheel.scrollY = parentButton.y < treeProp.y + 34.0f ? 1.0f : -1.0f;
+                treeUpdate(wheel);
+            }
+            treeClick(parentButton);
+            const bool pickerOpen = treeWs.BoneParentPickerOpen() &&
+                                    treeWs.PropertyPopupItemCount() == 2 &&
+                                    treeWs.PropertyPopupItemLabelAt(0) == "设为根骨骼" &&
+                                    treeWs.PropertyPopupItemLabelAt(1) == "根骨骼";
+            const Rect rootOption = treeWs.PropertyPopupItemRect(0);
+            treeClick(rootOption);
+            int parentAfterRoot = 0;
+            const bool unparented =
+                treeWs.SceneObjectBoneParent(treePanel, skeletonCube, 1, &parentAfterRoot) &&
+                parentAfterRoot == -1;
+            treeClick(treeWs.SceneBoneParentButtonRect(treePanel));
+            const bool pickerReopened = treeWs.BoneParentPickerOpen() &&
+                                        treeWs.PropertyPopupItemCount() == 2;
+            treeClick(treeWs.PropertyPopupItemRect(1));
+            int parentAfterAttach = -1;
+            const bool reparentedThroughUi =
+                treeWs.SceneObjectBoneParent(treePanel, skeletonCube, 1, &parentAfterAttach) &&
+                parentAfterAttach == 0;
+            check(pickerOpen && unparented && pickerReopened && reparentedThroughUi,
+                  "骨骼树和父级选择器可在属性面板中解除 / 重新设置父骨骼");
+        }
+
         if (fontOk) {
             EditorWorkspace poseWs(fonts, workRoot);
             poseWs.SetViewport(1280.0f, 800.0f, 1.0f);

@@ -16,7 +16,9 @@ void EditorWorkspace::LayoutPropertyPopup() {
         return;
     }
     Rect anchor{};
-    if (propertyPopup_.kind == PropertyPopupKind::Dropdown) {
+    if (propertyPopup_.kind == PropertyPopupKind::BoneParentPicker) {
+        anchor = state.propertyLayout.boneParentButton;
+    } else if (propertyPopup_.kind == PropertyPopupKind::Dropdown) {
         const int index = static_cast<int>(propertyPopup_.field);
         if (index < 0 || index >= static_cast<int>(ScenePropertyField::Count) ||
             !IsSceneEnumField(propertyPopup_.field)) {
@@ -90,7 +92,10 @@ void EditorWorkspace::LayoutPropertyPopup() {
             hintWidth = fonts_.Measure(propertyPopup_.hints[i], kFaceRegular, hintPx) + S(14.0f);
         }
         const float checkWidth =
-            propertyPopup_.kind == PropertyPopupKind::Dropdown ? S(26.0f) : 0.0f;
+            (propertyPopup_.kind == PropertyPopupKind::Dropdown ||
+             propertyPopup_.kind == PropertyPopupKind::BoneParentPicker)
+                ? S(26.0f)
+                : 0.0f;
         desiredWidth = std::max(desiredWidth, labelWidth + hintWidth + checkWidth + S(30.0f));
     }
     const Rect area = WorkArea();
@@ -171,6 +176,8 @@ void EditorWorkspace::UpdatePropertyPopupInput(const UiInput& input) {
         }
         if (kind == PropertyPopupKind::Dropdown) {
             (void)SetScenePropertyEnum(*panel, field, item, rendererIndex);
+        } else if (kind == PropertyPopupKind::BoneParentPicker) {
+            (void)ApplyBoneParentChoice(*panel, item);
         } else if (kind == PropertyPopupKind::ComponentPicker) {
             const SceneComponentType type =
                 item >= 0 && item < kComponentPickerCount

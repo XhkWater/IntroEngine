@@ -226,8 +226,49 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
             float boneBottom = y + headerH;
             if (state.bonesExpanded) {
                 float rowY = layout.boneHeader.bottom() + S(4.0f);
-                for (size_t b = 0; b < active->bones.size(); ++b) {
+                // Scene-outliner style tree: a synthetic 根 row first, followed
+                // by depth-first children. Collapsed parents hide their whole
+                // subtree while every bone remains reachable from a root.
+                std::vector<int> boneOrder;
+                std::vector<int> boneDepths;
+                std::vector<uint8_t> boneSeen(active->bones.size(), 0);
+                std::function<void(int, int)> visitBone = [&](int index, int depth) {
+                    if (index < 0 || static_cast<size_t>(index) >= active->bones.size() ||
+                        boneSeen[static_cast<size_t>(index)] != 0) {
+                        return;
+                    }
+                    boneSeen[static_cast<size_t>(index)] = 1;
+                    boneOrder.push_back(index);
+                    boneDepths.push_back(depth);
+                    if (state.collapsedBones.count(index) > 0) {
+                        return;
+                    }
+                    for (size_t child = 0; child < active->bones.size(); ++child) {
+                        if (active->bones[child].parent == index) {
+                            visitBone(static_cast<int>(child), depth + 1);
+                        }
+                    }
+                };
+                if (state.collapsedBones.count(-1) == 0) {
+                    for (size_t root = 0; root < active->bones.size(); ++root) {
+                        const int parent = active->bones[root].parent;
+                        if (parent < 0 || static_cast<size_t>(parent) >= active->bones.size() ||
+                            parent == static_cast<int>(root)) {
+                            visitBone(static_cast<int>(root), 0);
+                        }
+                    }
+                    for (size_t root = 0; root < active->bones.size(); ++root) {
+                        visitBone(static_cast<int>(root), 0); // orphans / malformed cycles
+                    }
+                }
+                layout.boneRows.push_back({innerLeft, rowY, innerW, rowH});
+                layout.boneRowBones.push_back(-1);
+                layout.boneRowDepth.push_back(0);
+                rowY += step;
+                for (size_t b = 0; b < boneOrder.size(); ++b) {
                     layout.boneRows.push_back({innerLeft, rowY, innerW, rowH});
+                    layout.boneRowBones.push_back(boneOrder[b]);
+                    layout.boneRowDepth.push_back(boneDepths[b]);
                     rowY += step;
                 }
                 if (state.selectedBone >= 0 &&
@@ -246,6 +287,12 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
                         }
                         rowY += step;
                     }
+                    // Parent chooser: same click-to-open tree relation editor
+                    // as the outliner, without leaving the inspector.
+                    layout.boneParentButton = {fieldsX, rowY,
+                                               std::max(S(40.0f), innerRight - fieldsX),
+                                               rowH};
+                    rowY += step;
                 }
                 layout.boneAddButton = {innerLeft, rowY, innerW, S(26.0f)};
                 boneBottom = layout.boneAddButton.bottom() + S(6.0f);
@@ -279,6 +326,44 @@ void EditorWorkspace::ClampScenePropertiesScroll(Panel& panel) {
     } else {
         state.propertiesScroll = clamped;
     }
+}
+
+Rect EditorWorkspace::SceneBoneRowRect(int panelId, int boneIndex) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return {};
+    }
+    const ScenePropertyLayout& layout = panel->scene.propertyLayout;
+    for (size_t i = 0; i < layout.boneRows.size() && i < layout.boneRowBones.size(); ++i) {
+        if (layout.boneRowBones[i] == boneIndex) {
+            return layout.boneRows[i];
+        }
+    }
+    return {};
+}
+
+Rect EditorWorkspace::SceneBoneParentButtonRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::SceneEditor
+               ? panel->scene.propertyLayout.boneParentButton
+               : Rect{};
+}
+
+bool EditorWorkspace::SceneObjectBoneParent(int panelId, int objectId, int boneIndex,
+                                            int* parent) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return false;
+    }
+    const SceneObject* object = panel->scene.doc.FindObject(objectId);
+    if (!object || boneIndex < 0 ||
+        static_cast<size_t>(boneIndex) >= object->bones.size()) {
+        return false;
+    }
+    if (parent != nullptr) {
+        *parent = object->bones[static_cast<size_t>(boneIndex)].parent;
+    }
+    return true;
 }
 
 void EditorWorkspace::ScrollSceneProperties(Panel& panel, float delta) {

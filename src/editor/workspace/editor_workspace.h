@@ -145,7 +145,8 @@ enum class ScenePropertyField : int {
     BoneRotationX = 46,
     BoneRotationY = 47,
     BoneRotationZ = 48,
-    Count = 49,
+    BoneConstraintInfluence = 49,
+    Count = 50,
 };
 
 // Top-left mode capsule of the 3D viewport. Object Mode selects whole objects,
@@ -594,6 +595,11 @@ public:
     bool SceneObjectHasComponent(int panelId, int objectId, SceneComponentType type) const;
     int SceneObjectComponentCount(int panelId, int objectId) const;
     Rect ScenePropertyFieldRect(int panelId, ScenePropertyField field, int rendererIndex = 0);
+    // Skeleton tree editing hooks: row rectangles (boneIndex -1 is 根), the
+    // parent chooser button, and the persisted parent of one bone.
+    Rect SceneBoneRowRect(int panelId, int boneIndex) const;
+    Rect SceneBoneParentButtonRect(int panelId) const;
+    bool SceneObjectBoneParent(int panelId, int objectId, int boneIndex, int* parent) const;
     Rect SceneMeshRendererMaterialButtonRect(int panelId, int rendererIndex = 0);
     Rect SceneTransformHeaderRect(int panelId);
     Rect SceneLightHeaderRect(int panelId);
@@ -614,6 +620,9 @@ public:
     bool PropertyDropdownOpen() const { return propertyPopup_.kind == PropertyPopupKind::Dropdown; }
     bool ComponentPickerOpen() const {
         return propertyPopup_.kind == PropertyPopupKind::ComponentPicker;
+    }
+    bool BoneParentPickerOpen() const {
+        return propertyPopup_.kind == PropertyPopupKind::BoneParentPicker;
     }
     ScenePropertyField PropertyDropdownField() const {
         return propertyPopup_.kind == PropertyPopupKind::Dropdown ? propertyPopup_.field
@@ -982,6 +991,9 @@ private:
         None,
         Dropdown,
         ComponentPicker,
+        BoneParentPicker,
+        BoneTargetObjectPicker,
+        BoneTargetBonePicker,
     };
 
     struct PressState {
@@ -1091,6 +1103,15 @@ private:
         Rect boneRemoveButton{};
         Rect boneAddButton{};
         std::vector<Rect> boneRows;
+        // Bone index shown by each tree row (-1 is the synthetic 根 row).
+        std::vector<int> boneRowBones;
+        std::vector<int> boneRowDepth;
+        Rect boneParentButton{};
+        Rect boneConstraintToggle{};
+        Rect boneTargetObjectButton{};
+        Rect boneTargetBoneButton{};
+        Rect boneSetInverseButton{};
+        Rect boneClearInverseButton{};
         Rect addComponentButton{};
         Rect fields[static_cast<int>(ScenePropertyField::Count)]{};
         float contentHeight = 0.0f;
@@ -1148,6 +1169,9 @@ private:
         bool cameraExpanded = true;
         bool bonesExpanded = true;
         int selectedBone = -1;
+        // Bones whose children are folded in the skeleton tree. Missing entries
+        // mean expanded, matching the scene outliner's collection state.
+        std::set<int> collapsedBones;
         // Object Mode joint selection (head or tail) for in-place G editing.
         SceneBoneJointSelection selectedBoneJoint;
         // Blender-style Edit Mode state. Transient, per scene-editor panel.
@@ -1233,6 +1257,9 @@ private:
         int itemCount = 0;
         int selectedIndex = -1;
         int pressedItem = -1;
+        // Bone indices represented by the rows of a bone-picker popup; row 0
+        // is always the 根 / 无 option and has no entry here.
+        std::vector<int> boneChoices;
     };
 
     // Snapshot of the modal viewport transform. Every moved object keeps its
@@ -2184,6 +2211,8 @@ private:
     // Enum dropdowns and the add-component picker.
     void OpenPropertyDropdown(Panel& panel, ScenePropertyField field, int rendererIndex = 0);
     void OpenComponentPicker(Panel& panel);
+    void OpenBoneParentPicker(Panel& panel, Rect anchor);
+    bool ApplyBoneParentChoice(Panel& panel, int optionIndex);
     void ClosePropertyPopup();
     void LayoutPropertyPopup();
     void UpdatePropertyPopupInput(const UiInput& input);

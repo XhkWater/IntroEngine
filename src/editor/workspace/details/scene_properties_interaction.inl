@@ -35,6 +35,10 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
                 }
                 object->bones.push_back(std::move(bone));
                 state.selectedBone = static_cast<int>(object->bones.size()) - 1;
+                state.collapsedBones.erase(-1);
+                if (state.selectedBone >= 0) {
+                    state.collapsedBones.erase(state.selectedBone);
+                }
                 MarkSceneDirty(panel);
                 CommitSceneHistory(panel, "添加骨骼");
                 ClampScenePropertiesScroll(panel);
@@ -59,6 +63,7 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
                         object->bones.empty()
                             ? -1
                             : std::min(index, static_cast<int>(object->bones.size()) - 1);
+                    state.collapsedBones.clear();
                     MarkSceneDirty(panel);
                     CommitSceneHistory(panel, "删除骨骼");
                     ClampScenePropertiesScroll(panel);
@@ -69,11 +74,56 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
         for (size_t b = 0; b < state.propertyLayout.boneRows.size(); ++b) {
             if (state.propertyLayout.boneRows[b].h > 1.0f &&
                 state.propertyLayout.boneRows[b].contains(input.mouseX, input.mouseY)) {
-                state.selectedBone = static_cast<int>(b);
+                const int boneIndex = b < state.propertyLayout.boneRowBones.size()
+                                          ? state.propertyLayout.boneRowBones[b]
+                                          : -1;
+                const int depth = b < state.propertyLayout.boneRowDepth.size()
+                                      ? state.propertyLayout.boneRowDepth[b]
+                                      : 0;
+                const Rect& row = state.propertyLayout.boneRows[b];
+                const Rect chevron{row.x + S(8.0f) + static_cast<float>(depth) * S(13.0f),
+                                   row.center().y - S(9.0f), S(18.0f), S(18.0f)};
+                if (boneIndex == -1) {
+                    // Clicking the disclosure triangle next to 根 folds or
+                    // unfolds every root bone's branch.
+                    if (state.collapsedBones.count(-1) == 0) {
+                        state.collapsedBones.clear();
+                        state.collapsedBones.insert(-1);
+                    } else {
+                        state.collapsedBones.clear();
+                    }
+                    ClampScenePropertiesScroll(panel);
+                    return;
+                }
+                const SceneObject* activeObject = state.doc.FindObject(state.activeObject);
+                bool hasChildren = false;
+                if (activeObject) {
+                    for (const SceneBone& candidate : activeObject->bones) {
+                        if (candidate.parent == boneIndex) {
+                            hasChildren = true;
+                            break;
+                        }
+                    }
+                }
+                if (hasChildren && chevron.contains(input.mouseX, input.mouseY)) {
+                    if (state.collapsedBones.count(boneIndex) == 0) {
+                        state.collapsedBones.insert(boneIndex);
+                    } else {
+                        state.collapsedBones.erase(boneIndex);
+                    }
+                    ClampScenePropertiesScroll(panel);
+                    return;
+                }
+                state.selectedBone = boneIndex;
                 state.lastClickId = -1;
                 state.lastClickTime = -10000.0;
                 return;
             }
+        }
+        if (state.propertyLayout.boneParentButton.w > 1.0f &&
+            state.propertyLayout.boneParentButton.contains(input.mouseX, input.mouseY)) {
+            OpenBoneParentPicker(panel, state.propertyLayout.boneParentButton);
+            return;
         }
     }
     if (state.componentsExpanded && state.propertyLayout.lightRemoveButton.w > 1.0f &&
@@ -349,6 +399,104 @@ void EditorWorkspace::OpenComponentPicker(Panel& panel) {
     }
     propertyPopup_.selectedIndex = -1;
     LayoutPropertyPopup();
+}
+
+namespace {
+std::vector<int> BoneParentPickerChoices(const std::vector<SceneBone>& bones, int boneIndex) {
+    std::vector<int> choices;
+    if (boneIndex < 0 || static_cast<size_t>(boneIndex) >= bones.size()) {
+        return choices;
+    }
+    const int currentParent = bones[static_cast<size_t>(boneIndex)].parent;
+    for (size_t candidate = 0; candidate < bones.size(); ++candidate) {
+        const int index = static_cast<int>(candidate);
+        if (index == boneIndex) {
+            continue;
+        }
+        if (index == currentParent ||
+            SceneBoneCanSetParent(bones, boneIndex, index)) {
+            choices.push_back(index);
+        }
+    }
+    return choices;
+}
+} // namespace
+
+void EditorWorkspace::OpenBoneParentPicker(Panel& panel, Rect anchor) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
+        return;
+    }
+    SceneUiState& state = panel.scene;
+    const SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || state.selectedBone < 0 ||
+        static_cast<size_t>(state.selectedBone) >= object->bones.size()) {
+        return;
+    }
+    const std::vector<int> choices =
+        BoneParentPickerChoices(object->bones, state.selectedBone);
+    // The popup has a fixed slot count. Keep 根 plus as many valid parents as
+    // fit; skeletons beyond this size can still be edited through the scene
+    // file or by first simplifying other branches.
+    const int room = std::min<int>(static_cast<int>(choices.size()),
+                                   kMaxPropertyPopupItems - 1);
+    propertyPopup_ = PropertyPopupState{};
+    propertyPopup_.kind = PropertyPopupKind::BoneParentPicker;
+    propertyPopup_.panelId = panel.id;
+    propertyPopup_.objectId = state.activeObject;
+    propertyPopup_.anchor = anchor;
+    propertyPopup_.labels[0] = "设为根骨骼";
+    propertyPopup_.enabled[0] = true;
+    propertyPopup_.selectedIndex = object->bones[static_cast<size_t>(state.selectedBone)].parent < 0
+                                       ? 0
+                                       : -1;
+    propertyPopup_.itemCount = 1;
+    for (int i = 0; i < room; ++i) {
+        const int boneIndex = choices[static_cast<size_t>(i)];
+        propertyPopup_.boneChoices.push_back(boneIndex);
+        propertyPopup_.labels[1 + i] = object->bones[static_cast<size_t>(boneIndex)].name;
+        propertyPopup_.hints[1 + i] =
+            boneIndex == object->bones[static_cast<size_t>(state.selectedBone)].parent
+                ? "当前"
+                : "";
+        propertyPopup_.enabled[1 + i] = true;
+        if (boneIndex == object->bones[static_cast<size_t>(state.selectedBone)].parent) {
+            propertyPopup_.selectedIndex = 1 + i;
+        }
+        ++propertyPopup_.itemCount;
+    }
+    LayoutPropertyPopup();
+}
+
+bool EditorWorkspace::ApplyBoneParentChoice(Panel& panel, int optionIndex) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
+        return false;
+    }
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || state.selectedBone < 0 ||
+        static_cast<size_t>(state.selectedBone) >= object->bones.size() ||
+        optionIndex < 0) {
+        return false;
+    }
+    int newParent = -1;
+    if (optionIndex > 0) {
+        const std::vector<int> choices =
+            BoneParentPickerChoices(object->bones, state.selectedBone);
+        if (static_cast<size_t>(optionIndex - 1) >= choices.size()) {
+            return false;
+        }
+        newParent = choices[static_cast<size_t>(optionIndex - 1)];
+    }
+    if (!SceneBoneSetParent(object->bones, state.selectedBone, newParent)) {
+        return optionIndex == 0 &&
+               object->bones[static_cast<size_t>(state.selectedBone)].parent < 0;
+    }
+    state.collapsedBones.clear();
+    MarkSceneDirty(panel);
+    LayoutSceneProperties(panel);
+    ClampScenePropertiesScroll(panel);
+    CommitSceneHistory(panel, "修改骨骼父级");
+    return true;
 }
 
 bool EditorWorkspace::SetScenePropertyEnum(Panel& panel, ScenePropertyField field,

@@ -815,27 +815,50 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
             }
             if (state.bonesExpanded) {
                 for (size_t b = 0; b < layout.boneRows.size() &&
-                                   b < active->bones.size(); ++b) {
+                                   b < layout.boneRowBones.size(); ++b) {
                     const Rect& row = layout.boneRows[b];
-                    const bool selected = state.selectedBone == static_cast<int>(b);
+                    const int boneIndex = layout.boneRowBones[b];
+                    const int depth = b < layout.boneRowDepth.size()
+                                          ? layout.boneRowDepth[b]
+                                          : 0;
+                    const bool isRootRow = boneIndex < 0;
+                    const bool selected = !isRootRow && state.selectedBone == boneIndex;
                     if (selected) {
                         drawList.AddRoundedRect(row, S(4.0f),
                                                 WithAlpha(theme_.accent, 46));
                         drawList.AddRect({row.x, row.y, S(2.0f), row.h}, theme_.accent);
                     } else if (!overlayOpen && row.contains(mouseX_, mouseY_)) {
-                        drawList.AddRoundedRect(row, S(4.0f),
-                                                WithAlpha(theme_.rowHover, 150));
+                            drawList.AddRoundedRect(row, S(4.0f),
+                                                    WithAlpha(theme_.rowHover, 150));
                     }
-                    const SceneBone& bone = active->bones[b];
-                    std::string label = bone.name;
-                    if (bone.parent >= 0 &&
-                        static_cast<size_t>(bone.parent) < active->bones.size()) {
-                        label += "  ← " + active->bones[static_cast<size_t>(bone.parent)].name;
+                    const float indent = row.x + S(8.0f) + static_cast<float>(depth) * S(13.0f);
+                    bool hasChildren = false;
+                    if (isRootRow) {
+                        hasChildren = !active->bones.empty();
+                    } else {
+                        for (const SceneBone& candidate : active->bones) {
+                            if (candidate.parent == boneIndex) {
+                                hasChildren = true;
+                                break;
+                            }
+                        }
                     }
+                    if (hasChildren) {
+                        const bool collapsed = state.collapsedBones.count(boneIndex) > 0;
+                        const Rect chevron{indent, row.center().y - S(5.0f), S(10.0f), S(10.0f)};
+                        icons::Chevron(drawList, chevron, !collapsed,
+                                       selected ? theme_.accent : theme_.textDim);
+                    }
+                    std::string label = isRootRow
+                                            ? std::string("根")
+                                            : active->bones[static_cast<size_t>(boneIndex)].name;
+                    const float textX = indent + (hasChildren ? S(15.0f) : S(3.0f));
                     drawList.AddTextEllipsized(
-                        fonts_, row.x + S(12.0f),
+                        fonts_, textX,
                         BaselineInRect(row, kFaceRegular, bodyPx), label, kFaceRegular,
-                        bodyPx, selected ? theme_.accent : theme_.textDim, row.w - S(20.0f));
+                        bodyPx, selected ? theme_.accent
+                                         : (isRootRow ? theme_.textFaint : theme_.textDim),
+                        std::max(0.0f, row.right() - S(8.0f) - textX));
                 }
                 if (state.selectedBone >= 0 &&
                     static_cast<size_t>(state.selectedBone) < active->bones.size()) {
@@ -871,6 +894,28 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                                 FormatSceneNumber(SceneFieldValue(
                                     *active, fieldId, state.selectedBone)));
                         }
+                    }
+                    if (layout.boneParentButton.w > 1.0f &&
+                        layout.boneParentButton.h > 1.0f) {
+                        const SceneBone& selectedBone =
+                            active->bones[static_cast<size_t>(state.selectedBone)];
+                        const std::string parentName =
+                            selectedBone.parent >= 0 &&
+                                    static_cast<size_t>(selectedBone.parent) < active->bones.size()
+                                ? active->bones[static_cast<size_t>(selectedBone.parent)].name
+                                : std::string("无（根骨骼）");
+                        const Rect labelRect{
+                            prop.x + padX + S(8.0f), layout.boneParentButton.y,
+                            std::max(0.0f, layout.boneParentButton.x -
+                                               (prop.x + padX + S(8.0f)) - S(4.0f)),
+                            layout.boneParentButton.h};
+                        if (labelRect.w > 0.0f) {
+                            drawList.AddTextEllipsized(
+                                fonts_, labelRect.x,
+                                BaselineInRect(labelRect, kFaceRegular, bodyPx), "父级",
+                                kFaceRegular, bodyPx, theme_.textDim, labelRect.w);
+                        }
+                        drawOptionField(layout.boneParentButton, parentName, false);
                     }
                 }
                 const Rect addBone = layout.boneAddButton;
@@ -964,7 +1009,8 @@ void EditorWorkspace::DrawPropertyPopup(DrawList& drawList, const Panel& panel) 
         const bool enabled = propertyPopup_.enabled[i];
         const bool hovered = enabled && item.contains(mouseX_, mouseY_);
         const bool pressed = hovered && propertyPopup_.pressedItem == i;
-        const bool selected = propertyPopup_.kind == PropertyPopupKind::Dropdown &&
+        const bool selected = (propertyPopup_.kind == PropertyPopupKind::Dropdown ||
+                               propertyPopup_.kind == PropertyPopupKind::BoneParentPicker) &&
                               propertyPopup_.selectedIndex == i;
         if (pressed) {
             drawList.AddRoundedRect(item, S(6.0f), WithAlpha(theme_.accent, 80));
