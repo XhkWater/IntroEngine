@@ -767,6 +767,7 @@ public:
     // Action-editor UI geometry / state, for automated UI tests and previews.
     Rect SceneActionControlRect(int panelId, const std::string& control) const;
     Rect SceneActionTimelineRect(int panelId) const;
+    double SceneActionRulerStep(int panelId) const;
     Rect SceneActionKeyframeRect(int panelId, int objectId, int channel, int frame) const;
     bool SceneActionCurveEditorOpen(int panelId) const;
     Rect SceneActionCurvePresetRect(int panelId, int index) const;
@@ -2015,6 +2016,7 @@ private:
     bool HandleSceneActionOverlayInput(const UiInput& input);
     bool HandleSceneActionCurveOverlayInput(Panel& panel, const UiInput& input);
     void InsertSceneActionKeyframes(Panel& panel);
+    void DeleteSelectedSceneActionKeyframes(Panel& panel);
     std::vector<int> SelectedSceneActionObjectIds(const Panel& panel) const;
     bool CommitSceneActionRename(Panel& panel);
     void CommitSceneActionFps(Panel& panel);

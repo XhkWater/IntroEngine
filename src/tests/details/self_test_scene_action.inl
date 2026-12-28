@@ -134,6 +134,14 @@
         check(fpsRect.w > 1.0f && fpsEdited && fpsClampedHigh && fpsClampedLow &&
                   fpsDigitsOnly,
               "FPS field accepts typed digits, clamps to 1..240, and ignores non-digits");
+        (void)actionWs.SetSceneActionFps(actionPanel, 60);
+        const double rulerStepAt60 = actionWs.SceneActionRulerStep(actionPanel);
+        (void)actionWs.SetSceneActionFps(actionPanel, 24);
+        const double rulerStepAt24 = actionWs.SceneActionRulerStep(actionPanel);
+        check(rulerStepAt60 > 0.0 && rulerStepAt24 > 0.0 &&
+                  actionCloseEnough(static_cast<float>(rulerStepAt60), 0.2f, 0.001f) &&
+                  actionCloseEnough(static_cast<float>(rulerStepAt24), 0.5f, 0.001f),
+              "time ruler major step follows the action FPS (24 FPS: 0.5s, 60 FPS: 0.2s)");
         (void)actionWs.SetSceneActionFps(actionPanel, 24);
 
         // 2) Rename uses the shared TextEditState: Ctrl+A / Shift+Left / cut /
@@ -333,6 +341,27 @@
                   actionCloseEnough(customMidBX, 17.5f, 0.12f) &&
                   actionCloseEnough(customMidAX, 15.0f, 0.12f),
               "custom equation input rejects invalid syntax, applies 0.5+0.5*t, and evaluates it for both selected objects");
+
+        // 6) Delete removes every selected keyframe (across keys) without
+        // touching other channels or the other selected object's track.
+        const int keysBeforeDelete = actionWs.SceneActionKeyframeCount(actionPanel);
+        actionCenterClick(actionWs.SceneActionKeyframeRect(actionPanel, actionB, 0, 0));
+        actionCenterClick(actionWs.SceneActionKeyframeRect(actionPanel, actionB, 0, 24),
+                          false, true);
+        const bool deleteKeysSelected =
+            actionWs.SceneActionSelectedKeyframeCount(actionPanel) == 2;
+        actionKeys({GLFW_KEY_DELETE});
+        const int keysAfterDelete = actionWs.SceneActionKeyframeCount(actionPanel);
+        const bool deletedBoth =
+            actionWs.SceneActionSelectedKeyframeCount(actionPanel) == 0 &&
+            actionWs.SceneActionKeyframeRect(actionPanel, actionB, 0, 0).w <= 0.0f &&
+            actionWs.SceneActionKeyframeRect(actionPanel, actionB, 0, 24).w <= 0.0f;
+        const bool otherKeysRemain =
+            actionWs.SceneActionKeyframeRect(actionPanel, actionA, 0, 0).w > 0.0f &&
+            actionWs.SceneActionKeyframeRect(actionPanel, actionB, 1, 0).w > 0.0f;
+        check(deleteKeysSelected && keysBeforeDelete == 36 && keysAfterDelete == 34 &&
+                  deletedBoth && otherKeysRemain,
+              "Delete removes all selected keyframes and leaves other channels and objects intact");
 
         (void)platform::SetClipboardUtf8(originalClipboard);
     }

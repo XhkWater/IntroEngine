@@ -706,6 +706,43 @@ double SceneActionFrameAtX(const Rect& timeline, float x) {
     return static_cast<double>(t) * kSceneActionMaxFrame;
 }
 
+// The ruler is time-based: its major tick step is chosen from the action's
+// duration (max frame / fps) so 1 second always spans exactly `fps` frames.
+double SceneActionRulerMajorStepSeconds(double duration, int maxIntervals) {
+    static constexpr double kSteps[] = {0.01, 0.02, 0.05, 0.1, 0.2, 0.25,
+                                        0.5,  1.0,  2.0,  5.0, 10.0, 20.0,
+                                        30.0, 60.0, 120.0};
+    for (double step : kSteps) {
+        if (duration <= step * static_cast<double>(maxIntervals) + 1.0e-9) {
+            return step;
+        }
+    }
+    return 120.0;
+}
+
+int SceneActionRulerMaxIntervals(float timelineWidth, float s) {
+    return std::clamp(
+        static_cast<int>(std::floor(timelineWidth / std::max(1.0f, s * 36.0f))), 2, 10);
+}
+
+std::string SceneActionRulerTimeLabel(double seconds, double step) {
+    int decimals = 0;
+    if (step < 1.0) {
+        decimals = std::fabs(step * 10.0 - std::round(step * 10.0)) < 1.0e-6
+                       ? 1
+                       : (std::fabs(step * 100.0 - std::round(step * 100.0)) < 1.0e-6
+                              ? 2
+                              : 3);
+    }
+    char buffer[48];
+    std::snprintf(buffer, sizeof(buffer), "%.*f", decimals, seconds);
+    std::string label(buffer);
+    if (label == "-0" || label == "-0.0" || label == "-0.00" || label == "-0.000") {
+        label = "0";
+    }
+    return label + "s";
+}
+
 void DrawSceneActionDiamond(DrawList& drawList, Vec2 center, float half, Color color) {
     const Vec2 points[4] = {
         {center.x, center.y - half},
@@ -832,6 +869,28 @@ Rect EditorWorkspace::SceneActionControlRect(int panelId, const std::string& con
 
 Rect EditorWorkspace::SceneActionTimelineRect(int panelId) const {
     return SceneActionControlRect(panelId, "timeline");
+}
+
+double EditorWorkspace::SceneActionRulerStep(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        panel->sceneAction.collapsed) {
+        return 0.0;
+    }
+    const SceneObject* object =
+        panel->scene.doc.FindObject(panel->scene.activeObject);
+    const int boneCount = object ? static_cast<int>(object->bones.size()) : 0;
+    const SceneActionLayoutRects layout = ComputeSceneActionLayout(
+        SceneActionDockRect(*panel), scale_, false, boneCount);
+    if (!layout.valid || layout.timeline.w <= 1.0f) {
+        return 0.0;
+    }
+    const SceneActionClip* clip = CurrentSceneActionClip(panel->sceneAction);
+    const double fps =
+        static_cast<double>(std::clamp(clip ? clip->fps : kSceneActionFps, 1, 240));
+    const double duration = static_cast<double>(kSceneActionMaxFrame) / fps;
+    return SceneActionRulerMajorStepSeconds(
+        duration, SceneActionRulerMaxIntervals(layout.timeline.w, scale_));
 }
 
 Rect EditorWorkspace::SceneActionKeyframeRect(int panelId, int objectId, int channel,
@@ -1601,6 +1660,40 @@ void EditorWorkspace::InsertSceneActionKeyframes(Panel& panel) {
     }
 }
 
+void EditorWorkspace::DeleteSelectedSceneActionKeyframes(Panel& panel) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
+        return;
+    }
+    SceneActionState& action = panel.sceneAction;
+    SceneActionClip* clip = CurrentSceneActionClip(action);
+    if (!clip || action.selectedKeyframes.empty()) {
+        return;
+    }
+    bool changed = false;
+    for (const SceneActionKeyframeRef& ref : action.selectedKeyframes) {
+        auto track = clip->tracks.find(ref.objectId);
+        if (track == clip->tracks.end() || ref.channel < 0 ||
+            static_cast<size_t>(ref.channel) >= track->second.size()) {
+            continue;
+        }
+        auto& keys = track->second[static_cast<size_t>(ref.channel)];
+        const size_t before = keys.size();
+        keys.erase(std::remove_if(keys.begin(), keys.end(),
+                                  [&](const SceneActionKeyframe& key) {
+                                      return key.frame == ref.frame;
+                                  }),
+                   keys.end());
+        changed = changed || keys.size() != before;
+    }
+    action.selectedKeyframes.clear();
+    action.curveEditor.open = false;
+    action.curveEditor.equationMouseSelecting = false;
+    if (changed) {
+        MarkSceneDirty(panel);
+        ApplySceneActionAnimation(panel);
+    }
+}
+
 bool EditorWorkspace::CommitSceneActionRename(Panel& panel) {
     SceneActionState& action = panel.sceneAction;
     if (!action.renaming) {
@@ -2202,6 +2295,13 @@ bool EditorWorkspace::HandleSceneActionKeys(const UiInput& input) {
         InsertSceneActionKeyframes(*panel);
         return true;
     }
+    if (ContainsKey(input, GLFW_KEY_DELETE) && !action.selectedKeyframes.empty() &&
+        !action.actionDropdownOpen) {
+        action.playing = false;
+        action.lastPlayTime = -1.0;
+        DeleteSelectedSceneActionKeyframes(*panel);
+        return true;
+    }
     if (ContainsKey(input, GLFW_KEY_T)) {
         OpenSceneActionCurveEditor(*panel);
         if (action.curveEditor.open) {
@@ -2462,11 +2562,11 @@ void EditorWorkspace::DrawSceneActionEditor(DrawList& drawList, Panel& panel) {
     if (!action.collapsed) {
         const size_t selectedKeys = action.selectedKeyframes.size();
         if (selectedKeys == 1) {
-            title += "  ·  已选 1 个关键帧（Ctrl/Shift 加选）";
+            title += "  ·  已选 1 个关键帧（Ctrl/Shift 加选 · Delete 删除）";
         } else if (selectedKeys == 2) {
-            title += "  ·  已选 2 个关键帧（T 函数曲线）";
+            title += "  ·  已选 2 个关键帧（T 曲线 · Delete 删除）";
         } else if (selectedKeys > 2) {
-            title += "  ·  已选 " + std::to_string(selectedKeys) + " 个关键帧";
+            title += "  ·  已选 " + std::to_string(selectedKeys) + " 个关键帧（Delete 删除）";
         }
     }
     const float titleX = layout.header.x + S(10.0f);
@@ -2684,28 +2784,44 @@ void EditorWorkspace::DrawSceneActionEditor(DrawList& drawList, Panel& panel) {
         }
     }
 
-    // Ruler with frame ticks and labels every 12 frames (major every 24).
+    // Time ruler driven by this action's FPS. Major ticks are whole fractions
+    // of a second (1s == fps frames), with four minor subdivisions each; the
+    // step automatically gets finer for short durations and coarser for long.
     drawList.AddRect(layout.ruler, theme_.navBg);
     drawList.AddRect({layout.ruler.x, layout.ruler.bottom(), layout.ruler.w,
                       std::max(1.0f, S(1.0f))},
                      theme_.divider);
     const int tickPx = Px(8.0f);
-    for (int f = 0; f <= static_cast<int>(kSceneActionMaxFrame); f += 6) {
-        const float x = SceneActionTimelineX(layout.timeline, static_cast<double>(f));
-        const bool major = (f % 24) == 0;
-        const bool labeled = (f % 12) == 0;
+    const double rulerFps = static_cast<double>(
+        std::clamp(clip ? clip->fps : kSceneActionFps, 1, 240));
+    const double rulerDuration = static_cast<double>(kSceneActionMaxFrame) / rulerFps;
+    const double majorStepSeconds = SceneActionRulerMajorStepSeconds(
+        rulerDuration, SceneActionRulerMaxIntervals(layout.timeline.w, scale_));
+    constexpr int kMinorTicksPerMajor = 4;
+    const double tickStepSeconds = majorStepSeconds / kMinorTicksPerMajor;
+    const int tickCount = std::max(
+        1, static_cast<int>(std::ceil(rulerDuration / tickStepSeconds - 1.0e-9)));
+    for (int tick = 0; tick <= tickCount; ++tick) {
+        const double tickSeconds = static_cast<double>(tick) * tickStepSeconds;
+        const double frame = tickSeconds * rulerFps;
+        if (frame > static_cast<double>(kSceneActionMaxFrame) + 1.0e-4) {
+            break;
+        }
+        const float x = SceneActionTimelineX(layout.timeline, frame);
+        const bool major = (tick % kMinorTicksPerMajor) == 0;
         const float tickH = major ? std::min(S(9.0f), layout.ruler.h * 0.5f)
                                   : std::min(S(5.0f), layout.ruler.h * 0.3f);
         drawList.AddLine({x, layout.ruler.bottom() - tickH}, {x, layout.ruler.bottom()},
                          std::max(1.0f, S(1.0f)),
                          major ? theme_.textDim : theme_.textFaint);
-        if (major && f > 0) {
+        if (major && tick > 0) {
             drawList.AddRect({x, layout.timeline.y + layout.ruler.h, std::max(1.0f, S(1.0f)),
                               std::max(0.0f, timelineBottom - (layout.timeline.y + layout.ruler.h))},
                              WithAlpha(theme_.divider, 110));
         }
-        if (labeled) {
-            const std::string label = std::to_string(f);
+        if (major) {
+            const std::string label =
+                SceneActionRulerTimeLabel(tickSeconds, majorStepSeconds);
             const float width = fonts_.Measure(label, kFaceRegular, tickPx);
             float textX = x + S(3.0f);
             if (textX + width > layout.ruler.right() - S(2.0f)) {
