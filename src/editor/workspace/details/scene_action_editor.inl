@@ -1,6 +1,6 @@
 ﻿// Blender-style action editor docked below the scene editor.  It edits
 // per-object transform keyframes (9 channels: position / rotation / scale
-// XYZ) at 24 fps, with a draggable top edge, a slim collapsed bar and a
+// XYZ) at a per-action fps (default 24), with a draggable top edge, a slim collapsed bar and a
 // play / pause + insert-keyframe header.  All state is transient per panel;
 // keyframes are not serialized into the scene file.
 namespace {
@@ -18,6 +18,9 @@ struct SceneActionLayoutRects {
     Rect newButton{};
     Rect renameButton{};
     Rect deleteButton{};
+    Rect fpsMinus{};
+    Rect fpsValue{};
+    Rect fpsPlus{};
     Rect list{};
     Rect timeline{};
     Rect ruler{};
@@ -58,6 +61,14 @@ SceneActionLayoutRects ComputeSceneActionLayout(const Rect& dock, float s, bool 
     right = r.renameButton.x - gap;
     r.newButton = {right - newW, btnY, newW, btnH};
     right = r.newButton.x - gap;
+    const float fpsBtnW = s * 20.0f * scaleW;
+    const float fpsValW = s * 46.0f * scaleW;
+    r.fpsPlus = {right - fpsBtnW, btnY, fpsBtnW, btnH};
+    right = r.fpsPlus.x - s * 2.0f;
+    r.fpsValue = {right - fpsValW, btnY, fpsValW, btnH};
+    right = r.fpsValue.x - s * 2.0f;
+    r.fpsMinus = {right - fpsBtnW, btnY, fpsBtnW, btnH};
+    right = r.fpsMinus.x - gap;
     const float actionW = std::min(s * 150.0f, std::max(s * 56.0f, right - (dock.x + s * 96.0f)));
     r.actionButton = {right - actionW, btnY, actionW, btnH};
     if (collapsed) {
@@ -83,6 +94,42 @@ SceneActionLayoutRects ComputeSceneActionLayout(const Rect& dock, float s, bool 
     const float rulerH = std::min(s * 18.0f, r.timeline.h);
     r.ruler = {r.timeline.x, r.timeline.y, r.timeline.w, rulerH};
     return r;
+}
+
+constexpr int kSceneActionDropdownMaxItems = 10;
+
+template <typename ActionState>
+int SceneActionDropdownFirstIndex(const ActionState& action) {
+    const int count = static_cast<int>(action.actions.size());
+    const int maxFirst = std::max(0, count - kSceneActionDropdownMaxItems);
+    int first = std::clamp(action.actionDropdownFirst, 0, maxFirst);
+    if (action.currentAction >= 0 &&
+        action.currentAction < first) {
+        first = action.currentAction;
+    } else if (action.currentAction >= first + kSceneActionDropdownMaxItems) {
+        first = action.currentAction - kSceneActionDropdownMaxItems + 1;
+    }
+    return std::clamp(first, 0, maxFirst);
+}
+
+template <typename LayoutRects>
+Rect SceneActionDropdownItemRect(const LayoutRects& layout, float s, int visibleIndex) {
+    const float rowH = s * 24.0f;
+    return {layout.actionButton.x, layout.actionButton.bottom() + s * 2.0f +
+                                       rowH * static_cast<float>(visibleIndex),
+            std::max(layout.actionButton.w, s * 150.0f), rowH};
+}
+
+template <typename LayoutRects>
+Rect SceneActionDropdownPanelRect(const LayoutRects& layout, float s, int itemCount) {
+    const float pad = s * 3.0f;
+    if (itemCount <= 0) {
+        return {};
+    }
+    const Rect first = SceneActionDropdownItemRect(layout, s, 0);
+    const float rowH = s * 24.0f;
+    return {first.x, first.y - pad, first.w,
+            rowH * static_cast<float>(itemCount) + pad * 2.0f};
 }
 
 std::string SceneActionChannelLabel(const SceneObject* object, int channel) {
@@ -309,6 +356,7 @@ bool EditorWorkspace::SelectSceneAction(int panelId, const std::string& actionNa
         if (action.actions[i].name == actionName) {
             action.currentAction = static_cast<int>(i);
             action.renaming = false;
+            action.actionDropdownOpen = false;
             return true;
         }
     }
@@ -349,6 +397,7 @@ bool EditorWorkspace::CreateSceneAction(int panelId, const std::string& actionNa
     action.actions.push_back(std::move(clip));
     action.currentAction = static_cast<int>(action.actions.size()) - 1;
     action.renaming = false;
+    action.actionDropdownOpen = false;
     return true;
 }
 
@@ -385,6 +434,7 @@ bool EditorWorkspace::RenameSceneAction(int panelId, const std::string& oldName,
     }
     target->name = trimmed;
     action.renaming = false;
+    action.actionDropdownOpen = false;
     return true;
 }
 
@@ -407,10 +457,62 @@ bool EditorWorkspace::DeleteSceneAction(int panelId, const std::string& actionNa
             --action.currentAction;
         }
         action.renaming = false;
+        action.actionDropdownOpen = false;
         action.playing = false;
         action.lastPlayTime = -1.0;
         action.playingRootObjectId = -1;
         return true;
+    }
+    return false;
+}
+
+int EditorWorkspace::SceneActionFps(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return 24;
+    }
+    const SceneActionClip* clip = CurrentSceneActionClip(panel->sceneAction);
+    return clip ? std::clamp(clip->fps, 1, 240) : 24;
+}
+
+int EditorWorkspace::SceneActionFpsForAction(int panelId,
+                                             const std::string& actionName) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return 0;
+    }
+    for (const SceneActionClip& clip : panel->sceneAction.actions) {
+        if (clip.name == actionName) {
+            return std::clamp(clip.fps, 1, 240);
+        }
+    }
+    return 0;
+}
+
+bool EditorWorkspace::SetSceneActionFps(int panelId, int fps) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return false;
+    }
+    SceneActionClip* clip = CurrentSceneActionClip(panel->sceneAction);
+    if (!clip) {
+        return false;
+    }
+    clip->fps = std::clamp(fps, 1, 240);
+    return true;
+}
+
+bool EditorWorkspace::SetSceneActionFpsForAction(int panelId, const std::string& actionName,
+                                                  int fps) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return false;
+    }
+    for (SceneActionClip& clip : panel->sceneAction.actions) {
+        if (clip.name == actionName) {
+            clip.fps = std::clamp(fps, 1, 240);
+            return true;
+        }
     }
     return false;
 }
@@ -442,6 +544,7 @@ bool EditorWorkspace::PlaySceneAction(int panelId, const std::string& actionName
         return false;
     }
     action.currentAction = clipIndex;
+    action.actionDropdownOpen = false;
     action.playingRootObjectId = root;
     action.playing = true;
     action.scrubbing = false;
@@ -527,6 +630,7 @@ void EditorWorkspace::UpdateSceneActionSplitterDrag(const UiInput& input) {
     // slim bottom bar; dragging up again restores the last expanded height.
     if (desiredH < S(56.0f)) {
         panel->sceneAction.collapsed = true;
+        panel->sceneAction.actionDropdownOpen = false;
         panel->sceneAction.playing = false;
         panel->sceneAction.scrubbing = false;
         return;
@@ -633,7 +737,9 @@ void EditorWorkspace::UpdateSceneActionPlayback(double time) {
             }
         }
         const double loopEnd = static_cast<double>(std::max(48, highestFrame));
-        action.playhead += dt * static_cast<double>(kSceneActionFps);
+        const SceneActionClip* currentClip = CurrentSceneActionClip(action);
+        const int fps = std::clamp(currentClip ? currentClip->fps : kSceneActionFps, 1, 240);
+        action.playhead += dt * static_cast<double>(fps);
         if (action.playhead > loopEnd) {
             action.playhead = std::fmod(action.playhead, loopEnd + 1.0);
         }
@@ -743,6 +849,34 @@ bool EditorWorkspace::HandleSceneActionKeys(const UiInput& input) {
         }
         return true;
     }
+    if (action.actionDropdownOpen) {
+        if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+            action.actionDropdownOpen = false;
+            return true;
+        }
+        if (ContainsKey(input, GLFW_KEY_ENTER) || ContainsKey(input, GLFW_KEY_KP_ENTER)) {
+            action.actionDropdownOpen = false;
+            return true;
+        }
+        const int count = static_cast<int>(action.actions.size());
+        const int first = SceneActionDropdownFirstIndex(action);
+        const int visible = std::min(count - first, kSceneActionDropdownMaxItems);
+        if ((ContainsKey(input, GLFW_KEY_DOWN) || ContainsKey(input, GLFW_KEY_UP)) &&
+            visible > 0) {
+            const int delta = ContainsKey(input, GLFW_KEY_DOWN) ? 1 : -1;
+            if (action.currentAction < first || action.currentAction >= first + visible) {
+                action.currentAction = first;
+            } else {
+                action.currentAction =
+                    first + (action.currentAction - first + delta + visible) % visible;
+            }
+            action.actionDropdownFirst = first;
+            return true;
+        }
+        if (input.ctrl || input.alt) {
+            return true;
+        }
+    }
     if (input.ctrl || input.alt) {
         return false;
     }
@@ -807,13 +941,56 @@ void EditorWorkspace::HandleSceneActionPress(Panel& panel, const UiInput& input)
         InsertSceneActionKeyframes(panel);
         return;
     }
+    if (action.actionDropdownOpen) {
+        const int count = static_cast<int>(action.actions.size());
+        const int first = SceneActionDropdownFirstIndex(action);
+        const int visible = std::min(count - first, kSceneActionDropdownMaxItems);
+        for (int i = 0; i < visible; ++i) {
+            const Rect item = SceneActionDropdownItemRect(layout, scale_, i);
+            if (item.contains(mouseX_, mouseY_)) {
+                action.currentAction = first + i;
+                action.actionDropdownOpen = false;
+                action.renaming = false;
+                return;
+            }
+        }
+        const Rect dropdown =
+            SceneActionDropdownPanelRect(layout, scale_, visible);
+        if (dropdown.w > 0.0f && dropdown.contains(mouseX_, mouseY_)) {
+            action.actionDropdownOpen = false;
+            return;
+        }
+        action.actionDropdownOpen = false;
+        if (layout.actionButton.contains(mouseX_, mouseY_)) {
+            return;
+        }
+    }
     if (layout.actionButton.contains(mouseX_, mouseY_)) {
         if (action.actions.empty()) {
             (void)CreateSceneAction(panel.id);
-        } else {
-            action.currentAction =
-                (action.currentAction + 1) % static_cast<int>(action.actions.size());
-            action.renaming = false;
+        }
+        action.actionDropdownOpen = !action.actionDropdownOpen;
+        action.actionDropdownFirst = 0;
+        action.renaming = false;
+        return;
+    }
+    if (layout.fpsMinus.contains(mouseX_, mouseY_)) {
+        SceneActionClip* current = CurrentSceneActionClip(action);
+        if (!current && panel.scene.activeObject >= 0) {
+            current = &EnsureSceneActionClip(panel);
+        }
+        if (current) {
+            current->fps = std::max(1, current->fps - 1);
+        }
+        return;
+    }
+    if (layout.fpsPlus.contains(mouseX_, mouseY_)) {
+        SceneActionClip* current = CurrentSceneActionClip(action);
+        if (!current && panel.scene.activeObject >= 0) {
+            current = &EnsureSceneActionClip(panel);
+        }
+        if (current) {
+            current->fps = std::min(240, current->fps + 1);
         }
         return;
     }
@@ -932,8 +1109,37 @@ void EditorWorkspace::DrawSceneActionEditor(DrawList& drawList, Panel& panel) {
     const std::string actionLabel =
         action.renaming ? (action.renameText + "|")
                         : (clip ? clip->name : std::string("无动作"));
-    drawHeaderButton(layout.actionButton, actionLabel, action.renaming,
-                     mouseInDock && layout.actionButton.contains(mouseX_, mouseY_));
+    // Action selector: styled like a combo box with a downward chevron.
+    if (layout.actionButton.w > 1.0f && layout.actionButton.h > 1.0f) {
+        const Rect& rect = layout.actionButton;
+        const bool hovered = mouseInDock && rect.contains(mouseX_, mouseY_);
+        const bool open = action.actionDropdownOpen || action.renaming;
+        const Color bg = action.renaming ? WithAlpha(theme_.accent, 235)
+                                         : ((open || hovered) ? theme_.menuHover
+                                                              : theme_.fieldBg);
+        drawList.AddRoundedRect(rect, S(5.0f), bg);
+        drawList.AddRoundedRectOutline(rect, S(5.0f), std::max(1.0f, S(1.0f)),
+                                       open ? theme_.fieldBorderFocus : theme_.fieldBorder);
+        const int px = Px(10.0f);
+        const float chevronSize = S(12.0f);
+        const Rect chevron{rect.right() - chevronSize - S(5.0f),
+                           rect.center().y - chevronSize * 0.5f, chevronSize, chevronSize};
+        const float textMax = std::max(0.0f, chevron.x - rect.x - S(8.0f));
+        drawList.AddTextEllipsized(fonts_, rect.x + S(8.0f),
+                                   BaselineInRect(rect, kFaceBold, px), actionLabel,
+                                   kFaceBold, px,
+                                   action.renaming ? theme_.accentText : theme_.text, textMax);
+        icons::Chevron(drawList, chevron, action.actionDropdownOpen,
+                       action.renaming ? theme_.accentText : theme_.textDim);
+    }
+    drawHeaderButton(layout.fpsMinus, "-", false,
+                     mouseInDock && layout.fpsMinus.contains(mouseX_, mouseY_));
+    drawHeaderButton(layout.fpsValue,
+                     std::to_string(std::clamp(clip ? clip->fps : kSceneActionFps, 1, 240)) +
+                         " FPS",
+                     false, false);
+    drawHeaderButton(layout.fpsPlus, "+", false,
+                     mouseInDock && layout.fpsPlus.contains(mouseX_, mouseY_));
     drawHeaderButton(layout.newButton, "新建", false,
                      mouseInDock && layout.newButton.contains(mouseX_, mouseY_));
     drawHeaderButton(layout.renameButton, "改名", action.renaming,
@@ -1134,6 +1340,51 @@ void EditorWorkspace::DrawSceneActionEditor(DrawList& drawList, Panel& panel) {
             {x, layout.ruler.y + std::min(S(8.0f), layout.ruler.h)},
         };
         drawList.AddPolygonFan(head, 3, theme_.accent);
+    }
+
+    // Action selector dropdown: drawn last so it overlays the timeline.
+    if (action.actionDropdownOpen && !action.collapsed) {
+        const int count = static_cast<int>(action.actions.size());
+        const int first = SceneActionDropdownFirstIndex(action);
+        const int visible = std::min(count - first, kSceneActionDropdownMaxItems);
+        if (visible > 0) {
+            const Rect panelRect =
+                SceneActionDropdownPanelRect(layout, scale_, visible);
+            drawList.AddRoundedRect(panelRect, S(6.0f), theme_.dialogBg);
+            drawList.AddRoundedRectOutline(panelRect, S(6.0f), std::max(1.0f, S(1.0f)),
+                                           theme_.fieldBorderFocus);
+            const int itemPx = Px(11.0f);
+            for (int i = 0; i < visible; ++i) {
+                const Rect item = SceneActionDropdownItemRect(layout, scale_, i);
+                const bool current = (first + i) == action.currentAction;
+                const bool hovered = item.contains(mouseX_, mouseY_) &&
+                                     modal_.kind == ModalKind::None && !actionMenu_.open;
+                if (current) {
+                    drawList.AddRect(item.inset(S(2.0f)),
+                                     WithAlpha(theme_.accent, 60));
+                } else if (hovered) {
+                    drawList.AddRect(item.inset(S(2.0f)), theme_.menuHover);
+                }
+                drawList.AddTextEllipsized(
+                    fonts_, item.x + S(9.0f),
+                    BaselineInRect(item, kFaceRegular, itemPx),
+                    action.actions[static_cast<size_t>(first + i)].name, kFaceRegular,
+                    itemPx, current ? theme_.text : theme_.textDim,
+                    item.w - S(18.0f));
+            }
+            if (first > 0) {
+                const Rect top = SceneActionDropdownItemRect(layout, scale_, 0);
+                drawList.AddText(fonts_, top.x + S(5.0f), top.y + S(9.0f), "▲",
+                                 kFaceRegular, Px(7.0f), theme_.textFaint);
+            }
+            if (first + visible < count) {
+                const Rect bottom =
+                    SceneActionDropdownItemRect(layout, scale_, visible - 1);
+                drawList.AddText(fonts_, bottom.x + S(5.0f),
+                                 bottom.bottom() - S(2.0f), "▼", kFaceRegular,
+                                 Px(7.0f), theme_.textFaint);
+            }
+        }
     }
 }
 

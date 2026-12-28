@@ -120,7 +120,7 @@ std::string EditorWorkspace::ScenePrimitivePanelHudText() const {
     if (!state.text.empty()) {
         status += "   输入: " + state.text + "|";
     }
-    status += "   Enter/LMB 确认 · Esc/RMB 取消 · ↑/↓ 或滚轮调整 · 数字键输入顶点数";
+    status += "   Enter/LMB 确认 · Esc/RMB 取消 · ↑/↓/←/→ 或滚轮调整 · 数字键输入顶点数";
     return status;
 }
 
@@ -275,10 +275,11 @@ void EditorWorkspace::UpdateScenePrimitivePanelInput(const UiInput& input) {
             (void)ConfirmScenePrimitivePanel();
             return;
         }
-        if (key == GLFW_KEY_UP || key == GLFW_KEY_KP_ADD || key == GLFW_KEY_EQUAL) {
+        if (key == GLFW_KEY_UP || key == GLFW_KEY_RIGHT || key == GLFW_KEY_KP_ADD ||
+            key == GLFW_KEY_EQUAL) {
             StepScenePrimitivePanelVertexCount(1);
-        } else if (key == GLFW_KEY_DOWN || key == GLFW_KEY_KP_SUBTRACT ||
-                   key == GLFW_KEY_MINUS) {
+        } else if (key == GLFW_KEY_DOWN || key == GLFW_KEY_LEFT ||
+                   key == GLFW_KEY_KP_SUBTRACT || key == GLFW_KEY_MINUS) {
             StepScenePrimitivePanelVertexCount(-1);
         } else if (key == GLFW_KEY_BACKSPACE) {
             if (state.textSelected) {

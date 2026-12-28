@@ -206,7 +206,13 @@
             circlePreview32 != nullptr && circlePreview32->vertices.size() == 32 &&
             circlePreview32->polygons.size() == 1 &&
             circlePreview32->polygons[0].size() == 32;
+        bool circleArrowRight = false;
+        bool circleArrowLeft = false;
         if (circlePanelOpened) {
+            flatKeys({GLFW_KEY_RIGHT});
+            circleArrowRight = flatWs.ScenePrimitivePanelVertexCount() == 33;
+            flatKeys({GLFW_KEY_LEFT});
+            circleArrowLeft = flatWs.ScenePrimitivePanelVertexCount() == 32;
             flatKeys({GLFW_KEY_4});
         }
         const bool circleTyped = flatWs.ScenePrimitivePanelVertexText() == "4";
@@ -225,7 +231,8 @@
         const SceneMesh circleMesh =
             circleObject >= 0 ? flatWs.SceneObjectMesh(flatPanel, circleObject) : SceneMesh{};
         check(circleMenuOk && circlePanelOpened && circlePanelBottomLeft &&
-                  circlePreview32Ok && circleTyped && circlePreview4Ok &&
+                  circlePreview32Ok && circleArrowRight && circleArrowLeft &&
+                  circleTyped && circlePreview4Ok &&
                   !flatWs.ScenePrimitivePanelActive() &&
                   flatWs.ScenePrimitivePanelPreviewMesh() == nullptr && circleObject >= 0 &&
                   flatWs.SceneObjectName(flatPanel, circleObject) == "圆形" &&

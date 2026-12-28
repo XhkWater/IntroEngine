@@ -769,6 +769,33 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                 panel->explorer.typeAheadPrefix.clear();
                 panel->explorer.typeAheadTime = -10000.0;
             }
+            // Clicking anywhere outside an open action dropdown (selector or
+            // list) dismisses it before the click reaches its target.
+            if (panel->type == PanelType::SceneEditor && panel->scene.loaded &&
+                panel->sceneAction.actionDropdownOpen) {
+                const SceneObject* object =
+                    panel->scene.doc.FindObject(panel->scene.activeObject);
+                const int boneCount =
+                    object ? static_cast<int>(object->bones.size()) : 0;
+                const SceneActionLayoutRects layout = ComputeSceneActionLayout(
+                    SceneActionDockRect(*panel), scale_, panel->sceneAction.collapsed,
+                    boneCount);
+                const int count =
+                    static_cast<int>(panel->sceneAction.actions.size());
+                const int first = SceneActionDropdownFirstIndex(panel->sceneAction);
+                const int visible =
+                    std::min(count - first, kSceneActionDropdownMaxItems);
+                const Rect panelRect =
+                    layout.valid ? SceneActionDropdownPanelRect(layout, scale_, visible)
+                                 : Rect{};
+                const bool onButton = layout.valid &&
+                                      layout.actionButton.contains(mouseX_, mouseY_);
+                const bool onList = panelRect.w > 0.0f &&
+                                    panelRect.contains(mouseX_, mouseY_);
+                if (!onButton && !onList) {
+                    panel->sceneAction.actionDropdownOpen = false;
+                }
+            }
         }
         const int splitterIndex = FindSplitterAt(mouseX_, mouseY_);
         const int sceneSplitPanel = splitterIndex >= 0 ? -1 : SceneSplitterAt(mouseX_, mouseY_);

@@ -731,6 +731,11 @@ public:
     bool RenameSceneAction(int panelId, const std::string& oldName,
                            const std::string& newName);
     bool DeleteSceneAction(int panelId, const std::string& actionName);
+    // Per-action playback frame rate (1..240 fps). The default is 24.
+    int SceneActionFps(int panelId) const;
+    int SceneActionFpsForAction(int panelId, const std::string& actionName) const;
+    bool SetSceneActionFps(int panelId, int fps);
+    bool SetSceneActionFpsForAction(int panelId, const std::string& actionName, int fps);
     // Playback API: looks the clip up by name and recursively applies it to
     // the active object (or rootObjectId) and every child object; children
     // without channels in that clip are simply skipped.
@@ -1278,6 +1283,7 @@ private:
     // bone of that object, all sorted by frame.
     struct SceneActionClip {
         std::string name;
+        int fps = 24;
         std::map<int, std::vector<std::vector<SceneActionKeyframe>>> tracks;
     };
 
@@ -1303,6 +1309,9 @@ private:
         bool renaming = false;
         std::string renameText;
         std::string renameOriginal;
+        // Action-name dropdown under the header selector.
+        bool actionDropdownOpen = false;
+        int actionDropdownFirst = 0;
     };
 
     // Left-button press / drag in the 3D view. A press that never crosses the
