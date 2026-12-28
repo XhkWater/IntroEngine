@@ -118,9 +118,17 @@ std::string EditorWorkspace::ScenePrimitivePanelHudText() const {
     std::string status = state.choice == 9 ? "创建圆形" : "创建圆环";
     status += "   顶点数 " + std::to_string(ScenePrimitivePanelVertexCount());
     if (!state.text.empty()) {
-        status += "   输入: " + state.text + "|";
+        const int size = static_cast<int>(state.text.size());
+        const int caret = state.textSelected
+                              ? size
+                              : std::clamp(state.textCursor, 0, size);
+        const std::string shown = state.text.substr(0, static_cast<size_t>(caret)) +
+                                  "|" +
+                                  state.text.substr(static_cast<size_t>(caret));
+        status += "   输入: " + shown;
     }
-    status += "   Enter/LMB 确认 · Esc/RMB 取消 · ↑/↓/←/→ 或滚轮调整 · 数字键输入顶点数";
+    status +=
+        "   Enter/LMB 确认 · Esc/RMB 取消 · ↑/↓ 或滚轮调整 · ←/→ 移动光标 · 数字键输入顶点数";
     return status;
 }
 
@@ -174,6 +182,7 @@ bool EditorWorkspace::OpenScenePrimitivePanel(Panel& panel, int collectionId, in
     state.choice = choice;
     state.text = std::to_string(kSceneCircleDefaultVertices);
     state.textSelected = true;
+    state.textCursor = static_cast<int>(state.text.size());
     scenePrimitivePanel_ = std::move(state);
     activePanelId_ = panel.id;
     RefreshScenePrimitivePanelPreview();
@@ -193,6 +202,8 @@ void EditorWorkspace::StepScenePrimitivePanelVertexCount(int delta) {
                                 kSceneCircleMaxVertices);
     scenePrimitivePanel_.text = std::to_string(next);
     scenePrimitivePanel_.textSelected = true;
+    scenePrimitivePanel_.textCursor =
+        static_cast<int>(scenePrimitivePanel_.text.size());
     RefreshScenePrimitivePanelPreview();
 }
 
@@ -244,6 +255,10 @@ void EditorWorkspace::UpdateScenePrimitivePanelInput(const UiInput& input) {
         StepScenePrimitivePanelVertexCount(input.scrollY > 0.0f ? 1 : -1);
     }
 
+    const auto clampCursor = [&]() {
+        state.textCursor =
+            std::clamp(state.textCursor, 0, static_cast<int>(state.text.size()));
+    };
     const auto appendDigit = [&](char digit) {
         if (digit < '0' || digit > '9') {
             return;
@@ -251,9 +266,12 @@ void EditorWorkspace::UpdateScenePrimitivePanelInput(const UiInput& input) {
         if (state.textSelected) {
             state.text.clear();
             state.textSelected = false;
+            state.textCursor = 0;
         }
         if (state.text.size() < 3) {
-            state.text.push_back(digit);
+            clampCursor();
+            state.text.insert(state.text.begin() + state.textCursor, digit);
+            ++state.textCursor;
         }
     };
     // A real key press delivers both a key code and a text event (possibly in
@@ -275,18 +293,56 @@ void EditorWorkspace::UpdateScenePrimitivePanelInput(const UiInput& input) {
             (void)ConfirmScenePrimitivePanel();
             return;
         }
-        if (key == GLFW_KEY_UP || key == GLFW_KEY_RIGHT || key == GLFW_KEY_KP_ADD ||
-            key == GLFW_KEY_EQUAL) {
+        if (key == GLFW_KEY_UP || key == GLFW_KEY_KP_ADD || key == GLFW_KEY_EQUAL) {
             StepScenePrimitivePanelVertexCount(1);
-        } else if (key == GLFW_KEY_DOWN || key == GLFW_KEY_LEFT ||
-                   key == GLFW_KEY_KP_SUBTRACT || key == GLFW_KEY_MINUS) {
+        } else if (key == GLFW_KEY_DOWN || key == GLFW_KEY_KP_SUBTRACT ||
+                   key == GLFW_KEY_MINUS) {
             StepScenePrimitivePanelVertexCount(-1);
+        } else if (key == GLFW_KEY_LEFT) {
+            if (state.textSelected) {
+                state.textSelected = false;
+                state.textCursor = 0;
+            } else {
+                clampCursor();
+                state.textCursor = std::max(0, state.textCursor - 1);
+            }
+        } else if (key == GLFW_KEY_RIGHT) {
+            if (state.textSelected) {
+                state.textSelected = false;
+                state.textCursor = static_cast<int>(state.text.size());
+            } else {
+                clampCursor();
+                state.textCursor =
+                    std::min(static_cast<int>(state.text.size()), state.textCursor + 1);
+            }
+        } else if (key == GLFW_KEY_HOME) {
+            state.textSelected = false;
+            state.textCursor = 0;
+        } else if (key == GLFW_KEY_END) {
+            state.textSelected = false;
+            state.textCursor = static_cast<int>(state.text.size());
         } else if (key == GLFW_KEY_BACKSPACE) {
             if (state.textSelected) {
                 state.text.clear();
                 state.textSelected = false;
-            } else if (!state.text.empty()) {
-                state.text.pop_back();
+                state.textCursor = 0;
+            } else {
+                clampCursor();
+                if (state.textCursor > 0) {
+                    state.text.erase(state.text.begin() + state.textCursor - 1);
+                    --state.textCursor;
+                }
+            }
+        } else if (key == GLFW_KEY_DELETE) {
+            if (state.textSelected) {
+                state.text.clear();
+                state.textSelected = false;
+                state.textCursor = 0;
+            } else {
+                clampCursor();
+                if (state.textCursor < static_cast<int>(state.text.size())) {
+                    state.text.erase(state.text.begin() + state.textCursor);
+                }
             }
         } else if (!hasTextInput &&
                    (key >= GLFW_KEY_0 && key <= GLFW_KEY_9)) {

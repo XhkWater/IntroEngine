@@ -206,13 +206,22 @@
             circlePreview32 != nullptr && circlePreview32->vertices.size() == 32 &&
             circlePreview32->polygons.size() == 1 &&
             circlePreview32->polygons[0].size() == 32;
-        bool circleArrowRight = false;
-        bool circleArrowLeft = false;
+        bool circleCaretInsert = false;
+        bool circleCaretBackspace = false;
         if (circlePanelOpened) {
-            flatKeys({GLFW_KEY_RIGHT});
-            circleArrowRight = flatWs.ScenePrimitivePanelVertexCount() == 33;
+            // Left/right move the text caret; digits insert at the caret and
+            // Backspace deletes the digit before it.
             flatKeys({GLFW_KEY_LEFT});
-            circleArrowLeft = flatWs.ScenePrimitivePanelVertexCount() == 32;
+            flatKeys({GLFW_KEY_RIGHT});
+            flatKeys({GLFW_KEY_5});
+            circleCaretInsert = flatWs.ScenePrimitivePanelVertexText() == "352" &&
+                                flatWs.ScenePrimitivePanelVertexCount() == 352;
+            flatKeys({GLFW_KEY_LEFT});
+            flatKeys({GLFW_KEY_BACKSPACE});
+            circleCaretBackspace = flatWs.ScenePrimitivePanelVertexText() == "52" &&
+                                   flatWs.ScenePrimitivePanelVertexCount() == 52;
+            // Up/Down still step the count and reselect the whole value.
+            flatKeys({GLFW_KEY_UP});
             flatKeys({GLFW_KEY_4});
         }
         const bool circleTyped = flatWs.ScenePrimitivePanelVertexText() == "4";
@@ -231,7 +240,7 @@
         const SceneMesh circleMesh =
             circleObject >= 0 ? flatWs.SceneObjectMesh(flatPanel, circleObject) : SceneMesh{};
         check(circleMenuOk && circlePanelOpened && circlePanelBottomLeft &&
-                  circlePreview32Ok && circleArrowRight && circleArrowLeft &&
+                  circlePreview32Ok && circleCaretInsert && circleCaretBackspace &&
                   circleTyped && circlePreview4Ok &&
                   !flatWs.ScenePrimitivePanelActive() &&
                   flatWs.ScenePrimitivePanelPreviewMesh() == nullptr && circleObject >= 0 &&

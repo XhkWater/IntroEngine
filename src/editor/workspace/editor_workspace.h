@@ -1264,6 +1264,7 @@ private:
         int choice = 9; // 9 = 圆形, 10 = 圆环
         std::string text = "32";
         bool textSelected = true;
+        int textCursor = 2;
         // Live geometry preview for the current vertex count.
         SceneMesh preview{};
     };
