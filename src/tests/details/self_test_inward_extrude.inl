@@ -255,12 +255,13 @@
         // where round-off used to win the depth test along the dent's ring.
         // Six 25%-closer wheel notches bring the default 14-unit view to the
         // same ~2.5-unit close-up the old ten-percent steps reached in 16.
-        moveTo(240.0f, 700.0f);
+        // Inside the 3D viewport body, above the action-editor dock.
+        moveTo(240.0f, 420.0f);
         for (int i = 0; i < 6; ++i) {
             UiInput wheel;
             wheel.time = advance();
             wheel.mouseX = 240.0f;
-            wheel.mouseY = 700.0f;
+            wheel.mouseY = 420.0f;
             wheel.scrollY = 1.0f;
             (void)ws.Update(wheel);
         }
@@ -268,9 +269,9 @@
         settle.time = idle.time + 0.2;
         idle.time = settle.time;
         settle.mouseX = 240.0f;
-        settle.mouseY = 700.0f;
+        settle.mouseY = 420.0f;
         (void)ws.Update(settle);
-        moveTo(240.0f, 700.0f);
+        moveTo(240.0f, 420.0f);
         sendKeys({GLFW_KEY_TAB});
         sendKeys({GLFW_KEY_3});
         const SceneMesh overlapMesh = ws.SceneObjectMesh(panel, cubeId);

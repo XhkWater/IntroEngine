@@ -231,17 +231,94 @@ bool PlayerSetMousePosition(float x, float y) {
     return true;
 }
 
+bool g_mouseButtonHeld[8] = {};
+bool g_mouseButtonPressed[8] = {};
+bool g_mouseButtonReleased[8] = {};
+
+bool PlayerGetMouseButton(int button) {
+    return button >= 0 && button < 8 && g_mouseButtonHeld[button];
+}
+
+bool PlayerGetMouseButtonDown(int button) {
+    return button >= 0 && button < 8 && g_mouseButtonPressed[button];
+}
+
+bool PlayerGetMouseButtonUp(int button) {
+    return button >= 0 && button < 8 && g_mouseButtonReleased[button];
+}
+
+SceneDocument* g_runtimeDoc = nullptr;
+const IE::ScriptApi* g_runtimeApi = nullptr;
+ScriptLibrary* g_runtimeLibrary = nullptr;
+
+IE::Vector3 ToIeVector(const Vec3& v) { return IE::Vector3{v.x, v.y, v.z}; }
+
 struct RuntimeInstance {
     int objectId = -1;
     int scriptIndex = -1;
     int classIndex = -1;
     std::string className;
+    std::string scriptPath;
     IE::Component* component = nullptr;
-    IE::Transform transform;
     bool started = false;
+    bool removed = false;
 };
 
 std::vector<std::unique_ptr<RuntimeInstance>>* g_componentRuntime = nullptr;
+
+struct ObjectTransformEntry {
+    int objectId = -1;
+    IE::Transform transform;
+};
+
+std::vector<std::unique_ptr<ObjectTransformEntry>>* g_objectTransforms = nullptr;
+
+IE::Transform* GetOrCreateObjectTransform(int objectId) {
+    if (g_objectTransforms == nullptr || g_runtimeDoc == nullptr) {
+        return nullptr;
+    }
+    const SceneObject* object = g_runtimeDoc->FindObject(objectId);
+    if (object == nullptr) {
+        return nullptr;
+    }
+    for (auto& entry : *g_objectTransforms) {
+        if (entry->objectId == objectId) {
+            return &entry->transform;
+        }
+    }
+    auto entry = std::make_unique<ObjectTransformEntry>();
+    entry->objectId = objectId;
+    entry->transform.position = ToIeVector(object->transform.position);
+    entry->transform.rotation = ToIeVector(object->transform.rotation);
+    entry->transform.scale = ToIeVector(object->transform.scale);
+    IE::Transform* result = &entry->transform;
+    g_objectTransforms->push_back(std::move(entry));
+    return result;
+}
+
+void SyncObjectTransforms() {
+    if (g_objectTransforms == nullptr || g_runtimeDoc == nullptr) {
+        return;
+    }
+    for (auto it = g_objectTransforms->begin(); it != g_objectTransforms->end();) {
+        ObjectTransformEntry& entry = **it;
+        SceneObject* object = g_runtimeDoc->FindObject(entry.objectId);
+        if (object == nullptr) {
+            it = g_objectTransforms->erase(it);
+            continue;
+        }
+        object->transform.position = {entry.transform.position.x,
+                                      entry.transform.position.y,
+                                      entry.transform.position.z};
+        object->transform.rotation = {entry.transform.rotation.x,
+                                      entry.transform.rotation.y,
+                                      entry.transform.rotation.z};
+        object->transform.scale = {entry.transform.scale.x,
+                                   entry.transform.scale.y,
+                                   entry.transform.scale.z};
+        ++it;
+    }
+}
 
 RuntimeInstance* FindRuntimeInstance(IE::Component* component) {
     if (g_componentRuntime == nullptr || component == nullptr) {
@@ -255,6 +332,52 @@ RuntimeInstance* FindRuntimeInstance(IE::Component* component) {
     return nullptr;
 }
 
+void MarkObjectsRemoved(const std::vector<int>& objectIds) {
+    if (g_componentRuntime == nullptr) {
+        return;
+    }
+    for (auto& pointer : *g_componentRuntime) {
+        RuntimeInstance& instance = *pointer;
+        if (instance.removed || instance.component == nullptr) {
+            continue;
+        }
+        if (std::find(objectIds.begin(), objectIds.end(), instance.objectId) !=
+            objectIds.end()) {
+            instance.removed = true;
+        }
+    }
+}
+
+void CleanupRemovedRuntime() {
+    if (g_componentRuntime == nullptr || g_runtimeApi == nullptr) {
+        return;
+    }
+    auto& runtime = *g_componentRuntime;
+    for (size_t i = 0; i < runtime.size();) {
+        RuntimeInstance& instance = *runtime[i];
+        if (!instance.removed) {
+            ++i;
+            continue;
+        }
+        if (instance.component != nullptr) {
+            try {
+                if (g_runtimeApi->CallDestroy) {
+                    g_runtimeApi->CallDestroy(instance.component);
+                }
+            } catch (...) {
+            }
+            try {
+                if (g_runtimeApi->Destroy) {
+                    g_runtimeApi->Destroy(instance.classIndex, instance.component);
+                }
+            } catch (...) {
+            }
+            instance.component = nullptr;
+        }
+        runtime.erase(runtime.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+}
+
 // Host side of IE::Component::GetComponent<T> / GetComponents<T>. The script
 // library owns the class list; the host only knows each instance's runtime
 // class name and its scene object, which is enough to answer both queries.
@@ -264,6 +387,9 @@ IE::Component* PlayerFindComponent(IE::Component* source, const char* typeName) 
         return nullptr;
     }
     for (auto& instance : *g_componentRuntime) {
+        if (instance->removed || instance->component == nullptr) {
+            continue;
+        }
         if (instance->objectId == self->objectId && instance->className == typeName) {
             return instance->component;
         }
@@ -279,6 +405,9 @@ int PlayerFindComponents(IE::Component* source, const char* typeName,
     }
     int count = 0;
     for (auto& instance : *g_componentRuntime) {
+        if (instance->removed || instance->component == nullptr) {
+            continue;
+        }
         if (instance->objectId != self->objectId) {
             continue;
         }
@@ -296,7 +425,911 @@ int PlayerFindComponents(IE::Component* source, const char* typeName,
     return count < capacity ? count : capacity;
 }
 
-IE::Vector3 ToIeVector(const Vec3& v) { return IE::Vector3{v.x, v.y, v.z}; }
+// ---------------------------------------------------------------------------
+// GameObject / Scene script API host
+// ---------------------------------------------------------------------------
+
+bool EqualsNoCase(const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < a.size(); ++i) {
+        unsigned char ca = static_cast<unsigned char>(a[i]);
+        unsigned char cb = static_cast<unsigned char>(b[i]);
+        if (ca >= 'A' && ca <= 'Z') {
+            ca = static_cast<unsigned char>(ca - 'A' + 'a');
+        }
+        if (cb >= 'A' && cb <= 'Z') {
+            cb = static_cast<unsigned char>(cb - 'A' + 'a');
+        }
+        if (ca != cb) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CollectionIsWithin(const SceneDocument& doc, int collectionId, int ancestorId) {
+    if (ancestorId < 0) {
+        return true;
+    }
+    int current = collectionId;
+    for (size_t guard = 0; current != -1 && guard < 100000; ++guard) {
+        if (current == ancestorId) {
+            return true;
+        }
+        const SceneCollection* collection = doc.FindCollection(current);
+        current = collection != nullptr ? collection->parentCollectionId : -1;
+    }
+    return false;
+}
+
+int PlayerApiFindObject(const char* name, int collectionId) {
+    if (g_runtimeDoc == nullptr || name == nullptr) {
+        return -1;
+    }
+    if (collectionId >= 0 && g_runtimeDoc->FindCollection(collectionId) == nullptr) {
+        return -1;
+    }
+    const std::string wanted(name);
+    for (const SceneObject& object : g_runtimeDoc->Objects()) {
+        if (!EqualsNoCase(object.name, wanted)) {
+            continue;
+        }
+        if (collectionId >= 0 &&
+            !CollectionIsWithin(*g_runtimeDoc, object.collectionId, collectionId)) {
+            continue;
+        }
+        return object.id;
+    }
+    return -1;
+}
+
+int PlayerApiCreateObject(const char* name, int parentId, int collectionId) {
+    if (g_runtimeDoc == nullptr) {
+        return -1;
+    }
+    int destinationCollection = collectionId;
+    if (parentId >= 0) {
+        const SceneObject* parent = g_runtimeDoc->FindObject(parentId);
+        if (parent == nullptr) {
+            return -1;
+        }
+        destinationCollection = parent->collectionId;
+    } else {
+        parentId = -1;
+        if (!g_runtimeDoc->IsCollection(destinationCollection)) {
+            destinationCollection = g_runtimeDoc->RootCollection();
+        }
+    }
+    const int objectId = g_runtimeDoc->AddEmptyObject(destinationCollection);
+    if (objectId < 0) {
+        return -1;
+    }
+    const std::string requested = name != nullptr ? std::string(name) : std::string();
+    if (!requested.empty()) {
+        std::string error;
+        const std::string unique = g_runtimeDoc->UniqueObjectName(requested);
+        (void)g_runtimeDoc->RenameObject(objectId, unique, error);
+    }
+    if (parentId >= 0) {
+        g_runtimeDoc->SetObjectParent(objectId, parentId, SceneParentMode::Object);
+    }
+    return objectId;
+}
+
+int PlayerApiDuplicateObject(int sourceId, int parentId, int collectionId) {
+    if (g_runtimeDoc == nullptr) {
+        return -1;
+    }
+    const SceneObject* source = g_runtimeDoc->FindObject(sourceId);
+    if (source == nullptr) {
+        return -1;
+    }
+    int destinationParent = -1;
+    int destinationCollection = -1;
+    if (parentId >= 0) {
+        const SceneObject* parent = g_runtimeDoc->FindObject(parentId);
+        if (parent == nullptr || parentId == sourceId ||
+            g_runtimeDoc->IsAncestorObject(sourceId, parentId)) {
+            return -1;
+        }
+        destinationParent = parentId;
+        destinationCollection = parent->collectionId;
+    } else if (collectionId >= 0) {
+        if (g_runtimeDoc->FindCollection(collectionId) == nullptr) {
+            return -1;
+        }
+        destinationCollection = collectionId;
+    } else {
+        destinationParent = source->parentObjectId;
+        destinationCollection = source->collectionId;
+    }
+    SceneClipboard clipboard;
+    g_runtimeDoc->CopySelectionToClipboard({sourceId}, clipboard);
+    if (clipboard.Empty()) {
+        return -1;
+    }
+    const std::vector<int> roots = g_runtimeDoc->PasteClipboard(
+        clipboard, destinationCollection, destinationParent);
+    return roots.empty() ? -1 : roots.front();
+}
+
+bool PlayerApiIsObject(int objectId) {
+    return g_runtimeDoc != nullptr && g_runtimeDoc->IsObject(objectId);
+}
+
+const char* PlayerApiGetObjectName(int objectId) {
+    if (g_runtimeDoc == nullptr) {
+        return nullptr;
+    }
+    const SceneObject* object = g_runtimeDoc->FindObject(objectId);
+    return object != nullptr ? object->name.c_str() : nullptr;
+}
+
+bool PlayerApiSetObjectName(int objectId, const char* name) {
+    if (g_runtimeDoc == nullptr || name == nullptr) {
+        return false;
+    }
+    std::string error;
+    return g_runtimeDoc->RenameObject(objectId, name, error);
+}
+
+int PlayerApiGetObjectParent(int objectId) {
+    if (g_runtimeDoc == nullptr) {
+        return -1;
+    }
+    const SceneObject* object = g_runtimeDoc->FindObject(objectId);
+    return object != nullptr ? object->parentObjectId : -1;
+}
+
+bool PlayerApiSetObjectParent(int objectId, int parentId, bool keepWorldTransform) {
+    if (g_runtimeDoc == nullptr || !g_runtimeDoc->IsObject(objectId)) {
+        return false;
+    }
+    if (parentId < 0) {
+        (void)g_runtimeDoc->ClearObjectParent(objectId);
+        return true;
+    }
+    if (!g_runtimeDoc->IsObject(parentId) || parentId == objectId ||
+        g_runtimeDoc->IsAncestorObject(objectId, parentId)) {
+        return false;
+    }
+    return g_runtimeDoc->SetObjectParent(
+        objectId, parentId,
+        keepWorldTransform ? SceneParentMode::KeepTransform : SceneParentMode::Object);
+}
+
+int PlayerApiGetObjectCollection(int objectId) {
+    if (g_runtimeDoc == nullptr) {
+        return -1;
+    }
+    const SceneObject* object = g_runtimeDoc->FindObject(objectId);
+    return object != nullptr ? object->collectionId : -1;
+}
+
+bool PlayerApiSetObjectCollection(int objectId, int collectionId) {
+    if (g_runtimeDoc == nullptr || !g_runtimeDoc->FindCollection(collectionId)) {
+        return false;
+    }
+    return g_runtimeDoc->MoveObjectToCollection(objectId, collectionId);
+}
+
+bool PlayerApiDeleteObject(int objectId) {
+    if (g_runtimeDoc == nullptr || !g_runtimeDoc->IsObject(objectId)) {
+        return false;
+    }
+    const std::vector<int> subtree = g_runtimeDoc->ObjectSubtreeIds(objectId);
+    MarkObjectsRemoved(subtree);
+    if (g_objectTransforms != nullptr) {
+        auto& entries = *g_objectTransforms;
+        entries.erase(std::remove_if(entries.begin(), entries.end(),
+                                     [&](const std::unique_ptr<ObjectTransformEntry>& entry) {
+                                         return std::find(subtree.begin(), subtree.end(),
+                                                          entry->objectId) != subtree.end();
+                                     }),
+                      entries.end());
+    }
+    return g_runtimeDoc->DeleteObject(objectId);
+}
+
+int PlayerApiGetRootCollection() {
+    return g_runtimeDoc != nullptr ? g_runtimeDoc->RootCollection() : -1;
+}
+
+int PlayerApiFindCollection(const char* name, int parentCollectionId) {
+    if (g_runtimeDoc == nullptr || name == nullptr) {
+        return -1;
+    }
+    if (parentCollectionId >= 0 &&
+        g_runtimeDoc->FindCollection(parentCollectionId) == nullptr) {
+        return -1;
+    }
+    const std::string wanted(name);
+    for (const SceneCollection& collection : g_runtimeDoc->Collections()) {
+        if (!EqualsNoCase(collection.name, wanted)) {
+            continue;
+        }
+        if (parentCollectionId >= 0 &&
+            !CollectionIsWithin(*g_runtimeDoc, collection.id, parentCollectionId)) {
+            continue;
+        }
+        return collection.id;
+    }
+    return -1;
+}
+
+int PlayerApiCreateCollection(const char* name, int parentCollectionId) {
+    if (g_runtimeDoc == nullptr) {
+        return -1;
+    }
+    if (parentCollectionId < 0 ||
+        g_runtimeDoc->FindCollection(parentCollectionId) == nullptr) {
+        parentCollectionId = g_runtimeDoc->RootCollection();
+    }
+    const int collectionId = g_runtimeDoc->AddCollection(parentCollectionId);
+    if (collectionId < 0) {
+        return -1;
+    }
+    const std::string requested = name != nullptr ? std::string(name) : std::string();
+    if (!requested.empty()) {
+        std::string error;
+        const std::string unique = g_runtimeDoc->UniqueCollectionName(requested);
+        (void)g_runtimeDoc->RenameCollection(collectionId, unique, error);
+    }
+    return collectionId;
+}
+
+const char* PlayerApiGetCollectionName(int collectionId) {
+    if (g_runtimeDoc == nullptr) {
+        return nullptr;
+    }
+    const SceneCollection* collection = g_runtimeDoc->FindCollection(collectionId);
+    return collection != nullptr ? collection->name.c_str() : nullptr;
+}
+
+IE::Transform* PlayerApiGetTransform(int objectId) {
+    return GetOrCreateObjectTransform(objectId);
+}
+
+bool PlayerApiHasBuiltinComponent(int objectId, int type) {
+    if (g_runtimeDoc == nullptr || type < 0 || type > 4) {
+        return false;
+    }
+    return g_runtimeDoc->HasComponent(objectId, static_cast<SceneComponentType>(type));
+}
+
+bool PlayerApiAddBuiltinComponent(int objectId, int type) {
+    if (g_runtimeDoc == nullptr || type <= 0 || type > 4) {
+        return false;
+    }
+    std::string error;
+    return g_runtimeDoc->AddComponent(objectId, static_cast<SceneComponentType>(type), error);
+}
+
+bool PlayerApiRemoveBuiltinComponent(int objectId, int type) {
+    if (g_runtimeDoc == nullptr || type <= 0 || type > 4) {
+        return false;
+    }
+    std::string error;
+    return g_runtimeDoc->RemoveComponent(objectId, static_cast<SceneComponentType>(type),
+                                         error);
+}
+
+IE::Component* PlayerApiFindScriptComponent(int objectId, const char* className) {
+    if (g_componentRuntime == nullptr) {
+        return nullptr;
+    }
+    for (auto& instance : *g_componentRuntime) {
+        if (instance->removed || instance->component == nullptr ||
+            instance->objectId != objectId) {
+            continue;
+        }
+        if (className == nullptr || instance->className == className) {
+            return instance->component;
+        }
+    }
+    return nullptr;
+}
+
+int PlayerApiFindScriptComponents(int objectId, const char* className, IE::Component** out,
+                                  int capacity) {
+    if (g_componentRuntime == nullptr) {
+        return 0;
+    }
+    int count = 0;
+    for (auto& instance : *g_componentRuntime) {
+        if (instance->removed || instance->component == nullptr ||
+            instance->objectId != objectId) {
+            continue;
+        }
+        if (className != nullptr && instance->className != className) {
+            continue;
+        }
+        if (out != nullptr && count < capacity) {
+            out[count] = instance->component;
+        }
+        ++count;
+    }
+    if (out == nullptr) {
+        return count;
+    }
+    return count < capacity ? count : capacity;
+}
+
+IE::Component* PlayerApiAddScriptComponent(int objectId, const char* className) {
+    if (g_runtimeDoc == nullptr || g_runtimeApi == nullptr || g_runtimeLibrary == nullptr ||
+        g_componentRuntime == nullptr || className == nullptr) {
+        return nullptr;
+    }
+    SceneObject* object = g_runtimeDoc->FindObject(objectId);
+    if (object == nullptr) {
+        return nullptr;
+    }
+    const int classIndex = g_runtimeLibrary->FindClass(className);
+    if (classIndex < 0 || g_runtimeApi->Create == nullptr) {
+        return nullptr;
+    }
+    IE::Component* component = g_runtimeApi->Create(classIndex);
+    if (component == nullptr) {
+        return nullptr;
+    }
+    IE::Transform* transform = GetOrCreateObjectTransform(objectId);
+    if (transform == nullptr) {
+        if (g_runtimeApi->Destroy != nullptr) {
+            g_runtimeApi->Destroy(classIndex, component);
+        }
+        return nullptr;
+    }
+    if (g_runtimeApi->AttachTransform != nullptr) {
+        g_runtimeApi->AttachTransform(component, transform);
+    }
+
+    SceneScriptInstance script;
+    script.className = className;
+    if (g_runtimeApi->GetClassSourcePath != nullptr) {
+        const char* path = g_runtimeApi->GetClassSourcePath(classIndex);
+        script.path = path != nullptr ? path : "";
+    }
+    const int fieldCount =
+        g_runtimeApi->GetFieldCount != nullptr ? g_runtimeApi->GetFieldCount(classIndex) : 0;
+    for (int f = 0; f < fieldCount; ++f) {
+        const char* fieldName =
+            g_runtimeApi->GetFieldName != nullptr
+                ? g_runtimeApi->GetFieldName(classIndex, f)
+                : nullptr;
+        if (fieldName == nullptr) {
+            continue;
+        }
+        SceneScriptField field;
+        field.name = fieldName;
+        field.type = g_runtimeApi->GetFieldType != nullptr
+                         ? g_runtimeApi->GetFieldType(classIndex, f)
+                         : 0;
+        if (field.type == static_cast<int>(ScriptFieldType::String)) {
+            const char* text = g_runtimeApi->GetFieldString != nullptr
+                                   ? g_runtimeApi->GetFieldString(classIndex, component, f)
+                                   : nullptr;
+            field.text = text != nullptr ? text : "";
+        } else {
+            double values[4] = {0.0, 0.0, 0.0, 0.0};
+            if (g_runtimeApi->GetFieldValue != nullptr) {
+                g_runtimeApi->GetFieldValue(classIndex, component, f, values);
+            }
+            for (int i = 0; i < 4; ++i) {
+                field.value[i] = static_cast<float>(values[i]);
+            }
+        }
+        script.fields.push_back(std::move(field));
+    }
+    object->scripts.push_back(std::move(script));
+
+    auto instance = std::make_unique<RuntimeInstance>();
+    instance->objectId = objectId;
+    instance->scriptIndex = static_cast<int>(object->scripts.size()) - 1;
+    instance->classIndex = classIndex;
+    instance->className = className;
+    instance->scriptPath = object->scripts.back().path;
+    instance->component = component;
+    g_componentRuntime->push_back(std::move(instance));
+    return component;
+}
+
+bool PlayerApiRemoveScriptComponent(IE::Component* component) {
+    if (g_componentRuntime == nullptr || g_runtimeDoc == nullptr || component == nullptr) {
+        return false;
+    }
+    for (auto& pointer : *g_componentRuntime) {
+        RuntimeInstance& instance = *pointer;
+        if (instance.component != component) {
+            continue;
+        }
+        if (instance.removed) {
+            return false;
+        }
+        instance.removed = true;
+        if (SceneObject* object = g_runtimeDoc->FindObject(instance.objectId)) {
+            for (auto it = object->scripts.begin(); it != object->scripts.end(); ++it) {
+                if (it->className == instance.className &&
+                    it->path == instance.scriptPath) {
+                    object->scripts.erase(it);
+                    break;
+                }
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+int ScriptFieldIndex(int classIndex, const std::string& fieldName) {
+    if (g_runtimeApi == nullptr || g_runtimeApi->GetFieldCount == nullptr ||
+        g_runtimeApi->GetFieldName == nullptr) {
+        return -1;
+    }
+    const int fieldCount = g_runtimeApi->GetFieldCount(classIndex);
+    for (int f = 0; f < fieldCount; ++f) {
+        const char* name = g_runtimeApi->GetFieldName(classIndex, f);
+        if (name != nullptr && fieldName == name) {
+            return f;
+        }
+    }
+    return -1;
+}
+
+int PlayerApiGetFieldType(int objectId, const char* component, const char* field) {
+    if (g_runtimeDoc == nullptr || component == nullptr || field == nullptr) {
+        return -1;
+    }
+    const SceneObject* object = g_runtimeDoc->FindObject(objectId);
+    if (object == nullptr) {
+        return -1;
+    }
+    const std::string comp(component);
+    const std::string name(field);
+    if (comp == "Transform") {
+        if (name == "position" || name == "rotation" || name == "scale") {
+            return 3;
+        }
+        return -1;
+    }
+    if (comp == "Mesh") {
+        if (name == "smoothShading") {
+            return 2;
+        }
+        if (name == "autoSmoothAngle") {
+            return 0;
+        }
+        if (name == "shapeKind" || name == "vertexCount" || name == "polygonCount") {
+            return 1;
+        }
+        return -1;
+    }
+    if (comp == "MeshRenderer") {
+        if (name == "id" || name == "materialFile") {
+            return 4;
+        }
+        if (name == "materialMode") {
+            return 1;
+        }
+        return -1;
+    }
+    if (comp == "Light") {
+        if (name == "color") {
+            return 3;
+        }
+        if (name == "type" || name == "mode" || name == "areaShape" || name == "shadowType") {
+            return 1;
+        }
+        if (name == "intensity" || name == "indirectMultiplier" || name == "range" ||
+            name == "spotAngle" || name == "innerSpotAngle" || name == "areaWidth" ||
+            name == "areaHeight" || name == "areaRadius" || name == "shadowStrength" ||
+            name == "shadowBias" || name == "shadowNormalBias" ||
+            name == "shadowNearPlane") {
+            return 0;
+        }
+        return -1;
+    }
+    if (comp == "Camera") {
+        if (name == "backgroundColor") {
+            return 3;
+        }
+        if (name == "projection") {
+            return 1;
+        }
+        if (name == "fieldOfView" || name == "orthographicSize" || name == "nearClipPlane" ||
+            name == "farClipPlane") {
+            return 0;
+        }
+        return -1;
+    }
+    const int classIndex = g_runtimeLibrary != nullptr ? g_runtimeLibrary->FindClass(comp)
+                                                       : -1;
+    if (classIndex < 0) {
+        return -1;
+    }
+    const int fieldIndex = ScriptFieldIndex(classIndex, name);
+    if (fieldIndex < 0) {
+        return -1;
+    }
+    return g_runtimeApi->GetFieldType != nullptr
+               ? g_runtimeApi->GetFieldType(classIndex, fieldIndex)
+               : 0;
+}
+
+bool PlayerApiGetFieldValue(int objectId, const char* component, const char* field,
+                            double* out) {
+    if (g_runtimeDoc == nullptr || component == nullptr || field == nullptr || out == nullptr) {
+        return false;
+    }
+    SceneObject* object = g_runtimeDoc->FindObject(objectId);
+    if (object == nullptr) {
+        return false;
+    }
+    const std::string comp(component);
+    const std::string name(field);
+    if (comp == "Transform") {
+        IE::Transform* transform = GetOrCreateObjectTransform(objectId);
+        if (transform == nullptr) {
+            return false;
+        }
+        const IE::Vector3* value = nullptr;
+        if (name == "position") {
+            value = &transform->position;
+        } else if (name == "rotation") {
+            value = &transform->rotation;
+        } else if (name == "scale") {
+            value = &transform->scale;
+        } else {
+            return false;
+        }
+        out[0] = value->x;
+        out[1] = value->y;
+        out[2] = value->z;
+        return true;
+    }
+    if (comp == "Mesh") {
+        if (name == "shapeKind") {
+            out[0] = object->shapeKind.has_value()
+                         ? static_cast<double>(static_cast<int>(*object->shapeKind))
+                         : -1.0;
+            return true;
+        }
+        if (!object->mesh.has_value()) {
+            return false;
+        }
+        if (name == "smoothShading") {
+            out[0] = object->mesh->smoothShading ? 1.0 : 0.0;
+            return true;
+        }
+        if (name == "autoSmoothAngle") {
+            out[0] = object->mesh->autoSmoothAngle;
+            return true;
+        }
+        if (name == "vertexCount") {
+            out[0] = static_cast<double>(object->mesh->vertices.size());
+            return true;
+        }
+        if (name == "polygonCount") {
+            out[0] = static_cast<double>(object->mesh->polygons.size());
+            return true;
+        }
+        return false;
+    }
+    if (comp == "MeshRenderer") {
+        if (object->meshRenderers.empty() || name != "materialMode") {
+            return false;
+        }
+        out[0] = static_cast<double>(static_cast<int>(object->meshRenderers[0].materialMode));
+        return true;
+    }
+    if (comp == "Light") {
+        if (!object->light.has_value()) {
+            return false;
+        }
+        const SceneLight& light = *object->light;
+        if (name == "color") {
+            out[0] = light.color.x;
+            out[1] = light.color.y;
+            out[2] = light.color.z;
+            return true;
+        }
+        if (name == "type") { out[0] = static_cast<int>(light.type); return true; }
+        if (name == "mode") { out[0] = static_cast<int>(light.mode); return true; }
+        if (name == "areaShape") { out[0] = static_cast<int>(light.areaShape); return true; }
+        if (name == "shadowType") { out[0] = static_cast<int>(light.shadowType); return true; }
+        if (name == "intensity") { out[0] = light.intensity; return true; }
+        if (name == "indirectMultiplier") { out[0] = light.indirectMultiplier; return true; }
+        if (name == "range") { out[0] = light.range; return true; }
+        if (name == "spotAngle") { out[0] = light.spotAngle; return true; }
+        if (name == "innerSpotAngle") { out[0] = light.innerSpotAngle; return true; }
+        if (name == "areaWidth") { out[0] = light.areaWidth; return true; }
+        if (name == "areaHeight") { out[0] = light.areaHeight; return true; }
+        if (name == "areaRadius") { out[0] = light.areaRadius; return true; }
+        if (name == "shadowStrength") { out[0] = light.shadowStrength; return true; }
+        if (name == "shadowBias") { out[0] = light.shadowBias; return true; }
+        if (name == "shadowNormalBias") { out[0] = light.shadowNormalBias; return true; }
+        if (name == "shadowNearPlane") { out[0] = light.shadowNearPlane; return true; }
+        return false;
+    }
+    if (comp == "Camera") {
+        if (!object->camera.has_value()) {
+            return false;
+        }
+        const SceneCamera& camera = *object->camera;
+        if (name == "backgroundColor") {
+            out[0] = camera.backgroundColor.x;
+            out[1] = camera.backgroundColor.y;
+            out[2] = camera.backgroundColor.z;
+            return true;
+        }
+        if (name == "projection") { out[0] = static_cast<int>(camera.projection); return true; }
+        if (name == "fieldOfView") { out[0] = camera.fieldOfView; return true; }
+        if (name == "orthographicSize") { out[0] = camera.orthographicSize; return true; }
+        if (name == "nearClipPlane") { out[0] = camera.nearClipPlane; return true; }
+        if (name == "farClipPlane") { out[0] = camera.farClipPlane; return true; }
+        return false;
+    }
+    const int classIndex = g_runtimeLibrary != nullptr ? g_runtimeLibrary->FindClass(comp)
+                                                       : -1;
+    if (classIndex < 0 || g_runtimeApi == nullptr ||
+        g_runtimeApi->GetFieldValue == nullptr) {
+        return false;
+    }
+    const int fieldIndex = ScriptFieldIndex(classIndex, name);
+    if (fieldIndex < 0) {
+        return false;
+    }
+    IE::Component* scriptComponent =
+        PlayerApiFindScriptComponent(objectId, component);
+    if (scriptComponent == nullptr) {
+        return false;
+    }
+    g_runtimeApi->GetFieldValue(classIndex, scriptComponent, fieldIndex, out);
+    return true;
+}
+
+bool PlayerApiSetFieldValue(int objectId, const char* component, const char* field,
+                            const double* in) {
+    if (g_runtimeDoc == nullptr || component == nullptr || field == nullptr || in == nullptr) {
+        return false;
+    }
+    SceneObject* object = g_runtimeDoc->FindObject(objectId);
+    if (object == nullptr) {
+        return false;
+    }
+    const std::string comp(component);
+    const std::string name(field);
+    if (comp == "Transform") {
+        IE::Transform* transform = GetOrCreateObjectTransform(objectId);
+        if (transform == nullptr) {
+            return false;
+        }
+        if (name == "position") {
+            transform->position = {static_cast<float>(in[0]), static_cast<float>(in[1]),
+                                   static_cast<float>(in[2])};
+            return true;
+        }
+        if (name == "rotation") {
+            transform->rotation = {static_cast<float>(in[0]), static_cast<float>(in[1]),
+                                   static_cast<float>(in[2])};
+            return true;
+        }
+        if (name == "scale") {
+            transform->scale = {static_cast<float>(in[0]), static_cast<float>(in[1]),
+                                static_cast<float>(in[2])};
+            return true;
+        }
+        return false;
+    }
+    if (comp == "Mesh") {
+        if (name == "shapeKind" || name == "vertexCount" || name == "polygonCount") {
+            return false;
+        }
+        if (!object->mesh.has_value()) {
+            return false;
+        }
+        if (name == "smoothShading") {
+            object->mesh->smoothShading = in[0] != 0.0;
+            return true;
+        }
+        if (name == "autoSmoothAngle") {
+            object->mesh->autoSmoothAngle = static_cast<float>(in[0]);
+            return true;
+        }
+        return false;
+    }
+    if (comp == "MeshRenderer") {
+        if (object->meshRenderers.empty() || name != "materialMode") {
+            return false;
+        }
+        const int mode = static_cast<int>(in[0]);
+        if (mode != static_cast<int>(SceneMaterialMode::Realtime) &&
+            mode != static_cast<int>(SceneMaterialMode::Baked)) {
+            return false;
+        }
+        object->meshRenderers[0].materialMode = static_cast<SceneMaterialMode>(mode);
+        return true;
+    }
+    if (comp == "Light") {
+        if (!object->light.has_value()) {
+            return false;
+        }
+        SceneLight& light = *object->light;
+        if (name == "color") {
+            light.color = {static_cast<float>(in[0]), static_cast<float>(in[1]),
+                           static_cast<float>(in[2])};
+            return true;
+        }
+        if (name == "type") {
+            const int value = static_cast<int>(in[0]);
+            if (value < 0 || value > 3) { return false; }
+            light.type = static_cast<SceneLightType>(value);
+            return true;
+        }
+        if (name == "mode") {
+            const int value = static_cast<int>(in[0]);
+            if (value < 0 || value > 2) { return false; }
+            light.mode = static_cast<SceneLightMode>(value);
+            return true;
+        }
+        if (name == "areaShape") {
+            const int value = static_cast<int>(in[0]);
+            if (value < 0 || value > 1) { return false; }
+            light.areaShape = static_cast<SceneAreaLightShape>(value);
+            return true;
+        }
+        if (name == "shadowType") {
+            const int value = static_cast<int>(in[0]);
+            if (value < 0 || value > 2) { return false; }
+            light.shadowType = static_cast<SceneShadowType>(value);
+            return true;
+        }
+        const auto assign = [&](float& target) {
+            target = static_cast<float>(in[0]);
+            return true;
+        };
+        if (name == "intensity") { return assign(light.intensity); }
+        if (name == "indirectMultiplier") { return assign(light.indirectMultiplier); }
+        if (name == "range") { return assign(light.range); }
+        if (name == "spotAngle") { return assign(light.spotAngle); }
+        if (name == "innerSpotAngle") { return assign(light.innerSpotAngle); }
+        if (name == "areaWidth") { return assign(light.areaWidth); }
+        if (name == "areaHeight") { return assign(light.areaHeight); }
+        if (name == "areaRadius") { return assign(light.areaRadius); }
+        if (name == "shadowStrength") { return assign(light.shadowStrength); }
+        if (name == "shadowBias") { return assign(light.shadowBias); }
+        if (name == "shadowNormalBias") { return assign(light.shadowNormalBias); }
+        if (name == "shadowNearPlane") { return assign(light.shadowNearPlane); }
+        return false;
+    }
+    if (comp == "Camera") {
+        if (!object->camera.has_value()) {
+            return false;
+        }
+        SceneCamera& camera = *object->camera;
+        if (name == "backgroundColor") {
+            camera.backgroundColor = {static_cast<float>(in[0]), static_cast<float>(in[1]),
+                                      static_cast<float>(in[2])};
+            return true;
+        }
+        if (name == "projection") {
+            const int value = static_cast<int>(in[0]);
+            if (value < 0 || value > 1) { return false; }
+            camera.projection = static_cast<SceneCameraProjection>(value);
+            return true;
+        }
+        const auto assign = [&](float& target) {
+            target = static_cast<float>(in[0]);
+            return true;
+        };
+        if (name == "fieldOfView") { return assign(camera.fieldOfView); }
+        if (name == "orthographicSize") { return assign(camera.orthographicSize); }
+        if (name == "nearClipPlane") { return assign(camera.nearClipPlane); }
+        if (name == "farClipPlane") { return assign(camera.farClipPlane); }
+        return false;
+    }
+    const int classIndex = g_runtimeLibrary != nullptr ? g_runtimeLibrary->FindClass(comp)
+                                                       : -1;
+    if (classIndex < 0 || g_runtimeApi == nullptr ||
+        g_runtimeApi->SetFieldValue == nullptr) {
+        return false;
+    }
+    const int fieldIndex = ScriptFieldIndex(classIndex, name);
+    if (fieldIndex < 0) {
+        return false;
+    }
+    IE::Component* scriptComponent =
+        PlayerApiFindScriptComponent(objectId, component);
+    if (scriptComponent == nullptr) {
+        return false;
+    }
+    g_runtimeApi->SetFieldValue(classIndex, scriptComponent, fieldIndex, in);
+    return true;
+}
+
+const char* PlayerApiGetFieldString(int objectId, const char* component, const char* field) {
+    if (g_runtimeDoc == nullptr || component == nullptr || field == nullptr) {
+        return nullptr;
+    }
+    SceneObject* object = g_runtimeDoc->FindObject(objectId);
+    if (object == nullptr) {
+        return nullptr;
+    }
+    const std::string comp(component);
+    const std::string name(field);
+    if (comp == "MeshRenderer") {
+        if (object->meshRenderers.empty()) {
+            return nullptr;
+        }
+        if (name == "id") {
+            return object->meshRenderers[0].id.c_str();
+        }
+        if (name == "materialFile") {
+            return object->meshRenderers[0].materialFile.c_str();
+        }
+        return nullptr;
+    }
+    const int classIndex = g_runtimeLibrary != nullptr ? g_runtimeLibrary->FindClass(comp)
+                                                       : -1;
+    if (classIndex < 0 || g_runtimeApi == nullptr || g_runtimeApi->GetFieldString == nullptr) {
+        return nullptr;
+    }
+    const int fieldIndex = ScriptFieldIndex(classIndex, name);
+    if (fieldIndex < 0) {
+        return nullptr;
+    }
+    IE::Component* scriptComponent =
+        PlayerApiFindScriptComponent(objectId, component);
+    if (scriptComponent == nullptr) {
+        return nullptr;
+    }
+    return g_runtimeApi->GetFieldString(classIndex, scriptComponent, fieldIndex);
+}
+
+bool PlayerApiSetFieldString(int objectId, const char* component, const char* field,
+                             const char* value) {
+    if (g_runtimeDoc == nullptr || component == nullptr || field == nullptr) {
+        return false;
+    }
+    SceneObject* object = g_runtimeDoc->FindObject(objectId);
+    if (object == nullptr) {
+        return false;
+    }
+    const std::string comp(component);
+    const std::string name(field);
+    const std::string text = value != nullptr ? value : "";
+    if (comp == "MeshRenderer") {
+        if (object->meshRenderers.empty()) {
+            return false;
+        }
+        if (name == "id") {
+            std::string error;
+            return g_runtimeDoc->RenameMeshRenderer(objectId, 0, text, error);
+        }
+        if (name == "materialFile") {
+            object->meshRenderers[0].materialFile = text;
+            return true;
+        }
+        return false;
+    }
+    const int classIndex = g_runtimeLibrary != nullptr ? g_runtimeLibrary->FindClass(comp)
+                                                       : -1;
+    if (classIndex < 0 || g_runtimeApi == nullptr || g_runtimeApi->SetFieldString == nullptr) {
+        return false;
+    }
+    const int fieldIndex = ScriptFieldIndex(classIndex, name);
+    if (fieldIndex < 0) {
+        return false;
+    }
+    IE::Component* scriptComponent =
+        PlayerApiFindScriptComponent(objectId, component);
+    if (scriptComponent == nullptr) {
+        return false;
+    }
+    g_runtimeApi->SetFieldString(classIndex, scriptComponent, fieldIndex, text.c_str());
+    return true;
+}
 
 } // namespace
 
@@ -353,6 +1386,12 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             " 个组件类");
 
     std::vector<std::unique_ptr<RuntimeInstance>> runtime;
+    std::vector<std::unique_ptr<ObjectTransformEntry>> objectTransforms;
+    g_runtimeDoc = &doc;
+    g_runtimeApi = api;
+    g_runtimeLibrary = &library;
+    g_componentRuntime = &runtime;
+    g_objectTransforms = &objectTransforms;
     for (const SceneObject& object : doc.Objects()) {
         for (size_t s = 0; s < object.scripts.size(); ++s) {
             const SceneScriptInstance& script = object.scripts[s];
@@ -374,12 +1413,11 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             instance->scriptIndex = static_cast<int>(s);
             instance->classIndex = classIndex;
             instance->className = script.className;
+            instance->scriptPath = script.path;
             instance->component = component;
-            instance->transform.position = ToIeVector(object.transform.position);
-            instance->transform.rotation = ToIeVector(object.transform.rotation);
-            instance->transform.scale = ToIeVector(object.transform.scale);
-            if (api->AttachTransform) {
-                api->AttachTransform(component, &instance->transform);
+            IE::Transform* transform = GetOrCreateObjectTransform(object.id);
+            if (api->AttachTransform && transform != nullptr) {
+                api->AttachTransform(component, transform);
             }
             // Push the inspector's field values (including user edits) into
             // the freshly created component before Start / Update run.
@@ -415,7 +1453,6 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             runtime.push_back(std::move(instance));
         }
     }
-    g_componentRuntime = &runtime;
     if (api->InitComponentLookup) {
         api->InitComponentLookup(&PlayerFindComponent, &PlayerFindComponents);
     }
@@ -445,6 +1482,11 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             instance.component = nullptr;
         }
         g_componentRuntime = nullptr;
+        g_objectTransforms = nullptr;
+        g_runtimeDoc = nullptr;
+        g_runtimeApi = nullptr;
+        g_runtimeLibrary = nullptr;
+        objectTransforms.clear();
     };
 
     // ---- Window + Vulkan UI renderer ------------------------------------
@@ -552,6 +1594,43 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     if (api->InitMouse) {
         api->InitMouse(&PlayerGetMousePosition, &PlayerSetMousePosition);
     }
+    if (api->InitMouseButtons) {
+        api->InitMouseButtons(&PlayerGetMouseButton, &PlayerGetMouseButtonDown,
+                              &PlayerGetMouseButtonUp);
+    }
+    static const IE::Detail::GameObjectApi gameObjectApi = {
+        &PlayerApiFindObject,
+        &PlayerApiCreateObject,
+        &PlayerApiDuplicateObject,
+        &PlayerApiIsObject,
+        &PlayerApiGetObjectName,
+        &PlayerApiSetObjectName,
+        &PlayerApiGetObjectParent,
+        &PlayerApiSetObjectParent,
+        &PlayerApiGetObjectCollection,
+        &PlayerApiSetObjectCollection,
+        &PlayerApiDeleteObject,
+        &PlayerApiGetRootCollection,
+        &PlayerApiFindCollection,
+        &PlayerApiCreateCollection,
+        &PlayerApiGetCollectionName,
+        &PlayerApiGetTransform,
+        &PlayerApiHasBuiltinComponent,
+        &PlayerApiAddBuiltinComponent,
+        &PlayerApiRemoveBuiltinComponent,
+        &PlayerApiFindScriptComponent,
+        &PlayerApiFindScriptComponents,
+        &PlayerApiAddScriptComponent,
+        &PlayerApiRemoveScriptComponent,
+        &PlayerApiGetFieldType,
+        &PlayerApiGetFieldValue,
+        &PlayerApiSetFieldValue,
+        &PlayerApiGetFieldString,
+        &PlayerApiSetFieldString,
+    };
+    if (api->InitGameObject) {
+        api->InitGameObject(&gameObjectApi);
+    }
     api->SetDeltaTime(0.0f);
     if (!hiddenWindow) {
         glfwShowWindow(window);
@@ -589,9 +1668,26 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
 
         // ---- Tick script components ------------------------------------
         api->SetDeltaTime(dt);
-        for (auto& pointer : runtime) {
+        for (int button = 0; button < 8; ++button) {
+            bool down = false;
+            if (!hiddenWindow && g_playerWindow != nullptr) {
+                down = glfwGetMouseButton(g_playerWindow, button) == GLFW_PRESS;
+            }
+            g_mouseButtonPressed[button] = down && !g_mouseButtonHeld[button];
+            g_mouseButtonReleased[button] = !down && g_mouseButtonHeld[button];
+            g_mouseButtonHeld[button] = down;
+        }
+        for (size_t index = 0; index < runtime.size(); ++index) {
+            RuntimeInstance* pointer = runtime[index].get();
+            if (pointer == nullptr) {
+                continue;
+            }
             RuntimeInstance& instance = *pointer;
-            if (!instance.component) {
+            if (!instance.component || instance.removed) {
+                continue;
+            }
+            if (doc.FindObject(instance.objectId) == nullptr) {
+                instance.removed = true;
                 continue;
             }
             try {
@@ -601,7 +1697,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                         api->CallStart(instance.component);
                     }
                 }
-                if (api->CallUpdate) {
+                if (!instance.removed && instance.component && api->CallUpdate) {
                     api->CallUpdate(instance.component);
                 }
             } catch (const std::exception& ex) {
@@ -613,19 +1709,9 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                 runtimeError = true;
                 break;
             }
-            SceneObject* object = doc.FindObject(instance.objectId);
-            if (object) {
-                object->transform.position = {instance.transform.position.x,
-                                              instance.transform.position.y,
-                                              instance.transform.position.z};
-                object->transform.rotation = {instance.transform.rotation.x,
-                                              instance.transform.rotation.y,
-                                              instance.transform.rotation.z};
-                object->transform.scale = {instance.transform.scale.x,
-                                           instance.transform.scale.y,
-                                           instance.transform.scale.z};
-            }
         }
+        CleanupRemovedRuntime();
+        SyncObjectTransforms();
         if (runtimeError) {
             exitCode = 7;
             break;

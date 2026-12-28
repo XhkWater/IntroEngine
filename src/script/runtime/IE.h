@@ -17,6 +17,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <initializer_list>
 #include <string>
 #include <type_traits>
 #include <typeinfo>
@@ -348,6 +349,19 @@ constexpr KeyCode KEY_RIGHT_ALT = KeyCode::RightAlt;
 constexpr KeyCode KEY_RIGHT_SUPER = KeyCode::RightSuper;
 constexpr KeyCode KEY_MENU = KeyCode::Menu;
 
+// Mouse buttons use GLFW's button codes (0 = left, 1 = right, 2 = middle).
+enum class MouseButton : int {
+    Left = 0,
+    Right = 1,
+    Middle = 2,
+    Button4 = 3,
+    Button5 = 4,
+    Button6 = 5,
+    Button7 = 6,
+    Button8 = 7,
+    Last = Button8,
+};
+
 class Component;
 
 namespace Detail {
@@ -368,6 +382,52 @@ using GetMousePositionFn = bool (*)(float* x, float* y);
 using SetMousePositionFn = bool (*)(float x, float y);
 inline GetMousePositionFn g_getMousePosition = nullptr;
 inline SetMousePositionFn g_setMousePosition = nullptr;
+// Mouse button callbacks computed by the host once per tick:
+// g_getMouseButton is the held state; g_getMouseButtonDown is true only on the
+// first tick after the button went down; g_getMouseButtonUp is true only on the
+// first tick after the button was released.
+using MouseButtonFn = bool (*)(int button);
+inline MouseButtonFn g_getMouseButton = nullptr;
+inline MouseButtonFn g_getMouseButtonDown = nullptr;
+inline MouseButtonFn g_getMouseButtonUp = nullptr;
+
+// Host services backing GameObject and the IE::Scene helpers. The host owns
+// the scene document; every id is a SceneDocument object / collection id.
+struct GameObjectApi {
+    int (*FindObject)(const char* name, int collectionId);
+    int (*CreateObject)(const char* name, int parentId, int collectionId);
+    int (*DuplicateObject)(int sourceId, int parentId, int collectionId);
+    bool (*IsObject)(int objectId);
+    const char* (*GetObjectName)(int objectId);
+    bool (*SetObjectName)(int objectId, const char* name);
+    int (*GetObjectParent)(int objectId);
+    bool (*SetObjectParent)(int objectId, int parentId, bool keepWorldTransform);
+    int (*GetObjectCollection)(int objectId);
+    bool (*SetObjectCollection)(int objectId, int collectionId);
+    bool (*DeleteObject)(int objectId);
+    int (*GetRootCollection)();
+    int (*FindCollection)(const char* name, int parentCollectionId);
+    int (*CreateCollection)(const char* name, int parentCollectionId);
+    const char* (*GetCollectionName)(int collectionId);
+    Transform* (*GetTransform)(int objectId);
+    bool (*HasBuiltinComponent)(int objectId, int type);
+    bool (*AddBuiltinComponent)(int objectId, int type);
+    bool (*RemoveBuiltinComponent)(int objectId, int type);
+    Component* (*FindScriptComponent)(int objectId, const char* className);
+    int (*FindScriptComponents)(int objectId, const char* className, Component** out,
+                                int capacity);
+    Component* (*AddScriptComponent)(int objectId, const char* className);
+    bool (*RemoveScriptComponent)(Component* component);
+    int (*GetFieldType)(int objectId, const char* component, const char* field);
+    bool (*GetFieldValue)(int objectId, const char* component, const char* field,
+                          double* out);
+    bool (*SetFieldValue)(int objectId, const char* component, const char* field,
+                          const double* in);
+    const char* (*GetFieldString)(int objectId, const char* component, const char* field);
+    bool (*SetFieldString)(int objectId, const char* component, const char* field,
+                           const char* value);
+};
+inline const GameObjectApi* g_gameObjectApi = nullptr;
 } // namespace Detail
 
 struct Time {
@@ -426,6 +486,21 @@ struct Input {
     }
     static bool SetMousePosition(const Vector2& position) {
         return SetMousePosition(position.x, position.y);
+    }
+    // True while the mouse button is held.
+    static bool GetMouseButton(MouseButton button) {
+        return Detail::g_getMouseButton != nullptr &&
+               Detail::g_getMouseButton(static_cast<int>(button));
+    }
+    // True only on the first tick after the button was pressed.
+    static bool GetMouseButtonDown(MouseButton button) {
+        return Detail::g_getMouseButtonDown != nullptr &&
+               Detail::g_getMouseButtonDown(static_cast<int>(button));
+    }
+    // True only on the first tick after the button was released.
+    static bool GetMouseButtonUp(MouseButton button) {
+        return Detail::g_getMouseButtonUp != nullptr &&
+               Detail::g_getMouseButtonUp(static_cast<int>(button));
     }
 };
 
@@ -542,12 +617,518 @@ inline std::vector<T*> Component::GetComponents() {
     return result;
 }
 
+// A typed value passed to GameObject::SetField / returned by GetField.
+// Type codes match the script field ABI: 0 = float, 1 = int, 2 = bool,
+// 3 = Vector3, 4 = string, 5 = Vector2, 6 = Vector4.
+struct FieldValue {
+    int type = 0;
+    double value[4] = {0.0, 0.0, 0.0, 0.0};
+    std::string text;
+
+    FieldValue() = default;
+    FieldValue(float v) : type(0) { value[0] = static_cast<double>(v); }
+    FieldValue(double v) : type(0) { value[0] = v; }
+    FieldValue(int v) : type(1) { value[0] = static_cast<double>(v); }
+    FieldValue(bool v) : type(2) { value[0] = v ? 1.0 : 0.0; }
+    FieldValue(const Vector2& v) : type(5) {
+        value[0] = v.x;
+        value[1] = v.y;
+    }
+    FieldValue(const Vector3& v) : type(3) {
+        value[0] = v.x;
+        value[1] = v.y;
+        value[2] = v.z;
+    }
+    FieldValue(const Vector4& v) : type(6) {
+        value[0] = v.x;
+        value[1] = v.y;
+        value[2] = v.z;
+        value[3] = v.w;
+    }
+    FieldValue(const char* v) : type(4), text(v != nullptr ? v : "") {}
+    FieldValue(const std::string& v) : type(4), text(v) {}
+};
+
+// One component parameter override, e.g. {"Light", "intensity", 2.0f}.
+struct ComponentProp {
+    std::string component;
+    std::string field;
+    FieldValue value;
+
+    ComponentProp() = default;
+    ComponentProp(const std::string& componentName, const std::string& fieldName,
+                  const FieldValue& fieldValue)
+        : component(componentName), field(fieldName), value(fieldValue) {}
+};
+
+// Built-in component types. Codes match SceneComponentType.
+enum class BuiltinComponent : int {
+    Transform = 0,
+    Mesh = 1,
+    MeshRenderer = 2,
+    Light = 3,
+    Camera = 4,
+};
+
+// A handle to a scene object. The handle only stores the object id, so it
+// stays safe to keep when the scene document reallocates its storage; check
+// IsValid() before use after deleting objects. Built-in components are edited
+// either through the Transform pointer or through named fields
+// (SetField("Light", "intensity", 2.0f)); script components expose their
+// IE_FIELD parameters through the same field helpers or the typed
+// GetComponent<T>() pointer.
+class GameObject {
+public:
+    GameObject() = default;
+    explicit GameObject(int objectId) : objectId_(objectId) {}
+
+    int Id() const { return objectId_; }
+    bool IsValid() const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        return api != nullptr && api->IsObject != nullptr && objectId_ >= 0 &&
+               api->IsObject(objectId_);
+    }
+    explicit operator bool() const { return IsValid(); }
+
+    std::string GetName() const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        if (api == nullptr || api->GetObjectName == nullptr || objectId_ < 0) {
+            return {};
+        }
+        const char* name = api->GetObjectName(objectId_);
+        return name != nullptr ? std::string(name) : std::string();
+    }
+    bool SetName(const std::string& name) const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        return api != nullptr && api->SetObjectName != nullptr && objectId_ >= 0 &&
+               api->SetObjectName(objectId_, name.c_str());
+    }
+
+    int GetParentId() const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        if (api == nullptr || api->GetObjectParent == nullptr || objectId_ < 0) {
+            return -1;
+        }
+        return api->GetObjectParent(objectId_);
+    }
+    GameObject GetParent() const { return GameObject(GetParentId()); }
+    bool SetParentId(int parentId, bool keepWorldTransform = true) const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        return api != nullptr && api->SetObjectParent != nullptr && objectId_ >= 0 &&
+               api->SetObjectParent(objectId_, parentId, keepWorldTransform);
+    }
+    bool SetParent(const GameObject& parent, bool keepWorldTransform = true) const {
+        return SetParentId(parent.Id(), keepWorldTransform);
+    }
+    bool ClearParent(bool keepWorldTransform = true) const {
+        return SetParentId(-1, keepWorldTransform);
+    }
+
+    int GetCollectionId() const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        if (api == nullptr || api->GetObjectCollection == nullptr || objectId_ < 0) {
+            return -1;
+        }
+        return api->GetObjectCollection(objectId_);
+    }
+    bool SetCollection(int collectionId) const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        return api != nullptr && api->SetObjectCollection != nullptr && objectId_ >= 0 &&
+               api->SetObjectCollection(objectId_, collectionId);
+    }
+    bool Delete() const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        return api != nullptr && api->DeleteObject != nullptr && objectId_ >= 0 &&
+               api->DeleteObject(objectId_);
+    }
+
+    // Editable engine transform; nullptr when the object is invalid.
+    Transform* GetTransform() const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        if (api == nullptr || api->GetTransform == nullptr || objectId_ < 0) {
+            return nullptr;
+        }
+        return api->GetTransform(objectId_);
+    }
+
+    bool HasComponent(BuiltinComponent type) const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        return api != nullptr && api->HasBuiltinComponent != nullptr && objectId_ >= 0 &&
+               api->HasBuiltinComponent(objectId_, static_cast<int>(type));
+    }
+    bool AddComponent(BuiltinComponent type) const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        return api != nullptr && api->AddBuiltinComponent != nullptr && objectId_ >= 0 &&
+               api->AddBuiltinComponent(objectId_, static_cast<int>(type));
+    }
+    bool RemoveComponent(BuiltinComponent type) const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        return api != nullptr && api->RemoveBuiltinComponent != nullptr && objectId_ >= 0 &&
+               api->RemoveBuiltinComponent(objectId_, static_cast<int>(type));
+    }
+
+    template <typename T>
+    T* GetComponent() const;
+    template <typename T>
+    std::vector<T*> GetComponents() const;
+
+    // Script component lookup by class name (the name after `class`).
+    Component* GetComponentByName(const std::string& className) const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        if (api == nullptr || api->FindScriptComponent == nullptr || objectId_ < 0) {
+            return nullptr;
+        }
+        return api->FindScriptComponent(objectId_, className.c_str());
+    }
+    // Adds a script component whose class comes from the project's script
+    // library. Returns nullptr when no such class exists.
+    Component* AddComponent(const std::string& className) const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        if (api == nullptr || api->AddScriptComponent == nullptr || objectId_ < 0) {
+            return nullptr;
+        }
+        return api->AddScriptComponent(objectId_, className.c_str());
+    }
+    Component* AddComponentByName(const std::string& className) const {
+        return AddComponent(className);
+    }
+    bool RemoveComponent(Component* component) const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        if (api == nullptr || api->RemoveScriptComponent == nullptr || component == nullptr) {
+            return false;
+        }
+        return api->RemoveScriptComponent(component);
+    }
+
+    // Named field access. `component` is a built-in component name
+    // ("Transform", "Mesh", "MeshRenderer", "Light", "Camera") or a script
+    // class name; `field` is the member name (e.g. "position", "intensity",
+    // "speed", "materialFile").
+    int GetFieldType(const std::string& component, const std::string& field) const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        if (api == nullptr || api->GetFieldType == nullptr || objectId_ < 0) {
+            return -1;
+        }
+        return api->GetFieldType(objectId_, component.c_str(), field.c_str());
+    }
+    bool GetField(const std::string& component, const std::string& field,
+                  FieldValue& out) const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        if (api == nullptr || objectId_ < 0) {
+            return false;
+        }
+        const int type = api->GetFieldType != nullptr
+                             ? api->GetFieldType(objectId_, component.c_str(), field.c_str())
+                             : -1;
+        if (type < 0) {
+            return false;
+        }
+        out = FieldValue{};
+        out.type = type;
+        if (type == 4) {
+            if (api->GetFieldString == nullptr) {
+                return false;
+            }
+            const char* text = api->GetFieldString(objectId_, component.c_str(), field.c_str());
+            out.text = text != nullptr ? text : "";
+            return true;
+        }
+        if (api->GetFieldValue == nullptr) {
+            return false;
+        }
+        return api->GetFieldValue(objectId_, component.c_str(), field.c_str(), out.value);
+    }
+    bool GetField(const std::string& component, const std::string& field,
+                  double& out) const {
+        FieldValue value;
+        if (!GetField(component, field, value)) {
+            return false;
+        }
+        out = value.value[0];
+        return true;
+    }
+    bool SetField(const std::string& component, const std::string& field,
+                  const FieldValue& value) const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        if (api == nullptr || objectId_ < 0) {
+            return false;
+        }
+        if (value.type == 4) {
+            return api->SetFieldString != nullptr &&
+                   api->SetFieldString(objectId_, component.c_str(), field.c_str(),
+                                       value.text.c_str());
+        }
+        return api->SetFieldValue != nullptr &&
+               api->SetFieldValue(objectId_, component.c_str(), field.c_str(), value.value);
+    }
+    bool SetFloat(const std::string& component, const std::string& field, float value) const {
+        return SetField(component, field, FieldValue(value));
+    }
+    bool SetInt(const std::string& component, const std::string& field, int value) const {
+        return SetField(component, field, FieldValue(value));
+    }
+    bool SetBool(const std::string& component, const std::string& field, bool value) const {
+        return SetField(component, field, FieldValue(value));
+    }
+    bool SetVector2(const std::string& component, const std::string& field,
+                    const Vector2& value) const {
+        return SetField(component, field, FieldValue(value));
+    }
+    bool SetVector3(const std::string& component, const std::string& field,
+                    const Vector3& value) const {
+        return SetField(component, field, FieldValue(value));
+    }
+    bool SetVector4(const std::string& component, const std::string& field,
+                    const Vector4& value) const {
+        return SetField(component, field, FieldValue(value));
+    }
+    bool SetString(const std::string& component, const std::string& field,
+                   const std::string& value) const {
+        return SetField(component, field, FieldValue(value));
+    }
+    float GetFloat(const std::string& component, const std::string& field,
+                   float fallback = 0.0f) const {
+        FieldValue value;
+        return GetField(component, field, value) ? static_cast<float>(value.value[0])
+                                                 : fallback;
+    }
+    int GetInt(const std::string& component, const std::string& field,
+               int fallback = 0) const {
+        FieldValue value;
+        return GetField(component, field, value) ? static_cast<int>(value.value[0])
+                                                 : fallback;
+    }
+    bool GetBool(const std::string& component, const std::string& field,
+                 bool fallback = false) const {
+        FieldValue value;
+        return GetField(component, field, value) ? value.value[0] != 0.0 : fallback;
+    }
+    Vector2 GetVector2(const std::string& component, const std::string& field,
+                       const Vector2& fallback = Vector2::zero) const {
+        FieldValue value;
+        if (!GetField(component, field, value)) {
+            return fallback;
+        }
+        return Vector2{static_cast<float>(value.value[0]),
+                       static_cast<float>(value.value[1])};
+    }
+    Vector3 GetVector3(const std::string& component, const std::string& field,
+                       const Vector3& fallback = Vector3::zero) const {
+        FieldValue value;
+        if (!GetField(component, field, value)) {
+            return fallback;
+        }
+        return Vector3{static_cast<float>(value.value[0]),
+                       static_cast<float>(value.value[1]),
+                       static_cast<float>(value.value[2])};
+    }
+    Vector4 GetVector4(const std::string& component, const std::string& field,
+                       const Vector4& fallback = Vector4::zero) const {
+        FieldValue value;
+        if (!GetField(component, field, value)) {
+            return fallback;
+        }
+        return Vector4{static_cast<float>(value.value[0]),
+                       static_cast<float>(value.value[1]),
+                       static_cast<float>(value.value[2]),
+                       static_cast<float>(value.value[3])};
+    }
+    std::string GetString(const std::string& component, const std::string& field,
+                          const std::string& fallback = {}) const {
+        FieldValue value;
+        return GetField(component, field, value) ? value.text : fallback;
+    }
+
+private:
+    int objectId_ = -1;
+};
+
+template <typename T>
+inline T* GameObject::GetComponent() const {
+    const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+    if (api == nullptr || api->FindScriptComponent == nullptr || objectId_ < 0) {
+        return nullptr;
+    }
+    return static_cast<T*>(
+        api->FindScriptComponent(objectId_, Detail::ComponentTypeName<T>::Get()));
+}
+
+template <typename T>
+inline std::vector<T*> GameObject::GetComponents() const {
+    std::vector<T*> result;
+    const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+    if (api == nullptr || api->FindScriptComponents == nullptr || objectId_ < 0) {
+        return result;
+    }
+    const char* typeName = Detail::ComponentTypeName<T>::Get();
+    const int count =
+        api->FindScriptComponents(objectId_, typeName, nullptr, 0);
+    if (count <= 0) {
+        return result;
+    }
+    std::vector<Component*> found(static_cast<size_t>(count));
+    const int filled =
+        api->FindScriptComponents(objectId_, typeName, found.data(), count);
+    const int n = filled < count ? (filled > 0 ? filled : 0) : count;
+    result.reserve(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        result.push_back(static_cast<T*>(found[static_cast<size_t>(i)]));
+    }
+    return result;
+}
+
+template <>
+inline Transform* GameObject::GetComponent<Transform>() const {
+    return GetTransform();
+}
+
+template <>
+inline std::vector<Transform*> GameObject::GetComponents<Transform>() const {
+    std::vector<Transform*> result;
+    if (Transform* transform = GetTransform()) {
+        result.push_back(transform);
+    }
+    return result;
+}
+
+template <>
+inline Component* GameObject::GetComponent<Component>() const {
+    const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+    if (api == nullptr || api->FindScriptComponent == nullptr || objectId_ < 0) {
+        return nullptr;
+    }
+    return api->FindScriptComponent(objectId_, nullptr);
+}
+
+template <>
+inline std::vector<Component*> GameObject::GetComponents<Component>() const {
+    std::vector<Component*> result;
+    const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+    if (api == nullptr || api->FindScriptComponents == nullptr || objectId_ < 0) {
+        return result;
+    }
+    const int count = api->FindScriptComponents(objectId_, nullptr, nullptr, 0);
+    if (count <= 0) {
+        return result;
+    }
+    result.resize(static_cast<size_t>(count));
+    const int filled =
+        api->FindScriptComponents(objectId_, nullptr, result.data(), count);
+    if (filled < count) {
+        result.resize(static_cast<size_t>(filled > 0 ? filled : 0));
+    }
+    return result;
+}
+
+// Scene-level object helpers. All functions return an invalid GameObject when
+// the target does not exist.
+namespace Scene {
+
+inline int RootCollectionId() {
+    const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+    return api != nullptr && api->GetRootCollection != nullptr ? api->GetRootCollection()
+                                                               : -1;
+}
+
+// Finds an object by name. collectionId < 0 searches the whole scene;
+// otherwise the collection and its nested collections are searched.
+inline GameObject FindObject(const std::string& name, int collectionId = -1) {
+    const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+    if (api == nullptr || api->FindObject == nullptr) {
+        return GameObject();
+    }
+    return GameObject(api->FindObject(name.c_str(), collectionId));
+}
+
+inline int FindCollectionId(const std::string& name, int parentCollectionId = -1) {
+    const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+    if (api == nullptr || api->FindCollection == nullptr) {
+        return -1;
+    }
+    return api->FindCollection(name.c_str(), parentCollectionId);
+}
+
+inline int CreateCollection(const std::string& name, int parentCollectionId = -1) {
+    const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+    if (api == nullptr || api->CreateCollection == nullptr) {
+        return -1;
+    }
+    return api->CreateCollection(name.c_str(), parentCollectionId);
+}
+
+// Creates a new object. `name` may be empty to use the default name; the
+// final name is made unique. When parent is valid the object becomes its
+// child in the parent's collection, otherwise it is placed in collectionId
+// (root collection when collectionId < 0). `components` lists built-in names
+// ("Transform", "Mesh", "MeshRenderer", "Light", "Camera") or script class
+// names; Transform already exists and is not added twice. `properties` are
+// applied after all components exist.
+inline GameObject CreateObject(
+    const std::string& name, const GameObject& parent = GameObject(),
+    int collectionId = -1,
+    std::initializer_list<const char*> components = {},
+    std::initializer_list<ComponentProp> properties = {}) {
+    const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+    if (api == nullptr || api->CreateObject == nullptr) {
+        return GameObject();
+    }
+    const int objectId =
+        api->CreateObject(name.c_str(), parent.Id(), collectionId);
+    if (objectId < 0) {
+        return GameObject();
+    }
+    GameObject object(objectId);
+    for (const char* component : components) {
+        if (component == nullptr) {
+            continue;
+        }
+        const std::string typeName(component);
+        if (typeName == "Transform") {
+            continue;
+        } else if (typeName == "Mesh") {
+            object.AddComponent(BuiltinComponent::Mesh);
+        } else if (typeName == "MeshRenderer") {
+            object.AddComponent(BuiltinComponent::MeshRenderer);
+        } else if (typeName == "Light") {
+            object.AddComponent(BuiltinComponent::Light);
+        } else if (typeName == "Camera") {
+            object.AddComponent(BuiltinComponent::Camera);
+        } else {
+            object.AddComponent(typeName);
+        }
+    }
+    for (const ComponentProp& property : properties) {
+        object.SetField(property.component, property.field, property.value);
+    }
+    return object;
+}
+
+// Duplicates an object and its children. With a valid parent the copy becomes
+// a child of it; otherwise a valid collectionId selects the destination
+// collection; when both are omitted the copy is placed beside the source with
+// the same parent and collection. Returns the new root object.
+inline GameObject DuplicateObject(const GameObject& source,
+                                  const GameObject& parent = GameObject(),
+                                  int collectionId = -1) {
+    const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+    if (api == nullptr || api->DuplicateObject == nullptr || !source.IsValid()) {
+        return GameObject();
+    }
+    return GameObject(api->DuplicateObject(source.Id(), parent.Id(), collectionId));
+}
+
+inline GameObject DuplicateObject(const GameObject& source, int collectionId) {
+    return DuplicateObject(source, GameObject(), collectionId);
+}
+
+} // namespace Scene
+
 // ABI shared between the editor / player host and the generated script glue.
 // Field type codes: 0 = float, 1 = int, 2 = bool, 3 = Vector3 (double[3]),
 // 4 = std::string, 5 = Vector2 (double[2]), 6 = Vector4 (double[4]).
 // Numeric fields use GetFieldValue / SetFieldValue with one double per
 // component (out[0] for scalars); strings use GetFieldString / SetFieldString.
-constexpr int kScriptApiVersion = 3;
+constexpr int kScriptApiVersion = 4;
 struct ScriptApi {
     void (*InitRuntime)(bool (*getKey)(int));
     void (*SetDeltaTime)(float);
@@ -580,6 +1161,11 @@ struct ScriptApi {
     void (*InitDebug)(Detail::DebugLogFn log);
     void (*InitMouse)(Detail::GetMousePositionFn getPosition,
                       Detail::SetMousePositionFn setPosition);
+    void (*InitMouseButtons)(Detail::MouseButtonFn getButton,
+                             Detail::MouseButtonFn getButtonDown,
+                             Detail::MouseButtonFn getButtonUp);
+    void (*InitGameObject)(const Detail::GameObjectApi* objectApi);
+    const char* (*GetClassSourcePath)(int classIndex);
 };
 
 } // namespace IE

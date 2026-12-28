@@ -192,6 +192,7 @@ void EditorWorkspace::RefreshSceneTitle(Panel& panel) {
 
 void EditorWorkspace::ResetSceneState(Panel& panel) {
     panel.scene = SceneUiState{};
+    panel.sceneAction = SceneActionState{};
     panel.view.cameraPreview = SceneCameraPreviewState{};
     panel.scene.doc.Reset();
     panel.scene.activeCollection = panel.scene.doc.RootCollection();
@@ -209,6 +210,7 @@ void EditorWorkspace::ResetSceneState(Panel& panel) {
 
 void EditorWorkspace::LoadSceneDocument(Panel& panel) {
     panel.scene = SceneUiState{};
+    panel.sceneAction = SceneActionState{};
     panel.view.cameraPreview = SceneCameraPreviewState{};
     propertyEdit_ = PropertyEditState{};
     propertyPopup_ = PropertyPopupState{};

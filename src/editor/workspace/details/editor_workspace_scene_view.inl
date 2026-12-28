@@ -119,7 +119,9 @@ void EditorWorkspace::AdvanceSceneViewAnimations(double time) {
 
 Rect EditorWorkspace::SceneFullBodyRect(const Panel& panel) const {
     const float top = panel.headerRect.bottom();
-    return {panel.rect.x, top, panel.rect.w, std::max(0.0f, panel.rect.bottom() - top)};
+    const float dockHeight = SceneActionDockHeight(panel);
+    return {panel.rect.x, top, panel.rect.w,
+            std::max(0.0f, panel.rect.bottom() - top - dockHeight)};
 }
 
 float EditorWorkspace::ClampSceneViewRatio(const Panel& panel, float ratio) const {

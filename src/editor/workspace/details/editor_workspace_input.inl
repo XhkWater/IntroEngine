@@ -164,6 +164,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     LayoutActionMenu();
     LayoutModal();
     AdvanceAnimations(input.time);
+    UpdateSceneActionPlayback(input.time);
 
     if (inlineEdit_.kind != InlineEditKind::None) {
         UpdateInlineEditInput(input);
@@ -364,12 +365,21 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
 
     HandleSceneViewportInput(input);
 
+    if (HandleSceneActionKeys(input)) {
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
+    }
+
     if (ContainsKey(input, GLFW_KEY_ESCAPE) &&
         (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 ||
          sceneDragPanelId_ >= 0 || outlinerDragPanelId_ >= 0 ||
          activeSplitter_.node != nullptr || activeSceneSplitter_.panelId >= 0 ||
          activeSceneSideSplitter_.panelId >= 0 || activeSceneUvSplitter_.panelId >= 0 ||
-         sceneMarquee_.pressed ||
+         activeSceneActionSplitter_.panelId >= 0 || sceneMarquee_.pressed ||
          press_.kind != PressKind::None)) {
         CancelDragState();
     }
@@ -408,7 +418,8 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     if (press_.kind == PressKind::None && draggingPanelId_ < 0 &&
         draggingFilesPanelId_ < 0 && outlinerDragPanelId_ < 0 &&
         activeSplitter_.node == nullptr && activeSceneSplitter_.panelId < 0 &&
-        activeSceneSideSplitter_.panelId < 0 && activeSceneUvSplitter_.panelId < 0) {
+        activeSceneSideSplitter_.panelId < 0 && activeSceneUvSplitter_.panelId < 0 &&
+        activeSceneActionSplitter_.panelId < 0) {
         Panel* panel = ShortcutTargetPanel();
         const bool sceneHistoryTarget =
             panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
@@ -460,7 +471,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
         outlinerDragPanelId_ < 0 && activeSplitter_.node == nullptr &&
         activeSceneSplitter_.panelId < 0 && activeSceneSideSplitter_.panelId < 0 &&
-        activeSceneUvSplitter_.panelId < 0) {
+        activeSceneUvSplitter_.panelId < 0 && activeSceneActionSplitter_.panelId < 0) {
         Panel* panel = ShortcutTargetPanel();
         if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
             panel->scene.loaded) {
@@ -521,7 +532,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
         outlinerDragPanelId_ < 0 && activeSplitter_.node == nullptr &&
         activeSceneSplitter_.panelId < 0 && activeSceneSideSplitter_.panelId < 0 &&
-        activeSceneUvSplitter_.panelId < 0) {
+        activeSceneUvSplitter_.panelId < 0 && activeSceneActionSplitter_.panelId < 0) {
         Panel* panel = ShortcutTargetPanel();
         if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
             panel->scene.loaded) {
@@ -589,7 +600,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
         outlinerDragPanelId_ < 0 && activeSplitter_.node == nullptr &&
         activeSceneSplitter_.panelId < 0 && activeSceneSideSplitter_.panelId < 0 &&
-        activeSceneUvSplitter_.panelId < 0) {
+        activeSceneUvSplitter_.panelId < 0 && activeSceneActionSplitter_.panelId < 0) {
         Panel* panel = ShortcutTargetPanel();
         if (panel && panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
             panel->scene.loaded) {
@@ -698,6 +709,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 && outlinerDragPanelId_ < 0 &&
         activeSplitter_.node == nullptr && activeSceneSplitter_.panelId < 0 &&
         activeSceneSideSplitter_.panelId < 0 && activeSceneUvSplitter_.panelId < 0 &&
+        activeSceneActionSplitter_.panelId < 0 &&
         press_.kind == PressKind::None && inlineEdit_.kind == InlineEditKind::None &&
         !HasScenePropertyEdit() &&
         propertyPopup_.kind == PropertyPopupKind::None && modal_.kind == ModalKind::None &&
@@ -767,6 +779,11 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             (splitterIndex >= 0 || sceneSplitPanel >= 0 || sceneSideSplitPanel >= 0)
                 ? -1
                 : SceneMaterialUvSplitterAt(mouseX_, mouseY_);
+        const int sceneActionSplitPanel =
+            (splitterIndex >= 0 || sceneSplitPanel >= 0 || sceneSideSplitPanel >= 0 ||
+             sceneUvSplitPanel >= 0)
+                ? -1
+                : SceneActionSplitterAt(mouseX_, mouseY_);
         if (splitterIndex >= 0) {
             activeSplitter_ = splitters_[splitterIndex];
             if (activeSplitter_.horizontal) {
@@ -800,6 +817,13 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                 const Rect dock = SceneMaterialUvPanelRect(*panel);
                 activeSceneUvSplitter_.panelId = panel->id;
                 activeSceneUvSplitter_.grabOffset = mouseX_ - dock.x;
+            }
+        } else if (sceneActionSplitPanel >= 0) {
+            if (Panel* panel = FindPanel(sceneActionSplitPanel)) {
+                activePanelId_ = panel->id;
+                const Rect dock = SceneActionDockRect(*panel);
+                activeSceneActionSplitter_.panelId = panel->id;
+                activeSceneActionSplitter_.grabOffset = mouseY_ - dock.y;
             }
         } else if (Panel* panel = PanelAt(mouseX_, mouseY_)) {
             activePanelId_ = panel->id;
@@ -837,7 +861,10 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                 HandleExplorerPress(*panel, input);
             } else if (panel->type == PanelType::SceneEditor &&
                        !panel->scenePath.empty() && panel->scene.loaded) {
-                if (SceneOutlinerRect(*panel).contains(mouseX_, mouseY_)) {
+                const Rect actionDock = SceneActionDockRect(*panel);
+                if (actionDock.w > 0.0f && actionDock.contains(mouseX_, mouseY_)) {
+                    HandleSceneActionPress(*panel, input);
+                } else if (SceneOutlinerRect(*panel).contains(mouseX_, mouseY_)) {
                     HandleOutlinerPress(*panel, input);
                 } else if (ScenePropertiesRect(*panel).contains(mouseX_, mouseY_)) {
                     HandleScenePropertiesPress(*panel, input);
@@ -878,6 +905,29 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             UpdateSceneMaterialUvSplitterDrag(input);
         } else if (!input.mouseReleased) {
             activeSceneUvSplitter_ = SceneSplitterState{};
+        }
+    }
+    if (activeSceneActionSplitter_.panelId >= 0) {
+        if (input.mouseDown) {
+            UpdateSceneActionSplitterDrag(input);
+        } else if (!input.mouseReleased) {
+            activeSceneActionSplitter_ = SceneSideSplitterState{};
+        }
+    }
+    for (auto& actionPanel : panels_) {
+        if (actionPanel->type != PanelType::SceneEditor || !actionPanel->sceneAction.scrubbing) {
+            continue;
+        }
+        if (input.mouseDown) {
+            const SceneActionLayoutRects layout = ComputeSceneActionLayout(
+                SceneActionDockRect(*actionPanel), scale_, actionPanel->sceneAction.collapsed);
+            if (layout.timeline.w > 0.0f) {
+                actionPanel->sceneAction.playhead =
+                    SceneActionFrameAtX(layout.timeline, mouseX_);
+                ApplySceneActionAnimation(*actionPanel);
+            }
+        } else if (!input.mouseReleased) {
+            actionPanel->sceneAction.scrubbing = false;
         }
     }
 
@@ -973,6 +1023,9 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             press_ = PressState{};
         } else if (activeSceneUvSplitter_.panelId >= 0) {
             activeSceneUvSplitter_ = SceneSplitterState{};
+            press_ = PressState{};
+        } else if (activeSceneActionSplitter_.panelId >= 0) {
+            activeSceneActionSplitter_ = SceneSideSplitterState{};
             press_ = PressState{};
         } else if (activeSplitter_.node) {
             activeSplitter_ = SplitterHit{};

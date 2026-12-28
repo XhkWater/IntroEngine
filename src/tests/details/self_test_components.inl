@@ -1429,7 +1429,8 @@
               "hovering an empty's viewport marker highlights it as the pick target");
         {
             const float blankX = sBodyX + 48.0f;
-            const float blankY = sBodyY + sBodyH * 0.82f;
+            // Stay inside the viewport body above the action-editor dock.
+            const float blankY = sBodyY + sBodyH * 0.52f;
             const CursorType blankCursor = sMove(blankX, blankY);
             check(sws.HoverSceneObjectId() < 0 && blankCursor == CursorType::Arrow,
                   "empty viewport background has no hovered object");
@@ -1464,7 +1465,7 @@
                   sws.SceneObjectHasLight(sp, selLight) &&
                   sws.ScenePropertyFieldRect(sp, ScenePropertyField::LightType).w > 1.0f,
               "plain-clicking the light icon replaces the selection and shows the Light component");
-        check(sClick(sBodyX + 48.0f, sBodyY + sBodyH * 0.82f) == CursorType::Arrow &&
+        check(sClick(sBodyX + 48.0f, sBodyY + sBodyH * 0.52f) == CursorType::Arrow &&
                   sws.OutlinerSelectedCount(sp) == 0 && sws.ActiveObjectId(sp) < 0 &&
                   !sws.SceneDirty(sp) && sws.SceneHistoryCount(sp) == 1,
               "clicking empty viewport background clears the selection without touching the scene or history");

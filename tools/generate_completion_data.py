@@ -33,9 +33,11 @@ def main() -> None:
     add("IE_FIELD", "macro: marks an inspector field", "Macro", "")
     add("std", "namespace", "Namespace", "")
 
-    for name in ("Vector2", "Vector3", "Vector4", "Transform", "KeyCode", "Component",
-                 "ScriptApi", "Time", "Input", "Debug", "Detail"):
-        kind = "Enum" if name == "KeyCode" else ("Namespace" if name == "Detail" else "Type")
+    for name in ("Vector2", "Vector3", "Vector4", "Transform", "KeyCode", "MouseButton",
+                 "FieldValue", "ComponentProp", "BuiltinComponent", "GameObject", "Component",
+                 "ScriptApi", "Time", "Input", "Debug", "Scene", "Detail"):
+        kind = ("Enum" if name in ("KeyCode", "MouseButton") else
+                ("Namespace" if name in ("Detail", "Scene") else "Type"))
         add(name, name, kind, "IE")
 
     enum_match = re.search(r"enum class KeyCode\s*:\s*int\s*\{(.*?)\};", source, re.S)
@@ -46,6 +48,22 @@ def main() -> None:
         if name not in seen_enums:
             seen_enums.add(name)
             add(name, "KeyCode", "Enum", "IE::KeyCode")
+
+    mouse_match = re.search(r"enum class MouseButton\s*:\s*int\s*\{(.*?)\};", source, re.S)
+    if mouse_match:
+        seen_mouse: set[str] = set()
+        for name in re.findall(r"\b([A-Za-z_]\w*)\s*=\s*-?\d+", mouse_match.group(1)):
+            if name not in seen_mouse:
+                seen_mouse.add(name)
+                add(name, "MouseButton", "Enum", "IE::MouseButton")
+
+    builtin_match = re.search(r"enum class BuiltinComponent\s*:\s*int\s*\{(.*?)\};", source, re.S)
+    if builtin_match:
+        seen_builtin: set[str] = set()
+        for name in re.findall(r"\b([A-Za-z_]\w*)\s*=\s*-?\d+", builtin_match.group(1)):
+            if name not in seen_builtin:
+                seen_builtin.add(name)
+                add(name, "BuiltinComponent", "Enum", "IE::BuiltinComponent")
 
     for name in re.findall(r"\b(KEY_[A-Z0-9_]+)\s*=", source):
         add(name, "KeyCode alias", "Constant", "IE")
@@ -88,6 +106,68 @@ def main() -> None:
             ("TryGetMousePosition", "static bool TryGetMousePosition(Vector2& position)", "Method"),
             ("GetMousePosition", "static Vector2 GetMousePosition()", "Method"),
             ("SetMousePosition", "static bool SetMousePosition(float x, float y)", "Method"),
+            ("GetMouseButton", "static bool GetMouseButton(MouseButton button)", "Method"),
+            ("GetMouseButtonDown", "static bool GetMouseButtonDown(MouseButton button)", "Method"),
+            ("GetMouseButtonUp", "static bool GetMouseButtonUp(MouseButton button)", "Method"),
+        ],
+        "FieldValue": [
+            ("type", "int", "Field"), ("value", "double[4]", "Field"),
+            ("text", "std::string", "Field"),
+        ],
+        "ComponentProp": [
+            ("component", "std::string", "Field"), ("field", "std::string", "Field"),
+            ("value", "FieldValue", "Field"),
+            ("ComponentProp", "ComponentProp(const std::string&,const std::string&,const FieldValue&)", "Method"),
+        ],
+        "GameObject": [
+            ("GameObject", "GameObject(int objectId)", "Method"),
+            ("Id", "int Id() const", "Method"),
+            ("IsValid", "bool IsValid() const", "Method"),
+            ("GetName", "std::string GetName() const", "Method"),
+            ("SetName", "bool SetName(const std::string& name) const", "Method"),
+            ("GetParentId", "int GetParentId() const", "Method"),
+            ("GetParent", "GameObject GetParent() const", "Method"),
+            ("SetParent", "bool SetParent(const GameObject& parent, bool keepWorldTransform=true) const", "Method"),
+            ("SetParentId", "bool SetParentId(int parentId, bool keepWorldTransform=true) const", "Method"),
+            ("ClearParent", "bool ClearParent(bool keepWorldTransform=true) const", "Method"),
+            ("GetCollectionId", "int GetCollectionId() const", "Method"),
+            ("SetCollection", "bool SetCollection(int collectionId) const", "Method"),
+            ("Delete", "bool Delete() const", "Method"),
+            ("GetTransform", "Transform* GetTransform() const", "Method"),
+            ("HasComponent", "bool HasComponent(BuiltinComponent type) const", "Method"),
+            ("AddComponent", "Component* AddComponent(const std::string& className) const", "Method"),
+            ("AddComponent", "bool AddComponent(BuiltinComponent type) const", "Method"),
+            ("AddComponentByName", "Component* AddComponentByName(const std::string& className) const", "Method"),
+            ("RemoveComponent", "bool RemoveComponent(BuiltinComponent type) const", "Method"),
+            ("RemoveComponent", "bool RemoveComponent(Component* component) const", "Method"),
+            ("GetComponent", "template<T> T* GetComponent() const", "Method"),
+            ("GetComponents", "template<T> std::vector<T*> GetComponents() const", "Method"),
+            ("GetComponentByName", "Component* GetComponentByName(const std::string& className) const", "Method"),
+            ("GetFieldType", "int GetFieldType(const std::string& component, const std::string& field) const", "Method"),
+            ("GetField", "bool GetField(const std::string& component, const std::string& field, FieldValue& out) const", "Method"),
+            ("SetField", "bool SetField(const std::string& component, const std::string& field, const FieldValue& value) const", "Method"),
+            ("GetFloat", "float GetFloat(const std::string& component, const std::string& field, float fallback=0) const", "Method"),
+            ("GetInt", "int GetInt(const std::string& component, const std::string& field, int fallback=0) const", "Method"),
+            ("GetBool", "bool GetBool(const std::string& component, const std::string& field, bool fallback=false) const", "Method"),
+            ("GetVector2", "Vector2 GetVector2(const std::string& component, const std::string& field, const Vector2& fallback=Vector2::zero) const", "Method"),
+            ("GetVector3", "Vector3 GetVector3(const std::string& component, const std::string& field, const Vector3& fallback=Vector3::zero) const", "Method"),
+            ("GetVector4", "Vector4 GetVector4(const std::string& component, const std::string& field, const Vector4& fallback=Vector4::zero) const", "Method"),
+            ("GetString", "std::string GetString(const std::string& component, const std::string& field, const std::string& fallback={}) const", "Method"),
+            ("SetFloat", "bool SetFloat(const std::string& component, const std::string& field, float value) const", "Method"),
+            ("SetInt", "bool SetInt(const std::string& component, const std::string& field, int value) const", "Method"),
+            ("SetBool", "bool SetBool(const std::string& component, const std::string& field, bool value) const", "Method"),
+            ("SetVector2", "bool SetVector2(const std::string& component, const std::string& field, const Vector2& value) const", "Method"),
+            ("SetVector3", "bool SetVector3(const std::string& component, const std::string& field, const Vector3& value) const", "Method"),
+            ("SetVector4", "bool SetVector4(const std::string& component, const std::string& field, const Vector4& value) const", "Method"),
+            ("SetString", "bool SetString(const std::string& component, const std::string& field, const std::string& value) const", "Method"),
+        ],
+        "Scene": [
+            ("RootCollectionId", "int RootCollectionId()", "Method"),
+            ("FindObject", "GameObject FindObject(const std::string& name, int collectionId=-1)", "Method"),
+            ("FindCollectionId", "int FindCollectionId(const std::string& name, int parentCollectionId=-1)", "Method"),
+            ("CreateCollection", "int CreateCollection(const std::string& name, int parentCollectionId=-1)", "Method"),
+            ("CreateObject", "GameObject CreateObject(const std::string& name, const GameObject& parent=GameObject(), int collectionId=-1, std::initializer_list<const char*> components={}, std::initializer_list<ComponentProp> properties={})", "Method"),
+            ("DuplicateObject", "GameObject DuplicateObject(const GameObject& source, const GameObject& parent=GameObject(), int collectionId=-1)", "Method"),
         ],
         "Debug": [
             ("Info", "static void Info(const std::string& message)", "Method"),
@@ -123,6 +203,9 @@ def main() -> None:
             ("SetFieldString", "void (*)(int,Component*,int,const char*)", "Field"),
             ("InitDebug", "void (*)(Detail::DebugLogFn)", "Field"),
             ("InitMouse", "void (*)(Detail::GetMousePositionFn,Detail::SetMousePositionFn)", "Field"),
+            ("InitMouseButtons", "void (*)(Detail::MouseButtonFn,Detail::MouseButtonFn,Detail::MouseButtonFn)", "Field"),
+            ("InitGameObject", "void (*)(const Detail::GameObjectApi*)", "Field"),
+            ("GetClassSourcePath", "const char* (*)(int)", "Field"),
         ],
         "Detail": [
             ("RotateEulerDegrees", "Vector3 RotateEulerDegrees(const Vector3&,const Vector3&)", "Method"),
@@ -132,6 +215,10 @@ def main() -> None:
             ("g_debugLog", "DebugLogFn", "Field"),
             ("g_getMousePosition", "GetMousePositionFn", "Field"),
             ("g_setMousePosition", "SetMousePositionFn", "Field"),
+            ("g_getMouseButton", "MouseButtonFn", "Field"),
+            ("g_getMouseButtonDown", "MouseButtonFn", "Field"),
+            ("g_getMouseButtonUp", "MouseButtonFn", "Field"),
+            ("g_gameObjectApi", "const GameObjectApi*", "Field"),
         ],
     }
     for cls, items in members.items():

@@ -1,6 +1,7 @@
-// Flat plane / circle / ring creation and the 顶点数 panel used by Circle and
-// Ring.  The panel is modal to the scene workspace: the new object is added
-// only after Enter or the 创建 button confirms a requested vertex count.
+﻿// Flat plane / circle / ring creation and the 顶点数 HUD used by Circle and
+// Ring.  The HUD is a single bottom-left line in the style of the G / R / S
+// numeric bar; the live preview updates as the count changes and the object is
+// added only after Enter / LMB confirms it (Esc / RMB cancels).
 namespace {
 
 int ParseScenePrimitiveVertexCount(const std::string& text, int fallback) {
@@ -101,27 +102,42 @@ int EditorWorkspace::ScenePrimitivePanelVertexCount() const {
 }
 
 Rect EditorWorkspace::ScenePrimitivePanelRect() const {
-    return scenePrimitivePanel_.active ? scenePrimitivePanel_.rect : Rect{};
+    if (!scenePrimitivePanel_.active) {
+        return {};
+    }
+    const Panel* panel = FindPanel(scenePrimitivePanel_.panelId);
+    return panel && panel->type == PanelType::SceneEditor ? ScenePrimitivePanelHudRect(*panel)
+                                                           : Rect{};
 }
 
-Rect EditorWorkspace::ScenePrimitivePanelFieldRect() const {
-    return scenePrimitivePanel_.active ? scenePrimitivePanel_.field : Rect{};
+std::string EditorWorkspace::ScenePrimitivePanelHudText() const {
+    if (!scenePrimitivePanel_.active) {
+        return {};
+    }
+    const ScenePrimitivePanelState& state = scenePrimitivePanel_;
+    std::string status = state.choice == 9 ? "创建圆形" : "创建圆环";
+    status += "   顶点数 " + std::to_string(ScenePrimitivePanelVertexCount());
+    if (!state.textSelected && !state.text.empty()) {
+        status += "   输入: " + state.text;
+    }
+    status += "   Enter/LMB 确认 · Esc/RMB 取消 · ↑/↓ 或滚轮调整 · 数字键输入顶点数";
+    return status;
 }
 
-Rect EditorWorkspace::ScenePrimitivePanelMinusRect() const {
-    return scenePrimitivePanel_.active ? scenePrimitivePanel_.minus : Rect{};
-}
-
-Rect EditorWorkspace::ScenePrimitivePanelPlusRect() const {
-    return scenePrimitivePanel_.active ? scenePrimitivePanel_.plus : Rect{};
-}
-
-Rect EditorWorkspace::ScenePrimitivePanelCancelRect() const {
-    return scenePrimitivePanel_.active ? scenePrimitivePanel_.cancel : Rect{};
-}
-
-Rect EditorWorkspace::ScenePrimitivePanelConfirmRect() const {
-    return scenePrimitivePanel_.active ? scenePrimitivePanel_.confirm : Rect{};
+Rect EditorWorkspace::ScenePrimitivePanelHudRect(const Panel& panel) const {
+    if (!scenePrimitivePanel_.active || scenePrimitivePanel_.panelId != panel.id) {
+        return {};
+    }
+    const Rect body = SceneMeshViewportBody(panel);
+    if (body.w <= S(40.0f) || body.h <= S(40.0f)) {
+        return {};
+    }
+    const std::string status = ScenePrimitivePanelHudText();
+    const int hudPx = Px(13.0f);
+    const float textWidth = fonts_.Measure(status, kFaceRegular, hudPx);
+    return {body.x + S(12.0f), body.bottom() - S(46.0f),
+            std::min(textWidth + S(24.0f), std::max(S(40.0f), body.w - S(24.0f))),
+            S(32.0f)};
 }
 
 const SceneMesh* EditorWorkspace::ScenePrimitivePanelPreviewMesh() const {
@@ -136,43 +152,6 @@ void EditorWorkspace::RefreshScenePrimitivePanelPreview() {
     const int vertices = ScenePrimitivePanelVertexCount();
     state.preview = state.choice == 9 ? MakeCircleSceneMesh(vertices)
                                       : MakeRingSceneMesh(vertices);
-}
-
-void EditorWorkspace::LayoutScenePrimitivePanel() {
-    ScenePrimitivePanelState& state = scenePrimitivePanel_;
-    if (!state.active) {
-        return;
-    }
-    const Panel* panel = FindPanel(state.panelId);
-    if (!panel || panel->type != PanelType::SceneEditor || panel->scenePath.empty() ||
-        !panel->scene.loaded) {
-        CancelScenePrimitivePanel();
-        return;
-    }
-    const Rect body = SceneMeshViewportBody(*panel);
-    const float width = std::min(S(360.0f), std::max(S(240.0f), body.w - S(16.0f)));
-    const float height = S(166.0f);
-    // The 顶点数 panel sits in the bottom-left corner of the 3D viewport so the
-    // live preview in the middle stays readable while the count is adjusted.
-    const float margin = S(16.0f);
-    const float minX = body.x + S(8.0f);
-    const float minY = body.y + S(8.0f);
-    const float x = std::clamp(body.x + margin, minX,
-                               std::max(minX, body.right() - width - margin));
-    const float y = std::clamp(body.bottom() - height - margin, minY,
-                               std::max(minY, body.bottom() - height - margin));
-    state.rect = {x, y, width, height};
-    const float fieldY = state.rect.y + S(60.0f);
-    const float fieldHeight = S(34.0f);
-    state.field = {state.rect.x + S(92.0f), fieldY,
-                   state.rect.w - S(92.0f) - S(58.0f), fieldHeight};
-    state.minus = {state.field.x - S(34.0f), fieldY, S(28.0f), fieldHeight};
-    state.plus = {state.field.right() + S(6.0f), fieldY, S(28.0f), fieldHeight};
-    const float buttonY = state.rect.bottom() - S(50.0f);
-    const float buttonWidth = std::min(S(112.0f), (state.rect.w - S(44.0f)) * 0.5f);
-    state.cancel = {state.rect.x + S(16.0f), buttonY, buttonWidth, S(34.0f)};
-    state.confirm = {state.rect.right() - S(16.0f) - buttonWidth, buttonY,
-                     buttonWidth, S(34.0f)};
 }
 
 bool EditorWorkspace::OpenScenePrimitivePanel(Panel& panel, int collectionId, int choice) {
@@ -198,7 +177,6 @@ bool EditorWorkspace::OpenScenePrimitivePanel(Panel& panel, int collectionId, in
     scenePrimitivePanel_ = std::move(state);
     activePanelId_ = panel.id;
     RefreshScenePrimitivePanelPreview();
-    LayoutScenePrimitivePanel();
     return scenePrimitivePanel_.active;
 }
 
@@ -231,7 +209,7 @@ bool EditorWorkspace::ConfirmScenePrimitivePanel() {
     const int collectionId = scenePrimitivePanel_.collectionId;
     const int choice = scenePrimitivePanel_.choice;
     const int vertices = ScenePrimitivePanelVertexCount();
-    // Close the panel before adding: AddOutlinerObject records history and
+    // Close the HUD before adding: AddOutlinerObject records history and
     // refreshes the layout, and must not observe an active creation modal.
     CancelScenePrimitivePanel();
     const int id = AddOutlinerObject(*panel, collectionId, choice, vertices);
@@ -248,46 +226,22 @@ void EditorWorkspace::UpdateScenePrimitivePanelInput(const UiInput& input) {
         CancelScenePrimitivePanel();
         return;
     }
-    LayoutScenePrimitivePanel();
-    if (!scenePrimitivePanel_.active) {
-        return;
-    }
     ScenePrimitivePanelState& state = scenePrimitivePanel_;
     if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
         CancelScenePrimitivePanel();
         return;
     }
-    if (input.mousePressed) {
-        if (state.field.contains(mouseX_, mouseY_)) {
-            state.textSelected = true;
-            return;
-        }
-        if (state.minus.contains(mouseX_, mouseY_)) {
-            StepScenePrimitivePanelVertexCount(-1);
-            return;
-        }
-        if (state.plus.contains(mouseX_, mouseY_)) {
-            StepScenePrimitivePanelVertexCount(1);
-            return;
-        }
-        if (state.cancel.contains(mouseX_, mouseY_)) {
-            CancelScenePrimitivePanel();
-            return;
-        }
-        if (state.confirm.contains(mouseX_, mouseY_)) {
-            (void)ConfirmScenePrimitivePanel();
-            return;
-        }
-        if (!state.rect.contains(mouseX_, mouseY_)) {
-            CancelScenePrimitivePanel();
-            return;
-        }
-        // A press on the panel's title or empty padding only keeps it open.
-        return;
-    }
     if (input.mousePressedRight) {
         CancelScenePrimitivePanel();
         return;
+    }
+    // Like the G / R / S bar, left click confirms anywhere in the viewport.
+    if (input.mousePressed) {
+        (void)ConfirmScenePrimitivePanel();
+        return;
+    }
+    if (!input.ctrl && !input.alt && std::fabs(input.scrollY) > 0.0001f) {
+        StepScenePrimitivePanelVertexCount(input.scrollY > 0.0f ? 1 : -1);
     }
 
     const auto appendDigit = [&](char digit) {
@@ -342,85 +296,26 @@ void EditorWorkspace::DrawScenePrimitivePanel(DrawList& drawList, const Panel& p
         return;
     }
     const Rect body = SceneMeshViewportBody(panel);
-    const ScenePrimitivePanelState& state = scenePrimitivePanel_;
-    const Rect& rect = state.rect;
-    if (rect.w <= 1.0f || rect.h <= 1.0f || body.w <= 1.0f) {
+    if (body.w <= 1.0f || body.h <= 1.0f) {
         return;
     }
-    const bool circle = state.choice == 9;
-    // Dim only the geometry viewport; the modal itself sits above it.
-    drawList.AddRect(body, Color{0, 0, 0, 82});
+    const ScenePrimitivePanelState& state = scenePrimitivePanel_;
     {
         const ViewportCamera camera = BuildViewportCamera(panel.view, body);
         DrawScenePrimitivePreviewGeometry(drawList, camera, state.preview, scale_, theme_.accent);
     }
-    drawList.AddRoundedRect({rect.x + S(3.0f), rect.y + S(7.0f), rect.w, rect.h},
-                            S(12.0f), Color{0, 0, 0, 95});
-    drawList.AddRoundedRect(rect, S(12.0f), theme_.menuBg);
-    drawList.AddRoundedRectOutline(rect, S(12.0f), std::max(1.0f, S(1.0f)),
-                                   theme_.menuBorder);
-
-    const int titlePx = Px(14.0f);
-    const int labelPx = Px(12.5f);
-    const int hintPx = Px(10.5f);
-    drawList.AddText(fonts_, rect.x + S(16.0f),
-                     BaselineInRect({rect.x + S(16.0f), rect.y + S(12.0f),
-                                     rect.w - S(32.0f), S(26.0f)},
-                                    kFaceBold, titlePx),
-                     circle ? "创建圆形" : "创建圆环", kFaceBold, titlePx, theme_.text);
-    drawList.AddText(fonts_, rect.x + S(16.0f),
-                     BaselineInRect({rect.x + S(16.0f), rect.y + S(34.0f),
-                                     rect.w - S(32.0f), S(20.0f)},
-                                    kFaceRegular, hintPx),
-                     "设置顶点数（3 至 512），4 个顶点为正方形", kFaceRegular, hintPx,
-                     theme_.textDim);
-    drawList.AddText(fonts_, rect.x + S(16.0f),
-                     BaselineInRect({rect.x + S(16.0f), state.field.y, S(72.0f),
-                                     state.field.h},
-                                    kFaceRegular, labelPx),
-                     "顶点数", kFaceRegular, labelPx, theme_.textDim);
-
-    auto drawStepButton = [&](const Rect& button, const char* label) {
-        const bool hovered = button.contains(mouseX_, mouseY_);
-        drawList.AddRoundedRect(button, S(6.0f), hovered ? theme_.menuHover : theme_.fieldBg);
-        drawList.AddRoundedRectOutline(button, S(6.0f), std::max(1.0f, S(1.0f)),
-                                       theme_.fieldBorder);
-        const int px = Px(17.0f);
-        const float width = fonts_.Measure(label, kFaceBold, px);
-        drawList.AddText(fonts_, button.center().x - width * 0.5f,
-                         BaselineInRect(button, kFaceBold, px), label, kFaceBold, px,
-                         theme_.text);
-    };
-    drawStepButton(state.minus, "-");
-    drawStepButton(state.plus, "+");
-
-    drawList.AddRoundedRect(state.field, S(7.0f), theme_.fieldBg);
-    drawList.AddRoundedRectOutline(state.field, S(7.0f), std::max(1.0f, S(1.0f)),
-                                   state.textSelected ? theme_.fieldBorderFocus
-                                                      : theme_.fieldBorder);
-    const std::string shown =
-        state.text.empty() ? std::string("输入顶点数") : state.text;
-    const int valuePx = Px(15.0f);
-    const float valueWidth = fonts_.Measure(shown, kFaceBold, valuePx);
-    drawList.AddText(fonts_, state.field.center().x - valueWidth * 0.5f,
-                     BaselineInRect(state.field, kFaceBold, valuePx), shown, kFaceBold,
-                     valuePx, state.text.empty() ? theme_.textFaint : theme_.text);
-
-    auto drawActionButton = [&](const Rect& button, const char* label, bool primary) {
-        const bool hovered = button.contains(mouseX_, mouseY_);
-        const Color fill = primary
-                               ? (hovered ? theme_.accentHover : theme_.accent)
-                               : (hovered ? theme_.menuHover : theme_.fieldBg);
-        const Color border = primary ? theme_.accent : theme_.fieldBorder;
-        const Color textColor = primary ? theme_.accentText : theme_.text;
-        drawList.AddRoundedRect(button, S(7.0f), fill);
-        drawList.AddRoundedRectOutline(button, S(7.0f), std::max(1.0f, S(1.0f)), border);
-        const int px = Px(12.5f);
-        const float width = fonts_.Measure(label, kFaceBold, px);
-        drawList.AddText(fonts_, button.center().x - width * 0.5f,
-                         BaselineInRect(button, kFaceBold, px), label, kFaceBold, px,
-                         textColor);
-    };
-    drawActionButton(state.cancel, "取消", false);
-    drawActionButton(state.confirm, "创建", true);
+    const Rect hud = ScenePrimitivePanelHudRect(panel);
+    if (hud.w <= 1.0f || hud.h <= 1.0f) {
+        return;
+    }
+    // Same bottom bar as the G / R / S numeric HUD: dark rounded strip with an
+    // accent hairline, identical font and padding.
+    drawList.AddRoundedRect(hud, S(7.0f), Color{0x1C, 0x1C, 0x22, 235});
+    drawList.AddRoundedRectOutline(hud, S(7.0f), std::max(1.0f, S(1.0f)),
+                                   WithAlpha(theme_.accent, 220));
+    const int hudPx = Px(13.0f);
+    drawList.AddTextEllipsized(fonts_, hud.x + S(12.0f),
+                               BaselineInRect(hud, kFaceRegular, hudPx),
+                               ScenePrimitivePanelHudText(), kFaceRegular, hudPx,
+                               Color{0xF4, 0xF5, 0xF8, 255}, hud.w - S(24.0f));
 }

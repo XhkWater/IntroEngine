@@ -207,9 +207,7 @@
             circlePreview32->polygons.size() == 1 &&
             circlePreview32->polygons[0].size() == 32;
         if (circlePanelOpened) {
-            flatClick(flatWs.ScenePrimitivePanelFieldRect().center().x,
-                      flatWs.ScenePrimitivePanelFieldRect().center().y);
-            flatKeys({GLFW_KEY_BACKSPACE, GLFW_KEY_4});
+            flatKeys({GLFW_KEY_4});
         }
         const bool circleTyped = flatWs.ScenePrimitivePanelVertexText() == "4";
         const SceneMesh* circlePreview4 = flatWs.ScenePrimitivePanelPreviewMesh();
@@ -218,8 +216,8 @@
             circlePreview4->polygons.size() == 1 &&
             circlePreview4->polygons[0].size() == 4;
         if (circlePanelOpened) {
-            flatIdle.mouseX = flatWs.ScenePrimitivePanelConfirmRect().center().x;
-            flatIdle.mouseY = flatWs.ScenePrimitivePanelConfirmRect().center().y;
+            flatIdle.mouseX = flatWs.ScenePrimitivePanelRect().center().x;
+            flatIdle.mouseY = flatWs.ScenePrimitivePanelRect().center().y;
             flatClick(flatIdle.mouseX, flatIdle.mouseY);
         }
         const int circleObject =
@@ -236,7 +234,7 @@
                   flatWs.SceneHistoryLabelAt(flatPanel,
                                              flatWs.SceneHistoryIndex(flatPanel)) ==
                       "添加圆形",
-              "圆形 uses a bottom-left 顶点数 panel with a live n-gon preview; typing 4 and pressing 创建 adds a square and records 添加圆形");
+              "圆形 uses a bottom-left single-line 顶点数 HUD with a live n-gon preview; typing 4 and left-clicking adds a square and records 添加圆形");
 
         const bool ringMenuOk = chooseFlatChild(2);
         const bool ringPanelOpened = flatWs.ScenePrimitivePanelActive() &&
@@ -275,7 +273,7 @@
                   flatWs.SceneHistoryLabelAt(flatPanel,
                                              flatWs.SceneHistoryIndex(flatPanel)) ==
                       "添加圆环",
-              "圆环 uses the bottom-left 顶点数 panel with a live wire preview; Enter confirms 4 and creates a square wire loop with no faces");
+              "圆环 uses the bottom-left 顶点数 HUD with a live wire preview; Enter confirms 4 and creates a square wire loop with no faces");
 
         const int beforePlane = flatWs.SceneObjectCount(flatPanel);
         const bool planeMenuOk = chooseFlatChild(0);
@@ -289,12 +287,11 @@
         const bool cancelMenuOk = chooseFlatChild(1);
         const int beforeCancel = flatWs.SceneObjectCount(flatPanel);
         if (cancelMenuOk && flatWs.ScenePrimitivePanelActive()) {
-            flatClick(flatWs.ScenePrimitivePanelCancelRect().center().x,
-                      flatWs.ScenePrimitivePanelCancelRect().center().y);
+            flatKeys({GLFW_KEY_ESCAPE});
         }
         check(cancelMenuOk && !flatWs.ScenePrimitivePanelActive() &&
                   flatWs.SceneObjectCount(flatPanel) == beforeCancel,
-              "取消 closes the 顶点数 panel without creating an object");
+              "Esc closes the 顶点数 HUD without creating an object");
 
         // Ctrl+Alt+N (the object chooser opened from the Outliner shortcut):
         // 平面 is a category like 光源 / 形状 and must open its own flyout.

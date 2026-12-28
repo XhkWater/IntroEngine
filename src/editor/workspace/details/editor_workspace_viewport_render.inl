@@ -38,6 +38,9 @@ void EditorWorkspace::DrawPanel(DrawList& drawList, Panel& panel) {
             DrawSceneViewport(drawList, panel);
         }
         DrawSceneProperties(drawList, panel);
+        if (panel.scene.loaded) {
+            DrawSceneActionEditor(drawList, panel);
+        }
     } else if (panel.type == PanelType::MaterialGraph && panel.material) {
         DrawMaterialTitleBar(drawList, panel);
         drawList.ResetScissor();

@@ -892,6 +892,8 @@
             const std::filesystem::path penumbraPath = workRoot / "shadow-penumbra.iscene";
             bool penumbraValid = penumbraDoc.SaveToFile(penumbraPath);
             DrawList penumbraDraw;
+            std::set<int> penumbraLevels;
+            int penumbraSamples = 0;
             if (penumbraValid) {
                 EditorWorkspace pw(fonts, workRoot);
                 pw.SetViewport(1280.0f, 800.0f, 1.0f);
@@ -900,17 +902,40 @@
                 penumbraValid = pp >= 0;
                 if (penumbraValid) {
                     pw.Draw(penumbraDraw);
-                }
-            }
-            std::set<int> penumbraLevels;
-            int penumbraSamples = 0;
-            if (penumbraValid) {
-                for (int x = 240; x < 740; ++x) {
-                    Color sample{};
-                    if (faceColorAt(penumbraDraw, {static_cast<float>(x) + 0.5f, 520.5f},
-                                    sample)) {
-                        ++penumbraSamples;
-                        penumbraLevels.insert(static_cast<int>(std::lround(luma(sample))));
+                    // Project the slab's top face and sample a horizontal line
+                    // through its centre, so the probe follows the current
+                    // viewport body regardless of the action-editor dock height.
+                    float minX = 1.0e9f;
+                    float maxX = -1.0e9f;
+                    float topY = 0.0f;
+                    int topCount = 0;
+                    for (int i = 0; i < 8; ++i) {
+                        Vec2 vertex{};
+                        if (!pw.SceneMeshVertexScreenPosition(pp, slab, i, vertex)) {
+                            continue;
+                        }
+                        minX = std::min(minX, vertex.x);
+                        maxX = std::max(maxX, vertex.x);
+                        if (i >= 4 && i <= 7) {
+                            topY += vertex.y;
+                            ++topCount;
+                        }
+                    }
+                    if (topCount == 4 && maxX > minX + 1.0f) {
+                        topY /= 4.0f;
+                        const float centerX = (minX + maxX) * 0.5f;
+                        const float halfSpan =
+                            std::min(250.0f, (maxX - minX) * 0.35f);
+                        const float startX = centerX - halfSpan;
+                        for (int x = 0; x < 500; ++x) {
+                            const float sx = startX + 0.5f + static_cast<float>(x);
+                            Color sample{};
+                            if (faceColorAt(penumbraDraw, {sx, topY}, sample)) {
+                                ++penumbraSamples;
+                                penumbraLevels.insert(
+                                    static_cast<int>(std::lround(luma(sample))));
+                            }
+                        }
                     }
                 }
             }

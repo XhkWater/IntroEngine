@@ -100,6 +100,12 @@ void EditorWorkspace::ClosePanelInternal(int panelId) {
     if (hoverSceneUvSplitterPanelId_ == panelId) {
         hoverSceneUvSplitterPanelId_ = -1;
     }
+    if (activeSceneActionSplitter_.panelId == panelId) {
+        activeSceneActionSplitter_ = SceneSideSplitterState{};
+    }
+    if (hoverSceneActionSplitterPanelId_ == panelId) {
+        hoverSceneActionSplitterPanelId_ = -1;
+    }
     if (draggingPanelId_ == panelId) {
         draggingPanelId_ = -1;
         dropTargetId_ = -1;
@@ -183,6 +189,8 @@ void EditorWorkspace::ResetPanelsForPreview() {
     hoverSceneSideSplitterPanelId_ = -1;
     activeSceneUvSplitter_ = SceneSplitterState{};
     hoverSceneUvSplitterPanelId_ = -1;
+    activeSceneActionSplitter_ = SceneSideSplitterState{};
+    hoverSceneActionSplitterPanelId_ = -1;
     fps_ = 0.0f;
     lastFpsTime_ = -1.0;
     activeSplitter_ = SplitterHit{};
@@ -234,6 +242,8 @@ void EditorWorkspace::CancelDragState() {
     hoverSceneSideSplitterPanelId_ = -1;
     activeSceneUvSplitter_ = SceneSplitterState{};
     hoverSceneUvSplitterPanelId_ = -1;
+    activeSceneActionSplitter_ = SceneSideSplitterState{};
+    hoverSceneActionSplitterPanelId_ = -1;
     outlinerDragPanelId_ = -1;
     outlinerDragIds_.clear();
     outlinerDropTargetId_ = -1;

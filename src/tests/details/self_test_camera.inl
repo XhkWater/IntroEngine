@@ -717,8 +717,9 @@
         {
             const Rect sphereIcon = uiWs.SceneObjectViewportRect(cp, sphereUi);
             // The two cameras sit at the origin too, so probe the visible
-            // surface slightly off-centre, outside their on-top marker radius.
-            moveTo(sphereIcon.center().x + 24.0f, sphereIcon.center().y);
+            // surface slightly off-centre, outside their on-top marker radius
+            // (12 px) but inside the projected sphere silhouette.
+            moveTo(sphereIcon.center().x + 16.0f, sphereIcon.center().y);
             check(sphereIcon.w > 1.0f && uiWs.HoverSceneObjectId() == sphereUi,
                   "the new triangle sphere is shaded and pickable in the 3D viewport");
         }

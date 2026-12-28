@@ -567,17 +567,38 @@
                   !ws.SceneDirty(panel),
               "Shift+click adds the neighboring vertex to the Edit Mode selection");
         {
+            // A box around v5 alone: keep the half-extent below half of the
+            // projected distance to the nearest other cube vertex so the test
+            // does not depend on the viewport size.
+            float nearestOther = 1.0e9f;
+            for (int vertex = 0; vertex < 8; ++vertex) {
+                if (vertex == 5) {
+                    continue;
+                }
+                Vec2 other{};
+                if (!ws.SceneMeshVertexScreenPosition(panel, cubeId, vertex, other)) {
+                    continue;
+                }
+                const float dx = other.x - v5.x;
+                const float dy = other.y - v5.y;
+                const float distance = std::sqrt(dx * dx + dy * dy);
+                if (distance > 0.01f) {
+                    nearestOther = std::min(nearestOther, distance);
+                }
+            }
+            const float half =
+                std::max(2.0f, std::min(8.0f, nearestOther * 0.3f));
             UiInput boxDown;
             boxDown.time = advance();
-            boxDown.mouseX = v5.x - 8.0f;
-            boxDown.mouseY = v5.y - 8.0f;
+            boxDown.mouseX = v5.x - half;
+            boxDown.mouseY = v5.y - half;
             boxDown.mouseDown = true;
             boxDown.mousePressed = true;
             (void)ws.Update(boxDown);
             UiInput boxMove = boxDown;
             boxMove.time = advance();
-            boxMove.mouseX = v5.x + 8.0f;
-            boxMove.mouseY = v5.y + 8.0f;
+            boxMove.mouseX = v5.x + half;
+            boxMove.mouseY = v5.y + half;
             boxMove.mousePressed = false;
             (void)ws.Update(boxMove);
             check(ws.SceneMarqueeActive(), "dragging from a vertex in Edit Mode draws a mesh selection box");

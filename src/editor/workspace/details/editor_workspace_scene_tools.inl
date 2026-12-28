@@ -64,7 +64,8 @@ void EditorWorkspace::UpdateScenePointerWrap(const UiInput& input) {
         if (input.mousePressed &&
             (FindSplitterAt(x, y) >= 0 || SceneSplitterAt(x, y) >= 0 ||
              SceneHorizontalSplitterAt(x, y) >= 0 ||
-             SceneMaterialUvSplitterAt(x, y) >= 0)) {
+             SceneMaterialUvSplitterAt(x, y) >= 0 ||
+             SceneActionSplitterAt(x, y) >= 0)) {
             return -1;
         }
         Panel* panel = PanelAt(x, y);
@@ -167,7 +168,7 @@ bool EditorWorkspace::TryStartSceneFlyNavigation(const UiInput& input) {
         draggingFilesPanelId_ >= 0 || outlinerDragPanelId_ >= 0 ||
         sceneDragPanelId_ >= 0 || activeSplitter_.node != nullptr ||
         activeSceneSplitter_.panelId >= 0 || activeSceneSideSplitter_.panelId >= 0 ||
-        activeSceneUvSplitter_.panelId >= 0 ||
+        activeSceneUvSplitter_.panelId >= 0 || activeSceneActionSplitter_.panelId >= 0 ||
         sceneMarquee_.pressed) {
         return false;
     }

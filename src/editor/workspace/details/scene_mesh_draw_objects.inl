@@ -3,10 +3,11 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
     // The divider between the 3D view and the UV editor belongs to the
     // workspace splitters: let the generic press / drag driver own it instead
     // of starting a viewport marquee or a UV box on either side of its hit area.
-    if (activeSceneUvSplitter_.panelId >= 0) {
+    if (activeSceneUvSplitter_.panelId >= 0 || activeSceneActionSplitter_.panelId >= 0) {
         return false;
     }
-    if (input.mousePressed && SceneMaterialUvSplitterAt(mouseX_, mouseY_) >= 0) {
+    if (input.mousePressed && (SceneMaterialUvSplitterAt(mouseX_, mouseY_) >= 0 ||
+                               SceneActionSplitterAt(mouseX_, mouseY_) >= 0)) {
         return false;
     }
     if (sceneUvBox_.active && HandleSceneMaterialUvInput(input)) {

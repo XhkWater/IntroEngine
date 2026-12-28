@@ -1009,6 +1009,10 @@ void EditorWorkspace::UpdateHoverSplitter() {
         (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 || outlinerDragPanelId_ >= 0)
             ? -1
             : SceneMaterialUvSplitterAt(mouseX_, mouseY_);
+    hoverSceneActionSplitterPanelId_ =
+        (draggingPanelId_ >= 0 || draggingFilesPanelId_ >= 0 || outlinerDragPanelId_ >= 0)
+            ? -1
+            : SceneActionSplitterAt(mouseX_, mouseY_);
 }
 
 void EditorWorkspace::UpdateCursor() {
@@ -1091,6 +1095,10 @@ void EditorWorkspace::UpdateCursor() {
         cursor_ = CursorType::ResizeHorizontal;
         return;
     }
+    if (activeSceneActionSplitter_.panelId >= 0) {
+        cursor_ = CursorType::ResizeVertical;
+        return;
+    }
     if (activeSplitter_.node) {
         cursor_ = activeSplitter_.horizontal ? CursorType::ResizeHorizontal
                                              : CursorType::ResizeVertical;
@@ -1111,6 +1119,10 @@ void EditorWorkspace::UpdateCursor() {
     }
     if (hoverSceneUvSplitterPanelId_ >= 0) {
         cursor_ = CursorType::ResizeHorizontal;
+        return;
+    }
+    if (hoverSceneActionSplitterPanelId_ >= 0) {
+        cursor_ = CursorType::ResizeVertical;
         return;
     }
     Panel* panel = PanelAt(mouseX_, mouseY_);

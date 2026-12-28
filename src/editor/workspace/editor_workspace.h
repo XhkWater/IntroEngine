@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <functional>
@@ -693,8 +694,8 @@ public:
     int SceneMeshDeleteMenuItemCount() const { return sceneDeleteMenu_.open ? 2 : 0; }
     Rect SceneMeshDeleteMenuItemRect(int panelId, int index) const;
     std::string SceneMeshDeleteMenuItemLabel(int panelId, int index) const;
-    // 平面 object category: the small numeric panel opened before creating a
-    // 圆形 or 圆环.  Its field accepts 3..512 vertices; 4 creates a square.
+    // 平面 object category: the bottom-left numeric HUD opened before creating
+    // a 圆形 or 圆环.  It accepts 3..512 vertices; 4 creates a square.
     bool ScenePrimitivePanelActive() const { return scenePrimitivePanel_.active; }
     int ScenePrimitivePanelKind() const {
         return scenePrimitivePanel_.active ? scenePrimitivePanel_.choice : -1;
@@ -702,16 +703,19 @@ public:
     std::string ScenePrimitivePanelVertexText() const;
     int ScenePrimitivePanelVertexCount() const;
     Rect ScenePrimitivePanelRect() const;
-    Rect ScenePrimitivePanelFieldRect() const;
-    Rect ScenePrimitivePanelMinusRect() const;
-    Rect ScenePrimitivePanelPlusRect() const;
-    Rect ScenePrimitivePanelCancelRect() const;
-    Rect ScenePrimitivePanelConfirmRect() const;
-    // The mesh that will be created if the panel is confirmed.  It is rebuilt
+    // The mesh that will be created if the HUD is confirmed.  It is rebuilt
     // immediately whenever the requested vertex count changes.
     const SceneMesh* ScenePrimitivePanelPreviewMesh() const;
     bool ConfirmScenePrimitivePanel();
     void CancelScenePrimitivePanel();
+    // Blender-style action editor docked below the scene editor.  Keyframes
+    // are per-object transform channels (position / rotation / scale X/Y/Z).
+    Rect SceneActionRect(int panelId) const;
+    Rect SceneActionSplitterRect(int panelId) const;
+    bool SceneActionCollapsed(int panelId) const;
+    double SceneActionPlayhead(int panelId) const;
+    int SceneActionKeyframeCount(int panelId) const;
+    bool SceneActionPlaying(int panelId) const;
     // Material Mode (材质设置): only polygon faces are selectable and the
     // floating palette lists one button per Mesh Renderer with its 编号.
     // The first nine renderers carry a 1..9 shortcut badge, later ones none.
@@ -1212,8 +1216,9 @@ private:
     SceneKnifeState sceneKnife_;
     SceneDeleteMenuState sceneDeleteMenu_;
 
-    // Floating 顶点数 panel shown when 圆形 / 圆环 is picked from the 平面
-    // category.  The object is only inserted after 创建 confirms the count.
+    // Bottom-left 顶点数 HUD shown when 圆形 / 圆环 is picked from the 平面
+    // category.  The object is only inserted after Enter / LMB confirms the
+    // count.  The HUD itself is a single line of text like the G / R / S HUD.
     struct ScenePrimitivePanelState {
         bool active = false;
         int panelId = -1;
@@ -1221,17 +1226,36 @@ private:
         int choice = 9; // 9 = 圆形, 10 = 圆环
         std::string text = "32";
         bool textSelected = true;
-        Rect rect{};
-        Rect field{};
-        Rect minus{};
-        Rect plus{};
-        Rect cancel{};
-        Rect confirm{};
         // Live geometry preview for the current vertex count.
         SceneMesh preview{};
     };
 
     ScenePrimitivePanelState scenePrimitivePanel_;
+
+    // One transform-channel keyframe in the action editor's timeline.  The
+    // nine channels of an object are position XYZ (0..2), rotation XYZ in
+    // degrees (3..5) and scale XYZ (6..8).
+    struct SceneActionKeyframe {
+        int frame = 0;
+        float value = 0.0f;
+    };
+
+    struct SceneActionState {
+        // Dock height as a fraction of the scene body (header bottom -> panel
+        // bottom).  Clamped while dragging; kept while collapsed so reopening
+        // restores the last expanded height.
+        float ratio = 0.30f;
+        bool collapsed = false;
+        bool playing = false;
+        double playhead = 0.0; // frames at 24 fps
+        double lastPlayTime = -1.0;
+        bool scrubbing = false;
+        // Selected channel row: -1 = object row / all channels, 0..8 = one
+        // transform channel of the panel's active object.
+        int selectedChannel = -1;
+        // objectId -> 9 channels sorted by frame.
+        std::map<int, std::array<std::vector<SceneActionKeyframe>, 9>> tracks;
+    };
 
     // Left-button press / drag in the 3D view. A press that never crosses the
     // drag threshold is a click pick; a longer drag becomes a marquee box.
@@ -1299,6 +1323,7 @@ private:
         Rect closeRect{};
         ExplorerState explorer;
         SceneUiState scene;
+        SceneActionState sceneAction;
         std::unique_ptr<MaterialEditor> material;
         std::unique_ptr<CodeEditor> code;
     };
@@ -1840,11 +1865,24 @@ private:
     int AddOutlinerObject(Panel& panel, int collectionId, int choice,
                           int vertexCount = 0);
     bool OpenScenePrimitivePanel(Panel& panel, int collectionId, int choice);
-    void LayoutScenePrimitivePanel();
     void RefreshScenePrimitivePanelPreview();
     void UpdateScenePrimitivePanelInput(const UiInput& input);
     void StepScenePrimitivePanelVertexCount(int delta);
+    std::string ScenePrimitivePanelHudText() const;
+    Rect ScenePrimitivePanelHudRect(const Panel& panel) const;
     void DrawScenePrimitivePanel(DrawList& drawList, const Panel& panel);
+    // Action editor geometry, interaction, playback and drawing.
+    float SceneActionDockHeight(const Panel& panel) const;
+    Rect SceneActionDockRect(const Panel& panel) const;
+    Rect SceneActionSplitterRect(const Panel& panel) const;
+    int SceneActionSplitterAt(float x, float y) const;
+    void UpdateSceneActionSplitterDrag(const UiInput& input);
+    void UpdateSceneActionPlayback(double time);
+    void ApplySceneActionAnimation(Panel& panel);
+    bool HandleSceneActionKeys(const UiInput& input);
+    void HandleSceneActionPress(Panel& panel, const UiInput& input);
+    void InsertSceneActionKeyframes(Panel& panel);
+    void DrawSceneActionEditor(DrawList& drawList, Panel& panel);
     int AddOutlinerNewCollection(Panel& panel, int parentCollectionId);
     void ExecuteOutlinerAction(Panel& panel, OutlinerAction action);
     bool OutlinerCanEditSelection(const Panel& panel) const;
@@ -2070,6 +2108,8 @@ private:
     };
     SceneSideSplitterState activeSceneSideSplitter_;
     int hoverSceneSideSplitterPanelId_ = -1;
+    SceneSideSplitterState activeSceneActionSplitter_;
+    int hoverSceneActionSplitterPanelId_ = -1;
 };
 
 } // namespace intro

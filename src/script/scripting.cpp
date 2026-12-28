@@ -1543,6 +1543,16 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
            "IE::Detail::SetMousePositionFn setPosition) { "
            "IE::Detail::g_getMousePosition = getPosition; "
            "IE::Detail::g_setMousePosition = setPosition; }\n";
+    out << "static void ie_InitMouseButtons(IE::Detail::MouseButtonFn getButton, "
+           "IE::Detail::MouseButtonFn getButtonDown, "
+           "IE::Detail::MouseButtonFn getButtonUp) { "
+           "IE::Detail::g_getMouseButton = getButton; "
+           "IE::Detail::g_getMouseButtonDown = getButtonDown; "
+           "IE::Detail::g_getMouseButtonUp = getButtonUp; }\n";
+    out << "static void ie_InitGameObject(const IE::Detail::GameObjectApi* objectApi) { "
+           "IE::Detail::g_gameObjectApi = objectApi; }\n";
+    out << "static const char* ie_GetClassSourcePath(int index) { "
+           "return index >= 0 && index < ie_classCount ? ie_classes[index].source : nullptr; }\n";
     out << "static void ie_CallStart(IE::Component* comp) { if (comp) comp->Start(); }\n";
     out << "static void ie_CallUpdate(IE::Component* comp) { if (comp) comp->Update(); }\n";
     out << "static void ie_CallDestroy(IE::Component* comp) { if (comp) comp->Destroy(); }\n\n";
@@ -1552,7 +1562,8 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
            "        &ie_GetFieldCount, &ie_GetFieldName, &ie_GetFieldType, &ie_GetFieldValue,\n"
            "        &ie_SetFieldValue, &ie_Create, &ie_Destroy, &ie_AttachTransform,\n"
            "        &ie_CallStart, &ie_CallUpdate, &ie_CallDestroy, &ie_InitComponentLookup,\n"
-           "        &ie_GetFieldString, &ie_SetFieldString, &ie_InitDebug, &ie_InitMouse};\n"
+           "        &ie_GetFieldString, &ie_SetFieldString, &ie_InitDebug, &ie_InitMouse,\n"
+           "        &ie_InitMouseButtons, &ie_InitGameObject, &ie_GetClassSourcePath};\n"
            "    return &api;\n"
            "}\n";
     out << "extern \"C\" __declspec(dllexport) int IE_GetScriptApiVersion() {\n"
