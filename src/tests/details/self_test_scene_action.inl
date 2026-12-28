@@ -365,3 +365,323 @@
 
         (void)platform::SetClipboardUtf8(originalClipboard);
     }
+
+    // Action end frame and script API playback targets: a collection, an
+    // explicit object set, a single object, and recursive parent -> children.
+    if (fontOk) {
+        const std::filesystem::path targetsScenePath =
+            workRoot / L"scene-action-targets.iscene";
+        SceneDocument targetDoc;
+        const int targetRoot = targetDoc.RootCollection();
+        const int targetGroup = targetDoc.AddCollection(targetRoot);
+        targetDoc.FindCollection(targetGroup)->name = "角色组";
+        const int targetNested = targetDoc.AddCollection(targetGroup);
+        targetDoc.FindCollection(targetNested)->name = "队友";
+        const int targetOutside = targetDoc.AddCollection(targetRoot);
+        targetDoc.FindCollection(targetOutside)->name = "外部";
+        const int targetParent = targetDoc.AddCubeObject(targetGroup);
+        targetDoc.FindObject(targetParent)->name = "父物体";
+        const int targetChild = targetDoc.AddCubeObject(targetGroup);
+        targetDoc.FindObject(targetChild)->name = "子物体";
+        (void)targetDoc.SetObjectParent(targetChild, targetParent, SceneParentMode::Object);
+        const int targetNestedObject = targetDoc.AddCubeObject(targetNested);
+        targetDoc.FindObject(targetNestedObject)->name = "嵌套物体";
+        const int targetOutsider = targetDoc.AddCubeObject(targetOutside);
+        targetDoc.FindObject(targetOutsider)->name = "外部物体";
+        const bool targetsSceneSaved = targetDoc.SaveToFile(targetsScenePath);
+
+        EditorWorkspace targetWs(fonts, workRoot);
+        targetWs.SetViewport(1280.0f, 800.0f, 1.0f);
+        targetWs.SetTheme(MakeTheme(true));
+        const int targetPanel = targetWs.OpenSceneEditor(targetsScenePath);
+        double targetTime = 6000.0;
+        float targetMouseX = 640.0f;
+        float targetMouseY = 400.0f;
+        const auto targetAdvance = [&](double seconds) {
+            targetTime += seconds;
+            UiInput in;
+            in.time = targetTime;
+            in.mouseX = targetMouseX;
+            in.mouseY = targetMouseY;
+            (void)targetWs.Update(in);
+        };
+        const auto targetClick = [&](float x, float y, bool ctrl = false) {
+            targetMouseX = x;
+            targetMouseY = y;
+            UiInput down;
+            down.time = targetTime + 0.05;
+            down.mouseX = x;
+            down.mouseY = y;
+            down.ctrl = ctrl;
+            down.mouseDown = true;
+            down.mousePressed = true;
+            targetTime = down.time;
+            (void)targetWs.Update(down);
+            UiInput up = down;
+            up.time = targetTime + 0.05;
+            up.mouseDown = false;
+            up.mousePressed = false;
+            up.mouseReleased = true;
+            targetTime = up.time;
+            (void)targetWs.Update(up);
+        };
+        const auto targetKeys = [&](std::vector<int> keys, bool ctrl = false) {
+            targetTime += 0.05;
+            UiInput in;
+            in.time = targetTime;
+            in.mouseX = targetMouseX;
+            in.mouseY = targetMouseY;
+            in.ctrl = ctrl;
+            in.keys = std::move(keys);
+            (void)targetWs.Update(in);
+        };
+        const auto targetText = [&](const std::string& text) {
+            targetTime += 0.05;
+            UiInput in;
+            in.time = targetTime;
+            in.mouseX = targetMouseX;
+            in.mouseY = targetMouseY;
+            for (unsigned char c : text) {
+                in.chars.push_back(static_cast<uint32_t>(c));
+            }
+            (void)targetWs.Update(in);
+        };
+        const auto targetRowForName = [&](const std::string& name) {
+            for (int row = 0; row < targetWs.OutlinerRowCount(targetPanel); ++row) {
+                if (targetWs.OutlinerRowName(targetPanel, row) == name) {
+                    return row;
+                }
+            }
+            return -1;
+        };
+        const auto targetSelectCollection = [&](const std::string& name) {
+            const int row = targetRowForName(name);
+            if (row < 0) {
+                return false;
+            }
+            const Rect rect = targetWs.OutlinerRowRect(targetPanel, row);
+            UiInput rightDown;
+            rightDown.time = targetTime + 0.05;
+            rightDown.mouseX = rect.center().x;
+            rightDown.mouseY = rect.center().y;
+            rightDown.mousePressedRight = true;
+            targetTime = rightDown.time;
+            (void)targetWs.Update(rightDown);
+            UiInput rightUp = rightDown;
+            rightUp.time = targetTime + 0.05;
+            rightUp.mousePressedRight = false;
+            rightUp.mouseReleasedRight = true;
+            targetTime = rightUp.time;
+            (void)targetWs.Update(rightUp);
+            const Rect selectAllItem = targetWs.ActionMenuItemRect(
+                static_cast<int>(OutlinerAction::SelectAll));
+            if (!targetWs.ActionMenuOpen() || selectAllItem.w <= 1.0f) {
+                return false;
+            }
+            targetClick(selectAllItem.center().x, selectAllItem.center().y);
+            return true;
+        };
+        targetAdvance(0.0);
+        (void)targetWs.SelectSceneAction(targetPanel, "Walk");
+        const bool targetSceneLoaded = targetsSceneSaved && targetPanel >= 0 &&
+                                       targetWs.SceneObjectCount(targetPanel) == 4;
+        (void)targetWs.CreateSceneAction(targetPanel, "Walk");
+        const Rect targetTimeline = targetWs.SceneActionTimelineRect(targetPanel);
+        const Rect targetKeyButton = targetWs.SceneActionControlRect(targetPanel, "key");
+        const auto targetSetPosition = [&](int objectId, float x) {
+            (void)targetWs.SetSceneObjectTransformForPreview(
+                targetPanel, objectId, {x, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f},
+                {1.0f, 1.0f, 1.0f});
+        };
+        const auto targetScrub = [&](float frame) {
+            targetClick(targetTimeline.x + targetTimeline.w * (frame / 120.0f),
+                        targetTimeline.y + 2.0f);
+        };
+        const auto targetInsertKey = [&]() {
+            targetClick(targetKeyButton.center().x, targetKeyButton.center().y);
+        };
+
+        // Collection -> 选择全部 selects 父物体, 子物体 and 嵌套物体 (not 外部物体).
+        const bool targetGroupSelected = targetSelectCollection("角色组");
+        targetSetPosition(targetParent, 1.0f);
+        targetSetPosition(targetChild, 1.0f);
+        targetSetPosition(targetNestedObject, 1.0f);
+        targetScrub(0.0f);
+        targetInsertKey();
+        targetScrub(24.0f);
+        targetSetPosition(targetParent, 5.0f);
+        targetSetPosition(targetChild, 5.0f);
+        targetSetPosition(targetNestedObject, 5.0f);
+        targetInsertKey();
+
+        // Give the outsider its own track so playback-target isolation is observable.
+        const bool targetOutsideSelected = targetSelectCollection("外部");
+        targetScrub(0.0f);
+        targetSetPosition(targetOutsider, 2.0f);
+        targetInsertKey();
+        targetScrub(24.0f);
+        targetSetPosition(targetOutsider, 7.0f);
+        targetInsertKey();
+        const auto targetContains = [](const std::vector<int>& ids, int id) {
+            return std::find(ids.begin(), ids.end(), id) != ids.end();
+        };
+
+        targetSetPosition(targetParent, 50.0f);
+        targetSetPosition(targetChild, 50.0f);
+        targetSetPosition(targetNestedObject, 50.0f);
+        targetSetPosition(targetOutsider, 50.0f);
+        const bool collectionPlayed =
+            targetWs.PlaySceneActionOnCollection(targetPanel, "Walk", targetGroup);
+        const std::vector<int> collectionTargets =
+            targetWs.SceneActionPlaybackTargets(targetPanel);
+        check(targetSceneLoaded && collectionPlayed &&
+                  targetContains(collectionTargets, targetParent) &&
+                  targetContains(collectionTargets, targetChild) &&
+                  targetContains(collectionTargets, targetNestedObject) &&
+                  !targetContains(collectionTargets, targetOutsider) &&
+                  std::fabs(targetWs.SceneObjectPosition(targetPanel, targetParent).x - 1.0f) <
+                      0.01f &&
+                  std::fabs(targetWs.SceneObjectPosition(targetPanel, targetChild).x - 1.0f) <
+                      0.01f &&
+                  std::fabs(
+                      targetWs.SceneObjectPosition(targetPanel, targetNestedObject).x -
+                      1.0f) < 0.01f &&
+                  std::fabs(
+                      targetWs.SceneObjectPosition(targetPanel, targetOutsider).x - 50.0f) <
+                      0.01f,
+              "PlaySceneActionOnCollection plays every object in the collection and nested collections, including child objects, but not outsiders");
+        targetAdvance(0.25);
+        targetAdvance(0.25);
+        check(std::fabs(targetWs.SceneObjectPosition(targetPanel, targetParent).x - 2.0f) <
+                  0.08f &&
+                  std::fabs(targetWs.SceneObjectPosition(targetPanel, targetChild).x - 2.0f) <
+                      0.08f &&
+                  std::fabs(targetWs.SceneObjectPosition(targetPanel, targetOutsider).x - 50.0f) <
+                      0.01f,
+              "collection playback advances the collection's object tracks while ignoring outsiders");
+        targetWs.StopSceneAction(targetPanel);
+
+        targetSetPosition(targetNestedObject, 50.0f);
+        targetSetPosition(targetOutsider, 50.0f);
+        const bool manualPlayed = targetWs.PlaySceneActionOnObjects(
+            targetPanel, "Walk", {targetParent, targetOutsider});
+        const std::vector<int> manualTargets =
+            targetWs.SceneActionPlaybackTargets(targetPanel);
+        check(manualPlayed && targetContains(manualTargets, targetParent) &&
+                  targetContains(manualTargets, targetChild) &&
+                  targetContains(manualTargets, targetOutsider) &&
+                  !targetContains(manualTargets, targetNestedObject) &&
+                  std::fabs(targetWs.SceneObjectPosition(targetPanel, targetParent).x - 1.0f) <
+                      0.01f &&
+                  std::fabs(targetWs.SceneObjectPosition(targetPanel, targetChild).x - 1.0f) <
+                      0.01f &&
+                  std::fabs(
+                      targetWs.SceneObjectPosition(targetPanel, targetOutsider).x - 2.0f) <
+                      0.01f &&
+                  std::fabs(
+                      targetWs.SceneObjectPosition(targetPanel, targetNestedObject).x - 50.0f) <
+                      0.01f,
+              "PlaySceneActionOnObjects plays manually supplied objects, recursively includes their children, and leaves other objects alone");
+        targetWs.StopSceneAction(targetPanel);
+
+        targetSetPosition(targetParent, 50.0f);
+        const bool childOnlyPlayed =
+            targetWs.PlaySceneActionOnObject(targetPanel, "Walk", targetChild);
+        const std::vector<int> childOnlyTargets =
+            targetWs.SceneActionPlaybackTargets(targetPanel);
+        check(childOnlyPlayed && targetContains(childOnlyTargets, targetChild) &&
+                  !targetContains(childOnlyTargets, targetParent) &&
+                  std::fabs(targetWs.SceneObjectPosition(targetPanel, targetChild).x - 1.0f) <
+                      0.01f &&
+                  std::fabs(targetWs.SceneObjectPosition(targetPanel, targetParent).x - 50.0f) <
+                      0.01f,
+              "playing a child object does not play its parent");
+        targetWs.StopSceneAction(targetPanel);
+
+        targetSetPosition(targetParent, 50.0f);
+        targetSetPosition(targetNestedObject, 50.0f);
+        const bool parentPlayed =
+            targetWs.PlaySceneAction(targetPanel, "Walk", targetParent);
+        const std::vector<int> parentTargets =
+            targetWs.SceneActionPlaybackTargets(targetPanel);
+        check(parentPlayed && targetContains(parentTargets, targetParent) &&
+                  targetContains(parentTargets, targetChild) &&
+                  !targetContains(parentTargets, targetNestedObject) &&
+                  std::fabs(targetWs.SceneObjectPosition(targetPanel, targetParent).x - 1.0f) <
+                      0.01f &&
+                  std::fabs(targetWs.SceneObjectPosition(targetPanel, targetChild).x - 1.0f) <
+                      0.01f &&
+                  std::fabs(
+                      targetWs.SceneObjectPosition(targetPanel, targetNestedObject).x - 50.0f) <
+                      0.01f,
+              "PlaySceneAction on a parent recursively plays all of its child objects");
+        targetWs.StopSceneAction(targetPanel);
+
+        // 3) The end-frame field uses the same select-all / digits / clamping
+        // behavior as FPS, and changes the per-action playback range.
+        const Rect endRect = targetWs.SceneActionControlRect(targetPanel, "end");
+        targetClick(endRect.center().x, endRect.center().y);
+        targetKeys({GLFW_KEY_A}, true);
+        targetText("16");
+        targetKeys({GLFW_KEY_ENTER});
+        const bool endEdited = targetWs.SceneActionEndFrame(targetPanel) == 16 &&
+                               targetWs.SceneActionEndFrameForAction(targetPanel, "Walk") ==
+                                   16;
+        targetClick(endRect.center().x, endRect.center().y);
+        targetKeys({GLFW_KEY_A}, true);
+        targetText("999");
+        targetKeys({GLFW_KEY_ENTER});
+        const bool endClampedHigh = targetWs.SceneActionEndFrame(targetPanel) == 120;
+        targetClick(endRect.center().x, endRect.center().y);
+        targetKeys({GLFW_KEY_A}, true);
+        targetText("0");
+        targetKeys({GLFW_KEY_ENTER});
+        const bool endClampedLow = targetWs.SceneActionEndFrame(targetPanel) == 1;
+        targetClick(endRect.center().x, endRect.center().y);
+        targetKeys({GLFW_KEY_A}, true);
+        targetText("abc");
+        targetKeys({GLFW_KEY_ENTER});
+        const bool endDigitsOnly = targetWs.SceneActionEndFrame(targetPanel) == 1;
+        check(endRect.w > 1.0f && endEdited && endClampedHigh && endClampedLow &&
+                  endDigitsOnly,
+              "the action end-frame field accepts typed digits, clamps to 1..120, and ignores non-digits");
+        (void)targetWs.SetSceneActionEndFrame(targetPanel, 24);
+        const bool endApi =
+            targetWs.SceneActionEndFrame(targetPanel) == 24 &&
+            targetWs.SetSceneActionEndFrameForAction(targetPanel, "Walk", 18) &&
+            targetWs.SceneActionEndFrameForAction(targetPanel, "Walk") == 18;
+        (void)targetWs.SetSceneActionEndFrame(targetPanel, 24);
+        check(endApi, "end-frame API stores a separate range for each named action");
+
+        // 4) Playback loops at the configured end frame instead of at a key's
+        // last frame or a hard-coded 48/120-frame duration.
+        targetSetPosition(targetParent, 50.0f);
+        targetSetPosition(targetChild, 50.0f);
+        targetSetPosition(targetNestedObject, 50.0f);
+        const bool loopStart =
+            targetWs.PlaySceneActionOnCollection(targetPanel, "Walk", targetGroup);
+        for (int i = 0; i < 6; ++i) {
+            targetAdvance(0.25);
+        }
+        const float loopedPlayhead =
+            static_cast<float>(targetWs.SceneActionPlayhead(targetPanel));
+        check(loopStart && targetWs.SceneActionPlaying(targetPanel) &&
+                  loopedPlayhead >= 0.0f && loopedPlayhead < 24.0f &&
+                  std::fabs(targetWs.SceneObjectPosition(targetPanel, targetParent).x -
+                            (1.0f + 4.0f * loopedPlayhead / 24.0f)) < 0.15f,
+              "action playback wraps around at the custom end frame and samples the looped playhead");
+        targetWs.StopSceneAction(targetPanel);
+
+        (void)targetWs.SetSceneActionEndFrame(targetPanel, 120);
+        (void)targetWs.PlaySceneActionOnCollection(targetPanel, "Walk", targetGroup);
+        for (int i = 0; i < 12; ++i) {
+            targetAdvance(0.25);
+        }
+        const double playheadBeforeShrink = targetWs.SceneActionPlayhead(targetPanel);
+        (void)targetWs.SetSceneActionEndFrame(targetPanel, 24);
+        check(playheadBeforeShrink > 24.0 &&
+                  std::fabs(static_cast<float>(targetWs.SceneActionPlayhead(targetPanel)) -
+                            24.0f) < 0.01f,
+              "lowering the end frame below the playhead clamps the playhead to the new end");
+        targetWs.StopSceneAction(targetPanel);
+    }

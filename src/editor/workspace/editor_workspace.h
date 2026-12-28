@@ -771,6 +771,13 @@ public:
     int SceneActionFpsForAction(int panelId, const std::string& actionName) const;
     bool SetSceneActionFps(int panelId, int fps);
     bool SetSceneActionFpsForAction(int panelId, const std::string& actionName, int fps);
+    // Last frame of the action's 0..endFrame playback range (1..120, default
+    // 120). Setting it below the current playhead also clamps the playhead.
+    int SceneActionEndFrame(int panelId) const;
+    int SceneActionEndFrameForAction(int panelId, const std::string& actionName) const;
+    bool SetSceneActionEndFrame(int panelId, int frame);
+    bool SetSceneActionEndFrameForAction(int panelId, const std::string& actionName,
+                                         int frame);
     // Playback API: looks the clip up by name and recursively applies it to
     // the active object (or rootObjectId) and every child object; children
     // without channels in that clip are simply skipped.
@@ -778,6 +785,16 @@ public:
                          int rootObjectId = -1);
     bool PlaySceneActionOnObject(int panelId, const std::string& actionName,
                                  int objectId);
+    // Script API overloads. The collection form plays every object in the
+    // collection and its nested collections; both forms expand each supplied
+    // object through its complete child-object subtree.
+    bool PlaySceneActionOnCollection(int panelId, const std::string& actionName,
+                                     int collectionId);
+    bool PlaySceneActionOnObjects(int panelId, const std::string& actionName,
+                                  const std::vector<int>& objectIds);
+    // Concrete object ids driven by the current playback (empty when UI
+    // playback follows the selection).
+    std::vector<int> SceneActionPlaybackTargets(int panelId) const;
     void StopSceneAction(int panelId);
     // Action-editor UI geometry / state, for automated UI tests and previews.
     Rect SceneActionControlRect(int panelId, const std::string& control) const;
@@ -1371,6 +1388,7 @@ private:
     struct SceneActionClip {
         std::string name;
         int fps = 24;
+        int endFrame = 120;
         std::map<int, std::vector<std::vector<SceneActionKeyframe>>> tracks;
     };
 
@@ -1391,8 +1409,8 @@ private:
         std::vector<SceneActionClip> actions;
         int currentAction = -1;
         // Explicit root object for scripted playback (its children are applied
-        // too). -1 means playback follows the current scene selection.
-        int playingRootObjectId = -1;
+        // too). Empty means playback follows the current scene selection.
+        std::vector<int> playingObjectIds;
         // Inline rename state for the current clip.
         bool renaming = false;
         TextEditState renameEdit;
@@ -1405,6 +1423,11 @@ private:
         TextEditState fpsEdit;
         float fpsScrollX = 0.0f;
         bool fpsMouseSelecting = false;
+        // Editable end-frame input in the header.
+        bool endFrameEditing = false;
+        TextEditState endFrameEdit;
+        float endFrameScrollX = 0.0f;
+        bool endFrameMouseSelecting = false;
         // Action-name dropdown under the header selector.
         bool actionDropdownOpen = false;
         int actionDropdownFirst = 0;
@@ -2048,8 +2071,17 @@ private:
     void InsertSceneActionKeyframes(Panel& panel);
     void DeleteSelectedSceneActionKeyframes(Panel& panel);
     std::vector<int> SelectedSceneActionObjectIds(const Panel& panel) const;
+    void AppendSceneActionObjectTargets(const SceneDocument& doc, int objectId,
+                                        std::vector<int>& targets,
+                                        std::set<int>& seen) const;
+    std::vector<int> SelectedSceneActionPlaybackTargets(const Panel& panel) const;
+    std::vector<int> SceneActionCollectionTargets(const SceneDocument& doc,
+                                                   int collectionId) const;
+    bool StartSceneActionPlayback(Panel& panel, const std::string& actionName,
+                                  std::vector<int> targets);
     bool CommitSceneActionRename(Panel& panel);
     void CommitSceneActionFps(Panel& panel);
+    void CommitSceneActionEndFrame(Panel& panel);
     void OpenSceneActionCurveEditor(Panel& panel);
     bool ApplySceneActionCurveEditor(Panel& panel, bool close);
     void DrawSceneActionEditor(DrawList& drawList, Panel& panel);

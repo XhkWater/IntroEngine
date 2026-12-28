@@ -19,6 +19,7 @@ struct SceneActionLayoutRects {
     Rect renameButton{};
     Rect deleteButton{};
     Rect fpsValue{};
+    Rect endValue{};
     Rect list{};
     Rect timeline{};
     Rect ruler{};
@@ -42,7 +43,7 @@ SceneActionLayoutRects ComputeSceneActionLayout(const Rect& dock, float s, bool 
     const float btnH = std::min(s * 20.0f, std::max(s * 14.0f, r.header.h - s * 6.0f));
     const float btnY = r.header.y + (r.header.h - btnH) * 0.5f;
     const float gap = s * 5.0f;
-    const float scaleW = std::min(1.0f, std::max(0.55f, r.header.w / (s * 470.0f)));
+    const float scaleW = std::min(1.0f, std::max(0.55f, r.header.w / (s * 540.0f)));
     const float keyW = s * 66.0f * scaleW;
     const float playW = s * 46.0f * scaleW;
     const float delW = s * 42.0f * scaleW;
@@ -62,6 +63,9 @@ SceneActionLayoutRects ComputeSceneActionLayout(const Rect& dock, float s, bool 
     const float fpsValW = s * 62.0f * scaleW;
     r.fpsValue = {right - fpsValW, btnY, fpsValW, btnH};
     right = r.fpsValue.x - gap;
+    const float endValW = s * 62.0f * scaleW;
+    r.endValue = {right - endValW, btnY, endValW, btnH};
+    right = r.endValue.x - gap;
     const float actionW = std::min(s * 150.0f, std::max(s * 56.0f, right - (dock.x + s * 96.0f)));
     r.actionButton = {right - actionW, btnY, actionW, btnH};
     if (collapsed) {
@@ -857,6 +861,7 @@ Rect EditorWorkspace::SceneActionControlRect(int panelId, const std::string& con
     }
     if (control == "action") return layout.actionButton;
     if (control == "fps") return layout.fpsValue;
+    if (control == "end") return layout.endValue;
     if (control == "new") return layout.newButton;
     if (control == "rename") return layout.renameButton;
     if (control == "delete") return layout.deleteButton;
@@ -1197,6 +1202,7 @@ bool EditorWorkspace::SelectSceneAction(int panelId, const std::string& actionNa
             action.currentAction = static_cast<int>(i);
             action.renaming = false;
             action.fpsEditing = false;
+            action.endFrameEditing = false;
             action.actionDropdownOpen = false;
             action.curveEditor.open = false;
             action.selectedKeyframes.clear();
@@ -1241,6 +1247,7 @@ bool EditorWorkspace::CreateSceneAction(int panelId, const std::string& actionNa
     action.currentAction = static_cast<int>(action.actions.size()) - 1;
     action.renaming = false;
     action.fpsEditing = false;
+    action.endFrameEditing = false;
     action.actionDropdownOpen = false;
     action.curveEditor.open = false;
     action.selectedKeyframes.clear();
@@ -1305,12 +1312,13 @@ bool EditorWorkspace::DeleteSceneAction(int panelId, const std::string& actionNa
         }
         action.renaming = false;
         action.fpsEditing = false;
+        action.endFrameEditing = false;
         action.actionDropdownOpen = false;
         action.curveEditor.open = false;
         action.selectedKeyframes.clear();
         action.playing = false;
         action.lastPlayTime = -1.0;
-        action.playingRootObjectId = -1;
+        action.playingObjectIds.clear();
         return true;
     }
     return false;
@@ -1367,9 +1375,155 @@ bool EditorWorkspace::SetSceneActionFpsForAction(int panelId, const std::string&
     return false;
 }
 
+int EditorWorkspace::SceneActionEndFrame(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return 120;
+    }
+    const SceneActionClip* clip = CurrentSceneActionClip(panel->sceneAction);
+    return clip ? std::clamp(clip->endFrame, 1, static_cast<int>(kSceneActionMaxFrame))
+                : static_cast<int>(kSceneActionMaxFrame);
+}
+
+int EditorWorkspace::SceneActionEndFrameForAction(int panelId,
+                                                  const std::string& actionName) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return 0;
+    }
+    for (const SceneActionClip& clip : panel->sceneAction.actions) {
+        if (clip.name == actionName) {
+            return std::clamp(clip.endFrame, 1, static_cast<int>(kSceneActionMaxFrame));
+        }
+    }
+    return 0;
+}
+
+bool EditorWorkspace::SetSceneActionEndFrame(int panelId, int frame) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return false;
+    }
+    SceneActionClip* clip = CurrentSceneActionClip(panel->sceneAction);
+    if (!clip) {
+        return false;
+    }
+    clip->endFrame = std::clamp(frame, 1, static_cast<int>(kSceneActionMaxFrame));
+    if (panel->sceneAction.playhead > static_cast<double>(clip->endFrame)) {
+        panel->sceneAction.playhead = static_cast<double>(clip->endFrame);
+        ApplySceneActionAnimation(*panel);
+    }
+    return true;
+}
+
+bool EditorWorkspace::SetSceneActionEndFrameForAction(int panelId,
+                                                      const std::string& actionName,
+                                                      int frame) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return false;
+    }
+    for (size_t i = 0; i < panel->sceneAction.actions.size(); ++i) {
+        SceneActionClip& clip = panel->sceneAction.actions[i];
+        if (clip.name != actionName) {
+            continue;
+        }
+        clip.endFrame = std::clamp(frame, 1, static_cast<int>(kSceneActionMaxFrame));
+        if (static_cast<int>(i) == panel->sceneAction.currentAction &&
+            panel->sceneAction.playhead > static_cast<double>(clip.endFrame)) {
+            panel->sceneAction.playhead = static_cast<double>(clip.endFrame);
+            ApplySceneActionAnimation(*panel);
+        }
+        return true;
+    }
+    return false;
+}
+
+void EditorWorkspace::AppendSceneActionObjectTargets(const SceneDocument& doc, int objectId,
+                                                      std::vector<int>& targets,
+                                                      std::set<int>& seen) const {
+    for (int id : doc.ObjectSubtreeIds(objectId)) {
+        if (seen.insert(id).second) {
+            targets.push_back(id);
+        }
+    }
+}
+
+std::vector<int> EditorWorkspace::SelectedSceneActionPlaybackTargets(
+    const Panel& panel) const {
+    std::vector<int> targets;
+    std::set<int> seen;
+    for (int objectId : SelectedSceneActionObjectIds(panel)) {
+        AppendSceneActionObjectTargets(panel.scene.doc, objectId, targets, seen);
+    }
+    return targets;
+}
+
+std::vector<int> EditorWorkspace::SceneActionCollectionTargets(const SceneDocument& doc,
+                                                               int collectionId) const {
+    std::vector<int> targets;
+    if (!doc.IsCollection(collectionId)) {
+        return targets;
+    }
+    std::set<int> seen;
+    std::vector<int> collections{collectionId};
+    for (size_t i = 0; i < collections.size(); ++i) {
+        const int current = collections[i];
+        for (int child : doc.ChildCollectionIds(current)) {
+            collections.push_back(child);
+        }
+        for (const SceneObject& object : doc.Objects()) {
+            if (object.collectionId == current) {
+                AppendSceneActionObjectTargets(doc, object.id, targets, seen);
+            }
+        }
+    }
+    return targets;
+}
+
+bool EditorWorkspace::StartSceneActionPlayback(Panel& panel, const std::string& actionName,
+                                               std::vector<int> targets) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
+        return false;
+    }
+    SceneActionState& action = panel.sceneAction;
+    int clipIndex = -1;
+    for (size_t i = 0; i < action.actions.size(); ++i) {
+        if (action.actions[i].name == actionName) {
+            clipIndex = static_cast<int>(i);
+            break;
+        }
+    }
+    if (clipIndex < 0 || targets.empty()) {
+        return false;
+    }
+    action.currentAction = clipIndex;
+    action.actionDropdownOpen = false;
+    action.renaming = false;
+    action.fpsEditing = false;
+    action.endFrameEditing = false;
+    action.selectedKeyframes.clear();
+    action.curveEditor.open = false;
+    action.playingObjectIds = std::move(targets);
+    action.playing = true;
+    action.scrubbing = false;
+    action.playhead = 0.0;
+    action.lastPlayTime = -1.0;
+    ApplySceneActionAnimation(panel);
+    return true;
+}
+
 bool EditorWorkspace::PlaySceneActionOnObject(int panelId, const std::string& actionName,
                                               int objectId) {
-    return PlaySceneAction(panelId, actionName, objectId);
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        !panel->scene.doc.IsObject(objectId)) {
+        return false;
+    }
+    std::vector<int> targets;
+    std::set<int> seen;
+    AppendSceneActionObjectTargets(panel->scene.doc, objectId, targets, seen);
+    return StartSceneActionPlayback(*panel, actionName, std::move(targets));
 }
 
 bool EditorWorkspace::PlaySceneAction(int panelId, const std::string& actionName,
@@ -1378,32 +1532,50 @@ bool EditorWorkspace::PlaySceneAction(int panelId, const std::string& actionName
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
         return false;
     }
-    SceneActionState& action = panel->sceneAction;
-    int clipIndex = -1;
-    for (size_t i = 0; i < action.actions.size(); ++i) {
-        if (action.actions[i].name == actionName) {
-            clipIndex = static_cast<int>(i);
-            break;
-        }
-    }
-    if (clipIndex < 0) {
-        return false;
-    }
     const int root = rootObjectId >= 0 ? rootObjectId : panel->scene.activeObject;
     if (root < 0 || !panel->scene.doc.FindObject(root)) {
         return false;
     }
-    action.currentAction = clipIndex;
-    action.actionDropdownOpen = false;
-    action.selectedKeyframes.clear();
-    action.curveEditor.open = false;
-    action.playingRootObjectId = root;
-    action.playing = true;
-    action.scrubbing = false;
-    action.playhead = 0.0;
-    action.lastPlayTime = -1.0;
-    ApplySceneActionAnimation(*panel);
-    return true;
+    std::vector<int> targets;
+    std::set<int> seen;
+    AppendSceneActionObjectTargets(panel->scene.doc, root, targets, seen);
+    return StartSceneActionPlayback(*panel, actionName, std::move(targets));
+}
+
+bool EditorWorkspace::PlaySceneActionOnCollection(int panelId,
+                                                  const std::string& actionName,
+                                                  int collectionId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return false;
+    }
+    return StartSceneActionPlayback(
+        *panel, actionName,
+        SceneActionCollectionTargets(panel->scene.doc, collectionId));
+}
+
+bool EditorWorkspace::PlaySceneActionOnObjects(int panelId, const std::string& actionName,
+                                               const std::vector<int>& objectIds) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return false;
+    }
+    std::vector<int> targets;
+    std::set<int> seen;
+    for (int objectId : objectIds) {
+        if (panel->scene.doc.IsObject(objectId)) {
+            AppendSceneActionObjectTargets(panel->scene.doc, objectId, targets, seen);
+        }
+    }
+    return StartSceneActionPlayback(*panel, actionName, std::move(targets));
+}
+
+std::vector<int> EditorWorkspace::SceneActionPlaybackTargets(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return {};
+    }
+    return panel->sceneAction.playingObjectIds;
 }
 
 void EditorWorkspace::StopSceneAction(int panelId) {
@@ -1414,6 +1586,7 @@ void EditorWorkspace::StopSceneAction(int panelId) {
     panel->sceneAction.playing = false;
     panel->sceneAction.scrubbing = false;
     panel->sceneAction.lastPlayTime = -1.0;
+    panel->sceneAction.playingObjectIds.clear();
 }
 
 float EditorWorkspace::SceneActionDockHeight(const Panel& panel) const {
@@ -1503,17 +1676,13 @@ void EditorWorkspace::ApplySceneActionAnimation(Panel& panel) {
         return;
     }
     std::vector<int> objectIds;
-    if (action.playingRootObjectId >= 0) {
-        if (panel.scene.doc.FindObject(action.playingRootObjectId)) {
-            // Explicit API root: recursively drive its child objects too;
-            // children without channels in this clip are simply skipped.
-            objectIds = panel.scene.doc.ObjectSubtreeIds(action.playingRootObjectId);
-        }
-    } else {
-        // UI playback follows the current selection (3D viewport or outliner
-        // multi-selection) for the selected action clip.
-        objectIds = SelectedSceneActionObjectIds(panel);
-    }
+    // Explicit script targets are already expanded recursively (collection /
+    // object list / parent root). UI playback expands the current viewport /
+    // outliner selection the same way, so selecting a parent plays its whole
+    // child-object subtree. Children without channels are simply skipped.
+    objectIds = action.playingObjectIds.empty()
+                    ? SelectedSceneActionPlaybackTargets(panel)
+                    : action.playingObjectIds;
     bool changed = false;
     for (int objectId : objectIds) {
         const auto entry = clip->tracks.find(objectId);
@@ -1582,19 +1751,12 @@ void EditorWorkspace::UpdateSceneActionPlayback(double time) {
         double dt = time - action.lastPlayTime;
         action.lastPlayTime = time;
         dt = std::clamp(dt, 0.0, 0.25);
-        int highestFrame = 0;
-        if (const SceneActionClip* clip = CurrentSceneActionClip(action)) {
-            for (const auto& entry : clip->tracks) {
-                for (const auto& keys : entry.second) {
-                    if (!keys.empty()) {
-                        highestFrame = std::max(highestFrame, keys.back().frame);
-                    }
-                }
-            }
-        }
-        const double loopEnd = static_cast<double>(std::max(48, highestFrame));
         const SceneActionClip* currentClip = CurrentSceneActionClip(action);
         const int fps = std::clamp(currentClip ? currentClip->fps : kSceneActionFps, 1, 240);
+        const int endFrame = std::clamp(
+            currentClip ? currentClip->endFrame : static_cast<int>(kSceneActionMaxFrame), 1,
+            static_cast<int>(kSceneActionMaxFrame));
+        const double loopEnd = static_cast<double>(endFrame);
         action.playhead += dt * static_cast<double>(fps);
         if (action.playhead > loopEnd) {
             action.playhead = std::fmod(action.playhead, loopEnd + 1.0);
@@ -1737,6 +1899,38 @@ void EditorWorkspace::CommitSceneActionFps(Panel& panel) {
     action.fpsEditing = false;
     action.fpsMouseSelecting = false;
     action.fpsEdit.anchor = action.fpsEdit.caret;
+}
+
+void EditorWorkspace::CommitSceneActionEndFrame(Panel& panel) {
+    SceneActionState& action = panel.sceneAction;
+    if (!action.endFrameEditing) {
+        return;
+    }
+    SceneActionClip* clip = CurrentSceneActionClip(action);
+    if (!clip && panel.scene.activeObject >= 0) {
+        clip = &EnsureSceneActionClip(panel);
+    }
+    if (clip) {
+        int value = 0;
+        int digits = 0;
+        for (char c : action.endFrameEdit.text) {
+            if (c >= '0' && c <= '9') {
+                value = std::min(10000, value * 10 + (c - '0'));
+                ++digits;
+            }
+        }
+        if (digits > 0) {
+            clip->endFrame =
+                std::clamp(value, 1, static_cast<int>(kSceneActionMaxFrame));
+            if (action.playhead > static_cast<double>(clip->endFrame)) {
+                action.playhead = static_cast<double>(clip->endFrame);
+                ApplySceneActionAnimation(panel);
+            }
+        }
+    }
+    action.endFrameEditing = false;
+    action.endFrameMouseSelecting = false;
+    action.endFrameEdit.anchor = action.endFrameEdit.caret;
 }
 
 void EditorWorkspace::OpenSceneActionCurveEditor(Panel& panel) {
@@ -2020,7 +2214,8 @@ bool EditorWorkspace::HandleSceneActionOverlayInput(const UiInput& input) {
             return false;
         }
         const SceneActionState& action = panel.sceneAction;
-        return action.renaming || action.fpsEditing || action.curveEditor.open;
+        return action.renaming || action.fpsEditing || action.endFrameEditing ||
+               action.curveEditor.open;
     };
     Panel* panel = nullptr;
     if (Panel* active = FindPanel(activePanelId_); active && hasOverlay(*active)) {
@@ -2215,6 +2410,80 @@ bool EditorWorkspace::HandleSceneActionOverlayInput(const UiInput& input) {
         refresh();
         return true;
     }
+    if (action.endFrameEditing) {
+        const int px = Px(10.0f);
+        const float padX = S(6.0f);
+        const auto refresh = [&]() {
+            SceneActionRefreshTextScroll(action.endFrameEdit, action.endFrameScrollX,
+                                         layout.endValue, fonts_, px, padX);
+        };
+        const auto cancel = [&]() {
+            action.endFrameEditing = false;
+            action.endFrameMouseSelecting = false;
+        };
+        if (input.mousePressedRight) {
+            CommitSceneActionEndFrame(*panel);
+            return true;
+        }
+        if (input.mousePressed) {
+            if (layout.valid && layout.endValue.contains(mouseX_, mouseY_)) {
+                const size_t clicked = SceneActionTextCaretFromMouse(
+                    action.endFrameEdit, layout.endValue, mouseX_, fonts_, px, padX,
+                    action.endFrameScrollX);
+                if (input.shift) {
+                    action.endFrameEdit.caret = clicked;
+                } else {
+                    action.endFrameEdit.SetCaret(clicked);
+                }
+                action.endFrameEdit.blinkStart = time_;
+                action.endFrameMouseSelecting = true;
+                refresh();
+                return true;
+            }
+            CommitSceneActionEndFrame(*panel);
+            return false;
+        }
+        if (action.endFrameMouseSelecting && input.mouseDown) {
+            action.endFrameEdit.caret = SceneActionTextCaretFromMouse(
+                action.endFrameEdit, layout.endValue, mouseX_, fonts_, px, padX,
+                action.endFrameScrollX);
+            action.endFrameEdit.blinkStart = time_;
+            refresh();
+            return true;
+        }
+        if (input.mouseReleased) {
+            action.endFrameMouseSelecting = false;
+            return true;
+        }
+        if (input.keys.empty() && input.chars.empty()) {
+            refresh();
+            return false;
+        }
+        if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+            cancel();
+            return true;
+        }
+        if (ContainsKey(input, GLFW_KEY_ENTER) || ContainsKey(input, GLFW_KEY_KP_ENTER)) {
+            CommitSceneActionEndFrame(*panel);
+            return true;
+        }
+        const std::string beforeText = action.endFrameEdit.text;
+        const size_t beforeCaret = action.endFrameEdit.caret;
+        const size_t beforeAnchor = action.endFrameEdit.anchor;
+        TextEditLimits limits;
+        limits.maxCodepoints = 3;
+        limits.tabToSpace = false;
+        (void)TextEditHandleKeys(action.endFrameEdit, input, limits);
+        (void)TextEditHandleChars(action.endFrameEdit, input, limits);
+        SceneActionFilterDigits(action.endFrameEdit);
+        if (action.endFrameEdit.text != beforeText ||
+            action.endFrameEdit.caret != beforeCaret ||
+            action.endFrameEdit.anchor != beforeAnchor) {
+            action.endFrameEdit.blinkStart = time_;
+        }
+        refresh();
+        return true;
+    }
     return false;
 }
 
@@ -2245,7 +2514,8 @@ bool EditorWorkspace::HandleSceneActionKeys(const UiInput& input) {
     SceneActionState& action = panel->sceneAction;
     // Text fields and the curve popup are normally consumed earlier by
     // HandleSceneActionOverlayInput; never let shortcuts leak past them.
-    if (action.renaming || action.fpsEditing || action.curveEditor.open) {
+    if (action.renaming || action.fpsEditing || action.endFrameEditing ||
+        action.curveEditor.open) {
         return true;
     }
     if (action.actionDropdownOpen) {
@@ -2284,7 +2554,7 @@ bool EditorWorkspace::HandleSceneActionKeys(const UiInput& input) {
         if (action.playing) {
             // UI playback follows the current viewport/outliner selection;
             // scripted PlaySceneAction keeps its explicit recursive root.
-            action.playingRootObjectId = -1;
+            action.playingObjectIds.clear();
         }
         action.lastPlayTime = -1.0;
         return true;
@@ -2317,7 +2587,7 @@ bool EditorWorkspace::HandleSceneActionKeys(const UiInput& input) {
         action.lastPlayTime = -1.0;
         action.playhead = std::clamp(action.playhead + delta, 0.0,
                                      static_cast<double>(kSceneActionMaxFrame));
-        action.playingRootObjectId = -1;
+        action.playingObjectIds.clear();
         ApplySceneActionAnimation(*panel);
         return true;
     }
@@ -2344,7 +2614,7 @@ void EditorWorkspace::HandleSceneActionPress(Panel& panel, const UiInput& input)
     if (layout.playButton.contains(mouseX_, mouseY_)) {
         action.playing = !action.playing;
         if (action.playing) {
-            action.playingRootObjectId = -1;
+            action.playingObjectIds.clear();
             if (!CurrentSceneActionClip(action) && panel.scene.activeObject >= 0) {
                 (void)EnsureSceneActionClip(panel);
             }
@@ -2402,8 +2672,33 @@ void EditorWorkspace::HandleSceneActionPress(Panel& panel, const UiInput& input)
             action.fpsEdit.blinkStart = time_;
             action.fpsScrollX = 0.0f;
             action.fpsMouseSelecting = false;
+            action.endFrameEditing = false;
+            action.endFrameMouseSelecting = false;
             action.renaming = false;
             action.renameMouseSelecting = false;
+            action.actionDropdownOpen = false;
+            action.curveEditor.open = false;
+        }
+        return;
+    }
+    if (layout.endValue.contains(mouseX_, mouseY_)) {
+        SceneActionClip* current = CurrentSceneActionClip(action);
+        if (!current && panel.scene.activeObject >= 0) {
+            current = &EnsureSceneActionClip(panel);
+        }
+        if (current) {
+            action.endFrameEditing = true;
+            action.endFrameEdit.text =
+                std::to_string(std::clamp(current->endFrame, 1,
+                                          static_cast<int>(kSceneActionMaxFrame)));
+            action.endFrameEdit.SelectAll();
+            action.endFrameEdit.blinkStart = time_;
+            action.endFrameScrollX = 0.0f;
+            action.endFrameMouseSelecting = false;
+            action.renaming = false;
+            action.renameMouseSelecting = false;
+            action.fpsEditing = false;
+            action.fpsMouseSelecting = false;
             action.actionDropdownOpen = false;
             action.curveEditor.open = false;
         }
@@ -2425,6 +2720,8 @@ void EditorWorkspace::HandleSceneActionPress(Panel& panel, const UiInput& input)
             action.renameOriginal = clip->name;
             action.fpsEditing = false;
             action.fpsMouseSelecting = false;
+            action.endFrameEditing = false;
+            action.endFrameMouseSelecting = false;
             action.actionDropdownOpen = false;
             action.curveEditor.open = false;
         }
@@ -2499,7 +2796,7 @@ void EditorWorkspace::HandleSceneActionPress(Panel& panel, const UiInput& input)
             action.playing = false;
             action.lastPlayTime = -1.0;
             action.scrubbing = false;
-            action.playingRootObjectId = -1;
+            action.playingObjectIds.clear();
             action.playhead = static_cast<double>(hitRef.frame);
             ApplySceneActionAnimation(panel);
             return;
@@ -2508,7 +2805,7 @@ void EditorWorkspace::HandleSceneActionPress(Panel& panel, const UiInput& input)
         action.playing = false;
         action.lastPlayTime = -1.0;
         action.scrubbing = true;
-        action.playingRootObjectId = -1;
+        action.playingObjectIds.clear();
         action.playhead = SceneActionFrameAtX(layout.timeline, mouseX_);
         ApplySceneActionAnimation(panel);
     }
@@ -2685,6 +2982,27 @@ void EditorWorkspace::DrawSceneActionEditor(DrawList& drawList, Panel& panel) {
             kFaceRegular, px, clip ? theme_.text : theme_.textFaint,
             std::max(0.0f, field.w - S(12.0f)));
     }
+    if (action.endFrameEditing) {
+        drawTextField(layout.endValue, action.endFrameEdit, action.endFrameScrollX, Px(10.0f),
+                      false, "结束帧");
+    } else if (layout.endValue.w > 1.0f && layout.endValue.h > 1.0f) {
+        const Rect& field = layout.endValue;
+        const bool hovered = mouseInDock && field.contains(mouseX_, mouseY_) &&
+                             modal_.kind == ModalKind::None && !actionMenu_.open;
+        drawList.AddRoundedRect(field, S(5.0f),
+                                hovered ? theme_.menuHover : theme_.fieldBg);
+        drawList.AddRoundedRectOutline(field, S(5.0f), std::max(1.0f, S(1.0f)),
+                                       hovered ? theme_.fieldBorderFocus : theme_.fieldBorder);
+        const int px = Px(10.0f);
+        const int endFrame = std::clamp(
+            clip ? clip->endFrame : static_cast<int>(kSceneActionMaxFrame), 1,
+            static_cast<int>(kSceneActionMaxFrame));
+        const std::string endLabel = "结束 " + std::to_string(endFrame);
+        drawList.AddTextEllipsized(
+            fonts_, field.x + S(6.0f), BaselineInRect(field, kFaceRegular, px), endLabel,
+            kFaceRegular, px, clip ? theme_.text : theme_.textFaint,
+            std::max(0.0f, field.w - S(12.0f)));
+    }
     drawHeaderButton(layout.newButton, "新建", false,
                      mouseInDock && layout.newButton.contains(mouseX_, mouseY_));
     drawHeaderButton(layout.renameButton, "改名", action.renaming,
@@ -2831,6 +3149,27 @@ void EditorWorkspace::DrawSceneActionEditor(DrawList& drawList, Panel& panel) {
                              BaselineInRect(layout.ruler, kFaceRegular, tickPx), label,
                              kFaceRegular, tickPx, theme_.textDim);
         }
+    }
+
+    // The editable end frame ends the active playback range. Area to the right
+    // of it is dimmed but remains available for adding keys and extending the
+    // range again later.
+    if (clip) {
+        const int endFrame = std::clamp(clip->endFrame, 1,
+                                        static_cast<int>(kSceneActionMaxFrame));
+        const float endX = SceneActionTimelineX(layout.timeline,
+                                                static_cast<double>(endFrame));
+        const float bodyTop = layout.timeline.y + layout.ruler.h;
+        if (endX < layout.timeline.right() - 1.0f) {
+            drawList.AddRect({endX, bodyTop, layout.timeline.right() - endX,
+                              std::max(0.0f, timelineBottom - bodyTop)},
+                             Color{0, 0, 0, 92});
+        }
+        drawList.AddLine({endX, bodyTop}, {endX, timelineBottom},
+                         std::max(1.5f, S(1.6f)), WithAlpha(theme_.accent, 235));
+        drawList.AddRect({endX - S(3.0f), layout.ruler.bottom() - S(9.0f),
+                          S(6.0f), S(9.0f)},
+                         WithAlpha(theme_.accent, 255));
     }
 
     // Keyframe diamonds, live playhead and empty-state hint.
