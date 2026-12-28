@@ -272,7 +272,7 @@
                 treeWs.SceneBoneChevronRect(treePanel, 1).w <= 1.0f &&
                 treeWs.SceneBoneLabelX(treePanel, 1) -
                         treeWs.SceneBoneLabelX(treePanel, 0) >=
-                    15.0f;
+                    10.0f;
             const Rect parentChevron = treeWs.SceneBoneChevronRect(treePanel, 0);
             treeClick(parentChevron);
             const bool parentCollapsedAfterClick =

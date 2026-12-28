@@ -379,11 +379,12 @@ Rect EditorWorkspace::BoneRowChevronRect(const Panel& panel, size_t rowIndex) co
         return {};
     }
     const Rect& row = layout.boneRows[rowIndex];
-    // Every depth reserves a full 16 px arrow slot before the label. A child
-    // without children of its own therefore remains one 18 px step to the
-    // right of its parent's label instead of sliding back under the arrow.
+    // Every depth reserves a full 16 px arrow slot before the label and adds
+    // a compact 12 px tree step. A child without its own arrow therefore still
+    // sits clearly to the right of its parent's label instead of sliding back
+    // under the arrow.
     const float slotX =
-        row.x + S(8.0f) + static_cast<float>(layout.boneRowDepth[rowIndex]) * S(18.0f);
+        row.x + S(8.0f) + static_cast<float>(layout.boneRowDepth[rowIndex]) * S(12.0f);
     return {slotX, row.center().y - S(9.0f), S(16.0f), S(18.0f)};
 }
 
