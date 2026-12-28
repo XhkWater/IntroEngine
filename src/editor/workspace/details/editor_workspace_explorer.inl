@@ -1142,6 +1142,12 @@ void EditorWorkspace::UpdateCursor() {
         }
     }
     if (panel->type == PanelType::SceneEditor && !panel->scenePath.empty()) {
+        if (scenePrimitivePanel_.active) {
+            // The primitive HUD is a live text field: show the I-beam just
+            // like the G / R / S numeric bar.
+            cursor_ = CursorType::IBeam;
+            return;
+        }
         if (sceneSubdivide_.active) {
             // The cut count is typed, not clicked: keep the plain arrow cursor
             // while the modal bottom bar owns the input.

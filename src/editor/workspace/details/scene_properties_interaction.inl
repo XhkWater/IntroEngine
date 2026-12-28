@@ -12,6 +12,70 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
     if (!state.doc.FindObject(state.activeObject)) {
         return;
     }
+    if (state.componentsExpanded && state.propertyLayout.boneHeader.w > 1.0f &&
+        state.propertyLayout.boneHeader.contains(input.mouseX, input.mouseY)) {
+        state.bonesExpanded = !state.bonesExpanded;
+        state.lastClickId = -1;
+        state.lastClickTime = -10000.0;
+        ClampScenePropertiesScroll(panel);
+        return;
+    }
+    if (state.componentsExpanded && state.bonesExpanded) {
+        if (state.propertyLayout.boneAddButton.w > 1.0f &&
+            state.propertyLayout.boneAddButton.contains(input.mouseX, input.mouseY)) {
+            if (SceneObject* object = state.doc.FindObject(state.activeObject)) {
+                CancelScenePropertyEdit();
+                SceneBone bone;
+                bone.name = "骨骼 " + std::to_string(object->bones.size() + 1);
+                bone.parent = state.selectedBone;
+                if (state.selectedBone >= 0 &&
+                    static_cast<size_t>(state.selectedBone) < object->bones.size()) {
+                    bone.head = object->bones[static_cast<size_t>(state.selectedBone)].tail;
+                    bone.tail = {bone.head.x, bone.head.y, bone.head.z + 1.0f};
+                }
+                object->bones.push_back(std::move(bone));
+                state.selectedBone = static_cast<int>(object->bones.size()) - 1;
+                MarkSceneDirty(panel);
+                CommitSceneHistory(panel, "添加骨骼");
+                ClampScenePropertiesScroll(panel);
+            }
+            return;
+        }
+        if (state.propertyLayout.boneRemoveButton.w > 1.0f &&
+            state.propertyLayout.boneRemoveButton.contains(input.mouseX, input.mouseY)) {
+            if (SceneObject* object = state.doc.FindObject(state.activeObject)) {
+                const int index = state.selectedBone;
+                if (index >= 0 && static_cast<size_t>(index) < object->bones.size()) {
+                    CancelScenePropertyEdit();
+                    object->bones.erase(object->bones.begin() + index);
+                    for (SceneBone& bone : object->bones) {
+                        if (bone.parent == index) {
+                            bone.parent = -1;
+                        } else if (bone.parent > index) {
+                            --bone.parent;
+                        }
+                    }
+                    state.selectedBone =
+                        object->bones.empty()
+                            ? -1
+                            : std::min(index, static_cast<int>(object->bones.size()) - 1);
+                    MarkSceneDirty(panel);
+                    CommitSceneHistory(panel, "删除骨骼");
+                    ClampScenePropertiesScroll(panel);
+                }
+            }
+            return;
+        }
+        for (size_t b = 0; b < state.propertyLayout.boneRows.size(); ++b) {
+            if (state.propertyLayout.boneRows[b].h > 1.0f &&
+                state.propertyLayout.boneRows[b].contains(input.mouseX, input.mouseY)) {
+                state.selectedBone = static_cast<int>(b);
+                state.lastClickId = -1;
+                state.lastClickTime = -10000.0;
+                return;
+            }
+        }
+    }
     if (state.componentsExpanded && state.propertyLayout.lightRemoveButton.w > 1.0f &&
         state.propertyLayout.lightRemoveButton.contains(input.mouseX, input.mouseY)) {
         (void)RemoveLightFromActiveObject(panel);

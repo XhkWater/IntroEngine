@@ -115,7 +115,13 @@ enum class ScenePropertyField : int {
     CameraViewportY = 37,
     CameraViewportWidth = 38,
     CameraViewportHeight = 39,
-    Count = 40,
+    BoneHeadX = 40,
+    BoneHeadY = 41,
+    BoneHeadZ = 42,
+    BoneTailX = 43,
+    BoneTailY = 44,
+    BoneTailZ = 45,
+    Count = 46,
 };
 
 // Top-left mode capsule of the 3D viewport. Object Mode selects whole objects,
@@ -716,6 +722,23 @@ public:
     double SceneActionPlayhead(int panelId) const;
     int SceneActionKeyframeCount(int panelId) const;
     bool SceneActionPlaying(int panelId) const;
+    // Named action clips of a scene panel's action editor.
+    std::string SceneActionName(int panelId) const;
+    std::vector<std::string> SceneActionNames(int panelId) const;
+    bool SceneActionExists(int panelId, const std::string& actionName) const;
+    bool SelectSceneAction(int panelId, const std::string& actionName);
+    bool CreateSceneAction(int panelId, const std::string& actionName = std::string());
+    bool RenameSceneAction(int panelId, const std::string& oldName,
+                           const std::string& newName);
+    bool DeleteSceneAction(int panelId, const std::string& actionName);
+    // Playback API: looks the clip up by name and recursively applies it to
+    // the active object (or rootObjectId) and every child object; children
+    // without channels in that clip are simply skipped.
+    bool PlaySceneAction(int panelId, const std::string& actionName,
+                         int rootObjectId = -1);
+    bool PlaySceneActionOnObject(int panelId, const std::string& actionName,
+                                 int objectId);
+    void StopSceneAction(int panelId);
     // Material Mode (材质设置): only polygon faces are selectable and the
     // floating palette lists one button per Mesh Renderer with its 编号.
     // The first nine renderers carry a 1..9 shortcut badge, later ones none.
@@ -968,6 +991,12 @@ private:
         Rect cameraRemoveButton{};
         // One card per attached C++ script component, in attach order.
         std::vector<SceneScriptLayout> scripts;
+        // Skeleton card (bones list + selected bone head/tail fields).
+        Rect boneCard{};
+        Rect boneHeader{};
+        Rect boneRemoveButton{};
+        Rect boneAddButton{};
+        std::vector<Rect> boneRows;
         Rect addComponentButton{};
         Rect fields[static_cast<int>(ScenePropertyField::Count)]{};
         float contentHeight = 0.0f;
@@ -1023,6 +1052,8 @@ private:
         std::vector<bool> meshRendererExpanded;
         bool lightExpanded = true;
         bool cameraExpanded = true;
+        bool bonesExpanded = true;
+        int selectedBone = -1;
         // Blender-style Edit Mode state. Transient, per scene-editor panel.
         bool editMode = false;
         // 材质设置 mode. Shares editObjectId / editSelected / editHover with
@@ -1068,6 +1099,8 @@ private:
         bool restoreMeshRenderer = false;
         // Which Mesh Renderer card the edited field belongs to.
         int rendererIndex = 0;
+        // Which skeleton bone a bone field edit targets.
+        int boneIndex = -1;
         // Script field edit coordinates: scriptInstance >= 0 means the edit
         // targets object->scripts[scriptInstance].fields[scriptField].
         int scriptInstance = -1;
@@ -1240,6 +1273,14 @@ private:
         float value = 0.0f;
     };
 
+    // One named action clip. Each object owns 9 transform channels (position,
+    // rotation, scale XYZ) followed by 3 local Euler rotation channels per
+    // bone of that object, all sorted by frame.
+    struct SceneActionClip {
+        std::string name;
+        std::map<int, std::vector<std::vector<SceneActionKeyframe>>> tracks;
+    };
+
     struct SceneActionState {
         // Dock height as a fraction of the scene body (header bottom -> panel
         // bottom).  Clamped while dragging; kept while collapsed so reopening
@@ -1251,10 +1292,17 @@ private:
         double lastPlayTime = -1.0;
         bool scrubbing = false;
         // Selected channel row: -1 = object row / all channels, 0..8 = one
-        // transform channel of the panel's active object.
+        // transform channel, 9 + bone*3 + axis = one bone rotation channel.
         int selectedChannel = -1;
-        // objectId -> 9 channels sorted by frame.
-        std::map<int, std::array<std::vector<SceneActionKeyframe>, 9>> tracks;
+        // Named clips; currentAction indexes `actions` (-1 when none yet).
+        std::vector<SceneActionClip> actions;
+        int currentAction = -1;
+        // Root object of the current playback (children are applied too).
+        int playingRootObjectId = -1;
+        // Inline rename state for the current clip.
+        bool renaming = false;
+        std::string renameText;
+        std::string renameOriginal;
     };
 
     // Left-button press / drag in the 3D view. A press that never crosses the
@@ -1883,6 +1931,11 @@ private:
     void HandleSceneActionPress(Panel& panel, const UiInput& input);
     void InsertSceneActionKeyframes(Panel& panel);
     void DrawSceneActionEditor(DrawList& drawList, Panel& panel);
+    void DrawSceneBones(DrawList& drawList, const Panel& panel);
+    SceneActionClip* CurrentSceneActionClip(SceneActionState& action);
+    const SceneActionClip* CurrentSceneActionClip(const SceneActionState& action) const;
+    SceneActionClip& EnsureSceneActionClip(Panel& panel);
+    static int SceneActionChannelCountForObject(const SceneObject& object);
     int AddOutlinerNewCollection(Panel& panel, int parentCollectionId);
     void ExecuteOutlinerAction(Panel& panel, OutlinerAction action);
     bool OutlinerCanEditSelection(const Panel& panel) const;

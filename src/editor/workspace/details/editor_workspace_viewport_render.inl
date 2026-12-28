@@ -787,6 +787,8 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     DrawSceneGrid(drawList, camera, panel.view, body, scale_, &depthView);
     // Editor outlines stay on top of both the shaded surfaces and the grid.
     DrawSceneMeshOutlines(drawList, panel);
+    // Skeleton overlay for objects with bones (selected active object bright).
+    DrawSceneBones(drawList, panel);
 
     // -----------------------------------------------------------------------
     // Object markers. Empties draw a compact plain-axes marker; each light

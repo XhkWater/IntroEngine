@@ -215,6 +215,47 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
                 layout.scripts.push_back(std::move(scriptLayout));
                 y = scriptBottom;
             }
+            // ---- Skeleton (bones stored on the object) --------------------
+            y += S(8.0f);
+            placeHeader(layout.boneHeader, layout.boneRemoveButton);
+            if (active->bones.empty() ||
+                state.selectedBone < 0 ||
+                static_cast<size_t>(state.selectedBone) >= active->bones.size()) {
+                state.selectedBone = active->bones.empty() ? -1 : 0;
+            }
+            float boneBottom = y + headerH;
+            if (state.bonesExpanded) {
+                float rowY = layout.boneHeader.bottom() + S(4.0f);
+                for (size_t b = 0; b < active->bones.size(); ++b) {
+                    layout.boneRows.push_back({innerLeft, rowY, innerW, rowH});
+                    rowY += step;
+                }
+                if (state.selectedBone >= 0 &&
+                    static_cast<size_t>(state.selectedBone) < active->bones.size()) {
+                    const float gap = S(4.0f);
+                    const float fieldW = std::max(
+                        S(24.0f), (innerRight - fieldsX - gap * 2.0f) / 3.0f);
+                    for (int row = 0; row < 2; ++row) {
+                        for (int column = 0; column < 3; ++column) {
+                            const int index = static_cast<int>(
+                                                  ScenePropertyField::BoneHeadX) +
+                                              row * 3 + column;
+                            layout.fields[index] = {
+                                fieldsX + static_cast<float>(column) * (fieldW + gap),
+                                rowY, fieldW, rowH};
+                        }
+                        rowY += step;
+                    }
+                }
+                layout.boneAddButton = {innerLeft, rowY, innerW, S(26.0f)};
+                boneBottom = layout.boneAddButton.bottom() + S(6.0f);
+            } else {
+                boneBottom = layout.boneHeader.bottom() + S(8.0f);
+            }
+            layout.boneCard = {prop.x + padX, y, contentW,
+                               std::max(headerH, boneBottom - y)};
+            y = boneBottom;
+
             // Add-component button sits under the last component card.
             y += S(10.0f);
             layout.addComponentButton = {innerLeft, y, innerW, S(30.0f)};
@@ -419,6 +460,7 @@ void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField fi
     propertyEdit_.panelId = panel.id;
     propertyEdit_.objectId = state.activeObject;
     propertyEdit_.rendererIndex = rendererIndex;
+    propertyEdit_.boneIndex = state.selectedBone;
     propertyEdit_.dirtyBefore = state.dirty;
     propertyEdit_.blinkStart = time_;
     propertyEdit_.mouseSelecting = false;
@@ -452,6 +494,13 @@ void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField fi
         propertyEdit_.restoreMeshRenderer = true;
         propertyEdit_.originalMeshRenderer = object->meshRenderers[static_cast<size_t>(rendererIndex)];
     }
+    if (IsBoneField(field)) {
+        if (propertyEdit_.boneIndex < 0 ||
+            static_cast<size_t>(propertyEdit_.boneIndex) >= object->bones.size()) {
+            propertyEdit_ = PropertyEditState{};
+            return;
+        }
+    }
     if (field == ScenePropertyField::Name) {
         propertyEdit_.text = object->name;
         propertyEdit_.originalText = object->name;
@@ -480,7 +529,7 @@ void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField fi
         propertyEdit_.text = FormatSceneNumber(value);
         propertyEdit_.originalText = propertyEdit_.text;
     } else {
-        const float value = SceneFieldValue(*object, field);
+        const float value = SceneFieldValue(*object, field, propertyEdit_.boneIndex);
         propertyEdit_.originalValue = value;
         propertyEdit_.text = FormatSceneNumber(value);
         propertyEdit_.originalText = propertyEdit_.text;

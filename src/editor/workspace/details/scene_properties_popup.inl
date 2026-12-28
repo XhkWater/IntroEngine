@@ -445,9 +445,10 @@ bool EditorWorkspace::ApplyScenePropertyText(Panel& panel, const std::string& te
         return false;
     }
     propertyEdit_.error.clear();
-    const float previous = SceneFieldValue(*object, propertyEdit_.field);
+    const float previous =
+        SceneFieldValue(*object, propertyEdit_.field, propertyEdit_.boneIndex);
     if (value != previous) {
-        SetSceneFieldValue(*object, propertyEdit_.field, value);
+        SetSceneFieldValue(*object, propertyEdit_.field, value, propertyEdit_.boneIndex);
     }
     const bool shouldDirty =
         propertyEdit_.dirtyBefore || value != propertyEdit_.originalValue;
@@ -467,7 +468,7 @@ void EditorWorkspace::CancelScenePropertyEdit() {
         if (panel->type == PanelType::SceneEditor && panel->scene.loaded &&
             (propertyEdit_.scriptInstance >= 0 || propertyEdit_.field == ScenePropertyField::Name ||
              IsTransformField(propertyEdit_.field) || IsLightField(propertyEdit_.field) ||
-             IsCameraField(propertyEdit_.field) ||
+             IsCameraField(propertyEdit_.field) || IsBoneField(propertyEdit_.field) ||
              IsMeshRendererField(propertyEdit_.field))) {
             if (SceneObject* object = panel->scene.doc.FindObject(propertyEdit_.objectId)) {
                 if (propertyEdit_.scriptInstance >= 0) {
@@ -512,9 +513,12 @@ void EditorWorkspace::CancelScenePropertyEdit() {
                         object->meshRenderers[static_cast<size_t>(propertyEdit_.rendererIndex)] =
                             propertyEdit_.originalMeshRenderer;
                     }
-                } else if (SceneFieldValue(*object, propertyEdit_.field) !=
+                } else if (SceneFieldValue(*object, propertyEdit_.field,
+                                           propertyEdit_.boneIndex) !=
                            propertyEdit_.originalValue) {
-                    SetSceneFieldValue(*object, propertyEdit_.field, propertyEdit_.originalValue);
+                    SetSceneFieldValue(*object, propertyEdit_.field,
+                                       propertyEdit_.originalValue,
+                                       propertyEdit_.boneIndex);
                 }
             }
             const bool shouldDirty = propertyEdit_.dirtyBefore;
@@ -624,7 +628,8 @@ void EditorWorkspace::ConfirmScenePropertyEdit(bool blur) {
                               object->meshRenderers[static_cast<size_t>(propertyEdit_.rendererIndex)],
                                                   propertyEdit_.originalMeshRenderer);
             } else {
-                changed = SceneFieldValue(*object, field) != propertyEdit_.originalValue;
+                changed = SceneFieldValue(*object, field, propertyEdit_.boneIndex) !=
+                          propertyEdit_.originalValue;
             }
         }
         propertyEdit_ = PropertyEditState{};

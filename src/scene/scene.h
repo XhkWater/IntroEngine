@@ -340,6 +340,18 @@ struct SceneScriptInstance {
     std::vector<SceneScriptField> fields;
 };
 
+// One bone of an object's skeleton, in object-local space. `parent` indexes
+// another bone of the same object (-1 for a root bone). `rotation` is the
+// animated local Euler rotation in degrees; the rest pose lies along
+// head -> tail.
+struct SceneBone {
+    std::string name;
+    int parent = -1;
+    Vec3 head{0.0f, 0.0f, 0.0f};
+    Vec3 tail{0.0f, 0.0f, 1.0f};
+    Vec3 rotation{0.0f, 0.0f, 0.0f};
+};
+
 struct SceneObject {
     int id = 0;
     std::string name;
@@ -367,6 +379,8 @@ struct SceneObject {
     // Attached C++ script components (independent from the built-in component
     // enum list above).
     std::vector<SceneScriptInstance> scripts;
+    // Optional skeleton: bones in object-local space (parent = bone index).
+    std::vector<SceneBone> bones;
 
     bool IsMeshLike() const { return mesh.has_value() || !meshRenderers.empty(); }
 };

@@ -195,6 +195,20 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
             }
             item["scripts"] = std::move(scripts);
         }
+        if (!object.bones.empty()) {
+            json bones = json::array();
+            for (const SceneBone& bone : object.bones) {
+                json entry;
+                entry["name"] = bone.name;
+                entry["parent"] = bone.parent;
+                entry["head"] = {{"x", bone.head.x}, {"y", bone.head.y}, {"z", bone.head.z}};
+                entry["tail"] = {{"x", bone.tail.x}, {"y", bone.tail.y}, {"z", bone.tail.z}};
+                entry["rotation"] = {
+                    {"x", bone.rotation.x}, {"y", bone.rotation.y}, {"z", bone.rotation.z}};
+                bones.push_back(std::move(entry));
+            }
+            item["bones"] = std::move(bones);
+        }
         objects.push_back(std::move(item));
     }
     document["objects"] = std::move(objects);
@@ -980,6 +994,41 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                         }
                     }
                     object.scripts.push_back(std::move(script));
+                }
+            }
+            if (item.contains("bones") && item["bones"].is_array()) {
+                for (const json& entry : item["bones"]) {
+                    if (!entry.is_object() || object.bones.size() >= 256) {
+                        continue;
+                    }
+                    SceneBone bone;
+                    bone.name = entry.value("name", std::string());
+                    bone.parent = entry.value("parent", -1);
+                    if (entry.contains("head") && entry["head"].is_object()) {
+                        const json& h = entry["head"];
+                        bone.head = {JsonNumber(json(h.value("x", 0.0)), 0.0f),
+                                     JsonNumber(json(h.value("y", 0.0)), 0.0f),
+                                     JsonNumber(json(h.value("z", 0.0)), 0.0f)};
+                    }
+                    if (entry.contains("tail") && entry["tail"].is_object()) {
+                        const json& t = entry["tail"];
+                        bone.tail = {JsonNumber(json(t.value("x", 0.0)), 0.0f),
+                                     JsonNumber(json(t.value("y", 0.0)), 0.0f),
+                                     JsonNumber(json(t.value("z", 1.0)), 1.0f)};
+                    }
+                    if (entry.contains("rotation") && entry["rotation"].is_object()) {
+                        const json& r = entry["rotation"];
+                        bone.rotation = {JsonNumber(json(r.value("x", 0.0)), 0.0f),
+                                         JsonNumber(json(r.value("y", 0.0)), 0.0f),
+                                         JsonNumber(json(r.value("z", 0.0)), 0.0f)};
+                    }
+                    object.bones.push_back(std::move(bone));
+                }
+                for (SceneBone& bone : object.bones) {
+                    if (bone.parent < 0 ||
+                        static_cast<size_t>(bone.parent) >= object.bones.size()) {
+                        bone.parent = -1;
+                    }
                 }
             }
             CanonicalizeComponents(object);

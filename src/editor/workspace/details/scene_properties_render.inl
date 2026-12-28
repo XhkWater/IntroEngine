@@ -776,6 +776,125 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                 drawScriptField(fieldLayout, fieldLayout.rect, display);
             }
         }
+        // Skeleton card: bone list, selected bone head/tail fields, add button.
+        if (layout.boneCard.w > 1.0f && layout.boneCard.h > 1.0f) {
+            drawList.AddRoundedRect(layout.boneCard, S(7.0f), WithAlpha(theme_.navBg, 150));
+            drawList.AddRoundedRectOutline(layout.boneCard, S(7.0f), std::max(1.0f, S(1.0f)),
+                                           theme_.divider);
+            const Rect header = layout.boneHeader;
+            if (header.w > 0.0f && header.h > 0.0f) {
+                const bool headerHover = !overlayOpen && header.contains(mouseX_, mouseY_);
+                const Rect chevron{header.x + S(2.0f), header.center().y - chevronSize * 0.5f,
+                                   chevronSize, chevronSize};
+                icons::Chevron(drawList, chevron, state.bonesExpanded,
+                               headerHover ? theme_.text : theme_.textDim);
+                drawList.AddText(fonts_, header.x + S(22.0f),
+                                 BaselineInRect(header, kFaceBold, titlePx), "骨骼", kFaceBold,
+                                 titlePx, theme_.text);
+                const float titleWidth = fonts_.Measure("骨骼", kFaceBold, titlePx);
+                const std::string countText =
+                    std::to_string(active->bones.size()) + " 根";
+                const Rect countRect{header.x + S(22.0f) + titleWidth + S(8.0f), header.y,
+                                     S(64.0f), header.h};
+                drawList.AddTextEllipsized(fonts_, countRect.x,
+                                           BaselineInRect(countRect, kFaceRegular, bodyPx),
+                                           countText, kFaceRegular, bodyPx, theme_.textFaint,
+                                           countRect.w);
+                const Rect removeButton = layout.boneRemoveButton;
+                if (state.selectedBone >= 0 && removeButton.w > 1.0f &&
+                    removeButton.h > 1.0f) {
+                    const bool removeHover =
+                        !overlayOpen && removeButton.contains(mouseX_, mouseY_);
+                    if (removeHover) {
+                        drawList.AddRoundedRect(removeButton, S(5.0f),
+                                                WithAlpha(theme_.danger, 34));
+                    }
+                    icons::Close(drawList, removeButton.inset(S(5.0f)),
+                                 removeHover ? theme_.danger : theme_.textDim);
+                }
+            }
+            if (state.bonesExpanded) {
+                for (size_t b = 0; b < layout.boneRows.size() &&
+                                   b < active->bones.size(); ++b) {
+                    const Rect& row = layout.boneRows[b];
+                    const bool selected = state.selectedBone == static_cast<int>(b);
+                    if (selected) {
+                        drawList.AddRoundedRect(row, S(4.0f),
+                                                WithAlpha(theme_.accent, 46));
+                        drawList.AddRect({row.x, row.y, S(2.0f), row.h}, theme_.accent);
+                    } else if (!overlayOpen && row.contains(mouseX_, mouseY_)) {
+                        drawList.AddRoundedRect(row, S(4.0f),
+                                                WithAlpha(theme_.rowHover, 150));
+                    }
+                    const SceneBone& bone = active->bones[b];
+                    std::string label = bone.name;
+                    if (bone.parent >= 0 &&
+                        static_cast<size_t>(bone.parent) < active->bones.size()) {
+                        label += "  ← " + active->bones[static_cast<size_t>(bone.parent)].name;
+                    }
+                    drawList.AddTextEllipsized(
+                        fonts_, row.x + S(12.0f),
+                        BaselineInRect(row, kFaceRegular, bodyPx), label, kFaceRegular,
+                        bodyPx, selected ? theme_.accent : theme_.textDim, row.w - S(20.0f));
+                }
+                if (state.selectedBone >= 0 &&
+                    static_cast<size_t>(state.selectedBone) < active->bones.size()) {
+                    static const char* kBoneRowLabels[2] = {"起点", "终点"};
+                    for (int row = 0; row < 2; ++row) {
+                        const int firstIndex =
+                            static_cast<int>(ScenePropertyField::BoneHeadX) + row * 3;
+                        const Rect firstField = layout.fields[firstIndex];
+                        if (firstField.w <= 1.0f || firstField.h <= 1.0f) {
+                            break;
+                        }
+                        const Rect labelRect{
+                            prop.x + padX + S(8.0f), firstField.y,
+                            std::max(0.0f,
+                                     firstField.x - (prop.x + padX + S(8.0f)) - S(4.0f)),
+                            firstField.h};
+                        if (labelRect.w > 0.0f) {
+                            drawList.AddTextEllipsized(
+                                fonts_, labelRect.x,
+                                BaselineInRect(labelRect, kFaceRegular, bodyPx),
+                                kBoneRowLabels[row], kFaceRegular, bodyPx, theme_.textDim,
+                                labelRect.w);
+                        }
+                        for (int column = 0; column < 3; ++column) {
+                            const ScenePropertyField fieldId =
+                                static_cast<ScenePropertyField>(firstIndex + column);
+                            const Rect field = layout.fields[static_cast<int>(fieldId)];
+                            if (field.w <= 1.0f || field.h <= 1.0f) {
+                                continue;
+                            }
+                            drawEditableField(
+                                field, fieldId,
+                                FormatSceneNumber(SceneFieldValue(
+                                    *active, fieldId, state.selectedBone)));
+                        }
+                    }
+                }
+                const Rect addBone = layout.boneAddButton;
+                if (addBone.w > 1.0f && addBone.h > 1.0f) {
+                    const bool addHover = !overlayOpen && addBone.contains(mouseX_, mouseY_);
+                    drawList.AddRoundedRect(addBone, S(6.0f),
+                                            addHover
+                                                ? Mix(theme_.fieldBg, theme_.accent, 0.12f)
+                                                : WithAlpha(theme_.fieldBg, 170));
+                    drawList.AddRoundedRectOutline(
+                        addBone, S(6.0f), std::max(1.0f, S(1.0f)),
+                        addHover ? theme_.fieldBorderFocus : theme_.fieldBorder);
+                    const float plusSize = S(12.0f);
+                    const Rect plusRect{addBone.x + S(10.0f),
+                                        addBone.center().y - plusSize * 0.5f, plusSize,
+                                        plusSize};
+                    icons::Plus(drawList, plusRect, addHover ? theme_.accent : theme_.textDim);
+                    drawList.AddText(fonts_, addBone.x + S(30.0f),
+                                     BaselineInRect(addBone, kFaceRegular, bodyPx),
+                                     "添加骨骼", kFaceRegular, bodyPx,
+                                     addHover ? theme_.text : theme_.textDim);
+                }
+            }
+        }
         // Add-component affordance below the last component card.
         const Rect addButton = layout.addComponentButton;
         if (addButton.w > 1.0f && addButton.h > 1.0f) {

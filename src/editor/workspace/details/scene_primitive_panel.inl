@@ -117,8 +117,8 @@ std::string EditorWorkspace::ScenePrimitivePanelHudText() const {
     const ScenePrimitivePanelState& state = scenePrimitivePanel_;
     std::string status = state.choice == 9 ? "创建圆形" : "创建圆环";
     status += "   顶点数 " + std::to_string(ScenePrimitivePanelVertexCount());
-    if (!state.textSelected && !state.text.empty()) {
-        status += "   输入: " + state.text;
+    if (!state.text.empty()) {
+        status += "   输入: " + state.text + "|";
     }
     status += "   Enter/LMB 确认 · Esc/RMB 取消 · ↑/↓ 或滚轮调整 · 数字键输入顶点数";
     return status;
@@ -256,6 +256,20 @@ void EditorWorkspace::UpdateScenePrimitivePanelInput(const UiInput& input) {
             state.text.push_back(digit);
         }
     };
+    // A real key press delivers both a key code and a text event (possibly in
+    // adjacent frames). Prefer the text stream whenever this frame has one so
+    // a quick tap of "1" never gets appended twice; key codes are only the
+    // fallback for synthetic / keypad input with no character event (keypad
+    // digits still produce text, so this also keeps one digit per tap).
+    const bool hasTextInput = !input.chars.empty();
+    const auto appendFromKey = [&](int key) {
+        if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9) {
+            appendDigit(static_cast<char>('0' + (key - GLFW_KEY_0)));
+        } else if (key >= GLFW_KEY_KP_0 && key <= GLFW_KEY_KP_9) {
+            appendDigit(static_cast<char>('0' + (key - GLFW_KEY_KP_0)));
+        }
+    };
+    bool handledDigitThisFrame = hasTextInput;
     for (int key : input.keys) {
         if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
             (void)ConfirmScenePrimitivePanel();
@@ -273,15 +287,15 @@ void EditorWorkspace::UpdateScenePrimitivePanelInput(const UiInput& input) {
             } else if (!state.text.empty()) {
                 state.text.pop_back();
             }
-        } else if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9) {
-            appendDigit(static_cast<char>('0' + (key - GLFW_KEY_0)));
-        } else if (key >= GLFW_KEY_KP_0 && key <= GLFW_KEY_KP_9) {
-            appendDigit(static_cast<char>('0' + (key - GLFW_KEY_KP_0)));
+        } else if (!hasTextInput &&
+                   (key >= GLFW_KEY_0 && key <= GLFW_KEY_9)) {
+            appendFromKey(key);
+        } else if (!handledDigitThisFrame &&
+                   key >= GLFW_KEY_KP_0 && key <= GLFW_KEY_KP_9) {
+            appendFromKey(key);
         }
     }
-    // Prefer real text events when both callbacks arrive for the same digit.
-    // Synthetic tests send key codes only, which the loop above already handled.
-    if (!input.chars.empty()) {
+    if (hasTextInput) {
         for (uint32_t codepoint : input.chars) {
             if (codepoint >= '0' && codepoint <= '9') {
                 appendDigit(static_cast<char>(codepoint));
