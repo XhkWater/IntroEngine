@@ -944,6 +944,10 @@ void EditorWorkspace::LayoutActionMenu() {
         actionMenu_.enabled[static_cast<int>(OutlinerAction::Cut)] = canEdit;
         actionMenu_.enabled[static_cast<int>(OutlinerAction::Paste)] =
             !outlinerClipboard_.Empty();
+        actionMenu_.enabled[static_cast<int>(OutlinerAction::SelectAll)] =
+            panel->scene.doc.IsCollection(actionMenu_.contextCollectionId) &&
+            (actionMenu_.contextRowId == actionMenu_.contextCollectionId ||
+             actionMenu_.contextRowId < 0);
         actionMenu_.enabled[static_cast<int>(OutlinerAction::Rename)] =
             OutlinerRenameTarget(*panel) >= 0;
         actionMenu_.enabled[static_cast<int>(OutlinerAction::Delete)] = canEdit;

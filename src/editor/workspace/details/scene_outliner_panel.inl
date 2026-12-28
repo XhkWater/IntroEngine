@@ -49,6 +49,8 @@ const char* OutlinerActionLabel(OutlinerAction action) {
         return "剪切";
     case OutlinerAction::Paste:
         return "粘贴";
+    case OutlinerAction::SelectAll:
+        return "选择全部";
     case OutlinerAction::Rename:
         return "重命名";
     case OutlinerAction::Delete:
@@ -73,6 +75,8 @@ ShortcutAction OutlinerShortcutAction(OutlinerAction action) {
         return ShortcutAction::OutlinerCut;
     case OutlinerAction::Paste:
         return ShortcutAction::OutlinerPaste;
+    case OutlinerAction::SelectAll:
+        return ShortcutAction::Count;
     case OutlinerAction::Rename:
         return ShortcutAction::OutlinerRename;
     case OutlinerAction::Delete:

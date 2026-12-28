@@ -84,9 +84,10 @@ enum class OutlinerAction {
     Copy = 3,
     Cut = 4,
     Paste = 5,
-    Rename = 6,
-    Delete = 7,
-    Count = 8,
+    SelectAll = 6,
+    Rename = 7,
+    Delete = 8,
+    Count = 9,
 };
 
 // Editable fields of the scene properties panel. Name is an object property
@@ -1983,6 +1984,9 @@ private:
     std::vector<int> TopLevelOutlinerIds(const Panel& panel) const;
     int OutlinerAddTargetCollection(const Panel& panel) const;
     int OutlinerRenameTarget(const Panel& panel) const;
+    // Selects every object in a collection and its nested collections. The
+    // collection nodes themselves are not added to the selection.
+    void SelectAllObjectsInCollection(Panel& panel, int collectionId);
     int OutlinerInlineRowIndex(const Panel& panel) const;
     Rect OutlinerInlineEditRect(const Panel& panel, int rowIndex) const;
     bool StartOutlinerRename(Panel& panel, int targetId);

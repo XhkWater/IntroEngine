@@ -379,16 +379,19 @@
                       ws.ActionMenuLabelAt(2) == "设置子物体" &&
                       ws.ActionMenuLabelAt(3) == "复制" && ws.ActionMenuLabelAt(4) == "剪切" &&
                       ws.ActionMenuLabelAt(5) == "粘贴" &&
-                      ws.ActionMenuLabelAt(6) == "重命名" &&
-                      ws.ActionMenuLabelAt(7) == "删除" &&
+                      ws.ActionMenuLabelAt(6) == "选择全部" &&
+                      ws.ActionMenuLabelAt(7) == "重命名" &&
+                      ws.ActionMenuLabelAt(8) == "删除" &&
                       ws.ActionMenuShortcutAt(0) == "Ctrl+Alt+N" &&
                       ws.ActionMenuShortcutAt(1) == "Ctrl+Alt+M" &&
                       ws.ActionMenuShortcutAt(2) == "Ctrl+P" &&
                       ws.ActionMenuShortcutAt(3) == "Ctrl+C" &&
-                      ws.ActionMenuShortcutAt(6) == "F2" &&
-                      ws.ActionMenuShortcutAt(7) == "Delete" &&
+                      ws.ActionMenuShortcutAt(7) == "F2" &&
+                      ws.ActionMenuShortcutAt(8) == "Delete" &&
                       ws.ActionMenuItemEnabled(0) && ws.ActionMenuItemEnabled(1) &&
-                      ws.ActionMenuItemEnabled(3) && !ws.ActionMenuItemEnabled(5),
+                      ws.ActionMenuItemEnabled(3) && !ws.ActionMenuItemEnabled(5) &&
+                      !ws.ActionMenuItemEnabled(
+                          static_cast<int>(OutlinerAction::SelectAll)),
                   "the outliner context menu offers 添加物体 / 新建集合 / 设置子物体 with shortcuts and disabled empty paste");
             sendKeys({GLFW_KEY_ESCAPE});
             check(!ws.ActionMenuOpen(), "Escape dismisses the outliner context menu");
@@ -417,6 +420,53 @@
                       ws.SceneObjectCollection(panel, emptyC) == nestedCollection &&
                       ws.SceneObjectCount(panel) == 4,
                   "choosing 空物体 from the right-click submenu adds it into the clicked collection");
+
+            // Collection -> 选择全部 recursively selects objects, never the
+            // collection rows themselves, and expands nested collections.
+            check(rightClickRow("集合") && ws.ActionMenuOpen() &&
+                      ws.ActionMenuItemEnabled(
+                          static_cast<int>(OutlinerAction::SelectAll)),
+                  "the collection context menu enables 选择全部");
+            {
+                const Rect item = ws.ActionMenuItemRect(
+                    static_cast<int>(OutlinerAction::SelectAll));
+                clickAt(item.center().x, item.center().y);
+            }
+            bool onlyObjectsSelected = ws.OutlinerSelectedCount(panel) == 3;
+            for (int row = 0; row < ws.OutlinerRowCount(panel); ++row) {
+                if (ws.OutlinerRowIsCollection(panel, row) &&
+                    ws.OutlinerRowSelected(panel, row)) {
+                    onlyObjectsSelected = false;
+                }
+            }
+            check(onlyObjectsSelected && ws.ActiveObjectId(panel) >= 0 &&
+                      ws.SceneObjectCollection(panel, ws.ActiveObjectId(panel)) ==
+                          firstCollection,
+                  "选择全部 on a collection recursively selects every object but no collection row");
+            check(rightClickRow("场景集合") && ws.ActionMenuOpen() &&
+                      ws.ActionMenuItemEnabled(
+                          static_cast<int>(OutlinerAction::SelectAll)),
+                  "the root collection also offers 选择全部");
+            {
+                const Rect item = ws.ActionMenuItemRect(
+                    static_cast<int>(OutlinerAction::SelectAll));
+                clickAt(item.center().x, item.center().y);
+            }
+            check(ws.OutlinerSelectedCount(panel) == 4 &&
+                      ws.OutlinerSelectedCount(panel) == ws.SceneObjectCount(panel),
+                  "选择全部 on the root collection reaches objects in every nested collection");
+            check(rightClickRow("集合.001") && ws.ActionMenuOpen() &&
+                      ws.ActionMenuItemEnabled(
+                          static_cast<int>(OutlinerAction::SelectAll)),
+                  "a nested collection offers 选择全部 too");
+            {
+                const Rect item = ws.ActionMenuItemRect(
+                    static_cast<int>(OutlinerAction::SelectAll));
+                clickAt(item.center().x, item.center().y);
+            }
+            check(ws.OutlinerSelectedCount(panel) == 1 &&
+                      ws.ActiveObjectId(panel) == emptyC,
+                  "选择全部 on a nested collection selects only the objects inside it");
 
             check(clickRow("集合.001"), "nested collection row can be selected");
             sendKeys({GLFW_KEY_F2});

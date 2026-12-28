@@ -202,6 +202,57 @@ void EditorWorkspace::SelectAllOutlinerRows(Panel& panel) {
     state.typeAheadTime = -10000.0;
 }
 
+void EditorWorkspace::SelectAllObjectsInCollection(Panel& panel, int collectionId) {
+    SceneUiState& state = panel.scene;
+    SceneDocument& doc = state.doc;
+    if (!state.loaded || !doc.IsCollection(collectionId)) {
+        return;
+    }
+    // Expand every nested collection as well, so the selected objects are
+    // immediately visible in the outliner. Only objects enter the selection;
+    // the collection rows themselves stay unselected, matching "select all
+    // objects in this collection" rather than "select all outliner rows".
+    std::vector<int> collections{collectionId};
+    std::vector<int> objectIds;
+    std::set<int> seenObjects;
+    for (size_t i = 0; i < collections.size(); ++i) {
+        const int current = collections[i];
+        state.expanded.insert(current);
+        for (int child : doc.ChildCollectionIds(current)) {
+            collections.push_back(child);
+        }
+        for (const SceneObject& object : doc.Objects()) {
+            if (object.collectionId != current || seenObjects.count(object.id) > 0) {
+                continue;
+            }
+            // Object children share their parent's collection; include the
+            // whole subtree even when a parent row is collapsed.
+            for (int objectId : doc.ObjectSubtreeIds(object.id)) {
+                if (seenObjects.insert(objectId).second) {
+                    objectIds.push_back(objectId);
+                }
+            }
+        }
+    }
+    state.selected.clear();
+    for (int objectId : objectIds) {
+        state.selected.insert(objectId);
+    }
+    state.activeObject = objectIds.empty() ? -1 : objectIds.front();
+    state.activeCollection = collectionId;
+    state.selectionAnchor = objectIds.empty() ? collectionId : objectIds.front();
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    state.typeAheadPrefix.clear();
+    state.typeAheadTime = -10000.0;
+    state.rowsDirty = true;
+    RebuildOutlinerRows(panel);
+    if (!objectIds.empty()) {
+        EnsureOutlinerRowVisible(panel, objectIds.front());
+    }
+    LayoutSceneProperties(panel);
+}
+
 void EditorWorkspace::ToggleOutlinerRow(Panel& panel, int row) {
     SceneUiState& state = panel.scene;
     if (row < 0 || row >= static_cast<int>(state.rows.size())) {

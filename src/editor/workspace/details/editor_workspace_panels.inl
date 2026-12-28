@@ -768,6 +768,8 @@ const char* EditorWorkspace::ContextMenuLabel(int index) const {
             return "剪切";
         case OutlinerAction::Paste:
             return "粘贴";
+        case OutlinerAction::SelectAll:
+            return "选择全部";
         case OutlinerAction::Rename:
             return "重命名";
         case OutlinerAction::Delete:
@@ -930,6 +932,8 @@ std::string EditorWorkspace::ActionMenuShortcutAt(int index) const {
             return Shortcuts().Display(ShortcutAction::OutlinerCut);
         case OutlinerAction::Paste:
             return Shortcuts().Display(ShortcutAction::OutlinerPaste);
+        case OutlinerAction::SelectAll:
+            return {};
         case OutlinerAction::Rename:
             return Shortcuts().Display(ShortcutAction::OutlinerRename);
         case OutlinerAction::Delete:

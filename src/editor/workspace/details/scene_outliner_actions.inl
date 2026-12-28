@@ -194,6 +194,11 @@ void EditorWorkspace::ExecuteOutlinerAction(Panel& panel, OutlinerAction action)
     case OutlinerAction::Paste:
         PasteOutlinerClipboard(panel);
         break;
+    case OutlinerAction::SelectAll:
+        if (contextCollection >= 0) {
+            SelectAllObjectsInCollection(panel, contextCollection);
+        }
+        break;
     case OutlinerAction::Rename: {
         int target = OutlinerRenameTarget(panel);
         if (target < 0 && actionMenu_.contextRowId >= 0) {
