@@ -135,6 +135,25 @@ int SceneDocument::ComponentCount(int objectId) const {
     return object ? static_cast<int>(object->components.size()) : 0;
 }
 
+bool SceneDocument::IsObjectEffectivelyVisible(int objectId) const {
+    const SceneObject* object = FindObject(objectId);
+    if (!object) {
+        return false;
+    }
+    const SceneObject* current = object;
+    size_t guard = 0;
+    while (current != nullptr && guard++ <= objects_.size()) {
+        if (!current->visible) {
+            return false;
+        }
+        if (current->parentObjectId < 0) {
+            break;
+        }
+        current = FindObject(current->parentObjectId);
+    }
+    return true;
+}
+
 bool SceneDocument::AddComponent(int objectId, SceneComponentType type, std::string& error) {
     SceneObject* object = FindObject(objectId);
     if (!object) {
@@ -217,6 +236,16 @@ bool SceneDocument::AddComponent(int objectId, SceneComponentType type, std::str
         error.clear();
         return true;
     }
+    if (SceneComponentIsUi(type)) {
+        if (object->ui.has_value()) {
+            error = "该物体已拥有 UI 组件（每种物体只能有一个 UI 组件）";
+            return false;
+        }
+        object->ui = MakeDefaultSceneUiElement(SceneUiWidgetTypeFromComponent(type));
+        CanonicalizeComponents(*object);
+        error.clear();
+        return true;
+    }
     error = "未知组件";
     return false;
 }
@@ -269,6 +298,17 @@ bool SceneDocument::RemoveComponent(int objectId, SceneComponentType type, std::
             return false;
         }
         object->camera.reset();
+        CanonicalizeComponents(*object);
+        error.clear();
+        return true;
+    }
+    if (SceneComponentIsUi(type)) {
+        if (!object->ui.has_value() ||
+            SceneUiComponentType(object->ui->type) != type) {
+            error = "物体没有该 UI 组件";
+            return false;
+        }
+        object->ui.reset();
         CanonicalizeComponents(*object);
         error.clear();
         return true;

@@ -426,6 +426,13 @@ struct GameObjectApi {
     const char* (*GetFieldString)(int objectId, const char* component, const char* field);
     bool (*SetFieldString)(int objectId, const char* component, const char* field,
                            const char* value);
+    // Appended ABI (existing members keep their positions): object visibility
+    // and runtime UI component lookup / transient interaction state.
+    bool (*GetObjectVisible)(int objectId);
+    bool (*SetObjectVisible)(int objectId, bool visible);
+    void* (*GetUiComponent)(int objectId, int type);
+    bool (*UiWasClicked)(int objectId);
+    bool (*UiIsDragging)(int objectId);
 };
 inline const GameObjectApi* g_gameObjectApi = nullptr;
 } // namespace Detail
@@ -668,6 +675,12 @@ enum class BuiltinComponent : int {
     MeshRenderer = 2,
     Light = 3,
     Camera = 4,
+    UIImage = 5,
+    UIText = 6,
+    UIButton = 7,
+    UICheckbox = 8,
+    UISlider = 9,
+    UIInputField = 10,
 };
 
 // A handle to a scene object. The handle only stores the object id, so it
@@ -750,6 +763,23 @@ public:
         }
         return api->GetTransform(objectId_);
     }
+
+    // Object-level visibility. Hidden objects keep running their scripts and
+    // data but are skipped by viewport / player rendering and picking.
+    bool IsVisible() const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        if (api == nullptr || api->GetObjectVisible == nullptr || objectId_ < 0) {
+            return false;
+        }
+        return api->GetObjectVisible(objectId_);
+    }
+    bool SetVisible(bool visible) const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        return api != nullptr && api->SetObjectVisible != nullptr && objectId_ >= 0 &&
+               api->SetObjectVisible(objectId_, visible);
+    }
+    bool Show() const { return SetVisible(true); }
+    bool Hide() const { return SetVisible(false); }
 
     bool HasComponent(BuiltinComponent type) const {
         const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
@@ -943,6 +973,221 @@ private:
     int objectId_ = -1;
 };
 
+// ---------------------------------------------------------------------------
+// Runtime UI components
+// ---------------------------------------------------------------------------
+// All getters / setters below forward to the same named fields available
+// through GameObject::GetField / SetField, so every inspector parameter can be
+// changed from a script. Colors are RGBA bytes in 0..255 (Vector4).
+struct UIElement {
+    int objectId_ = -1;
+    const char* componentName_ = "UIElement";
+
+    UIElement() = default;
+    UIElement(int objectId, const char* componentName)
+        : objectId_(objectId), componentName_(componentName) {}
+
+    GameObject Object() const { return GameObject(objectId_); }
+    bool IsValid() const { return Object().IsValid(); }
+
+    bool IsVisible() const { return Object().GetBool(componentName_, "visible"); }
+    bool SetVisible(bool value) const {
+        return Object().SetBool(componentName_, "visible", value);
+    }
+    bool GetVisible() const { return IsVisible(); }
+    bool IsHud() const { return Object().GetBool(componentName_, "hud"); }
+    bool SetHud(bool value) const {
+        return Object().SetBool(componentName_, "hud", value);
+    }
+    Vector2 GetHudDesignSize() const {
+        return Object().GetVector2(componentName_, "hudDesignSize", Vector2{1920.0f, 1080.0f});
+    }
+    bool SetHudDesignSize(float width, float height) const {
+        return Object().SetVector2(componentName_, "hudDesignSize", Vector2{width, height});
+    }
+    bool SetHudDesignSize(const Vector2& size) const {
+        return Object().SetVector2(componentName_, "hudDesignSize", size);
+    }
+    std::string GetText() const { return Object().GetString(componentName_, "text"); }
+    bool SetText(const std::string& value) const {
+        return Object().SetString(componentName_, "text", value);
+    }
+    std::string GetFontFile() const { return Object().GetString(componentName_, "fontFile"); }
+    bool SetFontFile(const std::string& value) const {
+        return Object().SetString(componentName_, "fontFile", value);
+    }
+    float GetFontSize() const { return Object().GetFloat(componentName_, "fontSize", 32.0f); }
+    bool SetFontSize(float value) const {
+        return Object().SetFloat(componentName_, "fontSize", value);
+    }
+    Vector4 GetBackgroundColor() const {
+        return Object().GetVector4(componentName_, "backgroundColor", Vector4::zero);
+    }
+    bool SetBackgroundColor(const Vector4& value) const {
+        return Object().SetVector4(componentName_, "backgroundColor", value);
+    }
+    Vector4 GetTextColor() const {
+        return Object().GetVector4(componentName_, "textColor", Vector4{255, 255, 255, 255});
+    }
+    bool SetTextColor(const Vector4& value) const {
+        return Object().SetVector4(componentName_, "textColor", value);
+    }
+    Vector4 GetAccentColor() const {
+        return Object().GetVector4(componentName_, "accentColor", Vector4{96, 165, 250, 255});
+    }
+    bool SetAccentColor(const Vector4& value) const {
+        return Object().SetVector4(componentName_, "accentColor", value);
+    }
+    float GetCornerRadius() const {
+        return Object().GetFloat(componentName_, "cornerRadius", 0.0f);
+    }
+    bool SetCornerRadius(float value) const {
+        return Object().SetFloat(componentName_, "cornerRadius", value);
+    }
+    float GetPadding() const { return Object().GetFloat(componentName_, "padding", 0.0f); }
+    bool SetPadding(float value) const {
+        return Object().SetFloat(componentName_, "padding", value);
+    }
+    float GetOpacity() const { return Object().GetFloat(componentName_, "opacity", 1.0f); }
+    bool SetOpacity(float value) const {
+        return Object().SetFloat(componentName_, "opacity", value);
+    }
+    // Button: click pulse for the current frame. Checkbox: true when this
+    // click toggled it. Slider: true when the track / thumb was clicked.
+    bool WasClicked() const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        return api != nullptr && api->UiWasClicked != nullptr && objectId_ >= 0 &&
+               api->UiWasClicked(objectId_);
+    }
+    // Slider: true while this widget owns the mouse drag.
+    bool IsDragging() const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        return api != nullptr && api->UiIsDragging != nullptr && objectId_ >= 0 &&
+               api->UiIsDragging(objectId_);
+    }
+};
+
+struct UIImage : UIElement {
+    static constexpr int kUiType = static_cast<int>(BuiltinComponent::UIImage);
+    explicit UIImage(int objectId = -1) : UIElement(objectId, "UIImage") {}
+    std::string GetImageFile() const { return Object().GetString(componentName_, "imageFile"); }
+    bool SetImageFile(const std::string& value) const {
+        return Object().SetString(componentName_, "imageFile", value);
+    }
+};
+
+struct UIText : UIElement {
+    static constexpr int kUiType = static_cast<int>(BuiltinComponent::UIText);
+    explicit UIText(int objectId = -1) : UIElement(objectId, "UIText") {}
+};
+
+struct UIButton : UIElement {
+    static constexpr int kUiType = static_cast<int>(BuiltinComponent::UIButton);
+    explicit UIButton(int objectId = -1) : UIElement(objectId, "UIButton") {}
+    Vector4 GetHoverColor() const {
+        return Object().GetVector4(componentName_, "hoverColor", Vector4{59, 130, 246, 255});
+    }
+    bool SetHoverColor(const Vector4& value) const {
+        return Object().SetVector4(componentName_, "hoverColor", value);
+    }
+    Vector4 GetPressedColor() const {
+        return Object().GetVector4(componentName_, "pressedColor", Vector4{37, 99, 235, 255});
+    }
+    bool SetPressedColor(const Vector4& value) const {
+        return Object().SetVector4(componentName_, "pressedColor", value);
+    }
+};
+
+struct UICheckbox : UIElement {
+    static constexpr int kUiType = static_cast<int>(BuiltinComponent::UICheckbox);
+    explicit UICheckbox(int objectId = -1) : UIElement(objectId, "UICheckbox") {}
+    bool IsChecked() const { return Object().GetBool(componentName_, "checked"); }
+    bool SetChecked(bool value) const {
+        return Object().SetBool(componentName_, "checked", value);
+    }
+    bool Toggle() const { return SetChecked(!IsChecked()); }
+};
+
+struct UISlider : UIElement {
+    static constexpr int kUiType = static_cast<int>(BuiltinComponent::UISlider);
+    explicit UISlider(int objectId = -1) : UIElement(objectId, "UISlider") {}
+    float GetValue() const { return Object().GetFloat(componentName_, "value", 0.0f); }
+    bool SetValue(float value) const {
+        return Object().SetFloat(componentName_, "value", value);
+    }
+    float GetMinValue() const { return Object().GetFloat(componentName_, "minValue", 0.0f); }
+    float GetMaxValue() const { return Object().GetFloat(componentName_, "maxValue", 1.0f); }
+    bool SetRange(float minimum, float maximum) const {
+        return Object().SetFloat(componentName_, "minValue", minimum) &&
+               Object().SetFloat(componentName_, "maxValue", maximum);
+    }
+    float GetStep() const { return Object().GetFloat(componentName_, "step", 0.0f); }
+    bool SetStep(float value) const {
+        return Object().SetFloat(componentName_, "step", value);
+    }
+};
+
+struct UIInputField : UIElement {
+    static constexpr int kUiType = static_cast<int>(BuiltinComponent::UIInputField);
+    explicit UIInputField(int objectId = -1) : UIElement(objectId, "UIInputField") {}
+    std::string GetInputText() const { return GetText(); }
+    bool SetInputText(const std::string& value) const { return SetText(value); }
+    std::string GetPlaceholder() const {
+        return Object().GetString(componentName_, "placeholder");
+    }
+    bool SetPlaceholder(const std::string& value) const {
+        return Object().SetString(componentName_, "placeholder", value);
+    }
+    bool IsMultiline() const { return Object().GetBool(componentName_, "multiline"); }
+    bool SetMultiline(bool value) const {
+        return Object().SetBool(componentName_, "multiline", value);
+    }
+    bool IsPassword() const { return Object().GetBool(componentName_, "password"); }
+    bool SetPassword(bool value) const {
+        return Object().SetBool(componentName_, "password", value);
+    }
+    int GetMaxLength() const { return Object().GetInt(componentName_, "maxLength", 128); }
+    bool SetMaxLength(int value) const {
+        return Object().SetInt(componentName_, "maxLength", value);
+    }
+};
+
+namespace Detail {
+template <typename T>
+inline T* GetUiComponent(const GameObject& object) {
+    const GameObjectApi* api = g_gameObjectApi;
+    if (api == nullptr || api->GetUiComponent == nullptr || !object.IsValid()) {
+        return nullptr;
+    }
+    return static_cast<T*>(api->GetUiComponent(object.Id(), T::kUiType));
+}
+} // namespace Detail
+
+template <>
+inline UIImage* GameObject::GetComponent<UIImage>() const {
+    return Detail::GetUiComponent<UIImage>(*this);
+}
+template <>
+inline UIText* GameObject::GetComponent<UIText>() const {
+    return Detail::GetUiComponent<UIText>(*this);
+}
+template <>
+inline UIButton* GameObject::GetComponent<UIButton>() const {
+    return Detail::GetUiComponent<UIButton>(*this);
+}
+template <>
+inline UICheckbox* GameObject::GetComponent<UICheckbox>() const {
+    return Detail::GetUiComponent<UICheckbox>(*this);
+}
+template <>
+inline UISlider* GameObject::GetComponent<UISlider>() const {
+    return Detail::GetUiComponent<UISlider>(*this);
+}
+template <>
+inline UIInputField* GameObject::GetComponent<UIInputField>() const {
+    return Detail::GetUiComponent<UIInputField>(*this);
+}
+
 template <typename T>
 inline T* GameObject::GetComponent() const {
     const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
@@ -1093,6 +1338,18 @@ inline GameObject CreateObject(
             object.AddComponent(BuiltinComponent::Light);
         } else if (typeName == "Camera") {
             object.AddComponent(BuiltinComponent::Camera);
+        } else if (typeName == "UIImage") {
+            object.AddComponent(BuiltinComponent::UIImage);
+        } else if (typeName == "UIText") {
+            object.AddComponent(BuiltinComponent::UIText);
+        } else if (typeName == "UIButton") {
+            object.AddComponent(BuiltinComponent::UIButton);
+        } else if (typeName == "UICheckbox") {
+            object.AddComponent(BuiltinComponent::UICheckbox);
+        } else if (typeName == "UISlider") {
+            object.AddComponent(BuiltinComponent::UISlider);
+        } else if (typeName == "UIInputField") {
+            object.AddComponent(BuiltinComponent::UIInputField);
         } else {
             object.AddComponent(typeName);
         }

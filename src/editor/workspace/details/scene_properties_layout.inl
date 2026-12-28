@@ -22,7 +22,11 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
         if (state.meshRendererExpanded.size() != active->meshRenderers.size()) {
             state.meshRendererExpanded.resize(active->meshRenderers.size(), true);
         }
-        layout.nameField = {fieldsX, y, std::max(0.0f, innerRight - fieldsX), S(28.0f)};
+        const float visibilitySize = S(28.0f);
+        layout.visibilityButton = {innerRight - visibilitySize, y, visibilitySize, visibilitySize};
+        layout.nameField = {fieldsX, y,
+                            std::max(0.0f, innerRight - fieldsX - visibilitySize - S(6.0f)),
+                            S(28.0f)};
         layout.fields[static_cast<int>(ScenePropertyField::Name)] = layout.nameField;
         y = layout.nameField.bottom() + S(10.0f);
         layout.componentsHeader = {prop.x + padX, y, contentW, S(24.0f)};
@@ -214,6 +218,40 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
                                      std::max(headerH, scriptBottom - y)};
                 layout.scripts.push_back(std::move(scriptLayout));
                 y = scriptBottom;
+            }
+            // ---- UI component (at most one per object) --------------------
+            if (active->ui.has_value()) {
+                y += S(8.0f);
+                SceneUiLayout uiLayout;
+                placeHeader(uiLayout.header, uiLayout.removeButton);
+                float uiBottom = uiLayout.header.bottom();
+                float rowY = uiLayout.header.bottom() + S(4.0f);
+                const float rowW = std::max(S(24.0f), innerRight - fieldsX);
+                const float gap = S(6.0f);
+                const float pickerW = std::min(S(54.0f), rowW);
+                for (const SceneUiRow& row : BuildSceneUiRows(*active)) {
+                    SceneUiFieldLayout field;
+                    field.field = static_cast<int>(row.field);
+                    field.type = SceneUiFieldTypeCode(row.field);
+                    if (SceneUiFieldEditKind(row.field) == SceneUiEditKind::File) {
+                        field.pickerButton = {fieldsX + rowW - pickerW, rowY, pickerW, rowH};
+                        field.rect = {fieldsX, rowY,
+                                      std::max(0.0f, rowW - pickerW - gap), rowH};
+                    } else {
+                        field.rect = {fieldsX, rowY, rowW, rowH};
+                    }
+                    uiLayout.fields.push_back(field);
+                    rowY += step;
+                }
+                if (!uiLayout.fields.empty()) {
+                    uiBottom = rowY - step + rowH + S(8.0f);
+                } else {
+                    uiBottom = uiLayout.header.bottom() + S(8.0f);
+                }
+                uiLayout.card = {prop.x + padX, y, contentW,
+                                 std::max(headerH, uiBottom - y)};
+                layout.ui = uiLayout;
+                y = uiBottom;
             }
             // ---- Skeleton (bones stored on the object) --------------------
             y += S(8.0f);
@@ -554,6 +592,37 @@ Rect EditorWorkspace::SceneTransformHeaderRect(int panelId) {
     return panel->scene.propertyLayout.transformHeader;
 }
 
+Rect EditorWorkspace::SceneObjectVisibilityRect(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) return {};
+    ClampScenePropertiesScroll(*panel);
+    return panel->scene.propertyLayout.visibilityButton;
+}
+
+bool EditorWorkspace::SceneObjectVisible(int panelId, int objectId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) return false;
+    const SceneObject* object = panel->scene.doc.FindObject(objectId);
+    return object != nullptr && object->visible;
+}
+
+int EditorWorkspace::SceneUiFieldCount(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) return 0;
+    ClampScenePropertiesScroll(*panel);
+    return static_cast<int>(panel->scene.propertyLayout.ui.fields.size());
+}
+
+Rect EditorWorkspace::SceneUiFieldRect(int panelId, int field) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) return {};
+    ClampScenePropertiesScroll(*panel);
+    for (const SceneUiFieldLayout& item : panel->scene.propertyLayout.ui.fields) {
+        if (item.field == field) return item.rect;
+    }
+    return {};
+}
+
 Rect EditorWorkspace::SceneLightHeaderRect(int panelId) {
     Panel* panel = FindPanel(panelId);
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
@@ -815,6 +884,46 @@ void EditorWorkspace::StartSceneScriptFieldEdit(Panel& panel, int instanceIndex,
     RefreshScenePropertyEditScroll();
 }
 
+void EditorWorkspace::StartSceneUiFieldEdit(Panel& panel, int fieldIndex) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) return;
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || !object->ui.has_value() ||
+        fieldIndex < 0 || fieldIndex > static_cast<int>(SceneUiField::MaxLength)) {
+        return;
+    }
+    const SceneUiField field = static_cast<SceneUiField>(fieldIndex);
+    SceneUiFieldLayout layoutField;
+    bool found = false;
+    for (const SceneUiFieldLayout& candidate : state.propertyLayout.ui.fields) {
+        if (candidate.field == fieldIndex) {
+            layoutField = candidate;
+            found = true;
+            break;
+        }
+    }
+    if (!found || layoutField.rect.w <= 1.0f || layoutField.rect.h <= 1.0f) return;
+    if (SceneUiFieldEditKind(field) == SceneUiEditKind::Toggle) return;
+    propertyEdit_ = PropertyEditState{};
+    propertyEdit_.field = ScenePropertyField::None;
+    propertyEdit_.panelId = panel.id;
+    propertyEdit_.objectId = state.activeObject;
+    propertyEdit_.scriptInstance = -2;
+    propertyEdit_.scriptField = fieldIndex;
+    propertyEdit_.dirtyBefore = state.dirty;
+    propertyEdit_.blinkStart = time_;
+    propertyEdit_.scrollX = 0.0f;
+    propertyEdit_.restoreUi = true;
+    propertyEdit_.originalUi = *object->ui;
+    propertyEdit_.text = SceneUiFieldDisplay(*object->ui, field);
+    propertyEdit_.originalText = propertyEdit_.text;
+    propertyEdit_.SelectAll();
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    state.typeAheadPrefix.clear();
+    RefreshScenePropertyEditScroll();
+}
+
 const intro::ScriptClassInfo* EditorWorkspace::FindScriptClassInfo(const std::string& scriptPath,
                                                                    const std::string& className) {
     if (scriptPath.empty()) {
@@ -861,6 +970,14 @@ int EditorWorkspace::ScriptFieldType(const SceneScriptInstance& script, int fiel
 }
 
 Rect EditorWorkspace::ScenePropertyEditFieldRect(const Panel& panel) const {
+    if (propertyEdit_.scriptInstance == -2) {
+        for (const SceneUiFieldLayout& field : panel.scene.propertyLayout.ui.fields) {
+            if (field.field == propertyEdit_.scriptField) {
+                return field.rect;
+            }
+        }
+        return {};
+    }
     if (propertyEdit_.scriptInstance >= 0) {
         const ScenePropertyLayout& layout = panel.scene.propertyLayout;
         if (propertyEdit_.scriptInstance < static_cast<int>(layout.scripts.size())) {

@@ -43,6 +43,9 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
         if (!Mat4IsIdentity(object.parentInverse)) {
             item["parentInverse"] = Mat4Json(object.parentInverse);
         }
+        if (!object.visible) {
+            item["visible"] = false;
+        }
         // Every object owns exactly one Transform; shape objects add Mesh and
         // one or more MeshRenderer entries, lights add Unity's Light component.
         // The name is an object property, not a component.
@@ -147,6 +150,40 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
                             {"width", camera.rect.width},
                             {"height", camera.rect.height}};
             item["camera"] = std::move(data);
+        }
+        if (object.ui.has_value()) {
+            const SceneUiElement& ui = *object.ui;
+            const auto colorJson = [](Color color) {
+                return json::array({color.r, color.g, color.b, color.a});
+            };
+            json data;
+            data["type"] = SceneUiWidgetTypeName(ui.type);
+            data["visible"] = ui.visible;
+            data["hud"] = ui.hud;
+            data["hudDesignSize"] = {ui.hudDesignSize.x, ui.hudDesignSize.y};
+            data["imageFile"] = ui.imageFile;
+            data["text"] = ui.text;
+            data["placeholder"] = ui.placeholder;
+            data["fontFile"] = ui.fontFile;
+            data["inputText"] = ui.inputText;
+            data["fontSize"] = ui.fontSize;
+            data["backgroundColor"] = colorJson(ui.backgroundColor);
+            data["textColor"] = colorJson(ui.textColor);
+            data["hoverColor"] = colorJson(ui.hoverColor);
+            data["pressedColor"] = colorJson(ui.pressedColor);
+            data["accentColor"] = colorJson(ui.accentColor);
+            data["cornerRadius"] = ui.cornerRadius;
+            data["padding"] = ui.padding;
+            data["opacity"] = ui.opacity;
+            data["checked"] = ui.checked;
+            data["value"] = ui.value;
+            data["minValue"] = ui.minValue;
+            data["maxValue"] = ui.maxValue;
+            data["step"] = ui.step;
+            data["multiline"] = ui.multiline;
+            data["password"] = ui.password;
+            data["maxLength"] = ui.maxLength;
+            item["ui"] = std::move(data);
         }
         if (!object.scripts.empty()) {
             json scripts = json::array();
@@ -437,6 +474,9 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                 if (ParseMat4(item["parentInverse"], inverse)) {
                     object.parentInverse = inverse;
                 }
+            }
+            if (item.contains("visible") && item["visible"].is_boolean()) {
+                object.visible = item["visible"].get<bool>();
             }
             // Legacy / hand-edited scenes may list components in any order,
             // duplicate Transform or omit the list entirely. Remember whether
@@ -959,6 +999,63 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                 object.camera = camera;
             } else if (listedCamera || declaredType == "Camera") {
                 object.camera = MakeDefaultSceneCamera();
+            }
+            if (item.contains("ui") && item["ui"].is_object()) {
+                const json& data = item["ui"];
+                SceneUiWidgetType uiType = SceneUiWidgetType::Image;
+                static const char* const kUiTypes[] = {
+                    "UIImage", "UIText", "UIButton", "UICheckbox", "UISlider", "UIInputField"};
+                if (data.contains("type")) {
+                    uiType = static_cast<SceneUiWidgetType>(ParseEnumValue(
+                        data["type"], kUiTypes, 6, 0));
+                }
+                SceneUiElement ui = MakeDefaultSceneUiElement(uiType);
+                ui.visible = data.value("visible", ui.visible);
+                ui.hud = data.value("hud", ui.hud);
+                if (data.contains("hudDesignSize")) {
+                    const Vec2 size = ParseVec2(data, "hudDesignSize", ui.hudDesignSize);
+                    ui.hudDesignSize = size;
+                }
+                ui.imageFile = data.value("imageFile", ui.imageFile);
+                ui.text = data.value("text", ui.text);
+                ui.placeholder = data.value("placeholder", ui.placeholder);
+                ui.fontFile = data.value("fontFile", ui.fontFile);
+                ui.inputText = data.value("inputText", ui.inputText);
+                ui.fontSize = JsonNumber(json(data.value("fontSize", json(ui.fontSize))), ui.fontSize);
+                const auto parseColor = [&](const char* key, Color& target) {
+                    if (!data.contains(key)) {
+                        return;
+                    }
+                    const json& value = data[key];
+                    if (value.is_array() && value.size() >= 3) {
+                        for (int i = 0; i < 4 && i < static_cast<int>(value.size()); ++i) {
+                            const int channel = std::clamp(
+                                static_cast<int>(std::lround(JsonNumber(value[i], 0.0f))), 0, 255);
+                            if (i == 0) target.r = static_cast<uint8_t>(channel);
+                            if (i == 1) target.g = static_cast<uint8_t>(channel);
+                            if (i == 2) target.b = static_cast<uint8_t>(channel);
+                            if (i == 3) target.a = static_cast<uint8_t>(channel);
+                        }
+                    }
+                };
+                parseColor("backgroundColor", ui.backgroundColor);
+                parseColor("textColor", ui.textColor);
+                parseColor("hoverColor", ui.hoverColor);
+                parseColor("pressedColor", ui.pressedColor);
+                parseColor("accentColor", ui.accentColor);
+                ui.cornerRadius = JsonNumber(json(data.value("cornerRadius", json(ui.cornerRadius))), ui.cornerRadius);
+                ui.padding = JsonNumber(json(data.value("padding", json(ui.padding))), ui.padding);
+                ui.opacity = JsonNumber(json(data.value("opacity", json(ui.opacity))), ui.opacity);
+                ui.checked = data.value("checked", ui.checked);
+                ui.value = JsonNumber(json(data.value("value", json(ui.value))), ui.value);
+                ui.minValue = JsonNumber(json(data.value("minValue", json(ui.minValue))), ui.minValue);
+                ui.maxValue = JsonNumber(json(data.value("maxValue", json(ui.maxValue))), ui.maxValue);
+                ui.step = JsonNumber(json(data.value("step", json(ui.step))), ui.step);
+                ui.multiline = data.value("multiline", ui.multiline);
+                ui.password = data.value("password", ui.password);
+                ui.maxLength = data.value("maxLength", ui.maxLength);
+                NormalizeSceneUiElement(ui);
+                object.ui = std::move(ui);
             }
             if (item.contains("scripts") && item["scripts"].is_array()) {
                 for (const json& entry : item["scripts"]) {

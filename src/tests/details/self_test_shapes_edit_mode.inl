@@ -1138,12 +1138,14 @@
             const Rect add = ws.SceneAddComponentRect(panel);
             clickAt(add.center().x, add.center().y);
         }
-        check(revealAdd && ws.ComponentPickerOpen() && ws.PropertyPopupItemCount() == 5 &&
+        check(revealAdd && ws.ComponentPickerOpen() && ws.PropertyPopupItemCount() == 11 &&
                   ws.PropertyPopupItemLabelAt(0) == "Transform" &&
                   ws.PropertyPopupItemLabelAt(1) == "Light" &&
                   ws.PropertyPopupItemLabelAt(2) == "Mesh" &&
                   ws.PropertyPopupItemLabelAt(3) == "Mesh Renderer" &&
                   ws.PropertyPopupItemLabelAt(4) == "Camera" &&
+                  ws.PropertyPopupItemLabelAt(5) == "UI 图片" &&
+                  ws.PropertyPopupItemLabelAt(10) == "UI 输入框" &&
                   !ws.PropertyPopupItemEnabled(0) && !ws.PropertyPopupItemEnabled(2) &&
                   ws.PropertyPopupItemEnabled(3) && ws.PropertyPopupItemEnabled(4) &&
                   ws.PropertyPopupItemHintAt(2) == "已有",

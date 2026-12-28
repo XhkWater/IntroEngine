@@ -92,6 +92,11 @@ bool FilePicker::IsMaterialFile(const std::filesystem::path& path) const {
     return LowerAscii(platform::PathToUtf8(path.extension())) == ".imaterial";
 }
 
+bool FilePicker::IsFontFile(const std::filesystem::path& path) const {
+    const std::string extension = LowerAscii(platform::PathToUtf8(path.extension()));
+    return extension == ".ttf" || extension == ".ttc";
+}
+
 bool FilePicker::IsInsideRoot(const std::filesystem::path& path) const {
     if (root_.empty() || path.empty()) {
         return false;
@@ -159,6 +164,8 @@ void FilePicker::Open(Mode mode, const std::filesystem::path& root,
                 selected_ = initialPath;
             } else if (mode_ == Mode::MaterialFile && IsMaterialFile(initialPath)) {
                 selected_ = initialPath;
+            } else if (mode_ == Mode::FontFile && IsFontFile(initialPath)) {
+                selected_ = initialPath;
             }
             initialPath = initialPath.parent_path();
         } else {
@@ -196,7 +203,8 @@ void FilePicker::EnsureDirectoryLoaded(const std::filesystem::path& directory) {
                     (mode_ == Mode::SceneFile && IsSceneFile(item.path())) ||
                     ((mode_ == Mode::TextureFile || mode_ == Mode::ImageFile) &&
                      IsTextureFile(item.path())) ||
-                    (mode_ == Mode::MaterialFile && IsMaterialFile(item.path()));
+                    (mode_ == Mode::MaterialFile && IsMaterialFile(item.path())) ||
+                    (mode_ == Mode::FontFile && IsFontFile(item.path()));
                 if (!allowed || !item.is_regular_file(entryEc)) {
                     continue;
                 }
@@ -447,6 +455,15 @@ FilePicker::Result FilePicker::Confirm() {
             error_ = "请选择 .imaterial 文件";
             return Result::None;
         }
+    } else if (mode_ == Mode::FontFile) {
+        if (selected_.empty()) {
+            error_ = "请选择字体文件";
+            return Result::None;
+        }
+        if (!IsFontFile(selected_) || !std::filesystem::is_regular_file(selected_, ec)) {
+            error_ = "请选择 TTF / TTC 字体文件";
+            return Result::None;
+        }
     } else {
         if (selected_.empty()) {
             error_ = "请选择场景文件";
@@ -633,6 +650,9 @@ FilePicker::Result FilePicker::AcceptDroppedPaths(
         case Mode::ImageFile:
             allowed = IsTextureFile(path);
             break;
+        case Mode::FontFile:
+            allowed = IsFontFile(path);
+            break;
         case Mode::Folder:
         default:
             break;
@@ -648,6 +668,9 @@ FilePicker::Result FilePicker::AcceptDroppedPaths(
             case Mode::TextureFile:
             case Mode::ImageFile:
                 error_ = "请拖入 PNG / JPG / BMP / GIF / TIFF 图片";
+                break;
+            case Mode::FontFile:
+                error_ = "请拖入 TTF / TTC 字体文件";
                 break;
             case Mode::Folder:
             default:

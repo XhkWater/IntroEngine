@@ -63,6 +63,7 @@ void EditorWorkspace::LayoutPropertyPopup() {
     } else {
         anchor = state.propertyLayout.addComponentButton;
         const SceneComponentType* types = kComponentPickerTypes;
+        const bool hasUi = object->ui.has_value();
         for (int i = 0; i < kComponentPickerCount; ++i) {
             const bool owned = state.doc.HasComponent(propertyPopup_.objectId, types[i]);
             if (types[i] == SceneComponentType::MeshRenderer) {
@@ -71,11 +72,14 @@ void EditorWorkspace::LayoutPropertyPopup() {
                 propertyPopup_.enabled[i] = true;
                 propertyPopup_.hints[i] = owned ? "可添加多个" : "";
             } else {
+                const bool uiType = SceneComponentIsUi(types[i]);
                 propertyPopup_.enabled[i] =
-                    types[i] != SceneComponentType::Transform && !owned;
+                    types[i] != SceneComponentType::Transform && !owned &&
+                    !(uiType && hasUi);
                 propertyPopup_.hints[i] = types[i] == SceneComponentType::Transform
                                               ? "已有（唯一）"
-                                              : (owned ? "已有" : "");
+                                              : (uiType && hasUi ? "已有 UI 组件"
+                                                                 : (owned ? "已有" : ""));
             }
         }
     }
@@ -448,6 +452,23 @@ bool EditorWorkspace::ApplyScenePropertyText(Panel& panel, const std::string& te
         }
         return true;
     }
+    if (propertyEdit_.scriptInstance == -2) {
+        if (!object->ui.has_value() || propertyEdit_.scriptField < 0 ||
+            propertyEdit_.scriptField > static_cast<int>(SceneUiField::MaxLength)) {
+            return false;
+        }
+        std::string error;
+        if (!SetSceneUiFieldText(*object->ui,
+                                 static_cast<SceneUiField>(propertyEdit_.scriptField), text,
+                                 error)) {
+            if (reportError) {
+                propertyEdit_.error = error;
+            }
+            return false;
+        }
+        propertyEdit_.error.clear();
+        return true;
+    }
     float value = 0.0f;
     if (!ParseSceneNumber(text, value)) {
         if (reportError) {
@@ -477,7 +498,8 @@ void EditorWorkspace::CancelScenePropertyEdit() {
     }
     if (Panel* panel = FindPanel(propertyEdit_.panelId)) {
         if (panel->type == PanelType::SceneEditor && panel->scene.loaded &&
-            (propertyEdit_.scriptInstance >= 0 || propertyEdit_.field == ScenePropertyField::Name ||
+            (propertyEdit_.scriptInstance >= 0 || propertyEdit_.scriptInstance == -2 ||
+             propertyEdit_.field == ScenePropertyField::Name ||
              IsTransformField(propertyEdit_.field) || IsLightField(propertyEdit_.field) ||
              IsCameraField(propertyEdit_.field) || IsBoneField(propertyEdit_.field) ||
              IsMeshRendererField(propertyEdit_.field))) {
@@ -495,6 +517,10 @@ void EditorWorkspace::CancelScenePropertyEdit() {
                             }
                             field.text = propertyEdit_.originalScriptText;
                         }
+                    }
+                } else if (propertyEdit_.scriptInstance == -2) {
+                    if (propertyEdit_.restoreUi && object->ui.has_value()) {
+                        *object->ui = propertyEdit_.originalUi;
                     }
                 } else if (propertyEdit_.field == ScenePropertyField::Name) {
                     // The name field renames live while typing; Esc must put
@@ -621,10 +647,14 @@ void EditorWorkspace::ConfirmScenePropertyEdit(bool blur) {
     }
     if (ApplyScenePropertyText(*panel, propertyEdit_.text, true)) {
         const ScenePropertyField field = propertyEdit_.field;
+        const bool uiEdit = propertyEdit_.scriptInstance == -2;
         const SceneObject* object = panel->scene.doc.FindObject(propertyEdit_.objectId);
         bool changed = false;
         if (object) {
-            if (IsLightField(field)) {
+            if (uiEdit) {
+                changed = propertyEdit_.restoreUi && object->ui.has_value() &&
+                          !SameSceneUiValues(*object->ui, propertyEdit_.originalUi);
+            } else if (IsLightField(field)) {
                 changed = propertyEdit_.restoreLight && object->light.has_value() &&
                           !SameLightValues(*object->light, propertyEdit_.originalLight);
             } else if (IsCameraField(field)) {
@@ -646,7 +676,7 @@ void EditorWorkspace::ConfirmScenePropertyEdit(bool blur) {
         propertyEdit_ = PropertyEditState{};
         ClampScenePropertiesScroll(*panel);
         if (changed) {
-            CommitSceneHistory(*panel, ScenePropertyHistoryLabel(field));
+            CommitSceneHistory(*panel, uiEdit ? "修改 UI 属性" : ScenePropertyHistoryLabel(field));
         } else {
             SyncSceneDirtyFromSaved(*panel);
         }
@@ -671,7 +701,7 @@ void EditorWorkspace::RefreshScenePropertyEditScroll() {
     Rect field;
     float inset = 0.0f;
     const int index = static_cast<int>(propertyEdit_.field);
-    if (propertyEdit_.scriptInstance >= 0) {
+    if (propertyEdit_.scriptInstance >= 0 || propertyEdit_.scriptInstance == -2) {
         field = ScenePropertyEditFieldRect(*panel);
         inset = S(8.0f);
     } else {
@@ -707,7 +737,7 @@ size_t EditorWorkspace::ScenePropertyEditCaretFromMouse(float mouseX) const {
     Rect field;
     float inset = 0.0f;
     const int index = static_cast<int>(propertyEdit_.field);
-    if (propertyEdit_.scriptInstance >= 0) {
+    if (propertyEdit_.scriptInstance >= 0 || propertyEdit_.scriptInstance == -2) {
         field = ScenePropertyEditFieldRect(*panel);
         inset = S(8.0f);
     } else {
@@ -751,7 +781,7 @@ void EditorWorkspace::UpdateScenePropertyEditInput(const UiInput& input) {
         propertyEdit_ = PropertyEditState{};
         return;
     }
-    if (propertyEdit_.scriptInstance < 0) {
+    if (propertyEdit_.scriptInstance != -2 && propertyEdit_.scriptInstance < 0) {
         const int index = static_cast<int>(propertyEdit_.field);
         if (index < 0 || index >= static_cast<int>(ScenePropertyField::Count)) {
             propertyEdit_ = PropertyEditState{};
@@ -788,7 +818,7 @@ void EditorWorkspace::UpdateScenePropertyEditInput(const UiInput& input) {
 
     if (MatchesShortcut(input, ShortcutAction::Save)) {
         ConfirmScenePropertyEdit(false);
-        if (propertyEdit_.field == ScenePropertyField::None) {
+        if (propertyEdit_.scriptInstance != -2 && propertyEdit_.field == ScenePropertyField::None) {
             if (Panel* target = FindPanel(panel->id)) {
                 (void)SaveScenePanel(*target);
             }
@@ -818,7 +848,9 @@ void EditorWorkspace::UpdateScenePropertyEditInput(const UiInput& input) {
     const size_t beforeCaret = propertyEdit_.caret;
     const size_t beforeAnchor = propertyEdit_.anchor;
     TextEditLimits limits;
-    limits.maxCodepoints = propertyEdit_.field == ScenePropertyField::Name ? 120 : 32;
+    limits.maxCodepoints = propertyEdit_.scriptInstance == -2
+                               ? 4096
+                               : (propertyEdit_.field == ScenePropertyField::Name ? 120 : 32);
     limits.tabToSpace = false;
     bool changed = TextEditHandleKeys(propertyEdit_, input, limits);
     changed = TextEditHandleChars(propertyEdit_, input, limits) || changed;

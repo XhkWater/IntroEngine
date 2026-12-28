@@ -62,6 +62,10 @@ public:
     void AddRect(const Rect& rect, Color color);
     void AddSolidRects(const SolidRect* rects, size_t count);
     void AddImage(const Rect& rect, uint32_t width, uint32_t height, const Color* pixels);
+    // Arbitrary convex quad (top-left, top-right, bottom-right, bottom-left).
+    // Used by world-space UI widgets to honour perspective / rotation.
+    void AddImageQuad(const Vec2 corners[4], uint32_t width, uint32_t height,
+                      const Color* pixels);
     void AddRoundedRect(const Rect& rect, float radius, Color color);
     void AddRoundedRectOutline(const Rect& rect, float radius, float thickness, Color color);
     void AddCircle(Vec2 center, float radius, Color color, int segments = 48);

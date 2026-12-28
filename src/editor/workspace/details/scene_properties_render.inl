@@ -144,6 +144,14 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                              propertyEdit_.objectId == active->id;
         drawInputField(field, editing, S(8.0f), displayText);
     };
+    auto drawUiField = [&](const SceneUiFieldLayout& uiField, const std::string& displayText) {
+        if (uiField.rect.w <= 1.0f || uiField.rect.h <= 1.0f) return;
+        const bool editing = propertyEdit_.scriptInstance == -2 &&
+                             propertyEdit_.scriptField == uiField.field &&
+                             propertyEdit_.panelId == panel.id &&
+                             propertyEdit_.objectId == active->id;
+        drawInputField(uiField.rect, editing, S(8.0f), displayText);
+    };
     auto drawOptionField = [&](const Rect& field, const std::string& displayText, bool locked,
                                ScenePropertyField fieldId = ScenePropertyField::None) {
         if (field.w <= 1.0f || field.h <= 1.0f) {
@@ -249,6 +257,37 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                                BaselineInRect(nameRowLabel, kFaceRegular, bodyPx), "名称",
                                kFaceRegular, bodyPx, theme_.textDim, nameRowLabel.w);
     drawEditableField(layout.nameField, ScenePropertyField::Name, active->name);
+    if (layout.visibilityButton.w > 1.0f && layout.visibilityButton.h > 1.0f) {
+        const Rect eye = layout.visibilityButton;
+        const bool hoveredEye = !overlayOpen && eye.contains(mouseX_, mouseY_);
+        drawList.AddRoundedRect(eye, S(5.0f),
+                                hoveredEye ? Mix(theme_.fieldBg, theme_.accent, 0.14f)
+                                           : theme_.fieldBg);
+        drawList.AddRoundedRectOutline(eye, S(5.0f), std::max(1.0f, S(1.0f)),
+                                       hoveredEye ? theme_.fieldBorderFocus : theme_.fieldBorder);
+        const Color eyeColor = active->visible ? theme_.text : theme_.textFaint;
+        const Vec2 center = eye.center();
+        const float rx = S(8.0f);
+        const float ry = S(4.5f);
+        Vec2 upper[13];
+        Vec2 lower[13];
+        for (int i = 0; i <= 12; ++i) {
+            const float t = kPi * static_cast<float>(i) / 12.0f;
+            upper[i] = {center.x - std::cos(t) * rx, center.y - std::sin(t) * ry};
+            lower[i] = {center.x - std::cos(t) * rx, center.y + std::sin(t) * ry};
+        }
+        const float stroke = std::max(1.1f, S(1.25f));
+        drawList.AddPolyline(upper, 13, stroke, eyeColor);
+        drawList.AddPolyline(lower, 13, stroke, eyeColor);
+        drawList.AddCircle(center, ry * 0.85f, eyeColor, 20);
+        if (active->visible) {
+            drawList.AddCircle(center, ry * 0.34f, theme_.fieldBg, 16);
+        } else {
+            drawList.AddLine({center.x - rx * 0.9f, center.y + ry * 0.95f},
+                             {center.x + rx * 0.9f, center.y - ry * 0.95f},
+                             std::max(1.4f, S(1.6f)), theme_.danger);
+        }
+    }
 
     // "组件" category.
     const Rect componentsHeader = layout.componentsHeader;
@@ -775,6 +814,119 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                     display = FormatSceneNumber(field.value[element]);
                 }
                 drawScriptField(fieldLayout, fieldLayout.rect, display);
+            }
+        }
+        if (active->ui.has_value() && layout.ui.card.w > 1.0f && layout.ui.card.h > 1.0f) {
+            const SceneUiElement& ui = *active->ui;
+            drawList.AddRoundedRect(layout.ui.card, S(7.0f), WithAlpha(theme_.navBg, 150));
+            drawList.AddRoundedRectOutline(layout.ui.card, S(7.0f), std::max(1.0f, S(1.0f)),
+                                           theme_.divider);
+            const Rect header = layout.ui.header;
+            if (header.w > 0.0f && header.h > 0.0f) {
+                const bool headerHover = !overlayOpen && header.contains(mouseX_, mouseY_);
+                const Rect chevron{header.x + S(2.0f), header.center().y - chevronSize * 0.5f,
+                                   chevronSize, chevronSize};
+                icons::Chevron(drawList, chevron, true,
+                               headerHover ? theme_.text : theme_.textDim);
+                const std::string title = SceneUiWidgetTypeDisplayName(ui.type);
+                drawList.AddTextEllipsized(fonts_, header.x + S(22.0f),
+                                           BaselineInRect(header, kFaceBold, titlePx), title,
+                                           kFaceBold, titlePx, theme_.text, S(150.0f));
+                const float titleWidth = fonts_.Measure(title, kFaceBold, titlePx);
+                const float subX = header.x + S(22.0f) + titleWidth + S(8.0f);
+                const Rect removeButton = layout.ui.removeButton;
+                const float subRight =
+                    removeButton.w > 1.0f ? removeButton.x - S(4.0f) : header.right();
+                const Rect subRect{subX, header.y, std::max(0.0f, subRight - subX), header.h};
+                if (subRect.w > S(4.0f)) {
+                    drawList.AddTextEllipsized(fonts_, subRect.x,
+                                               BaselineInRect(subRect, kFaceRegular, bodyPx),
+                                               ui.hud ? "HUD · 屏幕空间" : "世界空间",
+                                               kFaceRegular, bodyPx, theme_.textFaint, subRect.w);
+                }
+                if (removeButton.w > 1.0f && removeButton.h > 1.0f) {
+                    const bool removeHover =
+                        !overlayOpen && removeButton.contains(mouseX_, mouseY_);
+                    if (removeHover) {
+                        drawList.AddRoundedRect(removeButton, S(5.0f),
+                                                WithAlpha(theme_.danger, 34));
+                    }
+                    icons::Close(drawList, removeButton.inset(S(5.0f)),
+                                 removeHover ? theme_.danger : theme_.textDim);
+                }
+            }
+            const std::vector<SceneUiRow> rows = BuildSceneUiRows(*active);
+            for (size_t i = 0; i < layout.ui.fields.size(); ++i) {
+                const SceneUiFieldLayout& fieldLayout = layout.ui.fields[i];
+                const SceneUiField field = static_cast<SceneUiField>(fieldLayout.field);
+                const std::string label =
+                    i < rows.size() && static_cast<int>(rows[i].field) == fieldLayout.field
+                        ? rows[i].label
+                        : std::string();
+                if (fieldLayout.rect.w > 1.0f) {
+                    const Rect labelRect{
+                        prop.x + padX + S(8.0f), fieldLayout.rect.y,
+                        std::max(0.0f, fieldLayout.rect.x -
+                                           (prop.x + padX + S(8.0f)) - S(4.0f)),
+                        fieldLayout.rect.h};
+                    if (labelRect.w > 0.0f) {
+                        drawList.AddTextEllipsized(
+                            fonts_, labelRect.x,
+                            BaselineInRect(labelRect, kFaceRegular, bodyPx), label,
+                            kFaceRegular, bodyPx, theme_.textDim, labelRect.w);
+                    }
+                }
+                const std::string display = SceneUiFieldDisplay(ui, field);
+                const SceneUiEditKind kind = SceneUiFieldEditKind(field);
+                if (kind == SceneUiEditKind::Toggle) {
+                    const bool enabledValue =
+                        display == "显示" || display == "开启" || display == "选中";
+                    drawToggleField(fieldLayout.rect, enabledValue);
+                } else if (kind == SceneUiEditKind::File) {
+                    if (fieldLayout.rect.w > 1.0f && fieldLayout.rect.h > 1.0f) {
+                        drawList.AddRoundedRect(fieldLayout.rect, S(5.0f), theme_.fieldBg);
+                        drawList.AddRoundedRectOutline(fieldLayout.rect, S(5.0f),
+                                                       std::max(1.0f, S(1.0f)),
+                                                       theme_.fieldBorder);
+                        std::string shown = "未指定";
+                        if (!display.empty()) {
+                            shown = platform::WideToUtf8(
+                                std::filesystem::path(platform::Utf8ToWide(display))
+                                    .filename()
+                                    .wstring());
+                        }
+                        const float maxWidth =
+                            std::max(0.0f, fieldLayout.rect.w - S(8.0f) - S(6.0f));
+                        if (maxWidth > 0.0f) {
+                            drawList.AddTextEllipsized(
+                                fonts_, fieldLayout.rect.x + S(8.0f),
+                                BaselineInRect(fieldLayout.rect, kFaceRegular, inputPx), shown,
+                                kFaceRegular, inputPx,
+                                display.empty() ? theme_.textFaint : theme_.text, maxWidth);
+                        }
+                    }
+                    if (fieldLayout.pickerButton.w > 1.0f && fieldLayout.pickerButton.h > 1.0f) {
+                        const Rect button = fieldLayout.pickerButton;
+                        const bool hovered = !overlayOpen && button.contains(mouseX_, mouseY_);
+                        const Color base =
+                            Mix(theme_.fieldBg, theme_.accent, theme_.dark ? 0.16f : 0.10f);
+                        const Color hover =
+                            Mix(theme_.fieldBg, theme_.accent, theme_.dark ? 0.32f : 0.22f);
+                        drawList.AddRoundedRect(button, S(5.0f), hovered ? hover : base);
+                        drawList.AddRoundedRectOutline(
+                            button, S(5.0f), std::max(1.0f, S(1.0f)),
+                            hovered ? theme_.fieldBorderFocus : WithAlpha(theme_.accent, 150));
+                        const std::string pickLabel = "选择";
+                        const float pickWidth =
+                            fonts_.Measure(pickLabel, kFaceRegular, inputPx);
+                        drawList.AddText(
+                            fonts_, button.x + std::max(0.0f, (button.w - pickWidth) * 0.5f),
+                            BaselineInRect(button, kFaceRegular, inputPx), pickLabel,
+                            kFaceRegular, inputPx, theme_.text);
+                    }
+                } else {
+                    drawUiField(fieldLayout, display);
+                }
             }
         }
         // Skeleton card: bone list, selected bone head/tail fields, add button.

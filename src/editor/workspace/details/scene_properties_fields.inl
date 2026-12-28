@@ -12,7 +12,9 @@ constexpr Color kAxisZColor{0x4A, 0x80, 0xE0, 255};
 // entries so their positions stay stable.
 constexpr SceneComponentType kComponentPickerTypes[] = {
     SceneComponentType::Transform, SceneComponentType::Light, SceneComponentType::Mesh,
-    SceneComponentType::MeshRenderer, SceneComponentType::Camera};
+    SceneComponentType::MeshRenderer, SceneComponentType::Camera, SceneComponentType::UIImage,
+    SceneComponentType::UIText, SceneComponentType::UIButton, SceneComponentType::UICheckbox,
+    SceneComponentType::UISlider, SceneComponentType::UIInputField};
 constexpr int kComponentPickerCount =
     static_cast<int>(sizeof(kComponentPickerTypes) / sizeof(kComponentPickerTypes[0]));
 
@@ -940,6 +942,297 @@ void AddTextureMosaic(DrawList& drawList, const SceneTexture& texture, const Rec
         }
     }
     drawList.AddSolidRects(cells.data(), cells.size());
+}
+
+enum class SceneUiField : int {
+    Visible = 0, Hud, HudWidth, HudHeight, ImageFile, Text, Placeholder, FontFile,
+    FontSize, BackgroundColor, TextColor, HoverColor, PressedColor, AccentColor,
+    CornerRadius, Padding, Opacity, Checked, Value, MinValue, MaxValue, Step,
+    Multiline, Password, MaxLength,
+};
+
+enum class SceneUiEditKind { Toggle, Number, Text, Color, File };
+
+struct SceneUiRow {
+    SceneUiField field = SceneUiField::Visible;
+    const char* label = "";
+};
+
+SceneUiEditKind SceneUiFieldEditKind(SceneUiField field) {
+    switch (field) {
+    case SceneUiField::Visible: case SceneUiField::Hud: case SceneUiField::Checked:
+    case SceneUiField::Multiline: case SceneUiField::Password:
+        return SceneUiEditKind::Toggle;
+    case SceneUiField::ImageFile: case SceneUiField::FontFile:
+        return SceneUiEditKind::File;
+    case SceneUiField::Text: case SceneUiField::Placeholder:
+        return SceneUiEditKind::Text;
+    case SceneUiField::BackgroundColor: case SceneUiField::TextColor:
+    case SceneUiField::HoverColor: case SceneUiField::PressedColor:
+    case SceneUiField::AccentColor:
+        return SceneUiEditKind::Color;
+    default:
+        return SceneUiEditKind::Number;
+    }
+}
+
+int SceneUiFieldTypeCode(SceneUiField field) {
+    switch (SceneUiFieldEditKind(field)) {
+    case SceneUiEditKind::Toggle: return static_cast<int>(ScriptFieldType::Bool);
+    case SceneUiEditKind::Text: case SceneUiEditKind::Color: case SceneUiEditKind::File:
+        return static_cast<int>(ScriptFieldType::String);
+    default:
+        return field == SceneUiField::MaxLength ? static_cast<int>(ScriptFieldType::Int)
+                                                : static_cast<int>(ScriptFieldType::Float);
+    }
+}
+
+std::vector<SceneUiRow> BuildSceneUiRows(const SceneObject& object) {
+    std::vector<SceneUiRow> rows;
+    if (!object.ui.has_value()) return rows;
+    const SceneUiElement& ui = *object.ui;
+    const auto add = [&](SceneUiField field, const char* label) {
+        rows.push_back({field, label});
+    };
+    add(SceneUiField::Visible, "控件可见");
+    add(SceneUiField::Hud, "HUD 模式");
+    if (ui.hud) {
+        add(SceneUiField::HudWidth, "设计宽度");
+        add(SceneUiField::HudHeight, "设计高度");
+    }
+    switch (ui.type) {
+    case SceneUiWidgetType::Image:
+        add(SceneUiField::ImageFile, "图片文件");
+        add(SceneUiField::Text, "占位文字");
+        add(SceneUiField::FontFile, "字体文件");
+        add(SceneUiField::FontSize, "字体大小");
+        add(SceneUiField::TextColor, "文字颜色");
+        add(SceneUiField::BackgroundColor, "底色");
+        break;
+    case SceneUiWidgetType::Text:
+        add(SceneUiField::Text, "显示文本");
+        add(SceneUiField::FontFile, "字体文件");
+        add(SceneUiField::FontSize, "字体大小");
+        add(SceneUiField::TextColor, "文字颜色");
+        add(SceneUiField::BackgroundColor, "底色");
+        break;
+    case SceneUiWidgetType::Button:
+        add(SceneUiField::Text, "显示文本");
+        add(SceneUiField::FontFile, "字体文件");
+        add(SceneUiField::FontSize, "字体大小");
+        add(SceneUiField::BackgroundColor, "底色");
+        add(SceneUiField::TextColor, "文字颜色");
+        add(SceneUiField::HoverColor, "悬浮颜色");
+        add(SceneUiField::PressedColor, "按下颜色");
+        break;
+    case SceneUiWidgetType::Checkbox:
+        add(SceneUiField::Checked, "选中");
+        add(SceneUiField::Text, "显示文本");
+        add(SceneUiField::FontFile, "字体文件");
+        add(SceneUiField::FontSize, "字体大小");
+        add(SceneUiField::AccentColor, "勾选颜色");
+        add(SceneUiField::TextColor, "文字颜色");
+        add(SceneUiField::BackgroundColor, "底色");
+        break;
+    case SceneUiWidgetType::Slider:
+        add(SceneUiField::Value, "当前值");
+        add(SceneUiField::MinValue, "最小值");
+        add(SceneUiField::MaxValue, "最大值");
+        add(SceneUiField::Step, "步长");
+        add(SceneUiField::AccentColor, "轨道颜色");
+        add(SceneUiField::TextColor, "文字颜色");
+        add(SceneUiField::BackgroundColor, "底色");
+        add(SceneUiField::FontFile, "字体文件");
+        add(SceneUiField::FontSize, "字体大小");
+        break;
+    case SceneUiWidgetType::InputField:
+        add(SceneUiField::Text, "输入文本");
+        add(SceneUiField::Placeholder, "占位提示");
+        add(SceneUiField::Multiline, "多行输入");
+        add(SceneUiField::Password, "密码模式");
+        add(SceneUiField::MaxLength, "最大长度");
+        add(SceneUiField::FontFile, "字体文件");
+        add(SceneUiField::FontSize, "字体大小");
+        add(SceneUiField::BackgroundColor, "底色");
+        add(SceneUiField::TextColor, "文字颜色");
+        add(SceneUiField::AccentColor, "强调颜色");
+        break;
+    }
+    add(SceneUiField::CornerRadius, "圆角");
+    add(SceneUiField::Padding, "内边距");
+    add(SceneUiField::Opacity, "不透明度");
+    return rows;
+}
+
+std::string FormatUiColor(Color color) {
+    char buffer[16]{};
+    if (color.a == 255) {
+        std::snprintf(buffer, sizeof(buffer), "#%02X%02X%02X", color.r, color.g, color.b);
+    } else {
+        std::snprintf(buffer, sizeof(buffer), "#%02X%02X%02X%02X", color.r, color.g, color.b,
+                      color.a);
+    }
+    return buffer;
+}
+
+bool ParseUiColor(std::string text, Color& out) {
+    text = TrimNumberText(text);
+    if (!text.empty() && text[0] == '#') text.erase(text.begin());
+    if (text.size() != 6 && text.size() != 8) return false;
+    const auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    uint8_t channels[4] = {0, 0, 0, 255};
+    for (size_t i = 0; i < text.size(); i += 2) {
+        const int hi = hex(text[i]);
+        const int lo = hex(text[i + 1]);
+        if (hi < 0 || lo < 0) return false;
+        channels[i / 2] = static_cast<uint8_t>((hi << 4) | lo);
+    }
+    out = {channels[0], channels[1], channels[2], channels[3]};
+    return true;
+}
+
+std::string SceneUiFieldDisplay(const SceneUiElement& ui, SceneUiField field) {
+    switch (field) {
+    case SceneUiField::Visible: return ui.visible ? "显示" : "隐藏";
+    case SceneUiField::Hud: return ui.hud ? "开启" : "关闭";
+    case SceneUiField::Checked: return ui.checked ? "选中" : "未选中";
+    case SceneUiField::Multiline: return ui.multiline ? "开启" : "关闭";
+    case SceneUiField::Password: return ui.password ? "开启" : "关闭";
+    case SceneUiField::ImageFile: return ui.imageFile;
+    case SceneUiField::FontFile: return ui.fontFile;
+    case SceneUiField::Text:
+        return ui.type == SceneUiWidgetType::InputField ? ui.inputText : ui.text;
+    case SceneUiField::Placeholder: return ui.placeholder;
+    case SceneUiField::BackgroundColor: return FormatUiColor(ui.backgroundColor);
+    case SceneUiField::TextColor: return FormatUiColor(ui.textColor);
+    case SceneUiField::HoverColor: return FormatUiColor(ui.hoverColor);
+    case SceneUiField::PressedColor: return FormatUiColor(ui.pressedColor);
+    case SceneUiField::AccentColor: return FormatUiColor(ui.accentColor);
+    case SceneUiField::MaxLength: return std::to_string(ui.maxLength);
+    default: break;
+    }
+    float value = 0.0f;
+    switch (field) {
+    case SceneUiField::HudWidth: value = ui.hudDesignSize.x; break;
+    case SceneUiField::HudHeight: value = ui.hudDesignSize.y; break;
+    case SceneUiField::FontSize: value = ui.fontSize; break;
+    case SceneUiField::CornerRadius: value = ui.cornerRadius; break;
+    case SceneUiField::Padding: value = ui.padding; break;
+    case SceneUiField::Opacity: value = ui.opacity; break;
+    case SceneUiField::Value: value = ui.value; break;
+    case SceneUiField::MinValue: value = ui.minValue; break;
+    case SceneUiField::MaxValue: value = ui.maxValue; break;
+    case SceneUiField::Step: value = ui.step; break;
+    default: break;
+    }
+    return FormatSceneNumber(value);
+}
+
+bool SetSceneUiFieldNumber(SceneUiElement& ui, SceneUiField field, float value,
+                           std::string& error) {
+    switch (field) {
+    case SceneUiField::HudWidth: ui.hudDesignSize.x = value; break;
+    case SceneUiField::HudHeight: ui.hudDesignSize.y = value; break;
+    case SceneUiField::FontSize: ui.fontSize = value; break;
+    case SceneUiField::CornerRadius: ui.cornerRadius = value; break;
+    case SceneUiField::Padding: ui.padding = value; break;
+    case SceneUiField::Opacity: ui.opacity = value; break;
+    case SceneUiField::Value: ui.value = value; break;
+    case SceneUiField::MinValue: ui.minValue = value; break;
+    case SceneUiField::MaxValue: ui.maxValue = value; break;
+    case SceneUiField::Step: ui.step = value; break;
+    case SceneUiField::MaxLength:
+        if (value < 0.0f || value > 4096.0f) {
+            error = "最大长度需在 0 到 4096 之间";
+            return false;
+        }
+        ui.maxLength = static_cast<int>(std::lround(value));
+        break;
+    default:
+        error = "不支持的 UI 属性";
+        return false;
+    }
+    NormalizeSceneUiElement(ui);
+    error.clear();
+    return true;
+}
+
+bool ToggleSceneUiField(SceneUiElement& ui, SceneUiField field) {
+    switch (field) {
+    case SceneUiField::Visible: ui.visible = !ui.visible; return ui.visible;
+    case SceneUiField::Hud: ui.hud = !ui.hud; return ui.hud;
+    case SceneUiField::Checked: ui.checked = !ui.checked; return ui.checked;
+    case SceneUiField::Multiline: ui.multiline = !ui.multiline; return ui.multiline;
+    case SceneUiField::Password: ui.password = !ui.password; return ui.password;
+    default: return false;
+    }
+}
+
+void SetSceneUiTextValue(SceneUiElement& ui, SceneUiField field, const std::string& text) {
+    switch (field) {
+    case SceneUiField::ImageFile: ui.imageFile = text; break;
+    case SceneUiField::FontFile: ui.fontFile = text; break;
+    case SceneUiField::Placeholder: ui.placeholder = text; break;
+    case SceneUiField::Text:
+        if (ui.type == SceneUiWidgetType::InputField) ui.inputText = text;
+        else ui.text = text;
+        break;
+    default: break;
+    }
+    NormalizeSceneUiElement(ui);
+}
+
+bool SetSceneUiFieldText(SceneUiElement& ui, SceneUiField field, const std::string& text,
+                         std::string& error) {
+    const SceneUiEditKind kind = SceneUiFieldEditKind(field);
+    if (kind == SceneUiEditKind::Color) {
+        Color color;
+        if (!ParseUiColor(text, color)) {
+            error = "请输入 #RRGGBB 或 #RRGGBBAA 颜色";
+            return false;
+        }
+        switch (field) {
+        case SceneUiField::BackgroundColor: ui.backgroundColor = color; break;
+        case SceneUiField::TextColor: ui.textColor = color; break;
+        case SceneUiField::HoverColor: ui.hoverColor = color; break;
+        case SceneUiField::PressedColor: ui.pressedColor = color; break;
+        case SceneUiField::AccentColor: ui.accentColor = color; break;
+        default: break;
+        }
+        error.clear();
+        return true;
+    }
+    if (kind == SceneUiEditKind::Text || kind == SceneUiEditKind::File) {
+        SetSceneUiTextValue(ui, field, text);
+        error.clear();
+        return true;
+    }
+    if (kind == SceneUiEditKind::Number) {
+        float value = 0.0f;
+        if (!ParseSceneNumber(text, value)) {
+            error = "请输入有效数字";
+            return false;
+        }
+        return SetSceneUiFieldNumber(ui, field, value, error);
+    }
+    error = "该属性通过点击切换";
+    return false;
+}
+
+bool SameSceneUiValues(const SceneUiElement& a, const SceneUiElement& b) {
+    if (a.type != b.type) return false;
+    for (int i = 0; i <= static_cast<int>(SceneUiField::MaxLength); ++i) {
+        if (SceneUiFieldDisplay(a, static_cast<SceneUiField>(i)) !=
+            SceneUiFieldDisplay(b, static_cast<SceneUiField>(i))) {
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace

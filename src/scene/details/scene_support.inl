@@ -365,6 +365,9 @@ void CanonicalizeComponents(SceneObject& object) {
     if (object.camera.has_value()) {
         object.components.push_back(SceneComponentType::Camera);
     }
+    if (object.ui.has_value()) {
+        object.components.push_back(SceneUiComponentType(object.ui->type));
+    }
 }
 
 } // namespace
@@ -381,6 +384,18 @@ const char* SceneComponentTypeName(SceneComponentType type) {
         return "Light";
     case SceneComponentType::Camera:
         return "Camera";
+    case SceneComponentType::UIImage:
+        return "UIImage";
+    case SceneComponentType::UIText:
+        return "UIText";
+    case SceneComponentType::UIButton:
+        return "UIButton";
+    case SceneComponentType::UICheckbox:
+        return "UICheckbox";
+    case SceneComponentType::UISlider:
+        return "UISlider";
+    case SceneComponentType::UIInputField:
+        return "UIInputField";
     }
     return "Transform";
 }
@@ -397,6 +412,18 @@ const char* SceneComponentDisplayName(SceneComponentType type) {
         return "Light";
     case SceneComponentType::Camera:
         return "Camera";
+    case SceneComponentType::UIImage:
+        return "UI 图片";
+    case SceneComponentType::UIText:
+        return "UI 文本";
+    case SceneComponentType::UIButton:
+        return "UI 按钮";
+    case SceneComponentType::UICheckbox:
+        return "UI 复选框";
+    case SceneComponentType::UISlider:
+        return "UI 滑动条";
+    case SceneComponentType::UIInputField:
+        return "UI 输入框";
     }
     return "Transform";
 }

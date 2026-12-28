@@ -25,7 +25,7 @@ constexpr VkDeviceSize kInitialVertexBytes = 4ull * 1024ull * 1024ull;
 constexpr VkDeviceSize kInitialStagingBytes = 16ull * 1024ull * 1024ull;
 constexpr VkDeviceSize kInitialBitmapStagingBytes = 2ull * 1024ull * 1024ull;
 constexpr uint32_t kFontAtlasSize = static_cast<uint32_t>(FontAtlas::kAtlasSize);
-constexpr size_t kMaxBitmapImagesPerFrame = 16;
+constexpr size_t kMaxBitmapImagesPerFrame = 128;
 // Presentation may legally wait for the compositor (for example while the
 // window is hidden, occluded or on another virtual desktop). Never let a
 // swapchain stall turn into an unresponsive window loop: retry next frame.

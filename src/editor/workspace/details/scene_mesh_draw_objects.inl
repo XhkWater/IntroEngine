@@ -392,7 +392,8 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
     shadowCasterIndexByObject.clear();
     if (!shadeLights.empty()) {
         for (const SceneObject& object : doc.Objects()) {
-            if (!object.mesh.has_value() || object.mesh->polygons.empty() ||
+            if (!doc.IsObjectEffectivelyVisible(object.id) || !object.mesh.has_value() ||
+                object.mesh->polygons.empty() ||
                 object.meshRenderers.empty()) {
                 continue;
             }
@@ -542,7 +543,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         }
     }
     for (const SceneObject& object : doc.Objects()) {
-        if (!object.mesh.has_value()) {
+        if (!doc.IsObjectEffectivelyVisible(object.id) || !object.mesh.has_value()) {
             continue;
         }
         const bool editing = state.editMode && state.editObjectId == object.id;

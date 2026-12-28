@@ -1,0 +1,1218 @@
+#include "render/ui_widgets.h"
+
+#include "core/log.h"
+#include "core/platform.h"
+#include "render/draw.h"
+#include "render/font.h"
+#include "scene/scene_texture.h"
+
+#include <GLFW/glfw3.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <limits>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+namespace intro {
+namespace {
+
+float Dot3(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Vec3 Sub3(const Vec3& a, const Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec3 Scale3(const Vec3& v, float s) { return {v.x * s, v.y * s, v.z * s}; }
+Vec3 Add3(const Vec3& a, const Vec3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+
+Vec3 TransformPoint(const Mat4& m, const Vec3& p) {
+    return {m.m[0][0] * p.x + m.m[0][1] * p.y + m.m[0][2] * p.z + m.m[0][3],
+            m.m[1][0] * p.x + m.m[1][1] * p.y + m.m[1][2] * p.z + m.m[1][3],
+            m.m[2][0] * p.x + m.m[2][1] * p.y + m.m[2][2] * p.z + m.m[2][3]};
+}
+
+float UiFloat(const SceneUiElement& ui) { return ui.type == SceneUiWidgetType::Slider ? ui.value : 0.0f; }
+
+Color ApplyOpacity(Color c, float opacity) {
+    c.a = static_cast<uint8_t>(std::lround(static_cast<float>(c.a) * opacity));
+    return c;
+}
+
+std::filesystem::path ResolveUiAsset(const std::filesystem::path& projectRoot,
+                                     const std::string& stored) {
+    if (stored.empty()) {
+        return {};
+    }
+    std::filesystem::path path = platform::PathFromUtf8(stored);
+    if (path.is_relative() && !projectRoot.empty()) {
+        path = projectRoot / path;
+    }
+    return path.lexically_normal();
+}
+
+struct FontEntry {
+    std::vector<unsigned char> data;
+    stbtt_fontinfo info{};
+    bool valid = false;
+};
+
+class UiFontStore {
+public:
+    const FontEntry* Get(const std::string& path) {
+        auto it = fonts_.find(path);
+        if (it != fonts_.end()) {
+            return it->second.valid ? &it->second : nullptr;
+        }
+        FontEntry entry;
+        std::ifstream stream(platform::PathFromUtf8(path), std::ios::binary | std::ios::ate);
+        if (stream) {
+            const std::streamsize size = stream.tellg();
+            if (size > 0) {
+                stream.seekg(0, std::ios::beg);
+                entry.data.resize(static_cast<size_t>(size));
+                if (stream.read(reinterpret_cast<char*>(entry.data.data()), size)) {
+                    int offset = stbtt_GetFontOffsetForIndex(entry.data.data(), 0);
+                    if (offset < 0) offset = 0;
+                    entry.valid = stbtt_InitFont(&entry.info, entry.data.data(), offset) != 0;
+                }
+            }
+        }
+        auto [inserted, ok] = fonts_.emplace(path, std::move(entry));
+        (void)ok;
+        return inserted->second.valid ? &inserted->second : nullptr;
+    }
+
+private:
+    std::unordered_map<std::string, FontEntry> fonts_;
+};
+
+UiFontStore& GlobalFonts() {
+    static UiFontStore store;
+    return store;
+}
+
+struct Framebuffer {
+    int w = 0;
+    int h = 0;
+    std::vector<Color> pixels;
+};
+
+float RoundedDistance(float px, float py, float x, float y, float w, float h, float radius) {
+    const float hx = w * 0.5f;
+    const float hy = h * 0.5f;
+    const float r = std::min({radius, hx, hy});
+    const float qx = std::fabs(px - (x + hx)) - hx + r;
+    const float qy = std::fabs(py - (y + hy)) - hy + r;
+    return std::min(std::max(qx, qy), 0.0f) +
+           std::sqrt(std::max(qx, 0.0f) * std::max(qx, 0.0f) +
+                     std::max(qy, 0.0f) * std::max(qy, 0.0f)) -
+           r;
+}
+
+void BlendPixel(Framebuffer& fb, int x, int y, Color color) {
+    if (x < 0 || y < 0 || x >= fb.w || y >= fb.h || color.a == 0) {
+        return;
+    }
+    Color& dst = fb.pixels[static_cast<size_t>(y) * fb.w + x];
+    const float sa = static_cast<float>(color.a) / 255.0f;
+    const float da = static_cast<float>(dst.a) / 255.0f;
+    const float outA = sa + da * (1.0f - sa);
+    if (outA <= 0.0001f) {
+        dst = {0, 0, 0, 0};
+        return;
+    }
+    const auto channel = [&](uint8_t src, uint8_t d) {
+        const float value = (static_cast<float>(src) * sa + static_cast<float>(d) * da * (1.0f - sa)) / outA;
+        return static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(value)), 0, 255));
+    };
+    dst = {channel(color.r, dst.r), channel(color.g, dst.g), channel(color.b, dst.b),
+           static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(outA * 255.0f)), 0, 255))};
+}
+
+void FillRounded(Framebuffer& fb, float x, float y, float w, float h, float radius, Color color) {
+    if (w <= 0.0f || h <= 0.0f || color.a == 0) return;
+    const int x0 = std::max(0, static_cast<int>(std::floor(x - 1.0f)));
+    const int y0 = std::max(0, static_cast<int>(std::floor(y - 1.0f)));
+    const int x1 = std::min(fb.w - 1, static_cast<int>(std::ceil(x + w + 1.0f)));
+    const int y1 = std::min(fb.h - 1, static_cast<int>(std::ceil(y + h + 1.0f)));
+    for (int py = y0; py <= y1; ++py) {
+        for (int px = x0; px <= x1; ++px) {
+            const float d = RoundedDistance(px + 0.5f, py + 0.5f, x, y, w, h, radius);
+            const float coverage = std::clamp(0.5f - d, 0.0f, 1.0f);
+            if (coverage > 0.001f) {
+                Color c = color;
+                c.a = static_cast<uint8_t>(std::lround(static_cast<float>(color.a) * coverage));
+                BlendPixel(fb, px, py, c);
+            }
+        }
+    }
+}
+
+void StrokeRounded(Framebuffer& fb, float x, float y, float w, float h, float radius,
+                   float thickness, Color color) {
+    if (w <= 0.0f || h <= 0.0f || thickness <= 0.0f || color.a == 0) return;
+    const int x0 = std::max(0, static_cast<int>(std::floor(x - thickness - 1.0f)));
+    const int y0 = std::max(0, static_cast<int>(std::floor(y - thickness - 1.0f)));
+    const int x1 = std::min(fb.w - 1, static_cast<int>(std::ceil(x + w + thickness + 1.0f)));
+    const int y1 = std::min(fb.h - 1, static_cast<int>(std::ceil(y + h + thickness + 1.0f)));
+    const float half = thickness * 0.5f;
+    for (int py = y0; py <= y1; ++py) {
+        for (int px = x0; px <= x1; ++px) {
+            const float d = std::fabs(RoundedDistance(px + 0.5f, py + 0.5f, x, y, w, h, radius));
+            const float coverage = std::clamp(half + 0.5f - d, 0.0f, 1.0f);
+            if (coverage > 0.001f) {
+                Color c = color;
+                c.a = static_cast<uint8_t>(std::lround(static_cast<float>(color.a) * coverage));
+                BlendPixel(fb, px, py, c);
+            }
+        }
+    }
+}
+
+void FillCircle(Framebuffer& fb, float cx, float cy, float radius, Color color) {
+    if (radius <= 0.0f || color.a == 0) return;
+    const int x0 = std::max(0, static_cast<int>(std::floor(cx - radius - 1.0f)));
+    const int y0 = std::max(0, static_cast<int>(std::floor(cy - radius - 1.0f)));
+    const int x1 = std::min(fb.w - 1, static_cast<int>(std::ceil(cx + radius + 1.0f)));
+    const int y1 = std::min(fb.h - 1, static_cast<int>(std::ceil(cy + radius + 1.0f)));
+    for (int py = y0; py <= y1; ++py) {
+        for (int px = x0; px <= x1; ++px) {
+            const float dx = px + 0.5f - cx;
+            const float dy = py + 0.5f - cy;
+            const float d = std::sqrt(dx * dx + dy * dy) - radius;
+            const float coverage = std::clamp(0.5f - d, 0.0f, 1.0f);
+            if (coverage > 0.001f) {
+                Color c = color;
+                c.a = static_cast<uint8_t>(std::lround(static_cast<float>(color.a) * coverage));
+                BlendPixel(fb, px, py, c);
+            }
+        }
+    }
+}
+
+void DrawSegment(Framebuffer& fb, float ax, float ay, float bx, float by, float thickness,
+                 Color color) {
+    if (thickness <= 0.0f || color.a == 0) return;
+    const float half = thickness * 0.5f;
+    const int x0 = std::max(0, static_cast<int>(std::floor(std::min(ax, bx) - half - 1.0f)));
+    const int y0 = std::max(0, static_cast<int>(std::floor(std::min(ay, by) - half - 1.0f)));
+    const int x1 = std::min(fb.w - 1, static_cast<int>(std::ceil(std::max(ax, bx) + half + 1.0f)));
+    const int y1 = std::min(fb.h - 1, static_cast<int>(std::ceil(std::max(ay, by) + half + 1.0f)));
+    const float dx = bx - ax;
+    const float dy = by - ay;
+    const float lengthSq = dx * dx + dy * dy;
+    for (int py = y0; py <= y1; ++py) {
+        for (int px = x0; px <= x1; ++px) {
+            const float qx = px + 0.5f - ax;
+            const float qy = py + 0.5f - ay;
+            const float t = lengthSq > 0.0001f
+                                ? std::clamp((qx * dx + qy * dy) / lengthSq, 0.0f, 1.0f)
+                                : 0.0f;
+            const float ex = qx - dx * t;
+            const float ey = qy - dy * t;
+            const float coverage = std::clamp(half + 0.5f - std::sqrt(ex * ex + ey * ey), 0.0f, 1.0f);
+            if (coverage > 0.001f) {
+                Color c = color;
+                c.a = static_cast<uint8_t>(std::lround(static_cast<float>(color.a) * coverage));
+                BlendPixel(fb, px, py, c);
+            }
+        }
+    }
+}
+
+std::vector<uint32_t> DecodeCodepoints(const std::string& text) {
+    std::vector<uint32_t> result;
+    size_t index = 0;
+    while (index < text.size()) {
+        const uint32_t cp = Utf8Decode(text, index);
+        if (cp != 0) result.push_back(cp);
+    }
+    return result;
+}
+
+const FontEntry* PickGlyphFont(const FontEntry* preferred, const FontEntry* fallback, uint32_t cp) {
+    if (preferred != nullptr && stbtt_FindGlyphIndex(&preferred->info, static_cast<int>(cp)) != 0) {
+        return preferred;
+    }
+    if (fallback != nullptr && stbtt_FindGlyphIndex(&fallback->info, static_cast<int>(cp)) != 0) {
+        return fallback;
+    }
+    return preferred != nullptr ? preferred : fallback;
+}
+
+float GlyphAdvance(const FontEntry* font, float pixelSize, uint32_t cp) {
+    if (font == nullptr) return 0.0f;
+    const float scale = stbtt_ScaleForPixelHeight(&font->info, pixelSize);
+    int advance = 0;
+    int bearing = 0;
+    stbtt_GetCodepointHMetrics(&font->info, static_cast<int>(cp), &advance, &bearing);
+    return static_cast<float>(advance) * scale;
+}
+
+float MeasureUiText(const std::vector<uint32_t>& cps, const FontEntry* preferred,
+                    const FontEntry* fallback, float pixelSize) {
+    float width = 0.0f;
+    int previous = 0;
+    const FontEntry* previousFont = nullptr;
+    for (uint32_t cp : cps) {
+        const FontEntry* font = PickGlyphFont(preferred, fallback, cp);
+        if (font == nullptr) continue;
+        if (previousFont == font && previous != 0) {
+            const float scale = stbtt_ScaleForPixelHeight(&font->info, pixelSize);
+            width += static_cast<float>(stbtt_GetCodepointKernAdvance(
+                         &font->info, previous, static_cast<int>(cp))) * scale;
+        }
+        width += GlyphAdvance(font, pixelSize, cp);
+        previous = static_cast<int>(cp);
+        previousFont = font;
+    }
+    return width;
+}
+
+float FontAscent(const FontEntry* font, float pixelSize) {
+    if (font == nullptr) return pixelSize * 0.8f;
+    int ascent = 0, descent = 0, gap = 0;
+    stbtt_GetFontVMetrics(&font->info, &ascent, &descent, &gap);
+    return static_cast<float>(ascent) * stbtt_ScaleForPixelHeight(&font->info, pixelSize);
+}
+
+float DrawUiText(Framebuffer& fb, FontAtlas& fonts, const std::filesystem::path& projectRoot,
+                 const std::string& fontFile, const std::string& text, float x, float baseline,
+                 float pixelSize, Color color, float maxWidth, bool ellipsis) {
+    const FontEntry* fallback = GlobalFonts().Get(fonts.RegularFontPath());
+    const FontEntry* preferred = fallback;
+    if (!fontFile.empty()) {
+        const std::filesystem::path resolved = ResolveUiAsset(projectRoot, fontFile);
+        std::error_code ec;
+        if (!resolved.empty() && std::filesystem::is_regular_file(resolved, ec)) {
+            if (const FontEntry* custom = GlobalFonts().Get(platform::PathToUtf8(resolved))) {
+                preferred = custom;
+            }
+        }
+    }
+    std::vector<uint32_t> cps = DecodeCodepoints(text);
+    if (cps.empty() || pixelSize < 1.0f) return 0.0f;
+    if (maxWidth > 0.0f && ellipsis &&
+        MeasureUiText(cps, preferred, fallback, pixelSize) > maxWidth) {
+        const std::vector<uint32_t> dots = DecodeCodepoints("…");
+        const float dotsWidth = MeasureUiText(dots, preferred, fallback, pixelSize);
+        while (cps.size() > 1 &&
+               MeasureUiText(cps, preferred, fallback, pixelSize) + dotsWidth > maxWidth) {
+            cps.pop_back();
+        }
+        cps.insert(cps.end(), dots.begin(), dots.end());
+    }
+    float pen = x;
+    int previous = 0;
+    const FontEntry* previousFont = nullptr;
+    const int drawX = static_cast<int>(std::floor(x));
+    for (uint32_t cp : cps) {
+        const FontEntry* font = PickGlyphFont(preferred, fallback, cp);
+        if (font == nullptr) continue;
+        const float scale = stbtt_ScaleForPixelHeight(&font->info, pixelSize);
+        if (previousFont == font && previous != 0) {
+            pen += static_cast<float>(stbtt_GetCodepointKernAdvance(
+                       &font->info, previous, static_cast<int>(cp))) * scale;
+        }
+        int advance = 0, bearing = 0;
+        stbtt_GetCodepointHMetrics(&font->info, static_cast<int>(cp), &advance, &bearing);
+        const float advancePx = static_cast<float>(advance) * scale;
+        if (pen - drawX > maxWidth + advancePx) {
+            break;
+        }
+        if (cp != ' ' && cp != '\t' && cp != 0xA0) {
+            int gw = 0, gh = 0, gx = 0, gy = 0;
+            unsigned char* bitmap = stbtt_GetCodepointBitmap(
+                &font->info, scale, scale, static_cast<int>(cp), &gw, &gh, &gx, &gy);
+            if (bitmap != nullptr) {
+                const int originX = static_cast<int>(std::lround(pen)) + gx;
+                const int originY = static_cast<int>(std::lround(baseline)) + gy;
+                for (int gyi = 0; gyi < gh; ++gyi) {
+                    for (int gxi = 0; gxi < gw; ++gxi) {
+                        if (originX + gxi < drawX || originX + gxi >= drawX + static_cast<int>(maxWidth + 1.0f)) {
+                            continue;
+                        }
+                        const unsigned char alpha = bitmap[static_cast<size_t>(gyi) * gw + gxi];
+                        if (alpha == 0) continue;
+                        Color c = color;
+                        c.a = static_cast<uint8_t>(std::lround(static_cast<float>(color.a) *
+                                                               (static_cast<float>(alpha) / 255.0f)));
+                        BlendPixel(fb, originX + gxi, originY + gyi, c);
+                    }
+                }
+                stbtt_FreeBitmap(bitmap, nullptr);
+            }
+        }
+        pen += advancePx;
+        previous = static_cast<int>(cp);
+        previousFont = font;
+    }
+    return pen - x;
+}
+
+struct ImageEntry {
+    bool attempted = false;
+    int width = 0;
+    int height = 0;
+    std::vector<Color> pixels;
+};
+
+std::unordered_map<std::string, ImageEntry>& ImageCache() {
+    static std::unordered_map<std::string, ImageEntry> cache;
+    return cache;
+}
+
+const ImageEntry* LoadUiImage(const std::filesystem::path& projectRoot, const std::string& stored) {
+    if (stored.empty()) return nullptr;
+    const std::filesystem::path resolved = ResolveUiAsset(projectRoot, stored);
+    const std::string key = platform::PathToUtf8(resolved);
+    auto& cache = ImageCache();
+    auto it = cache.find(key);
+    if (it == cache.end()) {
+        ImageEntry entry;
+        entry.attempted = true;
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(resolved, ec)) {
+            std::string error;
+            SceneTexturePtr texture = LoadSceneTextureFile(resolved, error);
+            if (texture && texture->Valid()) {
+                entry.width = static_cast<int>(texture->width);
+                entry.height = static_cast<int>(texture->height);
+                const size_t count = static_cast<size_t>(entry.width) *
+                                     static_cast<size_t>(entry.height);
+                entry.pixels.resize(count);
+                for (size_t i = 0; i < count; ++i) {
+                    entry.pixels[i] = {texture->rgba[i * 4 + 0], texture->rgba[i * 4 + 1],
+                                       texture->rgba[i * 4 + 2], texture->rgba[i * 4 + 3]};
+                }
+            }
+        }
+        it = cache.emplace(key, std::move(entry)).first;
+    }
+    return it->second.width > 0 ? &it->second : nullptr;
+}
+
+void BlitImage(Framebuffer& fb, float x, float y, float w, float h, const ImageEntry& image,
+               float opacity) {
+    if (w <= 0.0f || h <= 0.0f || image.width <= 0 || image.height <= 0) return;
+    const float scale = std::min(w / image.width, h / image.height);
+    const float dw = image.width * scale;
+    const float dh = image.height * scale;
+    const float dx = x + (w - dw) * 0.5f;
+    const float dy = y + (h - dh) * 0.5f;
+    const int x0 = std::max(0, static_cast<int>(std::floor(dx)));
+    const int y0 = std::max(0, static_cast<int>(std::floor(dy)));
+    const int x1 = std::min(fb.w - 1, static_cast<int>(std::ceil(dx + dw)));
+    const int y1 = std::min(fb.h - 1, static_cast<int>(std::ceil(dy + dh)));
+    for (int py = y0; py <= y1; ++py) {
+        const float v = (py + 0.5f - dy) / dh;
+        if (v < 0.0f || v >= 1.0f) continue;
+        const int sy = std::clamp(static_cast<int>(v * image.height), 0, image.height - 1);
+        for (int px = x0; px <= x1; ++px) {
+            const float u = (px + 0.5f - dx) / dw;
+            if (u < 0.0f || u >= 1.0f) continue;
+            const int sx = std::clamp(static_cast<int>(u * image.width), 0, image.width - 1);
+            Color c = image.pixels[static_cast<size_t>(sy) * image.width + sx];
+            c.a = static_cast<uint8_t>(std::lround(static_cast<float>(c.a) * opacity));
+            BlendPixel(fb, px, py, c);
+        }
+    }
+}
+
+struct DrawFlags {
+    bool hovered = false;
+    bool pressed = false;
+    bool focused = false;
+    bool dragging = false;
+    bool caret = false;
+};
+
+std::string PasswordText(const std::string& text) {
+    std::string result;
+    size_t index = 0;
+    int count = 0;
+    while (index < text.size()) {
+        (void)Utf8Decode(text, index);
+        ++count;
+    }
+    result.reserve(static_cast<size_t>(count) * 3u);
+    for (int i = 0; i < count; ++i) result += "•";
+    return result;
+}
+
+std::string TickInputText(const SceneUiElement& ui) {
+    return ui.password ? PasswordText(ui.inputText) : ui.inputText;
+}
+
+void BuildCheckbox(Framebuffer& fb, const SceneUiElement& ui, FontAtlas& fonts,
+                   const std::filesystem::path& projectRoot, float S, const DrawFlags& flags) {
+    const float w = static_cast<float>(fb.w);
+    const float h = static_cast<float>(fb.h);
+    const float pad = std::min(ui.padding * S, h * 0.3f);
+    if ((flags.hovered || flags.pressed) && ui.accentColor.a > 0) {
+        FillRounded(fb, 0.0f, 0.0f, w, h, ui.cornerRadius * S,
+                    WithAlpha(ui.accentColor, flags.pressed ? 42 : 24));
+    }
+    const float box = std::min(h - pad * 2.0f, w * 0.16f);
+    const float bx = pad;
+    const float by = (h - box) * 0.5f;
+    const float radius = std::min(box * 0.24f, ui.cornerRadius * S * 0.8f);
+    if (ui.checked) {
+        FillRounded(fb, bx, by, box, box, radius, ui.accentColor);
+        DrawSegment(fb, bx + box * 0.22f, by + box * 0.52f, bx + box * 0.42f, by + box * 0.72f,
+                    std::max(1.5f, box * 0.10f), Color{12, 20, 34, 255});
+        DrawSegment(fb, bx + box * 0.42f, by + box * 0.72f, bx + box * 0.80f, by + box * 0.28f,
+                    std::max(1.5f, box * 0.10f), Color{12, 20, 34, 255});
+    } else {
+        FillRounded(fb, bx, by, box, box, radius, WithAlpha(ui.backgroundColor, 190));
+        StrokeRounded(fb, bx, by, box, box, radius, std::max(1.0f, box * 0.065f),
+                      flags.hovered ? ui.accentColor : WithAlpha(ui.textColor, 150));
+    }
+    const float textX = bx + box + pad * 0.75f;
+    const float maxWidth = std::max(0.0f, w - textX - pad);
+    const float pixel = ui.fontSize * S;
+    const float baseline = (h - pixel) * 0.5f + FontAscent(
+        GlobalFonts().Get(fonts.RegularFontPath()), pixel) + 1.0f;
+    DrawUiText(fb, fonts, projectRoot, ui.fontFile, ui.text, textX, baseline, pixel,
+               ui.textColor, maxWidth, true);
+}
+
+void BuildSlider(Framebuffer& fb, const SceneUiElement& ui, FontAtlas& fonts,
+                 const std::filesystem::path& projectRoot, float S, const DrawFlags& flags) {
+    const float w = static_cast<float>(fb.w);
+    const float h = static_cast<float>(fb.h);
+    const float padX = std::min(ui.padding * S, w * 0.25f);
+    const float trackH = std::max(4.0f, h * 0.115f);
+    const float knob = std::max(trackH * 1.7f, h * 0.21f);
+    const float left = padX + knob * 0.5f;
+    const float right = w - padX - knob * 0.5f;
+    const float trackY = h * 0.69f;
+    const float ratio = std::clamp((ui.value - ui.minValue) / (ui.maxValue - ui.minValue), 0.0f, 1.0f);
+    FillRounded(fb, left, trackY - trackH * 0.5f, right - left, trackH, trackH * 0.5f,
+                WithAlpha(ui.textColor, 48));
+    const float fillRight = left + (right - left) * ratio;
+    if (fillRight > left + 0.5f) {
+        FillRounded(fb, left, trackY - trackH * 0.5f, fillRight - left, trackH, trackH * 0.5f,
+                    ui.accentColor);
+    }
+    const Color knobColor = flags.dragging ? Mix(ui.accentColor, Color{255, 255, 255, 255}, 0.28f)
+                                           : ui.accentColor;
+    FillCircle(fb, fillRight, trackY, flags.hovered || flags.dragging ? knob * 0.62f : knob * 0.54f,
+               knobColor);
+    if (ui.fontSize * S >= 7.0f) {
+        char buffer[64]{};
+        std::snprintf(buffer, sizeof(buffer), "%.2f", static_cast<double>(ui.value));
+        const float pixel = ui.fontSize * S;
+        const float ascent = FontAscent(GlobalFonts().Get(fonts.RegularFontPath()), pixel);
+        // Value chip at the top-right; the left side stays empty so the track
+        // remains the dominant affordance.
+        const float valueWidth = std::min(w * 0.3f, 64.0f * S);
+        const std::string valueText(buffer);
+        DrawUiText(fb, fonts, projectRoot, ui.fontFile, valueText,
+                   w - padX - valueWidth, std::min(padX * 0.4f, h * 0.12f) + ascent,
+                   pixel, ui.textColor, valueWidth, false);
+    }
+}
+
+void ResolveFontPair(FontAtlas& fonts, const std::filesystem::path& projectRoot,
+                     const std::string& fontFile, const FontEntry*& preferred,
+                     const FontEntry*& fallback) {
+    fallback = GlobalFonts().Get(fonts.RegularFontPath());
+    preferred = fallback;
+    if (fontFile.empty()) return;
+    const std::filesystem::path resolved = ResolveUiAsset(projectRoot, fontFile);
+    std::error_code ec;
+    if (!resolved.empty() && std::filesystem::is_regular_file(resolved, ec)) {
+        if (const FontEntry* custom = GlobalFonts().Get(platform::PathToUtf8(resolved))) {
+            preferred = custom;
+        }
+    }
+}
+
+void BuildButton(Framebuffer& fb, const SceneUiElement& ui, FontAtlas& fonts,
+                 const std::filesystem::path& projectRoot, float S, const DrawFlags& flags) {
+    const float w = static_cast<float>(fb.w);
+    const float h = static_cast<float>(fb.h);
+    const float radius = std::min(ui.cornerRadius * S, std::min(w, h) * 0.5f);
+    Color background = flags.pressed ? ui.pressedColor : (flags.hovered ? ui.hoverColor : ui.backgroundColor);
+    FillRounded(fb, 0.0f, 0.0f, w, h, radius, background);
+    if (flags.hovered) {
+        StrokeRounded(fb, 0.75f, 0.75f, w - 1.5f, h - 1.5f, std::max(0.0f, radius - 0.75f),
+                      1.5f, Color{255, 255, 255, 54});
+    }
+    const float pixel = ui.fontSize * S;
+    const float pad = ui.padding * S;
+    const float maxWidth = std::max(0.0f, w - pad * 2.0f);
+    const FontEntry* preferred = nullptr;
+    const FontEntry* fallback = nullptr;
+    ResolveFontPair(fonts, projectRoot, ui.fontFile, preferred, fallback);
+    const std::vector<uint32_t> cps = DecodeCodepoints(ui.text);
+    const float textWidth = MeasureUiText(cps, preferred, fallback, pixel);
+    const float x = std::max(pad, (w - textWidth) * 0.5f);
+    const float baseline = (h - pixel) * 0.5f + FontAscent(preferred != nullptr ? preferred : fallback, pixel);
+    DrawUiText(fb, fonts, projectRoot, ui.fontFile, ui.text, x, baseline, pixel, ui.textColor,
+               maxWidth, true);
+}
+
+void BuildTextWidget(Framebuffer& fb, const SceneUiElement& ui, FontAtlas& fonts,
+                     const std::filesystem::path& projectRoot, float S, const DrawFlags& flags) {
+    (void)flags;
+    const float w = static_cast<float>(fb.w);
+    const float h = static_cast<float>(fb.h);
+    if (ui.backgroundColor.a > 0) {
+        FillRounded(fb, 0.0f, 0.0f, w, h, ui.cornerRadius * S, ui.backgroundColor);
+    }
+    const float pad = ui.padding * S;
+    const float pixel = ui.fontSize * S;
+    std::vector<std::string> lines;
+    size_t start = 0;
+    while (start <= ui.text.size()) {
+        const size_t newline = ui.text.find('\n', start);
+        lines.push_back(ui.text.substr(start, newline == std::string::npos ? std::string::npos
+                                                                          : newline - start));
+        if (newline == std::string::npos) break;
+        start = newline + 1;
+    }
+    const float ascent = FontAscent(GlobalFonts().Get(fonts.RegularFontPath()), pixel);
+    const float lineHeight = pixel * 1.24f;
+    const int visibleLines = std::max(1, static_cast<int>((h - pad * 2.0f) / lineHeight));
+    const int firstLine = std::max(0, static_cast<int>(lines.size()) - visibleLines);
+    const int count = std::min(visibleLines, static_cast<int>(lines.size()) - firstLine);
+    const float blockHeight = lineHeight * static_cast<float>(count);
+    float baseline = (h - blockHeight) * 0.5f + (lineHeight - pixel) * 0.5f + ascent;
+    for (int i = 0; i < count; ++i) {
+        DrawUiText(fb, fonts, projectRoot, ui.fontFile, lines[static_cast<size_t>(firstLine + i)],
+                   pad, baseline, pixel, ui.textColor, std::max(0.0f, w - pad * 2.0f), true);
+        baseline += lineHeight;
+    }
+}
+
+void BuildInput(Framebuffer& fb, const SceneUiElement& ui, FontAtlas& fonts,
+                const std::filesystem::path& projectRoot, float S, const DrawFlags& flags) {
+    const float w = static_cast<float>(fb.w);
+    const float h = static_cast<float>(fb.h);
+    const float radius = std::min(ui.cornerRadius * S, std::min(w, h) * 0.5f);
+    FillRounded(fb, 0.0f, 0.0f, w, h, radius, ui.backgroundColor);
+    const Color border = flags.focused ? ui.accentColor
+                                       : (flags.hovered ? WithAlpha(ui.accentColor, 190)
+                                                        : WithAlpha(ui.textColor, 64));
+    StrokeRounded(fb, 1.0f, 1.0f, w - 2.0f, h - 2.0f, std::max(0.0f, radius - 1.0f),
+                  flags.focused ? std::max(2.0f, 2.0f * S) : std::max(1.0f, 1.25f * S), border);
+    const float pad = std::min(ui.padding * S, w * 0.25f);
+    const float pixel = ui.fontSize * S;
+    const float ascent = FontAscent(GlobalFonts().Get(fonts.RegularFontPath()), pixel);
+    const std::string shown = TickInputText(ui);
+    const bool empty = ui.inputText.empty();
+    const float textWidth = std::max(0.0f, w - pad * 2.0f - 3.0f * S);
+    const float lineHeight = pixel * 1.25f;
+    // Input fields grow vertically for multiline mode; the caret follows the
+    // final line, and the text baseline starts at the top with padding.
+    float baseline = ui.multiline ? pad + ascent : (h - pixel) * 0.5f + ascent;
+    if (empty) {
+        if (!ui.placeholder.empty()) {
+            DrawUiText(fb, fonts, projectRoot, ui.fontFile, ui.placeholder, pad, baseline, pixel,
+                       WithAlpha(ui.textColor, 130), textWidth, true);
+        }
+    } else {
+        std::vector<std::string> lines;
+        size_t start = 0;
+        while (start <= shown.size()) {
+            const size_t newline = shown.find('\n', start);
+            lines.push_back(shown.substr(start, newline == std::string::npos ? std::string::npos
+                                                                            : newline - start));
+            if (newline == std::string::npos) break;
+            start = newline + 1;
+        }
+        const int maxLines = ui.multiline
+                                 ? std::max(1, static_cast<int>((h - pad * 2.0f) / lineHeight))
+                                 : 1;
+        const int firstLine = std::max(0, static_cast<int>(lines.size()) - maxLines);
+        for (size_t i = static_cast<size_t>(firstLine); i < lines.size(); ++i) {
+            DrawUiText(fb, fonts, projectRoot, ui.fontFile, lines[i], pad, baseline, pixel,
+                       ui.textColor, textWidth, !ui.multiline);
+            baseline += lineHeight;
+        }
+    }
+    if (flags.focused) {
+        const std::string last = empty ? std::string() : (ui.multiline ? shown : shown);
+        float caretX = pad;
+        float caretY = (h - pixel) * 0.5f + ascent;
+        if (!last.empty()) {
+            const size_t newline = last.rfind('\n');
+            const std::string tail = newline == std::string::npos ? last : last.substr(newline + 1);
+            const FontEntry* preferred = nullptr;
+            const FontEntry* fallback = nullptr;
+            ResolveFontPair(fonts, projectRoot, ui.fontFile, preferred, fallback);
+            caretX = pad + std::min(textWidth, MeasureUiText(DecodeCodepoints(tail), preferred,
+                                                             fallback, pixel));
+            if (ui.multiline) {
+                int lineCount = static_cast<int>(std::count(last.begin(), last.end(), '\n'));
+                const int maxLines = std::max(1, static_cast<int>((h - pad * 2.0f) / lineHeight));
+                lineCount = std::min(lineCount, maxLines - 1);
+                caretY = pad + lineCount * lineHeight + ascent;
+            }
+        } else {
+            caretY = baseline;
+        }
+        if (flags.caret) {
+            FillRounded(fb, caretX, caretY - ascent, std::max(1.5f, 2.0f * S),
+                        std::max(pixel * 1.05f, 2.0f), 0.0f, ui.textColor);
+        }
+    }
+}
+
+void BuildImageWidget(Framebuffer& fb, const SceneUiElement& ui, FontAtlas& fonts,
+                      const std::filesystem::path& projectRoot, float S, const DrawFlags& flags) {
+    (void)flags;
+    const float w = static_cast<float>(fb.w);
+    const float h = static_cast<float>(fb.h);
+    if (ui.backgroundColor.a > 0) {
+        FillRounded(fb, 0.0f, 0.0f, w, h, ui.cornerRadius * S, ui.backgroundColor);
+    }
+    const float pad = ui.padding * S;
+    const ImageEntry* image = LoadUiImage(projectRoot, ui.imageFile);
+    if (image != nullptr) {
+        BlitImage(fb, pad, pad, std::max(0.0f, w - pad * 2.0f), std::max(0.0f, h - pad * 2.0f),
+                  *image, std::clamp(ui.opacity, 0.0f, 1.0f));
+    } else {
+        const float pixel = std::min(ui.fontSize * S, h * 0.38f);
+        const float ascent = FontAscent(GlobalFonts().Get(fonts.RegularFontPath()), pixel);
+        const float baseline = (h - pixel) * 0.5f + ascent;
+        const std::string label = ui.text.empty() ? std::string("图片") : ui.text;
+        const FontEntry* preferred = nullptr;
+        const FontEntry* fallback = nullptr;
+        ResolveFontPair(fonts, projectRoot, ui.fontFile, preferred, fallback);
+        const float width = MeasureUiText(DecodeCodepoints(label), preferred, fallback, pixel);
+        DrawUiText(fb, fonts, projectRoot, ui.fontFile, label, std::max(pad, (w - width) * 0.5f),
+                   baseline, pixel, ui.textColor, std::max(0.0f, w - pad * 2.0f), true);
+    }
+}
+
+void BuildWidgetBitmap(Framebuffer& fb, const SceneUiElement& source, FontAtlas& fonts,
+                       const std::filesystem::path& projectRoot, float logicalWidth,
+                       const DrawFlags& flags) {
+    SceneUiElement ui = source;
+    const float opacity = std::clamp(ui.opacity, 0.0f, 1.0f);
+    const auto fade = [&](Color c) { return ApplyOpacity(c, opacity); };
+    ui.backgroundColor = fade(ui.backgroundColor);
+    ui.textColor = fade(ui.textColor);
+    ui.hoverColor = fade(ui.hoverColor);
+    ui.pressedColor = fade(ui.pressedColor);
+    ui.accentColor = fade(ui.accentColor);
+    const float S = static_cast<float>(fb.w) / std::max(1.0f, logicalWidth);
+    switch (ui.type) {
+    case SceneUiWidgetType::Image:
+        BuildImageWidget(fb, ui, fonts, projectRoot, S, flags);
+        break;
+    case SceneUiWidgetType::Text:
+        BuildTextWidget(fb, ui, fonts, projectRoot, S, flags);
+        break;
+    case SceneUiWidgetType::Button:
+        BuildButton(fb, ui, fonts, projectRoot, S, flags);
+        break;
+    case SceneUiWidgetType::Checkbox:
+        BuildCheckbox(fb, ui, fonts, projectRoot, S, flags);
+        break;
+    case SceneUiWidgetType::Slider:
+        BuildSlider(fb, ui, fonts, projectRoot, S, flags);
+        break;
+    case SceneUiWidgetType::InputField:
+        BuildInput(fb, ui, fonts, projectRoot, S, flags);
+        break;
+    }
+}
+
+void HashBytes(uint64_t& hash, const void* data, size_t size) {
+    const auto* bytes = static_cast<const unsigned char*>(data);
+    for (size_t i = 0; i < size; ++i) {
+        hash ^= bytes[i];
+        hash *= 1099511628211ull;
+    }
+}
+
+template <typename T>
+void HashValue(uint64_t& hash, const T& value) {
+    HashBytes(hash, &value, sizeof(T));
+}
+
+void HashString(uint64_t& hash, const std::string& value) {
+    const uint64_t size = value.size();
+    HashValue(hash, size);
+    HashBytes(hash, value.data(), value.size());
+}
+
+uint64_t WidgetBitmapKey(const SceneUiElement& ui, uint32_t width, uint32_t height,
+                         const DrawFlags& flags, const std::filesystem::path& projectRoot) {
+    uint64_t hash = 1469598103934665603ull;
+    HashValue(hash, ui.type);
+    HashValue(hash, width);
+    HashValue(hash, height);
+    HashValue(hash, flags);
+    HashString(hash, ui.imageFile);
+    HashString(hash, ui.fontFile);
+    HashString(hash, ui.text);
+    HashString(hash, ui.placeholder);
+    HashString(hash, ui.password ? PasswordText(ui.inputText) : ui.inputText);
+    HashString(hash, platform::PathToUtf8(projectRoot));
+    const float numbers[] = {ui.fontSize, ui.cornerRadius, ui.padding, ui.opacity,
+                             ui.value, ui.minValue, ui.maxValue, ui.step};
+    HashBytes(hash, numbers, sizeof(numbers));
+    const Color colors[] = {ui.backgroundColor, ui.textColor, ui.hoverColor,
+                            ui.pressedColor, ui.accentColor};
+    HashBytes(hash, colors, sizeof(colors));
+    const int integers[] = {ui.maxLength, ui.checked ? 1 : 0, ui.multiline ? 1 : 0,
+                            ui.password ? 1 : 0, ui.visible ? 1 : 0, ui.hud ? 1 : 0};
+    HashBytes(hash, integers, sizeof(integers));
+    HashValue(hash, ui.hudDesignSize);
+    return hash;
+}
+
+bool ProjectUiPoint(const UiWidgetCamera& camera, const Vec2& viewport, const Vec3& world,
+                    Vec2& out, float& depth) {
+    const Vec3 relative = Sub3(world, camera.eye);
+    const float x = Dot3(relative, camera.right);
+    const float y = Dot3(relative, camera.up);
+    const float z = Dot3(relative, camera.forward);
+    if (!(z > camera.nearPlane) || z > camera.farPlane) {
+        return false;
+    }
+    const float halfH = viewport.y * 0.5f;
+    if (camera.perspective) {
+        const float focal = halfH / std::max(1.0e-5f, camera.tanHalfFov);
+        out = {viewport.x * 0.5f + x / z * focal, viewport.y * 0.5f - y / z * focal};
+    } else {
+        const float sx = halfH / std::max(0.05f, camera.orthoSize);
+        out = {viewport.x * 0.5f + x * sx, viewport.y * 0.5f - y * sx};
+    }
+    depth = z;
+    return std::isfinite(out.x) && std::isfinite(out.y);
+}
+
+bool PointInQuad(const Vec2 corners[4], float x, float y) {
+    bool hasPositive = false;
+    bool hasNegative = false;
+    for (int i = 0; i < 4; ++i) {
+        const Vec2& a = corners[i];
+        const Vec2& b = corners[(i + 1) % 4];
+        const float cross = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+        if (cross > 0.001f) hasPositive = true;
+        if (cross < -0.001f) hasNegative = true;
+    }
+    return !(hasPositive && hasNegative);
+}
+
+struct GeometryResult {
+    Vec2 corners[4]{};
+    float depth = 0.0f;
+    float hudScale = 1.0f;
+    bool valid = false;
+};
+
+GeometryResult ComputeWidgetGeometry(const SceneDocument& document, const SceneObject& object,
+                                     const Vec2& viewport, const Vec2& viewportOrigin,
+                                     const UiWidgetCamera& camera) {
+    GeometryResult result;
+    if (!object.ui.has_value() || !object.ui->visible || viewport.x <= 0.0f ||
+        viewport.y <= 0.0f || !document.IsObjectEffectivelyVisible(object.id)) {
+        return result;
+    }
+    const SceneUiElement& ui = *object.ui;
+    const Vec2 logical = SceneUiLogicalSize(ui.type);
+    const SceneTransform& t = object.transform;
+    if (ui.hud) {
+        const float scale = std::min(viewport.x / std::max(1.0f, ui.hudDesignSize.x),
+                                     viewport.y / std::max(1.0f, ui.hudDesignSize.y));
+        result.hudScale = scale;
+        const float cx = viewport.x * 0.5f + t.position.x * scale;
+        const float cy = viewport.y * 0.5f - t.position.y * scale;
+        const float w = logical.x * scale * std::max(0.001f, std::fabs(t.scale.x));
+        const float h = logical.y * scale * std::max(0.001f, std::fabs(t.scale.y));
+        result.corners[0] = {cx - w * 0.5f, cy - h * 0.5f};
+        result.corners[1] = {cx + w * 0.5f, cy - h * 0.5f};
+        result.corners[2] = {cx + w * 0.5f, cy + h * 0.5f};
+        result.corners[3] = {cx - w * 0.5f, cy + h * 0.5f};
+        for (Vec2& corner : result.corners) {
+            corner.x += viewportOrigin.x;
+            corner.y += viewportOrigin.y;
+        }
+        result.depth = -1.0e30f;
+        result.valid = w > 0.01f && h > 0.01f;
+        return result;
+    }
+    const float w = logical.x * 0.01f * std::max(0.0001f, std::fabs(t.scale.x));
+    const float h = logical.y * 0.01f * std::max(0.0001f, std::fabs(t.scale.z));
+    const Mat4 world = document.WorldMatrix(object.id);
+    const Vec3 local[4] = {{-w * 0.5f, 0.0f, h * 0.5f},
+                           {w * 0.5f, 0.0f, h * 0.5f},
+                           {w * 0.5f, 0.0f, -h * 0.5f},
+                           {-w * 0.5f, 0.0f, -h * 0.5f}};
+    float depthSum = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+        float depth = 0.0f;
+        if (!ProjectUiPoint(camera, viewport, TransformPoint(world, local[i]), result.corners[i],
+                            depth)) {
+            return GeometryResult{};
+        }
+        result.corners[i].x += viewportOrigin.x;
+        result.corners[i].y += viewportOrigin.y;
+        depthSum += depth;
+    }
+    result.depth = depthSum * 0.25f;
+    result.valid = true;
+    return result;
+}
+
+bool IsUiInteractiveType(SceneUiWidgetType type) {
+    return type == SceneUiWidgetType::Button || type == SceneUiWidgetType::Checkbox ||
+           type == SceneUiWidgetType::Slider || type == SceneUiWidgetType::InputField;
+}
+
+} // namespace
+
+void UiWidgetSystem::Reset() {
+    states_.clear();
+    geometry_.clear();
+    bitmaps_.clear();
+    hudScales_.clear();
+    clicked_.clear();
+    hoverId_ = -1;
+    pressedId_ = -1;
+    focusedId_ = -1;
+    draggingId_ = -1;
+    time_ = 0.0;
+    lastDrawnWidgetCount_ = 0;
+}
+
+bool UiWidgetSystem::WasClicked(int objectId) const {
+    return std::find(clicked_.begin(), clicked_.end(), objectId) != clicked_.end();
+}
+
+bool UiWidgetSystem::IsDragging(int objectId) const {
+    return draggingId_ == objectId;
+}
+
+void UiWidgetSystem::ClearInteraction() {
+    clicked_.clear();
+    hoverId_ = -1;
+    pressedId_ = -1;
+    focusedId_ = -1;
+    draggingId_ = -1;
+    for (auto& [id, state] : states_) {
+        state.focused = false;
+        state.dragging = false;
+    }
+}
+
+bool UiWidgetSystem::WidgetScreenRect(int objectId, Rect& out) const {
+    auto it = geometry_.find(objectId);
+    if (it == geometry_.end()) {
+        return false;
+    }
+    const WidgetGeometry& g = it->second;
+    float minX = g.corners[0].x, maxX = g.corners[0].x;
+    float minY = g.corners[0].y, maxY = g.corners[0].y;
+    for (int i = 1; i < 4; ++i) {
+        minX = std::min(minX, g.corners[i].x);
+        maxX = std::max(maxX, g.corners[i].x);
+        minY = std::min(minY, g.corners[i].y);
+        maxY = std::max(maxY, g.corners[i].y);
+    }
+    out = {minX, minY, maxX - minX, maxY - minY};
+    return true;
+}
+
+float UiWidgetSystem::LastHudScale(int objectId) const {
+    auto it = hudScales_.find(objectId);
+    return it != hudScales_.end() ? it->second : 0.0f;
+}
+
+void UiWidgetSystem::ApplySliderValue(SceneDocument& document, const WidgetGeometry& geometry,
+                                      float mouseX, float mouseY) {
+    SceneObject* object = document.FindObject(geometry.objectId);
+    if (object == nullptr || !object->ui.has_value() ||
+        object->ui->type != SceneUiWidgetType::Slider) {
+        return;
+    }
+    SceneUiElement& ui = *object->ui;
+    const Vec2 logical = SceneUiLogicalSize(ui.type);
+    const Vec2& topLeft = geometry.corners[0];
+    const Vec2& topRight = geometry.corners[1];
+    const float dx = topRight.x - topLeft.x;
+    const float dy = topRight.y - topLeft.y;
+    const float lengthSq = dx * dx + dy * dy;
+    if (lengthSq <= 1.0e-8f) {
+        return;
+    }
+    float t = ((mouseX - topLeft.x) * dx + (mouseY - topLeft.y) * dy) / lengthSq;
+    const float pad = std::min(ui.padding, logical.x * 0.25f);
+    const float knob = std::max(logical.y * 0.115f * 1.7f, logical.y * 0.21f);
+    const float leftFrac = (pad + knob * 0.5f) / logical.x;
+    const float rightFrac = 1.0f - leftFrac;
+    t = std::clamp((t - leftFrac) / std::max(1.0e-5f, rightFrac - leftFrac), 0.0f, 1.0f);
+    float value = ui.minValue + t * (ui.maxValue - ui.minValue);
+    if (ui.step > 1.0e-6f) {
+        value = ui.minValue + std::round((value - ui.minValue) / ui.step) * ui.step;
+    }
+    ui.value = value;
+    NormalizeSceneUiElement(ui);
+}
+
+void UiWidgetSystem::Update(SceneDocument& document, const Vec2& viewportSize,
+                            const UiWidgetCamera& camera, const UiWidgetInput& input,
+                            float deltaTime) {
+    time_ += std::max(0.0f, deltaTime);
+    clicked_.clear();
+    geometry_.clear();
+    hudScales_.clear();
+
+    for (const SceneObject& object : document.Objects()) {
+        const GeometryResult result = ComputeWidgetGeometry(document, object, viewportSize,
+                                                            {0.0f, 0.0f}, camera);
+        if (!result.valid) continue;
+        WidgetGeometry geometry;
+        geometry.objectId = object.id;
+        geometry.hud = object.ui->hud;
+        for (int i = 0; i < 4; ++i) geometry.corners[i] = result.corners[i];
+        geometry.depth = result.depth;
+        geometry_.emplace(object.id, geometry);
+        if (object.ui->hud) {
+            hudScales_[object.id] = result.hudScale;
+        }
+    }
+
+    int hit = -1;
+    bool hitHud = false;
+    float hitDepth = std::numeric_limits<float>::max();
+    for (const SceneObject& object : document.Objects()) {
+        if (!object.ui.has_value() || !IsUiInteractiveType(object.ui->type)) continue;
+        auto found = geometry_.find(object.id);
+        if (found == geometry_.end()) continue;
+        const WidgetGeometry& geometry = found->second;
+        if (!PointInQuad(geometry.corners, input.mouseX, input.mouseY)) continue;
+        if (geometry.hud) {
+            // HUD widgets are painted after world widgets and later document
+            // entries are painted later, so the latest HUD hit wins.
+            hit = object.id;
+            hitHud = true;
+        } else if (!hitHud && (hit < 0 || geometry.depth < hitDepth)) {
+            hit = object.id;
+            hitDepth = geometry.depth;
+        }
+    }
+    hoverId_ = hit;
+
+    if (focusedId_ >= 0) {
+        const SceneObject* focused = document.FindObject(focusedId_);
+        if (focused == nullptr || !focused->ui.has_value() ||
+            focused->ui->type != SceneUiWidgetType::InputField || !focused->ui->visible ||
+            !document.IsObjectEffectivelyVisible(focusedId_)) {
+            focusedId_ = -1;
+        }
+    }
+
+    const auto addClicked = [&](int id) {
+        if (id >= 0 && std::find(clicked_.begin(), clicked_.end(), id) == clicked_.end()) {
+            clicked_.push_back(id);
+        }
+    };
+    const auto stopDrag = [&]() {
+        if (draggingId_ >= 0) {
+            states_[draggingId_].dragging = false;
+            draggingId_ = -1;
+        }
+    };
+    const auto blur = [&]() {
+        if (focusedId_ >= 0) {
+            states_[focusedId_].focused = false;
+            focusedId_ = -1;
+        }
+    };
+
+    if (input.mousePressed) {
+        pressedId_ = -1;
+        if (focusedId_ >= 0 && hit != focusedId_) {
+            blur();
+        }
+        if (hit >= 0) {
+            SceneObject* object = document.FindObject(hit);
+            if (object != nullptr && object->ui.has_value()) {
+                if (object->ui->type == SceneUiWidgetType::InputField) {
+                    blur();
+                    focusedId_ = hit;
+                    states_[hit].focused = true;
+                    states_[hit].blinkStart = time_;
+                } else {
+                    pressedId_ = hit;
+                    if (object->ui->type == SceneUiWidgetType::Slider) {
+                        stopDrag();
+                        draggingId_ = hit;
+                        states_[hit].dragging = true;
+                        ApplySliderValue(document, geometry_[hit], input.mouseX, input.mouseY);
+                    }
+                }
+            }
+        } else {
+            stopDrag();
+        }
+    }
+
+    if (input.mouseDown) {
+        if (pressedId_ >= 0 && hit != pressedId_) {
+            pressedId_ = -1;
+        }
+        if (draggingId_ >= 0) {
+            ApplySliderValue(document, geometry_[draggingId_], input.mouseX, input.mouseY);
+        }
+    }
+
+    if (input.mouseReleased) {
+        if (pressedId_ >= 0 && hit == pressedId_) {
+            SceneObject* object = document.FindObject(pressedId_);
+            if (object != nullptr && object->ui.has_value()) {
+                if (object->ui->type == SceneUiWidgetType::Button) {
+                    addClicked(pressedId_);
+                } else if (object->ui->type == SceneUiWidgetType::Checkbox) {
+                    object->ui->checked = !object->ui->checked;
+                    addClicked(pressedId_);
+                } else if (object->ui->type == SceneUiWidgetType::Slider) {
+                    addClicked(pressedId_);
+                }
+            }
+        }
+        if (draggingId_ >= 0) {
+            const int sliderId = draggingId_;
+            ApplySliderValue(document, geometry_[sliderId], input.mouseX, input.mouseY);
+            addClicked(sliderId);
+            stopDrag();
+        }
+        pressedId_ = -1;
+    }
+
+    // Keyboard input goes to the focused input field. Clicks elsewhere blur
+    // it above; Escape also cancels focus, Enter commits single-line text.
+    if (focusedId_ >= 0) {
+        SceneObject* object = document.FindObject(focusedId_);
+        if (object != nullptr && object->ui.has_value() &&
+            object->ui->type == SceneUiWidgetType::InputField) {
+            bool changed = false;
+            bool blurAfter = false;
+            for (int key : input.keys) {
+                if (key == GLFW_KEY_ESCAPE) {
+                    blurAfter = true;
+                    break;
+                }
+                if (key == GLFW_KEY_BACKSPACE) {
+                    if (!object->ui->inputText.empty()) {
+                        object->ui->inputText.resize(
+                            Utf8PrevIndex(object->ui->inputText, object->ui->inputText.size()));
+                        changed = true;
+                    }
+                } else if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
+                    if (object->ui->multiline) {
+                        const size_t count = DecodeCodepoints(object->ui->inputText).size();
+                        if (static_cast<int>(count) < object->ui->maxLength) {
+                            object->ui->inputText += '\n';
+                            changed = true;
+                        }
+                    } else {
+                        blurAfter = true;
+                        break;
+                    }
+                }
+            }
+            if (!blurAfter) {
+                for (uint32_t cp : input.chars) {
+                    if (cp < 32 || cp == 127) continue;
+                    const size_t count = DecodeCodepoints(object->ui->inputText).size();
+                    if (static_cast<int>(count) >= object->ui->maxLength) continue;
+                    object->ui->inputText += Utf8Encode(cp);
+                    changed = true;
+                }
+            }
+            if (changed) {
+                NormalizeSceneUiElement(*object->ui);
+                states_[focusedId_].blinkStart = time_;
+            }
+            if (blurAfter) {
+                blur();
+            }
+        }
+    }
+}
+
+void UiWidgetSystem::Draw(const SceneDocument& document, const Vec2& viewportSize,
+                          const UiWidgetCamera& camera, FontAtlas& fonts, DrawList& drawList,
+                          const std::filesystem::path& projectRoot, bool interactive,
+                          const Vec2& viewportOrigin) {
+    geometry_.clear();
+    hudScales_.clear();
+    lastDrawnWidgetCount_ = 0;
+    if (viewportSize.x <= 0.0f || viewportSize.y <= 0.0f) {
+        return;
+    }
+    for (const SceneObject& object : document.Objects()) {
+        const GeometryResult result = ComputeWidgetGeometry(document, object, viewportSize,
+                                                            viewportOrigin, camera);
+        if (!result.valid) continue;
+        WidgetGeometry geometry;
+        geometry.objectId = object.id;
+        geometry.hud = object.ui->hud;
+        for (int i = 0; i < 4; ++i) geometry.corners[i] = result.corners[i];
+        geometry.depth = result.depth;
+        geometry_.emplace(object.id, geometry);
+        if (object.ui->hud) {
+            hudScales_[object.id] = result.hudScale;
+        }
+
+        const SceneUiElement& ui = *object.ui;
+        const Vec2 logical = SceneUiLogicalSize(ui.type);
+        float quality = 1.0f;
+        if (geometry.hud) {
+            quality = result.hudScale *
+                      std::max(std::fabs(object.transform.scale.x),
+                               std::fabs(object.transform.scale.y));
+        } else {
+            const auto distance = [](const Vec2& a, const Vec2& b) {
+                return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
+            };
+            const float screenW = std::max(distance(geometry.corners[0], geometry.corners[1]),
+                                           distance(geometry.corners[3], geometry.corners[2]));
+            const float screenH = std::max(distance(geometry.corners[0], geometry.corners[3]),
+                                           distance(geometry.corners[1], geometry.corners[2]));
+            quality = std::max(screenW / logical.x, screenH / logical.y);
+        }
+        quality = std::clamp(quality, 0.4f, 2.5f);
+        quality = std::min(quality, 1024.0f / std::max(logical.x, logical.y));
+        const uint32_t pixelW =
+            static_cast<uint32_t>(std::clamp(static_cast<int>(std::lround(logical.x * quality)), 2, 1024));
+        const uint32_t pixelH =
+            static_cast<uint32_t>(std::clamp(static_cast<int>(std::lround(logical.y * quality)), 2, 1024));
+
+        DrawFlags flags;
+        if (interactive) {
+            flags.hovered = hoverId_ == object.id;
+            flags.pressed = pressedId_ == object.id;
+            flags.focused = focusedId_ == object.id;
+            flags.dragging = draggingId_ == object.id;
+            flags.caret = flags.focused && std::fmod(time_, 1.05) < 0.58;
+        }
+        const uint64_t key = WidgetBitmapKey(ui, pixelW, pixelH, flags, projectRoot);
+        CachedBitmap& cached = bitmaps_[object.id];
+        if (cached.key != key || cached.width != pixelW || cached.height != pixelH ||
+            cached.pixels.size() != static_cast<size_t>(pixelW) * pixelH) {
+            Framebuffer fb;
+            fb.w = static_cast<int>(pixelW);
+            fb.h = static_cast<int>(pixelH);
+            fb.pixels.assign(static_cast<size_t>(pixelW) * pixelH, Color{0, 0, 0, 0});
+            BuildWidgetBitmap(fb, ui, fonts, projectRoot, logical.x, flags);
+            cached.key = key;
+            cached.width = pixelW;
+            cached.height = pixelH;
+            cached.pixels = std::move(fb.pixels);
+        }
+        drawList.AddImageQuad(geometry.corners, pixelW, pixelH, cached.pixels.data());
+        ++lastDrawnWidgetCount_;
+    }
+}
+
+} // namespace intro

@@ -249,6 +249,10 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
                const std::filesystem::path& initial) {
             OpenSceneMaterialPicker(panelId, objectId, rendererIndex, initial);
         };
+    page_->Workspace().onBrowseSceneUiFile =
+        [this](int panelId, int objectId, bool font, const std::filesystem::path& initial) {
+            OpenSceneUiFilePicker(panelId, objectId, font, initial);
+        };
     page_->Workspace().onBrowseImageFile =
         [this](int panelId, int nodeId, const std::string& currentStoredPath) {
             OpenImagePicker(panelId, nodeId, currentStoredPath);
@@ -1076,6 +1080,31 @@ void EditorWindow::OpenSceneMaterialPicker(int panelId, int objectId, int render
         }
     };
     sceneMaterialPickerWindow_ = std::move(picker);
+}
+
+void EditorWindow::OpenSceneUiFilePicker(int panelId, int objectId, bool font,
+                                         const std::filesystem::path& initial) {
+    if (!page_) return;
+    if (sceneUiFilePickerWindow_ && sceneUiFilePickerWindow_->Exists()) {
+        sceneUiFilePickerWindow_.reset();
+    }
+    auto picker = std::make_unique<FilePickerWindow>();
+    if (!picker->Create(font ? FilePicker::Mode::FontFile : FilePicker::Mode::ImageFile,
+                        page_->Workspace().Root(), initial, dark_, true, validationEnabled_,
+                        window_)) {
+        LogError("Could not open the scene UI file picker");
+        return;
+    }
+    picker->onAccepted = [this, panelId, objectId, font](const std::filesystem::path& picked) {
+        if (!page_) return;
+        std::string error;
+        if (!page_->Workspace().SetSceneUiFile(panelId, objectId, font ? 7 : 4, picked,
+                                               &error)) {
+            LogWarn("Could not apply picked UI file '%s': %s",
+                    platform::PathToUtf8(picked).c_str(), error.c_str());
+        }
+    };
+    sceneUiFilePickerWindow_ = std::move(picker);
 }
 
 void EditorWindow::OpenImagePicker(int panelId, int nodeId,

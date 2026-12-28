@@ -30,6 +30,7 @@ public:
         TextureFile,
         ImageFile,
         MaterialFile,
+        FontFile,
     };
 
     enum class Result {
@@ -129,6 +130,7 @@ private:
     bool IsSceneFile(const std::filesystem::path& path) const;
     bool IsTextureFile(const std::filesystem::path& path) const;
     bool IsMaterialFile(const std::filesystem::path& path) const;
+    bool IsFontFile(const std::filesystem::path& path) const;
     bool IsInsideRoot(const std::filesystem::path& path) const;
     int RowAt(float x, float y) const;
     Rect RowRectAt(int index, float scroll) const;

@@ -12,6 +12,11 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
     if (!state.doc.FindObject(state.activeObject)) {
         return;
     }
+    if (state.propertyLayout.visibilityButton.w > 1.0f &&
+        state.propertyLayout.visibilityButton.contains(input.mouseX, input.mouseY)) {
+        (void)ToggleActiveObjectVisibility(panel);
+        return;
+    }
     if (state.componentsExpanded && state.propertyLayout.boneHeader.w > 1.0f &&
         state.propertyLayout.boneHeader.contains(input.mouseX, input.mouseY)) {
         state.bonesExpanded = !state.bonesExpanded;
@@ -140,6 +145,15 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
         (void)RemoveSceneComponentFromActiveObject(panel, SceneComponentType::Mesh);
         return;
     }
+    if (state.componentsExpanded && state.propertyLayout.ui.removeButton.w > 1.0f &&
+        state.propertyLayout.ui.removeButton.contains(input.mouseX, input.mouseY)) {
+        if (const SceneObject* uiObject = state.doc.FindObject(state.activeObject);
+            uiObject && uiObject->ui.has_value()) {
+            (void)RemoveSceneComponentFromActiveObject(
+                panel, SceneUiComponentType(uiObject->ui->type));
+        }
+        return;
+    }
     if (state.componentsExpanded && state.propertyLayout.addComponentButton.w > 1.0f &&
         state.propertyLayout.addComponentButton.contains(input.mouseX, input.mouseY)) {
         OpenComponentPicker(panel);
@@ -231,6 +245,55 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
                                       fieldLayout.component, fieldLayout);
             return;
         }
+    }
+    for (const SceneUiFieldLayout& fieldLayout : state.propertyLayout.ui.fields) {
+        const SceneUiField field = static_cast<SceneUiField>(fieldLayout.field);
+        if (fieldLayout.pickerButton.w > 1.0f && fieldLayout.pickerButton.h > 1.0f &&
+            fieldLayout.pickerButton.contains(input.mouseX, input.mouseY)) {
+            if (onBrowseSceneUiFile) {
+                SceneObject* object = state.doc.FindObject(state.activeObject);
+                if (object != nullptr && object->ui.has_value()) {
+                    std::filesystem::path initial = projectRoot_ /
+                        (field == SceneUiField::ImageFile ? L"Assets" : L"Assets");
+                    const std::string& stored = field == SceneUiField::ImageFile
+                                                    ? object->ui->imageFile
+                                                    : object->ui->fontFile;
+                    if (!stored.empty()) {
+                        std::filesystem::path resolved =
+                            std::filesystem::path(platform::Utf8ToWide(stored));
+                        if (resolved.is_relative()) resolved = projectRoot_ / resolved;
+                        std::error_code ec;
+                        if (std::filesystem::is_regular_file(resolved, ec)) {
+                            initial = resolved;
+                        } else if (std::filesystem::is_directory(resolved.parent_path(), ec)) {
+                            initial = resolved.parent_path();
+                        }
+                    }
+                    onBrowseSceneUiFile(panel.id, object->id,
+                                        field == SceneUiField::FontFile, initial);
+                }
+            }
+            return;
+        }
+        if (fieldLayout.rect.w <= 1.0f || fieldLayout.rect.h <= 1.0f ||
+            !fieldLayout.rect.contains(input.mouseX, input.mouseY)) {
+            continue;
+        }
+        SceneObject* object = state.doc.FindObject(state.activeObject);
+        if (object == nullptr || !object->ui.has_value()) return;
+        if (SceneUiFieldEditKind(field) == SceneUiEditKind::Toggle) {
+            CancelScenePropertyEdit();
+            const bool enabled = ToggleSceneUiField(*object->ui, field);
+            MarkSceneDirty(panel);
+            LayoutSceneProperties(panel);
+            ClampScenePropertiesScroll(panel);
+            CommitSceneHistory(panel, field == SceneUiField::Visible
+                                          ? (enabled ? "显示 UI 控件" : "隐藏 UI 控件")
+                                          : "修改 UI 属性");
+        } else {
+            StartSceneUiFieldEdit(panel, fieldLayout.field);
+        }
+        return;
     }
     for (int index = 0; index < static_cast<int>(ScenePropertyField::Count); ++index) {
         const Rect fieldRect = state.propertyLayout.fields[index];
@@ -455,6 +518,7 @@ void EditorWorkspace::OpenComponentPicker(Panel& panel) {
     propertyPopup_.anchor = anchor;
     const SceneComponentType* types = kComponentPickerTypes;
     propertyPopup_.itemCount = kComponentPickerCount;
+    const bool hasUi = object->ui.has_value();
     for (int i = 0; i < kComponentPickerCount; ++i) {
         const bool owned = state.doc.HasComponent(state.activeObject, types[i]);
         propertyPopup_.labels[i] = SceneComponentDisplayName(types[i]);
@@ -463,9 +527,12 @@ void EditorWorkspace::OpenComponentPicker(Panel& panel) {
             propertyPopup_.enabled[i] = true;
             propertyPopup_.hints[i] = owned ? "可添加多个" : "";
         } else {
-            propertyPopup_.enabled[i] = types[i] != SceneComponentType::Transform && !owned;
-            propertyPopup_.hints[i] =
-                types[i] == SceneComponentType::Transform ? "已有（唯一）" : (owned ? "已有" : "");
+            const bool uiType = SceneComponentIsUi(types[i]);
+            propertyPopup_.enabled[i] = types[i] != SceneComponentType::Transform && !owned &&
+                                        !(uiType && hasUi);
+            propertyPopup_.hints[i] = types[i] == SceneComponentType::Transform
+                                          ? "已有（唯一）"
+                                          : (uiType && hasUi ? "已有 UI 组件" : (owned ? "已有" : ""));
         }
     }
     propertyPopup_.selectedIndex = -1;
@@ -757,8 +824,74 @@ bool EditorWorkspace::AddComponentToActiveObject(Panel& panel, SceneComponentTyp
         label = "添加 Mesh 组件";
     } else if (type == SceneComponentType::MeshRenderer) {
         label = "添加 Mesh Renderer 组件";
+    } else if (SceneComponentIsUi(type)) {
+        label = "添加 UI 组件";
     }
     CommitSceneHistory(panel, label);
+    return true;
+}
+
+bool EditorWorkspace::ToggleActiveObjectVisibility(Panel& panel) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded) {
+        return false;
+    }
+    SceneObject* object = panel.scene.doc.FindObject(panel.scene.activeObject);
+    if (object == nullptr) return false;
+    CancelScenePropertyEdit();
+    object->visible = !object->visible;
+    MarkSceneDirty(panel);
+    LayoutSceneProperties(panel);
+    ClampScenePropertiesScroll(panel);
+    CommitSceneHistory(panel, object->visible ? "显示物体" : "隐藏物体");
+    return true;
+}
+
+bool EditorWorkspace::SetSceneUiFile(int panelId, int objectId, int fieldIndex,
+                                     const std::filesystem::path& path, std::string* error) {
+    const auto fail = [&](const std::string& message) {
+        if (error != nullptr) *error = message;
+        return false;
+    };
+    if (error != nullptr) error->clear();
+    Panel* panel = FindPanel(panelId);
+    if (panel == nullptr || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return fail("场景编辑器不可用");
+    }
+    SceneObject* object = panel->scene.doc.FindObject(objectId);
+    if (object == nullptr || !object->ui.has_value()) return fail("UI 组件已不存在");
+    if (panel->scene.activeObject != objectId) return fail("当前物体已更改");
+    if (fieldIndex != static_cast<int>(SceneUiField::ImageFile) &&
+        fieldIndex != static_cast<int>(SceneUiField::FontFile)) {
+        return fail("该属性不是文件");
+    }
+    std::error_code ec;
+    if (path.empty() || !std::filesystem::is_regular_file(path, ec)) {
+        return fail("文件不存在");
+    }
+    const std::filesystem::path absolute = std::filesystem::absolute(path, ec).lexically_normal();
+    if (ec) return fail("无法解析文件路径");
+    std::string stored = platform::PathToUtf8(absolute);
+    if (!projectRoot_.empty()) {
+        const std::filesystem::path relative = absolute.lexically_relative(projectRoot_);
+        const std::wstring relativeText = relative.native();
+        if (!relative.empty() && relativeText.rfind(L"..", 0) != 0) {
+            stored = platform::PathToUtf8(relative);
+        }
+    }
+    if (HasScenePropertyEdit() && propertyEdit_.panelId == panelId &&
+        propertyEdit_.objectId == objectId) {
+        CancelScenePropertyEdit();
+    }
+    if (fieldIndex == static_cast<int>(SceneUiField::ImageFile)) {
+        object->ui->imageFile = stored;
+    } else {
+        object->ui->fontFile = stored;
+    }
+    MarkSceneDirty(*panel);
+    LayoutSceneProperties(*panel);
+    ClampScenePropertiesScroll(*panel);
+    CommitSceneHistory(*panel, "选择 UI 文件");
     return true;
 }
 
@@ -796,6 +929,8 @@ bool EditorWorkspace::RemoveSceneComponentFromActiveObject(Panel& panel,
         label = "移除相机组件";
     } else if (type == SceneComponentType::Mesh) {
         label = "移除 Mesh 组件";
+    } else if (SceneComponentIsUi(type)) {
+        label = "移除 UI 组件";
     }
     CommitSceneHistory(panel, label);
     return true;

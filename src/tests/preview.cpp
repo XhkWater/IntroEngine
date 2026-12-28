@@ -66,6 +66,7 @@ namespace intro {
 #include "details/self_test_outliner.inl"
 #include "details/self_test_editor_preferences.inl"
 #include "details/self_test_components.inl"
+#include "details/self_test_ui.inl"
 #include "details/self_test_shapes_edit_mode.inl"
 #include "details/self_test_material_mode.inl"
 #include "details/self_test_uv_materials.inl"

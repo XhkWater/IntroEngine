@@ -11,3 +11,5 @@ TODO要一个一个的更新，不要做完全部之后再一起更新
 如果用户没明确要求，不要动tutorial.pdf、github release、README.md
 
 如果你的AGENT是deepseek harness，最好不要让上下文占用超过70%
+
+如果要做UI，那要简洁美观

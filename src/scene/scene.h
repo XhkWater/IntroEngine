@@ -46,11 +46,18 @@ enum class SceneComponentType : int {
     MeshRenderer = 2,
     Light = 3,
     Camera = 4,
+    UIImage = 5,
+    UIText = 6,
+    UIButton = 7,
+    UICheckbox = 8,
+    UISlider = 9,
+    UIInputField = 10,
 };
 
 const char* SceneComponentTypeName(SceneComponentType type);
 // Localized inspector title. The serialized *Name above stays in English.
 const char* SceneComponentDisplayName(SceneComponentType type);
+bool SceneComponentIsUi(SceneComponentType type);
 
 // Row-major 4x4 matrix. Translation lives in m[0..2][3], matching Blender's
 // column-vector convention: world = parentWorld * parentInverse * local.
@@ -319,6 +326,62 @@ const char* SceneCameraProjectionName(SceneCameraProjection projection);
 // Localized names shown by the editor UI.
 const char* SceneCameraProjectionDisplayName(SceneCameraProjection projection);
 
+// A UI widget is a regular scene object owning one optional SceneUiElement in
+// addition to its Transform. In the world it is a billboard in the object's
+// local XZ plane (X right, Z up, front facing local -Y), so a default Transform
+// faces the scene's default front view. With `hud` enabled the widget is
+// rendered directly on the viewport instead: position.xy is an offset from the
+// viewport centre in design pixels, scale.xy still applies, and position.z plus
+// the whole rotation are ignored. hudDesignSize is uniformly fitted.
+enum class SceneUiWidgetType : int {
+    Image = 0,
+    Text = 1,
+    Button = 2,
+    Checkbox = 3,
+    Slider = 4,
+    InputField = 5,
+};
+
+struct SceneUiElement {
+    SceneUiWidgetType type = SceneUiWidgetType::Image;
+    bool visible = true;
+    bool hud = false;
+    Vec2 hudDesignSize{1920.0f, 1080.0f};
+    std::string imageFile;
+    std::string text;
+    std::string placeholder;
+    std::string fontFile;
+    std::string inputText;
+    float fontSize = 32.0f;
+    Color backgroundColor{0, 0, 0, 0};
+    Color textColor{245, 247, 250, 255};
+    Color hoverColor{59, 130, 246, 255};
+    Color pressedColor{37, 99, 235, 255};
+    Color accentColor{96, 165, 250, 255};
+    float cornerRadius = 14.0f;
+    float padding = 16.0f;
+    float opacity = 1.0f;
+    bool checked = false;
+    float value = 0.0f;
+    float minValue = 0.0f;
+    float maxValue = 1.0f;
+    float step = 0.0f;
+    bool multiline = false;
+    bool password = false;
+    int maxLength = 128;
+};
+
+SceneUiElement MakeDefaultSceneUiElement(SceneUiWidgetType type);
+SceneComponentType SceneUiComponentType(SceneUiWidgetType type);
+SceneUiWidgetType SceneUiWidgetTypeFromComponent(SceneComponentType type);
+bool SceneUiWidgetTypeFromName(const std::string& name, SceneUiWidgetType& out);
+const char* SceneUiWidgetTypeName(SceneUiWidgetType type);
+const char* SceneUiWidgetTypeDisplayName(SceneUiWidgetType type);
+// Logical widget canvas in design pixels. Transform.scale 1 maps one logical
+// pixel to 0.01 world units for world-space widgets.
+Vec2 SceneUiLogicalSize(SceneUiWidgetType type);
+void NormalizeSceneUiElement(SceneUiElement& element);
+
 // One editable field of a C++ script component, as written by the user's
 // source code (for example `float speed = 5.0f;`). Scalars use value[0];
 // Vector2 / Vector3 / Vector4 fields use value[0..1] / value[0..2] /
@@ -398,6 +461,10 @@ struct SceneObject {
     int parentObjectId = -1;
     SceneTransform transform;
     Mat4 parentInverse = IdentityMat4();
+    // Object-level visibility toggled by the property eye button or
+    // GameObject.SetVisible. Hidden objects stay in the hierarchy and keep
+    // all data, but viewport / player rendering and picking skip them.
+    bool visible = true;
     // Ordered component list. Always contains exactly one Transform; Light is
     // present only when `light` holds the component's data.
     std::vector<SceneComponentType> components{SceneComponentType::Transform};
@@ -412,6 +479,8 @@ struct SceneObject {
     // Present on camera objects (and on other objects the user adds a Camera
     // component to); objects without a Camera leave this disengaged.
     std::optional<SceneCamera> camera;
+    // Present on objects owning one of the six UI components.
+    std::optional<SceneUiElement> ui;
     // Set on built-in shapes so serialization and the outliner know whether a
     // mesh object was created as a Cube or a Sphere.
     std::optional<SceneShapeKind> shapeKind;
@@ -578,6 +647,9 @@ public:
     // user-facing reason.
     bool HasComponent(int objectId, SceneComponentType type) const;
     int ComponentCount(int objectId) const;
+    // Object visibility includes hidden ancestors: a hidden parent hides its
+    // whole subtree in viewport and player rendering.
+    bool IsObjectEffectivelyVisible(int objectId) const;
     bool AddComponent(int objectId, SceneComponentType type, std::string& error);
     bool RemoveComponent(int objectId, SceneComponentType type, std::string& error);
     // Mesh Renderer list editing. Renderer ids are trimmed strings of 1..32

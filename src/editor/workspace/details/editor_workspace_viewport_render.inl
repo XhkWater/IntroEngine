@@ -776,6 +776,20 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     // decide per pixel whether it is in front of an object or hidden by it.
     SceneViewportDepthView depthView;
     DrawSceneMeshObjects(drawList, panel, &depthView);
+    {
+        UiWidgetCamera uiCamera;
+        uiCamera.eye = camera.eye;
+        uiCamera.right = camera.right;
+        uiCamera.up = camera.up;
+        uiCamera.forward = camera.forward;
+        uiCamera.perspective = camera.perspective;
+        uiCamera.tanHalfFov = std::max(1.0e-5f, body.h * 0.5f / std::max(1.0f, camera.focal));
+        uiCamera.orthoSize = std::max(1.0e-5f, body.h * 0.5f / std::max(1.0e-6f, camera.orthoScale));
+        uiCamera.nearPlane = camera.nearPlane;
+        uiCamera.farPlane = 100000.0f;
+        sceneUiWidgets_.Draw(panel.scene.doc, {body.w, body.h}, uiCamera, fonts_, drawList,
+                             projectRoot_, false, {body.x, body.y});
+    }
     if (cameraPreview) {
         // A clean look through the scene Camera: no grid, markers, selection
         // outlines, orientation gizmo or edit tools obscure the framing. Only
@@ -853,6 +867,9 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
         };
 
         for (const SceneObject& object : doc.Objects()) {
+            if (!doc.IsObjectEffectivelyVisible(object.id)) {
+                continue;
+            }
             if (!object.light.has_value()) {
                 const bool editing = (panel.scene.editMode || panel.scene.materialMode) &&
                                      panel.scene.editObjectId == object.id;

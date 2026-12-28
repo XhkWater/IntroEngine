@@ -174,6 +174,41 @@ void DrawList::AddImage(const Rect& rect, uint32_t width, uint32_t height,
     AddTriangleRaw(a, c, d);
 }
 
+void DrawList::AddImageQuad(const Vec2 corners[4], uint32_t width, uint32_t height,
+                            const Color* pixels) {
+    if (corners == nullptr || width == 0 || height == 0 || pixels == nullptr) {
+        return;
+    }
+    const size_t count = static_cast<size_t>(width) * static_cast<size_t>(height);
+    if (count > (std::numeric_limits<size_t>::max)() / sizeof(Color)) {
+        return;
+    }
+    DrawImage image;
+    image.width = width;
+    image.height = height;
+    image.pixels.assign(pixels, pixels + count);
+    float minX = corners[0].x, maxX = corners[0].x;
+    float minY = corners[0].y, maxY = corners[0].y;
+    for (int i = 1; i < 4; ++i) {
+        minX = std::min(minX, corners[i].x);
+        maxX = std::max(maxX, corners[i].x);
+        minY = std::min(minY, corners[i].y);
+        maxY = std::max(maxY, corners[i].y);
+    }
+    image.rect = {minX, minY, std::max(0.0f, maxX - minX), std::max(0.0f, maxY - minY)};
+    const uint32_t index = static_cast<uint32_t>(images_.size());
+    images_.push_back(std::move(image));
+    EnsureImage();
+    commands_.back().image = index;
+    const uint32_t white = PackColor(Color{255, 255, 255, 255});
+    const UiVertex a{corners[0].x, corners[0].y, white, 0.0f, 0.0f};
+    const UiVertex b{corners[1].x, corners[1].y, white, 1.0f, 0.0f};
+    const UiVertex c{corners[2].x, corners[2].y, white, 1.0f, 1.0f};
+    const UiVertex d{corners[3].x, corners[3].y, white, 0.0f, 1.0f};
+    AddTriangleRaw(a, b, c);
+    AddTriangleRaw(a, c, d);
+}
+
 void DrawList::AddRoundedRect(const Rect& rect, float radius, Color color) {
     if (rect.w <= 0.0f || rect.h <= 0.0f || color.a == 0) {
         return;

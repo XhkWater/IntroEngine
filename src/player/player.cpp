@@ -9,6 +9,7 @@
 #include "scene/scene.h"
 #include "script/scripting.h"
 #include "render/theme.h"
+#include "render/ui_widgets.h"
 #include "render/vk_context.h"
 #include "render/vk_renderer.h"
 
@@ -250,6 +251,29 @@ bool PlayerGetMouseButtonUp(int button) {
 SceneDocument* g_runtimeDoc = nullptr;
 const IE::ScriptApi* g_runtimeApi = nullptr;
 ScriptLibrary* g_runtimeLibrary = nullptr;
+UiWidgetSystem* g_uiRuntime = nullptr;
+std::vector<uint32_t> g_playerPendingChars;
+std::vector<int> g_playerPendingKeys;
+
+void PlayerCharCallback(GLFWwindow*, unsigned int codepoint) {
+    if (codepoint >= 32 && codepoint != 127) {
+        g_playerPendingChars.push_back(codepoint);
+    }
+}
+
+void PlayerKeyCallback(GLFWwindow*, int key, int, int action, int) {
+    if (action == GLFW_PRESS || action == GLFW_REPEAT) {
+        g_playerPendingKeys.push_back(key);
+    }
+}
+
+bool PlayerUiWasClicked(int objectId) {
+    return g_uiRuntime != nullptr && g_uiRuntime->WasClicked(objectId);
+}
+
+bool PlayerUiIsDragging(int objectId) {
+    return g_uiRuntime != nullptr && g_uiRuntime->IsDragging(objectId);
+}
 
 IE::Vector3 ToIeVector(const Vec3& v) { return IE::Vector3{v.x, v.y, v.z}; }
 
@@ -716,6 +740,69 @@ bool PlayerApiRemoveBuiltinComponent(int objectId, int type) {
                                          error);
 }
 
+bool PlayerApiGetObjectVisible(int objectId) {
+    if (g_runtimeDoc == nullptr) {
+        return false;
+    }
+    const SceneObject* object = g_runtimeDoc->FindObject(objectId);
+    return object != nullptr && object->visible;
+}
+
+bool PlayerApiSetObjectVisible(int objectId, bool visible) {
+    if (g_runtimeDoc == nullptr) {
+        return false;
+    }
+    SceneObject* object = g_runtimeDoc->FindObject(objectId);
+    if (object == nullptr) {
+        return false;
+    }
+    object->visible = visible;
+    return true;
+}
+
+void* PlayerApiGetUiComponent(int objectId, int type) {
+    if (g_runtimeDoc == nullptr) {
+        return nullptr;
+    }
+    const SceneObject* object = g_runtimeDoc->FindObject(objectId);
+    if (object == nullptr || !object->ui.has_value() ||
+        static_cast<int>(SceneUiComponentType(object->ui->type)) != type) {
+        return nullptr;
+    }
+    static thread_local IE::UIImage image;
+    static thread_local IE::UIText text;
+    static thread_local IE::UIButton button;
+    static thread_local IE::UICheckbox checkbox;
+    static thread_local IE::UISlider slider;
+    static thread_local IE::UIInputField input;
+    switch (type) {
+    case static_cast<int>(IE::BuiltinComponent::UIImage):
+        image = IE::UIImage(objectId);
+        return &image;
+    case static_cast<int>(IE::BuiltinComponent::UIText):
+        text = IE::UIText(objectId);
+        return &text;
+    case static_cast<int>(IE::BuiltinComponent::UIButton):
+        button = IE::UIButton(objectId);
+        return &button;
+    case static_cast<int>(IE::BuiltinComponent::UICheckbox):
+        checkbox = IE::UICheckbox(objectId);
+        return &checkbox;
+    case static_cast<int>(IE::BuiltinComponent::UISlider):
+        slider = IE::UISlider(objectId);
+        return &slider;
+    case static_cast<int>(IE::BuiltinComponent::UIInputField):
+        input = IE::UIInputField(objectId);
+        return &input;
+    default:
+        return nullptr;
+    }
+}
+
+// Implemented by the runtime UI system below.
+bool PlayerUiWasClicked(int objectId);
+bool PlayerUiIsDragging(int objectId);
+
 IE::Component* PlayerApiFindScriptComponent(int objectId, const char* className) {
     if (g_componentRuntime == nullptr) {
         return nullptr;
@@ -877,6 +964,147 @@ int ScriptFieldIndex(int classIndex, const std::string& fieldName) {
     return -1;
 }
 
+bool UiFieldType(const std::string& name) {
+    // Returns the field type code, or -1 when the UI element has no such
+    // parameter. Kept in one place so GetFieldType / GetFieldValue /
+    // SetFieldValue accept exactly the same parameter set.
+    if (name == "visible" || name == "hud" || name == "checked" || name == "multiline" ||
+        name == "password") {
+        return true;
+    }
+    if (name == "maxLength") {
+        return true;
+    }
+    if (name == "imageFile" || name == "text" || name == "placeholder" || name == "fontFile" ||
+        name == "inputText") {
+        return true;
+    }
+    if (name == "hudDesignSize" || name == "backgroundColor" || name == "textColor" ||
+        name == "hoverColor" || name == "pressedColor" || name == "accentColor") {
+        return true;
+    }
+    return name == "fontSize" || name == "cornerRadius" || name == "padding" ||
+           name == "opacity" || name == "value" || name == "minValue" ||
+           name == "maxValue" || name == "step";
+}
+
+int UiFieldTypeCode(const std::string& name) {
+    if (name == "visible" || name == "hud" || name == "checked" || name == "multiline" ||
+        name == "password") {
+        return static_cast<int>(ScriptFieldType::Bool);
+    }
+    if (name == "maxLength") {
+        return static_cast<int>(ScriptFieldType::Int);
+    }
+    if (name == "imageFile" || name == "text" || name == "placeholder" ||
+        name == "fontFile" || name == "inputText") {
+        return static_cast<int>(ScriptFieldType::String);
+    }
+    if (name == "hudDesignSize") {
+        return static_cast<int>(ScriptFieldType::Vector2);
+    }
+    if (name == "backgroundColor" || name == "textColor" || name == "hoverColor" ||
+        name == "pressedColor" || name == "accentColor") {
+        return static_cast<int>(ScriptFieldType::Vector4);
+    }
+    return static_cast<int>(ScriptFieldType::Float);
+}
+
+const SceneUiElement* FindUiElementForComponent(const SceneObject& object,
+                                                const std::string& component) {
+    if (!object.ui.has_value() ||
+        component != SceneUiWidgetTypeName(object.ui->type)) {
+        return nullptr;
+    }
+    return &*object.ui;
+}
+
+bool UiFieldNumber(const SceneUiElement& ui, const std::string& name, double* out) {
+    if (name == "visible") { out[0] = ui.visible ? 1.0 : 0.0; return true; }
+    if (name == "hud") { out[0] = ui.hud ? 1.0 : 0.0; return true; }
+    if (name == "checked") { out[0] = ui.checked ? 1.0 : 0.0; return true; }
+    if (name == "multiline") { out[0] = ui.multiline ? 1.0 : 0.0; return true; }
+    if (name == "password") { out[0] = ui.password ? 1.0 : 0.0; return true; }
+    if (name == "maxLength") { out[0] = ui.maxLength; return true; }
+    if (name == "hudDesignSize") {
+        out[0] = ui.hudDesignSize.x;
+        out[1] = ui.hudDesignSize.y;
+        return true;
+    }
+    const Color* color = nullptr;
+    if (name == "backgroundColor") color = &ui.backgroundColor;
+    else if (name == "textColor") color = &ui.textColor;
+    else if (name == "hoverColor") color = &ui.hoverColor;
+    else if (name == "pressedColor") color = &ui.pressedColor;
+    else if (name == "accentColor") color = &ui.accentColor;
+    if (color != nullptr) {
+        out[0] = color->r;
+        out[1] = color->g;
+        out[2] = color->b;
+        out[3] = color->a;
+        return true;
+    }
+    if (name == "fontSize") { out[0] = ui.fontSize; return true; }
+    if (name == "cornerRadius") { out[0] = ui.cornerRadius; return true; }
+    if (name == "padding") { out[0] = ui.padding; return true; }
+    if (name == "opacity") { out[0] = ui.opacity; return true; }
+    if (name == "value") { out[0] = ui.value; return true; }
+    if (name == "minValue") { out[0] = ui.minValue; return true; }
+    if (name == "maxValue") { out[0] = ui.maxValue; return true; }
+    if (name == "step") { out[0] = ui.step; return true; }
+    return false;
+}
+
+const std::string* UiFieldString(const SceneUiElement& ui, const std::string& name) {
+    if (name == "imageFile") return &ui.imageFile;
+    if (name == "text") {
+        return ui.type == SceneUiWidgetType::InputField ? &ui.inputText : &ui.text;
+    }
+    if (name == "placeholder") return &ui.placeholder;
+    if (name == "fontFile") return &ui.fontFile;
+    if (name == "inputText") return &ui.inputText;
+    return nullptr;
+}
+
+void SetUiFieldNumber(SceneUiElement& ui, const std::string& name, const double* in) {
+    const auto boolean = [&]() { return in[0] != 0.0; };
+    const auto number = [&]() { return static_cast<float>(in[0]); };
+    if (name == "visible") ui.visible = boolean();
+    else if (name == "hud") ui.hud = boolean();
+    else if (name == "checked") ui.checked = boolean();
+    else if (name == "multiline") ui.multiline = boolean();
+    else if (name == "password") ui.password = boolean();
+    else if (name == "maxLength") ui.maxLength = static_cast<int>(std::lround(in[0]));
+    else if (name == "hudDesignSize") ui.hudDesignSize = {static_cast<float>(in[0]), static_cast<float>(in[1])};
+    else if (name == "fontSize") ui.fontSize = number();
+    else if (name == "cornerRadius") ui.cornerRadius = number();
+    else if (name == "padding") ui.padding = number();
+    else if (name == "opacity") ui.opacity = number();
+    else if (name == "value") ui.value = number();
+    else if (name == "minValue") ui.minValue = number();
+    else if (name == "maxValue") ui.maxValue = number();
+    else if (name == "step") ui.step = number();
+    else {
+        Color* color = nullptr;
+        if (name == "backgroundColor") color = &ui.backgroundColor;
+        else if (name == "textColor") color = &ui.textColor;
+        else if (name == "hoverColor") color = &ui.hoverColor;
+        else if (name == "pressedColor") color = &ui.pressedColor;
+        else if (name == "accentColor") color = &ui.accentColor;
+        if (color != nullptr) {
+            const auto channel = [&](int i) {
+                return static_cast<uint8_t>(std::clamp(
+                    static_cast<int>(std::lround(in[i])), 0, 255));
+            };
+            color->r = channel(0);
+            color->g = channel(1);
+            color->b = channel(2);
+            color->a = channel(3);
+        }
+    }
+    NormalizeSceneUiElement(ui);
+}
+
 int PlayerApiGetFieldType(int objectId, const char* component, const char* field) {
     if (g_runtimeDoc == nullptr || component == nullptr || field == nullptr) {
         return -1;
@@ -887,6 +1115,7 @@ int PlayerApiGetFieldType(int objectId, const char* component, const char* field
     }
     const std::string comp(component);
     const std::string name(field);
+    SceneUiWidgetType uiType = SceneUiWidgetType::Image;
     if (comp == "Transform") {
         if (name == "position" || name == "rotation" || name == "scale") {
             return 3;
@@ -942,6 +1171,10 @@ int PlayerApiGetFieldType(int objectId, const char* component, const char* field
             return 0;
         }
         return -1;
+    }
+    if (SceneUiWidgetTypeFromName(comp, uiType) && object->ui.has_value() &&
+        object->ui->type == uiType) {
+        return UiFieldType(name) ? UiFieldTypeCode(name) : -1;
     }
     const int classIndex = g_runtimeLibrary != nullptr ? g_runtimeLibrary->FindClass(comp)
                                                        : -1;
@@ -1069,6 +1302,9 @@ bool PlayerApiGetFieldValue(int objectId, const char* component, const char* fie
         if (name == "nearClipPlane") { out[0] = camera.nearClipPlane; return true; }
         if (name == "farClipPlane") { out[0] = camera.farClipPlane; return true; }
         return false;
+    }
+    if (const SceneUiElement* ui = FindUiElementForComponent(*object, comp)) {
+        return UiFieldNumber(*ui, name, out);
     }
     const int classIndex = g_runtimeLibrary != nullptr ? g_runtimeLibrary->FindClass(comp)
                                                        : -1;
@@ -1229,6 +1465,11 @@ bool PlayerApiSetFieldValue(int objectId, const char* component, const char* fie
         if (name == "farClipPlane") { return assign(camera.farClipPlane); }
         return false;
     }
+    if (const SceneUiElement* ui = FindUiElementForComponent(*object, comp)) {
+        (void)ui;
+        SetUiFieldNumber(*object->ui, name, in);
+        return true;
+    }
     const int classIndex = g_runtimeLibrary != nullptr ? g_runtimeLibrary->FindClass(comp)
                                                        : -1;
     if (classIndex < 0 || g_runtimeApi == nullptr ||
@@ -1269,6 +1510,10 @@ const char* PlayerApiGetFieldString(int objectId, const char* component, const c
             return object->meshRenderers[0].materialFile.c_str();
         }
         return nullptr;
+    }
+    if (const SceneUiElement* ui = FindUiElementForComponent(*object, comp)) {
+        const std::string* value = UiFieldString(*ui, name);
+        return value != nullptr ? value->c_str() : nullptr;
     }
     const int classIndex = g_runtimeLibrary != nullptr ? g_runtimeLibrary->FindClass(comp)
                                                        : -1;
@@ -1312,6 +1557,24 @@ bool PlayerApiSetFieldString(int objectId, const char* component, const char* fi
             return true;
         }
         return false;
+    }
+    if (SceneUiElement* ui = object->ui.has_value() &&
+                                    comp == SceneUiWidgetTypeName(object->ui->type)
+                                ? &*object->ui
+                                : nullptr) {
+        if (name == "imageFile") ui->imageFile = text;
+        else if (name == "text") {
+            if (ui->type == SceneUiWidgetType::InputField) {
+                ui->inputText = text;
+            } else {
+                ui->text = text;
+            }
+        } else if (name == "placeholder") ui->placeholder = text;
+        else if (name == "fontFile") ui->fontFile = text;
+        else if (name == "inputText") ui->inputText = text;
+        else return false;
+        NormalizeSceneUiElement(*ui);
+        return true;
     }
     const int classIndex = g_runtimeLibrary != nullptr ? g_runtimeLibrary->FindClass(comp)
                                                        : -1;
@@ -1533,6 +1796,8 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         return 5;
     }
     g_playerWindow = window;
+    glfwSetCharCallback(window, &PlayerCharCallback);
+    glfwSetKeyCallback(window, &PlayerKeyCallback);
     glfwSetWindowPos(window, workX + (workWidth - windowWidth) / 2,
                      workY + (workHeight - windowHeight) / 2);
     {
@@ -1545,6 +1810,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     }
 
     auto shutdown = [&](int code, const std::string& error) -> int {
+        g_uiRuntime = nullptr;
         if (!error.empty()) {
             logLine(error);
         }
@@ -1580,6 +1846,9 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     }
     const Theme theme = MakeTheme(true);
     DrawList drawList;
+    UiWidgetSystem uiRuntime;
+    uiRuntime.Reset();
+    g_uiRuntime = &uiRuntime;
 
     if (api->InitRuntime) {
         api->InitRuntime(&PlayerGetKey);
@@ -1627,6 +1896,11 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         &PlayerApiSetFieldValue,
         &PlayerApiGetFieldString,
         &PlayerApiSetFieldString,
+        &PlayerApiGetObjectVisible,
+        &PlayerApiSetObjectVisible,
+        &PlayerApiGetUiComponent,
+        &PlayerUiWasClicked,
+        &PlayerUiIsDragging,
     };
     if (api->InitGameObject) {
         api->InitGameObject(&gameObjectApi);
@@ -1677,6 +1951,29 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             g_mouseButtonReleased[button] = !down && g_mouseButtonHeld[button];
             g_mouseButtonHeld[button] = down;
         }
+        GpuSceneCamera camera;
+        if (!BuildGpuCamera(doc, camera)) {
+            camera = GpuSceneCamera{};
+        }
+        UiWidgetCamera uiCamera;
+        uiCamera.eye = camera.eye;
+        uiCamera.right = camera.right;
+        uiCamera.up = camera.up;
+        uiCamera.forward = camera.forward;
+        uiCamera.perspective = camera.perspective;
+        uiCamera.tanHalfFov = camera.tanHalfFov;
+        uiCamera.orthoSize = camera.orthoSize;
+        uiCamera.nearPlane = camera.nearPlane;
+        uiCamera.farPlane = camera.farPlane;
+        UiWidgetInput uiInput;
+        (void)PlayerGetMousePosition(&uiInput.mouseX, &uiInput.mouseY);
+        uiInput.mouseDown = g_mouseButtonHeld[0];
+        uiInput.mousePressed = g_mouseButtonPressed[0];
+        uiInput.mouseReleased = g_mouseButtonReleased[0];
+        uiInput.chars.swap(g_playerPendingChars);
+        uiInput.keys.swap(g_playerPendingKeys);
+        uiRuntime.Update(doc, {static_cast<float>(fbWidth), static_cast<float>(fbHeight)},
+                         uiCamera, uiInput, dt);
         for (size_t index = 0; index < runtime.size(); ++index) {
             RuntimeInstance* pointer = runtime[index].get();
             if (pointer == nullptr) {
@@ -1722,10 +2019,6 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         // renderer waits on or acquires a swapchain image. The scene is then
         // recorded into the same command buffer as the UI, so no host wait
         // sits between scene work and presentation.
-        GpuSceneCamera camera;
-        if (!BuildGpuCamera(doc, camera)) {
-            camera = GpuSceneCamera{};
-        }
         if (!gpuScene->PrepareFrame(doc, camera, projectRoot, static_cast<uint32_t>(fbWidth),
                                     static_cast<uint32_t>(fbHeight))) {
             logLine("[错误] GPU 场景准备失败");
@@ -1758,6 +2051,8 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                          FontAtlas::kFaceRegular, textPx, Color{0, 0, 0, 150});
         drawList.AddText(fonts, textX, baseline, overlay, FontAtlas::kFaceRegular, textPx,
                          Color{255, 255, 255, 235});
+        uiRuntime.Draw(doc, {static_cast<float>(fbWidth), static_cast<float>(fbHeight)},
+                       uiCamera, fonts, drawList, projectRoot, true);
 
         bool sceneRecorded = false;
         uint32_t sceneFrameIndex = 0;
@@ -1809,6 +2104,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         }
     }
 
+    g_uiRuntime = nullptr;
     destroyRuntime();
     library.Unload();
     gpuScene.reset();

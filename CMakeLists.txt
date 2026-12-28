@@ -193,6 +193,8 @@ add_executable(IntroEngine WIN32
     src/render/font.h
     src/render/draw.cpp
     src/render/draw.h
+    src/render/ui_widgets.cpp
+    src/render/ui_widgets.h
     src/ui/dialogs/file_picker.cpp
     src/ui/dialogs/file_picker.h
     src/ui/dialogs/file_picker_window.cpp
@@ -235,6 +237,7 @@ add_executable(IntroEngine WIN32
     src/editor/code/completion_data.inc
     src/scene/scene.cpp
     src/scene/scene.h
+    src/scene/scene_ui.cpp
     src/scene/scene_texture.cpp
     src/scene/scene_texture.h
     src/scene/scene_material.cpp

@@ -423,6 +423,9 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y,
     float bestWireDepth = 1.0e30f;
     float bestWireDistanceSq = 1.0e30f;
     for (const SceneObject& object : doc.Objects()) {
+        if (!doc.IsObjectEffectivelyVisible(object.id)) {
+            continue;
+        }
         if (object.mesh.has_value() && object.mesh->polygons.empty() &&
             !object.mesh->wireEdges.empty()) {
             // Wire-only meshes (圆环) are picked against their projected

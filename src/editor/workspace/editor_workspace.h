@@ -19,6 +19,7 @@
 #include "ui/shortcuts.h"
 #include "ui/text_edit.h"
 #include "render/theme.h"
+#include "render/ui_widgets.h"
 #include "core/ui_types.h"
 
 namespace intro {
@@ -426,6 +427,11 @@ public:
     // for the Image Texture node `nodeId` of the material panel `panelId`.
     std::function<void(int panelId, int nodeId, const std::string& currentStoredPath)>
         onBrowseImageFile;
+    // Request for the host window to open an image / font picker for one
+    // property of an object's UI component (field is the SceneUiField index).
+    std::function<void(int panelId, int objectId, bool font,
+                       const std::filesystem::path& initial)>
+        onBrowseSceneUiFile;
     // Applies an image chosen/dropped through the host picker to an Image
     // Texture node, recording one undoable material history entry.
     bool SetMaterialImagePath(int panelId, int nodeId, const std::filesystem::path& path,
@@ -435,6 +441,10 @@ public:
     bool SetSceneMeshRendererMaterialFile(int panelId, int objectId, int rendererIndex,
                                           const std::filesystem::path& path,
                                           std::string* error = nullptr);
+    // Applies an image / font chosen through the host picker to one property
+    // of an object's UI component (field 4 = image, 7 = font).
+    bool SetSceneUiFile(int panelId, int objectId, int field,
+                        const std::filesystem::path& path, std::string* error = nullptr);
     int PanelCount() const { return static_cast<int>(panels_.size()); }
     int ExplorerCount() const;
     // Code editor panels (multi-tab, Vulkan-drawn).
@@ -499,6 +509,10 @@ public:
     Rect SceneMarqueeRect() const;
     int HoverSceneObjectId() const { return hoverSceneObjectId_; }
     Rect SceneObjectViewportRect(int panelId, int objectId) const;
+    Rect SceneObjectVisibilityRect(int panelId);
+    bool SceneObjectVisible(int panelId, int objectId) const;
+    int SceneUiFieldCount(int panelId);
+    Rect SceneUiFieldRect(int panelId, int field);
     Rect PanelRect(int panelId) const;
     Rect PanelHeaderRect(int panelId) const;
     // Drag/title row of a panel. File explorers no longer draw a separate
@@ -686,7 +700,7 @@ public:
     }
     bool HasScenePropertyEdit() const {
         return propertyEdit_.field != ScenePropertyField::None ||
-               propertyEdit_.scriptInstance >= 0;
+               propertyEdit_.scriptInstance >= 0 || propertyEdit_.scriptInstance == -2;
     }
     bool ScenePropertyEditActive() const { return HasScenePropertyEdit(); }
     std::string ScenePropertyEditText() const { return propertyEdit_.text; }
@@ -1102,8 +1116,23 @@ private:
         std::vector<SceneScriptFieldLayout> fields;
     };
 
+    struct SceneUiFieldLayout {
+        int field = 0;
+        int type = 0; // ScriptFieldType-compatible value for the text editor
+        Rect rect{};
+        Rect pickerButton{};
+    };
+
+    struct SceneUiLayout {
+        Rect card{};
+        Rect header{};
+        Rect removeButton{};
+        std::vector<SceneUiFieldLayout> fields;
+    };
+
     struct ScenePropertyLayout {
         Rect nameField{};
+        Rect visibilityButton{};
         Rect componentsHeader{};
         Rect transformCard{};
         Rect transformHeader{};
@@ -1121,6 +1150,8 @@ private:
         Rect cameraRemoveButton{};
         // One card per attached C++ script component, in attach order.
         std::vector<SceneScriptLayout> scripts;
+        // One card for the object's UI component (at most one per object).
+        SceneUiLayout ui;
         // Skeleton card (bones list + selected bone head/tail fields).
         Rect boneCard{};
         Rect boneHeader{};
@@ -1245,6 +1276,8 @@ private:
         bool restoreLight = false;
         SceneCamera originalCamera;
         bool restoreCamera = false;
+        SceneUiElement originalUi;
+        bool restoreUi = false;
         SceneMeshRenderer originalMeshRenderer;
         bool restoreMeshRenderer = false;
         // Which Mesh Renderer card the edited field belongs to.
@@ -1264,7 +1297,7 @@ private:
         bool mouseSelecting = false;
     };
 
-    static constexpr int kMaxPropertyPopupItems = 8;
+    static constexpr int kMaxPropertyPopupItems = 16;
 
     // A real dropdown / component picker floating above the properties panel.
     // It is modal like a menu: Esc or a press outside dismisses it.
@@ -2228,6 +2261,7 @@ private:
     Rect ScenePropertyEditFieldRect(const Panel& panel) const;
     void StartSceneScriptFieldEdit(Panel& panel, int instanceIndex, int fieldIndex,
                                    int component, SceneScriptFieldLayout layoutField);
+    void StartSceneUiFieldEdit(Panel& panel, int fieldIndex);
     // Parsed metadata for a project script (cached per path).
     const intro::ScriptClassInfo* FindScriptClassInfo(const std::string& scriptPath,
                                                       const std::string& className);
@@ -2254,6 +2288,7 @@ private:
                               const std::vector<int>* boneChoices = nullptr);
     bool AddComponentToActiveObject(Panel& panel, SceneComponentType type);
     bool RemoveSceneComponentFromActiveObject(Panel& panel, SceneComponentType type);
+    bool ToggleActiveObjectVisibility(Panel& panel);
     bool RemoveLightFromActiveObject(Panel& panel);
     bool ToggleSceneMeshRendererFlag(Panel& panel, ScenePropertyField field,
                                      int rendererIndex = 0);
@@ -2392,6 +2427,7 @@ private:
 
     SceneClipboard outlinerClipboard_;
     PropertyEditState propertyEdit_;
+    UiWidgetSystem sceneUiWidgets_;
     PropertyPopupState propertyPopup_;
     SceneTransformModalState transformModal_;
     mutable std::shared_ptr<SceneMeshEditOverlayCache> meshEditCache_;

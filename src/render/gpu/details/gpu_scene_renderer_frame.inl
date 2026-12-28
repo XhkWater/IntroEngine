@@ -43,7 +43,8 @@ bool GpuSceneRenderer::PrepareFrame(const SceneDocument& scene, const GpuSceneCa
     const Vec3 kDefaultSolidTint{0.84f, 0.86f, 0.90f};
 
     for (const SceneObject& object : scene.Objects()) {
-        if (!object.mesh.has_value() || !SceneObjectHasEnabledMeshRenderer(object)) {
+        if (!scene.IsObjectEffectivelyVisible(object.id) || !object.mesh.has_value() ||
+            !SceneObjectHasEnabledMeshRenderer(object)) {
             continue;
         }
         SceneMesh posedMesh;
@@ -282,7 +283,7 @@ bool GpuSceneRenderer::PrepareFrame(const SceneDocument& scene, const GpuSceneCa
     };
     std::vector<PlayerSceneLight> sceneLights;
     for (const SceneObject& object : scene.Objects()) {
-        if (!object.light.has_value()) {
+        if (!object.light.has_value() || !scene.IsObjectEffectivelyVisible(object.id)) {
             continue;
         }
         PlayerSceneLight item;
