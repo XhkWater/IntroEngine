@@ -1035,6 +1035,61 @@ void EditorWorkspace::UpdateCursor() {
                       : CursorType::Arrow;
         return;
     }
+    for (const auto& scenePanel : panels_) {
+        if (scenePanel->type != PanelType::SceneEditor || !scenePanel->scene.loaded) {
+            continue;
+        }
+        const SceneActionState& action = scenePanel->sceneAction;
+        if (!action.renaming && !action.fpsEditing && !action.curveEditor.open) {
+            continue;
+        }
+        const SceneObject* object =
+            scenePanel->scene.doc.FindObject(scenePanel->scene.activeObject);
+        const int boneCount = object ? static_cast<int>(object->bones.size()) : 0;
+        const SceneActionLayoutRects layout = ComputeSceneActionLayout(
+            SceneActionDockRect(*scenePanel), scale_, action.collapsed, boneCount);
+        if (action.curveEditor.open) {
+            const SceneActionCurveLayoutRects curve =
+                ComputeSceneActionCurveLayout(layout, scenePanel->rect, scale_);
+            cursor_ = CursorType::Arrow;
+            if (action.curveEditor.interpolation == SceneActionInterpolation::Custom &&
+                curve.equationField.w > 0.0f &&
+                curve.equationField.contains(mouseX_, mouseY_)) {
+                cursor_ = CursorType::IBeam;
+            } else {
+                bool overButton = curve.closeButton.contains(mouseX_, mouseY_) ||
+                                  curve.applyButton.contains(mouseX_, mouseY_) ||
+                                  curve.equationField.contains(mouseX_, mouseY_);
+                for (int i = 0; i < kSceneActionCurvePresetCount && !overButton; ++i) {
+                    overButton = curve.presets[i].contains(mouseX_, mouseY_);
+                }
+                if (!overButton && SceneActionIsEasingCurve(action.curveEditor.interpolation)) {
+                    for (int i = 0; i < kSceneActionEasingCount; ++i) {
+                        overButton = curve.easingButtons[i].contains(mouseX_, mouseY_);
+                        if (overButton) {
+                            break;
+                        }
+                    }
+                }
+                if (overButton) {
+                    cursor_ = CursorType::Hand;
+                }
+            }
+            return;
+        }
+        if (action.renaming) {
+            cursor_ = layout.valid && layout.actionButton.contains(mouseX_, mouseY_)
+                          ? CursorType::IBeam
+                          : CursorType::Arrow;
+            return;
+        }
+        if (action.fpsEditing) {
+            cursor_ = layout.valid && layout.fpsValue.contains(mouseX_, mouseY_)
+                          ? CursorType::IBeam
+                          : CursorType::Arrow;
+            return;
+        }
+    }
     if (modal_.kind != ModalKind::None) {
         if (modal_.confirmRect.contains(mouseX_, mouseY_) ||
             modal_.cancelRect.contains(mouseX_, mouseY_) ||

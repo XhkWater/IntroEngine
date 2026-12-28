@@ -44,6 +44,26 @@ enum class DropZone {
     Center,
 };
 
+// Per-segment interpolation used by the action editor's function-curve editor.
+// The values mirror Blender's keyframe interpolation choices; Custom evaluates
+// the user's f(t) equation with t in [0, 1].
+enum class SceneActionInterpolation {
+    Linear = 0,
+    Constant,
+    Bezier,
+    Sine,
+    Quad,
+    Cubic,
+    Quart,
+    Quint,
+    Expo,
+    Circ,
+    Back,
+    Bounce,
+    Elastic,
+    Custom,
+};
+
 enum class ExplorerAction {
     NewFile = 0,
     NewFolder = 1,
@@ -744,6 +764,23 @@ public:
     bool PlaySceneActionOnObject(int panelId, const std::string& actionName,
                                  int objectId);
     void StopSceneAction(int panelId);
+    // Action-editor UI geometry / state, for automated UI tests and previews.
+    Rect SceneActionControlRect(int panelId, const std::string& control) const;
+    Rect SceneActionTimelineRect(int panelId) const;
+    Rect SceneActionKeyframeRect(int panelId, int objectId, int channel, int frame) const;
+    bool SceneActionCurveEditorOpen(int panelId) const;
+    Rect SceneActionCurvePresetRect(int panelId, int index) const;
+    Rect SceneActionCurveEasingRect(int panelId, int index) const;
+    Rect SceneActionCurveEquationRect(int panelId) const;
+    Rect SceneActionCurveApplyRect(int panelId) const;
+    int SceneActionSelectedKeyframeCount(int panelId) const;
+    SceneActionInterpolation SceneActionKeyframeInterpolation(
+        int panelId, int objectId, int channel, int frame) const;
+    int SceneActionKeyframeEasing(int panelId, int objectId, int channel, int frame) const;
+    std::string SceneActionKeyframeEquation(int panelId, int objectId, int channel,
+                                            int frame) const;
+    bool SetSceneObjectTransformForPreview(int panelId, int objectId, const Vec3& position,
+                                           const Vec3& rotation, const Vec3& scale);
     // Material Mode (材质设置): only polygon faces are selectable and the
     // floating palette lists one button per Mesh Renderer with its 编号.
     // The first nine renderers carry a 1..9 shortcut badge, later ones none.
@@ -1277,6 +1314,30 @@ private:
     struct SceneActionKeyframe {
         int frame = 0;
         float value = 0.0f;
+        SceneActionInterpolation interpolation = SceneActionInterpolation::Linear;
+        // 0 = automatic, 1 = ease in, 2 = ease out, 3 = ease in-out.
+        int easing = 0;
+        std::string equation;
+    };
+
+    struct SceneActionKeyframeRef {
+        int objectId = -1;
+        int channel = -1;
+        int frame = 0;
+    };
+
+    struct SceneActionCurveEditorState {
+        bool open = false;
+        int objectId = -1;
+        int channel = -1;
+        int frameA = -1;
+        int frameB = -1;
+        SceneActionInterpolation interpolation = SceneActionInterpolation::Linear;
+        int easing = 0;
+        TextEditState equation;
+        float equationScrollX = 0.0f;
+        bool equationMouseSelecting = false;
+        std::string error;
     };
 
     // One named action clip. Each object owns 9 transform channels (position,
@@ -1304,15 +1365,27 @@ private:
         // Named clips; currentAction indexes `actions` (-1 when none yet).
         std::vector<SceneActionClip> actions;
         int currentAction = -1;
-        // Root object of the current playback (children are applied too).
+        // Explicit root object for scripted playback (its children are applied
+        // too). -1 means playback follows the current scene selection.
         int playingRootObjectId = -1;
         // Inline rename state for the current clip.
         bool renaming = false;
-        std::string renameText;
+        TextEditState renameEdit;
         std::string renameOriginal;
+        float renameScrollX = 0.0f;
+        bool renameMouseSelecting = false;
+        bool renameError = false;
+        // Editable FPS input in the header.
+        bool fpsEditing = false;
+        TextEditState fpsEdit;
+        float fpsScrollX = 0.0f;
+        bool fpsMouseSelecting = false;
         // Action-name dropdown under the header selector.
         bool actionDropdownOpen = false;
         int actionDropdownFirst = 0;
+        // Selected keyframe diamonds and the T function-curve popup.
+        std::vector<SceneActionKeyframeRef> selectedKeyframes;
+        SceneActionCurveEditorState curveEditor;
     };
 
     // Left-button press / drag in the 3D view. A press that never crosses the
@@ -1939,7 +2012,14 @@ private:
     void ApplySceneActionAnimation(Panel& panel);
     bool HandleSceneActionKeys(const UiInput& input);
     void HandleSceneActionPress(Panel& panel, const UiInput& input);
+    bool HandleSceneActionOverlayInput(const UiInput& input);
+    bool HandleSceneActionCurveOverlayInput(Panel& panel, const UiInput& input);
     void InsertSceneActionKeyframes(Panel& panel);
+    std::vector<int> SelectedSceneActionObjectIds(const Panel& panel) const;
+    bool CommitSceneActionRename(Panel& panel);
+    void CommitSceneActionFps(Panel& panel);
+    void OpenSceneActionCurveEditor(Panel& panel);
+    bool ApplySceneActionCurveEditor(Panel& panel, bool close);
     void DrawSceneActionEditor(DrawList& drawList, Panel& panel);
     void DrawSceneBones(DrawList& drawList, const Panel& panel);
     SceneActionClip* CurrentSceneActionClip(SceneActionState& action);

@@ -166,6 +166,15 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     AdvanceAnimations(input.time);
     UpdateSceneActionPlayback(input.time);
 
+    if (HandleSceneActionOverlayInput(input)) {
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
+    }
+
     if (inlineEdit_.kind != InlineEditKind::None) {
         UpdateInlineEditInput(input);
         ComputeLayout();
@@ -953,7 +962,9 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                     SceneActionFrameAtX(layout.timeline, mouseX_);
                 ApplySceneActionAnimation(*actionPanel);
             }
-        } else if (!input.mouseReleased) {
+        } else {
+            // The button-up frame itself (and any later idle frame) ends the
+            // drag; otherwise the next click would keep scrubbing.
             actionPanel->sceneAction.scrubbing = false;
         }
     }
