@@ -238,7 +238,13 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
         if (fieldRect.w > 1.0f && fieldRect.h > 1.0f &&
             fieldRect.contains(input.mouseX, input.mouseY)) {
             const ScenePropertyField field = static_cast<ScenePropertyField>(index);
-            if (IsSceneEnumField(field)) {
+            if (field == ScenePropertyField::BoneConstraintEnabled) {
+                (void)ToggleBoneChildOfConstraint(panel);
+            } else if (field == ScenePropertyField::BoneConstraintSetInverse) {
+                (void)ApplyBoneChildOfInverse(panel, false);
+            } else if (field == ScenePropertyField::BoneConstraintClearInverse) {
+                (void)ApplyBoneChildOfInverse(panel, true);
+            } else if (IsSceneEnumField(field)) {
                 // A real dropdown: clicking opens the list of choices anchored
                 // below the field. The value only changes when an option is
                 // picked.
@@ -298,6 +304,72 @@ void EditorWorkspace::OpenPropertyDropdown(Panel& panel, ScenePropertyField fiel
     }
     const int index = static_cast<int>(field);
     if (index < 0 || index >= static_cast<int>(ScenePropertyField::Count)) {
+        return;
+    }
+    if (field == ScenePropertyField::BoneConstraintTargetObject ||
+        field == ScenePropertyField::BoneConstraintTargetBone) {
+        if (state.selectedBone < 0 ||
+            static_cast<size_t>(state.selectedBone) >= object->bones.size()) {
+            return;
+        }
+        const SceneBone& bone = object->bones[static_cast<size_t>(state.selectedBone)];
+        propertyPopup_ = PropertyPopupState{};
+        propertyPopup_.kind = PropertyPopupKind::Dropdown;
+        propertyPopup_.panelId = panel.id;
+        propertyPopup_.objectId = state.activeObject;
+        propertyPopup_.field = field;
+        propertyPopup_.anchor = state.propertyLayout.fields[index];
+        propertyPopup_.itemCount = 0;
+        propertyPopup_.selectedIndex = 0;
+        auto addOption = [&](const std::string& label, int choice, bool selected) {
+            if (propertyPopup_.itemCount >= kMaxPropertyPopupItems) {
+                return;
+            }
+            const int slot = propertyPopup_.itemCount++;
+            propertyPopup_.labels[slot] = label;
+            propertyPopup_.enabled[slot] = true;
+            propertyPopup_.hints[slot] = selected ? "当前" : "";
+            propertyPopup_.boneChoices.push_back(choice);
+            if (selected) {
+                propertyPopup_.selectedIndex = slot;
+            }
+        };
+        if (field == ScenePropertyField::BoneConstraintTargetObject) {
+            addOption("无", -1, bone.childOf.targetObjectId < 0 ||
+                                       !state.doc.IsObject(bone.childOf.targetObjectId));
+            // Put the current target in the first list slot so it is always
+            // visible even when the scene has more than eight objects.
+            if (state.doc.IsObject(bone.childOf.targetObjectId)) {
+                if (const SceneObject* target =
+                        state.doc.FindObject(bone.childOf.targetObjectId)) {
+                    addOption(target->name, target->id, true);
+                }
+            }
+            for (const SceneObject& candidate : state.doc.Objects()) {
+                if (candidate.id != bone.childOf.targetObjectId) {
+                    addOption(candidate.name, candidate.id, false);
+                }
+            }
+        } else {
+            const SceneObject* target = state.doc.FindObject(bone.childOf.targetObjectId);
+            const bool hasBone =
+                target && bone.childOf.targetBone >= 0 &&
+                static_cast<size_t>(bone.childOf.targetBone) < target->bones.size();
+            addOption("整个物体", -1, !hasBone);
+            if (hasBone) {
+                addOption(target->bones[static_cast<size_t>(bone.childOf.targetBone)].name,
+                          bone.childOf.targetBone, true);
+            }
+            if (target) {
+                for (size_t b = 0; b < target->bones.size(); ++b) {
+                    if (hasBone && static_cast<int>(b) == bone.childOf.targetBone) {
+                        continue;
+                    }
+                    addOption(target->bones[b].name, static_cast<int>(b), false);
+                }
+            }
+        }
+        LayoutPropertyPopup();
         return;
     }
     Rect fieldRect{};
@@ -499,8 +571,62 @@ bool EditorWorkspace::ApplyBoneParentChoice(Panel& panel, int optionIndex) {
     return true;
 }
 
+bool EditorWorkspace::ToggleBoneChildOfConstraint(Panel& panel) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
+        return false;
+    }
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || state.selectedBone < 0 ||
+        static_cast<size_t>(state.selectedBone) >= object->bones.size()) {
+        return false;
+    }
+    SceneBoneChildOf& constraint =
+        object->bones[static_cast<size_t>(state.selectedBone)].childOf;
+    constraint.enabled = !constraint.enabled;
+    MarkSceneDirty(panel);
+    LayoutSceneProperties(panel);
+    ClampScenePropertiesScroll(panel);
+    CommitSceneHistory(panel, constraint.enabled ? "启用 Child Of 约束"
+                                                : "停用 Child Of 约束");
+    return true;
+}
+
+bool EditorWorkspace::ApplyBoneChildOfInverse(Panel& panel, bool clear) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
+        return false;
+    }
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || state.selectedBone < 0 ||
+        static_cast<size_t>(state.selectedBone) >= object->bones.size()) {
+        return false;
+    }
+    SceneBoneChildOf& constraint =
+        object->bones[static_cast<size_t>(state.selectedBone)].childOf;
+    if (clear) {
+        if (Mat4IsIdentity(constraint.inverse)) {
+            return true;
+        }
+        constraint.inverse = IdentityMat4();
+    } else {
+        Mat4 inverse = IdentityMat4();
+        if (!SceneBoneComputeChildOfInverse(state.doc, object->id, state.selectedBone,
+                                            &inverse)) {
+            return false;
+        }
+        constraint.inverse = inverse;
+    }
+    MarkSceneDirty(panel);
+    LayoutSceneProperties(panel);
+    ClampScenePropertiesScroll(panel);
+    CommitSceneHistory(panel, clear ? "清除 Child Of 逆矩阵" : "设置 Child Of 逆矩阵");
+    return true;
+}
+
 bool EditorWorkspace::SetScenePropertyEnum(Panel& panel, ScenePropertyField field,
-                                           int optionIndex, int rendererIndex) {
+                                           int optionIndex, int rendererIndex,
+                                           const std::vector<int>* boneChoices) {
     if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
         !panel.scene.loaded || !IsSceneEnumField(field)) {
         return false;
@@ -509,6 +635,44 @@ bool EditorWorkspace::SetScenePropertyEnum(Panel& panel, ScenePropertyField fiel
     SceneObject* object = state.doc.FindObject(state.activeObject);
     if (!object) {
         return false;
+    }
+    if (field == ScenePropertyField::BoneConstraintTargetObject ||
+        field == ScenePropertyField::BoneConstraintTargetBone) {
+        if (state.selectedBone < 0 ||
+            static_cast<size_t>(state.selectedBone) >= object->bones.size() ||
+            boneChoices == nullptr || optionIndex < 0 ||
+            static_cast<size_t>(optionIndex) >= boneChoices->size()) {
+            return false;
+        }
+        SceneBoneChildOf& constraint =
+            object->bones[static_cast<size_t>(state.selectedBone)].childOf;
+        const int choice = (*boneChoices)[static_cast<size_t>(optionIndex)];
+        if (field == ScenePropertyField::BoneConstraintTargetObject) {
+            if (choice >= 0 && !state.doc.IsObject(choice)) {
+                return false;
+            }
+            if (constraint.targetObjectId == choice) {
+                return true;
+            }
+            constraint.targetObjectId = choice;
+            constraint.targetBone = -1;
+        } else {
+            const SceneObject* target = state.doc.FindObject(constraint.targetObjectId);
+            if (choice >= 0 &&
+                (!target || static_cast<size_t>(choice) >= target->bones.size())) {
+                return false;
+            }
+            if (constraint.targetBone == choice) {
+                return true;
+            }
+            constraint.targetBone = choice;
+        }
+        MarkSceneDirty(panel);
+        LayoutSceneProperties(panel);
+        ClampScenePropertiesScroll(panel);
+        state.typeAheadPrefix.clear();
+        CommitSceneHistory(panel, "修改 Child Of 约束");
+        return true;
     }
     const int count = SceneEnumOptionCount(field);
     if (optionIndex < 0 || optionIndex >= count) {

@@ -46,6 +46,135 @@ std::vector<Mat4> SceneBonePoseMatrices(const std::vector<SceneBone>& bones) {
     return matrices;
 }
 
+namespace {
+Mat4 SceneBoneBlendMatrices(const Mat4& from, const Mat4& to, float weight) {
+    Mat4 result;
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            result.m[row][column] =
+                from.m[row][column] * (1.0f - weight) + to.m[row][column] * weight;
+        }
+    }
+    return result;
+}
+
+bool SceneBoneChildOfTargetLocal(const SceneDocument& doc, const SceneObject& owner,
+                                 const Mat4& ownerWorldInverse, int ownerBoneIndex,
+                                 const std::vector<Mat4>& ownerBasePoses, Mat4* out) {
+    if (ownerBoneIndex < 0 || static_cast<size_t>(ownerBoneIndex) >= owner.bones.size()) {
+        return false;
+    }
+    const SceneBoneChildOf& constraint =
+        owner.bones[static_cast<size_t>(ownerBoneIndex)].childOf;
+    const SceneObject* target = doc.FindObject(constraint.targetObjectId);
+    if (!target) {
+        return false;
+    }
+    Mat4 targetLocal = IdentityMat4();
+    if (target->id == owner.id) {
+        if (constraint.targetBone >= 0 &&
+            static_cast<size_t>(constraint.targetBone) < ownerBasePoses.size()) {
+            targetLocal = ownerBasePoses[static_cast<size_t>(constraint.targetBone)];
+        }
+    } else {
+        const std::vector<Mat4> targetPoses = SceneBonePoseMatrices(target->bones);
+        Mat4 targetPose = IdentityMat4();
+        if (constraint.targetBone >= 0 &&
+            static_cast<size_t>(constraint.targetBone) < targetPoses.size()) {
+            targetPose = targetPoses[static_cast<size_t>(constraint.targetBone)];
+        }
+        const Mat4 targetWorld = MultiplyMat4(doc.WorldMatrix(target->id), targetPose);
+        targetLocal = MultiplyMat4(ownerWorldInverse, targetWorld);
+    }
+    if (out != nullptr) {
+        *out = targetLocal;
+    }
+    return true;
+}
+} // namespace
+
+std::vector<Mat4> SceneBonePoseMatrices(const SceneDocument& doc, int objectId) {
+    const SceneObject* owner = doc.FindObject(objectId);
+    if (!owner || owner->bones.empty()) {
+        return {};
+    }
+    const size_t count = owner->bones.size();
+    const std::vector<Mat4> base = SceneBonePoseMatrices(owner->bones);
+    std::vector<Mat4> matrices(count, IdentityMat4());
+    std::vector<uint8_t> state(count, 0);
+    Mat4 ownerWorldInverse = IdentityMat4();
+    if (!InvertMat4(doc.WorldMatrix(objectId), ownerWorldInverse)) {
+        ownerWorldInverse = IdentityMat4();
+    }
+    std::function<void(size_t)> visit = [&](size_t index) {
+        if (index >= count || state[index] == 2) {
+            return;
+        }
+        if (state[index] == 1) {
+            return; // malformed cycle: the edge is cut and acts as a root
+        }
+        state[index] = 1;
+        Mat4 parentPose = IdentityMat4();
+        const int parent = owner->bones[index].parent;
+        if (parent >= 0 && static_cast<size_t>(parent) < count &&
+            static_cast<size_t>(parent) != index) {
+            visit(static_cast<size_t>(parent));
+            if (state[static_cast<size_t>(parent)] == 2) {
+                parentPose = matrices[static_cast<size_t>(parent)];
+            }
+        }
+        Mat4 pose = MultiplyMat4(parentPose, SceneBoneAtHeadMatrix(owner->bones[index]));
+        const SceneBoneChildOf& constraint = owner->bones[index].childOf;
+        const float influence = std::clamp(constraint.influence, 0.0f, 1.0f);
+        Mat4 targetLocal = IdentityMat4();
+        if (constraint.enabled && influence > 0.0f &&
+            SceneBoneChildOfTargetLocal(doc, *owner, ownerWorldInverse,
+                                        static_cast<int>(index), base, &targetLocal)) {
+            // Child Of replaces this bone's hierarchy pose with the target
+            // pose; its own children then inherit the result through visit().
+            const Mat4 driven = MultiplyMat4(targetLocal, constraint.inverse);
+            pose = SceneBoneBlendMatrices(pose, driven, influence);
+        }
+        matrices[index] = pose;
+        state[index] = 2;
+    };
+    for (size_t i = 0; i < count; ++i) {
+        visit(i);
+    }
+    return matrices;
+}
+
+bool SceneBoneComputeChildOfInverse(const SceneDocument& doc, int objectId, int boneIndex,
+                                    Mat4* outInverse) {
+    const SceneObject* owner = doc.FindObject(objectId);
+    if (!owner || boneIndex < 0 ||
+        static_cast<size_t>(boneIndex) >= owner->bones.size()) {
+        return false;
+    }
+    const std::vector<Mat4> current = SceneBonePoseMatrices(doc, objectId);
+    if (static_cast<size_t>(boneIndex) >= current.size()) {
+        return false;
+    }
+    Mat4 ownerWorldInverse = IdentityMat4();
+    if (!InvertMat4(doc.WorldMatrix(objectId), ownerWorldInverse)) {
+        return false;
+    }
+    Mat4 targetLocal = IdentityMat4();
+    if (!SceneBoneChildOfTargetLocal(doc, *owner, ownerWorldInverse, boneIndex,
+                                     SceneBonePoseMatrices(owner->bones), &targetLocal)) {
+        return false;
+    }
+    Mat4 targetInverse = IdentityMat4();
+    if (!InvertMat4(targetLocal, targetInverse)) {
+        return false;
+    }
+    const Mat4 result = MultiplyMat4(targetInverse, current[static_cast<size_t>(boneIndex)]);
+    if (outInverse != nullptr) {
+        *outInverse = result;
+    }
+    return true;
+}
+
 bool SceneBoneCanSetParent(const std::vector<SceneBone>& bones, int boneIndex,
                            int newParent) {
     if (boneIndex < 0 || static_cast<size_t>(boneIndex) >= bones.size()) {
@@ -103,6 +232,41 @@ std::vector<Vec3> SceneDeformedMeshVertices(const SceneObject& object) {
         return result;
     }
     const std::vector<Mat4> poses = SceneBonePoseMatrices(object.bones);
+    result.reserve(object.mesh->vertices.size());
+    for (const Vec3& vertex : object.mesh->vertices) {
+        size_t nearest = 0;
+        float nearestDistanceSq = std::numeric_limits<float>::max();
+        for (size_t b = 0; b < object.bones.size(); ++b) {
+            const Vec3 closest = SceneBoneClosestPointOnSegment(
+                vertex, object.bones[b].head, object.bones[b].tail);
+            const float dx = vertex.x - closest.x;
+            const float dy = vertex.y - closest.y;
+            const float dz = vertex.z - closest.z;
+            const float distanceSq = dx * dx + dy * dy + dz * dz;
+            if (distanceSq < nearestDistanceSq) {
+                nearestDistanceSq = distanceSq;
+                nearest = b;
+            }
+        }
+        const Mat4& pose = poses[nearest];
+        result.push_back(Vec3{
+            pose.m[0][0] * vertex.x + pose.m[0][1] * vertex.y + pose.m[0][2] * vertex.z +
+                pose.m[0][3],
+            pose.m[1][0] * vertex.x + pose.m[1][1] * vertex.y + pose.m[1][2] * vertex.z +
+                pose.m[1][3],
+            pose.m[2][0] * vertex.x + pose.m[2][1] * vertex.y + pose.m[2][2] * vertex.z +
+                pose.m[2][3]});
+    }
+    return result;
+}
+
+std::vector<Vec3> SceneDeformedMeshVertices(const SceneDocument& doc,
+                                            const SceneObject& object) {
+    std::vector<Vec3> result;
+    if (!object.mesh.has_value() || object.bones.empty()) {
+        return result;
+    }
+    const std::vector<Mat4> poses = SceneBonePoseMatrices(doc, object.id);
     result.reserve(object.mesh->vertices.size());
     for (const Vec3& vertex : object.mesh->vertices) {
         size_t nearest = 0;
@@ -522,6 +686,27 @@ std::vector<int> SceneDocument::PasteClipboard(SceneClipboard& clip, int targetC
         clip.roots = std::move(remaining);
         if (clip.roots.empty()) {
             clip.cut = false;
+        }
+    }
+    // Child Of targets follow pasted objects by their new ids. A target that
+    // was not part of this paste is dropped instead of pointing at an unrelated
+    // original after the cloned object is edited.
+    for (const auto& entry : clip.objects) {
+        const auto mapped = newObjectIds.find(entry.sourceId);
+        if (mapped == newObjectIds.end()) {
+            continue;
+        }
+        SceneObject* cloned = FindObject(mapped->second);
+        if (!cloned) {
+            continue;
+        }
+        for (SceneBone& bone : cloned->bones) {
+            const auto target = newObjectIds.find(bone.childOf.targetObjectId);
+            if (target != newObjectIds.end()) {
+                bone.childOf.targetObjectId = target->second;
+            } else {
+                bone.childOf = SceneBoneChildOf{};
+            }
         }
     }
     return newRoots;

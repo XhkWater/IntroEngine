@@ -400,7 +400,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
             if (!object.bones.empty() &&
                 !(state.editMode && state.editObjectId == object.id)) {
                 posedMesh = *object.mesh;
-                posedMesh.vertices = SceneDeformedMeshVertices(object);
+                posedMesh.vertices = SceneDeformedMeshVertices(doc, object);
             }
             const bool poseMesh = !object.bones.empty() &&
                                   !(state.editMode && state.editObjectId == object.id);
@@ -556,7 +556,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
                 SceneMesh posedMesh;
                 if (!object.bones.empty()) {
                     posedMesh = *object.mesh;
-                    posedMesh.vertices = SceneDeformedMeshVertices(object);
+                    posedMesh.vertices = SceneDeformedMeshVertices(doc, object);
                 }
                 const SceneMesh& mesh = object.bones.empty() ? *object.mesh : posedMesh;
                 const bool selected =
@@ -595,7 +595,7 @@ void EditorWorkspace::DrawSceneMeshObjects(DrawList& drawList, const Panel& pane
         SceneMesh posedMesh;
         if (!object.bones.empty() && !editing) {
             posedMesh = *object.mesh;
-            posedMesh.vertices = SceneDeformedMeshVertices(object);
+            posedMesh.vertices = SceneDeformedMeshVertices(doc, object);
         }
         const bool poseMesh = !object.bones.empty() && !editing;
         const SceneMesh& mesh = poseMesh ? posedMesh : *object.mesh;

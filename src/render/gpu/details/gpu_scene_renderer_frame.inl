@@ -49,7 +49,7 @@ bool GpuSceneRenderer::PrepareFrame(const SceneDocument& scene, const GpuSceneCa
         SceneMesh posedMesh;
         if (!object.bones.empty()) {
             posedMesh = *object.mesh;
-            std::vector<Vec3> deformed = SceneDeformedMeshVertices(object);
+            std::vector<Vec3> deformed = SceneDeformedMeshVertices(scene, object);
             if (!deformed.empty()) {
                 posedMesh.vertices = std::move(deformed);
             }

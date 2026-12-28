@@ -917,6 +917,122 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                         }
                         drawOptionField(layout.boneParentButton, parentName, false);
                     }
+                    const SceneBone& constraintBone =
+                        active->bones[static_cast<size_t>(state.selectedBone)];
+                    const SceneBoneChildOf& constraint = constraintBone.childOf;
+                    const auto drawBoneRowLabel = [&](ScenePropertyField fieldId,
+                                                      const char* text) {
+                        const Rect field = layout.fields[static_cast<int>(fieldId)];
+                        const Rect labelRect{
+                            prop.x + padX + S(8.0f), field.y,
+                            std::max(0.0f, field.x - (prop.x + padX + S(8.0f)) - S(4.0f)),
+                            field.h};
+                        if (field.w > 1.0f && labelRect.w > 0.0f) {
+                            drawList.AddTextEllipsized(
+                                fonts_, labelRect.x,
+                                BaselineInRect(labelRect, kFaceRegular, bodyPx), text,
+                                kFaceRegular, bodyPx, theme_.textDim, labelRect.w);
+                        }
+                    };
+                    const Rect toggleField = layout.fields[static_cast<int>(
+                        ScenePropertyField::BoneConstraintEnabled)];
+                    if (toggleField.w > 1.0f && toggleField.h > 1.0f) {
+                        const bool hovered =
+                            !overlayOpen && toggleField.contains(mouseX_, mouseY_);
+                        drawList.AddRoundedRect(
+                            toggleField, S(5.0f),
+                            hovered ? Mix(theme_.fieldBg, theme_.accent, 0.10f)
+                                    : WithAlpha(theme_.fieldBg, 180));
+                        drawList.AddRoundedRectOutline(
+                            toggleField, S(5.0f), std::max(1.0f, S(1.0f)),
+                            hovered ? theme_.fieldBorderFocus : theme_.fieldBorder);
+                        const float boxSize = S(14.0f);
+                        const Rect box{toggleField.x + S(8.0f),
+                                       toggleField.center().y - boxSize * 0.5f, boxSize,
+                                       boxSize};
+                        drawList.AddRoundedRect(
+                            box, S(3.0f),
+                            constraint.enabled ? theme_.accent : theme_.fieldBg);
+                        drawList.AddRoundedRectOutline(
+                            box, S(3.0f), std::max(1.0f, S(1.0f)),
+                            constraint.enabled ? theme_.accent : theme_.fieldBorder);
+                        if (constraint.enabled) {
+                            icons::Check(drawList, box.inset(S(2.5f)), theme_.accentText);
+                        }
+                        drawList.AddText(
+                            fonts_, toggleField.x + S(30.0f),
+                            BaselineInRect(toggleField, kFaceRegular, bodyPx),
+                            "Child Of 约束", kFaceRegular, bodyPx,
+                            constraint.enabled ? theme_.text : theme_.textDim);
+                        const std::string badge = constraint.enabled ? "已启用" : "未启用";
+                        drawList.AddTextEllipsized(
+                            fonts_, toggleField.right() - S(8.0f) -
+                                        fonts_.Measure(badge, kFaceRegular, bodyPx),
+                            BaselineInRect(toggleField, kFaceRegular, bodyPx), badge,
+                            kFaceRegular, bodyPx,
+                            constraint.enabled ? theme_.accent : theme_.textFaint,
+                            S(70.0f));
+                    }
+                    if (constraint.enabled) {
+                        const SceneObject* target =
+                            state.doc.FindObject(constraint.targetObjectId);
+                        drawBoneRowLabel(ScenePropertyField::BoneConstraintTargetObject,
+                                         "目标");
+                        drawOptionField(
+                            layout.fields[static_cast<int>(
+                                ScenePropertyField::BoneConstraintTargetObject)],
+                            target ? target->name : std::string("无"), false,
+                            ScenePropertyField::BoneConstraintTargetObject);
+                        drawBoneRowLabel(ScenePropertyField::BoneConstraintTargetBone,
+                                         "目标骨骼");
+                        const std::string targetBoneName =
+                            target && constraint.targetBone >= 0 &&
+                                    static_cast<size_t>(constraint.targetBone) <
+                                        target->bones.size()
+                                ? target->bones[static_cast<size_t>(constraint.targetBone)].name
+                                : std::string("整个物体");
+                        drawOptionField(
+                            layout.fields[static_cast<int>(
+                                ScenePropertyField::BoneConstraintTargetBone)],
+                            targetBoneName, false,
+                            ScenePropertyField::BoneConstraintTargetBone);
+                        drawBoneRowLabel(ScenePropertyField::BoneConstraintInfluence,
+                                         "影响");
+                        const Rect influenceField = layout.fields[static_cast<int>(
+                            ScenePropertyField::BoneConstraintInfluence)];
+                        if (influenceField.w > 1.0f && influenceField.h > 1.0f) {
+                            drawEditableField(
+                                influenceField, ScenePropertyField::BoneConstraintInfluence,
+                                FormatSceneNumber(constraint.influence));
+                        }
+                        const auto drawConstraintButton = [&](ScenePropertyField fieldId,
+                                                              const char* label) {
+                            const Rect button = layout.fields[static_cast<int>(fieldId)];
+                            if (button.w <= 1.0f || button.h <= 1.0f) {
+                                return;
+                            }
+                            const bool hovered =
+                                !overlayOpen && button.contains(mouseX_, mouseY_);
+                            drawList.AddRoundedRect(
+                                button, S(5.0f),
+                                hovered ? Mix(theme_.fieldBg, theme_.accent, 0.12f)
+                                        : WithAlpha(theme_.fieldBg, 170));
+                            drawList.AddRoundedRectOutline(
+                                button, S(5.0f), std::max(1.0f, S(1.0f)),
+                                hovered ? theme_.fieldBorderFocus : theme_.fieldBorder);
+                            const float textWidth = fonts_.Measure(label, kFaceRegular, bodyPx);
+                            drawList.AddText(
+                                fonts_,
+                                button.x + std::max(S(4.0f), (button.w - textWidth) * 0.5f),
+                                BaselineInRect(button, kFaceRegular, bodyPx), label,
+                                kFaceRegular, bodyPx,
+                                hovered ? theme_.text : theme_.textDim);
+                        };
+                        drawConstraintButton(ScenePropertyField::BoneConstraintSetInverse,
+                                             "设置逆矩阵");
+                        drawConstraintButton(ScenePropertyField::BoneConstraintClearInverse,
+                                             "清除逆矩阵");
+                    }
                 }
                 const Rect addBone = layout.boneAddButton;
                 if (addBone.w > 1.0f && addBone.h > 1.0f) {

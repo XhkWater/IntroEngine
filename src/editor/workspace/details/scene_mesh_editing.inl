@@ -424,7 +424,7 @@ std::vector<Vec3> EditorWorkspace::SceneObjectDeformedVertices(int panelId,
         return {};
     }
     const SceneObject* object = panel->scene.doc.FindObject(objectId);
-    return object ? SceneDeformedMeshVertices(*object) : std::vector<Vec3>{};
+    return object ? SceneDeformedMeshVertices(panel->scene.doc, *object) : std::vector<Vec3>{};
 }
 
 SceneBoneJointSelection EditorWorkspace::SceneSelectedBoneJoint(int panelId) const {

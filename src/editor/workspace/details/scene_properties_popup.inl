@@ -25,7 +25,17 @@ void EditorWorkspace::LayoutPropertyPopup() {
             ClosePropertyPopup();
             return;
         }
-        if (propertyPopup_.field == ScenePropertyField::MeshRendererMaterialMode) {
+        if (propertyPopup_.field == ScenePropertyField::BoneConstraintTargetObject ||
+            propertyPopup_.field == ScenePropertyField::BoneConstraintTargetBone) {
+            if (state.selectedBone < 0 ||
+                static_cast<size_t>(state.selectedBone) >= object->bones.size()) {
+                ClosePropertyPopup();
+                return;
+            }
+            // Dynamic option lists were filled by OpenPropertyDropdown; only
+            // the anchor follows the current layout here.
+            anchor = state.propertyLayout.fields[index];
+        } else if (propertyPopup_.field == ScenePropertyField::MeshRendererMaterialMode) {
             const int rendererIndex = propertyPopup_.rendererIndex;
             if (rendererIndex < 0 ||
                 static_cast<size_t>(rendererIndex) >= object->meshRenderers.size() ||
@@ -169,13 +179,14 @@ void EditorWorkspace::UpdatePropertyPopupInput(const UiInput& input) {
         const PropertyPopupKind kind = propertyPopup_.kind;
         const ScenePropertyField field = propertyPopup_.field;
         const int rendererIndex = propertyPopup_.rendererIndex;
+        const std::vector<int> boneChoices = propertyPopup_.boneChoices;
         Panel* panel = FindPanel(propertyPopup_.panelId);
         ClosePropertyPopup();
         if (!panel || panel->type != PanelType::SceneEditor) {
             return;
         }
         if (kind == PropertyPopupKind::Dropdown) {
-            (void)SetScenePropertyEnum(*panel, field, item, rendererIndex);
+            (void)SetScenePropertyEnum(*panel, field, item, rendererIndex, &boneChoices);
         } else if (kind == PropertyPopupKind::BoneParentPicker) {
             (void)ApplyBoneParentChoice(*panel, item);
         } else if (kind == PropertyPopupKind::ComponentPicker) {

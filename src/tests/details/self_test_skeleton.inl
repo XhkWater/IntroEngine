@@ -215,6 +215,216 @@
                   "骨骼树和父级选择器可在属性面板中解除 / 重新设置父骨骼");
         }
 
+        // Blender-style Child Of: a bone follows another object (optionally a
+        // bone on it), Set Inverse preserves the current pose, influence blends
+        // between the hierarchy pose and the driven pose, and children inherit.
+        SceneDocument constraintDoc;
+        const int targetChild = constraintDoc.AddCubeObject(constraintDoc.RootCollection());
+        SceneObject* targetChildObject = constraintDoc.FindObject(targetChild);
+        targetChildObject->name = "ChildOf 目标";
+        targetChildObject->transform.position = {5.0f, 0.0f, 0.0f};
+        SceneBone targetChildBone;
+        targetChildBone.name = "目标骨骼";
+        targetChildBone.rotation = {90.0f, 0.0f, 0.0f};
+        targetChildObject->bones = {targetChildBone};
+        const int constraintOwner =
+            constraintDoc.AddCubeObject(constraintDoc.RootCollection());
+        SceneObject* constraintOwnerObject = constraintDoc.FindObject(constraintOwner);
+        constraintOwnerObject->name = "ChildOf 主体";
+        SceneBone constraintRoot;
+        constraintRoot.name = "约束根";
+        constraintRoot.head = {0.0f, 0.0f, 0.0f};
+        constraintRoot.tail = {0.0f, 0.0f, 1.0f};
+        SceneBone constraintChild;
+        constraintChild.name = "约束子";
+        constraintChild.parent = 0;
+        constraintChild.head = {0.0f, 0.0f, 1.0f};
+        constraintChild.tail = {0.0f, 0.0f, 2.0f};
+        constraintOwnerObject->bones = {constraintRoot, constraintChild};
+        SceneBoneChildOf& childOf = constraintOwnerObject->bones[0].childOf;
+        childOf.enabled = true;
+        childOf.targetObjectId = targetChild;
+        childOf.targetBone = -1;
+        childOf.influence = 1.0f;
+        childOf.inverse = IdentityMat4();
+        std::vector<Mat4> childOfPoses =
+            SceneBonePoseMatrices(constraintDoc, constraintOwner);
+        const bool childOfMovesBoneAndChild =
+            childOfPoses.size() == 2 &&
+            skeletonNear(skeletonTransformPoint(childOfPoses[0], constraintRoot.tail),
+                         {5.0f, 0.0f, 1.0f}) &&
+            skeletonNear(skeletonTransformPoint(childOfPoses[1], constraintChild.tail),
+                         {5.0f, 0.0f, 2.0f});
+        Mat4 childOfInverse = IdentityMat4();
+        // Compute while the constraint is off: Set Inverse must choose the
+        // matrix that keeps this unconstrained pose once it is enabled again.
+        constraintOwnerObject->bones[0].childOf.enabled = false;
+        const bool childOfInverseCall =
+            SceneBoneComputeChildOfInverse(constraintDoc, constraintOwner, 0,
+                                           &childOfInverse);
+        constraintOwnerObject->bones[0].childOf.enabled = true;
+        const bool childOfInverseComputed =
+            childOfInverseCall &&
+            skeletonNear({childOfInverse.m[0][3], childOfInverse.m[1][3],
+                          childOfInverse.m[2][3]},
+                         {-5.0f, 0.0f, 0.0f});
+        constraintOwnerObject->bones[0].childOf.inverse = childOfInverse;
+        childOfPoses = SceneBonePoseMatrices(constraintDoc, constraintOwner);
+        const bool setInversePreservesPose =
+            Mat4IsIdentity(childOfPoses[0]) && Mat4IsIdentity(childOfPoses[1]);
+        constraintOwnerObject->bones[0].childOf.inverse = IdentityMat4();
+        constraintOwnerObject->bones[0].childOf.influence = 0.5f;
+        childOfPoses = SceneBonePoseMatrices(constraintDoc, constraintOwner);
+        const bool halfInfluenceBlends =
+            skeletonNear(skeletonTransformPoint(childOfPoses[0], constraintRoot.tail),
+                         {2.5f, 0.0f, 1.0f});
+        constraintOwnerObject->bones[0].childOf.influence = 1.0f;
+        constraintOwnerObject->bones[0].childOf.inverse = IdentityMat4();
+        constraintOwnerObject->bones[0].childOf.targetBone = 0;
+        childOfPoses = SceneBonePoseMatrices(constraintDoc, constraintOwner);
+        const bool targetBoneRotationCarried =
+            skeletonNear(skeletonTransformPoint(childOfPoses[0], constraintRoot.tail),
+                         {5.0f, -1.0f, 0.0f}) &&
+            skeletonNear(skeletonTransformPoint(childOfPoses[1], constraintChild.tail),
+                         {5.0f, -2.0f, 0.0f});
+        check(childOfMovesBoneAndChild && childOfInverseComputed && setInversePreservesPose &&
+                  halfInfluenceBlends && targetBoneRotationCarried,
+              "Child Of 可跟随目标物体或目标骨骼，设置逆矩阵保持当前姿态，影响值支持混合并传递给子骨骼");
+
+        const std::filesystem::path constraintPath = workRoot / L"child-of.iscene";
+        constraintOwnerObject = nullptr;
+        targetChildObject = nullptr;
+        SceneDocument reloadedChildOfDoc;
+        // Store a disabled constraint and a non-identity inverse for the UI
+        // test: enabling, choosing targets and Set/Clear Inverse are driven by
+        // real clicks below.
+        constraintDoc.FindObject(constraintOwner)->bones[0].childOf.enabled = false;
+        constraintDoc.FindObject(constraintOwner)->bones[0].childOf.targetObjectId = -1;
+        constraintDoc.FindObject(constraintOwner)->bones[0].childOf.targetBone = -1;
+        constraintDoc.FindObject(constraintOwner)->bones[0].childOf.influence = 1.0f;
+        constraintDoc.FindObject(constraintOwner)->bones[0].childOf.inverse =
+            IdentityMat4();
+        const bool constraintSaved =
+            constraintDoc.SaveToFile(constraintPath) &&
+            reloadedChildOfDoc.LoadFromFile(constraintPath);
+        const SceneObject* reloadedOwner = reloadedChildOfDoc.FindObject(constraintOwner);
+        const SceneBoneChildOf reloadedUiConstraint =
+            reloadedOwner ? reloadedOwner->bones[0].childOf : SceneBoneChildOf{};
+        check(constraintSaved && reloadedUiConstraint.targetObjectId == -1 &&
+                  !reloadedUiConstraint.enabled,
+              "Child Of 约束随场景保存与加载");
+
+        if (fontOk) {
+            EditorWorkspace childOfWs(fonts, workRoot);
+            childOfWs.SetViewport(1280.0f, 800.0f, 1.0f);
+            childOfWs.SetTheme(MakeTheme(true));
+            const int childOfPanel = childOfWs.OpenSceneEditor(constraintPath);
+            double childOfTime = 200.0;
+            float childOfMouseX = 16.0f;
+            float childOfMouseY = 16.0f;
+            const auto childOfUpdate = [&](UiInput in) {
+                in.time = childOfTime;
+                in.mouseX = childOfMouseX;
+                in.mouseY = childOfMouseY;
+                childOfTime += 0.05;
+                (void)childOfWs.Update(in);
+            };
+            const auto childOfClick = [&](const Rect& rect) {
+                if (rect.w <= 1.0f || rect.h <= 1.0f) {
+                    return;
+                }
+                childOfMouseX = rect.center().x;
+                childOfMouseY = rect.center().y;
+                UiInput down;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                childOfUpdate(down);
+                UiInput up;
+                up.mouseReleased = true;
+                childOfUpdate(up);
+            };
+            childOfUpdate(UiInput{});
+            for (int row = 0; row < childOfWs.OutlinerRowCount(childOfPanel); ++row) {
+                if (childOfWs.OutlinerRowId(childOfPanel, row) == constraintOwner) {
+                    childOfClick(childOfWs.OutlinerRowRect(childOfPanel, row));
+                    break;
+                }
+            }
+            childOfUpdate(UiInput{});
+            const Rect childOfProps = childOfWs.ScenePropertiesRect(childOfPanel);
+            const auto ensureChildOfField = [&](ScenePropertyField fieldId) {
+                Rect field = childOfWs.ScenePropertyFieldRect(childOfPanel, fieldId);
+                for (int attempt = 0; attempt < 48; ++attempt) {
+                    field = childOfWs.ScenePropertyFieldRect(childOfPanel, fieldId);
+                    if (field.w > 1.0f && field.h > 1.0f &&
+                        field.y >= childOfProps.y + 34.0f &&
+                        field.bottom() <= childOfProps.bottom() - 1.0f) {
+                        break;
+                    }
+                    childOfMouseX = childOfProps.center().x;
+                    childOfMouseY = childOfProps.center().y;
+                    UiInput wheel;
+                    wheel.scrollY = field.y < childOfProps.y + 34.0f ? 1.0f : -1.0f;
+                    childOfUpdate(wheel);
+                }
+                return field;
+            };
+            const Rect enabledField = ensureChildOfField(
+                ScenePropertyField::BoneConstraintEnabled);
+            childOfClick(enabledField);
+            const auto chooseChildOfOption = [&](ScenePropertyField fieldId,
+                                                 const std::string& label) {
+                childOfClick(ensureChildOfField(fieldId));
+                int option = -1;
+                for (int i = 0; i < childOfWs.PropertyPopupItemCount(); ++i) {
+                    if (childOfWs.PropertyPopupItemLabelAt(i) == label) {
+                        option = i;
+                        break;
+                    }
+                }
+                if (option >= 0) {
+                    childOfClick(childOfWs.PropertyPopupItemRect(option));
+                }
+            };
+            chooseChildOfOption(ScenePropertyField::BoneConstraintTargetObject,
+                                "ChildOf 目标");
+            chooseChildOfOption(ScenePropertyField::BoneConstraintTargetBone, "目标骨骼");
+            SceneBoneChildOf uiConstraint;
+            const bool targetsChosen =
+                childOfWs.SceneObjectBoneChildOf(childOfPanel, constraintOwner, 0,
+                                                 &uiConstraint) &&
+                uiConstraint.enabled && uiConstraint.targetObjectId == targetChild &&
+                uiConstraint.targetBone == 0;
+            // At influence 1 the bone already follows the target, so Set
+            // Inverse would legitimately be the identity. Lower influence to
+            // zero so the inverse has to restore the hierarchy pose.
+            const Rect influenceField = ensureChildOfField(
+                ScenePropertyField::BoneConstraintInfluence);
+            childOfClick(influenceField);
+            UiInput influenceSelectAll;
+            influenceSelectAll.ctrl = true;
+            influenceSelectAll.keys = {GLFW_KEY_A};
+            childOfUpdate(influenceSelectAll);
+            UiInput influenceZero;
+            influenceZero.chars = {'0'};
+            childOfUpdate(influenceZero);
+            UiInput influenceEnter;
+            influenceEnter.keys = {GLFW_KEY_ENTER};
+            childOfUpdate(influenceEnter);
+            childOfClick(ensureChildOfField(
+                ScenePropertyField::BoneConstraintSetInverse));
+            childOfWs.SceneObjectBoneChildOf(childOfPanel, constraintOwner, 0,
+                                              &uiConstraint);
+            const bool inverseSet = !Mat4IsIdentity(uiConstraint.inverse);
+            childOfClick(ensureChildOfField(
+                ScenePropertyField::BoneConstraintClearInverse));
+            childOfWs.SceneObjectBoneChildOf(childOfPanel, constraintOwner, 0,
+                                              &uiConstraint);
+            const bool inverseCleared = Mat4IsIdentity(uiConstraint.inverse);
+            check(targetsChosen && inverseSet && inverseCleared,
+                  "属性面板可启用 Child Of、选择目标物体 / 骨骼并设置或清除逆矩阵");
+        }
+
         if (fontOk) {
             EditorWorkspace poseWs(fonts, workRoot);
             poseWs.SetViewport(1280.0f, 800.0f, 1.0f);

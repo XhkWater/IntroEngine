@@ -420,7 +420,7 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
             static_cast<size_t>(boneIndex) >= object->bones.size()) {
             return false;
         }
-        const std::vector<Mat4> poses = SceneBonePoseMatrices(object->bones);
+        const std::vector<Mat4> poses = SceneBonePoseMatrices(doc, object->id);
         const SceneBone& bone = object->bones[static_cast<size_t>(boneIndex)];
         const Mat4& pose = poses[static_cast<size_t>(boneIndex)];
         const Vec3 localHead{
@@ -475,7 +475,7 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
             return false;
         }
         const SceneBone& bone = object->bones[static_cast<size_t>(joint.boneIndex)];
-        const std::vector<Mat4> poses = SceneBonePoseMatrices(object->bones);
+        const std::vector<Mat4> poses = SceneBonePoseMatrices(doc, object->id);
         const Mat4& pose = poses[static_cast<size_t>(joint.boneIndex)];
         const auto transformPoint = [](const Mat4& matrix, const Vec3& p) {
             return Vec3{matrix.m[0][0] * p.x + matrix.m[0][1] * p.y +

@@ -344,12 +344,25 @@ struct SceneScriptInstance {
 // another bone of the same object (-1 for a root bone). `rotation` is the
 // animated local Euler rotation in degrees; the rest pose lies along
 // head -> tail.
+// Blender-style Child Of constraint on a bone. The constrained bone follows
+// `targetObjectId` (and optionally its `targetBone`) in the owner's local
+// space; `inverse` is the cached target inverse (Set Inverse), and `influence`
+// blends from the normal hierarchy pose (0) to the driven pose (1).
+struct SceneBoneChildOf {
+    bool enabled = false;
+    int targetObjectId = -1;
+    int targetBone = -1; // -1 targets the object transform as a whole
+    float influence = 1.0f;
+    Mat4 inverse = IdentityMat4();
+};
+
 struct SceneBone {
     std::string name;
     int parent = -1;
     Vec3 head{0.0f, 0.0f, 0.0f};
     Vec3 tail{0.0f, 0.0f, 1.0f};
     Vec3 rotation{0.0f, 0.0f, 0.0f};
+    SceneBoneChildOf childOf;
 };
 
 // Evaluates the skeleton's local-to-object pose matrices. Each bone rotates
@@ -366,6 +379,17 @@ bool SceneBoneCanSetParent(const std::vector<SceneBone>& bones, int boneIndex,
 // Returns false (and changes nothing) for invalid indices, the current parent,
 // or a parent that is the bone itself / one of its descendants.
 bool SceneBoneSetParent(std::vector<SceneBone>& bones, int boneIndex, int newParent);
+// Document-aware pose evaluation: same hierarchy propagation as above, plus
+// enabled Child Of constraints. Constraint targets use the target's object
+// hierarchy pose (and optionally its bone pose), converted into the owning
+// object's local space. Children of a constrained bone inherit its result.
+class SceneDocument;
+std::vector<Mat4> SceneBonePoseMatrices(const SceneDocument& document, int objectId);
+// Computes the inverse matrix that keeps the bone at its current evaluated
+// position for its current Child Of target. Returns false without touching
+// `outInverse` when the bone or target is missing or not invertible.
+bool SceneBoneComputeChildOfInverse(const SceneDocument& document, int objectId,
+                                   int boneIndex, Mat4* outInverse);
 
 struct SceneObject {
     int id = 0;
@@ -406,6 +430,8 @@ struct SceneObject {
 // pose propagation. Empty when the object has no mesh or no bones; an
 // all-zero pose returns the rest vertices unchanged.
 std::vector<Vec3> SceneDeformedMeshVertices(const SceneObject& object);
+std::vector<Vec3> SceneDeformedMeshVertices(const SceneDocument& document,
+                                            const SceneObject& object);
 
 // A unique default 编号 for a new renderer on `object`: "默认" for the first
 // renderer, "材质 2", "材质 3", ... for later ones (skipping taken ids).

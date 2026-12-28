@@ -205,6 +205,16 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
                 entry["tail"] = {{"x", bone.tail.x}, {"y", bone.tail.y}, {"z", bone.tail.z}};
                 entry["rotation"] = {
                     {"x", bone.rotation.x}, {"y", bone.rotation.y}, {"z", bone.rotation.z}};
+                if (bone.childOf.enabled || bone.childOf.targetObjectId >= 0 ||
+                    bone.childOf.influence != 1.0f || !Mat4IsIdentity(bone.childOf.inverse)) {
+                    json constraint;
+                    constraint["enabled"] = bone.childOf.enabled;
+                    constraint["targetObject"] = bone.childOf.targetObjectId;
+                    constraint["targetBone"] = bone.childOf.targetBone;
+                    constraint["influence"] = bone.childOf.influence;
+                    constraint["inverse"] = Mat4Json(bone.childOf.inverse);
+                    entry["childOf"] = std::move(constraint);
+                }
                 bones.push_back(std::move(entry));
             }
             item["bones"] = std::move(bones);
@@ -1022,6 +1032,21 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                                          JsonNumber(json(r.value("y", 0.0)), 0.0f),
                                          JsonNumber(json(r.value("z", 0.0)), 0.0f)};
                     }
+                    if (entry.contains("childOf") && entry["childOf"].is_object()) {
+                        const json& c = entry["childOf"];
+                        bone.childOf.enabled = c.value("enabled", false);
+                        bone.childOf.targetObjectId = c.value("targetObject", -1);
+                        bone.childOf.targetBone = c.value("targetBone", -1);
+                        bone.childOf.influence =
+                            std::clamp(JsonNumber(json(c.value("influence", 1.0)), 1.0f),
+                                       0.0f, 1.0f);
+                        if (c.contains("inverse")) {
+                            Mat4 inverse = IdentityMat4();
+                            if (ParseMat4(c["inverse"], inverse)) {
+                                bone.childOf.inverse = inverse;
+                            }
+                        }
+                    }
                     object.bones.push_back(std::move(bone));
                 }
                 for (SceneBone& bone : object.bones) {
@@ -1051,6 +1076,20 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
     nextId_ = maxId + 1;
 
     for (SceneObject& object : objects_) {
+        for (SceneBone& bone : object.bones) {
+            SceneBoneChildOf& constraint = bone.childOf;
+            const SceneObject* target = FindObject(constraint.targetObjectId);
+            if (!target) {
+                constraint.targetObjectId = -1;
+                constraint.targetBone = -1;
+                constraint.enabled = false;
+                constraint.inverse = IdentityMat4();
+            } else if (constraint.targetBone < 0 ||
+                       static_cast<size_t>(constraint.targetBone) >= target->bones.size()) {
+                constraint.targetBone = -1;
+            }
+            constraint.influence = std::clamp(constraint.influence, 0.0f, 1.0f);
+        }
         if (object.parentObjectId == object.id || !FindObject(object.parentObjectId)) {
             object.parentObjectId = -1;
             object.parentInverse = IdentityMat4();

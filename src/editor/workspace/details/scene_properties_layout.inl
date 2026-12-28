@@ -293,6 +293,52 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
                                                std::max(S(40.0f), innerRight - fieldsX),
                                                rowH};
                     rowY += step;
+                    // Blender-style Child Of constraint editor. It sits in the
+                    // same card as the selected bone so the hierarchy and the
+                    // constraint that can override it stay visually together.
+                    const SceneBone& selectedBone =
+                        active->bones[static_cast<size_t>(state.selectedBone)];
+                    layout.boneConstraintToggle = {fieldsX, rowY,
+                                                   std::max(S(40.0f), innerRight - fieldsX),
+                                                   rowH};
+                    layout.fields[static_cast<int>(
+                        ScenePropertyField::BoneConstraintEnabled)] =
+                        layout.boneConstraintToggle;
+                    rowY += step;
+                    if (selectedBone.childOf.enabled) {
+                        layout.boneTargetObjectButton = {
+                            fieldsX, rowY, std::max(S(40.0f), innerRight - fieldsX), rowH};
+                        layout.fields[static_cast<int>(
+                            ScenePropertyField::BoneConstraintTargetObject)] =
+                            layout.boneTargetObjectButton;
+                        rowY += step;
+                        layout.boneTargetBoneButton = {
+                            fieldsX, rowY, std::max(S(40.0f), innerRight - fieldsX), rowH};
+                        layout.fields[static_cast<int>(
+                            ScenePropertyField::BoneConstraintTargetBone)] =
+                            layout.boneTargetBoneButton;
+                        rowY += step;
+                        layout.fields[static_cast<int>(
+                            ScenePropertyField::BoneConstraintInfluence)] = {
+                            fieldsX, rowY, std::max(S(40.0f), innerRight - fieldsX), rowH};
+                        rowY += step;
+                        const float buttonGap = S(4.0f);
+                        const float buttonW =
+                            std::max(S(30.0f),
+                                     (innerRight - fieldsX - buttonGap) * 0.5f);
+                        layout.boneSetInverseButton = {fieldsX, rowY, buttonW, rowH};
+                        layout.boneClearInverseButton = {
+                            fieldsX + buttonW + buttonGap, rowY,
+                            std::max(S(30.0f), innerRight - fieldsX - buttonW - buttonGap),
+                            rowH};
+                        layout.fields[static_cast<int>(
+                            ScenePropertyField::BoneConstraintSetInverse)] =
+                            layout.boneSetInverseButton;
+                        layout.fields[static_cast<int>(
+                            ScenePropertyField::BoneConstraintClearInverse)] =
+                            layout.boneClearInverseButton;
+                        rowY += step;
+                    }
                 }
                 layout.boneAddButton = {innerLeft, rowY, innerW, S(26.0f)};
                 boneBottom = layout.boneAddButton.bottom() + S(6.0f);
@@ -362,6 +408,23 @@ bool EditorWorkspace::SceneObjectBoneParent(int panelId, int objectId, int boneI
     }
     if (parent != nullptr) {
         *parent = object->bones[static_cast<size_t>(boneIndex)].parent;
+    }
+    return true;
+}
+
+bool EditorWorkspace::SceneObjectBoneChildOf(int panelId, int objectId, int boneIndex,
+                                             SceneBoneChildOf* constraint) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return false;
+    }
+    const SceneObject* object = panel->scene.doc.FindObject(objectId);
+    if (!object || boneIndex < 0 ||
+        static_cast<size_t>(boneIndex) >= object->bones.size()) {
+        return false;
+    }
+    if (constraint != nullptr) {
+        *constraint = object->bones[static_cast<size_t>(boneIndex)].childOf;
     }
     return true;
 }

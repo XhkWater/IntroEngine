@@ -145,8 +145,13 @@ enum class ScenePropertyField : int {
     BoneRotationX = 46,
     BoneRotationY = 47,
     BoneRotationZ = 48,
-    BoneConstraintInfluence = 49,
-    Count = 50,
+    BoneConstraintEnabled = 49,
+    BoneConstraintTargetObject = 50,
+    BoneConstraintTargetBone = 51,
+    BoneConstraintInfluence = 52,
+    BoneConstraintSetInverse = 53,
+    BoneConstraintClearInverse = 54,
+    Count = 55,
 };
 
 // Top-left mode capsule of the 3D viewport. Object Mode selects whole objects,
@@ -600,6 +605,8 @@ public:
     Rect SceneBoneRowRect(int panelId, int boneIndex) const;
     Rect SceneBoneParentButtonRect(int panelId) const;
     bool SceneObjectBoneParent(int panelId, int objectId, int boneIndex, int* parent) const;
+    bool SceneObjectBoneChildOf(int panelId, int objectId, int boneIndex,
+                                SceneBoneChildOf* constraint) const;
     Rect SceneMeshRendererMaterialButtonRect(int panelId, int rendererIndex = 0);
     Rect SceneTransformHeaderRect(int panelId);
     Rect SceneLightHeaderRect(int panelId);
@@ -2213,11 +2220,14 @@ private:
     void OpenComponentPicker(Panel& panel);
     void OpenBoneParentPicker(Panel& panel, Rect anchor);
     bool ApplyBoneParentChoice(Panel& panel, int optionIndex);
+    bool ToggleBoneChildOfConstraint(Panel& panel);
+    bool ApplyBoneChildOfInverse(Panel& panel, bool clear);
     void ClosePropertyPopup();
     void LayoutPropertyPopup();
     void UpdatePropertyPopupInput(const UiInput& input);
     bool SetScenePropertyEnum(Panel& panel, ScenePropertyField field, int optionIndex,
-                              int rendererIndex = 0);
+                              int rendererIndex = 0,
+                              const std::vector<int>* boneChoices = nullptr);
     bool AddComponentToActiveObject(Panel& panel, SceneComponentType type);
     bool RemoveSceneComponentFromActiveObject(Panel& panel, SceneComponentType type);
     bool RemoveLightFromActiveObject(Panel& panel);

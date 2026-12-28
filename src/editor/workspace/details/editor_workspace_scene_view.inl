@@ -415,7 +415,7 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y,
             SceneMesh posedMesh;
             if (!object.bones.empty()) {
                 posedMesh = *object.mesh;
-                posedMesh.vertices = SceneDeformedMeshVertices(object);
+                posedMesh.vertices = SceneDeformedMeshVertices(doc, object);
             }
             const SceneMesh& mesh = object.bones.empty() ? *object.mesh : posedMesh;
             const Mat4 world = doc.WorldMatrix(object.id);
@@ -474,7 +474,7 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y,
             SceneMesh posedMesh;
             if (!object.bones.empty()) {
                 posedMesh = *object.mesh;
-                posedMesh.vertices = SceneDeformedMeshVertices(object);
+                posedMesh.vertices = SceneDeformedMeshVertices(doc, object);
             }
             const SceneMesh& mesh = object.bones.empty() ? *object.mesh : posedMesh;
             const Mat4 world = doc.WorldMatrix(object.id);
@@ -872,7 +872,7 @@ int EditorWorkspace::PickSceneBoneAt(const Panel& panel, float x, float y) const
     }
     const ViewportCamera camera = BuildViewportCamera(panel.view, body);
     const Mat4 world = panel.scene.doc.WorldMatrix(object->id);
-    const std::vector<Mat4> poses = SceneBonePoseMatrices(object->bones);
+    const std::vector<Mat4> poses = SceneBonePoseMatrices(panel.scene.doc, object->id);
     const auto transformPoint = [](const Mat4& matrix, const Vec3& p) {
         return Vec3{matrix.m[0][0] * p.x + matrix.m[0][1] * p.y + matrix.m[0][2] * p.z +
                         matrix.m[0][3],
@@ -948,7 +948,7 @@ SceneBoneJointSelection EditorWorkspace::PickSceneBoneJointAt(const Panel& panel
         if (object.bones.empty()) {
             continue;
         }
-        const std::vector<Mat4> poses = SceneBonePoseMatrices(object.bones);
+        const std::vector<Mat4> poses = SceneBonePoseMatrices(panel.scene.doc, object.id);
         const Mat4 world = panel.scene.doc.WorldMatrix(object.id);
         for (size_t b = 0; b < object.bones.size(); ++b) {
             const SceneBone& bone = object.bones[b];
@@ -998,7 +998,7 @@ bool EditorWorkspace::SceneBoneJointScreenPosition(int panelId, int objectId, in
         return false;
     }
     const ViewportCamera camera = BuildViewportCamera(panel->view, body);
-    const std::vector<Mat4> poses = SceneBonePoseMatrices(object->bones);
+    const std::vector<Mat4> poses = SceneBonePoseMatrices(panel->scene.doc, objectId);
     const SceneBone& bone = object->bones[static_cast<size_t>(boneIndex)];
     const Vec3 rest = tail ? bone.tail : bone.head;
     const Mat4& pose = poses[static_cast<size_t>(boneIndex)];

@@ -90,6 +90,12 @@ bool IsBoneField(ScenePropertyField field) {
            static_cast<int>(field) <= static_cast<int>(ScenePropertyField::BoneRotationZ);
 }
 
+bool IsBoneConstraintField(ScenePropertyField field) {
+    return static_cast<int>(field) >= static_cast<int>(ScenePropertyField::BoneConstraintEnabled) &&
+           static_cast<int>(field) <=
+               static_cast<int>(ScenePropertyField::BoneConstraintClearInverse);
+}
+
 bool IsMeshRendererToggle(ScenePropertyField field) {
     (void)field;
     return false;
@@ -107,7 +113,9 @@ bool IsCameraEnumField(ScenePropertyField field) {
 
 bool IsSceneEnumField(ScenePropertyField field) {
     return IsLightEnumField(field) || IsCameraEnumField(field) ||
-           field == ScenePropertyField::MeshRendererMaterialMode;
+           field == ScenePropertyField::MeshRendererMaterialMode ||
+           field == ScenePropertyField::BoneConstraintTargetObject ||
+           field == ScenePropertyField::BoneConstraintTargetBone;
 }
 
 int SceneEnumOptionCount(ScenePropertyField field) {
@@ -533,6 +541,13 @@ const char* ScenePropertyHistoryLabel(ScenePropertyField field) {
     case ScenePropertyField::BoneRotationY:
     case ScenePropertyField::BoneRotationZ:
         return "修改骨骼姿态旋转";
+    case ScenePropertyField::BoneConstraintEnabled:
+    case ScenePropertyField::BoneConstraintTargetObject:
+    case ScenePropertyField::BoneConstraintTargetBone:
+    case ScenePropertyField::BoneConstraintInfluence:
+    case ScenePropertyField::BoneConstraintSetInverse:
+    case ScenePropertyField::BoneConstraintClearInverse:
+        return "修改骨骼 Child Of 约束";
     default:
         return "修改属性";
     }
@@ -739,6 +754,12 @@ std::string FormatMeshRendererFieldValue(const SceneMeshRenderer& renderer,
 
 float SceneFieldValue(const SceneObject& object, ScenePropertyField field,
                       int boneIndex = -1) {
+    if (field == ScenePropertyField::BoneConstraintInfluence) {
+        if (boneIndex < 0 || static_cast<size_t>(boneIndex) >= object.bones.size()) {
+            return 0.0f;
+        }
+        return object.bones[static_cast<size_t>(boneIndex)].childOf.influence;
+    }
     if (IsBoneField(field)) {
         if (boneIndex < 0 || static_cast<size_t>(boneIndex) >= object.bones.size()) {
             return 0.0f;
@@ -797,6 +818,14 @@ float SceneFieldValue(const SceneObject& object, ScenePropertyField field,
 
 void SetSceneFieldValue(SceneObject& object, ScenePropertyField field, float value,
                         int boneIndex = -1) {
+    if (field == ScenePropertyField::BoneConstraintInfluence) {
+        if (boneIndex < 0 || static_cast<size_t>(boneIndex) >= object.bones.size()) {
+            return;
+        }
+        object.bones[static_cast<size_t>(boneIndex)].childOf.influence =
+            std::clamp(value, 0.0f, 1.0f);
+        return;
+    }
     if (IsBoneField(field)) {
         if (boneIndex < 0 || static_cast<size_t>(boneIndex) >= object.bones.size()) {
             return;

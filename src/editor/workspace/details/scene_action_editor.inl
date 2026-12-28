@@ -3455,7 +3455,7 @@ void EditorWorkspace::DrawSceneBones(DrawList& drawList, const Panel& panel) {
         const bool active = object.id == panel.scene.activeObject;
         const SceneBoneJointSelection selectedJoint = panel.scene.selectedBoneJoint;
         const Mat4 world = doc.WorldMatrix(object.id);
-        const std::vector<Mat4> poses = SceneBonePoseMatrices(object.bones);
+        const std::vector<Mat4> poses = SceneBonePoseMatrices(doc, object.id);
         for (size_t b = 0; b < object.bones.size(); ++b) {
             const SceneBone& bone = object.bones[b];
             const Mat4& pose = poses[b];
