@@ -763,6 +763,7 @@ void EditorWorkspace::FinalizeSceneViewportSelection(Panel& panel,
     }
     state.selected = valid;
     state.activeObject = active;
+    state.selectedBoneJoint = SceneBoneJointSelection{};
     state.activeCollection = doc.RootCollection();
     state.selectionAnchor = active >= 0 ? active : -1;
     if (active >= 0) {
@@ -800,6 +801,19 @@ void EditorWorkspace::ApplySceneViewportClick(Panel& panel, float x, float y, bo
         state.lastClickId = -1;
         state.lastClickTime = -10000.0;
         return;
+    }
+    if (!state.editMode && !state.materialMode && !shift && !ctrl) {
+        // Object Mode joint picking has priority over the owning mesh so a
+        // bone's head / tail dot can be grabbed directly in the viewport.
+        const SceneBoneJointSelection joint = PickSceneBoneJointAt(panel, x, y);
+        if (joint.Valid()) {
+            FinalizeSceneViewportSelection(panel, {joint.objectId}, joint.objectId);
+            state.selectedBoneJoint = joint;
+            state.selectedBone = joint.boneIndex;
+            state.lastClickId = -1;
+            state.lastClickTime = -10000.0;
+            return;
+        }
     }
     const int hit = PickSceneObject(panel, x, y);
     if (hit < 0) {
@@ -905,6 +919,107 @@ int EditorWorkspace::PickSceneBoneAt(const Panel& panel, float x, float y) const
         }
     }
     return bestBone;
+}
+
+SceneBoneJointSelection EditorWorkspace::PickSceneBoneJointAt(const Panel& panel, float x,
+                                                               float y) const {
+    SceneBoneJointSelection result;
+    if (!panel.scene.loaded || panel.scene.editMode || panel.scene.materialMode ||
+        panel.scene.poseMode || panel.view.cameraPreview.active) {
+        return result;
+    }
+    const Rect body = SceneMeshViewportBody(panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return result;
+    }
+    const ViewportCamera camera = BuildViewportCamera(panel.view, body);
+    const auto transformPoint = [](const Mat4& matrix, const Vec3& p) {
+        return Vec3{matrix.m[0][0] * p.x + matrix.m[0][1] * p.y + matrix.m[0][2] * p.z +
+                        matrix.m[0][3],
+                    matrix.m[1][0] * p.x + matrix.m[1][1] * p.y + matrix.m[1][2] * p.z +
+                        matrix.m[1][3],
+                    matrix.m[2][0] * p.x + matrix.m[2][1] * p.y + matrix.m[2][2] * p.z +
+                        matrix.m[2][3]};
+    };
+    const float hitRadiusSq = S(9.0f) * S(9.0f);
+    float bestDistanceSq = hitRadiusSq;
+    float bestDepth = 1.0e30f;
+    for (const SceneObject& object : panel.scene.doc.Objects()) {
+        if (object.bones.empty()) {
+            continue;
+        }
+        const std::vector<Mat4> poses = SceneBonePoseMatrices(object.bones);
+        const Mat4 world = panel.scene.doc.WorldMatrix(object.id);
+        for (size_t b = 0; b < object.bones.size(); ++b) {
+            const SceneBone& bone = object.bones[b];
+            for (int end = 0; end < 2; ++end) {
+                const bool tail = end == 1;
+                const Vec3 local =
+                    transformPoint(poses[b], tail ? bone.tail : bone.head);
+                const Vec3 worldPoint = transformPoint(world, local);
+                const Vec3 cameraPoint = ToCameraSpace(camera, worldPoint);
+                if (camera.perspective && cameraPoint.z < 0.05f) {
+                    continue;
+                }
+                const Vec2 screen = ProjectCameraPoint(camera, cameraPoint);
+                const float dx = screen.x - x;
+                const float dy = screen.y - y;
+                const float distanceSq = dx * dx + dy * dy;
+                if (distanceSq > hitRadiusSq) {
+                    continue;
+                }
+                if (distanceSq < bestDistanceSq - 0.01f ||
+                    (std::fabs(distanceSq - bestDistanceSq) <= 0.01f &&
+                     cameraPoint.z < bestDepth)) {
+                    bestDistanceSq = distanceSq;
+                    bestDepth = cameraPoint.z;
+                    result = {object.id, static_cast<int>(b), tail};
+                }
+            }
+        }
+    }
+    return result;
+}
+
+bool EditorWorkspace::SceneBoneJointScreenPosition(int panelId, int objectId, int boneIndex,
+                                                   bool tail, Vec2* out) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        !panel->scene.doc.IsObject(objectId)) {
+        return false;
+    }
+    const SceneObject* object = panel->scene.doc.FindObject(objectId);
+    if (!object || boneIndex < 0 ||
+        static_cast<size_t>(boneIndex) >= object->bones.size()) {
+        return false;
+    }
+    const Rect body = SceneMeshViewportBody(*panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return false;
+    }
+    const ViewportCamera camera = BuildViewportCamera(panel->view, body);
+    const std::vector<Mat4> poses = SceneBonePoseMatrices(object->bones);
+    const SceneBone& bone = object->bones[static_cast<size_t>(boneIndex)];
+    const Vec3 rest = tail ? bone.tail : bone.head;
+    const Mat4& pose = poses[static_cast<size_t>(boneIndex)];
+    const Mat4 world = panel->scene.doc.WorldMatrix(objectId);
+    const auto transformPoint = [](const Mat4& matrix, const Vec3& p) {
+        return Vec3{matrix.m[0][0] * p.x + matrix.m[0][1] * p.y + matrix.m[0][2] * p.z +
+                        matrix.m[0][3],
+                    matrix.m[1][0] * p.x + matrix.m[1][1] * p.y + matrix.m[1][2] * p.z +
+                        matrix.m[1][3],
+                    matrix.m[2][0] * p.x + matrix.m[2][1] * p.y + matrix.m[2][2] * p.z +
+                        matrix.m[2][3]};
+    };
+    const Vec3 worldPoint = transformPoint(world, transformPoint(pose, rest));
+    const Vec3 cameraPoint = ToCameraSpace(camera, worldPoint);
+    if (camera.perspective && cameraPoint.z < 0.05f) {
+        return false;
+    }
+    if (out != nullptr) {
+        *out = ProjectCameraPoint(camera, cameraPoint);
+    }
+    return true;
 }
 
 void EditorWorkspace::ApplySceneViewportMarquee(Panel& panel, const Rect& box, bool shift,

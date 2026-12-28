@@ -234,5 +234,75 @@
             }
             check(!poseWs.ScenePoseModeActive(posePanel),
                   "switching back to 物体模式 leaves 姿态模式");
+
+            // Object Mode: click the child bone's tail joint, press G, and
+            // drag. Only that rest endpoint changes; the object Transform and
+            // every other joint stay untouched.
+            poseUpdate(poseIdle);
+            Vec2 jointScreen{};
+            const bool jointProjected = poseWs.SceneBoneJointScreenPosition(
+                posePanel, skeletonCube, 1, true, &jointScreen);
+            Vec3 rootHeadBefore{};
+            Vec3 rootTailBefore{};
+            Vec3 childHeadBefore{};
+            Vec3 childTailBefore{};
+            (void)poseWs.SceneObjectBoneEndpoints(posePanel, skeletonCube, 0,
+                                                  &rootHeadBefore, &rootTailBefore);
+            (void)poseWs.SceneObjectBoneEndpoints(posePanel, skeletonCube, 1,
+                                                  &childHeadBefore, &childTailBefore);
+            const Vec3 objectPositionBefore =
+                poseWs.SceneObjectPosition(posePanel, skeletonCube);
+            const Vec3 objectRotationBefore =
+                poseWs.SceneObjectRotation(posePanel, skeletonCube);
+            const Vec3 objectScaleBefore =
+                poseWs.SceneObjectScale(posePanel, skeletonCube);
+            poseClick(jointScreen.x, jointScreen.y);
+            const SceneBoneJointSelection jointSelection =
+                poseWs.SceneSelectedBoneJoint(posePanel);
+            const bool jointPicked =
+                jointProjected && jointSelection.Valid() &&
+                jointSelection.objectId == skeletonCube &&
+                jointSelection.boneIndex == 1 && jointSelection.tail;
+            poseKeys({GLFW_KEY_G});
+            const bool jointGrabStarted =
+                poseWs.SceneTransformModalActive() &&
+                poseWs.SceneTransformModalMode() == SceneTransformMode::Grab;
+            const float jointDragX = jointScreen.x + 36.0f;
+            const float jointDragY = jointScreen.y + 18.0f;
+            poseClick(jointDragX, jointDragY);
+            Vec3 rootHeadAfter{};
+            Vec3 rootTailAfter{};
+            Vec3 childHeadAfter{};
+            Vec3 childTailAfter{};
+            (void)poseWs.SceneObjectBoneEndpoints(posePanel, skeletonCube, 0,
+                                                  &rootHeadAfter, &rootTailAfter);
+            (void)poseWs.SceneObjectBoneEndpoints(posePanel, skeletonCube, 1,
+                                                  &childHeadAfter, &childTailAfter);
+            Vec2 jointScreenAfter{};
+            const bool jointProjectedAfter = poseWs.SceneBoneJointScreenPosition(
+                posePanel, skeletonCube, 1, true, &jointScreenAfter);
+            const bool jointFollowedPointer =
+                jointProjectedAfter &&
+                std::hypot(jointScreenAfter.x - jointDragX,
+                           jointScreenAfter.y - jointDragY) < 2.0f;
+            const Vec3 objectPositionAfter =
+                poseWs.SceneObjectPosition(posePanel, skeletonCube);
+            const Vec3 objectRotationAfter =
+                poseWs.SceneObjectRotation(posePanel, skeletonCube);
+            const Vec3 objectScaleAfter =
+                poseWs.SceneObjectScale(posePanel, skeletonCube);
+            check(jointPicked,
+                  "物体模式 picking a bone's head / tail dot selects that exact joint");
+            check(jointGrabStarted && !poseWs.SceneTransformModalActive() &&
+                      !skeletonNear(childTailAfter, childTailBefore, 0.01f) &&
+                      jointFollowedPointer &&
+                      skeletonNear(rootHeadAfter, rootHeadBefore) &&
+                      skeletonNear(rootTailAfter, rootTailBefore) &&
+                      skeletonNear(childHeadAfter, childHeadBefore),
+                  "物体模式 G moves only the selected bone joint to the pointer and leaves the other endpoints untouched");
+            check(skeletonNear(objectPositionAfter, objectPositionBefore) &&
+                      skeletonNear(objectRotationAfter, objectRotationBefore) &&
+                      skeletonNear(objectScaleAfter, objectScaleBefore),
+                  "grabbing a bone joint in 物体模式 never moves or rotates the object it is attached to");
         }
     }

@@ -3453,6 +3453,7 @@ void EditorWorkspace::DrawSceneBones(DrawList& drawList, const Panel& panel) {
             continue;
         }
         const bool active = object.id == panel.scene.activeObject;
+        const SceneBoneJointSelection selectedJoint = panel.scene.selectedBoneJoint;
         const Mat4 world = doc.WorldMatrix(object.id);
         const std::vector<Mat4> poses = SceneBonePoseMatrices(object.bones);
         for (size_t b = 0; b < object.bones.size(); ++b) {
@@ -3463,6 +3464,12 @@ void EditorWorkspace::DrawSceneBones(DrawList& drawList, const Panel& panel) {
             const Vec3 worldHead = transformPoint(world, localHead);
             const Vec3 worldTail = transformPoint(world, localTail);
             const bool selected = active && panel.scene.selectedBone == static_cast<int>(b);
+            const bool headJointSelected =
+                selectedJoint.Valid() && selectedJoint.objectId == object.id &&
+                selectedJoint.boneIndex == static_cast<int>(b) && !selectedJoint.tail;
+            const bool tailJointSelected =
+                selectedJoint.Valid() && selectedJoint.objectId == object.id &&
+                selectedJoint.boneIndex == static_cast<int>(b) && selectedJoint.tail;
             const Color color =
                 selected ? Color{0xFF, 0xD9, 0x6A, 255}
                          : (active ? WithAlpha(theme_.accent, 235)
@@ -3483,8 +3490,20 @@ void EditorWorkspace::DrawSceneBones(DrawList& drawList, const Panel& panel) {
             // the bone body so chains read clearly from any angle.
             const float jointR = selected ? std::max(3.0f, S(4.0f))
                                           : std::max(2.0f, S(2.8f));
-            drawList.AddCircle(a, jointR, color, 12);
-            drawList.AddCircle(c, jointR * 0.8f, color, 10);
+            if (headJointSelected) {
+                drawList.AddCircle(a, jointR + S(1.2f), Color{0xFF, 0xF4, 0xC2, 255}, 16);
+                drawList.AddRing(a, jointR + S(5.0f), jointR + S(3.2f),
+                                 Color{0xFF, 0xD9, 0x6A, 245}, 24);
+            } else {
+                drawList.AddCircle(a, jointR, color, 12);
+            }
+            if (tailJointSelected) {
+                drawList.AddCircle(c, jointR + S(1.2f), Color{0xFF, 0xF4, 0xC2, 255}, 16);
+                drawList.AddRing(c, jointR + S(5.0f), jointR + S(3.2f),
+                                 Color{0xFF, 0xD9, 0x6A, 245}, 24);
+            } else {
+                drawList.AddCircle(c, jointR * 0.8f, color, 10);
+            }
             const Vec2 mid{(a.x + c.x) * 0.5f, (a.y + c.y) * 0.5f};
             const Vec2 dir{c.x - a.x, c.y - a.y};
             const float len = std::sqrt(dir.x * dir.x + dir.y * dir.y);

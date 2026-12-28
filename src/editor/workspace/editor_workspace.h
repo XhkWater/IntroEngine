@@ -158,6 +158,17 @@ enum class SceneViewportMode {
 };
 constexpr int kSceneViewportModeCount = 4;
 
+// One selected skeleton joint in Object Mode. `tail == false` is the bone's
+// rest head (起点), `tail == true` its rest tail (终点). G in Object Mode moves
+// this joint without touching the owning object's Transform.
+struct SceneBoneJointSelection {
+    int objectId = -1;
+    int boneIndex = -1;
+    bool tail = false;
+
+    bool Valid() const { return objectId >= 0 && boneIndex >= 0; }
+};
+
 // Live look-through state of the selected Camera component. Previewing never
 // edits the observation camera below: the orbit view is left untouched and
 // becomes visible again as soon as the preview ends.
@@ -323,6 +334,8 @@ enum class SceneTransformTarget {
     AreaLightEmitter,
     // R in Pose Mode rotates the selected bone around its rest head.
     PoseBone,
+    // G in Object Mode moves one selected bone joint (rest head or tail).
+    BoneJoint,
 };
 
 // The dockable panel area below the editor menu bar.
@@ -757,6 +770,12 @@ public:
     bool SceneObjectBoneRotation(int panelId, int objectId, int boneIndex,
                                  Vec3* out) const;
     std::vector<Vec3> SceneObjectDeformedVertices(int panelId, int objectId) const;
+    // Object Mode bone-joint selection and G editing hooks / introspection.
+    SceneBoneJointSelection SceneSelectedBoneJoint(int panelId) const;
+    bool SceneObjectBoneEndpoints(int panelId, int objectId, int boneIndex,
+                                  Vec3* head, Vec3* tail) const;
+    bool SceneBoneJointScreenPosition(int panelId, int objectId, int boneIndex, bool tail,
+                                      Vec2* out) const;
     // Named action clips of a scene panel's action editor.
     std::string SceneActionName(int panelId) const;
     std::vector<std::string> SceneActionNames(int panelId) const;
@@ -1129,6 +1148,8 @@ private:
         bool cameraExpanded = true;
         bool bonesExpanded = true;
         int selectedBone = -1;
+        // Object Mode joint selection (head or tail) for in-place G editing.
+        SceneBoneJointSelection selectedBoneJoint;
         // Blender-style Edit Mode state. Transient, per scene-editor panel.
         bool editMode = false;
         // 材质设置 mode. Shares editObjectId / editSelected / editHover with
@@ -1250,6 +1271,14 @@ private:
         int poseBoneObjectId = -1;
         int poseBoneIndex = -1;
         Vec3 poseBoneOriginalRotation{};
+        // Object Mode bone-joint grab (G): snapshot the selected rest point,
+        // the owning object, and the inverse bone pose used to map the mouse
+        // delta back into rest coordinates. Esc restores exactly this point.
+        int boneJointObjectId = -1;
+        int boneJointIndex = -1;
+        bool boneJointTail = false;
+        Vec3 boneJointOriginal{};
+        Mat4 boneJointInversePose = IdentityMat4();
         bool dirtyBefore = false;
         bool changed = false;
         Vec3 lastDelta{};
@@ -1931,6 +1960,7 @@ private:
     bool EnterScenePoseMode(Panel& panel);
     void ExitScenePoseMode(Panel& panel);
     int PickSceneBoneAt(const Panel& panel, float x, float y) const;
+    SceneBoneJointSelection PickSceneBoneJointAt(const Panel& panel, float x, float y) const;
     bool SceneMeshInteractionActive(const Panel& panel) const;
     void NormalizeSceneMeshEditState(Panel& panel);
     void SetSceneMeshEditSelectionMode(Panel& panel, SceneMeshSelectMode mode);

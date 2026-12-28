@@ -196,6 +196,7 @@ bool EditorWorkspace::EnterSceneMeshEditMode(Panel& panel) {
         ExitScenePoseMode(panel);
     }
     panel.view.cameraPreview = SceneCameraPreviewState{};
+    state.selectedBoneJoint = SceneBoneJointSelection{};
     state.editMode = true;
     state.materialMode = false;
     state.editObjectId = state.activeObject;
@@ -274,6 +275,7 @@ bool EditorWorkspace::EnterSceneMaterialMode(Panel& panel) {
         ExitSceneMaterialMode(panel);
     }
     panel.view.cameraPreview = SceneCameraPreviewState{};
+    state.selectedBoneJoint = SceneBoneJointSelection{};
     state.editMode = false;
     state.materialMode = true;
     state.editObjectId = state.activeObject;
@@ -353,6 +355,7 @@ bool EditorWorkspace::EnterScenePoseMode(Panel& panel) {
         ExitSceneMaterialMode(panel);
     }
     panel.view.cameraPreview = SceneCameraPreviewState{};
+    state.selectedBoneJoint = SceneBoneJointSelection{};
     state.poseMode = true;
     state.editObjectId = state.activeObject;
     if (state.selectedBone < 0 ||
@@ -422,6 +425,34 @@ std::vector<Vec3> EditorWorkspace::SceneObjectDeformedVertices(int panelId,
     }
     const SceneObject* object = panel->scene.doc.FindObject(objectId);
     return object ? SceneDeformedMeshVertices(*object) : std::vector<Vec3>{};
+}
+
+SceneBoneJointSelection EditorWorkspace::SceneSelectedBoneJoint(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::SceneEditor
+               ? panel->scene.selectedBoneJoint
+               : SceneBoneJointSelection{};
+}
+
+bool EditorWorkspace::SceneObjectBoneEndpoints(int panelId, int objectId, int boneIndex,
+                                               Vec3* head, Vec3* tail) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return false;
+    }
+    const SceneObject* object = panel->scene.doc.FindObject(objectId);
+    if (!object || boneIndex < 0 ||
+        static_cast<size_t>(boneIndex) >= object->bones.size()) {
+        return false;
+    }
+    const SceneBone& bone = object->bones[static_cast<size_t>(boneIndex)];
+    if (head != nullptr) {
+        *head = bone.head;
+    }
+    if (tail != nullptr) {
+        *tail = bone.tail;
+    }
+    return true;
 }
 
 bool EditorWorkspace::SetSceneViewportMode(Panel& panel, SceneViewportMode mode) {
@@ -510,6 +541,16 @@ void EditorWorkspace::NormalizeSceneMeshEditState(Panel& panel) {
     }
     if (!state.editMode) {
         state.editHover = -1;
+        if (state.selectedBoneJoint.Valid()) {
+            const SceneObject* object =
+                state.doc.FindObject(state.selectedBoneJoint.objectId);
+            if (!object || state.activeObject != state.selectedBoneJoint.objectId ||
+                state.selectedBoneJoint.boneIndex < 0 ||
+                static_cast<size_t>(state.selectedBoneJoint.boneIndex) >=
+                    object->bones.size()) {
+                state.selectedBoneJoint = SceneBoneJointSelection{};
+            }
+        }
         return;
     }
     SceneObject* object = state.doc.FindObject(state.editObjectId);
