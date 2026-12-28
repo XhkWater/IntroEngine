@@ -159,6 +159,30 @@
             }
             const bool poseEntered = poseWs.ScenePoseModeActive(posePanel) &&
                                      poseWs.SceneSelectedBone(posePanel) == 0;
+            // R starts a Blender-style rotation modal for the selected bone;
+            // moving the pointer previews it and a left click confirms.
+            const Rect posePanelRect = poseWs.PanelRect(posePanel);
+            const Rect poseOutlinerRect = poseWs.SceneOutlinerRect(posePanel);
+            const Rect poseActionRect = poseWs.SceneActionRect(posePanel);
+            const float poseViewX = (posePanelRect.x + poseOutlinerRect.x) * 0.5f;
+            const float poseViewY =
+                (poseWs.PanelHeaderRect(posePanel).bottom() + poseActionRect.y) * 0.5f;
+            poseMouseX = poseViewX;
+            poseMouseY = poseViewY;
+            poseKeys({GLFW_KEY_R});
+            const bool poseModalStarted =
+                poseWs.SceneTransformModalActive() &&
+                poseWs.SceneTransformModalMode() == SceneTransformMode::Rotate;
+            Vec3 beforeBoneR{};
+            (void)poseWs.SceneObjectBoneRotation(posePanel, skeletonCube, 0, &beforeBoneR);
+            poseClick(poseViewX + 36.0f, poseViewY + 8.0f);
+            Vec3 afterBoneR{};
+            (void)poseWs.SceneObjectBoneRotation(posePanel, skeletonCube, 0, &afterBoneR);
+            check(poseModalStarted && !poseWs.SceneTransformModalActive() &&
+                      (std::fabs(afterBoneR.x - beforeBoneR.x) > 0.01f ||
+                       std::fabs(afterBoneR.y - beforeBoneR.y) > 0.01f ||
+                       std::fabs(afterBoneR.z - beforeBoneR.z) > 0.01f),
+                  "姿态模式 R rotates the selected bone interactively and LMB confirms the pose");
             Rect boneRotationX =
                 poseWs.ScenePropertyFieldRect(posePanel, ScenePropertyField::BoneRotationX);
             for (int attempt = 0; attempt < 48; ++attempt) {
