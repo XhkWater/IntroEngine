@@ -238,6 +238,58 @@
             check(bounced && peakAfterBounce > 2.0f,
                   "elastic Colliders (bounciness 1) rebound a falling Rigidbody");
         }
+        {
+            // Regression for the thin, non-uniformly scaled Auto floor from the
+            // "test2" project. The cube falls a long way in one 0.02 s step; the
+            // old manifold missed the bottom corners once they were below the
+            // thin slab and let the inelastic cube wedge itself half-way into
+            // the floor.
+            SceneDocument thinDoc;
+            const int thinRoot = thinDoc.RootCollection();
+            const int thinGround = thinDoc.AddEmptyObject(thinRoot);
+            SceneObject* groundObject = thinDoc.FindObject(thinGround);
+            groundObject->mesh = MakeCubeSceneMesh();
+            groundObject->transform.scale = {8.551374f, 8.79f, 0.06685749f};
+            std::string thinError;
+            thinDoc.AddComponent(thinGround, SceneComponentType::Collider, thinError);
+            groundObject = thinDoc.FindObject(thinGround);
+            groundObject->collider->shape = SceneColliderShape::Auto;
+            groundObject->collider->friction = 0.5f;
+            groundObject->collider->bounciness = 0.0f;
+            const int thinCube = thinDoc.AddEmptyObject(thinRoot);
+            SceneObject* thinCubeObject = thinDoc.FindObject(thinCube);
+            thinCubeObject->mesh = MakeCubeSceneMesh();
+            thinCubeObject->transform.position = {0.0f, 0.0f, 3.18355f};
+            thinDoc.AddComponent(thinCube, SceneComponentType::Collider, thinError);
+            thinCubeObject = thinDoc.FindObject(thinCube);
+            thinCubeObject->collider->shape = SceneColliderShape::Auto;
+            thinDoc.AddComponent(thinCube, SceneComponentType::Rigidbody, thinError);
+            physics::PhysicsWorld thinWorld;
+            thinWorld.Initialize(thinDoc);
+            for (int i = 0; i < 400; ++i) thinWorld.Step(thinDoc, 0.02f);
+            const SceneObject* thinSettled = thinDoc.FindObject(thinCube);
+            const Vec3 thinPosition = thinSettled->transform.position;
+            const Vec3 thinRotation = thinSettled->transform.rotation;
+            check(std::fabs(thinPosition.z - 0.53343f) < 0.03f &&
+                      std::fabs(thinPosition.x) < 0.05f &&
+                      std::fabs(thinPosition.y) < 0.05f &&
+                      std::fabs(thinRotation.x) < 1.0f &&
+                      std::fabs(thinRotation.y) < 1.0f &&
+                      std::fabs(thinRotation.z) < 1.0f &&
+                      std::fabs(thinWorld.GetVelocity(thinCube).z) < 0.05f,
+                  "a cube dropped from a height onto a 0.067 m thin Auto-collider floor comes to rest on top without sinking, bouncing away or spinning");
+            // The collision manifold must also recover a cube that is already
+            // halfway through the thin floor instead of treating the remaining
+            // corners at the top surface as the whole contact.
+            thinWorld.SetPosition(thinDoc, thinCube, {0.0f, 0.0f, 0.30f});
+            thinWorld.SetRotation(thinDoc, thinCube, {0.0f, 0.0f, 0.0f});
+            thinWorld.SetVelocity(thinCube, {});
+            for (int i = 0; i < 300; ++i) thinWorld.Step(thinDoc, 0.02f);
+            const SceneObject* thinRecovered = thinDoc.FindObject(thinCube);
+            check(thinRecovered != nullptr && thinRecovered->transform.position.z > 0.50f &&
+                      std::fabs(thinRecovered->transform.rotation.x) < 1.0f,
+                  "deep overlap with a thin floor is pushed out to the top surface instead of remaining wedged inside");
+        }
 
         // ---- End-to-end player run with a real compiled script ------------
         const std::filesystem::path physicsProject = outputDir / L"physics-e2e";
@@ -247,8 +299,9 @@
         std::filesystem::create_directories(physicsProject / L"Assets" / L"Scenes", physicsEc);
         {
             std::ofstream metadata(physicsProject / L"project.intro", std::ios::binary | std::ios::trunc);
-            metadata << "{\n  \"defaultScene\": \"Assets/Scenes/Main.iscene\",\n"
-                        "  \"fixedTimestep\": 0.05\n}\n";
+            // Deliberately omit fixedTimestep: the player and script API must
+            // fall back to the project default of 0.02 s.
+            metadata << "{\n  \"defaultScene\": \"Assets/Scenes/Main.iscene\"\n}\n";
         }
         const std::string physicsProbeSource =
             "class PhysicsProbe : public IE::Component {\n"
@@ -301,7 +354,7 @@
             "        if (frames == 60) {\n"
             "            IE::Rigidbody* rb = GetComponent<IE::Rigidbody>();\n"
             "            const bool resting = rb != nullptr && std::fabs(rb->GetPosition().z - 1.0f) < 0.06f;\n"
-            "            IE::Debug::Info(std::string(\"PHYS_END \") + (fixedCount == 11 ? \"11\" : \"bad\") + \" \" + (resting ? \"rest\" : \"moving\") + \" \" + std::to_string(triggerEnters) + \" \" + std::to_string(IE::Time::GetFixedInterval()));\n"
+            "            IE::Debug::Info(std::string(\"PHYS_END \") + std::to_string(fixedCount) + \" \" + (resting ? \"rest\" : \"moving\") + \" \" + std::to_string(triggerEnters) + \" \" + std::to_string(IE::Time::GetFixedInterval()));\n"
             "        }\n"
             "    }\n"
             "    void OnTriggerEnter(IE::Collider* other) {\n"
@@ -390,17 +443,170 @@
         };
         check(physicsSceneSaved && physicsBuild.success && physicsExit == 0,
               "the physics end-to-end project saves, its script compiles and the player exits cleanly");
-        check(hasPhysicsLog("PHYS_START 0.050000") &&
-                  hasPhysicsLog("PHYS_FIRST 0.050000 0.050000") &&
+        check(hasPhysicsLog("PHYS_START 0.020000") &&
+                  hasPhysicsLog("PHYS_FIRST 0.020000 0.020000") &&
                   hasPhysicsLog("PHYS_HANDLES 11") && hasPhysicsLog("PHYS_LOCK 00") &&
                   hasPhysicsLog("PHYS_FORMAT 0.000000 4.000000"),
-              "FixedUpdate starts after one 0.05 s interval, Component::GetComponent finds Rigidbody and Collider handles, and writes to a Rigidbody object's Transform are rejected");
+              "FixedUpdate starts after one default 0.02 s interval, Component::GetComponent finds Rigidbody and Collider handles, and writes to a Rigidbody object's Transform are rejected");
         check(hasPhysicsLog("PHYS_AFTER_LOCK 0.000000 0.000000") &&
                   hasPhysicsLog("PHYS_VEL -14.000000"),
               "direct Transform writes are overwritten by physics and Rigidbody forces use the body mass (Impulse on mass 2)");
         check(hasPhysicsLog("PHYS_FALL ") && hasPhysicsLog("PHYS_NEW_INTERVAL 0.100000") &&
                   hasPhysicsLog("PHYS_TRIGGER Zone") &&
                   hasPhysicsLog("PHYS_UPDATE_LOCK ok") &&
-                  hasPhysicsLog("PHYS_END 11 rest 2 0.100000"),
+                  hasPhysicsLog("PHYS_END 12 rest 2 0.100000"),
               "the FixedUpdate interval can be changed at runtime (0.1 s), trigger callbacks fire while falling, Update Transform writes stay locked, and the body comes to rest on its child collider at z = 1");
+
+        // ---- Default FixedUpdate interval and Collider dropdowns ---------
+        {
+            const std::filesystem::path intervalProject = outputDir / L"physics-default-interval";
+            std::error_code intervalEc;
+            std::filesystem::create_directories(intervalProject, intervalEc);
+            {
+                std::ofstream metadata(intervalProject / L"project.intro",
+                                       std::ios::binary | std::ios::trunc);
+                metadata << "{\n  \"name\": \"defaults\"\n}\n";
+            }
+            EditorWorkspace intervalWorkspace(fonts, intervalProject);
+            check(std::fabs(intervalWorkspace.ProjectFixedInterval() - 0.02f) < 1.0e-6f &&
+                      std::fabs(IE::Detail::g_fixedInterval - 0.02f) < 1.0e-6f &&
+                      std::fabs(IE::Time::fixedDeltaTime - 0.02f) < 1.0e-6f,
+                  "projects without fixedTimestep default to 0.02 s in the editor, player runtime and script API");
+        }
+        {
+            // A Collider-only object has no Light. Opening its 形状 dropdown
+            // used to fall through to the Light-only popup layout branch and
+            // close immediately, so the options could never be picked.
+            const std::filesystem::path dropdownScenePath =
+                outputDir / L"physics-collider-dropdown.iscene";
+            SceneDocument dropdownDoc;
+            const int dropdownObject = dropdownDoc.AddEmptyObject(dropdownDoc.RootCollection());
+            dropdownDoc.FindObject(dropdownObject)->name = "ColliderOnly";
+            std::string dropdownError;
+            dropdownDoc.AddComponent(dropdownObject, SceneComponentType::Collider, dropdownError);
+            check(!dropdownDoc.FindObject(dropdownObject)->light.has_value() &&
+                      dropdownDoc.SaveToFile(dropdownScenePath),
+                  "the collider dropdown fixture is a Collider-only object without a Light");
+
+            EditorWorkspace ws(fonts, workRoot);
+            ws.SetViewport(1280.0f, 800.0f, 1.0f);
+            ws.SetTheme(MakeTheme(true));
+            const int dropdownPanel = ws.OpenSceneEditor(dropdownScenePath);
+            UiInput idle;
+            idle.time = 400.0;
+            idle.mouseX = 640.0f;
+            idle.mouseY = 400.0f;
+            (void)ws.Update(idle);
+            auto advance = [&]() {
+                idle.time += 0.05;
+                return idle.time;
+            };
+            auto clickAt = [&](float x, float y) {
+                idle.mouseX = x;
+                idle.mouseY = y;
+                UiInput down;
+                down.time = advance();
+                down.mouseX = x;
+                down.mouseY = y;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                (void)ws.Update(down);
+                UiInput up = down;
+                up.time = advance();
+                up.mouseDown = false;
+                up.mousePressed = false;
+                up.mouseReleased = true;
+                (void)ws.Update(up);
+            };
+            for (int row = 0; row < ws.OutlinerRowCount(dropdownPanel); ++row) {
+                if (ws.OutlinerRowId(dropdownPanel, row) != dropdownObject) continue;
+                const Rect rowRect = ws.OutlinerRowRect(dropdownPanel, row);
+                if (rowRect.w > 1.0f && rowRect.h > 1.0f) {
+                    clickAt(rowRect.center().x, rowRect.center().y);
+                }
+                break;
+            }
+            check(ws.ActiveObjectId(dropdownPanel) == dropdownObject,
+                  "the Collider-only dropdown fixture is selected in the properties panel");
+            auto revealField = [&](ScenePropertyField field) {
+                for (int attempt = 0; attempt < 64; ++attempt) {
+                    const Rect prop = ws.ScenePropertiesRect(dropdownPanel);
+                    const Rect fieldRect =
+                        ws.ScenePropertyFieldRect(dropdownPanel, field);
+                    if (fieldRect.w <= 1.0f || fieldRect.h <= 1.0f) return false;
+                    if (fieldRect.y >= prop.y + 34.0f &&
+                        fieldRect.bottom() <= prop.bottom() - 2.0f) {
+                        return true;
+                    }
+                    UiInput scroll;
+                    scroll.time = advance();
+                    scroll.mouseX = prop.center().x;
+                    scroll.mouseY = prop.center().y;
+                    scroll.scrollY = fieldRect.y < prop.y + 34.0f ? 1.0f : -1.0f;
+                    (void)ws.Update(scroll);
+                }
+                return false;
+            };
+            const bool shapeVisible = revealField(ScenePropertyField::ColliderShape);
+            const Rect shapeRect =
+                ws.ScenePropertyFieldRect(dropdownPanel, ScenePropertyField::ColliderShape);
+            if (shapeVisible) clickAt(shapeRect.center().x, shapeRect.center().y);
+            check(shapeVisible && ws.PropertyDropdownOpen() &&
+                      ws.PropertyDropdownField() == ScenePropertyField::ColliderShape &&
+                      ws.PropertyPopupItemCount() == 3 &&
+                      ws.PropertyPopupItemLabelAt(0) == "自动（网格）" &&
+                      ws.PropertyPopupItemLabelAt(1) == "正方体" &&
+                      ws.PropertyPopupItemLabelAt(2) == "胶囊" &&
+                      ws.PropertyPopupSelectedIndex() == 0,
+                  "clicking the Collider 形状 field keeps its dropdown open with 自动/正方体/胶囊 choices");
+            if (ws.PropertyDropdownOpen() && ws.PropertyPopupItemCount() == 3) {
+                const Rect cubeOption = ws.PropertyPopupItemRect(1);
+                clickAt(cubeOption.center().x, cubeOption.center().y);
+            }
+            const bool choseBox = !ws.PropertyDropdownOpen();
+            const bool shapeStillVisible =
+                revealField(ScenePropertyField::ColliderShape);
+            const Rect shapeRectAgain =
+                ws.ScenePropertyFieldRect(dropdownPanel, ScenePropertyField::ColliderShape);
+            if (shapeStillVisible) {
+                clickAt(shapeRectAgain.center().x, shapeRectAgain.center().y);
+            }
+            check(choseBox && shapeStillVisible && ws.PropertyDropdownOpen() &&
+                      ws.PropertyPopupSelectedIndex() == 1,
+                  "picking 正方体 from the Collider 形状 dropdown applies the value and shows it as current");
+            if (ws.PropertyDropdownOpen() && ws.PropertyPopupItemCount() == 3) {
+                const Rect capsuleOption = ws.PropertyPopupItemRect(2);
+                clickAt(capsuleOption.center().x, capsuleOption.center().y);
+            }
+            const bool directionVisible =
+                revealField(ScenePropertyField::ColliderCapsuleDirection);
+            const Rect directionRect = ws.ScenePropertyFieldRect(
+                dropdownPanel, ScenePropertyField::ColliderCapsuleDirection);
+            if (directionVisible) {
+                clickAt(directionRect.center().x, directionRect.center().y);
+            }
+            const bool directionOpen = ws.PropertyDropdownOpen() &&
+                                       ws.PropertyDropdownField() ==
+                                           ScenePropertyField::ColliderCapsuleDirection &&
+                                       ws.PropertyPopupItemCount() == 3 &&
+                                       ws.PropertyPopupItemLabelAt(0) == "X" &&
+                                       ws.PropertyPopupItemLabelAt(1) == "Y" &&
+                                       ws.PropertyPopupItemLabelAt(2) == "Z" &&
+                                       ws.PropertyPopupSelectedIndex() == 1;
+            check(directionVisible && directionOpen,
+                  "after switching to Capsule the 方向 dropdown opens for the same Collider-only object");
+            if (ws.PropertyDropdownOpen() && ws.PropertyPopupItemCount() == 3) {
+                const Rect xOption = ws.PropertyPopupItemRect(0);
+                clickAt(xOption.center().x, xOption.center().y);
+            }
+            const bool xStillVisible = revealField(ScenePropertyField::ColliderCapsuleDirection);
+            const Rect directionAgain = ws.ScenePropertyFieldRect(
+                dropdownPanel, ScenePropertyField::ColliderCapsuleDirection);
+            if (xStillVisible) {
+                clickAt(directionAgain.center().x, directionAgain.center().y);
+            }
+            check(directionOpen && xStillVisible && ws.PropertyDropdownOpen() &&
+                      ws.PropertyPopupSelectedIndex() == 0,
+                  "picking X from the Capsule 方向 dropdown applies the value and shows it as current");
+        }
     }

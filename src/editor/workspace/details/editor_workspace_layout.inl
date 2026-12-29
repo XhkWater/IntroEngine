@@ -135,7 +135,7 @@ bool EditorWorkspace::SetDefaultScenePath(const std::filesystem::path& path) {
 }
 
 float EditorWorkspace::ProjectFixedInterval() const {
-    constexpr float kDefaultInterval = 0.05f;
+    constexpr float kDefaultInterval = 0.02f;
     if (projectRoot_.empty()) {
         return kDefaultInterval;
     }

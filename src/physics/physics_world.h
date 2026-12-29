@@ -199,126 +199,7 @@ inline Vec3 SupportPoint(const Shape& shape, const Vec3& dir) {
 
 // ---------------------------------------------------------------- Box / Box
 
-inline int CollideBoxBox(const Shape& A, const Shape& B, ContactPoint* out, int maxOut) {
-    const Vec3 a[3] = {M3Column(A.axes, 0), M3Column(A.axes, 1), M3Column(A.axes, 2)};
-    const Vec3 b[3] = {M3Column(B.axes, 0), M3Column(B.axes, 1), M3Column(B.axes, 2)};
-    const float ha[3] = {A.half.x, A.half.y, A.half.z};
-    const float hb[3] = {B.half.x, B.half.y, B.half.z};
-    const Vec3 t = PSub(B.center, A.center);
-    float R[3][3];
-    for (int i = 0; i < 3; ++i) {
-        for (int j = 0; j < 3; ++j) R[i][j] = PDot(a[i], b[j]);
-    }
-    const float tA[3] = {PDot(t, a[0]), PDot(t, a[1]), PDot(t, a[2])};
-    float best = std::numeric_limits<float>::max();
-    Vec3 bestAxis{};
-    for (int i = 0; i < 3; ++i) {
-        float rb = 0.0f;
-        for (int j = 0; j < 3; ++j) rb += hb[j] * std::fabs(R[i][j]);
-        const float overlap = ha[i] + rb - std::fabs(tA[i]);
-        if (overlap <= 0.0f) return 0;
-        if (overlap < best) {
-            best = overlap;
-            bestAxis = PMul(a[i], tA[i] >= 0.0f ? 1.0f : -1.0f);
-        }
-    }
-    for (int j = 0; j < 3; ++j) {
-        float ra = 0.0f;
-        for (int i = 0; i < 3; ++i) ra += ha[i] * std::fabs(R[i][j]);
-        const float proj = PDot(t, b[j]);
-        const float overlap = ra + hb[j] - std::fabs(proj);
-        if (overlap <= 0.0f) return 0;
-        if (overlap < best) {
-            best = overlap;
-            bestAxis = PMul(b[j], proj >= 0.0f ? 1.0f : -1.0f);
-        }
-    }
-    for (int i = 0; i < 3; ++i) {
-        for (int j = 0; j < 3; ++j) {
-            Vec3 axis = PCross(a[i], b[j]);
-            const float length = PLength(axis);
-            if (length < 1.0e-4f) continue;
-            axis = PMul(axis, 1.0f / length);
-            float ra = 0.0f, rb = 0.0f;
-            for (int k = 0; k < 3; ++k) {
-                ra += ha[k] * std::fabs(PDot(a[k], axis));
-                rb += hb[k] * std::fabs(PDot(b[k], axis));
-            }
-            const float proj = PDot(t, axis);
-            const float overlap = ra + rb - std::fabs(proj);
-            if (overlap <= 0.0f) return 0;
-            if (overlap < best) {
-                best = overlap;
-                bestAxis = PMul(axis, proj >= 0.0f ? 1.0f : -1.0f);
-            }
-        }
-    }
-    const Vec3 n = bestAxis;
-    float raAxis = 0.0f, rbAxis = 0.0f;
-    for (int k = 0; k < 3; ++k) {
-        raAxis += ha[k] * std::fabs(PDot(a[k], n));
-        rbAxis += hb[k] * std::fabs(PDot(b[k], n));
-    }
-    ContactPoint candidates[16];
-    int candidateCount = 0;
-    const float insideEps = 1.0e-4f;
-    for (int mask = 0; mask < 8; ++mask) {
-        Vec3 p = B.center;
-        for (int k = 0; k < 3; ++k) p = PAdd(p, PMul(b[k], ((mask >> k) & 1) ? hb[k] : -hb[k]));
-        bool inside = true;
-        for (int k = 0; k < 3; ++k) {
-            if (std::fabs(PDot(PSub(p, A.center), a[k])) > ha[k] + insideEps) {
-                inside = false;
-                break;
-            }
-        }
-        const float depth = raAxis - PDot(PSub(p, A.center), n);
-        if (inside && depth > 0.0f && candidateCount < 16) {
-            candidates[candidateCount++] = {p, n, depth};
-        }
-    }
-    for (int mask = 0; mask < 8; ++mask) {
-        Vec3 p = A.center;
-        for (int k = 0; k < 3; ++k) p = PAdd(p, PMul(a[k], ((mask >> k) & 1) ? ha[k] : -ha[k]));
-        bool inside = true;
-        for (int k = 0; k < 3; ++k) {
-            if (std::fabs(PDot(PSub(p, B.center), b[k])) > hb[k] + insideEps) {
-                inside = false;
-                break;
-            }
-        }
-        const float depth = rbAxis + PDot(PSub(p, B.center), n);
-        if (inside && depth > 0.0f && candidateCount < 16) {
-            candidates[candidateCount++] = {p, n, depth};
-        }
-    }
-    if (candidateCount == 0) {
-        const Vec3 pA = SupportPoint(A, n);
-        const Vec3 pB = SupportPoint(B, PMul(n, -1.0f));
-        out[0] = {PMul(PAdd(pA, pB), 0.5f), n, best};
-        return 1;
-    }
-    std::sort(candidates, candidates + candidateCount,
-              [](const ContactPoint& x, const ContactPoint& y) {
-                  return x.penetration > y.penetration;
-              });
-    int count = 0;
-    for (int i = 0; i < candidateCount && count < maxOut && count < 4; ++i) {
-        bool duplicate = false;
-        for (int j = 0; j < count; ++j) {
-            const Vec3 d = PSub(candidates[i].point, out[j].point);
-            if (PDot(d, d) < 1.0e-6f) {
-                duplicate = true;
-                break;
-            }
-        }
-        if (!duplicate) out[count++] = candidates[i];
-    }
-    return count;
-}
-
-// ------------------------------------------------------------ Capsule / *
-
+// Closest points between two segments. Used for edge/edge box contacts.
 inline void ClosestSegmentSegment(const Vec3& p1, const Vec3& q1, const Vec3& p2,
                                   const Vec3& q2, Vec3& c1, Vec3& c2) {
     const Vec3 d1 = PSub(q1, p1);
@@ -357,6 +238,251 @@ inline void ClosestSegmentSegment(const Vec3& p1, const Vec3& q1, const Vec3& p2
     c1 = PAdd(p1, PMul(d1, s));
     c2 = PAdd(p2, PMul(d2, t));
 }
+
+// Clips a convex polygon to the half-space dot(planeNormal, p) <= offset.
+inline int ClipPolygonToPlane(const Vec3* in, int inCount, Vec3* out,
+                              const Vec3& planeNormal, float offset) {
+    if (inCount <= 0) return 0;
+    int outCount = 0;
+    Vec3 previous = in[inCount - 1];
+    float previousDistance = PDot(planeNormal, previous) - offset;
+    for (int i = 0; i < inCount; ++i) {
+        const Vec3 current = in[i];
+        const float currentDistance = PDot(planeNormal, current) - offset;
+        if ((previousDistance <= 0.0f) != (currentDistance <= 0.0f)) {
+            const float denominator = previousDistance - currentDistance;
+            if (std::fabs(denominator) > 1.0e-12f && outCount < 24) {
+                const float t = previousDistance / denominator;
+                out[outCount++] = PAdd(previous, PMul(PSub(current, previous), t));
+            }
+        }
+        if (currentDistance <= 0.0f && outCount < 24) {
+            out[outCount++] = current;
+        }
+        previous = current;
+        previousDistance = currentDistance;
+    }
+    return outCount;
+}
+
+// Builds the contact manifold for the face whose outward normal is n. The
+// incident face on the other box is clipped against the reference face sides,
+// then every clipped vertex below the reference plane becomes a contact.
+// This is the standard SAT face-clipping manifold: unlike an "all vertices
+// inside the other box" test it still sees corners that have passed through a
+// thin box (for example a cube that has fallen through most of a thin floor).
+inline int CollideBoxFaceManifold(const Shape& ref, int refAxis, const Shape& inc,
+                                  const Vec3& n, ContactPoint* out, int maxOut) {
+    const Vec3 refAxisVec[3] = {M3Column(ref.axes, 0), M3Column(ref.axes, 1),
+                                M3Column(ref.axes, 2)};
+    const Vec3 incAxisVec[3] = {M3Column(inc.axes, 0), M3Column(inc.axes, 1),
+                                M3Column(inc.axes, 2)};
+    const float refHalf[3] = {ref.half.x, ref.half.y, ref.half.z};
+    const float incHalf[3] = {inc.half.x, inc.half.y, inc.half.z};
+
+    // Face of the incident box that faces the reference box.
+    int incAxis = 0;
+    float incDot = PDot(incAxisVec[0], n);
+    for (int k = 1; k < 3; ++k) {
+        const float d = PDot(incAxisVec[k], n);
+        if (std::fabs(d) > std::fabs(incDot)) {
+            incDot = d;
+            incAxis = k;
+        }
+    }
+    // The incident face normal must point against n, so pick the signed axis
+    // (positive or negative) that is most anti-parallel to n.
+    const Vec3 incNormal =
+        PMul(incAxisVec[incAxis], incDot >= 0.0f ? -1.0f : 1.0f);
+    const Vec3 incCenter = PAdd(inc.center, PMul(incNormal, incHalf[incAxis]));
+    const int ia = (incAxis + 1) % 3;
+    const int ib = (incAxis + 2) % 3;
+    const Vec3 incU = PMul(incAxisVec[ia], incHalf[ia]);
+    const Vec3 incV = PMul(incAxisVec[ib], incHalf[ib]);
+    Vec3 polygon[24];
+    polygon[0] = PSub(PSub(incCenter, incU), incV);
+    polygon[1] = PSub(PAdd(incCenter, incU), incV);
+    polygon[2] = PAdd(PAdd(incCenter, incU), incV);
+    polygon[3] = PAdd(PSub(incCenter, incU), incV);
+    int count = 4;
+
+    const int refU = (refAxis + 1) % 3;
+    const int refV = (refAxis + 2) % 3;
+    const Vec3 refFaceCenter = PAdd(ref.center, PMul(n, refHalf[refAxis]));
+    const Vec3 u = refAxisVec[refU];
+    const Vec3 v = refAxisVec[refV];
+    const float uOffset = PDot(u, refFaceCenter);
+    const float vOffset = PDot(v, refFaceCenter);
+    const float uHalf = refHalf[refU];
+    const float vHalf = refHalf[refV];
+    Vec3 scratch[24];
+    const Vec3 clipNormals[4] = {u, PMul(u, -1.0f), v, PMul(v, -1.0f)};
+    const float clipOffsets[4] = {uOffset + uHalf, -uOffset + uHalf, vOffset + vHalf,
+                                  -vOffset + vHalf};
+    for (int plane = 0; plane < 4 && count > 0; ++plane) {
+        const int next = ClipPolygonToPlane(polygon, count, scratch, clipNormals[plane],
+                                            clipOffsets[plane]);
+        std::copy(scratch, scratch + next, polygon);
+        count = next;
+    }
+
+    // A small speculative slop keeps a resting face in contact while its
+    // vertices are still a fraction of a millimetre above the plane.
+    constexpr float kContactSlop = 0.0015f;
+    const float planeOffset = PDot(n, refFaceCenter);
+    ContactPoint candidates[24];
+    int candidateCount = 0;
+    for (int i = 0; i < count; ++i) {
+        const float depth = planeOffset - PDot(n, polygon[i]);
+        if (depth < -kContactSlop) continue;
+        candidates[candidateCount++] = {polygon[i], n, std::max(0.0f, depth)};
+    }
+    std::sort(candidates, candidates + candidateCount,
+              [](const ContactPoint& x, const ContactPoint& y) {
+                  return x.penetration > y.penetration;
+              });
+    int resultCount = 0;
+    for (int i = 0; i < candidateCount && resultCount < maxOut && resultCount < 4; ++i) {
+        bool duplicate = false;
+        for (int j = 0; j < resultCount; ++j) {
+            const Vec3 d = PSub(candidates[i].point, out[j].point);
+            if (PDot(d, d) < 1.0e-8f) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate) out[resultCount++] = candidates[i];
+    }
+    return resultCount;
+}
+
+// Edge/edge contact for the separating axis perpendicular to edges ai and bj.
+inline int CollideBoxEdge(const Shape& A, const Shape& B, int ai, int bj,
+                          const Vec3& n, float penetration, ContactPoint* out) {
+    const Vec3 a[3] = {M3Column(A.axes, 0), M3Column(A.axes, 1), M3Column(A.axes, 2)};
+    const Vec3 b[3] = {M3Column(B.axes, 0), M3Column(B.axes, 1), M3Column(B.axes, 2)};
+    const float ha[3] = {A.half.x, A.half.y, A.half.z};
+    const float hb[3] = {B.half.x, B.half.y, B.half.z};
+    Vec3 centerA = A.center;
+    Vec3 centerB = B.center;
+    for (int k = 0; k < 3; ++k) {
+        if (k != ai) {
+            centerA = PAdd(centerA, PMul(a[k], PDot(a[k], n) >= 0.0f ? ha[k] : -ha[k]));
+        }
+        if (k != bj) {
+            centerB = PAdd(centerB, PMul(b[k], PDot(b[k], n) <= 0.0f ? hb[k] : -hb[k]));
+        }
+    }
+    const Vec3 pA0 = PSub(centerA, PMul(a[ai], ha[ai]));
+    const Vec3 pA1 = PAdd(centerA, PMul(a[ai], ha[ai]));
+    const Vec3 pB0 = PSub(centerB, PMul(b[bj], hb[bj]));
+    const Vec3 pB1 = PAdd(centerB, PMul(b[bj], hb[bj]));
+    Vec3 cA, cB;
+    ClosestSegmentSegment(pA0, pA1, pB0, pB1, cA, cB);
+    out[0] = {PMul(PAdd(cA, cB), 0.5f), n, std::max(0.0f, penetration)};
+    return 1;
+}
+
+inline int CollideBoxBox(const Shape& A, const Shape& B, ContactPoint* out, int maxOut) {
+    const Vec3 a[3] = {M3Column(A.axes, 0), M3Column(A.axes, 1), M3Column(A.axes, 2)};
+    const Vec3 b[3] = {M3Column(B.axes, 0), M3Column(B.axes, 1), M3Column(B.axes, 2)};
+    const float ha[3] = {A.half.x, A.half.y, A.half.z};
+    const float hb[3] = {B.half.x, B.half.y, B.half.z};
+    const Vec3 t = PSub(B.center, A.center);
+    float R[3][3];
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) R[i][j] = PDot(a[i], b[j]);
+    }
+    const float tA[3] = {PDot(t, a[0]), PDot(t, a[1]), PDot(t, a[2])};
+
+    // Separations are positive outside the other box; the largest separation
+    // is the best axis. Face axes are considered separately from edge axes so
+    // a nearly-flat face contact is not replaced by an arbitrary edge axis.
+    float bestFaceSeparation = -std::numeric_limits<float>::max();
+    int bestFaceOwner = -1; // 0 = A, 1 = B
+    int bestFaceAxis = -1;
+    for (int i = 0; i < 3; ++i) {
+        float rb = 0.0f;
+        for (int j = 0; j < 3; ++j) rb += hb[j] * std::fabs(R[i][j]);
+        const float separation = std::fabs(tA[i]) - ha[i] - rb;
+        if (separation > 0.0f) return 0;
+        if (separation > bestFaceSeparation) {
+            bestFaceSeparation = separation;
+            bestFaceOwner = 0;
+            bestFaceAxis = i;
+        }
+    }
+    for (int j = 0; j < 3; ++j) {
+        float ra = 0.0f;
+        for (int i = 0; i < 3; ++i) ra += ha[i] * std::fabs(R[i][j]);
+        const float proj = PDot(t, b[j]);
+        const float separation = std::fabs(proj) - ra - hb[j];
+        if (separation > 0.0f) return 0;
+        if (separation > bestFaceSeparation) {
+            bestFaceSeparation = separation;
+            bestFaceOwner = 1;
+            bestFaceAxis = j;
+        }
+    }
+    float bestEdgeSeparation = -std::numeric_limits<float>::max();
+    int bestEdgeA = -1;
+    int bestEdgeB = -1;
+    Vec3 bestEdgeAxis{};
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            Vec3 axis = PCross(a[i], b[j]);
+            const float length = PLength(axis);
+            if (length < 1.0e-4f) continue;
+            axis = PMul(axis, 1.0f / length);
+            float ra = 0.0f, rb = 0.0f;
+            for (int k = 0; k < 3; ++k) {
+                ra += ha[k] * std::fabs(PDot(a[k], axis));
+                rb += hb[k] * std::fabs(PDot(b[k], axis));
+            }
+            const float proj = PDot(t, axis);
+            const float separation = std::fabs(proj) - ra - rb;
+            if (separation > 0.0f) return 0;
+            if (separation > bestEdgeSeparation) {
+                bestEdgeSeparation = separation;
+                bestEdgeA = i;
+                bestEdgeB = j;
+                bestEdgeAxis = proj >= 0.0f ? axis : PMul(axis, -1.0f);
+            }
+        }
+    }
+
+    // Prefer a face manifold; use an edge axis only when it gives a
+    // meaningfully better (less negative) separation.
+    const bool useEdge = bestEdgeA >= 0 &&
+                         bestEdgeSeparation > 0.95f * bestFaceSeparation + 0.004f;
+    if (useEdge) {
+        return CollideBoxEdge(A, B, bestEdgeA, bestEdgeB, bestEdgeAxis,
+                              -bestEdgeSeparation, out);
+    }
+
+    Vec3 n;
+    if (bestFaceOwner == 0) {
+        n = PMul(a[bestFaceAxis], tA[bestFaceAxis] >= 0.0f ? 1.0f : -1.0f);
+    } else if (bestFaceOwner == 1) {
+        const float proj = PDot(t, b[bestFaceAxis]);
+        n = PMul(b[bestFaceAxis], proj >= 0.0f ? 1.0f : -1.0f);
+    } else {
+        return 0;
+    }
+    const int count = bestFaceOwner == 0
+                          ? CollideBoxFaceManifold(A, bestFaceAxis, B, n, out, maxOut)
+                          : CollideBoxFaceManifold(B, bestFaceAxis, A, n, out, maxOut);
+    if (count > 0) return count;
+
+    // Robust fallback for a degenerate clipped polygon: use the centre of the
+    // overlap region rather than far-away support vertices (which would apply
+    // a large spurious torque).
+    const float centreDepth = std::max(0.0f, -bestFaceSeparation);
+    out[0] = {PAdd(A.center, PMul(n, 0.5f * PDot(t, n))), n, centreDepth};
+    return 1;
+}
+
+// ------------------------------------------------------------ Capsule / *
 
 inline int CollideCapsuleCapsule(const Shape& A, const Shape& B, ContactPoint* out,
                                  int maxOut) {
@@ -1004,7 +1130,12 @@ private:
     }
 
     void Solve(float h) {
-        for (int it = 0; it < 10; ++it) {
+        (void)h;
+        // Velocity constraints: non-penetration plus optional restitution.
+        // Penetration is resolved separately by the position correction pass
+        // below (split impulse style), so a resting or inelastic collider does
+        // not gain kinetic energy just because it overlaps.
+        for (int it = 0; it < 32; ++it) {
             for (Contact& c : contacts_) {
                 Body* A = c.bodyA >= 0 ? Find(c.bodyA) : nullptr;
                 Body* B = c.bodyB >= 0 ? Find(c.bodyB) : nullptr;
@@ -1014,12 +1145,10 @@ private:
                 if (invMassSum <= 0.0f) continue;
                 const Vec3 rv = RelativeVelocity(A, B, c.rA, c.rB);
                 const float vn = detail::PDot(rv, c.normal);
-                const float bias =
-                    0.2f * std::max(0.0f, c.penetration - 0.002f) / std::max(h, 1.0e-4f);
                 const float k = invMassSum + AngularTerm(A, c.rA, c.normal) +
                                 AngularTerm(B, c.rB, c.normal);
                 if (k <= 1.0e-9f) continue;
-                const float lambda = (c.target + bias - vn) / k;
+                const float lambda = (c.target - vn) / k;
                 const float oldImpulse = c.normalImpulse;
                 c.normalImpulse = std::max(0.0f, oldImpulse + lambda);
                 const Vec3 impulse = detail::PMul(c.normal, c.normalImpulse - oldImpulse);
@@ -1051,16 +1180,31 @@ private:
             }
         }
         // Direct position correction: removes remaining overlap without adding
-        // velocity, which keeps resting stacks calm.
-        for (const Contact& c : contacts_) {
-            if (c.penetration <= 0.002f) continue;
+        // velocity, which keeps resting stacks calm. A face manifold can hold
+        // up to four contacts for the same pair; correcting every one of them
+        // would push the box out several times too far, so only the deepest
+        // contact of each pair contributes.
+        constexpr float kPenetrationSlop = 0.002f;
+        for (size_t index = 0; index < contacts_.size(); ++index) {
+            const Contact& c = contacts_[index];
+            if (c.penetration <= kPenetrationSlop) continue;
+            bool deepestForPair = true;
+            for (size_t earlier = 0; earlier < index; ++earlier) {
+                if (contacts_[earlier].bodyA == c.bodyA &&
+                    contacts_[earlier].bodyB == c.bodyB &&
+                    contacts_[earlier].penetration >= c.penetration) {
+                    deepestForPair = false;
+                    break;
+                }
+            }
+            if (!deepestForPair) continue;
             Body* A = c.bodyA >= 0 ? Find(c.bodyA) : nullptr;
             Body* B = c.bodyB >= 0 ? Find(c.bodyB) : nullptr;
             const float invMassA = A ? A->invMass : 0.0f;
             const float invMassB = B ? B->invMass : 0.0f;
             const float sum = invMassA + invMassB;
             if (sum <= 0.0f) continue;
-            const float correction = (c.penetration - 0.002f) * 0.4f / sum;
+            const float correction = (c.penetration - kPenetrationSlop) * 0.4f / sum;
             if (A) A->position = detail::PSub(A->position, detail::PMul(c.normal, correction * invMassA));
             if (B) B->position = detail::PAdd(B->position, detail::PMul(c.normal, correction * invMassB));
         }

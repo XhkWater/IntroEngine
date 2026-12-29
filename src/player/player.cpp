@@ -160,9 +160,9 @@ std::filesystem::path ResolveDefaultScene(const std::filesystem::path& projectRo
 }
 
 // FixedUpdate interval from project.intro ("fixedTimestep", seconds). Older
-// projects without the key use the default 0.05 s.
+// projects without the key use the default 0.02 s.
 float ReadProjectFixedInterval(const std::filesystem::path& projectRoot) {
-    constexpr float kDefaultInterval = 0.05f;
+    constexpr float kDefaultInterval = 0.02f;
     const std::filesystem::path metadataPath = projectRoot / L"project.intro";
     std::error_code ec;
     std::ifstream input(metadataPath, std::ios::binary);
@@ -304,7 +304,7 @@ bool PlayerUiIsDragging(int objectId) {
 }
 
 physics::PhysicsWorld* g_physicsWorld = nullptr;
-float g_fixedInterval = 0.05f;
+float g_fixedInterval = 0.02f;
 float g_fixedTime = 0.0f;
 float g_fixedAccumulator = 0.0f;
 std::map<int, std::unique_ptr<IE::Collider>>* g_colliderHandles = nullptr;
@@ -2721,7 +2721,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
 
         // ---- Fixed timestep: FixedUpdate + physics -----------------------
         // Accumulate real frame time; every time the configured interval
-        // (project settings "fixedTimestep", default 0.05 s) is reached, run
+        // (project settings "fixedTimestep", default 0.02 s) is reached, run
         // each component's FixedUpdate and then one physics step.
         g_fixedAccumulator += dt;
         int fixedStepsThisFrame = 0;

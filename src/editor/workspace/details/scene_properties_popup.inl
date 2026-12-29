@@ -52,6 +52,17 @@ void EditorWorkspace::LayoutPropertyPopup() {
             }
             anchor = state.propertyLayout.fields[index];
             propertyPopup_.selectedIndex = SceneEnumCurrentIndex(*object, propertyPopup_.field);
+        } else if (IsColliderEnumField(propertyPopup_.field)) {
+            // Collider shape / capsule direction: anchor to the field the user
+            // clicked. Without this branch the popup falls through to the
+            // light-only path below and closes immediately on an object that
+            // has a Collider but no Light.
+            if (!object->collider.has_value()) {
+                ClosePropertyPopup();
+                return;
+            }
+            anchor = state.propertyLayout.fields[index];
+            propertyPopup_.selectedIndex = SceneEnumCurrentIndex(*object, propertyPopup_.field);
         } else {
             if (!object->light.has_value()) {
                 ClosePropertyPopup();

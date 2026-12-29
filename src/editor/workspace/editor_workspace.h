@@ -390,7 +390,7 @@ public:
     std::filesystem::path DefaultScenePath() const;
     bool SetDefaultScenePath(const std::filesystem::path& path);
     // Project settings: FixedUpdate interval in seconds (project.intro
-    // "fixedTimestep"; default 0.05, allowed range 0.001..10).
+    // "fixedTimestep"; default 0.02, allowed range 0.001..10).
     float ProjectFixedInterval() const;
     bool SetProjectFixedInterval(float seconds);
     // Preferences shared by editor windows (defaults to no persistence).

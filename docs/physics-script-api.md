@@ -4,15 +4,15 @@
 
 ## FixedUpdate
 
-- `IE::Component` 新增虚函数 `void FixedUpdate()`，默认每 **0.05 秒** 调用一次，与画面帧率无关。
+- `IE::Component` 新增虚函数 `void FixedUpdate()`，默认每 **0.02 秒** 调用一次，与画面帧率无关。
 - 项目设置（编辑 → 项目设置）中的 **FixedUpdate 间隔（秒）** 写入 `project.intro` 的
-  `fixedTimestep` 字段（旧项目缺省为 0.05，可设范围 0.001 ~ 10）。
+  `fixedTimestep` 字段（旧项目缺省为 0.02，可设范围 0.001 ~ 10）。
 - 每次 FixedUpdate 之后立即推进一次物理模拟（内部自动细分小步长）。
 - 脚本运行时可以修改间隔：
 
 ```cpp
 IE::Time::GetFixedInterval();       // 当前间隔（秒），同 GetFixedDeltaTime()
-IE::Time::GetFixedDeltaTime();      // 0.05
+IE::Time::GetFixedDeltaTime();      // 0.02
 IE::Time::GetFixedTime();           // 已累计的固定步时间
 IE::Time::fixedDeltaTime;           // 静态成员，同间隔
 IE::Time::SetFixedInterval(0.02f);  // 下一次 FixedUpdate 起生效，返回是否接受

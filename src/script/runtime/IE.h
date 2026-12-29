@@ -384,7 +384,7 @@ inline DebugLogFn g_debugLog = nullptr;
 // FixedUpdate interval (seconds) and accumulated fixed time, published by
 // the runtime host. Scripts change the interval through Time::SetFixedInterval.
 using SetFixedIntervalFn = bool (*)(float seconds);
-inline float g_fixedInterval = 0.05f;
+inline float g_fixedInterval = 0.02f;
 inline float g_fixedTime = 0.0f;
 inline SetFixedIntervalFn g_setFixedInterval = nullptr;
 using GetMousePositionFn = bool (*)(float* x, float* y);
@@ -491,9 +491,9 @@ struct Time {
     // Static data members so `IE::Time::deltaTime` and `IE::Time::fps` work as values.
     inline static float deltaTime = 0.0f;
     inline static float fps = 0.0f;
-    // FixedUpdate interval (seconds, default 0.05 - editable in project
+    // FixedUpdate interval (seconds, default 0.02 - editable in project
     // settings) and the accumulated fixed-step time since the run started.
-    inline static float fixedDeltaTime = 0.05f;
+    inline static float fixedDeltaTime = 0.02f;
     inline static float fixedTime = 0.0f;
     static float GetFixedInterval() { return Detail::g_fixedInterval; }
     static float GetFixedDeltaTime() { return Detail::g_fixedInterval; }
@@ -610,7 +610,7 @@ public:
     // methods when present.
     virtual void Start() {}
     virtual void Update() {}
-    // Called at the project's fixed interval (default 0.05 s), independently
+    // Called at the project's fixed interval (default 0.02 s), independently
     // of the render frame rate. Physics is stepped right after FixedUpdate.
     virtual void FixedUpdate() {}
     virtual void Destroy() {}

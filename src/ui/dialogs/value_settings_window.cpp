@@ -633,7 +633,7 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
         }
         const std::string fixedHint =
             fixedEditError_ ? "请输入 0.001 ~ 10 之间的秒数"
-                            : "默认 0.05 秒；点击数值后输入，回车保存，Esc 取消";
+                            : "默认 0.02 秒；点击数值后输入，回车保存，Esc 取消";
         drawList.AddTextEllipsized(fonts_, hintRect_.x,
                                    hintRect_.y + S(25.0f) + fonts_.Ascent(kFaceRegular, hintPx),
                                    fixedHint, kFaceRegular, hintPx,
