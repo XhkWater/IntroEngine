@@ -444,13 +444,19 @@ struct GameObjectApi {
     bool (*SetFaceRenderers)(int objectId, const int* polygonIndices, int count,
                              int rendererIndex);
     // Appended ABI: named action clip playback. PlayAction starts the clip on
-    // objectId and every descendant; StopAction stops playbacks started on
-    // objectId; HasAction reports whether a clip with that name exists.
-    bool (*PlayAction)(int objectId, const char* actionName, bool loop);
+    // objectId (and every descendant when recursive is true); StopAction
+    // stops playbacks started on objectId; HasAction reports whether a clip
+    // with that name exists.
+    bool (*PlayAction)(int objectId, const char* actionName, bool loop, bool recursive);
     bool (*StopAction)(int objectId);
     bool (*IsActionPlaying)(int objectId);
     bool (*HasAction)(const char* actionName);
     void (*StopAllActions)();
+    // Collection playback: starts the clip on every object of collectionId
+    // (including nested collections and each object's descendants). Both
+    // return false for an invalid collection or unknown clip.
+    bool (*PlayActionCollection)(int collectionId, const char* actionName, bool loop);
+    bool (*StopActionCollection)(int collectionId);
 };
 inline const GameObjectApi* g_gameObjectApi = nullptr;
 } // namespace Detail
@@ -806,15 +812,18 @@ public:
     // Action clip playback. PlayAction looks up the named clip in the current
     // scene and starts sampling it on this object and every descendant. A
     // previous playback started on this object is replaced. With loop ==
-    // false the playback stops after reaching the clip's end frame. Returns
-    // false when the object is invalid or the clip does not exist.
-    bool PlayAction(const std::string& actionName, bool loop = true) const {
+    // false the playback stops after reaching the clip's end frame. When
+    // recursive is false only this object is driven; the default true also
+    // drives every child object at any depth. Returns false when the object
+    // is invalid or the clip does not exist.
+    bool PlayAction(const std::string& actionName, bool loop = true,
+                    bool recursive = true) const {
         const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
         if (api == nullptr || api->PlayAction == nullptr || objectId_ < 0 ||
             actionName.empty()) {
             return false;
         }
-        return api->PlayAction(objectId_, actionName.c_str(), loop);
+        return api->PlayAction(objectId_, actionName.c_str(), loop, recursive);
     }
     // Stops the playback started on this object. Returns true when one was
     // active. Descendants driven by a playback started on an ancestor keep
@@ -1536,17 +1545,69 @@ inline bool Exists(const std::string& actionName) {
            api->HasAction(actionName.c_str());
 }
 
-// Plays `actionName` on `object` and all of its descendants. Children without
-// tracks in the clip are skipped. Returns false for an invalid object or an
-// unknown clip.
+// Plays `actionName` on `object`. With recursive == true (the default) every
+// child object at any depth is driven as well; with recursive == false only
+// `object` itself is driven. Children without tracks in the clip are skipped.
+// Returns false for an invalid object or an unknown clip.
 inline bool Play(const GameObject& object, const std::string& actionName,
-                 bool loop = true) {
-    return object.PlayAction(actionName, loop);
+                 bool loop = true, bool recursive = true) {
+    return object.PlayAction(actionName, loop, recursive);
 }
 
 // Stops the playback started on `object` (not playbacks started on its
 // ancestors). Returns true when a playback was active.
 inline bool Stop(const GameObject& object) { return object.StopAction(); }
+
+// Plays `actionName` on every object in `collectionId`, including objects of
+// nested collections and every object's descendants. Returns false when the
+// collection is invalid, empty, or the clip does not exist.
+inline bool PlayCollection(int collectionId, const std::string& actionName,
+                           bool loop = true) {
+    const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+    if (api == nullptr || api->PlayActionCollection == nullptr ||
+        collectionId < 0 || actionName.empty()) {
+        return false;
+    }
+    return api->PlayActionCollection(collectionId, actionName.c_str(), loop);
+}
+
+// Convenience overload resolving the first collection named `collectionName`
+// (case-insensitive, like IE::Scene::FindCollectionId).
+inline bool PlayCollection(const std::string& collectionName,
+                           const std::string& actionName, bool loop = true) {
+    const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+    if (api == nullptr || api->FindCollection == nullptr) {
+        return false;
+    }
+    const int collectionId = api->FindCollection(collectionName.c_str(), -1);
+    if (collectionId < 0) {
+        return false;
+    }
+    return PlayCollection(collectionId, actionName, loop);
+}
+
+// Stops every playback started on an object belonging to `collectionId`
+// (including nested collections). Returns true when at least one was active.
+inline bool StopCollection(int collectionId) {
+    const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+    if (api == nullptr || api->StopActionCollection == nullptr ||
+        collectionId < 0) {
+        return false;
+    }
+    return api->StopActionCollection(collectionId);
+}
+
+inline bool StopCollection(const std::string& collectionName) {
+    const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+    if (api == nullptr || api->FindCollection == nullptr) {
+        return false;
+    }
+    const int collectionId = api->FindCollection(collectionName.c_str(), -1);
+    if (collectionId < 0) {
+        return false;
+    }
+    return StopCollection(collectionId);
+}
 
 // True while a playback started on `object` is running.
 inline bool IsPlaying(const GameObject& object) { return object.IsActionPlaying(); }
@@ -1566,7 +1627,7 @@ inline void StopAll() {
 // 4 = std::string, 5 = Vector2 (double[2]), 6 = Vector4 (double[4]).
 // Numeric fields use GetFieldValue / SetFieldValue with one double per
 // component (out[0] for scalars); strings use GetFieldString / SetFieldString.
-constexpr int kScriptApiVersion = 7;
+constexpr int kScriptApiVersion = 8;
 struct ScriptApi {
     void (*InitRuntime)(bool (*getKey)(int));
     void (*SetDeltaTime)(float);

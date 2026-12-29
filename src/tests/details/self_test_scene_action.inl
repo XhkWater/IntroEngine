@@ -774,19 +774,27 @@
         apiClip.name = "Walk";
         apiClip.tracks[apiRoot];
         apiDoc.Actions().push_back(std::move(apiClip));
+        const int apiCollection = apiDoc.AddCollection(apiDoc.RootCollection());
+        apiDoc.FindCollection(apiCollection)->name = "Group";
         struct ActionApiState {
             SceneDocument* doc = nullptr;
             int playingRoot = -1;
             int playCalls = 0;
             int stopCalls = 0;
             int stopAllCalls = 0;
+            int collectionPlayCalls = 0;
+            int collectionStopCalls = 0;
+            int lastCollectionId = -1;
             bool lastLoop = false;
+            bool lastRecursive = true;
+            bool lastCollectionLoop = false;
         };
         static ActionApiState actionState;
         actionState = ActionApiState{};
         actionState.doc = &apiDoc;
         IE::Detail::GameObjectApi actionApi{};
-        actionApi.PlayAction = [](int objectId, const char* actionName, bool loop) {
+        actionApi.PlayAction = [](int objectId, const char* actionName, bool loop,
+                                  bool recursive) {
             if (actionState.doc == nullptr || actionName == nullptr ||
                 actionState.doc->FindAction(actionName) == nullptr ||
                 !actionState.doc->IsObject(objectId)) {
@@ -794,6 +802,7 @@
             }
             actionState.playingRoot = objectId;
             actionState.lastLoop = loop;
+            actionState.lastRecursive = recursive;
             actionState.playCalls += 1;
             return true;
         };
@@ -816,6 +825,38 @@
             actionState.playingRoot = -1;
             actionState.stopAllCalls += 1;
         };
+        actionApi.PlayActionCollection = [](int collectionId, const char* actionName,
+                                            bool loop) {
+            if (actionState.doc == nullptr || actionName == nullptr ||
+                actionState.doc->FindAction(actionName) == nullptr ||
+                !actionState.doc->IsCollection(collectionId)) {
+                return false;
+            }
+            actionState.lastCollectionId = collectionId;
+            actionState.lastCollectionLoop = loop;
+            actionState.collectionPlayCalls += 1;
+            return true;
+        };
+        actionApi.StopActionCollection = [](int collectionId) {
+            if (actionState.doc == nullptr ||
+                !actionState.doc->IsCollection(collectionId)) {
+                return false;
+            }
+            actionState.lastCollectionId = collectionId;
+            actionState.collectionStopCalls += 1;
+            return true;
+        };
+        actionApi.FindCollection = [](const char* name, int) -> int {
+            if (actionState.doc == nullptr || name == nullptr) {
+                return -1;
+            }
+            for (const SceneCollection& collection : actionState.doc->Collections()) {
+                if (collection.name == name) {
+                    return collection.id;
+                }
+            }
+            return -1;
+        };
         const IE::Detail::GameObjectApi* previousActionApi =
             IE::Detail::g_gameObjectApi;
         IE::Detail::g_gameObjectApi = &actionApi;
@@ -823,6 +864,7 @@
         const bool playViaObject =
             handle.PlayAction("Walk", false) && actionState.playCalls == 1 &&
             actionState.playingRoot == apiRoot && !actionState.lastLoop &&
+            actionState.lastRecursive &&
             handle.IsActionPlaying();
         const bool stopViaAction = IE::Action::IsPlaying(handle) &&
                                    IE::Action::Stop(handle) &&
@@ -830,18 +872,41 @@
                                    !handle.IsActionPlaying();
         const bool playViaNamespace =
             IE::Action::Play(handle, "Walk") && actionState.lastLoop &&
+            actionState.lastRecursive &&
             handle.IsActionPlaying();
+        const bool nonRecursiveForwarded =
+            IE::Action::Play(handle, "Walk", true, false) &&
+            actionState.playCalls == 3 && !actionState.lastRecursive;
         const bool hasClip =
             IE::Action::Exists("Walk") && !IE::Action::Exists("Missing");
         const bool invalidPlay = !handle.PlayAction("Missing") &&
                                  !handle.PlayAction("");
+        const bool collectionById =
+            IE::Action::PlayCollection(apiCollection, "Walk", false) &&
+            actionState.collectionPlayCalls == 1 &&
+            actionState.lastCollectionId == apiCollection &&
+            !actionState.lastCollectionLoop &&
+            IE::Action::StopCollection(apiCollection) &&
+            actionState.collectionStopCalls == 1;
+        const bool collectionByName =
+            IE::Action::PlayCollection("Group", "Walk") &&
+            actionState.collectionPlayCalls == 2 &&
+            actionState.lastCollectionId == apiCollection &&
+            actionState.lastCollectionLoop &&
+            IE::Action::StopCollection("Group") &&
+            actionState.collectionStopCalls == 2;
+        const bool invalidCollection =
+            !IE::Action::PlayCollection("Missing", "Walk") &&
+            !IE::Action::PlayCollection(-1, "Walk") &&
+            actionState.collectionPlayCalls == 2;
         IE::Action::StopAll();
         const bool stopAllWorked = actionState.stopAllCalls == 1 &&
                                    !IE::Action::IsPlaying(handle);
         IE::Detail::g_gameObjectApi = previousActionApi;
         check(playViaObject && stopViaAction && playViaNamespace && hasClip &&
-                  invalidPlay && stopAllWorked,
-              "IE::Action and GameObject action methods forward play/stop/exists to the host");
+                  invalidPlay && stopAllWorked && nonRecursiveForwarded &&
+                  collectionById && collectionByName && invalidCollection,
+              "IE::Action and GameObject methods forward recursive play, collection play/stop and queries to the host");
     }
 
     {
@@ -863,6 +928,9 @@
                     "        IE::GameObject target = IE::Scene::FindObject(\"Cube\");\n"
                     "        if (target.PlayAction(clip)) target.StopAction();\n"
                     "        if (IE::Action::Play(target, clip, false)) IE::Action::Stop(target);\n"
+                    "        if (IE::Action::Play(target, clip, true, false)) target.StopAction();\n"
+                    "        (void)IE::Action::PlayCollection(\"Group\", clip, false);\n"
+                    "        (void)IE::Action::StopCollection(\"Group\");\n"
                     "        (void)IE::Action::Exists(clip);\n"
                     "        (void)IE::Action::IsPlaying(target);\n"
                     "        IE::Action::StopAll();\n"
@@ -916,6 +984,12 @@
                     "        IE::Debug::Info(\"WALK_FRAME0 \" + std::to_string(root.GetComponent<IE::Transform>()->position.x) + \" \" + std::to_string(child.GetComponent<IE::Transform>()->position.x));\n"
                     "        IE::Debug::Info(\"FAST_PLAY \" + std::to_string(fast.PlayAction(\"Fast\", false)));\n"
                     "        IE::Debug::Info(\"SPIN_PLAY \" + std::to_string(spin.PlayAction(\"Spin\", true)));\n"
+                    "        IE::GameObject groupA = IE::Scene::FindObject(\"GroupA\");\n"
+                    "        IE::GameObject groupChild = IE::Scene::FindObject(\"GroupChild\");\n"
+                    "        IE::GameObject groupB = IE::Scene::FindObject(\"GroupB\");\n"
+                    "        const bool groupPlayed = IE::Action::PlayCollection(\"Group\", \"GroupMove\", false);\n"
+                    "        IE::Debug::Info(\"GROUP_PLAY \" + std::to_string(groupPlayed));\n"
+                    "        IE::Debug::Info(\"GROUP_FRAME0 \" + std::to_string(groupA.GetComponent<IE::Transform>()->position.x) + \" \" + std::to_string(groupChild.GetComponent<IE::Transform>()->position.x) + \" \" + std::to_string(groupB.GetComponent<IE::Transform>()->position.x));\n"
                     "    }\n"
                     "    void Update() {\n"
                     "        frames += 1;\n"
@@ -927,10 +1001,36 @@
                     "            const bool stillPlaying = root.IsActionPlaying();\n"
                     "            IE::Debug::Info(\"WALK_STOP \" + std::to_string(stopped) + \" \" + std::to_string(stillPlaying));\n"
                     "        }\n"
+                    "        if (frames == 2) {\n"
+                    "            IE::GameObject shallow = IE::Scene::FindObject(\"ShallowRoot\");\n"
+                    "            IE::GameObject shallowChild = IE::Scene::FindObject(\"ShallowChild\");\n"
+                    "            shallow.GetComponent<IE::Transform>()->position.x = 0.0f;\n"
+                    "            shallowChild.GetComponent<IE::Transform>()->position.x = 0.0f;\n"
+                    "            const bool shallowPlayed = shallow.PlayAction(\"Shallow\", false, false);\n"
+                    "            IE::Debug::Info(\"SHALLOW_NOW \" + std::to_string(shallowPlayed) + \" \" + std::to_string(shallow.GetComponent<IE::Transform>()->position.x) + \" \" + std::to_string(shallowChild.GetComponent<IE::Transform>()->position.x));\n"
+                    "        }\n"
+                    "        if (frames == 3) {\n"
+                    "            IE::GameObject shallow = IE::Scene::FindObject(\"ShallowRoot\");\n"
+                    "            IE::GameObject shallowChild = IE::Scene::FindObject(\"ShallowChild\");\n"
+                    "            IE::Debug::Info(\"SHALLOW_NEXT \" + std::to_string(shallow.GetComponent<IE::Transform>()->position.x) + \" \" + std::to_string(shallowChild.GetComponent<IE::Transform>()->position.x));\n"
+                    "            shallow.StopAction();\n"
+                    "            shallowChild.GetComponent<IE::Transform>()->position.x = 0.0f;\n"
+                    "            const bool recursivePlayed = shallow.PlayAction(\"Shallow\", false, true);\n"
+                    "            IE::Debug::Info(\"SHALLOW_REC \" + std::to_string(recursivePlayed) + \" \" + std::to_string(shallow.GetComponent<IE::Transform>()->position.x) + \" \" + std::to_string(shallowChild.GetComponent<IE::Transform>()->position.x));\n"
+                    "            shallow.StopAction();\n"
+                    "        }\n"
                     "        if (frames == 20) {\n"
                     "            IE::GameObject fast = IE::Scene::FindObject(\"FastRoot\");\n"
                     "            IE::GameObject spin = IE::Scene::FindObject(\"SpinRoot\");\n"
                     "            IE::Debug::Info(\"END fast=\" + std::to_string(fast.IsActionPlaying()) + \" fastx=\" + std::to_string(fast.GetComponent<IE::Transform>()->position.x) + \" spin=\" + std::to_string(spin.IsActionPlaying()) + \" spinx=\" + std::to_string(spin.GetComponent<IE::Transform>()->position.x));\n"
+                    "            IE::GameObject groupA = IE::Scene::FindObject(\"GroupA\");\n"
+                    "            IE::GameObject groupChild = IE::Scene::FindObject(\"GroupChild\");\n"
+                    "            IE::GameObject groupB = IE::Scene::FindObject(\"GroupB\");\n"
+                    "            IE::Debug::Info(\"GROUP_END \" + std::to_string(groupA.IsActionPlaying()) + \" \" + std::to_string(groupB.IsActionPlaying()) + \" \" + std::to_string(groupA.GetComponent<IE::Transform>()->position.x) + \" \" + std::to_string(groupChild.GetComponent<IE::Transform>()->position.x) + \" \" + std::to_string(groupB.GetComponent<IE::Transform>()->position.x));\n"
+                    "            const bool groupStopped = IE::Action::StopCollection(\"Group\");\n"
+                    "            const bool groupAStill = groupA.IsActionPlaying();\n"
+                    "            const bool groupBStill = groupB.IsActionPlaying();\n"
+                    "            IE::Debug::Info(\"GROUP_STOP \" + std::to_string(groupStopped) + \" \" + std::to_string(groupAStill) + \" \" + std::to_string(groupBStill));\n"
                     "        }\n"
                     "    }\n"
                     "};\n";
@@ -941,12 +1041,26 @@
         const int clipChild = actionE2eDoc.AddEmptyObject(e2eCollection);
         const int fastRoot = actionE2eDoc.AddEmptyObject(e2eCollection);
         const int spinRoot = actionE2eDoc.AddEmptyObject(e2eCollection);
+        const int shallowRoot = actionE2eDoc.AddEmptyObject(e2eCollection);
+        const int shallowChild = actionE2eDoc.AddEmptyObject(e2eCollection);
+        const int groupCollection = actionE2eDoc.AddCollection(e2eCollection);
+        const int groupA = actionE2eDoc.AddEmptyObject(groupCollection);
+        const int groupChild = actionE2eDoc.AddEmptyObject(groupCollection);
+        const int groupB = actionE2eDoc.AddEmptyObject(groupCollection);
         actionE2eDoc.AddCameraObject(e2eCollection);
+        actionE2eDoc.FindCollection(groupCollection)->name = "Group";
         actionE2eDoc.FindObject(clipRoot)->name = "ClipRoot";
         actionE2eDoc.FindObject(clipChild)->name = "ClipChild";
         actionE2eDoc.FindObject(clipChild)->parentObjectId = clipRoot;
         actionE2eDoc.FindObject(fastRoot)->name = "FastRoot";
         actionE2eDoc.FindObject(spinRoot)->name = "SpinRoot";
+        actionE2eDoc.FindObject(shallowRoot)->name = "ShallowRoot";
+        actionE2eDoc.FindObject(shallowChild)->name = "ShallowChild";
+        actionE2eDoc.FindObject(shallowChild)->parentObjectId = shallowRoot;
+        actionE2eDoc.FindObject(groupA)->name = "GroupA";
+        actionE2eDoc.FindObject(groupChild)->name = "GroupChild";
+        actionE2eDoc.FindObject(groupChild)->parentObjectId = groupA;
+        actionE2eDoc.FindObject(groupB)->name = "GroupB";
         SceneScriptInstance actionProbe;
         actionProbe.path = "Assets/Scripts/ActionPlaybackProbe.cpp";
         actionProbe.className = "ActionPlaybackProbe";
@@ -977,9 +1091,24 @@
         spinClip.fps = 240;
         spinClip.endFrame = 1;
         addConstantTrack(spinClip, spinRoot, 0, 9.0f);
+        SceneActionClip shallowClip;
+        shallowClip.name = "Shallow";
+        shallowClip.fps = 24;
+        shallowClip.endFrame = 120;
+        addConstantTrack(shallowClip, shallowRoot, 0, 21.0f);
+        addConstantTrack(shallowClip, shallowChild, 0, 22.0f);
+        SceneActionClip groupClip;
+        groupClip.name = "GroupMove";
+        groupClip.fps = 24;
+        groupClip.endFrame = 120;
+        addConstantTrack(groupClip, groupA, 0, 11.0f);
+        addConstantTrack(groupClip, groupChild, 0, 12.0f);
+        addConstantTrack(groupClip, groupB, 0, 13.0f);
         actionE2eDoc.Actions().push_back(std::move(walkClip));
         actionE2eDoc.Actions().push_back(std::move(fastClip));
         actionE2eDoc.Actions().push_back(std::move(spinClip));
+        actionE2eDoc.Actions().push_back(std::move(shallowClip));
+        actionE2eDoc.Actions().push_back(std::move(groupClip));
         const std::filesystem::path actionScenePath =
             actionProject / L"Assets" / L"Scenes" / L"Main.iscene";
         const bool actionE2eSaved = actionE2eDoc.SaveToFile(actionScenePath);
@@ -1005,7 +1134,17 @@
             hasRunText("WALK_STOP 1 0");
         const bool actionE2eEnd =
             hasRunText("END fast=0 fastx=5.000000 spin=1 spinx=9.000000");
+        const bool actionE2eShallow =
+            hasRunText("SHALLOW_NOW 1 21.000000 0.000000") &&
+            hasRunText("SHALLOW_NEXT 21.000000 0.000000") &&
+            hasRunText("SHALLOW_REC 1 21.000000 22.000000");
+        const bool actionE2eCollection =
+            hasRunText("GROUP_PLAY 1") &&
+            hasRunText("GROUP_FRAME0 11.000000 12.000000 13.000000") &&
+            hasRunText("GROUP_END 1 1 11.000000 12.000000 13.000000") &&
+            hasRunText("GROUP_STOP 1 0 0");
         check(actionE2eSaved && actionE2eBuild.success && actionE2eExit == 0 &&
-                  actionE2eStarted && actionE2eWalk && actionE2eEnd,
-              "player runtime plays a named clip recursively, finishes non-looping clips and keeps looping clips alive");
+                  actionE2eStarted && actionE2eWalk && actionE2eEnd &&
+                  actionE2eShallow && actionE2eCollection,
+              "player runtime recursively plays clips, honors recursive=false, plays/stops collections, finishes non-looping clips and keeps looping clips alive");
     }

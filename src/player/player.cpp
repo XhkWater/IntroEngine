@@ -22,6 +22,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -382,7 +383,7 @@ void PullObjectTransformsFromDoc(const std::vector<int>* objectIds = nullptr) {
     }
 }
 
-bool PlayerActionPlay(int objectId, const char* actionName, bool loop) {
+bool PlayerActionPlay(int objectId, const char* actionName, bool loop, bool recursive) {
     if (g_runtimeDoc == nullptr || actionName == nullptr) {
         return false;
     }
@@ -390,7 +391,12 @@ bool PlayerActionPlay(int objectId, const char* actionName, bool loop) {
     if (clip == nullptr || !g_runtimeDoc->IsObject(objectId)) {
         return false;
     }
-    std::vector<int> targets = g_runtimeDoc->ObjectSubtreeIds(objectId);
+    std::vector<int> targets;
+    if (recursive) {
+        targets = g_runtimeDoc->ObjectSubtreeIds(objectId);
+    } else {
+        targets.push_back(objectId);
+    }
     if (targets.empty()) {
         return false;
     }
@@ -441,6 +447,95 @@ bool PlayerActionExists(const char* actionName) {
 }
 
 void PlayerActionStopAll() { g_actionPlaybacks.clear(); }
+
+// All object ids belonging to `collectionId`, its nested collections included.
+std::vector<int> PlayerCollectionObjectIds(const SceneDocument& doc,
+                                           int collectionId) {
+    std::vector<int> objectIds;
+    if (!doc.IsCollection(collectionId)) {
+        return objectIds;
+    }
+    std::set<int> visitedCollections;
+    std::vector<int> collections{collectionId};
+    for (size_t i = 0; i < collections.size(); ++i) {
+        const int current = collections[i];
+        if (!visitedCollections.insert(current).second) {
+            continue;
+        }
+        for (int child : doc.ChildCollectionIds(current)) {
+            collections.push_back(child);
+        }
+        for (const SceneObject& object : doc.Objects()) {
+            if (object.collectionId == current) {
+                objectIds.push_back(object.id);
+            }
+        }
+    }
+    return objectIds;
+}
+
+bool PlayerActionPlayCollection(int collectionId, const char* actionName, bool loop) {
+    if (g_runtimeDoc == nullptr || actionName == nullptr ||
+        g_runtimeDoc->FindAction(actionName) == nullptr) {
+        return false;
+    }
+    const std::vector<int> objectIds =
+        PlayerCollectionObjectIds(*g_runtimeDoc, collectionId);
+    if (objectIds.empty()) {
+        return false;
+    }
+    const std::set<int> objectSet(objectIds.begin(), objectIds.end());
+    bool anyStarted = false;
+    for (int objectId : objectIds) {
+        const SceneObject* object = g_runtimeDoc->FindObject(objectId);
+        if (object == nullptr) {
+            continue;
+        }
+        // Only start on the roots of the object forest inside the collection:
+        // their recursive playback already drives every descendant object, so
+        // one object is never covered by two competing collection playbacks.
+        bool ancestorInside = false;
+        int parent = object->parentObjectId;
+        size_t guard = 0;
+        while (parent >= 0 && guard++ <= objectIds.size()) {
+            if (objectSet.count(parent) != 0) {
+                ancestorInside = true;
+                break;
+            }
+            const SceneObject* parentObject = g_runtimeDoc->FindObject(parent);
+            parent = parentObject != nullptr ? parentObject->parentObjectId : -1;
+        }
+        if (ancestorInside) {
+            continue;
+        }
+        if (PlayerActionPlay(objectId, actionName, loop, true)) {
+            anyStarted = true;
+        }
+    }
+    return anyStarted;
+}
+
+bool PlayerActionStopCollection(int collectionId) {
+    if (g_runtimeDoc == nullptr) {
+        return false;
+    }
+    const std::vector<int> objectIds =
+        PlayerCollectionObjectIds(*g_runtimeDoc, collectionId);
+    if (objectIds.empty()) {
+        return false;
+    }
+    const std::set<int> objectSet(objectIds.begin(), objectIds.end());
+    bool stopped = false;
+    for (auto it = g_actionPlaybacks.begin(); it != g_actionPlaybacks.end();) {
+        if (objectSet.count(it->rootObjectId) != 0) {
+            it = g_actionPlaybacks.erase(it);
+            stopped = true;
+        } else {
+            ++it;
+        }
+    }
+    return stopped;
+}
 
 void PlayerUpdateActionPlaybacks(float dt) {
     if (g_runtimeDoc == nullptr) {
@@ -2153,6 +2248,8 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         &PlayerActionIsPlaying,
         &PlayerActionExists,
         &PlayerActionStopAll,
+        &PlayerActionPlayCollection,
+        &PlayerActionStopCollection,
     };
     if (api->InitGameObject) {
         api->InitGameObject(&gameObjectApi);
