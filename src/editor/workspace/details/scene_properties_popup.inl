@@ -454,7 +454,7 @@ bool EditorWorkspace::ApplyScenePropertyText(Panel& panel, const std::string& te
     }
     if (propertyEdit_.scriptInstance == -2) {
         if (!object->ui.has_value() || propertyEdit_.scriptField < 0 ||
-            propertyEdit_.scriptField > static_cast<int>(SceneUiField::MaxLength)) {
+            propertyEdit_.scriptField > static_cast<int>(SceneUiField::ShowValue)) {
             return false;
         }
         std::string error;
@@ -713,10 +713,65 @@ void EditorWorkspace::RefreshScenePropertyEditScroll() {
     }
     if (field.w <= 1.0f || field.h <= 1.0f) {
         propertyEdit_.scrollX = 0.0f;
+        propertyEdit_.scrollY = 0.0f;
         return;
     }
     const int inputPx = Px(13.0f);
-    const float maxWidth = std::max(0.0f, field.w - inset - S(6.0f));
+    const float maxWidth = std::max(0.0f, field.w - inset - S(8.0f));
+    bool multiline = false;
+    if (propertyEdit_.scriptInstance == -2 && propertyEdit_.field == ScenePropertyField::None) {
+        const SceneObject* object = panel->scene.doc.FindObject(propertyEdit_.objectId);
+        if (object && object->ui.has_value()) {
+            multiline = SceneUiFieldIsMultilineText(
+                *object->ui, static_cast<SceneUiField>(propertyEdit_.scriptField));
+        }
+    }
+    if (multiline) {
+        const float lineHeight = static_cast<float>(inputPx) * 1.35f;
+        const float topPad = S(5.0f);
+        const size_t caret = std::min(propertyEdit_.caret, propertyEdit_.text.size());
+        size_t lineStart = caret;
+        if (caret > 0) {
+            const size_t newline = propertyEdit_.text.rfind('\n', caret - 1);
+            lineStart = newline == std::string::npos ? 0 : newline + 1;
+        }
+        const size_t lineEnd = [&]() {
+            const size_t newline = propertyEdit_.text.find('\n', caret);
+            return newline == std::string::npos ? propertyEdit_.text.size() : newline;
+        }();
+        const std::string lineText = propertyEdit_.text.substr(lineStart, lineEnd - lineStart);
+        const size_t lineCaret = caret - lineStart;
+        const float caretX =
+            fonts_.MeasurePrefix(lineText, lineCaret, kFaceRegular, inputPx);
+        if (caretX - propertyEdit_.scrollX > maxWidth) {
+            propertyEdit_.scrollX = caretX - maxWidth;
+        } else if (caretX - propertyEdit_.scrollX < 0.0f) {
+            propertyEdit_.scrollX = caretX;
+        }
+        const float lineWidth = fonts_.Measure(lineText, kFaceRegular, inputPx);
+        propertyEdit_.scrollX =
+            std::clamp(propertyEdit_.scrollX, 0.0f, std::max(0.0f, lineWidth - maxWidth));
+        int lineIndex = 0;
+        for (size_t i = 0; i < lineStart; ++i) {
+            if (propertyEdit_.text[i] == '\n') ++lineIndex;
+        }
+        int lineCount = 1;
+        for (char c : propertyEdit_.text) {
+            if (c == '\n') ++lineCount;
+        }
+        const float visibleHeight = std::max(lineHeight, field.h - topPad * 2.0f);
+        const float caretTop = static_cast<float>(lineIndex) * lineHeight;
+        if (caretTop - propertyEdit_.scrollY < 0.0f) {
+            propertyEdit_.scrollY = caretTop;
+        } else if (caretTop + lineHeight - propertyEdit_.scrollY > visibleHeight) {
+            propertyEdit_.scrollY = caretTop + lineHeight - visibleHeight;
+        }
+        const float totalHeight = static_cast<float>(lineCount) * lineHeight;
+        propertyEdit_.scrollY = std::clamp(
+            propertyEdit_.scrollY, 0.0f, std::max(0.0f, totalHeight - visibleHeight));
+        return;
+    }
+    propertyEdit_.scrollY = 0.0f;
     std::string displayText = propertyEdit_.text;
     for (char& c : displayText) {
         if (c == '\n' || c == '\r') c = ' ';
@@ -733,7 +788,7 @@ void EditorWorkspace::RefreshScenePropertyEditScroll() {
         std::clamp(propertyEdit_.scrollX, 0.0f, std::max(0.0f, textWidth - maxWidth));
 }
 
-size_t EditorWorkspace::ScenePropertyEditCaretFromMouse(float mouseX) const {
+size_t EditorWorkspace::ScenePropertyEditCaretFromMouse(float mouseX, float mouseY) const {
     const Panel* panel = FindPanel(propertyEdit_.panelId);
     if (!panel || panel->type != PanelType::SceneEditor || !HasScenePropertyEdit()) {
         return propertyEdit_.caret;
@@ -755,6 +810,54 @@ size_t EditorWorkspace::ScenePropertyEditCaretFromMouse(float mouseX) const {
         return propertyEdit_.caret;
     }
     const int inputPx = Px(13.0f);
+    bool multiline = false;
+    if (propertyEdit_.scriptInstance == -2 && propertyEdit_.field == ScenePropertyField::None) {
+        const SceneObject* object = panel->scene.doc.FindObject(propertyEdit_.objectId);
+        if (object && object->ui.has_value()) {
+            multiline = SceneUiFieldIsMultilineText(
+                *object->ui, static_cast<SceneUiField>(propertyEdit_.scriptField));
+        }
+    }
+    if (multiline) {
+        const float lineHeight = static_cast<float>(inputPx) * 1.35f;
+        const float topPad = S(5.0f);
+        const float localY = mouseY - field.y - topPad + propertyEdit_.scrollY;
+        int lineCount = 1;
+        for (char c : propertyEdit_.text) {
+            if (c == '\n') ++lineCount;
+        }
+        const int lineIndex = std::clamp(
+            static_cast<int>(std::floor(localY / std::max(1.0f, lineHeight))), 0, lineCount - 1);
+        size_t lineStart = 0;
+        int currentLine = 0;
+        while (currentLine < lineIndex) {
+            const size_t newline = propertyEdit_.text.find('\n', lineStart);
+            if (newline == std::string::npos) break;
+            lineStart = newline + 1;
+            ++currentLine;
+        }
+        const size_t lineEndPos = propertyEdit_.text.find('\n', lineStart);
+        const size_t lineEnd =
+            lineEndPos == std::string::npos ? propertyEdit_.text.size() : lineEndPos;
+        const std::string lineText =
+            propertyEdit_.text.substr(lineStart, lineEnd - lineStart);
+        const float localX = mouseX - field.x - inset + propertyEdit_.scrollX;
+        if (localX <= 0.0f) return lineStart;
+        size_t cursor = 0;
+        size_t best = 0;
+        float bestDistance = localX;
+        while (cursor < lineText.size()) {
+            const size_t next = Utf8NextIndex(lineText, cursor);
+            const float width = fonts_.MeasurePrefix(lineText, next, kFaceRegular, inputPx);
+            const float distance = std::fabs(localX - width);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = next;
+            }
+            cursor = next;
+        }
+        return lineStart + best;
+    }
     const float local = mouseX - field.x - inset + propertyEdit_.scrollX;
     if (local <= 0.0f) {
         return 0;
@@ -796,7 +899,8 @@ void EditorWorkspace::UpdateScenePropertyEditInput(const UiInput& input) {
         const Rect field = ScenePropertyEditFieldRect(*panel);
         if (!input.mousePressedRight && field.w > 0.0f && field.h > 0.0f &&
             field.contains(input.mouseX, input.mouseY)) {
-            const size_t clicked = ScenePropertyEditCaretFromMouse(input.mouseX);
+            const size_t clicked =
+                ScenePropertyEditCaretFromMouse(input.mouseX, input.mouseY);
             if (input.shift) {
                 propertyEdit_.caret = clicked;
             } else {
@@ -815,7 +919,7 @@ void EditorWorkspace::UpdateScenePropertyEditInput(const UiInput& input) {
         propertyEdit_.mouseSelecting = false;
     }
     if (propertyEdit_.mouseSelecting && input.mouseDown) {
-        propertyEdit_.caret = ScenePropertyEditCaretFromMouse(input.mouseX);
+        propertyEdit_.caret = ScenePropertyEditCaretFromMouse(input.mouseX, input.mouseY);
         propertyEdit_.blinkStart = time_;
         RefreshScenePropertyEditScroll();
     }
@@ -842,19 +946,17 @@ void EditorWorkspace::UpdateScenePropertyEditInput(const UiInput& input) {
         ClampScenePropertiesScroll(*panel);
         return;
     }
+    bool multilineText = false;
+    if (propertyEdit_.scriptInstance == -2 && propertyEdit_.field == ScenePropertyField::None) {
+        const SceneObject* editObject =
+            panel->scene.doc.FindObject(propertyEdit_.objectId);
+        if (editObject && editObject->ui.has_value()) {
+            multilineText = SceneUiFieldIsMultilineText(
+                *editObject->ui, static_cast<SceneUiField>(propertyEdit_.scriptField));
+        }
+    }
     if (ContainsKey(input, GLFW_KEY_ENTER) || ContainsKey(input, GLFW_KEY_KP_ENTER)) {
         propertyEdit_.mouseSelecting = false;
-        bool multilineText = false;
-        if (propertyEdit_.scriptInstance == -2 && propertyEdit_.field == ScenePropertyField::None) {
-            const SceneObject* editObject =
-                panel->scene.doc.FindObject(propertyEdit_.objectId);
-            if (editObject && editObject->ui.has_value() &&
-                propertyEdit_.scriptField == static_cast<int>(SceneUiField::Text)) {
-                multilineText = editObject->ui->type == SceneUiWidgetType::Text ||
-                                (editObject->ui->type == SceneUiWidgetType::InputField &&
-                                 editObject->ui->multiline);
-            }
-        }
         if (multilineText && !input.ctrl) {
             const size_t start = propertyEdit_.SelectionStart();
             const size_t end = propertyEdit_.SelectionEnd();
@@ -881,6 +983,7 @@ void EditorWorkspace::UpdateScenePropertyEditInput(const UiInput& input) {
                                ? 4096
                                : (propertyEdit_.field == ScenePropertyField::Name ? 120 : 32);
     limits.tabToSpace = false;
+    limits.allowNewline = multilineText;
     bool changed = TextEditHandleKeys(propertyEdit_, input, limits);
     changed = TextEditHandleChars(propertyEdit_, input, limits) || changed;
     if (propertyEdit_.text != beforeText || propertyEdit_.caret != beforeCaret ||

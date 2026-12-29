@@ -177,7 +177,7 @@
             out << uiDoc.ToJson();
         }
         EditorWorkspace uiWs(fonts, workRoot);
-        uiWs.SetViewport(1280.0f, 1500.0f, 1.0f);
+        uiWs.SetViewport(1280.0f, 2000.0f, 1.0f);
         uiWs.SetTheme(MakeTheme(true));
         const int uiPanel = uiWs.OpenSceneEditor(uiScenePath);
         UiInput idle;
@@ -251,7 +251,7 @@
               "selecting a panel shows its visible/HUD/size/background/corner/opacity fields");
         const Rect hudRect = uiWs.SceneUiFieldRect(uiPanel, 1);
         if (hudRect.w > 1.0f) uiClick(hudRect.center().x, hudRect.center().y);
-        check(hudRect.w > 1.0f && uiWs.SceneUiFieldCount(uiPanel) == 9,
+        check(hudRect.w > 1.0f && uiWs.SceneUiFieldCount(uiPanel) == 11,
               "enabling HUD on the panel reveals its design-resolution fields");
         const Rect widthRect = uiWs.SceneUiFieldRect(uiPanel, 4);
         if (widthRect.w > 1.0f) {
@@ -443,26 +443,31 @@
         UiWidgetSystem widgets;
         UiWidgetInput frame;
         widgets.Update(doc, viewport, camera, frame, 0.016f);
-        // 1920x1080 design space fitted into 960x540 gives scale 0.5. The panel
-        // centre is (480 + 100*0.5, 270 - 50*0.5) = (530, 245). The button at
-        // (-260, +100) in panel design pixels lands at (400, 195) and is 160x44.
+        // 1920x1080 design space fitted into 960x540 gives scale 0.5. The
+        // default TopLeft anchor puts the panel at (50, -25) -> centre (290, 110).
+        // The button at (-260, +100) lands at (160, 60) and rotates about Z by 33°.
+        const float buttonAngle = 33.0f * 3.14159265358979323846f / 180.0f;
+        const float buttonBoxW = (320.0f * std::fabs(std::cos(buttonAngle)) +
+                                  88.0f * std::fabs(std::sin(buttonAngle))) * 0.5f;
+        const float buttonBoxH = (320.0f * std::fabs(std::sin(buttonAngle)) +
+                                  88.0f * std::fabs(std::cos(buttonAngle))) * 0.5f;
         Rect buttonRect;
         check(widgets.WidgetScreenRect(buttonId, buttonRect) &&
-                  std::fabs(buttonRect.center().x - 400.0f) < 0.05f &&
-                  std::fabs(buttonRect.center().y - 195.0f) < 0.05f &&
-                  std::fabs(buttonRect.w - 160.0f) < 0.05f &&
-                  std::fabs(buttonRect.h - 44.0f) < 0.05f,
-              "HUD widgets use 2D X/Y relative to their panel and ignore Z/rotation");
+                  std::fabs(buttonRect.center().x - 160.0f) < 0.05f &&
+                  std::fabs(buttonRect.center().y - 60.0f) < 0.05f &&
+                  std::fabs(buttonRect.w - buttonBoxW) < 0.05f &&
+                  std::fabs(buttonRect.h - buttonBoxH) < 0.05f,
+              "HUD widgets use 2D X/Y relative to their top-left anchored panel and rotate around Z");
         check(std::fabs(widgets.LastHudScale(buttonId) - 0.5f) < 1e-4f &&
                   std::fabs(widgets.LastHudScale(panelId) - 0.5f) < 1e-4f,
               "a 1920x1080 HUD panel in a 960x540 viewport reports a 0.5 fit scale");
         Rect panelRect;
         check(widgets.WidgetScreenRect(panelId, panelRect) &&
-                  std::fabs(panelRect.center().x - 530.0f) < 0.05f &&
-                  std::fabs(panelRect.center().y - 245.0f) < 0.05f &&
+                  std::fabs(panelRect.center().x - 290.0f) < 0.05f &&
+                  std::fabs(panelRect.center().y - 110.0f) < 0.05f &&
                   std::fabs(panelRect.w - 480.0f) < 0.05f &&
                   std::fabs(panelRect.h - 270.0f) < 0.05f,
-              "the HUD panel rectangle uses its design size, fit scale and offset");
+              "the HUD panel rectangle uses its top-left anchor, design size, fit scale and offset");
 
         if (buttonObject && inputObject && sliderObject && checkboxObject) {
             const auto clickAt = [&](float x, float y, UiWidgetInput& out, bool release) {
@@ -600,13 +605,18 @@
             Rect worldRect;
             const bool worldOk = worldWidgets.WidgetScreenRect(worldId, worldRect);
             const float focal = 270.0f / camera.tanHalfFov;
-            const float expectedW = 3.2f / 10.0f * focal;
-            const float expectedH = 0.88f / 10.0f * focal;
+            const float worldAngle = 60.0f * 3.14159265358979323846f / 180.0f;
+            const float expectedW =
+                (3.2f * std::fabs(std::cos(worldAngle)) +
+                 0.88f * std::fabs(std::sin(worldAngle))) / 10.0f * focal;
+            const float expectedH =
+                (3.2f * std::fabs(std::sin(worldAngle)) +
+                 0.88f * std::fabs(std::cos(worldAngle))) / 10.0f * focal;
             check(worldOk && std::fabs(worldRect.center().x - 480.0f) < 0.1f &&
                       std::fabs(worldRect.center().y - 270.0f) < 0.1f &&
                       std::fabs(worldRect.w - expectedW) < 0.2f &&
                       std::fabs(worldRect.h - expectedH) < 0.2f,
-                  "world UI is laid out on its panel's XZ plane and ignores the widget rotation");
+                  "world UI is laid out on its panel's XZ plane and honours the widget rotation");
             if (SceneObject* worldPanel = worldDoc.FindObject(worldPanelId)) {
                 worldPanel->transform.rotation.z = 30.0f;
             }
@@ -622,5 +632,202 @@
             check(worldWidgets.LastDrawnPanelCount() == 1 &&
                       worldWidgets.LastDrawnWidgetCount() == 1,
                   "drawHud=false still draws world-space panels and their widgets");
+        }
+    }
+    {
+        // InputField editing: caret placement, selection, clipboard and
+        // persisted bounds; Slider value visibility.
+        const Vec2 viewport{960.0f, 540.0f};
+        UiWidgetCamera camera;
+        SceneDocument doc;
+        const int panelId = doc.AddUiPanelObject(doc.RootCollection());
+        if (SceneObject* panelObject = doc.FindObject(panelId)) {
+            panelObject->ui->hud = true;
+            panelObject->ui->hudDesignSize = {960.0f, 540.0f};
+            panelObject->ui->panelSize = {960.0f, 540.0f};
+            panelObject->ui->backgroundColor = {10, 20, 30, 255};
+        }
+        const int inputId = doc.AddUiObject(doc.RootCollection(), SceneUiWidgetType::InputField,
+                                            panelId);
+        const int sliderId = doc.AddUiObject(doc.RootCollection(), SceneUiWidgetType::Slider,
+                                             panelId);
+        SceneObject* input = doc.FindObject(inputId);
+        SceneObject* slider = doc.FindObject(sliderId);
+        if (input != nullptr && slider != nullptr && input->ui.has_value() &&
+            slider->ui.has_value()) {
+            input->transform.position = {0.0f, 40.0f, 0.0f};
+            input->ui->padding = 16.0f;
+            input->ui->fontSize = 24.0f;
+            input->ui->maxLength = 64;
+            input->ui->inputText = "hello world";
+            slider->transform.position = {0.0f, -150.0f, 0.0f};
+            slider->ui->showValue = false;
+            slider->ui->value = 5.0f;
+            UiWidgetSystem widgets;
+            const auto send = [&](UiWidgetInput next, float dt = 0.016f) {
+                widgets.Update(doc, viewport, camera, next, dt, &fonts, workRoot);
+            };
+            send(UiWidgetInput{});
+            Rect inputRect;
+            check(widgets.WidgetScreenRect(inputId, inputRect) &&
+                      std::fabs(inputRect.w - 420.0f) < 0.1f &&
+                      std::fabs(inputRect.h - 72.0f) < 0.1f,
+                  "InputField is laid out from its draggable text bounds");
+            const auto click = [&](float x, float y, float dt = 0.016f) {
+                UiWidgetInput press;
+                press.mouseX = x;
+                press.mouseY = y;
+                press.mouseDown = true;
+                press.mousePressed = true;
+                send(press, dt);
+                UiWidgetInput release;
+                release.mouseX = x;
+                release.mouseY = y;
+                release.mouseReleased = true;
+                send(release, dt);
+            };
+            const std::string savedClipboard = platform::GetClipboardUtf8();
+            click(inputRect.x + 19.0f, inputRect.center().y);
+            UiWidgetInput frame;
+            frame.chars = {'>'};
+            send(frame);
+            check(input->ui->inputText == ">hello world",
+                  "clicking an InputField places the caret at the clicked character");
+
+            frame = UiWidgetInput{};
+            frame.keys = {GLFW_KEY_A, GLFW_KEY_C};
+            frame.ctrl = true;
+            send(frame);
+            check(platform::GetClipboardUtf8() == ">hello world",
+                  "Ctrl+A then Ctrl+C copies all InputField text");
+            frame = UiWidgetInput{};
+            frame.keys = {GLFW_KEY_A, GLFW_KEY_X};
+            frame.ctrl = true;
+            send(frame);
+            check(input->ui->inputText.empty(),
+                  "Ctrl+X cuts the selected InputField text");
+            frame = UiWidgetInput{};
+            frame.keys = {GLFW_KEY_V};
+            frame.ctrl = true;
+            send(frame);
+            check(input->ui->inputText == ">hello world",
+                  "Ctrl+V pastes clipboard text into an InputField");
+            frame = UiWidgetInput{};
+            frame.keys = {GLFW_KEY_LEFT, GLFW_KEY_LEFT, GLFW_KEY_LEFT, GLFW_KEY_LEFT,
+                          GLFW_KEY_LEFT};
+            frame.shift = true;
+            send(frame);
+            frame = UiWidgetInput{};
+            frame.chars = {'!'};
+            send(frame);
+            check(input->ui->inputText == ">hello !",
+                  "Shift+Left extends the selection and typing replaces it");
+            (void)platform::SetClipboardUtf8(savedClipboard);
+
+            // Drag selection: press at the start and sweep to the right edge.
+            input->ui->inputText = "drag me";
+            send(UiWidgetInput{}, 1.0f);
+            UiWidgetInput drag;
+            drag.mouseX = inputRect.x + 19.0f;
+            drag.mouseY = inputRect.center().y;
+            drag.mouseDown = true;
+            drag.mousePressed = true;
+            send(drag);
+            drag.mousePressed = false;
+            drag.mouseX = inputRect.right() - 16.0f;
+            send(drag);
+            UiWidgetInput up;
+            up.mouseX = drag.mouseX;
+            up.mouseY = drag.mouseY;
+            up.mouseReleased = true;
+            send(up);
+            frame = UiWidgetInput{};
+            frame.chars = {'D'};
+            send(frame);
+            check(input->ui->inputText == "D",
+                  "dragging across an InputField selects the swept text");
+
+            // Double-click selects a word; triple-click selects everything.
+            input->ui->inputText = "alpha beta";
+            send(UiWidgetInput{}, 1.0f);
+            click(inputRect.right() - 20.0f, inputRect.center().y, 0.02f);
+            click(inputRect.right() - 20.0f, inputRect.center().y, 0.02f);
+            frame = UiWidgetInput{};
+            frame.chars = {'B'};
+            send(frame);
+            check(input->ui->inputText == "alpha B",
+                  "double-clicking selects one word of an InputField");
+            input->ui->inputText = "one two three";
+            send(UiWidgetInput{}, 1.0f);
+            click(inputRect.right() - 20.0f, inputRect.center().y, 0.02f);
+            click(inputRect.right() - 20.0f, inputRect.center().y, 0.02f);
+            click(inputRect.right() - 20.0f, inputRect.center().y, 0.02f);
+            frame = UiWidgetInput{};
+            frame.chars = {'Z'};
+            send(frame);
+            check(input->ui->inputText == "Z",
+                  "triple-clicking selects all InputField text");
+
+            // Multiline layout: clicking the first visual line must not jump
+            // to the end of the whole text.
+            input->ui->multiline = true;
+            input->ui->textRectTopLeft = {-210.0f, 90.0f};
+            input->ui->textRectBottomRight = {210.0f, -90.0f};
+            input->ui->inputText = "one\ntwo";
+            send(UiWidgetInput{}, 1.0f);
+            Rect multilineRect;
+            widgets.WidgetScreenRect(inputId, multilineRect);
+            click(multilineRect.x + 19.0f, multilineRect.y + 26.0f);
+            frame = UiWidgetInput{};
+            frame.chars = {'1'};
+            send(frame);
+            check(input->ui->inputText == "1one\ntwo",
+                  "clicking the first line of a multiline InputField edits that line");
+            const std::string editInput = input->ui->inputText;
+            frame = UiWidgetInput{};
+            frame.keys = {GLFW_KEY_END};
+            send(frame);
+            frame = UiWidgetInput{};
+            frame.chars = {'2'};
+            send(frame);
+            check(input->ui->inputText == "1one2\ntwo" &&
+                      input->ui->inputText != editInput,
+                  "End moves the InputField caret to the end of the current line");
+
+            // Slider: the numeric readout can be hidden and survives saving.
+            const auto sliderChecksum = [&](bool showValue) {
+                slider->ui->showValue = showValue;
+                DrawList list;
+                UiWidgetSystem drawer;
+                drawer.Update(doc, viewport, camera, UiWidgetInput{}, 0.016f, &fonts, workRoot);
+                drawer.Draw(doc, viewport, camera, fonts, list, workRoot, false);
+                uint64_t hash = 1469598103934665603ull;
+                for (const auto& image : list.Images()) {
+                    for (const Color& pixel : image.pixels) {
+                        hash ^= (static_cast<uint64_t>(pixel.r) << 24) ^
+                                (static_cast<uint64_t>(pixel.g) << 16) ^
+                                (static_cast<uint64_t>(pixel.b) << 8) ^ pixel.a;
+                        hash *= 1099511628211ull;
+                    }
+                }
+                return hash;
+            };
+            const uint64_t withValue = sliderChecksum(true);
+            const uint64_t withoutValue = sliderChecksum(false);
+            check(withValue != withoutValue,
+                  "Slider showValue toggles the top-right numeric readout");
+            slider->ui->showValue = false;
+            input->ui->textRectTopLeft = {-180.0f, 80.0f};
+            input->ui->textRectBottomRight = {200.0f, -70.0f};
+            SceneDocument loaded;
+            const bool loadedOk = loaded.LoadFromJson(doc.ToJson());
+            const SceneObject* savedInput = loadedOk ? loaded.FindObject(inputId) : nullptr;
+            const SceneObject* savedSlider = loadedOk ? loaded.FindObject(sliderId) : nullptr;
+            check(loadedOk && savedInput && savedInput->ui.has_value() &&
+                      savedSlider && savedSlider->ui.has_value() &&
+                      std::fabs(savedInput->ui->textRectTopLeft.x + 180.0f) < 1e-3f &&
+                      std::fabs(savedInput->ui->textRectBottomRight.y + 70.0f) < 1e-3f &&
+                      !savedSlider->ui->showValue,
+                  "InputField bounds and Slider showValue survive a JSON save / load round trip");
         }
     }

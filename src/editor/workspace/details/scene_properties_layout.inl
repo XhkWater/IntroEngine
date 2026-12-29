@@ -228,23 +228,28 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
                 float rowY = uiLayout.header.bottom() + S(4.0f);
                 const float rowW = std::max(S(24.0f), innerRight - fieldsX);
                 const float gap = S(6.0f);
+                const float rowGap = S(5.0f);
                 const float pickerW = std::min(S(54.0f), rowW);
+                float uiFieldsBottom = uiLayout.header.bottom();
                 for (const SceneUiRow& row : BuildSceneUiRows(*active)) {
                     SceneUiFieldLayout field;
                     field.field = static_cast<int>(row.field);
                     field.type = SceneUiFieldTypeCode(row.field);
+                    const float fieldHeight =
+                        SceneUiFieldIsMultilineText(*active->ui, row.field) ? S(84.0f) : rowH;
                     if (SceneUiFieldEditKind(row.field) == SceneUiEditKind::File) {
                         field.pickerButton = {fieldsX + rowW - pickerW, rowY, pickerW, rowH};
                         field.rect = {fieldsX, rowY,
                                       std::max(0.0f, rowW - pickerW - gap), rowH};
                     } else {
-                        field.rect = {fieldsX, rowY, rowW, rowH};
+                        field.rect = {fieldsX, rowY, rowW, fieldHeight};
                     }
                     uiLayout.fields.push_back(field);
-                    rowY += step;
+                    uiFieldsBottom = rowY + fieldHeight;
+                    rowY += fieldHeight + rowGap;
                 }
                 if (!uiLayout.fields.empty()) {
-                    uiBottom = rowY - step + rowH + S(8.0f);
+                    uiBottom = uiFieldsBottom + S(8.0f);
                 } else {
                     uiBottom = uiLayout.header.bottom() + S(8.0f);
                 }
@@ -899,7 +904,7 @@ void EditorWorkspace::StartSceneUiFieldEdit(Panel& panel, int fieldIndex) {
     SceneUiState& state = panel.scene;
     SceneObject* object = state.doc.FindObject(state.activeObject);
     if (!object || !object->ui.has_value() ||
-        fieldIndex < 0 || fieldIndex > static_cast<int>(SceneUiField::MaxLength)) {
+        fieldIndex < 0 || fieldIndex > static_cast<int>(SceneUiField::ShowValue)) {
         return;
     }
     const SceneUiField field = static_cast<SceneUiField>(fieldIndex);
@@ -924,6 +929,7 @@ void EditorWorkspace::StartSceneUiFieldEdit(Panel& panel, int fieldIndex) {
     propertyEdit_.dirtyBefore = state.dirty;
     propertyEdit_.blinkStart = time_;
     propertyEdit_.scrollX = 0.0f;
+    propertyEdit_.scrollY = 0.0f;
     propertyEdit_.restoreUi = true;
     propertyEdit_.originalUi = *object->ui;
     propertyEdit_.text = SceneUiFieldDisplay(*object->ui, field);

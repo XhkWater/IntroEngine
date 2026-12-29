@@ -949,7 +949,14 @@ enum class SceneUiField : int {
     Placeholder, FontFile, FontSize, BackgroundColor, TextColor, HoverColor,
     PressedColor, AccentColor, CornerRadius, Padding, Opacity, Checked, Value,
     MinValue, MaxValue, Step, Multiline, Password, HudAnchor, HudLayer, MaxLength,
+    ShowValue,
 };
+
+bool SceneUiFieldIsMultilineText(const SceneUiElement& ui, SceneUiField field) {
+    if (field != SceneUiField::Text) return false;
+    return ui.type == SceneUiWidgetType::Text ||
+           (ui.type == SceneUiWidgetType::InputField && ui.multiline);
+}
 
 enum class SceneUiEditKind { Toggle, Choice, Number, Text, Color, File };
 
@@ -962,6 +969,7 @@ SceneUiEditKind SceneUiFieldEditKind(SceneUiField field) {
     switch (field) {
     case SceneUiField::Visible: case SceneUiField::Hud: case SceneUiField::Checked:
     case SceneUiField::Multiline: case SceneUiField::Password:
+    case SceneUiField::ShowValue:
         return SceneUiEditKind::Toggle;
     case SceneUiField::HudAnchor:
         return SceneUiEditKind::Choice;
@@ -1055,6 +1063,7 @@ std::vector<SceneUiRow> BuildSceneUiRows(const SceneObject& object) {
         add(SceneUiField::MinValue, "最小值");
         add(SceneUiField::MaxValue, "最大值");
         add(SceneUiField::Step, "步长");
+        add(SceneUiField::ShowValue, "显示数值");
         add(SceneUiField::AccentColor, "轨道颜色");
         add(SceneUiField::TextColor, "文字颜色");
         add(SceneUiField::BackgroundColor, "底色");
@@ -1119,6 +1128,7 @@ std::string SceneUiFieldDisplay(const SceneUiElement& ui, SceneUiField field) {
     case SceneUiField::Checked: return ui.checked ? "选中" : "未选中";
     case SceneUiField::Multiline: return ui.multiline ? "开启" : "关闭";
     case SceneUiField::Password: return ui.password ? "开启" : "关闭";
+    case SceneUiField::ShowValue: return ui.showValue ? "开启" : "关闭";
     case SceneUiField::HudAnchor: return SceneUiHudAnchorDisplayName(ui.hudAnchor);
     case SceneUiField::HudLayer: return std::to_string(ui.layer);
     case SceneUiField::ImageFile: return ui.imageFile;
@@ -1198,6 +1208,7 @@ bool ToggleSceneUiField(SceneUiElement& ui, SceneUiField field) {
     case SceneUiField::Checked: ui.checked = !ui.checked; return ui.checked;
     case SceneUiField::Multiline: ui.multiline = !ui.multiline; return ui.multiline;
     case SceneUiField::Password: ui.password = !ui.password; return ui.password;
+    case SceneUiField::ShowValue: ui.showValue = !ui.showValue; return ui.showValue;
     default: return false;
     }
 }
@@ -1259,7 +1270,7 @@ bool SetSceneUiFieldText(SceneUiElement& ui, SceneUiField field, const std::stri
 
 bool SameSceneUiValues(const SceneUiElement& a, const SceneUiElement& b) {
     if (a.type != b.type) return false;
-    for (int i = 0; i <= static_cast<int>(SceneUiField::MaxLength); ++i) {
+    for (int i = 0; i <= static_cast<int>(SceneUiField::ShowValue); ++i) {
         if (SceneUiFieldDisplay(a, static_cast<SceneUiField>(i)) !=
             SceneUiFieldDisplay(b, static_cast<SceneUiField>(i))) {
             return false;

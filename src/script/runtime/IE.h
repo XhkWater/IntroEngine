@@ -1112,6 +1112,22 @@ struct UIElement {
         return api != nullptr && api->UiIsDragging != nullptr && objectId_ >= 0 &&
                api->UiIsDragging(objectId_);
     }
+    // Text / InputField draggable text-box bounds, in design pixels relative
+    // to the widget centre (+Y up).
+    Vector2 GetTextRectTopLeft() const {
+        return Object().GetVector2(componentName_, "textRectTopLeft",
+                                   Vector2{-240.0f, 60.0f});
+    }
+    bool SetTextRectTopLeft(const Vector2& value) const {
+        return Object().SetVector2(componentName_, "textRectTopLeft", value);
+    }
+    Vector2 GetTextRectBottomRight() const {
+        return Object().GetVector2(componentName_, "textRectBottomRight",
+                                   Vector2{240.0f, -60.0f});
+    }
+    bool SetTextRectBottomRight(const Vector2& value) const {
+        return Object().SetVector2(componentName_, "textRectBottomRight", value);
+    }
 };
 
 struct UIImage : UIElement {
@@ -1171,6 +1187,11 @@ struct UISlider : UIElement {
     float GetStep() const { return Object().GetFloat(componentName_, "step", 0.0f); }
     bool SetStep(float value) const {
         return Object().SetFloat(componentName_, "step", value);
+    }
+    bool IsShowValue() const { return Object().GetBool(componentName_, "showValue"); }
+    bool GetShowValue() const { return IsShowValue(); }
+    bool SetShowValue(bool value) const {
+        return Object().SetBool(componentName_, "showValue", value);
     }
 };
 
@@ -1469,7 +1490,7 @@ inline GameObject DuplicateObject(const GameObject& source, int collectionId) {
 // 4 = std::string, 5 = Vector2 (double[2]), 6 = Vector4 (double[4]).
 // Numeric fields use GetFieldValue / SetFieldValue with one double per
 // component (out[0] for scalars); strings use GetFieldString / SetFieldString.
-constexpr int kScriptApiVersion = 5;
+constexpr int kScriptApiVersion = 6;
 struct ScriptApi {
     void (*InitRuntime)(bool (*getKey)(int));
     void (*SetDeltaTime)(float);

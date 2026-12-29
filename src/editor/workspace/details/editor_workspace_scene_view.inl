@@ -796,7 +796,8 @@ bool EditorWorkspace::TryStartSceneUiTextResize(Panel& panel, const UiInput& inp
     SceneUiState& state = panel.scene;
     SceneObject* object = state.doc.FindObject(state.activeObject);
     if (!object || !object->ui.has_value() ||
-        object->ui->type != SceneUiWidgetType::Text) {
+        (object->ui->type != SceneUiWidgetType::Text &&
+         object->ui->type != SceneUiWidgetType::InputField)) {
         return false;
     }
     if (state.selected.count(object->id) == 0) {

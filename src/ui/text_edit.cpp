@@ -35,14 +35,138 @@ bool IsModifierKey(int key) {
     }
 }
 
+bool IsSpaceCodepoint(uint32_t cp) {
+    return cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r' || cp == 0xA0;
+}
+
+bool IsWordCodepoint(uint32_t cp) {
+    if (cp >= 0x80) return !IsSpaceCodepoint(cp);
+    return (cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') ||
+           (cp >= 'a' && cp <= 'z') || cp == '_';
+}
+
+size_t LineStartOf(const std::string& text, size_t position) {
+    if (position == 0) return 0;
+    const size_t newline = text.rfind('\n', std::min(position, text.size()) - 1);
+    return newline == std::string::npos ? 0 : newline + 1;
+}
+
+size_t LineEndOf(const std::string& text, size_t position) {
+    const size_t newline = text.find('\n', std::min(position, text.size()));
+    return newline == std::string::npos ? text.size() : newline;
+}
+
+size_t WordLeftPosition(const std::string& text, size_t position) {
+    size_t cursor = std::min(position, text.size());
+    while (cursor > 0) {
+        const size_t previous = Utf8PrevIndex(text, cursor);
+        size_t index = previous;
+        const uint32_t cp = Utf8Decode(text, index);
+        if (!IsSpaceCodepoint(cp)) break;
+        cursor = previous;
+    }
+    if (cursor > 0) {
+        size_t index = Utf8PrevIndex(text, cursor);
+        const uint32_t cp = Utf8Decode(text, index);
+        if (IsWordCodepoint(cp)) {
+            while (cursor > 0) {
+                const size_t previous = Utf8PrevIndex(text, cursor);
+                size_t probeIndex = previous;
+                const uint32_t candidate = Utf8Decode(text, probeIndex);
+                if (!IsWordCodepoint(candidate)) break;
+                cursor = previous;
+            }
+        } else {
+            while (cursor > 0) {
+                const size_t previous = Utf8PrevIndex(text, cursor);
+                size_t probeIndex = previous;
+                const uint32_t candidate = Utf8Decode(text, probeIndex);
+                if (IsSpaceCodepoint(candidate) || IsWordCodepoint(candidate)) break;
+                cursor = previous;
+            }
+        }
+    }
+    return cursor;
+}
+
+size_t WordRightPosition(const std::string& text, size_t position) {
+    size_t cursor = std::min(position, text.size());
+    while (cursor < text.size()) {
+        size_t probe = cursor;
+        const uint32_t cp = Utf8Decode(text, probe);
+        if (!IsSpaceCodepoint(cp)) break;
+        cursor = probe;
+    }
+    if (cursor < text.size()) {
+        size_t probe = cursor;
+        const uint32_t cp = Utf8Decode(text, probe);
+        if (IsWordCodepoint(cp)) {
+            while (cursor < text.size()) {
+                probe = cursor;
+                const uint32_t candidate = Utf8Decode(text, probe);
+                if (!IsWordCodepoint(candidate)) break;
+                cursor = probe;
+            }
+        } else {
+            while (cursor < text.size()) {
+                probe = cursor;
+                const uint32_t candidate = Utf8Decode(text, probe);
+                if (IsSpaceCodepoint(candidate) || IsWordCodepoint(candidate)) break;
+                cursor = probe;
+            }
+        }
+    }
+    return cursor;
+}
+
+bool MoveVerticalLine(TextEditState& state, int direction, bool extendSelection) {
+    const size_t caret = std::min(state.caret, state.text.size());
+    const size_t lineStart = LineStartOf(state.text, caret);
+    const size_t lineEnd = LineEndOf(state.text, caret);
+    size_t column = 0;
+    for (size_t index = lineStart; index < caret; ++column) {
+        index = Utf8NextIndex(state.text, index);
+    }
+    if (direction < 0) {
+        if (lineStart == 0) return false;
+        const size_t previousEnd = lineStart - 1;
+        const size_t previousStart = LineStartOf(state.text, previousEnd);
+        size_t target = previousStart;
+        for (size_t i = 0; i < column && target < previousEnd; ++i) {
+            target = Utf8NextIndex(state.text, target);
+        }
+        state.caret = target;
+    } else {
+        if (lineEnd >= state.text.size()) return false;
+        const size_t nextStart = lineEnd + 1;
+        const size_t nextEnd = LineEndOf(state.text, nextStart);
+        size_t target = nextStart;
+        for (size_t i = 0; i < column && target < nextEnd; ++i) {
+            target = Utf8NextIndex(state.text, target);
+        }
+        state.caret = target;
+    }
+    if (!extendSelection) state.anchor = state.caret;
+    return true;
+}
+
 } // namespace
 
-std::string TextEditSanitize(const std::string& raw, bool tabToSpace) {
+std::string TextEditSanitize(const std::string& raw, bool tabToSpace, bool allowNewline) {
     std::string out;
     out.reserve(raw.size());
     for (char c : raw) {
         const auto byte = static_cast<unsigned char>(c);
-        if (byte == 0 || byte == '\r' || byte == '\n') {
+        if (byte == '\r') {
+            continue;
+        }
+        if (byte == '\n') {
+            if (allowNewline) {
+                out.push_back('\n');
+            }
+            continue;
+        }
+        if (byte == 0) {
             continue;
         }
         if (byte == '\t') {
@@ -92,7 +216,7 @@ void TextEditClamp(TextEditState& state, const TextEditLimits& limits) {
 
 bool TextEditInsertText(TextEditState& state, const std::string& raw,
                         const TextEditLimits& limits) {
-    const std::string clean = TextEditSanitize(raw, limits.tabToSpace);
+    const std::string clean = TextEditSanitize(raw, limits.tabToSpace, limits.allowNewline);
     if (clean.empty()) {
         return false;
     }
@@ -106,7 +230,9 @@ bool TextEditInsertText(TextEditState& state, const std::string& raw,
 
 bool TextEditInsertCodepoint(TextEditState& state, uint32_t codepoint,
                              const TextEditLimits& limits) {
-    if (codepoint < 0x20 || codepoint == 0x7F) {
+    if (codepoint == '\n' && limits.allowNewline) {
+        // Newlines are legal in multiline fields.
+    } else if (codepoint < 0x20 || codepoint == 0x7F) {
         return false;
     }
     DeleteSelection(state);
@@ -199,6 +325,17 @@ bool TextEditMoveEnd(TextEditState& state, bool extendSelection) {
     return moved;
 }
 
+void TextEditSelectWord(TextEditState& state, size_t position) {
+    position = std::min(position, state.text.size());
+    const size_t start = WordLeftPosition(state.text, position);
+    const size_t end = WordRightPosition(state.text, position);
+    if (end > start) {
+        state.SetSelection(start, end);
+    } else {
+        state.SetCaret(position);
+    }
+}
+
 bool TextEditCopySelection(const TextEditState& state) {
     if (!state.HasSelection()) {
         return false;
@@ -262,24 +399,106 @@ bool TextEditHandleKeys(TextEditState& state, const UiInput& input,
             }
             break;
         case GLFW_KEY_LEFT:
-            (void)TextEditMoveLeft(state, shift);
+            if (ctrl) {
+                if (!shift && state.HasSelection()) {
+                    const size_t start = state.SelectionStart();
+                    state.caret = start;
+                    state.anchor = start;
+                } else {
+                    state.caret = WordLeftPosition(state.text, state.caret);
+                    if (!shift) state.anchor = state.caret;
+                }
+            } else {
+                (void)TextEditMoveLeft(state, shift);
+            }
             break;
         case GLFW_KEY_RIGHT:
-            (void)TextEditMoveRight(state, shift);
+            if (ctrl) {
+                if (!shift && state.HasSelection()) {
+                    const size_t end = state.SelectionEnd();
+                    state.caret = end;
+                    state.anchor = end;
+                } else {
+                    state.caret = WordRightPosition(state.text, state.caret);
+                    if (!shift) state.anchor = state.caret;
+                }
+            } else {
+                (void)TextEditMoveRight(state, shift);
+            }
+            break;
+        case GLFW_KEY_UP:
+            if (limits.allowNewline) {
+                (void)MoveVerticalLine(state, -1, shift);
+            }
+            break;
+        case GLFW_KEY_DOWN:
+            if (limits.allowNewline) {
+                (void)MoveVerticalLine(state, 1, shift);
+            }
             break;
         case GLFW_KEY_HOME:
-            (void)TextEditMoveHome(state, shift);
+            if (ctrl) {
+                (void)TextEditMoveHome(state, shift);
+            } else if (limits.allowNewline) {
+                const size_t target = LineStartOf(state.text, state.caret);
+                state.caret = target;
+                if (!shift) state.anchor = target;
+            } else {
+                (void)TextEditMoveHome(state, shift);
+            }
             break;
         case GLFW_KEY_END:
-            (void)TextEditMoveEnd(state, shift);
+            if (ctrl) {
+                (void)TextEditMoveEnd(state, shift);
+            } else if (limits.allowNewline) {
+                const size_t target = LineEndOf(state.text, state.caret);
+                state.caret = target;
+                if (!shift) state.anchor = target;
+            } else {
+                (void)TextEditMoveEnd(state, shift);
+            }
             break;
         case GLFW_KEY_BACKSPACE:
-            if (!ctrl) {
+            if (ctrl) {
+                if (state.HasSelection()) {
+                    // DeleteSelection is private to this translation unit.
+                    const size_t start = state.SelectionStart();
+                    const size_t end = state.SelectionEnd();
+                    state.text.erase(start, end - start);
+                    state.caret = start;
+                    state.anchor = start;
+                    changed = true;
+                } else if (state.caret > 0) {
+                    const size_t target = WordLeftPosition(state.text, state.caret);
+                    if (target < state.caret) {
+                        state.text.erase(target, state.caret - target);
+                        state.caret = target;
+                        state.anchor = target;
+                        changed = true;
+                    }
+                }
+            } else {
                 changed = TextEditBackspace(state) || changed;
             }
             break;
         case GLFW_KEY_DELETE:
-            if (!ctrl) {
+            if (ctrl) {
+                if (state.HasSelection()) {
+                    const size_t start = state.SelectionStart();
+                    const size_t end = state.SelectionEnd();
+                    state.text.erase(start, end - start);
+                    state.caret = start;
+                    state.anchor = start;
+                    changed = true;
+                } else if (state.caret < state.text.size()) {
+                    const size_t target = WordRightPosition(state.text, state.caret);
+                    if (target > state.caret) {
+                        state.text.erase(state.caret, target - state.caret);
+                        state.anchor = state.caret;
+                        changed = true;
+                    }
+                }
+            } else {
                 changed = TextEditDelete(state) || changed;
             }
             break;

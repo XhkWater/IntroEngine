@@ -1169,7 +1169,8 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
             for (int i = 0; i < 4; ++i) {
                 drawList.AddLine(corners[i], corners[(i + 1) % 4], thickness, outline);
             }
-            if (object.ui->type == SceneUiWidgetType::Text) {
+            if (object.ui->type == SceneUiWidgetType::Text ||
+                object.ui->type == SceneUiWidgetType::InputField) {
                 const float half = std::max(4.0f, S(4.5f));
                 const Color fill{0xF8, 0xFA, 0xFC, 245};
                 for (int i : {0, 2}) {

@@ -13,8 +13,8 @@ UI 是两级结构：**UI 面板**（`UIPanel`）负责位置、HUD 模式、尺
 | `UIText` | UI 文本 | 480 × 120 | `text`（支持 `\n` 换行） |
 | `UIButton` | UI 按钮 | 320 × 88 | `text`、`hoverColor`、`pressedColor` |
 | `UICheckbox` | UI 复选框 | 320 × 64 | `checked`、`text` |
-| `UISlider` | UI 滑动条 | 360 × 64 | `value`、`minValue`、`maxValue`、`step` |
-| `UIInputField` | UI 输入框 | 420 × 72（单行） | `inputText`、`placeholder`、`multiline`、`password`、`maxLength` |
+| `UISlider` | UI 滑动条 | 360 × 64 | `value`、`minValue`、`maxValue`、`step`、`showValue` |
+| `UIInputField` | UI 输入框 | 420 × 72（单行，边界可调） | `inputText`、`placeholder`、`multiline`、`password`、`maxLength`、`textRectTopLeft` / `textRectBottomRight` |
 
 所有控件共有的参数：`visible`、`fontFile`、`fontSize`、`backgroundColor`、`textColor`、`accentColor`、`cornerRadius`、`padding`、`opacity`。控件不再拥有 `hud` / `hudDesignSize`。
 
@@ -24,6 +24,14 @@ UI 是两级结构：**UI 面板**（`UIPanel`）负责位置、HUD 模式、尺
 - 字体文件支持 `.ttf` / `.ttc`；未指定或读取失败时回落引擎字体。自定义字体缺少某字形时逐字回落。
 - 图片支持 PNG / JPG / BMP / GIF / TIFF，等比完整显示在内容区域内（`padding` 以内）。
 - 输入框的 `text` 字段是 `inputText` 的别名，`GetText()` / `SetText()` 直接读写输入框内容。
+
+### 颜色透明度与不透明度
+
+- 颜色值里的 alpha（`#RRGGBBAA` 的最后两位 / `IE::Vector4` 的 `a`）只属于**这一条颜色**：它决定该颜色本身有多透明，其它颜色属性不受影响。
+- `opacity`（检查器里的“不透明度”）是**整个控件**的统一乘数：绘制时把背景色、文字色、强调色、悬停色、按下色（图片控件则包括图片像素）的 alpha 都乘以 `opacity`。例如背景 `#FFFFFF80`（alpha 128）再设 `opacity = 0.5`，最终 alpha 约等于 64；即使某条颜色是 `#FFFFFFFF`，`opacity = 0.5` 也会让它半透明。
+- 两者是相乘关系：最终 alpha ≈ 颜色 alpha × `opacity`。`opacity` 只影响渲染，不改变命中测试 / 交互；值越大越不透明，0 为完全透明。
+
+- `Text` 与 `InputField` 都有可拖动的文本框边界（`textRectTopLeft` / `textRectBottomRight`，设计像素，相对控件原点，`+Y` 向上）：在场景视口选中控件后拖动左上 / 右下角的方形手柄，或直接改脚本字段。`Text` 按该边界换行并在超出时省略；`InputField` 的整个控件矩形与该边界一致，高度可随拖动改变。
 
 ## 面板与子控件的 2D 布局
 
@@ -74,8 +82,10 @@ UI 是两级结构：**UI 面板**（`UIPanel`）负责位置、HUD 模式、尺
 
 - 按钮：按下并在按钮内松开时产生一次点击脉冲。
 - 复选框：点击后切换 `checked`。
-- 滑动条：按住/拖动时按轨道位置更新 `value`，支持最小值、最大值和可选步长；到达两端自动夹紧。
-- 输入框：点击获得焦点；支持 UTF-8 文本输入、Backspace、单行 Enter 提交并失焦、多行 Enter 换行、Esc 取消焦点。`password` 只影响显示，`inputText` 始终保存真实文本。`maxLength` 按 Unicode 码点计数。
+- 滑动条：按住/拖动时按轨道位置更新 `value`，支持最小值、最大值和可选步长；到达两端自动夹紧。`showValue`（检查器“显示数值”，默认开启）控制是否在右上角绘制当前数值（保留两位小数）；可通过 `UISlider::GetShowValue()` / `SetShowValue(bool)` 读写。
+- 输入框：点击获得焦点并按点击位置放置插入符；支持 UTF-8 文本输入、Backspace / Delete、单行 Enter 提交并失焦、多行 Enter 换行、Ctrl+Enter 提交、Esc 取消焦点。`password` 只影响显示，`inputText` 始终保存真实文本。`maxLength` 按 Unicode 码点计数。
+- 输入框的选择与剪贴板：按住拖动选择（可拖出控件，光标夹到最近位置）、双击选中单词、三击全选、Shift+方向键 / Shift+Home / Shift+End 扩展选区；Ctrl+A 全选、Ctrl+C 复制、Ctrl+X 剪切、Ctrl+V 粘贴；Ctrl+←/→ 按词移动光标，Ctrl+Backspace / Ctrl+Delete 按词删除。方向键 / Home / End 在多行模式下按行移动。
+- 检查器里 `Text` 的“显示文本”使用真正的多行文本框（Enter 换行、↑/↓ 在行间移动、自动纵向滚动，编辑内容即时应用，Ctrl+Enter 提交）；多行 `InputField` 的“输入文本”同样是多行文本框，单行控件保持单行编辑。
 - 点击其它控件或空白处会让输入框失焦；隐藏的 UI 物体不参与命中测试，也不能接收输入。隐藏面板会隐藏整个子树。
 
 编辑器属性卡里每个物体名称右侧的“眼睛”按钮切换 `SceneObject::visible`。隐藏会作用于整个子物体树，且不会删除数据；父子任一节点隐藏，子物体都不可见。
@@ -90,6 +100,7 @@ UI 是两级结构：**UI 面板**（`UIPanel`）负责位置、HUD 模式、尺
 
 - `IsValid()`、`IsVisible()`、`SetVisible(bool)`
 - `GetBackgroundColor()` / `SetBackgroundColor(Vector4)`、`GetCornerRadius()` / `SetCornerRadius()`、`GetOpacity()` / `SetOpacity()`
+- `GetTextRectTopLeft()` / `SetTextRectTopLeft(Vector2)`、`GetTextRectBottomRight()` / `SetTextRectBottomRight(Vector2)`（`Text` 与 `InputField` 的文本框边界，设计像素，相对控件中心，`+Y` 向上；设置后自动夹紧到最小 16 像素）
 
 `IE::UIPanel` 额外方法（HUD 相关只属于面板）：
 
@@ -102,7 +113,7 @@ UI 是两级结构：**UI 面板**（`UIPanel`）负责位置、HUD 模式、尺
 - `UIImage`：`GetImageFile()` / `SetImageFile()`
 - `UIButton`：`GetHoverColor()` / `SetHoverColor()`、`GetPressedColor()` / `SetPressedColor()`
 - `UICheckbox`：`IsChecked()` / `SetChecked()` / `Toggle()`
-- `UISlider`：`GetValue()` / `SetValue()`、`GetMinValue()` / `GetMaxValue()`、`SetRange(min, max)`、`GetStep()` / `SetStep()`
+- `UISlider`：`GetValue()` / `SetValue()`、`GetMinValue()` / `GetMaxValue()`、`SetRange(min, max)`、`GetStep()` / `SetStep()`、`GetShowValue()` / `IsShowValue()` / `SetShowValue(bool)`
 - `UIInputField`：`GetInputText()` / `SetInputText()`、`GetPlaceholder()` / `SetPlaceholder()`、`IsMultiline()` / `SetMultiline()`、`IsPassword()` / `SetPassword()`、`GetMaxLength()` / `SetMaxLength()`
 
 物体级：`GameObject::IsVisible()`、`SetVisible(bool)`、`Show()`、`Hide()`。

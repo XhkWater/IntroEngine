@@ -54,48 +54,161 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                propertyEdit_.rendererIndex == rendererIndex;
     };
     auto drawInputField = [&](const Rect& field, bool editing, float inset,
-                              const std::string& displayText) {
+                              const std::string& displayText, bool allowMultiline = false) {
         Color border = editing ? (propertyEdit_.error.empty() ? theme_.fieldBorderFocus
                                                               : theme_.danger)
                                : theme_.fieldBorder;
         drawList.AddRoundedRect(field, S(5.0f), theme_.fieldBg);
         drawList.AddRoundedRectOutline(field, S(5.0f), std::max(1.0f, S(1.0f)), border);
+        bool multilineEdit = false;
+        if (editing && propertyEdit_.scriptInstance == -2 &&
+            propertyEdit_.field == ScenePropertyField::None && active &&
+            active->ui.has_value()) {
+            multilineEdit = SceneUiFieldIsMultilineText(
+                *active->ui, static_cast<SceneUiField>(propertyEdit_.scriptField));
+        }
+        const float lineHeight = static_cast<float>(inputPx) * 1.35f;
+        const float topPad = S(5.0f);
         if (editing) {
             RefreshScenePropertyEditScroll();
-            std::string editText = propertyEdit_.text;
-            for (char& c : editText) {
-                if (c == '\n' || c == '\r') c = ' ';
-            }
-            const float textStart = field.x + inset - propertyEdit_.scrollX;
-            const float baseline = BaselineInRect(field, kFaceRegular, inputPx);
             drawList.SetScissor(field.inset(S(1.0f)));
-            if (!editText.empty() && propertyEdit_.HasSelection()) {
-                const float startX =
-                    textStart + fonts_.MeasurePrefix(editText,
-                                                     propertyEdit_.SelectionStart(),
-                                                     kFaceRegular, inputPx);
-                const float endX =
-                    textStart + fonts_.MeasurePrefix(editText,
-                                                     propertyEdit_.SelectionEnd(),
-                                                     kFaceRegular, inputPx);
-                if (endX > startX) {
-                    drawList.AddRect({startX, field.y + S(3.0f), endX - startX, field.h - S(6.0f)},
-                                     WithAlpha(theme_.accent, 70));
-                }
-            }
-            if (!editText.empty()) {
-                drawList.AddText(fonts_, textStart, baseline, editText, kFaceRegular,
-                                 inputPx, theme_.text);
-            }
             const double elapsed = std::max(0.0, time_ - propertyEdit_.blinkStart);
             const bool caretVisible = elapsed < 0.45 || std::fmod(elapsed, 1.05) < 0.58;
-            if (caretVisible) {
-                const float caretX =
-                    textStart + fonts_.MeasurePrefix(editText, propertyEdit_.caret,
-                                                     kFaceRegular, inputPx);
-                drawList.AddRect({caretX, field.y + S(4.0f), std::max(1.0f, S(1.5f)),
-                                  field.h - S(8.0f)},
-                                 theme_.accent);
+            if (multilineEdit) {
+                std::vector<std::pair<size_t, size_t>> lines;
+                size_t lineBegin = 0;
+                while (lineBegin <= propertyEdit_.text.size()) {
+                    const size_t newline = propertyEdit_.text.find('\n', lineBegin);
+                    const size_t lineEnd = newline == std::string::npos
+                                               ? propertyEdit_.text.size()
+                                               : newline;
+                    lines.emplace_back(lineBegin, lineEnd);
+                    if (newline == std::string::npos) break;
+                    lineBegin = newline + 1;
+                }
+                const float textStart = field.x + inset - propertyEdit_.scrollX;
+                for (size_t i = 0; i < lines.size(); ++i) {
+                    const size_t lineBeginPos = lines[i].first;
+                    const size_t lineEndPos = lines[i].second;
+                    const std::string lineText =
+                        propertyEdit_.text.substr(lineBeginPos, lineEndPos - lineBeginPos);
+                    const float lineTop =
+                        field.y + topPad + static_cast<float>(i) * lineHeight - propertyEdit_.scrollY;
+                    if (lineTop + lineHeight < field.y - S(2.0f) ||
+                        lineTop > field.bottom() + S(2.0f)) {
+                        continue;
+                    }
+                    if (propertyEdit_.HasSelection()) {
+                        const size_t selStart = propertyEdit_.SelectionStart();
+                        const size_t selEnd = propertyEdit_.SelectionEnd();
+                        const size_t overlapStart = std::max(selStart, lineBeginPos);
+                        const size_t overlapEnd = std::min(selEnd, lineEndPos);
+                        if (overlapEnd > overlapStart) {
+                            const float startX =
+                                textStart + fonts_.MeasurePrefix(lineText,
+                                                                 overlapStart - lineBeginPos,
+                                                                 kFaceRegular, inputPx);
+                            const float endX =
+                                textStart + fonts_.MeasurePrefix(lineText,
+                                                                 overlapEnd - lineBeginPos,
+                                                                 kFaceRegular, inputPx);
+                            if (endX > startX) {
+                                drawList.AddRect({startX, lineTop + S(1.0f), endX - startX,
+                                                  lineHeight - S(1.0f)},
+                                                 WithAlpha(theme_.accent, 70));
+                            }
+                        }
+                    }
+                    if (!lineText.empty()) {
+                        drawList.AddText(fonts_, textStart,
+                                         lineTop + fonts_.Ascent(kFaceRegular, inputPx),
+                                         lineText, kFaceRegular, inputPx, theme_.text);
+                    }
+                }
+                if (caretVisible) {
+                    size_t caret = std::min(propertyEdit_.caret, propertyEdit_.text.size());
+                    size_t caretLineStart = caret;
+                    if (caret > 0) {
+                        const size_t newline = propertyEdit_.text.rfind('\n', caret - 1);
+                        caretLineStart = newline == std::string::npos ? 0 : newline + 1;
+                    }
+                    const size_t newline = propertyEdit_.text.find('\n', caret);
+                    const size_t caretLineEnd =
+                        newline == std::string::npos ? propertyEdit_.text.size() : newline;
+                    const std::string caretLine =
+                        propertyEdit_.text.substr(caretLineStart,
+                                                  caretLineEnd - caretLineStart);
+                    const size_t caretLineIndex = static_cast<size_t>(
+                        std::count(propertyEdit_.text.begin(),
+                                   propertyEdit_.text.begin() +
+                                       static_cast<std::ptrdiff_t>(caretLineStart),
+                                   '\n'));
+                    const float caretX =
+                        textStart + fonts_.MeasurePrefix(caretLine, caret - caretLineStart,
+                                                         kFaceRegular, inputPx);
+                    const float caretTop =
+                        field.y + topPad + static_cast<float>(caretLineIndex) * lineHeight -
+                        propertyEdit_.scrollY;
+                    drawList.AddRect({caretX, caretTop, std::max(1.0f, S(1.5f)),
+                                      lineHeight - S(2.0f)},
+                                     theme_.accent);
+                }
+            } else {
+                std::string editText = propertyEdit_.text;
+                for (char& c : editText) {
+                    if (c == '\n' || c == '\r') c = ' ';
+                }
+                const float textStart = field.x + inset - propertyEdit_.scrollX;
+                const float baseline = BaselineInRect(field, kFaceRegular, inputPx);
+                if (!editText.empty() && propertyEdit_.HasSelection()) {
+                    const float startX =
+                        textStart + fonts_.MeasurePrefix(editText,
+                                                         propertyEdit_.SelectionStart(),
+                                                         kFaceRegular, inputPx);
+                    const float endX =
+                        textStart + fonts_.MeasurePrefix(editText,
+                                                         propertyEdit_.SelectionEnd(),
+                                                         kFaceRegular, inputPx);
+                    if (endX > startX) {
+                        drawList.AddRect({startX, field.y + S(3.0f), endX - startX,
+                                          field.h - S(6.0f)},
+                                         WithAlpha(theme_.accent, 70));
+                    }
+                }
+                if (!editText.empty()) {
+                    drawList.AddText(fonts_, textStart, baseline, editText, kFaceRegular,
+                                     inputPx, theme_.text);
+                }
+                if (caretVisible) {
+                    const float caretX =
+                        textStart + fonts_.MeasurePrefix(editText, propertyEdit_.caret,
+                                                         kFaceRegular, inputPx);
+                    drawList.AddRect({caretX, field.y + S(4.0f), std::max(1.0f, S(1.5f)),
+                                      field.h - S(8.0f)},
+                                     theme_.accent);
+                }
+            }
+            drawList.ResetScissor();
+            drawList.SetScissor(contentClip);
+        } else if (allowMultiline) {
+            drawList.SetScissor(field.inset(S(1.0f)));
+            const float textStart = field.x + inset;
+            size_t lineBegin = 0;
+            float lineTop = field.y + topPad;
+            while (lineBegin <= displayText.size() && lineTop < field.bottom()) {
+                const size_t newline = displayText.find('\n', lineBegin);
+                const size_t lineEnd = newline == std::string::npos
+                                           ? displayText.size()
+                                           : newline;
+                const std::string lineText = displayText.substr(lineBegin, lineEnd - lineBegin);
+                if (!lineText.empty()) {
+                    drawList.AddText(fonts_, textStart,
+                                     lineTop + fonts_.Ascent(kFaceRegular, inputPx),
+                                     lineText, kFaceRegular, inputPx, theme_.text);
+                }
+                if (newline == std::string::npos) break;
+                lineBegin = newline + 1;
+                lineTop += lineHeight;
             }
             drawList.ResetScissor();
             drawList.SetScissor(contentClip);
@@ -154,7 +267,10 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                              propertyEdit_.scriptField == uiField.field &&
                              propertyEdit_.panelId == panel.id &&
                              propertyEdit_.objectId == active->id;
-        drawInputField(uiField.rect, editing, S(8.0f), displayText);
+        const bool multiline = active && active->ui.has_value() &&
+                               SceneUiFieldIsMultilineText(
+                                   *active->ui, static_cast<SceneUiField>(uiField.field));
+        drawInputField(uiField.rect, editing, S(8.0f), displayText, multiline);
     };
     auto drawOptionField = [&](const Rect& field, const std::string& displayText, bool locked,
                                ScenePropertyField fieldId = ScenePropertyField::None) {
@@ -872,11 +988,13 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                         ? rows[i].label
                         : std::string();
                 if (fieldLayout.rect.w > 1.0f) {
+                    const bool multilineField = SceneUiFieldIsMultilineText(ui, field);
                     const Rect labelRect{
                         prop.x + padX + S(8.0f), fieldLayout.rect.y,
                         std::max(0.0f, fieldLayout.rect.x -
                                            (prop.x + padX + S(8.0f)) - S(4.0f)),
-                        fieldLayout.rect.h};
+                        multilineField ? std::min(fieldLayout.rect.h, S(24.0f))
+                                       : fieldLayout.rect.h};
                     if (labelRect.w > 0.0f) {
                         drawList.AddTextEllipsized(
                             fonts_, labelRect.x,

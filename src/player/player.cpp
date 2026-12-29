@@ -1039,8 +1039,11 @@ bool UiFieldAllowed(const SceneUiElement& ui, const std::string& name) {
     if (name == "hud" || name == "hudDesignSize" || name == "panelSize") {
         return false;
     }
+    if (name == "textRectTopLeft" || name == "textRectBottomRight") {
+        return ui.type == SceneUiWidgetType::Text || ui.type == SceneUiWidgetType::InputField;
+    }
     if (name == "checked" || name == "multiline" || name == "password" ||
-        name == "maxLength" || name == "imageFile" || name == "text" ||
+        name == "showValue" || name == "maxLength" || name == "imageFile" || name == "text" ||
         name == "placeholder" || name == "fontFile" || name == "inputText" ||
         name == "textColor" || name == "hoverColor" || name == "pressedColor" ||
         name == "accentColor" || name == "fontSize" || name == "padding" ||
@@ -1055,7 +1058,7 @@ int UiFieldTypeCode(const SceneUiElement& ui, const std::string& name) {
         return -1;
     }
     if (name == "visible" || name == "hud" || name == "checked" || name == "multiline" ||
-        name == "password") {
+        name == "password" || name == "showValue") {
         return static_cast<int>(ScriptFieldType::Bool);
     }
     if (name == "maxLength") {
@@ -1065,7 +1068,8 @@ int UiFieldTypeCode(const SceneUiElement& ui, const std::string& name) {
         name == "fontFile" || name == "inputText") {
         return static_cast<int>(ScriptFieldType::String);
     }
-    if (name == "hudDesignSize" || name == "panelSize") {
+    if (name == "hudDesignSize" || name == "panelSize" || name == "textRectTopLeft" ||
+        name == "textRectBottomRight") {
         return static_cast<int>(ScriptFieldType::Vector2);
     }
     if (name == "backgroundColor" || name == "textColor" || name == "hoverColor" ||
@@ -1090,6 +1094,7 @@ bool UiFieldNumber(const SceneUiElement& ui, const std::string& name, double* ou
     if (name == "checked") { out[0] = ui.checked ? 1.0 : 0.0; return true; }
     if (name == "multiline") { out[0] = ui.multiline ? 1.0 : 0.0; return true; }
     if (name == "password") { out[0] = ui.password ? 1.0 : 0.0; return true; }
+    if (name == "showValue") { out[0] = ui.showValue ? 1.0 : 0.0; return true; }
     if (name == "maxLength") { out[0] = ui.maxLength; return true; }
     if (name == "hudDesignSize") {
         out[0] = ui.hudDesignSize.x;
@@ -1099,6 +1104,16 @@ bool UiFieldNumber(const SceneUiElement& ui, const std::string& name, double* ou
     if (name == "panelSize") {
         out[0] = ui.panelSize.x;
         out[1] = ui.panelSize.y;
+        return true;
+    }
+    if (name == "textRectTopLeft") {
+        out[0] = ui.textRectTopLeft.x;
+        out[1] = ui.textRectTopLeft.y;
+        return true;
+    }
+    if (name == "textRectBottomRight") {
+        out[0] = ui.textRectBottomRight.x;
+        out[1] = ui.textRectBottomRight.y;
         return true;
     }
     const Color* color = nullptr;
@@ -1144,9 +1159,12 @@ void SetUiFieldNumber(SceneUiElement& ui, const std::string& name, const double*
     else if (name == "checked") ui.checked = boolean();
     else if (name == "multiline") ui.multiline = boolean();
     else if (name == "password") ui.password = boolean();
+    else if (name == "showValue") ui.showValue = boolean();
     else if (name == "maxLength") ui.maxLength = static_cast<int>(std::lround(in[0]));
     else if (name == "hudDesignSize") ui.hudDesignSize = {static_cast<float>(in[0]), static_cast<float>(in[1])};
     else if (name == "panelSize") ui.panelSize = {static_cast<float>(in[0]), static_cast<float>(in[1])};
+    else if (name == "textRectTopLeft") ui.textRectTopLeft = {static_cast<float>(in[0]), static_cast<float>(in[1])};
+    else if (name == "textRectBottomRight") ui.textRectBottomRight = {static_cast<float>(in[0]), static_cast<float>(in[1])};
     else if (name == "fontSize") ui.fontSize = number();
     else if (name == "cornerRadius") ui.cornerRadius = number();
     else if (name == "padding") ui.padding = number();
@@ -1541,6 +1559,9 @@ bool PlayerApiSetFieldValue(int objectId, const char* component, const char* fie
             return false;
         }
         SetUiFieldNumber(*object->ui, name, in);
+        if (name == "textRectTopLeft" || name == "textRectBottomRight") {
+            NormalizeSceneUiElement(*object->ui);
+        }
         return true;
     }
     const int classIndex = g_runtimeLibrary != nullptr ? g_runtimeLibrary->FindClass(comp)
@@ -2071,8 +2092,14 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         uiInput.mouseReleased = g_mouseButtonReleased[0];
         uiInput.chars.swap(g_playerPendingChars);
         uiInput.keys.swap(g_playerPendingKeys);
+        uiInput.ctrl = glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
+                       glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
+        uiInput.shift = glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
+                        glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+        uiInput.alt = glfwGetKey(window, GLFW_KEY_LEFT_ALT) == GLFW_PRESS ||
+                      glfwGetKey(window, GLFW_KEY_RIGHT_ALT) == GLFW_PRESS;
         uiRuntime.Update(doc, {static_cast<float>(fbWidth), static_cast<float>(fbHeight)},
-                         uiCamera, uiInput, dt);
+                         uiCamera, uiInput, dt, &fonts, projectRoot);
         for (size_t index = 0; index < runtime.size(); ++index) {
             RuntimeInstance* pointer = runtime[index].get();
             if (pointer == nullptr) {

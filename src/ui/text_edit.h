@@ -69,9 +69,11 @@ struct TextEditLimits {
     size_t maxBytes = 0;      // 0 means unlimited.
     size_t maxCodepoints = 0; // 0 means unlimited.
     bool tabToSpace = true;
+    bool allowNewline = false;
 };
 
-std::string TextEditSanitize(const std::string& raw, bool tabToSpace);
+std::string TextEditSanitize(const std::string& raw, bool tabToSpace,
+                            bool allowNewline = false);
 void TextEditClamp(TextEditState& state, const TextEditLimits& limits);
 
 bool TextEditInsertText(TextEditState& state, const std::string& raw,
@@ -84,6 +86,8 @@ bool TextEditMoveLeft(TextEditState& state, bool extendSelection);
 bool TextEditMoveRight(TextEditState& state, bool extendSelection);
 bool TextEditMoveHome(TextEditState& state, bool extendSelection);
 bool TextEditMoveEnd(TextEditState& state, bool extendSelection);
+// Selects the word (or whitespace run) under `position`; used by double-click.
+void TextEditSelectWord(TextEditState& state, size_t position);
 bool TextEditCopySelection(const TextEditState& state);
 bool TextEditCutSelection(TextEditState& state);
 bool TextEditPaste(TextEditState& state, const TextEditLimits& limits);

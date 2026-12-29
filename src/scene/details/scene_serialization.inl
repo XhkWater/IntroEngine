@@ -166,7 +166,7 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
                 data["hudDesignSize"] = {ui.hudDesignSize.x, ui.hudDesignSize.y};
                 data["panelSize"] = {ui.panelSize.x, ui.panelSize.y};
             }
-            if (ui.type == SceneUiWidgetType::Text) {
+            if (ui.type == SceneUiWidgetType::Text || ui.type == SceneUiWidgetType::InputField) {
                 data["textRectTopLeft"] = {ui.textRectTopLeft.x, ui.textRectTopLeft.y};
                 data["textRectBottomRight"] = {ui.textRectBottomRight.x, ui.textRectBottomRight.y};
             }
@@ -192,6 +192,7 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
             data["multiline"] = ui.multiline;
             data["password"] = ui.password;
             data["maxLength"] = ui.maxLength;
+            data["showValue"] = ui.showValue;
             item["ui"] = std::move(data);
         }
         if (!object.scripts.empty()) {
@@ -1044,6 +1045,16 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                     ui.textRectBottomRight =
                         ParseVec2(data, "textRectBottomRight", ui.textRectBottomRight);
                 }
+                if (ui.type == SceneUiWidgetType::InputField) {
+                    // Older scenes had no draggable InputField bounds; keep the
+                    // historical default rect instead of the generic Text one.
+                    if (!data.contains("textRectTopLeft")) {
+                        ui.textRectTopLeft = {-210.0f, 36.0f};
+                    }
+                    if (!data.contains("textRectBottomRight")) {
+                        ui.textRectBottomRight = {210.0f, -36.0f};
+                    }
+                }
                 ui.imageFile = data.value("imageFile", ui.imageFile);
                 ui.text = data.value("text", ui.text);
                 ui.placeholder = data.value("placeholder", ui.placeholder);
@@ -1082,6 +1093,7 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                 ui.multiline = data.value("multiline", ui.multiline);
                 ui.password = data.value("password", ui.password);
                 ui.maxLength = data.value("maxLength", ui.maxLength);
+                ui.showValue = data.value("showValue", ui.showValue);
                 NormalizeSceneUiElement(ui);
                 object.ui = std::move(ui);
             }

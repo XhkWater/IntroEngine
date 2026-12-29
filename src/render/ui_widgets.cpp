@@ -425,23 +425,75 @@ struct DrawFlags {
     bool focused = false;
     bool dragging = false;
     bool caret = false;
+    // Live InputField editing state (only valid while focused). The indices
+    // are byte offsets into the widget's original inputText; -1 means "end".
+    bool editing = false;
+    int caretIndex = -1;
+    int anchorIndex = -1;
 };
 
 std::string PasswordText(const std::string& text) {
     std::string result;
     size_t index = 0;
-    int count = 0;
     while (index < text.size()) {
-        (void)Utf8Decode(text, index);
-        ++count;
+        const uint32_t cp = Utf8Decode(text, index);
+        if (cp == '\n') {
+            result.push_back('\n');
+        } else {
+            result += "•";
+        }
     }
-    result.reserve(static_cast<size_t>(count) * 3u);
-    for (int i = 0; i < count; ++i) result += "•";
     return result;
 }
 
 std::string TickInputText(const SceneUiElement& ui) {
     return ui.password ? PasswordText(ui.inputText) : ui.inputText;
+}
+
+// Maps a byte offset in the original inputText to the matching byte offset in
+// the displayed text. Password mode replaces every non-newline codepoint with
+// the 3-byte bullet '•', so offsets are not interchangeable.
+size_t InputDisplayOffset(const std::string& original, bool password, int originalOffset) {
+    const size_t target =
+        originalOffset < 0
+            ? original.size()
+            : std::min(static_cast<size_t>(originalOffset), original.size());
+    if (!password) {
+        size_t offset = target;
+        while (offset > 0 && offset < original.size() &&
+               (static_cast<unsigned char>(original[offset]) & 0xC0) == 0x80) {
+            --offset;
+        }
+        return offset;
+    }
+    size_t index = 0;
+    size_t shown = 0;
+    while (index < original.size()) {
+        size_t next = index;
+        const uint32_t cp = Utf8Decode(original, next);
+        if (index >= target || next > target) break;
+        shown += cp == '\n' ? 1u : 3u;
+        index = next;
+    }
+    return shown;
+}
+
+// Inverse of InputDisplayOffset: displayed byte offset -> original byte offset.
+size_t InputOriginalOffset(const std::string& original, bool password, size_t shownOffset) {
+    if (!password) {
+        return std::min(shownOffset, original.size());
+    }
+    size_t index = 0;
+    size_t shown = 0;
+    while (index < original.size()) {
+        size_t next = index;
+        const uint32_t cp = Utf8Decode(original, next);
+        const size_t length = cp == '\n' ? 1u : 3u;
+        if (shown + length > shownOffset) break;
+        shown += length;
+        index = next;
+    }
+    return index;
 }
 
 void BuildCheckbox(Framebuffer& fb, const SceneUiElement& ui, FontAtlas& fonts,
@@ -477,6 +529,21 @@ void BuildCheckbox(Framebuffer& fb, const SceneUiElement& ui, FontAtlas& fonts,
                ui.textColor, maxWidth, true);
 }
 
+void ResolveFontPair(FontAtlas& fonts, const std::filesystem::path& projectRoot,
+                     const std::string& fontFile, const FontEntry*& preferred,
+                     const FontEntry*& fallback) {
+    fallback = GlobalFonts().Get(fonts.RegularFontPath());
+    preferred = fallback;
+    if (fontFile.empty()) return;
+    const std::filesystem::path resolved = ResolveUiAsset(projectRoot, fontFile);
+    std::error_code ec;
+    if (!resolved.empty() && std::filesystem::is_regular_file(resolved, ec)) {
+        if (const FontEntry* custom = GlobalFonts().Get(platform::PathToUtf8(resolved))) {
+            preferred = custom;
+        }
+    }
+}
+
 void BuildSlider(Framebuffer& fb, const SceneUiElement& ui, FontAtlas& fonts,
                  const std::filesystem::path& projectRoot, float S, const DrawFlags& flags) {
     const float w = static_cast<float>(fb.w);
@@ -499,33 +566,24 @@ void BuildSlider(Framebuffer& fb, const SceneUiElement& ui, FontAtlas& fonts,
                                            : ui.accentColor;
     FillCircle(fb, fillRight, trackY, flags.hovered || flags.dragging ? knob * 0.62f : knob * 0.54f,
                knobColor);
-    if (ui.fontSize * S >= 7.0f) {
+    if (ui.showValue && ui.fontSize * S >= 7.0f) {
         char buffer[64]{};
         std::snprintf(buffer, sizeof(buffer), "%.2f", static_cast<double>(ui.value));
         const float pixel = ui.fontSize * S;
-        const float ascent = FontAscent(GlobalFonts().Get(fonts.RegularFontPath()), pixel);
+        const FontEntry* preferred = nullptr;
+        const FontEntry* fallback = nullptr;
+        ResolveFontPair(fonts, projectRoot, ui.fontFile, preferred, fallback);
+        const float ascent = FontAscent(preferred != nullptr ? preferred : fallback, pixel);
         // Value chip at the top-right; the left side stays empty so the track
         // remains the dominant affordance.
-        const float valueWidth = std::min(w * 0.3f, 64.0f * S);
         const std::string valueText(buffer);
+        const std::vector<uint32_t> cps = DecodeCodepoints(valueText);
+        const float measured = MeasureUiText(cps, preferred, fallback, pixel);
+        const float maxWidth = std::max(0.0f, w - padX * 2.0f);
+        const float valueX = std::max(padX, w - padX - std::min(measured, maxWidth));
         DrawUiText(fb, fonts, projectRoot, ui.fontFile, valueText,
-                   w - padX - valueWidth, std::min(padX * 0.4f, h * 0.12f) + ascent,
-                   pixel, ui.textColor, valueWidth, false);
-    }
-}
-
-void ResolveFontPair(FontAtlas& fonts, const std::filesystem::path& projectRoot,
-                     const std::string& fontFile, const FontEntry*& preferred,
-                     const FontEntry*& fallback) {
-    fallback = GlobalFonts().Get(fonts.RegularFontPath());
-    preferred = fallback;
-    if (fontFile.empty()) return;
-    const std::filesystem::path resolved = ResolveUiAsset(projectRoot, fontFile);
-    std::error_code ec;
-    if (!resolved.empty() && std::filesystem::is_regular_file(resolved, ec)) {
-        if (const FontEntry* custom = GlobalFonts().Get(platform::PathToUtf8(resolved))) {
-            preferred = custom;
-        }
+                   valueX, std::min(padX * 0.4f, h * 0.12f) + ascent,
+                   pixel, ui.textColor, maxWidth, measured > maxWidth);
     }
 }
 
@@ -635,62 +693,122 @@ void BuildInput(Framebuffer& fb, const SceneUiElement& ui, FontAtlas& fonts,
                   flags.focused ? std::max(2.0f, 2.0f * S) : std::max(1.0f, 1.25f * S), border);
     const float pad = std::min(ui.padding * S, w * 0.25f);
     const float pixel = ui.fontSize * S;
-    const float ascent = FontAscent(GlobalFonts().Get(fonts.RegularFontPath()), pixel);
+    const FontEntry* preferred = nullptr;
+    const FontEntry* fallback = nullptr;
+    ResolveFontPair(fonts, projectRoot, ui.fontFile, preferred, fallback);
+    const FontEntry* measureFont = preferred != nullptr ? preferred : fallback;
+    const float ascent = FontAscent(measureFont, pixel);
     const std::string shown = TickInputText(ui);
-    const bool empty = ui.inputText.empty();
+    const bool empty = shown.empty();
     const float textWidth = std::max(0.0f, w - pad * 2.0f - 3.0f * S);
     const float lineHeight = pixel * 1.25f;
-    // Input fields grow vertically for multiline mode; the caret follows the
-    // final line, and the text baseline starts at the top with padding.
-    float baseline = ui.multiline ? pad + ascent : (h - pixel) * 0.5f + ascent;
+    const float topBaseline = pad + ascent;
+    const float centerBaseline = (h - pixel) * 0.5f + ascent;
+    const auto measure = [&](const std::string& text) {
+        return MeasureUiText(DecodeCodepoints(text), preferred, fallback, pixel);
+    };
+
+    // Split the displayed text into logical lines. The layout is shared by
+    // drawing and hit testing (InputCaretPosition mirrors this mapping).
+    std::vector<std::pair<size_t, size_t>> lines;
+    size_t lineBegin = 0;
+    while (true) {
+        const size_t newline = shown.find('\n', lineBegin);
+        const size_t lineEnd = newline == std::string::npos ? shown.size() : newline;
+        lines.emplace_back(lineBegin, lineEnd);
+        if (newline == std::string::npos) break;
+        lineBegin = newline + 1;
+    }
+    const int maxLines = ui.multiline
+                             ? std::max(1, static_cast<int>((h - pad * 2.0f) / lineHeight))
+                             : 1;
+    const int firstLine = std::max(0, static_cast<int>(lines.size()) - maxLines);
+    const auto lineOfOffset = [&](size_t offset) -> size_t {
+        for (size_t i = 0; i < lines.size(); ++i) {
+            if (offset <= lines[i].second) return i;
+        }
+        return lines.empty() ? 0 : lines.size() - 1;
+    };
+    // Caret / selection live in the original inputText; translate them into
+    // displayed byte offsets (password bullets have a different byte length).
+    const bool editing = flags.focused && flags.editing;
+    const size_t caretShown = editing ? std::min(InputDisplayOffset(ui.inputText, ui.password,
+                                                                    flags.caretIndex),
+                                                 shown.size())
+                                      : shown.size();
+    const size_t anchorShown = editing ? std::min(InputDisplayOffset(ui.inputText, ui.password,
+                                                                     flags.anchorIndex),
+                                                  shown.size())
+                                       : shown.size();
+    const size_t caretLine = lineOfOffset(caretShown);
+    const size_t caretLineStart = lines[caretLine].first;
+    const size_t caretLineEnd = lines[caretLine].second;
+    const float caretXInLine =
+        measure(shown.substr(caretLineStart,
+                             std::min(caretShown, caretLineEnd) - caretLineStart));
+    const float caretLineWidth =
+        measure(shown.substr(caretLineStart, caretLineEnd - caretLineStart));
+    // Single-line editing scrolls horizontally so the caret stays visible.
+    // Multiline fields keep the left edge fixed and clip overflowing lines.
+    float scrollX = 0.0f;
+    if (flags.focused && !ui.multiline && caretXInLine > textWidth) {
+        scrollX = std::min(caretXInLine - textWidth, std::max(0.0f, caretLineWidth - textWidth));
+    }
+    const auto baselineForLine = [&](size_t line) -> float {
+        if (!ui.multiline) return centerBaseline;
+        return topBaseline +
+               static_cast<float>(line - static_cast<size_t>(firstLine)) * lineHeight;
+    };
+    const auto lineTopForLine = [&](size_t line) -> float {
+        return baselineForLine(line) - ascent;
+    };
+
     if (empty) {
         if (!ui.placeholder.empty()) {
-            DrawUiText(fb, fonts, projectRoot, ui.fontFile, ui.placeholder, pad, baseline, pixel,
+            DrawUiText(fb, fonts, projectRoot, ui.fontFile, ui.placeholder, pad,
+                       ui.multiline ? topBaseline : centerBaseline, pixel,
                        WithAlpha(ui.textColor, 130), textWidth, true);
         }
     } else {
-        std::vector<std::string> lines;
-        size_t start = 0;
-        while (start <= shown.size()) {
-            const size_t newline = shown.find('\n', start);
-            lines.push_back(shown.substr(start, newline == std::string::npos ? std::string::npos
-                                                                            : newline - start));
-            if (newline == std::string::npos) break;
-            start = newline + 1;
+        // Selection highlight first so the glyphs stay readable on top of it.
+        if (editing && caretShown != anchorShown) {
+            const size_t selStart = std::min(caretShown, anchorShown);
+            const size_t selEnd = std::max(caretShown, anchorShown);
+            const size_t lastLine =
+                std::min(lines.size(), static_cast<size_t>(firstLine + maxLines));
+            for (size_t i = static_cast<size_t>(firstLine); i < lastLine; ++i) {
+                const size_t overlapStart = std::max(selStart, lines[i].first);
+                const size_t overlapEnd = std::min(selEnd, lines[i].second);
+                if (overlapEnd <= overlapStart) continue;
+                float x0 = pad - scrollX +
+                           measure(shown.substr(lines[i].first, overlapStart - lines[i].first));
+                float x1 = pad - scrollX +
+                           measure(shown.substr(lines[i].first, overlapEnd - lines[i].first));
+                x0 = std::clamp(x0, pad, pad + textWidth);
+                x1 = std::clamp(x1, pad, pad + textWidth);
+                if (x1 > x0) {
+                    FillRounded(fb, x0, lineTopForLine(i) + 1.0f, x1 - x0,
+                                pixel * 1.08f, 0.0f, WithAlpha(ui.accentColor, 96));
+                }
+            }
         }
-        const int maxLines = ui.multiline
-                                 ? std::max(1, static_cast<int>((h - pad * 2.0f) / lineHeight))
-                                 : 1;
-        const int firstLine = std::max(0, static_cast<int>(lines.size()) - maxLines);
-        for (size_t i = static_cast<size_t>(firstLine); i < lines.size(); ++i) {
-            DrawUiText(fb, fonts, projectRoot, ui.fontFile, lines[i], pad, baseline, pixel,
-                       ui.textColor, textWidth, !ui.multiline);
-            baseline += lineHeight;
+        const size_t lastLine =
+            std::min(lines.size(), static_cast<size_t>(firstLine + maxLines));
+        for (size_t i = static_cast<size_t>(firstLine); i < lastLine; ++i) {
+            const std::string lineText = shown.substr(lines[i].first, lines[i].second - lines[i].first);
+            DrawUiText(fb, fonts, projectRoot, ui.fontFile, lineText, pad - scrollX,
+                       baselineForLine(i), pixel, ui.textColor, textWidth + scrollX,
+                       !ui.multiline && !flags.focused);
         }
     }
-    if (flags.focused) {
-        const std::string last = empty ? std::string() : (ui.multiline ? shown : shown);
-        float caretX = pad;
-        float caretY = (h - pixel) * 0.5f + ascent;
-        if (!last.empty()) {
-            const size_t newline = last.rfind('\n');
-            const std::string tail = newline == std::string::npos ? last : last.substr(newline + 1);
-            const FontEntry* preferred = nullptr;
-            const FontEntry* fallback = nullptr;
-            ResolveFontPair(fonts, projectRoot, ui.fontFile, preferred, fallback);
-            caretX = pad + std::min(textWidth, MeasureUiText(DecodeCodepoints(tail), preferred,
-                                                             fallback, pixel));
-            if (ui.multiline) {
-                int lineCount = static_cast<int>(std::count(last.begin(), last.end(), '\n'));
-                const int maxLines = std::max(1, static_cast<int>((h - pad * 2.0f) / lineHeight));
-                lineCount = std::min(lineCount, maxLines - 1);
-                caretY = pad + lineCount * lineHeight + ascent;
-            }
-        } else {
-            caretY = baseline;
-        }
-        if (flags.caret) {
-            FillRounded(fb, caretX, caretY - ascent, std::max(1.5f, 2.0f * S),
+    if (flags.focused && flags.caret) {
+        const size_t lastLine =
+            std::min(lines.size(), static_cast<size_t>(firstLine + maxLines));
+        if (caretLine >= static_cast<size_t>(firstLine) &&
+            caretLine < lastLine) {
+            const float caretX = pad - scrollX + std::min(caretXInLine, textWidth);
+            const float caretTop = lineTopForLine(caretLine);
+            FillRounded(fb, caretX, caretTop, std::max(1.5f, 2.0f * S),
                         std::max(pixel * 1.05f, 2.0f), 0.0f, ui.textColor);
         }
     }
@@ -784,7 +902,14 @@ uint64_t WidgetBitmapKey(const SceneUiElement& ui, uint32_t width, uint32_t heig
     HashValue(hash, ui.type);
     HashValue(hash, width);
     HashValue(hash, height);
-    HashValue(hash, flags);
+    HashValue(hash, flags.hovered);
+    HashValue(hash, flags.pressed);
+    HashValue(hash, flags.focused);
+    HashValue(hash, flags.dragging);
+    HashValue(hash, flags.caret);
+    HashValue(hash, flags.editing);
+    HashValue(hash, flags.caretIndex);
+    HashValue(hash, flags.anchorIndex);
     HashString(hash, ui.imageFile);
     HashString(hash, ui.fontFile);
     HashString(hash, ui.text);
@@ -800,7 +925,8 @@ uint64_t WidgetBitmapKey(const SceneUiElement& ui, uint32_t width, uint32_t heig
                             ui.pressedColor, ui.accentColor};
     HashBytes(hash, colors, sizeof(colors));
     const int integers[] = {ui.maxLength, ui.checked ? 1 : 0, ui.multiline ? 1 : 0,
-                            ui.password ? 1 : 0, ui.visible ? 1 : 0};
+                            ui.password ? 1 : 0, ui.visible ? 1 : 0,
+                            ui.showValue ? 1 : 0};
     HashBytes(hash, integers, sizeof(integers));
     return hash;
 }
@@ -969,7 +1095,11 @@ GeometryResult ComputeWidgetGeometry(const SceneDocument& document, const SceneO
         return result;
     }
     const SceneUiElement& ui = *object.ui;
-    const Vec2 logical = SceneUiLogicalSize(ui.type);
+    Vec2 logical = SceneUiLogicalSize(ui.type);
+    if (ui.type == SceneUiWidgetType::Text || ui.type == SceneUiWidgetType::InputField) {
+        logical = {std::max(1.0f, ui.textRectBottomRight.x - ui.textRectTopLeft.x),
+                   std::max(1.0f, ui.textRectTopLeft.y - ui.textRectBottomRight.y)};
+    }
     const SceneTransform& panelTransform = panel.transform;
     // Local X/Y of the widget and any intermediate parents, in design pixels
     // relative to the panel centre. Z and rotation are intentionally ignored.
@@ -991,7 +1121,7 @@ GeometryResult ComputeWidgetGeometry(const SceneDocument& document, const SceneO
     float localRight = logical.x * 0.5f;
     float localTop = logical.y * 0.5f;
     float localBottom = -logical.y * 0.5f;
-    if (ui.type == SceneUiWidgetType::Text) {
+    if (ui.type == SceneUiWidgetType::Text || ui.type == SceneUiWidgetType::InputField) {
         localLeft = ui.textRectTopLeft.x;
         localRight = ui.textRectBottomRight.x;
         localTop = ui.textRectTopLeft.y;
@@ -1193,9 +1323,117 @@ void UiWidgetSystem::ApplySliderValue(SceneDocument& document, const WidgetGeome
     NormalizeSceneUiElement(ui);
 }
 
+size_t UiWidgetSystem::InputCaretPosition(const SceneUiElement& ui, const WidgetGeometry& geometry,
+                                          float mouseX, float mouseY, FontAtlas* fonts,
+                                          const std::filesystem::path& projectRoot,
+                                          const TextEditState* draft) const {
+    const Vec2& topLeft = geometry.corners[0];
+    const Vec2& topRight = geometry.corners[1];
+    const Vec2& bottomLeft = geometry.corners[3];
+    const float ux = topRight.x - topLeft.x;
+    const float uy = topRight.y - topLeft.y;
+    const float vx = bottomLeft.x - topLeft.x;
+    const float vy = bottomLeft.y - topLeft.y;
+    const float lengthU = ux * ux + uy * uy;
+    const float lengthV = vx * vx + vy * vy;
+    if (lengthU <= 1.0e-8f || lengthV <= 1.0e-8f) return ui.inputText.size();
+    const float u = std::clamp(
+        ((mouseX - topLeft.x) * ux + (mouseY - topLeft.y) * uy) / lengthU, 0.0f, 1.0f);
+    const float v = std::clamp(
+        ((mouseX - topLeft.x) * vx + (mouseY - topLeft.y) * vy) / lengthV, 0.0f, 1.0f);
+    const float logicalW = std::max(1.0f, ui.textRectBottomRight.x - ui.textRectTopLeft.x);
+    const float screenW = std::sqrt(lengthU);
+    const float screenH = std::sqrt(lengthV);
+    // Same render scale BuildInput receives (bitmap width / logical width).
+    const float S = screenW / logicalW;
+    const float pad = std::min(ui.padding * S, screenW * 0.25f);
+    const float textWidth = std::max(0.0f, screenW - pad * 2.0f - 3.0f * S);
+    const float pixel = ui.fontSize * S;
+    const float lineHeight = pixel * 1.25f;
+    const float localX = u * screenW - pad;
+    const float localY = v * screenH;
+
+    const FontEntry* preferred = nullptr;
+    const FontEntry* fallback = nullptr;
+    if (fonts != nullptr) {
+        ResolveFontPair(*fonts, projectRoot, ui.fontFile, preferred, fallback);
+    }
+    const auto measure = [&](const std::string& text) -> float {
+        const std::vector<uint32_t> cps = DecodeCodepoints(text);
+        if (preferred != nullptr || fallback != nullptr) {
+            return MeasureUiText(cps, preferred, fallback, pixel);
+        }
+        return static_cast<float>(cps.size()) * pixel * 0.55f;
+    };
+    const auto originalOffset = [&](size_t shownOffset) {
+        return InputOriginalOffset(ui.inputText, ui.password, shownOffset);
+    };
+
+    const std::string shown = TickInputText(ui);
+    std::vector<std::pair<size_t, size_t>> lines;
+    size_t lineBegin = 0;
+    while (true) {
+        const size_t newline = shown.find('\n', lineBegin);
+        const size_t lineEnd = newline == std::string::npos ? shown.size() : newline;
+        lines.emplace_back(lineBegin, lineEnd);
+        if (newline == std::string::npos) break;
+        lineBegin = newline + 1;
+    }
+    size_t caretLine = 0;
+    if (ui.multiline) {
+        const int maxLines = std::max(1, static_cast<int>((screenH - pad * 2.0f) / lineHeight));
+        const int firstLine = std::max(0, static_cast<int>(lines.size()) - maxLines);
+        const int lastVisible =
+            std::min(static_cast<int>(lines.size()), firstLine + maxLines) - 1;
+        const int line = static_cast<int>(std::floor((localY - pad) / std::max(1.0f, lineHeight)));
+        if (line < firstLine) {
+            return originalOffset(lines[static_cast<size_t>(firstLine)].first);
+        }
+        if (line > lastVisible) {
+            return originalOffset(lines[static_cast<size_t>(lastVisible)].second);
+        }
+        caretLine = static_cast<size_t>(std::max(0, line));
+    }
+    const size_t lineStart = lines[caretLine].first;
+    const size_t lineEnd = lines[caretLine].second;
+    const std::string lineText = shown.substr(lineStart, lineEnd - lineStart);
+    float scrollX = 0.0f;
+    if (!ui.multiline && draft != nullptr) {
+        // Mirror BuildInput: a focused single-line field scrolls to its caret.
+        const size_t draftShown = std::min(
+            InputDisplayOffset(ui.inputText, ui.password, static_cast<int>(draft->caret)),
+            lineEnd);
+        const float prefixEnd =
+            draftShown > lineStart ? measure(shown.substr(lineStart, draftShown - lineStart)) : 0.0f;
+        const float lineWidth = measure(lineText);
+        if (prefixEnd > textWidth) {
+            scrollX = std::min(prefixEnd - textWidth, std::max(0.0f, lineWidth - textWidth));
+        }
+    }
+    const float local = localX + scrollX;
+    if (local <= 0.0f) {
+        return originalOffset(lineStart);
+    }
+    size_t cursor = 0;
+    size_t best = 0;
+    float bestDistance = local;
+    while (cursor < lineText.size()) {
+        const size_t next = Utf8NextIndex(lineText, cursor);
+        const float width = measure(lineText.substr(0, next));
+        const float distance = std::fabs(local - width);
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            best = next;
+        }
+        cursor = next;
+    }
+    return originalOffset(lineStart + best);
+}
+
 void UiWidgetSystem::Update(SceneDocument& document, const Vec2& viewportSize,
                             const UiWidgetCamera& camera, const UiWidgetInput& input,
-                            float deltaTime) {
+                            float deltaTime, FontAtlas* fonts,
+                            const std::filesystem::path& projectRoot) {
     time_ += std::max(0.0f, deltaTime);
     clicked_.clear();
     geometry_.clear();
@@ -1299,6 +1537,12 @@ void UiWidgetSystem::Update(SceneDocument& document, const Vec2& viewportSize,
         if (focused == nullptr || !focused->ui.has_value() ||
             focused->ui->type != SceneUiWidgetType::InputField || !focused->ui->visible ||
             !document.IsObjectEffectivelyVisible(focusedId_)) {
+            auto it = states_.find(focusedId_);
+            if (it != states_.end()) {
+                it->second.focused = false;
+                it->second.editActive = false;
+                it->second.mouseSelecting = false;
+            }
             focusedId_ = -1;
         }
     }
@@ -1316,7 +1560,12 @@ void UiWidgetSystem::Update(SceneDocument& document, const Vec2& viewportSize,
     };
     const auto blur = [&]() {
         if (focusedId_ >= 0) {
-            states_[focusedId_].focused = false;
+            auto it = states_.find(focusedId_);
+            if (it != states_.end()) {
+                it->second.focused = false;
+                it->second.editActive = false;
+                it->second.mouseSelecting = false;
+            }
             focusedId_ = -1;
         }
     };
@@ -1330,10 +1579,47 @@ void UiWidgetSystem::Update(SceneDocument& document, const Vec2& viewportSize,
             SceneObject* object = document.FindObject(hit);
             if (object != nullptr && object->ui.has_value()) {
                 if (object->ui->type == SceneUiWidgetType::InputField) {
-                    blur();
-                    focusedId_ = hit;
-                    states_[hit].focused = true;
-                    states_[hit].blinkStart = time_;
+                    if (focusedId_ != hit) {
+                        blur();
+                        focusedId_ = hit;
+                    }
+                    WidgetState& ws = states_[hit];
+                    ws.focused = true;
+                    ws.mouseSelecting = true;
+                    ws.blinkStart = time_;
+                    // Start from the scene's text. The draft mirrors inputText
+                    // after every edit; scripts changing inputText resync below.
+                    ws.edit.text = object->ui->inputText;
+                    ws.edit.Normalize();
+                    ws.edit.caret = ws.edit.text.size();
+                    ws.edit.anchor = ws.edit.caret;
+                    ws.editActive = true;
+                    const float clickDx = input.mouseX - ws.lastClickX;
+                    const float clickDy = input.mouseY - ws.lastClickY;
+                    if (time_ - ws.lastClickTime <= 0.45 &&
+                        clickDx * clickDx + clickDy * clickDy <= 25.0f) {
+                        ws.clickCount = ws.clickCount >= 3 ? 1 : ws.clickCount + 1;
+                    } else {
+                        ws.clickCount = 1;
+                    }
+                    ws.lastClickTime = time_;
+                    ws.lastClickX = input.mouseX;
+                    ws.lastClickY = input.mouseY;
+                    const auto geometryIt = geometry_.find(hit);
+                    if (geometryIt != geometry_.end()) {
+                        const size_t clicked = InputCaretPosition(
+                            *object->ui, geometryIt->second, input.mouseX, input.mouseY,
+                            fonts, projectRoot, &ws.edit);
+                        if (ws.clickCount == 2) {
+                            TextEditSelectWord(ws.edit, clicked);
+                        } else if (ws.clickCount >= 3) {
+                            ws.edit.SelectAll();
+                        } else if (input.shift) {
+                            ws.edit.caret = clicked;
+                        } else {
+                            ws.edit.SetCaret(clicked);
+                        }
+                    }
                 } else {
                     pressedId_ = hit;
                     if (object->ui->type == SceneUiWidgetType::Slider) {
@@ -1355,6 +1641,21 @@ void UiWidgetSystem::Update(SceneDocument& document, const Vec2& viewportSize,
         }
         if (draggingId_ >= 0) {
             ApplySliderValue(document, geometry_[draggingId_], input.mouseX, input.mouseY);
+        }
+        // Drag selection in the focused field. The pointer may leave the box;
+        // the caret is clamped to the closest text position.
+        if (focusedId_ >= 0) {
+            SceneObject* focused = document.FindObject(focusedId_);
+            auto stateIt = states_.find(focusedId_);
+            const auto geometryIt = geometry_.find(focusedId_);
+            if (focused != nullptr && focused->ui.has_value() &&
+                stateIt != states_.end() && geometryIt != geometry_.end() &&
+                stateIt->second.mouseSelecting && stateIt->second.editActive) {
+                stateIt->second.edit.caret = InputCaretPosition(
+                    *focused->ui, geometryIt->second, input.mouseX, input.mouseY,
+                    fonts, projectRoot, &stateIt->second.edit);
+                stateIt->second.blinkStart = time_;
+            }
         }
     }
 
@@ -1378,35 +1679,58 @@ void UiWidgetSystem::Update(SceneDocument& document, const Vec2& viewportSize,
             addClicked(sliderId);
             stopDrag();
         }
+        for (auto& [id, state] : states_) {
+            state.mouseSelecting = false;
+        }
         pressedId_ = -1;
     }
 
-    // Keyboard input goes to the focused input field. Clicks elsewhere blur
-    // it above; Escape also cancels focus, Enter commits single-line text.
+    // Keyboard input goes to the focused input field. Clicks elsewhere blur it
+    // above; Escape cancels focus, Enter commits single-line text (and inserts
+    // a newline in multiline fields). Editing goes through the same
+    // TextEditState helpers as the editor fields, so selection, clipboard and
+    // caret movement behave consistently.
     if (focusedId_ >= 0) {
         SceneObject* object = document.FindObject(focusedId_);
+        auto stateIt = states_.find(focusedId_);
         if (object != nullptr && object->ui.has_value() &&
-            object->ui->type == SceneUiWidgetType::InputField) {
+            object->ui->type == SceneUiWidgetType::InputField &&
+            stateIt != states_.end()) {
+            WidgetState& ws = stateIt->second;
+            SceneUiElement& ui = *object->ui;
+            if (!ws.editActive || ws.edit.text != ui.inputText) {
+                // First frame of focus, or a script replaced the text: adopt
+                // the scene value and put the caret at the end.
+                ws.edit.text = ui.inputText;
+                ws.edit.Normalize();
+                ws.edit.caret = ws.edit.text.size();
+                ws.edit.anchor = ws.edit.caret;
+                ws.editActive = true;
+            }
+            TextEditLimits limits;
+            limits.maxCodepoints =
+                ui.maxLength > 0 ? static_cast<size_t>(ui.maxLength) : 0;
+            limits.tabToSpace = false;
+            limits.allowNewline = ui.multiline;
+            UiInput editInput;
+            editInput.ctrl = input.ctrl;
+            editInput.shift = input.shift;
+            editInput.alt = input.alt;
+            editInput.keys = input.keys;
+            editInput.chars = input.chars;
             bool changed = false;
             bool blurAfter = false;
+            if (!input.keys.empty() || !input.chars.empty()) {
+                ws.blinkStart = time_;
+            }
             for (int key : input.keys) {
                 if (key == GLFW_KEY_ESCAPE) {
                     blurAfter = true;
                     break;
                 }
-                if (key == GLFW_KEY_BACKSPACE) {
-                    if (!object->ui->inputText.empty()) {
-                        object->ui->inputText.resize(
-                            Utf8PrevIndex(object->ui->inputText, object->ui->inputText.size()));
-                        changed = true;
-                    }
-                } else if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
-                    if (object->ui->multiline) {
-                        const size_t count = DecodeCodepoints(object->ui->inputText).size();
-                        if (static_cast<int>(count) < object->ui->maxLength) {
-                            object->ui->inputText += '\n';
-                            changed = true;
-                        }
+                if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
+                    if (ui.multiline && !input.ctrl) {
+                        changed = TextEditInsertText(ws.edit, "\n", limits) || changed;
                     } else {
                         blurAfter = true;
                         break;
@@ -1414,17 +1738,17 @@ void UiWidgetSystem::Update(SceneDocument& document, const Vec2& viewportSize,
                 }
             }
             if (!blurAfter) {
-                for (uint32_t cp : input.chars) {
-                    if (cp < 32 || cp == 127) continue;
-                    const size_t count = DecodeCodepoints(object->ui->inputText).size();
-                    if (static_cast<int>(count) >= object->ui->maxLength) continue;
-                    object->ui->inputText += Utf8Encode(cp);
-                    changed = true;
-                }
+                changed = TextEditHandleKeys(ws.edit, editInput, limits) || changed;
+                changed = TextEditHandleChars(ws.edit, editInput, limits) || changed;
             }
             if (changed) {
-                NormalizeSceneUiElement(*object->ui);
-                states_[focusedId_].blinkStart = time_;
+                ui.inputText = ws.edit.text;
+                NormalizeSceneUiElement(ui);
+                if (ws.edit.text != ui.inputText) {
+                    ws.edit.text = ui.inputText;
+                    ws.edit.Normalize();
+                }
+                ws.blinkStart = time_;
             }
             if (blurAfter) {
                 blur();
@@ -1547,7 +1871,8 @@ void UiWidgetSystem::Draw(const SceneDocument& document, const Vec2& viewportSiz
 
             const SceneUiElement& ui = *object.ui;
             Vec2 logical = SceneUiLogicalSize(ui.type);
-            if (ui.type == SceneUiWidgetType::Text) {
+            if (ui.type == SceneUiWidgetType::Text ||
+                ui.type == SceneUiWidgetType::InputField) {
                 logical = {std::max(1.0f, ui.textRectBottomRight.x - ui.textRectTopLeft.x),
                            std::max(1.0f, ui.textRectTopLeft.y - ui.textRectBottomRight.y)};
             }
@@ -1582,6 +1907,16 @@ void UiWidgetSystem::Draw(const SceneDocument& document, const Vec2& viewportSiz
                 flags.focused = focusedId_ == object.id;
                 flags.dragging = draggingId_ == object.id;
                 flags.caret = flags.focused && std::fmod(time_, 1.05) < 0.58;
+                if (flags.focused && ui.type == SceneUiWidgetType::InputField) {
+                    const auto stateIt = states_.find(object.id);
+                    if (stateIt != states_.end() && stateIt->second.editActive) {
+                        flags.editing = true;
+                        flags.caretIndex = static_cast<int>(
+                            std::min(stateIt->second.edit.caret, stateIt->second.edit.text.size()));
+                        flags.anchorIndex = static_cast<int>(
+                            std::min(stateIt->second.edit.anchor, stateIt->second.edit.text.size()));
+                    }
+                }
             }
             const uint64_t key = WidgetBitmapKey(ui, pixelW, pixelH, flags, projectRoot);
             CachedBitmap& cached = bitmaps_[object.id];

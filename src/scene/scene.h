@@ -369,9 +369,9 @@ struct SceneUiElement {
     // Panel only, in design pixels. World panels map 100 design pixels to one
     // world unit (before the panel Transform scale).
     Vec2 panelSize{960.0f, 540.0f};
-    // Text only: draggable text-box corners relative to the widget origin in
-    // design pixels (+Y up). Text wraps inside this box and overflowing lines
-    // are truncated with an ellipsis.
+    // Text / InputField: draggable box corners relative to the widget origin
+    // in design pixels (+Y up). Text wraps inside this box and overflowing
+    // lines are truncated with an ellipsis; InputField uses the same bounds.
     Vec2 textRectTopLeft{-240.0f, 60.0f};
     Vec2 textRectBottomRight{240.0f, -60.0f};
     std::string imageFile;
@@ -396,6 +396,7 @@ struct SceneUiElement {
     bool multiline = false;
     bool password = false;
     int maxLength = 128;
+    bool showValue = true;
 };
 
 SceneUiElement MakeDefaultSceneUiElement(SceneUiWidgetType type);

@@ -143,6 +143,8 @@ SceneUiElement MakeDefaultSceneUiElement(SceneUiWidgetType type) {
         ui.placeholder = "请输入…";
         ui.cornerRadius = 10.0f;
         ui.padding = 16.0f;
+        ui.textRectTopLeft = {-210.0f, 36.0f};
+        ui.textRectBottomRight = {210.0f, -36.0f};
         break;
     }
     NormalizeSceneUiElement(ui);

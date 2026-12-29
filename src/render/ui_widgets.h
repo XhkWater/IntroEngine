@@ -8,6 +8,7 @@
 
 #include "core/common.h"
 #include "scene/scene.h"
+#include "ui/text_edit.h"
 
 namespace intro {
 
@@ -38,6 +39,9 @@ struct UiWidgetInput {
     // GLFW key codes for key-down / repeat edges (Backspace, Enter, Escape,
     // Left / Right / Home / End are handled; printable text uses `chars`).
     std::vector<int> keys;
+    bool ctrl = false;
+    bool shift = false;
+    bool alt = false;
 };
 
 // Software-rendered runtime widgets. Every UI widget must live below a UIPanel;
@@ -55,7 +59,9 @@ public:
     // frame of mouse / keyboard interaction. Call before script Update so the
     // scripts observe this frame's text, slider value and click pulse.
     void Update(SceneDocument& document, const Vec2& viewportSize,
-                const UiWidgetCamera& camera, const UiWidgetInput& input, float deltaTime);
+                const UiWidgetCamera& camera, const UiWidgetInput& input, float deltaTime,
+                FontAtlas* fonts = nullptr,
+                const std::filesystem::path& projectRoot = {});
 
     // Rasterises and records all visible panels and widgets into `drawList`.
     // drawHud=false skips HUD panels (used by the editor's debug-HUD toggle);
@@ -84,6 +90,13 @@ private:
         bool focused = false;
         bool dragging = false;
         double blinkStart = 0.0;
+        TextEditState edit;
+        bool editActive = false;
+        double lastClickTime = -10000.0;
+        float lastClickX = 0.0f;
+        float lastClickY = 0.0f;
+        int clickCount = 0;
+        bool mouseSelecting = false;
     };
     struct WidgetGeometry {
         int objectId = -1;
@@ -115,6 +128,10 @@ private:
 
     void ApplySliderValue(SceneDocument& document, const WidgetGeometry& geometry,
                           float mouseX, float mouseY);
+    size_t InputCaretPosition(const SceneUiElement& ui, const WidgetGeometry& geometry,
+                              float mouseX, float mouseY, FontAtlas* fonts,
+                              const std::filesystem::path& projectRoot,
+                              const TextEditState* draft = nullptr) const;
 };
 
 } // namespace intro

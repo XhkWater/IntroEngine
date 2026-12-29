@@ -1309,6 +1309,7 @@ private:
         std::string error;
         bool dirtyBefore = false;
         float scrollX = 0.0f;
+        float scrollY = 0.0f;
         bool mouseSelecting = false;
     };
 
@@ -2300,7 +2301,7 @@ private:
     void ConfirmScenePropertyEdit(bool blur);
     void CancelScenePropertyEdit();
     void RefreshScenePropertyEditScroll();
-    size_t ScenePropertyEditCaretFromMouse(float mouseX) const;
+    size_t ScenePropertyEditCaretFromMouse(float mouseX, float mouseY) const;
     bool ApplyScenePropertyText(Panel& panel, const std::string& text, bool reportError);
     Rect ScenePropertyFieldRect(const Panel& panel, ScenePropertyField field,
                                 int rendererIndex = 0) const;
