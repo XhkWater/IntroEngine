@@ -726,22 +726,26 @@ void EditorWorkspace::SceneContextShadeState(bool& canSmooth, bool& canFlatten,
     }
 }
 
+int EditorWorkspace::SceneContextShadeCount() const {
+    bool canSmooth = false;
+    bool canFlatten = false;
+    bool canAutoSmooth = false;
+    SceneContextShadeState(canSmooth, canFlatten, canAutoSmooth);
+    return (canSmooth ? 1 : 0) + (canFlatten ? 1 : 0) + (canAutoSmooth ? 1 : 0);
+}
+
 int EditorWorkspace::ContextMenuItemCount() const {
     switch (actionMenu_.kind) {
     case ContextMenuKind::Scene: {
-        // 添加 / 追加 / 关联 / 可用的着色操作 / 场景设置. Disabled shade
-        // entries are omitted entirely instead of being shown faded out.
-        bool canSmooth = false;
-        bool canFlatten = false;
-        bool canAutoSmooth = false;
-        SceneContextShadeState(canSmooth, canFlatten, canAutoSmooth);
-        return 4 + (canSmooth ? 1 : 0) + (canFlatten ? 1 : 0) +
-               (canAutoSmooth ? 1 : 0);
+        // 添加 / 追加 / 关联 / 可用的着色操作 / 调试HUD开关 / 场景设置.
+        // Disabled shade entries are omitted entirely instead of being shown
+        // faded out. The debug-HUD entry is always present.
+        return 3 + SceneContextShadeCount() + 2;
     }
     case ContextMenuKind::SceneDrop:
         return 2;
     case ContextMenuKind::SceneAdd:
-        return 5;
+        return 6;
     case ContextMenuKind::OutlinerParent:
         return 4;
     case ContextMenuKind::Outliner:
@@ -832,6 +836,11 @@ const char* EditorWorkspace::ContextMenuLabel(int index) const {
             ++cursor;
         }
         if (index == cursor) {
+            const Panel* panel = FindPanel(actionMenu_.panelId);
+            return panel != nullptr && panel->view.debugHud ? "关闭调试HUD" : "开启调试HUD";
+        }
+        ++cursor;
+        if (index == cursor) {
             return "场景设置";
         }
         return "";
@@ -879,12 +888,16 @@ bool EditorWorkspace::ContextMenuHasSeparatorAfter(int index) const {
     }
     if (actionMenu_.kind == ContextMenuKind::Scene) {
         // Separate the file-style placeholder entries, the mesh shading
-        // actions and the scene settings entry into their own groups.
+        // actions, the debug-HUD switch and the scene settings entry.
         const int count = ContextMenuItemCount();
         if (index == 2 && count > 3) {
             return true;
         }
-        if (index > 2 && index == count - 2) {
+        const int debugHudIndex = 3 + SceneContextShadeCount();
+        if (debugHudIndex > 3 && index == debugHudIndex - 1) {
+            return true;
+        }
+        if (index == debugHudIndex) {
             return true;
         }
         return false;

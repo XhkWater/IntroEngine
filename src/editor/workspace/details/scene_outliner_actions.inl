@@ -271,7 +271,8 @@ bool EditorWorkspace::CanDropOutlinerSelectionOn(const Panel& panel, int targetI
                     return true;
                 }
             } else if (SceneObject* object = const_cast<SceneDocument&>(doc).FindObject(id)) {
-                if (object->collectionId != targetId || object->parentObjectId != -1) {
+                if ((object->collectionId != targetId || object->parentObjectId != -1) &&
+                    doc.SubtreeUiValidUnderParent(id, -1)) {
                     return true;
                 }
             }
@@ -410,8 +411,8 @@ bool EditorWorkspace::ContextMenuItemHasSubmenu(int index) const {
     }
     if (actionMenu_.kind == ContextMenuKind::SceneAdd) {
         // Level 1: 空物体 and 相机 are ungrouped objects listed directly;
-        // 光源, 形状 and 平面 open flyouts with their concrete objects.
-        return index == 1 || index == 2 || index == 4;
+        // 光源, 形状, 平面 and UI open flyouts with their concrete objects.
+        return index == 1 || index == 2 || index == 4 || index == 5;
     }
     if (actionMenu_.kind == ContextMenuKind::Outliner) {
         return index == static_cast<int>(OutlinerAction::AddObject) ||
@@ -431,13 +432,16 @@ int EditorWorkspace::ContextMenuSubmenuCount() const {
         if (actionMenu_.submenuParentItem == 4) {
             return 3;
         }
+        if (actionMenu_.submenuParentItem == 5) {
+            return 7;
+        }
     }
     if (actionMenu_.kind == ContextMenuKind::Scene && actionMenu_.submenuParentItem == 0) {
-        return 5;
+        return 6;
     }
     if (actionMenu_.kind == ContextMenuKind::Outliner) {
         if (actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::AddObject)) {
-            return 5;
+            return 6;
         }
         if (actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::SetChildObject)) {
             return 4;
@@ -458,12 +462,19 @@ const char* EditorWorkspace::SceneAddChoiceLabel(int index) const {
         return "相机";
     case 4:
         return "平面";
+    case 5:
+        return "UI";
     default:
         return "";
     }
 }
 
 const char* EditorWorkspace::ContextMenuChildLabel(int index) const {
+    if (actionMenu_.childParentSubItem == 5) {
+        static const char* const kUiLabels[] = {"面板",     "图片",   "文本", "按钮",
+                                                "复选框", "滑动条", "输入框"};
+        return index >= 0 && index < 7 ? kUiLabels[index] : "";
+    }
     if (actionMenu_.childParentSubItem == 2) {
         return index == 0 ? "正方体" : (index == 1 ? "球体" : "");
     }
@@ -506,6 +517,12 @@ const char* EditorWorkspace::ContextMenuSubmenuLabel(int index) const {
         actionMenu_.submenuParentItem == 4) {
         return index == 0 ? "平面" : (index == 1 ? "圆形" : (index == 2 ? "圆环" : ""));
     }
+    if (actionMenu_.kind == ContextMenuKind::SceneAdd &&
+        actionMenu_.submenuParentItem == 5) {
+        static const char* const kUiLabels[] = {"面板",     "图片",   "文本", "按钮",
+                                                "复选框", "滑动条", "输入框"};
+        return index >= 0 && index < 7 ? kUiLabels[index] : "";
+    }
     if (actionMenu_.kind == ContextMenuKind::Outliner &&
         actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::SetChildObject)) {
         switch (index) {
@@ -529,9 +546,9 @@ bool EditorWorkspace::ContextMenuSubmenuItemHasChild(int index) const {
         (actionMenu_.kind == ContextMenuKind::Scene && actionMenu_.submenuParentItem == 0) ||
         (actionMenu_.kind == ContextMenuKind::Outliner &&
          actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::AddObject));
-    // Entries 1, 2 and 4 are the 光源 / 形状 / 平面 categories; 0 空物体 and
-    // 3 相机 are created directly without a category.
-    return chooserSubmenu && (index == 1 || index == 2 || index == 4);
+    // Entries 1, 2, 4 and 5 are the 光源 / 形状 / 平面 / UI categories;
+    // 0 空物体 and 3 相机 are created directly without a category.
+    return chooserSubmenu && (index == 1 || index == 2 || index == 4 || index == 5);
 }
 
 int EditorWorkspace::ContextMenuChildCount() const {
@@ -544,6 +561,9 @@ int EditorWorkspace::ContextMenuChildCount() const {
     }
     if (actionMenu_.childParentSubItem == 4) {
         return 3;
+    }
+    if (actionMenu_.childParentSubItem == 5) {
+        return 7;
     }
     return 4;
 }

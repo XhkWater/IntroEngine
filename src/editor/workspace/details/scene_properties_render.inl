@@ -839,9 +839,13 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                     removeButton.w > 1.0f ? removeButton.x - S(4.0f) : header.right();
                 const Rect subRect{subX, header.y, std::max(0.0f, subRight - subX), header.h};
                 if (subRect.w > S(4.0f)) {
+                    const std::string subLabel =
+                        ui.type == SceneUiWidgetType::Panel
+                            ? (ui.hud ? "HUD · 屏幕空间" : "世界空间")
+                            : std::string("面板子物体");
                     drawList.AddTextEllipsized(fonts_, subRect.x,
                                                BaselineInRect(subRect, kFaceRegular, bodyPx),
-                                               ui.hud ? "HUD · 屏幕空间" : "世界空间",
+                                               subLabel,
                                                kFaceRegular, bodyPx, theme_.textFaint, subRect.w);
                 }
                 if (removeButton.w > 1.0f && removeButton.h > 1.0f) {

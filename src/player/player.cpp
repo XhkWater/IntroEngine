@@ -612,8 +612,7 @@ bool PlayerApiSetObjectParent(int objectId, int parentId, bool keepWorldTransfor
         return false;
     }
     if (parentId < 0) {
-        (void)g_runtimeDoc->ClearObjectParent(objectId);
-        return true;
+        return g_runtimeDoc->ClearObjectParent(objectId);
     }
     if (!g_runtimeDoc->IsObject(parentId) || parentId == objectId ||
         g_runtimeDoc->IsAncestorObject(objectId, parentId)) {
@@ -717,14 +716,14 @@ IE::Transform* PlayerApiGetTransform(int objectId) {
 }
 
 bool PlayerApiHasBuiltinComponent(int objectId, int type) {
-    if (g_runtimeDoc == nullptr || type < 0 || type > 4) {
+    if (g_runtimeDoc == nullptr || type < 0 || type > 11) {
         return false;
     }
     return g_runtimeDoc->HasComponent(objectId, static_cast<SceneComponentType>(type));
 }
 
 bool PlayerApiAddBuiltinComponent(int objectId, int type) {
-    if (g_runtimeDoc == nullptr || type <= 0 || type > 4) {
+    if (g_runtimeDoc == nullptr || type <= 0 || type > 11) {
         return false;
     }
     std::string error;
@@ -732,7 +731,7 @@ bool PlayerApiAddBuiltinComponent(int objectId, int type) {
 }
 
 bool PlayerApiRemoveBuiltinComponent(int objectId, int type) {
-    if (g_runtimeDoc == nullptr || type <= 0 || type > 4) {
+    if (g_runtimeDoc == nullptr || type <= 0 || type > 11) {
         return false;
     }
     std::string error;
@@ -834,6 +833,7 @@ void* PlayerApiGetUiComponent(int objectId, int type) {
     static thread_local IE::UICheckbox checkbox;
     static thread_local IE::UISlider slider;
     static thread_local IE::UIInputField input;
+    static thread_local IE::UIPanel panel;
     switch (type) {
     case static_cast<int>(IE::BuiltinComponent::UIImage):
         image = IE::UIImage(objectId);
@@ -853,6 +853,9 @@ void* PlayerApiGetUiComponent(int objectId, int type) {
     case static_cast<int>(IE::BuiltinComponent::UIInputField):
         input = IE::UIInputField(objectId);
         return &input;
+    case static_cast<int>(IE::BuiltinComponent::UIPanel):
+        panel = IE::UIPanel(objectId);
+        return &panel;
     default:
         return nullptr;
     }
@@ -1023,31 +1026,34 @@ int ScriptFieldIndex(int classIndex, const std::string& fieldName) {
     return -1;
 }
 
-bool UiFieldType(const std::string& name) {
-    // Returns the field type code, or -1 when the UI element has no such
-    // parameter. Kept in one place so GetFieldType / GetFieldValue /
-    // SetFieldValue accept exactly the same parameter set.
-    if (name == "visible" || name == "hud" || name == "checked" || name == "multiline" ||
-        name == "password") {
+bool UiFieldAllowed(const SceneUiElement& ui, const std::string& name) {
+    // Common fields. HUD placement and the panel rectangle belong to panels;
+    // all remaining fields are widget content/state.
+    if (name == "visible" || name == "backgroundColor" || name == "cornerRadius" ||
+        name == "opacity") {
         return true;
     }
-    if (name == "maxLength") {
+    if (ui.type == SceneUiWidgetType::Panel) {
+        return name == "hud" || name == "hudDesignSize" || name == "panelSize";
+    }
+    if (name == "hud" || name == "hudDesignSize" || name == "panelSize") {
+        return false;
+    }
+    if (name == "checked" || name == "multiline" || name == "password" ||
+        name == "maxLength" || name == "imageFile" || name == "text" ||
+        name == "placeholder" || name == "fontFile" || name == "inputText" ||
+        name == "textColor" || name == "hoverColor" || name == "pressedColor" ||
+        name == "accentColor" || name == "fontSize" || name == "padding" ||
+        name == "value" || name == "minValue" || name == "maxValue" || name == "step") {
         return true;
     }
-    if (name == "imageFile" || name == "text" || name == "placeholder" || name == "fontFile" ||
-        name == "inputText") {
-        return true;
-    }
-    if (name == "hudDesignSize" || name == "backgroundColor" || name == "textColor" ||
-        name == "hoverColor" || name == "pressedColor" || name == "accentColor") {
-        return true;
-    }
-    return name == "fontSize" || name == "cornerRadius" || name == "padding" ||
-           name == "opacity" || name == "value" || name == "minValue" ||
-           name == "maxValue" || name == "step";
+    return false;
 }
 
-int UiFieldTypeCode(const std::string& name) {
+int UiFieldTypeCode(const SceneUiElement& ui, const std::string& name) {
+    if (!UiFieldAllowed(ui, name)) {
+        return -1;
+    }
     if (name == "visible" || name == "hud" || name == "checked" || name == "multiline" ||
         name == "password") {
         return static_cast<int>(ScriptFieldType::Bool);
@@ -1059,7 +1065,7 @@ int UiFieldTypeCode(const std::string& name) {
         name == "fontFile" || name == "inputText") {
         return static_cast<int>(ScriptFieldType::String);
     }
-    if (name == "hudDesignSize") {
+    if (name == "hudDesignSize" || name == "panelSize") {
         return static_cast<int>(ScriptFieldType::Vector2);
     }
     if (name == "backgroundColor" || name == "textColor" || name == "hoverColor" ||
@@ -1088,6 +1094,11 @@ bool UiFieldNumber(const SceneUiElement& ui, const std::string& name, double* ou
     if (name == "hudDesignSize") {
         out[0] = ui.hudDesignSize.x;
         out[1] = ui.hudDesignSize.y;
+        return true;
+    }
+    if (name == "panelSize") {
+        out[0] = ui.panelSize.x;
+        out[1] = ui.panelSize.y;
         return true;
     }
     const Color* color = nullptr;
@@ -1135,6 +1146,7 @@ void SetUiFieldNumber(SceneUiElement& ui, const std::string& name, const double*
     else if (name == "password") ui.password = boolean();
     else if (name == "maxLength") ui.maxLength = static_cast<int>(std::lround(in[0]));
     else if (name == "hudDesignSize") ui.hudDesignSize = {static_cast<float>(in[0]), static_cast<float>(in[1])};
+    else if (name == "panelSize") ui.panelSize = {static_cast<float>(in[0]), static_cast<float>(in[1])};
     else if (name == "fontSize") ui.fontSize = number();
     else if (name == "cornerRadius") ui.cornerRadius = number();
     else if (name == "padding") ui.padding = number();
@@ -1233,7 +1245,7 @@ int PlayerApiGetFieldType(int objectId, const char* component, const char* field
     }
     if (SceneUiWidgetTypeFromName(comp, uiType) && object->ui.has_value() &&
         object->ui->type == uiType) {
-        return UiFieldType(name) ? UiFieldTypeCode(name) : -1;
+        return UiFieldTypeCode(*object->ui, name);
     }
     const int classIndex = g_runtimeLibrary != nullptr ? g_runtimeLibrary->FindClass(comp)
                                                        : -1;
@@ -1363,7 +1375,7 @@ bool PlayerApiGetFieldValue(int objectId, const char* component, const char* fie
         return false;
     }
     if (const SceneUiElement* ui = FindUiElementForComponent(*object, comp)) {
-        return UiFieldNumber(*ui, name, out);
+        return UiFieldAllowed(*ui, name) && UiFieldNumber(*ui, name, out);
     }
     const int classIndex = g_runtimeLibrary != nullptr ? g_runtimeLibrary->FindClass(comp)
                                                        : -1;
@@ -1525,7 +1537,9 @@ bool PlayerApiSetFieldValue(int objectId, const char* component, const char* fie
         return false;
     }
     if (const SceneUiElement* ui = FindUiElementForComponent(*object, comp)) {
-        (void)ui;
+        if (!UiFieldAllowed(*ui, name)) {
+            return false;
+        }
         SetUiFieldNumber(*object->ui, name, in);
         return true;
     }
@@ -1571,6 +1585,9 @@ const char* PlayerApiGetFieldString(int objectId, const char* component, const c
         return nullptr;
     }
     if (const SceneUiElement* ui = FindUiElementForComponent(*object, comp)) {
+        if (ui->type == SceneUiWidgetType::Panel) {
+            return nullptr;
+        }
         const std::string* value = UiFieldString(*ui, name);
         return value != nullptr ? value->c_str() : nullptr;
     }
@@ -1621,6 +1638,9 @@ bool PlayerApiSetFieldString(int objectId, const char* component, const char* fi
                                     comp == SceneUiWidgetTypeName(object->ui->type)
                                 ? &*object->ui
                                 : nullptr) {
+        if (ui->type == SceneUiWidgetType::Panel) {
+            return false;
+        }
         if (name == "imageFile") ui->imageFile = text;
         else if (name == "text") {
             if (ui->type == SceneUiWidgetType::InputField) {

@@ -798,6 +798,10 @@ bool EditorWorkspace::AddComponentToActiveObject(Panel& panel, SceneComponentTyp
         return false;
     }
     SceneUiState& state = panel.scene;
+    int oldParent = -1;
+    if (const SceneObject* active = state.doc.FindObject(state.activeObject)) {
+        oldParent = active->parentObjectId;
+    }
     std::string error;
     if (!state.doc.AddComponent(state.activeObject, type, error)) {
         return false;
@@ -812,6 +816,13 @@ bool EditorWorkspace::AddComponentToActiveObject(Panel& panel, SceneComponentTyp
     } else if (type == SceneComponentType::MeshRenderer) {
         state.meshRendererExpanded.push_back(true);
     }
+    const SceneObject* activeAfter = state.doc.FindObject(state.activeObject);
+    if (activeAfter != nullptr && activeAfter->parentObjectId != oldParent) {
+        state.expanded.insert(activeAfter->parentObjectId);
+        state.rowsDirty = true;
+        ExpandOutlinerAncestors(panel, state.activeObject);
+        RebuildOutlinerRows(panel);
+    }
     MarkSceneDirty(panel);
     LayoutSceneProperties(panel);
     ClampScenePropertiesScroll(panel);
@@ -825,7 +836,7 @@ bool EditorWorkspace::AddComponentToActiveObject(Panel& panel, SceneComponentTyp
     } else if (type == SceneComponentType::MeshRenderer) {
         label = "添加 Mesh Renderer 组件";
     } else if (SceneComponentIsUi(type)) {
-        label = "添加 UI 组件";
+        label = type == SceneComponentType::UIPanel ? "添加 UI 面板组件" : "添加 UI 组件";
     }
     CommitSceneHistory(panel, label);
     return true;

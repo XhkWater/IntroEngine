@@ -159,8 +159,11 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
             json data;
             data["type"] = SceneUiWidgetTypeName(ui.type);
             data["visible"] = ui.visible;
-            data["hud"] = ui.hud;
-            data["hudDesignSize"] = {ui.hudDesignSize.x, ui.hudDesignSize.y};
+            if (ui.type == SceneUiWidgetType::Panel) {
+                data["hud"] = ui.hud;
+                data["hudDesignSize"] = {ui.hudDesignSize.x, ui.hudDesignSize.y};
+                data["panelSize"] = {ui.panelSize.x, ui.panelSize.y};
+            }
             data["imageFile"] = ui.imageFile;
             data["text"] = ui.text;
             data["placeholder"] = ui.placeholder;
@@ -1004,17 +1007,27 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                 const json& data = item["ui"];
                 SceneUiWidgetType uiType = SceneUiWidgetType::Image;
                 static const char* const kUiTypes[] = {
-                    "UIImage", "UIText", "UIButton", "UICheckbox", "UISlider", "UIInputField"};
+                    "UIImage", "UIText", "UIButton", "UICheckbox", "UISlider", "UIInputField",
+                    "UIPanel"};
                 if (data.contains("type")) {
                     uiType = static_cast<SceneUiWidgetType>(ParseEnumValue(
-                        data["type"], kUiTypes, 6, 0));
+                        data["type"], kUiTypes, 7, 0));
                 }
                 SceneUiElement ui = MakeDefaultSceneUiElement(uiType);
                 ui.visible = data.value("visible", ui.visible);
-                ui.hud = data.value("hud", ui.hud);
+                if (uiType == SceneUiWidgetType::Panel) {
+                    ui.hud = data.value("hud", ui.hud);
+                } else if (data.contains("hud") && data["hud"].is_boolean()) {
+                    // Legacy scene: the widget's HUD flag is migrated below
+                    // into a parent panel.
+                    ui.hud = data["hud"].get<bool>();
+                }
                 if (data.contains("hudDesignSize")) {
                     const Vec2 size = ParseVec2(data, "hudDesignSize", ui.hudDesignSize);
                     ui.hudDesignSize = size;
+                }
+                if (data.contains("panelSize")) {
+                    ui.panelSize = ParseVec2(data, "panelSize", ui.panelSize);
                 }
                 ui.imageFile = data.value("imageFile", ui.imageFile);
                 ui.text = data.value("text", ui.text);
@@ -1238,6 +1251,7 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
         const SceneObject* camera = FindObject(cameraId);
         defaultCameraId_ = (camera && camera->camera.has_value()) ? cameraId : -1;
     }
+    MigrateLegacyUi();
     return true;
 }
 

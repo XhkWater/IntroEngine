@@ -689,6 +689,7 @@ enum class BuiltinComponent : int {
     UICheckbox = 8,
     UISlider = 9,
     UIInputField = 10,
+    UIPanel = 11,
 };
 
 // A handle to a scene object. The handle only stores the object id, so it
@@ -1049,19 +1050,6 @@ struct UIElement {
         return Object().SetBool(componentName_, "visible", value);
     }
     bool GetVisible() const { return IsVisible(); }
-    bool IsHud() const { return Object().GetBool(componentName_, "hud"); }
-    bool SetHud(bool value) const {
-        return Object().SetBool(componentName_, "hud", value);
-    }
-    Vector2 GetHudDesignSize() const {
-        return Object().GetVector2(componentName_, "hudDesignSize", Vector2{1920.0f, 1080.0f});
-    }
-    bool SetHudDesignSize(float width, float height) const {
-        return Object().SetVector2(componentName_, "hudDesignSize", Vector2{width, height});
-    }
-    bool SetHudDesignSize(const Vector2& size) const {
-        return Object().SetVector2(componentName_, "hudDesignSize", size);
-    }
     std::string GetText() const { return Object().GetString(componentName_, "text"); }
     bool SetText(const std::string& value) const {
         return Object().SetString(componentName_, "text", value);
@@ -1206,6 +1194,37 @@ struct UIInputField : UIElement {
     }
 };
 
+// The panel owns the HUD/world placement and the RGBA background. Every UI
+// widget is a child object of a panel; its Transform X/Y is the 2D offset from
+// the panel centre in design pixels. `hud` and `hudDesignSize` belong to the
+// panel only.
+struct UIPanel : UIElement {
+    static constexpr int kUiType = static_cast<int>(BuiltinComponent::UIPanel);
+    explicit UIPanel(int objectId = -1) : UIElement(objectId, "UIPanel") {}
+    bool IsHud() const { return Object().GetBool(componentName_, "hud"); }
+    bool SetHud(bool value) const {
+        return Object().SetBool(componentName_, "hud", value);
+    }
+    Vector2 GetHudDesignSize() const {
+        return Object().GetVector2(componentName_, "hudDesignSize", Vector2{1920.0f, 1080.0f});
+    }
+    bool SetHudDesignSize(float width, float height) const {
+        return Object().SetVector2(componentName_, "hudDesignSize", Vector2{width, height});
+    }
+    bool SetHudDesignSize(const Vector2& size) const {
+        return Object().SetVector2(componentName_, "hudDesignSize", size);
+    }
+    Vector2 GetPanelSize() const {
+        return Object().GetVector2(componentName_, "panelSize", Vector2{960.0f, 540.0f});
+    }
+    bool SetPanelSize(float width, float height) const {
+        return Object().SetVector2(componentName_, "panelSize", Vector2{width, height});
+    }
+    bool SetPanelSize(const Vector2& size) const {
+        return Object().SetVector2(componentName_, "panelSize", size);
+    }
+};
+
 namespace Detail {
 template <typename T>
 inline T* GetUiComponent(const GameObject& object) {
@@ -1240,6 +1259,10 @@ inline UISlider* GameObject::GetComponent<UISlider>() const {
 template <>
 inline UIInputField* GameObject::GetComponent<UIInputField>() const {
     return Detail::GetUiComponent<UIInputField>(*this);
+}
+template <>
+inline UIPanel* GameObject::GetComponent<UIPanel>() const {
+    return Detail::GetUiComponent<UIPanel>(*this);
 }
 
 template <typename T>
@@ -1404,6 +1427,8 @@ inline GameObject CreateObject(
             object.AddComponent(BuiltinComponent::UISlider);
         } else if (typeName == "UIInputField") {
             object.AddComponent(BuiltinComponent::UIInputField);
+        } else if (typeName == "UIPanel") {
+            object.AddComponent(BuiltinComponent::UIPanel);
         } else {
             object.AddComponent(typeName);
         }

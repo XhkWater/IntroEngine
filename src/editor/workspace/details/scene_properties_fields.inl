@@ -14,7 +14,7 @@ constexpr SceneComponentType kComponentPickerTypes[] = {
     SceneComponentType::Transform, SceneComponentType::Light, SceneComponentType::Mesh,
     SceneComponentType::MeshRenderer, SceneComponentType::Camera, SceneComponentType::UIImage,
     SceneComponentType::UIText, SceneComponentType::UIButton, SceneComponentType::UICheckbox,
-    SceneComponentType::UISlider, SceneComponentType::UIInputField};
+    SceneComponentType::UISlider, SceneComponentType::UIInputField, SceneComponentType::UIPanel};
 constexpr int kComponentPickerCount =
     static_cast<int>(sizeof(kComponentPickerTypes) / sizeof(kComponentPickerTypes[0]));
 
@@ -945,10 +945,10 @@ void AddTextureMosaic(DrawList& drawList, const SceneTexture& texture, const Rec
 }
 
 enum class SceneUiField : int {
-    Visible = 0, Hud, HudWidth, HudHeight, ImageFile, Text, Placeholder, FontFile,
-    FontSize, BackgroundColor, TextColor, HoverColor, PressedColor, AccentColor,
-    CornerRadius, Padding, Opacity, Checked, Value, MinValue, MaxValue, Step,
-    Multiline, Password, MaxLength,
+    Visible = 0, Hud, HudWidth, HudHeight, PanelWidth, PanelHeight, ImageFile, Text,
+    Placeholder, FontFile, FontSize, BackgroundColor, TextColor, HoverColor,
+    PressedColor, AccentColor, CornerRadius, Padding, Opacity, Checked, Value,
+    MinValue, MaxValue, Step, Multiline, Password, MaxLength,
 };
 
 enum class SceneUiEditKind { Toggle, Number, Text, Color, File };
@@ -995,12 +995,22 @@ std::vector<SceneUiRow> BuildSceneUiRows(const SceneObject& object) {
         rows.push_back({field, label});
     };
     add(SceneUiField::Visible, "控件可见");
-    add(SceneUiField::Hud, "HUD 模式");
-    if (ui.hud) {
-        add(SceneUiField::HudWidth, "设计宽度");
-        add(SceneUiField::HudHeight, "设计高度");
+    if (ui.type == SceneUiWidgetType::Panel) {
+        add(SceneUiField::Hud, "HUD 模式");
+        if (ui.hud) {
+            add(SceneUiField::HudWidth, "设计宽度");
+            add(SceneUiField::HudHeight, "设计高度");
+        }
+        add(SceneUiField::PanelWidth, "面板宽度");
+        add(SceneUiField::PanelHeight, "面板高度");
+        add(SceneUiField::BackgroundColor, "背景颜色");
+        add(SceneUiField::CornerRadius, "圆角");
+        add(SceneUiField::Opacity, "不透明度");
+        return rows;
     }
     switch (ui.type) {
+    case SceneUiWidgetType::Panel:
+        break;
     case SceneUiWidgetType::Image:
         add(SceneUiField::ImageFile, "图片文件");
         add(SceneUiField::Text, "占位文字");
@@ -1120,6 +1130,8 @@ std::string SceneUiFieldDisplay(const SceneUiElement& ui, SceneUiField field) {
     switch (field) {
     case SceneUiField::HudWidth: value = ui.hudDesignSize.x; break;
     case SceneUiField::HudHeight: value = ui.hudDesignSize.y; break;
+    case SceneUiField::PanelWidth: value = ui.panelSize.x; break;
+    case SceneUiField::PanelHeight: value = ui.panelSize.y; break;
     case SceneUiField::FontSize: value = ui.fontSize; break;
     case SceneUiField::CornerRadius: value = ui.cornerRadius; break;
     case SceneUiField::Padding: value = ui.padding; break;
@@ -1138,6 +1150,8 @@ bool SetSceneUiFieldNumber(SceneUiElement& ui, SceneUiField field, float value,
     switch (field) {
     case SceneUiField::HudWidth: ui.hudDesignSize.x = value; break;
     case SceneUiField::HudHeight: ui.hudDesignSize.y = value; break;
+    case SceneUiField::PanelWidth: ui.panelSize.x = value; break;
+    case SceneUiField::PanelHeight: ui.panelSize.y = value; break;
     case SceneUiField::FontSize: ui.fontSize = value; break;
     case SceneUiField::CornerRadius: ui.cornerRadius = value; break;
     case SceneUiField::Padding: ui.padding = value; break;

@@ -342,11 +342,12 @@
             check(smoothDocSaved && sp >= 0 && sw.ActionMenuOpen() &&
                       sw.ActionMenuLabelAt(0) == "添加" && sw.ActionMenuLabelAt(1) == "追加" &&
                       sw.ActionMenuLabelAt(2) == "关联" &&
-                      sw.ActionMenuLabelAt(3) == "场景设置" &&
-                      sw.ActionMenuLabelAt(4).empty() && sw.ActionMenuItemEnabled(3) &&
+                      sw.ActionMenuLabelAt(3) == "关闭调试HUD" &&
+                      sw.ActionMenuLabelAt(4) == "场景设置" &&
+                      sw.ActionMenuLabelAt(5).empty() && sw.ActionMenuItemEnabled(4) &&
                       sw.ActiveObjectId(sp) < 0,
                   "right-clicking the 3D view hides unavailable 平滑着色 / 平直着色 entries and lists 场景设置");
-            const Rect emptySettingsItem = sw.ActionMenuItemRect(3);
+            const Rect emptySettingsItem = sw.ActionMenuItemRect(4);
             sClick(emptySettingsItem.center().x, emptySettingsItem.center().y);
             check(!sw.ActionMenuOpen() && sceneSettingsPanel == sp,
                   "clicking 场景设置 in the scene context menu requests the scene settings window");
@@ -356,9 +357,10 @@
             check(sw.ActionMenuOpen() && sw.ActiveObjectId(sp) == cubeId &&
                       sw.ActionMenuLabelAt(3) == "平滑着色" &&
                       sw.ActionMenuLabelAt(4) == "自动平滑着色" &&
-                      sw.ActionMenuLabelAt(5) == "场景设置" &&
+                      sw.ActionMenuLabelAt(5) == "关闭调试HUD" &&
+                      sw.ActionMenuLabelAt(6) == "场景设置" &&
                       sw.ActionMenuItemEnabled(3) && sw.ActionMenuItemEnabled(4) &&
-                      sw.ActionMenuLabelAt(6).empty(),
+                      sw.ActionMenuLabelAt(7).empty(),
                   "right-clicking an unselected flat cube selects it and shows 平滑着色 then 自动平滑着色 before 场景设置");
             const Rect smoothItem = sw.ActionMenuItemRect(3);
             sClick(smoothItem.center().x, smoothItem.center().y);
@@ -388,7 +390,8 @@
             check(sw.ActionMenuOpen() && sw.ActiveObjectId(sp) == cubeId &&
                       sw.ActionMenuLabelAt(3) == "平直着色" &&
                       sw.ActionMenuLabelAt(4) == "自动平滑着色" &&
-                      sw.ActionMenuLabelAt(5) == "场景设置" && sw.ActionMenuItemEnabled(3),
+                      sw.ActionMenuLabelAt(5) == "关闭调试HUD" &&
+                      sw.ActionMenuLabelAt(6) == "场景设置" && sw.ActionMenuItemEnabled(3),
                   "right-clicking the already smooth cube hides 平滑着色 and shows 平直着色 then 自动平滑着色 before 场景设置");
             const Rect flatItem = sw.ActionMenuItemRect(3);
             sClick(flatItem.center().x, flatItem.center().y);

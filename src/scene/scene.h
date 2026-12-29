@@ -52,6 +52,7 @@ enum class SceneComponentType : int {
     UICheckbox = 8,
     UISlider = 9,
     UIInputField = 10,
+    UIPanel = 11,
 };
 
 const char* SceneComponentTypeName(SceneComponentType type);
@@ -326,13 +327,11 @@ const char* SceneCameraProjectionName(SceneCameraProjection projection);
 // Localized names shown by the editor UI.
 const char* SceneCameraProjectionDisplayName(SceneCameraProjection projection);
 
-// A UI widget is a regular scene object owning one optional SceneUiElement in
-// addition to its Transform. In the world it is a billboard in the object's
-// local XZ plane (X right, Z up, front facing local -Y), so a default Transform
-// faces the scene's default front view. With `hud` enabled the widget is
-// rendered directly on the viewport instead: position.xy is an offset from the
-// viewport centre in design pixels, scale.xy still applies, and position.z plus
-// the whole rotation are ignored. hudDesignSize is uniformly fitted.
+// UI is a two-level hierarchy: one panel (`UIPanel`) owns widget children.
+// The panel is placed by its Transform (a world-space panel uses its local XZ
+// plane; `hud` panels are anchored to the viewport). Widgets ignore their own
+// Z and rotation and are positioned by Transform.position.xy relative to the
+// panel centre in design pixels (+X right, +Y up on the panel).
 enum class SceneUiWidgetType : int {
     Image = 0,
     Text = 1,
@@ -340,13 +339,19 @@ enum class SceneUiWidgetType : int {
     Checkbox = 3,
     Slider = 4,
     InputField = 5,
+    Panel = 6,
 };
 
 struct SceneUiElement {
     SceneUiWidgetType type = SceneUiWidgetType::Image;
     bool visible = true;
+    // Panel only. HUD panels are uniformly fitted to hudDesignSize and
+    // anchored to the viewport; world panels keep full 3D placement.
     bool hud = false;
     Vec2 hudDesignSize{1920.0f, 1080.0f};
+    // Panel only, in design pixels. World panels map 100 design pixels to one
+    // world unit (before the panel Transform scale).
+    Vec2 panelSize{960.0f, 540.0f};
     std::string imageFile;
     std::string text;
     std::string placeholder;
@@ -479,7 +484,7 @@ struct SceneObject {
     // Present on camera objects (and on other objects the user adds a Camera
     // component to); objects without a Camera leave this disengaged.
     std::optional<SceneCamera> camera;
-    // Present on objects owning one of the six UI components.
+    // Present on objects owning one of the seven UI components.
     std::optional<SceneUiElement> ui;
     // Set on built-in shapes so serialization and the outliner know whether a
     // mesh object was created as a Cube or a Sphere.
@@ -652,6 +657,27 @@ public:
     bool IsObjectEffectivelyVisible(int objectId) const;
     bool AddComponent(int objectId, SceneComponentType type, std::string& error);
     bool RemoveComponent(int objectId, SceneComponentType type, std::string& error);
+    // UI hierarchy helpers. A widget component can only live below a UIPanel;
+    // AddComponent automatically creates and parents a panel when needed.
+    // NearestUiPanelAncestor walks the parent chain (the object itself is not
+    // considered). EnsureUiPanelForObject returns the nearest panel, creating
+    // one in the object's collection and reparenting the object if required.
+    int NearestUiPanelAncestor(int objectId) const;
+    int EnsureUiPanelForObject(int objectId);
+    // Creates a UI 面板 object in the collection (no parent).
+    int AddUiPanelObject(int collectionId);
+    // Creates a widget named after its UI type below panelId. When panelId is
+    // not a valid panel, the first panel in the collection (or a new one) is
+    // used instead. Passing SceneUiWidgetType::Panel creates a panel object.
+    int AddUiObject(int collectionId, SceneUiWidgetType type, int panelId = -1);
+    // True when reparenting objectId below newParentObjectId (or clearing its
+    // parent when newParentObjectId is -1) keeps every UI widget of the moved
+    // subtree below a UIPanel. Used to reject edits that would orphan widgets.
+    bool SubtreeUiValidUnderParent(int objectId, int newParentObjectId) const;
+    // Converts scenes saved before panels existed: legacy widgets receive a
+    // panel parent (HUD widgets grouped by design size, world widgets under
+    // one large transparent world panel) while keeping their on-screen layout.
+    void MigrateLegacyUi();
     // Mesh Renderer list editing. Renderer ids are trimmed strings of 1..32
     // characters and must be unique within the owning object.
     bool RenameMeshRenderer(int objectId, int rendererIndex, const std::string& newId,

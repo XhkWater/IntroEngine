@@ -719,6 +719,8 @@ void BuildWidgetBitmap(Framebuffer& fb, const SceneUiElement& source, FontAtlas&
     case SceneUiWidgetType::InputField:
         BuildInput(fb, ui, fonts, projectRoot, S, flags);
         break;
+    case SceneUiWidgetType::Panel:
+        break;
     }
 }
 
@@ -761,9 +763,8 @@ uint64_t WidgetBitmapKey(const SceneUiElement& ui, uint32_t width, uint32_t heig
                             ui.pressedColor, ui.accentColor};
     HashBytes(hash, colors, sizeof(colors));
     const int integers[] = {ui.maxLength, ui.checked ? 1 : 0, ui.multiline ? 1 : 0,
-                            ui.password ? 1 : 0, ui.visible ? 1 : 0, ui.hud ? 1 : 0};
+                            ui.password ? 1 : 0, ui.visible ? 1 : 0};
     HashBytes(hash, integers, sizeof(integers));
-    HashValue(hash, ui.hudDesignSize);
     return hash;
 }
 
@@ -808,39 +809,49 @@ struct GeometryResult {
     bool valid = false;
 };
 
-GeometryResult ComputeWidgetGeometry(const SceneDocument& document, const SceneObject& object,
-                                     const Vec2& viewport, const Vec2& viewportOrigin,
-                                     const UiWidgetCamera& camera) {
-    GeometryResult result;
-    if (!object.ui.has_value() || !object.ui->visible || viewport.x <= 0.0f ||
-        viewport.y <= 0.0f || !document.IsObjectEffectivelyVisible(object.id)) {
+struct PanelGeometry {
+    int panelId = -1;
+    bool hud = false;
+    Vec2 corners[4]{};
+    float depth = 0.0f;
+    float fit = 1.0f;
+    bool valid = false;
+};
+
+PanelGeometry ComputePanelGeometry(const SceneDocument& document, const SceneObject& object,
+                                   const Vec2& viewport, const Vec2& viewportOrigin,
+                                   const UiWidgetCamera& camera) {
+    PanelGeometry result;
+    if (!object.ui.has_value() || object.ui->type != SceneUiWidgetType::Panel ||
+        !object.ui->visible || viewport.x <= 0.0f || viewport.y <= 0.0f ||
+        !document.IsObjectEffectivelyVisible(object.id)) {
         return result;
     }
+    result.panelId = object.id;
     const SceneUiElement& ui = *object.ui;
-    const Vec2 logical = SceneUiLogicalSize(ui.type);
     const SceneTransform& t = object.transform;
     if (ui.hud) {
-        const float scale = std::min(viewport.x / std::max(1.0f, ui.hudDesignSize.x),
-                                     viewport.y / std::max(1.0f, ui.hudDesignSize.y));
-        result.hudScale = scale;
-        const float cx = viewport.x * 0.5f + t.position.x * scale;
-        const float cy = viewport.y * 0.5f - t.position.y * scale;
-        const float w = logical.x * scale * std::max(0.001f, std::fabs(t.scale.x));
-        const float h = logical.y * scale * std::max(0.001f, std::fabs(t.scale.y));
+        const float fit =
+            std::min(viewport.x / std::max(1.0f, ui.hudDesignSize.x),
+                     viewport.y / std::max(1.0f, ui.hudDesignSize.y));
+        const float cx = viewportOrigin.x + viewport.x * 0.5f + t.position.x * fit;
+        const float cy = viewportOrigin.y + viewport.y * 0.5f - t.position.y * fit;
+        const float w = ui.panelSize.x * fit * std::max(0.001f, std::fabs(t.scale.x));
+        const float h = ui.panelSize.y * fit * std::max(0.001f, std::fabs(t.scale.y));
+        result.hud = true;
+        result.fit = fit;
         result.corners[0] = {cx - w * 0.5f, cy - h * 0.5f};
         result.corners[1] = {cx + w * 0.5f, cy - h * 0.5f};
         result.corners[2] = {cx + w * 0.5f, cy + h * 0.5f};
         result.corners[3] = {cx - w * 0.5f, cy + h * 0.5f};
-        for (Vec2& corner : result.corners) {
-            corner.x += viewportOrigin.x;
-            corner.y += viewportOrigin.y;
-        }
         result.depth = -1.0e30f;
         result.valid = w > 0.01f && h > 0.01f;
         return result;
     }
-    const float w = logical.x * 0.01f * std::max(0.0001f, std::fabs(t.scale.x));
-    const float h = logical.y * 0.01f * std::max(0.0001f, std::fabs(t.scale.z));
+    // World panels lie in the object's local XZ plane (local +X right, +Z up
+    // on the panel), like the original world-space UI billboards.
+    const float w = ui.panelSize.x * 0.01f * std::max(0.0001f, std::fabs(t.scale.x));
+    const float h = ui.panelSize.y * 0.01f * std::max(0.0001f, std::fabs(t.scale.z));
     const Mat4 world = document.WorldMatrix(object.id);
     const Vec3 local[4] = {{-w * 0.5f, 0.0f, h * 0.5f},
                            {w * 0.5f, 0.0f, h * 0.5f},
@@ -850,6 +861,80 @@ GeometryResult ComputeWidgetGeometry(const SceneDocument& document, const SceneO
     for (int i = 0; i < 4; ++i) {
         float depth = 0.0f;
         if (!ProjectUiPoint(camera, viewport, TransformPoint(world, local[i]), result.corners[i],
+                            depth)) {
+            return PanelGeometry{};
+        }
+        result.corners[i].x += viewportOrigin.x;
+        result.corners[i].y += viewportOrigin.y;
+        depthSum += depth;
+    }
+    result.depth = depthSum * 0.25f;
+    result.hud = false;
+    result.valid = true;
+    return result;
+}
+
+GeometryResult ComputeWidgetGeometry(const SceneDocument& document, const SceneObject& object,
+                                     const SceneObject& panel, const PanelGeometry& panelGeometry,
+                                     const Vec2& viewport, const Vec2& viewportOrigin,
+                                     const UiWidgetCamera& camera) {
+    GeometryResult result;
+    if (!object.ui.has_value() || object.ui->type == SceneUiWidgetType::Panel ||
+        !object.ui->visible || !panel.ui.has_value() ||
+        panel.ui->type != SceneUiWidgetType::Panel || !panelGeometry.valid ||
+        !document.IsObjectEffectivelyVisible(object.id)) {
+        return result;
+    }
+    const SceneUiElement& ui = *object.ui;
+    const Vec2 logical = SceneUiLogicalSize(ui.type);
+    const SceneTransform& panelTransform = panel.transform;
+    // Local X/Y of the widget and any intermediate parents, in design pixels
+    // relative to the panel centre. Z and rotation are intentionally ignored.
+    Vec2 offset{object.transform.position.x, object.transform.position.y};
+    size_t guard = 0;
+    for (int parent = object.parentObjectId;
+         parent != -1 && parent != panel.id && guard++ <= document.Objects().size();) {
+        const SceneObject* node = document.FindObject(parent);
+        if (node == nullptr) {
+            break;
+        }
+        offset.x += node->transform.position.x;
+        offset.y += node->transform.position.y;
+        parent = node->parentObjectId;
+    }
+    const float widgetScaleX = std::max(0.0001f, std::fabs(object.transform.scale.x));
+    const float widgetScaleY = std::max(0.0001f, std::fabs(object.transform.scale.y));
+    if (panelGeometry.hud) {
+        const float fit = panelGeometry.fit;
+        const float panelScaleX = std::max(0.001f, std::fabs(panelTransform.scale.x));
+        const float panelScaleY = std::max(0.001f, std::fabs(panelTransform.scale.y));
+        const Vec2 center{(panelGeometry.corners[0].x + panelGeometry.corners[2].x) * 0.5f,
+                          (panelGeometry.corners[0].y + panelGeometry.corners[2].y) * 0.5f};
+        const float cx = center.x + offset.x * fit * panelScaleX;
+        const float cy = center.y - offset.y * fit * panelScaleY;
+        const float w = logical.x * fit * panelScaleX * widgetScaleX;
+        const float h = logical.y * fit * panelScaleY * widgetScaleY;
+        result.corners[0] = {cx - w * 0.5f, cy - h * 0.5f};
+        result.corners[1] = {cx + w * 0.5f, cy - h * 0.5f};
+        result.corners[2] = {cx + w * 0.5f, cy + h * 0.5f};
+        result.corners[3] = {cx - w * 0.5f, cy + h * 0.5f};
+        result.hudScale = fit;
+        result.depth = -1.0e30f;
+        result.valid = w > 0.01f && h > 0.01f;
+        return result;
+    }
+    const float w = logical.x * widgetScaleX;
+    const float h = logical.y * widgetScaleY;
+    const float local[4][2] = {{offset.x - w * 0.5f, offset.y + h * 0.5f},
+                               {offset.x + w * 0.5f, offset.y + h * 0.5f},
+                               {offset.x + w * 0.5f, offset.y - h * 0.5f},
+                               {offset.x - w * 0.5f, offset.y - h * 0.5f}};
+    const Mat4 world = document.WorldMatrix(panel.id);
+    float depthSum = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+        float depth = 0.0f;
+        const Vec3 point{local[i][0] * 0.01f, 0.0f, local[i][1] * 0.01f};
+        if (!ProjectUiPoint(camera, viewport, TransformPoint(world, point), result.corners[i],
                             depth)) {
             return GeometryResult{};
         }
@@ -881,6 +966,7 @@ void UiWidgetSystem::Reset() {
     draggingId_ = -1;
     time_ = 0.0;
     lastDrawnWidgetCount_ = 0;
+    lastDrawnPanelCount_ = 0;
 }
 
 bool UiWidgetSystem::WasClicked(int objectId) const {
@@ -965,17 +1051,52 @@ void UiWidgetSystem::Update(SceneDocument& document, const Vec2& viewportSize,
     geometry_.clear();
     hudScales_.clear();
 
+    std::unordered_map<int, PanelGeometry> panels;
     for (const SceneObject& object : document.Objects()) {
-        const GeometryResult result = ComputeWidgetGeometry(document, object, viewportSize,
-                                                            {0.0f, 0.0f}, camera);
-        if (!result.valid) continue;
+        if (!object.ui.has_value() || object.ui->type != SceneUiWidgetType::Panel) {
+            continue;
+        }
+        PanelGeometry panelGeometry =
+            ComputePanelGeometry(document, object, viewportSize, {0.0f, 0.0f}, camera);
+        if (!panelGeometry.valid) {
+            continue;
+        }
+        panels.emplace(object.id, panelGeometry);
         WidgetGeometry geometry;
         geometry.objectId = object.id;
-        geometry.hud = object.ui->hud;
+        geometry.hud = panelGeometry.hud;
+        for (int i = 0; i < 4; ++i) geometry.corners[i] = panelGeometry.corners[i];
+        geometry.depth = panelGeometry.depth;
+        geometry_.emplace(object.id, geometry);
+        if (panelGeometry.hud) {
+            hudScales_[object.id] = panelGeometry.fit;
+        }
+    }
+    for (const SceneObject& object : document.Objects()) {
+        if (!object.ui.has_value() || object.ui->type == SceneUiWidgetType::Panel) {
+            continue;
+        }
+        const int panelId = document.NearestUiPanelAncestor(object.id);
+        const auto foundPanel = panels.find(panelId);
+        if (foundPanel == panels.end()) {
+            continue;
+        }
+        const SceneObject* panel = document.FindObject(panelId);
+        if (panel == nullptr) {
+            continue;
+        }
+        const GeometryResult result = ComputeWidgetGeometry(
+            document, object, *panel, foundPanel->second, viewportSize, {0.0f, 0.0f}, camera);
+        if (!result.valid) {
+            continue;
+        }
+        WidgetGeometry geometry;
+        geometry.objectId = object.id;
+        geometry.hud = foundPanel->second.hud;
         for (int i = 0; i < 4; ++i) geometry.corners[i] = result.corners[i];
         geometry.depth = result.depth;
         geometry_.emplace(object.id, geometry);
-        if (object.ui->hud) {
+        if (geometry.hud) {
             hudScales_[object.id] = result.hudScale;
         }
     }
@@ -1143,75 +1264,161 @@ void UiWidgetSystem::Update(SceneDocument& document, const Vec2& viewportSize,
 void UiWidgetSystem::Draw(const SceneDocument& document, const Vec2& viewportSize,
                           const UiWidgetCamera& camera, FontAtlas& fonts, DrawList& drawList,
                           const std::filesystem::path& projectRoot, bool interactive,
-                          const Vec2& viewportOrigin) {
+                          const Vec2& viewportOrigin, bool drawHud) {
     geometry_.clear();
     hudScales_.clear();
     lastDrawnWidgetCount_ = 0;
+    lastDrawnPanelCount_ = 0;
     if (viewportSize.x <= 0.0f || viewportSize.y <= 0.0f) {
         return;
     }
+
+    std::unordered_map<int, PanelGeometry> panels;
+    std::vector<int> panelOrder;
     for (const SceneObject& object : document.Objects()) {
-        const GeometryResult result = ComputeWidgetGeometry(document, object, viewportSize,
-                                                            viewportOrigin, camera);
-        if (!result.valid) continue;
+        if (!object.ui.has_value() || object.ui->type != SceneUiWidgetType::Panel) {
+            continue;
+        }
+        const PanelGeometry panelGeometry =
+            ComputePanelGeometry(document, object, viewportSize, viewportOrigin, camera);
+        if (!panelGeometry.valid || (panelGeometry.hud && !drawHud)) {
+            continue;
+        }
+        panels.emplace(object.id, panelGeometry);
+        panelOrder.push_back(object.id);
         WidgetGeometry geometry;
         geometry.objectId = object.id;
-        geometry.hud = object.ui->hud;
-        for (int i = 0; i < 4; ++i) geometry.corners[i] = result.corners[i];
-        geometry.depth = result.depth;
+        geometry.hud = panelGeometry.hud;
+        for (int i = 0; i < 4; ++i) geometry.corners[i] = panelGeometry.corners[i];
+        geometry.depth = panelGeometry.depth;
         geometry_.emplace(object.id, geometry);
-        if (object.ui->hud) {
-            hudScales_[object.id] = result.hudScale;
+        if (panelGeometry.hud) {
+            hudScales_[object.id] = panelGeometry.fit;
+        }
+    }
+    // World panels are painted far to near; HUD panels follow in document
+    // order and always sit above the world panels.
+    std::stable_sort(panelOrder.begin(), panelOrder.end(), [&](int a, int b) {
+        const PanelGeometry& pa = panels[a];
+        const PanelGeometry& pb = panels[b];
+        if (pa.hud != pb.hud) {
+            return !pa.hud;
+        }
+        if (!pa.hud) {
+            return pa.depth > pb.depth;
+        }
+        return false;
+    });
+
+    for (int panelId : panelOrder) {
+        const auto panelFound = panels.find(panelId);
+        if (panelFound == panels.end()) {
+            continue;
+        }
+        const PanelGeometry& panelGeometry = panelFound->second;
+        const SceneObject* panel = document.FindObject(panelId);
+        if (panel == nullptr || !panel->ui.has_value()) {
+            continue;
         }
 
-        const SceneUiElement& ui = *object.ui;
-        const Vec2 logical = SceneUiLogicalSize(ui.type);
-        float quality = 1.0f;
-        if (geometry.hud) {
-            quality = result.hudScale *
-                      std::max(std::fabs(object.transform.scale.x),
-                               std::fabs(object.transform.scale.y));
-        } else {
-            const auto distance = [](const Vec2& a, const Vec2& b) {
-                return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
-            };
-            const float screenW = std::max(distance(geometry.corners[0], geometry.corners[1]),
-                                           distance(geometry.corners[3], geometry.corners[2]));
-            const float screenH = std::max(distance(geometry.corners[0], geometry.corners[3]),
-                                           distance(geometry.corners[1], geometry.corners[2]));
-            quality = std::max(screenW / logical.x, screenH / logical.y);
+        // Panel background: RGBA fill in panel design pixels. HUD panels keep
+        // rounded corners; world panels use the projected quad (solid).
+        const SceneUiElement& panelUi = *panel->ui;
+        Color background = panelUi.backgroundColor;
+        background.a = static_cast<uint8_t>(std::lround(
+            std::clamp(static_cast<float>(background.a) * panelUi.opacity, 0.0f, 255.0f)));
+        if (background.a > 0) {
+            if (panelGeometry.hud) {
+                float minX = panelGeometry.corners[0].x, maxX = minX;
+                float minY = panelGeometry.corners[0].y, maxY = minY;
+                for (int i = 1; i < 4; ++i) {
+                    minX = std::min(minX, panelGeometry.corners[i].x);
+                    maxX = std::max(maxX, panelGeometry.corners[i].x);
+                    minY = std::min(minY, panelGeometry.corners[i].y);
+                    maxY = std::max(maxY, panelGeometry.corners[i].y);
+                }
+                const float radius = panelUi.cornerRadius * panelGeometry.fit *
+                                     std::max(std::fabs(panel->transform.scale.x),
+                                              std::fabs(panel->transform.scale.y));
+                drawList.AddRoundedRect({minX, minY, maxX - minX, maxY - minY}, radius,
+                                        background);
+            } else {
+                drawList.AddImageQuad(panelGeometry.corners, 1, 1, &background);
+            }
         }
-        quality = std::clamp(quality, 0.4f, 2.5f);
-        quality = std::min(quality, 1024.0f / std::max(logical.x, logical.y));
-        const uint32_t pixelW =
-            static_cast<uint32_t>(std::clamp(static_cast<int>(std::lround(logical.x * quality)), 2, 1024));
-        const uint32_t pixelH =
-            static_cast<uint32_t>(std::clamp(static_cast<int>(std::lround(logical.y * quality)), 2, 1024));
+        ++lastDrawnPanelCount_;
 
-        DrawFlags flags;
-        if (interactive) {
-            flags.hovered = hoverId_ == object.id;
-            flags.pressed = pressedId_ == object.id;
-            flags.focused = focusedId_ == object.id;
-            flags.dragging = draggingId_ == object.id;
-            flags.caret = flags.focused && std::fmod(time_, 1.05) < 0.58;
+        for (const SceneObject& object : document.Objects()) {
+            if (!object.ui.has_value() || object.ui->type == SceneUiWidgetType::Panel ||
+                document.NearestUiPanelAncestor(object.id) != panelId) {
+                continue;
+            }
+            const GeometryResult result = ComputeWidgetGeometry(
+                document, object, *panel, panelGeometry, viewportSize, viewportOrigin, camera);
+            if (!result.valid) {
+                continue;
+            }
+            WidgetGeometry geometry;
+            geometry.objectId = object.id;
+            geometry.hud = panelGeometry.hud;
+            for (int i = 0; i < 4; ++i) geometry.corners[i] = result.corners[i];
+            geometry.depth = result.depth;
+            geometry_.emplace(object.id, geometry);
+            if (geometry.hud) {
+                hudScales_[object.id] = result.hudScale;
+            }
+
+            const SceneUiElement& ui = *object.ui;
+            const Vec2 logical = SceneUiLogicalSize(ui.type);
+            float quality = 1.0f;
+            if (geometry.hud) {
+                quality = result.hudScale *
+                          std::max(std::fabs(panel->transform.scale.x * object.transform.scale.x),
+                                   std::fabs(panel->transform.scale.y * object.transform.scale.y));
+            } else {
+                const auto distance = [](const Vec2& a, const Vec2& b) {
+                    return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
+                };
+                const float screenW =
+                    std::max(distance(geometry.corners[0], geometry.corners[1]),
+                             distance(geometry.corners[3], geometry.corners[2]));
+                const float screenH =
+                    std::max(distance(geometry.corners[0], geometry.corners[3]),
+                             distance(geometry.corners[1], geometry.corners[2]));
+                quality = std::max(screenW / logical.x, screenH / logical.y);
+            }
+            quality = std::clamp(quality, 0.4f, 2.5f);
+            quality = std::min(quality, 1024.0f / std::max(logical.x, logical.y));
+            const uint32_t pixelW = static_cast<uint32_t>(
+                std::clamp(static_cast<int>(std::lround(logical.x * quality)), 2, 1024));
+            const uint32_t pixelH = static_cast<uint32_t>(
+                std::clamp(static_cast<int>(std::lround(logical.y * quality)), 2, 1024));
+
+            DrawFlags flags;
+            if (interactive) {
+                flags.hovered = hoverId_ == object.id;
+                flags.pressed = pressedId_ == object.id;
+                flags.focused = focusedId_ == object.id;
+                flags.dragging = draggingId_ == object.id;
+                flags.caret = flags.focused && std::fmod(time_, 1.05) < 0.58;
+            }
+            const uint64_t key = WidgetBitmapKey(ui, pixelW, pixelH, flags, projectRoot);
+            CachedBitmap& cached = bitmaps_[object.id];
+            if (cached.key != key || cached.width != pixelW || cached.height != pixelH ||
+                cached.pixels.size() != static_cast<size_t>(pixelW) * pixelH) {
+                Framebuffer fb;
+                fb.w = static_cast<int>(pixelW);
+                fb.h = static_cast<int>(pixelH);
+                fb.pixels.assign(static_cast<size_t>(pixelW) * pixelH, Color{0, 0, 0, 0});
+                BuildWidgetBitmap(fb, ui, fonts, projectRoot, logical.x, flags);
+                cached.key = key;
+                cached.width = pixelW;
+                cached.height = pixelH;
+                cached.pixels = std::move(fb.pixels);
+            }
+            drawList.AddImageQuad(geometry.corners, pixelW, pixelH, cached.pixels.data());
+            ++lastDrawnWidgetCount_;
         }
-        const uint64_t key = WidgetBitmapKey(ui, pixelW, pixelH, flags, projectRoot);
-        CachedBitmap& cached = bitmaps_[object.id];
-        if (cached.key != key || cached.width != pixelW || cached.height != pixelH ||
-            cached.pixels.size() != static_cast<size_t>(pixelW) * pixelH) {
-            Framebuffer fb;
-            fb.w = static_cast<int>(pixelW);
-            fb.h = static_cast<int>(pixelH);
-            fb.pixels.assign(static_cast<size_t>(pixelW) * pixelH, Color{0, 0, 0, 0});
-            BuildWidgetBitmap(fb, ui, fonts, projectRoot, logical.x, flags);
-            cached.key = key;
-            cached.width = pixelW;
-            cached.height = pixelH;
-            cached.pixels = std::move(fb.pixels);
-        }
-        drawList.AddImageQuad(geometry.corners, pixelW, pixelH, cached.pixels.data());
-        ++lastDrawnWidgetCount_;
     }
 }
 

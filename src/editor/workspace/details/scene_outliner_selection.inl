@@ -500,7 +500,38 @@ int EditorWorkspace::AddOutlinerObject(Panel& panel, int collectionId, int choic
         }
     }
     int id = -1;
-    if (choice == 0) {
+    if (choice >= 11 && choice <= 17) {
+        // UI category: 11 = panel, 12..17 = widgets in enum order
+        // (image, text, button, checkbox, slider, input field).
+        const SceneUiWidgetType uiType =
+            choice == 11
+                ? SceneUiWidgetType::Panel
+                : static_cast<SceneUiWidgetType>(static_cast<int>(SceneUiWidgetType::Image) +
+                                                 (choice - 12));
+        int panelId = -1;
+        const auto panelForObject = [&](int candidate) -> int {
+            const SceneObject* object = state.doc.FindObject(candidate);
+            if (object == nullptr) {
+                return -1;
+            }
+            if (object->ui.has_value() && object->ui->type == SceneUiWidgetType::Panel) {
+                return object->id;
+            }
+            return state.doc.NearestUiPanelAncestor(candidate);
+        };
+        if (uiType != SceneUiWidgetType::Panel) {
+            panelId = panelForObject(state.activeObject);
+            if (panelId < 0) {
+                for (int selectedId : state.selected) {
+                    panelId = panelForObject(selectedId);
+                    if (panelId >= 0) {
+                        break;
+                    }
+                }
+            }
+        }
+        id = state.doc.AddUiObject(collectionId, uiType, panelId);
+    } else if (choice == 0) {
         id = state.doc.AddEmptyObject(collectionId);
     } else if (choice >= 1 && choice <= 4) {
         id = state.doc.AddLightObject(collectionId, static_cast<SceneLightType>(choice - 1));
@@ -552,6 +583,13 @@ int EditorWorkspace::AddOutlinerObject(Panel& panel, int collectionId, int choic
         historyLabel =
             std::string("添加") +
             SceneLightTypeDisplayName(static_cast<SceneLightType>(choice - 1));
+    } else if (choice >= 11 && choice <= 17) {
+        const SceneUiWidgetType uiType =
+            choice == 11
+                ? SceneUiWidgetType::Panel
+                : static_cast<SceneUiWidgetType>(static_cast<int>(SceneUiWidgetType::Image) +
+                                                 (choice - 12));
+        historyLabel = std::string("添加") + SceneUiWidgetTypeDisplayName(uiType);
     }
     CommitSceneHistory(panel, historyLabel);
     return id;
@@ -587,4 +625,14 @@ int EditorWorkspace::AddOutlinerNewCollection(Panel& panel, int parentCollection
     LayoutSceneProperties(panel);
     CommitSceneHistory(panel, "新建集合");
     return id;
+}
+
+int EditorWorkspace::AddUiObjectForPreview(int panelId, SceneUiWidgetType type) {
+    Panel* panel = FindPanel(panelId);
+    if (panel == nullptr || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return -1;
+    }
+    const int choice =
+        type == SceneUiWidgetType::Panel ? 11 : 12 + static_cast<int>(type);
+    return AddOutlinerObject(*panel, OutlinerAddTargetCollection(*panel), choice);
 }

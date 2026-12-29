@@ -241,6 +241,21 @@ bool SceneDocument::AddComponent(int objectId, SceneComponentType type, std::str
             error = "该物体已拥有 UI 组件（每种物体只能有一个 UI 组件）";
             return false;
         }
+        if (type != SceneComponentType::UIPanel) {
+            // Every widget must live below a UI panel. Existing objects that
+            // were not created through the UI category receive a panel here.
+            object = nullptr;
+            const int panelId = EnsureUiPanelForObject(objectId);
+            if (panelId < 0) {
+                error = "无法为 UI 物体创建面板";
+                return false;
+            }
+            object = FindObject(objectId);
+            if (object == nullptr) {
+                error = "物体不存在";
+                return false;
+            }
+        }
         object->ui = MakeDefaultSceneUiElement(SceneUiWidgetTypeFromComponent(type));
         CanonicalizeComponents(*object);
         error.clear();
@@ -307,6 +322,16 @@ bool SceneDocument::RemoveComponent(int objectId, SceneComponentType type, std::
             SceneUiComponentType(object->ui->type) != type) {
             error = "物体没有该 UI 组件";
             return false;
+        }
+        if (type == SceneComponentType::UIPanel) {
+            for (const SceneObject& candidate : objects_) {
+                if (candidate.id != objectId && candidate.ui.has_value() &&
+                    candidate.ui->type != SceneUiWidgetType::Panel &&
+                    NearestUiPanelAncestor(candidate.id) == objectId) {
+                    error = "面板仍有 UI 子物体，无法移除 UI 面板组件";
+                    return false;
+                }
+            }
         }
         object->ui.reset();
         CanonicalizeComponents(*object);
@@ -752,11 +777,17 @@ bool SceneDocument::CanMoveObjectToObject(int objectId, int newParentObjectId) c
     if (!IsObject(objectId) || !IsObject(newParentObjectId)) {
         return false;
     }
-    return !IsAncestorObject(objectId, newParentObjectId);
+    return !IsAncestorObject(objectId, newParentObjectId) &&
+           SubtreeUiValidUnderParent(objectId, newParentObjectId);
 }
 
 bool SceneDocument::MoveObjectToCollection(int objectId, int collectionId) {
     if (!IsObject(objectId) || !IsCollection(collectionId)) {
+        return false;
+    }
+    // Moving to a collection unparents the object; UI widgets must stay below
+    // their panel, so only whole panel subtrees may move this way.
+    if (!SubtreeUiValidUnderParent(objectId, -1)) {
         return false;
     }
     SceneObject* object = FindObject(objectId);
@@ -791,6 +822,9 @@ bool SceneDocument::SetObjectParent(int objectId, int parentObjectId, SceneParen
         return false;
     }
     if (IsAncestorObject(objectId, parentObjectId)) {
+        return false;
+    }
+    if (!SubtreeUiValidUnderParent(objectId, parentObjectId)) {
         return false;
     }
     SceneObject* object = FindObject(objectId);

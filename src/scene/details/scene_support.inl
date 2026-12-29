@@ -396,6 +396,8 @@ const char* SceneComponentTypeName(SceneComponentType type) {
         return "UISlider";
     case SceneComponentType::UIInputField:
         return "UIInputField";
+    case SceneComponentType::UIPanel:
+        return "UIPanel";
     }
     return "Transform";
 }
@@ -424,6 +426,8 @@ const char* SceneComponentDisplayName(SceneComponentType type) {
         return "UI 滑动条";
     case SceneComponentType::UIInputField:
         return "UI 输入框";
+    case SceneComponentType::UIPanel:
+        return "UI 面板";
     }
     return "Transform";
 }

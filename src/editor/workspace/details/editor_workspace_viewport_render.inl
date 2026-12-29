@@ -776,7 +776,7 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     // decide per pixel whether it is in front of an object or hidden by it.
     SceneViewportDepthView depthView;
     DrawSceneMeshObjects(drawList, panel, &depthView);
-    {
+    const auto drawSceneUi = [&]() {
         UiWidgetCamera uiCamera;
         uiCamera.eye = camera.eye;
         uiCamera.right = camera.right;
@@ -787,13 +787,18 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
         uiCamera.orthoSize = std::max(1.0e-5f, body.h * 0.5f / std::max(1.0e-6f, camera.orthoScale));
         uiCamera.nearPlane = camera.nearPlane;
         uiCamera.farPlane = 100000.0f;
+        // HUD panels are debug overlays in the editor and can be hidden from
+        // the viewport context menu; world panels keep drawing.
         sceneUiWidgets_.Draw(panel.scene.doc, {body.w, body.h}, uiCamera, fonts_, drawList,
-                             projectRoot_, false, {body.x, body.y});
-    }
+                             projectRoot_, false, {body.x, body.y}, panel.view.debugHud);
+    };
     if (cameraPreview) {
         // A clean look through the scene Camera: no grid, markers, selection
         // outlines, orientation gizmo or edit tools obscure the framing. Only
-        // the small preview badge identifies the mode and how to leave it.
+        // the UI and the small preview badge identify the mode and how to
+        // leave it.
+        drawList.SetScissor(body);
+        drawSceneUi();
         DrawSceneCameraPreviewHud(drawList, panel);
         drawList.ResetScissor();
         return;
@@ -868,6 +873,11 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
 
         for (const SceneObject& object : doc.Objects()) {
             if (!doc.IsObjectEffectivelyVisible(object.id)) {
+                continue;
+            }
+            // UI objects are drawn by UiWidgetSystem (panels and widgets) and
+            // should not clutter the viewport with light/empty markers.
+            if (object.ui.has_value()) {
                 continue;
             }
             if (!object.light.has_value()) {
@@ -1134,6 +1144,11 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     // shaded surfaces, then the mode toolbar / status sits above the scene.
     DrawSceneMeshEditOverlay(drawList, panel);
     DrawSceneKnifeOverlay(drawList, panel);
+
+    // UI panels and their widgets paint above the shaded scene, grid and
+    // editor outlines, but below the editor's own overlays (gizmo, mode bars).
+    drawList.SetScissor(body);
+    drawSceneUi();
 
     // Blender-style orientation gizmo in the top-right corner: coloured X/Y/Z
     // handles plus darker opposite handles, sorted back to front.

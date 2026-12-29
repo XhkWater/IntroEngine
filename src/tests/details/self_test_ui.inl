@@ -1,24 +1,32 @@
-// UI components: data / serialization, visibility inheritance, HUD conversion,
-// 3D billboard projection, and every interactive control.
+// UI panels and widgets: data / serialization, panel parenting invariants,
+// legacy migration, 2D panel-relative layout, HUD / world panels, editor
+// creation and inspector editing, and every interactive control.
     {
         SceneDocument doc;
-        const int id = doc.AddEmptyObject(doc.RootCollection());
-        std::string error;
-        const bool added = doc.AddComponent(id, SceneComponentType::UIButton, error);
+        const int panelId = doc.AddUiPanelObject(doc.RootCollection());
+        const SceneObject* panel = doc.FindObject(panelId);
+        check(panelId >= 0 && panel != nullptr && panel->name == "UI 面板" &&
+                  panel->ui.has_value() && panel->ui->type == SceneUiWidgetType::Panel &&
+                  doc.HasComponent(panelId, SceneComponentType::UIPanel) &&
+                  std::fabs(panel->ui->panelSize.x - 960.0f) < 1e-3f &&
+                  std::fabs(panel->ui->panelSize.y - 540.0f) < 1e-3f && !panel->ui->hud,
+              "a UI panel object owns the UIPanel component with default size and world placement");
+        const int id = doc.AddUiObject(doc.RootCollection(), SceneUiWidgetType::Button, panelId);
         SceneObject* object = doc.FindObject(id);
-        check(added && object && object->ui.has_value() &&
-                  object->ui->type == SceneUiWidgetType::Button &&
+        check(id >= 0 && object != nullptr && object->name == "UI 按钮" &&
+                  object->ui.has_value() && object->ui->type == SceneUiWidgetType::Button &&
+                  object->parentObjectId == panelId &&
+                  doc.NearestUiPanelAncestor(id) == panelId &&
                   doc.HasComponent(id, SceneComponentType::UIButton) &&
                   !doc.HasComponent(id, SceneComponentType::UIText) &&
                   object->ui->text == "按钮" && object->ui->cornerRadius > 0.0f,
-              "adding a UI button creates the default UI component in canonical order");
+              "UI widgets are created as panel children in the UI category");
+        std::string error;
         check(!doc.AddComponent(id, SceneComponentType::UIText, error) &&
                   doc.ComponentCount(id) == 2,
               "one object owns at most one UI component");
-        if (object && object->ui.has_value()) {
+        if (object && object->ui.has_value() && panel != nullptr) {
             SceneUiElement& ui = *object->ui;
-            ui.hud = true;
-            ui.hudDesignSize = {1600.0f, 900.0f};
             ui.text = "开始游戏";
             ui.imageFile = "Assets/图片.png";
             ui.fontFile = "Assets/字体.ttf";
@@ -41,14 +49,27 @@
             ui.maxLength = 31;
             ui.inputText = "输入内容";
         }
+        if (SceneObject* editablePanel = doc.FindObject(panelId)) {
+            editablePanel->ui->hud = true;
+            editablePanel->ui->hudDesignSize = {1600.0f, 900.0f};
+            editablePanel->ui->panelSize = {800.0f, 450.0f};
+            editablePanel->ui->backgroundColor = {12, 34, 56, 200};
+            editablePanel->ui->cornerRadius = 22.0f;
+            editablePanel->ui->opacity = 0.75f;
+        }
         SceneDocument twin;
         const bool loaded = twin.LoadFromJson(doc.ToJson());
-        const SceneObject* saved = loaded ? twin.Objects().empty() ? nullptr : &twin.Objects().front()
-                                          : nullptr;
-        check(loaded && saved && saved->ui.has_value() &&
-                  saved->ui->type == SceneUiWidgetType::Button && saved->ui->hud &&
-                  std::fabs(saved->ui->hudDesignSize.x - 1600.0f) < 1e-3f &&
-                  std::fabs(saved->ui->hudDesignSize.y - 900.0f) < 1e-3f &&
+        const SceneObject* saved = loaded ? twin.FindObject(id) : nullptr;
+        const SceneObject* savedPanel = loaded ? twin.FindObject(panelId) : nullptr;
+        check(loaded && saved && saved->ui.has_value() && savedPanel &&
+                  savedPanel->ui.has_value() &&
+                  savedPanel->ui->type == SceneUiWidgetType::Panel && savedPanel->ui->hud &&
+                  std::fabs(savedPanel->ui->hudDesignSize.x - 1600.0f) < 1e-3f &&
+                  std::fabs(savedPanel->ui->panelSize.y - 450.0f) < 1e-3f &&
+                  savedPanel->ui->backgroundColor.a == 200 &&
+                  savedPanel->ui->backgroundColor.g == 34 &&
+                  saved->parentObjectId == panelId && saved->ui->type == SceneUiWidgetType::Button &&
+                  !saved->ui->hud &&
                   saved->ui->text == "开始游戏" && saved->ui->imageFile == "Assets/图片.png" &&
                   saved->ui->fontFile == "Assets/字体.ttf" &&
                   std::fabs(saved->ui->fontSize - 44.0f) < 1e-3f &&
@@ -65,33 +86,91 @@
                   saved->ui->inputText == "输入内容" &&
                   saved->components.size() == 2 &&
                   saved->components[1] == SceneComponentType::UIButton,
-              "all UI parameters survive a JSON save / load round trip");
+              "all UI widget / panel parameters survive a JSON save / load round trip");
+        if (savedPanel != nullptr && savedPanel->ui.has_value()) {
+            // Backwards compatibility: old scenes stored HUD on each widget.
+            nlohmann::json legacy = nlohmann::json::object();
+            legacy["version"] = 1;
+            legacy["rootCollection"] = 1;
+            legacy["collections"] = nlohmann::json::array(
+                {{{"id", 1}, {"name", "场景"}, {"parent", nullptr}}});
+            nlohmann::json oldObject = nlohmann::json::object();
+            oldObject["id"] = 2;
+            oldObject["name"] = "旧按钮";
+            oldObject["type"] = "Empty";
+            oldObject["collection"] = 1;
+            oldObject["parent"] = nullptr;
+            oldObject["components"] = nlohmann::json::array({"Transform", "UIButton"});
+            oldObject["transform"] = {{"position", {-50.0f, 30.0f, 0.0f}},
+                                      {"rotation", {0.0f, 0.0f, 0.0f}},
+                                      {"scale", {1.0f, 1.0f, 1.0f}}};
+            oldObject["ui"] = {{"type", "UIButton"}, {"hud", true},
+                               {"hudDesignSize", {1600.0f, 900.0f}}, {"text", "旧按钮"}};
+            legacy["objects"] = nlohmann::json::array({oldObject});
+            SceneDocument legacyDoc;
+            const bool migrated = legacyDoc.LoadFromJson(legacy.dump());
+            const SceneObject* oldButton = migrated ? legacyDoc.FindObject(2) : nullptr;
+            const int oldPanelId =
+                oldButton != nullptr ? legacyDoc.NearestUiPanelAncestor(2) : -1;
+            const SceneObject* oldPanel =
+                oldPanelId >= 0 ? legacyDoc.FindObject(oldPanelId) : nullptr;
+            check(migrated && oldButton && oldPanel && oldPanel->ui.has_value() &&
+                      oldPanel->ui->type == SceneUiWidgetType::Panel && oldPanel->ui->hud &&
+                      std::fabs(oldPanel->ui->hudDesignSize.x - 1600.0f) < 1e-3f &&
+                      std::fabs(oldPanel->ui->panelSize.y - 900.0f) < 1e-3f &&
+                      std::fabs(oldButton->transform.position.x + 50.0f) < 1e-3f &&
+                      std::fabs(oldButton->transform.position.y - 30.0f) < 1e-3f &&
+                      !oldButton->ui->hud,
+                  "legacy HUD widgets migrate into a HUD panel while keeping their layout");
+        }
 
-        const int child = doc.AddEmptyObject(doc.RootCollection());
-        if (SceneObject* parent = doc.FindObject(id)) parent->visible = false;
-        doc.MoveObjectToObject(child, id);
-        check(!doc.IsObjectEffectivelyVisible(id) && !doc.IsObjectEffectivelyVisible(child),
-              "hiding an object hides its whole subtree from rendering and picking");
-        if (SceneObject* parent = doc.FindObject(id)) parent->visible = true;
-        check(doc.IsObjectEffectivelyVisible(child),
-              "showing the parent restores visibility of its children");
-
+        check(!doc.RemoveComponent(panelId, SceneComponentType::UIPanel, error) &&
+                  doc.FindObject(panelId)->ui.has_value(),
+              "a panel with UI children cannot lose its UIPanel component");
+        check(!doc.ClearObjectParent(id) &&
+                  doc.FindObject(id)->parentObjectId == panelId &&
+                  !doc.MoveObjectToCollection(id, doc.RootCollection()) &&
+                  doc.FindObject(id)->parentObjectId == panelId,
+              "UI widgets cannot be unparented or moved out of their panel");
+        const int plain = doc.AddEmptyObject(doc.RootCollection());
+        check(!doc.SetObjectParent(id, plain, SceneParentMode::Object) &&
+                  doc.FindObject(id)->parentObjectId == panelId,
+              "a UI widget cannot be reparented under a non-panel object");
+        const int otherPanel = doc.AddUiPanelObject(doc.RootCollection());
+        check(doc.SetObjectParent(id, otherPanel, SceneParentMode::Object) &&
+                  doc.NearestUiPanelAncestor(id) == otherPanel,
+              "a UI widget can be moved to another panel");
         error.clear();
         check(doc.RemoveComponent(id, SceneComponentType::UIButton, error) &&
                   !doc.FindObject(id)->ui.has_value() &&
-                  doc.RemoveComponent(id, SceneComponentType::UIText, error) == false,
-              "UI components can be removed and a mismatched UI type is rejected");
+                  doc.RemoveComponent(otherPanel, SceneComponentType::UIPanel, error),
+              "UI components can be removed once they no longer have children");
+
+        SceneDocument autoDoc;
+        const int emptyId = autoDoc.AddEmptyObject(autoDoc.RootCollection());
+        error.clear();
+        const bool autoAdded = autoDoc.AddComponent(emptyId, SceneComponentType::UIButton, error);
+        const int autoPanelId = autoDoc.NearestUiPanelAncestor(emptyId);
+        const SceneObject* autoPanel =
+            autoPanelId >= 0 ? autoDoc.FindObject(autoPanelId) : nullptr;
+        check(autoAdded && autoPanel && autoPanel->ui.has_value() &&
+                  autoPanel->ui->type == SceneUiWidgetType::Panel &&
+                  autoDoc.FindObject(emptyId)->parentObjectId == autoPanelId,
+              "adding a UI widget component without a panel auto-creates and parents one");
     }
     {
         const std::filesystem::path uiScenePath = workRoot / L"ui-inspector.iscene";
         SceneDocument uiDoc;
-        const int uiObjectId = uiDoc.AddEmptyObject(uiDoc.RootCollection());
-        std::string uiError;
-        (void)uiDoc.AddComponent(uiObjectId, SceneComponentType::UIButton, uiError);
+        const int uiPanelId = uiDoc.AddUiPanelObject(uiDoc.RootCollection());
+        const int uiObjectId =
+            uiDoc.AddUiObject(uiDoc.RootCollection(), SceneUiWidgetType::Button, uiPanelId);
+        if (SceneObject* panel = uiDoc.FindObject(uiPanelId)) {
+            panel->ui->panelSize = {900.0f, 500.0f};
+            panel->ui->backgroundColor = {10, 20, 30, 255};
+        }
         if (SceneObject* uiObject = uiDoc.FindObject(uiObjectId)) {
-            uiObject->name = "开始按钮";
             uiObject->ui->text = "旧文本";
-            uiObject->transform.position = {0.0f, 0.0f, 0.0f};
+            uiObject->transform.position = {25.0f, -40.0f, 0.0f};
         }
         {
             std::ofstream out(uiScenePath, std::ios::binary | std::ios::trunc);
@@ -125,113 +204,265 @@
             up.mouseReleased = true;
             (void)uiWs.Update(up);
         };
-        int objectRow = -1;
-        for (int row = 0; row < uiWs.OutlinerRowCount(uiPanel); ++row) {
-            if (!uiWs.OutlinerRowIsCollection(uiPanel, row) &&
-                uiWs.OutlinerRowId(uiPanel, row) == uiObjectId) {
-                objectRow = row;
+        const auto findRow = [&](int wantedId) {
+            for (int row = 0; row < uiWs.OutlinerRowCount(uiPanel); ++row) {
+                if (!uiWs.OutlinerRowIsCollection(uiPanel, row) &&
+                    uiWs.OutlinerRowId(uiPanel, row) == wantedId) {
+                    return row;
+                }
             }
-        }
-        if (objectRow >= 0) {
-            const Rect rowRect = uiWs.OutlinerRowRect(uiPanel, objectRow);
-            uiClick(rowRect.center().x, rowRect.center().y);
-        }
-        check(objectRow >= 0 && uiWs.ActiveObjectId(uiPanel) == uiObjectId &&
-                  uiWs.SceneUiFieldCount(uiPanel) >= 10,
-              "selecting a UI object shows its UI component card in the properties panel");
-        const Rect eyeRect = uiWs.SceneObjectVisibilityRect(uiPanel);
-        if (eyeRect.w > 1.0f) uiClick(eyeRect.center().x, eyeRect.center().y);
-        const bool hiddenByEye = eyeRect.w > 1.0f && !uiWs.SceneObjectVisible(uiPanel, uiObjectId);
-        check(hiddenByEye, "the eye button hides the active object");
-        const Rect eyeRectAgain = uiWs.SceneObjectVisibilityRect(uiPanel);
-        if (eyeRectAgain.w > 1.0f) uiClick(eyeRectAgain.center().x, eyeRectAgain.center().y);
-        check(eyeRect.w > 1.0f && uiWs.SceneObjectVisible(uiPanel, uiObjectId),
-              "clicking the eye button again shows the object");
-        const Rect hudRect = uiWs.SceneUiFieldRect(uiPanel, 1);
-        if (hudRect.w > 1.0f) uiClick(hudRect.center().x, hudRect.center().y);
-        check(hudRect.w > 1.0f && uiWs.SceneUiFieldCount(uiPanel) >= 12 &&
-                  uiWs.SceneUiFieldRect(uiPanel, 2).w > 1.0f,
-              "toggling HUD mode in the UI inspector reveals the design-resolution fields");
-        const Rect textRect = uiWs.SceneUiFieldRect(uiPanel, 5);
-        if (textRect.w > 1.0f) {
-            uiClick(textRect.center().x, textRect.center().y);
+            return -1;
+        };
+        const auto typeText = [&](const char* text, bool enter) {
             UiInput typing;
             typing.time = uiNext();
             typing.mouseX = idle.mouseX;
             typing.mouseY = idle.mouseY;
-            typing.chars = {0x5F00, 0x59CB, 0x6E38, 0x620F};
+            const std::string input(text);
+            size_t cursor = 0;
+            while (cursor < input.size()) {
+                typing.chars.push_back(Utf8Decode(input, cursor));
+            }
             (void)uiWs.Update(typing);
-            UiInput enter;
-            enter.time = uiNext();
-            enter.mouseX = idle.mouseX;
-            enter.mouseY = idle.mouseY;
-            enter.keys = {GLFW_KEY_ENTER};
-            (void)uiWs.Update(enter);
+            if (enter) {
+                UiInput confirm;
+                confirm.time = uiNext();
+                confirm.mouseX = idle.mouseX;
+                confirm.mouseY = idle.mouseY;
+                confirm.keys = {GLFW_KEY_ENTER};
+                (void)uiWs.Update(confirm);
+            }
+        };
+
+        int panelRow = findRow(uiPanelId);
+        if (panelRow >= 0) {
+            const Rect chevron = uiWs.OutlinerChevronRect(uiPanel, panelRow);
+            if (chevron.w > 1.0f) {
+                uiClick(chevron.center().x, chevron.center().y);
+            }
         }
-        bool inspectorSaved = false;
+        panelRow = findRow(uiPanelId);
+        if (panelRow >= 0) {
+            const Rect rowRect = uiWs.OutlinerRowRect(uiPanel, panelRow);
+            uiClick(rowRect.center().x, rowRect.center().y);
+        }
+        check(panelRow >= 0 && uiWs.ActiveObjectId(uiPanel) == uiPanelId &&
+                  uiWs.SceneUiFieldCount(uiPanel) == 7,
+              "selecting a panel shows its visible/HUD/size/background/corner/opacity fields");
+        const Rect hudRect = uiWs.SceneUiFieldRect(uiPanel, 1);
+        if (hudRect.w > 1.0f) uiClick(hudRect.center().x, hudRect.center().y);
+        check(hudRect.w > 1.0f && uiWs.SceneUiFieldCount(uiPanel) == 9,
+              "enabling HUD on the panel reveals its design-resolution fields");
+        const Rect widthRect = uiWs.SceneUiFieldRect(uiPanel, 4);
+        if (widthRect.w > 1.0f) {
+            uiClick(widthRect.center().x, widthRect.center().y);
+            typeText("800", true);
+        }
+        const Rect backgroundRect = uiWs.SceneUiFieldRect(uiPanel, 11);
+        if (backgroundRect.w > 1.0f) {
+            uiClick(backgroundRect.center().x, backgroundRect.center().y);
+            typeText("#11223380", true);
+        }
+        const int buttonRow = findRow(uiObjectId);
+        if (buttonRow >= 0) {
+            const Rect rowRect = uiWs.OutlinerRowRect(uiPanel, buttonRow);
+            uiClick(rowRect.center().x, rowRect.center().y);
+        }
+        check(buttonRow >= 0 && uiWs.ActiveObjectId(uiPanel) == uiObjectId &&
+                  uiWs.SceneUiFieldCount(uiPanel) == 11,
+              "a widget inspector has no HUD fields and shows its own content fields");
+        const Rect textRect = uiWs.SceneUiFieldRect(uiPanel, 7);
+        if (textRect.w > 1.0f) {
+            uiClick(textRect.center().x, textRect.center().y);
+            typeText("开始游戏", true);
+        }
+        bool inspectorPanelOk = false;
+        bool inspectorButtonOk = false;
         if (uiWs.SaveScene(uiPanel)) {
             SceneDocument savedDoc;
             if (savedDoc.LoadFromFile(uiScenePath)) {
+                const SceneObject* savedPanel = savedDoc.FindObject(uiPanelId);
                 const SceneObject* savedUiObject = savedDoc.FindObject(uiObjectId);
-                inspectorSaved = savedUiObject && savedUiObject->ui.has_value() &&
-                                 savedUiObject->ui->hud &&
-                                 savedUiObject->ui->text == "开始游戏";
+                inspectorPanelOk =
+                    savedPanel && savedPanel->ui.has_value() && savedPanel->ui->hud &&
+                    std::fabs(savedPanel->ui->panelSize.x - 800.0f) < 1e-3f &&
+                    savedPanel->ui->backgroundColor.r == 0x11 &&
+                    savedPanel->ui->backgroundColor.g == 0x22 &&
+                    savedPanel->ui->backgroundColor.b == 0x33 &&
+                    savedPanel->ui->backgroundColor.a == 0x80;
+                inspectorButtonOk = savedUiObject && savedUiObject->ui.has_value() &&
+                                    savedUiObject->ui->text == "开始游戏" &&
+                                    savedUiObject->parentObjectId == uiPanelId;
             }
         }
-        check(textRect.w > 1.0f && inspectorSaved,
-              "UI text edits and HUD toggles in the inspector are saved to the scene");
+        check(textRect.w > 1.0f && inspectorPanelOk,
+              "panel HUD/background/size edits in the inspector are saved");
+        check(textRect.w > 1.0f && inspectorButtonOk,
+              "widget text edits in the inspector are saved and keep the panel parent");
+
+        // "调试HUD" lives in the scene viewport context menu and toggles the
+        // editor-only HUD drawing flag without touching scene data.
+        const Rect panelRect = uiWs.PanelRect(uiPanel);
+        const float menuX = panelRect.x + panelRect.w * 0.2f;
+        const float menuY = panelRect.y + panelRect.h * 0.5f;
+        const auto rightClick = [&](float x, float y) {
+            UiInput down;
+            down.time = uiNext();
+            down.mouseX = x;
+            down.mouseY = y;
+            down.mouseDownRight = true;
+            down.mousePressedRight = true;
+            (void)uiWs.Update(down);
+            UiInput up = down;
+            up.time = uiNext();
+            up.mouseDownRight = false;
+            up.mousePressedRight = false;
+            up.mouseReleasedRight = true;
+            (void)uiWs.Update(up);
+        };
+        const auto clickMenuLabel = [&](const char* label) {
+            const int menuPanel = uiPanel;
+            for (int item = 0; item < 16; ++item) {
+                if (uiWs.ActionMenuLabelAt(item) == label) {
+                    const Rect itemRect = uiWs.ActionMenuItemRect(item);
+                    if (itemRect.w > 1.0f && itemRect.h > 1.0f) {
+                        uiClick(itemRect.center().x, itemRect.center().y);
+                        return true;
+                    }
+                }
+            }
+            (void)menuPanel;
+            return false;
+        };
+        check(uiWs.SceneDebugHudEnabled(uiPanel), "debug HUD is enabled in the scene editor by default");
+        rightClick(menuX, menuY);
+        const bool menuOpened = uiWs.ActionMenuOpen();
+        const bool disabled = clickMenuLabel("关闭调试HUD");
+        check(menuOpened && disabled && !uiWs.SceneDebugHudEnabled(uiPanel),
+              "the scene viewport context menu turns the debug HUD off");
+        rightClick(menuX, menuY);
+        const bool reenabled = clickMenuLabel("开启调试HUD");
+        check(reenabled && uiWs.SceneDebugHudEnabled(uiPanel),
+              "the scene viewport context menu turns the debug HUD back on");
+
+        // Ctrl+Alt+N opens the object chooser. Its "UI" category lists a panel
+        // and every widget; creating a button here must reuse the active panel.
+        const auto uiMove = [&](float x, float y) {
+            UiInput move;
+            move.time = uiNext();
+            move.mouseX = x;
+            move.mouseY = y;
+            (void)uiWs.Update(move);
+        };
+        uiMove(menuX, menuY);
+        UiInput chooserChord;
+        chooserChord.time = uiNext();
+        chooserChord.mouseX = menuX;
+        chooserChord.mouseY = menuY;
+        chooserChord.ctrl = true;
+        chooserChord.alt = true;
+        chooserChord.keys = {GLFW_KEY_N};
+        (void)uiWs.Update(chooserChord);
+        const bool chooserReady = uiWs.ActionMenuOpen() && uiWs.ActionMenuLabelAt(5) == "UI";
+        const Rect uiCategoryItem = uiWs.ActionMenuItemRect(5);
+        if (uiCategoryItem.w > 1.0f) {
+            uiMove(uiCategoryItem.center().x, uiCategoryItem.center().y);
+        }
+        const bool uiSubmenuReady =
+            uiWs.ActionSubmenuOpen() && uiWs.ActionSubmenuLabelAt(0) == "面板" &&
+            uiWs.ActionSubmenuLabelAt(1) == "图片" && uiWs.ActionSubmenuLabelAt(2) == "文本" &&
+            uiWs.ActionSubmenuLabelAt(3) == "按钮" && uiWs.ActionSubmenuLabelAt(4) == "复选框" &&
+            uiWs.ActionSubmenuLabelAt(5) == "滑动条" &&
+            uiWs.ActionSubmenuLabelAt(6) == "输入框" &&
+            uiWs.ActionSubmenuLabelAt(7).empty();
+        if (uiSubmenuReady) {
+            const Rect buttonChoice = uiWs.ActionSubmenuItemRect(3);
+            uiClick(buttonChoice.center().x, buttonChoice.center().y);
+        }
+        const int hotkeyButtonId = uiWs.ActiveObjectId(uiPanel);
+        check(chooserReady && uiSubmenuReady && hotkeyButtonId >= 0 &&
+                  hotkeyButtonId != uiObjectId &&
+                  uiWs.SceneObjectHasComponent(uiPanel, hotkeyButtonId,
+                                               SceneComponentType::UIButton) &&
+                  uiWs.SceneObjectParent(uiPanel, hotkeyButtonId) == uiPanelId &&
+                  uiWs.SceneHistoryLabelAt(uiPanel, uiWs.SceneHistoryIndex(uiPanel)) ==
+                      "添加UI 按钮",
+              "Ctrl+Alt+N opens the UI category and creates a widget under the active panel");
+
+        // Direct creation through the "UI" category.
+        const int newPanelId = uiWs.AddUiObjectForPreview(uiPanel, SceneUiWidgetType::Panel);
+        const int newButtonId = uiWs.AddUiObjectForPreview(uiPanel, SceneUiWidgetType::Button);
+        check(newPanelId >= 0 && newButtonId >= 0 &&
+                  uiWs.SceneObjectHasComponent(uiPanel, newPanelId,
+                                               SceneComponentType::UIPanel) &&
+                  uiWs.SceneObjectHasComponent(uiPanel, newButtonId,
+                                               SceneComponentType::UIButton) &&
+                  uiWs.SceneObjectParent(uiPanel, newButtonId) == newPanelId,
+              "the UI category creates panels and widgets already parented to a panel");
     }
     {
         const Vec2 viewport{960.0f, 540.0f};
         UiWidgetCamera camera; // default eye (0,-10,0), looking +Y, Z up
         SceneDocument doc;
-        const int buttonId = doc.AddEmptyObject(doc.RootCollection());
-        const int inputId = doc.AddEmptyObject(doc.RootCollection());
-        const int sliderId = doc.AddEmptyObject(doc.RootCollection());
-        const int checkboxId = doc.AddEmptyObject(doc.RootCollection());
+        const int panelId = doc.AddUiPanelObject(doc.RootCollection());
+        SceneObject* panelObject = doc.FindObject(panelId);
+        if (panelObject && panelObject->ui.has_value()) {
+            panelObject->ui->hud = true;
+            panelObject->ui->hudDesignSize = {1920.0f, 1080.0f};
+            panelObject->ui->panelSize = {960.0f, 540.0f};
+            panelObject->transform.position = {100.0f, 50.0f, 37.0f};
+            panelObject->ui->backgroundColor = {10, 20, 30, 128};
+        }
         std::string error;
-        (void)doc.AddComponent(buttonId, SceneComponentType::UIButton, error);
-        (void)doc.AddComponent(inputId, SceneComponentType::UIInputField, error);
-        (void)doc.AddComponent(sliderId, SceneComponentType::UISlider, error);
-        (void)doc.AddComponent(checkboxId, SceneComponentType::UICheckbox, error);
+        const int buttonId = doc.AddUiObject(doc.RootCollection(), SceneUiWidgetType::Button,
+                                             panelId);
+        const int inputId = doc.AddUiObject(doc.RootCollection(), SceneUiWidgetType::InputField,
+                                            panelId);
+        const int sliderId = doc.AddUiObject(doc.RootCollection(), SceneUiWidgetType::Slider,
+                                             panelId);
+        const int checkboxId = doc.AddUiObject(doc.RootCollection(), SceneUiWidgetType::Checkbox,
+                                               panelId);
         SceneObject* buttonObject = doc.FindObject(buttonId);
         SceneObject* inputObject = doc.FindObject(inputId);
         SceneObject* sliderObject = doc.FindObject(sliderId);
         SceneObject* checkboxObject = doc.FindObject(checkboxId);
         if (buttonObject && inputObject && sliderObject && checkboxObject) {
-            buttonObject->ui->hud = true;
-            buttonObject->ui->hudDesignSize = {1920.0f, 1080.0f};
             buttonObject->transform.position = {-260.0f, 100.0f, 99.0f};
             buttonObject->transform.rotation = {11.0f, 22.0f, 33.0f};
-            inputObject->ui->hud = true;
-            inputObject->ui->hudDesignSize = {1920.0f, 1080.0f};
             inputObject->transform.position = {0.0f, 0.0f, 0.0f};
             inputObject->ui->multiline = true;
             inputObject->ui->maxLength = 8;
-            sliderObject->ui->hud = true;
-            sliderObject->ui->hudDesignSize = {1920.0f, 1080.0f};
             sliderObject->transform.position = {260.0f, -100.0f, 0.0f};
             sliderObject->ui->minValue = 0.0f;
             sliderObject->ui->maxValue = 10.0f;
             sliderObject->ui->value = 0.0f;
             sliderObject->ui->step = 0.0f;
-            checkboxObject->ui->hud = true;
-            checkboxObject->ui->hudDesignSize = {1920.0f, 1080.0f};
             checkboxObject->transform.position = {0.0f, 180.0f, 0.0f};
             checkboxObject->ui->checked = false;
         }
         UiWidgetSystem widgets;
         UiWidgetInput frame;
         widgets.Update(doc, viewport, camera, frame, 0.016f);
+        // 1920x1080 design space fitted into 960x540 gives scale 0.5. The panel
+        // centre is (480 + 100*0.5, 270 - 50*0.5) = (530, 245). The button at
+        // (-260, +100) in panel design pixels lands at (400, 195) and is 160x44.
         Rect buttonRect;
         check(widgets.WidgetScreenRect(buttonId, buttonRect) &&
-                  std::fabs(buttonRect.center().x - (480.0f - 130.0f)) < 0.05f &&
-                  std::fabs(buttonRect.center().y - (270.0f - 50.0f)) < 0.05f &&
+                  std::fabs(buttonRect.center().x - 400.0f) < 0.05f &&
+                  std::fabs(buttonRect.center().y - 195.0f) < 0.05f &&
                   std::fabs(buttonRect.w - 160.0f) < 0.05f &&
                   std::fabs(buttonRect.h - 44.0f) < 0.05f,
-              "HUD uniform fit uses the design resolution and ignores rotation and Z");
-        check(std::fabs(widgets.LastHudScale(buttonId) - 0.5f) < 1e-4f,
-              "1920x1080 HUD in a 960x540 viewport reports a 0.5 fit scale");
+              "HUD widgets use 2D X/Y relative to their panel and ignore Z/rotation");
+        check(std::fabs(widgets.LastHudScale(buttonId) - 0.5f) < 1e-4f &&
+                  std::fabs(widgets.LastHudScale(panelId) - 0.5f) < 1e-4f,
+              "a 1920x1080 HUD panel in a 960x540 viewport reports a 0.5 fit scale");
+        Rect panelRect;
+        check(widgets.WidgetScreenRect(panelId, panelRect) &&
+                  std::fabs(panelRect.center().x - 530.0f) < 0.05f &&
+                  std::fabs(panelRect.center().y - 245.0f) < 0.05f &&
+                  std::fabs(panelRect.w - 480.0f) < 0.05f &&
+                  std::fabs(panelRect.h - 270.0f) < 0.05f,
+              "the HUD panel rectangle uses its design size, fit scale and offset");
 
         if (buttonObject && inputObject && sliderObject && checkboxObject) {
             const auto clickAt = [&](float x, float y, UiWidgetInput& out, bool release) {
@@ -242,7 +473,6 @@
                 out.mousePressed = !release;
                 out.mouseReleased = release;
             };
-            // Button press + release on the same widget fires exactly one pulse.
             clickAt(buttonRect.center().x, buttonRect.center().y, frame, false);
             widgets.Update(doc, viewport, camera, frame, 0.016f);
             check(!widgets.WasClicked(buttonId), "a button press alone does not report a click");
@@ -311,13 +541,58 @@
             check(checkboxObject->ui->checked != before && widgets.WasClicked(checkboxId),
                   "clicking a checkbox toggles checked and reports WasClicked");
 
-            // World-space billboard geometry: a default button is 3.2 x 0.88
-            // world units in the local XZ plane and faces the default front view.
+            // Draw pass: one panel background bitmap + four widget bitmaps.
+            frame = UiWidgetInput{};
+            DrawList list;
+            UiWidgetSystem drawWidgets;
+            drawWidgets.Update(doc, viewport, camera, frame, 0.016f);
+            drawWidgets.Draw(doc, viewport, camera, fonts, list, workRoot, false);
+            bool anyOpaquePixel = false;
+            for (const auto& image : list.Images()) {
+                for (const Color& pixel : image.pixels) {
+                    if (pixel.a > 0) {
+                        anyOpaquePixel = true;
+                        break;
+                    }
+                }
+                if (anyOpaquePixel) break;
+            }
+            check(drawWidgets.LastDrawnPanelCount() == 1 &&
+                      drawWidgets.LastDrawnWidgetCount() == 4 && anyOpaquePixel,
+                  "HUD panels and widgets rasterise into textured quads with visible pixels");
+            DrawList noHudList;
+            drawWidgets.Draw(doc, viewport, camera, fonts, noHudList, workRoot, false,
+                             {0.0f, 0.0f}, false);
+            check(drawWidgets.LastDrawnPanelCount() == 0 &&
+                      drawWidgets.LastDrawnWidgetCount() == 0 &&
+                      noHudList.Images().empty(),
+                  "drawHud=false skips HUD panels and their widgets");
+            Rect hiddenRect;
+            if (SceneObject* hiddenPanel = doc.FindObject(panelId)) {
+                hiddenPanel->visible = false;
+            }
+            drawWidgets.Update(doc, viewport, camera, frame, 0.016f);
+            check(!drawWidgets.WidgetScreenRect(buttonId, hiddenRect) &&
+                      buttonObject->ui->visible,
+                  "hiding the panel hides every widget below it from hit testing and drawing");
+            if (SceneObject* hiddenPanel = doc.FindObject(panelId)) {
+                hiddenPanel->visible = true;
+            }
+
+            // World-space panel: 1 design pixel = 0.01 world units. A 960x540
+            // panel at the origin is 9.6 x 5.4 world units in the local XZ plane.
             SceneDocument worldDoc;
-            const int worldId = worldDoc.AddEmptyObject(worldDoc.RootCollection());
-            (void)worldDoc.AddComponent(worldId, SceneComponentType::UIButton, error);
+            const int worldPanelId = worldDoc.AddUiPanelObject(worldDoc.RootCollection());
+            if (SceneObject* worldPanel = worldDoc.FindObject(worldPanelId)) {
+                worldPanel->ui->panelSize = {960.0f, 540.0f};
+                worldPanel->ui->cornerRadius = 0.0f;
+                worldPanel->transform.position = {0.0f, 0.0f, 0.0f};
+            }
+            const int worldId = worldDoc.AddUiObject(worldDoc.RootCollection(),
+                                                      SceneUiWidgetType::Button, worldPanelId);
             if (SceneObject* worldButton = worldDoc.FindObject(worldId)) {
                 worldButton->transform.position = {0.0f, 0.0f, 0.0f};
+                worldButton->transform.rotation = {40.0f, 50.0f, 60.0f};
             }
             UiWidgetSystem worldWidgets;
             frame = UiWidgetInput{};
@@ -331,41 +606,21 @@
                       std::fabs(worldRect.center().y - 270.0f) < 0.1f &&
                       std::fabs(worldRect.w - expectedW) < 0.2f &&
                       std::fabs(worldRect.h - expectedH) < 0.2f,
-                  "world UI is a perspective-projected XZ billboard facing the default front camera");
-            if (SceneObject* worldButton = worldDoc.FindObject(worldId)) {
-                worldButton->transform.rotation.z = 30.0f;
+                  "world UI is laid out on its panel's XZ plane and ignores the widget rotation");
+            if (SceneObject* worldPanel = worldDoc.FindObject(worldPanelId)) {
+                worldPanel->transform.rotation.z = 30.0f;
             }
             worldWidgets.Update(worldDoc, viewport, camera, frame, 0.016f);
             Rect rotatedRect;
             worldWidgets.WidgetScreenRect(worldId, rotatedRect);
             check(std::fabs(rotatedRect.w - worldRect.w) > 1.0f ||
                       std::fabs(rotatedRect.h - worldRect.h) > 1.0f,
-                  "world UI honours Transform rotation instead of billboarding to the camera");
-
-            // Draw pass produces a textured quad and a non-empty widget bitmap.
-            DrawList list;
-            UiWidgetSystem drawWidgets;
-            drawWidgets.Update(doc, viewport, camera, frame, 0.016f);
-            drawWidgets.Draw(doc, viewport, camera, fonts, list, workRoot, false);
-            bool anyOpaquePixel = false;
-            if (!list.Images().empty()) {
-                for (const Color& pixel : list.Images().front().pixels) {
-                    if (pixel.a > 0) {
-                        anyOpaquePixel = true;
-                        break;
-                    }
-                }
-            }
-            check(drawWidgets.LastDrawnWidgetCount() == 4 && !list.Images().empty() &&
-                      anyOpaquePixel && !list.Vertices().empty(),
-                  "HUD widgets rasterise into textured quads with visible pixels");
-            Rect hiddenRect;
-            if (SceneObject* hiddenButton = doc.FindObject(buttonId)) {
-                hiddenButton->visible = false;
-            }
-            drawWidgets.Update(doc, viewport, camera, frame, 0.016f);
-            check(!drawWidgets.WidgetScreenRect(buttonId, hiddenRect) &&
-                      buttonObject->ui->visible,
-                  "hidden UI objects are skipped by hit testing and drawing");
+                  "world UI honours its panel's Transform rotation");
+            DrawList worldList;
+            worldWidgets.Draw(worldDoc, viewport, camera, fonts, worldList, workRoot, false,
+                              {0.0f, 0.0f}, false);
+            check(worldWidgets.LastDrawnPanelCount() == 1 &&
+                      worldWidgets.LastDrawnWidgetCount() == 1,
+                  "drawHud=false still draws world-space panels and their widgets");
         }
     }

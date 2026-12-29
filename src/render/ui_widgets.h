@@ -40,11 +40,12 @@ struct UiWidgetInput {
     std::vector<int> keys;
 };
 
-// Software-rendered runtime widgets. Each visible UI component is rasterised
-// into one RGBA bitmap and composited as a textured quad, which lets world UI
-// honour perspective, rotation and scale while HUD UI stays pixel-crisp.
-// Update() owns interaction and mutates the scene's UI element fields
-// (checked / value / inputText); Draw() is read-only.
+// Software-rendered runtime widgets. Every UI widget must live below a UIPanel;
+// the panel provides the 3D / HUD placement and background, while its child
+// widgets are laid out in 2D design-pixel X/Y relative to the panel centre
+// (their own Z and rotation are ignored). Update() owns interaction and
+// mutates the scene's UI element fields (checked / value / inputText); Draw()
+// is read-only.
 class UiWidgetSystem {
 public:
     void Reset();
@@ -55,11 +56,13 @@ public:
     void Update(SceneDocument& document, const Vec2& viewportSize,
                 const UiWidgetCamera& camera, const UiWidgetInput& input, float deltaTime);
 
-    // Rasterises and records all visible widgets into `drawList`.
+    // Rasterises and records all visible panels and widgets into `drawList`.
+    // drawHud=false skips HUD panels (used by the editor's debug-HUD toggle);
+    // world-space panels are always drawn.
     void Draw(const SceneDocument& document, const Vec2& viewportSize,
               const UiWidgetCamera& camera, FontAtlas& fonts, DrawList& drawList,
               const std::filesystem::path& projectRoot, bool interactive = true,
-              const Vec2& viewportOrigin = Vec2{0.0f, 0.0f});
+              const Vec2& viewportOrigin = Vec2{0.0f, 0.0f}, bool drawHud = true);
 
     bool WasClicked(int objectId) const;
     bool IsDragging(int objectId) const;
@@ -68,6 +71,7 @@ public:
     // helper returns false). Useful for automated input tests.
     bool WidgetScreenRect(int objectId, Rect& out) const;
     int LastDrawnWidgetCount() const { return lastDrawnWidgetCount_; }
+    int LastDrawnPanelCount() const { return lastDrawnPanelCount_; }
     float LastHudScale(int objectId) const;
 
 private:
@@ -100,6 +104,7 @@ private:
     int draggingId_ = -1;
     double time_ = 0.0;
     int lastDrawnWidgetCount_ = 0;
+    int lastDrawnPanelCount_ = 0;
 
     void ApplySliderValue(SceneDocument& document, const WidgetGeometry& geometry,
                           float mouseX, float mouseY);

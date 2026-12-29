@@ -245,6 +245,10 @@ struct SceneViewState {
     // Transient look-through preview of the selected scene Camera. Not saved
     // with editorCamera and never changes the orbit fields above.
     SceneCameraPreviewState cameraPreview;
+    // Editor-only switch for drawing HUD panels in this viewport. Toggled by
+    // the scene viewport context menu ("开启/关闭调试HUD"); runtime players
+    // always draw HUD UI.
+    bool debugHud = true;
 };
 
 // Camera-space depth buffer of the shaded scene geometry, as rasterised by
@@ -481,6 +485,10 @@ public:
     float SceneViewRatio(int panelId) const;
     Vec3 SceneViewTarget(int panelId) const;
     bool SceneViewAnimating(int panelId) const;
+    // Scene editor "调试HUD": when false, HUD panels (and their children) are
+    // not drawn in the editor viewport. World-space panels are unaffected.
+    bool SceneDebugHudEnabled(int panelId) const;
+    bool SetSceneDebugHudEnabled(int panelId, bool enabled);
     // True while the panel's 3D view renders live through the selected
     // object's Camera component instead of the editor observation camera.
     bool SceneCameraPreviewActive(int panelId) const;
@@ -580,6 +588,10 @@ public:
     int ActiveObjectId(int panelId) const;
     int OutlinerActiveCollectionId(int panelId) const;
     int SceneObjectCount(int panelId) const;
+    // Preview / self-test hook: create UI through the same "UI" category path
+    // as the outliner add menu (a panel, or a widget under the active/first
+    // panel). Returns the new object id or -1.
+    int AddUiObjectForPreview(int panelId, SceneUiWidgetType type);
     int SceneObjectScriptCount(int panelId, int objectId) const;
     bool AttachScriptFileForPreview(int panelId, int objectId,
                                     const std::filesystem::path& source);
@@ -1815,6 +1827,7 @@ private:
     int ContextMenuItemCount() const;
     void SceneContextShadeState(bool& canSmooth, bool& canFlatten,
                                 bool& canAutoSmooth) const;
+    int SceneContextShadeCount() const;
     const char* ContextMenuLabel(int index) const;
     const char* ContextMenuShortcut(int index) const;
     bool ContextMenuHasSeparatorAfter(int index) const;

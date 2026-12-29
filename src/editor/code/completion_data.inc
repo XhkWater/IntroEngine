@@ -160,6 +160,7 @@ SYMBOL("UIButton", "BuiltinComponent", CompletionKind::Enum, "IE::BuiltinCompone
 SYMBOL("UICheckbox", "BuiltinComponent", CompletionKind::Enum, "IE::BuiltinComponent"),
 SYMBOL("UISlider", "BuiltinComponent", CompletionKind::Enum, "IE::BuiltinComponent"),
 SYMBOL("UIInputField", "BuiltinComponent", CompletionKind::Enum, "IE::BuiltinComponent"),
+SYMBOL("UIPanel", "BuiltinComponent", CompletionKind::Enum, "IE::BuiltinComponent"),
 SYMBOL("KEY_UNKNOWN", "KeyCode alias", CompletionKind::Constant, "IE"),
 SYMBOL("KEY_SPACE", "KeyCode alias", CompletionKind::Constant, "IE"),
 SYMBOL("KEY_APOSTROPHE", "KeyCode alias", CompletionKind::Constant, "IE"),

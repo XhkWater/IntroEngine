@@ -219,7 +219,8 @@
         sendKeys({GLFW_KEY_N}, true, false, true);
         check(ws.ActionMenuOpen() && ws.ActionMenuLabelAt(0) == "空物体" &&
                   ws.ActionMenuLabelAt(1) == "光源" && ws.ActionMenuLabelAt(2) == "形状" &&
-                  ws.ActionMenuLabelAt(3) == "相机" && ws.ActionMenuLabelAt(4) == "平面",
+                  ws.ActionMenuLabelAt(3) == "相机" && ws.ActionMenuLabelAt(4) == "平面" &&
+                  ws.ActionMenuLabelAt(5) == "UI" && ws.ActionMenuLabelAt(6).empty(),
               "the Ctrl+Alt+N chooser is ready for component and transform tests");
         {
             const Rect emptyItem = ws.ActionMenuItemRect(0);
@@ -235,7 +236,7 @@
 
         // ---- Add-component picker: Transform is disabled, Light is added --
         check(clickAddComponent() && ws.ComponentPickerOpen() &&
-                  ws.PropertyPopupItemCount() == 11 &&
+                  ws.PropertyPopupItemCount() == 12 &&
                   ws.PropertyPopupItemLabelAt(0) == "Transform" &&
                   ws.PropertyPopupItemLabelAt(1) == "Light" &&
                   ws.PropertyPopupItemLabelAt(2) == "Mesh" &&
@@ -244,9 +245,11 @@
                   ws.PropertyPopupItemLabelAt(5) == "UI 图片" &&
                   ws.PropertyPopupItemLabelAt(7) == "UI 按钮" &&
                   ws.PropertyPopupItemLabelAt(10) == "UI 输入框" &&
+                  ws.PropertyPopupItemLabelAt(11) == "UI 面板" &&
                   !ws.PropertyPopupItemEnabled(0) && ws.PropertyPopupItemEnabled(1) &&
                   ws.PropertyPopupItemEnabled(2) && ws.PropertyPopupItemEnabled(3) &&
                   ws.PropertyPopupItemEnabled(4) && ws.PropertyPopupItemEnabled(7) &&
+                  ws.PropertyPopupItemEnabled(11) &&
                   !ws.PropertyPopupItemHintAt(0).empty(),
               "添加组件 opens a picker where Transform is already owned and disabled while Light, Mesh, Mesh Renderer, Camera and UI types are available");
         {

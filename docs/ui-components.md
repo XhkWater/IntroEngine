@@ -1,11 +1,14 @@
 # UI 物体与组件
 
-每个场景物体仍然由 `Transform` 定位。给它添加一个 UI 组件后，它就成为一个 UI 物体。一个物体最多拥有一个 UI 组件；要换类型，先移除旧组件再添加新组件。
+UI 是两级结构：**UI 面板**（`UIPanel`）负责位置、HUD 模式、尺寸和背景，**UI 控件**（图片 / 文本 / 按钮 / 复选框 / 滑动条 / 输入框）必须是面板的子物体，只负责内容与交互。
+
+每个 UI 物体仍然是一个场景物体，由 `Transform` 定位。一个物体最多拥有一个 UI 组件；要换类型，先移除旧组件再添加新组件。
 
 ## 组件类型
 
-| 组件序列化名 | 编辑器名称 | 逻辑画布（设计像素） | 专有参数 |
+| 组件序列化名 | 编辑器名称 | 逻辑尺寸（设计像素） | 专有参数 |
 | --- | --- | --- | --- |
+| `UIPanel` | UI 面板 | 默认 960 × 540，可改 | `hud`、`hudDesignSize`、`panelSize`、`backgroundColor` |
 | `UIImage` | UI 图片 | 480 × 270 | `imageFile`、占位文字 `text` |
 | `UIText` | UI 文本 | 480 × 120 | `text`（支持 `\n` 换行） |
 | `UIButton` | UI 按钮 | 320 × 88 | `text`、`hoverColor`、`pressedColor` |
@@ -13,27 +16,57 @@
 | `UISlider` | UI 滑动条 | 360 × 64 | `value`、`minValue`、`maxValue`、`step` |
 | `UIInputField` | UI 输入框 | 420 × 72（单行） | `inputText`、`placeholder`、`multiline`、`password`、`maxLength` |
 
-所有控件共有的参数：`visible`、`hud`、`hudDesignSize`、`fontFile`、`fontSize`、`backgroundColor`、`textColor`、`accentColor`、`cornerRadius`、`padding`、`opacity`。
+所有控件共有的参数：`visible`、`fontFile`、`fontSize`、`backgroundColor`、`textColor`、`accentColor`、`cornerRadius`、`padding`、`opacity`。控件不再拥有 `hud` / `hudDesignSize`。
 
-- 颜色在脚本通用字段中为 RGBA 字节（`IE::Vector4{r, g, b, a}`，0–255）；检查器里输入 `#RRGGBB` 或 `#RRGGBBAA`。
+面板专有参数：`visible`、`hud`、`hudDesignSize`、`panelSize`、`backgroundColor`、`cornerRadius`、`opacity`。
+
+- 颜色在脚本通用字段中为 RGBA 字节（`IE::Vector4{r, g, b, a}`，0–255）；检查器里输入 `#RRGGBB` 或 `#RRGGBBAA`。面板背景颜色即 `backgroundColor`。
 - 字体文件支持 `.ttf` / `.ttc`；未指定或读取失败时回落引擎字体。自定义字体缺少某字形时逐字回落。
 - 图片支持 PNG / JPG / BMP / GIF / TIFF，等比完整显示在内容区域内（`padding` 以内）。
 - 输入框的 `text` 字段是 `inputText` 的别名，`GetText()` / `SetText()` 直接读写输入框内容。
 
-## 世界空间与 HUD
+## 面板与子控件的 2D 布局
 
-### 世界空间（`hud = false`）
+| 位置 | 含义 |
+| --- | --- |
+| 面板 `Transform.position` | 世界面板：面板中心的世界位置；HUD 面板：相对视口中心的偏移（设计像素，`+X` 向右、`+Y` 向上） |
+| 面板 `panelSize` | 面板背景矩形的宽高（设计像素） |
+| 控件 `Transform.position.x/y` | 相对所属面板中心的 2D 偏移（设计像素，`+X` 向右、`+Y` 向上） |
+| 控件 `Transform.position.z` | **忽略** |
+| 控件 `Transform.rotation` | **忽略** |
+| 控件 `Transform.scale.x/y` | 分别缩放控件的宽 / 高 |
+| 控件 `Transform.scale.z` | **忽略** |
+| 面板 `Transform.rotation/scale` | 世界面板：完全生效；HUD 面板：缩放生效，旋转忽略 |
 
-控件是位于物体局部 **XZ 平面**的四边形：局部 `+X` 向右、`+Z` 向上、正面朝向局部 `-Y`。因此默认旋转和默认正视图（相机沿 `+Y` 观察）即可看到正向 UI。位置、旋转、缩放（X 和 Z）以及父级变换全部生效，并使用透视相机投影。1 个逻辑像素对应 `0.01` 世界单位（例如按钮默认约 3.2 × 0.88 世界单位）。
+### 世界空间面板（`hud = false`）
 
-### HUD（`hud = true`）
+面板位于物体局部 **XZ 平面**：局部 `+X` 向右、`+Z` 向上、正面朝向局部 `-Y`。因此默认旋转和默认正视图（相机沿 `+Y` 观察）即可看到正向 UI。面板位置、旋转、缩放（X 和 Z）以及父级变换全部生效，并使用透视相机投影。1 个设计像素对应 `0.01` 世界单位（例如 960 × 540 面板约 9.6 × 5.4 世界单位）。
 
-- 直接渲染在视图层最前面，位于运行时 FPS 文本和世界 UI 之上。
+面板的 2D 坐标 `(x, y)` 映射到面板局部 `(x, 0, y)`：子控件 `position.xy` 是设计像素偏移，乘以面板缩放和 `0.01` 后得到相对面板中心的世界偏移。面板背景绘制在控件之下；同一渲染层中远处的世界面板先画。
+
+### HUD 面板（`hud = true`）
+
+- 面板（连同其子控件）直接渲染在视图层最前面，位于运行时 FPS 文本和世界面板 / 世界 UI 之上。
 - `hudDesignSize` 是设计基准分辨率，默认 1920 × 1080。适配比例为
-  `min(视口宽 / 设计宽, 视口高 / 设计高)`，不拉伸，不裁切。
-- `position.x` / `position.y` 是相对视口中心的偏移，以设计像素为单位，`+X` 向右、`+Y` 向上。
-- 仍使用 `scale.x` / `scale.y` 缩放控件；`position.z`、`rotation` 和 `scale.z` 被忽略。
-- 窗口尺寸变化后立即重新计算比例与像素图，保持清晰。
+  `min(视口宽 / 设计宽, 视口高 / 设计高)`，不拉伸，不裁切；`panelSize` 按该比例缩放。
+- 面板 `position.x` / `position.y` 是相对视口中心的偏移，以设计像素为单位，`+X` 向右、`+Y` 向上；`position.z` 与旋转被忽略。
+- 子控件的 X/Y 偏移、尺寸都随适配比例和面板缩放变化；窗口尺寸变化后立即重新计算。
+- 面板背景支持 RGBA 颜色；HUD 面板还支持圆角，世界面板背景是随面板投影的四边形（不裁剪圆角）。
+
+### 层级约束
+
+- 所有非面板 UI 控件都必须有一个 `UIPanel` 祖先。通过“添加组件”给普通物体添加控件组件时，如果它不在面板下，会自动创建“UI 面板”并把该物体挂进去。
+- 不能把面板的子控件拖出面板、清除父级，或把它挂到非面板物体下；可以把控件移动到另一个面板。整个面板子树可以正常移动。
+- 仍带有 UI 子控件的面板不能移除 `UIPanel` 组件；先移除 / 删除子控件。
+- 旧场景（控件直接带 `hud = true` 等）加载时会自动迁移：HUD 控件按设计分辨率分组挂到透明 HUD 面板下，世界控件挂到一块大的透明世界面板下，屏幕位置保持不变。
+
+## 调试 HUD（场景编辑器）
+
+场景编辑器 3D 视口的右键菜单包含 **“关闭调试HUD” / “开启调试HUD”**（每个场景编辑器面板独立，默认开启）。
+
+- 关闭后，该视口不再绘制 HUD 面板及其子控件；世界面板和普通场景物体照常绘制。
+- 这是纯编辑器显示开关，不修改场景数据，不影响运行窗口（`--run`）；运行窗口始终绘制 HUD。
+- 编辑器创建 UI 物体：右键菜单“添加 → UI”或 `Ctrl+Alt+N` 打开物体选择器 → “UI”。列表为：面板、图片、文本、按钮、复选框、滑动条、输入框。新建控件会自动选择当前激活面板 / 选中物体所在面板，否则选择目标集合中第一个面板；没有面板时会先自动创建。
 
 ## 交互
 
@@ -43,7 +76,7 @@
 - 复选框：点击后切换 `checked`。
 - 滑动条：按住/拖动时按轨道位置更新 `value`，支持最小值、最大值和可选步长；到达两端自动夹紧。
 - 输入框：点击获得焦点；支持 UTF-8 文本输入、Backspace、单行 Enter 提交并失焦、多行 Enter 换行、Esc 取消焦点。`password` 只影响显示，`inputText` 始终保存真实文本。`maxLength` 按 Unicode 码点计数。
-- 点击其它控件或空白处会让输入框失焦；隐藏的 UI 物体不参与命中测试，也不能接收输入。
+- 点击其它控件或空白处会让输入框失焦；隐藏的 UI 物体不参与命中测试，也不能接收输入。隐藏面板会隐藏整个子树。
 
 编辑器属性卡里每个物体名称右侧的“眼睛”按钮切换 `SceneObject::visible`。隐藏会作用于整个子物体树，且不会删除数据；父子任一节点隐藏，子物体都不可见。
 
@@ -51,12 +84,41 @@
 
 ### 类型化访问
 
-`IE.h` 新增了 `IE::UIImage`、`IE::UIText`、`IE::UIButton`、`IE::UICheckbox`、`IE::UISlider`、`IE::UIInputField`，都继承自 `IE::UIElement`。`GameObject::GetComponent<T>()` 返回当前物体对应的类型化句柄；类型不符或缺少组件时返回 `nullptr`。
+`IE.h` 提供 `IE::UIPanel`、`IE::UIImage`、`IE::UIText`、`IE::UIButton`、`IE::UICheckbox`、`IE::UISlider`、`IE::UIInputField`，都继承自 `IE::UIElement`。`GameObject::GetComponent<T>()` 返回当前物体对应的类型化句柄；类型不符或缺少组件时返回 `nullptr`。
+
+`IE::UIElement` 公共方法（面板与控件共有）：
+
+- `IsValid()`、`IsVisible()`、`SetVisible(bool)`
+- `GetBackgroundColor()` / `SetBackgroundColor(Vector4)`、`GetCornerRadius()` / `SetCornerRadius()`、`GetOpacity()` / `SetOpacity()`
+
+`IE::UIPanel` 额外方法（HUD 相关只属于面板）：
+
+- `IsHud()` / `SetHud(bool)`
+- `GetHudDesignSize()` / `SetHudDesignSize(width, height)` / `SetHudDesignSize(Vector2)`
+- `GetPanelSize()` / `SetPanelSize(width, height)` / `SetPanelSize(Vector2)`
+
+控件公共方法：`GetText()` / `SetText(text)`、`GetFontFile()` / `SetFontFile(file)`、`GetFontSize()` / `SetFontSize(px)`、`GetTextColor()` / `SetTextColor(Vector4)`、`GetAccentColor()` / `SetAccentColor(Vector4)`、`GetPadding()` / `SetPadding()`、`WasClicked()`、`IsDragging()`。各类型额外方法：
+
+- `UIImage`：`GetImageFile()` / `SetImageFile()`
+- `UIButton`：`GetHoverColor()` / `SetHoverColor()`、`GetPressedColor()` / `SetPressedColor()`
+- `UICheckbox`：`IsChecked()` / `SetChecked()` / `Toggle()`
+- `UISlider`：`GetValue()` / `SetValue()`、`GetMinValue()` / `GetMaxValue()`、`SetRange(min, max)`、`GetStep()` / `SetStep()`
+- `UIInputField`：`GetInputText()` / `SetInputText()`、`GetPlaceholder()` / `SetPlaceholder()`、`IsMultiline()` / `SetMultiline()`、`IsPassword()` / `SetPassword()`、`GetMaxLength()` / `SetMaxLength()`
+
+物体级：`GameObject::IsVisible()`、`SetVisible(bool)`、`Show()`、`Hide()`。
 
 ```cpp
 class UiDemo : public IE::Component {
 public:
     void Update() {
+        IE::GameObject panelObject = IE::Scene::FindObject("HUD 面板");
+        IE::UIPanel* panel = panelObject.GetComponent<IE::UIPanel>();
+        if (panel) {
+            panel->SetHud(true);
+            panel->SetHudDesignSize(1920.0f, 1080.0f);
+            panel->SetBackgroundColor(IE::Vector4{12, 18, 30, 200});
+        }
+
         IE::GameObject buttonObject = IE::Scene::FindObject("开始按钮");
         IE::UIButton* button = buttonObject.GetComponent<IE::UIButton>();
         if (button && button->WasClicked()) {
@@ -85,46 +147,53 @@ public:
             fullscreen->SetChecked(true);
         }
 
-        // 物体级隐藏/显示；隐藏后仍会运行脚本，只是不渲染、不参与拾取。
         buttonObject.SetVisible(false);
         buttonObject.SetVisible(true);
     }
 };
 ```
 
-也可直接创建 UI 物体：
+直接创建面板与控件（控件会自动挂到面板下）：
 
 ```cpp
 IE::GameObject panel = IE::Scene::CreateObject(
-    "设置面板", IE::GameObject(), -1, {"UIButton"},
-    {{"UIButton", "text", IE::FieldValue("设置")},
-     {"UIButton", "hud", IE::FieldValue(true)}});
-// 按类型取组件；不存在时返回 nullptr。
-IE::UIButton* button = panel.GetComponent<IE::UIButton>();
+    "设置面板", IE::GameObject(), -1, {"UIPanel"},
+    {{"UIPanel", "hud", IE::FieldValue(true)},
+     {"UIPanel", "panelSize", IE::FieldValue(IE::Vector2{960.0f, 540.0f})}});
+IE::GameObject button = IE::Scene::CreateObject(
+    "设置按钮", panel, -1, {"UIButton"},
+    {{"UIButton", "text", IE::FieldValue("设置")}});
+IE::UIButton* typed = button.GetComponent<IE::UIButton>();
+// 控件的 Transform.position.xy 是相对面板中心的 2D 偏移（设计像素）。
 ```
 
-### 常用方法
+### 通用字段接口
 
-`IE::UIElement` 公共方法：
+`GameObject::GetFieldType / GetField / SetField / SetFloat / SetBool / SetString / SetVector2 / SetVector4 ...` 直接支持 UI 组件名与参数名。允许的字段按组件类型区分：
 
-- `IsValid()`、`IsVisible()`、`SetVisible(bool)`、`IsHud()`、`SetHud(bool)`、`GetHudDesignSize()`、`SetHudDesignSize(width, height)`
-- `GetText()` / `SetText(text)`、`GetFontFile()` / `SetFontFile(file)`、`GetFontSize()` / `SetFontSize(px)`
-- `GetBackgroundColor()` / `SetBackgroundColor(Vector4)`、`GetTextColor()` / `SetTextColor(Vector4)`、`GetAccentColor()` / `SetAccentColor(Vector4)`
-- `GetCornerRadius()` / `SetCornerRadius()`、`GetPadding()` / `SetPadding()`、`GetOpacity()` / `SetOpacity()`
-- `WasClicked()`：只对当前帧成立，适合在按钮/复选框/滑动条的 `Update()` 中判断
-- `IsDragging()`：滑动条当前是否正在被拖动
+| 组件 | 可用字段 |
+| --- | --- |
+| `UIPanel` | `visible`、`hud`、`hudDesignSize`、`panelSize`、`backgroundColor`、`cornerRadius`、`opacity` |
+| 六种控件 | `visible`、`backgroundColor`、`cornerRadius`、`opacity`，以及上表各类型专有字段与 `text`、`fontFile`、`fontSize`、`textColor`、`accentColor`、`padding` 等控件参数 |
 
-各类型额外方法：
+控件的 `hud` / `hudDesignSize` / `panelSize` 字段无效并返回 `false` / 类型 `-1`；面板没有文本、图片、勾选等控件字段。
 
-- `UIImage`：`GetImageFile()` / `SetImageFile()`
-- `UIButton`：`GetHoverColor()` / `SetHoverColor()`、`GetPressedColor()` / `SetPressedColor()`
-- `UICheckbox`：`IsChecked()` / `SetChecked()` / `Toggle()`
-- `UISlider`：`GetValue()` / `SetValue()`、`GetMinValue()` / `GetMaxValue()`、`SetRange(min, max)`、`GetStep()` / `SetStep()`
-- `UIInputField`：`GetInputText()` / `SetInputText()`、`GetPlaceholder()` / `SetPlaceholder()`、`IsMultiline()` / `SetMultiline()`、`IsPassword()` / `SetPassword()`、`GetMaxLength()` / `SetMaxLength()`
+```cpp
+IE::GameObject panel = IE::Scene::FindObject("设置面板");
+panel.SetBool("UIPanel", "hud", true);
+panel.SetVector2("UIPanel", "hudDesignSize", IE::Vector2{1920, 1080});
+panel.SetVector2("UIPanel", "panelSize", IE::Vector2{800, 450});
+panel.SetVector4("UIPanel", "backgroundColor", IE::Vector4{12, 18, 30, 220});
 
-物体级：`GameObject::IsVisible()`、`SetVisible(bool)`、`Show()`、`Hide()`。
+IE::GameObject button = IE::Scene::FindObject("开始按钮");
+button.SetString("UIButton", "text", "继续");
+button.SetVector4("UIButton", "hoverColor", IE::Vector4{59, 130, 246, 255});
+button.SetFloat("UIButton", "fontSize", 40.0f);
+```
 
-### 运行时面归属
+UI 字段写入后会校验并夹紧到合法范围（例如透明度 0–1、字号 6–256、`panelSize` / `hudDesignSize` 16–16384、`maxValue >= minValue`、最大长度 0–4096）。
+
+## 运行时面归属
 
 `Mesh Renderer` 的“面归属”可以在运行时通过 `GameObject` 修改。`rendererIndex` 是物体 `Mesh Renderer` 列表中的顺序（第一个为 0），`polygonIndex` 是 `Mesh.polygons` 中的面索引。
 
@@ -137,48 +206,9 @@ IE::UIButton* button = panel.GetComponent<IE::UIButton>();
 
 未显式列在任何 renderer 中的面默认属于第一个 renderer。把面改归某个 renderer 时，它会从其他 renderer 的面列表中移除；修改在下一帧渲染（编辑器视口重绘或运行窗口下一帧）立即生效。
 
-```cpp
-IE::GameObject cube = IE::Scene::FindObject("正方体");
-if (cube.GetMeshRendererCount() >= 2) {
-    cube.SetFaceRenderer(0, 1);                   // 顶面/第一个面切到第二个 renderer
-    cube.SetFaceRenderers({1, 2, 3}, 1);         // 再批量切三个面
-    int owner = cube.GetFaceRenderer(1);         // 此时为 1
-}
-```
-
-### 通用字段接口
-
-`GameObject::GetFieldType / GetField / SetField / SetFloat / SetBool / SetString / SetVector2 / SetVector4 ...` 直接支持 UI 组件名与参数名，例如：
-
-```cpp
-IE::GameObject button = IE::Scene::FindObject("开始按钮");
-button.SetString("UIButton", "text", "继续");
-button.SetVector4("UIButton", "hoverColor", IE::Vector4{59, 130, 246, 255});
-button.SetBool("UIButton", "hud", true);
-button.SetVector2("UIButton", "hudDesignSize", IE::Vector2{1920, 1080});
-button.SetFloat("UIButton", "fontSize", 40.0f);
-```
-
-通用字段名：`visible`、`hud`、`hudDesignSize`、`imageFile`、`text`、`placeholder`、`fontFile`、`inputText`、`fontSize`、`backgroundColor`、`textColor`、`hoverColor`、`pressedColor`、`accentColor`、`cornerRadius`、`padding`、`opacity`、`checked`、`value`、`minValue`、`maxValue`、`step`、`multiline`、`password`、`maxLength`。
-
-UI 字段写入后会校验并夹紧到合法范围（例如透明度 0–1、字号 6–256、`maxValue >= minValue`、最大长度 0–4096）。组件类型本身不是字段：请用 `RemoveComponent` 再 `AddComponent` 切换。
-
-## 脚本 API 当前仍不能修改的内容
-
-以下结论对应本次修改后的通用字段 API 与类型化 API；“只读”表示可读取但不能写入，“不可访问”表示连通用字段名都没有。
-
-| 范围 | 不能通过脚本 API 修改的参数 | 说明 |
-| --- | --- | --- |
-| Transform | 无 | `position`、`rotation`、`scale` 均可读写 |
-| Mesh | `shapeKind`、`vertexCount`、`polygonCount`（只读）；顶点、面、逐角 UV、`wireEdges`、`smoothShading` 以外的网格拓扑（不可访问） | 可写 `smoothShading`、`autoSmoothAngle`；没有脚本网格编辑接口 |
-| Mesh Renderer | 第 2 个及之后 renderer 的 `id` / `materialFile` / `materialMode`（不可通过通用字段访问） | 通用字段只操作列表中的第一个 renderer；面归属通过上表的 `GetFaceRenderer` / `SetFaceRenderer` / `SetFaceRenderers` 读写，不限于第一个 renderer |
-| Light | 无 | 类型、模式、形状、阴影类型与全部数值/颜色字段均可读写 |
-| Camera | `rect.x`、`rect.y`、`rect.width`、`rect.height`（不可访问） | 其余参数可读写 |
-| UI 组件（六种） | 组件类型本身（需换组件）；`WasClicked()` / `IsDragging()`（运行时状态，只读） | 检查器中的每个 UI 参数均可通过类型化方法或通用字段修改；不透明度和数值范围会被规范化 |
-| 物体 / 骨骼 | 物体 `id`（只读）；骨骼数组及其约束（不可访问） | 名称、父子关系、所属集合、删除物体、可见性有专门 API；骨骼目前只能由编辑器修改 |
-
 ## 实现说明
 
-- 每个可见控件每帧生成一张 RGBA8 像素图（相同参数/焦点/悬浮状态会命中缓存），再作为带 UV 的四边形提交到现有 UI 绘制列表；HUD 生成轴对齐四边形，世界 UI 生成由相机投影的任意四边形。
-- UI 属性编辑和显示/隐藏按钮都进入场景历史（可撤销），并随 `.iscene` 保存；旧场景没有 UI 数据时按默认值兼容加载。
-- 自测覆盖数据增删/序列化、可见性继承、HUD 缩放与忽略旋转/Z、世界 UI 透视与旋转、按钮点击、复选框、滑动条、UTF-8/多行/密码/长度限制输入框、编辑器属性卡、眼睛按钮和保存。
+- 每帧先按面板计算屏幕矩形（HUD 面板轴对齐，世界面板投影到四边形），再在该矩形内按设计像素 X/Y 放置子控件；每个可见控件生成一张 RGBA8 像素图（相同参数/焦点/悬浮状态命中缓存）并提交为带 UV 的四边形。面板背景先于其子控件绘制。
+- 世界面板按相机深度从远到近绘制；HUD 面板随后按文档顺序绘制，始终位于最上层。
+- UI 属性编辑、面板 / 控件创建与删除都进入场景历史（可撤销），并随 `.iscene` 保存；面板的 `hud` / `hudDesignSize` / `panelSize` 随面板保存。
+- 自测覆盖：面板创建与 `UI` 分类、自动挂面板与层级约束、旧场景迁移、序列化、检查器编辑、调试 HUD 右键菜单、2D 面板相对布局、HUD / 世界面板、按钮 / 复选框 / 滑动条 / 输入框交互与绘制。

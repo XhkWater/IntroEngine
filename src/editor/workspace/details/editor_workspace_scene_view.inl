@@ -65,6 +65,20 @@ bool EditorWorkspace::SceneCameraPreviewActive(int panelId) const {
            panel->view.cameraPreview.active;
 }
 
+bool EditorWorkspace::SceneDebugHudEnabled(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::SceneEditor && panel->view.debugHud;
+}
+
+bool EditorWorkspace::SetSceneDebugHudEnabled(int panelId, bool enabled) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return false;
+    }
+    panel->view.debugHud = enabled;
+    return true;
+}
+
 int EditorWorkspace::SceneCameraPreviewObject(int panelId) const {
     const Panel* panel = FindPanel(panelId);
     if (!panel || panel->type != PanelType::SceneEditor ||

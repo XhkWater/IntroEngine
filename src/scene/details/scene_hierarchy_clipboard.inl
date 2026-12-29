@@ -318,6 +318,9 @@ bool SceneDocument::ClearObjectParent(int objectId) {
     if (!object || object->parentObjectId == -1) {
         return false;
     }
+    if (!SubtreeUiValidUnderParent(objectId, -1)) {
+        return false;
+    }
     object->parentObjectId = -1;
     object->parentInverse = IdentityMat4();
     return true;
@@ -707,6 +710,17 @@ std::vector<int> SceneDocument::PasteClipboard(SceneClipboard& clip, int targetC
             } else {
                 bone.childOf = SceneBoneChildOf{};
             }
+        }
+    }
+    // A copied widget can be pasted without its panel. Keep the invariant
+    // that every widget lives below a panel by attaching such orphans to a
+    // fresh panel in their destination collection.
+    for (const auto& entry : newObjectIds) {
+        const SceneObject* cloned = FindObject(entry.second);
+        if (cloned != nullptr && cloned->ui.has_value() &&
+            cloned->ui->type != SceneUiWidgetType::Panel &&
+            NearestUiPanelAncestor(cloned->id) < 0) {
+            (void)EnsureUiPanelForObject(cloned->id);
         }
     }
     return newRoots;

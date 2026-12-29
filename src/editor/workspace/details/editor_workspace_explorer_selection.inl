@@ -1248,6 +1248,10 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
                                                : (pressedChildItem == 1
                                                       ? 9
                                                       : (pressedChildItem == 2 ? 10 : -1));
+            } else if (actionMenu_.childParentSubItem == 5) {
+                choice = pressedChildItem >= 0 && pressedChildItem < 7
+                             ? 11 + pressedChildItem
+                             : -1;
             } else {
                 choice = 1 + pressedChildItem;
             }
@@ -1284,6 +1288,11 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
                     // their 顶点数 panel with the default requested count.
                     choice = pressedSubmenuItem >= 0 && pressedSubmenuItem < 3
                                  ? 8 + pressedSubmenuItem
+                                 : -1;
+                } else if (parentItem == 5) {
+                    // UI lists 面板 and the six widgets.
+                    choice = pressedSubmenuItem >= 0 && pressedSubmenuItem < 7
+                                 ? 11 + pressedSubmenuItem
                                  : -1;
                 }
                 DismissActionMenu();
@@ -1324,14 +1333,24 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             bool canFlatten = false;
             bool canAutoSmooth = false;
             SceneContextShadeState(canSmooth, canFlatten, canAutoSmooth);
+            const int debugHudIndex = 3 + SceneContextShadeCount();
+            const int settingsIndex = debugHudIndex + 1;
             if (pressedItem >= 1 && pressedItem < count &&
                 actionMenu_.items[pressedItem].contains(mx, my) &&
                 actionMenu_.enabled[pressedItem]) {
-                if (pressedItem == count - 1) {
+                if (pressedItem == settingsIndex) {
                     const int targetPanel = actionMenu_.panelId;
                     DismissActionMenu();
                     if (onOpenSceneSettings) {
                         onOpenSceneSettings(targetPanel);
+                    }
+                    return;
+                }
+                if (pressedItem == debugHudIndex) {
+                    Panel* target = FindPanel(actionMenu_.panelId);
+                    DismissActionMenu();
+                    if (target != nullptr && target->type == PanelType::SceneEditor) {
+                        target->view.debugHud = !target->view.debugHud;
                     }
                     return;
                 }

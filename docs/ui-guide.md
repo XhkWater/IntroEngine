@@ -34,7 +34,8 @@
 
 - 在视口或大纲中点选物体，按 `Shift` 加选、`Ctrl` 切换选择；大纲中支持多选和框选，`F2` 重命名、`Delete` 删除、`Ctrl+C / X / V` 复制 / 剪切 / 粘贴。
 - 添加物体的入口：视口右键 → 添加、大纲右键 → 添加物体，或 `Ctrl+Alt+N`。可添加空物体、相机、四种光源，以及正方体、球体、平面、圆形、圆环。
-- 右侧属性面板直接编辑 Transform、Mesh、Mesh Renderer、Light、Camera、UI 组件和脚本参数；每张卡片可折叠。点击“添加组件”可继续加 Mesh、Mesh Renderer、Light、Camera 及 UI 组件；脚本组件通过把 `.cpp` 拖到物体上挂载。
+- 右侧属性面板直接编辑 Transform、Mesh、Mesh Renderer、Light、Camera、UI 组件和脚本参数；每张卡片可折叠。点击“添加组件”可继续加 Mesh、Mesh Renderer、Light、Camera 及 UI 组件（含 `UI 面板`）；脚本组件通过把 `.cpp` 拖到物体上挂载。
+- 创建 UI：在场景编辑器视口或大纲右键菜单选择“添加 → UI”，或按 `Ctrl+Alt+N` 后在“UI”分类中选择面板 / 图片 / 文本 / 按钮 / 复选框 / 滑动条 / 输入框。控件会自动成为面板的子物体，用 `Transform` 的 X/Y 在面板上按设计像素定位；HUD 开关与 RGBA 背景在面板属性中设置。场景编辑器视口右键菜单的“开启/关闭调试HUD”只控制编辑器内是否绘制 HUD UI。
 - 指针在 3D 视口内时，`G` 移动、`R` 旋转、`S` 缩放。移动鼠标预览，`X / Y / Z` 锁定世界轴，直接输入数字可精确增量，`Enter` 或左键确认，`Esc` 或右键取消。
 
 ### 视口观察
