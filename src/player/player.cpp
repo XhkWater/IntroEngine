@@ -1989,6 +1989,9 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         api->InitGameObject(&gameObjectApi);
     }
     api->SetDeltaTime(0.0f);
+    if (api->SetFPS) {
+        api->SetFPS(0.0f);
+    }
     if (!hiddenWindow) {
         glfwShowWindow(window);
     }
@@ -2023,8 +2026,21 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             continue;
         }
 
+        // Refresh the smoothed FPS before scripts run so Time::GetFPS()
+        // returns the same value the runtime overlay shows.
+        fpsFrames += 1;
+        const double fpsElapsed = now - fpsStart;
+        if (fpsElapsed >= 0.5) {
+            fps = static_cast<float>(static_cast<double>(fpsFrames) / fpsElapsed);
+            fpsFrames = 0;
+            fpsStart = now;
+        }
+
         // ---- Tick script components ------------------------------------
         api->SetDeltaTime(dt);
+        if (api->SetFPS) {
+            api->SetFPS(fps);
+        }
         for (int button = 0; button < 8; ++button) {
             bool down = false;
             if (!hiddenWindow && g_playerWindow != nullptr) {
@@ -2113,14 +2129,6 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         float scaleY = 1.0f;
         glfwGetWindowContentScale(window, &scaleX, &scaleY);
         const float scale = std::max(1.0f, std::max(scaleX, scaleY));
-
-        fpsFrames += 1;
-        const double fpsElapsed = now - fpsStart;
-        if (fpsElapsed >= 0.5) {
-            fps = static_cast<float>(static_cast<double>(fpsFrames) / fpsElapsed);
-            fpsFrames = 0;
-            fpsStart = now;
-        }
 
         drawList.Clear();
 

@@ -98,7 +98,10 @@ def main() -> None:
         "Time": [
             ("GetDeltaTime", "static float GetDeltaTime()", "Method"),
             ("DeltaTime", "static float DeltaTime()", "Method"),
+            ("GetFPS", "static float GetFPS()", "Method"),
+            ("FPS", "static float FPS()", "Method"),
             ("deltaTime", "static float", "Field"),
+            ("fps", "static float", "Field"),
         ],
         "Input": [
             ("GetKey", "static bool GetKey(KeyCode key)", "Method"),
@@ -210,10 +213,12 @@ def main() -> None:
             ("InitMouseButtons", "void (*)(Detail::MouseButtonFn,Detail::MouseButtonFn,Detail::MouseButtonFn)", "Field"),
             ("InitGameObject", "void (*)(const Detail::GameObjectApi*)", "Field"),
             ("GetClassSourcePath", "const char* (*)(int)", "Field"),
+            ("SetFPS", "void (*)(float)", "Field"),
         ],
         "Detail": [
             ("RotateEulerDegrees", "Vector3 RotateEulerDegrees(const Vector3&,const Vector3&)", "Method"),
             ("g_getKey", "GetKeyFn", "Field"), ("g_deltaTime", "float", "Field"),
+            ("g_fps", "float", "Field"),
             ("g_findComponent", "FindComponentFn", "Field"),
             ("g_findComponents", "FindComponentsFn", "Field"),
             ("g_debugLog", "DebugLogFn", "Field"),

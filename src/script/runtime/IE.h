@@ -368,6 +368,8 @@ namespace Detail {
 using GetKeyFn = bool (*)(int key);
 inline GetKeyFn g_getKey = nullptr;
 inline float g_deltaTime = 0.0f;
+// Smoothed frames-per-second value published by the runtime host.
+inline float g_fps = 0.0f;
 // Set by the host through ScriptApi::InitComponentLookup. The source
 // component identifies the object whose components are being queried;
 // typeName == nullptr asks for every script component on that object.
@@ -448,8 +450,11 @@ inline const GameObjectApi* g_gameObjectApi = nullptr;
 struct Time {
     static float GetDeltaTime() { return Detail::g_deltaTime; }
     static float DeltaTime() { return Detail::g_deltaTime; }
-    // Static data member so `IE::Time::deltaTime` works as a value.
+    static float GetFPS() { return Detail::g_fps; }
+    static float FPS() { return Detail::g_fps; }
+    // Static data members so `IE::Time::deltaTime` and `IE::Time::fps` work as values.
     inline static float deltaTime = 0.0f;
+    inline static float fps = 0.0f;
 };
 
 struct Input {
@@ -1464,7 +1469,7 @@ inline GameObject DuplicateObject(const GameObject& source, int collectionId) {
 // 4 = std::string, 5 = Vector2 (double[2]), 6 = Vector4 (double[4]).
 // Numeric fields use GetFieldValue / SetFieldValue with one double per
 // component (out[0] for scalars); strings use GetFieldString / SetFieldString.
-constexpr int kScriptApiVersion = 4;
+constexpr int kScriptApiVersion = 5;
 struct ScriptApi {
     void (*InitRuntime)(bool (*getKey)(int));
     void (*SetDeltaTime)(float);
@@ -1502,6 +1507,7 @@ struct ScriptApi {
                              Detail::MouseButtonFn getButtonUp);
     void (*InitGameObject)(const Detail::GameObjectApi* objectApi);
     const char* (*GetClassSourcePath)(int classIndex);
+    void (*SetFPS)(float fps);
 };
 
 } // namespace IE

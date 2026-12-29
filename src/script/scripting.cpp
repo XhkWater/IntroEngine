@@ -1623,6 +1623,7 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
 
     out << "static void ie_InitRuntime(bool (*getKey)(int)) { IE::Detail::g_getKey = getKey; }\n";
     out << "static void ie_SetDeltaTime(float dt) { IE::Detail::g_deltaTime = dt; IE::Time::deltaTime = dt; }\n";
+    out << "static void ie_SetFPS(float fps) { IE::Detail::g_fps = fps; IE::Time::fps = fps; }\n";
     out << "static int ie_GetClassCount() { return ie_classCount; }\n";
     out << "static const char* ie_GetClassName(int index) { "
            "return index >= 0 && index < ie_classCount ? ie_classes[index].name : nullptr; }\n";
@@ -1683,7 +1684,8 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
            "        &ie_SetFieldValue, &ie_Create, &ie_Destroy, &ie_AttachTransform,\n"
            "        &ie_CallStart, &ie_CallUpdate, &ie_CallDestroy, &ie_InitComponentLookup,\n"
            "        &ie_GetFieldString, &ie_SetFieldString, &ie_InitDebug, &ie_InitMouse,\n"
-           "        &ie_InitMouseButtons, &ie_InitGameObject, &ie_GetClassSourcePath};\n"
+           "        &ie_InitMouseButtons, &ie_InitGameObject, &ie_GetClassSourcePath,\n"
+           "        &ie_SetFPS};\n"
            "    return &api;\n"
            "}\n";
     out << "extern \"C\" __declspec(dllexport) int IE_GetScriptApiVersion() {\n"
