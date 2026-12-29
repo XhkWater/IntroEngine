@@ -852,8 +852,9 @@ std::string FormatLightFieldValue(const SceneLight& light, ScenePropertyField fi
 }
 
 // Rows of the Collider component: shape first, then the parameters of the
-// selected shape (cube: position / rotation / scale, capsule: position /
-// radius / height / direction).
+// selected shape. Auto (mesh) derives its bounds from the mesh, so it has no
+// editable relative transform; Cube exposes position / rotation / scale and
+// Capsule exposes position / radius / height / direction.
 std::vector<SceneLightRow> BuildSceneColliderRows(const SceneObject& object) {
     std::vector<SceneLightRow> rows;
     if (!object.collider.has_value()) {
@@ -864,7 +865,9 @@ std::vector<SceneLightRow> BuildSceneColliderRows(const SceneObject& object) {
     rows.push_back({ScenePropertyField::ColliderShape, "形状"});
     rows.push_back({ScenePropertyField::ColliderFriction, "摩擦力"});
     rows.push_back({ScenePropertyField::ColliderBounciness, "弹性"});
-    if (collider.shape == SceneColliderShape::Capsule) {
+    if (collider.shape == SceneColliderShape::Auto) {
+        // Nothing else to expose: the mesh bounds define the shape.
+    } else if (collider.shape == SceneColliderShape::Capsule) {
         rows.push_back({ScenePropertyField::ColliderCapsulePositionX, "相对位置"});
         rows.push_back({ScenePropertyField::ColliderCapsuleRadius, "半径"});
         rows.push_back({ScenePropertyField::ColliderCapsuleHeight, "高度"});
@@ -977,6 +980,16 @@ bool SetSceneColliderFieldValue(SceneCollider& collider, ScenePropertyField fiel
     };
     if (!std::isfinite(value)) {
         return reject("请输入有效数字");
+    }
+    const bool colliderTransformField =
+        (static_cast<int>(field) >= static_cast<int>(ScenePropertyField::ColliderBoxPositionX) &&
+         static_cast<int>(field) <= static_cast<int>(ScenePropertyField::ColliderBoxScaleZ)) ||
+        (static_cast<int>(field) >=
+             static_cast<int>(ScenePropertyField::ColliderCapsulePositionX) &&
+         static_cast<int>(field) <=
+             static_cast<int>(ScenePropertyField::ColliderCapsuleDirection));
+    if (collider.shape == SceneColliderShape::Auto && colliderTransformField) {
+        return reject("自动（网格）碰撞体由网格决定，不能设置相对位置、旋转或缩放");
     }
     switch (field) {
     case ScenePropertyField::ColliderFriction:
@@ -1611,6 +1624,27 @@ bool SameSceneUiValues(const SceneUiElement& a, const SceneUiElement& b) {
 }
 
 } // namespace
+
+bool EditorWorkspace::SetSceneColliderFieldForPreview(int panelId, int objectId,
+                                                      ScenePropertyField field, float value,
+                                                      std::string* error) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return false;
+    }
+    SceneObject* object = panel->scene.doc.FindObject(objectId);
+    if (!object || !object->collider.has_value()) {
+        return false;
+    }
+    std::string message;
+    if (!SetSceneColliderFieldValue(*object->collider, field, value, message)) {
+        if (error) {
+            *error = message;
+        }
+        return false;
+    }
+    return true;
+}
 
 // ---------------------------------------------------------------------------
 // Properties geometry

@@ -79,6 +79,12 @@ ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot
 // after a script is saved so every open scene stays in sync.
 ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot,
                                         const std::vector<const SceneDocument*>& scenes);
+// Same as above, but for an explicit snapshot of project-relative script
+// paths. The compile never touches SceneDocument, so the editor can call it on
+// a worker thread while the UI keeps running.
+ScriptBuildResult CompileProjectScriptPaths(
+    const std::filesystem::path& projectRoot,
+    const std::vector<std::string>& scriptPaths);
 
 // Path of the compiled script library for a project.
 std::filesystem::path ScriptLibraryPath(const std::filesystem::path& projectRoot);

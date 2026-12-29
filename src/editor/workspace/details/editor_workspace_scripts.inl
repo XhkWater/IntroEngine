@@ -85,14 +85,27 @@ void EditorWorkspace::RunProjectScriptsFromMenu() {
         runProcess_ = nullptr;
     }
 
-    // Always rebuild the default scene's scripts first. A failed compile
-    // (including a missing default camera) leaves the output tab visible and
-    // never launches a stale DLL.
-    CompileProjectScriptsFromMenu();
-    if (!lastScriptBuild_.success) {
+    // Always rebuild the default scene's scripts first (on a worker thread so
+    // the editor stays responsive). A failed compile (including a missing
+    // default camera) leaves the output tab visible and never launches a
+    // stale DLL; the player is launched from ApplyScriptCompileResult after a
+    // successful build.
+    if (!QueueDefaultSceneCompile(true)) {
         return;
     }
+}
 
+void EditorWorkspace::LaunchPlayerProcess() {
+    if (runProcess_) {
+        if (WaitForSingleObject(static_cast<HANDLE>(runProcess_), 0) == WAIT_TIMEOUT) {
+            scriptDebugLog_.push_back(
+                "[运行] 已有一个运行窗口正在运行，请先关闭它再重新运行");
+            ShowScriptOutput(1);
+            return;
+        }
+        CloseHandle(static_cast<HANDLE>(runProcess_));
+        runProcess_ = nullptr;
+    }
     std::error_code ec;
     const std::filesystem::path runRoot =
         std::filesystem::absolute(projectRoot_, ec).lexically_normal();
@@ -257,6 +270,9 @@ void EditorWorkspace::DrawScriptOutput(DrawList& drawList) {
     };
     std::vector<Line> lines;
     if (scriptOutputTab_ == 0) {
+        if (scriptCompileRunning_) {
+            lines.push_back({"正在后台编译脚本…", theme_.accent});
+        }
         if (lastScriptBuild_.summary.empty() && lastScriptBuild_.messages.empty()) {
             lines.push_back(
                 {"尚无编译记录。将 .cpp 拖到场景物体上，或使用 运行 → 编译。", theme_.textFaint});

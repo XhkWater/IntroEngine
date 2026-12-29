@@ -608,5 +608,128 @@
             check(directionOpen && xStillVisible && ws.PropertyDropdownOpen() &&
                       ws.PropertyPopupSelectedIndex() == 0,
                   "picking X from the Capsule 方向 dropdown applies the value and shows it as current");
+
+            // ---- Auto (mesh) collider: no editable relative transform ------
+            if (ws.PropertyDropdownOpen()) {
+                UiInput closeDropdown;
+                closeDropdown.time = advance();
+                closeDropdown.mouseX = idle.mouseX;
+                closeDropdown.mouseY = idle.mouseY;
+                closeDropdown.keys = {GLFW_KEY_ESCAPE};
+                (void)ws.Update(closeDropdown);
+            }
+            auto chooseShape = [&](int option) {
+                if (!revealField(ScenePropertyField::ColliderShape)) {
+                    return false;
+                }
+                const Rect field = ws.ScenePropertyFieldRect(
+                    dropdownPanel, ScenePropertyField::ColliderShape);
+                if (field.w <= 1.0f) {
+                    return false;
+                }
+                clickAt(field.center().x, field.center().y);
+                if (!ws.PropertyDropdownOpen() || ws.PropertyPopupItemCount() != 3) {
+                    return false;
+                }
+                const Rect item = ws.PropertyPopupItemRect(option);
+                clickAt(item.center().x, item.center().y);
+                return !ws.PropertyDropdownOpen();
+            };
+            const bool choseBoxAgain = chooseShape(1);
+            std::string boxFieldError;
+            const bool boxFieldsEditable =
+                choseBoxAgain &&
+                ws.SetSceneColliderFieldForPreview(dropdownPanel, dropdownObject,
+                                                   ScenePropertyField::ColliderBoxPositionX, 2.5f,
+                                                   &boxFieldError) &&
+                ws.SetSceneColliderFieldForPreview(dropdownPanel, dropdownObject,
+                                                   ScenePropertyField::ColliderBoxRotationY, 45.0f,
+                                                   &boxFieldError) &&
+                ws.SetSceneColliderFieldForPreview(dropdownPanel, dropdownObject,
+                                                   ScenePropertyField::ColliderBoxScaleZ, 2.0f,
+                                                   &boxFieldError);
+            SceneCollider boxCollider;
+            const bool boxFieldsSet =
+                boxFieldsEditable &&
+                ws.SceneObjectColliderForPreview(dropdownPanel, dropdownObject, &boxCollider) &&
+                boxCollider.boxPosition.x == 2.5f && boxCollider.boxRotation.y == 45.0f &&
+                boxCollider.boxScale.z == 2.0f;
+
+            // A Cube collider still supports G in Collider edit mode; cancel it.
+            const Rect viewport = ws.SceneMeshViewportRect(dropdownPanel);
+            ws.SetSceneColliderEditModeForPreview(dropdownPanel, true);
+            UiInput boxGrab;
+            boxGrab.time = advance();
+            boxGrab.mouseX = viewport.center().x;
+            boxGrab.mouseY = viewport.center().y;
+            boxGrab.keys = {GLFW_KEY_G};
+            (void)ws.Update(boxGrab);
+            const bool boxGrabStarts = ws.SceneTransformModalActive();
+            UiInput cancelGrab;
+            cancelGrab.time = advance();
+            cancelGrab.mouseX = viewport.center().x;
+            cancelGrab.mouseY = viewport.center().y;
+            cancelGrab.keys = {GLFW_KEY_ESCAPE};
+            (void)ws.Update(cancelGrab);
+            const bool boxGrabCancelled = !ws.SceneTransformModalActive();
+
+            // Switching to Auto clears the cube offsets.
+            const bool choseAuto = chooseShape(0);
+            SceneCollider autoCollider;
+            const bool autoReset =
+                choseAuto &&
+                ws.SceneObjectColliderForPreview(dropdownPanel, dropdownObject, &autoCollider) &&
+                autoCollider.shape == SceneColliderShape::Auto &&
+                autoCollider.boxPosition.x == 0.0f && autoCollider.boxPosition.y == 0.0f &&
+                autoCollider.boxPosition.z == 0.0f && autoCollider.boxRotation.x == 0.0f &&
+                autoCollider.boxRotation.y == 0.0f && autoCollider.boxRotation.z == 0.0f &&
+                autoCollider.boxScale.x == 1.0f && autoCollider.boxScale.y == 1.0f &&
+                autoCollider.boxScale.z == 1.0f;
+            check(boxFieldsSet && boxGrabStarts && boxGrabCancelled && autoReset,
+                  "Cube collider fields/G still work and switching to Auto (mesh) clears its relative transform");
+
+            // Auto rows and numeric edits are rejected.
+            const bool autoHidesRows =
+                ws.ScenePropertyFieldRect(dropdownPanel,
+                                          ScenePropertyField::ColliderBoxPositionX).w <= 1.0f &&
+                ws.ScenePropertyFieldRect(dropdownPanel,
+                                          ScenePropertyField::ColliderBoxRotationX).w <= 1.0f &&
+                ws.ScenePropertyFieldRect(dropdownPanel,
+                                          ScenePropertyField::ColliderBoxScaleX).w <= 1.0f;
+            std::string autoFieldError;
+            const bool autoRejectsEdit = !ws.SetSceneColliderFieldForPreview(
+                dropdownPanel, dropdownObject, ScenePropertyField::ColliderBoxPositionX, 9.0f,
+                &autoFieldError);
+            SceneCollider autoAfterEdit;
+            const bool autoFieldUnchanged =
+                ws.SceneObjectColliderForPreview(dropdownPanel, dropdownObject, &autoAfterEdit) &&
+                autoAfterEdit.boxPosition.x == 0.0f;
+            check(autoHidesRows && autoRejectsEdit && !autoFieldError.empty() &&
+                      autoFieldUnchanged,
+                  "Auto (mesh) collider hides relative position/rotation/scale and rejects numeric edits");
+
+            // G / R / S must be consumed as no-ops while editing an Auto collider.
+            bool transformKeysNoop = true;
+            for (int key : {GLFW_KEY_G, GLFW_KEY_R, GLFW_KEY_S}) {
+                UiInput keyInput;
+                keyInput.time = advance();
+                keyInput.mouseX = viewport.center().x;
+                keyInput.mouseY = viewport.center().y;
+                keyInput.keys = {key};
+                (void)ws.Update(keyInput);
+                transformKeysNoop = transformKeysNoop && !ws.SceneTransformModalActive();
+            }
+            SceneCollider autoAfterKeys;
+            const bool autoStillUnchanged =
+                ws.SceneObjectColliderForPreview(dropdownPanel, dropdownObject, &autoAfterKeys) &&
+                autoAfterKeys.boxPosition.x == 0.0f && autoAfterKeys.boxRotation.y == 0.0f &&
+                autoAfterKeys.boxScale.z == 1.0f;
+            const Vec3 objectPositionAfterKeys =
+                ws.SceneObjectPosition(dropdownPanel, dropdownObject);
+            check(transformKeysNoop && autoStillUnchanged &&
+                      objectPositionAfterKeys.x == 0.0f &&
+                      objectPositionAfterKeys.y == 0.0f && objectPositionAfterKeys.z == 0.0f,
+                  "G / R / S do not start a transform for an Auto (mesh) collider or leak into the object transform");
+            ws.SetSceneColliderEditModeForPreview(dropdownPanel, false);
         }
     }

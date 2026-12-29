@@ -18,6 +18,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <mutex>
 #include <sstream>
 
 #ifndef INTRO_SOURCE_DIR
@@ -1806,20 +1807,9 @@ std::filesystem::path ScriptLibraryPath(const std::filesystem::path& projectRoot
 
 ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot,
                                         const std::vector<const SceneDocument*>& scenes) {
-    ScriptBuildResult result;
-    // Paths handed to cmd.exe/cl must be absolute: the compiler runs with the
-    // project root as its working directory, so a relative glue path would be
-    // resolved a second time below that directory.
-    const std::filesystem::path root = std::filesystem::absolute(projectRoot).lexically_normal();
-    const std::filesystem::path buildDir = ScriptBuildDir(root);
-    std::error_code ec;
-    std::filesystem::create_directories(buildDir, ec);
-
-    // #line directives (and therefore compiler diagnostics) use forward
-    // slashes; normalize against the same spelling so paths are shortened.
-    const std::string projectRootUtf8 = PathWithForwardSlashes(root);
-
-    // Gather attached script paths in stable order, de-duplicated.
+    // Gather attached script paths in stable order, de-duplicated. The actual
+    // compile only needs this snapshot, so the editor can run it on a worker
+    // thread without touching scene documents off the UI thread.
     std::vector<std::string> scriptPaths;
     for (const SceneDocument* scene : scenes) {
         if (!scene) {
@@ -1835,6 +1825,39 @@ ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot
                     scriptPaths.push_back(script.path);
                 }
             }
+        }
+    }
+    return CompileProjectScriptPaths(projectRoot, scriptPaths);
+}
+
+ScriptBuildResult CompileProjectScriptPaths(
+    const std::filesystem::path& projectRoot,
+    const std::vector<std::string>& requestedScriptPaths) {
+    // The compiler writes shared files (generated_components.cpp, the DLL and
+    // its object files) under .intro_build. Serialize builds so an editor
+    // worker compile and a background packaging compile can never interleave.
+    static std::mutex compileMutex;
+    std::lock_guard<std::mutex> compileLock(compileMutex);
+
+    ScriptBuildResult result;
+    // Paths handed to cmd.exe/cl must be absolute: the compiler runs with the
+    // project root as its working directory, so a relative glue path would be
+    // resolved a second time below that directory.
+    const std::filesystem::path root = std::filesystem::absolute(projectRoot).lexically_normal();
+    const std::filesystem::path buildDir = ScriptBuildDir(root);
+    std::error_code ec;
+    std::filesystem::create_directories(buildDir, ec);
+
+    // #line directives (and therefore compiler diagnostics) use forward
+    // slashes; normalize against the same spelling so paths are shortened.
+    const std::string projectRootUtf8 = PathWithForwardSlashes(root);
+
+    // Stable, de-duplicated snapshot of the script paths to compile.
+    std::vector<std::string> scriptPaths;
+    for (const std::string& path : requestedScriptPaths) {
+        if (!path.empty() &&
+            std::find(scriptPaths.begin(), scriptPaths.end(), path) == scriptPaths.end()) {
+            scriptPaths.push_back(path);
         }
     }
 

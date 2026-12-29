@@ -1358,6 +1358,11 @@
                 const bool attachOk =
                     attachObjectId >= 0 &&
                     attachWs.AttachScriptFileForPreview(attachPanel, attachObjectId, attachScript);
+                if (attachOk) {
+                    // Attaching compiles on a background worker, then adds the
+                    // component on the UI thread after a successful build.
+                    attachWs.WaitForScriptCompileForPreview();
+                }
                 SceneScriptField attachSpeed;
                 const bool attachHasField =
                     attachOk && attachWs.SceneObjectScriptFieldForPreview(
@@ -1365,6 +1370,222 @@
                 check(attachOk && attachHasField &&
                           !std::filesystem::exists(attachScriptDir / L"Direct (2).cpp", ec),
                       "attaching a script already inside the project uses the original file without copying");
+            }
+        }
+
+        {
+            // ---- Background compile, compile-before-attach, outliner drop ----
+            ProjectStore asyncStore(workRoot / L"script-async-store");
+            Project asyncProject;
+            std::string asyncError;
+            const bool asyncCreated =
+                asyncStore.CreateProject("ScriptAsync", workRoot, asyncProject, asyncError,
+                                         ProjectTemplate::Empty);
+            check(asyncCreated, "script async test project created");
+            if (asyncCreated) {
+                const std::filesystem::path asyncScriptDir =
+                    asyncProject.path / L"Assets" / L"Scripts";
+                std::filesystem::create_directories(asyncScriptDir, ec);
+                const std::filesystem::path asyncScene =
+                    asyncProject.path / L"Assets" / L"Scenes" / L"Main.iscene";
+                auto writeAsyncScript = [](const std::filesystem::path& path,
+                                           const std::string& text) {
+                    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+                    out << text;
+                };
+                const std::filesystem::path queuedScript = asyncScriptDir / L"Queued.cpp";
+                writeAsyncScript(queuedScript,
+                                 "class Queued : public IE::Component {\n"
+                                 "public:\n"
+                                 "    IE_FIELD float speed = 2.0f;\n"
+                                 "};\n");
+                const std::filesystem::path brokenScript = asyncScriptDir / L"Broken.cpp";
+                writeAsyncScript(brokenScript,
+                                 "class Broken : public IE::Component {\n"
+                                 "public:\n"
+                                 "    void Update() { this is not valid c++; }\n"
+                                 "};\n");
+                SceneDocument asyncDoc;
+                const bool asyncSceneLoaded = asyncDoc.LoadFromFile(asyncScene);
+                const int asyncObjectId =
+                    asyncSceneLoaded && !asyncDoc.Objects().empty()
+                        ? asyncDoc.Objects().front().id
+                        : -1;
+                EditorWorkspace asyncWs(fonts, asyncProject.path);
+                asyncWs.SetViewport(1280.0f, 800.0f, 1.0f);
+                asyncWs.SetTheme(MakeTheme(false));
+                const int asyncPanel = asyncWs.OpenSceneEditor(asyncScene);
+                UiInput asyncIdle;
+                asyncIdle.time = 200.0;
+                asyncIdle.mouseX = 640.0f;
+                asyncIdle.mouseY = 400.0f;
+                (void)asyncWs.Update(asyncIdle);
+                const bool queuedAttach =
+                    asyncObjectId >= 0 &&
+                    asyncWs.AttachScriptFileForPreview(asyncPanel, asyncObjectId, queuedScript);
+                const bool compileStillRunning = asyncWs.ScriptCompileRunning();
+                const int scriptsWhileCompiling =
+                    asyncWs.SceneObjectScriptCount(asyncPanel, asyncObjectId);
+                asyncWs.WaitForScriptCompileForPreview();
+                const bool queuedBuilt = asyncWs.LastScriptBuildResult().success;
+                const int scriptsAfterBuild =
+                    asyncWs.SceneObjectScriptCount(asyncPanel, asyncObjectId);
+                check(queuedAttach && compileStillRunning && scriptsWhileCompiling == 0 &&
+                          queuedBuilt && scriptsAfterBuild == 1,
+                      "attaching a script compiles on a background worker, returns while it runs, and adds the component only after the build succeeds");
+
+                const bool brokenAttach =
+                    asyncWs.AttachScriptFileForPreview(asyncPanel, asyncObjectId, brokenScript);
+                asyncWs.WaitForScriptCompileForPreview();
+                SceneScriptField brokenField;
+                const bool brokenAbsent =
+                    asyncWs.SceneObjectScriptCount(asyncPanel, asyncObjectId) == 1 &&
+                    !asyncWs.SceneObjectScriptFieldForPreview(asyncPanel, asyncObjectId, 1,
+                                                               "Update", &brokenField);
+                check(brokenAttach && !asyncWs.LastScriptBuildResult().success && brokenAbsent,
+                      "a script that fails to compile is not added as a component on mount");
+
+                // Drop a new script on the object's row in the scene outliner.
+                const std::filesystem::path droppedScript = asyncScriptDir / L"Dropped.cpp";
+                writeAsyncScript(droppedScript,
+                                 "class Dropped : public IE::Component {\n"
+                                 "public:\n"
+                                 "    IE_FIELD int count = 3;\n"
+                                 "};\n");
+                (void)asyncWs.Update(asyncIdle);
+                int objectRow = -1;
+                for (int row = 0; row < asyncWs.OutlinerRowCount(asyncPanel); ++row) {
+                    if (!asyncWs.OutlinerRowIsCollection(asyncPanel, row) &&
+                        asyncWs.OutlinerRowId(asyncPanel, row) == asyncObjectId) {
+                        objectRow = row;
+                        break;
+                    }
+                }
+                const Rect objectRowRect =
+                    objectRow >= 0 ? asyncWs.OutlinerRowRect(asyncPanel, objectRow) : Rect{};
+                const bool droppedOnOutliner =
+                    objectRow >= 0 && objectRowRect.w > 1.0f &&
+                    asyncWs.DropExternalFilesAt(objectRowRect.center().x,
+                                                objectRowRect.center().y, {droppedScript});
+                const int scriptsWhileDropCompiles =
+                    asyncWs.SceneObjectScriptCount(asyncPanel, asyncObjectId);
+                asyncWs.WaitForScriptCompileForPreview();
+                check(droppedOnOutliner && scriptsWhileDropCompiles == 1 &&
+                          asyncWs.LastScriptBuildResult().success &&
+                          asyncWs.SceneObjectScriptCount(asyncPanel, asyncObjectId) == 2,
+                      "dropping a .cpp script on an object row in the scene outliner compiles first and then attaches it");
+            }
+        }
+
+        {
+            // ---- Ctrl+Shift+B (compile) and Ctrl+F5 (run) shortcuts ---------
+            ProjectStore shortcutStore(workRoot / L"script-shortcut-store");
+            Project shortcutProject;
+            std::string shortcutError;
+            const bool shortcutCreated =
+                shortcutStore.CreateProject("ShortcutKeys", workRoot, shortcutProject,
+                                            shortcutError, ProjectTemplate::Empty);
+            check(shortcutCreated, "script shortcut test project created");
+            if (shortcutCreated) {
+                const std::filesystem::path shortcutScene =
+                    shortcutProject.path / L"Assets" / L"Scenes" / L"Main.iscene";
+                const std::filesystem::path shortcutScriptDir =
+                    shortcutProject.path / L"Assets" / L"Scripts";
+                std::filesystem::create_directories(shortcutScriptDir, ec);
+                {
+                    std::ofstream out(shortcutScriptDir / L"ShortcutProbe.cpp",
+                                      std::ios::binary | std::ios::trunc);
+                    out << "class ShortcutProbe : public IE::Component {\n"
+                           "public:\n"
+                           "    IE_FIELD float value = 1.0f;\n"
+                           "};\n";
+                }
+                SceneDocument shortcutDoc;
+                if (shortcutDoc.LoadFromFile(shortcutScene) &&
+                    !shortcutDoc.Objects().empty()) {
+                    SceneScriptInstance instance;
+                    instance.path = "Assets/Scripts/ShortcutProbe.cpp";
+                    instance.className = "ShortcutProbe";
+                    SceneScriptField valueField;
+                    valueField.name = "value";
+                    valueField.type = static_cast<int>(ScriptFieldType::Float);
+                    valueField.value[0] = 1.0f;
+                    instance.fields.push_back(valueField);
+                    shortcutDoc.FindObject(shortcutDoc.Objects().front().id)
+                        ->scripts.push_back(std::move(instance));
+                    (void)shortcutDoc.SaveToFile(shortcutScene);
+                }
+                EditorPage shortcutPage(fonts,
+                                        workRoot / L"script-shortcut-settings.json");
+                shortcutPage.SetViewport(1280.0f, 800.0f, 1.0f);
+                shortcutPage.SetTheme(MakeTheme(false));
+                shortcutPage.SetProjectRoot(shortcutProject.path);
+                (void)shortcutPage.Workspace().OpenSceneEditor(shortcutScene);
+                UiInput shortcutIdle;
+                shortcutIdle.time = 300.0;
+                shortcutIdle.mouseX = 640.0f;
+                shortcutIdle.mouseY = 400.0f;
+                (void)shortcutPage.Update(shortcutIdle);
+
+                UiInput compileShortcut;
+                compileShortcut.time = 300.1;
+                compileShortcut.mouseX = 640.0f;
+                compileShortcut.mouseY = 400.0f;
+                compileShortcut.ctrl = true;
+                compileShortcut.shift = true;
+                compileShortcut.keys = {GLFW_KEY_B};
+                (void)shortcutPage.Update(compileShortcut);
+                const bool compileShortcutQueued =
+                    shortcutPage.Workspace().ScriptCompileRunning();
+                shortcutPage.Workspace().WaitForScriptCompileForPreview();
+                const bool compileShortcutBuilt =
+                    shortcutPage.Workspace().LastScriptBuildResult().success &&
+                    shortcutPage.Workspace().LastScriptBuildResult().didCompile;
+                check(compileShortcutQueued && compileShortcutBuilt,
+                      "Ctrl+Shift+B invokes the default-scene script compile");
+
+                // The existing automation hook makes the player window hidden
+                // and exits after one frame, so this never pops up a window.
+                wchar_t previousHeadless[256]{};
+                const DWORD previousHeadlessLength = GetEnvironmentVariableW(
+                    L"INTRO_ENGINE_RUN_HEADLESS_FRAMES", previousHeadless, 256);
+                SetEnvironmentVariableW(L"INTRO_ENGINE_RUN_HEADLESS_FRAMES", L"1");
+                UiInput runShortcut;
+                runShortcut.time = 300.3;
+                runShortcut.mouseX = 640.0f;
+                runShortcut.mouseY = 400.0f;
+                runShortcut.ctrl = true;
+                runShortcut.keys = {GLFW_KEY_F5};
+                (void)shortcutPage.Update(runShortcut);
+                shortcutPage.Workspace().WaitForScriptCompileForPreview();
+                auto shortcutLogHas = [&](const char* needle) {
+                    for (const std::string& line :
+                         shortcutPage.Workspace().ScriptDebugLogLines()) {
+                        if (line.find(needle) != std::string::npos) {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                const bool runLaunched = shortcutLogHas("已启动运行窗口");
+                bool runExited = false;
+                for (int i = 0; i < 400 && !runExited; ++i) {
+                    shortcutIdle.time += 0.05;
+                    (void)shortcutPage.Update(shortcutIdle);
+                    runExited = shortcutLogHas("运行进程已退出");
+                    if (!runExited) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                    }
+                }
+                if (previousHeadlessLength > 0 && previousHeadlessLength < 256) {
+                    SetEnvironmentVariableW(L"INTRO_ENGINE_RUN_HEADLESS_FRAMES",
+                                            previousHeadless);
+                } else {
+                    SetEnvironmentVariableW(L"INTRO_ENGINE_RUN_HEADLESS_FRAMES", nullptr);
+                }
+                check(runLaunched && runExited &&
+                          shortcutPage.Workspace().LastScriptBuildResult().success,
+                      "Ctrl+F5 compiles and then launches the player (headless verification run)");
             }
         }
 

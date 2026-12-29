@@ -351,6 +351,17 @@ void EditorPage::HandleMainInput(const UiInput& input) {
         return;
     }
 
+    // Run-menu commands are global shortcuts: they must work no matter which
+    // panel has focus (code editor, scene view, outliner, ...).
+    if (MatchesShortcut(input, shortcuts_.Binding(ShortcutAction::Compile))) {
+        workspace_.CompileProjectScriptsFromMenu();
+        return;
+    }
+    if (MatchesShortcut(input, shortcuts_.Binding(ShortcutAction::Run))) {
+        workspace_.RunProjectScriptsFromMenu();
+        return;
+    }
+
     if (input.mousePressed) {
         ClearPress();
         for (int i = 0; i < kMenuCount; ++i) {
@@ -385,6 +396,16 @@ void EditorPage::HandleMenuInput(const UiInput& input) {
         if (onOpenAdd) {
             onOpenAdd();
         }
+        return;
+    }
+    if (MatchesShortcut(input, shortcuts_.Binding(ShortcutAction::Compile))) {
+        CloseMenu();
+        workspace_.CompileProjectScriptsFromMenu();
+        return;
+    }
+    if (MatchesShortcut(input, shortcuts_.Binding(ShortcutAction::Run))) {
+        CloseMenu();
+        workspace_.RunProjectScriptsFromMenu();
         return;
     }
     if (ContainsKey(input, GLFW_KEY_ESCAPE)) {

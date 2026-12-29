@@ -79,6 +79,7 @@ bool EditorWorkspace::HandleCodeEditorInput(const UiInput& input) {
 
 CursorType EditorWorkspace::Update(const UiInput& input) {
     PollRunProcessLog();
+    PollScriptCompile();
     {
         Panel* focusedPanel = FindPanel(activePanelId_);
         const int focusedSceneId =

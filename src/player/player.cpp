@@ -2039,6 +2039,11 @@ bool PlayerApiSetFieldValue(int objectId, const char* component, const char* fie
             const int shape = static_cast<int>(in[0]);
             if (shape < 0 || shape > 2) return false;
             collider.shape = static_cast<SceneColliderShape>(shape);
+            if (collider.shape == SceneColliderShape::Auto) {
+                collider.boxPosition = {};
+                collider.boxRotation = {};
+                collider.boxScale = {1.0f, 1.0f, 1.0f};
+            }
             return true;
         }
         if (name == "capsuleDirection") {
@@ -2069,6 +2074,12 @@ bool PlayerApiSetFieldValue(int objectId, const char* component, const char* fie
         }
         Vec3* vector = nullptr;
         bool scaleVector = false;
+        if (collider.shape == SceneColliderShape::Auto &&
+            (name == "boxPosition" || name == "boxRotation" || name == "boxScale")) {
+            // An auto (mesh) collider follows the mesh and has no independent
+            // relative transform, matching the editor's inspector rules.
+            return false;
+        }
         if (name == "boxPosition") vector = &collider.boxPosition;
         else if (name == "boxRotation") vector = &collider.boxRotation;
         else if (name == "boxScale") { vector = &collider.boxScale; scaleVector = true; }
@@ -2666,7 +2677,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         }
 
         // Refresh the smoothed FPS before scripts run so Time::GetFPS()
-        // returns the same value the runtime overlay shows.
+        // returns the value scripts would read.
         fpsFrames += 1;
         const double fpsElapsed = now - fpsStart;
         if (fpsElapsed >= 0.5) {
@@ -2897,23 +2908,8 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             break;
         }
 
-        float scaleX = 1.0f;
-        float scaleY = 1.0f;
-        glfwGetWindowContentScale(window, &scaleX, &scaleY);
-        const float scale = std::max(1.0f, std::max(scaleX, scaleY));
-
         drawList.Clear();
 
-        char overlay[256]{};
-        std::snprintf(overlay, sizeof(overlay), "运行中  ·  %s  ·  %.0f FPS",
-                      sceneName.c_str(), static_cast<double>(fps));
-        const int textPx = std::max(11, static_cast<int>(std::lround(14.0f * scale)));
-        const float textX = 14.0f * scale;
-        const float baseline = 10.0f * scale + fonts.Ascent(FontAtlas::kFaceRegular, textPx);
-        drawList.AddText(fonts, textX + 1.2f * scale, baseline + 1.2f * scale, overlay,
-                         FontAtlas::kFaceRegular, textPx, Color{0, 0, 0, 150});
-        drawList.AddText(fonts, textX, baseline, overlay, FontAtlas::kFaceRegular, textPx,
-                         Color{255, 255, 255, 235});
         uiRuntime.Draw(doc, {static_cast<float>(fbWidth), static_cast<float>(fbHeight)},
                        uiCamera, fonts, drawList, projectRoot, true);
 

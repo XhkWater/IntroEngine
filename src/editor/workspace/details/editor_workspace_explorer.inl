@@ -817,10 +817,10 @@ bool EditorWorkspace::UpdateFileDropTarget() {
         if (!panel->scene.loaded) {
             return false;
         }
-        // A C++ script dropped on an object in the 3D view attaches to it and
-        // starts a script build.
+        // A C++ script dropped on an object in the 3D view or on an object row
+        // in the scene outliner compiles first and then attaches to it.
         if (singleValidFile(IsScriptFilePath) != nullptr) {
-            const int hitObject = PickSceneObject(*panel, mouseX_, mouseY_);
+            const int hitObject = SceneScriptDropTargetObject(*panel, mouseX_, mouseY_);
             if (hitObject >= 0) {
                 fileDropPanelId_ = panel->id;
                 fileDropKind_ = FileDropKind::SceneScript;

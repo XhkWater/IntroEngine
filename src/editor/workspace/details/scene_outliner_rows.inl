@@ -300,6 +300,22 @@ int EditorWorkspace::SceneObjectScriptCount(int panelId, int objectId) const {
     return object ? static_cast<int>(object->scripts.size()) : 0;
 }
 
+bool EditorWorkspace::SceneObjectColliderForPreview(int panelId, int objectId,
+                                                    SceneCollider* out) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return false;
+    }
+    const SceneObject* object = panel->scene.doc.FindObject(objectId);
+    if (!object || !object->collider.has_value()) {
+        return false;
+    }
+    if (out) {
+        *out = *object->collider;
+    }
+    return true;
+}
+
 bool EditorWorkspace::SceneObjectScriptFieldForPreview(
     int panelId, int objectId, int scriptIndex, const std::string& fieldName,
     SceneScriptField* out) const {

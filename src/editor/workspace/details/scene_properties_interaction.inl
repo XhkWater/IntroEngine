@@ -837,6 +837,13 @@ bool EditorWorkspace::SetScenePropertyEnum(Panel& panel, ScenePropertyField fiel
         }
         if (field == ScenePropertyField::ColliderShape) {
             collider.shape = static_cast<SceneColliderShape>(optionIndex);
+            if (collider.shape == SceneColliderShape::Auto) {
+                // Auto follows the mesh exactly. Drop any stale cube offsets
+                // so switching back to Cube starts from the mesh bounds.
+                collider.boxPosition = {};
+                collider.boxRotation = {};
+                collider.boxScale = {1.0f, 1.0f, 1.0f};
+            }
         } else {
             collider.capsuleDirection = static_cast<SceneCapsuleDirection>(optionIndex);
         }

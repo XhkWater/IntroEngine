@@ -633,6 +633,7 @@ inline Shape BuildShape(const SceneObject& owner, const Mat4& world) {
     }
 
     shape.kind = 0;
+    const bool autoShape = collider.shape == SceneColliderShape::Auto;
     Vec3 bboxMin{-0.5f, -0.5f, -0.5f};
     Vec3 bboxMax{0.5f, 0.5f, 0.5f};
     if (collider.shape == SceneColliderShape::Auto && owner.mesh.has_value()) {
@@ -642,12 +643,17 @@ inline Shape BuildShape(const SceneObject& owner, const Mat4& world) {
             bboxMax = max;
         }
     }
-    const M3 boxRotation = M3FromEuler(collider.boxRotation);
+    // Auto shapes follow the mesh bounds exactly: their relative position,
+    // rotation and scale are never user-editable and any stale serialized
+    // values are ignored.
+    const M3 boxRotation =
+        autoShape ? M3FromEuler(Vec3{}) : M3FromEuler(collider.boxRotation);
     const M3 worldRotation = M3Mul(objRotation, boxRotation);
     const Vec3 bboxSize = PSub(bboxMax, bboxMin);
     const Vec3 bboxCenter = PMul(PAdd(bboxMin, bboxMax), 0.5f);
-    const float boxScale[3] = {collider.boxScale.x, collider.boxScale.y, collider.boxScale.z};
-    const bool autoShape = collider.shape == SceneColliderShape::Auto;
+    const float boxScale[3] = {autoShape ? 1.0f : collider.boxScale.x,
+                               autoShape ? 1.0f : collider.boxScale.y,
+                               autoShape ? 1.0f : collider.boxScale.z};
     Vec3 axis[3];
     float extent[3];
     Vec3 scaledCenter{};
@@ -670,7 +676,8 @@ inline Shape BuildShape(const SceneObject& owner, const Mat4& world) {
     }
     shape.axes = M3FromColumns(axis[0], axis[1], axis[2]);
     shape.half = {extent[0], extent[1], extent[2]};
-    shape.center = Mat4Point(world, PAdd(collider.boxPosition, scaledCenter));
+    shape.center = Mat4Point(world, autoShape ? scaledCenter
+                                              : PAdd(collider.boxPosition, scaledCenter));
     shape.valid = true;
     return shape;
 }
@@ -999,12 +1006,16 @@ private:
                 } else {
                     Vec3 dims{std::fabs(collider.boxScale.x), std::fabs(collider.boxScale.y),
                               std::fabs(collider.boxScale.z)};
-                    if (collider.shape == SceneColliderShape::Auto && part->mesh.has_value()) {
-                        Vec3 min, max;
-                        if (SceneMeshLocalBounds(*part->mesh, min, max)) {
-                            dims = {std::fabs((max.x - min.x) * collider.boxScale.x),
-                                    std::fabs((max.y - min.y) * collider.boxScale.y),
-                                    std::fabs((max.z - min.z) * collider.boxScale.z)};
+                    if (collider.shape == SceneColliderShape::Auto) {
+                        // Auto ignores the stale relative scale, exactly like
+                        // BuildShape does for the actual collision geometry.
+                        dims = {1.0f, 1.0f, 1.0f};
+                        if (part->mesh.has_value()) {
+                            Vec3 min, max;
+                            if (SceneMeshLocalBounds(*part->mesh, min, max)) {
+                                dims = {std::fabs(max.x - min.x), std::fabs(max.y - min.y),
+                                        std::fabs(max.z - min.z)};
+                            }
                         }
                     }
                     inertia[0] += (dims.y * dims.y + dims.z * dims.z) / 12.0f;

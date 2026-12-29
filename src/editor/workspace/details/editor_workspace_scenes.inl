@@ -292,7 +292,7 @@ bool EditorWorkspace::DropScriptFileOnSceneObjectAt(
     if (panel.type != PanelType::SceneEditor || !panel.scene.loaded || paths.empty()) {
         return false;
     }
-    const int hitObject = PickSceneObject(panel, x, y);
+    const int hitObject = SceneScriptDropTargetObject(panel, x, y);
     if (hitObject < 0) {
         return false;
     }
@@ -304,6 +304,25 @@ bool EditorWorkspace::DropScriptFileOnSceneObjectAt(
         return AttachScriptFileToSceneObject(panel, hitObject, source);
     }
     return false;
+}
+
+int EditorWorkspace::SceneScriptDropTargetObject(Panel& panel, float x, float y) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
+        return -1;
+    }
+    const int hitObject = PickSceneObject(panel, x, y);
+    if (hitObject >= 0) {
+        return hitObject;
+    }
+    if (panel.scene.rowsDirty) {
+        RebuildOutlinerRows(panel);
+    }
+    const int row = OutlinerRowAt(panel, x, y);
+    if (row < 0 || row >= static_cast<int>(panel.scene.rows.size())) {
+        return -1;
+    }
+    const OutlinerRow& info = panel.scene.rows[static_cast<size_t>(row)];
+    return info.collection ? -1 : info.id;
 }
 
 bool EditorWorkspace::AttachScriptFileForPreview(int panelId, int objectId,
@@ -379,7 +398,7 @@ bool EditorWorkspace::AttachScriptFileToSceneObject(Panel& panel, int objectId,
         return false;
     }
 
-    int attached = 0;
+    bool hasNewClass = false;
     for (const intro::ScriptClassInfo& cls : parsed.classes) {
         bool duplicate = false;
         for (const SceneScriptInstance& existing : object->scripts) {
@@ -388,49 +407,211 @@ bool EditorWorkspace::AttachScriptFileToSceneObject(Panel& panel, int objectId,
                 break;
             }
         }
-        if (duplicate) {
-            continue;
+        if (!duplicate) {
+            hasNewClass = true;
+            break;
         }
-        SceneScriptInstance instance;
-        instance.path = relative;
-        instance.className = cls.name;
-        for (const intro::ScriptFieldInfo& fieldInfo : cls.fields) {
-            SceneScriptField field;
-            field.name = fieldInfo.name;
-            field.type = static_cast<int>(fieldInfo.type);
-            for (int i = 0; i < 4; ++i) {
-                field.value[i] = fieldInfo.defaultValues[i];
-            }
-            field.text = fieldInfo.defaultString;
-            instance.fields.push_back(std::move(field));
-        }
-        object->scripts.push_back(std::move(instance));
-        ++attached;
     }
-    InvalidateScriptInfoCache();
-    if (attached == 0) {
+    if (!hasNewClass) {
         LogInfo("Script '%s' is already attached to object %d", relative.c_str(), objectId);
         return false;
     }
-    MarkSceneDirty(panel);
-    CommitSceneHistory(panel, "挂载脚本组件");
-    activePanelId_ = panel.id;
-    LogInfo("Attached %d script component(s) from '%s' to '%s'", attached, relative.c_str(),
+
+    // Compile the candidate script before attaching it. The component is
+    // staged in the job and only added to the scene after the build succeeds,
+    // so a compile error never leaves a broken component behind.
+    ScriptCompileJob job;
+    AppendSceneScriptPaths(state.doc, job.scriptPaths);
+    if (std::find(job.scriptPaths.begin(), job.scriptPaths.end(), relative) ==
+        job.scriptPaths.end()) {
+        job.scriptPaths.push_back(relative);
+    }
+    job.attachments.push_back({panel.id, objectId, relative});
+    LogInfo("Compiling script '%s' before attaching it to '%s'", relative.c_str(),
             object->name.c_str());
-    CompileProjectScriptsForPanel(panel);
+    EnqueueScriptCompile(std::move(job));
+    activePanelId_ = panel.id;
     return true;
 }
 
-void EditorWorkspace::CompileProjectScriptsForPanel(Panel& panel) {
-    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
-        return;
+void EditorWorkspace::AppendSceneScriptPaths(const SceneDocument& doc,
+                                             std::vector<std::string>& out) const {
+    for (const SceneObject& object : doc.Objects()) {
+        for (const SceneScriptInstance& script : object.scripts) {
+            if (!script.path.empty() &&
+                std::find(out.begin(), out.end(), script.path) == out.end()) {
+                out.push_back(script.path);
+            }
+        }
     }
-    CompileProjectScriptsForDocument(panel.scene.doc);
 }
 
-void EditorWorkspace::CompileProjectScriptsForDocument(const SceneDocument& doc) {
-    InvalidateScriptInfoCache();
-    lastScriptBuild_ = intro::CompileProjectScripts(projectRoot_, doc);
+bool EditorWorkspace::SetSceneColliderEditModeForPreview(int panelId, bool enabled) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return false;
+    }
+    panel->scene.colliderEditMode = enabled;
+    return true;
+}
+
+void EditorWorkspace::EnqueueScriptCompile(ScriptCompileJob job) {
+    // A queued attach has not reached the scene document yet, so its script
+    // path is not part of the fresh snapshot above. Include every earlier
+    // staged attachment too; otherwise a build that starts after another
+    // attach succeeds could silently omit that newly attached script.
+    const auto addPendingAttachmentPaths = [&](const ScriptCompileJob& other) {
+        for (const PendingScriptAttachment& attachment : other.attachments) {
+            if (!attachment.relativePath.empty() &&
+                std::find(job.scriptPaths.begin(), job.scriptPaths.end(),
+                          attachment.relativePath) == job.scriptPaths.end()) {
+                job.scriptPaths.push_back(attachment.relativePath);
+            }
+        }
+    };
+    if (scriptCompileRunning_) {
+        addPendingAttachmentPaths(runningScriptCompileJob_);
+    }
+    for (const ScriptCompileJob& queued : scriptCompileQueue_) {
+        addPendingAttachmentPaths(queued);
+    }
+    // Show the output drawer immediately so "正在编译…" is visible while the
+    // background worker runs.
+    ShowScriptOutput(0);
+    scriptCompileQueue_.push_back(std::move(job));
+    StartNextScriptCompile();
+}
+
+void EditorWorkspace::StartNextScriptCompile() {
+    if (scriptCompileRunning_ || scriptCompileQueue_.empty()) {
+        return;
+    }
+    if (scriptCompileThread_.joinable()) {
+        scriptCompileThread_.join();
+    }
+    runningScriptCompileJob_ = std::move(scriptCompileQueue_.front());
+    scriptCompileQueue_.pop_front();
+    auto worker = std::make_shared<ScriptCompileWorker>();
+    const std::filesystem::path root = projectRoot_;
+    const std::vector<std::string> paths = runningScriptCompileJob_.scriptPaths;
+    scriptCompileWorker_ = worker;
+    scriptCompileRunning_ = true;
+    // The worker only receives the project root and a snapshot of the script
+    // paths; it never touches the scene documents or any editor state.
+    scriptCompileThread_ = std::thread([worker, root, paths]() {
+        intro::ScriptBuildResult built = intro::CompileProjectScriptPaths(root, paths);
+        {
+            std::lock_guard<std::mutex> lock(worker->mutex);
+            worker->result = std::move(built);
+        }
+        worker->finished.store(true);
+    });
+    LogInfo("Script compile started in the background");
+}
+
+void EditorWorkspace::PollScriptCompile() {
+    if (!scriptCompileRunning_ || !scriptCompileWorker_ ||
+        !scriptCompileWorker_->finished.load()) {
+        return;
+    }
+    if (scriptCompileThread_.joinable()) {
+        scriptCompileThread_.join();
+    }
+    intro::ScriptBuildResult built;
+    {
+        std::lock_guard<std::mutex> lock(scriptCompileWorker_->mutex);
+        built = std::move(scriptCompileWorker_->result);
+    }
+    scriptCompileWorker_.reset();
+    scriptCompileRunning_ = false;
+    ScriptCompileJob finishedJob = std::move(runningScriptCompileJob_);
+    runningScriptCompileJob_ = ScriptCompileJob{};
+    ApplyScriptCompileResult(finishedJob, std::move(built));
+    StartNextScriptCompile();
+}
+
+void EditorWorkspace::WaitForScriptCompileForPreview(int timeoutMs) {
+    const auto start = std::chrono::steady_clock::now();
+    PollScriptCompile();
+    while (scriptCompileRunning_ || !scriptCompileQueue_.empty()) {
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start)
+                .count() >= timeoutMs) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        PollScriptCompile();
+    }
+}
+
+void EditorWorkspace::ApplyPendingScriptAttachments(
+    const intro::ScriptBuildResult& build,
+    const std::vector<PendingScriptAttachment>& attachments) {
+    if (!build.success) {
+        return;
+    }
+    std::vector<int> changedPanels;
+    for (const PendingScriptAttachment& pending : attachments) {
+        Panel* panel = FindPanel(pending.panelId);
+        if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+            continue;
+        }
+        SceneObject* object = panel->scene.doc.FindObject(pending.objectId);
+        if (!object) {
+            continue;
+        }
+        int attached = 0;
+        for (const intro::ScriptClassInfo& cls : build.classes) {
+            if (cls.sourcePath != pending.relativePath) {
+                continue;
+            }
+            bool duplicate = false;
+            for (const SceneScriptInstance& existing : object->scripts) {
+                if (existing.path == pending.relativePath && existing.className == cls.name) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate) {
+                continue;
+            }
+            SceneScriptInstance instance;
+            instance.path = pending.relativePath;
+            instance.className = cls.name;
+            for (const intro::ScriptFieldInfo& fieldInfo : cls.fields) {
+                SceneScriptField field;
+                field.name = fieldInfo.name;
+                field.type = static_cast<int>(fieldInfo.type);
+                for (int i = 0; i < 4; ++i) {
+                    field.value[i] = fieldInfo.defaultValues[i];
+                }
+                field.text = fieldInfo.defaultString;
+                instance.fields.push_back(std::move(field));
+            }
+            object->scripts.push_back(std::move(instance));
+            ++attached;
+        }
+        if (attached == 0) {
+            continue;
+        }
+        InvalidateScriptInfoCache();
+        MarkSceneDirty(*panel);
+        CommitSceneHistory(*panel, "挂载脚本组件");
+        if (std::find(changedPanels.begin(), changedPanels.end(), panel->id) ==
+            changedPanels.end()) {
+            changedPanels.push_back(panel->id);
+        }
+        LogInfo("Attached %d script component(s) from '%s' to '%s'", attached,
+                pending.relativePath.c_str(), object->name.c_str());
+    }
+    if (!changedPanels.empty()) {
+        activePanelId_ = changedPanels.back();
+    }
+}
+
+void EditorWorkspace::ApplyScriptCompileResult(const ScriptCompileJob& job,
+                                               intro::ScriptBuildResult&& built) {
+    lastScriptBuild_ = std::move(built);
     scriptDebugLog_.clear();
     scriptDebugLog_.push_back("[" + lastScriptBuild_.summary + "]");
     for (const intro::ScriptMessage& message : lastScriptBuild_.messages) {
@@ -453,43 +634,44 @@ void EditorWorkspace::CompileProjectScriptsForDocument(const SceneDocument& doc)
     // The player always starts the project's default scene through that
     // scene's default camera. Block "编译" (and therefore "运行") when there is
     // no such scene or camera, instead of letting the player fail at startup.
-    // Prefer the in-memory copy so an explicit default-camera change works
-    // before the scene has been saved again.
-    const auto addRunBlockingError = [&](const std::string& text) {
-        if (lastScriptBuild_.summary.empty() ||
-            lastScriptBuild_.summary.rfind("编译成功", 0) == 0) {
-            lastScriptBuild_.summary = "编译失败：默认场景未就绪";
-        }
-        lastScriptBuild_.success = false;
-        lastScriptBuild_.messages.push_back({intro::ScriptMessage::Kind::Error, text});
-        scriptDebugLog_.push_back("[错误] " + text);
-        LogWarn("Script compile blocked: %s", text.c_str());
-    };
-    const std::filesystem::path defaultScene = DefaultScenePath();
-    if (defaultScene.empty()) {
-        addRunBlockingError("项目没有默认场景，无法运行；请先在项目中添加场景并设置默认场景");
-    } else {
-        const SceneDocument* defaultDoc = nullptr;
-        SceneDocument loadedDefault;
-        for (const auto& panel : panels_) {
-            if (panel->type == PanelType::SceneEditor && panel->scene.loaded &&
-                SamePathIgnoringCase(panel->scenePath, defaultScene)) {
-                defaultDoc = &panel->scene.doc;
-                break;
+    if (job.validateDefaultScene) {
+        const auto addRunBlockingError = [&](const std::string& text) {
+            if (lastScriptBuild_.summary.empty() ||
+                lastScriptBuild_.summary.rfind("编译成功", 0) == 0) {
+                lastScriptBuild_.summary = "编译失败：默认场景未就绪";
             }
-        }
-        if (!defaultDoc) {
-            if (loadedDefault.LoadFromFile(defaultScene)) {
-                defaultDoc = &loadedDefault;
-            } else {
-                addRunBlockingError("默认场景加载失败：" +
-                                    platform::PathToUtf8(defaultScene));
+            lastScriptBuild_.success = false;
+            lastScriptBuild_.messages.push_back({intro::ScriptMessage::Kind::Error, text});
+            scriptDebugLog_.push_back("[错误] " + text);
+            LogWarn("Script compile blocked: %s", text.c_str());
+        };
+        const std::filesystem::path defaultScene = DefaultScenePath();
+        if (defaultScene.empty()) {
+            addRunBlockingError(
+                "项目没有默认场景，无法运行；请先在项目中添加场景并设置默认场景");
+        } else {
+            const SceneDocument* defaultDoc = nullptr;
+            SceneDocument loadedDefault;
+            for (const auto& panel : panels_) {
+                if (panel->type == PanelType::SceneEditor && panel->scene.loaded &&
+                    SamePathIgnoringCase(panel->scenePath, defaultScene)) {
+                    defaultDoc = &panel->scene.doc;
+                    break;
+                }
             }
-        }
-        if (defaultDoc && defaultDoc->DefaultCameraId() < 0) {
-            addRunBlockingError("默认场景 " +
-                                platform::PathToUtf8(defaultScene.filename()) +
-                                " 没有默认相机，无法运行；请在场景属性中设置默认相机后重新编译");
+            if (!defaultDoc) {
+                if (loadedDefault.LoadFromFile(defaultScene)) {
+                    defaultDoc = &loadedDefault;
+                } else {
+                    addRunBlockingError("默认场景加载失败：" +
+                                        platform::PathToUtf8(defaultScene));
+                }
+            }
+            if (defaultDoc && defaultDoc->DefaultCameraId() < 0) {
+                addRunBlockingError(
+                    "默认场景 " + platform::PathToUtf8(defaultScene.filename()) +
+                    " 没有默认相机，无法运行；请在场景属性中设置默认相机后重新编译");
+            }
         }
     }
 
@@ -497,7 +679,37 @@ void EditorWorkspace::CompileProjectScriptsForDocument(const SceneDocument& doc)
         scriptDebugLog_.front() = "[" + lastScriptBuild_.summary + "]";
     }
     LogInfo("Script build finished: %s", lastScriptBuild_.summary.c_str());
-    ShowScriptOutput(0);
+
+    if (lastScriptBuild_.success) {
+        if (!job.attachments.empty()) {
+            ApplyPendingScriptAttachments(lastScriptBuild_, job.attachments);
+        }
+        if (job.runOnSuccess) {
+            LaunchPlayerProcess();
+        }
+    }
+}
+
+void EditorWorkspace::CompileProjectScriptsForPanel(
+    Panel& panel, const std::vector<std::string>& extraScriptPaths) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
+        return;
+    }
+    ScriptCompileJob job;
+    AppendSceneScriptPaths(panel.scene.doc, job.scriptPaths);
+    for (const std::string& path : extraScriptPaths) {
+        if (!path.empty() && std::find(job.scriptPaths.begin(), job.scriptPaths.end(), path) ==
+                                 job.scriptPaths.end()) {
+            job.scriptPaths.push_back(path);
+        }
+    }
+    EnqueueScriptCompile(std::move(job));
+}
+
+void EditorWorkspace::CompileProjectScriptsForDocument(const SceneDocument& doc) {
+    ScriptCompileJob job;
+    AppendSceneScriptPaths(doc, job.scriptPaths);
+    EnqueueScriptCompile(std::move(job));
 }
 
 void EditorWorkspace::CompileLoadedSceneScripts(bool showOnFailure) {
@@ -811,6 +1023,11 @@ void EditorWorkspace::RequestPendingScriptSync() {
     if (pendingScriptSyncPaths_.empty() || !editorWindowFocused_) {
         return;
     }
+    // Never block the UI thread behind a background compile. The pending
+    // paths stay queued; Update retries once the worker has finished.
+    if (scriptCompileRunning_) {
+        return;
+    }
     Panel* active = FindPanel(activePanelId_);
     if (!active || active->type != PanelType::SceneEditor || !active->scene.loaded) {
         return;
@@ -977,23 +1194,30 @@ void EditorWorkspace::PollScriptFileChanges(double time) {
 }
 
 void EditorWorkspace::CompileProjectScriptsFromMenu() {
+    (void)QueueDefaultSceneCompile(false);
+}
+
+bool EditorWorkspace::QueueDefaultSceneCompile(bool runOnSuccess) {
     const std::filesystem::path defaultScene = DefaultScenePath();
-    Panel* target = nullptr;
-    for (auto& panel : panels_) {
+    SceneDocument defaultDoc;
+    const SceneDocument* doc = nullptr;
+    for (const auto& panel : panels_) {
         if (panel->type == PanelType::SceneEditor && panel->scene.loaded &&
             SamePathIgnoringCase(panel->scenePath, defaultScene)) {
-            target = panel.get();
+            doc = &panel->scene.doc;
             break;
         }
     }
-    if (target) {
-        CompileProjectScriptsForPanel(*target);
-        return;
+    if (!doc && !defaultScene.empty() && defaultDoc.LoadFromFile(defaultScene)) {
+        doc = &defaultDoc;
     }
-    SceneDocument defaultDoc;
-    if (!defaultScene.empty() && defaultDoc.LoadFromFile(defaultScene)) {
-        CompileProjectScriptsForDocument(defaultDoc);
-        return;
+    if (doc) {
+        ScriptCompileJob job;
+        AppendSceneScriptPaths(*doc, job.scriptPaths);
+        job.validateDefaultScene = true;
+        job.runOnSuccess = runOnSuccess;
+        EnqueueScriptCompile(std::move(job));
+        return true;
     }
     lastScriptBuild_ = intro::ScriptBuildResult{};
     lastScriptBuild_.success = false;
@@ -1005,4 +1229,5 @@ void EditorWorkspace::CompileProjectScriptsFromMenu() {
     scriptDebugLog_.clear();
     scriptDebugLog_.push_back("[编译失败] " + lastScriptBuild_.messages.back().text);
     ShowScriptOutput(0);
+    return false;
 }

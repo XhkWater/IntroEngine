@@ -330,6 +330,12 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
         SceneObject* active = doc.FindObject(state.activeObject);
         if (active != nullptr && active->collider.has_value()) {
             const SceneCollider& collider = *active->collider;
+            if (collider.shape == SceneColliderShape::Auto) {
+                // An auto (mesh) collider has no independent relative
+                // transform. Consume G / R / S as no-ops instead of letting
+                // them fall through to an object transform.
+                return true;
+            }
             const Mat4 world = doc.WorldMatrix(active->id);
             const Vec3 localPivot = collider.shape == SceneColliderShape::Capsule
                                         ? collider.capsulePosition

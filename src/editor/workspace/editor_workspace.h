@@ -2,13 +2,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -604,6 +608,9 @@ public:
     // panel). Returns the new object id or -1.
     int AddUiObjectForPreview(int panelId, SceneUiWidgetType type);
     int SceneObjectScriptCount(int panelId, int objectId) const;
+    bool SceneObjectColliderForPreview(int panelId, int objectId, SceneCollider* out) const;
+    bool SetSceneColliderFieldForPreview(int panelId, int objectId, ScenePropertyField field,
+                                         float value, std::string* error = nullptr);
     bool AttachScriptFileForPreview(int panelId, int objectId,
                                     const std::filesystem::path& source);
     bool SceneObjectScriptFieldForPreview(int panelId, int objectId, int scriptIndex,
@@ -732,6 +739,13 @@ public:
     // standalone player window.
     void CompileProjectScriptsFromMenu();
     void RunProjectScriptsFromMenu();
+    // True while a background script compile is queued or running.
+    bool ScriptCompileRunning() const { return scriptCompileRunning_; }
+    // Preview / self-test hook: blocks until all queued script compiles have
+    // finished and their results have been applied on the calling thread.
+    void WaitForScriptCompileForPreview(int timeoutMs = 180000);
+    // Preview / self-test hook: toggles the Collider edit mode without a click.
+    bool SetSceneColliderEditModeForPreview(int panelId, bool enabled);
     // Called by the editor window on focus transitions. Pending script rebuilds
     // wait until the window and a scene editor are focused again.
     void NotifyEditorWindowFocus(bool focused);
@@ -1922,9 +1936,13 @@ private:
     // (x, y) in the scene view, then compile the project's scripts.
     bool DropScriptFileOnSceneObjectAt(Panel& panel, float x, float y,
                                        const std::vector<std::filesystem::path>& paths);
+    // Object under a script drop: a mesh in the 3D view or an object row in
+    // the scene outliner (collections and empty space return -1).
+    int SceneScriptDropTargetObject(Panel& panel, float x, float y);
     bool AttachScriptFileToSceneObject(Panel& panel, int objectId,
                                        const std::filesystem::path& source);
-    void CompileProjectScriptsForPanel(Panel& panel);
+    void CompileProjectScriptsForPanel(Panel& panel,
+                                       const std::vector<std::string>& extraScriptPaths = {});
     void CompileProjectScriptsForDocument(const SceneDocument& doc);
     // Rebuilds the script library from every loaded scene and refreshes the
     // output / diagnostic log. Used after deleting scripts and by focus sync.
@@ -2404,6 +2422,41 @@ private:
     // Last script build result shown in the output / diagnostics drawer.
     intro::ScriptBuildResult lastScriptBuild_;
     std::vector<std::string> scriptDebugLog_;
+    // Staged script component adds. A script is only attached after its build
+    // succeeds, so compile errors never leave a broken component behind.
+    struct PendingScriptAttachment {
+        int panelId = -1;
+        int objectId = -1;
+        std::string relativePath;
+    };
+    struct ScriptCompileJob {
+        std::vector<std::string> scriptPaths;
+        std::vector<PendingScriptAttachment> attachments;
+        bool validateDefaultScene = false;
+        bool runOnSuccess = false;
+    };
+    struct ScriptCompileWorker {
+        std::atomic<bool> finished{false};
+        std::mutex mutex;
+        intro::ScriptBuildResult result;
+    };
+    void AppendSceneScriptPaths(const SceneDocument& doc,
+                                std::vector<std::string>& out) const;
+    void EnqueueScriptCompile(ScriptCompileJob job);
+    void StartNextScriptCompile();
+    void PollScriptCompile();
+    void ApplyScriptCompileResult(const ScriptCompileJob& job,
+                                  intro::ScriptBuildResult&& result);
+    void ApplyPendingScriptAttachments(
+        const intro::ScriptBuildResult& build,
+        const std::vector<PendingScriptAttachment>& attachments);
+    bool QueueDefaultSceneCompile(bool runOnSuccess);
+    void LaunchPlayerProcess();
+    std::deque<ScriptCompileJob> scriptCompileQueue_;
+    std::shared_ptr<ScriptCompileWorker> scriptCompileWorker_;
+    ScriptCompileJob runningScriptCompileJob_;
+    std::thread scriptCompileThread_;
+    bool scriptCompileRunning_ = false;
     // Output drawer (运行 → 编译 / 运行 diagnostics).
     struct ScriptOutputLayout {
         Rect drawer{};

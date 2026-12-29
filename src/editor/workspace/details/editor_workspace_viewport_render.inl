@@ -952,8 +952,15 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
                         drawSegment(top + offset, bottom + offset, thickness, dim);
                     }
                 } else {
+                    const bool autoShape = collider.shape == SceneColliderShape::Auto;
                     Vec3 boxCols[3];
-                    eulerColumns(collider.boxRotation, boxCols);
+                    if (autoShape) {
+                        boxCols[0] = {1.0f, 0.0f, 0.0f};
+                        boxCols[1] = {0.0f, 1.0f, 0.0f};
+                        boxCols[2] = {0.0f, 0.0f, 1.0f};
+                    } else {
+                        eulerColumns(collider.boxRotation, boxCols);
+                    }
                     Vec3 bboxMin{-0.5f, -0.5f, -0.5f};
                     Vec3 bboxMax{0.5f, 0.5f, 0.5f};
                     if (collider.shape == SceneColliderShape::Auto && active->mesh.has_value()) {
@@ -963,14 +970,16 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
                             bboxMax = meshMax;
                         }
                     }
-                    const bool autoShape = collider.shape == SceneColliderShape::Auto;
                     const Vec3 size{bboxMax.x - bboxMin.x, bboxMax.y - bboxMin.y,
                                     bboxMax.z - bboxMin.z};
                     const Vec3 centerOffset{
-                        (bboxMin.x + bboxMax.x) * 0.5f * collider.boxScale.x,
-                        (bboxMin.y + bboxMax.y) * 0.5f * collider.boxScale.y,
-                        (bboxMin.z + bboxMax.z) * 0.5f * collider.boxScale.z};
-                    Vec3 centerLocal = collider.boxPosition;
+                        (bboxMin.x + bboxMax.x) * 0.5f *
+                            (autoShape ? 1.0f : collider.boxScale.x),
+                        (bboxMin.y + bboxMax.y) * 0.5f *
+                            (autoShape ? 1.0f : collider.boxScale.y),
+                        (bboxMin.z + bboxMax.z) * 0.5f *
+                            (autoShape ? 1.0f : collider.boxScale.z)};
+                    Vec3 centerLocal = autoShape ? Vec3{} : collider.boxPosition;
                     if (autoShape) {
                         for (int i = 0; i < 3; ++i) {
                             centerLocal = centerLocal + boxCols[i] *
@@ -992,8 +1001,10 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
                                                    ? (i == 0 ? size.x : (i == 1 ? size.y : size.z))
                                                    : 1.0f;
                         const float boxExtent =
-                            i == 0 ? collider.boxScale.x
-                                    : (i == 1 ? collider.boxScale.y : collider.boxScale.z);
+                            autoShape ? 1.0f
+                                      : (i == 0 ? collider.boxScale.x
+                                                : (i == 1 ? collider.boxScale.y
+                                                          : collider.boxScale.z));
                         extent[i] = std::max(0.0005f, 0.5f * std::fabs(boxExtent) * sizeAxis *
                                                           std::sqrt(Dot(scaledLocal, scaledLocal)));
                     }

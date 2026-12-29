@@ -188,6 +188,9 @@ bool EditorWorkspace::SetProjectFixedInterval(float seconds) {
 }
 
 EditorWorkspace::~EditorWorkspace() {
+    if (scriptCompileThread_.joinable()) {
+        scriptCompileThread_.join();
+    }
     if (runProcess_) {
         CloseHandle(static_cast<HANDLE>(runProcess_));
         runProcess_ = nullptr;
