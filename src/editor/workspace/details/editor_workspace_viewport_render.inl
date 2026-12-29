@@ -1150,6 +1150,39 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     drawList.SetScissor(body);
     drawSceneUi();
 
+    // Selected UI panels / widgets get a crisp outline; a selected Text widget
+    // also shows the two draggable corners of its stored text box.
+    {
+        const SceneDocument& doc = panel.scene.doc;
+        const Color outline{0x6A, 0xB0, 0xFF, 235};
+        const float thickness = std::max(1.0f, S(1.4f));
+        for (const SceneObject& object : doc.Objects()) {
+            if (!object.ui.has_value() || !object.ui->visible ||
+                !doc.IsObjectEffectivelyVisible(object.id)) {
+                continue;
+            }
+            const bool selected = panel.scene.selected.count(object.id) > 0 ||
+                                  panel.scene.activeObject == object.id;
+            if (!selected) continue;
+            Vec2 corners[4]{};
+            if (!sceneUiWidgets_.WidgetQuad(object.id, corners)) continue;
+            for (int i = 0; i < 4; ++i) {
+                drawList.AddLine(corners[i], corners[(i + 1) % 4], thickness, outline);
+            }
+            if (object.ui->type == SceneUiWidgetType::Text) {
+                const float half = std::max(4.0f, S(4.5f));
+                const Color fill{0xF8, 0xFA, 0xFC, 245};
+                for (int i : {0, 2}) {
+                    const Rect handle{corners[i].x - half, corners[i].y - half, half * 2.0f,
+                                      half * 2.0f};
+                    drawList.AddRect(handle, fill);
+                    drawList.AddRoundedRectOutline(handle, S(1.5f),
+                                                   std::max(1.0f, S(1.2f)), outline);
+                }
+            }
+        }
+    }
+
     // Blender-style orientation gizmo in the top-right corner: coloured X/Y/Z
     // handles plus darker opposite handles, sorted back to front.
     const float gizmoRadius = std::min(S(34.0f), std::min(body.w, body.h) * 0.12f);

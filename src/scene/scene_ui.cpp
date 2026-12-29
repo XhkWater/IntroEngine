@@ -48,6 +48,18 @@ const char* SceneUiWidgetTypeDisplayName(SceneUiWidgetType type) {
     return "UI 图片";
 }
 
+const char* SceneUiHudAnchorDisplayName(int anchor) {
+    switch (static_cast<SceneUiHudAnchor>(std::clamp(anchor, 0, 5))) {
+    case SceneUiHudAnchor::TopLeft: return "左上";
+    case SceneUiHudAnchor::TopCenter: return "上中";
+    case SceneUiHudAnchor::TopRight: return "右上";
+    case SceneUiHudAnchor::BottomLeft: return "左下";
+    case SceneUiHudAnchor::BottomCenter: return "下中";
+    case SceneUiHudAnchor::BottomRight: return "右下";
+    }
+    return "左上";
+}
+
 bool SceneUiWidgetTypeFromName(const std::string& name, SceneUiWidgetType& out) {
     for (int i = 0; i <= static_cast<int>(SceneUiWidgetType::Panel); ++i) {
         const SceneUiWidgetType type = static_cast<SceneUiWidgetType>(i);
@@ -146,6 +158,27 @@ void NormalizeSceneUiElement(SceneUiElement& ui) {
                                 16.0f, 16384.0f);
     ui.panelSize.y = std::clamp(std::isfinite(ui.panelSize.y) ? ui.panelSize.y : 540.0f,
                                 16.0f, 16384.0f);
+    ui.hudAnchor = std::clamp(ui.hudAnchor, 0, 5);
+    ui.layer = std::clamp(std::isfinite(static_cast<float>(ui.layer)) ? ui.layer : 0,
+                          -10000, 10000);
+    if (!std::isfinite(ui.textRectTopLeft.x) || !std::isfinite(ui.textRectTopLeft.y)) {
+        ui.textRectTopLeft = {-240.0f, 60.0f};
+    }
+    if (!std::isfinite(ui.textRectBottomRight.x) || !std::isfinite(ui.textRectBottomRight.y)) {
+        ui.textRectBottomRight = {240.0f, -60.0f};
+    }
+    if (ui.textRectBottomRight.x < ui.textRectTopLeft.x) {
+        std::swap(ui.textRectTopLeft.x, ui.textRectBottomRight.x);
+    }
+    if (ui.textRectTopLeft.y < ui.textRectBottomRight.y) {
+        std::swap(ui.textRectTopLeft.y, ui.textRectBottomRight.y);
+    }
+    if (ui.textRectBottomRight.x - ui.textRectTopLeft.x < 16.0f) {
+        ui.textRectBottomRight.x = ui.textRectTopLeft.x + 16.0f;
+    }
+    if (ui.textRectTopLeft.y - ui.textRectBottomRight.y < 16.0f) {
+        ui.textRectBottomRight.y = ui.textRectTopLeft.y - 16.0f;
+    }
     ui.fontSize = std::clamp(std::isfinite(ui.fontSize) ? ui.fontSize : 32.0f, 6.0f, 256.0f);
     ui.cornerRadius =
         std::clamp(std::isfinite(ui.cornerRadius) ? ui.cornerRadius : 0.0f, 0.0f, 512.0f);

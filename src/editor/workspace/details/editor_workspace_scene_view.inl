@@ -367,6 +367,16 @@ int EditorWorkspace::PickSceneObject(const Panel& panel, float x, float y,
         return -1;
     }
     const SceneDocument& doc = panel.scene.doc;
+    // UI panels and widgets paint above the shaded scene, so pick them first
+    // using the same geometry and layer ordering as the renderer.
+    const int uiHit = sceneUiWidgets_.HitTest(doc, x, y);
+    if (uiHit >= 0) {
+        if (hitPoint != nullptr) {
+            const Mat4 world = doc.WorldMatrix(uiHit);
+            *hitPoint = {world.m[0][3], world.m[1][3], world.m[2][3]};
+        }
+        return uiHit;
+    }
     const ViewportCamera camera = BuildViewportCamera(panel.view, body);
     // Markers (lights, empties and unrendered meshes) are drawn after all
     // shaded geometry and therefore sit on top of it, without a depth test.
@@ -685,9 +695,234 @@ void EditorWorkspace::UpdateSceneViewportHover() {
     hoverSceneObjectId_ = PickSceneObject(*panel, mouseX_, mouseY_);
 }
 
+bool EditorWorkspace::SceneUiPointToWidgetLocal(const Panel& panel, const SceneObject& widget,
+                                                float x, float y, Vec2& out) const {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded ||
+        !widget.ui.has_value()) {
+        return false;
+    }
+    const SceneDocument& doc = panel.scene.doc;
+    const int panelId = doc.NearestUiPanelAncestor(widget.id);
+    const SceneObject* panelObject = doc.FindObject(panelId);
+    if (!panelObject || !panelObject->ui.has_value() ||
+        panelObject->ui->type != SceneUiWidgetType::Panel) {
+        return false;
+    }
+    Vec2 offset{widget.transform.position.x, widget.transform.position.y};
+    size_t guard = 0;
+    for (int parent = widget.parentObjectId;
+         parent != -1 && parent != panelObject->id && guard++ <= doc.Objects().size();) {
+        const SceneObject* node = doc.FindObject(parent);
+        if (node == nullptr) break;
+        offset.x += node->transform.position.x;
+        offset.y += node->transform.position.y;
+        parent = node->parentObjectId;
+    }
+    const float panelScaleX = std::max(0.001f, std::fabs(panelObject->transform.scale.x));
+    const float panelScaleY = std::max(0.001f, std::fabs(panelObject->transform.scale.y));
+    Vec2 designAbs{};
+    if (panelObject->ui->hud) {
+        Vec2 panelCorners[4]{};
+        if (!sceneUiWidgets_.WidgetQuad(panelId, panelCorners)) {
+            return false;
+        }
+        const Rect body = SceneBodyRect(panel);
+        const float fit =
+            std::min(body.w / std::max(1.0f, panelObject->ui->hudDesignSize.x),
+                     body.h / std::max(1.0f, panelObject->ui->hudDesignSize.y));
+        const float centerX = (panelCorners[0].x + panelCorners[2].x) * 0.5f;
+        const float centerY = (panelCorners[0].y + panelCorners[2].y) * 0.5f;
+        const float panelAngle =
+            panelObject->transform.rotation.z * 3.14159265358979323846f / 180.0f;
+        const float pc = std::cos(panelAngle);
+        const float ps = std::sin(panelAngle);
+        const float rx = (x - centerX) / std::max(1.0e-5f, fit);
+        const float ry = -(y - centerY) / std::max(1.0e-5f, fit);
+        const float ux = rx * pc + ry * ps;
+        const float uy = -rx * ps + ry * pc;
+        designAbs.x = ux / std::max(1.0e-5f, panelScaleX);
+        designAbs.y = uy / std::max(1.0e-5f, panelScaleY);
+    } else {
+        const Rect body = SceneBodyRect(panel);
+        const ViewportCamera camera = BuildViewportCamera(panel.view, body);
+        const Mat4 world = doc.WorldMatrix(panelId);
+        Mat4 worldInverse = IdentityMat4();
+        if (!InvertMat4(world, worldInverse)) {
+            return false;
+        }
+        const Vec3 planePoint{world.m[0][3], world.m[1][3], world.m[2][3]};
+        const Vec3 normal{world.m[0][1], world.m[1][1], world.m[2][1]};
+        Vec3 rayOrigin{};
+        Vec3 rayDirection{};
+        if (camera.perspective) {
+            const float cx = (x - camera.center.x) / std::max(1.0e-5f, camera.focal);
+            const float cy = -(y - camera.center.y) / std::max(1.0e-5f, camera.focal);
+            rayOrigin = camera.eye;
+            rayDirection = camera.right * cx + camera.up * cy + camera.forward;
+        } else {
+            const float cx = (x - camera.center.x) / std::max(1.0e-5f, camera.orthoScale);
+            const float cy = -(y - camera.center.y) / std::max(1.0e-5f, camera.orthoScale);
+            rayOrigin = camera.eye + camera.right * cx + camera.up * cy;
+            rayDirection = camera.forward;
+        }
+        const float denom = Dot(normal, rayDirection);
+        if (std::fabs(denom) < 1.0e-8f) {
+            return false;
+        }
+        const float t = Dot(planePoint - rayOrigin, normal) / denom;
+        const Vec3 hit = rayOrigin + rayDirection * t;
+        const Vec3 local{worldInverse.m[0][0] * hit.x + worldInverse.m[0][1] * hit.y +
+                             worldInverse.m[0][2] * hit.z + worldInverse.m[0][3],
+                         worldInverse.m[1][0] * hit.x + worldInverse.m[1][1] * hit.y +
+                             worldInverse.m[1][2] * hit.z + worldInverse.m[1][3],
+                         worldInverse.m[2][0] * hit.x + worldInverse.m[2][1] * hit.y +
+                             worldInverse.m[2][2] * hit.z + worldInverse.m[2][3]};
+        designAbs = {local.x * 100.0f, local.z * 100.0f};
+    }
+    const float scaleX = std::max(0.0001f, std::fabs(widget.transform.scale.x));
+    const float scaleY = std::max(0.0001f, std::fabs(widget.transform.scale.y));
+    const float angle = widget.transform.rotation.z * 3.14159265358979323846f / 180.0f;
+    const float cs = std::cos(angle);
+    const float sn = std::sin(angle);
+    const float relX = designAbs.x - offset.x;
+    const float relY = designAbs.y - offset.y;
+    out.x = (relX * cs + relY * sn) / scaleX;
+    out.y = (-relX * sn + relY * cs) / scaleY;
+    return true;
+}
+
+bool EditorWorkspace::TryStartSceneUiTextResize(Panel& panel, const UiInput& input) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) return false;
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || !object->ui.has_value() ||
+        object->ui->type != SceneUiWidgetType::Text) {
+        return false;
+    }
+    if (state.selected.count(object->id) == 0) {
+        return false;
+    }
+    Vec2 corners[4]{};
+    if (!sceneUiWidgets_.WidgetQuad(object->id, corners)) {
+        return false;
+    }
+    const float radius = S(10.0f);
+    const float radiusSq = radius * radius;
+    const float dx0 = input.mouseX - corners[0].x;
+    const float dy0 = input.mouseY - corners[0].y;
+    const float dx2 = input.mouseX - corners[2].x;
+    const float dy2 = input.mouseY - corners[2].y;
+    const float d0 = dx0 * dx0 + dy0 * dy0;
+    const float d2 = dx2 * dx2 + dy2 * dy2;
+    int corner = -1;
+    if (d0 <= radiusSq || d2 <= radiusSq) {
+        corner = d0 <= d2 ? 0 : 2;
+    }
+    if (corner < 0) return false;
+    const int panelObjectId = state.doc.NearestUiPanelAncestor(object->id);
+    if (panelObjectId < 0) return false;
+    CancelScenePropertyEdit();
+    sceneMarquee_ = SceneMarqueeState{};
+    sceneUiTextResize_ = SceneUiTextResizeState{};
+    sceneUiTextResize_.active = true;
+    sceneUiTextResize_.panelId = panel.id;
+    sceneUiTextResize_.objectId = object->id;
+    sceneUiTextResize_.corner = corner == 0 ? 0 : 1;
+    sceneUiTextResize_.originalUi = *object->ui;
+    sceneUiTextResize_.layoutUi = *object->ui;
+    sceneUiTextResize_.dirtyBefore = state.dirty;
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    return true;
+}
+
+void EditorWorkspace::CancelSceneUiTextResize() {
+    if (!sceneUiTextResize_.active) return;
+    SceneUiTextResizeState resize = sceneUiTextResize_;
+    sceneUiTextResize_ = SceneUiTextResizeState{};
+    Panel* panel = FindPanel(resize.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) return;
+    if (SceneObject* object = panel->scene.doc.FindObject(resize.objectId)) {
+        if (object->ui.has_value()) {
+            *object->ui = resize.originalUi;
+        }
+    }
+    const bool dirty = resize.dirtyBefore;
+    if (panel->scene.dirty != dirty) {
+        panel->scene.dirty = dirty;
+        RefreshSceneTitle(*panel);
+    }
+}
+
+void EditorWorkspace::UpdateSceneUiTextResize(const UiInput& input) {
+    if (!sceneUiTextResize_.active) return;
+    Panel* panel = FindPanel(sceneUiTextResize_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        sceneUiTextResize_ = SceneUiTextResizeState{};
+        return;
+    }
+    SceneObject* object = panel->scene.doc.FindObject(sceneUiTextResize_.objectId);
+    if (!object || !object->ui.has_value()) {
+        sceneUiTextResize_ = SceneUiTextResizeState{};
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ESCAPE) || input.mousePressedRight) {
+        CancelSceneUiTextResize();
+        return;
+    }
+    if (input.mouseDown) {
+        Vec2 local{};
+        if (SceneUiPointToWidgetLocal(*panel, *object, input.mouseX, input.mouseY, local)) {
+            SceneUiElement& ui = *object->ui;
+            const float minSize = 16.0f;
+            if (sceneUiTextResize_.corner == 0) {
+                ui.textRectTopLeft.x =
+                    std::min(local.x, ui.textRectBottomRight.x - minSize);
+                ui.textRectTopLeft.y =
+                    std::max(local.y, ui.textRectBottomRight.y + minSize);
+            } else {
+                ui.textRectBottomRight.x =
+                    std::max(local.x, ui.textRectTopLeft.x + minSize);
+                ui.textRectBottomRight.y =
+                    std::min(local.y, ui.textRectTopLeft.y - minSize);
+            }
+            NormalizeSceneUiElement(ui);
+            const SceneUiElement& original = sceneUiTextResize_.originalUi;
+            sceneUiTextResize_.changed =
+                std::fabs(ui.textRectTopLeft.x - original.textRectTopLeft.x) > 1.0e-4f ||
+                std::fabs(ui.textRectTopLeft.y - original.textRectTopLeft.y) > 1.0e-4f ||
+                std::fabs(ui.textRectBottomRight.x - original.textRectBottomRight.x) > 1.0e-4f ||
+                std::fabs(ui.textRectBottomRight.y - original.textRectBottomRight.y) > 1.0e-4f;
+        }
+    }
+    if (input.mouseReleased || !input.mouseDown) {
+        const bool changed = sceneUiTextResize_.changed;
+        const bool dirtyBefore = sceneUiTextResize_.dirtyBefore;
+        if (!input.mouseReleased && !changed) {
+            // Lost button state without an up edge: restore cleanly.
+            CancelSceneUiTextResize();
+            return;
+        }
+        sceneUiTextResize_ = SceneUiTextResizeState{};
+        if (changed) {
+            MarkSceneDirty(*panel);
+            CommitSceneHistory(*panel, "调整文本框");
+        } else {
+            const bool dirty = dirtyBefore;
+            if (panel->scene.dirty != dirty) {
+                panel->scene.dirty = dirty;
+                RefreshSceneTitle(*panel);
+            }
+        }
+    }
+}
+
 void EditorWorkspace::BeginSceneViewportSelection(Panel& panel, const UiInput& input) {
     if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
         !panel.scene.loaded) {
+        return;
+    }
+    if (TryStartSceneUiTextResize(panel, input)) {
         return;
     }
     sceneMarquee_ = SceneMarqueeState{};

@@ -569,6 +569,122 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
     if (ids.empty()) {
         return false;
     }
+    // UI widgets live in their owning panel's design plane. When every
+    // selected object is a widget under the same panel, G / R / S operate on
+    // panel-local X/Y (and in-plane rotation) instead of arbitrary world space.
+    int uiPanelId = -1;
+    bool uiWidgetSelection = true;
+    for (int id : ids) {
+        const SceneObject* object = doc.FindObject(id);
+        if (!object || !object->ui.has_value() ||
+            object->ui->type == SceneUiWidgetType::Panel) {
+            uiWidgetSelection = false;
+            break;
+        }
+        const int owner = doc.NearestUiPanelAncestor(id);
+        if (owner < 0 || (uiPanelId >= 0 && owner != uiPanelId)) {
+            uiWidgetSelection = false;
+            break;
+        }
+        uiPanelId = owner;
+    }
+    bool uiPanelSelection = false;
+    if (!uiWidgetSelection && ids.size() == 1) {
+        const SceneObject* only = doc.FindObject(ids.front());
+        if (only && only->ui.has_value() && only->ui->type == SceneUiWidgetType::Panel) {
+            uiWidgetSelection = true;
+            uiPanelSelection = true;
+            uiPanelId = only->id;
+        }
+    }
+    if (uiWidgetSelection && uiPanelId >= 0) {
+        const SceneObject* panelObject = doc.FindObject(uiPanelId);
+        if (panelObject && panelObject->ui.has_value() &&
+            panelObject->ui->type == SceneUiWidgetType::Panel) {
+            const Rect body = SceneBodyRect(*panel);
+            const ViewportCamera camera = BuildViewportCamera(panel->view, body);
+            Vec2 pivotDesign{};
+            for (int id : ids) {
+                const SceneObject* object = doc.FindObject(id);
+                if (!object) continue;
+                Vec2 offset{object->transform.position.x, object->transform.position.y};
+                size_t guard = 0;
+                for (int parent = object->parentObjectId;
+                     parent != -1 && parent != uiPanelId && guard++ <= doc.Objects().size();) {
+                    const SceneObject* node = doc.FindObject(parent);
+                    if (!node) break;
+                    offset.x += node->transform.position.x;
+                    offset.y += node->transform.position.y;
+                    parent = node->parentObjectId;
+                }
+                pivotDesign.x += offset.x;
+                pivotDesign.y += offset.y;
+            }
+            pivotDesign.x /= static_cast<float>(ids.size());
+            pivotDesign.y /= static_cast<float>(ids.size());
+            SceneTransformModalState modal;
+            modal.active = true;
+            modal.panelId = panel->id;
+            modal.target = SceneTransformTarget::UiObjects;
+            modal.mode = mode;
+            modal.axis = SceneTransformAxis::None;
+            modal.startMouseX = mouseX_;
+            modal.startMouseY = mouseY_;
+            modal.cameraRight = camera.right;
+            modal.cameraUp = camera.up;
+            modal.cameraForward = camera.forward;
+            modal.uiPanelId = uiPanelId;
+            modal.uiPivotDesign = pivotDesign;
+            modal.uiHud = panelObject->ui->hud;
+            modal.uiPanelSelection = uiPanelSelection;
+            modal.uiPanelScaleX =
+                std::max(0.001f, std::fabs(panelObject->transform.scale.x));
+            modal.uiPanelScaleY =
+                std::max(0.001f, std::fabs(panelObject->transform.scale.y));
+            if (modal.uiHud) {
+                modal.uiFit =
+                    std::min(body.w / std::max(1.0f, panelObject->ui->hudDesignSize.x),
+                             body.h / std::max(1.0f, panelObject->ui->hudDesignSize.y));
+                if (uiPanelSelection) {
+                    // HUD panel Transform.position is a design-space offset
+                    // from the anchor (not scaled by the panel size scale).
+                    modal.uiPanelScaleX = 1.0f;
+                    modal.uiPanelScaleY = 1.0f;
+                }
+                modal.pivot = {0.0f, 0.0f, 0.0f};
+                modal.unitsPerPixel = 1.0f;
+            } else {
+                const Mat4 panelWorld = doc.WorldMatrix(uiPanelId);
+                modal.uiWorldU = {panelWorld.m[0][0] * 0.01f, panelWorld.m[1][0] * 0.01f,
+                                  panelWorld.m[2][0] * 0.01f};
+                modal.uiWorldV = {panelWorld.m[0][2] * 0.01f, panelWorld.m[1][2] * 0.01f,
+                                  panelWorld.m[2][2] * 0.01f};
+                const Vec3 pivotWorld{
+                    panelWorld.m[0][0] * pivotDesign.x * 0.01f +
+                        panelWorld.m[0][2] * pivotDesign.y * 0.01f + panelWorld.m[0][3],
+                    panelWorld.m[1][0] * pivotDesign.x * 0.01f +
+                        panelWorld.m[1][2] * pivotDesign.y * 0.01f + panelWorld.m[1][3],
+                    panelWorld.m[2][0] * pivotDesign.x * 0.01f +
+                        panelWorld.m[2][2] * pivotDesign.y * 0.01f + panelWorld.m[2][3]};
+                modal.pivot = pivotWorld;
+                if (camera.perspective) {
+                    const float depth = std::max(0.05f, Dot(pivotWorld - camera.eye, camera.forward));
+                    modal.unitsPerPixel = depth / std::max(camera.focal, 1.0f);
+                } else {
+                    modal.unitsPerPixel = 1.0f / std::max(camera.orthoScale, 1.0e-6f);
+                }
+            }
+            modal.dirtyBefore = state.dirty;
+            for (int id : ids) {
+                const SceneObject* object = doc.FindObject(id);
+                if (!object) continue;
+                modal.objectIds.push_back(id);
+                modal.originals.push_back(object->transform);
+            }
+            transformModal_ = std::move(modal);
+            return true;
+        }
+    }
     // S on a selection made up only of area lights scales what the light
     // emits (Rectangle Width / Height, Disc Radius). The object's Transform
     // stays untouched, so moving or rotating the light afterwards still
@@ -954,6 +1070,99 @@ void EditorWorkspace::ApplySceneTransformModalDelta(const Vec3& delta, float ang
         }
         return;
     }
+    if (transformModal_.target == SceneTransformTarget::UiObjects) {
+        bool changed = false;
+        const Vec2 pivot = transformModal_.uiPivotDesign;
+        const float cs = std::cos(appliedAngle);
+        const float sn = std::sin(appliedAngle);
+        for (size_t i = 0; i < transformModal_.objectIds.size(); ++i) {
+            SceneObject* object = doc.FindObject(transformModal_.objectIds[i]);
+            if (!object) continue;
+            const SceneTransform& original = transformModal_.originals[i];
+            if (identityDelta) {
+                object->transform = original;
+                continue;
+            }
+            SceneTransform next = original;
+            if (transformModal_.uiPanelSelection) {
+                const float sx = (transformModal_.axis == SceneTransformAxis::None ||
+                                  transformModal_.axis == SceneTransformAxis::X)
+                                     ? appliedFactor
+                                     : 1.0f;
+                const float sy = (transformModal_.axis == SceneTransformAxis::None ||
+                                  transformModal_.axis == SceneTransformAxis::Y)
+                                     ? appliedFactor
+                                     : 1.0f;
+                if (transformModal_.mode == SceneTransformMode::Grab) {
+                    if (transformModal_.uiHud) {
+                        next.position.x += appliedDelta.x;
+                        next.position.y += appliedDelta.y;
+                    } else {
+                        next.position.x += transformModal_.uiWorldU.x * appliedDelta.x +
+                                           transformModal_.uiWorldV.x * appliedDelta.y;
+                        next.position.y += transformModal_.uiWorldU.y * appliedDelta.x +
+                                           transformModal_.uiWorldV.y * appliedDelta.y;
+                        next.position.z += transformModal_.uiWorldU.z * appliedDelta.x +
+                                           transformModal_.uiWorldV.z * appliedDelta.y;
+                    }
+                } else if (transformModal_.mode == SceneTransformMode::Rotate) {
+                    const float degrees =
+                        appliedAngle * 180.0f / 3.14159265358979323846f;
+                    if (transformModal_.uiHud) {
+                        next.rotation.z = original.rotation.z + degrees;
+                    } else {
+                        next.rotation.y = original.rotation.y + degrees;
+                    }
+                } else {
+                    if (transformModal_.uiHud) {
+                        next.scale.x = original.scale.x * sx;
+                        next.scale.y = original.scale.y * sy;
+                    } else {
+                        next.scale.x = original.scale.x * sx;
+                        next.scale.z = original.scale.z * sy;
+                    }
+                }
+            } else if (transformModal_.mode == SceneTransformMode::Grab) {
+                next.position.x += appliedDelta.x;
+                next.position.y += appliedDelta.y;
+            } else if (transformModal_.mode == SceneTransformMode::Rotate) {
+                const float px = original.position.x - pivot.x;
+                const float py = original.position.y - pivot.y;
+                next.position.x = pivot.x + px * cs - py * sn;
+                next.position.y = pivot.y + px * sn + py * cs;
+                next.rotation.z = original.rotation.z + appliedAngle * 180.0f / 3.14159265358979323846f;
+            } else {
+                const float sx = (transformModal_.axis == SceneTransformAxis::None ||
+                                  transformModal_.axis == SceneTransformAxis::X)
+                                     ? appliedFactor
+                                     : 1.0f;
+                const float sy = (transformModal_.axis == SceneTransformAxis::None ||
+                                  transformModal_.axis == SceneTransformAxis::Y)
+                                     ? appliedFactor
+                                     : 1.0f;
+                next.position.x = pivot.x + (original.position.x - pivot.x) * sx;
+                next.position.y = pivot.y + (original.position.y - pivot.y) * sy;
+                next.scale.x = original.scale.x * sx;
+                next.scale.y = original.scale.y * sy;
+            }
+            const auto finite = [](float v) { return std::isfinite(v); };
+            if (!finite(next.position.x) || !finite(next.position.y) ||
+                !finite(next.rotation.z) || !finite(next.scale.x) || !finite(next.scale.y)) {
+                next = original;
+            }
+            object->transform = next;
+            if (!SameSceneTransform(next, original)) {
+                changed = true;
+            }
+        }
+        transformModal_.changed = changed;
+        const bool dirty = transformModal_.dirtyBefore || changed;
+        if (state.dirty != dirty) {
+            state.dirty = dirty;
+            RefreshSceneTitle(*panel);
+        }
+        return;
+    }
     bool changed = false;
     for (size_t i = 0; i < transformModal_.objectIds.size(); ++i) {
         SceneObject* object = doc.FindObject(transformModal_.objectIds[i]);
@@ -1048,6 +1257,51 @@ void EditorWorkspace::ApplySceneTransformModalAt(float mouseX, float mouseY) {
             const float factor = std::max(0.001f, 1.0f + dx * 0.01f);
             ApplySceneTransformModalDelta({}, 0.0f, factor, std::fabs(factor - 1.0f) < 1.0e-9f);
         }
+        return;
+    }
+    if (transformModal_.target == SceneTransformTarget::UiObjects) {
+        if (transformModal_.mode == SceneTransformMode::Rotate) {
+            const float uiAngle = dx * (kPi / 360.0f);
+            ApplySceneTransformModalDelta({}, uiAngle, 1.0f,
+                                          std::fabs(uiAngle) < 1.0e-9f);
+            return;
+        }
+        if (transformModal_.mode == SceneTransformMode::Scale) {
+            const float uiFactor = std::max(0.001f, 1.0f + dx * 0.01f);
+            ApplySceneTransformModalDelta({}, 0.0f, uiFactor,
+                                          std::fabs(uiFactor - 1.0f) < 1.0e-9f);
+            return;
+        }
+        Vec2 designDelta{};
+        if (transformModal_.uiHud) {
+            const float scaleX =
+                std::max(1.0e-5f, transformModal_.uiFit * transformModal_.uiPanelScaleX);
+            const float scaleY =
+                std::max(1.0e-5f, transformModal_.uiFit * transformModal_.uiPanelScaleY);
+            designDelta = {dx / scaleX, -dy / scaleY};
+        } else {
+            const float units = std::max(transformModal_.unitsPerPixel, 1.0e-8f);
+            const float a = Dot(transformModal_.uiWorldU, transformModal_.cameraRight) / units;
+            const float b = Dot(transformModal_.uiWorldV, transformModal_.cameraRight) / units;
+            const float c = -Dot(transformModal_.uiWorldU, transformModal_.cameraUp) / units;
+            const float d = -Dot(transformModal_.uiWorldV, transformModal_.cameraUp) / units;
+            const float det = a * d - b * c;
+            if (std::fabs(det) > 1.0e-9f) {
+                designDelta = {(dx * d - b * dy) / det, (a * dy - dx * c) / det};
+            } else {
+                designDelta = {dx, -dy};
+            }
+        }
+        if (transformModal_.axis == SceneTransformAxis::X) {
+            designDelta.y = 0.0f;
+        } else if (transformModal_.axis == SceneTransformAxis::Y) {
+            designDelta.x = 0.0f;
+        } else if (transformModal_.axis == SceneTransformAxis::Z) {
+            designDelta = {};
+        }
+        ApplySceneTransformModalDelta({designDelta.x, designDelta.y, 0.0f}, 0.0f, 1.0f,
+                                      std::fabs(designDelta.x) < 1.0e-9f &&
+                                          std::fabs(designDelta.y) < 1.0e-9f);
         return;
     }
     Vec3 delta{};
@@ -1159,6 +1413,28 @@ void EditorWorkspace::ApplySceneTransformModalNumeric() {
             ApplySceneTransformModalDelta({}, angle, 1.0f, std::fabs(angle) < 1.0e-9f);
         } else {
             ApplySceneTransformModalDelta({}, 0.0f, value, std::fabs(value - 1.0f) < 1.0e-9f);
+        }
+        return;
+    }
+    if (transformModal_.target == SceneTransformTarget::UiObjects) {
+        if (transformModal_.mode == SceneTransformMode::Grab) {
+            Vec2 designDelta{};
+            if (transformModal_.axis == SceneTransformAxis::None ||
+                transformModal_.axis == SceneTransformAxis::X) {
+                designDelta.x = value;
+            } else if (transformModal_.axis == SceneTransformAxis::Y) {
+                designDelta.y = value;
+            }
+            ApplySceneTransformModalDelta({designDelta.x, designDelta.y, 0.0f}, 0.0f, 1.0f,
+                                          std::fabs(designDelta.x) < 1.0e-9f &&
+                                              std::fabs(designDelta.y) < 1.0e-9f);
+        } else if (transformModal_.mode == SceneTransformMode::Rotate) {
+            const float uiAngle = value * kPi / 180.0f;
+            ApplySceneTransformModalDelta({}, uiAngle, 1.0f,
+                                          std::fabs(uiAngle) < 1.0e-9f);
+        } else {
+            ApplySceneTransformModalDelta({}, 0.0f, value,
+                                          std::fabs(value - 1.0f) < 1.0e-9f);
         }
         return;
     }

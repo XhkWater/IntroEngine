@@ -564,25 +564,60 @@ void BuildTextWidget(Framebuffer& fb, const SceneUiElement& ui, FontAtlas& fonts
     }
     const float pad = ui.padding * S;
     const float pixel = ui.fontSize * S;
+    const float maxWidth = std::max(1.0f, w - pad * 2.0f);
+    const FontEntry* preferred = nullptr;
+    const FontEntry* fallback = nullptr;
+    ResolveFontPair(fonts, projectRoot, ui.fontFile, preferred, fallback);
+    const auto encode = [](const std::vector<uint32_t>& cps) {
+        std::string out;
+        for (uint32_t cp : cps) out += Utf8Encode(cp);
+        return out;
+    };
     std::vector<std::string> lines;
     size_t start = 0;
     while (start <= ui.text.size()) {
         const size_t newline = ui.text.find('\n', start);
-        lines.push_back(ui.text.substr(start, newline == std::string::npos ? std::string::npos
-                                                                          : newline - start));
+        const std::string paragraph =
+            ui.text.substr(start, newline == std::string::npos ? std::string::npos
+                                                               : newline - start);
+        std::vector<uint32_t> current;
+        for (uint32_t cp : DecodeCodepoints(paragraph)) {
+            current.push_back(cp);
+            if (current.size() > 1 &&
+                MeasureUiText(current, preferred, fallback, pixel) > maxWidth) {
+                current.pop_back();
+                lines.push_back(encode(current));
+                current.clear();
+                current.push_back(cp);
+            }
+        }
+        lines.push_back(encode(current));
         if (newline == std::string::npos) break;
         start = newline + 1;
     }
-    const float ascent = FontAscent(GlobalFonts().Get(fonts.RegularFontPath()), pixel);
+    const float ascent = FontAscent(preferred != nullptr ? preferred : fallback, pixel);
     const float lineHeight = pixel * 1.24f;
     const int visibleLines = std::max(1, static_cast<int>((h - pad * 2.0f) / lineHeight));
-    const int firstLine = std::max(0, static_cast<int>(lines.size()) - visibleLines);
-    const int count = std::min(visibleLines, static_cast<int>(lines.size()) - firstLine);
-    const float blockHeight = lineHeight * static_cast<float>(count);
-    float baseline = (h - blockHeight) * 0.5f + (lineHeight - pixel) * 0.5f + ascent;
-    for (int i = 0; i < count; ++i) {
-        DrawUiText(fb, fonts, projectRoot, ui.fontFile, lines[static_cast<size_t>(firstLine + i)],
-                   pad, baseline, pixel, ui.textColor, std::max(0.0f, w - pad * 2.0f), true);
+    bool clipped = false;
+    if (static_cast<int>(lines.size()) > visibleLines) {
+        lines.resize(static_cast<size_t>(visibleLines));
+        clipped = true;
+    }
+    if (clipped && !lines.empty()) {
+        std::vector<uint32_t> tail = DecodeCodepoints(lines.back());
+        tail.push_back(0x2026u);
+        while (tail.size() > 1 &&
+               MeasureUiText(tail, preferred, fallback, pixel) > maxWidth) {
+            tail.erase(tail.end() - 2);
+        }
+        lines.back() = encode(tail);
+    }
+    // Text is laid out top-left inside its draggable box; overflowing lines
+    // are clipped and end with an ellipsis.
+    float baseline = pad + ascent;
+    for (const std::string& line : lines) {
+        DrawUiText(fb, fonts, projectRoot, ui.fontFile, line, pad, baseline, pixel, ui.textColor,
+                   maxWidth, true);
         baseline += lineHeight;
     }
 }
@@ -757,7 +792,9 @@ uint64_t WidgetBitmapKey(const SceneUiElement& ui, uint32_t width, uint32_t heig
     HashString(hash, ui.password ? PasswordText(ui.inputText) : ui.inputText);
     HashString(hash, platform::PathToUtf8(projectRoot));
     const float numbers[] = {ui.fontSize, ui.cornerRadius, ui.padding, ui.opacity,
-                             ui.value, ui.minValue, ui.maxValue, ui.step};
+                             ui.value, ui.minValue, ui.maxValue, ui.step,
+                             ui.textRectTopLeft.x, ui.textRectTopLeft.y,
+                             ui.textRectBottomRight.x, ui.textRectBottomRight.y};
     HashBytes(hash, numbers, sizeof(numbers));
     const Color colors[] = {ui.backgroundColor, ui.textColor, ui.hoverColor,
                             ui.pressedColor, ui.accentColor};
@@ -812,6 +849,7 @@ struct GeometryResult {
 struct PanelGeometry {
     int panelId = -1;
     bool hud = false;
+    int layer = 0;
     Vec2 corners[4]{};
     float depth = 0.0f;
     float fit = 1.0f;
@@ -834,16 +872,61 @@ PanelGeometry ComputePanelGeometry(const SceneDocument& document, const SceneObj
         const float fit =
             std::min(viewport.x / std::max(1.0f, ui.hudDesignSize.x),
                      viewport.y / std::max(1.0f, ui.hudDesignSize.y));
-        const float cx = viewportOrigin.x + viewport.x * 0.5f + t.position.x * fit;
-        const float cy = viewportOrigin.y + viewport.y * 0.5f - t.position.y * fit;
         const float w = ui.panelSize.x * fit * std::max(0.001f, std::fabs(t.scale.x));
         const float h = ui.panelSize.y * fit * std::max(0.001f, std::fabs(t.scale.y));
+        const float viewLeft = viewportOrigin.x;
+        const float viewTop = viewportOrigin.y;
+        const float viewRight = viewportOrigin.x + viewport.x;
+        const float viewBottom = viewportOrigin.y + viewport.y;
+        const float viewCenterX = viewportOrigin.x + viewport.x * 0.5f;
+        const float offsetX = t.position.x * fit;
+        const float offsetY = t.position.y * fit;
+        float left = viewLeft;
+        float top = viewTop;
+        switch (static_cast<SceneUiHudAnchor>(std::clamp(ui.hudAnchor, 0, 5))) {
+        case SceneUiHudAnchor::TopLeft:
+            left = viewLeft + offsetX;
+            top = viewTop - offsetY;
+            break;
+        case SceneUiHudAnchor::TopCenter:
+            left = viewCenterX + offsetX - w * 0.5f;
+            top = viewTop - offsetY;
+            break;
+        case SceneUiHudAnchor::TopRight:
+            left = viewRight + offsetX - w;
+            top = viewTop - offsetY;
+            break;
+        case SceneUiHudAnchor::BottomLeft:
+            left = viewLeft + offsetX;
+            top = viewBottom - offsetY - h;
+            break;
+        case SceneUiHudAnchor::BottomCenter:
+            left = viewCenterX + offsetX - w * 0.5f;
+            top = viewBottom - offsetY - h;
+            break;
+        case SceneUiHudAnchor::BottomRight:
+            left = viewRight + offsetX - w;
+            top = viewBottom - offsetY - h;
+            break;
+        }
         result.hud = true;
+        result.layer = ui.layer;
         result.fit = fit;
-        result.corners[0] = {cx - w * 0.5f, cy - h * 0.5f};
-        result.corners[1] = {cx + w * 0.5f, cy - h * 0.5f};
-        result.corners[2] = {cx + w * 0.5f, cy + h * 0.5f};
-        result.corners[3] = {cx - w * 0.5f, cy + h * 0.5f};
+        const float panelScaleX = std::max(0.001f, std::fabs(t.scale.x));
+        const float panelScaleY = std::max(0.001f, std::fabs(t.scale.y));
+        const float angle = t.rotation.z * 3.14159265358979323846f / 180.0f;
+        const float cs = std::cos(angle);
+        const float sn = std::sin(angle);
+        const float hw = ui.panelSize.x * 0.5f * panelScaleX;
+        const float hh = ui.panelSize.y * 0.5f * panelScaleY;
+        const float cx = left + w * 0.5f;
+        const float cy = top + h * 0.5f;
+        const float local[4][2] = {{-hw, hh}, {hw, hh}, {hw, -hh}, {-hw, -hh}};
+        for (int i = 0; i < 4; ++i) {
+            const float rx = local[i][0] * cs - local[i][1] * sn;
+            const float ry = local[i][0] * sn + local[i][1] * cs;
+            result.corners[i] = {cx + rx * fit, cy - ry * fit};
+        }
         result.depth = -1.0e30f;
         result.valid = w > 0.01f && h > 0.01f;
         return result;
@@ -904,36 +987,55 @@ GeometryResult ComputeWidgetGeometry(const SceneDocument& document, const SceneO
     }
     const float widgetScaleX = std::max(0.0001f, std::fabs(object.transform.scale.x));
     const float widgetScaleY = std::max(0.0001f, std::fabs(object.transform.scale.y));
+    float localLeft = -logical.x * 0.5f;
+    float localRight = logical.x * 0.5f;
+    float localTop = logical.y * 0.5f;
+    float localBottom = -logical.y * 0.5f;
+    if (ui.type == SceneUiWidgetType::Text) {
+        localLeft = ui.textRectTopLeft.x;
+        localRight = ui.textRectBottomRight.x;
+        localTop = ui.textRectTopLeft.y;
+        localBottom = ui.textRectBottomRight.y;
+    }
+    const float angle = object.transform.rotation.z * 3.14159265358979323846f / 180.0f;
+    const float cs = std::cos(angle);
+    const float sn = std::sin(angle);
+    const auto mapLocal = [&](float lx, float ly) {
+        const float sx = lx * widgetScaleX;
+        const float sy = ly * widgetScaleY;
+        return Vec2{offset.x + sx * cs - sy * sn, offset.y + sx * sn + sy * cs};
+    };
+    const Vec2 design[4] = {mapLocal(localLeft, localTop), mapLocal(localRight, localTop),
+                            mapLocal(localRight, localBottom), mapLocal(localLeft, localBottom)};
     if (panelGeometry.hud) {
         const float fit = panelGeometry.fit;
         const float panelScaleX = std::max(0.001f, std::fabs(panelTransform.scale.x));
         const float panelScaleY = std::max(0.001f, std::fabs(panelTransform.scale.y));
         const Vec2 center{(panelGeometry.corners[0].x + panelGeometry.corners[2].x) * 0.5f,
                           (panelGeometry.corners[0].y + panelGeometry.corners[2].y) * 0.5f};
-        const float cx = center.x + offset.x * fit * panelScaleX;
-        const float cy = center.y - offset.y * fit * panelScaleY;
-        const float w = logical.x * fit * panelScaleX * widgetScaleX;
-        const float h = logical.y * fit * panelScaleY * widgetScaleY;
-        result.corners[0] = {cx - w * 0.5f, cy - h * 0.5f};
-        result.corners[1] = {cx + w * 0.5f, cy - h * 0.5f};
-        result.corners[2] = {cx + w * 0.5f, cy + h * 0.5f};
-        result.corners[3] = {cx - w * 0.5f, cy + h * 0.5f};
+        const float panelAngle =
+            panelTransform.rotation.z * 3.14159265358979323846f / 180.0f;
+        const float pc = std::cos(panelAngle);
+        const float ps = std::sin(panelAngle);
+        for (int i = 0; i < 4; ++i) {
+            const float sx = design[i].x * panelScaleX;
+            const float sy = design[i].y * panelScaleY;
+            const float rx = sx * pc - sy * ps;
+            const float ry = sx * ps + sy * pc;
+            result.corners[i] = {center.x + rx * fit, center.y - ry * fit};
+        }
         result.hudScale = fit;
         result.depth = -1.0e30f;
+        const float w = (localRight - localLeft) * widgetScaleX * fit * panelScaleX;
+        const float h = (localTop - localBottom) * widgetScaleY * fit * panelScaleY;
         result.valid = w > 0.01f && h > 0.01f;
         return result;
     }
-    const float w = logical.x * widgetScaleX;
-    const float h = logical.y * widgetScaleY;
-    const float local[4][2] = {{offset.x - w * 0.5f, offset.y + h * 0.5f},
-                               {offset.x + w * 0.5f, offset.y + h * 0.5f},
-                               {offset.x + w * 0.5f, offset.y - h * 0.5f},
-                               {offset.x - w * 0.5f, offset.y - h * 0.5f}};
     const Mat4 world = document.WorldMatrix(panel.id);
     float depthSum = 0.0f;
     for (int i = 0; i < 4; ++i) {
         float depth = 0.0f;
-        const Vec3 point{local[i][0] * 0.01f, 0.0f, local[i][1] * 0.01f};
+        const Vec3 point{design[i].x * 0.01f, 0.0f, design[i].y * 0.01f};
         if (!ProjectUiPoint(camera, viewport, TransformPoint(world, point), result.corners[i],
                             depth)) {
             return GeometryResult{};
@@ -1007,6 +1109,54 @@ bool UiWidgetSystem::WidgetScreenRect(int objectId, Rect& out) const {
     return true;
 }
 
+bool UiWidgetSystem::WidgetQuad(int objectId, Vec2 corners[4]) const {
+    auto it = geometry_.find(objectId);
+    if (it == geometry_.end()) {
+        return false;
+    }
+    for (int i = 0; i < 4; ++i) corners[i] = it->second.corners[i];
+    return true;
+}
+
+int UiWidgetSystem::HitTest(const SceneDocument& document, float x, float y) const {
+    int bestId = -1;
+    bool bestHud = false;
+    bool bestPanel = false;
+    int bestLayer = 0;
+    float bestDepth = std::numeric_limits<float>::max();
+    for (const SceneObject& object : document.Objects()) {
+        if (!object.ui.has_value() || !document.IsObjectEffectivelyVisible(object.id)) {
+            continue;
+        }
+        auto found = geometry_.find(object.id);
+        if (found == geometry_.end()) continue;
+        const WidgetGeometry& geometry = found->second;
+        if (!PointInQuad(geometry.corners, x, y)) continue;
+        const bool better = [&]() {
+            if (bestId < 0) return true;
+            if (geometry.hud != bestHud) return geometry.hud;
+            if (geometry.hud) {
+                if (geometry.layer != bestLayer) return geometry.layer < bestLayer;
+                if (geometry.isPanel != bestPanel) return !geometry.isPanel;
+                return true;
+            }
+            const float eps = 1.0e-4f;
+            if (std::fabs(geometry.depth - bestDepth) > eps) {
+                return geometry.depth < bestDepth;
+            }
+            if (geometry.isPanel != bestPanel) return !geometry.isPanel;
+            return true;
+        }();
+        if (!better) continue;
+        bestId = object.id;
+        bestHud = geometry.hud;
+        bestPanel = geometry.isPanel;
+        bestLayer = geometry.layer;
+        bestDepth = geometry.depth;
+    }
+    return bestId;
+}
+
 float UiWidgetSystem::LastHudScale(int objectId) const {
     auto it = hudScales_.find(objectId);
     return it != hudScales_.end() ? it->second : 0.0f;
@@ -1065,6 +1215,8 @@ void UiWidgetSystem::Update(SceneDocument& document, const Vec2& viewportSize,
         WidgetGeometry geometry;
         geometry.objectId = object.id;
         geometry.hud = panelGeometry.hud;
+        geometry.isPanel = true;
+        geometry.layer = panelGeometry.layer;
         for (int i = 0; i < 4; ++i) geometry.corners[i] = panelGeometry.corners[i];
         geometry.depth = panelGeometry.depth;
         geometry_.emplace(object.id, geometry);
@@ -1093,6 +1245,7 @@ void UiWidgetSystem::Update(SceneDocument& document, const Vec2& viewportSize,
         WidgetGeometry geometry;
         geometry.objectId = object.id;
         geometry.hud = foundPanel->second.hud;
+        geometry.layer = foundPanel->second.layer;
         for (int i = 0; i < 4; ++i) geometry.corners[i] = result.corners[i];
         geometry.depth = result.depth;
         geometry_.emplace(object.id, geometry);
@@ -1103,22 +1256,41 @@ void UiWidgetSystem::Update(SceneDocument& document, const Vec2& viewportSize,
 
     int hit = -1;
     bool hitHud = false;
+    bool hitPanel = false;
+    int hitLayer = 0;
     float hitDepth = std::numeric_limits<float>::max();
+    auto hitCandidate = [&](int objectId) {
+        auto found = geometry_.find(objectId);
+        if (found == geometry_.end()) return;
+        const WidgetGeometry& geometry = found->second;
+        const bool better = [&]() {
+            if (hit < 0) return true;
+            if (geometry.hud != hitHud) return geometry.hud;
+            if (geometry.hud) {
+                if (geometry.layer != hitLayer) return geometry.layer < hitLayer;
+                if (geometry.isPanel != hitPanel) return !geometry.isPanel;
+                return true; // Later document order paints above.
+            }
+            const float eps = 1.0e-4f;
+            if (std::fabs(geometry.depth - hitDepth) > eps) {
+                return geometry.depth < hitDepth;
+            }
+            if (geometry.isPanel != hitPanel) return !geometry.isPanel;
+            return true;
+        }();
+        if (!better) return;
+        hit = objectId;
+        hitHud = geometry.hud;
+        hitPanel = geometry.isPanel;
+        hitLayer = geometry.layer;
+        hitDepth = geometry.depth;
+    };
     for (const SceneObject& object : document.Objects()) {
         if (!object.ui.has_value() || !IsUiInteractiveType(object.ui->type)) continue;
         auto found = geometry_.find(object.id);
         if (found == geometry_.end()) continue;
-        const WidgetGeometry& geometry = found->second;
-        if (!PointInQuad(geometry.corners, input.mouseX, input.mouseY)) continue;
-        if (geometry.hud) {
-            // HUD widgets are painted after world widgets and later document
-            // entries are painted later, so the latest HUD hit wins.
-            hit = object.id;
-            hitHud = true;
-        } else if (!hitHud && (hit < 0 || geometry.depth < hitDepth)) {
-            hit = object.id;
-            hitDepth = geometry.depth;
-        }
+        if (!PointInQuad(found->second.corners, input.mouseX, input.mouseY)) continue;
+        hitCandidate(object.id);
     }
     hoverId_ = hit;
 
@@ -1289,6 +1461,8 @@ void UiWidgetSystem::Draw(const SceneDocument& document, const Vec2& viewportSiz
         WidgetGeometry geometry;
         geometry.objectId = object.id;
         geometry.hud = panelGeometry.hud;
+        geometry.isPanel = true;
+        geometry.layer = panelGeometry.layer;
         for (int i = 0; i < 4; ++i) geometry.corners[i] = panelGeometry.corners[i];
         geometry.depth = panelGeometry.depth;
         geometry_.emplace(object.id, geometry);
@@ -1296,8 +1470,9 @@ void UiWidgetSystem::Draw(const SceneDocument& document, const Vec2& viewportSiz
             hudScales_[object.id] = panelGeometry.fit;
         }
     }
-    // World panels are painted far to near; HUD panels follow in document
-    // order and always sit above the world panels.
+    // World panels are painted far to near; HUD panels always sit above the
+    // world and are painted from larger to smaller layer numbers, so the
+    // smallest layer ends up closest to the camera.
     std::stable_sort(panelOrder.begin(), panelOrder.end(), [&](int a, int b) {
         const PanelGeometry& pa = panels[a];
         const PanelGeometry& pb = panels[b];
@@ -1307,7 +1482,7 @@ void UiWidgetSystem::Draw(const SceneDocument& document, const Vec2& viewportSiz
         if (!pa.hud) {
             return pa.depth > pb.depth;
         }
-        return false;
+        return pa.layer > pb.layer;
     });
 
     for (int panelId : panelOrder) {
@@ -1328,7 +1503,8 @@ void UiWidgetSystem::Draw(const SceneDocument& document, const Vec2& viewportSiz
         background.a = static_cast<uint8_t>(std::lround(
             std::clamp(static_cast<float>(background.a) * panelUi.opacity, 0.0f, 255.0f)));
         if (background.a > 0) {
-            if (panelGeometry.hud) {
+            const bool hudRotated = std::fabs(panel->transform.rotation.z) > 1.0e-4f;
+            if (panelGeometry.hud && !hudRotated) {
                 float minX = panelGeometry.corners[0].x, maxX = minX;
                 float minY = panelGeometry.corners[0].y, maxY = minY;
                 for (int i = 1; i < 4; ++i) {
@@ -1361,6 +1537,7 @@ void UiWidgetSystem::Draw(const SceneDocument& document, const Vec2& viewportSiz
             WidgetGeometry geometry;
             geometry.objectId = object.id;
             geometry.hud = panelGeometry.hud;
+            geometry.layer = panelGeometry.layer;
             for (int i = 0; i < 4; ++i) geometry.corners[i] = result.corners[i];
             geometry.depth = result.depth;
             geometry_.emplace(object.id, geometry);
@@ -1369,7 +1546,11 @@ void UiWidgetSystem::Draw(const SceneDocument& document, const Vec2& viewportSiz
             }
 
             const SceneUiElement& ui = *object.ui;
-            const Vec2 logical = SceneUiLogicalSize(ui.type);
+            Vec2 logical = SceneUiLogicalSize(ui.type);
+            if (ui.type == SceneUiWidgetType::Text) {
+                logical = {std::max(1.0f, ui.textRectBottomRight.x - ui.textRectTopLeft.x),
+                           std::max(1.0f, ui.textRectTopLeft.y - ui.textRectBottomRight.y)};
+            }
             float quality = 1.0f;
             if (geometry.hud) {
                 quality = result.hudScale *

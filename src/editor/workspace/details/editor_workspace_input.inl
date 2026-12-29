@@ -290,6 +290,16 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
+    if (sceneUiTextResize_.active) {
+        UpdateSceneUiTextResize(input);
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
+    }
+
     if (transformModal_.active) {
         UpdateSceneTransformModal(input);
         ComputeLayout();

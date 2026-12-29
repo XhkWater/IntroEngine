@@ -62,16 +62,20 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
         drawList.AddRoundedRectOutline(field, S(5.0f), std::max(1.0f, S(1.0f)), border);
         if (editing) {
             RefreshScenePropertyEditScroll();
+            std::string editText = propertyEdit_.text;
+            for (char& c : editText) {
+                if (c == '\n' || c == '\r') c = ' ';
+            }
             const float textStart = field.x + inset - propertyEdit_.scrollX;
             const float baseline = BaselineInRect(field, kFaceRegular, inputPx);
             drawList.SetScissor(field.inset(S(1.0f)));
-            if (!propertyEdit_.text.empty() && propertyEdit_.HasSelection()) {
+            if (!editText.empty() && propertyEdit_.HasSelection()) {
                 const float startX =
-                    textStart + fonts_.MeasurePrefix(propertyEdit_.text,
+                    textStart + fonts_.MeasurePrefix(editText,
                                                      propertyEdit_.SelectionStart(),
                                                      kFaceRegular, inputPx);
                 const float endX =
-                    textStart + fonts_.MeasurePrefix(propertyEdit_.text,
+                    textStart + fonts_.MeasurePrefix(editText,
                                                      propertyEdit_.SelectionEnd(),
                                                      kFaceRegular, inputPx);
                 if (endX > startX) {
@@ -79,15 +83,15 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                                      WithAlpha(theme_.accent, 70));
                 }
             }
-            if (!propertyEdit_.text.empty()) {
-                drawList.AddText(fonts_, textStart, baseline, propertyEdit_.text, kFaceRegular,
+            if (!editText.empty()) {
+                drawList.AddText(fonts_, textStart, baseline, editText, kFaceRegular,
                                  inputPx, theme_.text);
             }
             const double elapsed = std::max(0.0, time_ - propertyEdit_.blinkStart);
             const bool caretVisible = elapsed < 0.45 || std::fmod(elapsed, 1.05) < 0.58;
             if (caretVisible) {
                 const float caretX =
-                    textStart + fonts_.MeasurePrefix(propertyEdit_.text, propertyEdit_.caret,
+                    textStart + fonts_.MeasurePrefix(editText, propertyEdit_.caret,
                                                      kFaceRegular, inputPx);
                 drawList.AddRect({caretX, field.y + S(4.0f), std::max(1.0f, S(1.5f)),
                                   field.h - S(8.0f)},

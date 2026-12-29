@@ -717,14 +717,18 @@ void EditorWorkspace::RefreshScenePropertyEditScroll() {
     }
     const int inputPx = Px(13.0f);
     const float maxWidth = std::max(0.0f, field.w - inset - S(6.0f));
+    std::string displayText = propertyEdit_.text;
+    for (char& c : displayText) {
+        if (c == '\n' || c == '\r') c = ' ';
+    }
     const float caretX =
-        fonts_.MeasurePrefix(propertyEdit_.text, propertyEdit_.caret, kFaceRegular, inputPx);
+        fonts_.MeasurePrefix(displayText, propertyEdit_.caret, kFaceRegular, inputPx);
     if (caretX - propertyEdit_.scrollX > maxWidth) {
         propertyEdit_.scrollX = caretX - maxWidth;
     } else if (caretX - propertyEdit_.scrollX < 0.0f) {
         propertyEdit_.scrollX = caretX;
     }
-    const float textWidth = fonts_.Measure(propertyEdit_.text, kFaceRegular, inputPx);
+    const float textWidth = fonts_.Measure(displayText, kFaceRegular, inputPx);
     propertyEdit_.scrollX =
         std::clamp(propertyEdit_.scrollX, 0.0f, std::max(0.0f, textWidth - maxWidth));
 }
@@ -840,6 +844,31 @@ void EditorWorkspace::UpdateScenePropertyEditInput(const UiInput& input) {
     }
     if (ContainsKey(input, GLFW_KEY_ENTER) || ContainsKey(input, GLFW_KEY_KP_ENTER)) {
         propertyEdit_.mouseSelecting = false;
+        bool multilineText = false;
+        if (propertyEdit_.scriptInstance == -2 && propertyEdit_.field == ScenePropertyField::None) {
+            const SceneObject* editObject =
+                panel->scene.doc.FindObject(propertyEdit_.objectId);
+            if (editObject && editObject->ui.has_value() &&
+                propertyEdit_.scriptField == static_cast<int>(SceneUiField::Text)) {
+                multilineText = editObject->ui->type == SceneUiWidgetType::Text ||
+                                (editObject->ui->type == SceneUiWidgetType::InputField &&
+                                 editObject->ui->multiline);
+            }
+        }
+        if (multilineText && !input.ctrl) {
+            const size_t start = propertyEdit_.SelectionStart();
+            const size_t end = propertyEdit_.SelectionEnd();
+            propertyEdit_.text.erase(start, end - start);
+            propertyEdit_.text.insert(start, "\n");
+            propertyEdit_.caret = start + 1;
+            propertyEdit_.anchor = propertyEdit_.caret;
+            propertyEdit_.blinkStart = time_;
+            propertyEdit_.error.clear();
+            const bool ok = ApplyScenePropertyText(*panel, propertyEdit_.text, false);
+            (void)ok;
+            RefreshScenePropertyEditScroll();
+            return;
+        }
         ConfirmScenePropertyEdit(false);
         return;
     }

@@ -43,7 +43,8 @@ struct UiWidgetInput {
 // Software-rendered runtime widgets. Every UI widget must live below a UIPanel;
 // the panel provides the 3D / HUD placement and background, while its child
 // widgets are laid out in 2D design-pixel X/Y relative to the panel centre
-// (their own Z and rotation are ignored). Update() owns interaction and
+// (their own Z is ignored; rotation.z turns them inside the panel plane).
+// Update() owns interaction and
 // mutates the scene's UI element fields (checked / value / inputText); Draw()
 // is read-only.
 class UiWidgetSystem {
@@ -70,6 +71,10 @@ public:
     // Last on-screen quad (even when the widget was hidden this frame, the
     // helper returns false). Useful for automated input tests.
     bool WidgetScreenRect(int objectId, Rect& out) const;
+    bool WidgetQuad(int objectId, Vec2 corners[4]) const;
+    // Top-most UI object under a point, using the geometry from the latest
+    // Draw(). Includes panels and widgets (HUD layers win by smaller number).
+    int HitTest(const SceneDocument& document, float x, float y) const;
     int LastDrawnWidgetCount() const { return lastDrawnWidgetCount_; }
     int LastDrawnPanelCount() const { return lastDrawnPanelCount_; }
     float LastHudScale(int objectId) const;
@@ -83,6 +88,8 @@ private:
     struct WidgetGeometry {
         int objectId = -1;
         bool hud = false;
+        bool isPanel = false;
+        int layer = 0;
         Vec2 corners[4]{};
         float depth = 0.0f;
     };

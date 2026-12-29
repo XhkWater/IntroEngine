@@ -948,10 +948,10 @@ enum class SceneUiField : int {
     Visible = 0, Hud, HudWidth, HudHeight, PanelWidth, PanelHeight, ImageFile, Text,
     Placeholder, FontFile, FontSize, BackgroundColor, TextColor, HoverColor,
     PressedColor, AccentColor, CornerRadius, Padding, Opacity, Checked, Value,
-    MinValue, MaxValue, Step, Multiline, Password, MaxLength,
+    MinValue, MaxValue, Step, Multiline, Password, HudAnchor, HudLayer, MaxLength,
 };
 
-enum class SceneUiEditKind { Toggle, Number, Text, Color, File };
+enum class SceneUiEditKind { Toggle, Choice, Number, Text, Color, File };
 
 struct SceneUiRow {
     SceneUiField field = SceneUiField::Visible;
@@ -963,6 +963,8 @@ SceneUiEditKind SceneUiFieldEditKind(SceneUiField field) {
     case SceneUiField::Visible: case SceneUiField::Hud: case SceneUiField::Checked:
     case SceneUiField::Multiline: case SceneUiField::Password:
         return SceneUiEditKind::Toggle;
+    case SceneUiField::HudAnchor:
+        return SceneUiEditKind::Choice;
     case SceneUiField::ImageFile: case SceneUiField::FontFile:
         return SceneUiEditKind::File;
     case SceneUiField::Text: case SceneUiField::Placeholder:
@@ -980,10 +982,12 @@ int SceneUiFieldTypeCode(SceneUiField field) {
     switch (SceneUiFieldEditKind(field)) {
     case SceneUiEditKind::Toggle: return static_cast<int>(ScriptFieldType::Bool);
     case SceneUiEditKind::Text: case SceneUiEditKind::Color: case SceneUiEditKind::File:
+    case SceneUiEditKind::Choice:
         return static_cast<int>(ScriptFieldType::String);
     default:
-        return field == SceneUiField::MaxLength ? static_cast<int>(ScriptFieldType::Int)
-                                                : static_cast<int>(ScriptFieldType::Float);
+        return (field == SceneUiField::MaxLength || field == SceneUiField::HudLayer)
+                   ? static_cast<int>(ScriptFieldType::Int)
+                   : static_cast<int>(ScriptFieldType::Float);
     }
 }
 
@@ -998,6 +1002,8 @@ std::vector<SceneUiRow> BuildSceneUiRows(const SceneObject& object) {
     if (ui.type == SceneUiWidgetType::Panel) {
         add(SceneUiField::Hud, "HUD 模式");
         if (ui.hud) {
+            add(SceneUiField::HudAnchor, "锚点");
+            add(SceneUiField::HudLayer, "层级");
             add(SceneUiField::HudWidth, "设计宽度");
             add(SceneUiField::HudHeight, "设计高度");
         }
@@ -1113,6 +1119,8 @@ std::string SceneUiFieldDisplay(const SceneUiElement& ui, SceneUiField field) {
     case SceneUiField::Checked: return ui.checked ? "选中" : "未选中";
     case SceneUiField::Multiline: return ui.multiline ? "开启" : "关闭";
     case SceneUiField::Password: return ui.password ? "开启" : "关闭";
+    case SceneUiField::HudAnchor: return SceneUiHudAnchorDisplayName(ui.hudAnchor);
+    case SceneUiField::HudLayer: return std::to_string(ui.layer);
     case SceneUiField::ImageFile: return ui.imageFile;
     case SceneUiField::FontFile: return ui.fontFile;
     case SceneUiField::Text:
@@ -1160,6 +1168,13 @@ bool SetSceneUiFieldNumber(SceneUiElement& ui, SceneUiField field, float value,
     case SceneUiField::MinValue: ui.minValue = value; break;
     case SceneUiField::MaxValue: ui.maxValue = value; break;
     case SceneUiField::Step: ui.step = value; break;
+    case SceneUiField::HudLayer:
+        if (value < -10000.0f || value > 10000.0f) {
+            error = "层级需在 -10000 到 10000 之间";
+            return false;
+        }
+        ui.layer = static_cast<int>(std::lround(value));
+        break;
     case SceneUiField::MaxLength:
         if (value < 0.0f || value > 4096.0f) {
             error = "最大长度需在 0 到 4096 之间";
@@ -1226,6 +1241,10 @@ bool SetSceneUiFieldText(SceneUiElement& ui, SceneUiField field, const std::stri
         error.clear();
         return true;
     }
+    if (kind == SceneUiEditKind::Choice) {
+        error = "该属性通过点击切换";
+        return false;
+    }
     if (kind == SceneUiEditKind::Number) {
         float value = 0.0f;
         if (!ParseSceneNumber(text, value)) {
@@ -1246,7 +1265,11 @@ bool SameSceneUiValues(const SceneUiElement& a, const SceneUiElement& b) {
             return false;
         }
     }
-    return true;
+    const auto sameVec = [](const Vec2& p, const Vec2& q) {
+        return std::fabs(p.x - q.x) <= 1.0e-4f && std::fabs(p.y - q.y) <= 1.0e-4f;
+    };
+    return sameVec(a.textRectTopLeft, b.textRectTopLeft) &&
+           sameVec(a.textRectBottomRight, b.textRectBottomRight);
 }
 
 } // namespace

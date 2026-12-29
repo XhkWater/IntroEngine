@@ -330,8 +330,9 @@ const char* SceneCameraProjectionDisplayName(SceneCameraProjection projection);
 // UI is a two-level hierarchy: one panel (`UIPanel`) owns widget children.
 // The panel is placed by its Transform (a world-space panel uses its local XZ
 // plane; `hud` panels are anchored to the viewport). Widgets ignore their own
-// Z and rotation and are positioned by Transform.position.xy relative to the
-// panel centre in design pixels (+X right, +Y up on the panel).
+// Z but are positioned by Transform.position.xy relative to the panel centre
+// in design pixels (+X right, +Y up on the panel); Transform.rotation.z rotates
+// them inside the panel plane.
 enum class SceneUiWidgetType : int {
     Image = 0,
     Text = 1,
@@ -342,16 +343,37 @@ enum class SceneUiWidgetType : int {
     Panel = 6,
 };
 
+// Corner / edge used by a HUD panel. The panel snaps that anchor to the
+// matching viewport edge, and Transform.position.xy offsets the panel from the
+// anchored point in design pixels (+X right, +Y up).
+enum class SceneUiHudAnchor : int {
+    TopLeft = 0,
+    TopCenter = 1,
+    TopRight = 2,
+    BottomLeft = 3,
+    BottomCenter = 4,
+    BottomRight = 5,
+};
+
 struct SceneUiElement {
     SceneUiWidgetType type = SceneUiWidgetType::Image;
     bool visible = true;
     // Panel only. HUD panels are uniformly fitted to hudDesignSize and
     // anchored to the viewport; world panels keep full 3D placement.
     bool hud = false;
+    int hudAnchor = static_cast<int>(SceneUiHudAnchor::TopLeft);
+    // HUD panels are painted from larger to smaller layer numbers; a smaller
+    // number is closer to the camera and receives clicks first.
+    int layer = 0;
     Vec2 hudDesignSize{1920.0f, 1080.0f};
     // Panel only, in design pixels. World panels map 100 design pixels to one
     // world unit (before the panel Transform scale).
     Vec2 panelSize{960.0f, 540.0f};
+    // Text only: draggable text-box corners relative to the widget origin in
+    // design pixels (+Y up). Text wraps inside this box and overflowing lines
+    // are truncated with an ellipsis.
+    Vec2 textRectTopLeft{-240.0f, 60.0f};
+    Vec2 textRectBottomRight{240.0f, -60.0f};
     std::string imageFile;
     std::string text;
     std::string placeholder;
@@ -382,6 +404,7 @@ SceneUiWidgetType SceneUiWidgetTypeFromComponent(SceneComponentType type);
 bool SceneUiWidgetTypeFromName(const std::string& name, SceneUiWidgetType& out);
 const char* SceneUiWidgetTypeName(SceneUiWidgetType type);
 const char* SceneUiWidgetTypeDisplayName(SceneUiWidgetType type);
+const char* SceneUiHudAnchorDisplayName(int anchor);
 // Logical widget canvas in design pixels. Transform.scale 1 maps one logical
 // pixel to 0.01 world units for world-space widgets.
 Vec2 SceneUiLogicalSize(SceneUiWidgetType type);

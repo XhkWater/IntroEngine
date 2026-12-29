@@ -653,6 +653,9 @@ bool EditorWindow::RenderFrame() {
     if (imagePickerWindow_ && imagePickerWindow_->ShouldClose()) {
         imagePickerWindow_.reset();
     }
+    if (sceneUiFilePickerWindow_ && sceneUiFilePickerWindow_->ShouldClose()) {
+        sceneUiFilePickerWindow_.reset();
+    }
 
     bool editorRendered = true;
     const bool iconified =
@@ -810,6 +813,11 @@ bool EditorWindow::RenderFrame() {
     if (imagePickerWindow_ && imagePickerWindow_->Exists()) {
         if (!imagePickerWindow_->RenderFrame()) {
             LogWarn("Skipped an image picker frame while the swapchain was being updated");
+        }
+    }
+    if (sceneUiFilePickerWindow_ && sceneUiFilePickerWindow_->Exists()) {
+        if (!sceneUiFilePickerWindow_->RenderFrame()) {
+            LogWarn("Skipped a UI file picker frame while the swapchain was being updated");
         }
     }
     return editorRendered;
@@ -1098,7 +1106,10 @@ void EditorWindow::OpenSceneUiFilePicker(int panelId, int objectId, bool font,
     picker->onAccepted = [this, panelId, objectId, font](const std::filesystem::path& picked) {
         if (!page_) return;
         std::string error;
-        if (!page_->Workspace().SetSceneUiFile(panelId, objectId, font ? 7 : 4, picked,
+        // SceneUiField::FontFile = 9, SceneUiField::ImageFile = 6 in the
+        // workspace property enum (kept numeric because that enum is private
+        // to editor_workspace.cpp).
+        if (!page_->Workspace().SetSceneUiFile(panelId, objectId, font ? 9 : 6, picked,
                                                &error)) {
             LogWarn("Could not apply picked UI file '%s': %s",
                     platform::PathToUtf8(picked).c_str(), error.c_str());

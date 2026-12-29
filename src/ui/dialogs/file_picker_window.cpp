@@ -90,6 +90,9 @@ bool FilePickerWindow::Create(FilePicker::Mode mode, const std::filesystem::path
     case FilePicker::Mode::MaterialFile:
         title = "选择材质文件";
         break;
+    case FilePicker::Mode::FontFile:
+        title = "选择字体文件";
+        break;
     }
     window_ = glfwCreateWindow(width, height, title.c_str(), nullptr, nullptr);
     if (!window_) {

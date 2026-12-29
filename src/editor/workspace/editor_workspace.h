@@ -357,6 +357,8 @@ enum class SceneTransformTarget {
     PoseBone,
     // G in Object Mode moves one selected bone joint (rest head or tail).
     BoneJoint,
+    // G / R / S on UI widgets in the plane of their owning UI panel.
+    UiObjects,
 };
 
 // The dockable panel area below the editor menu bar.
@@ -1380,6 +1382,17 @@ private:
         Mat4 boneJointInversePose = IdentityMat4();
         // Multi-joint Object Mode G (including box / Shift selection).
         std::vector<SceneBoneJointSnapshot> boneJoints;
+        // UI widget transform target: the common owning panel and its design
+        // plane mapping. Mouse movement is converted to panel design pixels.
+        int uiPanelId = -1;
+        bool uiHud = false;
+        bool uiPanelSelection = false;
+        float uiFit = 1.0f;
+        float uiPanelScaleX = 1.0f;
+        float uiPanelScaleY = 1.0f;
+        Vec2 uiPivotDesign{};
+        Vec3 uiWorldU{};
+        Vec3 uiWorldV{};
         bool dirtyBefore = false;
         bool changed = false;
         Vec3 lastDelta{};
@@ -1564,6 +1577,20 @@ private:
         // Selected keyframe diamonds and the T function-curve popup.
         std::vector<SceneActionKeyframeRef> selectedKeyframes;
         SceneActionCurveEditorState curveEditor;
+    };
+
+    // Dragging one of a Text widget's two visible corner handles updates the
+    // stored text box bounds; the owner panel stays fixed while the opposite
+    // corner remains anchored in panel design space.
+    struct SceneUiTextResizeState {
+        bool active = false;
+        bool changed = false;
+        int panelId = -1;
+        int objectId = -1;
+        int corner = 0; // 0 = top-left, 1 = bottom-right
+        SceneUiElement originalUi;
+        SceneUiElement layoutUi;
+        bool dirtyBefore = false;
     };
 
     // Left-button press / drag in the 3D view. A press that never crosses the
@@ -1992,6 +2019,11 @@ private:
     int PickSceneObject(const Panel& panel, float x, float y, Vec3* hitPoint = nullptr) const;
     void UpdateSceneViewportHover();
     void BeginSceneViewportSelection(Panel& panel, const UiInput& input);
+    bool TryStartSceneUiTextResize(Panel& panel, const UiInput& input);
+    void UpdateSceneUiTextResize(const UiInput& input);
+    void CancelSceneUiTextResize();
+    bool SceneUiPointToWidgetLocal(const Panel& panel, const SceneObject& widget, float x,
+                                   float y, Vec2& out) const;
     void UpdateSceneViewportSelection(const UiInput& input);
     void FinishSceneViewportSelection(const UiInput& input);
     void ApplySceneViewportClick(Panel& panel, float x, float y, bool shift, bool ctrl);
@@ -2444,6 +2476,7 @@ private:
     UiWidgetSystem sceneUiWidgets_;
     PropertyPopupState propertyPopup_;
     SceneTransformModalState transformModal_;
+    SceneUiTextResizeState sceneUiTextResize_;
     mutable std::shared_ptr<SceneMeshEditOverlayCache> meshEditCache_;
     SceneMarqueeState sceneMarquee_;
     int hoverSceneObjectId_ = -1;

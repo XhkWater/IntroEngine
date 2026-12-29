@@ -254,6 +254,8 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
                 y = uiBottom;
             }
             // ---- Skeleton (bones stored on the object) --------------------
+            // UI objects cannot own bones, so omit the skeleton card entirely.
+            if (!active->ui.has_value()) {
             y += S(8.0f);
             placeHeader(layout.boneHeader, layout.boneRemoveButton);
             // In Pose Mode the selected bone may belong to another skeleton
@@ -392,6 +394,7 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
             layout.boneCard = {prop.x + padX, y, contentW,
                                std::max(headerH, boneBottom - y)};
             y = boneBottom;
+            }
 
             // Add-component button sits under the last component card.
             y += S(10.0f);
@@ -910,7 +913,8 @@ void EditorWorkspace::StartSceneUiFieldEdit(Panel& panel, int fieldIndex) {
         }
     }
     if (!found || layoutField.rect.w <= 1.0f || layoutField.rect.h <= 1.0f) return;
-    if (SceneUiFieldEditKind(field) == SceneUiEditKind::Toggle) return;
+    const SceneUiEditKind editKind = SceneUiFieldEditKind(field);
+    if (editKind == SceneUiEditKind::Toggle || editKind == SceneUiEditKind::Choice) return;
     propertyEdit_ = PropertyEditState{};
     propertyEdit_.field = ScenePropertyField::None;
     propertyEdit_.panelId = panel.id;

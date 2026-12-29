@@ -9,15 +9,18 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
     if (!prop.contains(input.mouseX, input.mouseY)) {
         return;
     }
-    if (!state.doc.FindObject(state.activeObject)) {
+    const SceneObject* activeObject = state.doc.FindObject(state.activeObject);
+    if (!activeObject) {
         return;
     }
+    const bool allowsBones = !activeObject->ui.has_value();
     if (state.propertyLayout.visibilityButton.w > 1.0f &&
         state.propertyLayout.visibilityButton.contains(input.mouseX, input.mouseY)) {
         (void)ToggleActiveObjectVisibility(panel);
         return;
     }
-    if (state.componentsExpanded && state.propertyLayout.boneHeader.w > 1.0f &&
+    if (allowsBones && state.componentsExpanded &&
+        state.propertyLayout.boneHeader.w > 1.0f &&
         state.propertyLayout.boneHeader.contains(input.mouseX, input.mouseY)) {
         state.bonesExpanded = !state.bonesExpanded;
         state.lastClickId = -1;
@@ -25,10 +28,11 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
         ClampScenePropertiesScroll(panel);
         return;
     }
-    if (state.componentsExpanded && state.bonesExpanded) {
+    if (allowsBones && state.componentsExpanded && state.bonesExpanded) {
         if (state.propertyLayout.boneAddButton.w > 1.0f &&
             state.propertyLayout.boneAddButton.contains(input.mouseX, input.mouseY)) {
-            if (SceneObject* object = state.doc.FindObject(state.activeObject)) {
+            if (SceneObject* object = state.doc.FindObject(state.activeObject);
+                object && !object->ui.has_value()) {
                 CancelScenePropertyEdit();
                 SceneBone bone;
                 bone.name = "骨骼 " + std::to_string(object->bones.size() + 1);
@@ -52,7 +56,8 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
         }
         if (state.propertyLayout.boneRemoveButton.w > 1.0f &&
             state.propertyLayout.boneRemoveButton.contains(input.mouseX, input.mouseY)) {
-            if (SceneObject* object = state.doc.FindObject(state.activeObject)) {
+            if (SceneObject* object = state.doc.FindObject(state.activeObject);
+                object && !object->ui.has_value()) {
                 const int index = state.selectedBone;
                 if (index >= 0 && static_cast<size_t>(index) < object->bones.size()) {
                     CancelScenePropertyEdit();
@@ -281,7 +286,8 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
         }
         SceneObject* object = state.doc.FindObject(state.activeObject);
         if (object == nullptr || !object->ui.has_value()) return;
-        if (SceneUiFieldEditKind(field) == SceneUiEditKind::Toggle) {
+        const SceneUiEditKind editKind = SceneUiFieldEditKind(field);
+        if (editKind == SceneUiEditKind::Toggle) {
             CancelScenePropertyEdit();
             const bool enabled = ToggleSceneUiField(*object->ui, field);
             MarkSceneDirty(panel);
@@ -290,6 +296,15 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
             CommitSceneHistory(panel, field == SceneUiField::Visible
                                           ? (enabled ? "显示 UI 控件" : "隐藏 UI 控件")
                                           : "修改 UI 属性");
+        } else if (editKind == SceneUiEditKind::Choice) {
+            CancelScenePropertyEdit();
+            if (field == SceneUiField::HudAnchor) {
+                object->ui->hudAnchor = (object->ui->hudAnchor + 1) % 6;
+                MarkSceneDirty(panel);
+                LayoutSceneProperties(panel);
+                ClampScenePropertiesScroll(panel);
+                CommitSceneHistory(panel, "修改 HUD 锚点");
+            }
         } else {
             StartSceneUiFieldEdit(panel, fieldLayout.field);
         }

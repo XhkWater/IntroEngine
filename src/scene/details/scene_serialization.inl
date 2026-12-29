@@ -161,8 +161,14 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
             data["visible"] = ui.visible;
             if (ui.type == SceneUiWidgetType::Panel) {
                 data["hud"] = ui.hud;
+                data["hudAnchor"] = ui.hudAnchor;
+                data["layer"] = ui.layer;
                 data["hudDesignSize"] = {ui.hudDesignSize.x, ui.hudDesignSize.y};
                 data["panelSize"] = {ui.panelSize.x, ui.panelSize.y};
+            }
+            if (ui.type == SceneUiWidgetType::Text) {
+                data["textRectTopLeft"] = {ui.textRectTopLeft.x, ui.textRectTopLeft.y};
+                data["textRectBottomRight"] = {ui.textRectBottomRight.x, ui.textRectBottomRight.y};
             }
             data["imageFile"] = ui.imageFile;
             data["text"] = ui.text;
@@ -1017,6 +1023,8 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                 ui.visible = data.value("visible", ui.visible);
                 if (uiType == SceneUiWidgetType::Panel) {
                     ui.hud = data.value("hud", ui.hud);
+                    ui.hudAnchor = data.value("hudAnchor", ui.hudAnchor);
+                    ui.layer = data.value("layer", ui.layer);
                 } else if (data.contains("hud") && data["hud"].is_boolean()) {
                     // Legacy scene: the widget's HUD flag is migrated below
                     // into a parent panel.
@@ -1028,6 +1036,13 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                 }
                 if (data.contains("panelSize")) {
                     ui.panelSize = ParseVec2(data, "panelSize", ui.panelSize);
+                }
+                if (data.contains("textRectTopLeft")) {
+                    ui.textRectTopLeft = ParseVec2(data, "textRectTopLeft", ui.textRectTopLeft);
+                }
+                if (data.contains("textRectBottomRight")) {
+                    ui.textRectBottomRight =
+                        ParseVec2(data, "textRectBottomRight", ui.textRectBottomRight);
                 }
                 ui.imageFile = data.value("imageFile", ui.imageFile);
                 ui.text = data.value("text", ui.text);
