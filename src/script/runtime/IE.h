@@ -363,6 +363,7 @@ enum class MouseButton : int {
 };
 
 class Component;
+struct Collider;
 
 namespace Detail {
 using GetKeyFn = bool (*)(int key);
@@ -380,6 +381,12 @@ inline FindComponentFn g_findComponent = nullptr;
 inline FindComponentsFn g_findComponents = nullptr;
 using DebugLogFn = void (*)(int level, const char* utf8Message);
 inline DebugLogFn g_debugLog = nullptr;
+// FixedUpdate interval (seconds) and accumulated fixed time, published by
+// the runtime host. Scripts change the interval through Time::SetFixedInterval.
+using SetFixedIntervalFn = bool (*)(float seconds);
+inline float g_fixedInterval = 0.05f;
+inline float g_fixedTime = 0.0f;
+inline SetFixedIntervalFn g_setFixedInterval = nullptr;
 using GetMousePositionFn = bool (*)(float* x, float* y);
 using SetMousePositionFn = bool (*)(float x, float y);
 inline GetMousePositionFn g_getMousePosition = nullptr;
@@ -395,6 +402,16 @@ inline MouseButtonFn g_getMouseButtonUp = nullptr;
 
 // Host services backing GameObject and the IE::Scene helpers. The host owns
 // the scene document; every id is a SceneDocument object / collection id.
+struct PhysicsApi {
+    // kind: 0 world force, 1 relative force, 2 world torque, 3 relative torque,
+    // 4 force at position, 5 explosion. mode: 0 Force, 1 Impulse,
+    // 2 Acceleration, 3 VelocityChange.
+    bool (*Apply)(int objectId, int kind, float x, float y, float z, float px, float py,
+                  float pz, float radius, float upward, int mode);
+    // MovePosition (rotation == false) / MoveRotation (rotation == true).
+    bool (*Move)(int objectId, bool rotation, float x, float y, float z);
+};
+
 struct GameObjectApi {
     int (*FindObject)(const char* name, int collectionId);
     int (*CreateObject)(const char* name, int parentId, int collectionId);
@@ -457,6 +474,11 @@ struct GameObjectApi {
     // return false for an invalid collection or unknown clip.
     bool (*PlayActionCollection)(int collectionId, const char* actionName, bool loop);
     bool (*StopActionCollection)(int collectionId);
+    // Built-in physics component handles (12 = Collider, 13 = Rigidbody) and
+    // the rigid body force / teleport API. Appended; existing members keep
+    // their positions.
+    void* (*GetPhysicsComponent)(int objectId, int type);
+    const PhysicsApi* physicsApi;
 };
 inline const GameObjectApi* g_gameObjectApi = nullptr;
 } // namespace Detail
@@ -469,6 +491,26 @@ struct Time {
     // Static data members so `IE::Time::deltaTime` and `IE::Time::fps` work as values.
     inline static float deltaTime = 0.0f;
     inline static float fps = 0.0f;
+    // FixedUpdate interval (seconds, default 0.05 - editable in project
+    // settings) and the accumulated fixed-step time since the run started.
+    inline static float fixedDeltaTime = 0.05f;
+    inline static float fixedTime = 0.0f;
+    static float GetFixedInterval() { return Detail::g_fixedInterval; }
+    static float GetFixedDeltaTime() { return Detail::g_fixedInterval; }
+    static float FixedDeltaTime() { return Detail::g_fixedInterval; }
+    static float GetFixedTime() { return Detail::g_fixedTime; }
+    // Changes the FixedUpdate interval immediately; the value is clamped by
+    // the host to [0.001, 10] seconds. Returns false for non-positive values
+    // or when no runtime host is installed.
+    static bool SetFixedInterval(float seconds) {
+        if (Detail::g_setFixedInterval == nullptr || !std::isfinite(seconds) ||
+            !(seconds > 0.0f)) {
+            return false;
+        }
+        return Detail::g_setFixedInterval(seconds);
+    }
+    static bool SetFixedDeltaTime(float seconds) { return SetFixedInterval(seconds); }
+    static bool SetFixedTimestep(float seconds) { return SetFixedInterval(seconds); }
 };
 
 struct Input {
@@ -568,7 +610,22 @@ public:
     // methods when present.
     virtual void Start() {}
     virtual void Update() {}
+    // Called at the project's fixed interval (default 0.05 s), independently
+    // of the render frame rate. Physics is stepped right after FixedUpdate.
+    virtual void FixedUpdate() {}
     virtual void Destroy() {}
+
+    // Physics callbacks. `other` is the Collider component on the other object
+    // (check other->GetObject() / other->IsTrigger()). Collision callbacks fire
+    // for non-trigger colliders; trigger callbacks fire when either collider
+    // is a trigger. Enter fires once, Stay every fixed step while touching,
+    // Exit once when contact ends.
+    virtual void OnCollisionEnter(Collider* other) { (void)other; }
+    virtual void OnCollisionStay(Collider* other) { (void)other; }
+    virtual void OnCollisionExit(Collider* other) { (void)other; }
+    virtual void OnTriggerEnter(Collider* other) { (void)other; }
+    virtual void OnTriggerStay(Collider* other) { (void)other; }
+    virtual void OnTriggerExit(Collider* other) { (void)other; }
 
     template <typename T>
     T* GetComponent();
@@ -709,6 +766,8 @@ enum class BuiltinComponent : int {
     UISlider = 9,
     UIInputField = 10,
     UIPanel = 11,
+    Collider = 12,
+    Rigidbody = 13,
 };
 
 // A handle to a scene object. The handle only stores the object id, so it
@@ -1083,6 +1142,216 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// Physics components
+// ---------------------------------------------------------------------------
+
+// Collider shape codes match SceneColliderShape: 0 auto (mesh bounds),
+// 1 box, 2 capsule. Capsule direction codes: 0 X, 1 Y, 2 Z.
+enum class ColliderShape : int {
+    Auto = 0,
+    Box = 1,
+    Capsule = 2,
+};
+
+enum class CapsuleDirection : int {
+    X = 0,
+    Y = 1,
+    Z = 2,
+};
+
+// UnityEngine.ForceMode-compatible force modes.
+enum class ForceMode : int {
+    Force = 0,
+    Impulse = 1,
+    Acceleration = 2,
+    VelocityChange = 3,
+};
+
+// Handle to an object's Collider component. A Collider without a Rigidbody
+// (on itself or an ancestor) is a static obstacle; a trigger collider only
+// reports OnTriggerEnter / Stay / Exit.
+struct Collider {
+    int objectId_ = -1;
+    Collider() = default;
+    explicit Collider(int objectId) : objectId_(objectId) {}
+
+    GameObject Object() const { return GameObject(objectId_); }
+    int GetObjectId() const { return objectId_; }
+    bool IsValid() const {
+        return Object().IsValid() && Object().HasComponent(BuiltinComponent::Collider);
+    }
+
+    bool IsTrigger() const { return Object().GetBool("Collider", "isTrigger"); }
+    bool GetIsTrigger() const { return IsTrigger(); }
+    bool SetTrigger(bool value) { return Object().SetBool("Collider", "isTrigger", value); }
+    bool SetIsTrigger(bool value) { return SetTrigger(value); }
+    float GetFriction() const { return Object().GetFloat("Collider", "friction", 0.5f); }
+    bool SetFriction(float value) { return Object().SetFloat("Collider", "friction", value); }
+    float GetBounciness() const { return Object().GetFloat("Collider", "bounciness", 0.0f); }
+    bool SetBounciness(float value) {
+        return Object().SetFloat("Collider", "bounciness", value);
+    }
+    float GetRestitution() const { return GetBounciness(); }
+    bool SetRestitution(float value) { return SetBounciness(value); }
+    float GetElasticity() const { return GetBounciness(); }
+    bool SetElasticity(float value) { return SetBounciness(value); }
+    ColliderShape GetShape() const {
+        return static_cast<ColliderShape>(Object().GetInt("Collider", "shape"));
+    }
+    bool SetShape(ColliderShape shape) {
+        return Object().SetInt("Collider", "shape", static_cast<int>(shape));
+    }
+    bool SetShape(int shape) { return Object().SetInt("Collider", "shape", shape); }
+    Vector3 GetBoxPosition() const {
+        return Object().GetVector3("Collider", "boxPosition");
+    }
+    bool SetBoxPosition(const Vector3& value) {
+        return Object().SetVector3("Collider", "boxPosition", value);
+    }
+    Vector3 GetBoxRotation() const {
+        return Object().GetVector3("Collider", "boxRotation");
+    }
+    bool SetBoxRotation(const Vector3& value) {
+        return Object().SetVector3("Collider", "boxRotation", value);
+    }
+    Vector3 GetBoxScale() const {
+        return Object().GetVector3("Collider", "boxScale", Vector3::one);
+    }
+    bool SetBoxScale(const Vector3& value) {
+        return Object().SetVector3("Collider", "boxScale", value);
+    }
+    Vector3 GetCapsulePosition() const {
+        return Object().GetVector3("Collider", "capsulePosition");
+    }
+    bool SetCapsulePosition(const Vector3& value) {
+        return Object().SetVector3("Collider", "capsulePosition", value);
+    }
+    float GetCapsuleRadius() const {
+        return Object().GetFloat("Collider", "capsuleRadius", 0.5f);
+    }
+    bool SetCapsuleRadius(float value) {
+        return Object().SetFloat("Collider", "capsuleRadius", value);
+    }
+    float GetCapsuleHeight() const {
+        return Object().GetFloat("Collider", "capsuleHeight", 2.0f);
+    }
+    bool SetCapsuleHeight(float value) {
+        return Object().SetFloat("Collider", "capsuleHeight", value);
+    }
+    CapsuleDirection GetCapsuleDirection() const {
+        return static_cast<CapsuleDirection>(
+            Object().GetInt("Collider", "capsuleDirection", 1));
+    }
+    bool SetCapsuleDirection(CapsuleDirection direction) {
+        return Object().SetInt("Collider", "capsuleDirection", static_cast<int>(direction));
+    }
+};
+
+// Handle to an object's Rigidbody component. While a Rigidbody exists on an
+// object, its Transform position / rotation is owned by physics: writing
+// IE::Transform::position / rotation (or SetField("Transform", ...)) is
+// ignored / rejected. Read them through GetPosition / GetRotation and change
+// them with SetPosition / SetRotation / MovePosition / MoveRotation, or apply
+// forces. Velocity / angularVelocity / mass / drag / useGravity are readable
+// and writable live (also through SetField("Rigidbody", ...)).
+struct Rigidbody {
+    int objectId_ = -1;
+    Rigidbody() = default;
+    explicit Rigidbody(int objectId) : objectId_(objectId) {}
+
+    GameObject Object() const { return GameObject(objectId_); }
+    int GetObjectId() const { return objectId_; }
+    bool IsValid() const {
+        return Object().IsValid() && Object().HasComponent(BuiltinComponent::Rigidbody);
+    }
+
+    Vector3 GetPosition() const { return Object().GetVector3("Rigidbody", "position"); }
+    bool SetPosition(const Vector3& value) {
+        return Object().SetVector3("Rigidbody", "position", value);
+    }
+    bool MovePosition(const Vector3& value) {
+        const Detail::PhysicsApi* physics =
+            Detail::g_gameObjectApi != nullptr ? Detail::g_gameObjectApi->physicsApi : nullptr;
+        if (physics == nullptr || physics->Move == nullptr || objectId_ < 0) {
+            return false;
+        }
+        return physics->Move(objectId_, false, value.x, value.y, value.z);
+    }
+    // Euler angles in degrees, the same convention as IE::Transform::rotation.
+    Vector3 GetRotation() const { return Object().GetVector3("Rigidbody", "rotation"); }
+    bool SetRotation(const Vector3& eulerDegrees) {
+        return Object().SetVector3("Rigidbody", "rotation", eulerDegrees);
+    }
+    bool MoveRotation(const Vector3& eulerDegrees) { return SetRotation(eulerDegrees); }
+    Vector3 GetVelocity() const { return Object().GetVector3("Rigidbody", "velocity"); }
+    bool SetVelocity(const Vector3& value) {
+        return Object().SetVector3("Rigidbody", "velocity", value);
+    }
+    Vector3 GetAngularVelocity() const {
+        return Object().GetVector3("Rigidbody", "angularVelocity");
+    }
+    bool SetAngularVelocity(const Vector3& value) {
+        return Object().SetVector3("Rigidbody", "angularVelocity", value);
+    }
+    float GetMass() const { return Object().GetFloat("Rigidbody", "mass", 1.0f); }
+    bool SetMass(float value) { return Object().SetFloat("Rigidbody", "mass", value); }
+    float GetDrag() const { return Object().GetFloat("Rigidbody", "drag", 0.0f); }
+    bool SetDrag(float value) { return Object().SetFloat("Rigidbody", "drag", value); }
+    float GetAngularDrag() const {
+        return Object().GetFloat("Rigidbody", "angularDrag", 0.05f);
+    }
+    bool SetAngularDrag(float value) {
+        return Object().SetFloat("Rigidbody", "angularDrag", value);
+    }
+    bool GetUseGravity() const { return Object().GetBool("Rigidbody", "useGravity", true); }
+    bool SetUseGravity(bool value) {
+        return Object().SetBool("Rigidbody", "useGravity", value);
+    }
+    bool IsUsingGravity() const { return GetUseGravity(); }
+
+    bool AddForce(const Vector3& force, ForceMode mode = ForceMode::Force) {
+        return PhysicsApply(0, force.x, force.y, force.z, 0, 0, 0, 0, 0, mode);
+    }
+    bool AddRelativeForce(const Vector3& force, ForceMode mode = ForceMode::Force) {
+        return PhysicsApply(1, force.x, force.y, force.z, 0, 0, 0, 0, 0, mode);
+    }
+    bool AddTorque(const Vector3& torque, ForceMode mode = ForceMode::Force) {
+        return PhysicsApply(2, torque.x, torque.y, torque.z, 0, 0, 0, 0, 0, mode);
+    }
+    bool AddRelativeTorque(const Vector3& torque, ForceMode mode = ForceMode::Force) {
+        return PhysicsApply(3, torque.x, torque.y, torque.z, 0, 0, 0, 0, 0, mode);
+    }
+    bool AddForceAtPosition(const Vector3& force, const Vector3& worldPosition,
+                            ForceMode mode = ForceMode::Force) {
+        return PhysicsApply(4, force.x, force.y, force.z, worldPosition.x, worldPosition.y,
+                            worldPosition.z, 0, 0, mode);
+    }
+    // Radial impulse / force with linear falloff; `upwardsModifier` adds an
+    // upward push proportional to the same falloff (Unity-style).
+    bool AddExplosionForce(float explosionForce, const Vector3& explosionPosition,
+                           float explosionRadius, float upwardsModifier = 0.0f,
+                           ForceMode mode = ForceMode::Force) {
+        if (!(explosionRadius > 0.0f)) {
+            return false;
+        }
+        return PhysicsApply(5, explosionForce, 0, 0, explosionPosition.x, explosionPosition.y,
+                            explosionPosition.z, explosionRadius, upwardsModifier, mode);
+    }
+
+private:
+    bool PhysicsApply(int kind, float x, float y, float z, float px, float py, float pz,
+                      float radius, float upward, ForceMode mode) const {
+        const Detail::PhysicsApi* physics =
+            Detail::g_gameObjectApi != nullptr ? Detail::g_gameObjectApi->physicsApi : nullptr;
+        if (physics == nullptr || physics->Apply == nullptr || objectId_ < 0) {
+            return false;
+        }
+        return physics->Apply(objectId_, kind, x, y, z, px, py, pz, radius, upward,
+                              static_cast<int>(mode));
+    }
+};
+
+// ---------------------------------------------------------------------------
 // Runtime UI components
 // ---------------------------------------------------------------------------
 // All getters / setters below forward to the same named fields available
@@ -1311,6 +1580,101 @@ inline T* GetUiComponent(const GameObject& object) {
 }
 } // namespace Detail
 
+namespace Detail {
+template <>
+struct ComponentTypeName<Collider> {
+    static const char* Get() { return "Collider"; }
+};
+template <>
+struct ComponentTypeName<Rigidbody> {
+    static const char* Get() { return "Rigidbody"; }
+};
+inline Collider* GetColliderComponent(const GameObject& object) {
+    const GameObjectApi* api = g_gameObjectApi;
+    if (api == nullptr || api->GetPhysicsComponent == nullptr || !object.IsValid()) {
+        return nullptr;
+    }
+    return static_cast<Collider*>(api->GetPhysicsComponent(
+        object.Id(), static_cast<int>(BuiltinComponent::Collider)));
+}
+inline Rigidbody* GetRigidbodyComponent(const GameObject& object) {
+    const GameObjectApi* api = g_gameObjectApi;
+    if (api == nullptr || api->GetPhysicsComponent == nullptr || !object.IsValid()) {
+        return nullptr;
+    }
+    return static_cast<Rigidbody*>(api->GetPhysicsComponent(
+        object.Id(), static_cast<int>(BuiltinComponent::Rigidbody)));
+}
+} // namespace Detail
+
+template <>
+inline Collider* GameObject::GetComponent<Collider>() const {
+    return Detail::GetColliderComponent(*this);
+}
+template <>
+inline Rigidbody* GameObject::GetComponent<Rigidbody>() const {
+    return Detail::GetRigidbodyComponent(*this);
+}
+template <>
+inline std::vector<Collider*> GameObject::GetComponents<Collider>() const {
+    std::vector<Collider*> result;
+    if (Collider* component = Detail::GetColliderComponent(*this)) {
+        result.push_back(component);
+    }
+    return result;
+}
+template <>
+inline std::vector<Rigidbody*> GameObject::GetComponents<Rigidbody>() const {
+    std::vector<Rigidbody*> result;
+    if (Rigidbody* component = Detail::GetRigidbodyComponent(*this)) {
+        result.push_back(component);
+    }
+    return result;
+}
+template <>
+inline std::vector<Collider*> Component::GetComponents<Collider>() {
+    std::vector<Collider*> result;
+    if (Detail::g_findComponent == nullptr) {
+        return result;
+    }
+    if (Collider* component = reinterpret_cast<Collider*>(
+            Detail::g_findComponent(this, Detail::ComponentTypeName<Collider>::Get()))) {
+        result.push_back(component);
+    }
+    return result;
+}
+template <>
+inline std::vector<Rigidbody*> Component::GetComponents<Rigidbody>() {
+    std::vector<Rigidbody*> result;
+    if (Detail::g_findComponent == nullptr) {
+        return result;
+    }
+    if (Rigidbody* component = reinterpret_cast<Rigidbody*>(
+            Detail::g_findComponent(this, Detail::ComponentTypeName<Rigidbody>::Get()))) {
+        result.push_back(component);
+    }
+    return result;
+}
+// Collider / Rigidbody handles are not IE::Component subclasses; the host
+// returns them through the same lookup as opaque pointers, so these explicit
+// specializations reinterpret the result instead of using static_cast<T*>.
+template <>
+inline Collider* Component::GetComponent<Collider>() {
+    if (Detail::g_findComponent == nullptr) {
+        return nullptr;
+    }
+    return reinterpret_cast<Collider*>(
+        Detail::g_findComponent(this, Detail::ComponentTypeName<Collider>::Get()));
+}
+template <>
+inline Rigidbody* Component::GetComponent<Rigidbody>() {
+    if (Detail::g_findComponent == nullptr) {
+        return nullptr;
+    }
+    return reinterpret_cast<Rigidbody*>(
+        Detail::g_findComponent(this, Detail::ComponentTypeName<Rigidbody>::Get()));
+}
+
 template <>
 inline UIImage* GameObject::GetComponent<UIImage>() const {
     return Detail::GetUiComponent<UIImage>(*this);
@@ -1504,6 +1868,10 @@ inline GameObject CreateObject(
             object.AddComponent(BuiltinComponent::UIInputField);
         } else if (typeName == "UIPanel") {
             object.AddComponent(BuiltinComponent::UIPanel);
+        } else if (typeName == "Collider") {
+            object.AddComponent(BuiltinComponent::Collider);
+        } else if (typeName == "Rigidbody") {
+            object.AddComponent(BuiltinComponent::Rigidbody);
         } else {
             object.AddComponent(typeName);
         }
@@ -1627,7 +1995,7 @@ inline void StopAll() {
 // 4 = std::string, 5 = Vector2 (double[2]), 6 = Vector4 (double[4]).
 // Numeric fields use GetFieldValue / SetFieldValue with one double per
 // component (out[0] for scalars); strings use GetFieldString / SetFieldString.
-constexpr int kScriptApiVersion = 8;
+constexpr int kScriptApiVersion = 9;
 struct ScriptApi {
     void (*InitRuntime)(bool (*getKey)(int));
     void (*SetDeltaTime)(float);
@@ -1666,6 +2034,14 @@ struct ScriptApi {
     void (*InitGameObject)(const Detail::GameObjectApi* objectApi);
     const char* (*GetClassSourcePath)(int classIndex);
     void (*SetFPS)(float fps);
+    // FixedUpdate dispatch and its clock. Appended for API version 9.
+    void (*CallFixedUpdate)(Component* component);
+    void (*SetFixedInterval)(float seconds);
+    void (*SetFixedTime)(float time);
+    // Physics callbacks: event 0..2 = OnCollisionEnter / Stay / Exit,
+    // 3..5 = OnTriggerEnter / Stay / Exit. `other` is the other Collider.
+    void (*CallPhysicsEvent)(Component* component, int event, Collider* other);
+    void (*InitFixedInterval)(Detail::SetFixedIntervalFn setter);
 };
 
 } // namespace IE

@@ -1624,6 +1624,10 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
     out << "static void ie_InitRuntime(bool (*getKey)(int)) { IE::Detail::g_getKey = getKey; }\n";
     out << "static void ie_SetDeltaTime(float dt) { IE::Detail::g_deltaTime = dt; IE::Time::deltaTime = dt; }\n";
     out << "static void ie_SetFPS(float fps) { IE::Detail::g_fps = fps; IE::Time::fps = fps; }\n";
+    out << "static void ie_SetFixedInterval(float seconds) { IE::Detail::g_fixedInterval = seconds; "
+           "IE::Time::fixedDeltaTime = seconds; }\n";
+    out << "static void ie_SetFixedTime(float time) { IE::Detail::g_fixedTime = time; "
+           "IE::Time::fixedTime = time; }\n";
     out << "static int ie_GetClassCount() { return ie_classCount; }\n";
     out << "static const char* ie_GetClassName(int index) { "
            "return index >= 0 && index < ie_classCount ? ie_classes[index].name : nullptr; }\n";
@@ -1676,7 +1680,22 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
            "return index >= 0 && index < ie_classCount ? ie_classes[index].source : nullptr; }\n";
     out << "static void ie_CallStart(IE::Component* comp) { if (comp) comp->Start(); }\n";
     out << "static void ie_CallUpdate(IE::Component* comp) { if (comp) comp->Update(); }\n";
+    out << "static void ie_CallFixedUpdate(IE::Component* comp) { if (comp) comp->FixedUpdate(); }\n";
     out << "static void ie_CallDestroy(IE::Component* comp) { if (comp) comp->Destroy(); }\n\n";
+    out << "static void ie_CallPhysicsEvent(IE::Component* comp, int event, IE::Collider* other) {\n"
+           "    if (!comp) return;\n"
+           "    switch (event) {\n"
+           "    case 0: comp->OnCollisionEnter(other); break;\n"
+           "    case 1: comp->OnCollisionStay(other); break;\n"
+           "    case 2: comp->OnCollisionExit(other); break;\n"
+           "    case 3: comp->OnTriggerEnter(other); break;\n"
+           "    case 4: comp->OnTriggerStay(other); break;\n"
+           "    case 5: comp->OnTriggerExit(other); break;\n"
+           "    default: break;\n"
+           "    }\n"
+           "}\n";
+    out << "static void ie_InitFixedInterval(IE::Detail::SetFixedIntervalFn setter) { "
+           "IE::Detail::g_setFixedInterval = setter; }\n";
     out << "extern \"C\" __declspec(dllexport) const IE::ScriptApi* IE_GetScriptApi() {\n"
            "    static const IE::ScriptApi api = {\n"
            "        &ie_InitRuntime, &ie_SetDeltaTime, &ie_GetClassCount, &ie_GetClassName,\n"
@@ -1684,8 +1703,9 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
            "        &ie_SetFieldValue, &ie_Create, &ie_Destroy, &ie_AttachTransform,\n"
            "        &ie_CallStart, &ie_CallUpdate, &ie_CallDestroy, &ie_InitComponentLookup,\n"
            "        &ie_GetFieldString, &ie_SetFieldString, &ie_InitDebug, &ie_InitMouse,\n"
-           "        &ie_InitMouseButtons, &ie_InitGameObject, &ie_GetClassSourcePath,\n"
-           "        &ie_SetFPS};\n"
+            "        &ie_InitMouseButtons, &ie_InitGameObject, &ie_GetClassSourcePath,\n"
+            "        &ie_SetFPS, &ie_CallFixedUpdate, &ie_SetFixedInterval, &ie_SetFixedTime,\n"
+            "        &ie_CallPhysicsEvent, &ie_InitFixedInterval};\n"
            "    return &api;\n"
            "}\n";
     out << "extern \"C\" __declspec(dllexport) int IE_GetScriptApiVersion() {\n"

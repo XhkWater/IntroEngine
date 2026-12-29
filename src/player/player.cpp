@@ -7,6 +7,7 @@
 #include "core/log.h"
 #include "core/platform.h"
 #include "scene/scene.h"
+#include "physics/physics_world.h"
 #include "script/scripting.h"
 #include "render/theme.h"
 #include "render/ui_widgets.h"
@@ -19,9 +20,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -156,6 +159,30 @@ std::filesystem::path ResolveDefaultScene(const std::filesystem::path& projectRo
     return first;
 }
 
+// FixedUpdate interval from project.intro ("fixedTimestep", seconds). Older
+// projects without the key use the default 0.05 s.
+float ReadProjectFixedInterval(const std::filesystem::path& projectRoot) {
+    constexpr float kDefaultInterval = 0.05f;
+    const std::filesystem::path metadataPath = projectRoot / L"project.intro";
+    std::error_code ec;
+    std::ifstream input(metadataPath, std::ios::binary);
+    if (!input) {
+        return kDefaultInterval;
+    }
+    try {
+        const json metadata = json::parse(input);
+        if (metadata.is_object() && metadata.contains("fixedTimestep") &&
+            metadata["fixedTimestep"].is_number()) {
+            const double value = metadata["fixedTimestep"].get<double>();
+            if (std::isfinite(value) && value > 0.0) {
+                return static_cast<float>(std::clamp(value, 0.001, 10.0));
+            }
+        }
+    } catch (...) {
+    }
+    return kDefaultInterval;
+}
+
 // ---------------------------------------------------------------------------
 // Script runtime instances
 // ---------------------------------------------------------------------------
@@ -274,6 +301,52 @@ bool PlayerUiWasClicked(int objectId) {
 
 bool PlayerUiIsDragging(int objectId) {
     return g_uiRuntime != nullptr && g_uiRuntime->IsDragging(objectId);
+}
+
+physics::PhysicsWorld* g_physicsWorld = nullptr;
+float g_fixedInterval = 0.05f;
+float g_fixedTime = 0.0f;
+float g_fixedAccumulator = 0.0f;
+std::map<int, std::unique_ptr<IE::Collider>>* g_colliderHandles = nullptr;
+std::map<int, std::unique_ptr<IE::Rigidbody>>* g_rigidbodyHandles = nullptr;
+
+IE::Collider* GetColliderHandle(int objectId) {
+    if (g_colliderHandles == nullptr || g_runtimeDoc == nullptr) {
+        return nullptr;
+    }
+    auto it = g_colliderHandles->find(objectId);
+    if (it == g_colliderHandles->end()) {
+        auto handle = std::make_unique<IE::Collider>(objectId);
+        IE::Collider* pointer = handle.get();
+        g_colliderHandles->emplace(objectId, std::move(handle));
+        return pointer;
+    }
+    return it->second.get();
+}
+
+IE::Rigidbody* GetRigidbodyHandle(int objectId) {
+    if (g_rigidbodyHandles == nullptr || g_runtimeDoc == nullptr) {
+        return nullptr;
+    }
+    auto it = g_rigidbodyHandles->find(objectId);
+    if (it == g_rigidbodyHandles->end()) {
+        auto handle = std::make_unique<IE::Rigidbody>(objectId);
+        IE::Rigidbody* pointer = handle.get();
+        g_rigidbodyHandles->emplace(objectId, std::move(handle));
+        return pointer;
+    }
+    return it->second.get();
+}
+
+bool PlayerSetFixedInterval(float seconds) {
+    if (!std::isfinite(seconds) || !(seconds > 0.0f)) {
+        return false;
+    }
+    g_fixedInterval = std::clamp(seconds, 0.001f, 10.0f);
+    if (g_runtimeApi != nullptr && g_runtimeApi->SetFixedInterval != nullptr) {
+        g_runtimeApi->SetFixedInterval(g_fixedInterval);
+    }
+    return true;
 }
 
 IE::Vector3 ToIeVector(const Vec3& v) { return IE::Vector3{v.x, v.y, v.z}; }
@@ -644,6 +717,20 @@ void CleanupRemovedRuntime() {
 IE::Component* PlayerFindComponent(IE::Component* source, const char* typeName) {
     RuntimeInstance* self = FindRuntimeInstance(source);
     if (self == nullptr || typeName == nullptr || g_componentRuntime == nullptr) {
+        return nullptr;
+    }
+    if (std::strcmp(typeName, "Collider") == 0 || std::strcmp(typeName, "Rigidbody") == 0) {
+        const SceneObject* object =
+            g_runtimeDoc != nullptr ? g_runtimeDoc->FindObject(self->objectId) : nullptr;
+        if (object == nullptr) {
+            return nullptr;
+        }
+        if (std::strcmp(typeName, "Collider") == 0 && object->collider.has_value()) {
+            return reinterpret_cast<IE::Component*>(GetColliderHandle(self->objectId));
+        }
+        if (std::strcmp(typeName, "Rigidbody") == 0 && object->rigidbody.has_value()) {
+            return reinterpret_cast<IE::Component*>(GetRigidbodyHandle(self->objectId));
+        }
         return nullptr;
     }
     for (auto& instance : *g_componentRuntime) {
@@ -1247,6 +1334,70 @@ bool PlayerApiRemoveScriptComponent(IE::Component* component) {
     return false;
 }
 
+void RefreshRigidbodyScriptTransforms() {
+    if (g_runtimeDoc == nullptr) {
+        return;
+    }
+    std::vector<int> ids;
+    for (const SceneObject& object : g_runtimeDoc->Objects()) {
+        if (object.rigidbody.has_value()) {
+            ids.push_back(object.id);
+        }
+    }
+    PullObjectTransformsFromDoc(&ids);
+}
+
+// Rigidbody-owned objects cannot be moved through Transform from scripts:
+// physics is authoritative and rewrites position / rotation after every tick.
+void EnforceRigidbodyTransformLock() {
+    if (g_physicsWorld == nullptr || g_runtimeDoc == nullptr) {
+        return;
+    }
+    g_physicsWorld->SyncToDocument(*g_runtimeDoc);
+    RefreshRigidbodyScriptTransforms();
+}
+
+void* PlayerApiGetPhysicsComponent(int objectId, int type) {
+    if (g_runtimeDoc == nullptr) {
+        return nullptr;
+    }
+    const SceneObject* object = g_runtimeDoc->FindObject(objectId);
+    if (object == nullptr) {
+        return nullptr;
+    }
+    if (type == static_cast<int>(SceneComponentType::Collider) && object->collider.has_value()) {
+        return GetColliderHandle(objectId);
+    }
+    if (type == static_cast<int>(SceneComponentType::Rigidbody) && object->rigidbody.has_value()) {
+        return GetRigidbodyHandle(objectId);
+    }
+    return nullptr;
+}
+
+bool PlayerPhysicsApply(int objectId, int kind, float x, float y, float z, float px, float py,
+                        float pz, float radius, float upward, int mode) {
+    if (g_physicsWorld == nullptr) {
+        return false;
+    }
+    return g_physicsWorld->Apply(objectId, kind, {x, y, z}, {px, py, pz}, radius, upward, mode);
+}
+
+bool PlayerPhysicsMove(int objectId, bool rotation, float x, float y, float z) {
+    if (g_physicsWorld == nullptr || g_runtimeDoc == nullptr) {
+        return false;
+    }
+    if (!g_physicsWorld->HasBody(objectId)) {
+        return false;
+    }
+    if (rotation) {
+        g_physicsWorld->SetRotation(*g_runtimeDoc, objectId, {x, y, z});
+    } else {
+        g_physicsWorld->SetPosition(*g_runtimeDoc, objectId, {x, y, z});
+    }
+    RefreshRigidbodyScriptTransforms();
+    return true;
+}
+
 int ScriptFieldIndex(int classIndex, const std::string& fieldName) {
     if (g_runtimeApi == nullptr || g_runtimeApi->GetFieldCount == nullptr ||
         g_runtimeApi->GetFieldName == nullptr) {
@@ -1497,6 +1648,34 @@ int PlayerApiGetFieldType(int objectId, const char* component, const char* field
         }
         return -1;
     }
+    if (comp == "Collider") {
+        if (!object->collider.has_value()) {
+            return -1;
+        }
+        if (name == "isTrigger") return 2;
+        if (name == "shape" || name == "capsuleDirection") return 1;
+        if (name == "boxPosition" || name == "boxRotation" || name == "boxScale" ||
+            name == "capsulePosition") {
+            return 3;
+        }
+        if (name == "friction" || name == "bounciness" || name == "capsuleRadius" ||
+            name == "capsuleHeight") {
+            return 0;
+        }
+        return -1;
+    }
+    if (comp == "Rigidbody") {
+        if (!object->rigidbody.has_value()) {
+            return -1;
+        }
+        if (name == "useGravity") return 2;
+        if (name == "position" || name == "rotation" || name == "velocity" ||
+            name == "angularVelocity") {
+            return 3;
+        }
+        if (name == "mass" || name == "drag" || name == "angularDrag") return 0;
+        return -1;
+    }
     if (SceneUiWidgetTypeFromName(comp, uiType) && object->ui.has_value() &&
         object->ui->type == uiType) {
         return UiFieldTypeCode(*object->ui, name);
@@ -1628,6 +1807,60 @@ bool PlayerApiGetFieldValue(int objectId, const char* component, const char* fie
         if (name == "farClipPlane") { out[0] = camera.farClipPlane; return true; }
         return false;
     }
+    if (comp == "Collider") {
+        if (!object->collider.has_value()) {
+            return false;
+        }
+        const SceneCollider& collider = *object->collider;
+        if (name == "isTrigger") { out[0] = collider.isTrigger ? 1.0 : 0.0; return true; }
+        if (name == "shape") { out[0] = static_cast<double>(static_cast<int>(collider.shape)); return true; }
+        if (name == "capsuleDirection") {
+            out[0] = static_cast<double>(static_cast<int>(collider.capsuleDirection));
+            return true;
+        }
+        if (name == "friction") { out[0] = collider.friction; return true; }
+        if (name == "bounciness") { out[0] = collider.bounciness; return true; }
+        if (name == "capsuleRadius") { out[0] = collider.capsuleRadius; return true; }
+        if (name == "capsuleHeight") { out[0] = collider.capsuleHeight; return true; }
+        const Vec3* vector = nullptr;
+        if (name == "boxPosition") vector = &collider.boxPosition;
+        else if (name == "boxRotation") vector = &collider.boxRotation;
+        else if (name == "boxScale") vector = &collider.boxScale;
+        else if (name == "capsulePosition") vector = &collider.capsulePosition;
+        else return false;
+        out[0] = vector->x; out[1] = vector->y; out[2] = vector->z;
+        return true;
+    }
+    if (comp == "Rigidbody") {
+        if (!object->rigidbody.has_value() || g_physicsWorld == nullptr) {
+            return false;
+        }
+        const SceneRigidbody& rigidbody = *object->rigidbody;
+        if (name == "mass") { out[0] = rigidbody.mass; return true; }
+        if (name == "drag") { out[0] = rigidbody.drag; return true; }
+        if (name == "angularDrag") { out[0] = rigidbody.angularDrag; return true; }
+        if (name == "useGravity") { out[0] = rigidbody.useGravity ? 1.0 : 0.0; return true; }
+        if (name == "position") {
+            out[0] = object->transform.position.x;
+            out[1] = object->transform.position.y;
+            out[2] = object->transform.position.z;
+            return true;
+        }
+        if (name == "rotation") {
+            out[0] = object->transform.rotation.x;
+            out[1] = object->transform.rotation.y;
+            out[2] = object->transform.rotation.z;
+            return true;
+        }
+        const Vec3 value = name == "velocity" ? g_physicsWorld->GetVelocity(objectId)
+                           : name == "angularVelocity" ? g_physicsWorld->GetAngularVelocity(objectId)
+                                                       : Vec3{};
+        if (name != "velocity" && name != "angularVelocity") {
+            return false;
+        }
+        out[0] = value.x; out[1] = value.y; out[2] = value.z;
+        return true;
+    }
     if (const SceneUiElement* ui = FindUiElementForComponent(*object, comp)) {
         return UiFieldAllowed(*ui, name) && UiFieldNumber(*ui, name, out);
     }
@@ -1662,6 +1895,12 @@ bool PlayerApiSetFieldValue(int objectId, const char* component, const char* fie
     const std::string comp(component);
     const std::string name(field);
     if (comp == "Transform") {
+        // A Rigidbody owns position / rotation: direct Transform writes are
+        // rejected. Use Rigidbody.SetPosition / SetRotation / MovePosition or
+        // apply forces instead.
+        if (object->rigidbody.has_value() && (name == "position" || name == "rotation")) {
+            return false;
+        }
         IE::Transform* transform = GetOrCreateObjectTransform(objectId);
         if (transform == nullptr) {
             return false;
@@ -1788,6 +2027,106 @@ bool PlayerApiSetFieldValue(int objectId, const char* component, const char* fie
         if (name == "orthographicSize") { return assign(camera.orthographicSize); }
         if (name == "nearClipPlane") { return assign(camera.nearClipPlane); }
         if (name == "farClipPlane") { return assign(camera.farClipPlane); }
+        return false;
+    }
+    if (comp == "Collider") {
+        if (!object->collider.has_value()) {
+            return false;
+        }
+        SceneCollider& collider = *object->collider;
+        if (name == "isTrigger") { collider.isTrigger = in[0] != 0.0; return true; }
+        if (name == "shape") {
+            const int shape = static_cast<int>(in[0]);
+            if (shape < 0 || shape > 2) return false;
+            collider.shape = static_cast<SceneColliderShape>(shape);
+            return true;
+        }
+        if (name == "capsuleDirection") {
+            const int direction = static_cast<int>(in[0]);
+            if (direction < 0 || direction > 2) return false;
+            collider.capsuleDirection = static_cast<SceneCapsuleDirection>(direction);
+            return true;
+        }
+        if (name == "friction") {
+            if (!std::isfinite(in[0]) || in[0] < 0.0) return false;
+            collider.friction = static_cast<float>(std::min(in[0], 10.0));
+            return true;
+        }
+        if (name == "bounciness") {
+            if (!std::isfinite(in[0])) return false;
+            collider.bounciness = static_cast<float>(std::clamp(in[0], 0.0, 1.0));
+            return true;
+        }
+        if (name == "capsuleRadius") {
+            if (!std::isfinite(in[0]) || in[0] <= 0.0) return false;
+            collider.capsuleRadius = static_cast<float>(in[0]);
+            return true;
+        }
+        if (name == "capsuleHeight") {
+            if (!std::isfinite(in[0]) || in[0] < 0.0) return false;
+            collider.capsuleHeight = static_cast<float>(in[0]);
+            return true;
+        }
+        Vec3* vector = nullptr;
+        bool scaleVector = false;
+        if (name == "boxPosition") vector = &collider.boxPosition;
+        else if (name == "boxRotation") vector = &collider.boxRotation;
+        else if (name == "boxScale") { vector = &collider.boxScale; scaleVector = true; }
+        else if (name == "capsulePosition") vector = &collider.capsulePosition;
+        else return false;
+        const float x = static_cast<float>(in[0]);
+        const float y = static_cast<float>(in[1]);
+        const float z = static_cast<float>(in[2]);
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
+        if (scaleVector) {
+            vector->x = std::max(x, 0.001f);
+            vector->y = std::max(y, 0.001f);
+            vector->z = std::max(z, 0.001f);
+        } else {
+            *vector = {x, y, z};
+        }
+        return true;
+    }
+    if (comp == "Rigidbody") {
+        if (!object->rigidbody.has_value() || g_physicsWorld == nullptr) {
+            return false;
+        }
+        SceneRigidbody& rigidbody = *object->rigidbody;
+        if (name == "mass") {
+            if (!std::isfinite(in[0]) || in[0] <= 0.0) return false;
+            rigidbody.mass = static_cast<float>(std::min(in[0], 1000000.0));
+            return true;
+        }
+        if (name == "drag") {
+            if (!std::isfinite(in[0]) || in[0] < 0.0) return false;
+            rigidbody.drag = static_cast<float>(in[0]);
+            return true;
+        }
+        if (name == "angularDrag") {
+            if (!std::isfinite(in[0]) || in[0] < 0.0) return false;
+            rigidbody.angularDrag = static_cast<float>(in[0]);
+            return true;
+        }
+        if (name == "useGravity") { rigidbody.useGravity = in[0] != 0.0; return true; }
+        const float x = static_cast<float>(in[0]);
+        const float y = static_cast<float>(in[1]);
+        const float z = static_cast<float>(in[2]);
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
+        if (name == "position") {
+            g_physicsWorld->SetPosition(*g_runtimeDoc, objectId, {x, y, z});
+            RefreshRigidbodyScriptTransforms();
+            return true;
+        }
+        if (name == "rotation") {
+            g_physicsWorld->SetRotation(*g_runtimeDoc, objectId, {x, y, z});
+            RefreshRigidbodyScriptTransforms();
+            return true;
+        }
+        if (name == "velocity") { g_physicsWorld->SetVelocity(objectId, {x, y, z}); return true; }
+        if (name == "angularVelocity") {
+            g_physicsWorld->SetAngularVelocity(objectId, {x, y, z});
+            return true;
+        }
         return false;
     }
     if (const SceneUiElement* ui = FindUiElementForComponent(*object, comp)) {
@@ -1984,13 +2323,24 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     logLine("[运行] 已加载脚本库：" + std::to_string(api->GetClassCount ? api->GetClassCount() : 0) +
             " 个组件类");
 
+    g_fixedInterval = ReadProjectFixedInterval(projectRoot);
+    g_fixedTime = 0.0f;
+    g_fixedAccumulator = 0.0f;
+
     std::vector<std::unique_ptr<RuntimeInstance>> runtime;
     std::vector<std::unique_ptr<ObjectTransformEntry>> objectTransforms;
+    std::map<int, std::unique_ptr<IE::Collider>> colliderHandles;
+    std::map<int, std::unique_ptr<IE::Rigidbody>> rigidbodyHandles;
+    auto physicsWorld = std::make_unique<physics::PhysicsWorld>();
     g_runtimeDoc = &doc;
     g_runtimeApi = api;
     g_runtimeLibrary = &library;
     g_componentRuntime = &runtime;
     g_objectTransforms = &objectTransforms;
+    g_physicsWorld = physicsWorld.get();
+    g_colliderHandles = &colliderHandles;
+    g_rigidbodyHandles = &rigidbodyHandles;
+    physicsWorld->Initialize(doc);
     g_actionPlaybacks.clear();
     for (const SceneObject& object : doc.Objects()) {
         for (size_t s = 0; s < object.scripts.size(); ++s) {
@@ -2083,6 +2433,9 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         }
         g_componentRuntime = nullptr;
         g_objectTransforms = nullptr;
+        g_physicsWorld = nullptr;
+        g_colliderHandles = nullptr;
+        g_rigidbodyHandles = nullptr;
         g_runtimeDoc = nullptr;
         g_runtimeApi = nullptr;
         g_runtimeLibrary = nullptr;
@@ -2205,6 +2558,10 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         api->InitMouseButtons(&PlayerGetMouseButton, &PlayerGetMouseButtonDown,
                               &PlayerGetMouseButtonUp);
     }
+    static const IE::Detail::PhysicsApi physicsApi = {
+        &PlayerPhysicsApply,
+        &PlayerPhysicsMove,
+    };
     static const IE::Detail::GameObjectApi gameObjectApi = {
         &PlayerApiFindObject,
         &PlayerApiCreateObject,
@@ -2250,6 +2607,8 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         &PlayerActionStopAll,
         &PlayerActionPlayCollection,
         &PlayerActionStopCollection,
+        &PlayerApiGetPhysicsComponent,
+        &physicsApi,
     };
     if (api->InitGameObject) {
         api->InitGameObject(&gameObjectApi);
@@ -2257,6 +2616,15 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     api->SetDeltaTime(0.0f);
     if (api->SetFPS) {
         api->SetFPS(0.0f);
+    }
+    if (api->InitFixedInterval) {
+        api->InitFixedInterval(&PlayerSetFixedInterval);
+    }
+    if (api->SetFixedInterval) {
+        api->SetFixedInterval(g_fixedInterval);
+    }
+    if (api->SetFixedTime) {
+        api->SetFixedTime(0.0f);
     }
     if (!hiddenWindow) {
         glfwShowWindow(window);
@@ -2282,6 +2650,11 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         }
         if (dt > 0.1f) {
             dt = 0.1f;
+        }
+        if (hiddenWindow) {
+            // Deterministic automation clock: hidden validation runs always
+            // advance exactly 1/60 s per frame regardless of machine speed.
+            dt = 1.0f / 60.0f;
         }
 
         int fbWidth = 0;
@@ -2345,6 +2718,129 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                       glfwGetKey(window, GLFW_KEY_RIGHT_ALT) == GLFW_PRESS;
         uiRuntime.Update(doc, {static_cast<float>(fbWidth), static_cast<float>(fbHeight)},
                          uiCamera, uiInput, dt, &fonts, projectRoot);
+
+        // ---- Fixed timestep: FixedUpdate + physics -----------------------
+        // Accumulate real frame time; every time the configured interval
+        // (project settings "fixedTimestep", default 0.05 s) is reached, run
+        // each component's FixedUpdate and then one physics step.
+        g_fixedAccumulator += dt;
+        int fixedStepsThisFrame = 0;
+        constexpr int kMaxFixedStepsPerFrame = 8;
+        while (g_fixedInterval > 0.0f &&
+               g_fixedAccumulator + 1.0e-6f >= g_fixedInterval &&
+               fixedStepsThisFrame < kMaxFixedStepsPerFrame) {
+            g_fixedAccumulator -= g_fixedInterval;
+            if (g_fixedAccumulator < 0.0f) {
+                g_fixedAccumulator = 0.0f;
+            }
+            g_fixedTime += g_fixedInterval;
+            if (api->SetFixedTime) {
+                api->SetFixedTime(g_fixedTime);
+            }
+            for (size_t index = 0; index < runtime.size(); ++index) {
+                RuntimeInstance* pointer = runtime[index].get();
+                if (pointer == nullptr || !pointer->component || pointer->removed) {
+                    continue;
+                }
+                RuntimeInstance& instance = *pointer;
+                if (doc.FindObject(instance.objectId) == nullptr) {
+                    instance.removed = true;
+                    continue;
+                }
+                try {
+                    if (!instance.started) {
+                        instance.started = true;
+                        if (api->CallStart) {
+                            api->CallStart(instance.component);
+                        }
+                    }
+                    if (!instance.removed && instance.component && api->CallFixedUpdate) {
+                        api->CallFixedUpdate(instance.component);
+                    }
+                } catch (const std::exception& ex) {
+                    logLine("[错误] 脚本 " + instance.className + " FixedUpdate 异常：" +
+                            ex.what());
+                    runtimeError = true;
+                    break;
+                } catch (...) {
+                    logLine("[错误] 脚本 " + instance.className + " FixedUpdate 抛出未知异常");
+                    runtimeError = true;
+                    break;
+                }
+            }
+            CleanupRemovedRuntime();
+            SyncObjectTransforms();
+            if (runtimeError) {
+                break;
+            }
+            physicsWorld->Step(doc, g_fixedInterval);
+            RefreshRigidbodyScriptTransforms();
+
+            // Deliver collision / trigger callbacks. Both the collider owner
+            // object and the Rigidbody object that owns it (when different)
+            // receive the event, matching Unity's message routing.
+            const std::vector<physics::PhysicsWorld::Event> events = physicsWorld->TakeEvents();
+            for (const physics::PhysicsWorld::Event& event : events) {
+                const int colliderIds[2] = {event.colliderA, event.colliderB};
+                for (int side = 0; side < 2 && !runtimeError; ++side) {
+                    const int otherObject = colliderIds[1 - side];
+                    IE::Collider* other = GetColliderHandle(otherObject);
+                    int receivers[2] = {colliderIds[side], -1};
+                    const SceneObject* receiverObject = doc.FindObject(colliderIds[side]);
+                    if (receiverObject != nullptr) {
+                        const SceneObject* ancestor = receiverObject;
+                        size_t guard = 0;
+                        while (ancestor != nullptr && guard++ < 4096) {
+                            if (ancestor->rigidbody.has_value()) {
+                                if (ancestor->id != colliderIds[side]) {
+                                    receivers[1] = ancestor->id;
+                                }
+                                break;
+                            }
+                            if (ancestor->parentObjectId < 0) break;
+                            ancestor = doc.FindObject(ancestor->parentObjectId);
+                        }
+                    }
+                    for (int receiver : receivers) {
+                        if (receiver < 0 || receiver == otherObject || runtimeError) {
+                            continue;
+                        }
+                        for (size_t index = 0; index < runtime.size(); ++index) {
+                            RuntimeInstance* pointer = runtime[index].get();
+                            if (pointer == nullptr || pointer->removed ||
+                                pointer->component == nullptr ||
+                                pointer->objectId != receiver) {
+                                continue;
+                            }
+                            try {
+                                if (api->CallPhysicsEvent) {
+                                    api->CallPhysicsEvent(pointer->component, event.type, other);
+                                }
+                            } catch (const std::exception& ex) {
+                                logLine("[错误] 脚本 " + pointer->className + " 物理回调异常：" +
+                                        ex.what());
+                                runtimeError = true;
+                                break;
+                            } catch (...) {
+                                logLine("[错误] 脚本 " + pointer->className + " 物理回调抛出未知异常");
+                                runtimeError = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            CleanupRemovedRuntime();
+            if (runtimeError) {
+                break;
+            }
+            ++fixedStepsThisFrame;
+        }
+        if (runtimeError) {
+            exitCode = 7;
+            break;
+        }
+
         for (size_t index = 0; index < runtime.size(); ++index) {
             RuntimeInstance* pointer = runtime[index].get();
             if (pointer == nullptr) {
@@ -2380,6 +2876,9 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         }
         CleanupRemovedRuntime();
         SyncObjectTransforms();
+        // Physics owns the Transform of every Rigidbody object: discard any
+        // direct position / rotation writes scripts made during Update.
+        EnforceRigidbodyTransformLock();
         if (runtimeError) {
             exitCode = 7;
             break;

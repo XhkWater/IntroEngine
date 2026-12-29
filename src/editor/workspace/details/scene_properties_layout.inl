@@ -160,6 +160,64 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
                                      std::max(headerH, cameraBottom - y)};
                 y = cameraBottom;
             }
+            // ---- Collider (Unity-style physics shape) --------------------
+            if (active->collider.has_value()) {
+                y += S(8.0f);
+                placeHeader(layout.colliderHeader, layout.colliderRemoveButton);
+                layout.colliderEditShapeButton = {
+                    layout.colliderRemoveButton.x - S(88.0f),
+                    layout.colliderHeader.y + S(1.0f), S(84.0f), S(22.0f)};
+                float colliderBottom = y + headerH;
+                if (state.colliderExpanded) {
+                    float rowY = layout.colliderHeader.bottom() + S(4.0f);
+                    const float fieldW = std::max(S(24.0f), innerRight - fieldsX);
+                    const float gap = S(4.0f);
+                    for (const SceneLightRow& row : BuildSceneColliderRows(*active)) {
+                        const ScenePropertyField base = ScenePropertyVectorBase(row.field);
+                        if (base != ScenePropertyField::None) {
+                            const float cellW =
+                                std::max(S(18.0f), (fieldW - gap * 2.0f) / 3.0f);
+                            for (int axis = 0; axis < 3; ++axis) {
+                                const ScenePropertyField field =
+                                    static_cast<ScenePropertyField>(static_cast<int>(base) + axis);
+                                layout.fields[static_cast<int>(field)] = {
+                                    fieldsX + static_cast<float>(axis) * (cellW + gap), rowY, cellW,
+                                    rowH};
+                            }
+                        } else {
+                            layout.fields[static_cast<int>(row.field)] = {fieldsX, rowY, fieldW,
+                                                                          rowH};
+                        }
+                        rowY += step;
+                    }
+                    colliderBottom = rowY - step + rowH + S(8.0f);
+                } else {
+                    colliderBottom = layout.colliderHeader.bottom() + S(8.0f);
+                }
+                layout.colliderCard = {prop.x + padX, y, contentW,
+                                       std::max(headerH, colliderBottom - y)};
+                y = colliderBottom;
+            }
+            // ---- Rigidbody (mass / drag / gravity) ----------------------
+            if (active->rigidbody.has_value()) {
+                y += S(8.0f);
+                placeHeader(layout.rigidbodyHeader, layout.rigidbodyRemoveButton);
+                float rigidbodyBottom = y + headerH;
+                if (state.rigidbodyExpanded) {
+                    float rowY = layout.rigidbodyHeader.bottom() + S(4.0f);
+                    const float fieldW = std::max(S(24.0f), innerRight - fieldsX);
+                    for (const SceneLightRow& row : BuildSceneRigidbodyRows(*active)) {
+                        layout.fields[static_cast<int>(row.field)] = {fieldsX, rowY, fieldW, rowH};
+                        rowY += step;
+                    }
+                    rigidbodyBottom = rowY - step + rowH + S(8.0f);
+                } else {
+                    rigidbodyBottom = layout.rigidbodyHeader.bottom() + S(8.0f);
+                }
+                layout.rigidbodyCard = {prop.x + padX, y, contentW,
+                                        std::max(headerH, rigidbodyBottom - y)};
+                y = rigidbodyBottom;
+            }
             // ---- Attached C++ script components ---------------------------
             for (size_t scriptIndex = 0; scriptIndex < active->scripts.size(); ++scriptIndex) {
                 const SceneScriptInstance& script = active->scripts[scriptIndex];
@@ -746,7 +804,7 @@ void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField fi
                                              int rendererIndex) {
     if (panel.type != PanelType::SceneEditor || !panel.scene.loaded ||
         field == ScenePropertyField::None || IsSceneEnumField(field) ||
-        IsMeshRendererToggle(field)) {
+        IsMeshRendererToggle(field) || IsSceneBoolField(field)) {
         return;
     }
     SceneUiState& state = panel.scene;
@@ -797,6 +855,22 @@ void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField fi
         propertyEdit_.restoreMeshRenderer = true;
         propertyEdit_.originalMeshRenderer = object->meshRenderers[static_cast<size_t>(rendererIndex)];
     }
+    if (IsColliderField(field)) {
+        if (!object->collider.has_value()) {
+            propertyEdit_ = PropertyEditState{};
+            return;
+        }
+        propertyEdit_.restoreCollider = true;
+        propertyEdit_.originalCollider = *object->collider;
+    }
+    if (IsRigidbodyField(field)) {
+        if (!object->rigidbody.has_value()) {
+            propertyEdit_ = PropertyEditState{};
+            return;
+        }
+        propertyEdit_.restoreRigidbody = true;
+        propertyEdit_.originalRigidbody = *object->rigidbody;
+    }
     if (IsBoneField(field)) {
         if (propertyEdit_.boneIndex < 0 ||
             static_cast<size_t>(propertyEdit_.boneIndex) >= object->bones.size()) {
@@ -828,6 +902,16 @@ void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField fi
         propertyEdit_.originalText = propertyEdit_.text;
     } else if (IsCameraField(field)) {
         const float value = SceneCameraFieldValue(*object->camera, field);
+        propertyEdit_.originalValue = value;
+        propertyEdit_.text = FormatSceneNumber(value);
+        propertyEdit_.originalText = propertyEdit_.text;
+    } else if (IsColliderField(field)) {
+        const float value = SceneColliderFieldValue(*object->collider, field);
+        propertyEdit_.originalValue = value;
+        propertyEdit_.text = FormatSceneNumber(value);
+        propertyEdit_.originalText = propertyEdit_.text;
+    } else if (IsRigidbodyField(field)) {
+        const float value = SceneRigidbodyFieldValue(*object->rigidbody, field);
         propertyEdit_.originalValue = value;
         propertyEdit_.text = FormatSceneNumber(value);
         propertyEdit_.originalText = propertyEdit_.text;

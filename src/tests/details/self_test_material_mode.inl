@@ -133,10 +133,12 @@
             const Rect add = ws.SceneAddComponentRect(panel);
             clickAt(add.center().x, add.center().y);
         }
-        check(revealAdd && ws.ComponentPickerOpen() && ws.PropertyPopupItemCount() == 12 &&
+        check(revealAdd && ws.ComponentPickerOpen() && ws.PropertyPopupItemCount() == 14 &&
                   ws.PropertyPopupItemLabelAt(4) == "Camera" &&
                   ws.PropertyPopupItemLabelAt(10) == "UI 输入框" &&
                   ws.PropertyPopupItemLabelAt(11) == "UI 面板" &&
+                  ws.PropertyPopupItemLabelAt(12) == "Collider" &&
+                  ws.PropertyPopupItemLabelAt(13) == "Rigidbody" &&
                   ws.PropertyPopupItemEnabled(3) && ws.PropertyPopupItemHintAt(3) == "可添加多个" &&
                   ws.PropertyPopupItemEnabled(4),
               "the add-component picker keeps Mesh Renderer enabled on an object that already owns one and labels it 可添加多个");

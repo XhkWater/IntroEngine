@@ -237,6 +237,26 @@ bool SceneDocument::AddComponent(int objectId, SceneComponentType type, std::str
         error.clear();
         return true;
     }
+    if (type == SceneComponentType::Collider) {
+        if (object->collider.has_value()) {
+            error = "该物体已拥有 Collider 组件";
+            return false;
+        }
+        object->collider = MakeDefaultSceneCollider();
+        CanonicalizeComponents(*object);
+        error.clear();
+        return true;
+    }
+    if (type == SceneComponentType::Rigidbody) {
+        if (object->rigidbody.has_value()) {
+            error = "该物体已拥有 Rigidbody 组件";
+            return false;
+        }
+        object->rigidbody = MakeDefaultSceneRigidbody();
+        CanonicalizeComponents(*object);
+        error.clear();
+        return true;
+    }
     if (SceneComponentIsUi(type)) {
         if (object->ui.has_value()) {
             error = "该物体已拥有 UI 组件（每种物体只能有一个 UI 组件）";
@@ -314,6 +334,26 @@ bool SceneDocument::RemoveComponent(int objectId, SceneComponentType type, std::
             return false;
         }
         object->camera.reset();
+        CanonicalizeComponents(*object);
+        error.clear();
+        return true;
+    }
+    if (type == SceneComponentType::Collider) {
+        if (!object->collider.has_value()) {
+            error = "物体没有 Collider 组件";
+            return false;
+        }
+        object->collider.reset();
+        CanonicalizeComponents(*object);
+        error.clear();
+        return true;
+    }
+    if (type == SceneComponentType::Rigidbody) {
+        if (!object->rigidbody.has_value()) {
+            error = "物体没有 Rigidbody 组件";
+            return false;
+        }
+        object->rigidbody.reset();
         CanonicalizeComponents(*object);
         error.clear();
         return true;

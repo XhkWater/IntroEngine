@@ -30,6 +30,7 @@
 #include "render/theme.h"
 #include "render/vk_context.h"
 #include "render/vk_renderer.h"
+#include "physics/physics_world.h"
 
 #include <GLFW/glfw3.h>
 
@@ -62,6 +63,7 @@ namespace intro {
 #include "details/self_test_camera_preview.inl"
 #include "details/self_test_core.inl"
 #include "details/self_test_scripting.inl"
+#include "details/self_test_physics.inl"
 #include "details/self_test_file_workflow.inl"
 #include "details/self_test_navigation_lighting.inl"
 #include "details/self_test_outliner.inl"

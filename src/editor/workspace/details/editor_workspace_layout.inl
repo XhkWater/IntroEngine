@@ -134,6 +134,59 @@ bool EditorWorkspace::SetDefaultScenePath(const std::filesystem::path& path) {
     return true;
 }
 
+float EditorWorkspace::ProjectFixedInterval() const {
+    constexpr float kDefaultInterval = 0.05f;
+    if (projectRoot_.empty()) {
+        return kDefaultInterval;
+    }
+    const std::filesystem::path metadataPath = projectRoot_ / L"project.intro";
+    std::ifstream input(metadataPath, std::ios::binary);
+    if (!input) {
+        return kDefaultInterval;
+    }
+    try {
+        const json metadata = json::parse(input);
+        if (metadata.is_object() && metadata.contains("fixedTimestep") &&
+            metadata["fixedTimestep"].is_number()) {
+            const double value = metadata["fixedTimestep"].get<double>();
+            if (std::isfinite(value) && value > 0.0) {
+                return static_cast<float>(std::clamp(value, 0.001, 10.0));
+            }
+        }
+    } catch (...) {
+    }
+    return kDefaultInterval;
+}
+
+bool EditorWorkspace::SetProjectFixedInterval(float seconds) {
+    if (projectRoot_.empty() || !std::isfinite(seconds) || !(seconds > 0.0f)) {
+        return false;
+    }
+    seconds = std::clamp(seconds, 0.001f, 10.0f);
+    const std::filesystem::path metadataPath = projectRoot_ / L"project.intro";
+    json metadata = json::object();
+    {
+        std::ifstream input(metadataPath, std::ios::binary);
+        if (input) {
+            try {
+                const json parsed = json::parse(input);
+                if (parsed.is_object()) {
+                    metadata = parsed;
+                }
+            } catch (...) {
+            }
+        }
+    }
+    metadata["fixedTimestep"] = static_cast<double>(seconds);
+    std::string error;
+    if (!platform::WriteFileAtomically(metadataPath, metadata.dump(2) + "\n", &error)) {
+        LogWarn("Could not save project fixed timestep to '%s': %s",
+                platform::PathToUtf8(metadataPath).c_str(), error.c_str());
+        return false;
+    }
+    return true;
+}
+
 EditorWorkspace::~EditorWorkspace() {
     if (runProcess_) {
         CloseHandle(static_cast<HANDLE>(runProcess_));

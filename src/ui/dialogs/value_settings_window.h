@@ -12,6 +12,7 @@
 #include "render/font.h"
 #include "render/theme.h"
 #include "core/ui_types.h"
+#include "ui/text_edit.h"
 
 struct GLFWwindow;
 struct GLFWcursor;
@@ -59,10 +60,14 @@ public:
 
     // Read live display data from the owning workspace.
     std::function<std::string()> getDisplayValue;
+    // Project settings: current FixedUpdate interval formatted for display.
+    std::function<std::string()> getFixedDisplayValue;
     std::function<std::vector<ValueSettingsChoice>()> getChoices;
     std::function<bool(int)> onChooseId;
     std::function<bool(const std::filesystem::path&)> onChoosePath;
     std::function<void()> onBrowse;
+    // Project settings: called with the parsed FixedUpdate interval on Enter.
+    std::function<bool(float)> onSetFixedInterval;
 
     // Preview / self-test helpers.
     bool ChooserOpen() const { return chooserOpen_; }
@@ -129,12 +134,18 @@ private:
     Rect chooserRect_{};
     Rect chooserHeaderRect_{};
     Rect chooserListRect_{};
+    Rect fixedCardRect_{};
+    Rect fixedValueRect_{};
 
     bool chooserOpen_ = false;
     float chooserScroll_ = 0.0f;
     std::vector<ValueSettingsChoice> choices_;
     float lastMouseX_ = 0.0f;
     float lastMouseY_ = 0.0f;
+    // Inline numeric editor of the project's FixedUpdate interval.
+    TextEditState fixedEdit_;
+    bool fixedEditing_ = false;
+    bool fixedEditError_ = false;
 
 };
 

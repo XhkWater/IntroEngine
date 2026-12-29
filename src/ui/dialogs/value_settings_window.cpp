@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <shellapi.h>
 
 namespace intro {
@@ -73,9 +74,8 @@ bool ValueSettingsWindow::Create(ValueSettingsKind kind, bool darkTheme, bool sh
         glfwGetMonitorWorkarea(monitor, &workX, &workY, &workWidth, &workHeight);
     }
 
-    const bool scene = kind_ == ValueSettingsKind::SceneDefaultCamera;
     int width = static_cast<int>(std::lround(560.0f * monitorScale));
-    int height = static_cast<int>(std::lround((scene ? 430.0f : 292.0f) * monitorScale));
+    int height = static_cast<int>(std::lround(450.0f * monitorScale));
     width = std::min(width, std::max(420, workWidth - 80));
     height = std::min(height, std::max(260, workHeight - 80));
 
@@ -99,7 +99,8 @@ bool ValueSettingsWindow::Create(ValueSettingsKind kind, bool darkTheme, bool sh
     glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
     glfwWindowHint(GLFW_DECORATED, GLFW_TRUE);
 
-    const char* title = scene ? "场景设置" : "项目设置";
+    const char* title =
+        kind_ == ValueSettingsKind::SceneDefaultCamera ? "场景设置" : "项目设置";
     window_ = glfwCreateWindow(width, height, title, nullptr, nullptr);
     if (!window_) {
         LogError("Could not create the settings window");
@@ -108,7 +109,7 @@ bool ValueSettingsWindow::Create(ValueSettingsKind kind, bool darkTheme, bool sh
 
     glfwSetWindowSizeLimits(window_,
                             std::min(static_cast<int>(std::lround(440.0f * monitorScale)), width),
-                            std::min(static_cast<int>(std::lround((scene ? 360.0f : 250.0f) *
+                            std::min(static_cast<int>(std::lround(340.0f *
                                                                  monitorScale)),
                                      height),
                             GLFW_DONT_CARE, GLFW_DONT_CARE);
@@ -346,8 +347,20 @@ void ValueSettingsWindow::Layout() {
     valueRect_ = {cardRect_.x + S(16.0f), cardRect_.y + S(28.0f),
                   std::max(0.0f, buttonRect_.x - S(12.0f) - (cardRect_.x + S(16.0f))),
                   S(44.0f)};
-    hintRect_ = {padding, cardRect_.bottom() + S(12.0f),
-                 std::max(0.0f, bounds_.w - padding * 2.0f), S(20.0f)};
+    const bool project = kind_ == ValueSettingsKind::ProjectDefaultScene;
+    if (project) {
+        fixedCardRect_ = {padding, cardRect_.bottom() + S(14.0f),
+                          std::max(0.0f, bounds_.w - padding * 2.0f), S(84.0f)};
+        fixedValueRect_ = {fixedCardRect_.x + S(16.0f), fixedCardRect_.y + S(28.0f),
+                           std::max(0.0f, fixedCardRect_.w - S(32.0f)), S(44.0f)};
+        hintRect_ = {padding, fixedCardRect_.bottom() + S(10.0f),
+                     std::max(0.0f, bounds_.w - padding * 2.0f), S(38.0f)};
+    } else {
+        fixedCardRect_ = {};
+        fixedValueRect_ = {};
+        hintRect_ = {padding, cardRect_.bottom() + S(12.0f),
+                     std::max(0.0f, bounds_.w - padding * 2.0f), S(20.0f)};
+    }
     const float chooserTop = hintRect_.bottom() + S(10.0f);
     chooserRect_ = {padding, chooserTop, std::max(0.0f, bounds_.w - padding * 2.0f),
                     std::max(0.0f, bounds_.bottom() - padding - chooserTop)};
@@ -409,7 +422,57 @@ bool ValueSettingsWindow::RenderFrame() {
         }
     }
 
-    if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+    // Project settings host two cards: default scene + FixedUpdate interval.
+    // The interval value is edited inline (click the value, type, Enter).
+    const bool project = kind_ == ValueSettingsKind::ProjectDefaultScene;
+    bool escapeConsumed = false;
+    if (project) {
+        if (fixedEditing_) {
+            TextEditLimits limits;
+            limits.maxBytes = 16;
+            limits.allowNewline = false;
+            TextEditHandleKeys(fixedEdit_, input, limits);
+            TextEditHandleChars(fixedEdit_, input, limits);
+            const bool commit = ContainsKey(input, GLFW_KEY_ENTER) ||
+                                ContainsKey(input, GLFW_KEY_KP_ENTER);
+            if (commit) {
+                const std::string text = fixedEdit_.text;
+                char* end = nullptr;
+                const double parsed = std::strtod(text.c_str(), &end);
+                const bool valid = end != text.c_str() && end != nullptr && *end == '\0' &&
+                                   std::isfinite(parsed) && parsed > 0.0;
+                if (valid && onSetFixedInterval &&
+                    onSetFixedInterval(static_cast<float>(std::min(parsed, 10.0)))) {
+                    fixedEditing_ = false;
+                    fixedEditError_ = false;
+                } else {
+                    fixedEditError_ = true;
+                }
+            } else if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+                fixedEditing_ = false;
+                fixedEditError_ = false;
+                escapeConsumed = true;
+            }
+        }
+        if (input.mousePressed) {
+            if (fixedEditing_ && !fixedValueRect_.contains(lastMouseX_, lastMouseY_)) {
+                fixedEditing_ = false;
+                fixedEditError_ = false;
+            }
+            if (!fixedEditing_ && !chooserOpen_ &&
+                fixedValueRect_.contains(lastMouseX_, lastMouseY_)) {
+                fixedEditing_ = true;
+                fixedEditError_ = false;
+                fixedEdit_.text =
+                    getFixedDisplayValue ? getFixedDisplayValue()
+                                         : (getDisplayValue ? getDisplayValue() : std::string());
+                fixedEdit_.SelectAll();
+                fixedEdit_.blinkStart = input.time;
+            }
+        }
+    }
+
+    if (!escapeConsumed && ContainsKey(input, GLFW_KEY_ESCAPE)) {
         if (chooserOpen_) {
             chooserOpen_ = false;
         } else {
@@ -417,7 +480,7 @@ bool ValueSettingsWindow::RenderFrame() {
         }
     }
 
-    if (input.mousePressed) {
+    if (input.mousePressed && !(project && fixedEditing_)) {
         if (chooserOpen_ && chooserRect_.contains(lastMouseX_, lastMouseY_)) {
             const int row = ChooserRowAt(lastMouseX_, lastMouseY_);
             if (row >= 0) {
@@ -450,7 +513,8 @@ bool ValueSettingsWindow::RenderFrame() {
         chooserScroll_ = 0.0f;
     }
 
-    const bool overButton = buttonRect_.contains(lastMouseX_, lastMouseY_);
+    const bool overButton = (buttonRect_.contains(lastMouseX_, lastMouseY_)) ||
+                            (project && fixedValueRect_.contains(lastMouseX_, lastMouseY_));
     const bool overChoice = chooserOpen_ && ChooserRowAt(lastMouseX_, lastMouseY_) >= 0;
     const CursorType cursor =
         (overButton || overChoice) ? CursorType::Hand : CursorType::Arrow;
@@ -466,9 +530,10 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
     drawList.AddRect(bounds_, theme_.editorBg);
 
     const bool scene = kind_ == ValueSettingsKind::SceneDefaultCamera;
+    const bool project = kind_ == ValueSettingsKind::ProjectDefaultScene;
     const std::string title = scene ? "场景设置" : "项目设置";
     const std::string subtitle =
-        scene ? "设置当前场景的默认相机" : "设置项目的默认场景";
+        scene ? "设置当前场景的默认相机" : "设置项目的默认场景与 FixedUpdate 间隔";
     const int titlePx = Px(18.0f);
     const int subtitlePx = Px(12.0f);
     drawList.AddText(fonts_, titleRect_.x,
@@ -502,26 +567,79 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
                                kFaceBold, valuePx,
                                emptyValue ? theme_.textFaint : theme_.text,
                                valueRect_.w);
-
     const bool buttonHover = buttonRect_.contains(lastMouseX_, lastMouseY_);
     const bool buttonPressed = buttonHover && mouseDown_;
     const Color buttonBg = buttonPressed
                                ? theme_.accentPressed
                                : (buttonHover ? theme_.accentHover : theme_.accent);
     drawList.AddRoundedRect(buttonRect_, S(8.0f), buttonBg);
-    const int buttonPx = Px(13.0f);
+    const int buttonPx2 = Px(13.0f);
     const std::string buttonLabel = "选择";
-    const float labelWidth = fonts_.Measure(buttonLabel, kFaceRegular, buttonPx);
+    const float labelWidth = fonts_.Measure(buttonLabel, kFaceRegular, buttonPx2);
     drawList.AddText(fonts_, buttonRect_.center().x - labelWidth * 0.5f,
-                     BaselineInRect(buttonRect_, kFaceRegular, buttonPx), buttonLabel,
-                     kFaceRegular, buttonPx, theme_.accentText);
+                     BaselineInRect(buttonRect_, kFaceRegular, buttonPx2), buttonLabel,
+                     kFaceRegular, buttonPx2, theme_.accentText);
 
     const int hintPx = Px(12.0f);
-    const std::string hint =
-        scene ? "点击“选择”，在列表中选择默认相机" : "点击“选择”，从项目中选择默认场景";
+    const std::string hint = scene ? "点击“选择”，在列表中选择默认相机"
+                                   : "点击“选择”，从项目中选择默认场景";
     drawList.AddTextEllipsized(fonts_, hintRect_.x,
                                BaselineInRect(hintRect_, kFaceRegular, hintPx), hint,
-                               kFaceRegular, hintPx, theme_.textFaint, hintRect_.w);
+                               kFaceRegular, hintPx,
+                               theme_.textFaint, hintRect_.w);
+
+    if (project) {
+        // Second card: FixedUpdate interval ("fixedTimestep" in project.intro).
+        drawList.AddRoundedRect(fixedCardRect_, S(10.0f), theme_.fieldBg);
+        drawList.AddRoundedRectOutline(fixedCardRect_, S(10.0f),
+                                       fixedEditing_ ? std::max(1.5f, S(1.5f)) : S(1.0f),
+                                       fixedEditError_
+                                           ? theme_.danger
+                                           : (fixedEditing_ ? theme_.accent : theme_.fieldBorder));
+        const std::string fixedCaption = "FixedUpdate 间隔（秒）";
+        drawList.AddTextEllipsized(fonts_, fixedCardRect_.x + S(16.0f),
+                                   fixedCardRect_.y + S(22.0f), fixedCaption, kFaceRegular,
+                                   captionPx, theme_.textDim,
+                                   std::max(0.0f, fixedCardRect_.w - S(32.0f)));
+        const std::string fixedValue =
+            fixedEditing_ ? fixedEdit_.text
+                          : (getFixedDisplayValue ? getFixedDisplayValue() : std::string());
+        drawList.AddTextEllipsized(fonts_, fixedValueRect_.x,
+                                   BaselineInRect(fixedValueRect_, kFaceBold, valuePx),
+                                   fixedValue, kFaceBold, valuePx, theme_.text,
+                                   fixedValueRect_.w);
+        if (fixedEditing_) {
+            const float caretTop = fixedValueRect_.y + S(8.0f);
+            if (fixedEdit_.HasSelection()) {
+                const float selStartX =
+                    fixedValueRect_.x +
+                    fonts_.Measure(fixedEdit_.text.substr(0, fixedEdit_.SelectionStart()),
+                                   kFaceBold, valuePx);
+                const float selEndX =
+                    fixedValueRect_.x +
+                    fonts_.Measure(fixedEdit_.text.substr(0, fixedEdit_.SelectionEnd()),
+                                   kFaceBold, valuePx);
+                drawList.AddRect({selStartX, caretTop, std::max(1.0f, selEndX - selStartX),
+                                  fixedValueRect_.h - S(16.0f)},
+                                 WithAlpha(theme_.accent, 90));
+            } else {
+                const std::string prefix = fixedEdit_.text.substr(0, fixedEdit_.caret);
+                const float caretX =
+                    fixedValueRect_.x + fonts_.Measure(prefix, kFaceBold, valuePx) + S(1.0f);
+                drawList.AddRect({caretX, caretTop, std::max(1.0f, S(1.5f)),
+                                  fixedValueRect_.h - S(16.0f)},
+                                 theme_.accent);
+            }
+        }
+        const std::string fixedHint =
+            fixedEditError_ ? "请输入 0.001 ~ 10 之间的秒数"
+                            : "默认 0.05 秒；点击数值后输入，回车保存，Esc 取消";
+        drawList.AddTextEllipsized(fonts_, hintRect_.x,
+                                   hintRect_.y + S(25.0f) + fonts_.Ascent(kFaceRegular, hintPx),
+                                   fixedHint, kFaceRegular, hintPx,
+                                   fixedEditError_ ? theme_.danger : theme_.textFaint,
+                                   hintRect_.w);
+    }
 
     if (!scene || !chooserOpen_) {
         return;

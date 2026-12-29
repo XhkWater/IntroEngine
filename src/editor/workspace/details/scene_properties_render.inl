@@ -847,6 +847,189 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                 }
             }
         }
+        if (active->collider.has_value() && layout.colliderCard.w > 1.0f) {
+            // Collider component card: trigger flag, friction / bounciness and
+            // the parameters of the selected shape.
+            const Rect colliderCard = layout.colliderCard;
+            drawList.AddRoundedRect(colliderCard, S(7.0f), WithAlpha(theme_.navBg, 150));
+            drawList.AddRoundedRectOutline(colliderCard, S(7.0f), std::max(1.0f, S(1.0f)),
+                                           theme_.divider);
+            const Rect colliderHeader = layout.colliderHeader;
+            if (colliderHeader.w > 0.0f && colliderHeader.h > 0.0f) {
+                const bool headerHover =
+                    !overlayOpen && colliderHeader.contains(mouseX_, mouseY_);
+                const Rect chevron{colliderHeader.x + S(2.0f),
+                                   colliderHeader.center().y - chevronSize * 0.5f, chevronSize,
+                                   chevronSize};
+                icons::Chevron(drawList, chevron, state.colliderExpanded,
+                               headerHover ? theme_.text : theme_.textDim);
+                drawList.AddText(fonts_, colliderHeader.x + S(22.0f),
+                                 BaselineInRect(colliderHeader, kFaceBold, titlePx), "Collider",
+                                 kFaceBold, titlePx, theme_.text);
+                const float titleWidth = fonts_.Measure("Collider", kFaceBold, titlePx);
+                const float subX = colliderHeader.x + S(22.0f) + titleWidth + S(8.0f);
+                const Rect removeButton = layout.colliderRemoveButton;
+                const Rect editShapeButton = layout.colliderEditShapeButton;
+                if (editShapeButton.w > 1.0f && editShapeButton.h > 1.0f) {
+                    const bool editHover =
+                        !overlayOpen && editShapeButton.contains(mouseX_, mouseY_);
+                    const Color editBg =
+                        state.colliderEditMode
+                            ? Mix(theme_.fieldBg, theme_.accent, 0.45f)
+                            : (editHover ? Mix(theme_.fieldBg, theme_.accent, 0.25f)
+                                         : Mix(theme_.fieldBg, theme_.accent, 0.12f));
+                    drawList.AddRoundedRect(editShapeButton, S(5.0f), editBg);
+                    drawList.AddRoundedRectOutline(
+                        editShapeButton, S(5.0f), std::max(1.0f, S(1.0f)),
+                        state.colliderEditMode ? theme_.accent : WithAlpha(theme_.accent, 150));
+                    const std::string editLabel = "G/R/S 编辑";
+                    const float editTextW = fonts_.Measure(editLabel, kFaceRegular, inputPx);
+                    drawList.AddText(fonts_,
+                                     editShapeButton.x +
+                                         std::max(0.0f, (editShapeButton.w - editTextW) * 0.5f),
+                                     BaselineInRect(editShapeButton, kFaceRegular, inputPx),
+                                     editLabel, kFaceRegular, inputPx, theme_.text);
+                }
+                const float subRight =
+                    editShapeButton.w > 1.0f
+                        ? editShapeButton.x - S(4.0f)
+                        : (removeButton.w > 1.0f ? removeButton.x - S(4.0f)
+                                                 : colliderHeader.right());
+                const Rect subRect{subX, colliderHeader.y, std::max(0.0f, subRight - subX),
+                                   colliderHeader.h};
+                if (subRect.w > 0.0f) {
+                    drawList.AddTextEllipsized(
+                        fonts_, subRect.x, BaselineInRect(subRect, kFaceRegular, bodyPx), "碰撞体",
+                        kFaceRegular, bodyPx, theme_.textFaint, subRect.w);
+                }
+                if (removeButton.w > 1.0f && removeButton.h > 1.0f) {
+                    const bool removeHover =
+                        !overlayOpen && removeButton.contains(mouseX_, mouseY_);
+                    if (removeHover) {
+                        drawList.AddRoundedRect(removeButton, S(5.0f),
+                                                WithAlpha(theme_.danger, 34));
+                    }
+                    icons::Close(drawList, removeButton.inset(S(5.0f)),
+                                 removeHover ? theme_.danger : theme_.textDim);
+                }
+                if (state.colliderExpanded) {
+                    for (const SceneLightRow& row : BuildSceneColliderRows(*active)) {
+                        const ScenePropertyField base = ScenePropertyVectorBase(row.field);
+                        if (base != ScenePropertyField::None) {
+                            const Rect firstField = layout.fields[static_cast<int>(base)];
+                            if (firstField.w <= 1.0f || firstField.h <= 1.0f) continue;
+                            const Rect labelRect{
+                                prop.x + padX + S(8.0f), firstField.y,
+                                std::max(0.0f, firstField.x - (prop.x + padX + S(8.0f)) - S(4.0f)),
+                                firstField.h};
+                            if (labelRect.w > 0.0f) {
+                                drawList.AddTextEllipsized(
+                                    fonts_, labelRect.x,
+                                    BaselineInRect(labelRect, kFaceRegular, bodyPx), row.label,
+                                    kFaceRegular, bodyPx, theme_.textDim, labelRect.w);
+                            }
+                            for (int axis = 0; axis < 3; ++axis) {
+                                const ScenePropertyField field =
+                                    static_cast<ScenePropertyField>(static_cast<int>(base) + axis);
+                                const Rect fieldRect = layout.fields[static_cast<int>(field)];
+                                drawEditableField(fieldRect, field,
+                                                  FormatColliderFieldValue(*active->collider,
+                                                                           field));
+                            }
+                            continue;
+                        }
+                        const Rect field = layout.fields[static_cast<int>(row.field)];
+                        if (field.w <= 1.0f || field.h <= 1.0f) continue;
+                        const Rect labelRect{
+                            prop.x + padX + S(8.0f), field.y,
+                            std::max(0.0f, field.x - (prop.x + padX + S(8.0f)) - S(4.0f)),
+                            field.h};
+                        if (labelRect.w > 0.0f) {
+                            drawList.AddTextEllipsized(
+                                fonts_, labelRect.x,
+                                BaselineInRect(labelRect, kFaceRegular, bodyPx), row.label,
+                                kFaceRegular, bodyPx, theme_.textDim, labelRect.w);
+                        }
+                        if (IsColliderEnumField(row.field)) {
+                            drawOptionField(field,
+                                            FormatColliderFieldValue(*active->collider, row.field),
+                                            false, row.field);
+                        } else if (row.field == ScenePropertyField::ColliderIsTrigger) {
+                            drawToggleField(field, active->collider->isTrigger);
+                        } else {
+                            drawEditableField(field, row.field,
+                                              FormatColliderFieldValue(*active->collider,
+                                                                       row.field));
+                        }
+                    }
+                }
+            }
+        }
+        if (active->rigidbody.has_value() && layout.rigidbodyCard.w > 1.0f) {
+            // Rigidbody component card: mass, drag and gravity switch.
+            const Rect rigidbodyCard = layout.rigidbodyCard;
+            drawList.AddRoundedRect(rigidbodyCard, S(7.0f), WithAlpha(theme_.navBg, 150));
+            drawList.AddRoundedRectOutline(rigidbodyCard, S(7.0f), std::max(1.0f, S(1.0f)),
+                                           theme_.divider);
+            const Rect rigidbodyHeader = layout.rigidbodyHeader;
+            if (rigidbodyHeader.w > 0.0f && rigidbodyHeader.h > 0.0f) {
+                const bool headerHover =
+                    !overlayOpen && rigidbodyHeader.contains(mouseX_, mouseY_);
+                const Rect chevron{rigidbodyHeader.x + S(2.0f),
+                                   rigidbodyHeader.center().y - chevronSize * 0.5f,
+                                   chevronSize, chevronSize};
+                icons::Chevron(drawList, chevron, state.rigidbodyExpanded,
+                               headerHover ? theme_.text : theme_.textDim);
+                drawList.AddText(fonts_, rigidbodyHeader.x + S(22.0f),
+                                 BaselineInRect(rigidbodyHeader, kFaceBold, titlePx),
+                                 "Rigidbody", kFaceBold, titlePx, theme_.text);
+                const float titleWidth = fonts_.Measure("Rigidbody", kFaceBold, titlePx);
+                const float subX = rigidbodyHeader.x + S(22.0f) + titleWidth + S(8.0f);
+                const Rect removeButton = layout.rigidbodyRemoveButton;
+                const float subRight =
+                    removeButton.w > 1.0f ? removeButton.x - S(4.0f) : rigidbodyHeader.right();
+                const Rect subRect{subX, rigidbodyHeader.y, std::max(0.0f, subRight - subX),
+                                   rigidbodyHeader.h};
+                if (subRect.w > 0.0f) {
+                    drawList.AddTextEllipsized(
+                        fonts_, subRect.x, BaselineInRect(subRect, kFaceRegular, bodyPx), "刚体",
+                        kFaceRegular, bodyPx, theme_.textFaint, subRect.w);
+                }
+                if (removeButton.w > 1.0f && removeButton.h > 1.0f) {
+                    const bool removeHover =
+                        !overlayOpen && removeButton.contains(mouseX_, mouseY_);
+                    if (removeHover) {
+                        drawList.AddRoundedRect(removeButton, S(5.0f),
+                                                WithAlpha(theme_.danger, 34));
+                    }
+                    icons::Close(drawList, removeButton.inset(S(5.0f)),
+                                 removeHover ? theme_.danger : theme_.textDim);
+                }
+                if (state.rigidbodyExpanded) {
+                    for (const SceneLightRow& row : BuildSceneRigidbodyRows(*active)) {
+                        const Rect field = layout.fields[static_cast<int>(row.field)];
+                        if (field.w <= 1.0f || field.h <= 1.0f) continue;
+                        const Rect labelRect{
+                            prop.x + padX + S(8.0f), field.y,
+                            std::max(0.0f, field.x - (prop.x + padX + S(8.0f)) - S(4.0f)),
+                            field.h};
+                        if (labelRect.w > 0.0f) {
+                            drawList.AddTextEllipsized(
+                                fonts_, labelRect.x,
+                                BaselineInRect(labelRect, kFaceRegular, bodyPx), row.label,
+                                kFaceRegular, bodyPx, theme_.textDim, labelRect.w);
+                        }
+                        if (row.field == ScenePropertyField::RigidbodyUseGravity) {
+                            drawToggleField(field, active->rigidbody->useGravity);
+                        } else {
+                            drawEditableField(field, row.field,
+                                              FormatRigidbodyFieldValue(*active->rigidbody,
+                                                                        row.field));
+                        }
+                    }
+                }
+            }
+        }
         // Attached C++ script components.
         for (size_t scriptIndex = 0;
              scriptIndex < active->scripts.size() && scriptIndex < layout.scripts.size();

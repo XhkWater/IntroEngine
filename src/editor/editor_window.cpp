@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <vector>
 
 #include <imm.h>
@@ -1009,6 +1010,18 @@ void EditorWindow::OpenProjectSettings() {
     };
     window->onChoosePath = [this](const std::filesystem::path& path) {
         return page_ && page_->Workspace().SetDefaultScenePath(path);
+    };
+    window->getFixedDisplayValue = [this]() {
+        if (!page_) {
+            return std::string("0.05");
+        }
+        char buffer[32]{};
+        std::snprintf(buffer, sizeof(buffer), "%.6g",
+                      static_cast<double>(page_->Workspace().ProjectFixedInterval()));
+        return std::string(buffer);
+    };
+    window->onSetFixedInterval = [this](float seconds) {
+        return page_ && page_->Workspace().SetProjectFixedInterval(seconds);
     };
     window->onBrowse = [this]() { OpenProjectScenePicker(); };
     projectSettingsWindow_ = std::move(window);

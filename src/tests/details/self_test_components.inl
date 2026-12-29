@@ -236,7 +236,7 @@
 
         // ---- Add-component picker: Transform is disabled, Light is added --
         check(clickAddComponent() && ws.ComponentPickerOpen() &&
-                  ws.PropertyPopupItemCount() == 12 &&
+                  ws.PropertyPopupItemCount() == 14 &&
                   ws.PropertyPopupItemLabelAt(0) == "Transform" &&
                   ws.PropertyPopupItemLabelAt(1) == "Light" &&
                   ws.PropertyPopupItemLabelAt(2) == "Mesh" &&
@@ -246,10 +246,13 @@
                   ws.PropertyPopupItemLabelAt(7) == "UI 按钮" &&
                   ws.PropertyPopupItemLabelAt(10) == "UI 输入框" &&
                   ws.PropertyPopupItemLabelAt(11) == "UI 面板" &&
+                  ws.PropertyPopupItemLabelAt(12) == "Collider" &&
+                  ws.PropertyPopupItemLabelAt(13) == "Rigidbody" &&
                   !ws.PropertyPopupItemEnabled(0) && ws.PropertyPopupItemEnabled(1) &&
                   ws.PropertyPopupItemEnabled(2) && ws.PropertyPopupItemEnabled(3) &&
                   ws.PropertyPopupItemEnabled(4) && ws.PropertyPopupItemEnabled(7) &&
                   ws.PropertyPopupItemEnabled(11) &&
+                  ws.PropertyPopupItemEnabled(12) && ws.PropertyPopupItemEnabled(13) &&
                   !ws.PropertyPopupItemHintAt(0).empty(),
               "添加组件 opens a picker where Transform is already owned and disabled while Light, Mesh, Mesh Renderer, Camera and UI types are available");
         {

@@ -871,6 +871,150 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
             return length > 1.0e-6f ? value * (1.0f / length) : fallback;
         };
 
+        // Collider edit mode: wireframe gizmo of the active object's shape,
+        // drawn in the same green accent as the "G/R/S 编辑" toggle.
+        if (panel.scene.colliderEditMode && !panel.scene.editMode &&
+            !panel.scene.materialMode && !panel.scene.poseMode) {
+            const SceneObject* active = doc.FindObject(panel.scene.activeObject);
+            if (active != nullptr && active->collider.has_value()) {
+                const SceneCollider& collider = *active->collider;
+                const Mat4 world = doc.WorldMatrix(active->id);
+                const Vec3 worldCols[3] = {{world.m[0][0], world.m[1][0], world.m[2][0]},
+                                           {world.m[0][1], world.m[1][1], world.m[2][1]},
+                                           {world.m[0][2], world.m[1][2], world.m[2][2]}};
+                const float worldScale[3] = {
+                    std::sqrt(Dot(worldCols[0], worldCols[0])),
+                    std::sqrt(Dot(worldCols[1], worldCols[1])),
+                    std::sqrt(Dot(worldCols[2], worldCols[2]))};
+                const Vec3 rotCols[3] = {unitOr(worldCols[0], Vec3{1.0f, 0.0f, 0.0f}),
+                                         unitOr(worldCols[1], Vec3{0.0f, 1.0f, 0.0f}),
+                                         unitOr(worldCols[2], Vec3{0.0f, 0.0f, 1.0f})};
+                const auto applyWorld = [&](const Vec3& p) {
+                    return Vec3{world.m[0][0] * p.x + world.m[0][1] * p.y +
+                                    world.m[0][2] * p.z + world.m[0][3],
+                                world.m[1][0] * p.x + world.m[1][1] * p.y +
+                                    world.m[1][2] * p.z + world.m[1][3],
+                                world.m[2][0] * p.x + world.m[2][1] * p.y +
+                                    world.m[2][2] * p.z + world.m[2][3]};
+                };
+                const auto eulerColumns = [](const Vec3& deg, Vec3 cols[3]) {
+                    const float x = deg.x * kPi / 180.0f;
+                    const float y = deg.y * kPi / 180.0f;
+                    const float z = deg.z * kPi / 180.0f;
+                    const float cx = std::cos(x), sx = std::sin(x);
+                    const float cy = std::cos(y), sy = std::sin(y);
+                    const float cz = std::cos(z), sz = std::sin(z);
+                    cols[0] = {cz * cy, sz * cy, -sy};
+                    cols[1] = {cz * sy * sx - sz * cx, sz * sy * sx + cz * cx, cy * sx};
+                    cols[2] = {cz * sy * cx + sz * sx, sz * sy * cx - cz * sx, cy * cx};
+                };
+                const Color highlight{0x7D, 0xD3, 0x9A, 235};
+                const Color dim{0x7D, 0xD3, 0x9A, 165};
+                const float thickness = std::max(1.0f, S(1.3f));
+                if (collider.shape == SceneColliderShape::Capsule) {
+                    const int dir = std::clamp(static_cast<int>(collider.capsuleDirection), 0, 2);
+                    const Vec3 localAxis{dir == 0 ? 1.0f : 0.0f, dir == 1 ? 1.0f : 0.0f,
+                                         dir == 2 ? 1.0f : 0.0f};
+                    const Vec3 axis = unitOr(rotCols[0] * localAxis.x + rotCols[1] * localAxis.y +
+                                                 rotCols[2] * localAxis.z,
+                                             Vec3{0.0f, 0.0f, 1.0f});
+                    float across = 0.0f;
+                    for (int k = 0; k < 3; ++k) {
+                        if (k != dir) {
+                            across = std::max(across, std::fabs(worldScale[k]));
+                        }
+                    }
+                    const float radius = std::max(0.001f, collider.capsuleRadius * across);
+                    const Vec3 center = applyWorld(collider.capsulePosition);
+                    const float height =
+                        std::max(0.0f, collider.capsuleHeight * std::fabs(worldScale[dir]));
+                    const float halfSegment = std::max(0.0f, height * 0.5f - radius);
+                    const Vec3 ref = std::fabs(axis.z) < 0.9f ? Vec3{0.0f, 0.0f, 1.0f}
+                                                              : Vec3{1.0f, 0.0f, 0.0f};
+                    const Vec3 bx = unitOr(Cross(axis, ref), Vec3{1.0f, 0.0f, 0.0f});
+                    const Vec3 by = Cross(axis, bx);
+                    const auto ring = [&](const Vec3& c) {
+                        std::vector<Vec3> points;
+                        for (int i = 0; i < 24; ++i) {
+                            const float a = 2.0f * kPi * static_cast<float>(i) / 24.0f;
+                            points.push_back(c + bx * (std::cos(a) * radius) +
+                                             by * (std::sin(a) * radius));
+                        }
+                        return points;
+                    };
+                    const Vec3 top = center + axis * halfSegment;
+                    const Vec3 bottom = center - axis * halfSegment;
+                    drawLoop(ring(top), thickness, highlight);
+                    drawLoop(ring(bottom), thickness, dim);
+                    for (int i = 0; i < 4; ++i) {
+                        const float a = 2.0f * kPi * static_cast<float>(i) / 4.0f;
+                        const Vec3 offset = bx * (std::cos(a) * radius) + by * (std::sin(a) * radius);
+                        drawSegment(top + offset, bottom + offset, thickness, dim);
+                    }
+                } else {
+                    Vec3 boxCols[3];
+                    eulerColumns(collider.boxRotation, boxCols);
+                    Vec3 bboxMin{-0.5f, -0.5f, -0.5f};
+                    Vec3 bboxMax{0.5f, 0.5f, 0.5f};
+                    if (collider.shape == SceneColliderShape::Auto && active->mesh.has_value()) {
+                        Vec3 meshMin, meshMax;
+                        if (SceneMeshLocalBounds(*active->mesh, meshMin, meshMax)) {
+                            bboxMin = meshMin;
+                            bboxMax = meshMax;
+                        }
+                    }
+                    const bool autoShape = collider.shape == SceneColliderShape::Auto;
+                    const Vec3 size{bboxMax.x - bboxMin.x, bboxMax.y - bboxMin.y,
+                                    bboxMax.z - bboxMin.z};
+                    const Vec3 centerOffset{
+                        (bboxMin.x + bboxMax.x) * 0.5f * collider.boxScale.x,
+                        (bboxMin.y + bboxMax.y) * 0.5f * collider.boxScale.y,
+                        (bboxMin.z + bboxMax.z) * 0.5f * collider.boxScale.z};
+                    Vec3 centerLocal = collider.boxPosition;
+                    if (autoShape) {
+                        for (int i = 0; i < 3; ++i) {
+                            centerLocal = centerLocal + boxCols[i] *
+                                                            (i == 0 ? centerOffset.x
+                                                                    : (i == 1 ? centerOffset.y
+                                                                              : centerOffset.z));
+                        }
+                    }
+                    Vec3 boxAxis[3];
+                    float extent[3];
+                    for (int i = 0; i < 3; ++i) {
+                        boxAxis[i] = unitOr(rotCols[0] * boxCols[i].x + rotCols[1] * boxCols[i].y +
+                                                rotCols[2] * boxCols[i].z,
+                                            rotCols[i]);
+                        const Vec3 scaledLocal{worldScale[0] * boxCols[i].x,
+                                               worldScale[1] * boxCols[i].y,
+                                               worldScale[2] * boxCols[i].z};
+                        const float sizeAxis = autoShape
+                                                   ? (i == 0 ? size.x : (i == 1 ? size.y : size.z))
+                                                   : 1.0f;
+                        const float boxExtent =
+                            i == 0 ? collider.boxScale.x
+                                    : (i == 1 ? collider.boxScale.y : collider.boxScale.z);
+                        extent[i] = std::max(0.0005f, 0.5f * std::fabs(boxExtent) * sizeAxis *
+                                                          std::sqrt(Dot(scaledLocal, scaledLocal)));
+                    }
+                    const Vec3 center = applyWorld(centerLocal);
+                    Vec3 corners[8];
+                    for (int mask = 0; mask < 8; ++mask) {
+                        corners[mask] = center +
+                                        boxAxis[0] * ((mask & 1) ? extent[0] : -extent[0]) +
+                                        boxAxis[1] * ((mask & 2) ? extent[1] : -extent[1]) +
+                                        boxAxis[2] * ((mask & 4) ? extent[2] : -extent[2]);
+                    }
+                    static const int edges[12][2] = {{0, 1}, {0, 2}, {0, 4}, {1, 3}, {1, 5}, {2, 3},
+                                                     {2, 6}, {3, 7}, {4, 5}, {4, 6}, {5, 7}, {6, 7}};
+                    for (const auto& edge : edges) {
+                        drawSegment(corners[edge[0]], corners[edge[1]], thickness,
+                                    collider.isTrigger ? dim : highlight);
+                    }
+                }
+            }
+        }
+
         for (const SceneObject& object : doc.Objects()) {
             if (!doc.IsObjectEffectivelyVisible(object.id)) {
                 continue;

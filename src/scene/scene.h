@@ -54,12 +54,68 @@ enum class SceneComponentType : int {
     UISlider = 9,
     UIInputField = 10,
     UIPanel = 11,
+    Collider = 12,
+    Rigidbody = 13,
 };
 
 const char* SceneComponentTypeName(SceneComponentType type);
 // Localized inspector title. The serialized *Name above stays in English.
 const char* SceneComponentDisplayName(SceneComponentType type);
 bool SceneComponentIsUi(SceneComponentType type);
+bool SceneComponentIsPhysics(SceneComponentType type);
+
+struct SceneMesh;
+
+// Unity-style Collider component. The collision shape lives in the owning
+// object's local space: a Box with position / rotation (Euler degrees) / full
+// size, a Capsule with position / radius / height (total, caps included) /
+// direction, or Auto which derives a box from the owning Mesh's bounds.
+enum class SceneColliderShape : int {
+    Auto = 0,
+    Box = 1,
+    Capsule = 2,
+};
+
+enum class SceneCapsuleDirection : int {
+    X = 0,
+    Y = 1,
+    Z = 2,
+};
+
+const char* SceneColliderShapeName(SceneColliderShape shape);
+const char* SceneColliderShapeDisplayName(SceneColliderShape shape);
+const char* SceneCapsuleDirectionName(SceneCapsuleDirection direction);
+
+struct SceneCollider {
+    bool isTrigger = false;
+    float friction = 0.5f;
+    float bounciness = 0.0f;
+    SceneColliderShape shape = SceneColliderShape::Auto;
+    Vec3 boxPosition{0.0f, 0.0f, 0.0f};
+    Vec3 boxRotation{0.0f, 0.0f, 0.0f};
+    Vec3 boxScale{1.0f, 1.0f, 1.0f};
+    Vec3 capsulePosition{0.0f, 0.0f, 0.0f};
+    float capsuleRadius = 0.5f;
+    float capsuleHeight = 2.0f;
+    SceneCapsuleDirection capsuleDirection = SceneCapsuleDirection::Y;
+};
+
+// Unity-style Rigidbody component: makes the object (and its colliders,
+// including those on every child) a moving collision body. While present, a
+// script cannot drive the object's Transform position / rotation directly;
+// use the Rigidbody script API instead.
+struct SceneRigidbody {
+    float mass = 1.0f;
+    float drag = 0.0f;
+    float angularDrag = 0.05f;
+    bool useGravity = true;
+};
+
+SceneCollider MakeDefaultSceneCollider();
+SceneRigidbody MakeDefaultSceneRigidbody();
+// Local-space axis-aligned bounds of a Mesh. Returns false when the mesh has
+// no vertices. Used by Auto colliders and by the editor's shape gizmo.
+bool SceneMeshLocalBounds(const SceneMesh& mesh, Vec3& min, Vec3& max);
 
 // Row-major 4x4 matrix. Translation lives in m[0..2][3], matching Blender's
 // column-vector convention: world = parentWorld * parentInverse * local.
@@ -511,6 +567,9 @@ struct SceneObject {
     std::optional<SceneCamera> camera;
     // Present on objects owning one of the seven UI components.
     std::optional<SceneUiElement> ui;
+    // Present on objects owning a Collider / Rigidbody component.
+    std::optional<SceneCollider> collider;
+    std::optional<SceneRigidbody> rigidbody;
     // Set on built-in shapes so serialization and the outliner know whether a
     // mesh object was created as a Cube or a Sphere.
     std::optional<SceneShapeKind> shapeKind;

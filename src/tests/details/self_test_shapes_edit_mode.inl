@@ -1138,7 +1138,7 @@
             const Rect add = ws.SceneAddComponentRect(panel);
             clickAt(add.center().x, add.center().y);
         }
-        check(revealAdd && ws.ComponentPickerOpen() && ws.PropertyPopupItemCount() == 12 &&
+        check(revealAdd && ws.ComponentPickerOpen() && ws.PropertyPopupItemCount() == 14 &&
                   ws.PropertyPopupItemLabelAt(0) == "Transform" &&
                   ws.PropertyPopupItemLabelAt(1) == "Light" &&
                   ws.PropertyPopupItemLabelAt(2) == "Mesh" &&
@@ -1147,6 +1147,8 @@
                   ws.PropertyPopupItemLabelAt(5) == "UI 图片" &&
                   ws.PropertyPopupItemLabelAt(10) == "UI 输入框" &&
                   ws.PropertyPopupItemLabelAt(11) == "UI 面板" &&
+                  ws.PropertyPopupItemLabelAt(12) == "Collider" &&
+                  ws.PropertyPopupItemLabelAt(13) == "Rigidbody" &&
                   !ws.PropertyPopupItemEnabled(0) && !ws.PropertyPopupItemEnabled(2) &&
                   ws.PropertyPopupItemEnabled(3) && ws.PropertyPopupItemEnabled(4) &&
                   ws.PropertyPopupItemEnabled(11) &&

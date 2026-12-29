@@ -324,6 +324,52 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
     }
     SceneUiState& state = panel->scene;
     SceneDocument& doc = state.doc;
+    if (state.colliderEditMode && !state.editMode && !state.materialMode && !state.poseMode) {
+        // "编辑碰撞体": G / R / S edit the active object's Collider shape
+        // (position / rotation / size) instead of its Transform.
+        SceneObject* active = doc.FindObject(state.activeObject);
+        if (active != nullptr && active->collider.has_value()) {
+            const SceneCollider& collider = *active->collider;
+            const Mat4 world = doc.WorldMatrix(active->id);
+            const Vec3 localPivot = collider.shape == SceneColliderShape::Capsule
+                                        ? collider.capsulePosition
+                                        : collider.boxPosition;
+            const Vec3 pivot{
+                world.m[0][0] * localPivot.x + world.m[0][1] * localPivot.y +
+                    world.m[0][2] * localPivot.z + world.m[0][3],
+                world.m[1][0] * localPivot.x + world.m[1][1] * localPivot.y +
+                    world.m[1][2] * localPivot.z + world.m[1][3],
+                world.m[2][0] * localPivot.x + world.m[2][1] * localPivot.y +
+                    world.m[2][2] * localPivot.z + world.m[2][3]};
+            const ViewportCamera camera = BuildViewportCamera(panel->view, body);
+            SceneTransformModalState modal;
+            modal.active = true;
+            modal.panelId = panel->id;
+            modal.target = SceneTransformTarget::Collider;
+            modal.mode = mode;
+            modal.axis = SceneTransformAxis::None;
+            modal.startMouseX = mouseX_;
+            modal.startMouseY = mouseY_;
+            modal.pivot = pivot;
+            modal.cameraRight = camera.right;
+            modal.cameraUp = camera.up;
+            modal.cameraForward = camera.forward;
+            if (camera.perspective) {
+                const float depth = std::max(0.05f, Dot(pivot - camera.eye, camera.forward));
+                modal.unitsPerPixel = depth / std::max(camera.focal, 1.0f);
+            } else {
+                modal.unitsPerPixel = 1.0f / std::max(camera.orthoScale, 1.0e-6f);
+            }
+            modal.dirtyBefore = state.dirty;
+            modal.objectIds.push_back(active->id);
+            modal.originals.push_back(active->transform);
+            modal.colliderObjectId = active->id;
+            modal.colliderOriginal = collider;
+            modal.restoreCollider = true;
+            transformModal_ = std::move(modal);
+            return true;
+        }
+    }
     if (state.materialMode) {
         // Material Mode: G / R / S transforms the UV selection when the
         // pointer is over the docked UV editor. The 3D side still only
@@ -926,6 +972,110 @@ void EditorWorkspace::ApplySceneTransformModalDelta(const Vec3& delta, float ang
         }
         return;
     }
+    if (transformModal_.target == SceneTransformTarget::Collider) {
+        SceneObject* object = doc.FindObject(transformModal_.colliderObjectId);
+        if (!object || !object->collider.has_value() || !transformModal_.restoreCollider) {
+            transformModal_.changed = false;
+            return;
+        }
+        const SceneCollider& original = transformModal_.colliderOriginal;
+        SceneCollider next = original;
+        const Mat4 world = doc.WorldMatrix(object->id);
+        const auto toLocalVector = [&](const Vec3& d) {
+            const float c0[3] = {world.m[0][0], world.m[1][0], world.m[2][0]};
+            const float c1[3] = {world.m[0][1], world.m[1][1], world.m[2][1]};
+            const float c2[3] = {world.m[0][2], world.m[1][2], world.m[2][2]};
+            const float d3[3] = {d.x, d.y, d.z};
+            const auto project = [&](const float c[3]) {
+                const float lenSq = c[0] * c[0] + c[1] * c[1] + c[2] * c[2];
+                return lenSq > 1.0e-12f ? (d3[0] * c[0] + d3[1] * c[1] + d3[2] * c[2]) / lenSq
+                                        : 0.0f;
+            };
+            return Vec3{project(c0), project(c1), project(c2)};
+        };
+        if (!identityDelta) {
+            if (transformModal_.mode == SceneTransformMode::Grab) {
+                const Vec3 delta = toLocalVector(appliedDelta);
+                Vec3& position =
+                    next.shape == SceneColliderShape::Capsule ? next.capsulePosition
+                                                              : next.boxPosition;
+                position.x += delta.x;
+                position.y += delta.y;
+                position.z += delta.z;
+            } else if (transformModal_.mode == SceneTransformMode::Rotate) {
+                // Capsules only expose a direction axis, so rotation applies
+                // to Box / Auto shapes; convert the world rotation delta into
+                // the object's local frame and add it to the box Euler angles.
+                if (next.shape != SceneColliderShape::Capsule) {
+                    Mat4 inverse = IdentityMat4();
+                    if (InvertMat4(world, inverse)) {
+                        const Mat4 localDelta =
+                            MultiplyMat4(MultiplyMat4(inverse, deltaMatrix), world);
+                        const SceneTransform local = DecomposeSceneMatrix(localDelta);
+                        next.boxRotation.x = original.boxRotation.x + local.rotation.x;
+                        next.boxRotation.y = original.boxRotation.y + local.rotation.y;
+                        next.boxRotation.z = original.boxRotation.z + local.rotation.z;
+                    }
+                }
+            } else {
+                const float factor = appliedFactor;
+                if (next.shape == SceneColliderShape::Capsule) {
+                    const int dir = static_cast<int>(original.capsuleDirection);
+                    const bool scaleRadius = transformModal_.axis == SceneTransformAxis::None ||
+                                             static_cast<int>(transformModal_.axis) - 1 != dir;
+                    const bool scaleHeight = transformModal_.axis == SceneTransformAxis::None ||
+                                             static_cast<int>(transformModal_.axis) - 1 == dir;
+                    if (scaleRadius) {
+                        next.capsuleRadius =
+                            std::max(0.001f, original.capsuleRadius * std::max(factor, 0.0001f));
+                    }
+                    if (scaleHeight) {
+                        next.capsuleHeight =
+                            std::max(0.0f, original.capsuleHeight * std::max(factor, 0.0001f));
+                    }
+                } else {
+                    const auto scaled = [&](float value) {
+                        return std::max(0.001f, value * std::max(factor, 0.0001f));
+                    };
+                    if (transformModal_.axis == SceneTransformAxis::None ||
+                        transformModal_.axis == SceneTransformAxis::X) {
+                        next.boxScale.x = scaled(original.boxScale.x);
+                    }
+                    if (transformModal_.axis == SceneTransformAxis::None ||
+                        transformModal_.axis == SceneTransformAxis::Y) {
+                        next.boxScale.y = scaled(original.boxScale.y);
+                    }
+                    if (transformModal_.axis == SceneTransformAxis::None ||
+                        transformModal_.axis == SceneTransformAxis::Z) {
+                        next.boxScale.z = scaled(original.boxScale.z);
+                    }
+                }
+            }
+        }
+        *object->collider = next;
+        const auto sameCollider = [](const SceneCollider& a, const SceneCollider& b) {
+            const auto sameVec = [](const Vec3& x, const Vec3& y) {
+                return x.x == y.x && x.y == y.y && x.z == y.z;
+            };
+            return a.isTrigger == b.isTrigger && a.friction == b.friction &&
+                   a.bounciness == b.bounciness && a.shape == b.shape &&
+                   sameVec(a.boxPosition, b.boxPosition) &&
+                   sameVec(a.boxRotation, b.boxRotation) &&
+                   sameVec(a.boxScale, b.boxScale) &&
+                   sameVec(a.capsulePosition, b.capsulePosition) &&
+                   a.capsuleRadius == b.capsuleRadius &&
+                   a.capsuleHeight == b.capsuleHeight &&
+                   a.capsuleDirection == b.capsuleDirection;
+        };
+        const bool changed = !sameCollider(next, original);
+        transformModal_.changed = changed;
+        const bool dirty = transformModal_.dirtyBefore || changed;
+        if (state.dirty != dirty) {
+            state.dirty = dirty;
+            RefreshSceneTitle(*panel);
+        }
+        return;
+    }
     if (transformModal_.target == SceneTransformTarget::AreaLightEmitter) {
         bool changed = false;
         const size_t count =
@@ -1491,6 +1641,7 @@ void EditorWorkspace::ConfirmSceneTransformModal() {
         transformModal_.target == SceneTransformTarget::PoseBone;
     const bool boneJointTarget =
         transformModal_.target == SceneTransformTarget::BoneJoint;
+    const bool colliderTarget = transformModal_.target == SceneTransformTarget::Collider;
     const size_t vertexCount = transformModal_.meshVertexIndices.size();
     const std::string extrudeLabel = transformModal_.extrudeLabel;
     transformModal_ = SceneTransformModalState{};
@@ -1510,6 +1661,10 @@ void EditorWorkspace::ConfirmSceneTransformModal() {
         } else if (areaLightTarget) {
             historyLabel = objectCount > 1 ? "缩放 " + std::to_string(objectCount) + " 个区域光"
                                            : "缩放发光区域";
+        } else if (colliderTarget) {
+            historyLabel = mode == SceneTransformMode::Grab
+                               ? "移动碰撞体"
+                               : (mode == SceneTransformMode::Rotate ? "旋转碰撞体" : "缩放碰撞体");
         } else if (meshTarget) {
             historyLabel = mode == SceneTransformMode::Grab
                                ? "移动顶点"
@@ -1549,6 +1704,15 @@ void EditorWorkspace::CancelSceneTransformModal() {
                         // the Light component, so restore its exact emitter
                         // dimensions here.
                         object->light = transformModal_.lightOriginals[i];
+                    }
+                }
+            }
+            if (transformModal_.target == SceneTransformTarget::Collider &&
+                transformModal_.restoreCollider) {
+                if (SceneObject* object =
+                        state.doc.FindObject(transformModal_.colliderObjectId)) {
+                    if (object->collider.has_value()) {
+                        *object->collider = transformModal_.colliderOriginal;
                     }
                 }
             }

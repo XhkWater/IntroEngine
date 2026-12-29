@@ -132,7 +132,30 @@ enum class ScenePropertyField : int {
     BoneConstraintInfluence = 52,
     BoneConstraintSetInverse = 53,
     BoneConstraintClearInverse = 54,
-    Count = 55,
+    ColliderIsTrigger = 55,
+    ColliderFriction = 56,
+    ColliderBounciness = 57,
+    ColliderShape = 58,
+    ColliderBoxPositionX = 59,
+    ColliderBoxPositionY = 60,
+    ColliderBoxPositionZ = 61,
+    ColliderBoxRotationX = 62,
+    ColliderBoxRotationY = 63,
+    ColliderBoxRotationZ = 64,
+    ColliderBoxScaleX = 65,
+    ColliderBoxScaleY = 66,
+    ColliderBoxScaleZ = 67,
+    ColliderCapsulePositionX = 68,
+    ColliderCapsulePositionY = 69,
+    ColliderCapsulePositionZ = 70,
+    ColliderCapsuleRadius = 71,
+    ColliderCapsuleHeight = 72,
+    ColliderCapsuleDirection = 73,
+    RigidbodyMass = 74,
+    RigidbodyDrag = 75,
+    RigidbodyAngularDrag = 76,
+    RigidbodyUseGravity = 77,
+    Count = 78,
 };
 
 // Top-left mode capsule of the 3D viewport. Object Mode selects whole objects,
@@ -339,6 +362,8 @@ enum class SceneTransformTarget {
     BoneJoint,
     // G / R / S on UI widgets in the plane of their owning UI panel.
     UiObjects,
+    // G / R / S on the active object's Collider shape while "编辑碰撞体" is on.
+    Collider,
 };
 
 // The dockable panel area below the editor menu bar.
@@ -364,6 +389,10 @@ public:
     std::vector<std::filesystem::path> ProjectSceneFiles() const;
     std::filesystem::path DefaultScenePath() const;
     bool SetDefaultScenePath(const std::filesystem::path& path);
+    // Project settings: FixedUpdate interval in seconds (project.intro
+    // "fixedTimestep"; default 0.05, allowed range 0.001..10).
+    float ProjectFixedInterval() const;
+    bool SetProjectFixedInterval(float seconds);
     // Preferences shared by editor windows (defaults to no persistence).
     void SetPreferencesPath(const std::filesystem::path& path);
     bool SkipPermanentDeleteWarning() const { return skipPermanentDeleteWarning_; }
@@ -1142,6 +1171,13 @@ private:
         Rect cameraCard{};
         Rect cameraHeader{};
         Rect cameraRemoveButton{};
+        Rect colliderCard{};
+        Rect colliderHeader{};
+        Rect colliderRemoveButton{};
+        Rect colliderEditShapeButton{};
+        Rect rigidbodyCard{};
+        Rect rigidbodyHeader{};
+        Rect rigidbodyRemoveButton{};
         // One card per attached C++ script component, in attach order.
         std::vector<SceneScriptLayout> scripts;
         // One card for the object's UI component (at most one per object).
@@ -1215,6 +1251,11 @@ private:
         std::vector<bool> meshRendererExpanded;
         bool lightExpanded = true;
         bool cameraExpanded = true;
+        bool colliderExpanded = true;
+        bool rigidbodyExpanded = true;
+        // "编辑碰撞体" toggle (per scene editor): while on, viewport G / R / S
+        // edit the active object's Collider shape and its gizmo is shown.
+        bool colliderEditMode = false;
         bool bonesExpanded = true;
         int selectedBone = -1;
         // Bones whose children are folded in the skeleton tree. Missing entries
@@ -1273,6 +1314,10 @@ private:
         bool restoreCamera = false;
         SceneUiElement originalUi;
         bool restoreUi = false;
+        SceneCollider originalCollider;
+        bool restoreCollider = false;
+        SceneRigidbody originalRigidbody;
+        bool restoreRigidbody = false;
         SceneMeshRenderer originalMeshRenderer;
         bool restoreMeshRenderer = false;
         // Which Mesh Renderer card the edited field belongs to.
@@ -1337,6 +1382,10 @@ private:
         // Area-light emitter scaling snapshots the Light components instead of
         // the Transforms so Esc / right click restores the exact dimensions.
         std::vector<SceneLight> lightOriginals;
+        // Collider G / R / S target: snapshot of the edited Collider component.
+        int colliderObjectId = -1;
+        SceneCollider colliderOriginal;
+        bool restoreCollider = false;
         // Mesh-vertex editing target (Edit Mode G / R / S).
         int meshObjectId = -1;
         Mat4 meshWorld = IdentityMat4();

@@ -452,6 +452,69 @@ bool EditorWorkspace::ApplyScenePropertyText(Panel& panel, const std::string& te
         }
         return true;
     }
+    if (IsColliderField(propertyEdit_.field)) {
+        if (!object->collider.has_value()) {
+            return false;
+        }
+        SceneCollider& collider = *object->collider;
+        float value = 0.0f;
+        if (!ParseSceneNumber(text, value)) {
+            if (reportError) {
+                propertyEdit_.error = "请输入有效数字";
+            }
+            return false;
+        }
+        std::string validationError;
+        if (!SetSceneColliderFieldValue(collider, propertyEdit_.field, value,
+                                        validationError)) {
+            if (reportError) {
+                propertyEdit_.error = validationError.empty() ? "数值超出允许范围"
+                                                              : validationError;
+            }
+            return false;
+        }
+        propertyEdit_.error.clear();
+        const bool changed = propertyEdit_.restoreCollider &&
+                             !SameSceneColliderValues(collider, propertyEdit_.originalCollider);
+        const bool shouldDirty = propertyEdit_.dirtyBefore || changed;
+        if (state.dirty != shouldDirty) {
+            state.dirty = shouldDirty;
+            RefreshSceneTitle(panel);
+        }
+        return true;
+    }
+    if (IsRigidbodyField(propertyEdit_.field)) {
+        if (!object->rigidbody.has_value()) {
+            return false;
+        }
+        SceneRigidbody& rigidbody = *object->rigidbody;
+        float value = 0.0f;
+        if (!ParseSceneNumber(text, value)) {
+            if (reportError) {
+                propertyEdit_.error = "请输入有效数字";
+            }
+            return false;
+        }
+        std::string validationError;
+        if (!SetSceneRigidbodyFieldValue(rigidbody, propertyEdit_.field, value,
+                                         validationError)) {
+            if (reportError) {
+                propertyEdit_.error = validationError.empty() ? "数值超出允许范围"
+                                                              : validationError;
+            }
+            return false;
+        }
+        propertyEdit_.error.clear();
+        const bool changed =
+            propertyEdit_.restoreRigidbody &&
+            !SameSceneRigidbodyValues(rigidbody, propertyEdit_.originalRigidbody);
+        const bool shouldDirty = propertyEdit_.dirtyBefore || changed;
+        if (state.dirty != shouldDirty) {
+            state.dirty = shouldDirty;
+            RefreshSceneTitle(panel);
+        }
+        return true;
+    }
     if (propertyEdit_.scriptInstance == -2) {
         if (!object->ui.has_value() || propertyEdit_.scriptField < 0 ||
             propertyEdit_.scriptField > static_cast<int>(SceneUiField::ShowValue)) {
@@ -502,6 +565,8 @@ void EditorWorkspace::CancelScenePropertyEdit() {
              propertyEdit_.field == ScenePropertyField::Name ||
              IsTransformField(propertyEdit_.field) || IsLightField(propertyEdit_.field) ||
              IsCameraField(propertyEdit_.field) || IsBoneField(propertyEdit_.field) ||
+             IsColliderField(propertyEdit_.field) ||
+             IsRigidbodyField(propertyEdit_.field) ||
              IsMeshRendererField(propertyEdit_.field))) {
             if (SceneObject* object = panel->scene.doc.FindObject(propertyEdit_.objectId)) {
                 if (propertyEdit_.scriptInstance >= 0) {
@@ -541,6 +606,14 @@ void EditorWorkspace::CancelScenePropertyEdit() {
                 } else if (IsCameraField(propertyEdit_.field)) {
                     if (propertyEdit_.restoreCamera && object->camera.has_value()) {
                         *object->camera = propertyEdit_.originalCamera;
+                    }
+                } else if (IsColliderField(propertyEdit_.field)) {
+                    if (propertyEdit_.restoreCollider && object->collider.has_value()) {
+                        *object->collider = propertyEdit_.originalCollider;
+                    }
+                } else if (IsRigidbodyField(propertyEdit_.field)) {
+                    if (propertyEdit_.restoreRigidbody && object->rigidbody.has_value()) {
+                        *object->rigidbody = propertyEdit_.originalRigidbody;
                     }
                 } else if (IsMeshRendererField(propertyEdit_.field)) {
                     if (propertyEdit_.restoreMeshRenderer &&
@@ -660,6 +733,14 @@ void EditorWorkspace::ConfirmScenePropertyEdit(bool blur) {
             } else if (IsCameraField(field)) {
                 changed = propertyEdit_.restoreCamera && object->camera.has_value() &&
                           !SameCameraValues(*object->camera, propertyEdit_.originalCamera);
+            } else if (IsColliderField(field)) {
+                changed = propertyEdit_.restoreCollider && object->collider.has_value() &&
+                          !SameSceneColliderValues(*object->collider,
+                                                   propertyEdit_.originalCollider);
+            } else if (IsRigidbodyField(field)) {
+                changed = propertyEdit_.restoreRigidbody && object->rigidbody.has_value() &&
+                          !SameSceneRigidbodyValues(*object->rigidbody,
+                                                    propertyEdit_.originalRigidbody);
             } else if (IsMeshRendererField(field)) {
                 changed = propertyEdit_.restoreMeshRenderer &&
                           propertyEdit_.rendererIndex >= 0 &&

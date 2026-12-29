@@ -145,6 +145,26 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
         (void)RemoveCameraFromActiveObject(panel);
         return;
     }
+    if (state.componentsExpanded && state.propertyLayout.colliderEditShapeButton.w > 1.0f &&
+        state.propertyLayout.colliderEditShapeButton.contains(input.mouseX, input.mouseY)) {
+        CancelScenePropertyEdit();
+        state.colliderEditMode = !state.colliderEditMode;
+        state.lastClickId = -1;
+        state.lastClickTime = -10000.0;
+        LayoutSceneProperties(panel);
+        ClampScenePropertiesScroll(panel);
+        return;
+    }
+    if (state.componentsExpanded && state.propertyLayout.colliderRemoveButton.w > 1.0f &&
+        state.propertyLayout.colliderRemoveButton.contains(input.mouseX, input.mouseY)) {
+        (void)RemoveSceneComponentFromActiveObject(panel, SceneComponentType::Collider);
+        return;
+    }
+    if (state.componentsExpanded && state.propertyLayout.rigidbodyRemoveButton.w > 1.0f &&
+        state.propertyLayout.rigidbodyRemoveButton.contains(input.mouseX, input.mouseY)) {
+        (void)RemoveSceneComponentFromActiveObject(panel, SceneComponentType::Rigidbody);
+        return;
+    }
     if (state.componentsExpanded && state.propertyLayout.meshRemoveButton.w > 1.0f &&
         state.propertyLayout.meshRemoveButton.contains(input.mouseX, input.mouseY)) {
         (void)RemoveSceneComponentFromActiveObject(panel, SceneComponentType::Mesh);
@@ -221,6 +241,22 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
     if (state.componentsExpanded && state.propertyLayout.cameraHeader.w > 0.0f &&
         state.propertyLayout.cameraHeader.contains(input.mouseX, input.mouseY)) {
         state.cameraExpanded = !state.cameraExpanded;
+        state.lastClickId = -1;
+        state.lastClickTime = -10000.0;
+        ClampScenePropertiesScroll(panel);
+        return;
+    }
+    if (state.componentsExpanded && state.propertyLayout.colliderHeader.w > 0.0f &&
+        state.propertyLayout.colliderHeader.contains(input.mouseX, input.mouseY)) {
+        state.colliderExpanded = !state.colliderExpanded;
+        state.lastClickId = -1;
+        state.lastClickTime = -10000.0;
+        ClampScenePropertiesScroll(panel);
+        return;
+    }
+    if (state.componentsExpanded && state.propertyLayout.rigidbodyHeader.w > 0.0f &&
+        state.propertyLayout.rigidbodyHeader.contains(input.mouseX, input.mouseY)) {
+        state.rigidbodyExpanded = !state.rigidbodyExpanded;
         state.lastClickId = -1;
         state.lastClickTime = -10000.0;
         ClampScenePropertiesScroll(panel);
@@ -326,6 +362,28 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
                 // below the field. The value only changes when an option is
                 // picked.
                 OpenPropertyDropdown(panel, field);
+            } else if (IsSceneBoolField(field)) {
+                CancelScenePropertyEdit();
+                SceneObject* object = state.doc.FindObject(state.activeObject);
+                if (object == nullptr) {
+                    return;
+                }
+                bool toggled = false;
+                if (field == ScenePropertyField::ColliderIsTrigger &&
+                    object->collider.has_value()) {
+                    object->collider->isTrigger = !object->collider->isTrigger;
+                    toggled = true;
+                } else if (field == ScenePropertyField::RigidbodyUseGravity &&
+                           object->rigidbody.has_value()) {
+                    object->rigidbody->useGravity = !object->rigidbody->useGravity;
+                    toggled = true;
+                }
+                if (toggled) {
+                    MarkSceneDirty(panel);
+                    LayoutSceneProperties(panel);
+                    ClampScenePropertiesScroll(panel);
+                    CommitSceneHistory(panel, ScenePropertyHistoryLabel(field));
+                }
             } else if (IsMeshRendererToggle(field)) {
                 (void)ToggleSceneMeshRendererFlag(panel, field);
             } else {
@@ -459,6 +517,11 @@ void EditorWorkspace::OpenPropertyDropdown(Panel& panel, ScenePropertyField fiel
                         .fields[index];
     } else if (IsCameraField(field)) {
         if (!object->camera.has_value() || !IsCameraEnumField(field)) {
+            return;
+        }
+        fieldRect = state.propertyLayout.fields[index];
+    } else if (IsColliderEnumField(field)) {
+        if (!object->collider.has_value()) {
             return;
         }
         fieldRect = state.propertyLayout.fields[index];
@@ -763,6 +826,27 @@ bool EditorWorkspace::SetScenePropertyEnum(Panel& panel, ScenePropertyField fiel
         CommitSceneHistory(panel, ScenePropertyHistoryLabel(field));
         return true;
     }
+    if (IsColliderEnumField(field)) {
+        if (!object->collider.has_value()) {
+            return false;
+        }
+        SceneCollider& collider = *object->collider;
+        const int current = SceneEnumCurrentIndex(*object, field);
+        if (optionIndex == current) {
+            return true;
+        }
+        if (field == ScenePropertyField::ColliderShape) {
+            collider.shape = static_cast<SceneColliderShape>(optionIndex);
+        } else {
+            collider.capsuleDirection = static_cast<SceneCapsuleDirection>(optionIndex);
+        }
+        MarkSceneDirty(panel);
+        LayoutSceneProperties(panel);
+        ClampScenePropertiesScroll(panel);
+        state.typeAheadPrefix.clear();
+        CommitSceneHistory(panel, ScenePropertyHistoryLabel(field));
+        return true;
+    }
     if (!object->light.has_value()) {
         return false;
     }
@@ -830,6 +914,10 @@ bool EditorWorkspace::AddComponentToActiveObject(Panel& panel, SceneComponentTyp
         state.meshExpanded = true;
     } else if (type == SceneComponentType::MeshRenderer) {
         state.meshRendererExpanded.push_back(true);
+    } else if (type == SceneComponentType::Collider) {
+        state.colliderExpanded = true;
+    } else if (type == SceneComponentType::Rigidbody) {
+        state.rigidbodyExpanded = true;
     }
     const SceneObject* activeAfter = state.doc.FindObject(state.activeObject);
     if (activeAfter != nullptr && activeAfter->parentObjectId != oldParent) {
@@ -852,6 +940,10 @@ bool EditorWorkspace::AddComponentToActiveObject(Panel& panel, SceneComponentTyp
         label = "添加 Mesh Renderer 组件";
     } else if (SceneComponentIsUi(type)) {
         label = type == SceneComponentType::UIPanel ? "添加 UI 面板组件" : "添加 UI 组件";
+    } else if (type == SceneComponentType::Collider) {
+        label = "添加 Collider 组件";
+    } else if (type == SceneComponentType::Rigidbody) {
+        label = "添加 Rigidbody 组件";
     }
     CommitSceneHistory(panel, label);
     return true;

@@ -35,8 +35,9 @@ def main() -> None:
 
     for name in ("Vector2", "Vector3", "Vector4", "Transform", "KeyCode", "MouseButton",
                  "FieldValue", "ComponentProp", "BuiltinComponent", "GameObject", "Component",
-                 "ScriptApi", "Time", "Input", "Debug", "Scene", "Action", "Detail"):
-        kind = ("Enum" if name in ("KeyCode", "MouseButton") else
+                 "ScriptApi", "Time", "Input", "Debug", "Scene", "Action", "Detail",
+                 "Collider", "Rigidbody", "ColliderShape", "CapsuleDirection", "ForceMode"):
+        kind = ("Enum" if name in ("KeyCode", "MouseButton", "ColliderShape", "CapsuleDirection", "ForceMode") else
                 ("Namespace" if name in ("Detail", "Scene", "Action") else "Type"))
         add(name, name, kind, "IE")
 

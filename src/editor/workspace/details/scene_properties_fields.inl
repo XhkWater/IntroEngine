@@ -14,7 +14,8 @@ constexpr SceneComponentType kComponentPickerTypes[] = {
     SceneComponentType::Transform, SceneComponentType::Light, SceneComponentType::Mesh,
     SceneComponentType::MeshRenderer, SceneComponentType::Camera, SceneComponentType::UIImage,
     SceneComponentType::UIText, SceneComponentType::UIButton, SceneComponentType::UICheckbox,
-    SceneComponentType::UISlider, SceneComponentType::UIInputField, SceneComponentType::UIPanel};
+    SceneComponentType::UISlider, SceneComponentType::UIInputField, SceneComponentType::UIPanel,
+    SceneComponentType::Collider, SceneComponentType::Rigidbody};
 constexpr int kComponentPickerCount =
     static_cast<int>(sizeof(kComponentPickerTypes) / sizeof(kComponentPickerTypes[0]));
 
@@ -98,6 +99,50 @@ bool IsBoneConstraintField(ScenePropertyField field) {
                static_cast<int>(ScenePropertyField::BoneConstraintClearInverse);
 }
 
+bool IsColliderField(ScenePropertyField field) {
+    return static_cast<int>(field) >= static_cast<int>(ScenePropertyField::ColliderIsTrigger) &&
+           static_cast<int>(field) <=
+               static_cast<int>(ScenePropertyField::ColliderCapsuleDirection);
+}
+
+bool IsRigidbodyField(ScenePropertyField field) {
+    return static_cast<int>(field) >= static_cast<int>(ScenePropertyField::RigidbodyMass) &&
+           static_cast<int>(field) <= static_cast<int>(ScenePropertyField::RigidbodyUseGravity);
+}
+
+bool IsColliderEnumField(ScenePropertyField field) {
+    return field == ScenePropertyField::ColliderShape ||
+           field == ScenePropertyField::ColliderCapsuleDirection;
+}
+
+bool IsRigidbodyEnumField(ScenePropertyField field) {
+    (void)field;
+    return false;
+}
+
+// Boolean component fields drawn as an on/off switch and toggled on click.
+bool IsSceneBoolField(ScenePropertyField field) {
+    return field == ScenePropertyField::ColliderIsTrigger ||
+           field == ScenePropertyField::RigidbodyUseGravity;
+}
+
+// For the first (X) field of an XYZ triple returns that X field, for Y / Z
+// fields returns the matching X field as well, otherwise None. The layout
+// and renderer use this to draw three side-by-side inputs for vector rows.
+ScenePropertyField ScenePropertyVectorBase(ScenePropertyField field) {
+    const int value = static_cast<int>(field);
+    const int firsts[] = {static_cast<int>(ScenePropertyField::ColliderBoxPositionX),
+                          static_cast<int>(ScenePropertyField::ColliderBoxRotationX),
+                          static_cast<int>(ScenePropertyField::ColliderBoxScaleX),
+                          static_cast<int>(ScenePropertyField::ColliderCapsulePositionX)};
+    for (int first : firsts) {
+        if (value >= first && value <= first + 2) {
+            return static_cast<ScenePropertyField>(first);
+        }
+    }
+    return ScenePropertyField::None;
+}
+
 bool IsMeshRendererToggle(ScenePropertyField field) {
     (void)field;
     return false;
@@ -115,6 +160,7 @@ bool IsCameraEnumField(ScenePropertyField field) {
 
 bool IsSceneEnumField(ScenePropertyField field) {
     return IsLightEnumField(field) || IsCameraEnumField(field) ||
+           IsColliderEnumField(field) || IsRigidbodyEnumField(field) ||
            field == ScenePropertyField::MeshRendererMaterialMode ||
            field == ScenePropertyField::BoneConstraintTargetObject ||
            field == ScenePropertyField::BoneConstraintTargetBone;
@@ -134,6 +180,10 @@ int SceneEnumOptionCount(ScenePropertyField field) {
         return 2;
     case ScenePropertyField::CameraProjection:
         return 2;
+    case ScenePropertyField::ColliderShape:
+        return 3;
+    case ScenePropertyField::ColliderCapsuleDirection:
+        return 3;
     default:
         return 0;
     }
@@ -174,6 +224,16 @@ std::string SceneEnumOptionLabel(ScenePropertyField field, int optionIndex) {
                 static_cast<SceneCameraProjection>(optionIndex));
         }
         break;
+    case ScenePropertyField::ColliderShape:
+        if (optionIndex >= 0 && optionIndex < 3) {
+            return SceneColliderShapeDisplayName(static_cast<SceneColliderShape>(optionIndex));
+        }
+        break;
+    case ScenePropertyField::ColliderCapsuleDirection:
+        if (optionIndex >= 0 && optionIndex < 3) {
+            return SceneCapsuleDirectionName(static_cast<SceneCapsuleDirection>(optionIndex));
+        }
+        break;
     default:
         break;
     }
@@ -181,6 +241,14 @@ std::string SceneEnumOptionLabel(ScenePropertyField field, int optionIndex) {
 }
 
 int SceneEnumCurrentIndex(const SceneObject& object, ScenePropertyField field) {
+    if (IsColliderEnumField(field)) {
+        if (!object.collider.has_value()) {
+            return -1;
+        }
+        return field == ScenePropertyField::ColliderShape
+                   ? static_cast<int>(object.collider->shape)
+                   : static_cast<int>(object.collider->capsuleDirection);
+    }
     if (field == ScenePropertyField::MeshRendererMaterialMode) {
         return object.meshRenderers.empty()
                    ? -1
@@ -457,6 +525,23 @@ bool SameMeshRendererValues(const SceneMeshRenderer& a, const SceneMeshRenderer&
            a.materialMode == b.materialMode;
 }
 
+bool SameSceneColliderValues(const SceneCollider& a, const SceneCollider& b) {
+    const auto sameVec = [](const Vec3& x, const Vec3& y) {
+        return x.x == y.x && x.y == y.y && x.z == y.z;
+    };
+    return a.isTrigger == b.isTrigger && a.friction == b.friction &&
+           a.bounciness == b.bounciness && a.shape == b.shape &&
+           sameVec(a.boxPosition, b.boxPosition) && sameVec(a.boxRotation, b.boxRotation) &&
+           sameVec(a.boxScale, b.boxScale) && sameVec(a.capsulePosition, b.capsulePosition) &&
+           a.capsuleRadius == b.capsuleRadius && a.capsuleHeight == b.capsuleHeight &&
+           a.capsuleDirection == b.capsuleDirection;
+}
+
+bool SameSceneRigidbodyValues(const SceneRigidbody& a, const SceneRigidbody& b) {
+    return a.mass == b.mass && a.drag == b.drag && a.angularDrag == b.angularDrag &&
+           a.useGravity == b.useGravity;
+}
+
 // Timeline label shown by 编辑 -> 重做历史 for a confirmed property edit.
 const char* ScenePropertyHistoryLabel(ScenePropertyField field) {
     switch (field) {
@@ -550,6 +635,41 @@ const char* ScenePropertyHistoryLabel(ScenePropertyField field) {
     case ScenePropertyField::BoneConstraintSetInverse:
     case ScenePropertyField::BoneConstraintClearInverse:
         return "修改骨骼 Child Of 约束";
+    case ScenePropertyField::ColliderIsTrigger:
+        return "切换触发器";
+    case ScenePropertyField::ColliderFriction:
+        return "修改摩擦力";
+    case ScenePropertyField::ColliderBounciness:
+        return "修改弹性";
+    case ScenePropertyField::ColliderShape:
+        return "切换碰撞体形状";
+    case ScenePropertyField::ColliderCapsuleDirection:
+        return "修改胶囊方向";
+    case ScenePropertyField::ColliderBoxPositionX:
+    case ScenePropertyField::ColliderBoxPositionY:
+    case ScenePropertyField::ColliderBoxPositionZ:
+    case ScenePropertyField::ColliderCapsulePositionX:
+    case ScenePropertyField::ColliderCapsulePositionY:
+    case ScenePropertyField::ColliderCapsulePositionZ:
+        return "修改碰撞体位置";
+    case ScenePropertyField::ColliderBoxRotationX:
+    case ScenePropertyField::ColliderBoxRotationY:
+    case ScenePropertyField::ColliderBoxRotationZ:
+        return "修改碰撞体旋转";
+    case ScenePropertyField::ColliderBoxScaleX:
+    case ScenePropertyField::ColliderBoxScaleY:
+    case ScenePropertyField::ColliderBoxScaleZ:
+        return "修改碰撞体缩放";
+    case ScenePropertyField::ColliderCapsuleRadius:
+    case ScenePropertyField::ColliderCapsuleHeight:
+        return "修改胶囊尺寸";
+    case ScenePropertyField::RigidbodyMass:
+        return "修改质量";
+    case ScenePropertyField::RigidbodyDrag:
+    case ScenePropertyField::RigidbodyAngularDrag:
+        return "修改阻力";
+    case ScenePropertyField::RigidbodyUseGravity:
+        return "切换重力";
     default:
         return "修改属性";
     }
@@ -731,6 +851,203 @@ std::string FormatLightFieldValue(const SceneLight& light, ScenePropertyField fi
     }
 }
 
+// Rows of the Collider component: shape first, then the parameters of the
+// selected shape (cube: position / rotation / scale, capsule: position /
+// radius / height / direction).
+std::vector<SceneLightRow> BuildSceneColliderRows(const SceneObject& object) {
+    std::vector<SceneLightRow> rows;
+    if (!object.collider.has_value()) {
+        return rows;
+    }
+    const SceneCollider& collider = *object.collider;
+    rows.push_back({ScenePropertyField::ColliderIsTrigger, "触发器"});
+    rows.push_back({ScenePropertyField::ColliderShape, "形状"});
+    rows.push_back({ScenePropertyField::ColliderFriction, "摩擦力"});
+    rows.push_back({ScenePropertyField::ColliderBounciness, "弹性"});
+    if (collider.shape == SceneColliderShape::Capsule) {
+        rows.push_back({ScenePropertyField::ColliderCapsulePositionX, "相对位置"});
+        rows.push_back({ScenePropertyField::ColliderCapsuleRadius, "半径"});
+        rows.push_back({ScenePropertyField::ColliderCapsuleHeight, "高度"});
+        rows.push_back({ScenePropertyField::ColliderCapsuleDirection, "方向"});
+    } else {
+        rows.push_back({ScenePropertyField::ColliderBoxPositionX, "相对位置"});
+        rows.push_back({ScenePropertyField::ColliderBoxRotationX, "旋转"});
+        rows.push_back({ScenePropertyField::ColliderBoxScaleX, "缩放"});
+    }
+    return rows;
+}
+
+std::vector<SceneLightRow> BuildSceneRigidbodyRows(const SceneObject& object) {
+    std::vector<SceneLightRow> rows;
+    if (!object.rigidbody.has_value()) {
+        return rows;
+    }
+    rows.push_back({ScenePropertyField::RigidbodyMass, "质量"});
+    rows.push_back({ScenePropertyField::RigidbodyDrag, "阻力"});
+    rows.push_back({ScenePropertyField::RigidbodyAngularDrag, "角阻力"});
+    rows.push_back({ScenePropertyField::RigidbodyUseGravity, "重力"});
+    return rows;
+}
+
+float SceneColliderFieldValue(const SceneCollider& collider, ScenePropertyField field) {
+    switch (field) {
+    case ScenePropertyField::ColliderIsTrigger:
+        return collider.isTrigger ? 1.0f : 0.0f;
+    case ScenePropertyField::ColliderFriction:
+        return collider.friction;
+    case ScenePropertyField::ColliderBounciness:
+        return collider.bounciness;
+    case ScenePropertyField::ColliderShape:
+        return static_cast<float>(static_cast<int>(collider.shape));
+    case ScenePropertyField::ColliderBoxPositionX:
+        return collider.boxPosition.x;
+    case ScenePropertyField::ColliderBoxPositionY:
+        return collider.boxPosition.y;
+    case ScenePropertyField::ColliderBoxPositionZ:
+        return collider.boxPosition.z;
+    case ScenePropertyField::ColliderBoxRotationX:
+        return collider.boxRotation.x;
+    case ScenePropertyField::ColliderBoxRotationY:
+        return collider.boxRotation.y;
+    case ScenePropertyField::ColliderBoxRotationZ:
+        return collider.boxRotation.z;
+    case ScenePropertyField::ColliderBoxScaleX:
+        return collider.boxScale.x;
+    case ScenePropertyField::ColliderBoxScaleY:
+        return collider.boxScale.y;
+    case ScenePropertyField::ColliderBoxScaleZ:
+        return collider.boxScale.z;
+    case ScenePropertyField::ColliderCapsulePositionX:
+        return collider.capsulePosition.x;
+    case ScenePropertyField::ColliderCapsulePositionY:
+        return collider.capsulePosition.y;
+    case ScenePropertyField::ColliderCapsulePositionZ:
+        return collider.capsulePosition.z;
+    case ScenePropertyField::ColliderCapsuleRadius:
+        return collider.capsuleRadius;
+    case ScenePropertyField::ColliderCapsuleHeight:
+        return collider.capsuleHeight;
+    case ScenePropertyField::ColliderCapsuleDirection:
+        return static_cast<float>(static_cast<int>(collider.capsuleDirection));
+    default:
+        return 0.0f;
+    }
+}
+
+float SceneRigidbodyFieldValue(const SceneRigidbody& rigidbody, ScenePropertyField field) {
+    switch (field) {
+    case ScenePropertyField::RigidbodyMass:
+        return rigidbody.mass;
+    case ScenePropertyField::RigidbodyDrag:
+        return rigidbody.drag;
+    case ScenePropertyField::RigidbodyAngularDrag:
+        return rigidbody.angularDrag;
+    case ScenePropertyField::RigidbodyUseGravity:
+        return rigidbody.useGravity ? 1.0f : 0.0f;
+    default:
+        return 0.0f;
+    }
+}
+
+std::string FormatColliderFieldValue(const SceneCollider& collider, ScenePropertyField field) {
+    if (field == ScenePropertyField::ColliderShape) {
+        return SceneColliderShapeDisplayName(collider.shape);
+    }
+    if (field == ScenePropertyField::ColliderCapsuleDirection) {
+        return SceneCapsuleDirectionName(collider.capsuleDirection);
+    }
+    if (field == ScenePropertyField::ColliderIsTrigger) {
+        return collider.isTrigger ? "true" : "false";
+    }
+    return FormatSceneNumber(SceneColliderFieldValue(collider, field));
+}
+
+std::string FormatRigidbodyFieldValue(const SceneRigidbody& rigidbody, ScenePropertyField field) {
+    if (field == ScenePropertyField::RigidbodyUseGravity) {
+        return rigidbody.useGravity ? "true" : "false";
+    }
+    return FormatSceneNumber(SceneRigidbodyFieldValue(rigidbody, field));
+}
+
+bool SetSceneColliderFieldValue(SceneCollider& collider, ScenePropertyField field, float value,
+                                std::string& error) {
+    auto reject = [&](const char* message) {
+        error = message;
+        return false;
+    };
+    if (!std::isfinite(value)) {
+        return reject("请输入有效数字");
+    }
+    switch (field) {
+    case ScenePropertyField::ColliderFriction:
+        if (value < 0.0f || value > 10.0f) return reject("摩擦力范围为 0 ~ 10");
+        collider.friction = value;
+        return true;
+    case ScenePropertyField::ColliderBounciness:
+        if (value < 0.0f || value > 1.0f) return reject("弹性范围为 0 ~ 1");
+        collider.bounciness = value;
+        return true;
+    case ScenePropertyField::ColliderBoxPositionX: collider.boxPosition.x = value; return true;
+    case ScenePropertyField::ColliderBoxPositionY: collider.boxPosition.y = value; return true;
+    case ScenePropertyField::ColliderBoxPositionZ: collider.boxPosition.z = value; return true;
+    case ScenePropertyField::ColliderBoxRotationX: collider.boxRotation.x = value; return true;
+    case ScenePropertyField::ColliderBoxRotationY: collider.boxRotation.y = value; return true;
+    case ScenePropertyField::ColliderBoxRotationZ: collider.boxRotation.z = value; return true;
+    case ScenePropertyField::ColliderBoxScaleX:
+        if (value < 0.001f) return reject("碰撞体缩放必须不小于 0.001");
+        collider.boxScale.x = value;
+        return true;
+    case ScenePropertyField::ColliderBoxScaleY:
+        if (value < 0.001f) return reject("碰撞体缩放必须不小于 0.001");
+        collider.boxScale.y = value;
+        return true;
+    case ScenePropertyField::ColliderBoxScaleZ:
+        if (value < 0.001f) return reject("碰撞体缩放必须不小于 0.001");
+        collider.boxScale.z = value;
+        return true;
+    case ScenePropertyField::ColliderCapsulePositionX: collider.capsulePosition.x = value; return true;
+    case ScenePropertyField::ColliderCapsulePositionY: collider.capsulePosition.y = value; return true;
+    case ScenePropertyField::ColliderCapsulePositionZ: collider.capsulePosition.z = value; return true;
+    case ScenePropertyField::ColliderCapsuleRadius:
+        if (value < 0.001f) return reject("胶囊半径必须不小于 0.001");
+        collider.capsuleRadius = value;
+        return true;
+    case ScenePropertyField::ColliderCapsuleHeight:
+        if (value < 0.0f) return reject("胶囊高度不能小于 0");
+        collider.capsuleHeight = value;
+        return true;
+    default:
+        return reject("该属性不支持直接输入");
+    }
+}
+
+bool SetSceneRigidbodyFieldValue(SceneRigidbody& rigidbody, ScenePropertyField field, float value,
+                                 std::string& error) {
+    auto reject = [&](const char* message) {
+        error = message;
+        return false;
+    };
+    if (!std::isfinite(value)) {
+        return reject("请输入有效数字");
+    }
+    switch (field) {
+    case ScenePropertyField::RigidbodyMass:
+        if (!(value > 0.0f) || value > 1000000.0f) return reject("质量范围为 0.001 ~ 1000000");
+        rigidbody.mass = value;
+        return true;
+    case ScenePropertyField::RigidbodyDrag:
+        if (value < 0.0f) return reject("阻力不能小于 0");
+        rigidbody.drag = value;
+        return true;
+    case ScenePropertyField::RigidbodyAngularDrag:
+        if (value < 0.0f) return reject("角阻力不能小于 0");
+        rigidbody.angularDrag = value;
+        return true;
+    default:
+        return reject("该属性不支持直接输入");
+    }
+}
+
 float SceneMeshRendererFieldValue(const SceneMeshRenderer& renderer, ScenePropertyField field) {
     switch (field) {
     case ScenePropertyField::MeshRendererMaterialMode:
@@ -782,6 +1099,12 @@ float SceneFieldValue(const SceneObject& object, ScenePropertyField field,
     }
     if (IsLightField(field)) {
         return object.light ? SceneLightFieldValue(*object.light, field) : 0.0f;
+    }
+    if (IsColliderField(field)) {
+        return object.collider ? SceneColliderFieldValue(*object.collider, field) : 0.0f;
+    }
+    if (IsRigidbodyField(field)) {
+        return object.rigidbody ? SceneRigidbodyFieldValue(*object.rigidbody, field) : 0.0f;
     }
     if (IsCameraField(field)) {
         return object.camera ? SceneCameraFieldValue(*object.camera, field) : 0.0f;
@@ -853,7 +1176,8 @@ void SetSceneFieldValue(SceneObject& object, ScenePropertyField field, float val
         }
         return;
     }
-    if (IsLightField(field) || IsMeshRendererField(field) || IsCameraField(field)) {
+    if (IsLightField(field) || IsMeshRendererField(field) || IsCameraField(field) ||
+        IsColliderField(field) || IsRigidbodyField(field)) {
         return;
     }
     Vec3* vector = &object.transform.position;
@@ -891,6 +1215,9 @@ void SetSceneFieldValue(SceneObject& object, ScenePropertyField field, float val
 
 float TextInsetForField(const EditorWorkspace& workspace, ScenePropertyField field) {
     (void)workspace;
+    if (ScenePropertyVectorBase(field) != ScenePropertyField::None) {
+        return 7.0f;
+    }
     if (field == ScenePropertyField::Name || field == ScenePropertyField::MeshRendererId ||
         field == ScenePropertyField::MeshRendererMaterialFile) {
         return 7.0f;

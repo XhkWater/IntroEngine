@@ -368,6 +368,12 @@ void CanonicalizeComponents(SceneObject& object) {
     if (object.ui.has_value()) {
         object.components.push_back(SceneUiComponentType(object.ui->type));
     }
+    if (object.collider.has_value()) {
+        object.components.push_back(SceneComponentType::Collider);
+    }
+    if (object.rigidbody.has_value()) {
+        object.components.push_back(SceneComponentType::Rigidbody);
+    }
 }
 
 } // namespace
@@ -398,6 +404,10 @@ const char* SceneComponentTypeName(SceneComponentType type) {
         return "UIInputField";
     case SceneComponentType::UIPanel:
         return "UIPanel";
+    case SceneComponentType::Collider:
+        return "Collider";
+    case SceneComponentType::Rigidbody:
+        return "Rigidbody";
     }
     return "Transform";
 }
@@ -428,6 +438,66 @@ const char* SceneComponentDisplayName(SceneComponentType type) {
         return "UI 输入框";
     case SceneComponentType::UIPanel:
         return "UI 面板";
+    case SceneComponentType::Collider:
+        return "Collider";
+    case SceneComponentType::Rigidbody:
+        return "Rigidbody";
     }
     return "Transform";
+}
+
+bool SceneComponentIsPhysics(SceneComponentType type) {
+    return type == SceneComponentType::Collider || type == SceneComponentType::Rigidbody;
+}
+
+const char* SceneColliderShapeName(SceneColliderShape shape) {
+    switch (shape) {
+    case SceneColliderShape::Auto: return "Auto";
+    case SceneColliderShape::Box: return "Box";
+    case SceneColliderShape::Capsule: return "Capsule";
+    }
+    return "Auto";
+}
+
+const char* SceneColliderShapeDisplayName(SceneColliderShape shape) {
+    switch (shape) {
+    case SceneColliderShape::Auto: return "自动（网格）";
+    case SceneColliderShape::Box: return "正方体";
+    case SceneColliderShape::Capsule: return "胶囊";
+    }
+    return "自动（网格）";
+}
+
+const char* SceneCapsuleDirectionName(SceneCapsuleDirection direction) {
+    switch (direction) {
+    case SceneCapsuleDirection::X: return "X";
+    case SceneCapsuleDirection::Y: return "Y";
+    case SceneCapsuleDirection::Z: return "Z";
+    }
+    return "Y";
+}
+
+SceneCollider MakeDefaultSceneCollider() {
+    return SceneCollider{};
+}
+
+SceneRigidbody MakeDefaultSceneRigidbody() {
+    return SceneRigidbody{};
+}
+
+bool SceneMeshLocalBounds(const SceneMesh& mesh, Vec3& min, Vec3& max) {
+    if (mesh.vertices.empty()) {
+        return false;
+    }
+    min = mesh.vertices.front();
+    max = min;
+    for (const Vec3& v : mesh.vertices) {
+        min.x = std::min(min.x, v.x);
+        min.y = std::min(min.y, v.y);
+        min.z = std::min(min.z, v.z);
+        max.x = std::max(max.x, v.x);
+        max.y = std::max(max.y, v.y);
+        max.z = std::max(max.z, v.z);
+    }
+    return true;
 }
