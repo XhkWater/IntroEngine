@@ -269,6 +269,44 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
         objects.push_back(std::move(item));
     }
     document["objects"] = std::move(objects);
+    if (!actions_.empty()) {
+        json actions = json::array();
+        for (const SceneActionClip& clip : actions_) {
+            json item;
+            item["name"] = clip.name;
+            item["fps"] = clip.fps;
+            item["endFrame"] = clip.endFrame;
+            json tracks = json::array();
+            for (const auto& trackEntry : clip.tracks) {
+                json track;
+                track["objectId"] = trackEntry.first;
+                json channels = json::array();
+                for (const std::vector<SceneActionKeyframe>& keys : trackEntry.second) {
+                    json channel = json::array();
+                    for (const SceneActionKeyframe& key : keys) {
+                        json entry;
+                        entry["frame"] = key.frame;
+                        entry["value"] = std::isfinite(key.value) ? key.value : 0.0f;
+                        entry["interpolation"] =
+                            SceneActionInterpolationName(key.interpolation);
+                        if (key.easing != 0) {
+                            entry["easing"] = key.easing;
+                        }
+                        if (!key.equation.empty()) {
+                            entry["equation"] = key.equation;
+                        }
+                        channel.push_back(std::move(entry));
+                    }
+                    channels.push_back(std::move(channel));
+                }
+                track["channels"] = std::move(channels);
+                tracks.push_back(std::move(track));
+            }
+            item["tracks"] = std::move(tracks);
+            actions.push_back(std::move(item));
+        }
+        document["actions"] = std::move(actions);
+    }
     if (defaultCameraId_ > 0) {
         const SceneObject* camera = FindObject(defaultCameraId_);
         if (camera && camera->camera.has_value()) {
@@ -1208,6 +1246,108 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
             objects_.push_back(std::move(object));
             usedIds.insert(id);
             maxId = std::max(maxId, id);
+        }
+    }
+    if (document.contains("actions") && document["actions"].is_array()) {
+        for (const json& item : document["actions"]) {
+            if (!item.is_object()) {
+                continue;
+            }
+            SceneActionClip clip;
+            if (item.contains("name") && item["name"].is_string()) {
+                clip.name = item["name"].get<std::string>();
+            }
+            if (clip.name.empty() || FindAction(clip.name) != nullptr) {
+                continue;
+            }
+            if (item.contains("fps") && item["fps"].is_number_integer()) {
+                clip.fps = item["fps"].get<int>();
+            }
+            clip.fps = std::clamp(clip.fps, 1, kSceneActionMaxFps);
+            if (item.contains("endFrame") && item["endFrame"].is_number_integer()) {
+                clip.endFrame = item["endFrame"].get<int>();
+            }
+            clip.endFrame = std::clamp(clip.endFrame, 1,
+                                       static_cast<int>(kSceneActionMaxFrame));
+            if (item.contains("tracks") && item["tracks"].is_array()) {
+                for (const json& track : item["tracks"]) {
+                    if (!track.is_object() || !track.contains("objectId") ||
+                        !track["objectId"].is_number_integer()) {
+                        continue;
+                    }
+                    const int objectId = track["objectId"].get<int>();
+                    if (objectId <= 0) {
+                        continue;
+                    }
+                    std::vector<std::vector<SceneActionKeyframe>> channels;
+                    if (track.contains("channels") && track["channels"].is_array()) {
+                        for (const json& channelJson : track["channels"]) {
+                            std::vector<SceneActionKeyframe> keys;
+                            if (channelJson.is_array()) {
+                                for (const json& keyJson : channelJson) {
+                                    if (!keyJson.is_object() ||
+                                        !keyJson.contains("frame") ||
+                                        !keyJson["frame"].is_number_integer()) {
+                                        continue;
+                                    }
+                                    SceneActionKeyframe key;
+                                    key.frame = std::clamp(keyJson["frame"].get<int>(), 0,
+                                                           static_cast<int>(kSceneActionMaxFrame));
+                                    if (keyJson.contains("value") &&
+                                        keyJson["value"].is_number()) {
+                                        key.value = JsonNumber(keyJson["value"], 0.0f);
+                                    }
+                                    if (!std::isfinite(key.value)) {
+                                        key.value = 0.0f;
+                                    }
+                                    if (keyJson.contains("interpolation")) {
+                                        const json& interpolation = keyJson["interpolation"];
+                                        if (interpolation.is_string()) {
+                                            SceneActionParseInterpolation(
+                                                interpolation.get<std::string>(),
+                                                key.interpolation);
+                                        } else if (interpolation.is_number_integer()) {
+                                            const int value =
+                                                interpolation.get<int>();
+                                            if (value >= 0 &&
+                                                value <= static_cast<int>(
+                                                             SceneActionInterpolation::Custom)) {
+                                                key.interpolation =
+                                                    static_cast<SceneActionInterpolation>(value);
+                                            }
+                                        }
+                                    }
+                                    if (keyJson.contains("easing") &&
+                                        keyJson["easing"].is_number_integer()) {
+                                        key.easing =
+                                            std::clamp(keyJson["easing"].get<int>(), 0, 3);
+                                    }
+                                    if (keyJson.contains("equation") &&
+                                        keyJson["equation"].is_string()) {
+                                        key.equation =
+                                            keyJson["equation"].get<std::string>();
+                                    }
+                                    keys.push_back(std::move(key));
+                                }
+                            }
+                            std::stable_sort(keys.begin(), keys.end(),
+                                             [](const SceneActionKeyframe& a,
+                                                const SceneActionKeyframe& b) {
+                                                 return a.frame < b.frame;
+                                             });
+                            keys.erase(std::unique(keys.begin(), keys.end(),
+                                                   [](const SceneActionKeyframe& a,
+                                                      const SceneActionKeyframe& b) {
+                                                       return a.frame == b.frame;
+                                                   }),
+                                       keys.end());
+                            channels.push_back(std::move(keys));
+                        }
+                    }
+                    clip.tracks[objectId] = std::move(channels);
+                }
+            }
+            actions_.push_back(std::move(clip));
         }
     }
     nextId_ = maxId + 1;

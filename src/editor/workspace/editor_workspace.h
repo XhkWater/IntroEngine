@@ -45,26 +45,6 @@ enum class DropZone {
     Center,
 };
 
-// Per-segment interpolation used by the action editor's function-curve editor.
-// The values mirror Blender's keyframe interpolation choices; Custom evaluates
-// the user's f(t) equation with t in [0, 1].
-enum class SceneActionInterpolation {
-    Linear = 0,
-    Constant,
-    Bezier,
-    Sine,
-    Quad,
-    Cubic,
-    Quart,
-    Quint,
-    Expo,
-    Circ,
-    Back,
-    Bounce,
-    Elastic,
-    Custom,
-};
-
 enum class ExplorerAction {
     NewFile = 0,
     NewFolder = 1,
@@ -1494,18 +1474,6 @@ private:
 
     ScenePrimitivePanelState scenePrimitivePanel_;
 
-    // One transform-channel keyframe in the action editor's timeline.  The
-    // nine channels of an object are position XYZ (0..2), rotation XYZ in
-    // degrees (3..5) and scale XYZ (6..8).
-    struct SceneActionKeyframe {
-        int frame = 0;
-        float value = 0.0f;
-        SceneActionInterpolation interpolation = SceneActionInterpolation::Linear;
-        // 0 = automatic, 1 = ease in, 2 = ease out, 3 = ease in-out.
-        int easing = 0;
-        std::string equation;
-    };
-
     struct SceneActionKeyframeRef {
         int objectId = -1;
         int channel = -1;
@@ -1526,16 +1494,6 @@ private:
         std::string error;
     };
 
-    // One named action clip. Each object owns 9 transform channels (position,
-    // rotation, scale XYZ) followed by 3 local Euler rotation channels per
-    // bone of that object, all sorted by frame.
-    struct SceneActionClip {
-        std::string name;
-        int fps = 24;
-        int endFrame = 120;
-        std::map<int, std::vector<std::vector<SceneActionKeyframe>>> tracks;
-    };
-
     struct SceneActionState {
         // Dock height as a fraction of the scene body (header bottom -> panel
         // bottom).  Clamped while dragging; kept while collapsed so reopening
@@ -1549,8 +1507,9 @@ private:
         // Selected channel row: -1 = object row / all channels, 0..8 = one
         // transform channel, 9 + bone*3 + axis = one bone rotation channel.
         int selectedChannel = -1;
-        // Named clips; currentAction indexes `actions` (-1 when none yet).
-        std::vector<SceneActionClip> actions;
+        // Index of the selected clip in SceneDocument::Actions() (-1 when
+        // none is selected). Clip data lives on the scene document so it is
+        // serialized and visible to runtime playback.
         int currentAction = -1;
         // Explicit root object for scripted playback (its children are applied
         // too). Empty means playback follows the current scene selection.
@@ -2251,8 +2210,8 @@ private:
     bool ApplySceneActionCurveEditor(Panel& panel, bool close);
     void DrawSceneActionEditor(DrawList& drawList, Panel& panel);
     void DrawSceneBones(DrawList& drawList, const Panel& panel);
-    SceneActionClip* CurrentSceneActionClip(SceneActionState& action);
-    const SceneActionClip* CurrentSceneActionClip(const SceneActionState& action) const;
+    SceneActionClip* CurrentSceneActionClip(Panel& panel);
+    const SceneActionClip* CurrentSceneActionClip(const Panel& panel) const;
     SceneActionClip& EnsureSceneActionClip(Panel& panel);
     static int SceneActionChannelCountForObject(const SceneObject& object);
     int AddOutlinerNewCollection(Panel& panel, int parentCollectionId);

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "core/common.h"
+#include "scene/scene_action.h"
 #include "scene/scene_texture.h"
 
 namespace intro {
@@ -609,6 +610,27 @@ public:
     bool IsCollection(int id) const { return FindCollection(id) != nullptr; }
     bool IsObject(int id) const { return FindObject(id) != nullptr; }
 
+    // Named action clips edited by the action editor. They are serialized in
+    // the scene file and sampled by the runtime script action API.
+    std::vector<SceneActionClip>& Actions() { return actions_; }
+    const std::vector<SceneActionClip>& Actions() const { return actions_; }
+    SceneActionClip* FindAction(const std::string& name) {
+        for (SceneActionClip& clip : actions_) {
+            if (clip.name == name) {
+                return &clip;
+            }
+        }
+        return nullptr;
+    }
+    const SceneActionClip* FindAction(const std::string& name) const {
+        for (const SceneActionClip& clip : actions_) {
+            if (clip.name == name) {
+                return &clip;
+            }
+        }
+        return nullptr;
+    }
+
     std::string UniqueObjectName(const std::string& base) const;
     std::string UniqueCollectionName(const std::string& base) const;
 
@@ -749,6 +771,7 @@ private:
 
     std::vector<SceneCollection> collections_;
     std::vector<SceneObject> objects_;
+    std::vector<SceneActionClip> actions_;
     int rootId_ = 1;
     int nextId_ = 2;
     int defaultCameraId_ = -1;

@@ -685,3 +685,327 @@
               "lowering the end frame below the playhead clamps the playhead to the new end");
         targetWs.StopSceneAction(targetPanel);
     }
+
+    {
+        // Action clips are SceneDocument data now: they survive a JSON round
+        // trip and the shared sampler drives transform and bone channels.
+        SceneDocument clipDoc;
+        const int clipRoot = clipDoc.AddEmptyObject(clipDoc.RootCollection());
+        const int clipChild = clipDoc.AddEmptyObject(clipDoc.RootCollection());
+        SceneObject* rootObject = clipDoc.FindObject(clipRoot);
+        rootObject->name = "ClipRoot";
+        clipDoc.FindObject(clipChild)->name = "ClipChild";
+        clipDoc.FindObject(clipChild)->parentObjectId = clipRoot;
+        SceneBone bone;
+        bone.name = "Arm";
+        rootObject->bones.push_back(bone);
+
+        SceneActionClip walk;
+        walk.name = "Walk";
+        walk.fps = 30;
+        walk.endFrame = 30;
+        std::vector<std::vector<SceneActionKeyframe>> rootChannels(
+            static_cast<size_t>(SceneActionChannelCountForBones(1)));
+        rootChannels[0].push_back(
+            {0, 1.0f, SceneActionInterpolation::Linear, 0, std::string()});
+        rootChannels[0].push_back(
+            {30, 31.0f, SceneActionInterpolation::Linear, 0, std::string()});
+        rootChannels[4].push_back(
+            {0, 0.0f, SceneActionInterpolation::Sine, 2, std::string()});
+        rootChannels[4].push_back(
+            {30, 90.0f, SceneActionInterpolation::Linear, 0, std::string()});
+        rootChannels[9].push_back(
+            {0, 0.0f, SceneActionInterpolation::Linear, 0, std::string()});
+        rootChannels[9].push_back(
+            {30, 60.0f, SceneActionInterpolation::Linear, 0, std::string()});
+        walk.tracks[clipRoot] = std::move(rootChannels);
+        std::vector<std::vector<SceneActionKeyframe>> childChannels(
+            static_cast<size_t>(SceneActionChannelCountForBones(0)));
+        childChannels[0].push_back(
+            {0, 3.0f, SceneActionInterpolation::Linear, 0, std::string()});
+        childChannels[0].push_back(
+            {30, 6.0f, SceneActionInterpolation::Linear, 0, std::string()});
+        walk.tracks[clipChild] = std::move(childChannels);
+        clipDoc.Actions().push_back(std::move(walk));
+
+        const std::filesystem::path clipPath =
+            workRoot / L"action-runtime-roundtrip.iscene";
+        const bool clipSaved = clipDoc.SaveToFile(clipPath);
+        SceneDocument loadedClipDoc;
+        const bool clipLoaded = loadedClipDoc.LoadFromFile(clipPath);
+        const SceneActionClip* loadedWalk = loadedClipDoc.FindAction("Walk");
+        const std::vector<int> subtree = loadedClipDoc.ObjectSubtreeIds(clipRoot);
+        bool applied = false;
+        if (loadedWalk != nullptr) {
+            applied = SceneActionApplyToObjects(loadedClipDoc, *loadedWalk, 15.0, subtree);
+        }
+        const SceneObject* loadedRoot = loadedClipDoc.FindObject(clipRoot);
+        const SceneObject* loadedChild = loadedClipDoc.FindObject(clipChild);
+        const bool clipRoundTrip =
+            clipSaved && clipLoaded && loadedWalk != nullptr &&
+            loadedWalk->fps == 30 && loadedWalk->endFrame == 30 &&
+            loadedWalk->tracks.size() == 2 && subtree.size() == 2 &&
+            loadedWalk->tracks.count(clipRoot) == 1 &&
+            loadedWalk->tracks.at(clipRoot).size() == 12 &&
+            loadedWalk->tracks.at(clipRoot)[4].size() == 2 &&
+            loadedWalk->tracks.at(clipRoot)[4][0].interpolation ==
+                SceneActionInterpolation::Sine &&
+            loadedWalk->tracks.at(clipRoot)[4][0].easing == 2;
+        const float expectedRotationY =
+            90.0f * static_cast<float>(SceneActionCurveFactor(
+                        0.5, SceneActionInterpolation::Sine, 2, std::string()));
+        check(clipRoundTrip,
+              "action clips are saved with the scene and reload fps, range, channels and interpolation");
+        check(applied && loadedRoot != nullptr && loadedChild != nullptr &&
+                  std::fabs(loadedRoot->transform.position.x - 16.0f) < 0.01f &&
+                  std::fabs(loadedRoot->transform.rotation.y - expectedRotationY) < 0.05f &&
+                  std::fabs(loadedRoot->bones[0].rotation.x - 30.0f) < 0.01f &&
+                  std::fabs(loadedChild->transform.position.x - 4.5f) < 0.01f,
+              "runtime action sampling recursively drives transform and bone channels");
+        (void)loadedClipDoc;
+    }
+
+    {
+        // IE.h wiring: GameObject action methods and IE::Action helpers forward
+        // the root object, clip name and loop flag to the host callbacks.
+        SceneDocument apiDoc;
+        const int apiRoot = apiDoc.AddEmptyObject(apiDoc.RootCollection());
+        SceneActionClip apiClip;
+        apiClip.name = "Walk";
+        apiClip.tracks[apiRoot];
+        apiDoc.Actions().push_back(std::move(apiClip));
+        struct ActionApiState {
+            SceneDocument* doc = nullptr;
+            int playingRoot = -1;
+            int playCalls = 0;
+            int stopCalls = 0;
+            int stopAllCalls = 0;
+            bool lastLoop = false;
+        };
+        static ActionApiState actionState;
+        actionState = ActionApiState{};
+        actionState.doc = &apiDoc;
+        IE::Detail::GameObjectApi actionApi{};
+        actionApi.PlayAction = [](int objectId, const char* actionName, bool loop) {
+            if (actionState.doc == nullptr || actionName == nullptr ||
+                actionState.doc->FindAction(actionName) == nullptr ||
+                !actionState.doc->IsObject(objectId)) {
+                return false;
+            }
+            actionState.playingRoot = objectId;
+            actionState.lastLoop = loop;
+            actionState.playCalls += 1;
+            return true;
+        };
+        actionApi.StopAction = [](int objectId) {
+            if (actionState.playingRoot != objectId) {
+                return false;
+            }
+            actionState.playingRoot = -1;
+            actionState.stopCalls += 1;
+            return true;
+        };
+        actionApi.IsActionPlaying = [](int objectId) {
+            return actionState.playingRoot == objectId;
+        };
+        actionApi.HasAction = [](const char* actionName) {
+            return actionState.doc != nullptr && actionName != nullptr &&
+                   actionState.doc->FindAction(actionName) != nullptr;
+        };
+        actionApi.StopAllActions = []() {
+            actionState.playingRoot = -1;
+            actionState.stopAllCalls += 1;
+        };
+        const IE::Detail::GameObjectApi* previousActionApi =
+            IE::Detail::g_gameObjectApi;
+        IE::Detail::g_gameObjectApi = &actionApi;
+        const IE::GameObject handle(apiRoot);
+        const bool playViaObject =
+            handle.PlayAction("Walk", false) && actionState.playCalls == 1 &&
+            actionState.playingRoot == apiRoot && !actionState.lastLoop &&
+            handle.IsActionPlaying();
+        const bool stopViaAction = IE::Action::IsPlaying(handle) &&
+                                   IE::Action::Stop(handle) &&
+                                   actionState.stopCalls == 1 &&
+                                   !handle.IsActionPlaying();
+        const bool playViaNamespace =
+            IE::Action::Play(handle, "Walk") && actionState.lastLoop &&
+            handle.IsActionPlaying();
+        const bool hasClip =
+            IE::Action::Exists("Walk") && !IE::Action::Exists("Missing");
+        const bool invalidPlay = !handle.PlayAction("Missing") &&
+                                 !handle.PlayAction("");
+        IE::Action::StopAll();
+        const bool stopAllWorked = actionState.stopAllCalls == 1 &&
+                                   !IE::Action::IsPlaying(handle);
+        IE::Detail::g_gameObjectApi = previousActionApi;
+        check(playViaObject && stopViaAction && playViaNamespace && hasClip &&
+                  invalidPlay && stopAllWorked,
+              "IE::Action and GameObject action methods forward play/stop/exists to the host");
+    }
+
+    {
+        // A user script using the new action API must compile through the
+        // generated glue (this also checks kScriptApiVersion matching).
+        const std::filesystem::path actionScriptRoot =
+            workRoot / L"action-script-project";
+        std::error_code actionEc;
+        std::filesystem::create_directories(
+            actionScriptRoot / L"Assets" / L"Scripts", actionEc);
+        {
+            std::ofstream file(actionScriptRoot / L"Assets" / L"Scripts" /
+                                   L"ActionProbe.cpp",
+                               std::ios::binary | std::ios::trunc);
+            file << "class ActionProbe : public IE::Component {\n"
+                    "public:\n"
+                    "    IE_FIELD std::string clip = \"Walk\";\n"
+                    "    void Start() {\n"
+                    "        IE::GameObject target = IE::Scene::FindObject(\"Cube\");\n"
+                    "        if (target.PlayAction(clip)) target.StopAction();\n"
+                    "        if (IE::Action::Play(target, clip, false)) IE::Action::Stop(target);\n"
+                    "        (void)IE::Action::Exists(clip);\n"
+                    "        (void)IE::Action::IsPlaying(target);\n"
+                    "        IE::Action::StopAll();\n"
+                    "    }\n"
+                    "};\n";
+        }
+        SceneDocument actionScriptDoc;
+        const int probeObject =
+            actionScriptDoc.AddCubeObject(actionScriptDoc.RootCollection());
+        SceneScriptInstance probe;
+        probe.path = "Assets/Scripts/ActionProbe.cpp";
+        probe.className = "ActionProbe";
+        actionScriptDoc.FindObject(probeObject)->scripts.push_back(probe);
+        const ScriptBuildResult actionScriptBuild =
+            CompileProjectScripts(actionScriptRoot, actionScriptDoc);
+        check(actionScriptBuild.success && actionScriptBuild.didCompile,
+              "a user script using IE::Action compiles against the runtime API");
+    }
+
+    {
+        // End-to-end: the hidden player ticks a real compiled script that
+        // starts clips by name. The runtime must apply frame 0 immediately,
+        // recurse into children, drive looping and finish non-looping clips.
+        const std::filesystem::path actionProject =
+            tempRoot / L"action-player-e2e";
+        std::error_code actionEc;
+        std::filesystem::remove_all(actionProject, actionEc);
+        std::filesystem::create_directories(
+            actionProject / L"Assets" / L"Scenes", actionEc);
+        std::filesystem::create_directories(
+            actionProject / L"Assets" / L"Scripts", actionEc);
+        {
+            std::ofstream meta(actionProject / L"project.intro",
+                               std::ios::binary | std::ios::trunc);
+            meta << "{\n  \"name\": \"ActionApiCheck\",\n"
+                    "  \"defaultScene\": \"Assets/Scenes/Main.iscene\"\n}\n";
+        }
+        const std::filesystem::path actionScriptPath =
+            actionProject / L"Assets" / L"Scripts" / L"ActionPlaybackProbe.cpp";
+        {
+            std::ofstream file(actionScriptPath, std::ios::binary | std::ios::trunc);
+            file << "class ActionPlaybackProbe : public IE::Component {\n"
+                    "public:\n"
+                    "    int frames = 0;\n"
+                    "    void Start() {\n"
+                    "        IE::GameObject root = IE::Scene::FindObject(\"ClipRoot\");\n"
+                    "        IE::GameObject child = IE::Scene::FindObject(\"ClipChild\");\n"
+                    "        IE::GameObject fast = IE::Scene::FindObject(\"FastRoot\");\n"
+                    "        IE::GameObject spin = IE::Scene::FindObject(\"SpinRoot\");\n"
+                    "        IE::Debug::Info(\"WALK_PLAY \" + std::to_string(root.PlayAction(\"Walk\", false)));\n"
+                    "        IE::Debug::Info(\"WALK_FRAME0 \" + std::to_string(root.GetComponent<IE::Transform>()->position.x) + \" \" + std::to_string(child.GetComponent<IE::Transform>()->position.x));\n"
+                    "        IE::Debug::Info(\"FAST_PLAY \" + std::to_string(fast.PlayAction(\"Fast\", false)));\n"
+                    "        IE::Debug::Info(\"SPIN_PLAY \" + std::to_string(spin.PlayAction(\"Spin\", true)));\n"
+                    "    }\n"
+                    "    void Update() {\n"
+                    "        frames += 1;\n"
+                    "        IE::GameObject root = IE::Scene::FindObject(\"ClipRoot\");\n"
+                    "        IE::GameObject child = IE::Scene::FindObject(\"ClipChild\");\n"
+                    "        if (frames == 1) {\n"
+                    "            IE::Debug::Info(\"WALK_FRAME1 \" + std::to_string(root.GetComponent<IE::Transform>()->position.x) + \" \" + std::to_string(child.GetComponent<IE::Transform>()->position.x));\n"
+                    "            const bool stopped = root.StopAction();\n"
+                    "            const bool stillPlaying = root.IsActionPlaying();\n"
+                    "            IE::Debug::Info(\"WALK_STOP \" + std::to_string(stopped) + \" \" + std::to_string(stillPlaying));\n"
+                    "        }\n"
+                    "        if (frames == 20) {\n"
+                    "            IE::GameObject fast = IE::Scene::FindObject(\"FastRoot\");\n"
+                    "            IE::GameObject spin = IE::Scene::FindObject(\"SpinRoot\");\n"
+                    "            IE::Debug::Info(\"END fast=\" + std::to_string(fast.IsActionPlaying()) + \" fastx=\" + std::to_string(fast.GetComponent<IE::Transform>()->position.x) + \" spin=\" + std::to_string(spin.IsActionPlaying()) + \" spinx=\" + std::to_string(spin.GetComponent<IE::Transform>()->position.x));\n"
+                    "        }\n"
+                    "    }\n"
+                    "};\n";
+        }
+        SceneDocument actionE2eDoc;
+        const int e2eCollection = actionE2eDoc.RootCollection();
+        const int clipRoot = actionE2eDoc.AddEmptyObject(e2eCollection);
+        const int clipChild = actionE2eDoc.AddEmptyObject(e2eCollection);
+        const int fastRoot = actionE2eDoc.AddEmptyObject(e2eCollection);
+        const int spinRoot = actionE2eDoc.AddEmptyObject(e2eCollection);
+        actionE2eDoc.AddCameraObject(e2eCollection);
+        actionE2eDoc.FindObject(clipRoot)->name = "ClipRoot";
+        actionE2eDoc.FindObject(clipChild)->name = "ClipChild";
+        actionE2eDoc.FindObject(clipChild)->parentObjectId = clipRoot;
+        actionE2eDoc.FindObject(fastRoot)->name = "FastRoot";
+        actionE2eDoc.FindObject(spinRoot)->name = "SpinRoot";
+        SceneScriptInstance actionProbe;
+        actionProbe.path = "Assets/Scripts/ActionPlaybackProbe.cpp";
+        actionProbe.className = "ActionPlaybackProbe";
+        actionE2eDoc.FindObject(clipRoot)->scripts.push_back(actionProbe);
+        const auto addConstantTrack = [&](SceneActionClip& clip, int objectId,
+                                          int channel, float value) {
+            clip.tracks[objectId].resize(
+                static_cast<size_t>(SceneActionChannelCountForBones(0)));
+            clip.tracks[objectId][channel].push_back(
+                {0, value, SceneActionInterpolation::Linear, 0, std::string()});
+            clip.tracks[objectId][channel].push_back(
+                {clip.endFrame, value, SceneActionInterpolation::Linear, 0,
+                 std::string()});
+        };
+        SceneActionClip walkClip;
+        walkClip.name = "Walk";
+        walkClip.fps = 24;
+        walkClip.endFrame = 120;
+        addConstantTrack(walkClip, clipRoot, 0, 42.0f);
+        addConstantTrack(walkClip, clipChild, 0, 7.0f);
+        SceneActionClip fastClip;
+        fastClip.name = "Fast";
+        fastClip.fps = 240;
+        fastClip.endFrame = 1;
+        addConstantTrack(fastClip, fastRoot, 0, 5.0f);
+        SceneActionClip spinClip;
+        spinClip.name = "Spin";
+        spinClip.fps = 240;
+        spinClip.endFrame = 1;
+        addConstantTrack(spinClip, spinRoot, 0, 9.0f);
+        actionE2eDoc.Actions().push_back(std::move(walkClip));
+        actionE2eDoc.Actions().push_back(std::move(fastClip));
+        actionE2eDoc.Actions().push_back(std::move(spinClip));
+        const std::filesystem::path actionScenePath =
+            actionProject / L"Assets" / L"Scenes" / L"Main.iscene";
+        const bool actionE2eSaved = actionE2eDoc.SaveToFile(actionScenePath);
+        const ScriptBuildResult actionE2eBuild =
+            CompileProjectScripts(actionProject, actionE2eDoc);
+        const int actionE2eExit =
+            actionE2eBuild.success
+                ? RunPlayer(actionProject, true, 30, std::filesystem::path(), false)
+                : -1;
+        std::ifstream actionRunLog(actionProject / L".intro_build" / L"run.log",
+                                   std::ios::binary);
+        const std::string actionRunText((std::istreambuf_iterator<char>(actionRunLog)),
+                                        std::istreambuf_iterator<char>());
+        const auto hasRunText = [&](const char* text) {
+            return actionRunText.find(text) != std::string::npos;
+        };
+        const bool actionE2eStarted =
+            hasRunText("WALK_PLAY 1") &&
+            hasRunText("WALK_FRAME0 42.000000 7.000000") &&
+            hasRunText("FAST_PLAY 1") && hasRunText("SPIN_PLAY 1");
+        const bool actionE2eWalk =
+            hasRunText("WALK_FRAME1 42.000000 7.000000") &&
+            hasRunText("WALK_STOP 1 0");
+        const bool actionE2eEnd =
+            hasRunText("END fast=0 fastx=5.000000 spin=1 spinx=9.000000");
+        check(actionE2eSaved && actionE2eBuild.success && actionE2eExit == 0 &&
+                  actionE2eStarted && actionE2eWalk && actionE2eEnd,
+              "player runtime plays a named clip recursively, finishes non-looping clips and keeps looping clips alive");
+    }

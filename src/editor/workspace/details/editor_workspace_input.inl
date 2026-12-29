@@ -800,8 +800,9 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                     SceneActionDockRect(*panel), scale_, panel->sceneAction.collapsed,
                     boneCount);
                 const int count =
-                    static_cast<int>(panel->sceneAction.actions.size());
-                const int first = SceneActionDropdownFirstIndex(panel->sceneAction);
+                    static_cast<int>(panel->scene.doc.Actions().size());
+                const int first =
+                    SceneActionDropdownFirstIndex(panel->sceneAction, count);
                 const int visible =
                     std::min(count - first, kSceneActionDropdownMaxItems);
                 const Rect panelRect =

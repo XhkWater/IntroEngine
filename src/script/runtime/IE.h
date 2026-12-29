@@ -443,6 +443,14 @@ struct GameObjectApi {
     bool (*SetFaceRenderer)(int objectId, int polygonIndex, int rendererIndex);
     bool (*SetFaceRenderers)(int objectId, const int* polygonIndices, int count,
                              int rendererIndex);
+    // Appended ABI: named action clip playback. PlayAction starts the clip on
+    // objectId and every descendant; StopAction stops playbacks started on
+    // objectId; HasAction reports whether a clip with that name exists.
+    bool (*PlayAction)(int objectId, const char* actionName, bool loop);
+    bool (*StopAction)(int objectId);
+    bool (*IsActionPlaying)(int objectId);
+    bool (*HasAction)(const char* actionName);
+    void (*StopAllActions)();
 };
 inline const GameObjectApi* g_gameObjectApi = nullptr;
 } // namespace Detail
@@ -794,6 +802,38 @@ public:
     }
     bool Show() const { return SetVisible(true); }
     bool Hide() const { return SetVisible(false); }
+
+    // Action clip playback. PlayAction looks up the named clip in the current
+    // scene and starts sampling it on this object and every descendant. A
+    // previous playback started on this object is replaced. With loop ==
+    // false the playback stops after reaching the clip's end frame. Returns
+    // false when the object is invalid or the clip does not exist.
+    bool PlayAction(const std::string& actionName, bool loop = true) const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        if (api == nullptr || api->PlayAction == nullptr || objectId_ < 0 ||
+            actionName.empty()) {
+            return false;
+        }
+        return api->PlayAction(objectId_, actionName.c_str(), loop);
+    }
+    // Stops the playback started on this object. Returns true when one was
+    // active. Descendants driven by a playback started on an ancestor keep
+    // running.
+    bool StopAction() const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        if (api == nullptr || api->StopAction == nullptr || objectId_ < 0) {
+            return false;
+        }
+        return api->StopAction(objectId_);
+    }
+    // True while a playback started on this object is running.
+    bool IsActionPlaying() const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        if (api == nullptr || api->IsActionPlaying == nullptr || objectId_ < 0) {
+            return false;
+        }
+        return api->IsActionPlaying(objectId_);
+    }
 
     // Mesh Renderer face ownership. A renderer index is the position in the
     // object's Mesh Renderer list; a face index is a polygon in its Mesh.
@@ -1485,12 +1525,48 @@ inline GameObject DuplicateObject(const GameObject& source, int collectionId) {
 
 } // namespace Scene
 
+// Named action clip playback. Clips are authored in the action editor and
+// saved with the scene; Play() takes the clip name shown in the action editor.
+namespace Action {
+
+// True when the current scene has an action clip with this name.
+inline bool Exists(const std::string& actionName) {
+    const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+    return api != nullptr && api->HasAction != nullptr &&
+           api->HasAction(actionName.c_str());
+}
+
+// Plays `actionName` on `object` and all of its descendants. Children without
+// tracks in the clip are skipped. Returns false for an invalid object or an
+// unknown clip.
+inline bool Play(const GameObject& object, const std::string& actionName,
+                 bool loop = true) {
+    return object.PlayAction(actionName, loop);
+}
+
+// Stops the playback started on `object` (not playbacks started on its
+// ancestors). Returns true when a playback was active.
+inline bool Stop(const GameObject& object) { return object.StopAction(); }
+
+// True while a playback started on `object` is running.
+inline bool IsPlaying(const GameObject& object) { return object.IsActionPlaying(); }
+
+// Stops every playback running in this scene.
+inline void StopAll() {
+    const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+    if (api != nullptr && api->StopAllActions != nullptr) {
+        api->StopAllActions();
+    }
+}
+
+} // namespace Action
+
 // ABI shared between the editor / player host and the generated script glue.
 // Field type codes: 0 = float, 1 = int, 2 = bool, 3 = Vector3 (double[3]),
 // 4 = std::string, 5 = Vector2 (double[2]), 6 = Vector4 (double[4]).
 // Numeric fields use GetFieldValue / SetFieldValue with one double per
 // component (out[0] for scalars); strings use GetFieldString / SetFieldString.
-constexpr int kScriptApiVersion = 6;
+constexpr int kScriptApiVersion = 7;
 struct ScriptApi {
     void (*InitRuntime)(bool (*getKey)(int));
     void (*SetDeltaTime)(float);

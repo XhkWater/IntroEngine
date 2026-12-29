@@ -5,9 +5,6 @@
 // keyframes are not serialized into the scene file.
 namespace {
 
-constexpr int kSceneActionFps = 24;
-constexpr int kSceneActionChannelCount = 9;
-constexpr float kSceneActionMaxFrame = 120.0f;
 
 struct SceneActionLayoutRects {
     Rect dock{};
@@ -96,8 +93,7 @@ SceneActionLayoutRects ComputeSceneActionLayout(const Rect& dock, float s, bool 
 constexpr int kSceneActionDropdownMaxItems = 10;
 
 template <typename ActionState>
-int SceneActionDropdownFirstIndex(const ActionState& action) {
-    const int count = static_cast<int>(action.actions.size());
+int SceneActionDropdownFirstIndex(const ActionState& action, int count) {
     const int maxFirst = std::max(0, count - kSceneActionDropdownMaxItems);
     int first = std::clamp(action.actionDropdownFirst, 0, maxFirst);
     if (action.currentAction >= 0 &&
@@ -231,366 +227,6 @@ SceneActionCurveLayoutRects ComputeSceneActionCurveLayout(
     return r;
 }
 
-bool SceneActionIsEasingCurve(SceneActionInterpolation interpolation) {
-    switch (interpolation) {
-    case SceneActionInterpolation::Sine:
-    case SceneActionInterpolation::Quad:
-    case SceneActionInterpolation::Cubic:
-    case SceneActionInterpolation::Quart:
-    case SceneActionInterpolation::Quint:
-    case SceneActionInterpolation::Expo:
-    case SceneActionInterpolation::Circ:
-    case SceneActionInterpolation::Back:
-    case SceneActionInterpolation::Bounce:
-    case SceneActionInterpolation::Elastic:
-        return true;
-    default:
-        return false;
-    }
-}
-
-class SceneActionEquationParser {
-public:
-    SceneActionEquationParser(const std::string& text, double t)
-        : text_(text), t_(t) {}
-
-    bool Parse(double& result) {
-        SkipSpaces();
-        if (pos_ >= text_.size()) {
-            return false;
-        }
-        const double value = ParseExpression();
-        SkipSpaces();
-        if (!ok_ || pos_ != text_.size() || !std::isfinite(value)) {
-            return false;
-        }
-        result = value;
-        return true;
-    }
-
-private:
-    const std::string& text_;
-    double t_ = 0.0;
-    size_t pos_ = 0;
-    bool ok_ = true;
-
-    void SkipSpaces() {
-        while (pos_ < text_.size() &&
-               (text_[pos_] == ' ' || text_[pos_] == '\t' ||
-                text_[pos_] == '\r' || text_[pos_] == '\n')) {
-            ++pos_;
-        }
-    }
-
-    bool Match(char c) {
-        SkipSpaces();
-        if (pos_ < text_.size() && text_[pos_] == c) {
-            ++pos_;
-            return true;
-        }
-        return false;
-    }
-
-    double ParseExpression() {
-        double value = ParseTerm();
-        while (ok_) {
-            if (Match('+')) {
-                value += ParseTerm();
-            } else if (Match('-')) {
-                value -= ParseTerm();
-            } else {
-                break;
-            }
-        }
-        return value;
-    }
-
-    double ParseTerm() {
-        double value = ParseUnary();
-        while (ok_) {
-            if (Match('*')) {
-                value *= ParseUnary();
-            } else if (Match('/')) {
-                const double divisor = ParseUnary();
-                if (std::fabs(divisor) < 1.0e-12) {
-                    ok_ = false;
-                    return 0.0;
-                }
-                value /= divisor;
-            } else {
-                break;
-            }
-        }
-        return value;
-    }
-
-    double ParsePower() {
-        double value = ParsePrimary();
-        if (Match('^')) {
-            // Exponentiation binds tighter than unary minus and is
-            // right-associative: -2^2 == -(2^2), 2^3^2 == 2^(3^2).
-            const double exponent = ParseUnary();
-            value = std::pow(value, exponent);
-            if (!std::isfinite(value)) {
-                ok_ = false;
-                return 0.0;
-            }
-        }
-        return value;
-    }
-
-    double ParseUnary() {
-        if (Match('+')) {
-            return ParseUnary();
-        }
-        if (Match('-')) {
-            return -ParseUnary();
-        }
-        return ParsePower();
-    }
-
-    double ParsePrimary() {
-        SkipSpaces();
-        if (pos_ >= text_.size()) {
-            ok_ = false;
-            return 0.0;
-        }
-        if (Match('(')) {
-            const double value = ParseExpression();
-            if (!Match(')')) {
-                ok_ = false;
-            }
-            return value;
-        }
-        const char c = text_[pos_];
-        if ((c >= '0' && c <= '9') || c == '.') {
-            const char* begin = text_.c_str() + pos_;
-            char* end = nullptr;
-            const double value = std::strtod(begin, &end);
-            if (end == begin || !std::isfinite(value)) {
-                ok_ = false;
-                return 0.0;
-            }
-            pos_ = static_cast<size_t>(end - text_.c_str());
-            return value;
-        }
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
-            const size_t start = pos_;
-            while (pos_ < text_.size()) {
-                const char ch = text_[pos_];
-                if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                      (ch >= '0' && ch <= '9') || ch == '_')) {
-                    break;
-                }
-                ++pos_;
-            }
-            std::string name = text_.substr(start, pos_ - start);
-            for (char& ch : name) {
-                if (ch >= 'A' && ch <= 'Z') {
-                    ch = static_cast<char>(ch - 'A' + 'a');
-                }
-            }
-            if (name == "t" || name == "x") {
-                return t_;
-            }
-            if (name == "pi") {
-                return 3.14159265358979323846;
-            }
-            if (name == "e") {
-                return 2.71828182845904523536;
-            }
-            if (name == "tau") {
-                return 6.28318530717958647692;
-            }
-            if (!Match('(')) {
-                ok_ = false;
-                return 0.0;
-            }
-            std::vector<double> args;
-            if (!Match(')')) {
-                for (;;) {
-                    args.push_back(ParseExpression());
-                    if (!ok_) {
-                        return 0.0;
-                    }
-                    if (Match(')')) {
-                        break;
-                    }
-                    if (!Match(',')) {
-                        ok_ = false;
-                        return 0.0;
-                    }
-                }
-            }
-            return ApplyFunction(name, args);
-        }
-        ok_ = false;
-        return 0.0;
-    }
-
-    double ApplyFunction(const std::string& name, const std::vector<double>& args) {
-        const auto need = [&](size_t count) {
-            if (args.size() != count) {
-                ok_ = false;
-                return false;
-            }
-            return true;
-        };
-        if (name == "sin") return need(1) ? std::sin(args[0]) : 0.0;
-        if (name == "cos") return need(1) ? std::cos(args[0]) : 0.0;
-        if (name == "tan") return need(1) ? std::tan(args[0]) : 0.0;
-        if (name == "asin") return need(1) ? std::asin(args[0]) : 0.0;
-        if (name == "acos") return need(1) ? std::acos(args[0]) : 0.0;
-        if (name == "atan") return need(1) ? std::atan(args[0]) : 0.0;
-        if (name == "sqrt") return need(1) ? std::sqrt(std::max(0.0, args[0])) : 0.0;
-        if (name == "abs") return need(1) ? std::fabs(args[0]) : 0.0;
-        if (name == "exp") return need(1) ? std::exp(args[0]) : 0.0;
-        if (name == "log" || name == "ln")
-            return need(1) && args[0] > 0.0 ? std::log(args[0]) : (ok_ = false, 0.0);
-        if (name == "log10")
-            return need(1) && args[0] > 0.0 ? std::log10(args[0]) : (ok_ = false, 0.0);
-        if (name == "floor") return need(1) ? std::floor(args[0]) : 0.0;
-        if (name == "ceil") return need(1) ? std::ceil(args[0]) : 0.0;
-        if (name == "round") return need(1) ? std::round(args[0]) : 0.0;
-        if (name == "sign") return need(1) ? (args[0] > 0.0 ? 1.0 : (args[0] < 0.0 ? -1.0 : 0.0)) : 0.0;
-        if (name == "min") {
-            if (args.size() < 2) {
-                ok_ = false;
-                return 0.0;
-            }
-            return *std::min_element(args.begin(), args.end());
-        }
-        if (name == "max") {
-            if (args.size() < 2) {
-                ok_ = false;
-                return 0.0;
-            }
-            return *std::max_element(args.begin(), args.end());
-        }
-        if (name == "pow") return need(2) ? std::pow(args[0], args[1]) : 0.0;
-        if (name == "clamp") return need(3) ? std::clamp(args[0], args[1], args[2]) : 0.0;
-        if (name == "smoothstep") {
-            if (need(3)) {
-                const double span = args[2] - args[1];
-                if (std::fabs(span) < 1.0e-12) {
-                    return args[0] >= args[2] ? 1.0 : 0.0;
-                }
-                const double t = std::clamp((args[0] - args[1]) / span, 0.0, 1.0);
-                return t * t * (3.0 - 2.0 * t);
-            }
-            return 0.0;
-        }
-        ok_ = false;
-        return 0.0;
-    }
-};
-
-bool SceneActionEvaluateEquation(const std::string& equation, double t, double& out) {
-    SceneActionEquationParser parser(equation, t);
-    return parser.Parse(out);
-}
-
-bool SceneActionEquationValid(const std::string& equation) {
-    // Interior samples are required; endpoints may legitimately use functions
-    // such as log(t) only defined on (0, 1]. Sampling falls back to linear at
-    // an undefined endpoint.
-    const double samples[] = {0.25, 0.5, 0.75};
-    for (double t : samples) {
-        double value = 0.0;
-        if (!SceneActionEvaluateEquation(equation, t, value)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-double SceneActionEaseIn(SceneActionInterpolation curve, double t) {
-    t = std::clamp(t, 0.0, 1.0);
-    constexpr double kPi = 3.14159265358979323846;
-    switch (curve) {
-    case SceneActionInterpolation::Sine:
-        return 1.0 - std::cos(t * kPi * 0.5);
-    case SceneActionInterpolation::Quad:
-        return t * t;
-    case SceneActionInterpolation::Cubic:
-        return t * t * t;
-    case SceneActionInterpolation::Quart:
-        return t * t * t * t;
-    case SceneActionInterpolation::Quint:
-        return t * t * t * t * t;
-    case SceneActionInterpolation::Expo:
-        return t <= 0.0 ? 0.0 : std::pow(2.0, 10.0 * t - 10.0);
-    case SceneActionInterpolation::Circ:
-        return 1.0 - std::sqrt(std::max(0.0, 1.0 - t * t));
-    case SceneActionInterpolation::Back: {
-        constexpr double c1 = 1.70158;
-        constexpr double c3 = c1 + 1.0;
-        return c3 * t * t * t - c1 * t * t;
-    }
-    case SceneActionInterpolation::Bounce: {
-        const auto bounceOut = [](double x) {
-            constexpr double n1 = 7.5625;
-            constexpr double d1 = 2.75;
-            if (x < 1.0 / d1) {
-                return n1 * x * x;
-            }
-            if (x < 2.0 / d1) {
-                x -= 1.5 / d1;
-                return n1 * x * x + 0.75;
-            }
-            if (x < 2.5 / d1) {
-                x -= 2.25 / d1;
-                return n1 * x * x + 0.9375;
-            }
-            x -= 2.625 / d1;
-            return n1 * x * x + 0.984375;
-        };
-        return 1.0 - bounceOut(1.0 - t);
-    }
-    case SceneActionInterpolation::Elastic: {
-        if (t <= 0.0) return 0.0;
-        if (t >= 1.0) return 1.0;
-        constexpr double c4 = (2.0 * kPi) / 3.0;
-        return -std::pow(2.0, 10.0 * t - 10.0) *
-               std::sin((t * 10.0 - 10.75) * c4);
-    }
-    default:
-        return t;
-    }
-}
-
-double SceneActionCurveFactor(double t, SceneActionInterpolation interpolation, int easing,
-                              const std::string& equation) {
-    t = std::clamp(t, 0.0, 1.0);
-    switch (interpolation) {
-    case SceneActionInterpolation::Constant:
-        return 0.0;
-    case SceneActionInterpolation::Linear:
-        return t;
-    case SceneActionInterpolation::Bezier:
-        return t * t * (3.0 - 2.0 * t);
-    case SceneActionInterpolation::Custom: {
-        double value = t;
-        if (SceneActionEvaluateEquation(equation, t, value) && std::isfinite(value)) {
-            return value;
-        }
-        return t;
-    }
-    default:
-        break;
-    }
-    // 0 = automatic (smooth in-out), 1 = ease in, 2 = ease out, 3 = ease in-out.
-    if (easing == 1) {
-        return SceneActionEaseIn(interpolation, t);
-    }
-    if (easing == 2) {
-        return 1.0 - SceneActionEaseIn(interpolation, 1.0 - t);
-    }
-    if (t < 0.5) {
-        return SceneActionEaseIn(interpolation, t * 2.0) * 0.5;
-    }
-    return 1.0 - SceneActionEaseIn(interpolation, (1.0 - t) * 2.0) * 0.5;
-}
 
 size_t SceneActionTextCaretFromMouse(const TextEditState& state, const Rect& field,
                                      float mouseX, const FontAtlas& fonts, int px,
@@ -757,41 +393,6 @@ void DrawSceneActionDiamond(DrawList& drawList, Vec2 center, float half, Color c
     drawList.AddPolygonFan(points, 4, color);
 }
 
-template <typename Key>
-bool SampleSceneActionChannel(const std::vector<Key>& keys, double frame, float& out) {
-    if (keys.empty()) {
-        return false;
-    }
-    if (frame <= static_cast<double>(keys.front().frame)) {
-        out = keys.front().value;
-        return true;
-    }
-    if (frame >= static_cast<double>(keys.back().frame)) {
-        out = keys.back().value;
-        return true;
-    }
-    for (size_t i = 1; i < keys.size(); ++i) {
-        if (frame <= static_cast<double>(keys[i].frame)) {
-            const Key& a = keys[i - 1];
-            const Key& b = keys[i];
-            const float span = static_cast<float>(b.frame - a.frame);
-            const double linearT =
-                span > 0.0f
-                    ? (frame - static_cast<double>(a.frame)) / static_cast<double>(span)
-                    : 0.0;
-            const double factor =
-                SceneActionCurveFactor(linearT, a.interpolation, a.easing, a.equation);
-            if (!std::isfinite(factor)) {
-                out = a.value + (b.value - a.value) * static_cast<float>(linearT);
-            } else {
-                out = a.value + (b.value - a.value) * static_cast<float>(factor);
-            }
-            return true;
-        }
-    }
-    out = keys.back().value;
-    return true;
-}
 
 } // namespace
 
@@ -828,7 +429,7 @@ int EditorWorkspace::SceneActionKeyframeCount(int panelId) const {
     if (!panel || panel->type != PanelType::SceneEditor) {
         return 0;
     }
-    const SceneActionClip* clip = CurrentSceneActionClip(panel->sceneAction);
+    const SceneActionClip* clip = CurrentSceneActionClip(*panel);
     if (!clip) {
         return 0;
     }
@@ -890,7 +491,7 @@ double EditorWorkspace::SceneActionRulerStep(int panelId) const {
     if (!layout.valid || layout.timeline.w <= 1.0f) {
         return 0.0;
     }
-    const SceneActionClip* clip = CurrentSceneActionClip(panel->sceneAction);
+    const SceneActionClip* clip = CurrentSceneActionClip(*panel);
     const double fps =
         static_cast<double>(std::clamp(clip ? clip->fps : kSceneActionFps, 1, 240));
     const double duration = static_cast<double>(kSceneActionMaxFrame) / fps;
@@ -905,7 +506,7 @@ Rect EditorWorkspace::SceneActionKeyframeRect(int panelId, int objectId, int cha
         panel->sceneAction.collapsed) {
         return {};
     }
-    const SceneActionClip* clip = CurrentSceneActionClip(panel->sceneAction);
+    const SceneActionClip* clip = CurrentSceneActionClip(*panel);
     if (!clip) {
         return {};
     }
@@ -1008,7 +609,7 @@ SceneActionInterpolation EditorWorkspace::SceneActionKeyframeInterpolation(
     if (!panel || panel->type != PanelType::SceneEditor) {
         return SceneActionInterpolation::Linear;
     }
-    const SceneActionClip* clip = CurrentSceneActionClip(panel->sceneAction);
+    const SceneActionClip* clip = CurrentSceneActionClip(*panel);
     if (!clip) {
         return SceneActionInterpolation::Linear;
     }
@@ -1031,7 +632,7 @@ int EditorWorkspace::SceneActionKeyframeEasing(int panelId, int objectId, int ch
     if (!panel || panel->type != PanelType::SceneEditor) {
         return -1;
     }
-    const SceneActionClip* clip = CurrentSceneActionClip(panel->sceneAction);
+    const SceneActionClip* clip = CurrentSceneActionClip(*panel);
     if (!clip) {
         return -1;
     }
@@ -1054,7 +655,7 @@ std::string EditorWorkspace::SceneActionKeyframeEquation(int panelId, int object
     if (!panel || panel->type != PanelType::SceneEditor) {
         return {};
     }
-    const SceneActionClip* clip = CurrentSceneActionClip(panel->sceneAction);
+    const SceneActionClip* clip = CurrentSceneActionClip(*panel);
     if (!clip) {
         return {};
     }
@@ -1090,27 +691,28 @@ bool EditorWorkspace::SetSceneObjectTransformForPreview(int panelId, int objectI
     return true;
 }
 
-const EditorWorkspace::SceneActionClip* EditorWorkspace::CurrentSceneActionClip(
-    const SceneActionState& action) const {
+const SceneActionClip* EditorWorkspace::CurrentSceneActionClip(const Panel& panel) const {
+    const SceneActionState& action = panel.sceneAction;
+    const std::vector<SceneActionClip>& actions = panel.scene.doc.Actions();
     if (action.currentAction < 0 ||
-        static_cast<size_t>(action.currentAction) >= action.actions.size()) {
+        static_cast<size_t>(action.currentAction) >= actions.size()) {
         return nullptr;
     }
-    return &action.actions[static_cast<size_t>(action.currentAction)];
+    return &actions[static_cast<size_t>(action.currentAction)];
 }
 
-EditorWorkspace::SceneActionClip* EditorWorkspace::CurrentSceneActionClip(
-    SceneActionState& action) {
+SceneActionClip* EditorWorkspace::CurrentSceneActionClip(Panel& panel) {
+    const SceneActionState& action = panel.sceneAction;
+    std::vector<SceneActionClip>& actions = panel.scene.doc.Actions();
     if (action.currentAction < 0 ||
-        static_cast<size_t>(action.currentAction) >= action.actions.size()) {
+        static_cast<size_t>(action.currentAction) >= actions.size()) {
         return nullptr;
     }
-    return &action.actions[static_cast<size_t>(action.currentAction)];
+    return &actions[static_cast<size_t>(action.currentAction)];
 }
 
 int EditorWorkspace::SceneActionChannelCountForObject(const SceneObject& object) {
-    return kSceneActionChannelCount +
-           static_cast<int>(object.bones.size()) * 3;
+    return SceneActionChannelCountForBones(object.bones.size());
 }
 
 std::vector<int> EditorWorkspace::SelectedSceneActionObjectIds(const Panel& panel) const {
@@ -1130,16 +732,17 @@ std::vector<int> EditorWorkspace::SelectedSceneActionObjectIds(const Panel& pane
     return ids;
 }
 
-EditorWorkspace::SceneActionClip& EditorWorkspace::EnsureSceneActionClip(Panel& panel) {
+SceneActionClip& EditorWorkspace::EnsureSceneActionClip(Panel& panel) {
     SceneActionState& action = panel.sceneAction;
-    if (SceneActionClip* current = CurrentSceneActionClip(action)) {
+    if (SceneActionClip* current = CurrentSceneActionClip(panel)) {
         return *current;
     }
-    if (action.actions.empty()) {
+    std::vector<SceneActionClip>& actions = panel.scene.doc.Actions();
+    if (actions.empty()) {
         for (int suffix = 1;; ++suffix) {
             const std::string candidate = "动作 " + std::to_string(suffix);
             bool taken = false;
-            for (const SceneActionClip& clip : action.actions) {
+            for (const SceneActionClip& clip : actions) {
                 if (clip.name == candidate) {
                     taken = true;
                     break;
@@ -1148,13 +751,14 @@ EditorWorkspace::SceneActionClip& EditorWorkspace::EnsureSceneActionClip(Panel& 
             if (!taken) {
                 SceneActionClip clip;
                 clip.name = candidate;
-                action.actions.push_back(std::move(clip));
+                actions.push_back(std::move(clip));
+                MarkSceneDirty(panel);
                 break;
             }
         }
     }
     action.currentAction = 0;
-    return action.actions[0];
+    return actions[0];
 }
 
 std::string EditorWorkspace::SceneActionName(int panelId) const {
@@ -1162,7 +766,7 @@ std::string EditorWorkspace::SceneActionName(int panelId) const {
     if (!panel || panel->type != PanelType::SceneEditor) {
         return {};
     }
-    const SceneActionClip* clip = CurrentSceneActionClip(panel->sceneAction);
+    const SceneActionClip* clip = CurrentSceneActionClip(*panel);
     return clip ? clip->name : std::string();
 }
 
@@ -1172,7 +776,7 @@ std::vector<std::string> EditorWorkspace::SceneActionNames(int panelId) const {
     if (!panel || panel->type != PanelType::SceneEditor) {
         return names;
     }
-    for (const SceneActionClip& clip : panel->sceneAction.actions) {
+    for (const SceneActionClip& clip : panel->scene.doc.Actions()) {
         names.push_back(clip.name);
     }
     return names;
@@ -1183,12 +787,7 @@ bool EditorWorkspace::SceneActionExists(int panelId, const std::string& actionNa
     if (!panel || panel->type != PanelType::SceneEditor) {
         return false;
     }
-    for (const SceneActionClip& clip : panel->sceneAction.actions) {
-        if (clip.name == actionName) {
-            return true;
-        }
-    }
-    return false;
+    return panel->scene.doc.FindAction(actionName) != nullptr;
 }
 
 bool EditorWorkspace::SelectSceneAction(int panelId, const std::string& actionName) {
@@ -1197,8 +796,9 @@ bool EditorWorkspace::SelectSceneAction(int panelId, const std::string& actionNa
         return false;
     }
     SceneActionState& action = panel->sceneAction;
-    for (size_t i = 0; i < action.actions.size(); ++i) {
-        if (action.actions[i].name == actionName) {
+    std::vector<SceneActionClip>& actions = panel->scene.doc.Actions();
+    for (size_t i = 0; i < actions.size(); ++i) {
+        if (actions[i].name == actionName) {
             action.currentAction = static_cast<int>(i);
             action.renaming = false;
             action.fpsEditing = false;
@@ -1218,12 +818,13 @@ bool EditorWorkspace::CreateSceneAction(int panelId, const std::string& actionNa
         return false;
     }
     SceneActionState& action = panel->sceneAction;
+    std::vector<SceneActionClip>& actions = panel->scene.doc.Actions();
     std::string name = actionName;
     if (name.empty()) {
         for (int suffix = 1;; ++suffix) {
             const std::string candidate = "动作 " + std::to_string(suffix);
             bool taken = false;
-            for (const SceneActionClip& clip : action.actions) {
+            for (const SceneActionClip& clip : actions) {
                 if (clip.name == candidate) {
                     taken = true;
                     break;
@@ -1235,7 +836,7 @@ bool EditorWorkspace::CreateSceneAction(int panelId, const std::string& actionNa
             }
         }
     } else {
-        for (const SceneActionClip& clip : action.actions) {
+        for (const SceneActionClip& clip : actions) {
             if (clip.name == name) {
                 return false;
             }
@@ -1243,14 +844,15 @@ bool EditorWorkspace::CreateSceneAction(int panelId, const std::string& actionNa
     }
     SceneActionClip clip;
     clip.name = name;
-    action.actions.push_back(std::move(clip));
-    action.currentAction = static_cast<int>(action.actions.size()) - 1;
+    actions.push_back(std::move(clip));
+    action.currentAction = static_cast<int>(actions.size()) - 1;
     action.renaming = false;
     action.fpsEditing = false;
     action.endFrameEditing = false;
     action.actionDropdownOpen = false;
     action.curveEditor.open = false;
     action.selectedKeyframes.clear();
+    MarkSceneDirty(*panel);
     return true;
 }
 
@@ -1273,8 +875,9 @@ bool EditorWorkspace::RenameSceneAction(int panelId, const std::string& oldName,
         return false;
     }
     SceneActionState& action = panel->sceneAction;
+    std::vector<SceneActionClip>& actions = panel->scene.doc.Actions();
     SceneActionClip* target = nullptr;
-    for (SceneActionClip& clip : action.actions) {
+    for (SceneActionClip& clip : actions) {
         if (clip.name == trimmed && clip.name != oldName) {
             return false;
         }
@@ -1286,6 +889,7 @@ bool EditorWorkspace::RenameSceneAction(int panelId, const std::string& oldName,
         return false;
     }
     target->name = trimmed;
+    MarkSceneDirty(*panel);
     action.renaming = false;
     action.renameError = false;
     action.actionDropdownOpen = false;
@@ -1298,15 +902,16 @@ bool EditorWorkspace::DeleteSceneAction(int panelId, const std::string& actionNa
         return false;
     }
     SceneActionState& action = panel->sceneAction;
-    for (size_t i = 0; i < action.actions.size(); ++i) {
-        if (action.actions[i].name != actionName) {
+    std::vector<SceneActionClip>& actions = panel->scene.doc.Actions();
+    for (size_t i = 0; i < actions.size(); ++i) {
+        if (actions[i].name != actionName) {
             continue;
         }
-        action.actions.erase(action.actions.begin() + static_cast<std::ptrdiff_t>(i));
-        if (action.actions.empty()) {
+        actions.erase(actions.begin() + static_cast<std::ptrdiff_t>(i));
+        if (actions.empty()) {
             action.currentAction = -1;
-        } else if (action.currentAction >= static_cast<int>(action.actions.size())) {
-            action.currentAction = static_cast<int>(action.actions.size()) - 1;
+        } else if (action.currentAction >= static_cast<int>(actions.size())) {
+            action.currentAction = static_cast<int>(actions.size()) - 1;
         } else if (action.currentAction > static_cast<int>(i)) {
             --action.currentAction;
         }
@@ -1319,6 +924,7 @@ bool EditorWorkspace::DeleteSceneAction(int panelId, const std::string& actionNa
         action.playing = false;
         action.lastPlayTime = -1.0;
         action.playingObjectIds.clear();
+        MarkSceneDirty(*panel);
         return true;
     }
     return false;
@@ -1329,7 +935,7 @@ int EditorWorkspace::SceneActionFps(int panelId) const {
     if (!panel || panel->type != PanelType::SceneEditor) {
         return 24;
     }
-    const SceneActionClip* clip = CurrentSceneActionClip(panel->sceneAction);
+    const SceneActionClip* clip = CurrentSceneActionClip(*panel);
     return clip ? std::clamp(clip->fps, 1, 240) : 24;
 }
 
@@ -1339,7 +945,7 @@ int EditorWorkspace::SceneActionFpsForAction(int panelId,
     if (!panel || panel->type != PanelType::SceneEditor) {
         return 0;
     }
-    for (const SceneActionClip& clip : panel->sceneAction.actions) {
+    for (const SceneActionClip& clip : panel->scene.doc.Actions()) {
         if (clip.name == actionName) {
             return std::clamp(clip.fps, 1, 240);
         }
@@ -1352,11 +958,12 @@ bool EditorWorkspace::SetSceneActionFps(int panelId, int fps) {
     if (!panel || panel->type != PanelType::SceneEditor) {
         return false;
     }
-    SceneActionClip* clip = CurrentSceneActionClip(panel->sceneAction);
+    SceneActionClip* clip = CurrentSceneActionClip(*panel);
     if (!clip) {
         return false;
     }
     clip->fps = std::clamp(fps, 1, 240);
+    MarkSceneDirty(*panel);
     return true;
 }
 
@@ -1366,9 +973,10 @@ bool EditorWorkspace::SetSceneActionFpsForAction(int panelId, const std::string&
     if (!panel || panel->type != PanelType::SceneEditor) {
         return false;
     }
-    for (SceneActionClip& clip : panel->sceneAction.actions) {
+    for (SceneActionClip& clip : panel->scene.doc.Actions()) {
         if (clip.name == actionName) {
             clip.fps = std::clamp(fps, 1, 240);
+            MarkSceneDirty(*panel);
             return true;
         }
     }
@@ -1380,7 +988,7 @@ int EditorWorkspace::SceneActionEndFrame(int panelId) const {
     if (!panel || panel->type != PanelType::SceneEditor) {
         return 120;
     }
-    const SceneActionClip* clip = CurrentSceneActionClip(panel->sceneAction);
+    const SceneActionClip* clip = CurrentSceneActionClip(*panel);
     return clip ? std::clamp(clip->endFrame, 1, static_cast<int>(kSceneActionMaxFrame))
                 : static_cast<int>(kSceneActionMaxFrame);
 }
@@ -1391,7 +999,7 @@ int EditorWorkspace::SceneActionEndFrameForAction(int panelId,
     if (!panel || panel->type != PanelType::SceneEditor) {
         return 0;
     }
-    for (const SceneActionClip& clip : panel->sceneAction.actions) {
+    for (const SceneActionClip& clip : panel->scene.doc.Actions()) {
         if (clip.name == actionName) {
             return std::clamp(clip.endFrame, 1, static_cast<int>(kSceneActionMaxFrame));
         }
@@ -1404,11 +1012,12 @@ bool EditorWorkspace::SetSceneActionEndFrame(int panelId, int frame) {
     if (!panel || panel->type != PanelType::SceneEditor) {
         return false;
     }
-    SceneActionClip* clip = CurrentSceneActionClip(panel->sceneAction);
+    SceneActionClip* clip = CurrentSceneActionClip(*panel);
     if (!clip) {
         return false;
     }
     clip->endFrame = std::clamp(frame, 1, static_cast<int>(kSceneActionMaxFrame));
+    MarkSceneDirty(*panel);
     if (panel->sceneAction.playhead > static_cast<double>(clip->endFrame)) {
         panel->sceneAction.playhead = static_cast<double>(clip->endFrame);
         ApplySceneActionAnimation(*panel);
@@ -1423,12 +1032,14 @@ bool EditorWorkspace::SetSceneActionEndFrameForAction(int panelId,
     if (!panel || panel->type != PanelType::SceneEditor) {
         return false;
     }
-    for (size_t i = 0; i < panel->sceneAction.actions.size(); ++i) {
-        SceneActionClip& clip = panel->sceneAction.actions[i];
+    std::vector<SceneActionClip>& actions = panel->scene.doc.Actions();
+    for (size_t i = 0; i < actions.size(); ++i) {
+        SceneActionClip& clip = actions[i];
         if (clip.name != actionName) {
             continue;
         }
         clip.endFrame = std::clamp(frame, 1, static_cast<int>(kSceneActionMaxFrame));
+        MarkSceneDirty(*panel);
         if (static_cast<int>(i) == panel->sceneAction.currentAction &&
             panel->sceneAction.playhead > static_cast<double>(clip.endFrame)) {
             panel->sceneAction.playhead = static_cast<double>(clip.endFrame);
@@ -1487,9 +1098,10 @@ bool EditorWorkspace::StartSceneActionPlayback(Panel& panel, const std::string& 
         return false;
     }
     SceneActionState& action = panel.sceneAction;
+    const std::vector<SceneActionClip>& actions = panel.scene.doc.Actions();
     int clipIndex = -1;
-    for (size_t i = 0; i < action.actions.size(); ++i) {
-        if (action.actions[i].name == actionName) {
+    for (size_t i = 0; i < actions.size(); ++i) {
+        if (actions[i].name == actionName) {
             clipIndex = static_cast<int>(i);
             break;
         }
@@ -1671,7 +1283,7 @@ void EditorWorkspace::ApplySceneActionAnimation(Panel& panel) {
         return;
     }
     SceneActionState& action = panel.sceneAction;
-    const SceneActionClip* clip = CurrentSceneActionClip(action);
+    const SceneActionClip* clip = CurrentSceneActionClip(panel);
     if (!clip) {
         return;
     }
@@ -1697,7 +1309,7 @@ void EditorWorkspace::ApplySceneActionAnimation(Panel& panel) {
             if (channel < 0 || channel >= channelCount) {
                 return false;
             }
-            if (!SampleSceneActionChannel(entry->second[static_cast<size_t>(channel)],
+            if (!SceneActionSampleChannel(entry->second[static_cast<size_t>(channel)],
                                           action.playhead, out)) {
                 return false;
             }
@@ -1751,7 +1363,7 @@ void EditorWorkspace::UpdateSceneActionPlayback(double time) {
         double dt = time - action.lastPlayTime;
         action.lastPlayTime = time;
         dt = std::clamp(dt, 0.0, 0.25);
-        const SceneActionClip* currentClip = CurrentSceneActionClip(action);
+        const SceneActionClip* currentClip = CurrentSceneActionClip(panel);
         const int fps = std::clamp(currentClip ? currentClip->fps : kSceneActionFps, 1, 240);
         const int endFrame = std::clamp(
             currentClip ? currentClip->endFrame : static_cast<int>(kSceneActionMaxFrame), 1,
@@ -1827,7 +1439,7 @@ void EditorWorkspace::DeleteSelectedSceneActionKeyframes(Panel& panel) {
         return;
     }
     SceneActionState& action = panel.sceneAction;
-    SceneActionClip* clip = CurrentSceneActionClip(action);
+    SceneActionClip* clip = CurrentSceneActionClip(panel);
     if (!clip || action.selectedKeyframes.empty()) {
         return;
     }
@@ -1861,7 +1473,7 @@ bool EditorWorkspace::CommitSceneActionRename(Panel& panel) {
     if (!action.renaming) {
         return false;
     }
-    const SceneActionClip* clip = CurrentSceneActionClip(action);
+    const SceneActionClip* clip = CurrentSceneActionClip(panel);
     const std::string oldName = clip ? clip->name : std::string();
     if (oldName.empty() ||
         !RenameSceneAction(panel.id, oldName, action.renameEdit.text)) {
@@ -1879,7 +1491,7 @@ void EditorWorkspace::CommitSceneActionFps(Panel& panel) {
     if (!action.fpsEditing) {
         return;
     }
-    SceneActionClip* clip = CurrentSceneActionClip(action);
+    SceneActionClip* clip = CurrentSceneActionClip(panel);
     if (!clip && panel.scene.activeObject >= 0) {
         clip = &EnsureSceneActionClip(panel);
     }
@@ -1906,7 +1518,7 @@ void EditorWorkspace::CommitSceneActionEndFrame(Panel& panel) {
     if (!action.endFrameEditing) {
         return;
     }
-    SceneActionClip* clip = CurrentSceneActionClip(action);
+    SceneActionClip* clip = CurrentSceneActionClip(panel);
     if (!clip && panel.scene.activeObject >= 0) {
         clip = &EnsureSceneActionClip(panel);
     }
@@ -1944,7 +1556,7 @@ void EditorWorkspace::OpenSceneActionCurveEditor(Panel& panel) {
         first.frame == second.frame) {
         return;
     }
-    SceneActionClip* clip = CurrentSceneActionClip(action);
+    SceneActionClip* clip = CurrentSceneActionClip(panel);
     if (!clip) {
         return;
     }
@@ -1996,7 +1608,7 @@ bool EditorWorkspace::ApplySceneActionCurveEditor(Panel& panel, bool close) {
         editor.error = "方程无效：变量 t，支持 + - * / ^ 及 sin/cos/sqrt/pow 等函数";
         return false;
     }
-    SceneActionClip* clip = CurrentSceneActionClip(action);
+    SceneActionClip* clip = CurrentSceneActionClip(panel);
     if (!clip) {
         editor.open = false;
         return false;
@@ -2527,8 +2139,8 @@ bool EditorWorkspace::HandleSceneActionKeys(const UiInput& input) {
             action.actionDropdownOpen = false;
             return true;
         }
-        const int count = static_cast<int>(action.actions.size());
-        const int first = SceneActionDropdownFirstIndex(action);
+        const int count = static_cast<int>(panel->scene.doc.Actions().size());
+        const int first = SceneActionDropdownFirstIndex(action, count);
         const int visible = std::min(count - first, kSceneActionDropdownMaxItems);
         if ((ContainsKey(input, GLFW_KEY_DOWN) || ContainsKey(input, GLFW_KEY_UP)) &&
             visible > 0) {
@@ -2615,7 +2227,7 @@ void EditorWorkspace::HandleSceneActionPress(Panel& panel, const UiInput& input)
         action.playing = !action.playing;
         if (action.playing) {
             action.playingObjectIds.clear();
-            if (!CurrentSceneActionClip(action) && panel.scene.activeObject >= 0) {
+            if (!CurrentSceneActionClip(panel) && panel.scene.activeObject >= 0) {
                 (void)EnsureSceneActionClip(panel);
             }
         }
@@ -2628,8 +2240,8 @@ void EditorWorkspace::HandleSceneActionPress(Panel& panel, const UiInput& input)
         return;
     }
     if (action.actionDropdownOpen) {
-        const int count = static_cast<int>(action.actions.size());
-        const int first = SceneActionDropdownFirstIndex(action);
+        const int count = static_cast<int>(panel.scene.doc.Actions().size());
+        const int first = SceneActionDropdownFirstIndex(action, count);
         const int visible = std::min(count - first, kSceneActionDropdownMaxItems);
         for (int i = 0; i < visible; ++i) {
             const Rect item = SceneActionDropdownItemRect(layout, scale_, i);
@@ -2652,7 +2264,7 @@ void EditorWorkspace::HandleSceneActionPress(Panel& panel, const UiInput& input)
         }
     }
     if (layout.actionButton.contains(mouseX_, mouseY_)) {
-        if (action.actions.empty()) {
+        if (panel.scene.doc.Actions().empty()) {
             (void)CreateSceneAction(panel.id);
         }
         action.actionDropdownOpen = !action.actionDropdownOpen;
@@ -2661,7 +2273,7 @@ void EditorWorkspace::HandleSceneActionPress(Panel& panel, const UiInput& input)
         return;
     }
     if (layout.fpsValue.contains(mouseX_, mouseY_)) {
-        SceneActionClip* current = CurrentSceneActionClip(action);
+        SceneActionClip* current = CurrentSceneActionClip(panel);
         if (!current && panel.scene.activeObject >= 0) {
             current = &EnsureSceneActionClip(panel);
         }
@@ -2682,7 +2294,7 @@ void EditorWorkspace::HandleSceneActionPress(Panel& panel, const UiInput& input)
         return;
     }
     if (layout.endValue.contains(mouseX_, mouseY_)) {
-        SceneActionClip* current = CurrentSceneActionClip(action);
+        SceneActionClip* current = CurrentSceneActionClip(panel);
         if (!current && panel.scene.activeObject >= 0) {
             current = &EnsureSceneActionClip(panel);
         }
@@ -2709,7 +2321,7 @@ void EditorWorkspace::HandleSceneActionPress(Panel& panel, const UiInput& input)
         return;
     }
     if (layout.renameButton.contains(mouseX_, mouseY_)) {
-        if (const SceneActionClip* clip = CurrentSceneActionClip(action)) {
+        if (const SceneActionClip* clip = CurrentSceneActionClip(panel)) {
             action.renaming = true;
             action.renameEdit.text = clip->name;
             action.renameEdit.SelectAll();
@@ -2728,7 +2340,7 @@ void EditorWorkspace::HandleSceneActionPress(Panel& panel, const UiInput& input)
         return;
     }
     if (layout.deleteButton.contains(mouseX_, mouseY_)) {
-        if (const SceneActionClip* clip = CurrentSceneActionClip(action)) {
+        if (const SceneActionClip* clip = CurrentSceneActionClip(panel)) {
             (void)DeleteSceneAction(panel.id, clip->name);
         }
         return;
@@ -2747,7 +2359,7 @@ void EditorWorkspace::HandleSceneActionPress(Panel& panel, const UiInput& input)
     if (layout.timeline.w > 0.0f && layout.timeline.contains(mouseX_, mouseY_)) {
         // Keyframe diamonds take precedence over scrubbing. Click selects one
         // key; Ctrl/Shift-click adds or removes a key so T can compare two.
-        const SceneActionClip* clip = CurrentSceneActionClip(action);
+        const SceneActionClip* clip = CurrentSceneActionClip(panel);
         bool hitKey = false;
         SceneActionKeyframeRef hitRef{};
         if (clip && activeObject) {
@@ -2827,7 +2439,7 @@ void EditorWorkspace::DrawSceneActionEditor(DrawList& drawList, Panel& panel) {
     if (!layout.valid) {
         return;
     }
-    const SceneActionClip* clip = CurrentSceneActionClip(action);
+    const SceneActionClip* clip = CurrentSceneActionClip(panel);
     const auto channelsEnd = clip ? clip->tracks.end() : decltype(clip->tracks.end()){};
     const auto channels =
         activeObject && clip ? clip->tracks.find(activeObject->id) : channelsEnd;
@@ -3256,8 +2868,9 @@ void EditorWorkspace::DrawSceneActionEditor(DrawList& drawList, Panel& panel) {
 
     // Action selector dropdown: drawn last so it overlays the timeline.
     if (action.actionDropdownOpen && !action.collapsed) {
-        const int count = static_cast<int>(action.actions.size());
-        const int first = SceneActionDropdownFirstIndex(action);
+        const std::vector<SceneActionClip>& actions = panel.scene.doc.Actions();
+        const int count = static_cast<int>(actions.size());
+        const int first = SceneActionDropdownFirstIndex(action, count);
         const int visible = std::min(count - first, kSceneActionDropdownMaxItems);
         if (visible > 0) {
             const Rect panelRect =
@@ -3280,7 +2893,7 @@ void EditorWorkspace::DrawSceneActionEditor(DrawList& drawList, Panel& panel) {
                 drawList.AddTextEllipsized(
                     fonts_, item.x + S(9.0f),
                     BaselineInRect(item, kFaceRegular, itemPx),
-                    action.actions[static_cast<size_t>(first + i)].name, kFaceRegular,
+                    actions[static_cast<size_t>(first + i)].name, kFaceRegular,
                     itemPx, current ? theme_.text : theme_.textDim,
                     item.w - S(18.0f));
             }

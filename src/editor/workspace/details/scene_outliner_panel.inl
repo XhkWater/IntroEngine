@@ -259,6 +259,8 @@ void EditorWorkspace::LoadSceneDocument(Panel& panel) {
     }
     panel.scene.loaded = true;
     panel.scene.dirty = false;
+    panel.sceneAction.currentAction =
+        panel.scene.doc.Actions().empty() ? -1 : 0;
     panel.scene.activeObject = -1;
     panel.scene.activeCollection = panel.scene.doc.RootCollection();
     panel.scene.expanded.insert(panel.scene.doc.RootCollection());

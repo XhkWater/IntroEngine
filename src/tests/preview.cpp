@@ -1,4 +1,5 @@
 #include "tests/preview.h"
+#include "player/player.h"
 
 #include "ui/pages/add_page.h"
 #include "ui/dialogs/add_window.h"

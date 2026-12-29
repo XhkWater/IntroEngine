@@ -344,6 +344,147 @@ void SyncObjectTransforms() {
     }
 }
 
+// ---- Runtime action clip playback ----------------------------------------
+// Scripts start/stop playbacks through the IE::Action / GameObject API. One
+// playback is keyed by the root object it was started on; its target list is
+// that object's subtree and its clock is advanced once per player tick.
+struct PlayerActionPlayback {
+    int rootObjectId = -1;
+    std::string clipName;
+    bool loop = true;
+    double frame = 0.0;
+    std::vector<int> targetObjectIds;
+};
+
+std::vector<PlayerActionPlayback> g_actionPlaybacks;
+
+// Copies engine transforms back into the cached IE::Transform objects scripts
+// see. With `objectIds == nullptr` every cached object is refreshed; a list
+// limits the refresh to those objects (used by immediate frame-0 application
+// so pending edits of unrelated scripts are not discarded).
+void PullObjectTransformsFromDoc(const std::vector<int>* objectIds = nullptr) {
+    if (g_objectTransforms == nullptr || g_runtimeDoc == nullptr) {
+        return;
+    }
+    for (auto& entry : *g_objectTransforms) {
+        if (objectIds != nullptr &&
+            std::find(objectIds->begin(), objectIds->end(), entry->objectId) ==
+                objectIds->end()) {
+            continue;
+        }
+        const SceneObject* object = g_runtimeDoc->FindObject(entry->objectId);
+        if (object == nullptr) {
+            continue;
+        }
+        entry->transform.position = ToIeVector(object->transform.position);
+        entry->transform.rotation = ToIeVector(object->transform.rotation);
+        entry->transform.scale = ToIeVector(object->transform.scale);
+    }
+}
+
+bool PlayerActionPlay(int objectId, const char* actionName, bool loop) {
+    if (g_runtimeDoc == nullptr || actionName == nullptr) {
+        return false;
+    }
+    const SceneActionClip* clip = g_runtimeDoc->FindAction(actionName);
+    if (clip == nullptr || !g_runtimeDoc->IsObject(objectId)) {
+        return false;
+    }
+    std::vector<int> targets = g_runtimeDoc->ObjectSubtreeIds(objectId);
+    if (targets.empty()) {
+        return false;
+    }
+    for (size_t i = 0; i < g_actionPlaybacks.size(); ++i) {
+        if (g_actionPlaybacks[i].rootObjectId == objectId) {
+            g_actionPlaybacks.erase(g_actionPlaybacks.begin() +
+                                    static_cast<std::ptrdiff_t>(i));
+            break;
+        }
+    }
+    PlayerActionPlayback playback;
+    playback.rootObjectId = objectId;
+    playback.clipName = actionName;
+    playback.loop = loop;
+    playback.targetObjectIds = targets;
+    g_actionPlaybacks.push_back(std::move(playback));
+    if (SceneActionApplyToObjects(*g_runtimeDoc, *clip, 0.0, targets)) {
+        PullObjectTransformsFromDoc(&targets);
+    }
+    return true;
+}
+
+bool PlayerActionStop(int objectId) {
+    bool stopped = false;
+    for (auto it = g_actionPlaybacks.begin(); it != g_actionPlaybacks.end();) {
+        if (it->rootObjectId == objectId) {
+            it = g_actionPlaybacks.erase(it);
+            stopped = true;
+        } else {
+            ++it;
+        }
+    }
+    return stopped;
+}
+
+bool PlayerActionIsPlaying(int objectId) {
+    for (const PlayerActionPlayback& playback : g_actionPlaybacks) {
+        if (playback.rootObjectId == objectId) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool PlayerActionExists(const char* actionName) {
+    return g_runtimeDoc != nullptr && actionName != nullptr &&
+           g_runtimeDoc->FindAction(actionName) != nullptr;
+}
+
+void PlayerActionStopAll() { g_actionPlaybacks.clear(); }
+
+void PlayerUpdateActionPlaybacks(float dt) {
+    if (g_runtimeDoc == nullptr) {
+        return;
+    }
+    bool changed = false;
+    for (size_t i = 0; i < g_actionPlaybacks.size();) {
+        PlayerActionPlayback& playback = g_actionPlaybacks[i];
+        const SceneActionClip* clip = g_runtimeDoc->FindAction(playback.clipName);
+        if (clip == nullptr || !g_runtimeDoc->IsObject(playback.rootObjectId)) {
+            g_actionPlaybacks.erase(g_actionPlaybacks.begin() +
+                                    static_cast<std::ptrdiff_t>(i));
+            continue;
+        }
+        const int fps = std::clamp(clip->fps, 1, kSceneActionMaxFps);
+        const int endFrame =
+            std::clamp(clip->endFrame, 1, static_cast<int>(kSceneActionMaxFrame));
+        playback.frame += static_cast<double>(dt) * static_cast<double>(fps);
+        bool finished = false;
+        if (playback.loop) {
+            const double loopEnd = static_cast<double>(endFrame);
+            if (playback.frame > loopEnd) {
+                playback.frame = std::fmod(playback.frame, loopEnd + 1.0);
+            }
+        } else if (playback.frame >= static_cast<double>(endFrame)) {
+            playback.frame = static_cast<double>(endFrame);
+            finished = true;
+        }
+        if (SceneActionApplyToObjects(*g_runtimeDoc, *clip, playback.frame,
+                                      playback.targetObjectIds)) {
+            changed = true;
+        }
+        if (finished) {
+            g_actionPlaybacks.erase(g_actionPlaybacks.begin() +
+                                    static_cast<std::ptrdiff_t>(i));
+        } else {
+            ++i;
+        }
+    }
+    if (changed) {
+        PullObjectTransformsFromDoc();
+    }
+}
+
 RuntimeInstance* FindRuntimeInstance(IE::Component* component) {
     if (g_componentRuntime == nullptr || component == nullptr) {
         return nullptr;
@@ -1755,6 +1896,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     g_runtimeLibrary = &library;
     g_componentRuntime = &runtime;
     g_objectTransforms = &objectTransforms;
+    g_actionPlaybacks.clear();
     for (const SceneObject& object : doc.Objects()) {
         for (size_t s = 0; s < object.scripts.size(); ++s) {
             const SceneScriptInstance& script = object.scripts[s];
@@ -1849,6 +1991,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         g_runtimeDoc = nullptr;
         g_runtimeApi = nullptr;
         g_runtimeLibrary = nullptr;
+        g_actionPlaybacks.clear();
         objectTransforms.clear();
     };
 
@@ -2005,6 +2148,11 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         &PlayerApiGetFaceRenderer,
         &PlayerApiSetFaceRenderer,
         &PlayerApiSetFaceRenderers,
+        &PlayerActionPlay,
+        &PlayerActionStop,
+        &PlayerActionIsPlaying,
+        &PlayerActionExists,
+        &PlayerActionStopAll,
     };
     if (api->InitGameObject) {
         api->InitGameObject(&gameObjectApi);
@@ -2139,6 +2287,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             exitCode = 7;
             break;
         }
+        PlayerUpdateActionPlaybacks(dt);
 
         // ---- Prepare the scene for the GPU through the default camera ----
         // Material evaluation / texture uploads happen here, before the UI

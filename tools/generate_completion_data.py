@@ -35,9 +35,9 @@ def main() -> None:
 
     for name in ("Vector2", "Vector3", "Vector4", "Transform", "KeyCode", "MouseButton",
                  "FieldValue", "ComponentProp", "BuiltinComponent", "GameObject", "Component",
-                 "ScriptApi", "Time", "Input", "Debug", "Scene", "Detail"):
+                 "ScriptApi", "Time", "Input", "Debug", "Scene", "Action", "Detail"):
         kind = ("Enum" if name in ("KeyCode", "MouseButton") else
-                ("Namespace" if name in ("Detail", "Scene") else "Type"))
+                ("Namespace" if name in ("Detail", "Scene", "Action") else "Type"))
         add(name, name, kind, "IE")
 
     enum_match = re.search(r"enum class KeyCode\s*:\s*int\s*\{(.*?)\};", source, re.S)
@@ -137,6 +137,9 @@ def main() -> None:
             ("SetCollection", "bool SetCollection(int collectionId) const", "Method"),
             ("Delete", "bool Delete() const", "Method"),
             ("GetTransform", "Transform* GetTransform() const", "Method"),
+            ("PlayAction", "bool PlayAction(const std::string& actionName, bool loop=true) const", "Method"),
+            ("StopAction", "bool StopAction() const", "Method"),
+            ("IsActionPlaying", "bool IsActionPlaying() const", "Method"),
             ("GetMeshRendererCount", "int GetMeshRendererCount() const", "Method"),
             ("GetFaceRenderer", "int GetFaceRenderer(int polygonIndex) const", "Method"),
             ("SetFaceRenderer", "bool SetFaceRenderer(int polygonIndex, int rendererIndex) const", "Method"),
@@ -175,6 +178,13 @@ def main() -> None:
             ("CreateCollection", "int CreateCollection(const std::string& name, int parentCollectionId=-1)", "Method"),
             ("CreateObject", "GameObject CreateObject(const std::string& name, const GameObject& parent=GameObject(), int collectionId=-1, std::initializer_list<const char*> components={}, std::initializer_list<ComponentProp> properties={})", "Method"),
             ("DuplicateObject", "GameObject DuplicateObject(const GameObject& source, const GameObject& parent=GameObject(), int collectionId=-1)", "Method"),
+        ],
+        "Action": [
+            ("Exists", "bool Exists(const std::string& actionName)", "Method"),
+            ("Play", "bool Play(const GameObject& object, const std::string& actionName, bool loop=true)", "Method"),
+            ("Stop", "bool Stop(const GameObject& object)", "Method"),
+            ("IsPlaying", "bool IsPlaying(const GameObject& object)", "Method"),
+            ("StopAll", "void StopAll()", "Method"),
         ],
         "Debug": [
             ("Info", "static void Info(const std::string& message)", "Method"),
