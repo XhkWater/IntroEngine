@@ -256,10 +256,17 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
             // ---- Skeleton (bones stored on the object) --------------------
             y += S(8.0f);
             placeHeader(layout.boneHeader, layout.boneRemoveButton);
-            if (active->bones.empty() ||
-                state.selectedBone < 0 ||
-                static_cast<size_t>(state.selectedBone) >= active->bones.size()) {
-                state.selectedBone = active->bones.empty() ? -1 : 0;
+            // In Pose Mode the selected bone may belong to another skeleton
+            // while a non-skeletal object is active in the outliner; keep that
+            // pose target intact until the user picks another skeleton.
+            if (!state.poseMode) {
+                if (active->bones.empty() || state.selectedBone < 0 ||
+                    static_cast<size_t>(state.selectedBone) >= active->bones.size()) {
+                    state.selectedBone = active->bones.empty() ? -1 : 0;
+                }
+            } else if (state.editObjectId == active->id &&
+                       state.selectedBone >= static_cast<int>(active->bones.size())) {
+                state.selectedBone = -1;
             }
             float boneBottom = y + headerH;
             if (state.bonesExpanded) {

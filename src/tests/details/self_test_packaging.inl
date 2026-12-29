@@ -422,14 +422,26 @@
                               "        bool mouseOk = mouseBefore && mouseSet &&\n"
                               "                       std::fabs(movedMouse.x - 123.0f) < eps &&\n"
                               "                       std::fabs(movedMouse.y - 45.0f) < eps;\n"
+                              "        IE::GameObject faceObject = IE::Scene::FindObject(\"正方体\");\n"
+                              "        bool faceOk = faceObject.IsValid() &&\n"
+                              "                      faceObject.GetMeshRendererCount() == 2 &&\n"
+                              "                      faceObject.GetFaceRenderer(0) == 0 &&\n"
+                              "                      faceObject.SetFaceRenderer(0, 1) &&\n"
+                              "                      faceObject.GetFaceRenderer(0) == 1 &&\n"
+                              "                      faceObject.SetFaceRenderers({1, 2}, 1) &&\n"
+                              "                      faceObject.GetFaceRenderer(2) == 1 &&\n"
+                              "                      !faceObject.SetFaceRenderers({1, 9999}, 0) &&\n"
+                              "                      faceObject.GetFaceRenderer(1) == 1 &&\n"
+                              "                      faceObject.SetFaceRenderer(0, 0) &&\n"
+                              "                      faceObject.GetFaceRenderer(0) == 0;\n"
                               "        IE::Debug::Info(\"debug info 100% literal\");\n"
                               "        IE::Debug::Warn(\"debug warn literal\");\n"
                               "        IE::Debug::Error(\"debug error literal\");\n"
-                              "        ok = ok && apiTypes && fieldsSet && mouseOk;\n"
+                              "        ok = ok && apiTypes && fieldsSet && mouseOk && faceOk;\n"
                               "        std::ofstream out(\"api_check.txt\", std::ios::trunc);\n"
                               "        out << (ok ? \"PASS\" : \"FAIL\") << \" dirs=\" << dirs\n"
                               "            << \" apiTypes=\" << apiTypes << \" fieldsSet=\" << fieldsSet\n"
-                              "            << \" mouseOk=\" << mouseOk\n"
+                              "            << \" mouseOk=\" << mouseOk << \" faceOk=\" << faceOk\n"
                               "            << \" allA=\" << allA.size() << \" allB=\" << allB.size()\n"
                               "            << \" every=\" << every.size() << \"\\n\";\n"
                               "    }\n"
@@ -448,6 +460,9 @@
                 }
                 SceneObject* spinCube = spinCubeId >= 0 ? spinDoc.FindObject(spinCubeId) : nullptr;
                 if (spinSceneLoaded && spinCube) {
+                    std::string spinRenderError;
+                    (void)spinDoc.AddComponent(spinCubeId, SceneComponentType::MeshRenderer,
+                                               spinRenderError);
                     SceneScriptInstance instance;
                     instance.path = "Assets/Scripts/SpinCheck.cpp";
                     instance.className = "SpinCheck";

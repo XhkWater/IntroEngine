@@ -1,4 +1,103 @@
 // Code completion, script parsing, attach/delete/focus sync, and compile/remount behavior.
+        {
+            // Runtime Mesh Renderer face ownership through the public GameObject
+            // script API. The host callbacks mirror the player implementation so
+            // this also checks the complete validation path a script observes.
+            static SceneDocument* faceApiDoc = nullptr;
+            IE::Detail::GameObjectApi faceApi{};
+            faceApi.GetMeshRendererCount = [](int objectId) {
+                const SceneObject* object =
+                    faceApiDoc != nullptr ? faceApiDoc->FindObject(objectId) : nullptr;
+                return object != nullptr ? static_cast<int>(object->meshRenderers.size()) : 0;
+            };
+            faceApi.GetFaceRenderer = [](int objectId, int polygonIndex) {
+                const SceneObject* object =
+                    faceApiDoc != nullptr ? faceApiDoc->FindObject(objectId) : nullptr;
+                if (object == nullptr || polygonIndex < 0 || !object->mesh.has_value() ||
+                    static_cast<size_t>(polygonIndex) >= object->mesh->polygons.size() ||
+                    object->meshRenderers.empty()) {
+                    return -1;
+                }
+                return SceneMeshRendererIndexForFace(*object,
+                                                     static_cast<size_t>(polygonIndex));
+            };
+            faceApi.SetFaceRenderer = [](int objectId, int polygonIndex, int rendererIndex) {
+                if (faceApiDoc == nullptr || polygonIndex < 0 || rendererIndex < 0) {
+                    return false;
+                }
+                const SceneObject* object = faceApiDoc->FindObject(objectId);
+                if (object == nullptr || !object->mesh.has_value() ||
+                    static_cast<size_t>(polygonIndex) >= object->mesh->polygons.size() ||
+                    static_cast<size_t>(rendererIndex) >= object->meshRenderers.size()) {
+                    return false;
+                }
+                return faceApiDoc->AssignFacesToMeshRenderer(objectId, rendererIndex,
+                                                             {polygonIndex});
+            };
+            faceApi.SetFaceRenderers = [](int objectId, const int* polygonIndices, int count,
+                                          int rendererIndex) {
+                if (faceApiDoc == nullptr || count < 0 || rendererIndex < 0 ||
+                    (count > 0 && polygonIndices == nullptr)) {
+                    return false;
+                }
+                const SceneObject* object = faceApiDoc->FindObject(objectId);
+                if (object == nullptr || !object->mesh.has_value() ||
+                    static_cast<size_t>(rendererIndex) >= object->meshRenderers.size()) {
+                    return false;
+                }
+                const size_t polygonCount = object->mesh->polygons.size();
+                std::vector<int> faces;
+                for (int i = 0; i < count; ++i) {
+                    const int face = polygonIndices[i];
+                    if (face < 0 || static_cast<size_t>(face) >= polygonCount) {
+                        return false;
+                    }
+                    faces.push_back(face);
+                }
+                return faceApiDoc->AssignFacesToMeshRenderer(objectId, rendererIndex, faces);
+            };
+            const IE::Detail::GameObjectApi* previousApi = IE::Detail::g_gameObjectApi;
+            IE::Detail::g_gameObjectApi = &faceApi;
+            SceneDocument faceDoc;
+            const int faceCube = faceDoc.AddCubeObject(faceDoc.RootCollection());
+            std::string faceError;
+            const bool secondAdded = faceDoc.AddComponent(
+                faceCube, SceneComponentType::MeshRenderer, faceError);
+            faceApiDoc = &faceDoc;
+            const IE::GameObject faceHandle(faceCube);
+            const bool faceDefaults =
+                secondAdded && faceHandle.GetMeshRendererCount() == 2 &&
+                faceHandle.GetFaceRenderer(0) == 0 && faceHandle.GetFaceRenderer(5) == 0 &&
+                faceHandle.GetFaceRenderer(6) == -1 &&
+                faceHandle.GetFaceRenderer(-1) == -1;
+            const bool singleMoved =
+                faceHandle.SetFaceRenderer(0, 1) && faceHandle.GetFaceRenderer(0) == 1;
+            const bool bulkMoved =
+                faceHandle.SetFaceRenderers({1, 2, 3, 4, 5}, 1) &&
+                faceHandle.GetFaceRenderer(1) == 1 &&
+                faceHandle.GetFaceRenderer(4) == 1 && faceHandle.GetFaceRenderer(5) == 1;
+            const bool invalidRejected =
+                !faceHandle.SetFaceRenderer(1, -1) &&
+                !faceHandle.SetFaceRenderer(1, 2) &&
+                !faceHandle.SetFaceRenderers({1, 6}, 0) &&
+                faceHandle.GetFaceRenderer(1) == 1;
+            const bool restored =
+                faceHandle.SetFaceRenderer(0, 0) &&
+                faceHandle.SetFaceRenderers({1, 2, 3}, 0) &&
+                faceHandle.GetFaceRenderer(0) == 0 &&
+                faceHandle.GetFaceRenderer(1) == 0 &&
+                faceHandle.GetFaceRenderer(2) == 0 &&
+                faceHandle.GetFaceRenderer(3) == 0 &&
+                faceHandle.GetFaceRenderer(4) == 1 &&
+                faceHandle.GetFaceRenderer(5) == 1 &&
+                faceDoc.FindObject(faceCube)->meshRenderers[1].faces ==
+                    std::vector<uint32_t>{4, 5};
+            check(faceDefaults && singleMoved && bulkMoved && invalidRejected && restored,
+                  "script GameObject API reads and edits Mesh Renderer face ownership at runtime");
+            IE::Detail::g_gameObjectApi = previousApi;
+            faceApiDoc = nullptr;
+        }
+
         // Code completion: engine API members, IE:: / std:: scopes, standard
         // library names, auto-trigger on typing, keyboard accept and Esc.
         {
@@ -1600,6 +1699,61 @@
                           "a script changed before the first disk poll remounts on scene focus");
                 }
             }
+        }
+
+        {
+            // The script build cache is content based: an unchanged project
+            // reuses the previously compiled DLL, while a changed script or
+            // any other project file invalidates it.
+            const std::filesystem::path cacheRoot = workRoot / L"script-cache-project";
+            const std::filesystem::path cacheScripts = cacheRoot / L"Assets" / L"Scripts";
+            std::filesystem::create_directories(cacheScripts, ec);
+            const std::filesystem::path cacheScript = cacheScripts / L"CacheProbe.cpp";
+            const std::filesystem::path cacheNotes = cacheRoot / L"Assets" / L"notes.txt";
+            const auto writeCacheText = [](const std::filesystem::path& path,
+                                           const std::string& text) {
+                std::ofstream out(path, std::ios::binary | std::ios::trunc);
+                out << text;
+            };
+            writeCacheText(cacheScript,
+                           "class CacheProbe : public IE::Component {\n"
+                           "public:\n"
+                           "    float speed = 1.0f;\n"
+                           "};\n");
+            writeCacheText(cacheNotes, "first\n");
+            SceneDocument cacheDoc;
+            const int cacheObject = cacheDoc.AddCubeObject(cacheDoc.RootCollection());
+            SceneScriptInstance cacheInstance;
+            cacheInstance.path = "Assets/Scripts/CacheProbe.cpp";
+            cacheInstance.className = "CacheProbe";
+            cacheDoc.FindObject(cacheObject)->scripts.push_back(cacheInstance);
+            const ScriptBuildResult cacheFirst =
+                CompileProjectScripts(cacheRoot, cacheDoc);
+            const ScriptBuildResult cacheSecond =
+                CompileProjectScripts(cacheRoot, cacheDoc);
+            writeCacheText(cacheNotes, "second\n");
+            const ScriptBuildResult cacheOtherChanged =
+                CompileProjectScripts(cacheRoot, cacheDoc);
+            const ScriptBuildResult cacheOtherRepeated =
+                CompileProjectScripts(cacheRoot, cacheDoc);
+            writeCacheText(cacheScript,
+                           "class CacheProbe : public IE::Component {\n"
+                           "public:\n"
+                           "    float speed = 2.0f;\n"
+                           "};\n");
+            const ScriptBuildResult cacheScriptChanged =
+                CompileProjectScripts(cacheRoot, cacheDoc);
+            const ScriptBuildResult cacheScriptRepeated =
+                CompileProjectScripts(cacheRoot, cacheDoc);
+            check(cacheFirst.success && cacheFirst.didCompile &&
+                      cacheSecond.success && !cacheSecond.didCompile,
+                  "running with unchanged scripts and project skips a previous successful compile");
+            check(cacheOtherChanged.success && cacheOtherChanged.didCompile &&
+                      cacheOtherRepeated.success && !cacheOtherRepeated.didCompile,
+                  "changing another project file invalidates the script build cache");
+            check(cacheScriptChanged.success && cacheScriptChanged.didCompile &&
+                      cacheScriptRepeated.success && !cacheScriptRepeated.didCompile,
+                  "changing a script invalidates the cache and a repeat run skips compilation");
         }
 
         {

@@ -3476,7 +3476,11 @@ void EditorWorkspace::DrawSceneBones(DrawList& drawList, const Panel& panel) {
             const Vec3 localTail = transformPoint(pose, bone.tail);
             const Vec3 worldHead = transformPoint(world, localHead);
             const Vec3 worldTail = transformPoint(world, localTail);
-            const bool selected = active && panel.scene.selectedBone == static_cast<int>(b);
+            const bool poseTarget =
+                panel.scene.poseMode && object.id == panel.scene.editObjectId;
+            const bool selected =
+                (poseTarget || (!panel.scene.poseMode && active)) &&
+                panel.scene.selectedBone == static_cast<int>(b);
             const bool headJointSelected = jointIsSelected(static_cast<int>(b), false);
             const bool tailJointSelected = jointIsSelected(static_cast<int>(b), true);
             const Color color =

@@ -1238,6 +1238,126 @@ std::filesystem::path RuntimeHeaderPath() {
            L"IE.h";
 }
 
+// Two independent 64-bit FNV-1a streams give a fast, deterministic 128-bit
+// fingerprint for the script build cache. This is cache invalidation rather
+// than a security boundary, so a cryptographic hash would only add cost.
+class BuildFingerprint {
+public:
+    void Update(const void* data, size_t size) {
+        const auto* bytes = static_cast<const unsigned char*>(data);
+        for (size_t i = 0; i < size; ++i) {
+            first_ = (first_ ^ bytes[i]) * 1099511628211ULL;
+            second_ = (second_ ^ bytes[i]) * 14029467366897019727ULL;
+        }
+        length_ += static_cast<uint64_t>(size);
+    }
+    void Update(const std::string& text) { Update(text.data(), text.size()); }
+    std::string Hex() const {
+        static const char* digits = "0123456789abcdef";
+        std::string out;
+        out.reserve(40);
+        const auto append = [&](uint64_t value) {
+            for (int shift = 60; shift >= 0; shift -= 4) {
+                out.push_back(digits[(value >> shift) & 0xFULL]);
+            }
+        };
+        append(first_);
+        append(second_);
+        append(length_);
+        return out;
+    }
+
+private:
+    uint64_t first_ = 1469598103934665603ULL;
+    uint64_t second_ = 1469598103934684983ULL;
+    uint64_t length_ = 0;
+};
+
+void FingerprintFileContents(BuildFingerprint& fingerprint,
+                             const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        fingerprint.Update("<unreadable>");
+        return;
+    }
+    std::vector<char> buffer(64 * 1024);
+    while (input) {
+        input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        const std::streamsize count = input.gcount();
+        if (count > 0) {
+            fingerprint.Update(buffer.data(), static_cast<size_t>(count));
+        }
+    }
+}
+
+std::string ScriptBuildFingerprint(const std::filesystem::path& root,
+                                   const std::filesystem::path& buildDir,
+                                   const std::string& glueSource) {
+    BuildFingerprint fingerprint;
+    // Bump this tag whenever the generated glue or the compiler command line
+    // changes in a way that is not already reflected in the hashed inputs.
+    fingerprint.Update("intro-script-build-cache-v2\n");
+    fingerprint.Update("cl /nologo /std:c++17 /EHsc /utf-8 /W4 /LD /O2 /MT\n");
+
+    const std::filesystem::path runtimeHeader = RuntimeHeaderPath();
+    fingerprint.Update(PathWithForwardSlashes(runtimeHeader));
+    fingerprint.Update("\n");
+    FingerprintFileContents(fingerprint, runtimeHeader);
+    fingerprint.Update("\n<glue>\n");
+    fingerprint.Update(glueSource);
+
+    // Any project file (scripts, helper headers, scenes, materials, assets or
+    // project.intro) participates in the key. Build outputs and editor/VCS
+    // state live under excluded directories so running the game never
+    // invalidates its own cache.
+    std::vector<std::filesystem::path> files;
+    const auto excludedDirectory = [&](const std::filesystem::path& path) {
+        const std::string name = Utf8FromWide(path.filename().wstring());
+        return name == ".intro_build" || name == ".git" || name == ".vs" ||
+               name == "build";
+    };
+    std::error_code ec;
+    std::filesystem::recursive_directory_iterator it(
+        root, std::filesystem::directory_options::skip_permission_denied, ec);
+    const std::filesystem::recursive_directory_iterator end;
+    while (!ec && it != end) {
+        const std::filesystem::directory_entry& entry = *it;
+        const std::filesystem::path path = entry.path();
+        if (path == buildDir) {
+            it.disable_recursion_pending();
+        } else if (entry.is_directory(ec)) {
+            if (excludedDirectory(path)) {
+                it.disable_recursion_pending();
+            }
+        } else if (entry.is_regular_file(ec)) {
+            files.push_back(path);
+        }
+        it.increment(ec);
+    }
+    std::sort(files.begin(), files.end(),
+              [&](const std::filesystem::path& a, const std::filesystem::path& b) {
+                  return a.lexically_relative(root).generic_u16string() <
+                         b.lexically_relative(root).generic_u16string();
+              });
+    for (const std::filesystem::path& file : files) {
+        fingerprint.Update("\n<file>");
+        fingerprint.Update(PathWithForwardSlashes(file));
+        fingerprint.Update("\n");
+        FingerprintFileContents(fingerprint, file);
+    }
+    return fingerprint.Hex();
+}
+
+std::string ReadSmallTextFile(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        return {};
+    }
+    std::ostringstream buffer;
+    buffer << input.rdbuf();
+    return buffer.str();
+}
+
 std::string NormalizeDiagnostic(std::string line, const std::string& projectRoot) {
     if (!projectRoot.empty()) {
         size_t pos = 0;
@@ -1730,13 +1850,31 @@ ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot
     }
 
     const std::filesystem::path gluePath = buildDir / L"generated_components.cpp";
-    {
-        std::ofstream out(gluePath, std::ios::binary | std::ios::trunc);
-        const std::string glue = GenerateGlueSource(classes, absoluteScripts);
-        out.write(glue.data(), static_cast<std::streamsize>(glue.size()));
-    }
+    const std::string glue = GenerateGlueSource(classes, absoluteScripts);
     const std::filesystem::path dllPath = ScriptLibraryPath(root);
     result.classes = classes;
+    const std::filesystem::path cachePath = buildDir / L"script_cache.txt";
+    const std::string fingerprint =
+        ScriptBuildFingerprint(root, buildDir, glue);
+    const std::string cachedFingerprint = TrimText(ReadSmallTextFile(cachePath));
+    const uintmax_t dllSize = std::filesystem::is_regular_file(dllPath, ec)
+                                  ? std::filesystem::file_size(dllPath, ec)
+                                  : 0;
+    if (!ec && dllSize > 0 && cachedFingerprint == fingerprint) {
+        result.success = true;
+        result.didCompile = false;
+        result.summary = "脚本未变化，已跳过编译（共 " +
+                         std::to_string(classes.size()) + " 个组件类）";
+        return result;
+    }
+    // Never let an old "last build succeeded" stamp survive the start of a
+    // new compile. If compilation fails (or the editor closes midway), the
+    // next click must compile instead of trusting a possibly stale DLL.
+    std::filesystem::remove(cachePath, ec);
+    {
+        std::ofstream out(gluePath, std::ios::binary | std::ios::trunc);
+        out.write(glue.data(), static_cast<std::streamsize>(glue.size()));
+    }
     result.didCompile = true;
 
     // Locate Visual Studio through vswhere (never opens a window).
@@ -1855,6 +1993,10 @@ ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot
     }
     result.success = exitCode == 0 && errorCount == 0;
     if (result.success) {
+        {
+            std::ofstream stamp(cachePath, std::ios::binary | std::ios::trunc);
+            stamp << fingerprint << '\n';
+        }
         result.summary = "编译成功：" + std::to_string(classes.size()) + " 个组件类";
         if (warningCount > 0) {
             result.summary += "，" + std::to_string(warningCount) + " 条警告";

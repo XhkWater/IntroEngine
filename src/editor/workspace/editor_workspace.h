@@ -1238,8 +1238,9 @@ private:
         // editMode and materialMode are mutually exclusive.
         bool materialMode = false;
         // Pose Mode is mutually exclusive with Edit Mode and Material Mode.
-        // It edits the active object's selected bone rotation through R and
-        // the pose fields in the properties panel.
+        // It spans every skeleton in the scene: clicking bones or selecting
+        // another skeletal object changes the pose target (editObjectId /
+        // selectedBone) without leaving the mode.
         bool poseMode = false;
         int editObjectId = -1;
         SceneMeshSelectMode editSelectMode = SceneMeshSelectMode::Vertex;
@@ -2047,7 +2048,7 @@ private:
     void ExitSceneMaterialMode(Panel& panel);
     bool EnterScenePoseMode(Panel& panel);
     void ExitScenePoseMode(Panel& panel);
-    int PickSceneBoneAt(const Panel& panel, float x, float y) const;
+    SceneBoneJointSelection PickSceneBoneAt(const Panel& panel, float x, float y) const;
     SceneBoneJointSelection PickSceneBoneJointAt(const Panel& panel, float x, float y) const;
     bool SceneMeshInteractionActive(const Panel& panel) const;
     void NormalizeSceneMeshEditState(Panel& panel);

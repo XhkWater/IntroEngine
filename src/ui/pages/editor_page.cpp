@@ -33,9 +33,7 @@ struct MenuSpec {
 
 const MenuEntry kFileEntries[] = {
     {"添加", ShortcutAction::Add},
-    {"打开", ShortcutAction::Open},
     {"保存", ShortcutAction::Save},
-    {"另存为", ShortcutAction::SaveAs},
     {"打包", ShortcutAction::Count},
 };
 
@@ -65,7 +63,7 @@ const MenuEntry kViewEntries[] = {
 };
 
 const MenuSpec kMenus[5] = {
-    {"文件", kFileEntries, 5},
+    {"文件", kFileEntries, 3},
     {"编辑", kEditEntries, 6},
     {"运行", kRunEntries, 2},
     {"项目", kProjectEntries, 1},
@@ -555,13 +553,13 @@ void EditorPage::ExecuteMenuItem(int menu, int index) {
         }
         return;
     }
-    if (menu == 0 && index == 4) {
+    if (menu == 0 && index == 2) {
         if (onOpenPackage) {
             onOpenPackage();
         }
         return;
     }
-    if (menu == 0 && index == 2) {
+    if (menu == 0 && index == 1) {
         if (!workspace_.SaveActiveCode()) {
             (void)workspace_.SaveActiveScene();
         }

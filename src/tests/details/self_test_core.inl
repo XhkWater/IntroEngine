@@ -796,10 +796,10 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         const Rect fileTitle = editor.MenuTitleRect(0);
         clickEditor(editor, fileTitle.center().x, fileTitle.center().y, 2.8);
         check(editor.MenuOpen() && editor.OpenMenuIndex() == 0, "file menu opens");
-        check(!editor.MenuItemRect(0, 2).empty() && !editor.MenuItemRect(0, 4).empty() &&
-                  editor.MenuItemRect(0, 5).empty(),
-              "file menu has add/open/save/save-as/package only (association and append removed)");
-        const Rect saveItem = editor.MenuItemRect(0, 2);
+        check(!editor.MenuItemRect(0, 1).empty() && !editor.MenuItemRect(0, 2).empty() &&
+                  editor.MenuItemRect(0, 3).empty(),
+              "file menu has only add/save/package (open and save-as removed)");
+        const Rect saveItem = editor.MenuItemRect(0, 1);
         clickEditor(editor, saveItem.center().x, saveItem.center().y, 2.9);
         check(!editor.MenuOpen() && settingsRequests == 1,
               "other menu items only close the menu");
@@ -809,7 +809,7 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         check(addRequests == 1 && !editor.MenuOpen(),
               "file->add requests the add window");
         clickEditor(editor, fileTitle.center().x, fileTitle.center().y, 3.12);
-        const Rect packageItem = editor.MenuItemRect(0, 4);
+        const Rect packageItem = editor.MenuItemRect(0, 2);
         clickEditor(editor, packageItem.center().x, packageItem.center().y, 3.14);
         check(packageRequests == 1 && !editor.MenuOpen(),
               "file->package requests the package window");

@@ -815,9 +815,20 @@ void EditorWorkspace::ApplySceneViewportClick(Panel& panel, float x, float y, bo
     SceneUiState& state = panel.scene;
     SceneDocument& doc = state.doc;
     if (state.poseMode) {
-        // Pose Mode clicks select bones in the active object's skeleton rather
-        // than replacing the object selection and leaving the mode.
-        state.selectedBone = PickSceneBoneAt(panel, x, y);
+        // Pose Mode picks bones from every skeleton in the scene rather than
+        // replacing the object selection and leaving the mode. A picked bone
+        // makes its owner active so the inspector shows the same skeleton.
+        const SceneBoneJointSelection picked = PickSceneBoneAt(panel, x, y);
+        if (picked.Valid()) {
+            if (state.activeObject != picked.objectId ||
+                state.editObjectId != picked.objectId) {
+                FinalizeSceneViewportSelection(panel, {picked.objectId}, picked.objectId);
+            }
+            state.editObjectId = picked.objectId;
+            state.selectedBone = picked.boneIndex;
+        } else {
+            state.selectedBone = -1;
+        }
         state.lastClickId = -1;
         state.lastClickTime = -10000.0;
         return;
@@ -902,21 +913,17 @@ void EditorWorkspace::ApplySceneViewportClick(Panel& panel, float x, float y, bo
     FinalizeSceneViewportSelection(panel, base, hit);
 }
 
-int EditorWorkspace::PickSceneBoneAt(const Panel& panel, float x, float y) const {
+SceneBoneJointSelection EditorWorkspace::PickSceneBoneAt(const Panel& panel, float x,
+                                                         float y) const {
+    SceneBoneJointSelection result;
     if (!panel.scene.poseMode || !panel.scene.loaded) {
-        return -1;
-    }
-    const SceneObject* object = panel.scene.doc.FindObject(panel.scene.editObjectId);
-    if (!object || object->bones.empty()) {
-        return -1;
+        return result;
     }
     const Rect body = SceneMeshViewportBody(panel);
     if (body.w <= 1.0f || body.h <= 1.0f) {
-        return -1;
+        return result;
     }
     const ViewportCamera camera = BuildViewportCamera(panel.view, body);
-    const Mat4 world = panel.scene.doc.WorldMatrix(object->id);
-    const std::vector<Mat4> poses = SceneBonePoseMatrices(panel.scene.doc, object->id);
     const auto transformPoint = [](const Mat4& matrix, const Vec3& p) {
         return Vec3{matrix.m[0][0] * p.x + matrix.m[0][1] * p.y + matrix.m[0][2] * p.z +
                         matrix.m[0][3],
@@ -925,44 +932,51 @@ int EditorWorkspace::PickSceneBoneAt(const Panel& panel, float x, float y) const
                     matrix.m[2][0] * p.x + matrix.m[2][1] * p.y + matrix.m[2][2] * p.z +
                         matrix.m[2][3]};
     };
-    int bestBone = -1;
     float bestDistanceSq = S(9.0f) * S(9.0f);
     float bestDepth = 1.0e30f;
-    for (size_t b = 0; b < object->bones.size(); ++b) {
-        const Vec3 worldHead =
-            transformPoint(world, transformPoint(poses[b], object->bones[b].head));
-        const Vec3 worldTail =
-            transformPoint(world, transformPoint(poses[b], object->bones[b].tail));
-        Vec2 a{};
-        Vec2 c{};
-        float depthA = 0.0f;
-        float depthB = 0.0f;
-        if (!ProjectSceneSegmentWithDepth(camera, worldHead, worldTail, a, c, depthA, depthB,
-                                          0.05f)) {
+    for (const SceneObject& object : panel.scene.doc.Objects()) {
+        if (object.bones.empty()) {
             continue;
         }
-        const float dx = c.x - a.x;
-        const float dy = c.y - a.y;
-        const float lengthSq = dx * dx + dy * dy;
-        const float t = lengthSq > 1.0e-8f
-                            ? std::clamp(((x - a.x) * dx + (y - a.y) * dy) / lengthSq, 0.0f, 1.0f)
-                            : 0.0f;
-        const float nearestX = a.x + dx * t;
-        const float nearestY = a.y + dy * t;
-        const float distanceSq =
-            (x - nearestX) * (x - nearestX) + (y - nearestY) * (y - nearestY);
-        if (distanceSq > S(9.0f) * S(9.0f)) {
-            continue;
-        }
-        const float depth = depthA + (depthB - depthA) * t;
-        if (distanceSq < bestDistanceSq - 0.01f ||
-            (std::fabs(distanceSq - bestDistanceSq) <= 0.01f && depth < bestDepth)) {
-            bestDistanceSq = distanceSq;
-            bestDepth = depth;
-            bestBone = static_cast<int>(b);
+        const Mat4 world = panel.scene.doc.WorldMatrix(object.id);
+        const std::vector<Mat4> poses = SceneBonePoseMatrices(panel.scene.doc, object.id);
+        for (size_t b = 0; b < object.bones.size(); ++b) {
+            const Vec3 worldHead =
+                transformPoint(world, transformPoint(poses[b], object.bones[b].head));
+            const Vec3 worldTail =
+                transformPoint(world, transformPoint(poses[b], object.bones[b].tail));
+            Vec2 a{};
+            Vec2 c{};
+            float depthA = 0.0f;
+            float depthB = 0.0f;
+            if (!ProjectSceneSegmentWithDepth(camera, worldHead, worldTail, a, c, depthA,
+                                              depthB, 0.05f)) {
+                continue;
+            }
+            const float dx = c.x - a.x;
+            const float dy = c.y - a.y;
+            const float lengthSq = dx * dx + dy * dy;
+            const float t =
+                lengthSq > 1.0e-8f
+                    ? std::clamp(((x - a.x) * dx + (y - a.y) * dy) / lengthSq, 0.0f, 1.0f)
+                    : 0.0f;
+            const float nearestX = a.x + dx * t;
+            const float nearestY = a.y + dy * t;
+            const float distanceSq =
+                (x - nearestX) * (x - nearestX) + (y - nearestY) * (y - nearestY);
+            if (distanceSq > S(9.0f) * S(9.0f)) {
+                continue;
+            }
+            const float depth = depthA + (depthB - depthA) * t;
+            if (distanceSq < bestDistanceSq - 0.01f ||
+                (std::fabs(distanceSq - bestDistanceSq) <= 0.01f && depth < bestDepth)) {
+                bestDistanceSq = distanceSq;
+                bestDepth = depth;
+                result = {object.id, static_cast<int>(b), false};
+            }
         }
     }
-    return bestBone;
+    return result;
 }
 
 SceneBoneJointSelection EditorWorkspace::PickSceneBoneJointAt(const Panel& panel, float x,

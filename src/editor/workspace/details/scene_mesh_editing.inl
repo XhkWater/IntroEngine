@@ -346,8 +346,19 @@ bool EditorWorkspace::EnterScenePoseMode(Panel& panel) {
         return false;
     }
     SceneUiState& state = panel.scene;
-    SceneObject* object = state.doc.FindObject(state.activeObject);
-    if (!object || object->bones.empty()) {
+    int poseObjectId = -1;
+    const SceneObject* active = state.doc.FindObject(state.activeObject);
+    if (active && !active->bones.empty()) {
+        poseObjectId = active->id;
+    } else {
+        for (const SceneObject& candidate : state.doc.Objects()) {
+            if (!candidate.bones.empty()) {
+                poseObjectId = candidate.id;
+                break;
+            }
+        }
+    }
+    if (poseObjectId < 0) {
         return false;
     }
     if (state.editMode) {
@@ -356,11 +367,20 @@ bool EditorWorkspace::EnterScenePoseMode(Panel& panel) {
     if (state.materialMode) {
         ExitSceneMaterialMode(panel);
     }
+    if (state.activeObject != poseObjectId) {
+        // Entering Pose Mode from a mesh, light or empty picks a skeleton in
+        // this scene as the target instead of rejecting the mode.
+        FinalizeSceneViewportSelection(panel, {poseObjectId}, poseObjectId);
+    }
+    SceneObject* object = state.doc.FindObject(poseObjectId);
+    if (!object || object->bones.empty()) {
+        return false;
+    }
     panel.view.cameraPreview = SceneCameraPreviewState{};
     state.selectedBoneJoint = SceneBoneJointSelection{};
     state.selectedBoneJoints.clear();
     state.poseMode = true;
-    state.editObjectId = state.activeObject;
+    state.editObjectId = poseObjectId;
     if (state.selectedBone < 0 ||
         static_cast<size_t>(state.selectedBone) >= object->bones.size()) {
         state.selectedBone = 0;
@@ -518,14 +538,34 @@ bool EditorWorkspace::SetSceneViewportMode(Panel& panel, SceneViewportMode mode)
 void EditorWorkspace::NormalizeSceneMeshEditState(Panel& panel) {
     SceneUiState& state = panel.scene;
     if (state.poseMode) {
-        SceneObject* object = state.doc.FindObject(state.editObjectId);
-        if (!object || object->bones.empty() || state.activeObject != state.editObjectId) {
-            ExitScenePoseMode(panel);
-            return;
-        }
-        if (state.selectedBone < 0 ||
-            static_cast<size_t>(state.selectedBone) >= object->bones.size()) {
+        // Pose Mode belongs to the whole scene, not to the active object.
+        // Selecting another skeletal object retargets the selected bone; a
+        // non-skeletal active object leaves the current pose target alone.
+        const SceneObject* active = state.doc.FindObject(state.activeObject);
+        if (active && !active->bones.empty() && state.editObjectId != active->id) {
+            state.editObjectId = active->id;
             state.selectedBone = 0;
+        }
+        SceneObject* object = state.doc.FindObject(state.editObjectId);
+        if (!object || object->bones.empty()) {
+            int fallbackObjectId = -1;
+            for (const SceneObject& candidate : state.doc.Objects()) {
+                if (!candidate.bones.empty()) {
+                    fallbackObjectId = candidate.id;
+                    break;
+                }
+            }
+            object = fallbackObjectId >= 0 ? state.doc.FindObject(fallbackObjectId)
+                                           : nullptr;
+            if (!object) {
+                ExitScenePoseMode(panel);
+                return;
+            }
+            state.editObjectId = object->id;
+            state.selectedBone = 0;
+        }
+        if (state.selectedBone >= static_cast<int>(object->bones.size())) {
+            state.selectedBone = -1;
         }
         return;
     }

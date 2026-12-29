@@ -760,6 +760,65 @@ bool PlayerApiSetObjectVisible(int objectId, bool visible) {
     return true;
 }
 
+int PlayerApiGetMeshRendererCount(int objectId) {
+    if (g_runtimeDoc == nullptr) {
+        return 0;
+    }
+    const SceneObject* object = g_runtimeDoc->FindObject(objectId);
+    return object != nullptr ? static_cast<int>(object->meshRenderers.size()) : 0;
+}
+
+int PlayerApiGetFaceRenderer(int objectId, int polygonIndex) {
+    if (g_runtimeDoc == nullptr || polygonIndex < 0) {
+        return -1;
+    }
+    const SceneObject* object = g_runtimeDoc->FindObject(objectId);
+    if (object == nullptr || !object->mesh.has_value() ||
+        static_cast<size_t>(polygonIndex) >= object->mesh->polygons.size() ||
+        object->meshRenderers.empty()) {
+        return -1;
+    }
+    return SceneMeshRendererIndexForFace(*object, static_cast<size_t>(polygonIndex));
+}
+
+bool PlayerApiSetFaceRenderer(int objectId, int polygonIndex, int rendererIndex) {
+    if (g_runtimeDoc == nullptr || polygonIndex < 0 || rendererIndex < 0) {
+        return false;
+    }
+    SceneObject* object = g_runtimeDoc->FindObject(objectId);
+    if (object == nullptr || !object->mesh.has_value() ||
+        static_cast<size_t>(polygonIndex) >= object->mesh->polygons.size() ||
+        static_cast<size_t>(rendererIndex) >= object->meshRenderers.size()) {
+        return false;
+    }
+    return g_runtimeDoc->AssignFacesToMeshRenderer(objectId, rendererIndex,
+                                                   {polygonIndex});
+}
+
+bool PlayerApiSetFaceRenderers(int objectId, const int* polygonIndices, int count,
+                               int rendererIndex) {
+    if (g_runtimeDoc == nullptr || count < 0 || rendererIndex < 0 ||
+        (count > 0 && polygonIndices == nullptr)) {
+        return false;
+    }
+    SceneObject* object = g_runtimeDoc->FindObject(objectId);
+    if (object == nullptr || !object->mesh.has_value() ||
+        static_cast<size_t>(rendererIndex) >= object->meshRenderers.size()) {
+        return false;
+    }
+    const size_t polygonCount = object->mesh->polygons.size();
+    std::vector<int> faces;
+    faces.reserve(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        const int face = polygonIndices[i];
+        if (face < 0 || static_cast<size_t>(face) >= polygonCount) {
+            return false;
+        }
+        faces.push_back(face);
+    }
+    return g_runtimeDoc->AssignFacesToMeshRenderer(objectId, rendererIndex, faces);
+}
+
 void* PlayerApiGetUiComponent(int objectId, int type) {
     if (g_runtimeDoc == nullptr) {
         return nullptr;
@@ -1901,6 +1960,10 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         &PlayerApiGetUiComponent,
         &PlayerUiWasClicked,
         &PlayerUiIsDragging,
+        &PlayerApiGetMeshRendererCount,
+        &PlayerApiGetFaceRenderer,
+        &PlayerApiSetFaceRenderer,
+        &PlayerApiSetFaceRenderers,
     };
     if (api->InitGameObject) {
         api->InitGameObject(&gameObjectApi);

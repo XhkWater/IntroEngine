@@ -867,4 +867,161 @@
                       skeletonNear(objectScaleAfter, objectScaleBefore),
                   "grabbing a bone joint in 物体模式 never moves or rotates the object it is attached to");
         }
+
+        {
+            // Pose Mode spans every skeleton in the scene. Entering from an
+            // empty object picks a skeleton, selecting another skeletal
+            // object retargets R, and selecting a non-skeletal object keeps
+            // the previous pose target alive.
+            const std::filesystem::path poseScenePath =
+                workRoot / L"skeleton-whole-scene-pose.iscene";
+            SceneDocument poseSceneDoc;
+            const int poseCubeA =
+                poseSceneDoc.AddCubeObject(poseSceneDoc.RootCollection());
+            SceneObject* poseObjectA = poseSceneDoc.FindObject(poseCubeA);
+            poseObjectA->name = "骨架 A";
+            poseObjectA->transform.position = {-2.0f, 0.0f, 0.0f};
+            poseObjectA->bones = {rootBone, childBone};
+            const int poseCubeB =
+                poseSceneDoc.AddCubeObject(poseSceneDoc.RootCollection());
+            SceneObject* poseObjectB = poseSceneDoc.FindObject(poseCubeB);
+            poseObjectB->name = "骨架 B";
+            poseObjectB->transform.position = {2.0f, 0.0f, 0.0f};
+            SceneBone otherRoot;
+            otherRoot.name = "独立骨骼";
+            otherRoot.head = {0.0f, 0.0f, -1.0f};
+            otherRoot.tail = {0.0f, 0.0f, 1.0f};
+            poseObjectB->bones = {otherRoot};
+            const int poseEmpty =
+                poseSceneDoc.AddEmptyObject(poseSceneDoc.RootCollection());
+            poseSceneDoc.FindObject(poseEmpty)->name = "姿态空物体";
+            const bool poseSceneSaved = poseSceneDoc.SaveToFile(poseScenePath);
+            if (fontOk && poseSceneSaved) {
+                EditorWorkspace wholePoseWs(fonts, workRoot);
+                wholePoseWs.SetViewport(1280.0f, 800.0f, 1.0f);
+                wholePoseWs.SetTheme(MakeTheme(true));
+                const int wholePosePanel = wholePoseWs.OpenSceneEditor(poseScenePath);
+                double wholePoseTime = 5000.0;
+                float wholePoseMouseX = 640.0f;
+                float wholePoseMouseY = 400.0f;
+                const auto wholePoseUpdate = [&](UiInput in) {
+                    in.time = wholePoseTime;
+                    in.mouseX = wholePoseMouseX;
+                    in.mouseY = wholePoseMouseY;
+                    wholePoseTime += 0.05;
+                    (void)wholePoseWs.Update(in);
+                };
+                const auto wholePoseClick = [&](float x, float y) {
+                    wholePoseMouseX = x;
+                    wholePoseMouseY = y;
+                    UiInput down;
+                    down.mouseDown = true;
+                    down.mousePressed = true;
+                    wholePoseUpdate(down);
+                    UiInput up;
+                    up.mouseReleased = true;
+                    wholePoseUpdate(up);
+                };
+                const auto findWholePoseRow = [&](int objectId) {
+                    for (int row = 0; row < wholePoseWs.OutlinerRowCount(wholePosePanel); ++row) {
+                        if (wholePoseWs.OutlinerRowId(wholePosePanel, row) == objectId) {
+                            return row;
+                        }
+                    }
+                    return -1;
+                };
+                wholePoseUpdate(UiInput{});
+                const int emptyRow = findWholePoseRow(poseEmpty);
+                if (emptyRow >= 0) {
+                    const Rect rowRect = wholePoseWs.OutlinerRowRect(wholePosePanel, emptyRow);
+                    wholePoseClick(rowRect.center().x, rowRect.center().y);
+                }
+                const Rect poseButton =
+                    wholePoseWs.SceneViewportModeRect(wholePosePanel, SceneViewportMode::Pose);
+                if (poseButton.w > 0.0f) {
+                    wholePoseClick(poseButton.center().x, poseButton.center().y);
+                }
+                const bool poseFromEmpty =
+                    wholePoseWs.ScenePoseModeActive(wholePosePanel) &&
+                    wholePoseWs.ActiveObjectId(wholePosePanel) == poseCubeA &&
+                    wholePoseWs.SceneSelectedBone(wholePosePanel) == 0;
+
+                const int cubeBRow = findWholePoseRow(poseCubeB);
+                if (cubeBRow >= 0) {
+                    const Rect rowRect = wholePoseWs.OutlinerRowRect(wholePosePanel, cubeBRow);
+                    wholePoseClick(rowRect.center().x, rowRect.center().y);
+                }
+                const bool poseRetargeted =
+                    wholePoseWs.ScenePoseModeActive(wholePosePanel) &&
+                    wholePoseWs.ActiveObjectId(wholePosePanel) == poseCubeB &&
+                    wholePoseWs.SceneSelectedBone(wholePosePanel) == 0;
+
+                const Rect wholePanelRect = wholePoseWs.PanelRect(wholePosePanel);
+                const Rect wholeOutlinerRect = wholePoseWs.SceneOutlinerRect(wholePosePanel);
+                const Rect wholeActionRect = wholePoseWs.SceneActionRect(wholePosePanel);
+                const float wholeViewX =
+                    (wholePanelRect.x + wholeOutlinerRect.x) * 0.5f;
+                const float wholeViewY =
+                    (wholePoseWs.PanelHeaderRect(wholePosePanel).bottom() + wholeActionRect.y) *
+                    0.5f;
+                Vec3 cubeABefore{};
+                Vec3 cubeBBefore{};
+                (void)wholePoseWs.SceneObjectBoneRotation(wholePosePanel, poseCubeA, 0,
+                                                          &cubeABefore);
+                (void)wholePoseWs.SceneObjectBoneRotation(wholePosePanel, poseCubeB, 0,
+                                                          &cubeBBefore);
+                wholePoseMouseX = wholeViewX;
+                wholePoseMouseY = wholeViewY;
+                UiInput wholeR;
+                wholeR.keys = {GLFW_KEY_R};
+                wholePoseUpdate(wholeR);
+                const bool posedBModal =
+                    wholePoseWs.SceneTransformModalActive() &&
+                    wholePoseWs.SceneTransformModalMode() == SceneTransformMode::Rotate;
+                wholePoseClick(wholeViewX + 38.0f, wholeViewY + 10.0f);
+                Vec3 cubeAAfterFirst{};
+                Vec3 cubeBAfterFirst{};
+                (void)wholePoseWs.SceneObjectBoneRotation(wholePosePanel, poseCubeA, 0,
+                                                          &cubeAAfterFirst);
+                (void)wholePoseWs.SceneObjectBoneRotation(wholePosePanel, poseCubeB, 0,
+                                                          &cubeBAfterFirst);
+                const bool rotatedSecondSkeleton =
+                    posedBModal && !skeletonNear(cubeBAfterFirst, cubeBBefore, 0.01f) &&
+                    skeletonNear(cubeAAfterFirst, cubeABefore, 0.001f);
+
+                // Clicking a non-skeletal object must not leave Pose Mode or
+                // discard the selected bone from the other skeleton.
+                const int emptyRowAgain = findWholePoseRow(poseEmpty);
+                if (emptyRowAgain >= 0) {
+                    const Rect rowRect =
+                        wholePoseWs.OutlinerRowRect(wholePosePanel, emptyRowAgain);
+                    wholePoseClick(rowRect.center().x, rowRect.center().y);
+                }
+                const bool poseSurvivesEmptySelection =
+                    wholePoseWs.ScenePoseModeActive(wholePosePanel) &&
+                    wholePoseWs.ActiveObjectId(wholePosePanel) == poseEmpty &&
+                    wholePoseWs.SceneSelectedBone(wholePosePanel) == 0;
+                wholePoseMouseX = wholeViewX;
+                wholePoseMouseY = wholeViewY;
+                wholePoseUpdate(wholeR);
+                const bool posedAgainModal =
+                    wholePoseWs.SceneTransformModalActive() &&
+                    wholePoseWs.SceneTransformModalMode() == SceneTransformMode::Rotate;
+                wholePoseClick(wholeViewX + 38.0f, wholeViewY + 10.0f);
+                Vec3 cubeAAfterSecond{};
+                Vec3 cubeBAfterSecond{};
+                (void)wholePoseWs.SceneObjectBoneRotation(wholePosePanel, poseCubeA, 0,
+                                                          &cubeAAfterSecond);
+                (void)wholePoseWs.SceneObjectBoneRotation(wholePosePanel, poseCubeB, 0,
+                                                          &cubeBAfterSecond);
+                const bool keptPreviousTarget =
+                    posedAgainModal &&
+                    !skeletonNear(cubeBAfterSecond, cubeBAfterFirst, 0.01f) &&
+                    skeletonNear(cubeAAfterSecond, cubeABefore, 0.001f);
+                check(poseFromEmpty && poseRetargeted && rotatedSecondSkeleton,
+                      "姿态模式 covers the whole scene: entering from an empty object works, selecting another skeleton retargets R, and only its bone rotates");
+                check(poseSurvivesEmptySelection && keptPreviousTarget,
+                      "姿态模式 stays active on non-skeletal objects and keeps posing the previously selected skeleton");
+            }
+        }
     }

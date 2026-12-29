@@ -433,6 +433,14 @@ struct GameObjectApi {
     void* (*GetUiComponent)(int objectId, int type);
     bool (*UiWasClicked)(int objectId);
     bool (*UiIsDragging)(int objectId);
+    // Mesh Renderer face ownership at runtime. Renderer indices follow the
+    // object's Mesh Renderer order; polygon indices follow the Mesh polygons.
+    // SetFaceRenderers validates the whole batch before changing anything.
+    int (*GetMeshRendererCount)(int objectId);
+    int (*GetFaceRenderer)(int objectId, int polygonIndex);
+    bool (*SetFaceRenderer)(int objectId, int polygonIndex, int rendererIndex);
+    bool (*SetFaceRenderers)(int objectId, const int* polygonIndices, int count,
+                             int rendererIndex);
 };
 inline const GameObjectApi* g_gameObjectApi = nullptr;
 } // namespace Detail
@@ -780,6 +788,52 @@ public:
     }
     bool Show() const { return SetVisible(true); }
     bool Hide() const { return SetVisible(false); }
+
+    // Mesh Renderer face ownership. A renderer index is the position in the
+    // object's Mesh Renderer list; a face index is a polygon in its Mesh.
+    // The first renderer owns every face that is not explicitly assigned to a
+    // later renderer. Assigning a face to a renderer moves it there.
+    int GetMeshRendererCount() const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        if (api == nullptr || api->GetMeshRendererCount == nullptr || objectId_ < 0) {
+            return 0;
+        }
+        return api->GetMeshRendererCount(objectId_);
+    }
+    // Effective renderer for one polygon, or -1 for an invalid object/face or
+    // an object without Mesh Renderers.
+    int GetFaceRenderer(int polygonIndex) const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        if (api == nullptr || api->GetFaceRenderer == nullptr || objectId_ < 0 ||
+            polygonIndex < 0) {
+            return -1;
+        }
+        return api->GetFaceRenderer(objectId_, polygonIndex);
+    }
+    bool SetFaceRenderer(int polygonIndex, int rendererIndex) const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        if (api == nullptr || api->SetFaceRenderer == nullptr || objectId_ < 0 ||
+            polygonIndex < 0 || rendererIndex < 0) {
+            return false;
+        }
+        return api->SetFaceRenderer(objectId_, polygonIndex, rendererIndex);
+    }
+    // Assigns several polygons in one call. Returns false without changing
+    // ownership when any polygon or the renderer index is invalid.
+    bool SetFaceRenderers(const std::vector<int>& polygonIndices,
+                          int rendererIndex) const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        if (api == nullptr || api->SetFaceRenderers == nullptr || objectId_ < 0 ||
+            rendererIndex < 0) {
+            return false;
+        }
+        if (polygonIndices.empty()) {
+            return true;
+        }
+        std::vector<int> indices = polygonIndices;
+        return api->SetFaceRenderers(objectId_, indices.data(),
+                                     static_cast<int>(indices.size()), rendererIndex);
+    }
 
     bool HasComponent(BuiltinComponent type) const {
         const Detail::GameObjectApi* api = Detail::g_gameObjectApi;

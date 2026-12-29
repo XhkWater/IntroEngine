@@ -417,7 +417,13 @@ void EditorWorkspace::DrawSceneMeshModeBar(DrawList& drawList, const Panel& pane
     const bool canMaterial = active && active->mesh.has_value() &&
                              !active->mesh->polygons.empty() &&
                              !active->meshRenderers.empty();
-    const bool canPose = active && !active->bones.empty();
+    bool canPose = false;
+    for (const SceneObject& candidate : state.doc.Objects()) {
+        if (!candidate.bones.empty()) {
+            canPose = true;
+            break;
+        }
+    }
     const bool edit = activeMode == SceneViewportMode::Edit;
     const bool material = activeMode == SceneViewportMode::Material;
     const bool pose = activeMode == SceneViewportMode::Pose;

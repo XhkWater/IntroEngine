@@ -124,6 +124,28 @@ IE::UIButton* button = panel.GetComponent<IE::UIButton>();
 
 物体级：`GameObject::IsVisible()`、`SetVisible(bool)`、`Show()`、`Hide()`。
 
+### 运行时面归属
+
+`Mesh Renderer` 的“面归属”可以在运行时通过 `GameObject` 修改。`rendererIndex` 是物体 `Mesh Renderer` 列表中的顺序（第一个为 0），`polygonIndex` 是 `Mesh.polygons` 中的面索引。
+
+| 方法 | 作用 |
+| --- | --- |
+| `GetMeshRendererCount()` | 返回该物体的 Mesh Renderer 数量 |
+| `GetFaceRenderer(polygonIndex)` | 返回该面当前归属的 renderer；无 renderer、无 Mesh 或索引越界时返回 -1 |
+| `SetFaceRenderer(polygonIndex, rendererIndex)` | 把单个面改归指定 renderer；成功返回 true |
+| `SetFaceRenderers({...}, rendererIndex)` | 一次改归多个面；任一面或 renderer 越界时整批拒绝，不修改任何面 |
+
+未显式列在任何 renderer 中的面默认属于第一个 renderer。把面改归某个 renderer 时，它会从其他 renderer 的面列表中移除；修改在下一帧渲染（编辑器视口重绘或运行窗口下一帧）立即生效。
+
+```cpp
+IE::GameObject cube = IE::Scene::FindObject("正方体");
+if (cube.GetMeshRendererCount() >= 2) {
+    cube.SetFaceRenderer(0, 1);                   // 顶面/第一个面切到第二个 renderer
+    cube.SetFaceRenderers({1, 2, 3}, 1);         // 再批量切三个面
+    int owner = cube.GetFaceRenderer(1);         // 此时为 1
+}
+```
+
 ### 通用字段接口
 
 `GameObject::GetFieldType / GetField / SetField / SetFloat / SetBool / SetString / SetVector2 / SetVector4 ...` 直接支持 UI 组件名与参数名，例如：
@@ -149,7 +171,7 @@ UI 字段写入后会校验并夹紧到合法范围（例如透明度 0–1、�
 | --- | --- | --- |
 | Transform | 无 | `position`、`rotation`、`scale` 均可读写 |
 | Mesh | `shapeKind`、`vertexCount`、`polygonCount`（只读）；顶点、面、逐角 UV、`wireEdges`、`smoothShading` 以外的网格拓扑（不可访问） | 可写 `smoothShading`、`autoSmoothAngle`；没有脚本网格编辑接口 |
-| Mesh Renderer | 第 2 个及之后 renderer 的全部参数（不可访问）；`faces` 面归属（不可访问） | 通用字段只操作列表中的第一个 renderer；`materialMode` 可写，`id` / `materialFile` 可读写 |
+| Mesh Renderer | 第 2 个及之后 renderer 的 `id` / `materialFile` / `materialMode`（不可通过通用字段访问） | 通用字段只操作列表中的第一个 renderer；面归属通过上表的 `GetFaceRenderer` / `SetFaceRenderer` / `SetFaceRenderers` 读写，不限于第一个 renderer |
 | Light | 无 | 类型、模式、形状、阴影类型与全部数值/颜色字段均可读写 |
 | Camera | `rect.x`、`rect.y`、`rect.width`、`rect.height`（不可访问） | 其余参数可读写 |
 | UI 组件（六种） | 组件类型本身（需换组件）；`WasClicked()` / `IsDragging()`（运行时状态，只读） | 检查器中的每个 UI 参数均可通过类型化方法或通用字段修改；不透明度和数值范围会被规范化 |
