@@ -565,14 +565,17 @@ PackageResult PackageProject(const fs::path& projectRootIn,
         }
         if (compilerExit != 0 || !fs::is_regular_file(stagingDir / L"index.html", ec) ||
             !fs::is_regular_file(stagingDir / L"scripts.wasm", ec) ||
-            !fs::is_regular_file(stagingDir / L"runtime.js", ec)) {
+            !fs::is_regular_file(stagingDir / L"runtime.wasm", ec) ||
+            !fs::is_regular_file(stagingDir / L"runtime.js", ec) ||
+            !fs::is_regular_file(stagingDir / L"renderer.js", ec)) {
             return fail("Web 打包脚本执行失败（退出码 " + std::to_string(compilerExit) + "）");
         }
         fs::remove_all(webBuildDir, ec);
         ec.clear();
         for (const wchar_t* generated :
-             {L"index.html", L"runtime.js", L"styles.css", L"project_data.js",
-              L"scripts_data.js", L"scripts.wasm"}) {
+            {L"index.html", L"runtime.js", L"styles.css", L"project_data.js",
+              L"scripts_data.js", L"scripts.wasm", L"runtime.wasm", L"scene_core.js",
+              L"renderer.js", L"ui_runtime.js"}) {
             if (fs::is_regular_file(stagingDir / generated, ec)) {
                 ++result.fileCount;
                 result.payloadBytes += fs::file_size(stagingDir / generated, ec);

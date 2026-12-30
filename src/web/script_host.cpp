@@ -87,6 +87,11 @@ bool RpcBool(const char* op, const json& args = json::object(), bool fallback = 
     return fallback;
 }
 
+double RpcNumber(const char* op, const json& args = json::object(), double fallback = 0.0) {
+    const json value = Rpc(op, args);
+    return value.is_number() ? value.get<double>() : fallback;
+}
+
 const char* RpcString(const char* op, const json& args = json::object()) {
     const json value = Rpc(op, args);
     if (value.is_string()) {
@@ -98,6 +103,27 @@ const char* RpcString(const char* op, const json& args = json::object()) {
         g_stringResult.clear();
     }
     return g_stringResult.c_str();
+}
+
+void RefreshTransformsFromHost() {
+    const json all = Rpc("get_all_transforms");
+    if (!all.is_object()) return;
+    for (auto it = all.begin(); it != all.end(); ++it) {
+        const int objectId = std::atoi(it.key().c_str());
+        if (objectId < 0 || !it.value().is_object()) continue;
+        IE::Transform& transform = g_transforms[objectId];
+        const auto read3 = [&](const char* key, IE::Vector3& target) {
+            if (it.value().contains(key) && it.value()[key].is_array() &&
+                it.value()[key].size() >= 3) {
+                target.x = it.value()[key][0].get<float>();
+                target.y = it.value()[key][1].get<float>();
+                target.z = it.value()[key][2].get<float>();
+            }
+        };
+        read3("position", transform.position);
+        read3("rotation", transform.rotation);
+        read3("scale", transform.scale);
+    }
 }
 
 IE::Transform& EnsureTransform(int objectId) {
@@ -159,6 +185,8 @@ bool HostSetFixedInterval(float seconds) {
 // Script component lookup (GetComponent<T> / GetComponents<T>)
 // ---------------------------------------------------------------------------
 
+void* ObjGetPhysicsComponent(int objectId, int type);
+
 const char* ClassName(int classIndex) {
     return g_api != nullptr && g_api->GetClassName != nullptr
                ? g_api->GetClassName(classIndex)
@@ -168,6 +196,11 @@ const char* ClassName(int classIndex) {
 IE::Component* FindComponentCallback(IE::Component* source, const char* typeName) {
     const auto found = g_instances.find(source);
     if (found == g_instances.end()) return nullptr;
+    if (typeName != nullptr &&
+        (std::strcmp(typeName, "Collider") == 0 || std::strcmp(typeName, "Rigidbody") == 0)) {
+        const int type = std::strcmp(typeName, "Collider") == 0 ? 12 : 13;
+        return static_cast<IE::Component*>(ObjGetPhysicsComponent(found->second.objectId, type));
+    }
     const auto list = g_byObject.find(found->second.objectId);
     if (list == g_byObject.end()) return nullptr;
     for (IE::Component* component : list->second) {
@@ -186,6 +219,14 @@ int FindComponentsCallback(IE::Component* source, const char* typeName,
                            IE::Component** out, int capacity) {
     const auto found = g_instances.find(source);
     if (found == g_instances.end()) return 0;
+    if (typeName != nullptr &&
+        (std::strcmp(typeName, "Collider") == 0 || std::strcmp(typeName, "Rigidbody") == 0)) {
+        const int type = std::strcmp(typeName, "Collider") == 0 ? 12 : 13;
+        void* handle = ObjGetPhysicsComponent(found->second.objectId, type);
+        if (handle == nullptr) return 0;
+        if (out != nullptr && capacity > 0) out[0] = static_cast<IE::Component*>(handle);
+        return 1;
+    }
     const auto list = g_byObject.find(found->second.objectId);
     if (list == g_byObject.end()) return 0;
     int count = 0;
@@ -334,8 +375,40 @@ int ObjFindScriptComponents(int objectId, const char* className, IE::Component**
     return count;
 }
 
-IE::Component* ObjAddScriptComponent(int, const char*) { return nullptr; }
-bool ObjRemoveScriptComponent(IE::Component*) { return false; }
+IE::Component* ObjAddScriptComponent(int objectId, const char* className) {
+    if (g_api == nullptr || className == nullptr) return nullptr;
+    const int classIndex = RpcInt("script_class_index", {{"name", className}});
+    if (classIndex < 0) return nullptr;
+    IE::Component* component = g_api->Create(classIndex);
+    if (component == nullptr) return nullptr;
+    Instance info;
+    info.component = component;
+    info.classIndex = classIndex;
+    info.objectId = objectId;
+    g_instances[component] = info;
+    g_byObject[objectId].push_back(component);
+    g_api->AttachTransform(component, &EnsureTransform(objectId));
+    (void)Rpc("register_script_instance", {{"handle", static_cast<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(component))},
+                                            {"objectId", objectId}, {"classIndex", classIndex}});
+    return component;
+}
+bool ObjRemoveScriptComponent(IE::Component* component) {
+    auto found = g_instances.find(component);
+    if (found == g_instances.end()) return false;
+    if (g_api != nullptr && g_api->CallDestroy != nullptr) g_api->CallDestroy(component);
+    const int objectId = found->second.objectId;
+    auto list = g_byObject.find(objectId);
+    if (list != g_byObject.end()) {
+        list->second.erase(std::remove(list->second.begin(), list->second.end(), component),
+                           list->second.end());
+        if (list->second.empty()) g_byObject.erase(list);
+    }
+    (void)Rpc("unregister_script_instance", {{"handle", static_cast<std::uintptr_t>(reinterpret_cast<std::uintptr_t>(component))}});
+    const int classIndex = found->second.classIndex;
+    g_instances.erase(found);
+    if (g_api != nullptr) g_api->Destroy(classIndex, component);
+    return true;
+}
 
 int ObjGetFieldType(int objectId, const char* component, const char* field) {
     return RpcInt("get_field_type", {{"id", objectId},
@@ -361,10 +434,12 @@ bool ObjSetFieldValue(int objectId, const char* component, const char* field,
                       const double* in) {
     json values = json::array();
     for (int i = 0; i < 4; ++i) values.push_back(in != nullptr ? in[i] : 0.0);
-    return RpcBool("set_field_value", {{"id", objectId},
-                                       {"component", component != nullptr ? component : ""},
-                                       {"field", field != nullptr ? field : ""},
-                                       {"values", values}});
+    const bool changed = RpcBool("set_field_value", {{"id", objectId},
+                                                     {"component", component != nullptr ? component : ""},
+                                                     {"field", field != nullptr ? field : ""},
+                                                     {"values", values}});
+    if (changed) RefreshTransformsFromHost();
+    return changed;
 }
 
 const char* ObjGetFieldString(int objectId, const char* component, const char* field) {
@@ -387,8 +462,38 @@ bool ObjGetObjectVisible(int objectId) {
 bool ObjSetObjectVisible(int objectId, bool visible) {
     return RpcBool("set_object_visible", {{"id", objectId}, {"visible", visible}});
 }
-void* ObjGetUiComponent(int, int) { return nullptr; }
-bool ObjAlwaysFalseInt(int) { return false; }
+std::map<long long, IE::UIElement*> g_uiHandles;
+std::map<int, IE::Collider*> g_colliderHandles;
+std::map<int, IE::Rigidbody*> g_rigidbodyHandles;
+
+void* ObjGetUiComponent(int objectId, int type) {
+    if (type < 5 || type > 11 ||
+        !RpcBool("get_ui_component", {{"id", objectId}, {"type", type}})) {
+        return nullptr;
+    }
+    const long long key = static_cast<long long>(objectId) * 32 + type;
+    auto found = g_uiHandles.find(key);
+    if (found != g_uiHandles.end()) return found->second;
+    IE::UIElement* handle = nullptr;
+    switch (type) {
+        case 5: handle = new IE::UIImage(objectId); break;
+        case 6: handle = new IE::UIText(objectId); break;
+        case 7: handle = new IE::UIButton(objectId); break;
+        case 8: handle = new IE::UICheckbox(objectId); break;
+        case 9: handle = new IE::UISlider(objectId); break;
+        case 10: handle = new IE::UIInputField(objectId); break;
+        case 11: handle = new IE::UIPanel(objectId); break;
+        default: break;
+    }
+    if (handle != nullptr) g_uiHandles[key] = handle;
+    return handle;
+}
+bool ObjUiWasClicked(int objectId) {
+    return RpcBool("ui_was_clicked", {{"id", objectId}});
+}
+bool ObjUiIsDragging(int objectId) {
+    return RpcBool("ui_is_dragging", {{"id", objectId}});
+}
 int ObjGetMeshRendererCount(int objectId) {
     return RpcInt("get_renderer_count", {{"id", objectId}}, 0);
 }
@@ -408,16 +513,127 @@ bool ObjSetFaceRenderers(int objectId, const int* polygonIndices, int count,
                                           {"faces", faces},
                                           {"renderer", rendererIndex}});
 }
-bool ObjPlayAction(int, const char*, bool, bool) { return false; }
-bool ObjStopAction(int) { return false; }
-bool ObjIsActionPlaying(int) { return false; }
-bool ObjHasAction(const char*) { return false; }
-void ObjStopAllActions() {}
-bool ObjPlayActionCollection(int, const char*, bool) { return false; }
-bool ObjStopActionCollection(int) { return false; }
-void* ObjGetPhysicsComponent(int, int) { return nullptr; }
+bool ObjPlayAction(int objectId, const char* name, bool loop, bool recursive) {
+    const bool started = RpcBool("play_action", {{"id", objectId},
+                                                 {"name", name != nullptr ? name : ""},
+                                                 {"loop", loop},
+                                                 {"recursive", recursive}});
+    if (started) RefreshTransformsFromHost();
+    return started;
+}
+bool ObjStopAction(int objectId) {
+    return RpcBool("stop_action", {{"id", objectId}});
+}
+bool ObjIsActionPlaying(int objectId) {
+    return RpcBool("is_action_playing", {{"id", objectId}});
+}
+bool ObjHasAction(const char* name) {
+    return RpcBool("has_action", {{"name", name != nullptr ? name : ""}});
+}
+void ObjStopAllActions() { (void)Rpc("stop_all_actions"); }
+bool ObjPlayActionCollection(int collectionId, const char* name, bool loop) {
+    const bool started = RpcBool("play_action_collection", {{"collectionId", collectionId},
+                                                            {"name", name != nullptr ? name : ""},
+                                                            {"loop", loop}});
+    if (started) RefreshTransformsFromHost();
+    return started;
+}
+bool ObjStopActionCollection(int collectionId) {
+    return RpcBool("stop_action_collection", {{"collectionId", collectionId}});
+}
+void* ObjGetPhysicsComponent(int objectId, int type) {
+    if (type == 12) {
+        if (!RpcBool("has_builtin", {{"id", objectId}, {"type", 12}})) return nullptr;
+        auto& handle = g_colliderHandles[objectId];
+        if (handle == nullptr) handle = new IE::Collider(objectId);
+        return handle;
+    }
+    if (type == 13) {
+        if (!RpcBool("has_builtin", {{"id", objectId}, {"type", 13}})) return nullptr;
+        auto& handle = g_rigidbodyHandles[objectId];
+        if (handle == nullptr) handle = new IE::Rigidbody(objectId);
+        return handle;
+    }
+    return nullptr;
+}
 
-const IE::Detail::PhysicsApi* g_physicsApi = nullptr;
+bool HostPhysicsApply(int objectId, int kind, float x, float y, float z, float px, float py,
+                      float pz, float radius, float upward, int mode) {
+    return RpcBool("physics_apply", {{"id", objectId}, {"kind", kind},
+                                     {"value", {x, y, z}}, {"position", {px, py, pz}},
+                                     {"radius", radius}, {"upward", upward}, {"mode", mode}});
+}
+bool HostPhysicsMove(int objectId, bool rotation, float x, float y, float z) {
+    const bool moved = RpcBool("physics_move", {{"id", objectId}, {"rotation", rotation},
+                                                {"value", {x, y, z}}});
+    if (moved) RefreshTransformsFromHost();
+    return moved;
+}
+const IE::Detail::PhysicsApi g_physicsApi = {&HostPhysicsApply, &HostPhysicsMove};
+
+std::string g_windowTitle = "Intro Engine";
+bool HostAudioPlay(const char* path, bool loop, float volume) {
+    return RpcBool("audio_play", {{"path", path != nullptr ? path : ""},
+                                  {"loop", loop}, {"volume", volume}});
+}
+void HostAudioStop() { (void)Rpc("audio_stop"); }
+bool HostAudioPause() { return RpcBool("audio_pause"); }
+bool HostAudioResume() { return RpcBool("audio_resume"); }
+bool HostAudioIsPlaying() { return RpcBool("audio_is_playing"); }
+bool HostAudioIsPaused() { return RpcBool("audio_is_paused"); }
+bool HostAudioSetVolume(float volume) {
+    return RpcBool("audio_set_volume", {{"volume", volume}});
+}
+float HostAudioGetVolume() { return static_cast<float>(RpcNumber("audio_get_volume")); }
+float HostAudioGetDuration() { return static_cast<float>(RpcNumber("audio_get_duration")); }
+float HostAudioGetPosition() { return static_cast<float>(RpcNumber("audio_get_position")); }
+bool HostAudioSetPosition(float seconds) {
+    return RpcBool("audio_set_position", {{"seconds", seconds}});
+}
+const IE::Detail::AudioApi g_audioApi = {
+    &HostAudioPlay, &HostAudioStop, &HostAudioPause, &HostAudioResume, &HostAudioIsPlaying,
+    &HostAudioIsPaused, &HostAudioSetVolume, &HostAudioGetVolume, &HostAudioGetDuration,
+    &HostAudioGetPosition, &HostAudioSetPosition};
+
+bool HostWindowGetSize(int* width, int* height) {
+    const json value = Rpc("window_get_size");
+    if (!value.is_object() || !value.contains("width") || !value.contains("height")) return false;
+    if (width != nullptr) *width = value["width"].get<int>();
+    if (height != nullptr) *height = value["height"].get<int>();
+    return true;
+}
+bool HostWindowGetPosition(int* x, int* y) {
+    const json value = Rpc("window_get_position");
+    if (!value.is_object() || !value.contains("x") || !value.contains("y")) return false;
+    if (x != nullptr) *x = value["x"].get<int>();
+    if (y != nullptr) *y = value["y"].get<int>();
+    return true;
+}
+const char* HostWindowGetTitle() { return g_windowTitle.c_str(); }
+bool HostWindowSetSize(int width, int height) {
+    return RpcBool("window_set_size", {{"width", width}, {"height", height}});
+}
+bool HostWindowSetPosition(int x, int y) {
+    return RpcBool("window_set_position", {{"x", x}, {"y", y}});
+}
+bool HostWindowSetTitle(const char* title) {
+    g_windowTitle = title != nullptr ? title : "";
+    return RpcBool("window_set_title", {{"title", g_windowTitle}});
+}
+bool HostWindowIsFullscreen() { return RpcBool("window_is_fullscreen"); }
+bool HostWindowSetFullscreen(bool fullscreen) {
+    return RpcBool("window_set_fullscreen", {{"fullscreen", fullscreen}});
+}
+bool HostWindowIsDecorated() { return RpcBool("window_is_decorated"); }
+bool HostWindowSetDecorated(bool decorated) {
+    return RpcBool("window_set_decorated", {{"decorated", decorated}});
+}
+bool HostWindowRequestClose() { return RpcBool("window_request_close"); }
+const IE::Detail::WindowApi g_windowApi = {
+    &HostWindowGetSize, &HostWindowGetPosition, &HostWindowGetTitle, &HostWindowSetSize,
+    &HostWindowSetPosition, &HostWindowSetTitle, &HostWindowIsFullscreen,
+    &HostWindowSetFullscreen, &HostWindowIsDecorated, &HostWindowSetDecorated,
+    &HostWindowRequestClose};
 
 IE::Detail::GameObjectApi MakeGameObjectApi() {
     IE::Detail::GameObjectApi api{};
@@ -452,8 +668,8 @@ IE::Detail::GameObjectApi MakeGameObjectApi() {
     api.GetObjectVisible = &ObjGetObjectVisible;
     api.SetObjectVisible = &ObjSetObjectVisible;
     api.GetUiComponent = &ObjGetUiComponent;
-    api.UiWasClicked = &ObjAlwaysFalseInt;
-    api.UiIsDragging = &ObjAlwaysFalseInt;
+    api.UiWasClicked = &ObjUiWasClicked;
+    api.UiIsDragging = &ObjUiIsDragging;
     api.GetMeshRendererCount = &ObjGetMeshRendererCount;
     api.GetFaceRenderer = &ObjGetFaceRenderer;
     api.SetFaceRenderer = &ObjSetFaceRenderer;
@@ -466,7 +682,7 @@ IE::Detail::GameObjectApi MakeGameObjectApi() {
     api.PlayActionCollection = &ObjPlayActionCollection;
     api.StopActionCollection = &ObjStopActionCollection;
     api.GetPhysicsComponent = &ObjGetPhysicsComponent;
-    api.physicsApi = g_physicsApi;
+    api.physicsApi = &g_physicsApi;
     return api;
 }
 
@@ -502,6 +718,8 @@ int web_script_init() {
         g_api->InitComponentLookup(&FindComponentCallback, &FindComponentsCallback);
     }
     if (g_api->InitGameObject) g_api->InitGameObject(&g_gameObjectApi);
+    if (g_api->InitAudio) g_api->InitAudio(&g_audioApi);
+    if (g_api->InitWindow) g_api->InitWindow(&g_windowApi);
     if (g_api->InitFixedInterval) g_api->InitFixedInterval(&HostSetFixedInterval);
     g_fixedInterval = 0.02f;
     if (g_api->SetFixedInterval) g_api->SetFixedInterval(g_fixedInterval);
@@ -571,6 +789,17 @@ void web_component_call_destroy(int handle) {
     if (found != g_instances.end() && g_api != nullptr) {
         g_api->CallDestroy(found->second.component);
     }
+}
+
+void web_component_call_physics(int handle, int event, int otherObjectId) {
+    auto found = g_instances.find(reinterpret_cast<IE::Component*>(
+        static_cast<std::uintptr_t>(handle)));
+    if (found == g_instances.end() || g_api == nullptr ||
+        g_api->CallPhysicsEvent == nullptr) {
+        return;
+    }
+    IE::Collider other(otherObjectId);
+    g_api->CallPhysicsEvent(found->second.component, event, &other);
 }
 
 void web_component_free(int handle) {

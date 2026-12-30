@@ -624,11 +624,18 @@
             std::ifstream webData(spinWebDir / L"project_data.js", std::ios::binary);
             const std::string webDataText((std::istreambuf_iterator<char>(webData)),
                                           std::istreambuf_iterator<char>());
+            std::ifstream webRenderer(spinWebDir / L"renderer.js", std::ios::binary);
+            const std::string webRendererText((std::istreambuf_iterator<char>(webRenderer)),
+                                              std::istreambuf_iterator<char>());
             spinWebBuilt = spinWeb.success &&
                            std::filesystem::is_regular_file(spinWebDir / L"scripts.wasm", ec) &&
+                           std::filesystem::is_regular_file(spinWebDir / L"runtime.wasm", ec) &&
                            std::filesystem::is_regular_file(spinWebDir / L"scripts_data.js", ec) &&
-                           webRuntimeText.find("navigator.gpu") != std::string::npos &&
+                           std::filesystem::is_regular_file(spinWebDir / L"renderer.js", ec) &&
+                           webRendererText.find("navigator.gpu") != std::string::npos &&
+                           webRendererText.find("textureSampleCompareLevel") != std::string::npos &&
                            webRuntimeText.find("WebAssembly") != std::string::npos &&
+                           webDataText.find("__IE_RUNTIME_WASM_BASE64") != std::string::npos &&
                            webDataText.find("SpinCheck") != std::string::npos;
             if (!spinWebBuilt) {
                 report << "spin web packaging failed: " << spinWeb.summary << "\n";
@@ -638,7 +645,7 @@
             }
         }
         check(spinWebBuilt,
-              "Web packaging compiles the C++ SpinCheck component into scripts.wasm and embeds the scene and WebGPU runtime");
+              "Web packaging embeds the scene, C++ scripts.wasm, native physics/actions runtime.wasm, WebGPU renderer and browser runtime");
 
         check(folderReady && folderHasProject && folderHasScene && folderHasScripts &&
                   folderHasMarker && !folderHasNestedBuild,

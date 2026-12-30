@@ -4,36 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>__INTRO_TITLE__ · Intro Engine Web</title>
+  <title>__INTRO_TITLE__</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <main id="stage">
-    <canvas id="view" aria-label="WebGPU 游戏画面"></canvas>
-    <header id="hud">
-      <div class="brand"><span class="mark"></span><span id="projectName">Intro Engine</span></div>
-      <div class="stats">
-        <span id="gpuBadge" class="badge">WebGPU</span>
-        <span id="fps">-- FPS</span>
-        <span id="objects">0 对象</span>
-      </div>
-      <div class="actions">
-        <button id="resetCamera" type="button" title="回到场景默认相机">重置相机</button>
-        <button id="toggleHelp" type="button" title="显示操作说明">操作</button>
-      </div>
-    </header>
-    <section id="help" hidden>
-      <strong>操作</strong>
-      <p>鼠标拖动旋转视角 · 滚轮缩放 · 键盘与鼠标输入会同时传给 C++ 脚本</p>
-      <p><kbd>R</kbd> 重置相机 · <kbd>F</kbd> 切换全屏 · 脚本获得键盘与指针输入</p>
-      <p>画面与脚本均在浏览器本地运行：WebGPU 渲染，C++ 脚本编译为 WebAssembly。</p>
-    </section>
-    <div id="toast" role="status" aria-live="polite"></div>
-    <footer id="foot">
-      <span id="status">正在启动…</span>
-      <span id="sceneName"></span>
-    </footer>
+  <main id="stage" aria-label="游戏画面">
+    <canvas id="view"></canvas>
+    <canvas id="ui" aria-hidden="true"></canvas>
   </main>
+  <div id="toast" role="status" aria-live="polite"></div>
   <div id="boot">
     <div class="boot-card">
       <span class="boot-mark"></span>
@@ -41,8 +20,14 @@
       <p id="bootText">正在准备 WebGPU 与脚本运行时…</p>
     </div>
   </div>
+  <div id="exit" hidden>
+    <div class="boot-card"><span class="boot-mark"></span><h1 id="exitTitle">游戏已结束</h1><p>脚本调用了退出，运行窗口已关闭。</p></div>
+  </div>
   <script src="project_data.js"></script>
   <script src="scripts_data.js"></script>
+  <script src="scene_core.js"></script>
+  <script src="renderer.js"></script>
+  <script src="ui_runtime.js"></script>
   <script src="runtime.js"></script>
 </body>
 </html>

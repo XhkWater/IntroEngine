@@ -142,6 +142,7 @@ def compile_scripts(source_root: Path, project_root: Path, glue: Path,
         "web_component_call_update", "web_component_call_fixed",
         "web_component_call_destroy", "web_component_free", "web_component_get_field",
         "web_component_set_field", "web_component_get_string", "web_component_set_string",
+        "web_component_call_physics",
         "web_set_transform", "web_get_transform", "web_set_time", "web_fixed_interval",
         "web_alloc", "web_free",
     ]
@@ -165,18 +166,118 @@ def compile_scripts(source_root: Path, project_root: Path, glue: Path,
         fail("WebAssembly 脚本输出异常（文件过小）")
 
 
+def compile_native_runtime(source_root: Path, wasm_out: Path) -> None:
+    """Compile the desktop physics/action code to a second WASI reactor.
+
+    It is linked against the compact scene model in src/web/wasm_include and
+    the real physics_world.h / scene_action.cpp sources, so the browser runs
+    the same rigid-body and action-curve implementation as the Windows player.
+    """
+    base = resolve_sysroot(source_root)
+    clang = resolve_clang()
+    sysroot = base / "lib" / "wasm32-wasip1"
+    cxx_inc = base / "include" / "wasm32-wasip1" / "noeh" / "c++" / "v1"
+    c_inc = base / "include" / "wasm32-wasip1"
+    args = [
+        str(clang),
+        "--target=wasm32-wasip1",
+        f"--sysroot={sysroot}",
+        "-isystem", str(cxx_inc),
+        "-isystem", str(c_inc),
+        "-fno-exceptions",
+        "-fdeclspec",
+        "-Wno-ignored-attributes",
+        "-O2",
+        "-DNDEBUG",
+        "-mexec-model=reactor",
+        "-nostdlib",
+        "-Wl,--no-entry",
+        "-Wl,--export-memory",
+        "-I", str(source_root / "src" / "web" / "wasm_include"),
+        "-I", str(source_root / "src"),
+        "-I", str(source_root / "third_party"),
+        str(source_root / "src" / "web" / "physics_host.cpp"),
+        str(source_root / "src" / "scene" / "scene_action.cpp"),
+        str(source_root / "src" / "web" / "web_builtins.cpp"),
+        str(sysroot / "crt1-reactor.o"),
+        str(sysroot / "noeh" / "libc++.a"),
+        str(sysroot / "noeh" / "libc++abi.a"),
+        str(sysroot / "libc.a"),
+        str(sysroot / "libm.a"),
+    ]
+    exports = [
+        "web_phys_step", "web_phys_apply", "web_phys_move", "web_phys_set_position",
+        "web_phys_set_rotation", "web_phys_set_velocity", "web_phys_set_angular_velocity",
+        "web_phys_has_body", "web_phys_body", "web_action_apply",
+        "web_runtime_alloc", "web_runtime_free",
+    ]
+    args.extend(f"-Wl,--export={name}" for name in exports)
+    args.extend(["-o", str(wasm_out)])
+    process = subprocess.run(
+        args, cwd=str(source_root), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace",
+    )
+    output = process.stdout.strip()
+    if output:
+        print(output)
+    if process.returncode != 0 or not wasm_out.is_file():
+        fail("WebAssembly 运行时编译失败，请查看上面的 clang 诊断")
+
+
+def collect_assets(project_root: Path, staging: Path) -> dict:
+    """Embed project assets so file:// packages work without a web server."""
+    generated = {
+        "index.html", "runtime.js", "styles.css", "project_data.js", "scripts_data.js",
+        "scripts.wasm", "runtime.wasm",
+    }
+    text_suffixes = {".iscene", ".imaterial", ".intro", ".cpp", ".h", ".hpp", ".json",
+                     ".txt", ".md", ".vert", ".frag", ".wgsl", ".glsl"}
+    skipped_dirs = {"build", ".git", ".intro_build", ".web_build", "node_modules", ".vs"}
+    assets = {}
+    total = 0
+    for directory, dirnames, filenames in os.walk(project_root):
+        dirnames[:] = sorted(d for d in dirnames if d not in skipped_dirs)
+        for filename in sorted(filenames):
+            path = Path(directory) / filename
+            relative = path.relative_to(project_root).as_posix()
+            if relative in generated or relative.startswith("."):
+                continue
+            try:
+                size = path.stat().st_size
+            except OSError:
+                continue
+            if size > 96 * 1024 * 1024 or total + size > 256 * 1024 * 1024:
+                continue
+            try:
+                data = path.read_bytes()
+            except OSError:
+                continue
+            if path.suffix.lower() in text_suffixes:
+                try:
+                    assets[relative] = {"text": data.decode("utf-8-sig")}
+                except UnicodeDecodeError:
+                    assets[relative] = {"base64": base64.b64encode(data).decode("ascii")}
+            else:
+                assets[relative] = {"base64": base64.b64encode(data).decode("ascii")}
+            total += size
+    return assets
+
+
 def write_data_files(source_root: Path, staging: Path, project_root: Path,
-                     project: dict, scene_path: Path, wasm_out: Path) -> None:
+                     project: dict, scene_path: Path, wasm_out: Path,
+                     runtime_wasm: Path) -> None:
     scene = read_json(scene_path)
     relative_scene = scene_path.relative_to(project_root.resolve()).as_posix()
     data = {
         "project": project,
         "defaultScene": relative_scene,
         "scene": scene,
+        "assets": collect_assets(project_root, staging),
         "build": {
             "engine": "Intro Engine",
             "renderer": "WebGPU",
             "scriptRuntime": "WebAssembly (WASI)",
+            "nativeRuntime": "WebAssembly (physics + actions)",
         },
     }
     js = "/* Generated by Intro Engine web packaging. */\n"
@@ -191,9 +292,13 @@ def write_data_files(source_root: Path, staging: Path, project_root: Path,
         "window.__IE_SCRIPTS_WASM_BASE64 = \"" + encoded + "\";\n",
         encoding="utf-8",
     )
+    runtime_encoded = base64.b64encode(runtime_wasm.read_bytes()).decode("ascii")
+    js += "window.__IE_RUNTIME_WASM_BASE64 = \"" + runtime_encoded + "\";\n"
+    (staging / "project_data.js").write_text(js, encoding="utf-8")
     runtime_dir = source_root / "src" / "web" / "runtime"
-    shutil.copy2(runtime_dir / "runtime.js", staging / "runtime.js")
-    shutil.copy2(runtime_dir / "styles.css", staging / "styles.css")
+    for asset in sorted(runtime_dir.iterdir()):
+        if asset.is_file() and asset.suffix.lower() in {".js", ".css"}:
+            shutil.copy2(asset, staging / asset.name)
     title = str(project.get("name") or staging.name)
     index = (runtime_dir / "index.html").read_text(encoding="utf-8")
     index = index.replace("__INTRO_TITLE__", html.escape(title))
@@ -220,7 +325,10 @@ def main() -> int:
     scene_path = find_default_scene(project_root, project)
     wasm_out = staging / "scripts.wasm"
     compile_scripts(source_root, project_root, glue, wasm_out)
-    write_data_files(source_root, staging, project_root, project, scene_path, wasm_out)
+    runtime_wasm = staging / "runtime.wasm"
+    compile_native_runtime(source_root, runtime_wasm)
+    write_data_files(source_root, staging, project_root, project, scene_path, wasm_out,
+                     runtime_wasm)
     print(
         f"[web] packaged scripts.wasm ({wasm_out.stat().st_size} bytes), "
         f"scene {scene_path.name}, entry index.html"
