@@ -493,7 +493,7 @@ int EditorWorkspace::AddOutlinerObject(Panel& panel, int collectionId, int choic
     if (!state.doc.IsCollection(collectionId)) {
         collectionId = state.doc.RootCollection();
     }
-    if (choice == 9 || choice == 10) {
+    if (choice == 9 || choice == 10 || choice == 19) {
         if (vertexCount <= 0) {
             (void)OpenScenePrimitivePanel(panel, collectionId, choice);
             return -1;
@@ -547,6 +547,10 @@ int EditorWorkspace::AddOutlinerObject(Panel& panel, int collectionId, int choic
         id = state.doc.AddCircleObject(collectionId, vertexCount);
     } else if (choice == 10) {
         id = state.doc.AddRingObject(collectionId, vertexCount);
+    } else if (choice == 18) {
+        id = state.doc.AddCylinderObject(collectionId);
+    } else if (choice == 19) {
+        id = state.doc.AddConeObject(collectionId, vertexCount);
     }
     if (id < 0) {
         return -1;
@@ -579,6 +583,10 @@ int EditorWorkspace::AddOutlinerObject(Panel& panel, int collectionId, int choic
         historyLabel = "添加圆形";
     } else if (choice == 10) {
         historyLabel = "添加圆环";
+    } else if (choice == 18) {
+        historyLabel = "添加圆柱体";
+    } else if (choice == 19) {
+        historyLabel = "添加圆锥体";
     } else if (choice >= 1 && choice <= 4) {
         historyLabel =
             std::string("添加") +

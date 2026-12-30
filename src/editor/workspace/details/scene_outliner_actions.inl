@@ -427,7 +427,7 @@ int EditorWorkspace::ContextMenuSubmenuCount() const {
             return 4;
         }
         if (actionMenu_.submenuParentItem == 2) {
-            return 2;
+            return 4;
         }
         if (actionMenu_.submenuParentItem == 4) {
             return 3;
@@ -476,7 +476,18 @@ const char* EditorWorkspace::ContextMenuChildLabel(int index) const {
         return index >= 0 && index < 7 ? kUiLabels[index] : "";
     }
     if (actionMenu_.childParentSubItem == 2) {
-        return index == 0 ? "正方体" : (index == 1 ? "球体" : "");
+        switch (index) {
+        case 0:
+            return "正方体";
+        case 1:
+            return "球体";
+        case 2:
+            return "圆柱体";
+        case 3:
+            return "圆锥体";
+        default:
+            return "";
+        }
     }
     if (actionMenu_.childParentSubItem == 4) {
         switch (index) {
@@ -511,7 +522,18 @@ const char* EditorWorkspace::ContextMenuSubmenuLabel(int index) const {
     }
     if (actionMenu_.kind == ContextMenuKind::SceneAdd &&
         actionMenu_.submenuParentItem == 2) {
-        return index == 0 ? "正方体" : (index == 1 ? "球体" : "");
+        switch (index) {
+        case 0:
+            return "正方体";
+        case 1:
+            return "球体";
+        case 2:
+            return "圆柱体";
+        case 3:
+            return "圆锥体";
+        default:
+            return "";
+        }
     }
     if (actionMenu_.kind == ContextMenuKind::SceneAdd &&
         actionMenu_.submenuParentItem == 4) {
@@ -557,7 +579,7 @@ int EditorWorkspace::ContextMenuChildCount() const {
         return 0;
     }
     if (actionMenu_.childParentSubItem == 2) {
-        return 2;
+        return 4;
     }
     if (actionMenu_.childParentSubItem == 4) {
         return 3;

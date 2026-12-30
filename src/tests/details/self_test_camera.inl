@@ -693,8 +693,10 @@
             moveTo(shapeCategory.center().x, shapeCategory.center().y);
             check(uiWs.ActionSubmenuOpen() && uiWs.ActionSubmenuLabelAt(0) == "正方体" &&
                       uiWs.ActionSubmenuLabelAt(1) == "球体" &&
-                      uiWs.ActionSubmenuLabelAt(2).empty() && !uiWs.ActionChildMenuOpen(),
-                  "hovering 形状 opens its flyout listing 正方体 and the new 球体 shape");
+                      uiWs.ActionSubmenuLabelAt(2) == "圆柱体" &&
+                      uiWs.ActionSubmenuLabelAt(3) == "圆锥体" &&
+                      uiWs.ActionSubmenuLabelAt(4).empty() && !uiWs.ActionChildMenuOpen(),
+                  "hovering 形状 opens its flyout listing 正方体 / 球体 / 圆柱体 / 圆锥体");
             const Rect sphereChoice = uiWs.ActionSubmenuItemRect(1);
             clickAt(sphereChoice.center().x, sphereChoice.center().y);
         }

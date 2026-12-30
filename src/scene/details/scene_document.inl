@@ -614,6 +614,52 @@ int SceneDocument::AddRingObject(int collectionId, int vertices) {
     return objects_.back().id;
 }
 
+int SceneDocument::AddCylinderObject(int collectionId, int vertices) {
+    if (!IsCollection(collectionId)) {
+        collectionId = rootId_;
+    }
+    SceneObject object;
+    object.id = AllocateId();
+    object.name = UniqueObjectName("圆柱体");
+    object.collectionId = collectionId;
+    object.parentObjectId = -1;
+    object.mesh = MakeCylinderSceneMesh(vertices);
+    object.shapeKind = SceneShapeKind::Cylinder;
+    SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
+    renderer.id = "默认";
+    renderer.faces.reserve(object.mesh->polygons.size());
+    for (size_t p = 0; p < object.mesh->polygons.size(); ++p) {
+        renderer.faces.push_back(static_cast<uint32_t>(p));
+    }
+    object.meshRenderers.push_back(std::move(renderer));
+    CanonicalizeComponents(object);
+    objects_.push_back(std::move(object));
+    return objects_.back().id;
+}
+
+int SceneDocument::AddConeObject(int collectionId, int vertices) {
+    if (!IsCollection(collectionId)) {
+        collectionId = rootId_;
+    }
+    SceneObject object;
+    object.id = AllocateId();
+    object.name = UniqueObjectName("圆锥体");
+    object.collectionId = collectionId;
+    object.parentObjectId = -1;
+    object.mesh = MakeConeSceneMesh(vertices);
+    object.shapeKind = SceneShapeKind::Cone;
+    SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
+    renderer.id = "默认";
+    renderer.faces.reserve(object.mesh->polygons.size());
+    for (size_t p = 0; p < object.mesh->polygons.size(); ++p) {
+        renderer.faces.push_back(static_cast<uint32_t>(p));
+    }
+    object.meshRenderers.push_back(std::move(renderer));
+    CanonicalizeComponents(object);
+    objects_.push_back(std::move(object));
+    return objects_.back().id;
+}
+
 int SceneDocument::AddLightObject(int collectionId, SceneLightType type) {
     if (!IsCollection(collectionId)) {
         collectionId = rootId_;

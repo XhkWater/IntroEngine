@@ -298,7 +298,7 @@ const Project* ProjectStore::FindById(const std::string& id) const {
     return it == projects_.end() ? nullptr : &*it;
 }
 
-bool ProjectStore::SetFavorite(const std::string& id, bool favorite) {
+bool ProjectStore::SetFavorite(std::string id, bool favorite) {
     platform::NamedMutex lock(kProjectsStoreMutex);
     if (!preview_) {
         if (!lock.Lock()) {

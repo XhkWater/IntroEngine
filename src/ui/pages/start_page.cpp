@@ -845,7 +845,9 @@ void StartPage::HandleMainMouse(const UiInput& input) {
                 const RowLayout& row = layout_.rows[static_cast<size_t>(rowIndex)];
                 if (IsPressed(ClickTarget::RowStar) &&
                     row.star.contains(input.mouseX, input.mouseY)) {
-                    store_.SetFavorite(project->id, !project->favorite);
+                    store_.SetFavorite(projectId, !project->favorite);
+                    RebuildVisible();
+                    ComputeLayout();
                 } else if (IsPressed(ClickTarget::RowMore) &&
                            row.more.contains(input.mouseX, input.mouseY)) {
                     OpenProjectMenu(project->id);

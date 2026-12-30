@@ -296,6 +296,75 @@ SceneMesh MakeRingSceneMesh(int vertices) {
     return mesh;
 }
 
+SceneMesh MakeCylinderSceneMesh(int vertices) {
+    vertices = std::clamp(vertices, kSceneCircleMinVertices, kSceneCircleMaxVertices);
+    SceneMesh mesh;
+    mesh.vertices.reserve(static_cast<size_t>(vertices) * 2);
+    // 0..n-1: bottom ring (Z = -0.5), n..2n-1: top ring (Z = +0.5).
+    for (int i = 0; i < vertices; ++i) {
+        const float angle = kPi * 0.25f + 2.0f * kPi * static_cast<float>(i) /
+                            static_cast<float>(vertices);
+        const float x = 0.5f * std::cos(angle);
+        const float y = 0.5f * std::sin(angle);
+        mesh.vertices.push_back({x, y, -0.5f});
+    }
+    for (int i = 0; i < vertices; ++i) {
+        const float angle = kPi * 0.25f + 2.0f * kPi * static_cast<float>(i) /
+                            static_cast<float>(vertices);
+        const float x = 0.5f * std::cos(angle);
+        const float y = 0.5f * std::sin(angle);
+        mesh.vertices.push_back({x, y, 0.5f});
+    }
+    std::vector<uint32_t> bottom;
+    std::vector<uint32_t> top;
+    bottom.reserve(static_cast<size_t>(vertices));
+    top.reserve(static_cast<size_t>(vertices));
+    for (int i = 0; i < vertices; ++i) {
+        bottom.push_back(static_cast<uint32_t>(vertices - 1 - i));
+        top.push_back(static_cast<uint32_t>(vertices + i));
+    }
+    mesh.polygons.reserve(static_cast<size_t>(vertices) + 2);
+    mesh.polygons.push_back(std::move(bottom));
+    mesh.polygons.push_back(std::move(top));
+    for (int i = 0; i < vertices; ++i) {
+        const uint32_t next = static_cast<uint32_t>((i + 1) % vertices);
+        const uint32_t b0 = static_cast<uint32_t>(i);
+        const uint32_t b1 = next;
+        const uint32_t t0 = static_cast<uint32_t>(vertices + i);
+        const uint32_t t1 = static_cast<uint32_t>(vertices + next);
+        mesh.polygons.push_back({b0, b1, t1, t0});
+    }
+    SceneMeshResetUVs(mesh);
+    return mesh;
+}
+
+SceneMesh MakeConeSceneMesh(int vertices) {
+    vertices = std::clamp(vertices, kSceneCircleMinVertices, kSceneCircleMaxVertices);
+    SceneMesh mesh;
+    mesh.vertices.reserve(static_cast<size_t>(vertices) + 1);
+    for (int i = 0; i < vertices; ++i) {
+        const float angle = kPi * 0.25f + 2.0f * kPi * static_cast<float>(i) /
+                            static_cast<float>(vertices);
+        mesh.vertices.push_back(
+            {0.5f * std::cos(angle), 0.5f * std::sin(angle), -0.5f});
+    }
+    const uint32_t apex = static_cast<uint32_t>(vertices);
+    mesh.vertices.push_back({0.0f, 0.0f, 0.5f});
+    std::vector<uint32_t> bottom;
+    bottom.reserve(static_cast<size_t>(vertices));
+    for (int i = 0; i < vertices; ++i) {
+        bottom.push_back(static_cast<uint32_t>(vertices - 1 - i));
+    }
+    mesh.polygons.reserve(static_cast<size_t>(vertices) + 1);
+    mesh.polygons.push_back(std::move(bottom));
+    for (int i = 0; i < vertices; ++i) {
+        const uint32_t next = static_cast<uint32_t>((i + 1) % vertices);
+        mesh.polygons.push_back({static_cast<uint32_t>(i), next, apex});
+    }
+    SceneMeshResetUVs(mesh);
+    return mesh;
+}
+
 const char* SceneShapeTypeName(SceneShapeKind kind) {
     switch (kind) {
     case SceneShapeKind::Cube:
@@ -308,6 +377,10 @@ const char* SceneShapeTypeName(SceneShapeKind kind) {
         return "Circle";
     case SceneShapeKind::Ring:
         return "Ring";
+    case SceneShapeKind::Cylinder:
+        return "Cylinder";
+    case SceneShapeKind::Cone:
+        return "Cone";
     }
     return "Cube";
 }

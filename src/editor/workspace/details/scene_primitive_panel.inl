@@ -115,7 +115,10 @@ std::string EditorWorkspace::ScenePrimitivePanelHudText() const {
         return {};
     }
     const ScenePrimitivePanelState& state = scenePrimitivePanel_;
-    std::string status = state.choice == 9 ? "创建圆形" : "创建圆环";
+    std::string status = state.choice == 9
+                             ? "创建圆形"
+                             : (state.choice == 10 ? "创建圆环"
+                                                   : "创建圆锥（底部顶点数）");
     status += "   顶点数 " + std::to_string(ScenePrimitivePanelVertexCount());
     if (!state.text.empty()) {
         const int size = static_cast<int>(state.text.size());
@@ -158,13 +161,18 @@ void EditorWorkspace::RefreshScenePrimitivePanelPreview() {
         return;
     }
     const int vertices = ScenePrimitivePanelVertexCount();
-    state.preview = state.choice == 9 ? MakeCircleSceneMesh(vertices)
-                                      : MakeRingSceneMesh(vertices);
+    if (state.choice == 9) {
+        state.preview = MakeCircleSceneMesh(vertices);
+    } else if (state.choice == 10) {
+        state.preview = MakeRingSceneMesh(vertices);
+    } else {
+        state.preview = MakeConeSceneMesh(vertices);
+    }
 }
 
 bool EditorWorkspace::OpenScenePrimitivePanel(Panel& panel, int collectionId, int choice) {
     if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
-        !panel.scene.loaded || (choice != 9 && choice != 10)) {
+        !panel.scene.loaded || (choice != 9 && choice != 10 && choice != 19)) {
         return false;
     }
     if (!panel.scene.doc.IsCollection(collectionId)) {

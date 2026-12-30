@@ -232,6 +232,8 @@ enum class SceneShapeKind : int {
     Plane = 2,
     Circle = 3,
     Ring = 4,
+    Cylinder = 5,
+    Cone = 6,
 };
 
 // Where a Mesh Renderer obtains its material maps. Realtime evaluates the
@@ -282,7 +284,13 @@ constexpr int kSceneCircleMaxVertices = 512;
 SceneMesh MakePlaneSceneMesh();
 SceneMesh MakeCircleSceneMesh(int vertices = kSceneCircleDefaultVertices);
 SceneMesh MakeRingSceneMesh(int vertices = kSceneCircleDefaultVertices);
-// Serialized .iscene "type" string ("Cube", "Sphere", "Plane", "Circle", "Ring").
+// Solid primitives of the same 1x1x1 scale: Cylinder and Cone are centred on
+// the origin, Z up. Cylinder has a radius-0.5 top and bottom n-gon joined by
+// n side quads; Cone has a radius-0.5 base n-gon and an apex at +0.5. Both
+// accept 3..512 vertices (default 32).
+SceneMesh MakeCylinderSceneMesh(int vertices = kSceneCircleDefaultVertices);
+SceneMesh MakeConeSceneMesh(int vertices = kSceneCircleDefaultVertices);
+// Serialized .iscene "type" string ("Cube", "Sphere", "Plane", "Circle", "Ring", "Cylinder", "Cone").
 const char* SceneShapeTypeName(SceneShapeKind kind);
 SceneMeshRenderer MakeDefaultSceneMeshRenderer();
 // UV helpers. Default UVs use an upright per-face box projection normalised to
@@ -704,6 +712,10 @@ public:
     int AddPlaneObject(int collectionId);
     int AddCircleObject(int collectionId, int vertices = kSceneCircleDefaultVertices);
     int AddRingObject(int collectionId, int vertices = kSceneCircleDefaultVertices);
+    // Creates a 圆柱体 / 圆锥体 solid shape. Cone uses the requested base
+    // vertex count (clamped to 3..512).
+    int AddCylinderObject(int collectionId, int vertices = kSceneCircleDefaultVertices);
+    int AddConeObject(int collectionId, int vertices = kSceneCircleDefaultVertices);
     // Creates an object owning Transform + Light with Unity's defaults for
     // the requested light type in the given collection.
     int AddLightObject(int collectionId, SceneLightType type);

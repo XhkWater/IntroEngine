@@ -477,8 +477,10 @@
         moveTo(ws.ActionMenuItemRect(2).center().x, ws.ActionMenuItemRect(2).center().y);
         check(ws.ActionSubmenuOpen() && ws.ActionSubmenuLabelAt(0) == "正方体" &&
                   ws.ActionSubmenuLabelAt(1) == "球体" &&
-                  ws.ActionSubmenuLabelAt(2).empty() && !ws.ActionChildMenuOpen(),
-              "hovering 形状 opens a flyout listing 正方体 and 球体");
+                  ws.ActionSubmenuLabelAt(2) == "圆柱体" &&
+                  ws.ActionSubmenuLabelAt(3) == "圆锥体" &&
+                  ws.ActionSubmenuLabelAt(4).empty() && !ws.ActionChildMenuOpen(),
+              "hovering 形状 opens a flyout listing 正方体 / 球体 / 圆柱体 / 圆锥体");
         clickAt(ws.ActionSubmenuItemRect(0).center().x, ws.ActionSubmenuItemRect(0).center().y);
         const int cubeId = ws.ActiveObjectId(panel);
         check(cubeId >= 0 && ws.SceneObjectName(panel, cubeId) == "正方体" &&

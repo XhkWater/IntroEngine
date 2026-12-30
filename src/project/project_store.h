@@ -39,7 +39,10 @@ public:
     Project* FindById(const std::string& id);
     const Project* FindById(const std::string& id) const;
 
-    bool SetFavorite(const std::string& id, bool favorite);
+    // `id` is taken by value: the merge with disk below may replace the
+    // projects vector, so callers such as StartPage may pass a reference into
+    // an element of the current snapshot safely.
+    bool SetFavorite(std::string id, bool favorite);
 
     bool CreateProject(const std::string& name, const std::filesystem::path& parent,
                        Project& outProject, std::string& errorMessage,

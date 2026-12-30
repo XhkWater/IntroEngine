@@ -1527,7 +1527,7 @@ private:
         bool active = false;
         int panelId = -1;
         int collectionId = -1;
-        int choice = 9; // 9 = 圆形, 10 = 圆环
+        int choice = 9; // 9 = 圆形, 10 = 圆环, 19 = 圆锥体（底部顶点数）
         std::string text = "32";
         bool textSelected = true;
         int textCursor = 2;
@@ -2236,8 +2236,9 @@ private:
     // Scene outliner actions, clipboard and drag / drop
     // Adds the object chosen in the shared object chooser: 0 = Empty,
     // 1..4 = Directional / Point / Spot / Area light, 5 = Cube, 6 = Sphere,
-    // 7 = Camera, 8 = Plane, 9 = Circle, 10 = Ring.  Circle / Ring with
-    // vertexCount <= 0 open the 顶点数 panel instead of creating immediately.
+    // 7 = Camera, 8 = Plane, 9 = Circle, 10 = Ring, 18 = Cylinder, 19 = Cone.
+    // Circle / Ring / Cone with vertexCount <= 0 open the 顶点数 panel instead
+    // of creating immediately.
     int AddOutlinerObject(Panel& panel, int collectionId, int choice,
                           int vertexCount = 0);
     bool OpenScenePrimitivePanel(Panel& panel, int collectionId, int choice);

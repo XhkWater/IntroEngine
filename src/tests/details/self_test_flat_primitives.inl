@@ -6,9 +6,13 @@
         const int planeId = flatDoc.AddPlaneObject(rootCollection);
         const int squareId = flatDoc.AddCircleObject(rootCollection, 4);
         const int ringId = flatDoc.AddRingObject(rootCollection, 4);
+        const int cylinderId = flatDoc.AddCylinderObject(rootCollection, 8);
+        const int coneId = flatDoc.AddConeObject(rootCollection, 6);
         const SceneObject* planeObject = flatDoc.FindObject(planeId);
         const SceneObject* squareObject = flatDoc.FindObject(squareId);
         const SceneObject* ringObject = flatDoc.FindObject(ringId);
+        const SceneObject* cylinderObject = flatDoc.FindObject(cylinderId);
+        const SceneObject* coneObject = flatDoc.FindObject(coneId);
         const bool planeOk =
             planeObject && planeObject->mesh.has_value() &&
             planeObject->shapeKind == SceneShapeKind::Plane &&
@@ -53,8 +57,32 @@
             ringClosedLoop =
                 edge.a == std::min(a, b) && edge.b == std::max(a, b);
         }
-        check(planeOk && squareOk && axisAlignedSquare && ringOk,
-              "平面 / 圆形 / 圆环 create editable flat meshes; the ring is a closed wire loop with no polygon faces");
+        const bool cylinderOk =
+            cylinderObject && cylinderObject->mesh.has_value() &&
+            cylinderObject->shapeKind == SceneShapeKind::Cylinder &&
+            cylinderObject->name == "圆柱体" &&
+            cylinderObject->mesh->vertices.size() == 16 &&
+            cylinderObject->mesh->polygons.size() == 10 &&
+            cylinderObject->meshRenderers.size() == 1 &&
+            cylinderObject->meshRenderers[0].faces.size() == 10 &&
+            SceneMeshHasValidUVs(*cylinderObject->mesh);
+        const bool coneOk =
+            coneObject && coneObject->mesh.has_value() &&
+            coneObject->shapeKind == SceneShapeKind::Cone &&
+            coneObject->name == "圆锥体" &&
+            coneObject->mesh->vertices.size() == 7 &&
+            coneObject->mesh->polygons.size() == 7 &&
+            coneObject->mesh->polygons.back().size() == 3 &&
+            coneObject->meshRenderers.size() == 1 &&
+            coneObject->meshRenderers[0].faces.size() == 7 &&
+            SceneMeshHasValidUVs(*coneObject->mesh);
+        check(planeOk && squareOk && axisAlignedSquare && ringOk && cylinderOk && coneOk,
+              "平面 / 圆形 / 圆环 / 圆柱体 / 圆锥体 create editable meshes; the ring is a closed wire loop with no polygon faces");
+        check(MakeCylinderSceneMesh(9999).vertices.size() ==
+                  static_cast<size_t>(kSceneCircleMaxVertices) * 2 &&
+                  MakeConeSceneMesh(1).vertices.size() ==
+                      static_cast<size_t>(kSceneCircleMinVertices) + 1,
+              "圆柱体 and 圆锥体 clamp their base vertex counts to 3..512");
         check(ringClosedLoop && MakeRingSceneMesh(9999).vertices.size() ==
                                     static_cast<size_t>(kSceneCircleMaxVertices) &&
                   MakeRingSceneMesh(9999).wireEdges.size() ==
@@ -74,15 +102,24 @@
         const SceneObject* loadedPlane = flatLoaded.FindObject(planeId);
         const SceneObject* loadedSquare = flatLoaded.FindObject(squareId);
         const SceneObject* loadedRing = flatLoaded.FindObject(ringId);
+        const SceneObject* loadedCylinder = flatLoaded.FindObject(cylinderId);
+        const SceneObject* loadedCone = flatLoaded.FindObject(coneId);
         check(flatSaved && flatLoadedOk && loadedPlane && loadedSquare && loadedRing &&
+                  loadedCylinder && loadedCone &&
                   loadedPlane->shapeKind == SceneShapeKind::Plane &&
                   loadedSquare->shapeKind == SceneShapeKind::Circle &&
                   loadedRing->shapeKind == SceneShapeKind::Ring &&
+                  loadedCylinder->shapeKind == SceneShapeKind::Cylinder &&
+                  loadedCone->shapeKind == SceneShapeKind::Cone &&
                   loadedSquare->mesh && loadedSquare->mesh->vertices.size() == 4 &&
                   loadedRing->mesh && loadedRing->mesh->vertices.size() == 4 &&
                   loadedRing->mesh->polygons.empty() &&
-                  loadedRing->mesh->wireEdges.size() == 4,
-              "the new plane / circle / wire-ring shape types and their meshes survive a save and reload");
+                  loadedRing->mesh->wireEdges.size() == 4 &&
+                  loadedCylinder->mesh && loadedCylinder->mesh->vertices.size() == 16 &&
+                  loadedCylinder->mesh->polygons.size() == 10 &&
+                  loadedCone->mesh && loadedCone->mesh->vertices.size() == 7 &&
+                  loadedCone->mesh->polygons.size() == 7,
+              "the plane / circle / wire-ring / cylinder / cone shape types and their meshes survive a save and reload");
     }
 
     if (fontOk) {

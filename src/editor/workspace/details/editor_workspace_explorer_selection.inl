@@ -1242,7 +1242,22 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             // (8..10).  Circle and Ring open their 顶点数 panel first.
             int choice = -1;
             if (actionMenu_.childParentSubItem == 2) {
-                choice = pressedChildItem == 0 ? 5 : (pressedChildItem == 1 ? 6 : -1);
+                switch (pressedChildItem) {
+                case 0:
+                    choice = 5;
+                    break;
+                case 1:
+                    choice = 6;
+                    break;
+                case 2:
+                    choice = 18;
+                    break;
+                case 3:
+                    choice = 19;
+                    break;
+                default:
+                    break;
+                }
             } else if (actionMenu_.childParentSubItem == 4) {
                 choice = pressedChildItem == 0 ? 8
                                                : (pressedChildItem == 1
@@ -1280,9 +1295,22 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
                                  ? 1 + pressedSubmenuItem
                                  : -1;
                 } else if (parentItem == 2) {
-                    choice = pressedSubmenuItem == 0
-                                 ? 5
-                                 : (pressedSubmenuItem == 1 ? 6 : -1);
+                    switch (pressedSubmenuItem) {
+                    case 0:
+                        choice = 5;
+                        break;
+                    case 1:
+                        choice = 6;
+                        break;
+                    case 2:
+                        choice = 18;
+                        break;
+                    case 3:
+                        choice = 19;
+                        break;
+                    default:
+                        break;
+                    }
                 } else if (parentItem == 4) {
                     // 平面 lists 平面 / 圆形 / 圆环.  Circle and Ring open
                     // their 顶点数 panel with the default requested count.

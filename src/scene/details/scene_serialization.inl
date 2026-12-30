@@ -795,6 +795,10 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                 declaredShape = SceneShapeKind::Circle;
             } else if (declaredType == "Ring") {
                 declaredShape = SceneShapeKind::Ring;
+            } else if (declaredType == "Cylinder") {
+                declaredShape = SceneShapeKind::Cylinder;
+            } else if (declaredType == "Cone") {
+                declaredShape = SceneShapeKind::Cone;
             }
             if (!object.mesh.has_value() && (listedMesh || declaredShape.has_value())) {
                 switch (declaredShape.value_or(SceneShapeKind::Cube)) {
@@ -809,6 +813,12 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                     break;
                 case SceneShapeKind::Ring:
                     object.mesh = MakeRingSceneMesh();
+                    break;
+                case SceneShapeKind::Cylinder:
+                    object.mesh = MakeCylinderSceneMesh();
+                    break;
+                case SceneShapeKind::Cone:
+                    object.mesh = MakeConeSceneMesh();
                     break;
                 case SceneShapeKind::Cube:
                 default:
