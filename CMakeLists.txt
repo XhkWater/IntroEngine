@@ -323,6 +323,7 @@ target_link_libraries(IntroEngine PRIVATE
     comctl32
     imm32
     windowscodecs
+    winmm
 )
 
 set_property(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" PROPERTY VS_DPI_AWARE "PerMonitor")

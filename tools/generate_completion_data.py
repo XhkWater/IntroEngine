@@ -36,7 +36,8 @@ def main() -> None:
     for name in ("Vector2", "Vector3", "Vector4", "Transform", "KeyCode", "MouseButton",
                  "FieldValue", "ComponentProp", "BuiltinComponent", "GameObject", "Component",
                  "ScriptApi", "Time", "Input", "Debug", "Scene", "Action", "Detail",
-                 "Collider", "Rigidbody", "ColliderShape", "CapsuleDirection", "ForceMode"):
+                 "Collider", "Rigidbody", "ColliderShape", "CapsuleDirection", "ForceMode",
+                 "Audio", "Window"):
         kind = ("Enum" if name in ("KeyCode", "MouseButton", "ColliderShape", "CapsuleDirection", "ForceMode") else
                 ("Namespace" if name in ("Detail", "Scene", "Action") else "Type"))
         add(name, name, kind, "IE")
@@ -113,6 +114,38 @@ def main() -> None:
             ("GetMouseButton", "static bool GetMouseButton(MouseButton button)", "Method"),
             ("GetMouseButtonDown", "static bool GetMouseButtonDown(MouseButton button)", "Method"),
             ("GetMouseButtonUp", "static bool GetMouseButtonUp(MouseButton button)", "Method"),
+        ],
+        "Audio": [
+            ("Play", "static bool Play(const std::string& path, bool loop=false, float volume=1.0f)", "Method"),
+            ("Play", "static bool Play(const std::string& path, float volume)", "Method"),
+            ("PlayOneShot", "static bool PlayOneShot(const std::string& path, float volume=1.0f)", "Method"),
+            ("Stop", "static void Stop()", "Method"),
+            ("Pause", "static bool Pause()", "Method"),
+            ("Resume", "static bool Resume()", "Method"),
+            ("IsPlaying", "static bool IsPlaying()", "Method"),
+            ("IsPaused", "static bool IsPaused()", "Method"),
+            ("SetVolume", "static bool SetVolume(float volume)", "Method"),
+            ("GetVolume", "static float GetVolume()", "Method"),
+            ("GetDuration", "static float GetDuration()", "Method"),
+            ("GetPosition", "static float GetPosition()", "Method"),
+            ("SetPosition", "static bool SetPosition(float seconds)", "Method"),
+        ],
+        "Window": [
+            ("GetWidth", "static int GetWidth()", "Method"),
+            ("GetHeight", "static int GetHeight()", "Method"),
+            ("GetSize", "static Vector2 GetSize()", "Method"),
+            ("SetSize", "static bool SetSize(int width, int height)", "Method"),
+            ("GetPosition", "static Vector2 GetPosition()", "Method"),
+            ("SetPosition", "static bool SetPosition(int x, int y)", "Method"),
+            ("GetTitle", "static std::string GetTitle()", "Method"),
+            ("SetTitle", "static bool SetTitle(const std::string& title)", "Method"),
+            ("IsFullscreen", "static bool IsFullscreen()", "Method"),
+            ("SetFullscreen", "static bool SetFullscreen(bool fullscreen)", "Method"),
+            ("ToggleFullscreen", "static bool ToggleFullscreen()", "Method"),
+            ("IsDecorated", "static bool IsDecorated()", "Method"),
+            ("SetDecorated", "static bool SetDecorated(bool decorated)", "Method"),
+            ("IsTitleBarVisible", "static bool IsTitleBarVisible()", "Method"),
+            ("SetTitleBarVisible", "static bool SetTitleBarVisible(bool visible)", "Method"),
         ],
         "FieldValue": [
             ("type", "int", "Field"), ("value", "double[4]", "Field"),
@@ -229,6 +262,8 @@ def main() -> None:
             ("InitGameObject", "void (*)(const Detail::GameObjectApi*)", "Field"),
             ("GetClassSourcePath", "const char* (*)(int)", "Field"),
             ("SetFPS", "void (*)(float)", "Field"),
+            ("InitAudio", "void (*)(const Detail::AudioApi*)", "Field"),
+            ("InitWindow", "void (*)(const Detail::WindowApi*)", "Field"),
         ],
         "Detail": [
             ("RotateEulerDegrees", "Vector3 RotateEulerDegrees(const Vector3&,const Vector3&)", "Method"),
@@ -243,6 +278,8 @@ def main() -> None:
             ("g_getMouseButtonDown", "MouseButtonFn", "Field"),
             ("g_getMouseButtonUp", "MouseButtonFn", "Field"),
             ("g_gameObjectApi", "const GameObjectApi*", "Field"),
+            ("g_audioApi", "const AudioApi*", "Field"),
+            ("g_windowApi", "const WindowApi*", "Field"),
         ],
     }
     for cls, items in members.items():

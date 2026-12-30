@@ -1697,6 +1697,10 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
            "}\n";
     out << "static void ie_InitFixedInterval(IE::Detail::SetFixedIntervalFn setter) { "
            "IE::Detail::g_setFixedInterval = setter; }\n";
+    out << "static void ie_InitAudio(const IE::Detail::AudioApi* audioApi) { "
+           "IE::Detail::g_audioApi = audioApi; }\n";
+    out << "static void ie_InitWindow(const IE::Detail::WindowApi* windowApi) { "
+           "IE::Detail::g_windowApi = windowApi; }\n";
     out << "extern \"C\" __declspec(dllexport) const IE::ScriptApi* IE_GetScriptApi() {\n"
            "    static const IE::ScriptApi api = {\n"
            "        &ie_InitRuntime, &ie_SetDeltaTime, &ie_GetClassCount, &ie_GetClassName,\n"
@@ -1706,7 +1710,8 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
            "        &ie_GetFieldString, &ie_SetFieldString, &ie_InitDebug, &ie_InitMouse,\n"
             "        &ie_InitMouseButtons, &ie_InitGameObject, &ie_GetClassSourcePath,\n"
             "        &ie_SetFPS, &ie_CallFixedUpdate, &ie_SetFixedInterval, &ie_SetFixedTime,\n"
-            "        &ie_CallPhysicsEvent, &ie_InitFixedInterval};\n"
+            "        &ie_CallPhysicsEvent, &ie_InitFixedInterval, &ie_InitAudio,\n"
+            "        &ie_InitWindow};\n"
            "    return &api;\n"
            "}\n";
     out << "extern \"C\" __declspec(dllexport) int IE_GetScriptApiVersion() {\n"

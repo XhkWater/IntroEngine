@@ -400,6 +400,40 @@ inline MouseButtonFn g_getMouseButton = nullptr;
 inline MouseButtonFn g_getMouseButtonDown = nullptr;
 inline MouseButtonFn g_getMouseButtonUp = nullptr;
 
+// Runtime host services for IE::Audio. Paths are resolved relative to the
+// project root; there is one active playback at a time. The headless player
+// keeps the same state machine without opening an audio device.
+struct AudioApi {
+    bool (*Play)(const char* path, bool loop, float volume);
+    void (*Stop)();
+    bool (*Pause)();
+    bool (*Resume)();
+    bool (*IsPlaying)();
+    bool (*IsPaused)();
+    bool (*SetVolume)(float volume);
+    float (*GetVolume)();
+    float (*GetDuration)();
+    float (*GetPosition)();
+    bool (*SetPosition)(float seconds);
+};
+inline const AudioApi* g_audioApi = nullptr;
+
+// Runtime host services for IE::Window. Width, height and position use the
+// same screen coordinates as GLFW; title bar visibility maps to GLFW_DECORATED.
+struct WindowApi {
+    bool (*GetSize)(int* width, int* height);
+    bool (*GetPosition)(int* x, int* y);
+    const char* (*GetTitle)();
+    bool (*SetSize)(int width, int height);
+    bool (*SetPosition)(int x, int y);
+    bool (*SetTitle)(const char* title);
+    bool (*IsFullscreen)();
+    bool (*SetFullscreen)(bool fullscreen);
+    bool (*IsDecorated)();
+    bool (*SetDecorated)(bool decorated);
+};
+inline const WindowApi* g_windowApi = nullptr;
+
 // Host services backing GameObject and the IE::Scene helpers. The host owns
 // the scene document; every id is a SceneDocument object / collection id.
 struct PhysicsApi {
@@ -578,6 +612,202 @@ struct Input {
         return Detail::g_getMouseButtonUp != nullptr &&
                Detail::g_getMouseButtonUp(static_cast<int>(button));
     }
+};
+
+// Audio playback from a running script. Relative paths are resolved against
+// the project root. Only one sound is active at a time: starting another sound
+// stops the previous one. `Play` accepts WAV / MP3 / WMA / MIDI files and
+// returns false for invalid paths or unsupported files.
+struct Audio {
+    // Starts a sound. `loop` repeats until Stop; `volume` is clamped to [0, 1].
+    static bool Play(const std::string& path, bool loop = false, float volume = 1.0f) {
+        if (Detail::g_audioApi == nullptr || Detail::g_audioApi->Play == nullptr) {
+            return false;
+        }
+        return Detail::g_audioApi->Play(path.c_str(), loop, volume);
+    }
+    // Convenience overload for a one-shot sound at a given volume.
+    static bool Play(const std::string& path, float volume) {
+        return Play(path, false, volume);
+    }
+    static bool PlayOneShot(const std::string& path, float volume = 1.0f) {
+        return Play(path, false, volume);
+    }
+    static bool PlaySound(const std::string& path, bool loop = false,
+                          float volume = 1.0f) {
+        return Play(path, loop, volume);
+    }
+    // Stops and unloads the active sound.
+    static void Stop() {
+        if (Detail::g_audioApi != nullptr && Detail::g_audioApi->Stop != nullptr) {
+            Detail::g_audioApi->Stop();
+        }
+    }
+    static void StopAll() { Stop(); }
+    static bool Pause() {
+        return Detail::g_audioApi != nullptr && Detail::g_audioApi->Pause != nullptr &&
+               Detail::g_audioApi->Pause();
+    }
+    static bool Resume() {
+        return Detail::g_audioApi != nullptr && Detail::g_audioApi->Resume != nullptr &&
+               Detail::g_audioApi->Resume();
+    }
+    // True while a sound is advancing (paused sounds are not playing).
+    static bool IsPlaying() {
+        return Detail::g_audioApi != nullptr && Detail::g_audioApi->IsPlaying != nullptr &&
+               Detail::g_audioApi->IsPlaying();
+    }
+    static bool IsPaused() {
+        return Detail::g_audioApi != nullptr && Detail::g_audioApi->IsPaused != nullptr &&
+               Detail::g_audioApi->IsPaused();
+    }
+    // Returns true when accepted; finite values are clamped to [0, 1].
+    static bool SetVolume(float volume) {
+        return Detail::g_audioApi != nullptr && Detail::g_audioApi->SetVolume != nullptr &&
+               Detail::g_audioApi->SetVolume(volume);
+    }
+    static float GetVolume() {
+        return Detail::g_audioApi != nullptr && Detail::g_audioApi->GetVolume != nullptr
+                   ? Detail::g_audioApi->GetVolume()
+                   : 0.0f;
+    }
+    static bool SetMasterVolume(float volume) { return SetVolume(volume); }
+    static float GetMasterVolume() { return GetVolume(); }
+    // Length of the active sound in seconds (0 when unknown / stopped).
+    static float GetDuration() {
+        return Detail::g_audioApi != nullptr && Detail::g_audioApi->GetDuration != nullptr
+                   ? Detail::g_audioApi->GetDuration()
+                   : 0.0f;
+    }
+    // Current playback position in seconds.
+    static float GetPosition() {
+        return Detail::g_audioApi != nullptr && Detail::g_audioApi->GetPosition != nullptr
+                   ? Detail::g_audioApi->GetPosition()
+                   : 0.0f;
+    }
+    // Seeks within the active sound (clamped to its duration).
+    static bool SetPosition(float seconds) {
+        return Detail::g_audioApi != nullptr && Detail::g_audioApi->SetPosition != nullptr &&
+               Detail::g_audioApi->SetPosition(seconds);
+    }
+    static bool Seek(float seconds) { return SetPosition(seconds); }
+};
+
+// Query and modify the running game window. Width / height / position are
+// screen coordinates (not framebuffer pixels). Title bar visibility is the
+// decorated state; the title text is controlled separately by GetTitle /
+// SetTitle. Fullscreen switches to the primary monitor and restores the last
+// windowed position and size when switched back.
+struct Window {
+    static bool TryGetSize(int& width, int& height) {
+        if (Detail::g_windowApi == nullptr || Detail::g_windowApi->GetSize == nullptr) {
+            return false;
+        }
+        int w = 0;
+        int h = 0;
+        if (!Detail::g_windowApi->GetSize(&w, &h) || w <= 0 || h <= 0) {
+            return false;
+        }
+        width = w;
+        height = h;
+        return true;
+    }
+    static int GetWidth() {
+        int width = 0;
+        int height = 0;
+        return TryGetSize(width, height) ? width : 0;
+    }
+    static int GetHeight() {
+        int width = 0;
+        int height = 0;
+        return TryGetSize(width, height) ? height : 0;
+    }
+    static Vector2 GetSize() {
+        int width = 0;
+        int height = 0;
+        return TryGetSize(width, height)
+                   ? Vector2{static_cast<float>(width), static_cast<float>(height)}
+                   : Vector2{};
+    }
+    static bool TryGetPosition(int& x, int& y) {
+        if (Detail::g_windowApi == nullptr || Detail::g_windowApi->GetPosition == nullptr) {
+            return false;
+        }
+        int px = 0;
+        int py = 0;
+        if (!Detail::g_windowApi->GetPosition(&px, &py)) {
+            return false;
+        }
+        x = px;
+        y = py;
+        return true;
+    }
+    static Vector2 GetPosition() {
+        int x = 0;
+        int y = 0;
+        return TryGetPosition(x, y)
+                   ? Vector2{static_cast<float>(x), static_cast<float>(y)}
+                   : Vector2{};
+    }
+    // Resize the window (width and height must be positive).
+    static bool SetSize(int width, int height) {
+        return Detail::g_windowApi != nullptr && Detail::g_windowApi->SetSize != nullptr &&
+               width > 0 && height > 0 && Detail::g_windowApi->SetSize(width, height);
+    }
+    static bool SetSize(const Vector2& size) {
+        if (!std::isfinite(size.x) || !std::isfinite(size.y)) {
+            return false;
+        }
+        return SetSize(static_cast<int>(std::lround(size.x)),
+                       static_cast<int>(std::lround(size.y)));
+    }
+    // Moves the window's top-left corner in desktop coordinates.
+    static bool SetPosition(int x, int y) {
+        return Detail::g_windowApi != nullptr && Detail::g_windowApi->SetPosition != nullptr &&
+               Detail::g_windowApi->SetPosition(x, y);
+    }
+    static bool SetPosition(const Vector2& position) {
+        if (!std::isfinite(position.x) || !std::isfinite(position.y)) {
+            return false;
+        }
+        return SetPosition(static_cast<int>(std::lround(position.x)),
+                           static_cast<int>(std::lround(position.y)));
+    }
+    static std::string GetTitle() {
+        if (Detail::g_windowApi == nullptr || Detail::g_windowApi->GetTitle == nullptr) {
+            return {};
+        }
+        const char* title = Detail::g_windowApi->GetTitle();
+        return title != nullptr ? std::string(title) : std::string();
+    }
+    static bool SetTitle(const std::string& title) {
+        return Detail::g_windowApi != nullptr && Detail::g_windowApi->SetTitle != nullptr &&
+               Detail::g_windowApi->SetTitle(title.c_str());
+    }
+    static bool IsFullscreen() {
+        return Detail::g_windowApi != nullptr && Detail::g_windowApi->IsFullscreen != nullptr &&
+               Detail::g_windowApi->IsFullscreen();
+    }
+    static bool SetFullscreen(bool fullscreen) {
+        return Detail::g_windowApi != nullptr && Detail::g_windowApi->SetFullscreen != nullptr &&
+               Detail::g_windowApi->SetFullscreen(fullscreen);
+    }
+    static bool ToggleFullscreen() { return SetFullscreen(!IsFullscreen()); }
+    static bool IsWindowed() { return !IsFullscreen(); }
+    // True while the native title bar and window frame are shown.
+    static bool IsDecorated() {
+        return Detail::g_windowApi != nullptr && Detail::g_windowApi->IsDecorated != nullptr &&
+               Detail::g_windowApi->IsDecorated();
+    }
+    static bool SetDecorated(bool decorated) {
+        return Detail::g_windowApi != nullptr && Detail::g_windowApi->SetDecorated != nullptr &&
+               Detail::g_windowApi->SetDecorated(decorated);
+    }
+    static bool IsTitleBarVisible() { return IsDecorated(); }
+    static bool SetTitleBarVisible(bool visible) { return SetDecorated(visible); }
+    static bool SetTitlebarVisible(bool visible) { return SetDecorated(visible); }
+    static bool ShowTitleBar(bool visible = true) { return SetDecorated(visible); }
+    static bool HideTitleBar() { return SetDecorated(false); }
 };
 
 // Debug output from a running script. Levels are informational only:
@@ -1995,7 +2225,7 @@ inline void StopAll() {
 // 4 = std::string, 5 = Vector2 (double[2]), 6 = Vector4 (double[4]).
 // Numeric fields use GetFieldValue / SetFieldValue with one double per
 // component (out[0] for scalars); strings use GetFieldString / SetFieldString.
-constexpr int kScriptApiVersion = 9;
+constexpr int kScriptApiVersion = 10;
 struct ScriptApi {
     void (*InitRuntime)(bool (*getKey)(int));
     void (*SetDeltaTime)(float);
@@ -2042,6 +2272,9 @@ struct ScriptApi {
     // 3..5 = OnTriggerEnter / Stay / Exit. `other` is the other Collider.
     void (*CallPhysicsEvent)(Component* component, int event, Collider* other);
     void (*InitFixedInterval)(Detail::SetFixedIntervalFn setter);
+    // Audio playback and window control. Appended for API version 10.
+    void (*InitAudio)(const Detail::AudioApi* audioApi);
+    void (*InitWindow)(const Detail::WindowApi* windowApi);
 };
 
 } // namespace IE

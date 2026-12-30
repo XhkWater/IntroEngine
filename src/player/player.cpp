@@ -16,6 +16,7 @@
 
 #include <GLFW/glfw3.h>
 #include <nlohmann/json.hpp>
+#include <mmsystem.h>
 
 #include <algorithm>
 #include <cmath>
@@ -274,6 +275,644 @@ bool PlayerGetMouseButtonDown(int button) {
 
 bool PlayerGetMouseButtonUp(int button) {
     return button >= 0 && button < 8 && g_mouseButtonReleased[button];
+}
+
+// ---------------------------------------------------------------------------
+// Window script API (GLFW + desktop state, or virtual state while hidden)
+// ---------------------------------------------------------------------------
+
+struct PlayerWindowState {
+    bool hidden = false;
+    bool fullscreen = false;
+    bool decorated = true;
+    std::string title;
+    int windowedX = 0;
+    int windowedY = 0;
+    int windowedW = 1280;
+    int windowedH = 800;
+    int virtualX = 0;
+    int virtualY = 0;
+    int virtualW = 1280;
+    int virtualH = 800;
+};
+PlayerWindowState g_playerWindowState;
+
+void PlayerResetWindowState(bool hidden, const std::string& title, int x, int y, int width,
+                            int height) {
+    g_playerWindowState = PlayerWindowState{};
+    g_playerWindowState.hidden = hidden;
+    g_playerWindowState.title = title;
+    g_playerWindowState.windowedX = x;
+    g_playerWindowState.windowedY = y;
+    g_playerWindowState.windowedW = std::max(1, width);
+    g_playerWindowState.windowedH = std::max(1, height);
+    g_playerWindowState.virtualX = g_playerWindowState.windowedX;
+    g_playerWindowState.virtualY = g_playerWindowState.windowedY;
+    g_playerWindowState.virtualW = g_playerWindowState.windowedW;
+    g_playerWindowState.virtualH = g_playerWindowState.windowedH;
+}
+
+bool PlayerWindowGetSize(int* width, int* height) {
+    if (width == nullptr || height == nullptr) {
+        return false;
+    }
+    if (g_playerWindowState.hidden) {
+        *width = g_playerWindowState.virtualW;
+        *height = g_playerWindowState.virtualH;
+        return *width > 0 && *height > 0;
+    }
+    if (g_playerWindow == nullptr) {
+        return false;
+    }
+    glfwGetWindowSize(g_playerWindow, width, height);
+    return *width > 0 && *height > 0;
+}
+
+bool PlayerWindowGetPosition(int* x, int* y) {
+    if (x == nullptr || y == nullptr) {
+        return false;
+    }
+    if (g_playerWindowState.hidden) {
+        *x = g_playerWindowState.virtualX;
+        *y = g_playerWindowState.virtualY;
+        return true;
+    }
+    if (g_playerWindow == nullptr) {
+        return false;
+    }
+    glfwGetWindowPos(g_playerWindow, x, y);
+    return true;
+}
+
+const char* PlayerWindowGetTitle() { return g_playerWindowState.title.c_str(); }
+
+bool PlayerWindowSetTitle(const char* title) {
+    if (title == nullptr) {
+        return false;
+    }
+    g_playerWindowState.title = title;
+    if (!g_playerWindowState.hidden && g_playerWindow != nullptr) {
+        glfwSetWindowTitle(g_playerWindow, title);
+    }
+    return true;
+}
+
+bool PlayerWindowSetSize(int width, int height) {
+    if (width <= 0 || height <= 0) {
+        return false;
+    }
+    if (g_playerWindowState.hidden) {
+        g_playerWindowState.virtualW = width;
+        g_playerWindowState.virtualH = height;
+        if (!g_playerWindowState.fullscreen) {
+            g_playerWindowState.windowedW = width;
+            g_playerWindowState.windowedH = height;
+        }
+        return true;
+    }
+    if (g_playerWindow == nullptr) {
+        return false;
+    }
+    glfwSetWindowSize(g_playerWindow, width, height);
+    return true;
+}
+
+bool PlayerWindowSetPosition(int x, int y) {
+    if (g_playerWindowState.hidden) {
+        g_playerWindowState.virtualX = x;
+        g_playerWindowState.virtualY = y;
+        if (!g_playerWindowState.fullscreen) {
+            g_playerWindowState.windowedX = x;
+            g_playerWindowState.windowedY = y;
+        }
+        return true;
+    }
+    if (g_playerWindow == nullptr) {
+        return false;
+    }
+    glfwSetWindowPos(g_playerWindow, x, y);
+    return true;
+}
+
+bool PlayerWindowIsFullscreen() {
+    if (g_playerWindowState.hidden) {
+        return g_playerWindowState.fullscreen;
+    }
+    return g_playerWindow != nullptr && glfwGetWindowMonitor(g_playerWindow) != nullptr;
+}
+
+bool PlayerWindowSetFullscreen(bool fullscreen) {
+    if (g_playerWindowState.hidden) {
+        if (fullscreen == g_playerWindowState.fullscreen) {
+            return true;
+        }
+        if (fullscreen) {
+            GLFWmonitor* monitor = glfwGetPrimaryMonitor();
+            const GLFWvidmode* mode = monitor != nullptr ? glfwGetVideoMode(monitor) : nullptr;
+            if (mode == nullptr) {
+                return false;
+            }
+            g_playerWindowState.windowedX = g_playerWindowState.virtualX;
+            g_playerWindowState.windowedY = g_playerWindowState.virtualY;
+            g_playerWindowState.windowedW = g_playerWindowState.virtualW;
+            g_playerWindowState.windowedH = g_playerWindowState.virtualH;
+            g_playerWindowState.virtualX = 0;
+            g_playerWindowState.virtualY = 0;
+            g_playerWindowState.virtualW = mode->width;
+            g_playerWindowState.virtualH = mode->height;
+            g_playerWindowState.fullscreen = true;
+        } else {
+            g_playerWindowState.virtualX = g_playerWindowState.windowedX;
+            g_playerWindowState.virtualY = g_playerWindowState.windowedY;
+            g_playerWindowState.virtualW = g_playerWindowState.windowedW;
+            g_playerWindowState.virtualH = g_playerWindowState.windowedH;
+            g_playerWindowState.fullscreen = false;
+        }
+        return true;
+    }
+    if (g_playerWindow == nullptr) {
+        return false;
+    }
+    if (fullscreen == PlayerWindowIsFullscreen()) {
+        return true;
+    }
+    if (fullscreen) {
+        GLFWmonitor* monitor = glfwGetPrimaryMonitor();
+        const GLFWvidmode* mode = monitor != nullptr ? glfwGetVideoMode(monitor) : nullptr;
+        if (mode == nullptr) {
+            return false;
+        }
+        glfwGetWindowPos(g_playerWindow, &g_playerWindowState.windowedX,
+                         &g_playerWindowState.windowedY);
+        glfwGetWindowSize(g_playerWindow, &g_playerWindowState.windowedW,
+                          &g_playerWindowState.windowedH);
+        glfwSetWindowMonitor(g_playerWindow, monitor, 0, 0, mode->width, mode->height,
+                             mode->refreshRate);
+    } else {
+        glfwSetWindowMonitor(g_playerWindow, nullptr, g_playerWindowState.windowedX,
+                             g_playerWindowState.windowedY, g_playerWindowState.windowedW,
+                             g_playerWindowState.windowedH, 0);
+    }
+    return true;
+}
+
+bool PlayerWindowIsDecorated() {
+    if (g_playerWindowState.hidden) {
+        return g_playerWindowState.decorated;
+    }
+    return g_playerWindow != nullptr &&
+           glfwGetWindowAttrib(g_playerWindow, GLFW_DECORATED) == GLFW_TRUE;
+}
+
+bool PlayerWindowSetDecorated(bool decorated) {
+    if (g_playerWindowState.hidden) {
+        g_playerWindowState.decorated = decorated;
+        return true;
+    }
+    if (g_playerWindow == nullptr) {
+        return false;
+    }
+    glfwSetWindowAttrib(g_playerWindow, GLFW_DECORATED, decorated ? GLFW_TRUE : GLFW_FALSE);
+    g_playerWindowState.decorated = decorated;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Audio script API (MCI for visible runs, silent deterministic state machine
+// for hidden validation so automation never makes a sound)
+// ---------------------------------------------------------------------------
+
+enum class PlayerAudioBackend { None, Silent, Mci };
+
+struct PlayerAudioState {
+    bool initialized = false;
+    bool silent = false;
+    std::filesystem::path projectRoot;
+    PlayerAudioBackend backend = PlayerAudioBackend::None;
+    bool playing = false;
+    bool paused = false;
+    bool looping = false;
+    float volume = 1.0f;
+    float duration = 0.0f;
+    float position = 0.0f;
+    double silentElapsed = 0.0;
+    std::wstring alias;
+    std::string currentPath;
+    int aliasSerial = 0;
+};
+PlayerAudioState g_playerAudio;
+
+MCIERROR SendPlayerAudioMci(const std::wstring& command, std::wstring* response = nullptr) {
+    wchar_t buffer[256] = {};
+    const MCIERROR error =
+        mciSendStringW(command.c_str(), response != nullptr ? buffer : nullptr,
+                       response != nullptr ? static_cast<UINT>(256) : 0, nullptr);
+    if (error == 0 && response != nullptr) {
+        *response = buffer;
+    }
+    return error;
+}
+
+void LogPlayerAudioMciError(const char* action, MCIERROR error) {
+    wchar_t message[256] = {};
+    if (!g_playerLogLine || error == 0) {
+        return;
+    }
+    if (mciGetErrorStringW(error, message, 256) != FALSE) {
+        g_playerLogLine(std::string("[警告] 音频: ") + action + "失败 — " +
+                        platform::WideToUtf8(message));
+    } else {
+        g_playerLogLine(std::string("[警告] 音频: ") + action + "失败");
+    }
+}
+
+bool ParsePlayerAudioMciNumber(const std::wstring& response, double& value) {
+    std::wstringstream stream(response);
+    std::wstring prefix;
+    double parsed = 0.0;
+    if (!(stream >> prefix >> parsed) || !std::isfinite(parsed)) {
+        return false;
+    }
+    value = parsed;
+    return true;
+}
+
+// Reads the duration of a RIFF/WAVE file. Used for the silent state machine and
+// as a fallback when MCI cannot report the clip length.
+float ReadPlayerWavDuration(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        return 0.0f;
+    }
+    char header[12] = {};
+    if (!input.read(header, 12) || std::memcmp(header, "RIFF", 4) != 0 ||
+        std::memcmp(header + 8, "WAVE", 4) != 0) {
+        return 0.0f;
+    }
+    uint32_t byteRate = 0;
+    uint64_t dataSize = 0;
+    for (int chunk = 0; chunk < 64 && input; ++chunk) {
+        char id[4] = {};
+        uint32_t size = 0;
+        if (!input.read(id, 4) || !input.read(reinterpret_cast<char*>(&size), 4)) {
+            break;
+        }
+        if (std::memcmp(id, "fmt ", 4) == 0) {
+            if (size < 12 || size > (1u << 20)) {
+                break;
+            }
+            std::vector<char> format(size);
+            if (!input.read(format.data(), size)) {
+                break;
+            }
+            std::memcpy(&byteRate, format.data() + 8, 4);
+            if ((size & 1u) != 0) {
+                input.seekg(1, std::ios::cur);
+            }
+        } else if (std::memcmp(id, "data", 4) == 0) {
+            dataSize = size;
+            break;
+        } else {
+            input.seekg(static_cast<std::streamoff>(size) + static_cast<std::streamoff>(size & 1u),
+                        std::ios::cur);
+        }
+    }
+    if (byteRate == 0 || dataSize == 0) {
+        return 0.0f;
+    }
+    const double seconds = static_cast<double>(dataSize) / static_cast<double>(byteRate);
+    return std::isfinite(seconds) && seconds > 0.0
+               ? static_cast<float>(std::min(seconds, 24.0 * 3600.0))
+               : 0.0f;
+}
+
+std::wstring PlayerAudioMciType(const std::filesystem::path& path) {
+    std::wstring extension = path.extension().wstring();
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](wchar_t c) { return c >= L'A' && c <= L'Z' ? c + 32 : c; });
+    if (extension == L".wav") {
+        return L"waveaudio";
+    }
+    if (extension == L".mp3" || extension == L".mpeg" || extension == L".mpg" ||
+        extension == L".wma" || extension == L".asf") {
+        return L"mpegvideo";
+    }
+    if (extension == L".mid" || extension == L".midi" || extension == L".rmi") {
+        return L"sequencer";
+    }
+    return {};
+}
+
+bool PlayerAudioExtensionSupported(const std::filesystem::path& path) {
+    std::wstring extension = path.extension().wstring();
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](wchar_t c) { return c >= L'A' && c <= L'Z' ? c + 32 : c; });
+    return extension == L".wav" || extension == L".mp3" || extension == L".mpeg" ||
+           extension == L".mpg" || extension == L".wma" || extension == L".asf" ||
+           extension == L".mid" || extension == L".midi" || extension == L".rmi";
+}
+
+void PlayerAudioReleaseBackend() {
+    if (g_playerAudio.backend == PlayerAudioBackend::Mci && !g_playerAudio.alias.empty()) {
+        (void)SendPlayerAudioMci(L"stop " + g_playerAudio.alias);
+        (void)SendPlayerAudioMci(L"close " + g_playerAudio.alias);
+    }
+    g_playerAudio.alias.clear();
+    g_playerAudio.backend = PlayerAudioBackend::None;
+}
+
+void PlayerAudioResetPlayback() {
+    PlayerAudioReleaseBackend();
+    g_playerAudio.playing = false;
+    g_playerAudio.paused = false;
+    g_playerAudio.looping = false;
+    g_playerAudio.duration = 0.0f;
+    g_playerAudio.position = 0.0f;
+    g_playerAudio.silentElapsed = 0.0;
+    g_playerAudio.currentPath.clear();
+}
+
+void PlayerInitAudio(const std::filesystem::path& projectRoot, bool hidden) {
+    if (g_playerAudio.initialized) {
+        PlayerAudioResetPlayback();
+    }
+    g_playerAudio = PlayerAudioState{};
+    g_playerAudio.initialized = true;
+    g_playerAudio.silent = hidden;
+    g_playerAudio.projectRoot = projectRoot;
+    g_playerAudio.volume = 1.0f;
+}
+
+void PlayerShutdownAudio() {
+    if (g_playerAudio.initialized) {
+        PlayerAudioResetPlayback();
+    }
+    g_playerAudio = PlayerAudioState{};
+}
+
+void PlayerAudioApplyVolume() {
+    if (g_playerAudio.backend != PlayerAudioBackend::Mci || g_playerAudio.alias.empty()) {
+        return;
+    }
+    const int amount =
+        static_cast<int>(std::lround(std::clamp(g_playerAudio.volume, 0.0f, 1.0f) * 1000.0f));
+    (void)SendPlayerAudioMci(L"setaudio " + g_playerAudio.alias + L" volume to " +
+                             std::to_wstring(amount));
+}
+
+float PlayerAudioQueryMci(const wchar_t* field) {
+    if (g_playerAudio.alias.empty()) {
+        return 0.0f;
+    }
+    std::wstring response;
+    if (SendPlayerAudioMci(L"status " + g_playerAudio.alias + L" " + field, &response) != 0) {
+        return 0.0f;
+    }
+    double value = 0.0;
+    return ParsePlayerAudioMciNumber(response, value)
+               ? static_cast<float>(value / 1000.0)
+               : 0.0f;
+}
+
+float PlayerAudioGetDuration() {
+    if (!g_playerAudio.initialized) {
+        return 0.0f;
+    }
+    return g_playerAudio.duration;
+}
+
+float PlayerAudioGetPosition() {
+    if (!g_playerAudio.initialized) {
+        return 0.0f;
+    }
+    if (g_playerAudio.backend == PlayerAudioBackend::Mci && g_playerAudio.playing) {
+        const float msPosition = PlayerAudioQueryMci(L"position");
+        if (msPosition > 0.0f) {
+            g_playerAudio.position =
+                g_playerAudio.duration > 0.0f
+                    ? std::min(msPosition, g_playerAudio.duration)
+                    : msPosition;
+        }
+    }
+    return g_playerAudio.position;
+}
+
+bool PlayerAudioIsPlaying() {
+    return g_playerAudio.initialized && g_playerAudio.playing && !g_playerAudio.paused;
+}
+
+bool PlayerAudioIsPaused() {
+    return g_playerAudio.initialized && g_playerAudio.playing && g_playerAudio.paused;
+}
+
+void PlayerAudioStop() {
+    if (!g_playerAudio.initialized) {
+        return;
+    }
+    PlayerAudioResetPlayback();
+}
+
+bool PlayerAudioPlay(const char* path, bool loop, float volume) {
+    if (!g_playerAudio.initialized || path == nullptr || *path == '\0' ||
+        !std::isfinite(volume)) {
+        return false;
+    }
+    std::filesystem::path resolved = platform::PathFromUtf8(path);
+    if (resolved.empty()) {
+        return false;
+    }
+    if (resolved.is_relative()) {
+        resolved = g_playerAudio.projectRoot / resolved;
+    }
+    resolved = resolved.lexically_normal();
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(resolved, ec)) {
+        return false;
+    }
+    if (!PlayerAudioExtensionSupported(resolved)) {
+        return false;
+    }
+    const float clampedVolume = std::clamp(volume, 0.0f, 1.0f);
+    PlayerAudioResetPlayback();
+
+    if (g_playerAudio.silent) {
+        g_playerAudio.backend = PlayerAudioBackend::Silent;
+        g_playerAudio.playing = true;
+        g_playerAudio.looping = loop;
+        g_playerAudio.volume = clampedVolume;
+        g_playerAudio.duration = ReadPlayerWavDuration(resolved);
+        g_playerAudio.currentPath = platform::PathToUtf8(resolved);
+        return true;
+    }
+
+    std::filesystem::path absolute = std::filesystem::absolute(resolved, ec);
+    if (ec) {
+        absolute = resolved;
+    }
+    const std::wstring alias =
+        L"intro_audio_" + std::to_wstring(++g_playerAudio.aliasSerial);
+    const std::wstring type = PlayerAudioMciType(absolute);
+    std::wstring command = L"open \"" + absolute.wstring() + L"\"";
+    if (!type.empty()) {
+        command += L" type " + type;
+    }
+    command += L" alias " + alias;
+    MCIERROR error = SendPlayerAudioMci(command);
+    if (error != 0) {
+        LogPlayerAudioMciError("打开", error);
+        return false;
+    }
+    g_playerAudio.alias = alias;
+    g_playerAudio.backend = PlayerAudioBackend::Mci;
+    g_playerAudio.volume = clampedVolume;
+    PlayerAudioApplyVolume();
+    command = L"play " + alias + (loop ? L" repeat" : L"");
+    error = SendPlayerAudioMci(command);
+    if (error != 0) {
+        LogPlayerAudioMciError("播放", error);
+        PlayerAudioResetPlayback();
+        return false;
+    }
+    g_playerAudio.playing = true;
+    g_playerAudio.paused = false;
+    g_playerAudio.looping = loop;
+    g_playerAudio.duration = PlayerAudioQueryMci(L"length");
+    if (!(g_playerAudio.duration > 0.0f)) {
+        g_playerAudio.duration = ReadPlayerWavDuration(absolute);
+    }
+    g_playerAudio.position = 0.0f;
+    g_playerAudio.currentPath = platform::PathToUtf8(resolved);
+    return true;
+}
+
+bool PlayerAudioPause() {
+    if (!g_playerAudio.initialized || !g_playerAudio.playing || g_playerAudio.paused) {
+        return false;
+    }
+    if (g_playerAudio.backend == PlayerAudioBackend::Mci) {
+        const MCIERROR error = SendPlayerAudioMci(L"pause " + g_playerAudio.alias);
+        if (error != 0) {
+            LogPlayerAudioMciError("暂停", error);
+            return false;
+        }
+    }
+    g_playerAudio.paused = true;
+    return true;
+}
+
+bool PlayerAudioResume() {
+    if (!g_playerAudio.initialized || !g_playerAudio.playing || !g_playerAudio.paused) {
+        return false;
+    }
+    if (g_playerAudio.backend == PlayerAudioBackend::Mci) {
+        const MCIERROR error = SendPlayerAudioMci(L"resume " + g_playerAudio.alias);
+        if (error != 0) {
+            LogPlayerAudioMciError("继续播放", error);
+            return false;
+        }
+    }
+    g_playerAudio.paused = false;
+    return true;
+}
+
+bool PlayerAudioSetVolume(float volume) {
+    if (!g_playerAudio.initialized || !std::isfinite(volume)) {
+        return false;
+    }
+    g_playerAudio.volume = std::clamp(volume, 0.0f, 1.0f);
+    PlayerAudioApplyVolume();
+    return true;
+}
+
+float PlayerAudioGetVolume() {
+    return g_playerAudio.initialized ? g_playerAudio.volume : 0.0f;
+}
+
+bool PlayerAudioSetPosition(float seconds) {
+    if (!g_playerAudio.initialized || !g_playerAudio.playing || !std::isfinite(seconds)) {
+        return false;
+    }
+    const float target =
+        std::clamp(seconds, 0.0f, g_playerAudio.duration > 0.0f ? g_playerAudio.duration
+                                                                : std::max(0.0f, seconds));
+    if (g_playerAudio.backend == PlayerAudioBackend::Silent) {
+        g_playerAudio.silentElapsed = target;
+        g_playerAudio.position = target;
+        if (!g_playerAudio.looping && g_playerAudio.duration > 0.0f &&
+            target >= g_playerAudio.duration) {
+            g_playerAudio.playing = false;
+            g_playerAudio.backend = PlayerAudioBackend::None;
+        }
+        return true;
+    }
+    if (g_playerAudio.backend == PlayerAudioBackend::Mci) {
+        const long long ms = static_cast<long long>(std::llround(target * 1000.0f));
+        std::wstring command;
+        if (g_playerAudio.paused) {
+            command = L"seek " + g_playerAudio.alias + L" to " + std::to_wstring(ms);
+        } else {
+            command = L"play " + g_playerAudio.alias + L" from " + std::to_wstring(ms);
+            if (g_playerAudio.looping) {
+                command += L" repeat";
+            }
+        }
+        const MCIERROR error = SendPlayerAudioMci(command);
+        if (error != 0) {
+            LogPlayerAudioMciError("跳转", error);
+            return false;
+        }
+        g_playerAudio.position = target;
+        return true;
+    }
+    return false;
+}
+
+void PlayerAudioUpdate(float deltaSeconds) {
+    if (!g_playerAudio.initialized || !g_playerAudio.playing || g_playerAudio.paused ||
+        !(deltaSeconds > 0.0f)) {
+        return;
+    }
+    if (g_playerAudio.backend == PlayerAudioBackend::Silent) {
+        g_playerAudio.silentElapsed += static_cast<double>(deltaSeconds);
+        if (g_playerAudio.duration > 0.0f) {
+            if (g_playerAudio.silentElapsed >= g_playerAudio.duration) {
+                if (g_playerAudio.looping) {
+                    g_playerAudio.silentElapsed =
+                        std::fmod(g_playerAudio.silentElapsed, g_playerAudio.duration);
+                } else {
+                    g_playerAudio.silentElapsed = g_playerAudio.duration;
+                    g_playerAudio.playing = false;
+                    g_playerAudio.backend = PlayerAudioBackend::None;
+                }
+            }
+        }
+        g_playerAudio.position = static_cast<float>(g_playerAudio.silentElapsed);
+        return;
+    }
+    if (g_playerAudio.backend == PlayerAudioBackend::Mci) {
+        std::wstring mode;
+        if (SendPlayerAudioMci(L"status " + g_playerAudio.alias + L" mode", &mode) != 0) {
+            return;
+        }
+        if (mode == L"stopped") {
+            if (g_playerAudio.looping) {
+                (void)SendPlayerAudioMci(L"play " + g_playerAudio.alias + L" repeat");
+            } else {
+                g_playerAudio.playing = false;
+                if (g_playerAudio.duration > 0.0f) {
+                    g_playerAudio.position = g_playerAudio.duration;
+                }
+            }
+            return;
+        }
+        const float msPosition = PlayerAudioQueryMci(L"position");
+        if (msPosition > 0.0f) {
+            g_playerAudio.position =
+                g_playerAudio.duration > 0.0f
+                    ? std::min(msPosition, g_playerAudio.duration)
+                    : msPosition;
+        }
+    }
 }
 
 SceneDocument* g_runtimeDoc = nullptr;
@@ -2498,6 +3137,10 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         return 5;
     }
     g_playerWindow = window;
+    PlayerResetWindowState(hiddenWindow, platform::WideToUtf8(wideTitle),
+                           workX + (workWidth - windowWidth) / 2,
+                           workY + (workHeight - windowHeight) / 2, windowWidth,
+                           windowHeight);
     glfwSetCharCallback(window, &PlayerCharCallback);
     glfwSetKeyCallback(window, &PlayerKeyCallback);
     glfwSetWindowPos(window, workX + (workWidth - windowWidth) / 2,
@@ -2517,9 +3160,11 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             logLine(error);
         }
         destroyRuntime();
+        PlayerShutdownAudio();
         library.Unload();
         g_playerLogLine = nullptr;
         g_playerWindow = nullptr;
+        g_playerWindowState = PlayerWindowState{};
         glfwDestroyWindow(window);
         glfwTerminate();
         return code;
@@ -2551,6 +3196,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     UiWidgetSystem uiRuntime;
     uiRuntime.Reset();
     g_uiRuntime = &uiRuntime;
+    PlayerInitAudio(projectRoot, hiddenWindow);
 
     if (api->InitRuntime) {
         api->InitRuntime(&PlayerGetKey);
@@ -2636,6 +3282,37 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     }
     if (api->SetFixedTime) {
         api->SetFixedTime(0.0f);
+    }
+    static const IE::Detail::AudioApi audioApi = {
+        &PlayerAudioPlay,
+        &PlayerAudioStop,
+        &PlayerAudioPause,
+        &PlayerAudioResume,
+        &PlayerAudioIsPlaying,
+        &PlayerAudioIsPaused,
+        &PlayerAudioSetVolume,
+        &PlayerAudioGetVolume,
+        &PlayerAudioGetDuration,
+        &PlayerAudioGetPosition,
+        &PlayerAudioSetPosition,
+    };
+    static const IE::Detail::WindowApi windowApi = {
+        &PlayerWindowGetSize,
+        &PlayerWindowGetPosition,
+        &PlayerWindowGetTitle,
+        &PlayerWindowSetSize,
+        &PlayerWindowSetPosition,
+        &PlayerWindowSetTitle,
+        &PlayerWindowIsFullscreen,
+        &PlayerWindowSetFullscreen,
+        &PlayerWindowIsDecorated,
+        &PlayerWindowSetDecorated,
+    };
+    if (api->InitAudio) {
+        api->InitAudio(&audioApi);
+    }
+    if (api->InitWindow) {
+        api->InitWindow(&windowApi);
     }
     if (!hiddenWindow) {
         glfwShowWindow(window);
@@ -2895,6 +3572,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             break;
         }
         PlayerUpdateActionPlaybacks(dt);
+        PlayerAudioUpdate(dt);
 
         // ---- Prepare the scene for the GPU through the default camera ----
         // Material evaluation / texture uploads happen here, before the UI
@@ -2965,12 +3643,14 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
 
     g_uiRuntime = nullptr;
     destroyRuntime();
+    PlayerShutdownAudio();
     library.Unload();
     gpuScene.reset();
     renderer.reset();
     vulkan->Shutdown();
     vulkan.reset();
     g_playerWindow = nullptr;
+    g_playerWindowState = PlayerWindowState{};
     glfwDestroyWindow(window);
     glfwTerminate();
 
