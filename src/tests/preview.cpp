@@ -83,6 +83,7 @@ namespace intro {
 #include "details/self_test_skeleton.inl"
 #include "details/self_test_scene_action.inl"
 #include "details/self_test_projection_cut.inl"
+#include "details/self_test_separate.inl"
 #include "details/self_test_inward_extrude.inl"
 #include "details/self_test_uv_assignment.inl"
 #include "details/self_test_material_graph.inl"

@@ -91,6 +91,7 @@ enum class ShortcutAction : int {
     MeshEditKnife,
     MeshEditConnectVertexPath,
     MeshEditKnifeProject,
+    MeshEditSeparate,
     MeshEditDelete,
     MeshEditDeleteAlt,
     // Material Mode (the first nine Mesh Renderers carry a shortcut)

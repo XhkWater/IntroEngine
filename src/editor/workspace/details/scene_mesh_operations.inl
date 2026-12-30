@@ -4974,6 +4974,27 @@ Rect ComputeEditProjectionCutButton(const Rect& body, float scale) {
     return {connect.x, connect.bottom() + scaled(8.0f), connect.w, connect.h};
 }
 
+Rect ComputeEditSeparateButton(const Rect& body, float scale) {
+    const auto scaled = [scale](float value) { return std::round(value * scale); };
+    const Rect projection = ComputeEditProjectionCutButton(body, scale);
+    return {projection.x, projection.bottom() + scaled(8.0f), projection.w, projection.h};
+}
+
+// Separate glyph: one filled square splitting off into a second outlined part.
+void DrawSeparateGlyph(DrawList& drawList, const Rect& box, Color color) {
+    const float size = std::min(box.w, box.h);
+    const Vec2 center = box.center();
+    const float thickness = std::max(1.2f, size * 0.085f);
+    const float cell = size * 0.32f;
+    const Rect left{center.x - size * 0.40f, center.y - size * 0.30f, cell, cell};
+    const Rect right{center.x + size * 0.08f, center.y + size * 0.02f, cell, cell};
+    drawList.AddRoundedRect(left, std::max(1.0f, size * 0.06f), color);
+    drawList.AddRoundedRectOutline(right, std::max(1.0f, size * 0.06f), thickness, color);
+    drawList.AddLine({left.right() + size * 0.02f, left.center().y},
+                     {right.x - size * 0.04f, right.y + size * 0.06f}, thickness * 0.8f,
+                     WithAlpha(color, 210));
+}
+
 // Compact floating capsule at the top-left of the 3D view. It always lists the
 // four viewport modes (物体模式 / 编辑模式 / UV 材质 / 姿态模式); in Edit Mode the three
 // icon-only vertex / edge / face segments follow after a hairline divider.

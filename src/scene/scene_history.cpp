@@ -212,6 +212,9 @@ void EditorWorkspace::RestoreSceneHistoryEntry(Panel& panel, int index) {
     if (sceneDeleteMenu_.open && sceneDeleteMenu_.panelId == panel.id) {
         CloseSceneMeshDeleteMenu();
     }
+    if (sceneSeparateMenu_.open && sceneSeparateMenu_.panelId == panel.id) {
+        CloseSceneMeshSeparateMenu();
+    }
     if (sceneUvBox_.active && sceneUvBox_.panelId == panel.id) {
         sceneUvBox_ = SceneUvBoxState{};
     }

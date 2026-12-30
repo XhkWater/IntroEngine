@@ -1213,7 +1213,7 @@ void EditorWorkspace::UpdateCursor() {
             cursor_ = CursorType::Arrow;
             return;
         }
-        if (sceneKnife_.active || sceneDeleteMenu_.open) {
+        if (sceneKnife_.active || sceneDeleteMenu_.open || sceneSeparateMenu_.open) {
             cursor_ = CursorType::Arrow;
             return;
         }

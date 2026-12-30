@@ -660,6 +660,27 @@ int SceneDocument::AddConeObject(int collectionId, int vertices) {
     return objects_.back().id;
 }
 
+int SceneDocument::AddMeshObject(int collectionId, const std::string& name,
+                                 const SceneMesh& mesh,
+                                 std::vector<SceneMeshRenderer> renderers) {
+    if (!IsCollection(collectionId)) {
+        collectionId = rootId_;
+    }
+    SceneObject object;
+    object.id = AllocateId();
+    object.name = UniqueObjectName(name);
+    object.collectionId = collectionId;
+    object.parentObjectId = -1;
+    object.mesh = mesh;
+    object.meshRenderers = std::move(renderers);
+    if (object.meshRenderers.empty()) {
+        object.meshRenderers.push_back(MakeDefaultSceneMeshRenderer());
+    }
+    CanonicalizeComponents(object);
+    objects_.push_back(std::move(object));
+    return objects_.back().id;
+}
+
 int SceneDocument::AddLightObject(int collectionId, SceneLightType type) {
     if (!IsCollection(collectionId)) {
         collectionId = rootId_;

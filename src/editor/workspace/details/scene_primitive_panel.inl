@@ -182,6 +182,9 @@ bool EditorWorkspace::OpenScenePrimitivePanel(Panel& panel, int collectionId, in
     if (sceneDeleteMenu_.open) {
         CloseSceneMeshDeleteMenu();
     }
+    if (sceneSeparateMenu_.open) {
+        CloseSceneMeshSeparateMenu();
+    }
     CancelScenePointerWrap();
     ScenePrimitivePanelState state;
     state.active = true;

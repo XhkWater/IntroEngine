@@ -105,6 +105,14 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
                 UpdateCursor();
                 return true;
             }
+            const Rect separateButton = SceneEditSeparateButtonRect(panel->id);
+            if (separateButton.w > 0.0f &&
+                separateButton.contains(input.mouseX, input.mouseY)) {
+                (void)OpenSceneMeshSeparateMenu(*panel);
+                ComputeLayout();
+                UpdateCursor();
+                return true;
+            }
             state.editHover = -1;
             if (TryBeginSceneMeshEditDrag(*panel, input)) {
                 return true;
@@ -153,6 +161,7 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
             MatchesShortcut(input, ShortcutAction::MeshEditKnife) ||
             MatchesShortcut(input, ShortcutAction::MeshEditConnectVertexPath) ||
             MatchesShortcut(input, ShortcutAction::MeshEditKnifeProject) ||
+            MatchesShortcut(input, ShortcutAction::MeshEditSeparate) ||
             MatchesShortcut(input, ShortcutAction::MeshEditDelete) ||
             MatchesShortcut(input, ShortcutAction::MeshEditDeleteAlt)) {
             handled = true;
@@ -201,6 +210,7 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
                         MatchesShortcut(input, ShortcutAction::MeshEditKnife) ||
                         MatchesShortcut(input, ShortcutAction::MeshEditConnectVertexPath) ||
                         MatchesShortcut(input, ShortcutAction::MeshEditKnifeProject) ||
+                        MatchesShortcut(input, ShortcutAction::MeshEditSeparate) ||
                         MatchesShortcut(input, ShortcutAction::MeshEditDelete) ||
                         MatchesShortcut(input, ShortcutAction::MeshEditDeleteAlt))) {
                 // Material Mode never edits geometry or objects; consume these
@@ -213,7 +223,12 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
         const bool hasMesh = object && object->mesh.has_value();
         const size_t count =
             hasMesh ? EditElementCount(*object->mesh, state.editSelectMode) : 0;
-        if (overBody && (MatchesShortcut(input, ShortcutAction::MeshEditDelete) ||
+        if (overBody && MatchesShortcut(input, ShortcutAction::MeshEditSeparate)) {
+            if (hasMesh) {
+                (void)OpenSceneMeshSeparateMenu(*panel);
+            }
+            handled = true;
+        } else if (overBody && (MatchesShortcut(input, ShortcutAction::MeshEditDelete) ||
                          MatchesShortcut(input, ShortcutAction::MeshEditDeleteAlt))) {
             // Edit Mode deletion removes mesh elements, never the active
             // object. Vertices delete directly; Edge / Face selections open
@@ -268,7 +283,8 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
                    MatchesShortcut(input, ShortcutAction::MeshEditSubdivide) ||
                    MatchesShortcut(input, ShortcutAction::MeshEditKnife) ||
                    MatchesShortcut(input, ShortcutAction::MeshEditConnectVertexPath) ||
-                   MatchesShortcut(input, ShortcutAction::MeshEditKnifeProject)) {
+                   MatchesShortcut(input, ShortcutAction::MeshEditKnifeProject) ||
+                   MatchesShortcut(input, ShortcutAction::MeshEditSeparate)) {
             // TryStartSceneTransformModal and TryStartSceneExtrudeModal already
             // had the first chance. With nothing selected these are a harmless
             // no-op instead of leaking into the outliner's type-ahead search.

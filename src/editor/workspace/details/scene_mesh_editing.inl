@@ -219,6 +219,9 @@ void EditorWorkspace::ExitSceneMeshEditMode(Panel& panel) {
     if (sceneDeleteMenu_.open && sceneDeleteMenu_.panelId == panel.id) {
         CloseSceneMeshDeleteMenu();
     }
+    if (sceneSeparateMenu_.open && sceneSeparateMenu_.panelId == panel.id) {
+        CloseSceneMeshSeparateMenu();
+    }
     if (!state.editMode && state.editObjectId < 0 && state.editSelected.empty()) {
         state.editHover = -1;
         return;
@@ -308,6 +311,9 @@ void EditorWorkspace::ExitSceneMaterialMode(Panel& panel) {
     }
     if (sceneDeleteMenu_.open && sceneDeleteMenu_.panelId == panel.id) {
         CloseSceneMeshDeleteMenu();
+    }
+    if (sceneSeparateMenu_.open && sceneSeparateMenu_.panelId == panel.id) {
+        CloseSceneMeshSeparateMenu();
     }
     if (!state.materialMode) {
         return;
@@ -1031,6 +1037,19 @@ Rect EditorWorkspace::SceneEditProjectionCutButtonRect(int panelId) const {
         return {};
     }
     return ComputeEditProjectionCutButton(body, scale_);
+}
+
+Rect EditorWorkspace::SceneEditSeparateButtonRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        !panel->scene.editMode) {
+        return {};
+    }
+    const Rect body = SceneMeshViewportBody(*panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return {};
+    }
+    return ComputeEditSeparateButton(body, scale_);
 }
 
 bool EditorWorkspace::SceneMeshProjectionCutAvailable(int panelId) const {
@@ -2416,6 +2435,9 @@ bool EditorWorkspace::BeginSceneKnife(Panel& panel) {
     if (sceneDeleteMenu_.open) {
         CloseSceneMeshDeleteMenu();
     }
+    if (sceneSeparateMenu_.open) {
+        CloseSceneMeshSeparateMenu();
+    }
     SceneKnifeState modal;
     modal.active = true;
     modal.panelId = panel.id;
@@ -3113,6 +3135,9 @@ bool EditorWorkspace::OpenSceneMeshDeleteMenu(Panel& panel) {
     if (body.w <= 1.0f || body.h <= 1.0f) {
         return false;
     }
+    if (sceneSeparateMenu_.open) {
+        CloseSceneMeshSeparateMenu();
+    }
     SceneDeleteMenuState menu;
     menu.open = true;
     menu.panelId = panel.id;
@@ -3220,6 +3245,640 @@ void EditorWorkspace::UpdateSceneDeleteMenuInput(const UiInput& input) {
         CloseSceneMeshDeleteMenu();
         (void)ApplySceneMeshDeleteMenuItem(*panel, item);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Split menu (P): Selected / By Material / By Loose Parts.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct SceneSeparatePart {
+    SceneMesh mesh;
+    std::vector<SceneMeshRenderer> renderers;
+};
+
+// Builds a compact mesh from a subset of the source polygons / wires plus
+// optional extra vertices, cloning only the requested renderer slots and
+// assigning every included face explicitly to its owner.
+SceneSeparatePart ExtractSceneSeparatePart(
+    const SceneMesh& sourceMesh, const std::vector<SceneMeshRenderer>& sourceRenderers,
+    const std::vector<int>& faceOwners, const std::vector<uint32_t>& polygons,
+    const std::vector<SceneMeshEdge>& wires, const std::vector<uint32_t>& extraVertices,
+    const std::vector<int>& rendererIndices) {
+    SceneSeparatePart part;
+    part.mesh.smoothShading = sourceMesh.smoothShading;
+    part.mesh.autoSmoothAngle = sourceMesh.autoSmoothAngle;
+    std::vector<int> vertexMap(sourceMesh.vertices.size(), -1);
+    const auto useVertex = [&](uint32_t oldIndex) -> uint32_t {
+        int& mapped = vertexMap[oldIndex];
+        if (mapped < 0) {
+            mapped = static_cast<int>(part.mesh.vertices.size());
+            part.mesh.vertices.push_back(sourceMesh.vertices[oldIndex]);
+        }
+        return static_cast<uint32_t>(mapped);
+    };
+    for (uint32_t polygonIndex : polygons) {
+        if (polygonIndex >= sourceMesh.polygons.size()) {
+            continue;
+        }
+        const std::vector<uint32_t>& polygon = sourceMesh.polygons[polygonIndex];
+        std::vector<uint32_t> remapped;
+        remapped.reserve(polygon.size());
+        for (uint32_t corner : polygon) {
+            if (corner >= sourceMesh.vertices.size()) {
+                remapped.clear();
+                break;
+            }
+            remapped.push_back(useVertex(corner));
+        }
+        if (remapped.empty()) {
+            continue;
+        }
+        part.mesh.polygons.push_back(remapped);
+        if (polygonIndex < sourceMesh.polygonUVs.size() &&
+            sourceMesh.polygonUVs[polygonIndex].size() == polygon.size()) {
+            part.mesh.polygonUVs.push_back(sourceMesh.polygonUVs[polygonIndex]);
+        } else {
+            part.mesh.polygonUVs.push_back(
+                SceneMeshDefaultFaceUVs(part.mesh.vertices, remapped));
+        }
+    }
+    for (const SceneMeshEdge& wire : wires) {
+        if (wire.a >= sourceMesh.vertices.size() || wire.b >= sourceMesh.vertices.size() ||
+            wire.a == wire.b) {
+            continue;
+        }
+        part.mesh.wireEdges.push_back({useVertex(wire.a), useVertex(wire.b)});
+    }
+    for (uint32_t vertexIndex : extraVertices) {
+        if (vertexIndex < sourceMesh.vertices.size()) {
+            (void)useVertex(vertexIndex);
+        }
+    }
+    for (int rendererIndex : rendererIndices) {
+        if (rendererIndex < 0 ||
+            static_cast<size_t>(rendererIndex) >= sourceRenderers.size()) {
+            continue;
+        }
+        SceneMeshRenderer clone = sourceRenderers[static_cast<size_t>(rendererIndex)];
+        clone.faces.clear();
+        part.renderers.push_back(std::move(clone));
+    }
+    // Assign renderer faces from the compacted polygon list (skipped invalid
+    // polygons shift indices, so map old->new explicitly).
+    if (!part.renderers.empty()) {
+        std::vector<int> oldToNew(sourceMesh.polygons.size(), -1);
+        size_t next = 0;
+        for (uint32_t polygonIndex : polygons) {
+            if (polygonIndex >= sourceMesh.polygons.size()) {
+                continue;
+            }
+            const std::vector<uint32_t>& polygon = sourceMesh.polygons[polygonIndex];
+            bool valid = !polygon.empty();
+            for (uint32_t corner : polygon) {
+                if (corner >= sourceMesh.vertices.size()) {
+                    valid = false;
+                    break;
+                }
+            }
+            if (!valid) {
+                continue;
+            }
+            oldToNew[polygonIndex] = static_cast<int>(next++);
+        }
+        for (size_t r = 0; r < part.renderers.size(); ++r) {
+            const int sourceIndex = rendererIndices[r];
+            for (uint32_t polygonIndex : polygons) {
+                if (polygonIndex >= oldToNew.size() || oldToNew[polygonIndex] < 0) {
+                    continue;
+                }
+                const int owner = polygonIndex < faceOwners.size()
+                                      ? faceOwners[polygonIndex]
+                                      : (sourceRenderers.empty() ? -1 : 0);
+                if (owner == sourceIndex) {
+                    part.renderers[r].faces.push_back(
+                        static_cast<uint32_t>(oldToNew[polygonIndex]));
+                }
+            }
+        }
+    }
+    return part;
+}
+
+std::vector<int> SeparateUsedRendererIndices(const std::vector<int>& faceOwners,
+                                             const std::vector<uint32_t>& polygons,
+                                             size_t rendererCount) {
+    std::vector<int> indices;
+    if (rendererCount == 0) {
+        return indices;
+    }
+    for (uint32_t polygonIndex : polygons) {
+        int owner = 0;
+        if (polygonIndex < faceOwners.size() && faceOwners[polygonIndex] >= 0 &&
+            static_cast<size_t>(faceOwners[polygonIndex]) < rendererCount) {
+            owner = faceOwners[polygonIndex];
+        }
+        if (std::find(indices.begin(), indices.end(), owner) == indices.end()) {
+            indices.push_back(owner);
+        }
+    }
+    if (indices.empty()) {
+        indices.push_back(0);
+    }
+    std::sort(indices.begin(), indices.end());
+    return indices;
+}
+
+} // namespace
+
+bool EditorWorkspace::OpenSceneMeshSeparateMenu(Panel& panel) {
+    SceneUiState& state = panel.scene;
+    if (!state.editMode || state.materialMode) {
+        return false;
+    }
+    const SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!object || !object->mesh.has_value() ||
+        (object->mesh->vertices.empty() && object->mesh->polygons.empty() &&
+         object->mesh->wireEdges.empty())) {
+        return false;
+    }
+    const Rect body = SceneMeshViewportBody(panel);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return false;
+    }
+    if (sceneDeleteMenu_.open) {
+        CloseSceneMeshDeleteMenu();
+    }
+    SceneSeparateMenuState menu;
+    menu.open = true;
+    menu.panelId = panel.id;
+    const float width = S(192.0f);
+    const float itemHeight = S(30.0f);
+    const float padding = S(4.0f);
+    const float height = itemHeight * 3.0f + padding * 2.0f;
+    float x = mouseX_ + S(6.0f);
+    float y = mouseY_ + S(6.0f);
+    x = std::clamp(x, body.x + S(4.0f),
+                   std::max(body.x + S(4.0f), body.right() - width - S(4.0f)));
+    y = std::clamp(y, body.y + S(4.0f),
+                   std::max(body.y + S(4.0f), body.bottom() - height - S(4.0f)));
+    menu.rect = {x, y, width, height};
+    for (int i = 0; i < 3; ++i) {
+        menu.items[i] = {x + padding, y + padding + itemHeight * i,
+                         width - padding * 2.0f, itemHeight};
+    }
+    menu.hoverItem = -1;
+    sceneSeparateMenu_ = menu;
+    return true;
+}
+
+void EditorWorkspace::CloseSceneMeshSeparateMenu() {
+    sceneSeparateMenu_ = SceneSeparateMenuState{};
+}
+
+Rect EditorWorkspace::SceneSeparateMenuItemRect(const Panel& panel, int index) const {
+    if (!sceneSeparateMenu_.open || sceneSeparateMenu_.panelId != panel.id || index < 0 ||
+        index > 2) {
+        return {};
+    }
+    return sceneSeparateMenu_.items[index];
+}
+
+Rect EditorWorkspace::SceneMeshSeparateMenuItemRect(int panelId, int index) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return {};
+    }
+    return SceneSeparateMenuItemRect(*panel, index);
+}
+
+std::string EditorWorkspace::SceneMeshSeparateMenuItemLabel(int panelId, int index) const {
+    if (!sceneSeparateMenu_.open || sceneSeparateMenu_.panelId != panelId) {
+        return {};
+    }
+    switch (index) {
+    case 0:
+        return "选中项";
+    case 1:
+        return "按材质";
+    case 2:
+        return "按松散块";
+    default:
+        return {};
+    }
+}
+
+bool EditorWorkspace::ApplySceneMeshSeparateMenuItem(Panel& panel, int index) {
+    if (index < 0 || index > 2) {
+        return false;
+    }
+    return SeparateSceneMeshEditSelection(panel, index);
+}
+
+void EditorWorkspace::UpdateSceneMeshSeparateMenuInput(const UiInput& input) {
+    Panel* panel = FindPanel(sceneSeparateMenu_.panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        !panel->scene.editMode || panel->scene.materialMode) {
+        CloseSceneMeshSeparateMenu();
+        return;
+    }
+    const SceneObject* object = panel->scene.doc.FindObject(panel->scene.editObjectId);
+    if (!object || !object->mesh.has_value()) {
+        CloseSceneMeshSeparateMenu();
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        CloseSceneMeshSeparateMenu();
+        return;
+    }
+    sceneSeparateMenu_.hoverItem = -1;
+    for (int i = 0; i < 3; ++i) {
+        if (sceneSeparateMenu_.items[i].contains(input.mouseX, input.mouseY)) {
+            sceneSeparateMenu_.hoverItem = i;
+        }
+    }
+    if (input.mousePressedRight) {
+        CloseSceneMeshSeparateMenu();
+        return;
+    }
+    if (input.mousePressed) {
+        if (sceneSeparateMenu_.hoverItem >= 0) {
+            const int item = sceneSeparateMenu_.hoverItem;
+            CloseSceneMeshSeparateMenu();
+            (void)ApplySceneMeshSeparateMenuItem(*panel, item);
+        } else {
+            CloseSceneMeshSeparateMenu();
+        }
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ENTER) || ContainsKey(input, GLFW_KEY_KP_ENTER)) {
+        const int item = sceneSeparateMenu_.hoverItem >= 0 ? sceneSeparateMenu_.hoverItem : 0;
+        CloseSceneMeshSeparateMenu();
+        (void)ApplySceneMeshSeparateMenuItem(*panel, item);
+    }
+}
+
+void EditorWorkspace::DrawSceneMeshSeparateMenu(DrawList& drawList, const Panel& panel) {
+    if (!sceneSeparateMenu_.open || sceneSeparateMenu_.panelId != panel.id) {
+        return;
+    }
+    const Rect rect = sceneSeparateMenu_.rect;
+    if (rect.w <= 1.0f || rect.h <= 1.0f) {
+        return;
+    }
+    drawList.AddRect({rect.x + S(2.0f), rect.y + S(4.0f), rect.w, rect.h},
+                     Color{0, 0, 0, 70});
+    drawList.AddRoundedRect(rect, S(7.0f), Color{0x1F, 0x1B, 0x18, 250});
+    drawList.AddRoundedRectOutline(rect, S(7.0f), std::max(1.0f, S(1.0f)),
+                                   Color{0x8A, 0x59, 0x30, 235});
+    static const char* const kLabels[3] = {"选中项", "按材质", "按松散块"};
+    static const char* const kHints[3] = {"Selected", "By Material", "By Loose Parts"};
+    const int labelPx = Px(12.5f);
+    for (int i = 0; i < 3; ++i) {
+        const Rect item = sceneSeparateMenu_.items[i];
+        const bool hovered = sceneSeparateMenu_.hoverItem == i;
+        if (hovered) {
+            drawList.AddRoundedRect(item, S(5.0f), Color{0xE8, 0x82, 0x22, 255});
+        }
+        const Color color = hovered ? Color{255, 255, 255, 255}
+                                    : Color{0xF4, 0xEA, 0xDF, 248};
+        drawList.AddText(fonts_, item.x + S(12.0f),
+                         BaselineInRect(item, kMeshFaceBold, labelPx), kLabels[i],
+                         kMeshFaceBold, labelPx, color);
+        const int hintPx = Px(10.0f);
+        const float hintWidth = fonts_.Measure(kHints[i], kMeshFaceRegular, hintPx);
+        if (hintWidth < item.w - S(84.0f)) {
+            drawList.AddText(fonts_, item.right() - S(10.0f) - hintWidth,
+                             BaselineInRect(item, kMeshFaceRegular, hintPx), kHints[i],
+                             kMeshFaceRegular, hintPx, WithAlpha(color, 150));
+        }
+    }
+}
+
+bool EditorWorkspace::SeparateSceneMeshEditSelection(Panel& panel, int mode) {
+    SceneUiState& state = panel.scene;
+    if (!state.editMode || state.materialMode || mode < 0 || mode > 2) {
+        return false;
+    }
+    const SceneObject* liveObject = state.doc.FindObject(state.editObjectId);
+    if (!liveObject || !liveObject->mesh.has_value()) {
+        return false;
+    }
+    const SceneObject original = *liveObject;
+    SceneMesh sourceMesh = *original.mesh;
+    SceneMeshEnsureUVs(sourceMesh);
+    const size_t polygonCount = sourceMesh.polygons.size();
+    const size_t wireCount = sourceMesh.wireEdges.size();
+    SceneObject ownerCarrier = original;
+    ownerCarrier.mesh = sourceMesh;
+    std::vector<int> faceOwners = BuildFaceRendererOwners(ownerCarrier);
+    if (faceOwners.size() < polygonCount) {
+        faceOwners.resize(polygonCount, 0);
+    }
+    const size_t rendererCount = original.meshRenderers.size();
+
+    struct SplitPart {
+        std::vector<uint32_t> polygons;
+        std::vector<SceneMeshEdge> wires;
+        std::vector<uint32_t> extraVertices;
+        std::vector<int> rendererIndices;
+    };
+    SplitPart sourcePart;
+    std::vector<SplitPart> newParts;
+
+    if (mode == 0) {
+        // Selected elements.
+        if (state.editSelected.empty()) {
+            return false;
+        }
+        std::set<uint32_t> movedPolygons;
+        std::set<uint32_t> movedWires;
+        std::vector<uint32_t> movedExtras;
+        if (state.editSelectMode == SceneMeshSelectMode::Face) {
+            for (int index : state.editSelected) {
+                if (index >= 0 && static_cast<size_t>(index) < polygonCount) {
+                    movedPolygons.insert(static_cast<uint32_t>(index));
+                }
+            }
+        } else if (state.editSelectMode == SceneMeshSelectMode::Vertex) {
+            std::set<uint32_t> selectedVertices;
+            for (int index : state.editSelected) {
+                if (index >= 0 &&
+                    static_cast<size_t>(index) < sourceMesh.vertices.size()) {
+                    selectedVertices.insert(static_cast<uint32_t>(index));
+                    movedExtras.push_back(static_cast<uint32_t>(index));
+                }
+            }
+            if (selectedVertices.empty()) {
+                return false;
+            }
+            for (size_t p = 0; p < polygonCount; ++p) {
+                const std::vector<uint32_t>& poly = sourceMesh.polygons[p];
+                bool allSelected = !poly.empty();
+                for (uint32_t corner : poly) {
+                    if (selectedVertices.count(corner) == 0) {
+                        allSelected = false;
+                        break;
+                    }
+                }
+                if (allSelected) {
+                    movedPolygons.insert(static_cast<uint32_t>(p));
+                }
+            }
+            for (size_t w = 0; w < wireCount; ++w) {
+                const SceneMeshEdge& wire = sourceMesh.wireEdges[w];
+                if (selectedVertices.count(wire.a) > 0 &&
+                    selectedVertices.count(wire.b) > 0) {
+                    movedWires.insert(static_cast<uint32_t>(w));
+                }
+            }
+        } else {
+            // Edge mode: selected wire edges plus faces whose entire border is
+            // selected (e.g. all four edges of a cube face).
+            const std::vector<SceneMeshEdge> edges = SceneMeshEdges(sourceMesh);
+            std::set<uint64_t> selectedKeys;
+            for (int index : state.editSelected) {
+                if (index >= 0 && static_cast<size_t>(index) < edges.size()) {
+                    selectedKeys.insert(MeshEdgeKey(edges[static_cast<size_t>(index)].a,
+                                                    edges[static_cast<size_t>(index)].b));
+                }
+            }
+            if (selectedKeys.empty()) {
+                return false;
+            }
+            for (size_t p = 0; p < polygonCount; ++p) {
+                const std::vector<uint32_t>& poly = sourceMesh.polygons[p];
+                if (poly.size() < 3) {
+                    continue;
+                }
+                bool allEdges = true;
+                for (size_t i = 0; i < poly.size(); ++i) {
+                    if (selectedKeys.count(
+                            MeshEdgeKey(poly[i], poly[(i + 1) % poly.size()])) == 0) {
+                        allEdges = false;
+                        break;
+                    }
+                }
+                if (allEdges) {
+                    movedPolygons.insert(static_cast<uint32_t>(p));
+                }
+            }
+            for (size_t w = 0; w < wireCount; ++w) {
+                const SceneMeshEdge& wire = sourceMesh.wireEdges[w];
+                if (selectedKeys.count(MeshEdgeKey(wire.a, wire.b)) > 0) {
+                    movedWires.insert(static_cast<uint32_t>(w));
+                }
+            }
+        }
+        if (movedPolygons.empty() && movedWires.empty() && movedExtras.empty()) {
+            return false;
+        }
+        for (uint32_t p = 0; p < polygonCount; ++p) {
+            if (movedPolygons.count(p) == 0) {
+                sourcePart.polygons.push_back(p);
+            }
+        }
+        for (size_t w = 0; w < wireCount; ++w) {
+            if (movedWires.count(static_cast<uint32_t>(w)) == 0) {
+                sourcePart.wires.push_back(sourceMesh.wireEdges[w]);
+            }
+        }
+        SplitPart moved;
+        moved.polygons.assign(movedPolygons.begin(), movedPolygons.end());
+        for (uint32_t w : movedWires) {
+            moved.wires.push_back(sourceMesh.wireEdges[w]);
+        }
+        moved.extraVertices = std::move(movedExtras);
+        moved.rendererIndices =
+            SeparateUsedRendererIndices(faceOwners, moved.polygons, rendererCount);
+        newParts.push_back(std::move(moved));
+        for (size_t r = 0; r < rendererCount; ++r) {
+            sourcePart.rendererIndices.push_back(static_cast<int>(r));
+        }
+        if (rendererCount == 0) {
+            sourcePart.rendererIndices.push_back(0);
+        }
+    } else if (mode == 1) {
+        // By Material: one object per renderer / material slot with faces.
+        std::map<int, std::vector<uint32_t>> groups;
+        std::vector<int> ownerOrder;
+        for (size_t p = 0; p < polygonCount; ++p) {
+            const int owner = static_cast<size_t>(p) < faceOwners.size()
+                                  ? faceOwners[p]
+                                  : 0;
+            if (groups.find(owner) == groups.end()) {
+                ownerOrder.push_back(owner);
+            }
+            groups[owner].push_back(static_cast<uint32_t>(p));
+        }
+        if (groups.size() < 2) {
+            return false;
+        }
+        const int primary = ownerOrder.front();
+        sourcePart.polygons = groups[primary];
+        sourcePart.wires = sourceMesh.wireEdges;
+        sourcePart.rendererIndices.push_back(primary);
+        for (size_t i = 1; i < ownerOrder.size(); ++i) {
+            SplitPart part;
+            const int owner = ownerOrder[i];
+            part.polygons = groups[owner];
+            part.rendererIndices.push_back(owner);
+            newParts.push_back(std::move(part));
+        }
+    } else {
+        // By Loose Parts: connected components over shared vertices.
+        const size_t vertexCount = sourceMesh.vertices.size();
+        if (vertexCount == 0) {
+            return false;
+        }
+        std::vector<uint32_t> parent(vertexCount);
+        for (size_t i = 0; i < vertexCount; ++i) {
+            parent[i] = static_cast<uint32_t>(i);
+        }
+        const auto findRoot = [&](uint32_t v) {
+            uint32_t root = v;
+            while (parent[root] != root) {
+                root = parent[root];
+            }
+            while (parent[v] != root) {
+                const uint32_t next = parent[v];
+                parent[v] = root;
+                v = next;
+            }
+            return root;
+        };
+        const auto unite = [&](uint32_t a, uint32_t b) {
+            if (a >= vertexCount || b >= vertexCount) {
+                return;
+            }
+            const uint32_t ra = findRoot(a);
+            const uint32_t rb = findRoot(b);
+            if (ra != rb) {
+                parent[rb] = ra;
+            }
+        };
+        for (const std::vector<uint32_t>& poly : sourceMesh.polygons) {
+            for (uint32_t corner : poly) {
+                if (corner < vertexCount && !poly.empty()) {
+                    unite(poly.front(), corner);
+                }
+            }
+        }
+        for (const SceneMeshEdge& wire : sourceMesh.wireEdges) {
+            unite(wire.a, wire.b);
+        }
+        std::map<uint32_t, SplitPart> components;
+        for (size_t p = 0; p < polygonCount; ++p) {
+            if (sourceMesh.polygons[p].empty()) {
+                continue;
+            }
+            const uint32_t corner = sourceMesh.polygons[p].front();
+            if (corner >= vertexCount) {
+                continue;
+            }
+            components[findRoot(corner)].polygons.push_back(static_cast<uint32_t>(p));
+        }
+        for (const SceneMeshEdge& wire : sourceMesh.wireEdges) {
+            if (wire.a >= vertexCount) {
+                continue;
+            }
+            components[findRoot(wire.a)].wires.push_back(wire);
+        }
+        for (uint32_t v = 0; v < vertexCount; ++v) {
+            components[findRoot(v)].extraVertices.push_back(v);
+        }
+        if (components.size() < 2) {
+            return false;
+        }
+        // Keep the largest component (polygon count, then wire count, then
+        // vertex count) as the original object.
+        uint32_t primaryRoot = components.begin()->first;
+        size_t bestScore = 0;
+        for (const auto& entry : components) {
+            const SplitPart& part = entry.second;
+            const size_t score = part.polygons.size() * 1000000u +
+                                 part.wires.size() * 1000u +
+                                 std::min<size_t>(part.extraVertices.size(), 999u);
+            if (score > bestScore) {
+                bestScore = score;
+                primaryRoot = entry.first;
+            }
+        }
+        sourcePart = components[primaryRoot];
+        sourcePart.rendererIndices =
+            SeparateUsedRendererIndices(faceOwners, sourcePart.polygons, rendererCount);
+        for (size_t r = 0; r < rendererCount; ++r) {
+            if (std::find(sourcePart.rendererIndices.begin(),
+                          sourcePart.rendererIndices.end(),
+                          static_cast<int>(r)) == sourcePart.rendererIndices.end()) {
+                sourcePart.rendererIndices.push_back(static_cast<int>(r));
+            }
+        }
+        std::sort(sourcePart.rendererIndices.begin(), sourcePart.rendererIndices.end());
+        for (const auto& entry : components) {
+            if (entry.first == primaryRoot) {
+                continue;
+            }
+            SplitPart part = entry.second;
+            part.rendererIndices =
+                SeparateUsedRendererIndices(faceOwners, part.polygons, rendererCount);
+            newParts.push_back(std::move(part));
+        }
+    }
+
+    if (newParts.empty()) {
+        return false;
+    }
+
+    SceneSeparatePart sourceExtracted = ExtractSceneSeparatePart(
+        sourceMesh, original.meshRenderers, faceOwners, sourcePart.polygons,
+        sourcePart.wires, sourcePart.extraVertices, sourcePart.rendererIndices);
+    if (sourceExtracted.renderers.empty()) {
+        sourceExtracted.renderers.push_back(MakeDefaultSceneMeshRenderer());
+    }
+    SceneObject* object = state.doc.FindObject(state.editObjectId);
+    if (!object) {
+        return false;
+    }
+    *object->mesh = std::move(sourceExtracted.mesh);
+    object->meshRenderers = std::move(sourceExtracted.renderers);
+
+    std::vector<int> createdIds;
+    for (const SplitPart& part : newParts) {
+        SceneSeparatePart extracted = ExtractSceneSeparatePart(
+            sourceMesh, original.meshRenderers, faceOwners, part.polygons, part.wires,
+            part.extraVertices, part.rendererIndices);
+        if (extracted.renderers.empty()) {
+            extracted.renderers.push_back(MakeDefaultSceneMeshRenderer());
+        }
+        const int createdId = state.doc.AddMeshObject(
+            original.collectionId, original.name, extracted.mesh, extracted.renderers);
+        if (SceneObject* created = state.doc.FindObject(createdId)) {
+            created->transform = original.transform;
+            created->parentObjectId = original.parentObjectId;
+            created->parentInverse = original.parentInverse;
+            created->visible = original.visible;
+            created->shapeKind = original.shapeKind;
+        }
+        createdIds.push_back(createdId);
+    }
+
+    for (int id : createdIds) {
+        state.selected.insert(id);
+    }
+    state.editSelected.clear();
+    state.editSelectOrder.clear();
+    state.editHover = -1;
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    state.dirty = true;
+    state.rowsDirty = true;
+    RefreshSceneTitle(panel);
+    RebuildOutlinerRows(panel);
+    CommitSceneHistory(panel, "分离");
+    NormalizeSceneMeshEditState(panel);
+    return true;
 }
 
 void EditorWorkspace::DrawSceneMeshDeleteMenu(DrawList& drawList, const Panel& panel) {

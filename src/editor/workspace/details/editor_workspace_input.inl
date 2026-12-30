@@ -281,6 +281,16 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
+    if (sceneSeparateMenu_.open) {
+        UpdateSceneMeshSeparateMenuInput(input);
+        ComputeLayout();
+        LayoutActionMenu();
+        LayoutModal();
+        hoverSplitterIndex_ = -1;
+        UpdateCursor();
+        return cursor_;
+    }
+
     if (scenePrimitivePanel_.active) {
         UpdateScenePrimitivePanelInput(input);
         ComputeLayout();

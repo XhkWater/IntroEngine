@@ -1437,6 +1437,7 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
     DrawSceneSubdivideHud(drawList, panel);
     DrawSceneKnifeHud(drawList, panel);
     DrawSceneMeshDeleteMenu(drawList, panel);
+    DrawSceneMeshSeparateMenu(drawList, panel);
     DrawScenePrimitivePanel(drawList, panel);
     drawList.ResetScissor();
 }

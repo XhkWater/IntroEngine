@@ -459,6 +459,7 @@ void EditorWorkspace::DrawSceneEditToolbar(DrawList& drawList, const Panel& pane
     const Rect knifeButton = SceneEditKnifeButtonRect(panel.id);
     const Rect connectButton = SceneEditConnectButtonRect(panel.id);
     const Rect projectionButton = SceneEditProjectionCutButtonRect(panel.id);
+    const Rect separateButton = SceneEditSeparateButtonRect(panel.id);
     const SceneObject* object = state.doc.FindObject(state.editObjectId);
     const bool hasGeometry = object && object->mesh.has_value();
     const bool hasSelection = hasGeometry && !state.editSelected.empty();
@@ -477,7 +478,7 @@ void EditorWorkspace::DrawSceneEditToolbar(DrawList& drawList, const Panel& pane
                              propertyPopup_.kind == PropertyPopupKind::None &&
                              !HasScenePropertyEdit() &&
                              !sceneSubdivide_.active && !sceneKnife_.active &&
-                             !sceneDeleteMenu_.open;
+                             !sceneDeleteMenu_.open && !sceneSeparateMenu_.open;
     const float radius = S(9.0f);
     const float hairline = std::max(1.0f, S(1.0f));
     const auto drawToolButton = [&](const Rect& button, ShortcutAction action,
@@ -518,6 +519,8 @@ void EditorWorkspace::DrawSceneEditToolbar(DrawList& drawList, const Panel& pane
             DrawConnectGlyph(drawList, iconBox, content);
         } else if (glyph == 4) {
             DrawProjectionCutGlyph(drawList, iconBox, content);
+        } else if (glyph == 5) {
+            DrawSeparateGlyph(drawList, iconBox, content);
         } else {
             DrawExtrudeGlyph(drawList, iconBox, content);
         }
@@ -553,6 +556,8 @@ void EditorWorkspace::DrawSceneEditToolbar(DrawList& drawList, const Panel& pane
                    canConnect, false, 3);
     drawToolButton(projectionButton, ShortcutAction::MeshEditKnifeProject, "投影切割",
                    canProject, false, 4);
+    drawToolButton(separateButton, ShortcutAction::MeshEditSeparate, "分离", hasGeometry,
+                   false, 5);
 }
 
 void EditorWorkspace::DrawSceneSubdivideHud(DrawList& drawList, const Panel& panel) {
@@ -642,6 +647,7 @@ void EditorWorkspace::DrawSceneMeshHud(DrawList& drawList, const Panel& panel) {
               Shortcuts().Display(ShortcutAction::MeshEditKnife) + " 裁切 · " +
               Shortcuts().Display(ShortcutAction::MeshEditConnectVertexPath) + " 连接顶点 · " +
               Shortcuts().Display(ShortcutAction::MeshEditKnifeProject) + " 投影切割 · " +
+              Shortcuts().Display(ShortcutAction::MeshEditSeparate) + " 分离 · " +
               Shortcuts().Display(ShortcutAction::MeshEditDelete) + "/" +
               Shortcuts().Display(ShortcutAction::MeshEditDeleteAlt) + " 删除 · " +
               Shortcuts().Display(ShortcutAction::MeshEditToggle) + " 退出编辑";

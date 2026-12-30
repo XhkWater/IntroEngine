@@ -716,6 +716,10 @@ public:
     // vertex count (clamped to 3..512).
     int AddCylinderObject(int collectionId, int vertices = kSceneCircleDefaultVertices);
     int AddConeObject(int collectionId, int vertices = kSceneCircleDefaultVertices);
+    // Creates a mesh object from an existing mesh and renderer list (used by
+    // Edit Mode Separate). The name is made unique within the document.
+    int AddMeshObject(int collectionId, const std::string& name, const SceneMesh& mesh,
+                      std::vector<SceneMeshRenderer> renderers);
     // Creates an object owning Transform + Light with Unity's defaults for
     // the requested light type in the given collection.
     int AddLightObject(int collectionId, SceneLightType type);

@@ -2,12 +2,16 @@
 // the editor view onto the edit-mode target and partitions its faces.
     ShortcutManager projectionShortcuts;
     {
-        check(projectionShortcuts.Display(ShortcutAction::MeshEditKnifeProject) == "P" &&
+        check(projectionShortcuts.Display(ShortcutAction::MeshEditKnifeProject) == "Shift+P" &&
                   std::string(ShortcutActionLabel(ShortcutAction::MeshEditKnifeProject)) ==
                       "投影切割" &&
                   ShortcutActionCategory(ShortcutAction::MeshEditKnifeProject) ==
+                      ShortcutCategory::MeshEdit &&
+                  projectionShortcuts.Display(ShortcutAction::MeshEditSeparate) == "P" &&
+                  std::string(ShortcutActionLabel(ShortcutAction::MeshEditSeparate)) == "分离" &&
+                  ShortcutActionCategory(ShortcutAction::MeshEditSeparate) ==
                       ShortcutCategory::MeshEdit,
-              "投影切割 defaults to P in the Edit Mode shortcut category");
+              "投影切割 defaults to Shift+P and 分离 to P in the Edit Mode shortcut category");
     }
 
     if (fontOk) {

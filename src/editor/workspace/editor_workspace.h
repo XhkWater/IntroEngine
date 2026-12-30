@@ -817,6 +817,7 @@ public:
     // selected mesh object, projected along the current view.  Cutters must be
     // selected together with the edit object in Object / Edit Mode.
     Rect SceneEditProjectionCutButtonRect(int panelId) const;
+    Rect SceneEditSeparateButtonRect(int panelId) const;
     bool SceneMeshProjectionCutAvailable(int panelId) const;
     bool ApplySceneProjectionCut(int panelId);
     // Delete menu shown for Edge / Face selections (删除 / 融并边 / 融并面).
@@ -824,6 +825,13 @@ public:
     int SceneMeshDeleteMenuItemCount() const { return sceneDeleteMenu_.open ? 2 : 0; }
     Rect SceneMeshDeleteMenuItemRect(int panelId, int index) const;
     std::string SceneMeshDeleteMenuItemLabel(int panelId, int index) const;
+    // Separate menu opened by P in Edit Mode (选中项 / 按材质 / 按松散块).
+    bool SceneMeshSeparateMenuOpen() const { return sceneSeparateMenu_.open; }
+    int SceneMeshSeparateMenuItemCount() const {
+        return sceneSeparateMenu_.open ? 3 : 0;
+    }
+    Rect SceneMeshSeparateMenuItemRect(int panelId, int index) const;
+    std::string SceneMeshSeparateMenuItemLabel(int panelId, int index) const;
     // 平面 object category: the bottom-left numeric HUD opened before creating
     // a 圆形 or 圆环.  It accepts 3..512 vertices; 4 creates a square.
     bool ScenePrimitivePanelActive() const { return scenePrimitivePanel_.active; }
@@ -1522,8 +1530,17 @@ private:
         int hoverItem = -1;
     };
 
+    struct SceneSeparateMenuState {
+        bool open = false;
+        int panelId = -1;
+        Rect rect{};
+        Rect items[3]{};
+        int hoverItem = -1;
+    };
+
     SceneKnifeState sceneKnife_;
     SceneDeleteMenuState sceneDeleteMenu_;
+    SceneSeparateMenuState sceneSeparateMenu_;
 
     // Bottom-left 顶点数 HUD shown when 圆形 / 圆环 is picked from the 平面
     // category.  The object is only inserted after Enter / LMB confirms the
@@ -2106,6 +2123,14 @@ private:
     Rect SceneDeleteMenuItemRect(const Panel& panel, int index) const;
     bool ApplySceneMeshDeleteMenuItem(Panel& panel, int index);
     bool DissolveSceneMeshEditSelection(Panel& panel);
+    // Edit Mode P menu: separate selected geometry / materials / loose parts.
+    bool OpenSceneMeshSeparateMenu(Panel& panel);
+    void CloseSceneMeshSeparateMenu();
+    void UpdateSceneMeshSeparateMenuInput(const UiInput& input);
+    void DrawSceneMeshSeparateMenu(DrawList& drawList, const Panel& panel);
+    Rect SceneSeparateMenuItemRect(const Panel& panel, int index) const;
+    bool ApplySceneMeshSeparateMenuItem(Panel& panel, int index);
+    bool SeparateSceneMeshEditSelection(Panel& panel, int mode);
     void UpdateSceneTransformModal(const UiInput& input);
     void ApplySceneTransformModalAt(float mouseX, float mouseY);
     void ApplySceneTransformModalNumeric();
