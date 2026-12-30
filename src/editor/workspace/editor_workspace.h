@@ -280,7 +280,7 @@ struct SceneViewportDepthView {
 // closely; the viewport grid stops subdividing at its fixed 0.5-unit cell and
 // stays clean at this range as well.
 constexpr float kSceneViewMinDistance = 0.01f;
-constexpr float kSceneViewMaxDistance = 200.0f;
+constexpr float kSceneViewMaxDistance = 2000.0f;
 
 // View of the docked UV editor's infinite texture plane. `zoom` scales the
 // default 1.4-UV-unit span around `center`, the UV coordinate shown at the
@@ -500,6 +500,11 @@ public:
     bool SceneViewPerspective(int panelId) const;
     float SceneViewRatio(int panelId) const;
     Vec3 SceneViewTarget(int panelId) const;
+    Rect SceneViewBodyRect(int panelId) const {
+        const Panel* panel = FindPanel(panelId);
+        return panel && panel->type == PanelType::SceneEditor ? SceneBodyRect(*panel)
+                                                               : Rect{};
+    }
     bool SceneViewAnimating(int panelId) const;
     // Scene editor "调试HUD": when false, HUD panels (and their children) are
     // not drawn in the editor viewport. World-space panels are unaffected.

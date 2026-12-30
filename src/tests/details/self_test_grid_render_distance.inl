@@ -104,4 +104,63 @@ void RunFixedGridRenderDistanceSelfTest(EditorWorkspace& viewWs, int viewPanel, 
                                   savedPerspective);
     check(!zoomedOutAxisColors.empty() && zoomedOutAxisColors == zoomedInAxisColors,
           "the perspective 3D view grid keeps a fixed world-space render distance and depth fade when the wheel changes zoom instead of growing or shrinking with the camera distance");
+
+    auto countGridVertices = [&](DrawList& draw, size_t& finite) {
+        size_t count = 0;
+        finite = 0;
+        for (const UiVertex& vertex : draw.Vertices()) {
+            const uint32_t r = vertex.color & 0xFFu;
+            const uint32_t g = (vertex.color >> 8) & 0xFFu;
+            const uint32_t b = (vertex.color >> 16) & 0xFFu;
+            const uint32_t a = (vertex.color >> 24) & 0xFFu;
+            if ((r == g && g == b && (r == 0xC8u || r == 0xD2u) && a > 0) ||
+                (r == 0xE5u && g == 0x48u && b == 0x4Du && a > 0)) {
+                ++count;
+                if (std::isfinite(vertex.x) && std::isfinite(vertex.y)) {
+                    ++finite;
+                }
+            }
+        }
+        return count;
+    };
+    // Move far beyond the old 320-unit square around the world origin. Both
+    // projection modes must still draw a camera-centred portion of the same
+    // world-anchored infinite grid.
+    const Vec3 farTarget{5000.0f, -4000.0f, 0.0f};
+    viewWs.SetSceneViewForPreview(viewPanel, 0.65f, 0.42f, 24.0f, farTarget, true);
+    DrawList farPerspective;
+    viewWs.Draw(farPerspective);
+    size_t farPerspectiveFinite = 0;
+    const size_t farPerspectiveCount =
+        countGridVertices(farPerspective, farPerspectiveFinite);
+    viewWs.SetSceneViewForPreview(viewPanel, 0.65f, 1.25f, 24.0f, farTarget, false);
+    DrawList farOrthographic;
+    viewWs.Draw(farOrthographic);
+    size_t farOrthographicFinite = 0;
+    const size_t farOrthographicCount =
+        countGridVertices(farOrthographic, farOrthographicFinite);
+    check(farPerspectiveCount > 200 && farPerspectiveFinite == farPerspectiveCount &&
+              farOrthographicCount > 200 &&
+              farOrthographicFinite == farOrthographicCount,
+          "the scene editor grid remains visible, finite and world-anchored after panning 5000 units away in perspective and orthographic views");
+
+    // Zooming out with the wheel can now reach the larger orbit limit.
+    viewWs.SetSceneViewForPreview(viewPanel, 0.55f, 0.3f, 30.0f, {0.0f, 0.0f, 0.0f}, true);
+    const Rect body = viewWs.SceneViewBodyRect(viewPanel);
+    UiInput wheel;
+    wheel.time = 1000.0;
+    wheel.mouseX = body.center().x;
+    wheel.mouseY = body.center().y;
+    wheel.scrollY = -1.0f;
+    for (int i = 0; i < 120 && viewWs.SceneViewDistance(viewPanel) <
+                                  kSceneViewMaxDistance - 0.01f;
+         ++i) {
+        wheel.time += 0.1;
+        (void)viewWs.Update(wheel);
+    }
+    check(kSceneViewMaxDistance >= 2000.0f &&
+              std::fabs(viewWs.SceneViewDistance(viewPanel) - kSceneViewMaxDistance) < 0.01f,
+          "wheel zoom out reaches the raised scene-view upper distance limit");
+    viewWs.SetSceneViewForPreview(viewPanel, savedYaw, savedPitch, savedDistance, savedTarget,
+                                  savedPerspective);
 }
