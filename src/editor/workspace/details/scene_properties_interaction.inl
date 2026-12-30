@@ -627,6 +627,7 @@ void EditorWorkspace::OpenComponentPicker(Panel& panel) {
     propertyPopup_.objectId = state.activeObject;
     propertyPopup_.field = ScenePropertyField::None;
     propertyPopup_.anchor = anchor;
+    propertyPopup_.searchFocused = true;
     const SceneComponentType* types = kComponentPickerTypes;
     propertyPopup_.itemCount = kComponentPickerCount;
     const bool hasUi = object->ui.has_value();

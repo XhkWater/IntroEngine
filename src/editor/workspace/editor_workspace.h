@@ -731,8 +731,22 @@ public:
     Rect PropertyPopupSearchRect() const { return propertyPopup_.searchRect; }
     std::string ComponentPickerSearchText() const {
         return propertyPopup_.kind == PropertyPopupKind::ComponentPicker
-                   ? propertyPopup_.searchText
+                   ? propertyPopup_.search.text
                    : std::string();
+    }
+    size_t ComponentPickerSearchCaret() const {
+        return propertyPopup_.kind == PropertyPopupKind::ComponentPicker
+                   ? propertyPopup_.search.caret
+                   : 0;
+    }
+    size_t ComponentPickerSearchAnchor() const {
+        return propertyPopup_.kind == PropertyPopupKind::ComponentPicker
+                   ? propertyPopup_.search.anchor
+                   : 0;
+    }
+    bool ComponentPickerSearchFocused() const {
+        return propertyPopup_.kind == PropertyPopupKind::ComponentPicker &&
+               propertyPopup_.searchFocused;
     }
     ScenePropertyField PropertyDropdownField() const {
         return propertyPopup_.kind == PropertyPopupKind::Dropdown ? propertyPopup_.field
@@ -1436,9 +1450,18 @@ private:
         int pressedItem = -1;
         // Searchable component picker: all* holds the unfiltered 14 entries;
         // labels/hints/enabled above hold the filtered view and pickerIndex
-        // maps each visible row back to kComponentPickerTypes.
-        std::string searchText;
+        // maps each visible row back to kComponentPickerTypes. The search box
+        // uses the shared single-line editor for caret, selection, clipboard,
+        // Unicode and mouse selection; undo/redo history stays per popup.
+        TextEditState search;
         bool searchFocused = false;
+        double searchBlinkStart = 0.0;
+        bool searchMouseSelecting = false;
+        float searchScrollX = 0.0f;
+        double lastSearchClickTime = -1.0;
+        float lastSearchClickX = 0.0f;
+        std::vector<std::string> searchUndo;
+        std::vector<std::string> searchRedo;
         Rect searchRect{};
         std::string allLabels[kMaxPropertyPopupItems];
         std::string allHints[kMaxPropertyPopupItems];
@@ -2452,6 +2475,9 @@ private:
     bool ToggleBoneChildOfConstraint(Panel& panel);
     bool ApplyBoneChildOfInverse(Panel& panel, bool clear);
     void ClosePropertyPopup();
+    size_t ComponentPickerSearchCaretFromMouse(float mouseX) const;
+    void RefreshComponentPickerSearchScroll(float innerWidth);
+    void HandleComponentPickerSearchInput(const UiInput& input);
     void LayoutPropertyPopup();
     void UpdatePropertyPopupInput(const UiInput& input);
     bool SetScenePropertyEnum(Panel& panel, ScenePropertyField field, int optionIndex,

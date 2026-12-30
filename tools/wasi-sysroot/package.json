@@ -1,0 +1,10 @@
+{
+  "name": "wasi-sysroot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Pinned WASI libc++ sysroot used by Intro Engine web packaging",
+  "type": "commonjs",
+  "dependencies": {
+    "wasi-sysroot-wasm32-wasip1": "^0.1.1"
+  }
+}

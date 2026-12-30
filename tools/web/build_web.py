@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Build the static, frontend-only Intro Engine web package.
+
+The native editor invokes this after it has written the generated script glue
+and copied the project files.  The script compiles the C++ components and the
+small web host bridge to a WASI reactor WebAssembly module with clang, then
+emits plain HTML/CSS/JS assets.  There is no server-side runtime.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import html
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import NoReturn
+
+
+def fail(message: str) -> "NoReturn":
+    print(f"[web] {message}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def read_json(path: Path):
+    with path.open("r", encoding="utf-8-sig") as stream:
+        return json.load(stream)
+
+
+def find_default_scene(project_root: Path, project: dict) -> Path:
+    candidates = []
+    default_scene = project.get("defaultScene")
+    if isinstance(default_scene, str) and default_scene.strip():
+        candidates.append(project_root / default_scene)
+    candidates.append(project_root / "Assets" / "Scenes" / "Main.iscene")
+    if candidates[0].is_file():
+        return candidates[0].resolve()
+    if candidates[1].is_file():
+        return candidates[1].resolve()
+    scenes = sorted(project_root.rglob("*.iscene"))
+    if not scenes:
+        fail("项目没有默认场景，无法打包 Web")
+    return scenes[0].resolve()
+
+
+def resolve_sysroot(source_root: Path) -> Path:
+    env = os.environ.get("INTRO_WASI_SYSROOT")
+    if env:
+        path = Path(env)
+        if path.is_dir():
+            return path
+        fail(f"INTRO_WASI_SYSROOT 不存在：{path}")
+    base = source_root / "tools" / "wasi-sysroot" / "node_modules" / "wasi-sysroot-wasm32-wasip1"
+    if base.is_dir():
+        return base
+    fail(
+        "找不到 WASI C++ 工具链。请先运行 tools\\web\\setup_toolchain.ps1 "
+        "（或安装 clang 22 并设置 INTRO_WASI_SYSROOT）"
+    )
+
+
+def resolve_clang() -> Path:
+    for candidate in (
+        os.environ.get("INTRO_CLANGXX"),
+        shutil.which("clang++"),
+        r"C:\Program Files\LLVM\bin\clang++.exe",
+    ):
+        if candidate and Path(candidate).is_file():
+            return Path(candidate)
+    fail("找不到 clang++（需要 LLVM 22；可用 INTRO_CLANGXX 显式指定）")
+
+
+def compile_scripts(source_root: Path, project_root: Path, glue: Path,
+                    wasm_out: Path) -> None:
+    base = resolve_sysroot(source_root)
+    clang = resolve_clang()
+    sysroot = base / "lib" / "wasm32-wasip1"
+    cxx_inc = base / "include" / "wasm32-wasip1" / "noeh" / "c++" / "v1"
+    c_inc = base / "include" / "wasm32-wasip1"
+    required = [
+        cxx_inc,
+        c_inc,
+        sysroot / "crt1-reactor.o",
+        sysroot / "noeh" / "libc++.a",
+        sysroot / "noeh" / "libc++abi.a",
+        sysroot / "libc.a",
+        sysroot / "libm.a",
+    ]
+    missing = [str(path) for path in required if not path.exists()]
+    if missing:
+        fail("WASI 工具链不完整，缺少：" + "；".join(missing))
+
+    args = [
+        str(clang),
+        "--target=wasm32-wasip1",
+        f"--sysroot={sysroot}",
+        "-isystem", str(cxx_inc),
+        "-isystem", str(c_inc),
+        "-fno-exceptions",
+        "-fdeclspec",
+        "-Wno-ignored-attributes",
+        "-O2",
+        "-DNDEBUG",
+        "-mexec-model=reactor",
+        "-nostdlib",
+        "-Wl,--no-entry",
+        "-Wl,--export-memory",
+        "-I", str(source_root / "src"),
+        "-I", str(source_root / "third_party"),
+    ]
+    # The glue concatenates all user .cpp files into one translation unit, so
+    # quote includes must still resolve relative to each original script folder.
+    include_dirs = {project_root}
+    for directory, dirnames, _ in os.walk(project_root):
+        dirnames[:] = [d for d in dirnames if d not in {"build", ".git", ".vs", ".intro_build"}]
+        if any(name.lower().endswith(".cpp") for name in os.listdir(directory)):
+            include_dirs.add(Path(directory))
+    for directory in sorted(include_dirs, key=lambda p: str(p).lower()):
+        args.extend(["-I", str(directory)])
+    args.extend([
+        str(glue),
+        str(source_root / "src" / "web" / "script_host.cpp"),
+        str(source_root / "src" / "web" / "web_builtins.cpp"),
+        str(sysroot / "crt1-reactor.o"),
+        str(sysroot / "noeh" / "libc++.a"),
+        str(sysroot / "noeh" / "libc++abi.a"),
+        str(sysroot / "libc.a"),
+        str(sysroot / "libm.a"),
+    ])
+    if os.environ.get("INTRO_WEB_DEBUG") == "1":
+        args.append("-g")
+    else:
+        args.append("-Wl,--strip-debug")
+    exports = [
+        "web_script_init", "web_script_class_count", "web_script_class_name",
+        "web_script_class_source", "web_script_field_count", "web_script_field_name",
+        "web_script_field_type", "web_component_create", "web_component_call_start",
+        "web_component_call_update", "web_component_call_fixed",
+        "web_component_call_destroy", "web_component_free", "web_component_get_field",
+        "web_component_set_field", "web_component_get_string", "web_component_set_string",
+        "web_set_transform", "web_get_transform", "web_set_time", "web_fixed_interval",
+        "web_alloc", "web_free",
+    ]
+    args.extend(f"-Wl,--export={name}" for name in exports)
+    args.extend(["-o", str(wasm_out)])
+    process = subprocess.run(
+        args,
+        cwd=str(source_root),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    output = process.stdout.strip()
+    if output:
+        print(output)
+    if process.returncode != 0 or not wasm_out.is_file():
+        fail("WebAssembly 脚本编译失败，请查看上面的 clang 诊断")
+    if wasm_out.stat().st_size < 1024:
+        fail("WebAssembly 脚本输出异常（文件过小）")
+
+
+def write_data_files(source_root: Path, staging: Path, project_root: Path,
+                     project: dict, scene_path: Path, wasm_out: Path) -> None:
+    scene = read_json(scene_path)
+    relative_scene = scene_path.relative_to(project_root.resolve()).as_posix()
+    data = {
+        "project": project,
+        "defaultScene": relative_scene,
+        "scene": scene,
+        "build": {
+            "engine": "Intro Engine",
+            "renderer": "WebGPU",
+            "scriptRuntime": "WebAssembly (WASI)",
+        },
+    }
+    js = "/* Generated by Intro Engine web packaging. */\n"
+    js += "window.__IE_PROJECT_DATA__ = "
+    js += json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    js += ";\n"
+    (staging / "project_data.js").write_text(js, encoding="utf-8")
+
+    encoded = base64.b64encode(wasm_out.read_bytes()).decode("ascii")
+    (staging / "scripts_data.js").write_text(
+        "/* Generated by Intro Engine web packaging. */\n"
+        "window.__IE_SCRIPTS_WASM_BASE64 = \"" + encoded + "\";\n",
+        encoding="utf-8",
+    )
+    runtime_dir = source_root / "src" / "web" / "runtime"
+    shutil.copy2(runtime_dir / "runtime.js", staging / "runtime.js")
+    shutil.copy2(runtime_dir / "styles.css", staging / "styles.css")
+    title = str(project.get("name") or staging.name)
+    index = (runtime_dir / "index.html").read_text(encoding="utf-8")
+    index = index.replace("__INTRO_TITLE__", html.escape(title))
+    (staging / "index.html").write_text(index, encoding="utf-8")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source-root", required=True)
+    parser.add_argument("--project-root", required=True)
+    parser.add_argument("--staging", required=True)
+    parser.add_argument("--glue", required=True)
+    parser.add_argument("--package-name", required=True)
+    args = parser.parse_args()
+
+    source_root = Path(args.source_root).resolve()
+    project_root = Path(args.project_root).resolve()
+    staging = Path(args.staging).resolve()
+    glue = Path(args.glue).resolve()
+    project_file = project_root / "project.intro"
+    if not project_file.is_file():
+        fail("项目缺少 project.intro")
+    project = read_json(project_file)
+    scene_path = find_default_scene(project_root, project)
+    wasm_out = staging / "scripts.wasm"
+    compile_scripts(source_root, project_root, glue, wasm_out)
+    write_data_files(source_root, staging, project_root, project, scene_path, wasm_out)
+    print(
+        f"[web] packaged scripts.wasm ({wasm_out.stat().st_size} bytes), "
+        f"scene {scene_path.name}, entry index.html"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

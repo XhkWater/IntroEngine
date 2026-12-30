@@ -4,3 +4,5 @@
 build-log.txt
 smoke-out.txt
 /previews/
+/tools/wasi-sysroot/node_modules/
+__pycache__/

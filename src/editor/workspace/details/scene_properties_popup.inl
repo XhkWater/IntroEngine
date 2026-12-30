@@ -23,7 +23,7 @@ void EditorWorkspace::RefreshComponentPickerFilter() {
         }
         return text;
     };
-    const std::string query = normalized(propertyPopup_.searchText);
+    const std::string query = normalized(propertyPopup_.search.text);
     const int previousSource =
         propertyPopup_.selectedIndex >= 0 &&
                 propertyPopup_.selectedIndex < propertyPopup_.itemCount
@@ -199,8 +199,10 @@ void EditorWorkspace::LayoutPropertyPopup() {
     const float searchHeight = picker ? S(28.0f) : 0.0f;
     const float searchGap = picker ? S(5.0f) : 0.0f;
     const float emptyHeight = picker && count == 0 ? itemHeight : 0.0f;
-    const float popupHeight = padding * 2.0f + searchHeight + searchGap +
-                              emptyHeight + itemHeight * static_cast<float>(count);
+    // The search editor lives at the bottom of the picker. Rows stay in their
+    // familiar top-down order and never jump when the search box gains focus.
+    const float rowsHeight = emptyHeight + itemHeight * static_cast<float>(count);
+    const float popupHeight = padding * 2.0f + rowsHeight + searchGap + searchHeight;
     float x = anchor.x;
     x = std::clamp(x, area.x + S(6.0f),
                    std::max(area.x + S(6.0f), area.right() - popupWidth - S(6.0f)));
@@ -211,17 +213,201 @@ void EditorWorkspace::LayoutPropertyPopup() {
     y = std::clamp(y, area.y + S(4.0f),
                    std::max(area.y + S(4.0f), area.bottom() - popupHeight - S(6.0f)));
     propertyPopup_.rect = {x, y, popupWidth, popupHeight};
-    propertyPopup_.searchRect =
-        picker ? Rect{x + padding, y + padding, popupWidth - padding * 2.0f, searchHeight}
-               : Rect{};
+    propertyPopup_.searchRect = picker
+                                    ? Rect{x + padding,
+                                           y + padding + rowsHeight + searchGap,
+                                           popupWidth - padding * 2.0f, searchHeight}
+                                    : Rect{};
     for (int i = 0; i < kMaxPropertyPopupItems; ++i) {
         propertyPopup_.items[i] = {};
     }
     for (int i = 0; i < count; ++i) {
         propertyPopup_.items[i] = {x + padding,
-                                   y + padding + searchHeight + searchGap +
-                                       itemHeight * static_cast<float>(i),
+                                   y + padding + itemHeight * static_cast<float>(i),
                                    popupWidth - padding * 2.0f, itemHeight};
+    }
+}
+
+size_t EditorWorkspace::ComponentPickerSearchCaretFromMouse(float mouseX) const {
+    const Rect search = propertyPopup_.searchRect;
+    if (search.w <= 1.0f) {
+        return propertyPopup_.search.caret;
+    }
+    const int pixelSize = Px(13.0f);
+    const float innerLeft = search.x + S(9.0f);
+    const float local = mouseX - innerLeft + propertyPopup_.searchScrollX;
+    if (local <= 0.0f) {
+        return 0;
+    }
+    const std::string& text = propertyPopup_.search.text;
+    size_t index = 0;
+    size_t best = 0;
+    float bestDistance = std::fabs(local);
+    while (index < text.size()) {
+        const size_t next = Utf8NextIndex(text, index);
+        const float width = fonts_.MeasurePrefix(text, next, kFaceRegular, pixelSize);
+        const float distance = std::fabs(local - width);
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            best = next;
+        }
+        index = next;
+    }
+    return best;
+}
+
+void EditorWorkspace::RefreshComponentPickerSearchScroll(float innerWidth) {
+    PropertyPopupState& popup = propertyPopup_;
+    if (popup.kind != PropertyPopupKind::ComponentPicker) {
+        return;
+    }
+    const int pixelSize = Px(13.0f);
+    const float textWidth =
+        fonts_.MeasurePrefix(popup.search.text, popup.search.text.size(), kFaceRegular,
+                             pixelSize);
+    const float caretX =
+        fonts_.MeasurePrefix(popup.search.text, popup.search.caret, kFaceRegular, pixelSize);
+    const float maxScroll = std::max(0.0f, textWidth - std::max(1.0f, innerWidth) + S(2.0f));
+    if (popup.searchFocused) {
+        if (caretX - popup.searchScrollX > innerWidth - S(2.0f)) {
+            popup.searchScrollX = caretX - innerWidth + S(2.0f);
+        } else if (caretX - popup.searchScrollX < 0.0f) {
+            popup.searchScrollX = caretX;
+        }
+    }
+    popup.searchScrollX = std::clamp(popup.searchScrollX, 0.0f, maxScroll);
+}
+
+void EditorWorkspace::HandleComponentPickerSearchInput(const UiInput& input) {
+    PropertyPopupState& popup = propertyPopup_;
+    if (popup.kind != PropertyPopupKind::ComponentPicker) {
+        return;
+    }
+    const TextEditLimits limits{};
+    const float innerWidth = std::max(0.0f, popup.searchRect.w - S(18.0f));
+    const bool searchHovered = popup.searchRect.w > 1.0f &&
+                               popup.searchRect.contains(input.mouseX, input.mouseY);
+    bool changed = false;
+    bool caretMoved = false;
+
+    // Mouse caret placement, drag selection and double-click word selection
+    // follow the same single-line conventions as the editor's other fields.
+    if (input.mousePressed && searchHovered) {
+        popup.searchFocused = true;
+        popup.searchMouseSelecting = true;
+        popup.searchBlinkStart = input.time;
+        const size_t hit = ComponentPickerSearchCaretFromMouse(input.mouseX);
+        const bool doubleClick = popup.lastSearchClickTime >= 0.0 &&
+                                 input.time - popup.lastSearchClickTime <= 0.36 &&
+                                 std::fabs(input.mouseX - popup.lastSearchClickX) <= S(5.0f);
+        if (doubleClick && !popup.search.text.empty()) {
+            popup.search.SetCaret(hit);
+            TextEditSelectWord(popup.search, hit);
+            popup.searchMouseSelecting = false;
+        } else if (input.shift) {
+            popup.search.caret = hit;
+        } else {
+            popup.search.SetCaret(hit);
+        }
+        popup.lastSearchClickTime = input.time;
+        popup.lastSearchClickX = input.mouseX;
+        caretMoved = true;
+    } else if (popup.searchMouseSelecting && input.mouseDown && !input.mousePressed) {
+        popup.search.caret = ComponentPickerSearchCaretFromMouse(input.mouseX);
+        popup.searchBlinkStart = input.time;
+        caretMoved = true;
+    }
+    if (!input.mouseDown) {
+        popup.searchMouseSelecting = false;
+    }
+
+    bool undo = false;
+    bool redo = false;
+    if (input.ctrl) {
+        for (int key : input.keys) {
+            if (key == GLFW_KEY_Z) {
+                undo = !input.shift;
+                redo = input.shift;
+            } else if (key == GLFW_KEY_Y) {
+                redo = true;
+            }
+        }
+    }
+
+    const std::string before = popup.search.text;
+    if (undo && !popup.searchUndo.empty()) {
+        popup.searchRedo.push_back(before);
+        popup.search.text = popup.searchUndo.back();
+        popup.searchUndo.pop_back();
+        popup.search.SetCaret(popup.search.text.size());
+        changed = true;
+    } else if (redo && !popup.searchRedo.empty()) {
+        popup.searchUndo.push_back(before);
+        popup.search.text = popup.searchRedo.back();
+        popup.searchRedo.pop_back();
+        popup.search.SetCaret(popup.search.text.size());
+        changed = true;
+    } else {
+        bool edited = TextEditHandleKeys(popup.search, input, limits);
+        edited = TextEditHandleChars(popup.search, input, limits) || edited;
+        if (popup.search.text != before) {
+            if (popup.searchUndo.empty() || popup.searchUndo.back() != before) {
+                popup.searchUndo.push_back(before);
+                if (popup.searchUndo.size() > 64) {
+                    popup.searchUndo.erase(popup.searchUndo.begin());
+                }
+            }
+            popup.searchRedo.clear();
+            changed = true;
+        }
+        caretMoved = caretMoved || edited || popup.search.HasSelection() ||
+                     input.keys.size() > 0;
+    }
+
+    if (changed) {
+        popup.searchFocused = true;
+        popup.searchBlinkStart = input.time;
+        popup.pressedItem = -1;
+        RefreshComponentPickerFilter();
+        LayoutPropertyPopup();
+    }
+    if (changed || caretMoved) {
+        RefreshComponentPickerSearchScroll(innerWidth);
+    }
+
+    // Up / Down drive the result list, while text editing keys have already
+    // been offered to the single-line editor above.
+    if (ContainsKey(input, GLFW_KEY_DOWN) || ContainsKey(input, GLFW_KEY_UP)) {
+        if (popup.itemCount > 0) {
+            const int direction = ContainsKey(input, GLFW_KEY_DOWN) ? 1 : -1;
+            int index = popup.selectedIndex;
+            for (int step = 0; step < popup.itemCount; ++step) {
+                index += direction;
+                if (index < 0) {
+                    index = popup.itemCount - 1;
+                } else if (index >= popup.itemCount) {
+                    index = 0;
+                }
+                if (popup.enabled[index]) {
+                    popup.selectedIndex = index;
+                    break;
+                }
+            }
+        }
+        return;
+    }
+    if (ContainsKey(input, GLFW_KEY_ENTER) || ContainsKey(input, GLFW_KEY_KP_ENTER)) {
+        const int item = popup.selectedIndex;
+        if (item < 0 || item >= popup.itemCount || !popup.enabled[item]) {
+            return;
+        }
+        const int sourceIndex = popup.pickerIndex[item];
+        Panel* panel = FindPanel(popup.panelId);
+        ClosePropertyPopup();
+        if (panel && panel->type == PanelType::SceneEditor && sourceIndex >= 0 &&
+            sourceIndex < kComponentPickerCount) {
+            (void)AddComponentToActiveObject(*panel, kComponentPickerTypes[sourceIndex]);
+        }
     }
 }
 
@@ -238,66 +424,17 @@ void EditorWorkspace::UpdatePropertyPopupInput(const UiInput& input) {
         return;
     }
     if (propertyPopup_.kind == PropertyPopupKind::ComponentPicker) {
-        bool searchChanged = false;
-        for (char c : input.chars) {
-            if (static_cast<unsigned char>(c) >= 32) {
-                propertyPopup_.searchText.push_back(c);
-                searchChanged = true;
-            }
-        }
-        if (ContainsKey(input, GLFW_KEY_BACKSPACE) && !propertyPopup_.searchText.empty()) {
-            while (!propertyPopup_.searchText.empty() &&
-                   (static_cast<unsigned char>(propertyPopup_.searchText.back()) & 0xC0u) ==
-                       0x80u) {
-                propertyPopup_.searchText.pop_back();
-            }
-            if (!propertyPopup_.searchText.empty()) {
-                propertyPopup_.searchText.pop_back();
-            }
-            searchChanged = true;
-        }
-        if (searchChanged) {
-            propertyPopup_.searchFocused = true;
-            propertyPopup_.pressedItem = -1;
-            RefreshComponentPickerFilter();
-            LayoutPropertyPopup();
-        }
-        const bool chooseWithEnter =
-            ContainsKey(input, GLFW_KEY_ENTER) ||
-            ContainsKey(input, GLFW_KEY_KP_ENTER);
-        if (ContainsKey(input, GLFW_KEY_DOWN) || ContainsKey(input, GLFW_KEY_UP)) {
-            const int direction =
-                ContainsKey(input, GLFW_KEY_DOWN) ? 1 : -1;
-            int index = propertyPopup_.selectedIndex;
-            for (int step = 0; step < propertyPopup_.itemCount; ++step) {
-                index += direction;
-                if (index < 0) {
-                    index = propertyPopup_.itemCount - 1;
-                } else if (index >= propertyPopup_.itemCount) {
-                    index = 0;
-                }
-                if (propertyPopup_.enabled[index]) {
-                    propertyPopup_.selectedIndex = index;
-                    break;
-                }
-            }
+        HandleComponentPickerSearchInput(input);
+        if (propertyPopup_.kind != PropertyPopupKind::ComponentPicker) {
             return;
         }
-        if (chooseWithEnter) {
-            const int item = propertyPopup_.selectedIndex;
-            if (item < 0 || item >= propertyPopup_.itemCount ||
-                !propertyPopup_.enabled[item]) {
-                return;
-            }
-            const int sourceIndex = propertyPopup_.pickerIndex[item];
-            Panel* panel = FindPanel(propertyPopup_.panelId);
-            ClosePropertyPopup();
-            if (panel && panel->type == PanelType::SceneEditor && sourceIndex >= 0 &&
-                sourceIndex < kComponentPickerCount) {
-                (void)AddComponentToActiveObject(*panel,
-                                                 kComponentPickerTypes[sourceIndex]);
-            }
+        // A press in the search field belongs to the text editor, not to a
+        // result row underneath it.
+        if (input.mousePressed && propertyPopup_.searchRect.contains(input.mouseX, input.mouseY)) {
             return;
+        }
+        if (input.mousePressed) {
+            propertyPopup_.searchFocused = false;
         }
     }
     if (input.mousePressedRight) {
@@ -319,10 +456,8 @@ void EditorWorkspace::UpdatePropertyPopupInput(const UiInput& input) {
         if (propertyPopup_.kind == PropertyPopupKind::ComponentPicker &&
             propertyPopup_.searchRect.w > 1.0f &&
             propertyPopup_.searchRect.contains(mx, my)) {
-            propertyPopup_.searchFocused = true;
             return;
         }
-        propertyPopup_.searchFocused = false;
         for (int i = 0; i < propertyPopup_.itemCount; ++i) {
             if (propertyPopup_.items[i].contains(mx, my)) {
                 if (propertyPopup_.enabled[i]) {

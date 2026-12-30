@@ -1626,16 +1626,50 @@ void EditorWorkspace::DrawPropertyPopup(DrawList& drawList, const Panel& panel) 
         drawList.AddRoundedRectOutline(
             search, S(6.0f), std::max(1.0f, S(1.0f)),
             propertyPopup_.searchFocused ? theme_.fieldBorderFocus : theme_.fieldBorder);
-        const std::string shown = propertyPopup_.searchText.empty()
-                                      ? std::string("搜索组件...")
-                                      : propertyPopup_.searchText;
-        drawList.AddTextEllipsized(
-            fonts_, search.x + S(9.0f), BaselineInRect(search, kFaceRegular, itemPx), shown,
-            kFaceRegular, itemPx,
-            propertyPopup_.searchText.empty() ? theme_.textFaint : theme_.text,
-            search.w - S(18.0f));
+        const Rect inner = search.inset(S(9.0f), S(1.0f), S(9.0f), S(1.0f));
+        const TextEditState& editor = propertyPopup_.search;
+        if (inner.w > 1.0f) {
+            const float textWidth =
+                fonts_.MeasurePrefix(editor.text, editor.text.size(), kFaceRegular, itemPx);
+            const float caretX =
+                fonts_.MeasurePrefix(editor.text, editor.caret, kFaceRegular, itemPx);
+            const float maxScroll = std::max(0.0f, textWidth - inner.w + S(2.0f));
+            propertyPopup_.searchScrollX =
+                std::clamp(propertyPopup_.searchScrollX, 0.0f, maxScroll);
+            const float originX = inner.x - propertyPopup_.searchScrollX;
+            drawList.SetScissor(inner);
+            if (editor.HasSelection()) {
+                const float startX =
+                    originX + fonts_.MeasurePrefix(editor.text, editor.SelectionStart(),
+                                                   kFaceRegular, itemPx);
+                const float endX =
+                    originX + fonts_.MeasurePrefix(editor.text, editor.SelectionEnd(),
+                                                   kFaceRegular, itemPx);
+                drawList.AddRect({startX, search.y + S(4.0f),
+                                  std::max(0.0f, endX - startX), search.h - S(8.0f)},
+                                 WithAlpha(theme_.accent, 90));
+            }
+            const float baseline = BaselineInRect(search, kFaceRegular, itemPx);
+            if (editor.text.empty()) {
+                drawList.AddText(fonts_, inner.x, baseline, "搜索组件...", kFaceRegular,
+                                 itemPx, theme_.textFaint);
+            } else {
+                drawList.AddText(fonts_, originX, baseline, editor.text, kFaceRegular,
+                                 itemPx, theme_.text);
+            }
+            if (propertyPopup_.searchFocused) {
+                const double elapsed =
+                    std::fmod(std::max(0.0, time_ - propertyPopup_.searchBlinkStart), 1.05);
+                if (elapsed < 0.62) {
+                    drawList.AddRect({originX + caretX, search.y + S(5.0f),
+                                      std::max(1.0f, S(1.4f)), search.h - S(10.0f)},
+                                     theme_.text);
+                }
+            }
+            drawList.ResetScissor();
+        }
         if (propertyPopup_.itemCount == 0) {
-            const Rect emptyRect{popup.x + S(10.0f), search.bottom() + S(4.0f),
+            const Rect emptyRect{popup.x + S(10.0f), search.y - S(34.0f),
                                  popup.w - S(20.0f), S(30.0f)};
             drawList.AddTextEllipsized(fonts_, emptyRect.x,
                                        BaselineInRect(emptyRect, kFaceRegular, itemPx),

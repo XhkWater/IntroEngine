@@ -1038,6 +1038,13 @@ void EditorWorkspace::UpdateCursor() {
                       : CursorType::Arrow;
         return;
     }
+    if (propertyPopup_.kind == PropertyPopupKind::ComponentPicker) {
+        cursor_ = (propertyPopup_.searchRect.w > 1.0f &&
+                   propertyPopup_.searchRect.contains(mouseX_, mouseY_))
+                      ? CursorType::IBeam
+                      : CursorType::Arrow;
+        return;
+    }
     for (const auto& scenePanel : panels_) {
         if (scenePanel->type != PanelType::SceneEditor || !scenePanel->scene.loaded) {
             continue;

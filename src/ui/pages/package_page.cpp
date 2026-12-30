@@ -123,7 +123,10 @@ void PackagePage::ComputeLayout() const {
     layout.subtitle = {pad, S(60.0f), contentWidth, S(22.0f)};
     layout.platformLabel = {pad, S(96.0f), contentWidth, S(20.0f)};
     const float cardY = S(122.0f);
-    layout.platformCards[0] = {pad, cardY, contentWidth, S(78.0f)};
+    const float cardGap = S(12.0f);
+    const float cardWidth = (contentWidth - cardGap) * 0.5f;
+    layout.platformCards[0] = {pad, cardY, cardWidth, S(78.0f)};
+    layout.platformCards[1] = {pad + cardWidth + cardGap, cardY, cardWidth, S(78.0f)};
 
     const float buttonWidth = S(132.0f);
     const float buttonHeight = S(40.0f);
@@ -140,20 +143,25 @@ void PackagePage::ComputeLayout() const {
 }
 
 std::string PackagePage::PlatformName(int index) const {
-    return index == 0 ? "Windows" : std::string();
+    if (index == 0) return "Windows";
+    if (index == 1) return "Web";
+    return {};
 }
 
 Rect PackagePage::PlatformCardRect(int index) const {
-    if (index != 0) {
+    if (index < 0 || index >= PlatformCount()) {
         return {};
     }
     ComputeLayout();
-    return layout_.platformCards[0];
+    return layout_.platformCards[index];
 }
 
 std::string PackagePage::OutputFileName() const {
+    if (selectedPlatform_ == 1) {
+        return "build\\web\\index.html";
+    }
     const std::string name = PackageProjectDisplayName(projectRoot_);
-    return "build\\" + name + "\\" + name + ".exe";
+    return "build\\win64\\" + name + ".exe";
 }
 
 void PackagePage::StartPackaging() {
@@ -184,12 +192,14 @@ void PackagePage::StartPackaging() {
     logLines_.clear();
 
     const std::filesystem::path playerExe = playerExeOverride_;
-    worker_ = std::thread([this, playerExe]() {
+    const PackagePlatform targetPlatform =
+        selectedPlatform_ == 1 ? PackagePlatform::Web : PackagePlatform::WindowsX64;
+    worker_ = std::thread([this, playerExe, targetPlatform]() {
         PackageResult produced = PackageProject(
             projectRoot_, playerExe, [this](const std::string& step) {
                 std::lock_guard<std::mutex> lock(mutex_);
                 runningStep_ = step;
-            });
+            }, targetPlatform);
         {
             std::lock_guard<std::mutex> lock(mutex_);
             workerResult_ = std::move(produced);
@@ -247,32 +257,36 @@ CursorType PackagePage::Update(const UiInput& input) {
     Poll();
     ComputeLayout();
 
-    const Rect card = layout_.platformCards[0];
     const Rect button = layout_.packageButton;
-    const bool overCard = card.contains(mouseX_, mouseY_);
     const bool overButton = button.contains(mouseX_, mouseY_) && phase_ != Phase::Running;
 
     if (input.mousePressed) {
         packagePressed_ = false;
-        cardPressed_ = false;
+        cardPressed_ = -1;
         if (overButton) {
             packagePressed_ = true;
-        } else if (overCard) {
-            cardPressed_ = true;
+        } else if (phase_ != Phase::Running) {
+            for (int i = 0; i < PlatformCount(); ++i) {
+                if (layout_.platformCards[i].contains(mouseX_, mouseY_)) {
+                    cardPressed_ = i;
+                    break;
+                }
+            }
         }
     }
     if (input.mouseReleased) {
         if (packagePressed_ && overButton) {
             StartPackaging();
-        } else if (cardPressed_ && overCard) {
-            selectedPlatform_ = 0;
+        } else if (cardPressed_ >= 0 && cardPressed_ < PlatformCount() &&
+                   layout_.platformCards[cardPressed_].contains(mouseX_, mouseY_)) {
+            selectedPlatform_ = cardPressed_;
         }
         packagePressed_ = false;
-        cardPressed_ = false;
+        cardPressed_ = -1;
     }
     if (!input.mouseDown) {
         packagePressed_ = false;
-        cardPressed_ = false;
+        cardPressed_ = -1;
     }
 
     for (int key : input.keys) {
@@ -287,6 +301,11 @@ CursorType PackagePage::Update(const UiInput& input) {
         }
     }
 
+    bool overCard = false;
+    for (int i = 0; i < PlatformCount(); ++i) {
+        overCard = overCard || (layout_.platformCards[i].contains(mouseX_, mouseY_) &&
+                                phase_ != Phase::Running);
+    }
     const bool hand = overButton || overCard;
     return hand ? CursorType::Hand : CursorType::Arrow;
 }
@@ -318,7 +337,7 @@ void PackagePage::Draw(DrawList& drawList) {
     const int subtitlePx = Px(13.0f);
     drawList.AddText(fonts_, layout_.subtitle.x,
                      BaselineInRect(layout_.subtitle, kFaceRegular, subtitlePx),
-                     "选择一个平台，将项目打包为可在其他 Windows 电脑直接运行的文件夹",
+                     "选择一个平台，将项目打包为原生桌面程序或可直接部署的 WebGPU 网页",
                      kFaceRegular, subtitlePx, theme_.textDim);
 
     const int labelPx = Px(13.0f);
@@ -357,16 +376,28 @@ void PackagePage::Draw(DrawList& drawList) {
         const Rect logo = tile.inset(S(14.0f));
         const Color logoColor = selected ? theme_.accent : theme_.textDim;
         const float gap = std::max(1.0f, logo.w * 0.10f);
-        const float paneW = (logo.w - gap) * 0.5f;
-        const float paneH = (logo.h - gap) * 0.5f;
-        const float paneRadius = std::max(1.0f, S(1.5f));
-        drawList.AddRoundedRect({logo.x, logo.y, paneW, paneH}, paneRadius, logoColor);
-        drawList.AddRoundedRect({logo.x + paneW + gap, logo.y, paneW, paneH}, paneRadius,
-                                logoColor);
-        drawList.AddRoundedRect({logo.x, logo.y + paneH + gap, paneW, paneH}, paneRadius,
-                                logoColor);
-        drawList.AddRoundedRect({logo.x + paneW + gap, logo.y + paneH + gap, paneW, paneH},
-                                paneRadius, logoColor);
+        if (i == 0) {
+            const float paneW = (logo.w - gap) * 0.5f;
+            const float paneH = (logo.h - gap) * 0.5f;
+            const float paneRadius = std::max(1.0f, S(1.5f));
+            drawList.AddRoundedRect({logo.x, logo.y, paneW, paneH}, paneRadius, logoColor);
+            drawList.AddRoundedRect({logo.x + paneW + gap, logo.y, paneW, paneH}, paneRadius,
+                                    logoColor);
+            drawList.AddRoundedRect({logo.x, logo.y + paneH + gap, paneW, paneH}, paneRadius,
+                                    logoColor);
+            drawList.AddRoundedRect({logo.x + paneW + gap, logo.y + paneH + gap, paneW, paneH},
+                                    paneRadius, logoColor);
+        } else {
+            // Web card: a small globe with a meridian and a latitude line.
+            const Vec2 center = logo.center();
+            const float radius = logo.w * 0.5f;
+            const float line = std::max(1.2f, S(1.5f));
+            drawList.AddRing(center, radius, radius - line, logoColor, 28);
+            drawList.AddRing(center, radius * 0.44f, radius * 0.44f - line, logoColor, 24);
+            drawList.AddLine({center.x - radius, center.y}, {center.x + radius, center.y},
+                             line, logoColor);
+            drawList.AddArc(center, radius * 0.92f, 0.0f, 3.1415926f, line, logoColor, 16);
+        }
 
         const float textX = tile.right() + S(16.0f);
         const int namePx = Px(16.0f);
@@ -374,9 +405,11 @@ void PackagePage::Draw(DrawList& drawList) {
         const Rect nameRect{textX, card.y + card.h * 0.5f - S(22.0f), card.w, S(26.0f)};
         const Rect detailRect{textX, nameRect.bottom() + S(1.0f), card.w, S(18.0f)};
         drawList.AddText(fonts_, textX, BaselineInRect(nameRect, kFaceBold, namePx),
-                         "Windows", kFaceBold, namePx, theme_.text);
+                         PlatformName(i), kFaceBold, namePx, theme_.text);
         drawList.AddText(fonts_, textX, BaselineInRect(detailRect, kFaceRegular, detailPx),
-                         "Windows 10 / 11 · x64 桌面程序", kFaceRegular, detailPx,
+                         i == 0 ? "Windows 10 / 11 · x64"
+                                : "WebGPU · 静态网页 · WASM",
+                         kFaceRegular, detailPx,
                          theme_.textDim);
 
         // Selection marker on the far right.
@@ -442,8 +475,11 @@ void PackagePage::Draw(DrawList& drawList) {
                       Px(12.0f), theme_.textDim, S(20.0f), contentBottom - S(26.0f));
         float hintY = y + S(2.0f);
         AppendWrapped(drawList,
-                      "整个输出文件夹就是可运行的游戏，无需解压；复制整个文件夹到其他 Windows "
-                      "电脑即可直接运行，无需安装 Visual C++ 运行库。",
+                      selectedPlatform_ == 1
+                          ? "build/web 是纯静态前端：把整个文件夹上传到任意静态站点即可运行，"
+                            "无需后端；C++ 脚本已编译为 WebAssembly，图形使用 WebGPU。"
+                          : "整个输出文件夹就是可运行的游戏，无需解压；复制整个文件夹到其他 Windows "
+                            "电脑即可直接运行，无需安装 Visual C++ 运行库。",
                       contentX, hintY, contentWidth, kFaceRegular, Px(12.0f),
                       theme_.textDim, S(20.0f), contentBottom);
     } else if (phase_ == Phase::Failed) {
@@ -483,8 +519,11 @@ void PackagePage::Draw(DrawList& drawList) {
                          "准备就绪", kFaceBold, headerPx, theme_.text);
         float y = headerY + S(34.0f);
         AppendWrapped(drawList,
-                      "打包会重新编译默认场景的脚本，并把项目文件、脚本库和引擎 EXE 复制到同一个"
-                      "输出文件夹；不会生成自解压 EXE。如果 build 文件夹不存在会自动创建。",
+                      selectedPlatform_ == 1
+                          ? "Web 打包会把默认场景的 C++ 脚本编译为 WebAssembly，并生成纯前端 "
+                            "WebGPU 运行页面；输出到 build\\web，不依赖后端服务。"
+                          : "Windows 打包会重新编译默认场景的脚本，并把项目文件、脚本库和引擎 EXE "
+                            "复制到 build\\win64；不会生成自解压 EXE。",
                       contentX, y, contentWidth, kFaceRegular, bodyPx, theme_.textDim, bodyStep,
                       contentBottom - S(50.0f));
         AppendWrapped(drawList, "输出位置：" + OutputFileName(), contentX, y, contentWidth,

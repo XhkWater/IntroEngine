@@ -90,6 +90,21 @@ ScriptBuildResult CompileProjectScriptPaths(
 std::filesystem::path ScriptLibraryPath(const std::filesystem::path& projectRoot);
 std::filesystem::path ScriptBuildDir(const std::filesystem::path& projectRoot);
 
+// Generates the C++ glue source for the web runtime without invoking MSVC.
+// The web build compiles this source together with src/web/script_host.cpp
+// into a WASI reactor module instead of a Windows DLL.
+struct ScriptGlueResult {
+    bool success = false;
+    std::string summary;
+    std::vector<std::string> messages;
+    std::vector<ScriptClassInfo> classes;
+    std::string glue;
+};
+
+ScriptGlueResult GenerateWebScriptGlue(
+    const std::filesystem::path& projectRoot,
+    const std::vector<std::string>& scriptPaths);
+
 // ---------------------------------------------------------------------------
 // Runtime library loaded by the player
 // ---------------------------------------------------------------------------

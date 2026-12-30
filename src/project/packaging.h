@@ -8,6 +8,14 @@
 
 namespace intro {
 
+enum class PackagePlatform {
+    WindowsX64,
+    Web,
+};
+
+const char* PackagePlatformDisplayName(PackagePlatform platform);
+const char* PackagePlatformDirectoryName(PackagePlatform platform);
+
 // Name of the small manifest written next to a packaged player executable.
 // Its presence tells the engine executable that it is a folder-packaged player
 // and should run the project in its own directory instead of opening the
@@ -15,19 +23,16 @@ namespace intro {
 // in the EXE or unpacked at launch.
 inline constexpr wchar_t kPackageMarkerFileName[] = L".intro_packaged";
 
-// Result of "File -> Package". On success the runnable game lives in
-// <projectRoot>/build/<project name>/:
-//   <project name>.exe   copy of the editor executable
-//   .intro_packaged      folder-package marker
-//   project.intro        project files and assets at their original paths
-//   .intro_build/IntroScripts.dll
-//   ...
+// Result of "File -> Package". Output is grouped by platform under the
+// project's build directory:
+//   build/win64/<project name>.exe  (plus .intro_packaged and project files)
+//   build/web/index.html            (static WebGPU frontend, no backend)
 struct PackageResult {
     bool success = false;
     bool cancelled = false;
     std::string summary;
     std::vector<std::string> messages;
-    // Path of the packaged player EXE (inside the output folder).
+    // Executable for Windows or index.html for Web.
     std::filesystem::path outputPath;
     // Sum of the copied project file bytes (not including the engine EXE).
     std::uint64_t payloadBytes = 0;
@@ -46,8 +51,10 @@ enum class PackagedPlayerStatus {
 // strips characters that are not valid in a Windows file name.
 std::string PackageProjectDisplayName(const std::filesystem::path& projectRoot);
 
-// <projectRoot>/build
-std::filesystem::path PackageOutputDirectory(const std::filesystem::path& projectRoot);
+// <projectRoot>/build/win64 or <projectRoot>/build/web.
+std::filesystem::path PackageOutputDirectory(
+    const std::filesystem::path& projectRoot,
+    PackagePlatform platform = PackagePlatform::WindowsX64);
 
 // Builds the folder package for a project. No self-extracting archive is
 // produced: the output folder is ready to run as-is.
@@ -55,13 +62,15 @@ std::filesystem::path PackageOutputDirectory(const std::filesystem::path& projec
 // Steps: compile the default scene's scripts (static CRT), collect project
 // files (without build/ and the old .intro_build/ outputs) into a staging
 // folder, copy the engine executable next to them, write the folder marker,
-// then replace <projectRoot>/build/<name>/ as a whole.
+// then replace <projectRoot>/build/win64/ as a whole. Web packages compile the
+// C++ scripts to a WASI reactor WebAssembly module and write build/web/.
 //
 // `progress` is invoked from the calling thread with short status lines.
 PackageResult PackageProject(
     const std::filesystem::path& projectRoot,
     const std::filesystem::path& playerExePath = {},
-    const std::function<void(const std::string&)>& progress = {});
+    const std::function<void(const std::string&)>& progress = {},
+    PackagePlatform targetPlatform = PackagePlatform::WindowsX64);
 
 // Checks whether exePath sits in a packaged folder.
 PackagedPlayerStatus FindPackagedPlayer(const std::filesystem::path& exePath,

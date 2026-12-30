@@ -19,10 +19,10 @@ namespace intro {
 class DrawList;
 class FontAtlas;
 
-// Content of the File -> Package window: a platform tab list (currently only
-// Windows; icon on the left, label on the right) and a "打包" button that
-// creates the runnable folder <project>/build/<project name>/. Packaging runs
-// on a worker thread so the window keeps repainting while scripts compile.
+// Content of the File -> Package window: Windows x64 and Web platform cards
+// and a "打包" button that writes <project>/build/win64 or <project>/build/web.
+// Packaging runs on a worker thread so the window keeps repainting while
+// scripts compile.
 class PackagePage {
 public:
     explicit PackagePage(FontAtlas& fonts, std::filesystem::path projectRoot = {});
@@ -59,9 +59,14 @@ public:
     }
 
     // Introspection for previews and self-tests.
-    int PlatformCount() const { return 1; }
+    int PlatformCount() const { return 2; }
     std::string PlatformName(int index) const;
     int SelectedPlatform() const { return selectedPlatform_; }
+    void SelectPlatform(int index) {
+        if (index >= 0 && index < PlatformCount() && phase_ != Phase::Running) {
+            selectedPlatform_ = index;
+        }
+    }
     Rect PlatformCardRect(int index) const;
     Rect PackageButtonRect() const { return layout_.packageButton; }
     Rect StatusBoxRect() const { return layout_.statusBox; }
@@ -81,7 +86,7 @@ private:
         Rect title;
         Rect subtitle;
         Rect platformLabel;
-        Rect platformCards[1];
+        Rect platformCards[2];
         Rect statusBox;
         Rect footerHint;
         Rect packageButton;
@@ -111,7 +116,7 @@ private:
 
     int selectedPlatform_ = 0;
     bool packagePressed_ = false;
-    bool cardPressed_ = false;
+    int cardPressed_ = -1;
     Phase phase_ = Phase::Idle;
     PackageResult result_;
     std::string statusLine_;

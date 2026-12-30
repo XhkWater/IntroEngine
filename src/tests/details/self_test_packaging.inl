@@ -34,7 +34,8 @@
             const PackageResult rejected = PackageProject(noCameraProject.path);
             noCameraRejected =
                 !rejected.success && !rejected.summary.empty() &&
-                !std::filesystem::exists(noCameraProject.path / L"build" / L"NoCameraCheck",
+                !std::filesystem::exists(noCameraProject.path / L"build" / L"win64" /
+                                         L"NoCameraCheck.exe",
                                          ec);
         }
         check(noCameraRejected,
@@ -58,8 +59,9 @@
             packagePage.SetTheme(MakeTheme(true));
             packagePage.SetViewport(720.0f, 520.0f, 1.0f);
             packagePage.PreloadFonts();
-            const bool oneWindowsTab = packagePage.PlatformCount() == 1 &&
+            const bool oneWindowsTab = packagePage.PlatformCount() == 2 &&
                                        packagePage.PlatformName(0) == "Windows" &&
+                                       packagePage.PlatformName(1) == "Web" &&
                                        packagePage.SelectedPlatform() == 0;
             UiInput packageIdle;
             packageIdle.time = 100.0;
@@ -67,10 +69,12 @@
             packageIdle.mouseY = 20.0f;
             packagePage.Update(packageIdle);
             const Rect card = packagePage.PlatformCardRect(0);
+            const Rect webCard = packagePage.PlatformCardRect(1);
             const Rect packageButton = packagePage.PackageButtonRect();
             const Rect statusBox = packagePage.StatusBoxRect();
             const bool layoutOk =
-                card.w > 200.0f && card.h > 40.0f && packageButton.w > 60.0f &&
+                card.w > 200.0f && card.h > 40.0f && webCard.w > 200.0f &&
+                webCard.x > card.right() && packageButton.w > 60.0f &&
                 packageButton.h > 20.0f && statusBox.w > 200.0f &&
                 statusBox.y >= card.bottom() && packageButton.y >= statusBox.bottom();
             {
@@ -108,11 +112,11 @@
             pageFinished = packagePage.WaitForPackagingForPreview();
             pagePacked = pageStarted && pageFinished && packagePage.Succeeded() &&
                          std::filesystem::is_regular_file(
-                             packageProject.path / L"build" / L"PackageCheck" /
+                             packageProject.path / L"build" / L"win64" /
                                  L"PackageCheck.exe",
                              ec);
             pageStatusHasOutput =
-                packagePage.StatusLine().find("build\\PackageCheck\\PackageCheck.exe") !=
+                packagePage.StatusLine().find("build\\win64\\PackageCheck.exe") !=
                 std::string::npos;
             if (pageFinished) {
                 DrawList doneDraw;
@@ -120,7 +124,7 @@
                 pageDrawn = pageDrawn && !doneDraw.Vertices().empty();
             }
             check(oneWindowsTab && cardStayedSelected && layoutOk && pageDrawn,
-                  "package window shows a Windows platform tab (icon + label) above the 打包 button");
+                  "package window shows Windows and Web platform cards above the 打包 button");
             if (!pageFinished) {
                 report << "package page did not finish: " << packagePage.StatusLine() << "\n";
                 for (const std::string& line : packagePage.LogLines()) {
@@ -128,11 +132,43 @@
                 }
             }
             check(pagePacked && pageStillBusyBeforeResult && pageStatusHasOutput,
-                  "clicking 打包 builds build\\PackageCheck\\PackageCheck.exe and reports success in the window");
+                  "clicking 打包 builds build\\win64\\PackageCheck.exe and reports success in the window");
+
+            // Select the Web card, package again, and check the static output.
+            clickRect(webCard, 101.0);
+            const bool webSelected = packagePage.SelectedPlatform() == 1;
+            clickRect(packageButton, 101.1);
+            const bool webFinished = packagePage.WaitForPackagingForPreview();
+            const std::filesystem::path webDir =
+                packageProject.path / L"build" / L"web";
+            const bool webFilesReady =
+                std::filesystem::is_regular_file(webDir / L"index.html", ec) &&
+                std::filesystem::is_regular_file(webDir / L"runtime.js", ec) &&
+                std::filesystem::is_regular_file(webDir / L"styles.css", ec) &&
+                std::filesystem::is_regular_file(webDir / L"project_data.js", ec) &&
+                std::filesystem::is_regular_file(webDir / L"scripts_data.js", ec) &&
+                std::filesystem::is_regular_file(webDir / L"scripts.wasm", ec);
+            const bool noWebBackendFiles =
+                !std::filesystem::exists(webDir / L"IntroScripts.dll", ec) &&
+                !std::filesystem::exists(webDir / L"IntroEngine.exe", ec) &&
+                !std::filesystem::exists(webDir / L".web_build", ec);
+            if (webFinished && !webFilesReady) {
+                report << "web package did not finish: " << packagePage.StatusLine() << "\n";
+                for (const std::string& line : packagePage.LogLines()) {
+                    report << "  " << line << "\n";
+                }
+            }
+            check(webSelected && webFinished && packagePage.Succeeded() &&
+                      packagePage.StatusLine().find("build\\web\\index.html") !=
+                          std::string::npos &&
+                      webFilesReady && noWebBackendFiles &&
+                      PackageOutputDirectory(packageProject.path, PackagePlatform::Web) ==
+                          webDir,
+                  "choosing Web builds a static build\\web frontend with WebGPU runtime, WebAssembly scripts and no backend artifacts");
         }
 
         const std::filesystem::path packageExe =
-            packageProject.path / L"build" / L"PackageCheck" / L"PackageCheck.exe";
+            packageProject.path / L"build" / L"win64" / L"PackageCheck.exe";
         const bool packageExeExists = std::filesystem::is_regular_file(packageExe, ec);
 
         // Read the PE import directory (data directory 1) and make sure the
@@ -314,6 +350,7 @@
         bool spinLoadedScript = false;
         bool spinApiOk = false;
         bool spinDebugLogged = false;
+        std::filesystem::path spinWebProjectPath;
         {
             std::filesystem::create_directories(workRoot / L"package-store-spin", ec);
             ProjectStore spinStore(workRoot / L"package-store-spin");
@@ -321,6 +358,7 @@
             std::string spinError;
             spinCreated = spinStore.CreateProject("SpinCheck", packageParent, spinProject,
                                                   spinError, ProjectTemplate::Empty);
+            spinWebProjectPath = spinProject.path;
             if (spinCreated) {
                 std::filesystem::create_directories(spinProject.path / L"Assets" / L"Scripts",
                                                     ec);
@@ -500,7 +538,7 @@
 
                 const PackageResult spinResult = PackageProject(spinProject.path);
                 const std::filesystem::path spinExe =
-                    spinProject.path / L"build" / L"SpinCheck" / L"SpinCheck.exe";
+                    spinProject.path / L"build" / L"win64" / L"SpinCheck.exe";
                 const std::filesystem::path spinPackageDir = spinExe.parent_path();
                 spinPackaged = spinSaved && spinResult.success &&
                                std::filesystem::is_regular_file(spinExe, ec);
@@ -574,6 +612,34 @@
                   spinApiOk && spinDebugLogged,
               "a folder-packaged project with a C++ component runs headless from its EXE, and GetComponent, Transform, debug logging and virtual mouse APIs work");
 
+        bool spinWebBuilt = false;
+        if (spinCreated) {
+            const PackageResult spinWeb =
+                PackageProject(spinWebProjectPath, {}, {}, PackagePlatform::Web);
+            const std::filesystem::path spinWebDir =
+                spinWebProjectPath / L"build" / L"web";
+            std::ifstream webRuntime(spinWebDir / L"runtime.js", std::ios::binary);
+            const std::string webRuntimeText((std::istreambuf_iterator<char>(webRuntime)),
+                                             std::istreambuf_iterator<char>());
+            std::ifstream webData(spinWebDir / L"project_data.js", std::ios::binary);
+            const std::string webDataText((std::istreambuf_iterator<char>(webData)),
+                                          std::istreambuf_iterator<char>());
+            spinWebBuilt = spinWeb.success &&
+                           std::filesystem::is_regular_file(spinWebDir / L"scripts.wasm", ec) &&
+                           std::filesystem::is_regular_file(spinWebDir / L"scripts_data.js", ec) &&
+                           webRuntimeText.find("navigator.gpu") != std::string::npos &&
+                           webRuntimeText.find("WebAssembly") != std::string::npos &&
+                           webDataText.find("SpinCheck") != std::string::npos;
+            if (!spinWebBuilt) {
+                report << "spin web packaging failed: " << spinWeb.summary << "\n";
+                for (const std::string& line : spinWeb.messages) {
+                    report << "  " << line << "\n";
+                }
+            }
+        }
+        check(spinWebBuilt,
+              "Web packaging compiles the C++ SpinCheck component into scripts.wasm and embeds the scene and WebGPU runtime");
+
         check(folderReady && folderHasProject && folderHasScene && folderHasScripts &&
                   folderHasMarker && !folderHasNestedBuild,
               "folder package is ready on disk: project, scene, IntroScripts.dll and marker next to the EXE (no nested build)");
@@ -593,7 +659,9 @@
           "light theme favorite star is yellow");
     check(dark.contentBg.r != light.contentBg.r, "themes differ");
 
-    std::filesystem::remove_all(workRoot, ec);
+    if (std::getenv("INTRO_KEEP_SELFTEST") == nullptr) {
+        std::filesystem::remove_all(workRoot, ec);
+    }
     report << (failures == 0 ? "RESULT PASS\n" : "RESULT FAIL\n");
     report.flush();
     LogInfo("Self-test finished with %d failure(s)", failures);

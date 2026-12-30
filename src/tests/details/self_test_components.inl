@@ -378,7 +378,91 @@
             check(ws.SceneObjectComponentCount(panel, heroId) == 1 &&
                       !ws.SceneObjectHasComponent(panel, heroId,
                                                   SceneComponentType::Collider),
-                  "undo removes the two Colliders added through repeated picker searches");
+              "undo removes the two Colliders added through repeated picker searches");
+        }
+        {
+            // The search editor sits under the result rows and behaves like a
+            // regular single-line editor (selection, clipboard, undo/redo,
+            // caret movement and double-click word selection).
+            const bool pickerOpen = clickAddComponent();
+            const Rect searchRect = ws.PropertyPopupSearchRect();
+            const int rowCount = ws.PropertyPopupItemCount();
+            const Rect lastRow = ws.PropertyPopupItemRect(rowCount - 1);
+            check(pickerOpen && searchRect.h > 1.0f && rowCount == 14 &&
+                      searchRect.y > lastRow.bottom() && ws.ComponentPickerSearchFocused() &&
+                      ws.ComponentPickerSearchCaret() == 0u &&
+                      ws.ComponentPickerSearchAnchor() == 0u,
+                  "add-component search box sits at the bottom of the picker and opens focused");
+
+            const std::string previousClipboard = platform::GetClipboardUtf8();
+            (void)platform::SetClipboardUtf8("unused");
+            const auto typeText = [&](const std::string& text) {
+                UiInput typing;
+                typing.time = advance();
+                typing.mouseX = idle.mouseX;
+                typing.mouseY = idle.mouseY;
+                typing.chars.assign(text.begin(), text.end());
+                (void)ws.Update(typing);
+            };
+            typeText("light");
+            check(ws.ComponentPickerSearchText() == "light" &&
+                      ws.ComponentPickerSearchCaret() == 5u &&
+                      ws.PropertyPopupItemCount() == 1,
+                  "typing in the bottom search editor filters the picker");
+
+            sendKeys({GLFW_KEY_A}, true);
+            check(ws.ComponentPickerSearchAnchor() == 0u &&
+                      ws.ComponentPickerSearchCaret() == 5u,
+                  "Ctrl+A selects the whole search query");
+            sendKeys({GLFW_KEY_C}, true);
+            check(platform::GetClipboardUtf8() == "light",
+                  "Ctrl+C copies the selected component search text");
+            sendKeys({GLFW_KEY_X}, true);
+            check(ws.ComponentPickerSearchText().empty() &&
+                      ws.PropertyPopupItemCount() == 14 &&
+                      ws.ComponentPickerSearchCaret() == 0u,
+                  "Ctrl+X cuts the selected search text and restores all components");
+            sendKeys({GLFW_KEY_V}, true);
+            check(ws.ComponentPickerSearchText() == "light" &&
+                      ws.PropertyPopupItemCount() == 1,
+                  "Ctrl+V pastes into the component search and re-filters results");
+            sendKeys({GLFW_KEY_Z}, true);
+            check(ws.ComponentPickerSearchText().empty(),
+                  "Ctrl+Z undoes the search edit");
+            sendKeys({GLFW_KEY_Y}, true);
+            check(ws.ComponentPickerSearchText() == "light",
+                  "Ctrl+Y redoes the search edit");
+
+            sendKeys({GLFW_KEY_HOME});
+            typeText("x");
+            check(ws.ComponentPickerSearchText() == "xlight" &&
+                      ws.ComponentPickerSearchCaret() == 1u,
+                  "Home moves the search caret to the start");
+            sendKeys({GLFW_KEY_END});
+            typeText("z");
+            check(ws.ComponentPickerSearchText() == "xlightz",
+                  "End moves the search caret to the end");
+            sendKeys({GLFW_KEY_LEFT, GLFW_KEY_BACKSPACE});
+            check(ws.ComponentPickerSearchText() == "xlighz",
+                  "Left plus Backspace deletes one character at the caret");
+            sendKeys({GLFW_KEY_DELETE});
+            check(ws.ComponentPickerSearchText() == "xligh",
+                  "Delete removes the character after the caret");
+            sendKeys({GLFW_KEY_Z}, true);
+            check(ws.ComponentPickerSearchText() == "xlighz",
+                  "undo covers keyboard deletion at the caret");
+
+            // Double-click inside the field selects the current word; typing
+            // replaces it and shows the seven UI component types.
+            const Rect liveSearchRect = ws.PropertyPopupSearchRect();
+            clickAt(liveSearchRect.center().x, liveSearchRect.center().y);
+            clickAt(liveSearchRect.center().x, liveSearchRect.center().y);
+            typeText("ui");
+            check(ws.ComponentPickerSearchText() == "ui" &&
+                      ws.PropertyPopupItemCount() == 7,
+                  "double-click selects a search word and typing replaces it");
+            (void)platform::SetClipboardUtf8(previousClipboard);
+            sendKeys({GLFW_KEY_ESCAPE});
         }
         sendKeys({GLFW_KEY_S}, true, false, false);
         check(!ws.SceneDirty(panel) && ws.PanelTitleAt(0) == "transform-components.iscene",

@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cstdint>
 #include <fstream>
 #include <memory>
 #include <sstream>
@@ -16,6 +17,10 @@
 #include <vector>
 
 #include <windows.h>
+
+#ifndef INTRO_SOURCE_DIR
+#define INTRO_SOURCE_DIR "."
+#endif
 
 namespace intro {
 namespace {
@@ -188,7 +193,78 @@ bool CopyOneFile(const fs::path& source, const fs::path& destination, std::strin
     return true;
 }
 
+bool RunHiddenCapture(const std::wstring& commandLine, const fs::path& cwd,
+                      std::string* output, DWORD* exitCode) {
+    if (output) output->clear();
+    if (exitCode) *exitCode = 1;
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE readPipe = nullptr;
+    HANDLE writePipe = nullptr;
+    if (!CreatePipe(&readPipe, &writePipe, &sa, 0)) return false;
+    SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_HIDE;
+    startup.hStdOutput = writePipe;
+    startup.hStdError = writePipe;
+    PROCESS_INFORMATION process{};
+    std::wstring mutableCommand = commandLine;
+    const fs::path cwdAbsolute = fs::absolute(cwd);
+    const BOOL ok = CreateProcessW(nullptr, mutableCommand.data(), nullptr, nullptr, TRUE,
+                                   CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, nullptr,
+                                   cwdAbsolute.c_str(), &startup, &process);
+    CloseHandle(writePipe);
+    if (!ok) {
+        CloseHandle(readPipe);
+        return false;
+    }
+    std::string raw;
+    char buffer[4096];
+    DWORD read = 0;
+    while (ReadFile(readPipe, buffer, sizeof(buffer), &read, nullptr) && read > 0) {
+        raw.append(buffer, read);
+    }
+    CloseHandle(readPipe);
+    WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    if (exitCode) *exitCode = code;
+    if (output) {
+        // clang writes UTF-8 even on a non-UTF-8 Windows code page.
+        const int wideLength = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw.data(),
+                                                   static_cast<int>(raw.size()), nullptr, 0);
+        if (wideLength > 0) {
+            std::wstring wide(static_cast<size_t>(wideLength), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, raw.data(), static_cast<int>(raw.size()),
+                                wide.data(), wideLength);
+            const int utf8Length = WideCharToMultiByte(CP_UTF8, 0, wide.data(), wideLength,
+                                                       nullptr, 0, nullptr, nullptr);
+            output->resize(static_cast<size_t>(std::max(0, utf8Length)));
+            if (utf8Length > 0) {
+                WideCharToMultiByte(CP_UTF8, 0, wide.data(), wideLength, output->data(),
+                                    utf8Length, nullptr, nullptr);
+            }
+        } else {
+            *output = raw;
+        }
+    }
+    return true;
+}
+
 } // namespace
+
+const char* PackagePlatformDisplayName(PackagePlatform platform) {
+    return platform == PackagePlatform::Web ? "Web" : "Windows x64";
+}
+
+const char* PackagePlatformDirectoryName(PackagePlatform platform) {
+    return platform == PackagePlatform::Web ? "web" : "win64";
+}
 
 std::string PackageProjectDisplayName(const fs::path& projectRoot) {
     std::error_code ec;
@@ -211,13 +287,16 @@ std::string PackageProjectDisplayName(const fs::path& projectRoot) {
     return SanitizeFileComponent(raw, "IntroProject");
 }
 
-fs::path PackageOutputDirectory(const fs::path& projectRoot) {
-    return fs::absolute(projectRoot).lexically_normal() / L"build";
+fs::path PackageOutputDirectory(const fs::path& projectRoot,
+                                PackagePlatform targetPlatform) {
+    return fs::absolute(projectRoot).lexically_normal() / L"build" /
+           platform::Utf8ToWide(PackagePlatformDirectoryName(targetPlatform));
 }
 
 PackageResult PackageProject(const fs::path& projectRootIn,
                              const fs::path& playerExePathIn,
-                             const std::function<void(const std::string&)>& progress) {
+                             const std::function<void(const std::string&)>& progress,
+                             PackagePlatform targetPlatform) {
     PackageResult result;
     const auto report = [&](const std::string& text) {
         result.messages.push_back(text);
@@ -229,11 +308,12 @@ PackageResult PackageProject(const fs::path& projectRootIn,
 
     std::error_code ec;
     const fs::path projectRoot = fs::absolute(projectRootIn, ec).lexically_normal();
-    const fs::path outputDir =
-        projectRoot / L"build" / platform::Utf8ToWide(PackageProjectDisplayName(projectRoot));
+    const std::string platformDir = PackagePlatformDirectoryName(targetPlatform);
+    const std::string packageName = PackageProjectDisplayName(projectRoot);
+    const fs::path outputDir = projectRoot / L"build" / platform::Utf8ToWide(platformDir);
     const fs::path stagingDir =
         projectRoot / L"build" /
-        platform::Utf8ToWide(PackageProjectDisplayName(projectRoot) + ".packaging.tmp");
+        platform::Utf8ToWide("." + platformDir + "." + packageName + ".packaging.tmp");
     bool stagingActive = false;
 
     const auto fail = [&](const std::string& text) {
@@ -254,8 +334,7 @@ PackageResult PackageProject(const fs::path& projectRootIn,
         return fail("项目缺少 project.intro，无法打包");
     }
 
-    const std::string packageName = PackageProjectDisplayName(projectRoot);
-    report("项目：" + packageName);
+    report("项目：" + packageName + " · 平台：" + PackagePlatformDisplayName(targetPlatform));
 
     // --- Default scene / camera validation (the packaged player needs both) ---
     const fs::path defaultScene = ResolveDefaultScene(projectRoot);
@@ -271,43 +350,50 @@ PackageResult PackageProject(const fs::path& projectRootIn,
                     " 没有默认相机，无法打包");
     }
 
-    // --- Script library (static CRT, shipped next to the project files) ---
-    report("正在编译脚本…");
-    const ScriptBuildResult scriptBuild = CompileProjectScripts(projectRoot, defaultDoc);
-    if (!scriptBuild.success) {
-        std::string detail = scriptBuild.summary.empty() ? "脚本编译失败" : scriptBuild.summary;
-        for (const ScriptMessage& message : scriptBuild.messages) {
-            if (message.kind == ScriptMessage::Kind::Error) {
-                detail += "\n" + message.text;
-                break;
+    // --- Script library ---
+    fs::path scriptDll;
+    if (targetPlatform == PackagePlatform::WindowsX64) {
+        // Native scripts ship as a static-CRT DLL next to the project files.
+        report("正在编译脚本…");
+        const ScriptBuildResult scriptBuild = CompileProjectScripts(projectRoot, defaultDoc);
+        if (!scriptBuild.success) {
+            std::string detail = scriptBuild.summary.empty() ? "脚本编译失败" : scriptBuild.summary;
+            for (const ScriptMessage& message : scriptBuild.messages) {
+                if (message.kind == ScriptMessage::Kind::Error) {
+                    detail += "\n" + message.text;
+                    break;
+                }
             }
+            return fail(detail);
         }
-        return fail(detail);
-    }
-    const fs::path scriptDll = ScriptLibraryPath(projectRoot);
-    if (!fs::is_regular_file(scriptDll, ec)) {
-        return fail("脚本编译成功但没有生成 .intro_build/IntroScripts.dll");
+        scriptDll = ScriptLibraryPath(projectRoot);
+        if (!fs::is_regular_file(scriptDll, ec)) {
+            return fail("脚本编译成功但没有生成 .intro_build/IntroScripts.dll");
+        }
     }
 
-    // --- Locate the engine executable used as the player ---
-    fs::path playerExe = playerExePathIn;
-    if (playerExe.empty()) {
-        wchar_t modulePath[32768]{};
-        const DWORD length = GetModuleFileNameW(nullptr, modulePath, 32768);
-        if (length == 0 || length >= 32768) {
-            return fail("无法取得引擎可执行文件路径");
+    // --- Locate the engine executable used as the player (Windows only) ---
+    fs::path playerExe;
+    if (targetPlatform == PackagePlatform::WindowsX64) {
+        playerExe = playerExePathIn;
+        if (playerExe.empty()) {
+            wchar_t modulePath[32768]{};
+            const DWORD length = GetModuleFileNameW(nullptr, modulePath, 32768);
+            if (length == 0 || length >= 32768) {
+                return fail("无法取得引擎可执行文件路径");
+            }
+            playerExe = fs::path(modulePath);
         }
-        playerExe = fs::path(modulePath);
-    }
-    if (!fs::is_regular_file(playerExe, ec)) {
-        return fail("找不到引擎可执行文件");
-    }
-    {
-        std::ifstream signature(playerExe, std::ios::binary);
-        char mz[2]{};
-        signature.read(mz, 2);
-        if (!signature || mz[0] != 'M' || mz[1] != 'Z') {
-            return fail("引擎可执行文件格式无效");
+        if (!fs::is_regular_file(playerExe, ec)) {
+            return fail("找不到引擎可执行文件");
+        }
+        {
+            std::ifstream signature(playerExe, std::ios::binary);
+            char mz[2]{};
+            signature.read(mz, 2);
+            if (!signature || mz[0] != 'M' || mz[1] != 'Z') {
+                return fail("引擎可执行文件格式无效");
+            }
         }
     }
 
@@ -351,7 +437,7 @@ PackageResult PackageProject(const fs::path& projectRootIn,
               });
 
     // --- Build the folder in a staging directory ---
-    report("正在复制项目文件到 build\\" + packageName + "…");
+    report("正在复制项目文件到 build\\" + platformDir + "…");
     fs::remove_all(stagingDir, ec);
     ec.clear();
     fs::create_directories(stagingDir, ec);
@@ -372,58 +458,153 @@ PackageResult PackageProject(const fs::path& projectRootIn,
         ++result.fileCount;
     }
 
-    // The freshly built script library is always shipped even though the
-    // project-local .intro_build cache itself is not copied.
-    {
-        std::string copyError;
-        if (!CopyOneFile(scriptDll, stagingDir / L".intro_build" / L"IntroScripts.dll",
-                         copyError)) {
-            return fail(copyError);
+    fs::path outputFile;
+    if (targetPlatform == PackagePlatform::WindowsX64) {
+        // The freshly built script library is always shipped even though the
+        // project-local .intro_build cache itself is not copied.
+        {
+            std::string copyError;
+            if (!CopyOneFile(scriptDll, stagingDir / L".intro_build" / L"IntroScripts.dll",
+                             copyError)) {
+                return fail(copyError);
+            }
+            result.payloadBytes += fs::file_size(scriptDll, ec);
+            ec.clear();
+            ++result.fileCount;
         }
-        result.payloadBytes += fs::file_size(scriptDll, ec);
+        const fs::path exeName = platform::Utf8ToWide(packageName + ".exe");
+        {
+            std::string copyError;
+            if (!CopyOneFile(playerExe, stagingDir / exeName, copyError)) {
+                return fail(copyError);
+            }
+        }
+        {
+            std::ofstream marker(stagingDir / kPackageMarkerFileName,
+                                 std::ios::binary | std::ios::trunc);
+            if (!marker) {
+                return fail("无法写入打包标记文件");
+            }
+            marker << "IntroEngine folder package\n"
+                   << "format=1\n"
+                   << "project=" << packageName << "\n";
+            marker.flush();
+            if (!marker) {
+                return fail("写入打包标记文件失败");
+            }
+        }
+        outputFile = outputDir / exeName;
+    } else {
+        // --- Web: compile the C++ scripts to a WASI WebAssembly reactor ---
+        report("正在生成 Web 脚本运行时…");
+        std::vector<std::string> scriptPaths;
+        for (const SceneObject& object : defaultDoc.Objects()) {
+            for (const SceneScriptInstance& script : object.scripts) {
+                if (!script.path.empty() &&
+                    std::find(scriptPaths.begin(), scriptPaths.end(), script.path) ==
+                        scriptPaths.end()) {
+                    scriptPaths.push_back(script.path);
+                }
+            }
+        }
+        const ScriptGlueResult glue = GenerateWebScriptGlue(projectRoot, scriptPaths);
+        if (!glue.success) {
+            std::string detail = glue.summary.empty() ? "Web 脚本解析失败" : glue.summary;
+            for (const std::string& message : glue.messages) {
+                detail += "\n" + message;
+                break;
+            }
+            return fail(detail);
+        }
+        const fs::path webBuildDir = stagingDir / L".web_build";
+        fs::create_directories(webBuildDir, ec);
+        if (ec) {
+            return fail("无法创建 Web 构建目录");
+        }
+        const fs::path gluePath = webBuildDir / L"generated_components.cpp";
+        {
+            std::ofstream glueStream(gluePath, std::ios::binary | std::ios::trunc);
+            glueStream.write(glue.glue.data(), static_cast<std::streamsize>(glue.glue.size()));
+            glueStream.flush();
+            if (!glueStream) {
+                return fail("无法写入 Web 脚本胶水源文件");
+            }
+        }
+        std::wstring python = L"python";
+        wchar_t pythonEnv[32768]{};
+        const DWORD pythonLength = GetEnvironmentVariableW(L"INTRO_PYTHON", pythonEnv, 32768);
+        if (pythonLength > 0 && pythonLength < 32768) {
+            python.assign(pythonEnv, pythonLength);
+        }
+        const fs::path sourceRoot = fs::path(platform::Utf8ToWide(INTRO_SOURCE_DIR));
+        const fs::path builder = sourceRoot / L"tools" / L"web" / L"build_web.py";
+        if (!fs::is_regular_file(builder, ec)) {
+            return fail("找不到 Web 打包脚本：" + platform::PathToUtf8(builder));
+        }
+        const auto quoteWide = [](const std::wstring& value) {
+            return L"\"" + value + L"\"";
+        };
+        const std::wstring command =
+            quoteWide(python) + L" " + quoteWide(builder.wstring()) + L" --source-root " +
+            quoteWide(sourceRoot.wstring()) + L" --project-root " +
+            quoteWide(projectRoot.wstring()) + L" --staging " +
+            quoteWide(stagingDir.wstring()) + L" --glue " + quoteWide(gluePath.wstring()) +
+            L" --package-name " + quoteWide(platform::Utf8ToWide(packageName));
+        std::string compilerOutput;
+        DWORD compilerExit = 1;
+        const bool started = RunHiddenCapture(command, projectRoot, &compilerOutput, &compilerExit);
+        if (!compilerOutput.empty()) {
+            std::istringstream outputLines(compilerOutput);
+            std::string line;
+            while (std::getline(outputLines, line)) {
+                if (!line.empty()) report(line);
+            }
+        }
+        if (!started) {
+            return fail("无法启动 Python 来运行 Web 打包脚本（可通过 INTRO_PYTHON 指定解释器）");
+        }
+        if (compilerExit != 0 || !fs::is_regular_file(stagingDir / L"index.html", ec) ||
+            !fs::is_regular_file(stagingDir / L"scripts.wasm", ec) ||
+            !fs::is_regular_file(stagingDir / L"runtime.js", ec)) {
+            return fail("Web 打包脚本执行失败（退出码 " + std::to_string(compilerExit) + "）");
+        }
+        fs::remove_all(webBuildDir, ec);
         ec.clear();
-        ++result.fileCount;
-    }
-
-    const fs::path exeName = platform::Utf8ToWide(packageName + ".exe");
-    {
-        std::string copyError;
-        if (!CopyOneFile(playerExe, stagingDir / exeName, copyError)) {
-            return fail(copyError);
+        for (const wchar_t* generated :
+             {L"index.html", L"runtime.js", L"styles.css", L"project_data.js",
+              L"scripts_data.js", L"scripts.wasm"}) {
+            if (fs::is_regular_file(stagingDir / generated, ec)) {
+                ++result.fileCount;
+                result.payloadBytes += fs::file_size(stagingDir / generated, ec);
+                ec.clear();
+            }
         }
-    }
-    {
-        std::ofstream marker(stagingDir / kPackageMarkerFileName, std::ios::binary | std::ios::trunc);
-        if (!marker) {
-            return fail("无法写入打包标记文件");
-        }
-        marker << "IntroEngine folder package\n"
-               << "format=1\n"
-               << "project=" << packageName << "\n";
-        marker.flush();
-        if (!marker) {
-            return fail("写入打包标记文件失败");
-        }
+        outputFile = outputDir / L"index.html";
     }
 
     // --- Replace the previous package with the finished staging folder ---
-    report("正在写入 build\\" + packageName + "…");
+    report("正在写入 build\\" + platformDir + "…");
     fs::remove_all(outputDir, ec);
     if (ec) {
-        return fail("无法覆盖 build\\" + packageName +
+        return fail("无法覆盖 build\\" + platformDir +
                     "：文件正在运行或被占用，请先关闭它（" + ec.message() + "）");
     }
     fs::rename(stagingDir, outputDir, ec);
     if (ec) {
-        return fail("无法写入 build\\" + packageName + "（" + ec.message() + "）");
+        return fail("无法写入 build\\" + platformDir + "（" + ec.message() + "）");
     }
     stagingActive = false;
 
     result.success = true;
-    result.outputPath = outputDir / exeName;
-    result.summary = "打包成功：build\\" + packageName + "\\" + packageName + ".exe";
-    report("[信息] 打包完成，已写入 build\\" + packageName + "\\（共 " +
-           std::to_string(result.fileCount) + " 个项目文件与引擎 EXE）");
+    result.outputPath = outputFile;
+    if (targetPlatform == PackagePlatform::Web) {
+        result.summary = "打包成功：build\\web\\index.html";
+        report("[信息] 打包完成，已写入 build\\web\\（静态前端 · WebGPU · WebAssembly 脚本）");
+    } else {
+        result.summary = "打包成功：build\\win64\\" + packageName + ".exe";
+        report("[信息] 打包完成，已写入 build\\win64\\（共 " +
+               std::to_string(result.fileCount) + " 个项目文件与引擎 EXE）");
+    }
     return result;
 }
 
