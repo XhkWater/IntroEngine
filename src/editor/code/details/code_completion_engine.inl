@@ -229,9 +229,15 @@ CompletionResult CppCompletions(const std::string& text, std::size_t caretInput)
             const char c = text[at - 1];
             if (IsCompletionWordChar(c) || c == ':') {
                 --at;
-            } else if (std::isspace(static_cast<unsigned char>(c))) {
+            } else if (c == ' ' || c == '\t') {
+                // Permit spaces inside a qualified-id (`IE :: ForceMode ::`)
+                // but never walk across a line break: a previous line ending
+                // with `::` or an identifier must not become part of this
+                // line's qualifier (`IE::ForceMode::` at the start of a line
+                // previously resolved as `Something\nIE::ForceMode` and
+                // returned no enumerators).
                 std::size_t probe = at;
-                while (probe > 0 && std::isspace(static_cast<unsigned char>(text[probe - 1]))) {
+                while (probe > 0 && (text[probe - 1] == ' ' || text[probe - 1] == '\t')) {
                     --probe;
                 }
                 if (probe > 0 && (IsCompletionWordChar(text[probe - 1]) || text[probe - 1] == ':')) {

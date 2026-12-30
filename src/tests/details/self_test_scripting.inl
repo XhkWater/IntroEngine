@@ -369,6 +369,62 @@
                       findCompletion(pointerComponentMembers, "GetComponent") &&
                       findCompletion(pointerComponentMembers, "GetComponents"),
                   "components inheriting IE::Component offer GetComponent/GetComponents completion");
+
+            // Engine handles, enum scopes and inherited UI members must be
+            // completed from the generated built-in symbol table.
+            const std::string engineHandleSource =
+                "void Probe(IE::Rigidbody* body, IE::Rigidbody value, IE::Collider& c) {\n"
+                "    body->Add\n"
+                "    value.SetI\n"
+                "    c.Set\n"
+                "    IE::ForceMode::\n"
+                "    IE::ColliderShape::\n"
+                "    IE::CapsuleDirection::\n"
+                "    IE::Application::\n"
+                "    IE::Window::Cl\n"
+                "}\n";
+            const std::size_t rbPointerCaret = engineHandleSource.rfind("body->Add") + 9;
+            const std::size_t rbValueCaret = engineHandleSource.rfind("value.SetI") + 10;
+            const std::size_t colliderCaret = engineHandleSource.rfind("c.Set") + 5;
+            const std::size_t forceCaret =
+                engineHandleSource.rfind("IE::ForceMode::") + 15;
+            const std::size_t shapeCaret =
+                engineHandleSource.rfind("IE::ColliderShape::") + 19;
+            const std::size_t capsuleCaret =
+                engineHandleSource.rfind("IE::CapsuleDirection::") + 22;
+            const std::size_t applicationCaret =
+                engineHandleSource.rfind("IE::Application::") + 17;
+            const std::size_t windowCaret = engineHandleSource.rfind("IE::Window::Cl") + 14;
+            CompletionResult rbPointer = completionsAt(engineHandleSource, rbPointerCaret);
+            CompletionResult rbValue = completionsAt(engineHandleSource, rbValueCaret);
+            CompletionResult colliderMembers = completionsAt(engineHandleSource, colliderCaret);
+            CompletionResult forceModes = completionsAt(engineHandleSource, forceCaret);
+            CompletionResult colliderShapes = completionsAt(engineHandleSource, shapeCaret);
+            CompletionResult capsuleDirections =
+                completionsAt(engineHandleSource, capsuleCaret);
+            CompletionResult applicationMembers =
+                completionsAt(engineHandleSource, applicationCaret);
+            CompletionResult windowMembers = completionsAt(engineHandleSource, windowCaret);
+            check(findCompletion(rbPointer, "AddForce") &&
+                      findCompletion(rbPointer, "AddExplosionForce") &&
+                      findCompletion(rbValue, "SetInterpolate") &&
+                      findCompletion(colliderMembers, "SetBoxPosition") &&
+                      findCompletion(colliderMembers, "SetTrigger") &&
+                      !findCompletion(rbPointer, "substr"),
+                  "Rigidbody / Collider -> and . completion lists the physics handle methods");
+            check(findCompletion(forceModes, "Force") &&
+                      findCompletion(forceModes, "Impulse") &&
+                      findCompletion(forceModes, "Acceleration") &&
+                      findCompletion(forceModes, "VelocityChange") &&
+                      findCompletion(colliderShapes, "Box") &&
+                      findCompletion(colliderShapes, "Capsule") &&
+                      findCompletion(capsuleDirections, "X") &&
+                      findCompletion(capsuleDirections, "Y") &&
+                      findCompletion(capsuleDirections, "Z"),
+                  "IE::ForceMode:: and the other public API enum scopes list their enumerators");
+            check(findCompletion(applicationMembers, "Quit") &&
+                      findCompletion(windowMembers, "Close"),
+                  "Application::Quit and Window::Close are offered by code completion");
         }
 
         const std::filesystem::path workspaceProject = workRoot / L"workspace-project";

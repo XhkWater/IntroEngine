@@ -6,8 +6,10 @@ symbols:
 
     python tools/generate_completion_data.py
 
-The generated table feeds the code editor's C++ completion popup. Standard
-library and keyword data live in src/editor/code/code_completion.cpp.
+The generated table feeds the code editor's C++ completion popup. Struct /
+class public members and every ``enum class`` enumerator are discovered from
+IE.h, so new declarations do not silently disappear from member completion.
+Standard library and keyword data live in src/editor/code/code_completion.cpp.
 """
 from __future__ import annotations
 
@@ -19,192 +21,325 @@ HEADER = ROOT / "src" / "script" / "runtime" / "IE.h"
 OUTPUT = ROOT / "src" / "editor" / "code" / "completion_data.inc"
 
 
-def main() -> None:
-    source = HEADER.read_text(encoding="utf-8")
-    source = re.sub(r"//.*", "", source)
-    source = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
+def strip_comments(source: str) -> str:
+    """Remove C++ comments while keeping newlines and all code tokens."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    while i < n:
+        c = source[i]
+        if c == '"' or c == "'":
+            quote = c
+            out.append(c)
+            i += 1
+            while i < n:
+                ch = source[i]
+                out.append(ch)
+                i += 1
+                if ch == "\\" and i < n:
+                    out.append(source[i])
+                    i += 1
+                elif ch == quote:
+                    break
+            continue
+        if c == "/" and i + 1 < n and source[i + 1] == "/":
+            while i < n and source[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        if c == "/" and i + 1 < n and source[i + 1] == "*":
+            out.extend("  ")
+            i += 2
+            while i + 1 < n and not (source[i] == "*" and source[i + 1] == "/"):
+                out.append("\n" if source[i] == "\n" else " ")
+                i += 1
+            if i + 1 < n:
+                out.extend("  ")
+                i += 2
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
 
+
+def matching_brace(source: str, open_index: int) -> int:
+    """Return the index of the brace matching source[open_index], or -1."""
+    depth = 0
+    i = open_index
+    n = len(source)
+    while i < n:
+        c = source[i]
+        if c == '"' or c == "'":
+            quote = c
+            i += 1
+            while i < n:
+                if source[i] == "\\":
+                    i += 2
+                    continue
+                if source[i] == quote:
+                    break
+                i += 1
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def collapse(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def main() -> None:
+    source = strip_comments(HEADER.read_text(encoding="utf-8"))
     symbols: list[tuple[str, str, str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
 
     def add(label: str, detail: str, kind: str, scope: str) -> None:
+        key = (label, kind, scope)
+        if not label or key in seen:
+            return
+        seen.add(key)
         symbols.append((label, detail, kind, scope))
 
+    # Namespace blocks let definitions inside IE / IE::Detail be classified
+    # without confusing them with similarly named user classes.
+    namespaces: list[tuple[int, int, str]] = []
+    for match in re.finditer(r"\bnamespace\s+([A-Za-z_]\w*)\s*\{", source):
+        open_index = source.find("{", match.end() - 1)
+        close_index = matching_brace(source, open_index)
+        if close_index >= 0:
+            namespaces.append((open_index, close_index, match.group(1)))
+    namespaces.sort()
+
+    def namespace_chain(position: int) -> list[str]:
+        chain = [name for start, end, name in namespaces if start < position < end]
+        return chain
+
+    # Top-level names exposed by the generated IE.h header.
     add("IE", "namespace", "Namespace", "")
     add("IE_FIELD", "macro: marks an inspector field", "Macro", "")
     add("std", "namespace", "Namespace", "")
-
-    for name in ("Vector2", "Vector3", "Vector4", "Transform", "KeyCode", "MouseButton",
-                 "FieldValue", "ComponentProp", "BuiltinComponent", "GameObject", "Component",
-                 "ScriptApi", "Time", "Input", "Debug", "Scene", "Action", "Detail",
-                 "Collider", "Rigidbody", "ColliderShape", "CapsuleDirection", "ForceMode",
-                 "Audio", "Window"):
-        kind = ("Enum" if name in ("KeyCode", "MouseButton", "ColliderShape", "CapsuleDirection", "ForceMode") else
-                ("Namespace" if name in ("Detail", "Scene", "Action") else "Type"))
+    for name, kind in (
+        ("Detail", "Namespace"),
+        ("Scene", "Namespace"),
+        ("Action", "Namespace"),
+    ):
         add(name, name, kind, "IE")
 
-    enum_match = re.search(r"enum class KeyCode\s*:\s*int\s*\{(.*?)\};", source, re.S)
-    if not enum_match:
-        raise SystemExit("KeyCode enum not found in IE.h")
-    seen_enums: set[str] = set()
-    for name in re.findall(r"\b([A-Za-z_]\w*)\s*=\s*-?\d+", enum_match.group(1)):
-        if name not in seen_enums:
-            seen_enums.add(name)
-            add(name, "KeyCode", "Enum", "IE::KeyCode")
+    # Discover every class / struct definition, its namespace and its bases.
+    definitions: list[dict[str, object]] = []
+    class_pattern = re.compile(
+        r"\b(class|struct)\s+([A-Za-z_]\w*)\s*(?:final\s*)?(?::\s*([^{]+?))?\{"
+    )
+    for match in class_pattern.finditer(source):
+        name = match.group(2)
+        open_index = source.find("{", match.end() - 1)
+        close_index = matching_brace(source, open_index)
+        if close_index < 0:
+            continue
+        chain = namespace_chain(match.start())
+        bases: list[str] = []
+        base_text = match.group(3) or ""
+        for base in base_text.split(","):
+            base = re.sub(r"\b(public|protected|private|virtual)\b", " ", base)
+            base = base.strip()
+            if base:
+                bases.append(base.split("::")[-1].strip())
+        definitions.append(
+            {
+                "kind": match.group(1),
+                "name": name,
+                "open": open_index,
+                "close": close_index,
+                "body": source[open_index + 1 : close_index],
+                "chain": chain,
+                "bases": bases,
+            }
+        )
 
-    mouse_match = re.search(r"enum class MouseButton\s*:\s*int\s*\{(.*?)\};", source, re.S)
-    if mouse_match:
-        seen_mouse: set[str] = set()
-        for name in re.findall(r"\b([A-Za-z_]\w*)\s*=\s*-?\d+", mouse_match.group(1)):
-            if name not in seen_mouse:
-                seen_mouse.add(name)
-                add(name, "MouseButton", "Enum", "IE::MouseButton")
+    # Every enum class and all of its enumerators. This covers KeyCode,
+    # MouseButton, BuiltinComponent, ColliderShape, CapsuleDirection, ForceMode
+    # and any enum added to IE.h later.
+    enum_pattern = re.compile(
+        r"\benum\s+class\s+([A-Za-z_]\w*)\s*(?::\s*[A-Za-z_][\w:]*)?\s*\{([^}]*)\};"
+    )
+    enum_names: set[str] = set()
+    for match in enum_pattern.finditer(source):
+        chain = namespace_chain(match.start())
+        if chain not in (["IE"], ["IE", "Detail"]):
+            continue
+        enum_name = match.group(1)
+        enum_names.add(enum_name)
+        enum_scope = "::".join(chain + [enum_name])
+        add(enum_name, enum_name, "Enum", "::".join(chain))
+        for item in match.group(2).split(","):
+            token = item.strip()
+            if not token:
+                continue
+            item_match = re.match(r"([A-Za-z_]\w*)", token)
+            if item_match:
+                add(item_match.group(1), enum_name, "Enum", enum_scope)
 
-    builtin_match = re.search(r"enum class BuiltinComponent\s*:\s*int\s*\{(.*?)\};", source, re.S)
-    if builtin_match:
-        seen_builtin: set[str] = set()
-        for name in re.findall(r"\b([A-Za-z_]\w*)\s*=\s*-?\d+", builtin_match.group(1)):
-            if name not in seen_builtin:
-                seen_builtin.add(name)
-                add(name, "BuiltinComponent", "Enum", "IE::BuiltinComponent")
-
+    # Legacy KeyCode aliases are file-scope constants, not enumerators.
     for name in re.findall(r"\b(KEY_[A-Z0-9_]+)\s*=", source):
         add(name, "KeyCode alias", "Constant", "IE")
 
-    members: dict[str, list[tuple[str, str, str]]] = {
-        "Vector2": [
-            ("x", "float", "Field"), ("y", "float", "Field"),
-            ("zero", "const Vector2", "Constant"), ("one", "const Vector2", "Constant"),
-        ],
-        "Vector3": [
-            ("x", "float", "Field"), ("y", "float", "Field"), ("z", "float", "Field"),
-            ("zero", "const Vector3", "Constant"), ("one", "const Vector3", "Constant"),
-            ("up", "const Vector3", "Constant"), ("down", "const Vector3", "Constant"),
-            ("left", "const Vector3", "Constant"), ("right", "const Vector3", "Constant"),
-            ("forward", "const Vector3", "Constant"), ("back", "const Vector3", "Constant"),
-        ],
-        "Vector4": [
-            ("x", "float", "Field"), ("y", "float", "Field"),
-            ("z", "float", "Field"), ("w", "float", "Field"),
-            ("zero", "const Vector4", "Constant"), ("one", "const Vector4", "Constant"),
-        ],
-        "Transform": [
-            ("position", "Vector3", "Field"), ("rotation", "Vector3", "Field"),
-            ("scale", "Vector3", "Field"),
-            ("forward", "Vector3 forward() const", "Method"),
-            ("back", "Vector3 back() const", "Method"),
-            ("right", "Vector3 right() const", "Method"),
-            ("left", "Vector3 left() const", "Method"),
-            ("up", "Vector3 up() const", "Method"),
-            ("down", "Vector3 down() const", "Method"),
-        ],
-        "Time": [
-            ("GetDeltaTime", "static float GetDeltaTime()", "Method"),
-            ("DeltaTime", "static float DeltaTime()", "Method"),
-            ("GetFPS", "static float GetFPS()", "Method"),
-            ("FPS", "static float FPS()", "Method"),
-            ("deltaTime", "static float", "Field"),
-            ("fps", "static float", "Field"),
-        ],
-        "Input": [
-            ("GetKey", "static bool GetKey(KeyCode key)", "Method"),
-            ("GetKeyDown", "static bool GetKeyDown(KeyCode key)", "Method"),
-            ("TryGetMousePosition", "static bool TryGetMousePosition(Vector2& position)", "Method"),
-            ("GetMousePosition", "static Vector2 GetMousePosition()", "Method"),
-            ("SetMousePosition", "static bool SetMousePosition(float x, float y)", "Method"),
-            ("GetMouseButton", "static bool GetMouseButton(MouseButton button)", "Method"),
-            ("GetMouseButtonDown", "static bool GetMouseButtonDown(MouseButton button)", "Method"),
-            ("GetMouseButtonUp", "static bool GetMouseButtonUp(MouseButton button)", "Method"),
-        ],
-        "Audio": [
-            ("Play", "static bool Play(const std::string& path, bool loop=false, float volume=1.0f)", "Method"),
-            ("Play", "static bool Play(const std::string& path, float volume)", "Method"),
-            ("PlayOneShot", "static bool PlayOneShot(const std::string& path, float volume=1.0f)", "Method"),
-            ("Stop", "static void Stop()", "Method"),
-            ("Pause", "static bool Pause()", "Method"),
-            ("Resume", "static bool Resume()", "Method"),
-            ("IsPlaying", "static bool IsPlaying()", "Method"),
-            ("IsPaused", "static bool IsPaused()", "Method"),
-            ("SetVolume", "static bool SetVolume(float volume)", "Method"),
-            ("GetVolume", "static float GetVolume()", "Method"),
-            ("GetDuration", "static float GetDuration()", "Method"),
-            ("GetPosition", "static float GetPosition()", "Method"),
-            ("SetPosition", "static bool SetPosition(float seconds)", "Method"),
-        ],
-        "Window": [
-            ("GetWidth", "static int GetWidth()", "Method"),
-            ("GetHeight", "static int GetHeight()", "Method"),
-            ("GetSize", "static Vector2 GetSize()", "Method"),
-            ("SetSize", "static bool SetSize(int width, int height)", "Method"),
-            ("GetPosition", "static Vector2 GetPosition()", "Method"),
-            ("SetPosition", "static bool SetPosition(int x, int y)", "Method"),
-            ("GetTitle", "static std::string GetTitle()", "Method"),
-            ("SetTitle", "static bool SetTitle(const std::string& title)", "Method"),
-            ("IsFullscreen", "static bool IsFullscreen()", "Method"),
-            ("SetFullscreen", "static bool SetFullscreen(bool fullscreen)", "Method"),
-            ("ToggleFullscreen", "static bool ToggleFullscreen()", "Method"),
-            ("IsDecorated", "static bool IsDecorated()", "Method"),
-            ("SetDecorated", "static bool SetDecorated(bool decorated)", "Method"),
-            ("IsTitleBarVisible", "static bool IsTitleBarVisible()", "Method"),
-            ("SetTitleBarVisible", "static bool SetTitleBarVisible(bool visible)", "Method"),
-        ],
-        "FieldValue": [
-            ("type", "int", "Field"), ("value", "double[4]", "Field"),
-            ("text", "std::string", "Field"),
-        ],
-        "ComponentProp": [
-            ("component", "std::string", "Field"), ("field", "std::string", "Field"),
-            ("value", "FieldValue", "Field"),
-            ("ComponentProp", "ComponentProp(const std::string&,const std::string&,const FieldValue&)", "Method"),
-        ],
-        "GameObject": [
-            ("GameObject", "GameObject(int objectId)", "Method"),
-            ("Id", "int Id() const", "Method"),
-            ("IsValid", "bool IsValid() const", "Method"),
-            ("GetName", "std::string GetName() const", "Method"),
-            ("SetName", "bool SetName(const std::string& name) const", "Method"),
-            ("GetParentId", "int GetParentId() const", "Method"),
-            ("GetParent", "GameObject GetParent() const", "Method"),
-            ("SetParent", "bool SetParent(const GameObject& parent, bool keepWorldTransform=true) const", "Method"),
-            ("SetParentId", "bool SetParentId(int parentId, bool keepWorldTransform=true) const", "Method"),
-            ("ClearParent", "bool ClearParent(bool keepWorldTransform=true) const", "Method"),
-            ("GetCollectionId", "int GetCollectionId() const", "Method"),
-            ("SetCollection", "bool SetCollection(int collectionId) const", "Method"),
-            ("Delete", "bool Delete() const", "Method"),
-            ("GetTransform", "Transform* GetTransform() const", "Method"),
-            ("PlayAction", "bool PlayAction(const std::string& actionName, bool loop=true, bool recursive=true) const", "Method"),
-            ("StopAction", "bool StopAction() const", "Method"),
-            ("IsActionPlaying", "bool IsActionPlaying() const", "Method"),
-            ("GetMeshRendererCount", "int GetMeshRendererCount() const", "Method"),
-            ("GetFaceRenderer", "int GetFaceRenderer(int polygonIndex) const", "Method"),
-            ("SetFaceRenderer", "bool SetFaceRenderer(int polygonIndex, int rendererIndex) const", "Method"),
-            ("SetFaceRenderers", "bool SetFaceRenderers(const std::vector<int>& polygonIndices, int rendererIndex) const", "Method"),
-            ("HasComponent", "bool HasComponent(BuiltinComponent type) const", "Method"),
-            ("AddComponent", "Component* AddComponent(const std::string& className) const", "Method"),
-            ("AddComponent", "bool AddComponent(BuiltinComponent type) const", "Method"),
-            ("AddComponentByName", "Component* AddComponentByName(const std::string& className) const", "Method"),
-            ("RemoveComponent", "bool RemoveComponent(BuiltinComponent type) const", "Method"),
-            ("RemoveComponent", "bool RemoveComponent(Component* component) const", "Method"),
-            ("GetComponent", "template<T> T* GetComponent() const", "Method"),
-            ("GetComponents", "template<T> std::vector<T*> GetComponents() const", "Method"),
-            ("GetComponentByName", "Component* GetComponentByName(const std::string& className) const", "Method"),
-            ("GetFieldType", "int GetFieldType(const std::string& component, const std::string& field) const", "Method"),
-            ("GetField", "bool GetField(const std::string& component, const std::string& field, FieldValue& out) const", "Method"),
-            ("SetField", "bool SetField(const std::string& component, const std::string& field, const FieldValue& value) const", "Method"),
-            ("GetFloat", "float GetFloat(const std::string& component, const std::string& field, float fallback=0) const", "Method"),
-            ("GetInt", "int GetInt(const std::string& component, const std::string& field, int fallback=0) const", "Method"),
-            ("GetBool", "bool GetBool(const std::string& component, const std::string& field, bool fallback=false) const", "Method"),
-            ("GetVector2", "Vector2 GetVector2(const std::string& component, const std::string& field, const Vector2& fallback=Vector2::zero) const", "Method"),
-            ("GetVector3", "Vector3 GetVector3(const std::string& component, const std::string& field, const Vector3& fallback=Vector3::zero) const", "Method"),
-            ("GetVector4", "Vector4 GetVector4(const std::string& component, const std::string& field, const Vector4& fallback=Vector4::zero) const", "Method"),
-            ("GetString", "std::string GetString(const std::string& component, const std::string& field, const std::string& fallback={}) const", "Method"),
-            ("SetFloat", "bool SetFloat(const std::string& component, const std::string& field, float value) const", "Method"),
-            ("SetInt", "bool SetInt(const std::string& component, const std::string& field, int value) const", "Method"),
-            ("SetBool", "bool SetBool(const std::string& component, const std::string& field, bool value) const", "Method"),
-            ("SetVector2", "bool SetVector2(const std::string& component, const std::string& field, const Vector2& value) const", "Method"),
-            ("SetVector3", "bool SetVector3(const std::string& component, const std::string& field, const Vector3& value) const", "Method"),
-            ("SetVector4", "bool SetVector4(const std::string& component, const std::string& field, const Vector4& value) const", "Method"),
-            ("SetString", "bool SetString(const std::string& component, const std::string& field, const std::string& value) const", "Method"),
-        ],
+    # Register engine classes/types (excluding Detail's host-only ABI structs).
+    for definition in definitions:
+        if definition["chain"] == ["IE"]:
+            name = str(definition["name"])
+            add(name, name, "Enum" if name in enum_names else "Type", "IE")
+    for name in (
+        "Vector2", "Vector3", "Vector4", "Transform", "KeyCode", "MouseButton",
+        "FieldValue", "ComponentProp", "BuiltinComponent", "GameObject", "Component",
+        "ScriptApi", "Time", "Input", "Debug", "Scene", "Action", "Detail",
+        "Collider", "Rigidbody", "ColliderShape", "CapsuleDirection", "ForceMode",
+        "Audio", "Application", "Window",
+    ):
+        kind = (
+            "Enum"
+            if name in ("KeyCode", "MouseButton", "BuiltinComponent", "ColliderShape",
+                        "CapsuleDirection", "ForceMode")
+            else ("Namespace" if name in ("Detail", "Scene", "Action") else "Type")
+        )
+        add(name, name, kind, "IE")
+
+    def parse_members(
+        body: str, default_public: bool, type_name: str
+    ) -> list[tuple[str, str, str]]:
+        """Extract public fields and methods from one class/struct body."""
+        result: list[tuple[str, str, str]] = []
+        segments: list[tuple[str, bool]] = []
+        access = default_public
+        depth = 0
+        segment_start = 0
+        i = 0
+        n = len(body)
+        while i < n:
+            c = body[i]
+            if depth == 0 and c == ":":
+                label = body[segment_start:i].strip()
+                if label in ("public", "private", "protected"):
+                    access = label == "public"
+                    segment_start = i + 1
+                    i += 1
+                    continue
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    segments.append((body[segment_start : i + 1], access))
+                    segment_start = i + 1
+            elif c == ";" and depth == 0:
+                segments.append((body[segment_start : i + 1], access))
+                segment_start = i + 1
+            i += 1
+
+        for raw, is_public in segments:
+            if not is_public:
+                continue
+            text = collapse(raw).strip()
+            if not text or text in (";", "{}", "}"):
+                continue
+            if re.match(r"^(friend|using|typedef|enum\s|class\s|struct\s|template\s*<[^>]*>\s*$)", text):
+                # Function templates like "template <typename T> T* GetComponent()"
+                # must stay: only skip standalone template headers and aliases.
+                if text.startswith("template") and "(" not in text:
+                    continue
+                if not text.startswith("template"):
+                    continue
+            if text.startswith("~"):
+                continue
+
+            # Function-pointer data members: void (*Fn)(...);
+            fp = re.match(r"^(.*?)\(\s*\*\s*([A-Za-z_]\w*)\s*\).*$", text)
+            if fp:
+                result.append((fp.group(2), text.rstrip(";").strip(), "Field"))
+                continue
+
+            paren = text.find("(")
+            equals = text.find("=")
+            if paren >= 0 and (equals < 0 or paren < equals):
+                prefix = text[:paren].strip()
+                if "operator" in prefix or not prefix:
+                    continue
+                names = re.findall(r"\b([A-Za-z_]\w*)\b", prefix)
+                if not names:
+                    continue
+                name = names[-1]
+                # Constructors / destructors are not useful member completions.
+                if name == type_name:
+                    continue
+                detail = text
+                brace = detail.find("{")
+                if brace >= 0:
+                    detail = detail[:brace]
+                result.append((name, detail.strip(), "Method"))
+                continue
+
+            decl = text.split("=", 1)[0].strip()
+            if decl.endswith(";"):
+                decl = decl[:-1].strip()
+            if not decl or decl.startswith("template"):
+                continue
+            # Arrays and bitfields use the identifier before their suffix.
+            names = re.findall(r"\b([A-Za-z_]\w*)\b", decl)
+            if not names:
+                continue
+            name = names[-1]
+            # Private implementation fields (objectId_, componentName_, ...)
+            # are not part of the script-facing API.
+            if name.endswith("_") and name != "transform_":
+                continue
+            result.append((name, decl, "Field"))
+        return result
+
+    # Parse members first, then copy inherited base members into each derived
+    # completion scope (e.g. UIButton gets UIElement::SetVisible etc).
+    own_members: dict[str, list[tuple[str, str, str]]] = {}
+    base_map: dict[str, list[str]] = {}
+    for definition in definitions:
+        chain = definition["chain"]
+        if chain not in (["IE"], ["IE", "Detail"]):
+            continue
+        name = str(definition["name"])
+        scope_key = "::".join(chain + [name])
+        own_members[scope_key] = parse_members(
+            str(definition["body"]), definition["kind"] == "struct", name
+        )
+        base_map[scope_key] = [str(base) for base in definition["bases"]]
+
+    def all_members(scope_key: str, visiting: set[str] | None = None) -> list[tuple[str, str, str]]:
+        visiting = set() if visiting is None else visiting
+        if scope_key in visiting:
+            return []
+        visiting.add(scope_key)
+        result = list(own_members.get(scope_key, []))
+        names = {label for label, _, _ in result}
+        for base in base_map.get(scope_key, []):
+            base_scope = scope_key.rsplit("::", 1)[0] + "::" + base
+            for label, detail, kind in all_members(base_scope, visiting):
+                if label not in names:
+                    names.add(label)
+                    result.append((label, detail, kind))
+        return result
+
+    for scope_key in own_members:
+        for label, detail, kind in all_members(scope_key):
+            # A constructor's name is the class itself and is not useful as a
+            # member completion after "." / "->".
+            if kind == "Method" and label == scope_key.rsplit("::", 1)[-1]:
+                continue
+            add(label, detail, kind, scope_key)
+
+    # Namespace-level helpers (not struct members) are curated here. Keep the
+    # list in sync with IE.h when adding a free function to these namespaces.
+    namespace_members: dict[str, list[tuple[str, str, str]]] = {
         "Scene": [
             ("RootCollectionId", "int RootCollectionId()", "Method"),
             ("FindObject", "GameObject FindObject(const std::string& name, int collectionId=-1)", "Method"),
@@ -217,57 +352,15 @@ def main() -> None:
             ("Exists", "bool Exists(const std::string& actionName)", "Method"),
             ("Play", "bool Play(const GameObject& object, const std::string& actionName, bool loop=true, bool recursive=true)", "Method"),
             ("PlayCollection", "bool PlayCollection(int collectionId, const std::string& actionName, bool loop=true)", "Method"),
-            ("PlayCollection", "bool PlayCollection(const std::string& collectionName, const std::string& actionName, bool loop=true)", "Method"),
             ("Stop", "bool Stop(const GameObject& object)", "Method"),
             ("StopCollection", "bool StopCollection(int collectionId)", "Method"),
-            ("StopCollection", "bool StopCollection(const std::string& collectionName)", "Method"),
             ("IsPlaying", "bool IsPlaying(const GameObject& object)", "Method"),
             ("StopAll", "void StopAll()", "Method"),
         ],
-        "Debug": [
-            ("Info", "static void Info(const std::string& message)", "Method"),
-            ("Warn", "static void Warn(const std::string& message)", "Method"),
-            ("Error", "static void Error(const std::string& message)", "Method"),
-        ],
-        "Component": [
-            ("Start", "virtual void Start()", "Method"),
-            ("Update", "virtual void Update()", "Method"),
-            ("Destroy", "virtual void Destroy()", "Method"),
-            ("GetComponent", "template<T> T* GetComponent()", "Method"),
-            ("GetComponents", "template<T> std::vector<T*> GetComponents()", "Method"),
-            ("transform_", "Transform*", "Field"),
-        ],
-        "ScriptApi": [
-            ("InitRuntime", "void (*)(bool (*)(int))", "Field"),
-            ("SetDeltaTime", "void (*)(float)", "Field"),
-            ("GetClassCount", "int (*)()", "Field"),
-            ("GetClassName", "const char* (*)(int)", "Field"),
-            ("GetFieldCount", "int (*)(int)", "Field"),
-            ("GetFieldName", "const char* (*)(int,int)", "Field"),
-            ("GetFieldType", "int (*)(int,int)", "Field"),
-            ("GetFieldValue", "void (*)(int,Component*,int,double*)", "Field"),
-            ("SetFieldValue", "void (*)(int,Component*,int,const double*)", "Field"),
-            ("Create", "Component* (*)(int)", "Field"),
-            ("Destroy", "void (*)(int,Component*)", "Field"),
-            ("AttachTransform", "void (*)(Component*,Transform*)", "Field"),
-            ("CallStart", "void (*)(Component*)", "Field"),
-            ("CallUpdate", "void (*)(Component*)", "Field"),
-            ("CallDestroy", "void (*)(Component*)", "Field"),
-            ("InitComponentLookup", "void (*)(...)", "Field"),
-            ("GetFieldString", "const char* (*)(int,Component*,int)", "Field"),
-            ("SetFieldString", "void (*)(int,Component*,int,const char*)", "Field"),
-            ("InitDebug", "void (*)(Detail::DebugLogFn)", "Field"),
-            ("InitMouse", "void (*)(Detail::GetMousePositionFn,Detail::SetMousePositionFn)", "Field"),
-            ("InitMouseButtons", "void (*)(Detail::MouseButtonFn,Detail::MouseButtonFn,Detail::MouseButtonFn)", "Field"),
-            ("InitGameObject", "void (*)(const Detail::GameObjectApi*)", "Field"),
-            ("GetClassSourcePath", "const char* (*)(int)", "Field"),
-            ("SetFPS", "void (*)(float)", "Field"),
-            ("InitAudio", "void (*)(const Detail::AudioApi*)", "Field"),
-            ("InitWindow", "void (*)(const Detail::WindowApi*)", "Field"),
-        ],
         "Detail": [
             ("RotateEulerDegrees", "Vector3 RotateEulerDegrees(const Vector3&,const Vector3&)", "Method"),
-            ("g_getKey", "GetKeyFn", "Field"), ("g_deltaTime", "float", "Field"),
+            ("g_getKey", "GetKeyFn", "Field"),
+            ("g_deltaTime", "float", "Field"),
             ("g_fps", "float", "Field"),
             ("g_findComponent", "FindComponentFn", "Field"),
             ("g_findComponents", "FindComponentsFn", "Field"),
@@ -282,27 +375,21 @@ def main() -> None:
             ("g_windowApi", "const WindowApi*", "Field"),
         ],
     }
-    for cls, items in members.items():
-        for name, detail, kind in items:
-            add(name, detail, kind, "IE::" + cls)
+    for namespace_name, items in namespace_members.items():
+        for label, detail, kind in items:
+            add(label, detail, kind, "IE::" + namespace_name)
 
-    seen: set[tuple[str, str, str]] = set()
     lines = [
         "// Generated from src/script/runtime/IE.h by tools/generate_completion_data.py. Do not edit by hand."
     ]
     for label, detail, kind, scope in symbols:
-        key = (label, kind, scope)
-        if key in seen:
-            continue
-        seen.add(key)
         escaped_label = label.replace("\\", "\\\\").replace('"', '\\"')
         escaped_detail = detail.replace("\\", "\\\\").replace('"', '\\"')
         lines.append(
             f'SYMBOL("{escaped_label}", "{escaped_detail}", CompletionKind::{kind}, "{scope}"),'
         )
-
     OUTPUT.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-    print(f"Wrote {len(seen)} symbols to {OUTPUT}")
+    print(f"Wrote {len(symbols)} symbols to {OUTPUT}")
 
 
 if __name__ == "__main__":
