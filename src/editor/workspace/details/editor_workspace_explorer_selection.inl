@@ -1361,11 +1361,19 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             bool canFlatten = false;
             bool canAutoSmooth = false;
             SceneContextShadeState(canSmooth, canFlatten, canAutoSmooth);
-            const int debugHudIndex = 3 + SceneContextShadeCount();
+            const bool canJoin = SceneSelectionCanJoin(actionMenu_.panelId);
+            const int joinIndex = 3;
+            const int debugHudIndex = 3 + (canJoin ? 1 : 0) + SceneContextShadeCount();
             const int settingsIndex = debugHudIndex + 1;
             if (pressedItem >= 1 && pressedItem < count &&
                 actionMenu_.items[pressedItem].contains(mx, my) &&
                 actionMenu_.enabled[pressedItem]) {
+                if (canJoin && pressedItem == joinIndex) {
+                    const int targetPanel = actionMenu_.panelId;
+                    DismissActionMenu();
+                    (void)JoinSelectedSceneObjects(targetPanel);
+                    return;
+                }
                 if (pressedItem == settingsIndex) {
                     const int targetPanel = actionMenu_.panelId;
                     DismissActionMenu();
@@ -1382,12 +1390,12 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
                     }
                     return;
                 }
-                if (pressedItem >= 3) {
+                if (pressedItem >= 3 + (canJoin ? 1 : 0)) {
                     // The visible shade entries are packed in this fixed order
-                    // after 添加 / 追加 / 关联: 平滑着色, 平直着色,
+                    // after 添加 / 追加 / 关联 / [合并]: 平滑着色, 平直着色,
                     // 自动平滑着色. Each unavailable entry is omitted.
                     int shadeAction = -1;
-                    int cursor = 3;
+                    int cursor = 3 + (canJoin ? 1 : 0);
                     if (canSmooth) {
                         if (pressedItem == cursor) {
                             shadeAction = 0;

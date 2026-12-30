@@ -96,6 +96,184 @@ void EditorWorkspace::PasteOutlinerClipboard(Panel& panel) {
     CommitSceneHistory(panel, "粘贴");
 }
 
+bool EditorWorkspace::SceneSelectionCanJoin(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
+        panel->scene.editMode || panel->scene.materialMode) {
+        return false;
+    }
+    int meshCount = 0;
+    for (int id : panel->scene.selected) {
+        const SceneObject* object = panel->scene.doc.FindObject(id);
+        if (object && object->mesh.has_value()) {
+            ++meshCount;
+        }
+    }
+    return meshCount >= 2;
+}
+
+bool EditorWorkspace::JoinSelectedSceneObjects(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || !SceneSelectionCanJoin(panelId)) {
+        return false;
+    }
+    SceneUiState& state = panel->scene;
+    SceneDocument& doc = state.doc;
+    std::vector<int> sourceIds;
+    for (const SceneObject& object : doc.Objects()) {
+        if (state.selected.count(object.id) > 0 && object.mesh.has_value()) {
+            sourceIds.push_back(object.id);
+        }
+    }
+    if (sourceIds.size() < 2) {
+        return false;
+    }
+    int targetId = -1;
+    const SceneObject* active = doc.FindObject(state.activeObject);
+    if (state.selected.count(state.activeObject) > 0 && active &&
+        active->mesh.has_value()) {
+        targetId = state.activeObject;
+    } else {
+        targetId = sourceIds.front();
+    }
+    SceneObject* target = doc.FindObject(targetId);
+    if (!target || !target->mesh.has_value()) {
+        return false;
+    }
+    Mat4 targetWorldInverse = IdentityMat4();
+    if (!InvertMat4(doc.WorldMatrix(targetId), targetWorldInverse)) {
+        return false;
+    }
+    auto transformPoint = [](const Mat4& matrix, const Vec3& p) {
+        return Vec3{matrix.m[0][0] * p.x + matrix.m[0][1] * p.y +
+                        matrix.m[0][2] * p.z + matrix.m[0][3],
+                    matrix.m[1][0] * p.x + matrix.m[1][1] * p.y +
+                        matrix.m[1][2] * p.z + matrix.m[1][3],
+                    matrix.m[2][0] * p.x + matrix.m[2][1] * p.y +
+                        matrix.m[2][2] * p.z + matrix.m[2][3]};
+    };
+    const std::set<int> sourceSet(sourceIds.begin(), sourceIds.end());
+    // If the target is a descendant of a source, detach it first so deleting
+    // that source's subtree cannot remove the merged result.
+    for (int sourceId : sourceIds) {
+        if (sourceId == targetId || !doc.IsAncestorObject(sourceId, targetId)) {
+            continue;
+        }
+        const Mat4 preservedWorld = doc.WorldMatrix(targetId);
+        if (doc.ClearObjectParent(targetId)) {
+            if (SceneObject* detached = doc.FindObject(targetId)) {
+                detached->transform = DecomposeSceneMatrix(preservedWorld);
+                detached->parentInverse = IdentityMat4();
+            }
+        }
+        break;
+    }
+    // Preserve unselected children of the source objects by moving them under
+    // the surviving target with their world transforms intact.
+    for (int sourceId : sourceIds) {
+        if (sourceId == targetId) {
+            continue;
+        }
+        const std::vector<int> children = doc.ChildObjectIds(sourceId);
+        for (int childId : children) {
+            if (childId == targetId || sourceSet.count(childId) > 0) {
+                continue;
+            }
+            (void)doc.SetObjectParent(childId, targetId, SceneParentMode::KeepTransform);
+        }
+    }
+    target = doc.FindObject(targetId);
+    SceneMesh& targetMesh = *target->mesh;
+    SceneMeshEnsureUVs(targetMesh);
+    size_t existingRenderers = target->meshRenderers.size();
+    for (int sourceId : sourceIds) {
+        if (sourceId == targetId) {
+            continue;
+        }
+        SceneObject* source = doc.FindObject(sourceId);
+        if (!source || !source->mesh.has_value()) {
+            continue;
+        }
+        SceneMesh& sourceMesh = *source->mesh;
+        SceneMeshEnsureUVs(sourceMesh);
+        const Mat4 relative =
+            MultiplyMat4(targetWorldInverse, doc.WorldMatrix(sourceId));
+        const uint32_t vertexBase = static_cast<uint32_t>(targetMesh.vertices.size());
+        const uint32_t polygonBase = static_cast<uint32_t>(targetMesh.polygons.size());
+        targetMesh.vertices.reserve(targetMesh.vertices.size() +
+                                    sourceMesh.vertices.size());
+        for (const Vec3& vertex : sourceMesh.vertices) {
+            targetMesh.vertices.push_back(transformPoint(relative, vertex));
+        }
+        for (size_t p = 0; p < sourceMesh.polygons.size(); ++p) {
+            std::vector<uint32_t> polygon = sourceMesh.polygons[p];
+            for (uint32_t& index : polygon) {
+                index += vertexBase;
+            }
+            targetMesh.polygons.push_back(std::move(polygon));
+            if (p < sourceMesh.polygonUVs.size()) {
+                targetMesh.polygonUVs.push_back(sourceMesh.polygonUVs[p]);
+            }
+        }
+        for (const SceneMeshEdge& edge : sourceMesh.wireEdges) {
+            targetMesh.wireEdges.push_back(
+                {edge.a + vertexBase, edge.b + vertexBase});
+        }
+        if (!source->meshRenderers.empty()) {
+            std::vector<std::vector<uint32_t>> ownedFaces(source->meshRenderers.size());
+            for (size_t p = 0; p < sourceMesh.polygons.size(); ++p) {
+                const int owner = SceneMeshRendererIndexForFace(*source, p);
+                if (owner >= 0 &&
+                    static_cast<size_t>(owner) < ownedFaces.size()) {
+                    ownedFaces[static_cast<size_t>(owner)].push_back(
+                        polygonBase + static_cast<uint32_t>(p));
+                }
+            }
+            for (size_t r = 0; r < source->meshRenderers.size(); ++r) {
+                SceneMeshRenderer clone = source->meshRenderers[r];
+                clone.id = SceneObjectUniqueMeshRendererId(*target, clone.id);
+                clone.faces = std::move(ownedFaces[r]);
+                target->meshRenderers.push_back(std::move(clone));
+            }
+        }
+    }
+    target = doc.FindObject(targetId);
+    while (target->components.size() > 0 &&
+           existingRenderers < target->meshRenderers.size()) {
+        auto insertAt = std::find_if(
+            target->components.begin(), target->components.end(),
+            [](SceneComponentType type) {
+                return type != SceneComponentType::Transform &&
+                       type != SceneComponentType::Mesh &&
+                       type != SceneComponentType::MeshRenderer;
+            });
+        target->components.insert(insertAt, SceneComponentType::MeshRenderer);
+        ++existingRenderers;
+    }
+    for (int sourceId : sourceIds) {
+        if (sourceId != targetId) {
+            (void)doc.DeleteObject(sourceId);
+        }
+    }
+    target = doc.FindObject(targetId);
+    if (!target) {
+        return false;
+    }
+    state.selected.clear();
+    state.selected.insert(targetId);
+    state.selectionAnchor = targetId;
+    state.activeObject = targetId;
+    state.activeCollection = target->collectionId;
+    ExpandOutlinerAncestors(*panel, targetId);
+    state.rowsDirty = true;
+    RebuildOutlinerRows(*panel);
+    EnsureOutlinerRowVisible(*panel, targetId);
+    MarkSceneDirty(*panel);
+    LayoutSceneProperties(*panel);
+    CommitSceneHistory(*panel, "合并");
+    return true;
+}
+
 void EditorWorkspace::DeleteOutlinerSelection(Panel& panel) {
     if (!panel.scene.loaded) {
         return;

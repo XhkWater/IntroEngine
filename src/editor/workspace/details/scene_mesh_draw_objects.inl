@@ -274,6 +274,12 @@ bool EditorWorkspace::HandleSceneMeshEditInput(const UiInput& input) {
             // no-op instead of leaking into the outliner's type-ahead search.
             handled = true;
         }
+    } else if (MatchesShortcut(input, ShortcutAction::SceneJoin)) {
+        // Object Mode: Ctrl+J merges all selected mesh objects into the
+        // active one (Blender-style Join).
+        if (JoinSelectedSceneObjects(panel->id)) {
+            handled = true;
+        }
     }
     if (handled) {
         if (state.materialMode) {

@@ -561,6 +561,11 @@ public:
     // bridge edges whose dihedral angle is within the 30 degree threshold.
     // Records one "自动平滑着色" history entry when at least one mesh changed.
     bool SetSelectedSceneObjectsAutoSmoothShading(int panelId);
+    // Blender-style Object -> Join: merges the selected mesh objects into the
+    // active mesh object (or the first selected mesh) while preserving their
+    // world-space geometry, UVs, wire edges and renderer material bindings.
+    bool SceneSelectionCanJoin(int panelId) const;
+    bool JoinSelectedSceneObjects(int panelId);
     // Scene editing history. Every committed edit is one entry; the entry at
     // SceneHistoryIndex is the document currently on screen. Undo / redo move
     // through the entries, and JumpSceneHistory restores any entry directly

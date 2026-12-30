@@ -202,6 +202,7 @@ ShortcutCategory ShortcutActionCategory(ShortcutAction action) {
     case ShortcutAction::SceneAxisY:
     case ShortcutAction::SceneAxisZ:
     case ShortcutAction::SceneResetViewHome:
+    case ShortcutAction::SceneJoin:
         return ShortcutCategory::Scene;
     case ShortcutAction::OutlinerAddObject:
     case ShortcutAction::OutlinerNewCollection:
@@ -347,6 +348,8 @@ const char* ShortcutActionId(ShortcutAction action) {
         return "scene.axis_z";
     case ShortcutAction::SceneResetViewHome:
         return "scene.reset_view_home";
+    case ShortcutAction::SceneJoin:
+        return "scene.join";
     case ShortcutAction::OutlinerAddObject:
         return "outliner.add_object";
     case ShortcutAction::OutlinerNewCollection:
@@ -500,6 +503,8 @@ const char* ShortcutActionLabel(ShortcutAction action) {
         return "约束到 Z 轴";
     case ShortcutAction::SceneResetViewHome:
         return "复位视角（Home）";
+    case ShortcutAction::SceneJoin:
+        return "合并物体";
     case ShortcutAction::OutlinerAddObject:
         return "添加物体";
     case ShortcutAction::OutlinerNewCollection:
@@ -838,6 +843,10 @@ KeyBinding ShortcutManager::DefaultBinding(ShortcutAction action) {
         break;
     case ShortcutAction::SceneResetViewHome:
         binding.key = GLFW_KEY_HOME;
+        break;
+    case ShortcutAction::SceneJoin:
+        binding.key = GLFW_KEY_J;
+        binding.ctrl = true;
         break;
     case ShortcutAction::OutlinerAddObject:
         binding.key = GLFW_KEY_N;

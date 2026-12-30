@@ -737,10 +737,12 @@ int EditorWorkspace::SceneContextShadeCount() const {
 int EditorWorkspace::ContextMenuItemCount() const {
     switch (actionMenu_.kind) {
     case ContextMenuKind::Scene: {
-        // 添加 / 追加 / 关联 / 可用的着色操作 / 调试HUD开关 / 场景设置.
+        // 添加 / 追加 / 关联 / [合并] / 可用的着色操作 / 调试HUD开关 / 场景设置.
+        // Merge is shown only when at least two mesh objects are selected.
         // Disabled shade entries are omitted entirely instead of being shown
         // faded out. The debug-HUD entry is always present.
-        return 3 + SceneContextShadeCount() + 2;
+        return 3 + (SceneSelectionCanJoin(actionMenu_.panelId) ? 1 : 0) +
+               SceneContextShadeCount() + 2;
     }
     case ContextMenuKind::SceneDrop:
         return 2;
@@ -817,6 +819,12 @@ const char* EditorWorkspace::ContextMenuLabel(int index) const {
         bool canAutoSmooth = false;
         SceneContextShadeState(canSmooth, canFlatten, canAutoSmooth);
         int cursor = 3;
+        if (SceneSelectionCanJoin(actionMenu_.panelId)) {
+            if (index == cursor) {
+                return "合并";
+            }
+            ++cursor;
+        }
         if (canSmooth) {
             if (index == cursor) {
                 return "平滑着色";
@@ -893,8 +901,9 @@ bool EditorWorkspace::ContextMenuHasSeparatorAfter(int index) const {
         if (index == 2 && count > 3) {
             return true;
         }
-        const int debugHudIndex = 3 + SceneContextShadeCount();
-        if (debugHudIndex > 3 && index == debugHudIndex - 1) {
+        const int joinCount = SceneSelectionCanJoin(actionMenu_.panelId) ? 1 : 0;
+        const int debugHudIndex = 3 + joinCount + SceneContextShadeCount();
+        if (debugHudIndex > 3 + joinCount && index == debugHudIndex - 1) {
             return true;
         }
         if (index == debugHudIndex) {
@@ -932,6 +941,10 @@ std::string EditorWorkspace::ActionMenuLabelAt(int index) const {
 std::string EditorWorkspace::ActionMenuShortcutAt(int index) const {
     if (index < 0 || index >= ContextMenuItemCount()) {
         return {};
+    }
+    if (actionMenu_.kind == ContextMenuKind::Scene &&
+        SceneSelectionCanJoin(actionMenu_.panelId) && index == 3) {
+        return Shortcuts().Display(ShortcutAction::SceneJoin);
     }
     if (actionMenu_.kind == ContextMenuKind::Outliner) {
         switch (static_cast<OutlinerAction>(index)) {

@@ -66,6 +66,7 @@ enum class ShortcutAction : int {
     SceneAxisY,
     SceneAxisZ,
     SceneResetViewHome,
+    SceneJoin,
     // Scene outliner
     OutlinerAddObject,
     OutlinerNewCollection,

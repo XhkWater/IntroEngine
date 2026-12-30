@@ -67,6 +67,7 @@ namespace intro {
 #include "details/self_test_file_workflow.inl"
 #include "details/self_test_navigation_lighting.inl"
 #include "details/self_test_outliner.inl"
+#include "details/self_test_join.inl"
 #include "details/self_test_editor_preferences.inl"
 #include "details/self_test_components.inl"
 #include "details/self_test_ui.inl"
