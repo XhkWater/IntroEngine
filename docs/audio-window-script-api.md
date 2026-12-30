@@ -1,7 +1,7 @@
 # 音频与窗口脚本 API
 
-运行时版本：`IE::kScriptApiVersion == 10`。新增脚本 API 位于 `IE::Audio` 和
-`IE::Window`，旧脚本库需要重新编译。
+运行时版本：`IE::kScriptApiVersion == 11`。新增脚本 API 位于 `IE::Audio`、
+`IE::Window` 和 `IE::Application`，旧脚本库需要重新编译。
 
 ## 音频
 
@@ -95,6 +95,27 @@ public:
 | `bool ToggleFullscreen()` / `bool IsWindowed()` | 在全屏与窗口模式间切换 / 是否窗口模式。 |
 | `bool IsDecorated()` / `bool SetDecorated(bool decorated)` | 查询 / 设置原生边框与标题栏是否显示。 |
 | `bool IsTitleBarVisible()` / `bool SetTitleBarVisible(bool visible)` | 标题栏是否可见及其设置（同 `IsDecorated` / `SetDecorated`）；`ShowTitleBar`、`HideTitleBar`、`SetTitlebarVisible` 为便捷别名。 |
+| `bool Close()` / `bool RequestClose()` | 请求正常结束正在运行的游戏（同 `Application::Quit`），关闭运行窗口并结束游戏进程。当前脚本调用继续执行完毕，随后执行 `Destroy` 与资源清理。 |
+
+## 结束游戏
+
+`IE::Application::Quit()` 用于在脚本中正常结束本次运行，关闭游戏窗口并退出游戏进程；
+编辑器和编辑器窗口不受影响。`IE::Application::RequestQuit()`、`IE::Application::Exit()` 以及
+`IE::Window::Close()` / `IE::Window::RequestClose()` 是相同功能的便捷别名。返回 `true`
+表示结束请求已成功发出；不在运行游戏中时返回 `false`。
+
+```cpp
+class QuitOnEscape : public IE::Component {
+public:
+    void Update() {
+        if (IE::Input::GetKeyDown(IE::KeyCode::Escape)) {
+            IE::Application::Quit();
+        }
+    }
+};
+```
+
+隐藏验证模式下同样会结束本次运行，不会显示或聚焦任何窗口。
 
 隐藏验证模式下窗口接口使用独立的虚拟状态（不会显示、移动或聚焦窗口），全屏状态、
 标题、大小和位置照常可查询；退出全屏时同样恢复之前的窗口状态。

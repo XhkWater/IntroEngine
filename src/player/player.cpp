@@ -477,6 +477,16 @@ bool PlayerWindowSetDecorated(bool decorated) {
     return true;
 }
 
+bool PlayerWindowRequestClose() {
+    // Hidden validation runs also own a GLFW window, so this exercises the
+    // exact same clean shutdown path without focusing or showing a window.
+    if (g_playerWindow == nullptr) {
+        return false;
+    }
+    glfwSetWindowShouldClose(g_playerWindow, GLFW_TRUE);
+    return g_playerWindowState.hidden || glfwWindowShouldClose(g_playerWindow) == GLFW_TRUE;
+}
+
 // ---------------------------------------------------------------------------
 // Audio script API (MCI for visible runs, silent deterministic state machine
 // for hidden validation so automation never makes a sound)
@@ -3309,6 +3319,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         &PlayerWindowSetFullscreen,
         &PlayerWindowIsDecorated,
         &PlayerWindowSetDecorated,
+        &PlayerWindowRequestClose,
     };
     if (api->InitAudio) {
         api->InitAudio(&audioApi);

@@ -431,6 +431,9 @@ struct WindowApi {
     bool (*SetFullscreen)(bool fullscreen);
     bool (*IsDecorated)();
     bool (*SetDecorated)(bool decorated);
+    // Requests a clean end to the running game after the current script tick.
+    // Appended for API version 11 so existing ABI positions stay unchanged.
+    bool (*RequestClose)();
 };
 inline const WindowApi* g_windowApi = nullptr;
 
@@ -693,6 +696,20 @@ struct Audio {
     static bool Seek(float seconds) { return SetPosition(seconds); }
 };
 
+// Lifecycle control for the running game process. Unlike closing the editor
+// window, Quit ends the play session: the current script tick finishes, the
+// runtime tears down normally (Destroy callbacks and audio cleanup still run),
+// and the player exits with its normal success code.
+struct Application {
+    static bool Quit() {
+        return Detail::g_windowApi != nullptr &&
+               Detail::g_windowApi->RequestClose != nullptr &&
+               Detail::g_windowApi->RequestClose();
+    }
+    static bool RequestQuit() { return Quit(); }
+    static bool Exit() { return Quit(); }
+};
+
 // Query and modify the running game window. Width / height / position are
 // screen coordinates (not framebuffer pixels). Title bar visibility is the
 // decorated state; the title text is controlled separately by GetTitle /
@@ -808,6 +825,9 @@ struct Window {
     static bool SetTitlebarVisible(bool visible) { return SetDecorated(visible); }
     static bool ShowTitleBar(bool visible = true) { return SetDecorated(visible); }
     static bool HideTitleBar() { return SetDecorated(false); }
+    // Ends the running game cleanly (the same request as IE::Application::Quit).
+    static bool Close() { return Application::Quit(); }
+    static bool RequestClose() { return Application::Quit(); }
 };
 
 // Debug output from a running script. Levels are informational only:
@@ -2232,7 +2252,7 @@ inline void StopAll() {
 // 4 = std::string, 5 = Vector2 (double[2]), 6 = Vector4 (double[4]).
 // Numeric fields use GetFieldValue / SetFieldValue with one double per
 // component (out[0] for scalars); strings use GetFieldString / SetFieldString.
-constexpr int kScriptApiVersion = 10;
+constexpr int kScriptApiVersion = 11;
 struct ScriptApi {
     void (*InitRuntime)(bool (*getKey)(int));
     void (*SetDeltaTime)(float);

@@ -1,8 +1,8 @@
 // Audio playback and window control script APIs (IE::Audio / IE::Window).
 // Included from preview.cpp after self_test_physics.inl.
     {
-        check(IE::kScriptApiVersion == 10,
-              "script API version 10 exposes audio playback and window control");
+        check(IE::kScriptApiVersion == 11,
+              "script API version 11 exposes audio playback, window control and application quit");
 
         const std::filesystem::path awProject = outputDir / L"audio-window-e2e";
         std::error_code awEc;
@@ -163,6 +163,8 @@ public:
                             (IE::Audio::IsPlaying() ? "playing" : "stopped") + " " +
                             std::to_string(IE::Audio::GetPosition()));
             IE::Audio::Stop();
+            const bool quitRequested = IE::Application::Quit();
+            IE::Debug::Info(std::string("AW_QUIT ") + (quitRequested ? "ok" : "bad"));
         }
     }
 };
@@ -197,7 +199,7 @@ public:
         };
         check(awSaved && awBuild.success && awExit == 0,
               "the audio/window end-to-end project compiles its script and exits the hidden player cleanly");
-        check(hasAwLog("AW_VERSION 10") && hasAwLog("AW_WIN_INIT ok"),
+        check(hasAwLog("AW_VERSION 11") && hasAwLog("AW_WIN_INIT ok"),
               "Window reports initial size, position, title, title bar and fullscreen state");
         check(hasAwLog("AW_WIN_EDIT ok 640 480 42 77 Audio Window Title 0"),
               "Window can resize, move, retitle and hide its title bar");
@@ -211,4 +213,6 @@ public:
               "Audio volume, seeking, stop, looping and one-shot playback work without making sound in hidden runs");
         check(hasAwLog("AW_AUDIO_END stopped 0.100000"),
               "a non-looping hidden sound follows its WAV duration and stops at the end");
+        check(hasAwLog("AW_QUIT ok") && hasAwLog("运行窗口已关闭（15 帧）"),
+              "Application::Quit ends the running game cleanly after the requesting frame");
     }
