@@ -1367,6 +1367,7 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             const int joinIndex = 3;
             const int debugHudIndex = 3 + (canJoin ? 1 : 0) + SceneContextShadeCount();
             const int settingsIndex = debugHudIndex + 1;
+            const int resetViewIndex = count - 1;
             if (pressedItem >= 1 && pressedItem < count &&
                 actionMenu_.items[pressedItem].contains(mx, my) &&
                 actionMenu_.enabled[pressedItem]) {
@@ -1402,6 +1403,15 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
                     DismissActionMenu();
                     if (target != nullptr && target->type == PanelType::SceneEditor) {
                         target->view.debugHud = !target->view.debugHud;
+                    }
+                    return;
+                }
+                if (pressedItem == resetViewIndex) {
+                    const int targetPanel = actionMenu_.panelId;
+                    DismissActionMenu();
+                    if (Panel* target = FindPanel(targetPanel);
+                        target != nullptr && target->type == PanelType::SceneEditor) {
+                        ResetSceneView(*target);
                     }
                     return;
                 }

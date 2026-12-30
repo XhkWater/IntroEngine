@@ -414,9 +414,9 @@ enum class SceneUiWidgetType : int {
     Panel = 6,
 };
 
-// Corner / edge used by a HUD panel. The panel snaps that anchor to the
-// matching viewport edge, and Transform.position.xy offsets the panel from the
-// anchored point in design pixels (+X right, +Y up).
+// Corner / edge / centre used by a HUD panel. The panel snaps that anchor to
+// the matching viewport point, and Transform.position.xy offsets the panel
+// from the anchored point in design pixels (+X right, +Y up).
 enum class SceneUiHudAnchor : int {
     TopLeft = 0,
     TopCenter = 1,
@@ -424,6 +424,7 @@ enum class SceneUiHudAnchor : int {
     BottomLeft = 3,
     BottomCenter = 4,
     BottomRight = 5,
+    Center = 6,
 };
 
 struct SceneUiElement {

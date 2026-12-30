@@ -143,8 +143,9 @@
                                   aw.ActionMenuLabelAt(4) == "自动平滑着色" &&
                                   aw.ActionMenuLabelAt(5) == "关闭调试HUD" &&
                                   aw.ActionMenuLabelAt(6) == "场景设置" &&
+                                  aw.ActionMenuLabelAt(7) == "重置视角" &&
                                   aw.ActionMenuItemEnabled(4) &&
-                                  aw.ActionMenuLabelAt(7).empty();
+                                  aw.ActionMenuLabelAt(8).empty();
             const Rect autoItem = aw.ActionMenuItemRect(4);
             aClick(autoItem.center().x, autoItem.center().y);
             const SceneMesh autoMesh = aw.SceneObjectMesh(ap, cubeId);
@@ -164,7 +165,8 @@
                                   aw.ActionMenuLabelAt(4) == "平直着色" &&
                                   aw.ActionMenuLabelAt(5) == "关闭调试HUD" &&
                                   aw.ActionMenuLabelAt(6) == "场景设置" &&
-                                  aw.ActionMenuLabelAt(7).empty();
+                                  aw.ActionMenuLabelAt(7) == "重置视角" &&
+                                  aw.ActionMenuLabelAt(8).empty();
             check(autoMenu,
                   "an auto-smoothed mesh hides 自动平滑着色 and offers both plain 平滑着色 and 平直着色");
             aKeys({GLFW_KEY_ESCAPE});

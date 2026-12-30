@@ -99,8 +99,8 @@
             }
         }
         const bool templateFolders =
-            std::filesystem::is_directory(templated.path / L"Assets" / L"Materials", ec) &&
-            std::filesystem::is_empty(templated.path / L"Assets" / L"Materials", ec) &&
+            !std::filesystem::exists(templated.path / L"Assets" / L"Materials", ec) &&
+            !std::filesystem::exists(templated.path / L"Materials", ec) &&
             std::filesystem::is_directory(templated.path / L"Assets" / L"Scripts", ec) &&
             std::filesystem::is_empty(templated.path / L"Assets" / L"Scripts", ec);
         std::ifstream templateMetaIn(templated.path / L"project.intro", std::ios::binary);
@@ -117,7 +117,7 @@
                   templateSceneOk && templateDoc.Objects().size() == 2 && cubeCount == 1 &&
                   cameraCount == 1 && templateFolders && templateMetaOk &&
                   std::filesystem::equivalent(templateDefaultScene, templateScenePath, ec),
-              "空项目 template creates project.intro, Assets/Scenes/Main.iscene with one cube and one camera, plus empty Materials and Scripts folders");
+              "空项目 template creates project.intro, Assets/Scenes/Main.iscene with one cube and one camera, plus an empty Scripts folder and no Materials folder");
 
         ProjectStore startStore(workRoot / L"template-start-store");
         startStore.CreatePreviewSamples();

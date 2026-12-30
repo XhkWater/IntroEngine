@@ -38,10 +38,11 @@
         const sx = Math.max(0.001, Math.abs(t.scale[0])), sy = Math.max(0.001, Math.abs(t.scale[1]));
         const w = ui.panelSize[0] * fit * sx, h = ui.panelSize[1] * fit * sy, ox = t.position[0] * fit, oy = t.position[1] * fit;
         let left = 0, top = 0;
-        const anchor = clamp(Math.round(ui.hudAnchor || 0), 0, 5);
+        const anchor = clamp(Math.round(ui.hudAnchor || 0), 0, 6);
         if (anchor === 0) { left = ox; top = -oy; } else if (anchor === 1) { left = viewport[0] / 2 + ox - w / 2; top = -oy; }
         else if (anchor === 2) { left = viewport[0] + ox - w; top = -oy; } else if (anchor === 3) { left = ox; top = viewport[1] - oy - h; }
-        else if (anchor === 4) { left = viewport[0] / 2 + ox - w / 2; top = viewport[1] - oy - h; } else { left = viewport[0] + ox - w; top = viewport[1] - oy - h; }
+        else if (anchor === 4) { left = viewport[0] / 2 + ox - w / 2; top = viewport[1] - oy - h; } else if (anchor === 5) { left = viewport[0] + ox - w; top = viewport[1] - oy - h; }
+        else { left = viewport[0] / 2 + ox - w / 2; top = viewport[1] / 2 - oy - h / 2; }
         const a = (t.rotation[2] || 0) * DEG, cs = Math.cos(a), sn = Math.sin(a), hw = ui.panelSize[0] * 0.5 * sx, hh = ui.panelSize[1] * 0.5 * sy, cx = left + w / 2, cy = top + h / 2;
         [[-hw, hh], [hw, hh], [hw, -hh], [-hw, -hh]].forEach((p, i) => { const rx = p[0] * cs - p[1] * sn, ry = p[0] * sn + p[1] * cs; corners[i] = [cx + rx * fit, cy - ry * fit]; });
         return { panel, ui, hud: true, layer: ui.layer || 0, fit, corners, depth: -1e30, valid: w > 0.01 && h > 0.01 };
@@ -191,10 +192,18 @@
         const r = quadRect(p.corners), ui = p.ui; this.roundRect(ctx, r.x, r.y, r.w, r.h, ui.cornerRadius * p.fit); ctx.fillStyle = rgba(ui.backgroundColor, clamp(ui.opacity, 0, 1)); ctx.fill();
         if (ui.imageFile) { const img = this.assets.imageSync(IE.resolveAsset(this.assets, ui.imageFile)); if (img) { const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0); ctx.save(); this.roundRect(ctx, r.x, r.y, r.w, r.h, ui.cornerRadius * p.fit); ctx.clip(); ctx.drawImage(c, r.x, r.y, r.w, r.h); ctx.restore(); } }
       };
-      for (const p of this.panels.filter((p) => !p.hud).sort((a, b) => b.depth - a.depth)) drawPanel(p);
+      // Draw each panel together with its own widgets. Painting every panel
+      // background before every widget would let a widget from a back panel
+      // (for example a Text widget's display text) show through an opaque
+      // panel in front of it.
+      const paintPanel = (p) => {
+        drawPanel(p);
+        for (const w of this.widgets.filter((w) => w.panel.id === p.panel.id).sort((a, b) => a.obj.id - b.obj.id)) this.drawWidget(ctx, w);
+      };
+      const worldPanels = this.panels.filter((p) => !p.hud).sort((a, b) => b.depth - a.depth || a.panel.id - b.panel.id);
+      for (const p of worldPanels) paintPanel(p);
       const hudPanels = this.panels.filter((p) => p.hud).sort((a, b) => b.layer - a.layer || a.panel.id - b.panel.id);
-      for (const p of hudPanels) { drawPanel(p); for (const w of this.widgets.filter((w) => w.hud && w.panel.id === p.panel.id).sort((a, b) => a.obj.id - b.obj.id)) this.drawWidget(ctx, w); }
-      for (const w of this.widgets.filter((w) => !w.hud).sort((a, b) => b.depth - a.depth)) this.drawWidget(ctx, w);
+      for (const p of hudPanels) paintPanel(p);
     }
   }
   IE.UIRuntime = UIRuntime;

@@ -1363,6 +1363,32 @@ void CleanupRemovedRuntime() {
 // Host side of IE::Component::GetComponent<T> / GetComponents<T>. The script
 // library owns the class list; the host only knows each instance's runtime
 // class name and its scene object, which is enough to answer both queries.
+void* PlayerApiGetUiComponent(int objectId, int type);
+
+int PlayerUiComponentTypeFromName(const char* typeName) {
+    if (typeName == nullptr) {
+        return -1;
+    }
+    static const struct {
+        const char* name;
+        int type;
+    } kUiTypes[] = {
+        {"UIImage", static_cast<int>(IE::BuiltinComponent::UIImage)},
+        {"UIText", static_cast<int>(IE::BuiltinComponent::UIText)},
+        {"UIButton", static_cast<int>(IE::BuiltinComponent::UIButton)},
+        {"UICheckbox", static_cast<int>(IE::BuiltinComponent::UICheckbox)},
+        {"UISlider", static_cast<int>(IE::BuiltinComponent::UISlider)},
+        {"UIInputField", static_cast<int>(IE::BuiltinComponent::UIInputField)},
+        {"UIPanel", static_cast<int>(IE::BuiltinComponent::UIPanel)},
+    };
+    for (const auto& entry : kUiTypes) {
+        if (std::strcmp(typeName, entry.name) == 0) {
+            return entry.type;
+        }
+    }
+    return -1;
+}
+
 IE::Component* PlayerFindComponent(IE::Component* source, const char* typeName) {
     RuntimeInstance* self = FindRuntimeInstance(source);
     if (self == nullptr || typeName == nullptr || g_componentRuntime == nullptr) {
@@ -1382,6 +1408,10 @@ IE::Component* PlayerFindComponent(IE::Component* source, const char* typeName) 
         }
         return nullptr;
     }
+    if (const int uiType = PlayerUiComponentTypeFromName(typeName); uiType >= 0) {
+        return reinterpret_cast<IE::Component*>(
+            PlayerApiGetUiComponent(self->objectId, uiType));
+    }
     for (auto& instance : *g_componentRuntime) {
         if (instance->removed || instance->component == nullptr) {
             continue;
@@ -1398,6 +1428,16 @@ int PlayerFindComponents(IE::Component* source, const char* typeName,
     RuntimeInstance* self = FindRuntimeInstance(source);
     if (self == nullptr || g_componentRuntime == nullptr) {
         return 0;
+    }
+    if (const int uiType = PlayerUiComponentTypeFromName(typeName); uiType >= 0) {
+        void* handle = PlayerApiGetUiComponent(self->objectId, uiType);
+        if (handle == nullptr) {
+            return 0;
+        }
+        if (out != nullptr && capacity > 0) {
+            out[0] = reinterpret_cast<IE::Component*>(handle);
+        }
+        return 1;
     }
     int count = 0;
     for (auto& instance : *g_componentRuntime) {

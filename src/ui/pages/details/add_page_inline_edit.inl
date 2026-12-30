@@ -94,21 +94,6 @@ void AddPage::ConfirmAdd() {
         return;
     }
     std::filesystem::path targetDirectory = selectedPath_;
-    if (materialType) {
-        // Material blueprints live under <project>/Materials so a Mesh
-        // Renderer can reference them by project-relative material name.
-        std::error_code dirEc;
-        const std::filesystem::path materials = root_ / L"Materials";
-        std::filesystem::create_directories(materials, dirEc);
-        if (dirEc || !std::filesystem::is_directory(materials, dirEc)) {
-            nameError_ = "无法创建 Materials 文件夹";
-            return;
-        }
-        if (!PathIsInsideOrEqualIgnoringCase(targetDirectory, materials)) {
-            nameError_ = "材质需保存在 Materials 文件夹中";
-            return;
-        }
-    }
     const std::string base = TrimSpaces(name_.text);
     if (base.empty()) {
         nameError_ = "名称不能为空";

@@ -1839,6 +1839,54 @@ inline T* GetUiComponent(const GameObject& object) {
 
 namespace Detail {
 template <>
+struct ComponentTypeName<UIImage> {
+    static const char* Get() { return "UIImage"; }
+};
+template <>
+struct ComponentTypeName<UIText> {
+    static const char* Get() { return "UIText"; }
+};
+template <>
+struct ComponentTypeName<UIButton> {
+    static const char* Get() { return "UIButton"; }
+};
+template <>
+struct ComponentTypeName<UICheckbox> {
+    static const char* Get() { return "UICheckbox"; }
+};
+template <>
+struct ComponentTypeName<UISlider> {
+    static const char* Get() { return "UISlider"; }
+};
+template <>
+struct ComponentTypeName<UIInputField> {
+    static const char* Get() { return "UIInputField"; }
+};
+template <>
+struct ComponentTypeName<UIPanel> {
+    static const char* Get() { return "UIPanel"; }
+};
+// UI controls are standalone IE::UIElement handles rather than IE::Component
+// subclasses. The host therefore hands them back as opaque pointers, and the
+// UI specializations reinterpret the lookup result instead of static_cast-ing
+// through IE::Component.
+template <typename T>
+inline T* GetUiComponentFromComponent(Component* source) {
+    if (Detail::g_findComponent == nullptr) {
+        return nullptr;
+    }
+    return reinterpret_cast<T*>(
+        Detail::g_findComponent(source, Detail::ComponentTypeName<T>::Get()));
+}
+template <typename T>
+inline std::vector<T*> GetUiComponentsFromComponent(Component* source) {
+    std::vector<T*> result;
+    if (T* component = GetUiComponentFromComponent<T>(source)) {
+        result.push_back(component);
+    }
+    return result;
+}
+template <>
 struct ComponentTypeName<Collider> {
     static const char* Get() { return "Collider"; }
 };
@@ -1959,6 +2007,119 @@ inline UIInputField* GameObject::GetComponent<UIInputField>() const {
 template <>
 inline UIPanel* GameObject::GetComponent<UIPanel>() const {
     return Detail::GetUiComponent<UIPanel>(*this);
+}
+template <>
+inline std::vector<UIImage*> GameObject::GetComponents<UIImage>() const {
+    std::vector<UIImage*> result;
+    if (UIImage* component = Detail::GetUiComponent<UIImage>(*this)) {
+        result.push_back(component);
+    }
+    return result;
+}
+template <>
+inline std::vector<UIText*> GameObject::GetComponents<UIText>() const {
+    std::vector<UIText*> result;
+    if (UIText* component = Detail::GetUiComponent<UIText>(*this)) {
+        result.push_back(component);
+    }
+    return result;
+}
+template <>
+inline std::vector<UIButton*> GameObject::GetComponents<UIButton>() const {
+    std::vector<UIButton*> result;
+    if (UIButton* component = Detail::GetUiComponent<UIButton>(*this)) {
+        result.push_back(component);
+    }
+    return result;
+}
+template <>
+inline std::vector<UICheckbox*> GameObject::GetComponents<UICheckbox>() const {
+    std::vector<UICheckbox*> result;
+    if (UICheckbox* component = Detail::GetUiComponent<UICheckbox>(*this)) {
+        result.push_back(component);
+    }
+    return result;
+}
+template <>
+inline std::vector<UISlider*> GameObject::GetComponents<UISlider>() const {
+    std::vector<UISlider*> result;
+    if (UISlider* component = Detail::GetUiComponent<UISlider>(*this)) {
+        result.push_back(component);
+    }
+    return result;
+}
+template <>
+inline std::vector<UIInputField*> GameObject::GetComponents<UIInputField>() const {
+    std::vector<UIInputField*> result;
+    if (UIInputField* component = Detail::GetUiComponent<UIInputField>(*this)) {
+        result.push_back(component);
+    }
+    return result;
+}
+template <>
+inline std::vector<UIPanel*> GameObject::GetComponents<UIPanel>() const {
+    std::vector<UIPanel*> result;
+    if (UIPanel* component = Detail::GetUiComponent<UIPanel>(*this)) {
+        result.push_back(component);
+    }
+    return result;
+}
+
+template <>
+inline UIImage* Component::GetComponent<UIImage>() {
+    return Detail::GetUiComponentFromComponent<UIImage>(this);
+}
+template <>
+inline UIText* Component::GetComponent<UIText>() {
+    return Detail::GetUiComponentFromComponent<UIText>(this);
+}
+template <>
+inline UIButton* Component::GetComponent<UIButton>() {
+    return Detail::GetUiComponentFromComponent<UIButton>(this);
+}
+template <>
+inline UICheckbox* Component::GetComponent<UICheckbox>() {
+    return Detail::GetUiComponentFromComponent<UICheckbox>(this);
+}
+template <>
+inline UISlider* Component::GetComponent<UISlider>() {
+    return Detail::GetUiComponentFromComponent<UISlider>(this);
+}
+template <>
+inline UIInputField* Component::GetComponent<UIInputField>() {
+    return Detail::GetUiComponentFromComponent<UIInputField>(this);
+}
+template <>
+inline UIPanel* Component::GetComponent<UIPanel>() {
+    return Detail::GetUiComponentFromComponent<UIPanel>(this);
+}
+template <>
+inline std::vector<UIImage*> Component::GetComponents<UIImage>() {
+    return Detail::GetUiComponentsFromComponent<UIImage>(this);
+}
+template <>
+inline std::vector<UIText*> Component::GetComponents<UIText>() {
+    return Detail::GetUiComponentsFromComponent<UIText>(this);
+}
+template <>
+inline std::vector<UIButton*> Component::GetComponents<UIButton>() {
+    return Detail::GetUiComponentsFromComponent<UIButton>(this);
+}
+template <>
+inline std::vector<UICheckbox*> Component::GetComponents<UICheckbox>() {
+    return Detail::GetUiComponentsFromComponent<UICheckbox>(this);
+}
+template <>
+inline std::vector<UISlider*> Component::GetComponents<UISlider>() {
+    return Detail::GetUiComponentsFromComponent<UISlider>(this);
+}
+template <>
+inline std::vector<UIInputField*> Component::GetComponents<UIInputField>() {
+    return Detail::GetUiComponentsFromComponent<UIInputField>(this);
+}
+template <>
+inline std::vector<UIPanel*> Component::GetComponents<UIPanel>() {
+    return Detail::GetUiComponentsFromComponent<UIPanel>(this);
 }
 
 template <typename T>

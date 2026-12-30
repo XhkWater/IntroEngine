@@ -361,13 +361,7 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
                                           : "修改 UI 属性");
         } else if (editKind == SceneUiEditKind::Choice) {
             CancelScenePropertyEdit();
-            if (field == SceneUiField::HudAnchor) {
-                object->ui->hudAnchor = (object->ui->hudAnchor + 1) % 6;
-                MarkSceneDirty(panel);
-                LayoutSceneProperties(panel);
-                ClampScenePropertiesScroll(panel);
-                CommitSceneHistory(panel, "修改 HUD 锚点");
-            }
+            OpenUiDropdown(panel, static_cast<int>(field));
         } else {
             StartSceneUiFieldEdit(panel, fieldLayout.field);
         }
@@ -652,6 +646,44 @@ void EditorWorkspace::OpenComponentPicker(Panel& panel) {
     LayoutPropertyPopup();
 }
 
+void EditorWorkspace::OpenUiDropdown(Panel& panel, int uiField) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded || uiField != static_cast<int>(SceneUiField::HudAnchor)) {
+        return;
+    }
+    SceneUiState& state = panel.scene;
+    const SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || !object->ui.has_value() || !object->linkedSceneFile.empty() ||
+        !object->ui->hud) {
+        return;
+    }
+    Rect anchor{};
+    for (const SceneUiFieldLayout& field : state.propertyLayout.ui.fields) {
+        if (field.field == uiField) {
+            anchor = field.rect;
+            break;
+        }
+    }
+    if (anchor.w <= 1.0f || anchor.h <= 1.0f) {
+        return;
+    }
+    propertyPopup_ = PropertyPopupState{};
+    propertyPopup_.kind = PropertyPopupKind::Dropdown;
+    propertyPopup_.panelId = panel.id;
+    propertyPopup_.objectId = state.activeObject;
+    propertyPopup_.field = ScenePropertyField::None;
+    propertyPopup_.uiField = uiField;
+    propertyPopup_.anchor = anchor;
+    propertyPopup_.itemCount = static_cast<int>(SceneUiHudAnchor::Center) + 1;
+    propertyPopup_.selectedIndex = std::clamp(object->ui->hudAnchor, 0,
+                                               static_cast<int>(SceneUiHudAnchor::Center));
+    for (int i = 0; i < propertyPopup_.itemCount; ++i) {
+        propertyPopup_.labels[i] = SceneUiHudAnchorDisplayName(i);
+        propertyPopup_.enabled[i] = true;
+    }
+    LayoutPropertyPopup();
+}
+
 void EditorWorkspace::CancelBoneDrag() {
     boneDragPanelId_ = -1;
     boneDragObjectId_ = -1;
@@ -931,6 +963,30 @@ bool EditorWorkspace::SetScenePropertyEnum(Panel& panel, ScenePropertyField fiel
     ClampScenePropertiesScroll(panel);
     state.typeAheadPrefix.clear();
     CommitSceneHistory(panel, ScenePropertyHistoryLabel(field));
+    return true;
+}
+
+bool EditorWorkspace::SetSceneUiEnum(Panel& panel, int uiField, int optionIndex) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded || uiField != static_cast<int>(SceneUiField::HudAnchor) ||
+        optionIndex < 0 || optionIndex > static_cast<int>(SceneUiHudAnchor::Center)) {
+        return false;
+    }
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (!object || !object->ui.has_value() || !object->linkedSceneFile.empty() ||
+        !object->ui->hud) {
+        return false;
+    }
+    if (object->ui->hudAnchor == optionIndex) {
+        return true;
+    }
+    object->ui->hudAnchor = optionIndex;
+    MarkSceneDirty(panel);
+    LayoutSceneProperties(panel);
+    ClampScenePropertiesScroll(panel);
+    state.typeAheadPrefix.clear();
+    CommitSceneHistory(panel, "修改 HUD 锚点");
     return true;
 }
 

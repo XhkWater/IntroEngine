@@ -1009,7 +1009,7 @@ PanelGeometry ComputePanelGeometry(const SceneDocument& document, const SceneObj
         const float offsetY = t.position.y * fit;
         float left = viewLeft;
         float top = viewTop;
-        switch (static_cast<SceneUiHudAnchor>(std::clamp(ui.hudAnchor, 0, 5))) {
+        switch (static_cast<SceneUiHudAnchor>(std::clamp(ui.hudAnchor, 0, 6))) {
         case SceneUiHudAnchor::TopLeft:
             left = viewLeft + offsetX;
             top = viewTop - offsetY;
@@ -1033,6 +1033,10 @@ PanelGeometry ComputePanelGeometry(const SceneDocument& document, const SceneObj
         case SceneUiHudAnchor::BottomRight:
             left = viewRight + offsetX - w;
             top = viewBottom - offsetY - h;
+            break;
+        case SceneUiHudAnchor::Center:
+            left = viewCenterX + offsetX - w * 0.5f;
+            top = (viewTop + viewBottom) * 0.5f - offsetY - h * 0.5f;
             break;
         }
         result.hud = true;

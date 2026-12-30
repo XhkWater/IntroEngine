@@ -401,13 +401,9 @@ bool ProjectStore::CreateProject(const std::string& rawName,
         std::error_code contentEc;
         const std::filesystem::path assets = target / L"Assets";
         const std::filesystem::path scenes = assets / L"Scenes";
-        const std::filesystem::path materials = assets / L"Materials";
         const std::filesystem::path scripts = assets / L"Scripts";
         contentEc.clear();
         std::filesystem::create_directories(scenes, contentEc);
-        if (!contentEc) {
-            std::filesystem::create_directories(materials, contentEc);
-        }
         if (!contentEc) {
             std::filesystem::create_directories(scripts, contentEc);
         }
@@ -462,7 +458,7 @@ const char* ProjectTemplateDescription(ProjectTemplate projectTemplate) {
     switch (projectTemplate) {
     case ProjectTemplate::Empty:
     default:
-        return "包含 project.intro、Assets/Scenes/Main.iscene（一个正方体和一个相机）、空的 Materials 和 Scripts 文件夹";
+        return "包含 project.intro、Assets/Scenes/Main.iscene（一个正方体和一个相机）和空的 Scripts 文件夹";
     }
 }
 

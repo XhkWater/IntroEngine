@@ -122,6 +122,18 @@ void EditorWorkspace::AnimateSceneViewTo(Panel& panel, float targetYaw, float ta
     view.animLastTime = time_;
 }
 
+void EditorWorkspace::ResetSceneView(Panel& panel) {
+    if (panel.type != PanelType::SceneEditor) {
+        return;
+    }
+    SceneViewState& view = panel.view;
+    view.animating = false;
+    view.yaw = 0.78539816f;
+    view.pitch = 0.52359878f;
+    view.target = {};
+    view.distance = 14.0f;
+}
+
 void EditorWorkspace::AdvanceSceneViewAnimations(double time) {
     for (auto& panel : panels_) {
         if (panel->type != PanelType::SceneEditor || !panel->view.animating) {
@@ -1601,9 +1613,7 @@ void EditorWorkspace::ApplySceneViewKeys(Panel& panel, const UiInput& input) {
     }
     if (MatchesShortcut(input, ShortcutAction::SceneResetView, true) ||
         MatchesShortcut(input, ShortcutAction::SceneResetViewHome, true)) {
-        view.animating = false;
-        view.target = {};
-        view.distance = 14.0f;
+        ResetSceneView(panel);
     }
 }
 

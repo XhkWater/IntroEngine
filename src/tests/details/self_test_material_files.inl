@@ -61,7 +61,7 @@
                 histSend(undoKey);
                 bool undoPersisted = false;
                 {
-                    std::ifstream saved(historyRoot / L"Materials" / L"forge_copper.imaterial",
+                    std::ifstream saved(historyRoot / L"forge_copper.imaterial",
                                         std::ios::binary);
                     std::ostringstream buffer;
                     buffer << saved.rdbuf();

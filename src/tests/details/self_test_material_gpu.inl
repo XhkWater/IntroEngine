@@ -508,18 +508,18 @@
             // from Mesh Renderer in realtime and baked modes. -----------------
             redrawMaterial();
             std::string materialSaveError;
-            check(!editor->SaveMaterialAsForPreview("bad/name", &materialSaveError) &&
+            check(!editor->SaveMaterialAsForPreview("../escape", &materialSaveError) &&
                       !materialSaveError.empty() && !editor->SaveDialogOpen() &&
                       editor->MaterialFilePath().filename() == L"forge_copper.imaterial" &&
                       materialWs.PanelTitleAt(0) == "forge_copper.imaterial",
-                  "material document saving rejects a name containing path separators and keeps the current file");
+                  "material document saving rejects a path escaping the project and keeps the current file");
             materialSaveError.clear();
             check(editor->SaveMaterialAsForPreview("copper_finish", &materialSaveError) &&
                       materialSaveError.empty() && materialWs.PanelTitleAt(0) == "forge_copper.imaterial",
                   "saving the current blueprint under a new name returns success before the next frame syncs the title");
             redrawMaterial();
             const std::filesystem::path customMaterialPath =
-                materialRoot / L"Materials" / L"copper_finish.imaterial";
+                materialRoot / L"copper_finish.imaterial";
             material::Graph savedCustomGraph;
             std::string savedCustomText;
             {
@@ -533,11 +533,14 @@
             check(!editor->SaveDialogOpen() && savedCustomParses &&
                       materialWs.PanelTitleAt(0) == "copper_finish.imaterial" &&
                       editor->MaterialFilePath() == customMaterialPath &&
-                      editor->MaterialFileLabel() == "Materials/copper_finish.imaterial" &&
+                      editor->MaterialFileLabel() == "copper_finish.imaterial" &&
                       editor->GraphSaved() && editor->SaveStatus() == "已保存",
-                  "saving a blueprint appends .imaterial, writes it under Materials, switches autosave and updates the title bar");
-            check(!std::filesystem::exists(materialRoot / L"Materials" / L"bad" / L"name.imaterial"),
-                  "rejected material save names never create files or directories");
+                  "saving a blueprint appends .imaterial, writes it in the project root, switches autosave and updates the title bar");
+            check(!std::filesystem::exists(materialRoot / L"escape.imaterial") &&
+                      std::filesystem::is_regular_file(materialRoot / L"copper_finish.imaterial") &&
+                      !std::filesystem::exists(materialRoot / L"Materials" /
+                                               L"copper_finish.imaterial"),
+                  "saving a root-level material does not silently place it under Materials, and rejected paths never escape the project");
 
             // Realtime runtime: evaluates the graph on the GPU and caches maps.
             ClearSceneMaterialCache();

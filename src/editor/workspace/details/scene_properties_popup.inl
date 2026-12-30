@@ -85,6 +85,27 @@ void EditorWorkspace::LayoutPropertyPopup() {
     }
     Rect anchor{};
     if (propertyPopup_.kind == PropertyPopupKind::Dropdown) {
+        if (propertyPopup_.uiField >= 0) {
+            if (propertyPopup_.uiField != static_cast<int>(SceneUiField::HudAnchor) ||
+                !object->ui.has_value() || !object->ui->hud) {
+                ClosePropertyPopup();
+                return;
+            }
+            bool found = false;
+            for (const SceneUiFieldLayout& field : state.propertyLayout.ui.fields) {
+                if (field.field == propertyPopup_.uiField) {
+                    anchor = field.rect;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                ClosePropertyPopup();
+                return;
+            }
+            propertyPopup_.selectedIndex = std::clamp(
+                object->ui->hudAnchor, 0, static_cast<int>(SceneUiHudAnchor::Center));
+        } else {
         const int index = static_cast<int>(propertyPopup_.field);
         if (index < 0 || index >= static_cast<int>(ScenePropertyField::Count) ||
             !IsSceneEnumField(propertyPopup_.field)) {
@@ -139,6 +160,7 @@ void EditorWorkspace::LayoutPropertyPopup() {
             }
             anchor = state.propertyLayout.fields[index];
             propertyPopup_.selectedIndex = SceneEnumCurrentIndex(*object, propertyPopup_.field);
+        }
         }
     } else {
         anchor = state.propertyLayout.addComponentButton;
@@ -481,6 +503,7 @@ void EditorWorkspace::UpdatePropertyPopupInput(const UiInput& input) {
         }
         const PropertyPopupKind kind = propertyPopup_.kind;
         const ScenePropertyField field = propertyPopup_.field;
+        const int uiField = propertyPopup_.uiField;
         const int rendererIndex = propertyPopup_.rendererIndex;
         const std::vector<int> boneChoices = propertyPopup_.boneChoices;
         Panel* panel = FindPanel(propertyPopup_.panelId);
@@ -489,7 +512,11 @@ void EditorWorkspace::UpdatePropertyPopupInput(const UiInput& input) {
             return;
         }
         if (kind == PropertyPopupKind::Dropdown) {
-            (void)SetScenePropertyEnum(*panel, field, item, rendererIndex, &boneChoices);
+            if (uiField >= 0) {
+                (void)SetSceneUiEnum(*panel, uiField, item);
+            } else {
+                (void)SetScenePropertyEnum(*panel, field, item, rendererIndex, &boneChoices);
+            }
         } else if (kind == PropertyPopupKind::ComponentPicker) {
             const SceneComponentType type =
                 sourceIndex >= 0 && sourceIndex < kComponentPickerCount

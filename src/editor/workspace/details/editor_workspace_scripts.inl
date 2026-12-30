@@ -316,21 +316,61 @@ void EditorWorkspace::DrawScriptOutput(DrawList& drawList) {
     }
     const Rect content = layout.content;
     const float lineH = S(20.0f);
+    const int px = Px(12.0f);
+    const float wrapWidth = std::max(S(24.0f), content.w - S(8.0f));
+    // Compiler diagnostics are often much wider than the output drawer. Wrap
+    // them into visual rows (by UTF-8 codepoint) instead of truncating them
+    // with an ellipsis so the complete error stays readable when scrolling.
+    std::vector<Line> displayLines;
+    displayLines.reserve(lines.size());
+    for (const Line& line : lines) {
+        size_t start = 0;
+        for (;;) {
+            const size_t newline = line.text.find('\n', start);
+            const size_t end = newline == std::string::npos ? line.text.size() : newline;
+            const std::string_view paragraph(line.text.data() + start, end - start);
+            if (paragraph.empty()) {
+                displayLines.push_back({std::string(), line.color});
+            } else {
+                std::string row;
+                size_t cursor = 0;
+                while (cursor < paragraph.size()) {
+                    const size_t next = Utf8NextIndex(paragraph, cursor);
+                    std::string candidate = row;
+                    candidate.append(paragraph.substr(cursor, next - cursor));
+                    if (!row.empty() &&
+                        fonts_.Measure(candidate, kFaceRegular, px) > wrapWidth) {
+                        displayLines.push_back({std::move(row), line.color});
+                        row.assign(paragraph.substr(cursor, next - cursor));
+                    } else {
+                        row.swap(candidate);
+                    }
+                    cursor = next;
+                }
+                if (!row.empty()) {
+                    displayLines.push_back({std::move(row), line.color});
+                }
+            }
+            if (newline == std::string::npos) {
+                break;
+            }
+            start = newline + 1;
+        }
+    }
     const int visibleLines = std::max(1, static_cast<int>(content.h / lineH));
     const float maxScroll =
-        static_cast<float>(std::max(0, static_cast<int>(lines.size()) - visibleLines));
+        static_cast<float>(std::max(0, static_cast<int>(displayLines.size()) - visibleLines));
     scriptOutputScroll_ = std::clamp(scriptOutputScroll_, 0.0f, maxScroll);
     drawList.SetScissor(content);
-    const int px = Px(12.0f);
     const int first = static_cast<int>(scriptOutputScroll_);
-    for (int row = 0; row < visibleLines && first + row < static_cast<int>(lines.size());
+    for (int row = 0; row < visibleLines && first + row < static_cast<int>(displayLines.size());
          ++row) {
-        const Line& line = lines[static_cast<size_t>(first + row)];
+        const Line& line = displayLines[static_cast<size_t>(first + row)];
         const Rect rowRect{content.x, content.y + static_cast<float>(row) * lineH, content.w,
                            lineH};
-        drawList.AddTextEllipsized(fonts_, rowRect.x,
-                                   BaselineInRect(rowRect, kFaceRegular, px), line.text,
-                                   kFaceRegular, px, line.color, rowRect.w - S(8.0f));
+        drawList.AddText(fonts_, rowRect.x,
+                         BaselineInRect(rowRect, kFaceRegular, px), line.text,
+                         kFaceRegular, px, line.color);
     }
     drawList.ResetScissor();
     if (maxScroll > 0.0f) {
@@ -340,7 +380,7 @@ void EditorWorkspace::DrawScriptOutput(DrawList& drawList) {
         drawList.AddRoundedRect({trackX, trackTop, S(3.0f), trackH}, S(1.5f),
                                 WithAlpha(theme_.divider, 130));
         const float thumbH = std::max(S(16.0f), trackH * static_cast<float>(visibleLines) /
-                                                          static_cast<float>(lines.size()));
+                                                          static_cast<float>(displayLines.size()));
         const float thumbY =
             trackTop + (trackH - thumbH) * (scriptOutputScroll_ / maxScroll);
         drawList.AddRoundedRect({trackX, thumbY, S(3.0f), thumbH}, S(1.5f), theme_.textDim);

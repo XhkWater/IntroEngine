@@ -50,7 +50,7 @@ void MaterialEditor::Impl::ResetToDefault() {
     hasDocument = true;
     materialPath = projectRoot.empty()
                        ? std::filesystem::path{}
-                       : (projectRoot / L"Materials" / L"forge_copper.imaterial");
+                       : (projectRoot / L"forge_copper.imaterial");
     materialFileStem = "forge_copper";
     materialName = "烤铜釉";
     graph = MakeDefaultGraph();
@@ -93,7 +93,7 @@ bool MaterialEditor::Impl::SaveGraph() {
     std::error_code ec;
     std::filesystem::create_directories(materialPath.parent_path(), ec);
     if (ec) {
-        saveError = "无法创建 Materials 目录";
+        saveError = "无法创建材质目录";
         dirty = true;
         return false;
     }
@@ -157,34 +157,51 @@ bool MaterialEditor::Impl::SaveMaterialAs(const std::string& fileName, std::stri
     if (name.empty()) {
         return fail("请输入材质文件名");
     }
-    // Material files live directly under <project>/Materials. Reject path
-    // separators and invalid Windows filename characters instead of silently
-    // writing somewhere other than the project.
-    if (name.size() > 120 || name == "." || name == "..") {
+    const std::filesystem::path requested = platform::PathFromUtf8(name);
+    if (requested.empty() || requested.filename().empty()) {
         return fail("材质文件名无效或过长");
     }
-    for (const char c : name) {
-        if (static_cast<unsigned char>(c) < 0x20) {
-            return fail("材质文件名包含无效字符");
+    // Relative paths may live in any project folder. Validate each path
+    // component instead of restricting materials to one directory.
+    for (const std::filesystem::path& part : requested.relative_path()) {
+        const std::string partUtf8 = platform::PathToUtf8(part.wstring());
+        if (partUtf8.empty() || partUtf8 == "." || partUtf8 == "..") {
+            return fail("材质文件名无效或过长");
         }
-        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' ||
-            c == '<' || c == '>' || c == '|') {
-            return fail("材质文件名不能包含路径或 : * ? 等字符");
+        if (partUtf8.size() > 120) {
+            return fail("材质文件名无效或过长");
+        }
+        for (const unsigned char c : partUtf8) {
+            if (c < 0x20 || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' ||
+                c == '>' || c == '|') {
+                return fail("材质文件名包含无效字符");
+            }
         }
     }
-    const std::string suffix = ".imaterial";
-    if (name.size() <= suffix.size() ||
-        name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) {
-        name += suffix;
+    const std::string extension = LowerAscii(platform::PathToUtf8(requested.extension()));
+    if (!extension.empty() && extension != ".imaterial") {
+        return fail("材质文件扩展名必须为 .imaterial");
     }
-    if (name.size() <= suffix.size()) {
-        return fail("请输入材质文件名");
+    std::filesystem::path target = requested.is_absolute() ? requested : (projectRoot / requested);
+    if (extension.empty()) {
+        target += L".imaterial";
     }
-    const std::filesystem::path target = projectRoot / L"Materials" / platform::PathFromUtf8(name);
+    target = target.lexically_normal();
     std::error_code ec;
+    if (!requested.is_absolute()) {
+        const std::filesystem::path root = std::filesystem::absolute(projectRoot, ec).lexically_normal();
+        if (ec) {
+            return fail("无法解析项目目录");
+        }
+        target = std::filesystem::absolute(target, ec).lexically_normal();
+        const std::filesystem::path relative = target.lexically_relative(root);
+        if (ec || relative.empty() || *relative.begin() == L"..") {
+            return fail("材质文件必须保存在项目文件夹内");
+        }
+    }
     std::filesystem::create_directories(target.parent_path(), ec);
     if (ec) {
-        return fail("无法创建 Materials 目录");
+        return fail("无法创建材质目录");
     }
     std::ofstream file(target, std::ios::binary | std::ios::trunc);
     if (!file) {
@@ -202,7 +219,7 @@ bool MaterialEditor::Impl::SaveMaterialAs(const std::string& fileName, std::stri
     persisted = true;
     dirty = false;
     saveError.clear();
-    SetToast("已保存材质：" + name);
+    SetToast("已保存材质：" + MaterialRelativeLabel());
     LogInfo("Material saved as: %s", platform::PathToUtf8(target).c_str());
     return true;
 }
@@ -291,7 +308,7 @@ void MaterialEditor::Impl::OpenSaveDialog() {
     saveDialogOpen = true;
     saveDialogText = TextEditState{};
     saveDialogText.text = materialPath.empty() ? std::string("forge_copper.imaterial")
-                                               : platform::PathToUtf8(materialPath.filename());
+                                               : MaterialRelativeLabel();
     saveDialogText.SelectAll();
     saveDialogText.blinkStart = lastTime;
     saveDialogError.clear();

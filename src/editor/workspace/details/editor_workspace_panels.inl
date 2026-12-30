@@ -737,12 +737,12 @@ int EditorWorkspace::SceneContextShadeCount() const {
 int EditorWorkspace::ContextMenuItemCount() const {
     switch (actionMenu_.kind) {
     case ContextMenuKind::Scene: {
-        // 添加 / 追加 / 关联 / [合并] / 可用的着色操作 / 调试HUD开关 / 场景设置.
+        // 添加 / 追加 / 关联 / [合并] / 可用的着色操作 / 调试HUD开关 / 场景设置 / 重置视角.
         // Merge is shown only when at least two mesh objects are selected.
         // Disabled shade entries are omitted entirely instead of being shown
         // faded out. The debug-HUD entry is always present.
         return 3 + (SceneSelectionCanJoin(actionMenu_.panelId) ? 1 : 0) +
-               SceneContextShadeCount() + 2;
+               SceneContextShadeCount() + 3;
     }
     case ContextMenuKind::SceneDrop:
         return 2;
@@ -851,6 +851,10 @@ const char* EditorWorkspace::ContextMenuLabel(int index) const {
         if (index == cursor) {
             return "场景设置";
         }
+        ++cursor;
+        if (index == cursor) {
+            return "重置视角";
+        }
         return "";
     }
     if (actionMenu_.kind == ContextMenuKind::SceneDrop) {
@@ -909,6 +913,9 @@ bool EditorWorkspace::ContextMenuHasSeparatorAfter(int index) const {
         if (index == debugHudIndex) {
             return true;
         }
+        if (index == debugHudIndex + 1) {
+            return true;
+        }
         return false;
     }
     if (actionMenu_.kind != ContextMenuKind::Explorer) {
@@ -941,6 +948,10 @@ std::string EditorWorkspace::ActionMenuLabelAt(int index) const {
 std::string EditorWorkspace::ActionMenuShortcutAt(int index) const {
     if (index < 0 || index >= ContextMenuItemCount()) {
         return {};
+    }
+    if (actionMenu_.kind == ContextMenuKind::Scene &&
+        index == ContextMenuItemCount() - 1) {
+        return Shortcuts().Display(ShortcutAction::SceneResetView);
     }
     if (actionMenu_.kind == ContextMenuKind::Scene &&
         SceneSelectionCanJoin(actionMenu_.panelId) && index == 3) {

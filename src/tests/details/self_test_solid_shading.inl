@@ -344,13 +344,41 @@
                       sw.ActionMenuLabelAt(2) == "关联" &&
                       sw.ActionMenuLabelAt(3) == "关闭调试HUD" &&
                       sw.ActionMenuLabelAt(4) == "场景设置" &&
-                      sw.ActionMenuLabelAt(5).empty() && sw.ActionMenuItemEnabled(4) &&
+                      sw.ActionMenuLabelAt(5) == "重置视角" &&
+                      sw.ActionMenuLabelAt(6).empty() && sw.ActionMenuItemEnabled(4) &&
                       sw.ActiveObjectId(sp) < 0,
                   "right-clicking the 3D view hides unavailable 平滑着色 / 平直着色 entries and lists 场景设置");
             const Rect emptySettingsItem = sw.ActionMenuItemRect(4);
             sClick(emptySettingsItem.center().x, emptySettingsItem.center().y);
             check(!sw.ActionMenuOpen() && sceneSettingsPanel == sp,
                   "clicking 场景设置 in the scene context menu requests the scene settings window");
+            sw.SetSceneViewForPreview(sp, 1.3f, -0.2f, 31.0f, {3.0f, 4.0f, 5.0f}, true);
+            sMove(emptyPoint.x, emptyPoint.y);
+            sClick(emptyPoint.x, emptyPoint.y, true);
+            int resetViewItem = -1;
+            for (int item = 0; item < 16; ++item) {
+                if (sw.ActionMenuLabelAt(item) == "重置视角") {
+                    resetViewItem = item;
+                    break;
+                }
+            }
+            bool resetClicked = false;
+            if (resetViewItem >= 0) {
+                const Rect resetRect = sw.ActionMenuItemRect(resetViewItem);
+                if (resetRect.w > 1.0f && resetRect.h > 1.0f) {
+                    sClick(resetRect.center().x, resetRect.center().y);
+                    resetClicked = true;
+                }
+            }
+            check(resetClicked && !sw.ActionMenuOpen() &&
+                      std::fabs(sw.SceneViewYaw(sp) - 0.78539816f) < 1.0e-4f &&
+                      std::fabs(sw.SceneViewPitch(sp) - 0.52359878f) < 1.0e-4f &&
+                      std::fabs(sw.SceneViewDistance(sp) - 14.0f) < 1.0e-4f &&
+                      sw.SceneViewTarget(sp).x == 0.0f &&
+                      sw.SceneViewTarget(sp).y == 0.0f &&
+                      sw.SceneViewTarget(sp).z == 0.0f &&
+                      !sw.SceneViewAnimating(sp),
+                  "the scene context menu's 重置视角 restores the default orbit, target and distance");
             check(cubeLocated, "the cube exposes a projected face centre for right-click shading");
             sMove(cubePoint.x, cubePoint.y);
             sClick(cubePoint.x, cubePoint.y, true);
@@ -359,8 +387,9 @@
                       sw.ActionMenuLabelAt(4) == "自动平滑着色" &&
                       sw.ActionMenuLabelAt(5) == "关闭调试HUD" &&
                       sw.ActionMenuLabelAt(6) == "场景设置" &&
+                      sw.ActionMenuLabelAt(7) == "重置视角" &&
                       sw.ActionMenuItemEnabled(3) && sw.ActionMenuItemEnabled(4) &&
-                      sw.ActionMenuLabelAt(7).empty(),
+                      sw.ActionMenuLabelAt(8).empty(),
                   "right-clicking an unselected flat cube selects it and shows 平滑着色 then 自动平滑着色 before 场景设置");
             const Rect smoothItem = sw.ActionMenuItemRect(3);
             sClick(smoothItem.center().x, smoothItem.center().y);
@@ -391,7 +420,8 @@
                       sw.ActionMenuLabelAt(3) == "平直着色" &&
                       sw.ActionMenuLabelAt(4) == "自动平滑着色" &&
                       sw.ActionMenuLabelAt(5) == "关闭调试HUD" &&
-                      sw.ActionMenuLabelAt(6) == "场景设置" && sw.ActionMenuItemEnabled(3),
+                      sw.ActionMenuLabelAt(6) == "场景设置" &&
+                      sw.ActionMenuLabelAt(7) == "重置视角" && sw.ActionMenuItemEnabled(3),
                   "right-clicking the already smooth cube hides 平滑着色 and shows 平直着色 then 自动平滑着色 before 场景设置");
             const Rect flatItem = sw.ActionMenuItemRect(3);
             sClick(flatItem.center().x, flatItem.center().y);

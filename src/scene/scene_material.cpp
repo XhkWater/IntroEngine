@@ -380,10 +380,7 @@ std::filesystem::path ResolveSceneMaterialPath(const std::filesystem::path& proj
     if (projectRoot.empty()) {
         return {};
     }
-    if (!input.empty() && input.begin()->generic_string() == "Materials") {
-        return (projectRoot / input).lexically_normal();
-    }
-    return (projectRoot / L"Materials" / input).lexically_normal();
+    return (projectRoot / input).lexically_normal();
 }
 
 SceneMaterialRuntimePtr AcquireSceneMaterialRuntime(const std::filesystem::path& projectRoot,

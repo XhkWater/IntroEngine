@@ -483,6 +483,34 @@
                               "            << \" allA=\" << allA.size() << \" allB=\" << allB.size()\n"
                               "            << \" every=\" << every.size() << \"\\n\";\n"
                               "    }\n"
+                              "};\n"
+                              "\n"
+                              "class UiLookup : public IE::Component {\n"
+                              "public:\n"
+                              "    bool checked = false;\n"
+                              "    void Update() {\n"
+                              "        if (checked) return;\n"
+                              "        checked = true;\n"
+                              "        IE::UIButton* button = GetComponent<IE::UIButton>();\n"
+                              "        std::vector<IE::UIButton*> buttons = GetComponents<IE::UIButton>();\n"
+                              "        IE::UIText* noText = GetComponent<IE::UIText>();\n"
+                              "        std::vector<IE::UIText*> noTexts = GetComponents<IE::UIText>();\n"
+                              "        IE::GameObject owner = IE::Scene::FindObject(\"UI 按钮\");\n"
+                              "        IE::UIButton* fromObject = owner.GetComponent<IE::UIButton>();\n"
+                              "        std::vector<IE::UIButton*> fromObjectAll =\n"
+                              "            owner.GetComponents<IE::UIButton>();\n"
+                              "        bool ok = button != nullptr && buttons.size() == 1 &&\n"
+                              "                  buttons[0] == button && noText == nullptr && noTexts.empty();\n"
+                              "        ok = ok && button->SetText(\"ui lookup ok\") &&\n"
+                              "             button->GetText() == \"ui lookup ok\";\n"
+                              "        ok = ok && fromObject != nullptr && fromObjectAll.size() == 1 &&\n"
+                              "             fromObjectAll[0] == fromObject;\n"
+                              "        std::ofstream out(\"ui_lookup_check.txt\", std::ios::trunc);\n"
+                              "        out << (ok ? \"PASS\" : \"FAIL\") << \" button=\" << (button != nullptr)\n"
+                              "            << \" buttons=\" << buttons.size()\n"
+                              "            << \" fromObject=\" << (fromObject != nullptr)\n"
+                              "            << \" fromObjectAll=\" << fromObjectAll.size() << \"\\n\";\n"
+                              "    }\n"
                               "};\n";
                 }
                 SceneDocument spinDoc;
@@ -534,6 +562,15 @@
                     helperB.className = "HelperB";
                     spinCube->scripts.push_back(std::move(helperB));
                 }
+                const int spinUiPanelId = spinDoc.AddUiPanelObject(spinDoc.RootCollection());
+                const int spinUiButtonId = spinDoc.AddUiObject(
+                    spinDoc.RootCollection(), SceneUiWidgetType::Button, spinUiPanelId);
+                if (SceneObject* spinUiButton = spinDoc.FindObject(spinUiButtonId)) {
+                    SceneScriptInstance uiLookup;
+                    uiLookup.path = "Assets/Scripts/SpinCheck.cpp";
+                    uiLookup.className = "UiLookup";
+                    spinUiButton->scripts.push_back(std::move(uiLookup));
+                }
                 const bool spinSaved = spinDoc.SaveToFile(spinScene);
 
                 const PackageResult spinResult = PackageProject(spinProject.path);
@@ -581,7 +618,7 @@
                                              std::ios::binary);
                         const std::string logText((std::istreambuf_iterator<char>(runLog)),
                                                   std::istreambuf_iterator<char>());
-                        spinLoadedScript = logText.find("4 个组件类") != std::string::npos;
+                        spinLoadedScript = logText.find("5 个组件类") != std::string::npos;
                         spinDebugLogged =
                             logText.find("[脚本] debug info 100% literal") !=
                                 std::string::npos &&
@@ -593,8 +630,15 @@
                             (std::istreambuf_iterator<char>(apiResult)),
                             std::istreambuf_iterator<char>());
                         spinApiOk = apiText.find("PASS") == 0;
+                        std::ifstream uiLookupResult(
+                            spinProject.path / L"ui_lookup_check.txt", std::ios::binary);
+                        const std::string uiLookupText(
+                            (std::istreambuf_iterator<char>(uiLookupResult)),
+                            std::istreambuf_iterator<char>());
+                        spinApiOk = spinApiOk && uiLookupText.find("PASS") == 0;
                         if (!spinApiOk) {
                             report << "script API check: " << apiText << "\n";
+                            report << "UI component lookup check: " << uiLookupText << "\n";
                         }
                         if (!spinDebugLogged) {
                             report << "script debug log missing:\n" << logText << "\n";
@@ -610,7 +654,7 @@
         }
         check(spinCreated && spinPackaged && spinFolderReady && spinRan && spinLoadedScript &&
                   spinApiOk && spinDebugLogged,
-              "a folder-packaged project with a C++ component runs headless from its EXE, and GetComponent, Transform, debug logging and virtual mouse APIs work");
+              "a folder-packaged project with C++ components runs headless from its EXE, and GetComponent queries script, Transform, physics and UI components, with debug logging and virtual mouse APIs working");
 
         bool spinWebBuilt = false;
         if (spinCreated) {
@@ -627,6 +671,12 @@
             std::ifstream webRenderer(spinWebDir / L"renderer.js", std::ios::binary);
             const std::string webRendererText((std::istreambuf_iterator<char>(webRenderer)),
                                               std::istreambuf_iterator<char>());
+            std::ifstream webIndex(spinWebDir / L"index.html", std::ios::binary);
+            const std::string webIndexText((std::istreambuf_iterator<char>(webIndex)),
+                                           std::istreambuf_iterator<char>());
+            std::ifstream webUiRuntime(spinWebDir / L"ui_runtime.js", std::ios::binary);
+            const std::string webUiRuntimeText((std::istreambuf_iterator<char>(webUiRuntime)),
+                                               std::istreambuf_iterator<char>());
             spinWebBuilt = spinWeb.success &&
                            std::filesystem::is_regular_file(spinWebDir / L"scripts.wasm", ec) &&
                            std::filesystem::is_regular_file(spinWebDir / L"runtime.wasm", ec) &&
@@ -635,6 +685,9 @@
                            webRendererText.find("navigator.gpu") != std::string::npos &&
                            webRendererText.find("textureSampleCompareLevel") != std::string::npos &&
                            webRuntimeText.find("WebAssembly") != std::string::npos &&
+                           webIndexText.find("id=\"boot\"") == std::string::npos &&
+                           webRuntimeText.find("bootFail") != std::string::npos &&
+                           webUiRuntimeText.find("const paintPanel") != std::string::npos &&
                            webDataText.find("__IE_RUNTIME_WASM_BASE64") != std::string::npos &&
                            webDataText.find("SpinCheck") != std::string::npos;
             if (!spinWebBuilt) {

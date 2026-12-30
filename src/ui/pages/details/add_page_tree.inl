@@ -441,18 +441,6 @@ void AddPage::SelectType(int index) {
         name_.blinkStart = time_;
         nameScrollX_ = 0.0f;
     }
-    if (index == kTypeMaterial && rootValid_) {
-        // Materials belong in <project>/Materials so Mesh Renderer can bind
-        // the new file by its project-relative material name. Selecting the
-        // type prepares that folder and makes it the target shown on the right.
-        std::error_code ec;
-        const std::filesystem::path materials = root_ / L"Materials";
-        std::filesystem::create_directories(materials, ec);
-        if (std::filesystem::is_directory(materials, ec)) {
-            pathFocused_ = false;
-            RefreshTree(materials, true);
-        }
-    }
 }
 
 std::string AddPage::RelativeDisplayPath() const {

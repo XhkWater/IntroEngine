@@ -261,25 +261,16 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                              propertyEdit_.objectId == active->id;
         drawInputField(field, editing, S(8.0f), displayText);
     };
-    auto drawUiField = [&](const SceneUiFieldLayout& uiField, const std::string& displayText) {
-        if (uiField.rect.w <= 1.0f || uiField.rect.h <= 1.0f) return;
-        const bool editing = propertyEdit_.scriptInstance == -2 &&
-                             propertyEdit_.scriptField == uiField.field &&
-                             propertyEdit_.panelId == panel.id &&
-                             propertyEdit_.objectId == active->id;
-        const bool multiline = active && active->ui.has_value() &&
-                               SceneUiFieldIsMultilineText(
-                                   *active->ui, static_cast<SceneUiField>(uiField.field));
-        drawInputField(uiField.rect, editing, S(8.0f), displayText, multiline);
-    };
     auto drawOptionField = [&](const Rect& field, const std::string& displayText, bool locked,
-                               ScenePropertyField fieldId = ScenePropertyField::None) {
+                               ScenePropertyField fieldId = ScenePropertyField::None,
+                               int uiFieldId = -1) {
         if (field.w <= 1.0f || field.h <= 1.0f) {
             return;
         }
         const bool popupOpenHere = propertyPopup_.kind == PropertyPopupKind::Dropdown &&
                                    propertyPopup_.panelId == panel.id &&
-                                   propertyPopup_.field == fieldId;
+                                   propertyPopup_.field == fieldId &&
+                                   propertyPopup_.uiField == uiFieldId;
         const bool hovered = !locked && !overlayOpen && field.contains(mouseX_, mouseY_);
         drawList.AddRoundedRect(field, S(5.0f),
                                 popupOpenHere
@@ -306,6 +297,23 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
             drawList.AddPolyline(arrow, 3, std::max(1.0f, S(1.4f)),
                                  (hovered || popupOpenHere) ? theme_.text : theme_.textDim);
         }
+    };
+    auto drawUiField = [&](const SceneUiFieldLayout& uiField, const std::string& displayText) {
+        if (uiField.rect.w <= 1.0f || uiField.rect.h <= 1.0f) return;
+        const SceneUiField field = static_cast<SceneUiField>(uiField.field);
+        if (SceneUiFieldEditKind(field) == SceneUiEditKind::Choice) {
+            drawOptionField(uiField.rect, displayText, false, ScenePropertyField::None,
+                            uiField.field);
+            return;
+        }
+        const bool editing = propertyEdit_.scriptInstance == -2 &&
+                             propertyEdit_.scriptField == uiField.field &&
+                             propertyEdit_.panelId == panel.id &&
+                             propertyEdit_.objectId == active->id;
+        const bool multiline = active && active->ui.has_value() &&
+                               SceneUiFieldIsMultilineText(
+                                   *active->ui, field);
+        drawInputField(uiField.rect, editing, S(8.0f), displayText, multiline);
     };
     // Read-only file name on the left plus a 选择 button on the right.
     auto drawMaterialFileField = [&](const Rect& field, const Rect& button,

@@ -49,13 +49,14 @@ const char* SceneUiWidgetTypeDisplayName(SceneUiWidgetType type) {
 }
 
 const char* SceneUiHudAnchorDisplayName(int anchor) {
-    switch (static_cast<SceneUiHudAnchor>(std::clamp(anchor, 0, 5))) {
+    switch (static_cast<SceneUiHudAnchor>(std::clamp(anchor, 0, 6))) {
     case SceneUiHudAnchor::TopLeft: return "左上";
     case SceneUiHudAnchor::TopCenter: return "上中";
     case SceneUiHudAnchor::TopRight: return "右上";
     case SceneUiHudAnchor::BottomLeft: return "左下";
     case SceneUiHudAnchor::BottomCenter: return "下中";
-    case SceneUiHudAnchor::BottomRight: return "右下";
+        case SceneUiHudAnchor::BottomRight: return "右下";
+        case SceneUiHudAnchor::Center: return "居中";
     }
     return "左上";
 }
@@ -160,7 +161,7 @@ void NormalizeSceneUiElement(SceneUiElement& ui) {
                                 16.0f, 16384.0f);
     ui.panelSize.y = std::clamp(std::isfinite(ui.panelSize.y) ? ui.panelSize.y : 540.0f,
                                 16.0f, 16384.0f);
-    ui.hudAnchor = std::clamp(ui.hudAnchor, 0, 5);
+    ui.hudAnchor = std::clamp(ui.hudAnchor, 0, 6);
     ui.layer = std::clamp(std::isfinite(static_cast<float>(ui.layer)) ? ui.layer : 0,
                           -10000, 10000);
     if (!std::isfinite(ui.textRectTopLeft.x) || !std::isfinite(ui.textRectTopLeft.y)) {

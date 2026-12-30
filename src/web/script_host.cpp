@@ -186,11 +186,24 @@ bool HostSetFixedInterval(float seconds) {
 // ---------------------------------------------------------------------------
 
 void* ObjGetPhysicsComponent(int objectId, int type);
+void* ObjGetUiComponent(int objectId, int type);
 
 const char* ClassName(int classIndex) {
     return g_api != nullptr && g_api->GetClassName != nullptr
                ? g_api->GetClassName(classIndex)
                : nullptr;
+}
+
+int UiComponentTypeFromName(const char* typeName) {
+    if (typeName == nullptr) return -1;
+    if (std::strcmp(typeName, "UIImage") == 0) return 5;
+    if (std::strcmp(typeName, "UIText") == 0) return 6;
+    if (std::strcmp(typeName, "UIButton") == 0) return 7;
+    if (std::strcmp(typeName, "UICheckbox") == 0) return 8;
+    if (std::strcmp(typeName, "UISlider") == 0) return 9;
+    if (std::strcmp(typeName, "UIInputField") == 0) return 10;
+    if (std::strcmp(typeName, "UIPanel") == 0) return 11;
+    return -1;
 }
 
 IE::Component* FindComponentCallback(IE::Component* source, const char* typeName) {
@@ -200,6 +213,10 @@ IE::Component* FindComponentCallback(IE::Component* source, const char* typeName
         (std::strcmp(typeName, "Collider") == 0 || std::strcmp(typeName, "Rigidbody") == 0)) {
         const int type = std::strcmp(typeName, "Collider") == 0 ? 12 : 13;
         return static_cast<IE::Component*>(ObjGetPhysicsComponent(found->second.objectId, type));
+    }
+    if (const int uiType = UiComponentTypeFromName(typeName); uiType >= 0) {
+        return reinterpret_cast<IE::Component*>(
+            ObjGetUiComponent(found->second.objectId, uiType));
     }
     const auto list = g_byObject.find(found->second.objectId);
     if (list == g_byObject.end()) return nullptr;
@@ -225,6 +242,14 @@ int FindComponentsCallback(IE::Component* source, const char* typeName,
         void* handle = ObjGetPhysicsComponent(found->second.objectId, type);
         if (handle == nullptr) return 0;
         if (out != nullptr && capacity > 0) out[0] = static_cast<IE::Component*>(handle);
+        return 1;
+    }
+    if (const int uiType = UiComponentTypeFromName(typeName); uiType >= 0) {
+        void* handle = ObjGetUiComponent(found->second.objectId, uiType);
+        if (handle == nullptr) return 0;
+        if (out != nullptr && capacity > 0) {
+            out[0] = reinterpret_cast<IE::Component*>(handle);
+        }
         return 1;
     }
     const auto list = g_byObject.find(found->second.objectId);

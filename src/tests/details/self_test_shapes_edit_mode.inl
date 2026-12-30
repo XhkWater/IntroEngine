@@ -1017,7 +1017,7 @@
         }
         check(materialPickRequests == 1 && materialPickPanel == panel &&
                   materialPickObject == cubeId && materialPickRenderer == 0 &&
-                  materialPickInitial == workRoot / L"Materials" &&
+                  materialPickInitial == workRoot &&
                   !ws.ScenePropertyEditActive(),
               "clicking the 选择 button on the right requests the material picker for that renderer");
         std::filesystem::create_directories(workRoot / L"Materials", ec);
@@ -1057,6 +1057,22 @@
         check(ws.SceneObjectMeshRenderer(panel, cubeId).materialFile ==
                   "Materials/selected_copper.imaterial",
               "Ctrl+Y redoes the chosen material file");
+        const std::filesystem::path rootMaterial = workRoot / L"root_level.imaterial";
+        {
+            std::ofstream out(rootMaterial, std::ios::binary | std::ios::trunc);
+            const std::string text = material::SerializeGraph(material::MakeDefaultGraph());
+            out.write(text.data(), static_cast<std::streamsize>(text.size()));
+        }
+        check(ws.SetSceneMeshRendererMaterialFile(panel, cubeId, 0, rootMaterial,
+                                                  &materialPickError) &&
+                  ws.SceneObjectMeshRenderer(panel, cubeId).materialFile ==
+                      "root_level.imaterial" &&
+                  ResolveSceneMaterialPath(workRoot, "root_level.imaterial") == rootMaterial,
+              "a material outside Materials is stored by its project-relative path and resolves without that folder");
+        sendKeys({GLFW_KEY_Z}, true);
+        check(ws.SceneObjectMeshRenderer(panel, cubeId).materialFile ==
+                  "Materials/selected_copper.imaterial",
+              "undo restores the previous material after assigning one outside Materials");
         const std::filesystem::path droppedMaterial =
             workRoot / L"Materials" / L"dropped_copper.imaterial";
         {

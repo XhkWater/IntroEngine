@@ -60,8 +60,10 @@ public:
     // Applies an image chosen in the host picker. `path` may be project-relative
     // or absolute; project files are stored relative, external ones absolute.
     bool SetNodeImagePath(int nodeId, const std::filesystem::path& path, std::string* error = nullptr);
-    // Saves the current graph as <project>/Materials/<fileName> (the
-    // ".imaterial" suffix is added when omitted) and switches autosave to it.
+    // Saves the current graph to <fileName> (the ".imaterial" suffix is added
+    // when omitted) and switches autosave to it. Relative paths resolve from
+    // the project root and may live in any project folder; absolute paths are
+    // accepted as well.
     bool SaveMaterialAs(const std::string& fileName, std::string* error = nullptr);
     // Opens an existing .imaterial document and makes it the autosave target.
     // On failure the currently open graph is left untouched and error explains

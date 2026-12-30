@@ -752,6 +752,9 @@ public:
         return propertyPopup_.kind == PropertyPopupKind::Dropdown ? propertyPopup_.field
                                                                   : ScenePropertyField::None;
     }
+    int PropertyDropdownUiField() const {
+        return propertyPopup_.kind == PropertyPopupKind::Dropdown ? propertyPopup_.uiField : -1;
+    }
     int PropertyPopupItemCount() const { return propertyPopup_.itemCount; }
     Rect PropertyPopupItemRect(int index) const;
     std::string PropertyPopupItemLabelAt(int index) const;
@@ -1439,6 +1442,7 @@ private:
         int objectId = -1;
         int rendererIndex = 0;
         ScenePropertyField field = ScenePropertyField::None;
+        int uiField = -1;
         Rect anchor{};
         Rect rect{};
         Rect items[kMaxPropertyPopupItems]{};
@@ -2133,6 +2137,7 @@ private:
     void UpdateSceneSplitterDrag(const UiInput& input);
     bool SceneGizmoHit(const Panel& panel, float x, float y, Vec3& dir) const;
     void AnimateSceneViewTo(Panel& panel, float targetYaw, float targetPitch);
+    void ResetSceneView(Panel& panel);
     void AdvanceSceneViewAnimations(double time);
     void HandleSceneViewportInput(const UiInput& input);
     void ApplySceneViewKeys(Panel& panel, const UiInput& input);
@@ -2467,6 +2472,7 @@ private:
     std::map<std::string, bool> scriptInfoParsed_;
     // Enum dropdowns and the add-component picker.
     void OpenPropertyDropdown(Panel& panel, ScenePropertyField field, int rendererIndex = 0);
+    void OpenUiDropdown(Panel& panel, int uiField);
     void OpenComponentPicker(Panel& panel);
     void RefreshComponentPickerFilter();
     void UpdateBoneDropTarget();
@@ -2483,6 +2489,7 @@ private:
     bool SetScenePropertyEnum(Panel& panel, ScenePropertyField field, int optionIndex,
                               int rendererIndex = 0,
                               const std::vector<int>* boneChoices = nullptr);
+    bool SetSceneUiEnum(Panel& panel, int uiField, int optionIndex);
     bool AddComponentToActiveObject(Panel& panel, SceneComponentType type);
     bool RemoveSceneComponentFromActiveObject(Panel& panel, SceneComponentType type);
     bool ToggleActiveObjectVisibility(Panel& panel);

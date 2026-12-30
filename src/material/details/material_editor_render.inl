@@ -1498,7 +1498,7 @@ void MaterialEditor::Impl::DrawStatus(DrawList& dl) {
         leftColor = palette.danger;
     } else if (!persisted) {
         dotColor = palette.accent;
-        leftText = "新材质 · 修改后自动保存到 Materials";
+        leftText = "新材质 · 修改后自动保存到当前材质文件";
         leftColor = palette.textDim;
     } else if (dirty) {
         dotColor = palette.warning;
@@ -1633,7 +1633,7 @@ void MaterialEditor::Impl::DrawSaveDialog(DrawList& dl) {
                kFaceBold, Px(13.5f), palette.text);
     const Rect hintRect{left, titleRect.bottom() + S(2.0f), right - left, S(18.0f)};
     dl.AddTextEllipsized(fonts, left, Baseline(hintRect, kFaceRegular, Px(10.4f)),
-                         "保存位置：项目目录 / Materials", kFaceRegular, Px(10.4f),
+                         "保存位置：项目内任意文件夹（可输入相对路径）", kFaceRegular, Px(10.4f),
                          palette.textMuted, right - left);
     saveDialogInputRect = {left, hintRect.bottom() + S(8.0f), right - left, S(32.0f)};
     const Rect& input = saveDialogInputRect;

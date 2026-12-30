@@ -203,7 +203,7 @@
 
         {
             // File -> Add: the third type card creates a real .imaterial
-            // blueprint under <project>/Materials.
+            // blueprint in the selected project folder without forcing Materials/.
             AddPage materialAddPage(fonts, sceneProject);
             materialAddPage.SetTheme(MakeTheme(true));
             materialAddPage.SetViewport(860.0f, 560.0f, 1.0f);
@@ -243,24 +243,17 @@
                   "add dialog shows a third 材质 type card below 场景 and 脚本");
             clickMaterialAdd(materialAddPage, materialCard.center().x, materialCard.center().y,
                              21.6);
-            bool materialsRowSelected = false;
-            for (int i = 0; i < materialAddPage.FolderRowCount(); ++i) {
-                if (materialAddPage.FolderRowSelected(i) &&
-                    materialAddPage.FolderRowName(i) == "Materials") {
-                    materialsRowSelected = true;
-                }
-            }
             check(materialAddPage.SelectedType() == 2 &&
                       materialAddPage.FileName() == "新材质" &&
-                      materialAddPage.SelectedPath() == sceneProject / L"Materials" &&
-                      std::filesystem::is_directory(sceneProject / L"Materials", ec) &&
-                      materialsRowSelected,
-                  "selecting 材质 updates the default name and targets the project's Materials folder");
+                      materialAddPage.SelectedPath() == sceneProject &&
+                      !std::filesystem::exists(sceneProject / L"Materials", ec) &&
+                      !std::filesystem::exists(sceneProject / L"Assets" / L"Materials", ec),
+                  "selecting 材质 updates the default name, keeps the current project folder and does not create a Materials folder");
             const Rect materialConfirm = materialAddPage.ConfirmButtonRect();
             clickMaterialAdd(materialAddPage, materialConfirm.center().x,
                              materialConfirm.center().y, 21.7);
             const std::filesystem::path expectedMaterial =
-                sceneProject / L"Materials" / L"新材质.imaterial";
+                sceneProject / L"新材质.imaterial";
             material::Graph createdGraph;
             bool createdGraphParses = false;
             if (std::filesystem::is_regular_file(expectedMaterial, ec)) {
@@ -272,7 +265,7 @@
             check(materialConfirms == 1 && materialCreatedCount == 1 &&
                       createdMaterial == expectedMaterial && createdGraphParses &&
                       createdGraph.nodes.size() == 6 && createdGraph.links.size() == 6,
-                  "confirming 材质 writes a valid six-node .imaterial blueprint into Materials and reports its path");
+                  "confirming 材质 writes a valid six-node .imaterial blueprint into the selected project folder and reports its path");
 
             MaterialEditor createdEditor(fonts);
             createdEditor.SetProjectRoot(sceneProject);
@@ -310,40 +303,31 @@
                              duplicateMaterialConfirm.center().y, 22.2);
             check(materialDuplicateConfirms == 0 && !materialDuplicatePage.NameError().empty(),
                   "creating a material with an existing name is rejected without overwriting it");
+            std::filesystem::remove(expectedMaterial, ec);
 
-            AddPage materialWrongFolderPage(fonts, sceneProject);
-            materialWrongFolderPage.SetTheme(MakeTheme(true));
-            materialWrongFolderPage.SetViewport(860.0f, 560.0f, 1.0f);
-            materialWrongFolderPage.PreloadFonts();
-            int wrongFolderConfirms = 0;
-            materialWrongFolderPage.onConfirm = [&]() { ++wrongFolderConfirms; };
-            UiInput wrongFolderIdle;
-            wrongFolderIdle.time = 22.3;
-            (void)materialWrongFolderPage.Update(wrongFolderIdle);
-            const Rect wrongMaterialCard = materialWrongFolderPage.TypeCardRect(2);
-            UiInput wrongCardDown;
-            wrongCardDown.time = 22.35;
-            wrongCardDown.mouseX = wrongMaterialCard.center().x;
-            wrongCardDown.mouseY = wrongMaterialCard.center().y;
-            wrongCardDown.mouseDown = true;
-            wrongCardDown.mousePressed = true;
-            (void)materialWrongFolderPage.Update(wrongCardDown);
-            UiInput wrongCardUp = wrongCardDown;
-            wrongCardUp.time = 22.4;
-            wrongCardUp.mouseDown = false;
-            wrongCardUp.mousePressed = false;
-            wrongCardUp.mouseReleased = true;
-            (void)materialWrongFolderPage.Update(wrongCardUp);
-            if (materialWrongFolderPage.FolderRowCount() > 0) {
-                const Rect wrongRow = materialWrongFolderPage.FolderRowRect(0);
-                clickMaterialAdd(materialWrongFolderPage, wrongRow.x + 80.0f,
-                                 wrongRow.center().y, 22.5);
-            }
-            const Rect wrongConfirm = materialWrongFolderPage.ConfirmButtonRect();
-            clickMaterialAdd(materialWrongFolderPage, wrongConfirm.center().x,
-                             wrongConfirm.center().y, 22.6);
-            check(wrongFolderConfirms == 0 && !materialWrongFolderPage.NameError().empty(),
-                  "a material target outside Materials is rejected with a clear name error");
+            AddPage materialRootPage(fonts, sceneProject);
+            materialRootPage.SetTheme(MakeTheme(true));
+            materialRootPage.SetViewport(860.0f, 560.0f, 1.0f);
+            materialRootPage.PreloadFonts();
+            int rootFolderConfirms = 0;
+            std::filesystem::path rootCreatedMaterial;
+            materialRootPage.onConfirm = [&]() { ++rootFolderConfirms; };
+            materialRootPage.onMaterialCreated = [&](const std::filesystem::path& path) {
+                rootCreatedMaterial = path;
+            };
+            UiInput rootFolderIdle;
+            rootFolderIdle.time = 22.3;
+            (void)materialRootPage.Update(rootFolderIdle);
+            const Rect rootMaterialCard = materialRootPage.TypeCardRect(2);
+            clickMaterialAdd(materialRootPage, rootMaterialCard.center().x,
+                             rootMaterialCard.center().y, 22.4);
+            const Rect rootConfirm = materialRootPage.ConfirmButtonRect();
+            clickMaterialAdd(materialRootPage, rootConfirm.center().x,
+                             rootConfirm.center().y, 22.5);
+            check(rootFolderConfirms == 1 &&
+                      rootCreatedMaterial == sceneProject / L"新材质.imaterial" &&
+                      !std::filesystem::exists(sceneProject / L"Materials", ec),
+                  "creating a material directly in the project root is accepted and still does not create Materials");
         }
 
         {

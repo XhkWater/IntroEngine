@@ -9,13 +9,14 @@
   'use strict';
   const IE = window.IEWeb, $ = (id) => document.getElementById(id);
   const projectData = window.__IE_PROJECT_DATA__ || null;
-  const boot = $('boot'), bootTitle = $('bootTitle'), bootText = $('bootText');
   const canvas = $('view'), uiCanvas = $('ui');
   const decoder = new TextDecoder(), encoder = new TextEncoder();
   let bootErrorShown = false;
 
   function bootFail(title, detail) {
-    bootErrorShown = true; bootTitle.textContent = title; bootText.textContent = detail || ''; boot.classList.remove('hide');
+    bootErrorShown = true;
+    console.error('[web] ' + title, detail || '');
+    toast(title + (detail ? '：' + detail : ''), true);
   }
   function toast(message, isError = false) {
     const el = $('toast'); if (!el) return; el.textContent = String(message); el.classList.toggle('error', !!isError); el.classList.add('show');
@@ -25,7 +26,7 @@
 
   const model = new IE.SceneModel(projectData), assets = new IE.AssetStore(projectData);
   const projectName = (projectData.project && projectData.project.name) || 'Intro Engine';
-  document.title = projectName; $('bootTitle').textContent = projectName; $('exitTitle').textContent = projectName;
+  document.title = projectName; $('exitTitle').textContent = projectName;
   let renderer = null, materials = null, ui = null, runtimeWasm = null, scriptsWasm = null, scriptsMemory = null;
   let scriptsReady = false, runtimeReady = false, running = true, lastFrame = 0, fpsSmoothed = 0, fixedAccumulator = 0, fixedTime = 0, wasmScratch = 0;
   const scriptClasses = [], scripts = [], scriptLogs = [], lastBodies = new Map();
@@ -581,7 +582,7 @@
     for (const o of model.objects) if (o.ui && o.ui.fontFile) { const path = IE.resolveAsset(assets, o.ui.fontFile); const family = 'IE_' + path.split('/').pop().replace(/[^a-zA-Z0-9]/g, '_'); await assets.font(path, family); }
     applyWindowLayout();
     try { tick(0, 0); } catch (e) { console.error(e); }
-    boot.classList.add('hide'); lastFrame = performance.now(); requestAnimationFrame((now) => { lastFrame = now; requestAnimationFrame(frame); });
+    lastFrame = performance.now(); requestAnimationFrame((now) => { lastFrame = now; requestAnimationFrame(frame); });
   }
   start();
 })();

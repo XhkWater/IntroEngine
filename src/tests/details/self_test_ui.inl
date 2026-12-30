@@ -253,6 +253,27 @@
         if (hudRect.w > 1.0f) uiClick(hudRect.center().x, hudRect.center().y);
         check(hudRect.w > 1.0f && uiWs.SceneUiFieldCount(uiPanel) == 11,
               "enabling HUD on the panel reveals its design-resolution fields");
+        // SceneUiField::HudAnchor == 26 (the inspector row order differs
+        // from the enum's numeric order).
+        const Rect anchorRect = uiWs.SceneUiFieldRect(uiPanel, 26);
+        if (anchorRect.w > 1.0f) {
+            uiClick(anchorRect.center().x, anchorRect.center().y);
+        }
+        const bool anchorDropdown =
+            uiWs.PropertyDropdownOpen() && uiWs.PropertyDropdownField() == ScenePropertyField::None &&
+            uiWs.PropertyDropdownUiField() == 26 && uiWs.PropertyPopupItemCount() == 7 &&
+            uiWs.PropertyPopupItemLabelAt(0) == "左上" &&
+            uiWs.PropertyPopupItemLabelAt(5) == "右下" &&
+            uiWs.PropertyPopupItemLabelAt(6) == "居中" &&
+            uiWs.PropertyPopupSelectedIndex() == 0;
+        if (anchorDropdown) {
+            const Rect centeredOption = uiWs.PropertyPopupItemRect(6);
+            if (centeredOption.w > 1.0f && centeredOption.h > 1.0f) {
+                uiClick(centeredOption.center().x, centeredOption.center().y);
+            }
+        }
+        check(anchorDropdown && !uiWs.PropertyPopupOpen(),
+              "the HUD anchor control opens a seven-option dropdown with 居中 instead of cycling on click");
         const Rect widthRect = uiWs.SceneUiFieldRect(uiPanel, 4);
         if (widthRect.w > 1.0f) {
             uiClick(widthRect.center().x, widthRect.center().y);
@@ -285,6 +306,7 @@
                 const SceneObject* savedUiObject = savedDoc.FindObject(uiObjectId);
                 inspectorPanelOk =
                     savedPanel && savedPanel->ui.has_value() && savedPanel->ui->hud &&
+                    savedPanel->ui->hudAnchor == static_cast<int>(SceneUiHudAnchor::Center) &&
                     std::fabs(savedPanel->ui->panelSize.x - 800.0f) < 1e-3f &&
                     savedPanel->ui->backgroundColor.r == 0x11 &&
                     savedPanel->ui->backgroundColor.g == 0x22 &&
@@ -468,6 +490,19 @@
                   std::fabs(panelRect.w - 480.0f) < 0.05f &&
                   std::fabs(panelRect.h - 270.0f) < 0.05f,
               "the HUD panel rectangle uses its top-left anchor, design size, fit scale and offset");
+        if (SceneObject* centeredPanelObject = doc.FindObject(panelId);
+            centeredPanelObject && centeredPanelObject->ui.has_value()) {
+            centeredPanelObject->ui->hudAnchor = static_cast<int>(SceneUiHudAnchor::Center);
+            widgets.Update(doc, viewport, camera, frame, 0.016f);
+            Rect centeredRect;
+            const bool centeredOk = widgets.WidgetScreenRect(panelId, centeredRect) &&
+                                    std::fabs(centeredRect.center().x - 530.0f) < 0.05f &&
+                                    std::fabs(centeredRect.center().y - 245.0f) < 0.05f;
+            centeredPanelObject->ui->hudAnchor = static_cast<int>(SceneUiHudAnchor::TopLeft);
+            widgets.Update(doc, viewport, camera, frame, 0.016f);
+            check(centeredOk,
+                  "the 居中 HUD anchor centres the panel in the viewport before applying its Transform offset");
+        }
 
         if (buttonObject && inputObject && sliderObject && checkboxObject) {
             const auto clickAt = [&](float x, float y, UiWidgetInput& out, bool release) {

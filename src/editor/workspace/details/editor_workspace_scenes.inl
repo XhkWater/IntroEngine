@@ -79,9 +79,9 @@ void EditorWorkspace::BrowseMaterialFile(Panel& panel) {
     std::filesystem::path initial = panel.material->MaterialFilePath();
     std::error_code ec;
     if (initial.empty()) {
-        initial = projectRoot_ / L"Materials";
+        initial = projectRoot_;
     } else if (!std::filesystem::is_regular_file(initial, ec)) {
-        // The built-in example is virtual until saved; start in Materials/.
+        // The built-in example is virtual until saved; start at the project.
         initial = initial.parent_path();
     }
     onBrowseMaterialFile(panel.id, initial);
@@ -101,7 +101,7 @@ void EditorWorkspace::BrowseSceneMaterialFile(Panel& panel, int rendererIndex) {
         object->meshRenderers[static_cast<size_t>(rendererIndex)];
     std::filesystem::path initial = projectRoot_.empty()
                                         ? std::filesystem::path{}
-                                        : (projectRoot_ / L"Materials");
+                                        : projectRoot_;
     std::error_code ec;
     const std::filesystem::path resolved =
         ResolveSceneMaterialPath(projectRoot_, renderer.materialFile);
@@ -150,8 +150,11 @@ bool EditorWorkspace::SetSceneMeshRendererMaterialFile(
     std::string stored = absolute.generic_u8string();
     if (!projectRoot_.empty()) {
         const std::filesystem::path root = projectRoot_.lexically_normal();
-        if (PathIsInsideOrEqualIgnoringCase(absolute, root / L"Materials")) {
-            stored = absolute.lexically_relative(root).generic_u8string();
+        if (PathIsInsideOrEqualIgnoringCase(absolute, root)) {
+            const std::filesystem::path relative = absolute.lexically_relative(root);
+            if (!relative.empty() && *relative.begin() != L"..") {
+                stored = relative.generic_u8string();
+            }
         }
     }
     SceneMeshRenderer& renderer = object->meshRenderers[static_cast<size_t>(rendererIndex)];
