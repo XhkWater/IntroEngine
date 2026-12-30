@@ -35,6 +35,22 @@ void SettingsPage::SetTheme(const Theme& theme) { theme_ = theme; }
 
 void SettingsPage::SetThemeMode(ThemeMode mode) { themeMode_ = mode; }
 
+void SettingsPage::SetTab(Tab tab) {
+    if (tab_ == tab) {
+        return;
+    }
+    tab_ = tab;
+    captureAction_ = -1;
+    settingsMessage_.clear();
+    scroll_ = 0.0f;
+    ClearPress();
+}
+
+Rect SettingsPage::TabRect(Tab tab) const {
+    const int index = tab == Tab::Appearance ? 0 : 1;
+    return layout_.tabs[index];
+}
+
 Rect SettingsPage::ThemeOptionRect(int index) const {
     return index >= 0 && index < 3 ? layout_.themeOptions[index] : Rect{};
 }
@@ -63,6 +79,7 @@ void SettingsPage::PreloadFonts() {
 void SettingsPage::StartCaptureForPreview(ShortcutAction action) {
     const int index = ShortcutIndex(action);
     if (index >= 0) {
+        tab_ = Tab::Shortcuts;
         captureAction_ = index;
         settingsMessage_.clear();
         ClearPress();
@@ -70,6 +87,7 @@ void SettingsPage::StartCaptureForPreview(ShortcutAction action) {
 }
 
 void SettingsPage::ResetForPreview() {
+    tab_ = Tab::Appearance;
     captureAction_ = -1;
     settingsMessage_.clear();
     ClearPress();
@@ -178,27 +196,39 @@ void SettingsPage::HandleInput(const UiInput& input) {
         return;
     }
 
-    if (std::fabs(input.scrollY) > 0.0001f &&
+    if (tab_ == Tab::Shortcuts && std::fabs(input.scrollY) > 0.0001f &&
         layout_.listViewport.contains(mouseX_, mouseY_)) {
         scroll_ = std::clamp(scroll_ - input.scrollY * S(64.0f), 0.0f, layout_.maxScroll);
     }
 
     if (input.mousePressed) {
         ClearPress();
-        bool pressedTheme = false;
-        for (int i = 0; i < 3; ++i) {
-            if (layout_.themeOptions[i].w > 1.0f &&
-                layout_.themeOptions[i].contains(input.mouseX, input.mouseY)) {
-                SetPress(PressKind::ThemeOption, ShortcutAction::Count, i);
-                pressedTheme = true;
+        bool pressedTab = false;
+        for (int i = 0; i < 2; ++i) {
+            if (layout_.tabs[i].contains(input.mouseX, input.mouseY)) {
+                SetPress(PressKind::Tab, ShortcutAction::Count, i);
+                pressedTab = true;
                 break;
             }
         }
-        if (pressedTheme) {
+        bool pressedTheme = false;
+        if (!pressedTab && tab_ == Tab::Appearance) {
+            for (int i = 0; i < 3; ++i) {
+                if (layout_.themeOptions[i].w > 1.0f &&
+                    layout_.themeOptions[i].contains(input.mouseX, input.mouseY)) {
+                    SetPress(PressKind::ThemeOption, ShortcutAction::Count, i);
+                    pressedTheme = true;
+                    break;
+                }
+            }
+        }
+        if (pressedTab || pressedTheme) {
             // Handled above.
-        } else if (layout_.restoreButton.contains(input.mouseX, input.mouseY)) {
+        } else if (tab_ == Tab::Shortcuts &&
+                   layout_.restoreButton.contains(input.mouseX, input.mouseY)) {
             SetPress(PressKind::RestoreDefaults);
-        } else if (layout_.listViewport.contains(input.mouseX, input.mouseY)) {
+        } else if (tab_ == Tab::Shortcuts &&
+                   layout_.listViewport.contains(input.mouseX, input.mouseY)) {
             for (int i = 0; i < kShortcutActionCount; ++i) {
                 if (layout_.shortcutButtons[i].contains(input.mouseX, input.mouseY)) {
                     SetPress(PressKind::ShortcutBinding, static_cast<ShortcutAction>(i));
@@ -209,7 +239,11 @@ void SettingsPage::HandleInput(const UiInput& input) {
     }
 
     if (input.mouseReleased) {
-        if (IsPressed(PressKind::ThemeOption) && press_.index >= 0 && press_.index < 3 &&
+        if (IsPressed(PressKind::Tab) && press_.index >= 0 && press_.index < 2 &&
+            layout_.tabs[press_.index].contains(input.mouseX, input.mouseY)) {
+            SetTab(press_.index == 0 ? Tab::Appearance : Tab::Shortcuts);
+        } else if (IsPressed(PressKind::ThemeOption) && press_.index >= 0 &&
+            press_.index < 3 &&
             layout_.themeOptions[press_.index].contains(input.mouseX, input.mouseY)) {
             const ThemeMode mode = static_cast<ThemeMode>(press_.index);
             captureAction_ = -1;
@@ -250,73 +284,81 @@ void SettingsPage::ComputeLayout() {
     layout.sidebar = {0.0f, 0.0f, sidebarWidth, height_};
     layout.sidebarTitle = {S(22.0f), S(20.0f), std::max(0.0f, sidebarWidth - S(44.0f)),
                            S(30.0f)};
-    layout.tab = {S(12.0f), S(68.0f), std::max(0.0f, sidebarWidth - S(24.0f)), S(40.0f)};
+    for (int i = 0; i < 2; ++i) {
+        layout.tabs[i] = {S(12.0f), S(64.0f) + static_cast<float>(i) * S(46.0f),
+                          std::max(0.0f, sidebarWidth - S(24.0f)), S(40.0f)};
+    }
 
     const float contentX = sidebarWidth + S(28.0f);
     const float contentRight = width_ - S(28.0f);
     const float contentWidth = std::max(0.0f, contentRight - contentX);
     layout.content = {contentX, S(22.0f), contentWidth,
                       std::max(0.0f, height_ - S(22.0f))};
-    layout.appearanceHeading = {contentX, S(16.0f), contentWidth, S(24.0f)};
-    layout.appearanceHint = {contentX, layout.appearanceHeading.bottom() + S(1.0f),
-                             contentWidth, S(18.0f)};
-    const float themeGap = S(8.0f);
-    const float themeWidth = std::max(S(72.0f),
-                                      (contentWidth - themeGap * 2.0f) / 3.0f);
-    const float themeY = layout.appearanceHint.bottom() + S(8.0f);
-    for (int i = 0; i < 3; ++i) {
-        layout.themeOptions[i] = {contentX + static_cast<float>(i) * (themeWidth + themeGap),
-                                  themeY, themeWidth, S(36.0f)};
-    }
-    layout.heading = {contentX, themeY + S(36.0f) + S(18.0f), contentWidth, S(24.0f)};
-    layout.hint = {contentX, layout.heading.bottom() + S(2.0f), contentWidth, S(18.0f)};
-    const float restoreWidth = S(116.0f);
-    const float restoreHeight = S(38.0f);
-    layout.restoreButton = {contentRight - restoreWidth,
-                            height_ - S(20.0f) - restoreHeight, restoreWidth,
-                            restoreHeight};
+    if (tab_ == Tab::Appearance) {
+        layout.appearanceHeading = {contentX, S(22.0f), contentWidth, S(24.0f)};
+        layout.appearanceHint = {contentX, layout.appearanceHeading.bottom() + S(2.0f),
+                                 contentWidth, S(18.0f)};
+        const float themeGap = S(8.0f);
+        const float themeWidth = std::max(S(72.0f),
+                                          (contentWidth - themeGap * 2.0f) / 3.0f);
+        const float themeY = layout.appearanceHint.bottom() + S(14.0f);
+        for (int i = 0; i < 3; ++i) {
+            layout.themeOptions[i] = {
+                contentX + static_cast<float>(i) * (themeWidth + themeGap), themeY,
+                themeWidth, S(44.0f)};
+        }
+    } else {
+        layout.heading = {contentX, S(22.0f), contentWidth, S(24.0f)};
+        layout.hint = {contentX, layout.heading.bottom() + S(2.0f), contentWidth,
+                       S(18.0f)};
+        const float restoreWidth = S(116.0f);
+        const float restoreHeight = S(38.0f);
+        layout.restoreButton = {contentRight - restoreWidth,
+                                height_ - S(20.0f) - restoreHeight, restoreWidth,
+                                restoreHeight};
 
-    const float listTop = layout.hint.bottom() + S(10.0f);
-    const float listBottom = layout.restoreButton.y - S(16.0f);
-    const float available = std::max(0.0f, listBottom - listTop);
-    const float rowHeight = S(34.0f);
-    const float headerHeight = S(28.0f);
-    const float buttonWidth =
-        std::min(S(170.0f), std::max(S(96.0f), contentWidth * 0.42f));
-    const float buttonHeight =
-        std::min(S(30.0f), std::max(S(22.0f), rowHeight - S(6.0f)));
-    float contentHeight = 0.0f;
-    for (int cat = 0; cat < kShortcutCategoryCount; ++cat) {
-        contentHeight += headerHeight;
-        for (int i = 0; i < kShortcutActionCount; ++i) {
-            if (static_cast<int>(ShortcutActionCategory(static_cast<ShortcutAction>(i))) ==
-                cat) {
-                contentHeight += rowHeight;
+        const float listTop = layout.hint.bottom() + S(10.0f);
+        const float listBottom = layout.restoreButton.y - S(16.0f);
+        const float available = std::max(0.0f, listBottom - listTop);
+        const float rowHeight = S(34.0f);
+        const float headerHeight = S(28.0f);
+        const float buttonWidth =
+            std::min(S(170.0f), std::max(S(96.0f), contentWidth * 0.42f));
+        const float buttonHeight =
+            std::min(S(30.0f), std::max(S(22.0f), rowHeight - S(6.0f)));
+        float contentHeight = 0.0f;
+        for (int cat = 0; cat < kShortcutCategoryCount; ++cat) {
+            contentHeight += headerHeight;
+            for (int i = 0; i < kShortcutActionCount; ++i) {
+                if (static_cast<int>(
+                        ShortcutActionCategory(static_cast<ShortcutAction>(i))) == cat) {
+                    contentHeight += rowHeight;
+                }
             }
         }
-    }
-    layout.listViewport = {contentX, listTop, contentWidth, available};
-    layout.maxScroll = std::max(0.0f, contentHeight - available);
-    scroll_ = std::clamp(scroll_, 0.0f, layout.maxScroll);
+        layout.listViewport = {contentX, listTop, contentWidth, available};
+        layout.maxScroll = std::max(0.0f, contentHeight - available);
+        scroll_ = std::clamp(scroll_, 0.0f, layout.maxScroll);
 
-    int lastCategory = -1;
-    float cursor = 0.0f;
-    for (int i = 0; i < kShortcutActionCount; ++i) {
-        const ShortcutCategory category =
-            ShortcutActionCategory(static_cast<ShortcutAction>(i));
-        const int categoryIndex = static_cast<int>(category);
-        if (categoryIndex != lastCategory) {
-            layout.categoryHeaders[categoryIndex] = {
-                contentX, listTop + cursor - scroll_, contentWidth, headerHeight};
-            cursor += headerHeight;
-            lastCategory = categoryIndex;
+        int lastCategory = -1;
+        float cursor = 0.0f;
+        for (int i = 0; i < kShortcutActionCount; ++i) {
+            const ShortcutCategory category =
+                ShortcutActionCategory(static_cast<ShortcutAction>(i));
+            const int categoryIndex = static_cast<int>(category);
+            if (categoryIndex != lastCategory) {
+                layout.categoryHeaders[categoryIndex] = {
+                    contentX, listTop + cursor - scroll_, contentWidth, headerHeight};
+                cursor += headerHeight;
+                lastCategory = categoryIndex;
+            }
+            const float rowY = listTop + cursor - scroll_;
+            layout.shortcutRows[i] = {contentX, rowY, contentWidth, rowHeight};
+            layout.shortcutButtons[i] = {contentRight - buttonWidth,
+                                         rowY + (rowHeight - buttonHeight) * 0.5f,
+                                         buttonWidth, buttonHeight};
+            cursor += rowHeight;
         }
-        const float rowY = listTop + cursor - scroll_;
-        layout.shortcutRows[i] = {contentX, rowY, contentWidth, rowHeight};
-        layout.shortcutButtons[i] = {contentRight - buttonWidth,
-                                     rowY + (rowHeight - buttonHeight) * 0.5f,
-                                     buttonWidth, buttonHeight};
-        cursor += rowHeight;
     }
 
     layout_ = layout;
@@ -335,14 +377,22 @@ CursorType SettingsPage::Update(const UiInput& input) {
 
 void SettingsPage::UpdateCursor() {
     cursor_ = CursorType::Arrow;
-    for (const Rect& option : layout_.themeOptions) {
-        if (option.w > 1.0f && option.contains(mouseX_, mouseY_)) {
+    for (const Rect& tab : layout_.tabs) {
+        if (tab.w > 1.0f && tab.contains(mouseX_, mouseY_)) {
             cursor_ = CursorType::Hand;
             return;
         }
     }
-    if (layout_.restoreButton.contains(mouseX_, mouseY_) ||
-        layout_.tab.contains(mouseX_, mouseY_)) {
+    if (tab_ == Tab::Appearance) {
+        for (const Rect& option : layout_.themeOptions) {
+            if (option.w > 1.0f && option.contains(mouseX_, mouseY_)) {
+                cursor_ = CursorType::Hand;
+                return;
+            }
+        }
+        return;
+    }
+    if (layout_.restoreButton.contains(mouseX_, mouseY_)) {
         cursor_ = CursorType::Hand;
         return;
     }
@@ -370,13 +420,23 @@ void SettingsPage::Draw(DrawList& drawList) {
                      BaselineInRect(layout_.sidebarTitle, kFaceBold, sidebarTitlePx), "设置",
                      kFaceBold, sidebarTitlePx, theme_.text);
 
-    drawList.AddRoundedRect(layout_.tab, S(8.0f), theme_.navSelectedBg);
     const int tabPx = Px(14.0f);
-    drawList.AddText(fonts_, layout_.tab.x + S(18.0f),
-                     BaselineInRect(layout_.tab, kFaceRegular, tabPx), "快捷键",
-                     kFaceRegular, tabPx, theme_.navSelectedText);
+    const char* tabLabels[2] = {"外观", "快捷键"};
+    for (int i = 0; i < 2; ++i) {
+        const bool selected = (i == 0) == (tab_ == Tab::Appearance);
+        const bool hovered = layout_.tabs[i].contains(mouseX_, mouseY_);
+        if (selected || hovered) {
+            drawList.AddRoundedRect(layout_.tabs[i], S(8.0f),
+                                    selected ? theme_.navSelectedBg : theme_.menuHover);
+        }
+        drawList.AddText(fonts_, layout_.tabs[i].x + S(18.0f),
+                         BaselineInRect(layout_.tabs[i], kFaceRegular, tabPx), tabLabels[i],
+                         kFaceRegular, tabPx,
+                         selected ? theme_.navSelectedText : theme_.textDim);
+    }
 
     const int headingPx = Px(15.0f);
+    if (tab_ == Tab::Appearance) {
     drawList.AddText(fonts_, layout_.appearanceHeading.x,
                      BaselineInRect(layout_.appearanceHeading, kFaceBold, headingPx), "外观",
                      kFaceBold, headingPx, theme_.text);
@@ -433,7 +493,7 @@ void SettingsPage::Draw(DrawList& drawList) {
                                    ThemeModeLabel(mode), kFaceRegular, labelPx,
                                    selected ? theme_.text : theme_.textDim, labelWidth);
     }
-
+    } else {
     drawList.AddText(fonts_, layout_.heading.x,
                      BaselineInRect(layout_.heading, kFaceBold, headingPx), "快捷键",
                      kFaceBold, headingPx, theme_.text);
@@ -560,6 +620,7 @@ void SettingsPage::Draw(DrawList& drawList) {
                      layout_.restoreButton.center().x - restoreTextWidth * 0.5f,
                      BaselineInRect(layout_.restoreButton, kFaceRegular, restorePx),
                      "恢复默认", kFaceRegular, restorePx, theme_.text);
+    }
 }
 
 } // namespace intro

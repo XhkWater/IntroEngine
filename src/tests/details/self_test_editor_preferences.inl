@@ -1373,6 +1373,7 @@
         SettingsPage settings(fonts, settingsShortcuts, settingsPath);
         settings.SetViewport(760.0f, 520.0f, 1.0f);
         settings.SetTheme(MakeTheme(true));
+        settings.SetTab(SettingsPage::Tab::Shortcuts);
         int closeRequests = 0;
         settings.onCloseRequested = [&]() { ++closeRequests; };
 

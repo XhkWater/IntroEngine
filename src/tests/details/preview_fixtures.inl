@@ -33,6 +33,7 @@ struct EditorSceneSpec {
 struct SettingsSceneSpec {
     std::string filename;
     bool dark = true;
+    SettingsPage::Tab tab = SettingsPage::Tab::Shortcuts;
     int hoverShortcut = -1;
     int captureAction = -1;
     float mouseX = 380.0f;
@@ -362,6 +363,7 @@ bool RenderSettingsScene(UiRenderer& renderer, FontAtlas& fonts, SettingsPage& p
                          const SettingsSceneSpec& scene,
                          const std::filesystem::path& outputDir, std::ofstream& report) {
     page.ResetForPreview();
+    page.SetTab(scene.tab);
     shortcuts.ResetDefaults();
     page.SetTheme(theme);
     page.SetViewport(760.0f, 520.0f, 1.0f);

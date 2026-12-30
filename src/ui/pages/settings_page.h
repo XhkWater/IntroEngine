@@ -19,10 +19,15 @@ public:
     SettingsPage(FontAtlas& fonts, ShortcutManager& shortcuts,
                           std::filesystem::path settingsPath = {});
 
+    enum class Tab { Appearance, Shortcuts };
+
     void SetViewport(float width, float height, float scale);
     void SetTheme(const Theme& theme);
     void SetThemeMode(ThemeMode mode);
     ThemeMode CurrentThemeMode() const { return themeMode_; }
+    void SetTab(Tab tab);
+    Tab CurrentTab() const { return tab_; }
+    Rect TabRect(Tab tab) const;
     void PreloadFonts();
     CursorType Update(const UiInput& input);
     void Draw(DrawList& drawList);
@@ -51,6 +56,7 @@ private:
         RestoreDefaults,
         ShortcutBinding,
         ThemeOption,
+        Tab,
     };
 
     struct PressState {
@@ -66,7 +72,7 @@ private:
 
         Rect sidebar;
         Rect sidebarTitle;
-        Rect tab;
+        Rect tabs[2];
         Rect content;
         Rect heading;
         Rect hint;
@@ -112,6 +118,7 @@ private:
     float scroll_ = 0.0f;
     std::string settingsMessage_;
     ThemeMode themeMode_ = ThemeMode::System;
+    Tab tab_ = Tab::Appearance;
     PressState press_;
     CursorType cursor_ = CursorType::Arrow;
 };

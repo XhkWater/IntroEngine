@@ -59,6 +59,7 @@
         SettingsPage settings(fonts, settingsShortcuts, settingsPath);
         settings.SetViewport(1000.0f, 2800.0f, 1.0f);
         settings.SetTheme(MakeTheme(true));
+        settings.SetTab(SettingsPage::Tab::Shortcuts);
         UiInput idle;
         idle.time = 1.0;
         idle.mouseX = 500.0f;
