@@ -1,5 +1,8 @@
 // Outliner drag/drop, parent assignment, and context-menu action definitions.
 void EditorWorkspace::ExecuteSceneAdd(Panel& panel, int targetCollectionId, int choice) {
+    if (panel.scene.doc.SceneCollectionIsLinked(targetCollectionId)) {
+        return;
+    }
     (void)AddOutlinerObject(panel, targetCollectionId, choice);
 }
 
@@ -32,6 +35,14 @@ void EditorWorkspace::CopyOrCutOutlinerSelection(Panel& panel, bool cut) {
     }
     if (ids.empty()) {
         return;
+    }
+    if (cut) {
+        for (int id : ids) {
+            if (panel.scene.doc.SceneObjectIsLinked(id) ||
+                panel.scene.doc.SceneCollectionIsLinked(id)) {
+                return;
+            }
+        }
     }
     SceneClipboard clip;
     state.doc.CopySelectionToClipboard(ids, clip);

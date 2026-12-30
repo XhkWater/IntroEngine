@@ -6,6 +6,7 @@ void SceneDocument::Reset() {
     objects_.clear();
     presentationOverrides_.clear();
     actions_.clear();
+    linkedScenes_.clear();
     rootId_ = 1;
     nextId_ = 2;
     defaultCameraId_ = -1;
@@ -162,6 +163,10 @@ bool SceneDocument::AddComponent(int objectId, SceneComponentType type, std::str
         error = "物体不存在";
         return false;
     }
+    if (!object->linkedSceneFile.empty()) {
+        error = "关联场景数据为只读，不能添加组件";
+        return false;
+    }
     if (type == SceneComponentType::Transform) {
         // Every object is born with one Transform, so adding it again can
         // never succeed. This keeps exactly one Transform per object.
@@ -293,6 +298,10 @@ bool SceneDocument::RemoveComponent(int objectId, SceneComponentType type, std::
         error = "物体不存在";
         return false;
     }
+    if (!object->linkedSceneFile.empty()) {
+        error = "关联场景数据为只读，不能移除组件";
+        return false;
+    }
     if (type == SceneComponentType::Transform) {
         error = "Transform 组件是每个物体必需的，不能删除";
         return false;
@@ -391,6 +400,10 @@ bool SceneDocument::RenameMeshRenderer(int objectId, int rendererIndex, const st
         error = "物体不存在";
         return false;
     }
+    if (!object->linkedSceneFile.empty()) {
+        error = "关联场景数据为只读";
+        return false;
+    }
     if (rendererIndex < 0 ||
         static_cast<size_t>(rendererIndex) >= object->meshRenderers.size()) {
         error = "Mesh Renderer 不存在";
@@ -415,6 +428,10 @@ bool SceneDocument::RemoveMeshRenderer(int objectId, int rendererIndex, std::str
     SceneObject* object = FindObject(objectId);
     if (!object) {
         error = "物体不存在";
+        return false;
+    }
+    if (!object->linkedSceneFile.empty()) {
+        error = "关联场景数据为只读";
         return false;
     }
     if (rendererIndex < 0 ||
@@ -448,6 +465,9 @@ bool SceneDocument::AssignFacesToMeshRenderer(int objectId, int rendererIndex,
     SceneObject* object = FindObject(objectId);
     if (!object || rendererIndex < 0 ||
         static_cast<size_t>(rendererIndex) >= object->meshRenderers.size()) {
+        return false;
+    }
+    if (!object->linkedSceneFile.empty()) {
         return false;
     }
     const size_t polygonCount = object->mesh.has_value() ? object->mesh->polygons.size() : 0;
@@ -746,6 +766,10 @@ bool SceneDocument::RenameObject(int id, const std::string& newName, std::string
         error = "物体不存在";
         return false;
     }
+    if (!object->linkedSceneFile.empty()) {
+        error = "关联场景数据为只读，不能重命名";
+        return false;
+    }
     const std::string trimmed = TrimWhitespace(newName);
     if (!ValidateSceneName(trimmed, error)) {
         return false;
@@ -767,6 +791,10 @@ bool SceneDocument::RenameCollection(int id, const std::string& newName, std::st
         error = "集合不存在";
         return false;
     }
+    if (!collection->linkedSceneFile.empty()) {
+        error = "关联场景集合为只读，不能重命名";
+        return false;
+    }
     const std::string trimmed = TrimWhitespace(newName);
     if (!ValidateSceneName(trimmed, error)) {
         return false;
@@ -783,10 +811,17 @@ bool SceneDocument::RenameCollection(int id, const std::string& newName, std::st
 }
 
 bool SceneDocument::DeleteObject(int id) {
-    if (!IsObject(id)) {
+    const SceneObject* target = FindObject(id);
+    if (!target || !target->linkedSceneFile.empty()) {
         return false;
     }
     const std::vector<int> subtree = ObjectSubtreeIds(id);
+    for (int objectId : subtree) {
+        const SceneObject* object = FindObject(objectId);
+        if (object == nullptr || !object->linkedSceneFile.empty()) {
+            return false;
+        }
+    }
     for (int objectId : subtree) {
         auto it = FindObjectIt(objectId);
         if (it != objects_.end()) {
@@ -797,7 +832,8 @@ bool SceneDocument::DeleteObject(int id) {
 }
 
 bool SceneDocument::DeleteCollection(int id) {
-    if (id == rootId_ || !IsCollection(id)) {
+    const SceneCollection* target = FindCollection(id);
+    if (id == rootId_ || !target || !target->linkedSceneFile.empty()) {
         return false;
     }
     std::vector<int> collectionIds{id};
@@ -809,6 +845,12 @@ bool SceneDocument::DeleteCollection(int id) {
                     collectionIds.end()) {
                 collectionIds.push_back(collection.id);
             }
+        }
+    }
+    for (int collectionId : collectionIds) {
+        const SceneCollection* collection = FindCollection(collectionId);
+        if (collection && !collection->linkedSceneFile.empty()) {
+            return false;
         }
     }
     objects_.erase(std::remove_if(objects_.begin(), objects_.end(),
@@ -866,6 +908,12 @@ bool SceneDocument::CanMoveCollection(int collectionId, int newParentCollectionI
         !IsCollection(newParentCollectionId)) {
         return false;
     }
+    const SceneCollection* collection = FindCollection(collectionId);
+    const SceneCollection* parent = FindCollection(newParentCollectionId);
+    if (!collection || !parent || !collection->linkedSceneFile.empty() ||
+        !parent->linkedSceneFile.empty()) {
+        return false;
+    }
     return collectionId != newParentCollectionId &&
            !IsAncestorCollection(collectionId, newParentCollectionId);
 }
@@ -883,7 +931,10 @@ bool SceneDocument::MoveCollection(int collectionId, int newParentCollectionId) 
 }
 
 bool SceneDocument::CanMoveObjectToObject(int objectId, int newParentObjectId) const {
-    if (!IsObject(objectId) || !IsObject(newParentObjectId)) {
+    const SceneObject* object = FindObject(objectId);
+    const SceneObject* parent = FindObject(newParentObjectId);
+    if (!object || !parent || !object->linkedSceneFile.empty() ||
+        !parent->linkedSceneFile.empty()) {
         return false;
     }
     return !IsAncestorObject(objectId, newParentObjectId) &&
@@ -891,7 +942,10 @@ bool SceneDocument::CanMoveObjectToObject(int objectId, int newParentObjectId) c
 }
 
 bool SceneDocument::MoveObjectToCollection(int objectId, int collectionId) {
-    if (!IsObject(objectId) || !IsCollection(collectionId)) {
+    const SceneObject* moving = FindObject(objectId);
+    const SceneCollection* target = FindCollection(collectionId);
+    if (!moving || !target || !moving->linkedSceneFile.empty() ||
+        !target->linkedSceneFile.empty()) {
         return false;
     }
     // Moving to a collection unparents the object; UI widgets must stay below
@@ -931,6 +985,16 @@ bool SceneDocument::SetObjectParent(int objectId, int parentObjectId, SceneParen
         return false;
     }
     if (IsAncestorObject(objectId, parentObjectId)) {
+        return false;
+    }
+    const SceneObject* childBefore = FindObject(objectId);
+    const SceneObject* parentBefore = FindObject(parentObjectId);
+    const SceneCollection* parentCollectionBefore =
+        parentBefore != nullptr ? FindCollection(parentBefore->collectionId) : nullptr;
+    if (!childBefore || !parentBefore || !childBefore->linkedSceneFile.empty() ||
+        !parentBefore->linkedSceneFile.empty() ||
+        parentCollectionBefore == nullptr ||
+        !parentCollectionBefore->linkedSceneFile.empty()) {
         return false;
     }
     if (!SubtreeUiValidUnderParent(objectId, parentObjectId)) {

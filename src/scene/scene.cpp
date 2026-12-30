@@ -25,4 +25,5 @@ namespace intro {
 #include "details/scene_document.inl"
 #include "details/scene_hierarchy_clipboard.inl"
 #include "details/scene_serialization.inl"
+#include "details/scene_import.inl"
 } // namespace intro

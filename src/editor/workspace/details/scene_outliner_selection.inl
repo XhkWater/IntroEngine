@@ -615,6 +615,9 @@ int EditorWorkspace::AddOutlinerNewCollection(Panel& panel, int parentCollection
     if (!state.doc.IsCollection(parentCollectionId)) {
         parentCollectionId = state.doc.RootCollection();
     }
+    if (state.doc.SceneCollectionIsLinked(parentCollectionId)) {
+        return -1;
+    }
     const int id = state.doc.AddCollection(parentCollectionId);
     state.expanded.insert(parentCollectionId);
     state.selected.clear();

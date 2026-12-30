@@ -425,7 +425,9 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                      BaselineInRect(componentsHeader, kFaceBold, bodyPx), "组件", kFaceBold,
                      bodyPx, theme_.text);
     {
-        const std::string countText = std::to_string(active->components.size());
+        const bool linked = !active->linkedSceneFile.empty();
+        const std::string countText =
+            linked ? "关联 · 只读" : std::to_string(active->components.size());
         const float countWidth = fonts_.Measure(countText, kFaceRegular, bodyPx);
         drawList.AddText(fonts_, componentsHeader.right() - S(8.0f) - countWidth,
                          BaselineInRect(componentsHeader, kFaceRegular, bodyPx), countText,
@@ -453,7 +455,8 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                            header.h};
         if (subRect.w > 0.0f) {
             drawList.AddTextEllipsized(fonts_, subRect.x,
-                                       BaselineInRect(subRect, kFaceRegular, bodyPx), "变换",
+                                       BaselineInRect(subRect, kFaceRegular, bodyPx),
+                                       active->linkedSceneFile.empty() ? "变换" : "只读关联",
                                        kFaceRegular, bodyPx, theme_.textFaint, subRect.w);
         }
         if (state.transformExpanded) {
@@ -1517,7 +1520,9 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
         // Add-component affordance below the last component card.
         const Rect addButton = layout.addComponentButton;
         if (addButton.w > 1.0f && addButton.h > 1.0f) {
-            const bool addHover = !overlayOpen && addButton.contains(mouseX_, mouseY_);
+            const bool linked = !active->linkedSceneFile.empty();
+            const bool addHover =
+                !linked && !overlayOpen && addButton.contains(mouseX_, mouseY_);
             drawList.AddRoundedRect(addButton, S(6.0f),
                                     addHover ? Mix(theme_.fieldBg, theme_.accent, 0.12f)
                                              : WithAlpha(theme_.fieldBg, 170));
@@ -1529,7 +1534,8 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                                 addButton.center().y - plusSize * 0.5f, plusSize, plusSize};
             icons::Plus(drawList, plusRect, addHover ? theme_.accent : theme_.textDim);
             drawList.AddText(fonts_, addButton.x + S(30.0f),
-                             BaselineInRect(addButton, kFaceRegular, bodyPx), "添加组件",
+                             BaselineInRect(addButton, kFaceRegular, bodyPx),
+                             linked ? "关联场景（只读）" : "添加组件",
                              kFaceRegular, bodyPx, addHover ? theme_.text : theme_.textDim);
         }
     }

@@ -185,6 +185,186 @@ bool EditorWorkspace::BindSceneFile(int panelId, const std::filesystem::path& pa
     return true;
 }
 
+bool EditorWorkspace::SceneObjectIsLinkedForPreview(int panelId, int objectId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel != nullptr && panel->type == PanelType::SceneEditor &&
+           panel->scene.doc.SceneObjectIsLinked(objectId);
+}
+
+int EditorWorkspace::AppendSceneFromFile(int panelId, const std::filesystem::path& sourcePath,
+                                         int targetCollectionId, std::string* error) {
+    auto fail = [&](const std::string& message) {
+        if (error != nullptr) {
+            *error = message;
+        }
+        return -1;
+    };
+    if (error != nullptr) {
+        error->clear();
+    }
+    Panel* panel = FindPanel(panelId);
+    if (panel == nullptr || panel->type != PanelType::SceneEditor ||
+        panel->scenePath.empty() || !panel->scene.loaded) {
+        return fail("场景编辑器不可用");
+    }
+    std::error_code ec;
+    const std::filesystem::path absoluteSource =
+        std::filesystem::absolute(sourcePath, ec).lexically_normal();
+    if (ec || !IsSceneFilePath(absoluteSource) ||
+        !std::filesystem::is_regular_file(absoluteSource, ec)) {
+        return fail("请选择存在的 .iscene 场景文件");
+    }
+    const std::filesystem::path absoluteScene =
+        std::filesystem::absolute(panel->scenePath, ec).lexically_normal();
+    if (ec || absoluteScene == absoluteSource) {
+        return fail("不能把场景追加到自身");
+    }
+    if (!panel->scene.doc.IsCollection(targetCollectionId) ||
+        panel->scene.doc.SceneCollectionIsLinked(targetCollectionId)) {
+        targetCollectionId = panel->scene.doc.RootCollection();
+    }
+    SceneDocument source;
+    SceneEditorCamera ignoredCamera;
+    if (!source.LoadFromFile(absoluteSource, &ignoredCamera)) {
+        return fail("无法读取源场景");
+    }
+    std::string message;
+    const std::vector<int> newRoots =
+        panel->scene.doc.AppendScene(source, targetCollectionId, -1, &message);
+    if (newRoots.empty()) {
+        return fail(message.empty() ? "追加场景失败" : message);
+    }
+    SceneUiState& state = panel->scene;
+    state.expanded.insert(state.doc.RootCollection());
+    for (int id : newRoots) {
+        state.expanded.insert(id);
+        if (state.doc.IsObject(id)) {
+            state.selected.insert(id);
+        }
+    }
+    state.activeObject = -1;
+    for (auto it = state.selected.begin(); it != state.selected.end();) {
+        if (!state.doc.IsObject(*it)) {
+            it = state.selected.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    state.activeCollection = targetCollectionId;
+    state.rowsDirty = true;
+    RebuildOutlinerRows(*panel);
+    ClampOutlinerScroll(*panel);
+    MarkSceneDirty(*panel);
+    LayoutSceneProperties(*panel);
+    ClampScenePropertiesScroll(*panel);
+    CommitSceneHistory(*panel, "追加场景：" + absoluteSource.stem().string());
+    LogInfo("Appended scene '%s' into '%s'", platform::PathToUtf8(absoluteSource).c_str(),
+            platform::PathToUtf8(panel->scenePath).c_str());
+    return newRoots.front();
+}
+
+int EditorWorkspace::LinkSceneFromFile(int panelId, const std::filesystem::path& sourcePath,
+                                       std::string* error) {
+    auto fail = [&](const std::string& message) {
+        if (error != nullptr) {
+            *error = message;
+        }
+        return -1;
+    };
+    if (error != nullptr) {
+        error->clear();
+    }
+    Panel* panel = FindPanel(panelId);
+    if (panel == nullptr || panel->type != PanelType::SceneEditor ||
+        panel->scenePath.empty() || !panel->scene.loaded) {
+        return fail("场景编辑器不可用");
+    }
+    std::error_code ec;
+    const std::filesystem::path absoluteScene =
+        std::filesystem::absolute(panel->scenePath, ec).lexically_normal();
+    const std::filesystem::path sceneDirectory = absoluteScene.parent_path();
+    const std::filesystem::path absoluteSource =
+        std::filesystem::absolute(sourcePath, ec).lexically_normal();
+    if (ec || !IsSceneFilePath(absoluteSource) ||
+        !std::filesystem::is_regular_file(absoluteSource, ec)) {
+        return fail("请选择存在的 .iscene 场景文件");
+    }
+    if (absoluteScene == absoluteSource) {
+        return fail("不能关联场景自身");
+    }
+    const std::filesystem::path relative = absoluteSource.lexically_relative(sceneDirectory);
+    const std::filesystem::path referencePath =
+        relative.empty() ? absoluteSource : relative;
+    const std::string reference = platform::PathToUtf8(referencePath);
+    SceneDocument source;
+    SceneEditorCamera ignoredCamera;
+    if (!source.LoadFromFile(absoluteSource, &ignoredCamera)) {
+        return fail("无法读取源场景");
+    }
+    std::string message;
+    if (!panel->scene.doc.LinkScene(source, sceneDirectory, reference, &message)) {
+        return fail(message.empty() ? "关联场景失败" : message);
+    }
+    SceneUiState& state = panel->scene;
+    int linkedRoot = -1;
+    for (const SceneCollection& collection : state.doc.Collections()) {
+        if (collection.parentCollectionId == state.doc.RootCollection() &&
+            collection.linkedSceneFile == reference) {
+            linkedRoot = collection.id;
+            break;
+        }
+    }
+    if (linkedRoot < 0) {
+        return fail("关联场景未生成集合");
+    }
+    state.expanded.insert(state.doc.RootCollection());
+    state.expanded.insert(linkedRoot);
+    state.rowsDirty = true;
+    RebuildOutlinerRows(*panel);
+    ClampOutlinerScroll(*panel);
+    MarkSceneDirty(*panel);
+    CommitSceneHistory(*panel, "关联场景：" + absoluteSource.stem().string());
+    LogInfo("Linked scene '%s' into '%s'", platform::PathToUtf8(absoluteSource).c_str(),
+            platform::PathToUtf8(panel->scenePath).c_str());
+    return linkedRoot;
+}
+
+bool EditorWorkspace::RefreshLinkedScenesForPanel(int panelId, std::string* error) {
+    Panel* panel = FindPanel(panelId);
+    if (panel == nullptr || panel->type != PanelType::SceneEditor ||
+        panel->scenePath.empty() || !panel->scene.loaded) {
+        if (error != nullptr) {
+            *error = "场景编辑器不可用";
+        }
+        return false;
+    }
+    if (panel->scene.doc.LinkedSceneFiles().empty()) {
+        if (error != nullptr) {
+            error->clear();
+        }
+        return true;
+    }
+    const std::filesystem::path absoluteScene =
+        std::filesystem::absolute(panel->scenePath).lexically_normal();
+    const std::string before = panel->scene.doc.ToJson();
+    std::string message;
+    const bool ok =
+        panel->scene.doc.RefreshLinkedScenes(absoluteScene.parent_path(), &message);
+    if (panel->scene.doc.ToJson() != before) {
+        panel->scene.rowsDirty = true;
+        RebuildOutlinerRows(*panel);
+        NormalizeOutlinerSelection(*panel);
+        MarkSceneDirty(*panel);
+        LayoutSceneProperties(*panel);
+        ClampScenePropertiesScroll(*panel);
+        CommitSceneHistory(*panel, "刷新关联场景");
+    }
+    if (error != nullptr) {
+        *error = message;
+    }
+    return ok;
+}
+
 bool EditorWorkspace::BindMaterialFile(int panelId, const std::filesystem::path& path) {
     Panel* panel = FindPanel(panelId);
     if (!panel || panel->type != PanelType::MaterialGraph || !panel->material) {

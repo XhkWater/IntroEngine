@@ -592,6 +592,11 @@ struct SceneObject {
     std::vector<SceneScriptInstance> scripts;
     // Optional skeleton: bones in object-local space (parent = bone index).
     std::vector<SceneBone> bones;
+    // Non-empty for objects materialized from an external scene link. The
+    // value is the scene-file reference stored in the owning document's
+    // linkedScenes list (relative to the destination scene directory or an
+    // absolute path). Linked data is read-only and refreshed from its source.
+    std::string linkedSceneFile;
 
     bool IsMeshLike() const { return mesh.has_value() || !meshRenderers.empty(); }
 };
@@ -625,6 +630,8 @@ struct SceneCollection {
     int id = 0;
     std::string name;
     int parentCollectionId = -1;
+    // Non-empty for a collection owned by an external scene link.
+    std::string linkedSceneFile;
 };
 
 // Snapshot used by the outliner's copy / cut / paste commands. It stores the
@@ -675,6 +682,10 @@ public:
     int RootCollection() const { return rootId_; }
     const std::vector<SceneCollection>& Collections() const { return collections_; }
     const std::vector<SceneObject>& Objects() const { return objects_; }
+    bool SceneObjectIsLinked(int objectId) const;
+    bool SceneCollectionIsLinked(int collectionId) const;
+    bool IsLinkedSceneFile(const std::string& sceneFile) const;
+    std::vector<std::string> LinkedSceneFiles() const { return linkedScenes_; }
 
     SceneCollection* FindCollection(int id);
     const SceneCollection* FindCollection(int id) const;
@@ -833,6 +844,26 @@ public:
     // targetObjectId when it is valid. Returns the new top-level ids.
     std::vector<int> PasteClipboard(SceneClipboard& clip, int targetCollectionId,
                                     int targetObjectId);
+    // Blender-style Append: copies every collection, object and action clip of
+    // source into this document. Nothing keeps a reference to the source file,
+    // so the imported data is fully editable. Returns the new top-level ids
+    // (collections and objects). When targetObjectId is valid, top-level
+    // source objects are parented under it; otherwise they are placed in
+    // targetCollectionId. The whole operation is validated before mutating.
+    std::vector<int> AppendScene(const SceneDocument& source, int targetCollectionId,
+                                 int targetObjectId, std::string* error = nullptr);
+    // Blender-style Link: materializes source under a linked root collection
+    // and records sceneFile in linkedScenes. Repeated calls for the same
+    // sceneFile refresh that single link. Linked collections / objects are
+    // read-only. sceneFile is relative to sceneDirectory (or absolute).
+    bool LinkScene(const SceneDocument& source, const std::filesystem::path& sceneDirectory,
+                   const std::string& sceneFile, std::string* error = nullptr);
+    // Re-reads every recorded linked scene file (relative to sceneDirectory)
+    // and replaces its materialized linked root with the current source data.
+    // Existing linked root ids and selection-friendly names are preserved
+    // where possible. No source mutation ever flows back into linked data.
+    bool RefreshLinkedScenes(const std::filesystem::path& sceneDirectory,
+                             std::string* error = nullptr);
 
     // When editorCamera is non-null and valid, ToJson / SaveToFile embed an
     // "editorCamera" object with the observation camera's position and facing.
@@ -855,6 +886,8 @@ public:
                                      const SceneEditorCamera& editorCamera);
 
 private:
+    bool ReplaceLinkedScene(const std::string& sceneFile, const SceneDocument& source,
+                            std::string* error);
     int AllocateId() { return nextId_++; }
     std::vector<SceneObject>::iterator FindObjectIt(int id);
     std::vector<SceneCollection>::iterator FindCollectionIt(int id);
@@ -864,6 +897,7 @@ private:
     // (objectId, local transform) pairs set through SetPresentationOverride.
     std::vector<std::pair<int, SceneTransform>> presentationOverrides_;
     std::vector<SceneActionClip> actions_;
+    std::vector<std::string> linkedScenes_;
     int rootId_ = 1;
     int nextId_ = 2;
     int defaultCameraId_ = -1;

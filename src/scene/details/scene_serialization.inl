@@ -8,6 +8,9 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
         json item;
         item["id"] = collection.id;
         item["name"] = collection.name;
+        if (!collection.linkedSceneFile.empty()) {
+            item["linkedScene"] = collection.linkedSceneFile;
+        }
         if (collection.id == rootId_) {
             item["parent"] = nullptr;
         } else {
@@ -16,6 +19,9 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
         collections.push_back(std::move(item));
     }
     document["collections"] = std::move(collections);
+    if (!linkedScenes_.empty()) {
+        document["linkedScenes"] = linkedScenes_;
+    }
 
     json objects = json::array();
     for (const SceneObject& object : objects_) {
@@ -33,6 +39,9 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
             item["type"] = "Empty";
         }
         item["collection"] = object.collectionId;
+        if (!object.linkedSceneFile.empty()) {
+            item["linkedScene"] = object.linkedSceneFile;
+        }
         if (object.parentObjectId >= 0) {
             item["parent"] = object.parentObjectId;
         } else {
@@ -418,6 +427,19 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
     collections_.clear();
     objects_.clear();
     presentationOverrides_.clear();
+    linkedScenes_.clear();
+    if (document.contains("linkedScenes") && document["linkedScenes"].is_array()) {
+        for (const json& item : document["linkedScenes"]) {
+            if (item.is_string()) {
+                const std::string reference = item.get<std::string>();
+                if (!reference.empty() &&
+                    std::find(linkedScenes_.begin(), linkedScenes_.end(), reference) ==
+                        linkedScenes_.end()) {
+                    linkedScenes_.push_back(reference);
+                }
+            }
+        }
+    }
     std::unordered_set<int> usedIds;
     int maxId = 0;
 
@@ -435,6 +457,9 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
             collection.name = item.value("name", std::string(kDefaultCollectionName));
             if (collection.name.empty()) {
                 collection.name = kDefaultCollectionName;
+            }
+            if (item.contains("linkedScene") && item["linkedScene"].is_string()) {
+                collection.linkedSceneFile = item["linkedScene"].get<std::string>();
             }
             if (item.contains("parent") && item["parent"].is_number_integer()) {
                 collection.parentCollectionId = item["parent"].get<int>();
@@ -528,6 +553,9 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
             object.name = item.value("name", std::string(kDefaultObjectName));
             if (object.name.empty()) {
                 object.name = kDefaultObjectName;
+            }
+            if (item.contains("linkedScene") && item["linkedScene"].is_string()) {
+                object.linkedSceneFile = item["linkedScene"].get<std::string>();
             }
             object.collectionId = item.value("collection", rootId_);
             if (!FindCollection(object.collectionId)) {
@@ -1554,7 +1582,15 @@ bool SceneDocument::LoadFromFile(const std::filesystem::path& path,
     }
     std::ostringstream buffer;
     buffer << stream.rdbuf();
-    return LoadFromJson(buffer.str(), editorCamera);
+    if (!LoadFromJson(buffer.str(), editorCamera)) {
+        return false;
+    }
+    // Linked data is persisted as a self-contained snapshot for undo / redo
+    // and offline viewing, then refreshed from its source whenever the real
+    // scene file is opened.
+    std::string linkError;
+    (void)RefreshLinkedScenes(path.parent_path(), &linkError);
+    return true;
 }
 
 bool SceneDocument::SaveToFile(const std::filesystem::path& path,

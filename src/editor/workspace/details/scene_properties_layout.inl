@@ -809,7 +809,7 @@ void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField fi
     }
     SceneUiState& state = panel.scene;
     SceneObject* object = state.doc.FindObject(state.activeObject);
-    if (!object) {
+    if (!object || !object->linkedSceneFile.empty()) {
         return;
     }
     const Rect fieldRect = ScenePropertyFieldRect(panel, field, rendererIndex);

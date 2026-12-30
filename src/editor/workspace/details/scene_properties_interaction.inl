@@ -438,7 +438,7 @@ void EditorWorkspace::OpenPropertyDropdown(Panel& panel, ScenePropertyField fiel
     }
     SceneUiState& state = panel.scene;
     const SceneObject* object = state.doc.FindObject(state.activeObject);
-    if (!object) {
+    if (!object || !object->linkedSceneFile.empty()) {
         return;
     }
     const int index = static_cast<int>(field);
@@ -585,7 +585,7 @@ void EditorWorkspace::OpenComponentPicker(Panel& panel) {
     }
     SceneUiState& state = panel.scene;
     const SceneObject* object = state.doc.FindObject(state.activeObject);
-    if (!object) {
+    if (!object || !object->linkedSceneFile.empty()) {
         return;
     }
     const Rect anchor = state.propertyLayout.addComponentButton;
@@ -746,7 +746,7 @@ bool EditorWorkspace::SetScenePropertyEnum(Panel& panel, ScenePropertyField fiel
     }
     SceneUiState& state = panel.scene;
     SceneObject* object = state.doc.FindObject(state.activeObject);
-    if (!object) {
+    if (!object || !object->linkedSceneFile.empty()) {
         return false;
     }
     if (field == ScenePropertyField::BoneConstraintTargetObject ||
@@ -908,6 +908,10 @@ bool EditorWorkspace::AddComponentToActiveObject(Panel& panel, SceneComponentTyp
         return false;
     }
     SceneUiState& state = panel.scene;
+    const SceneObject* activeBefore = state.doc.FindObject(state.activeObject);
+    if (activeBefore == nullptr || !activeBefore->linkedSceneFile.empty()) {
+        return false;
+    }
     int oldParent = -1;
     if (const SceneObject* active = state.doc.FindObject(state.activeObject)) {
         oldParent = active->parentObjectId;
@@ -966,7 +970,7 @@ bool EditorWorkspace::ToggleActiveObjectVisibility(Panel& panel) {
         return false;
     }
     SceneObject* object = panel.scene.doc.FindObject(panel.scene.activeObject);
-    if (object == nullptr) return false;
+    if (object == nullptr || !object->linkedSceneFile.empty()) return false;
     CancelScenePropertyEdit();
     object->visible = !object->visible;
     MarkSceneDirty(panel);

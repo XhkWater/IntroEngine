@@ -581,7 +581,8 @@ void EditorWorkspace::OpenSceneContextMenu(Panel& panel, float x, float y) {
     LayoutActionMenu();
 }
 
-void EditorWorkspace::OpenSceneDropMenu(Panel& panel, float x, float y) {
+void EditorWorkspace::OpenSceneDropMenu(Panel& panel, float x, float y,
+                                        const std::filesystem::path& scenePath) {
     DismissActionMenu();
     if (panel.type != PanelType::SceneEditor || panel.scenePath.empty()) {
         return;
@@ -592,6 +593,7 @@ void EditorWorkspace::OpenSceneDropMenu(Panel& panel, float x, float y) {
     actionMenu_.panelId = panel.id;
     actionMenu_.anchorX = x;
     actionMenu_.anchorY = y;
+    actionMenu_.sceneDropPath = scenePath;
     LayoutActionMenu();
 }
 
@@ -1368,6 +1370,19 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             if (pressedItem >= 1 && pressedItem < count &&
                 actionMenu_.items[pressedItem].contains(mx, my) &&
                 actionMenu_.enabled[pressedItem]) {
+                if (pressedItem == 1 || pressedItem == 2) {
+                    const int targetPanel = actionMenu_.panelId;
+                    const bool link = pressedItem == 2;
+                    DismissActionMenu();
+                    if (onPickSceneReference) {
+                        std::filesystem::path initial;
+                        if (Panel* target = FindPanel(targetPanel)) {
+                            initial = target->scenePath.parent_path();
+                        }
+                        onPickSceneReference(targetPanel, link, initial);
+                    }
+                    return;
+                }
                 if (canJoin && pressedItem == joinIndex) {
                     const int targetPanel = actionMenu_.panelId;
                     DismissActionMenu();
@@ -1427,7 +1442,6 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
                     }
                     return;
                 }
-                // "追加" and "关联" remain placeholders.
                 DismissActionMenu();
             }
             return;
@@ -1476,7 +1490,29 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             if (pressedItem >= 0 && pressedItem < ContextMenuItemCount() &&
                 actionMenu_.items[pressedItem].contains(mx, my) &&
                 actionMenu_.enabled[pressedItem]) {
+                const int targetPanelId = actionMenu_.panelId;
+                const std::filesystem::path sourcePath = actionMenu_.sceneDropPath;
+                const bool link = pressedItem == 1;
                 DismissActionMenu();
+                Panel* target = FindPanel(targetPanelId);
+                if (target != nullptr && target->type == PanelType::SceneEditor &&
+                    !sourcePath.empty()) {
+                    std::string error;
+                    if (link) {
+                        (void)LinkSceneFromFile(target->id, sourcePath, &error);
+                    } else {
+                        int targetCollection = target->scene.activeCollection;
+                        if (!target->scene.doc.IsCollection(targetCollection) ||
+                            target->scene.doc.SceneCollectionIsLinked(targetCollection)) {
+                            targetCollection = target->scene.doc.RootCollection();
+                        }
+                        (void)AppendSceneFromFile(target->id, sourcePath, targetCollection,
+                                                  &error);
+                    }
+                    if (!error.empty()) {
+                        LogWarn("Scene drop failed: %s", error.c_str());
+                    }
+                }
             }
             return;
         }

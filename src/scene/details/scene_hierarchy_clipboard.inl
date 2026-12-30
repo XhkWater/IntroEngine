@@ -337,6 +337,9 @@ bool SceneDocument::ClearObjectParent(int objectId) {
     if (!object || object->parentObjectId == -1) {
         return false;
     }
+    if (!object->linkedSceneFile.empty()) {
+        return false;
+    }
     if (!SubtreeUiValidUnderParent(objectId, -1)) {
         return false;
     }
@@ -452,7 +455,11 @@ void SceneDocument::CopySelectionToClipboard(const std::vector<int>& ids,
             return;
         }
         copiedObjects.insert(objectId);
-        out.objects.push_back({objectId, *object});
+        SceneObject copied = *object;
+        // Copying linked data creates an independent local snapshot; paste
+        // must never keep the source link's read-only marker.
+        copied.linkedSceneFile.clear();
+        out.objects.push_back({objectId, std::move(copied)});
         for (int child : ChildObjectIds(objectId)) {
             addObject(child);
         }
@@ -466,7 +473,9 @@ void SceneDocument::CopySelectionToClipboard(const std::vector<int>& ids,
             return;
         }
         copiedCollections.insert(collectionId);
-        out.collections.push_back({collectionId, *collection});
+        SceneCollection copied = *collection;
+        copied.linkedSceneFile.clear();
+        out.collections.push_back({collectionId, std::move(copied)});
         for (const SceneCollection& child : collections_) {
             if (child.parentCollectionId == collectionId) {
                 addCollection(child.id);
@@ -500,8 +509,18 @@ std::vector<int> SceneDocument::PasteClipboard(SceneClipboard& clip, int targetC
     if (!IsCollection(targetCollectionId)) {
         targetCollectionId = rootId_;
     }
+    const SceneCollection* targetCollection = FindCollection(targetCollectionId);
+    if (targetCollection == nullptr || !targetCollection->linkedSceneFile.empty()) {
+        return newRoots;
+    }
     if (targetObjectId >= 0 && !IsObject(targetObjectId)) {
         targetObjectId = -1;
+    }
+    if (targetObjectId >= 0) {
+        const SceneObject* targetObject = FindObject(targetObjectId);
+        if (targetObject == nullptr || !targetObject->linkedSceneFile.empty()) {
+            targetObjectId = -1;
+        }
     }
 
     std::unordered_map<int, const SceneObject*> clipObjects;

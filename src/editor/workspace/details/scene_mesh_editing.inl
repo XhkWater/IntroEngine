@@ -182,7 +182,8 @@ bool EditorWorkspace::EnterSceneMeshEditMode(Panel& panel) {
     }
     SceneUiState& state = panel.scene;
     SceneObject* object = state.doc.FindObject(state.activeObject);
-    if (!object || !object->mesh.has_value() || object->mesh->vertices.empty() ||
+    if (!object || !object->linkedSceneFile.empty() || !object->mesh.has_value() ||
+        object->mesh->vertices.empty() ||
         (object->mesh->polygons.empty() && object->mesh->wireEdges.empty())) {
         return false;
     }
@@ -265,7 +266,8 @@ bool EditorWorkspace::EnterSceneMaterialMode(Panel& panel) {
     }
     SceneUiState& state = panel.scene;
     SceneObject* object = state.doc.FindObject(state.activeObject);
-    if (!object || !object->mesh.has_value() || object->mesh->polygons.empty() ||
+    if (!object || !object->linkedSceneFile.empty() || !object->mesh.has_value() ||
+        object->mesh->polygons.empty() ||
         object->meshRenderers.empty()) {
         return false;
     }
@@ -354,11 +356,11 @@ bool EditorWorkspace::EnterScenePoseMode(Panel& panel) {
     SceneUiState& state = panel.scene;
     int poseObjectId = -1;
     const SceneObject* active = state.doc.FindObject(state.activeObject);
-    if (active && !active->bones.empty()) {
+    if (active && !active->bones.empty() && active->linkedSceneFile.empty()) {
         poseObjectId = active->id;
     } else {
         for (const SceneObject& candidate : state.doc.Objects()) {
-            if (!candidate.bones.empty()) {
+            if (!candidate.bones.empty() && candidate.linkedSceneFile.empty()) {
                 poseObjectId = candidate.id;
                 break;
             }

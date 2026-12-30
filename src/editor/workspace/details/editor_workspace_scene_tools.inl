@@ -599,7 +599,7 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
     // children, so only top-level selected roots are transformed directly.
     std::vector<int> ids;
     for (const SceneObject& object : doc.Objects()) {
-        if (state.selected.count(object.id) == 0) {
+        if (state.selected.count(object.id) == 0 || !object.linkedSceneFile.empty()) {
             continue;
         }
         bool ancestorSelected = false;
@@ -615,7 +615,8 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
             ids.push_back(object.id);
         }
     }
-    if (ids.empty() && state.activeObject >= 0 && doc.IsObject(state.activeObject)) {
+    if (ids.empty() && state.activeObject >= 0 && doc.IsObject(state.activeObject) &&
+        !doc.SceneObjectIsLinked(state.activeObject)) {
         ids.push_back(state.activeObject);
     }
     if (ids.empty()) {

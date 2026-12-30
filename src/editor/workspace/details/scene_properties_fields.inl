@@ -1646,6 +1646,12 @@ bool EditorWorkspace::SetSceneColliderFieldForPreview(int panelId, int objectId,
     if (!object || !object->collider.has_value()) {
         return false;
     }
+    if (!object->linkedSceneFile.empty()) {
+        if (error) {
+            *error = "关联场景数据为只读";
+        }
+        return false;
+    }
     std::string message;
     if (!SetSceneColliderFieldValue(*object->collider, field, value, message)) {
         if (error) {

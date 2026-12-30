@@ -421,9 +421,26 @@ public:
     bool DropSceneFileAt(float x, float y, const std::filesystem::path& path);
     // Request for the host window to open the independent scene picker window.
     std::function<void(int panelId, const std::filesystem::path& initial)> onBrowseSceneFile;
+    // Request for the host window to open the scene picker in Append / Link
+    // mode. The host calls AppendSceneFromFile / LinkSceneFromFile on accept.
+    std::function<void(int panelId, bool link, const std::filesystem::path& initial)>
+        onPickSceneReference;
     // Request for the host window to open the independent scene settings window.
     std::function<void(int panelId)> onOpenSceneSettings;
     bool BindSceneFile(int panelId, const std::filesystem::path& path);
+    // Blender-style 追加: copies another .iscene's collections, objects and
+    // actions into this scene as independent, editable data. Returns the first
+    // new top-level id, or -1 on failure.
+    int AppendSceneFromFile(int panelId, const std::filesystem::path& sourcePath,
+                            int targetCollectionId = -1, std::string* error = nullptr);
+    // Blender-style 关联: links another .iscene under a read-only root
+    // collection and records it for refresh from the source file. Returns the
+    // linked root collection id, or -1 on failure.
+    int LinkSceneFromFile(int panelId, const std::filesystem::path& sourcePath,
+                          std::string* error = nullptr);
+    // Re-resolves all linked scenes of a panel against its scene directory.
+    bool RefreshLinkedScenesForPanel(int panelId, std::string* error = nullptr);
+    bool SceneObjectIsLinkedForPreview(int panelId, int objectId) const;
     // Binds an existing .imaterial document to the material panel with the
     // given id. Returns false (leaving the previous graph/title untouched)
     // when the path is not a readable material document.
@@ -606,6 +623,17 @@ public:
     bool OutlinerRowIsCollection(int panelId, int row) const;
     bool OutlinerRowIsRoot(int panelId, int row) const;
     bool OutlinerRowExpanded(int panelId, int row) const;
+    bool ExpandOutlinerRowForPreview(int panelId, int row) {
+        Panel* panel = FindPanel(panelId);
+        if (!panel || panel->type != PanelType::SceneEditor || row < 0 ||
+            row >= OutlinerRowCount(panelId)) {
+            return false;
+        }
+        if (!OutlinerRowExpanded(panelId, row)) {
+            ToggleOutlinerRow(*panel, row);
+        }
+        return OutlinerRowExpanded(panelId, row);
+    }
     bool OutlinerRowSelected(int panelId, int row) const;
     bool OutlinerRowActive(int panelId, int row) const;
     int OutlinerSelectedCount(int panelId) const;
@@ -1765,6 +1793,8 @@ private:
         // objects that will receive the chosen mode.
         int parentTargetId = -1;
         std::vector<int> parentChildIds;
+        // Dropped .iscene waiting for the 追加 / 关联 choice of SceneDrop.
+        std::filesystem::path sceneDropPath;
     };
 
     struct InlineEditState : TextEditState {
@@ -1903,7 +1933,8 @@ private:
     bool TryOpenContextMenu(float x, float y);
     void OpenSceneContextMenu(Panel& panel, float x, float y);
     bool TryOpenSceneContextMenu(float x, float y);
-    void OpenSceneDropMenu(Panel& panel, float x, float y);
+    void OpenSceneDropMenu(Panel& panel, float x, float y,
+                           const std::filesystem::path& scenePath);
     int ContextMenuItemCount() const;
     void SceneContextShadeState(bool& canSmooth, bool& canFlatten,
                                 bool& canAutoSmooth) const;

@@ -66,6 +66,7 @@ namespace intro {
 #include "details/self_test_physics.inl"
 #include "details/self_test_audio_window.inl"
 #include "details/self_test_file_workflow.inl"
+#include "details/self_test_scene_append_link.inl"
 #include "details/self_test_navigation_lighting.inl"
 #include "details/self_test_outliner.inl"
 #include "details/self_test_join.inl"

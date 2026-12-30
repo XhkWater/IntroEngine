@@ -81,6 +81,8 @@ private:
     void OpenSettings();
     void ApplyThemeModeFromSettings(ThemeMode mode);
     void OpenScenePicker(int panelId, const std::filesystem::path& initial);
+    void OpenSceneReferencePicker(int panelId, bool link,
+                                  const std::filesystem::path& initial);
     void OpenSceneSettings(int panelId);
     void OpenProjectSettings();
     void OpenProjectScenePicker();

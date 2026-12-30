@@ -241,6 +241,10 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
         [this](int panelId, const std::filesystem::path& initial) {
             OpenScenePicker(panelId, initial);
         };
+    page_->Workspace().onPickSceneReference =
+        [this](int panelId, bool link, const std::filesystem::path& initial) {
+            OpenSceneReferencePicker(panelId, link, initial);
+        };
     page_->Workspace().onBrowseMaterialFile =
         [this](int panelId, const std::filesystem::path& initial) {
             OpenMaterialPicker(panelId, initial);
@@ -909,6 +913,36 @@ void EditorWindow::OpenScenePicker(int panelId, const std::filesystem::path& ini
     picker->onAccepted = [this, panelId](const std::filesystem::path& picked) {
         if (page_) {
             page_->Workspace().BindSceneFile(panelId, picked);
+        }
+    };
+    scenePickerWindow_ = std::move(picker);
+}
+
+void EditorWindow::OpenSceneReferencePicker(int panelId, bool link,
+                                            const std::filesystem::path& initial) {
+    if (!page_) {
+        return;
+    }
+    if (scenePickerWindow_ && scenePickerWindow_->Exists()) {
+        scenePickerWindow_.reset();
+    }
+    auto picker = std::make_unique<FilePickerWindow>();
+    if (!picker->Create(FilePicker::Mode::SceneFile, page_->Workspace().Root(),
+                        initial, dark_, true, validationEnabled_, window_)) {
+        LogError("Could not open the scene reference file picker");
+        return;
+    }
+    picker->onAccepted = [this, panelId, link](const std::filesystem::path& picked) {
+        if (!page_) {
+            return;
+        }
+        std::string error;
+        const int result =
+            link ? page_->Workspace().LinkSceneFromFile(panelId, picked, &error)
+                 : page_->Workspace().AppendSceneFromFile(panelId, picked, -1, &error);
+        if (result < 0) {
+            LogWarn("Could not %s scene '%s': %s", link ? "link" : "append",
+                    platform::PathToUtf8(picked).c_str(), error.c_str());
         }
     };
     scenePickerWindow_ = std::move(picker);

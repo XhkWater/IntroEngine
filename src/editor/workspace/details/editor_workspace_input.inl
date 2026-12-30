@@ -1234,6 +1234,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                     }
                 }
             } else if (singleSceneFile) {
+                const std::filesystem::path droppedScene = draggingFiles_.front();
                 // Dropping a scene file on the 3D view opens the append/link
                 // menu instead of binding the panel.
                 if (Panel* panel = PanelAt(mouseX_, mouseY_)) {
@@ -1241,6 +1242,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                         !panel->scenePath.empty() &&
                         SceneBodyRect(*panel).contains(mouseX_, mouseY_)) {
                         sceneViewDropPanel = panel;
+                        actionMenu_.sceneDropPath = droppedScene;
                     }
                 }
             }
@@ -1249,7 +1251,8 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             press_ = PressState{};
             if (sceneViewDropPanel) {
                 activePanelId_ = sceneViewDropPanel->id;
-                OpenSceneDropMenu(*sceneViewDropPanel, mouseX_, mouseY_);
+                OpenSceneDropMenu(*sceneViewDropPanel, mouseX_, mouseY_,
+                                  actionMenu_.sceneDropPath);
             }
         } else if (boneDragPanelId_ >= 0) {
             const int dragPanelId = boneDragPanelId_;
