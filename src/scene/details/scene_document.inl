@@ -245,10 +245,10 @@ bool SceneDocument::AddComponent(int objectId, SceneComponentType type, std::str
     }
     if (type == SceneComponentType::Collider) {
         if (object->collider.has_value()) {
-            error = "该物体已拥有 Collider 组件";
-            return false;
+            object->extraColliders.push_back(MakeDefaultSceneCollider());
+        } else {
+            object->collider = MakeDefaultSceneCollider();
         }
-        object->collider = MakeDefaultSceneCollider();
         CanonicalizeComponents(*object);
         error.clear();
         return true;
@@ -349,14 +349,7 @@ bool SceneDocument::RemoveComponent(int objectId, SceneComponentType type, std::
         return true;
     }
     if (type == SceneComponentType::Collider) {
-        if (!object->collider.has_value()) {
-            error = "物体没有 Collider 组件";
-            return false;
-        }
-        object->collider.reset();
-        CanonicalizeComponents(*object);
-        error.clear();
-        return true;
+        return RemoveCollider(objectId, object->ColliderCount() - 1, error);
     }
     if (type == SceneComponentType::Rigidbody) {
         if (!object->rigidbody.has_value()) {
@@ -391,6 +384,36 @@ bool SceneDocument::RemoveComponent(int objectId, SceneComponentType type, std::
     }
     error = "未知组件";
     return false;
+}
+
+bool SceneDocument::RemoveCollider(int objectId, int colliderIndex, std::string& error) {
+    SceneObject* object = FindObject(objectId);
+    if (object == nullptr) {
+        error = "物体不存在";
+        return false;
+    }
+    if (!object->linkedSceneFile.empty()) {
+        error = "关联场景数据为只读，不能移除组件";
+        return false;
+    }
+    if (object->ColliderAt(colliderIndex) == nullptr) {
+        error = "Collider 组件不存在";
+        return false;
+    }
+    if (colliderIndex == 0) {
+        if (!object->extraColliders.empty()) {
+            object->collider = object->extraColliders.front();
+            object->extraColliders.erase(object->extraColliders.begin());
+        } else {
+            object->collider.reset();
+        }
+    } else {
+        object->extraColliders.erase(
+            object->extraColliders.begin() + (colliderIndex - 1));
+    }
+    CanonicalizeComponents(*object);
+    error.clear();
+    return true;
 }
 
 bool SceneDocument::RenameMeshRenderer(int objectId, int rendererIndex, const std::string& newId,

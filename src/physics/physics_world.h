@@ -647,9 +647,9 @@ inline int CollideShapes(const Shape& A, const Shape& B, ContactPoint* out, int 
 
 // Builds the world-space collision shape of one collider. `world` is the
 // owner's world matrix (already including the owner's own transform).
-inline Shape BuildShape(const SceneObject& owner, const Mat4& world) {
+inline Shape BuildShape(const SceneObject& owner, const SceneCollider& collider,
+                        const Mat4& world) {
     Shape shape;
-    const SceneCollider& collider = *owner.collider;
     Vec3 cols[3];
     for (int i = 0; i < 3; ++i) {
         cols[i] = {world.m[0][i], world.m[1][i], world.m[2][i]};
@@ -767,6 +767,8 @@ public:
         contacts_.clear();
         collisionPrev_.clear();
         triggerPrev_.clear();
+        collisionPrevPairs_.clear();
+        triggerPrevPairs_.clear();
         events_.clear();
     }
 
@@ -1130,9 +1132,11 @@ private:
             int shapeCount = 0;
             for (int id : doc.ObjectSubtreeIds(body.objectId)) {
                 const SceneObject* part = doc.FindObject(id);
-                if (!part || !part->collider.has_value()) continue;
+                if (!part || part->ColliderCount() == 0) continue;
                 if (id != body.objectId && NearestBodyRoot(doc, id) != body.objectId) continue;
-                const SceneCollider& collider = *part->collider;
+                for (int colliderIndex = 0; colliderIndex < part->ColliderCount();
+                     ++colliderIndex) {
+                const SceneCollider& collider = *part->ColliderAt(colliderIndex);
                 if (collider.shape == SceneColliderShape::Capsule) {
                     const float r = std::max(0.001f, collider.capsuleRadius);
                     const float h = std::max(0.002f, collider.capsuleHeight);
@@ -1166,6 +1170,7 @@ private:
                     inertia[2] += (dims.x * dims.x + dims.y * dims.y) / 12.0f;
                 }
                 ++shapeCount;
+                }
             }
             if (shapeCount == 0) {
                 body.invInertia = {0.0f, 0.0f, 0.0f};
@@ -1185,16 +1190,20 @@ private:
     void BuildInstances(SceneDocument& doc) {
         instances_.clear();
         for (const SceneObject& object : doc.Objects()) {
-            if (!object.collider.has_value()) continue;
-            Instance instance;
-            instance.ownerId = object.id;
-            instance.bodyRoot = NearestBodyRoot(doc, object.id);
-            instance.trigger = object.collider->isTrigger;
-            instance.friction = std::clamp(object.collider->friction, 0.0f, 10.0f);
-            instance.restitution = std::clamp(object.collider->bounciness, 0.0f, 1.0f);
-            instance.shape = detail::BuildShape(object, doc.WorldMatrix(object.id));
-            if (!instance.shape.valid) continue;
-            instances_.push_back(instance);
+            for (int colliderIndex = 0; colliderIndex < object.ColliderCount();
+                 ++colliderIndex) {
+                const SceneCollider& collider = *object.ColliderAt(colliderIndex);
+                Instance instance;
+                instance.ownerId = object.id;
+                instance.bodyRoot = NearestBodyRoot(doc, object.id);
+                instance.trigger = collider.isTrigger;
+                instance.friction = std::clamp(collider.friction, 0.0f, 10.0f);
+                instance.restitution = std::clamp(collider.bounciness, 0.0f, 1.0f);
+                instance.shape =
+                    detail::BuildShape(object, collider, doc.WorldMatrix(object.id));
+                if (!instance.shape.valid) continue;
+                instances_.push_back(instance);
+            }
         }
     }
 
@@ -1387,8 +1396,43 @@ private:
     }
 
     void EmitEvents() {
-        for (const auto& entry : collisionPrev_) {
-            if (currentCollisionIds_.find(entry.first) == currentCollisionIds_.end()) {
+        // Several Collider components may live on one object. Contacts are
+        // still solved per shape, but callbacks are reported once per pair of
+        // owner objects (normalized by id), matching Unity's compound-collider
+        // message behavior.
+        const auto collectPairs = [this](const std::map<std::uint64_t, std::pair<int, int>>& ids) {
+            std::map<std::uint64_t, std::pair<int, int>> pairs;
+            for (const auto& entry : ids) {
+                int a = entry.second.first;
+                int b = entry.second.second;
+                if (b < a) {
+                    std::swap(a, b);
+                }
+                pairs.emplace(PairKey(a, b), std::make_pair(a, b));
+            }
+            return pairs;
+        };
+        const auto currentCollisionPairs = collectPairs(currentCollisionIds_);
+        const auto currentTriggerPairs = collectPairs(currentTriggerIds_);
+        const auto contactNormal = [&](int ownerA, int ownerB) {
+            for (const auto& entry : currentCollisionIds_) {
+                const int a = entry.second.first;
+                const int b = entry.second.second;
+                if ((a == ownerA && b == ownerB) || (a == ownerB && b == ownerA)) {
+                    const int instanceA = static_cast<int>(entry.first >> 32);
+                    const int instanceB = static_cast<int>(entry.first & 0xffffffffu);
+                    if (instanceA >= 0 && instanceA < static_cast<int>(instances_.size()) &&
+                        instanceB >= 0 && instanceB < static_cast<int>(instances_.size())) {
+                        const Vec3 ca = instances_[instanceA].shape.center;
+                        const Vec3 cb = instances_[instanceB].shape.center;
+                        return detail::PNormalize(detail::PSub(cb, ca));
+                    }
+                }
+            }
+            return Vec3{};
+        };
+        for (const auto& entry : collisionPrevPairs_) {
+            if (currentCollisionPairs.find(entry.first) == currentCollisionPairs.end()) {
                 Event event;
                 event.type = CollisionExit;
                 event.colliderA = entry.second.first;
@@ -1396,23 +1440,17 @@ private:
                 events_.push_back(event);
             }
         }
-        for (const auto& entry : currentCollisionIds_) {
+        for (const auto& entry : currentCollisionPairs) {
             Event event;
-            event.type = collisionPrev_.count(entry.first) == 0 ? CollisionEnter : CollisionStay;
+            event.type = collisionPrevPairs_.count(entry.first) == 0 ? CollisionEnter
+                                                                      : CollisionStay;
             event.colliderA = entry.second.first;
             event.colliderB = entry.second.second;
-            const int instanceA = static_cast<int>(entry.first >> 32);
-            const int instanceB = static_cast<int>(entry.first & 0xffffffffu);
-            if (instanceA >= 0 && instanceA < static_cast<int>(instances_.size()) &&
-                instanceB >= 0 && instanceB < static_cast<int>(instances_.size())) {
-                const Vec3 ca = instances_[instanceA].shape.center;
-                const Vec3 cb = instances_[instanceB].shape.center;
-                event.normal = detail::PNormalize(detail::PSub(cb, ca));
-            }
+            event.normal = contactNormal(event.colliderA, event.colliderB);
             events_.push_back(event);
         }
-        for (const auto& entry : triggerPrev_) {
-            if (currentTriggerIds_.find(entry.first) == currentTriggerIds_.end()) {
+        for (const auto& entry : triggerPrevPairs_) {
+            if (currentTriggerPairs.find(entry.first) == currentTriggerPairs.end()) {
                 Event event;
                 event.type = TriggerExit;
                 event.colliderA = entry.second.first;
@@ -1420,13 +1458,16 @@ private:
                 events_.push_back(event);
             }
         }
-        for (const auto& entry : currentTriggerIds_) {
+        for (const auto& entry : currentTriggerPairs) {
             Event event;
-            event.type = triggerPrev_.count(entry.first) == 0 ? TriggerEnter : TriggerStay;
+            event.type = triggerPrevPairs_.count(entry.first) == 0 ? TriggerEnter
+                                                                   : TriggerStay;
             event.colliderA = entry.second.first;
             event.colliderB = entry.second.second;
             events_.push_back(event);
         }
+        collisionPrevPairs_ = currentCollisionPairs;
+        triggerPrevPairs_ = currentTriggerPairs;
         collisionPrev_ = currentCollisionIds_;
         triggerPrev_ = currentTriggerIds_;
     }
@@ -1440,6 +1481,8 @@ private:
     std::map<std::uint64_t, std::pair<int, int>> currentTriggerIds_;
     std::map<std::uint64_t, std::pair<int, int>> collisionPrev_;
     std::map<std::uint64_t, std::pair<int, int>> triggerPrev_;
+    std::map<std::uint64_t, std::pair<int, int>> collisionPrevPairs_;
+    std::map<std::uint64_t, std::pair<int, int>> triggerPrevPairs_;
     std::vector<Event> events_;
 };
 

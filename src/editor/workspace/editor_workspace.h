@@ -651,7 +651,8 @@ public:
     bool SceneObjectRigidbodyForPreview(int panelId, int objectId,
                                         SceneRigidbody* out) const;
     bool SetSceneColliderFieldForPreview(int panelId, int objectId, ScenePropertyField field,
-                                         float value, std::string* error = nullptr);
+                                         float value, std::string* error = nullptr,
+                                         int colliderIndex = 0);
     bool AttachScriptFileForPreview(int panelId, int objectId,
                                     const std::filesystem::path& source);
     bool SceneObjectScriptFieldForPreview(int panelId, int objectId, int scriptIndex,
@@ -726,6 +727,12 @@ public:
     bool PropertyDropdownOpen() const { return propertyPopup_.kind == PropertyPopupKind::Dropdown; }
     bool ComponentPickerOpen() const {
         return propertyPopup_.kind == PropertyPopupKind::ComponentPicker;
+    }
+    Rect PropertyPopupSearchRect() const { return propertyPopup_.searchRect; }
+    std::string ComponentPickerSearchText() const {
+        return propertyPopup_.kind == PropertyPopupKind::ComponentPicker
+                   ? propertyPopup_.searchText
+                   : std::string();
     }
     ScenePropertyField PropertyDropdownField() const {
         return propertyPopup_.kind == PropertyPopupKind::Dropdown ? propertyPopup_.field
@@ -1235,6 +1242,11 @@ private:
         Rect cameraHeader{};
         Rect cameraRemoveButton{};
         Rect colliderCard{};
+        // One header / remove-button row per Collider component. Fields for
+        // the selected card are stored in `fields`; colliderHeader,
+        // colliderRemoveButton and colliderEditShapeButton alias that card.
+        std::vector<Rect> colliderHeaders;
+        std::vector<Rect> colliderRemoveButtons;
         Rect colliderHeader{};
         Rect colliderRemoveButton{};
         Rect colliderEditShapeButton{};
@@ -1315,6 +1327,7 @@ private:
         bool lightExpanded = true;
         bool cameraExpanded = true;
         bool colliderExpanded = true;
+        int activeCollider = 0;
         bool rigidbodyExpanded = true;
         // "编辑碰撞体" toggle (per scene editor): while on, viewport G / R / S
         // edit the active object's Collider shape and its gizmo is shown.
@@ -1379,6 +1392,7 @@ private:
         bool restoreUi = false;
         SceneCollider originalCollider;
         bool restoreCollider = false;
+        int colliderIndex = 0;
         SceneRigidbody originalRigidbody;
         bool restoreRigidbody = false;
         SceneMeshRenderer originalMeshRenderer;
@@ -1420,6 +1434,18 @@ private:
         int itemCount = 0;
         int selectedIndex = -1;
         int pressedItem = -1;
+        // Searchable component picker: all* holds the unfiltered 14 entries;
+        // labels/hints/enabled above hold the filtered view and pickerIndex
+        // maps each visible row back to kComponentPickerTypes.
+        std::string searchText;
+        bool searchFocused = false;
+        Rect searchRect{};
+        std::string allLabels[kMaxPropertyPopupItems];
+        std::string allHints[kMaxPropertyPopupItems];
+        std::array<bool, kMaxPropertyPopupItems> allEnabled{};
+        std::array<int, kMaxPropertyPopupItems> pickerIndex{};
+        std::array<int, kMaxPropertyPopupItems> allPickerIndex{};
+        int allItemCount = 0;
         // Bone indices represented by the rows of a bone-picker popup; row 0
         // is always the 根 / 无 option and has no entry here.
         std::vector<int> boneChoices;
@@ -2418,6 +2444,7 @@ private:
     // Enum dropdowns and the add-component picker.
     void OpenPropertyDropdown(Panel& panel, ScenePropertyField field, int rendererIndex = 0);
     void OpenComponentPicker(Panel& panel);
+    void RefreshComponentPickerFilter();
     void UpdateBoneDropTarget();
     bool PerformBoneDrop(Panel& panel, int boneIndex, int parentBone);
     void CancelBoneDrag();

@@ -583,6 +583,10 @@ struct SceneObject {
     std::optional<SceneUiElement> ui;
     // Present on objects owning a Collider / Rigidbody component.
     std::optional<SceneCollider> collider;
+    // Additional Collider components in creation order. The first collider
+    // stays in `collider` so existing single-collider data and script APIs are
+    // unchanged; physics treats every entry as a shape on the same body.
+    std::vector<SceneCollider> extraColliders;
     std::optional<SceneRigidbody> rigidbody;
     // Set on built-in shapes so serialization and the outliner know whether a
     // mesh object was created as a Cube or a Sphere.
@@ -598,6 +602,31 @@ struct SceneObject {
     // absolute path). Linked data is read-only and refreshed from its source.
     std::string linkedSceneFile;
 
+    int ColliderCount() const {
+        return (collider.has_value() ? 1 : 0) + static_cast<int>(extraColliders.size());
+    }
+    SceneCollider* ColliderAt(int index) {
+        if (!collider.has_value() || index < 0) {
+            return nullptr;
+        }
+        if (index == 0) {
+            return &*collider;
+        }
+        return static_cast<size_t>(index - 1) < extraColliders.size()
+                   ? &extraColliders[static_cast<size_t>(index - 1)]
+                   : nullptr;
+    }
+    const SceneCollider* ColliderAt(int index) const {
+        if (!collider.has_value() || index < 0) {
+            return nullptr;
+        }
+        if (index == 0) {
+            return &*collider;
+        }
+        return static_cast<size_t>(index - 1) < extraColliders.size()
+                   ? &extraColliders[static_cast<size_t>(index - 1)]
+                   : nullptr;
+    }
     bool IsMeshLike() const { return mesh.has_value() || !meshRenderers.empty(); }
 };
 
@@ -804,6 +833,9 @@ public:
     bool IsObjectEffectivelyVisible(int objectId) const;
     bool AddComponent(int objectId, SceneComponentType type, std::string& error);
     bool RemoveComponent(int objectId, SceneComponentType type, std::string& error);
+    // Collider is repeatable. Removes one specific Collider component by its
+    // zero-based order (0 is the primary `collider`), preserving the others.
+    bool RemoveCollider(int objectId, int colliderIndex, std::string& error);
     // UI hierarchy helpers. A widget component can only live below a UIPanel;
     // AddComponent automatically creates and parents a panel when needed.
     // NearestUiPanelAncestor walks the parent chain (the object itself is not

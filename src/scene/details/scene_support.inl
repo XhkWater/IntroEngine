@@ -368,7 +368,7 @@ void CanonicalizeComponents(SceneObject& object) {
     if (object.ui.has_value()) {
         object.components.push_back(SceneUiComponentType(object.ui->type));
     }
-    if (object.collider.has_value()) {
+    for (int i = 0; i < object.ColliderCount(); ++i) {
         object.components.push_back(SceneComponentType::Collider);
     }
     if (object.rigidbody.has_value()) {

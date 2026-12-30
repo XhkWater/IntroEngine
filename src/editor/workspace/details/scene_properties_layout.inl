@@ -160,43 +160,68 @@ void EditorWorkspace::LayoutSceneProperties(Panel& panel) {
                                      std::max(headerH, cameraBottom - y)};
                 y = cameraBottom;
             }
-            // ---- Collider (Unity-style physics shape) --------------------
-            if (active->collider.has_value()) {
+            // ---- Colliders (one or more Unity-style physics shapes) -------
+            // Every Collider gets its own header row; the selected row shows
+            // its editable fields. This keeps the existing field ids while
+            // allowing repeatable Collider components on one object.
+            const int colliderCount = active->ColliderCount();
+            if (colliderCount > 0) {
+                state.activeCollider =
+                    std::clamp(state.activeCollider, 0, colliderCount - 1);
                 y += S(8.0f);
-                placeHeader(layout.colliderHeader, layout.colliderRemoveButton);
-                layout.colliderEditShapeButton = {
-                    layout.colliderRemoveButton.x - S(88.0f),
-                    layout.colliderHeader.y + S(1.0f), S(84.0f), S(22.0f)};
-                float colliderBottom = y + headerH;
-                if (state.colliderExpanded) {
-                    float rowY = layout.colliderHeader.bottom() + S(4.0f);
-                    const float fieldW = std::max(S(24.0f), innerRight - fieldsX);
-                    const float gap = S(4.0f);
-                    for (const SceneLightRow& row : BuildSceneColliderRows(*active)) {
+                const float groupTop = y;
+                const float fieldW = std::max(S(24.0f), innerRight - fieldsX);
+                const float gap = S(4.0f);
+                layout.colliderHeaders.clear();
+                layout.colliderRemoveButtons.clear();
+                layout.colliderHeader = {};
+                layout.colliderRemoveButton = {};
+                layout.colliderEditShapeButton = {};
+                for (int colliderIndex = 0; colliderIndex < colliderCount;
+                     ++colliderIndex) {
+                    Rect header;
+                    Rect removeButton;
+                    placeHeader(header, removeButton);
+                    layout.colliderHeaders.push_back(header);
+                    layout.colliderRemoveButtons.push_back(removeButton);
+                    y = header.bottom() + S(3.0f);
+                    if (colliderIndex != state.activeCollider) {
+                        continue;
+                    }
+                    layout.colliderHeader = header;
+                    layout.colliderRemoveButton = removeButton;
+                    layout.colliderEditShapeButton = {
+                        removeButton.x - S(88.0f), header.y + S(1.0f), S(84.0f),
+                        S(22.0f)};
+                    if (!state.colliderExpanded) {
+                        continue;
+                    }
+                    float rowY = header.bottom() + S(4.0f);
+                    for (const SceneLightRow& row :
+                         BuildSceneColliderRows(*active, colliderIndex)) {
                         const ScenePropertyField base = ScenePropertyVectorBase(row.field);
                         if (base != ScenePropertyField::None) {
                             const float cellW =
                                 std::max(S(18.0f), (fieldW - gap * 2.0f) / 3.0f);
                             for (int axis = 0; axis < 3; ++axis) {
                                 const ScenePropertyField field =
-                                    static_cast<ScenePropertyField>(static_cast<int>(base) + axis);
+                                    static_cast<ScenePropertyField>(
+                                        static_cast<int>(base) + axis);
                                 layout.fields[static_cast<int>(field)] = {
-                                    fieldsX + static_cast<float>(axis) * (cellW + gap), rowY, cellW,
-                                    rowH};
+                                    fieldsX + static_cast<float>(axis) * (cellW + gap),
+                                    rowY, cellW, rowH};
                             }
                         } else {
-                            layout.fields[static_cast<int>(row.field)] = {fieldsX, rowY, fieldW,
-                                                                          rowH};
+                            layout.fields[static_cast<int>(row.field)] = {
+                                fieldsX, rowY, fieldW, rowH};
                         }
                         rowY += step;
                     }
-                    colliderBottom = rowY - step + rowH + S(8.0f);
-                } else {
-                    colliderBottom = layout.colliderHeader.bottom() + S(8.0f);
+                    y = rowY - step + rowH + S(5.0f);
                 }
-                layout.colliderCard = {prop.x + padX, y, contentW,
-                                       std::max(headerH, colliderBottom - y)};
-                y = colliderBottom;
+                const float cardHeight = std::max(headerH, y - groupTop);
+                layout.colliderCard = {prop.x + padX, groupTop, contentW, cardHeight};
+                y = groupTop + cardHeight;
             }
             // ---- Rigidbody (mass / drag / gravity) ----------------------
             if (active->rigidbody.has_value()) {
@@ -856,12 +881,14 @@ void EditorWorkspace::StartScenePropertyEdit(Panel& panel, ScenePropertyField fi
         propertyEdit_.originalMeshRenderer = object->meshRenderers[static_cast<size_t>(rendererIndex)];
     }
     if (IsColliderField(field)) {
-        if (!object->collider.has_value()) {
+        SceneCollider* collider = object->ColliderAt(state.activeCollider);
+        if (collider == nullptr) {
             propertyEdit_ = PropertyEditState{};
             return;
         }
+        propertyEdit_.colliderIndex = state.activeCollider;
         propertyEdit_.restoreCollider = true;
-        propertyEdit_.originalCollider = *object->collider;
+        propertyEdit_.originalCollider = *collider;
     }
     if (IsRigidbodyField(field)) {
         if (!object->rigidbody.has_value()) {

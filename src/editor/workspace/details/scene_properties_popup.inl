@@ -1,4 +1,72 @@
 // Property popup layout/input and text-edit apply/cancel/confirm flow.
+void EditorWorkspace::RefreshComponentPickerFilter() {
+    if (propertyPopup_.kind != PropertyPopupKind::ComponentPicker) {
+        return;
+    }
+    const auto normalized = [](std::string text) {
+        std::size_t begin = 0;
+        while (begin < text.size() &&
+               std::isspace(static_cast<unsigned char>(text[begin]))) {
+            ++begin;
+        }
+        std::size_t end = text.size();
+        while (end > begin &&
+               std::isspace(static_cast<unsigned char>(text[end - 1]))) {
+            --end;
+        }
+        text = text.substr(begin, end - begin);
+        for (char& c : text) {
+            const unsigned char u = static_cast<unsigned char>(c);
+            if (u >= 'A' && u <= 'Z') {
+                c = static_cast<char>(u - 'A' + 'a');
+            }
+        }
+        return text;
+    };
+    const std::string query = normalized(propertyPopup_.searchText);
+    const int previousSource =
+        propertyPopup_.selectedIndex >= 0 &&
+                propertyPopup_.selectedIndex < propertyPopup_.itemCount
+            ? propertyPopup_.pickerIndex[propertyPopup_.selectedIndex]
+            : -1;
+    int count = 0;
+    for (int i = 0; i < propertyPopup_.allItemCount && i < kMaxPropertyPopupItems; ++i) {
+        const std::string label = normalized(propertyPopup_.allLabels[i]);
+        if (!query.empty() && label.find(query) == std::string::npos) {
+            continue;
+        }
+        propertyPopup_.labels[count] = propertyPopup_.allLabels[i];
+        propertyPopup_.hints[count] = propertyPopup_.allHints[i];
+        propertyPopup_.enabled[count] = propertyPopup_.allEnabled[i];
+        propertyPopup_.pickerIndex[count] = propertyPopup_.allPickerIndex[i];
+        ++count;
+    }
+    for (int i = count; i < kMaxPropertyPopupItems; ++i) {
+        propertyPopup_.labels[i].clear();
+        propertyPopup_.hints[i].clear();
+        propertyPopup_.enabled[i] = false;
+        propertyPopup_.pickerIndex[i] = -1;
+    }
+    propertyPopup_.itemCount = count;
+    int selected = -1;
+    for (int i = 0; i < count; ++i) {
+        if (previousSource >= 0 && propertyPopup_.pickerIndex[i] == previousSource &&
+            propertyPopup_.enabled[i]) {
+            selected = i;
+            break;
+        }
+    }
+    if (selected < 0) {
+        for (int i = 0; i < count; ++i) {
+            if (propertyPopup_.enabled[i]) {
+                selected = i;
+                break;
+            }
+        }
+    }
+    propertyPopup_.selectedIndex = selected;
+}
+
 void EditorWorkspace::LayoutPropertyPopup() {
     if (propertyPopup_.kind == PropertyPopupKind::None) {
         return;
@@ -57,12 +125,13 @@ void EditorWorkspace::LayoutPropertyPopup() {
             // clicked. Without this branch the popup falls through to the
             // light-only path below and closes immediately on an object that
             // has a Collider but no Light.
-            if (!object->collider.has_value()) {
+            if (object->ColliderAt(state.activeCollider) == nullptr) {
                 ClosePropertyPopup();
                 return;
             }
             anchor = state.propertyLayout.fields[index];
-            propertyPopup_.selectedIndex = SceneEnumCurrentIndex(*object, propertyPopup_.field);
+            propertyPopup_.selectedIndex =
+                SceneEnumCurrentIndex(*object, propertyPopup_.field, state.activeCollider);
         } else {
             if (!object->light.has_value()) {
                 ClosePropertyPopup();
@@ -75,24 +144,29 @@ void EditorWorkspace::LayoutPropertyPopup() {
         anchor = state.propertyLayout.addComponentButton;
         const SceneComponentType* types = kComponentPickerTypes;
         const bool hasUi = object->ui.has_value();
+        propertyPopup_.allItemCount = kComponentPickerCount;
         for (int i = 0; i < kComponentPickerCount; ++i) {
             const bool owned = state.doc.HasComponent(propertyPopup_.objectId, types[i]);
-            if (types[i] == SceneComponentType::MeshRenderer) {
-                // Keep the repeatable Mesh Renderer entry in sync every time
-                // the picker is laid out.
-                propertyPopup_.enabled[i] = true;
-                propertyPopup_.hints[i] = owned ? "可添加多个" : "";
+            propertyPopup_.allPickerIndex[i] = i;
+            propertyPopup_.allLabels[i] = SceneComponentDisplayName(types[i]);
+            if (types[i] == SceneComponentType::MeshRenderer ||
+                types[i] == SceneComponentType::Collider) {
+                // Keep the repeatable Mesh Renderer / Collider entries in
+                // sync every time the picker is laid out.
+                propertyPopup_.allEnabled[i] = true;
+                propertyPopup_.allHints[i] = owned ? "可添加多个" : "";
             } else {
                 const bool uiType = SceneComponentIsUi(types[i]);
-                propertyPopup_.enabled[i] =
+                propertyPopup_.allEnabled[i] =
                     types[i] != SceneComponentType::Transform && !owned &&
                     !(uiType && hasUi);
-                propertyPopup_.hints[i] = types[i] == SceneComponentType::Transform
-                                              ? "已有（唯一）"
-                                              : (uiType && hasUi ? "已有 UI 组件"
-                                                                 : (owned ? "已有" : ""));
+                propertyPopup_.allHints[i] =
+                    types[i] == SceneComponentType::Transform
+                        ? "已有（唯一）"
+                        : (uiType && hasUi ? "已有 UI 组件" : (owned ? "已有" : ""));
             }
         }
+        RefreshComponentPickerFilter();
     }
     if (anchor.w <= 1.0f || anchor.h <= 1.0f) {
         ClosePropertyPopup();
@@ -121,7 +195,12 @@ void EditorWorkspace::LayoutPropertyPopup() {
     const Rect area = WorkArea();
     const float maxWidth = std::max(S(100.0f), area.w - S(12.0f));
     const float popupWidth = std::min(desiredWidth, maxWidth);
-    const float popupHeight = padding * 2.0f + itemHeight * static_cast<float>(count);
+    const bool picker = propertyPopup_.kind == PropertyPopupKind::ComponentPicker;
+    const float searchHeight = picker ? S(28.0f) : 0.0f;
+    const float searchGap = picker ? S(5.0f) : 0.0f;
+    const float emptyHeight = picker && count == 0 ? itemHeight : 0.0f;
+    const float popupHeight = padding * 2.0f + searchHeight + searchGap +
+                              emptyHeight + itemHeight * static_cast<float>(count);
     float x = anchor.x;
     x = std::clamp(x, area.x + S(6.0f),
                    std::max(area.x + S(6.0f), area.right() - popupWidth - S(6.0f)));
@@ -132,11 +211,16 @@ void EditorWorkspace::LayoutPropertyPopup() {
     y = std::clamp(y, area.y + S(4.0f),
                    std::max(area.y + S(4.0f), area.bottom() - popupHeight - S(6.0f)));
     propertyPopup_.rect = {x, y, popupWidth, popupHeight};
+    propertyPopup_.searchRect =
+        picker ? Rect{x + padding, y + padding, popupWidth - padding * 2.0f, searchHeight}
+               : Rect{};
     for (int i = 0; i < kMaxPropertyPopupItems; ++i) {
         propertyPopup_.items[i] = {};
     }
     for (int i = 0; i < count; ++i) {
-        propertyPopup_.items[i] = {x + padding, y + padding + itemHeight * static_cast<float>(i),
+        propertyPopup_.items[i] = {x + padding,
+                                   y + padding + searchHeight + searchGap +
+                                       itemHeight * static_cast<float>(i),
                                    popupWidth - padding * 2.0f, itemHeight};
     }
 }
@@ -152,6 +236,69 @@ void EditorWorkspace::UpdatePropertyPopupInput(const UiInput& input) {
     if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
         ClosePropertyPopup();
         return;
+    }
+    if (propertyPopup_.kind == PropertyPopupKind::ComponentPicker) {
+        bool searchChanged = false;
+        for (char c : input.chars) {
+            if (static_cast<unsigned char>(c) >= 32) {
+                propertyPopup_.searchText.push_back(c);
+                searchChanged = true;
+            }
+        }
+        if (ContainsKey(input, GLFW_KEY_BACKSPACE) && !propertyPopup_.searchText.empty()) {
+            while (!propertyPopup_.searchText.empty() &&
+                   (static_cast<unsigned char>(propertyPopup_.searchText.back()) & 0xC0u) ==
+                       0x80u) {
+                propertyPopup_.searchText.pop_back();
+            }
+            if (!propertyPopup_.searchText.empty()) {
+                propertyPopup_.searchText.pop_back();
+            }
+            searchChanged = true;
+        }
+        if (searchChanged) {
+            propertyPopup_.searchFocused = true;
+            propertyPopup_.pressedItem = -1;
+            RefreshComponentPickerFilter();
+            LayoutPropertyPopup();
+        }
+        const bool chooseWithEnter =
+            ContainsKey(input, GLFW_KEY_ENTER) ||
+            ContainsKey(input, GLFW_KEY_KP_ENTER);
+        if (ContainsKey(input, GLFW_KEY_DOWN) || ContainsKey(input, GLFW_KEY_UP)) {
+            const int direction =
+                ContainsKey(input, GLFW_KEY_DOWN) ? 1 : -1;
+            int index = propertyPopup_.selectedIndex;
+            for (int step = 0; step < propertyPopup_.itemCount; ++step) {
+                index += direction;
+                if (index < 0) {
+                    index = propertyPopup_.itemCount - 1;
+                } else if (index >= propertyPopup_.itemCount) {
+                    index = 0;
+                }
+                if (propertyPopup_.enabled[index]) {
+                    propertyPopup_.selectedIndex = index;
+                    break;
+                }
+            }
+            return;
+        }
+        if (chooseWithEnter) {
+            const int item = propertyPopup_.selectedIndex;
+            if (item < 0 || item >= propertyPopup_.itemCount ||
+                !propertyPopup_.enabled[item]) {
+                return;
+            }
+            const int sourceIndex = propertyPopup_.pickerIndex[item];
+            Panel* panel = FindPanel(propertyPopup_.panelId);
+            ClosePropertyPopup();
+            if (panel && panel->type == PanelType::SceneEditor && sourceIndex >= 0 &&
+                sourceIndex < kComponentPickerCount) {
+                (void)AddComponentToActiveObject(*panel,
+                                                 kComponentPickerTypes[sourceIndex]);
+            }
+            return;
+        }
     }
     if (input.mousePressedRight) {
         ClosePropertyPopup();
@@ -169,6 +316,13 @@ void EditorWorkspace::UpdatePropertyPopupInput(const UiInput& input) {
             ClosePropertyPopup();
             return;
         }
+        if (propertyPopup_.kind == PropertyPopupKind::ComponentPicker &&
+            propertyPopup_.searchRect.w > 1.0f &&
+            propertyPopup_.searchRect.contains(mx, my)) {
+            propertyPopup_.searchFocused = true;
+            return;
+        }
+        propertyPopup_.searchFocused = false;
         for (int i = 0; i < propertyPopup_.itemCount; ++i) {
             if (propertyPopup_.items[i].contains(mx, my)) {
                 if (propertyPopup_.enabled[i]) {
@@ -180,6 +334,10 @@ void EditorWorkspace::UpdatePropertyPopupInput(const UiInput& input) {
     }
     if (input.mouseReleased) {
         const int item = propertyPopup_.pressedItem;
+        const int sourceIndex =
+            item >= 0 && item < static_cast<int>(propertyPopup_.pickerIndex.size())
+                ? propertyPopup_.pickerIndex[item]
+                : -1;
         propertyPopup_.pressedItem = -1;
         if (item < 0 || item >= propertyPopup_.itemCount ||
             !propertyPopup_.items[item].contains(mx, my) ||
@@ -199,8 +357,8 @@ void EditorWorkspace::UpdatePropertyPopupInput(const UiInput& input) {
             (void)SetScenePropertyEnum(*panel, field, item, rendererIndex, &boneChoices);
         } else if (kind == PropertyPopupKind::ComponentPicker) {
             const SceneComponentType type =
-                item >= 0 && item < kComponentPickerCount
-                    ? kComponentPickerTypes[item]
+                sourceIndex >= 0 && sourceIndex < kComponentPickerCount
+                    ? kComponentPickerTypes[sourceIndex]
                     : SceneComponentType::Transform;
             (void)AddComponentToActiveObject(*panel, type);
         }
@@ -464,10 +622,10 @@ bool EditorWorkspace::ApplyScenePropertyText(Panel& panel, const std::string& te
         return true;
     }
     if (IsColliderField(propertyEdit_.field)) {
-        if (!object->collider.has_value()) {
+        SceneCollider* collider = object->ColliderAt(propertyEdit_.colliderIndex);
+        if (collider == nullptr) {
             return false;
         }
-        SceneCollider& collider = *object->collider;
         float value = 0.0f;
         if (!ParseSceneNumber(text, value)) {
             if (reportError) {
@@ -476,7 +634,7 @@ bool EditorWorkspace::ApplyScenePropertyText(Panel& panel, const std::string& te
             return false;
         }
         std::string validationError;
-        if (!SetSceneColliderFieldValue(collider, propertyEdit_.field, value,
+        if (!SetSceneColliderFieldValue(*collider, propertyEdit_.field, value,
                                         validationError)) {
             if (reportError) {
                 propertyEdit_.error = validationError.empty() ? "数值超出允许范围"
@@ -486,7 +644,8 @@ bool EditorWorkspace::ApplyScenePropertyText(Panel& panel, const std::string& te
         }
         propertyEdit_.error.clear();
         const bool changed = propertyEdit_.restoreCollider &&
-                             !SameSceneColliderValues(collider, propertyEdit_.originalCollider);
+                             !SameSceneColliderValues(*collider,
+                                                      propertyEdit_.originalCollider);
         const bool shouldDirty = propertyEdit_.dirtyBefore || changed;
         if (state.dirty != shouldDirty) {
             state.dirty = shouldDirty;
@@ -619,8 +778,10 @@ void EditorWorkspace::CancelScenePropertyEdit() {
                         *object->camera = propertyEdit_.originalCamera;
                     }
                 } else if (IsColliderField(propertyEdit_.field)) {
-                    if (propertyEdit_.restoreCollider && object->collider.has_value()) {
-                        *object->collider = propertyEdit_.originalCollider;
+                    SceneCollider* collider =
+                        object->ColliderAt(propertyEdit_.colliderIndex);
+                    if (propertyEdit_.restoreCollider && collider != nullptr) {
+                        *collider = propertyEdit_.originalCollider;
                     }
                 } else if (IsRigidbodyField(propertyEdit_.field)) {
                     if (propertyEdit_.restoreRigidbody && object->rigidbody.has_value()) {
@@ -745,8 +906,10 @@ void EditorWorkspace::ConfirmScenePropertyEdit(bool blur) {
                 changed = propertyEdit_.restoreCamera && object->camera.has_value() &&
                           !SameCameraValues(*object->camera, propertyEdit_.originalCamera);
             } else if (IsColliderField(field)) {
-                changed = propertyEdit_.restoreCollider && object->collider.has_value() &&
-                          !SameSceneColliderValues(*object->collider,
+                const SceneCollider* collider =
+                    object->ColliderAt(propertyEdit_.colliderIndex);
+                changed = propertyEdit_.restoreCollider && collider != nullptr &&
+                          !SameSceneColliderValues(*collider,
                                                    propertyEdit_.originalCollider);
             } else if (IsRigidbodyField(field)) {
                 changed = propertyEdit_.restoreRigidbody && object->rigidbody.has_value() &&

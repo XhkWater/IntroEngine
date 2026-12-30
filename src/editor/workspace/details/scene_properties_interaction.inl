@@ -155,10 +155,26 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
         ClampScenePropertiesScroll(panel);
         return;
     }
-    if (state.componentsExpanded && state.propertyLayout.colliderRemoveButton.w > 1.0f &&
-        state.propertyLayout.colliderRemoveButton.contains(input.mouseX, input.mouseY)) {
-        (void)RemoveSceneComponentFromActiveObject(panel, SceneComponentType::Collider);
-        return;
+    if (state.componentsExpanded) {
+        for (size_t i = 0; i < state.propertyLayout.colliderRemoveButtons.size(); ++i) {
+            const Rect removeButton = state.propertyLayout.colliderRemoveButtons[i];
+            if (removeButton.w > 1.0f && removeButton.h > 1.0f &&
+                removeButton.contains(input.mouseX, input.mouseY)) {
+                std::string error;
+                if (state.doc.RemoveCollider(state.activeObject, static_cast<int>(i),
+                                             error)) {
+                    const SceneObject* object = state.doc.FindObject(state.activeObject);
+                    state.activeCollider =
+                        std::min(state.activeCollider,
+                                 std::max(0, (object ? object->ColliderCount() : 1) - 1));
+                    MarkSceneDirty(panel);
+                    LayoutSceneProperties(panel);
+                    ClampScenePropertiesScroll(panel);
+                    CommitSceneHistory(panel, "移除 Collider 组件");
+                }
+                return;
+            }
+        }
     }
     if (state.componentsExpanded && state.propertyLayout.rigidbodyRemoveButton.w > 1.0f &&
         state.propertyLayout.rigidbodyRemoveButton.contains(input.mouseX, input.mouseY)) {
@@ -246,13 +262,24 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
         ClampScenePropertiesScroll(panel);
         return;
     }
-    if (state.componentsExpanded && state.propertyLayout.colliderHeader.w > 0.0f &&
-        state.propertyLayout.colliderHeader.contains(input.mouseX, input.mouseY)) {
-        state.colliderExpanded = !state.colliderExpanded;
-        state.lastClickId = -1;
-        state.lastClickTime = -10000.0;
-        ClampScenePropertiesScroll(panel);
-        return;
+    if (state.componentsExpanded) {
+        for (size_t i = 0; i < state.propertyLayout.colliderHeaders.size(); ++i) {
+            const Rect header = state.propertyLayout.colliderHeaders[i];
+            if (header.w > 0.0f && header.contains(input.mouseX, input.mouseY)) {
+                CancelScenePropertyEdit();
+                if (state.activeCollider == static_cast<int>(i)) {
+                    state.colliderExpanded = !state.colliderExpanded;
+                } else {
+                    state.activeCollider = static_cast<int>(i);
+                    state.colliderExpanded = true;
+                }
+                state.lastClickId = -1;
+                state.lastClickTime = -10000.0;
+                LayoutSceneProperties(panel);
+                ClampScenePropertiesScroll(panel);
+                return;
+            }
+        }
     }
     if (state.componentsExpanded && state.propertyLayout.rigidbodyHeader.w > 0.0f &&
         state.propertyLayout.rigidbodyHeader.contains(input.mouseX, input.mouseY)) {
@@ -369,9 +396,11 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
                     return;
                 }
                 bool toggled = false;
+                SceneCollider* activeCollider =
+                    object->ColliderAt(state.activeCollider);
                 if (field == ScenePropertyField::ColliderIsTrigger &&
-                    object->collider.has_value()) {
-                    object->collider->isTrigger = !object->collider->isTrigger;
+                    activeCollider != nullptr) {
+                    activeCollider->isTrigger = !activeCollider->isTrigger;
                     toggled = true;
                 } else if (field == ScenePropertyField::RigidbodyUseGravity &&
                            object->rigidbody.has_value()) {
@@ -567,7 +596,7 @@ void EditorWorkspace::OpenPropertyDropdown(Panel& panel, ScenePropertyField fiel
                             object->meshRenderers[static_cast<size_t>(rendererIndex)].materialMode)
                       : -1;
     } else {
-        current = SceneEnumCurrentIndex(*object, field);
+        current = SceneEnumCurrentIndex(*object, field, state.activeCollider);
     }
     propertyPopup_.selectedIndex = current;
     propertyPopup_.itemCount = count;
@@ -604,8 +633,9 @@ void EditorWorkspace::OpenComponentPicker(Panel& panel) {
     for (int i = 0; i < kComponentPickerCount; ++i) {
         const bool owned = state.doc.HasComponent(state.activeObject, types[i]);
         propertyPopup_.labels[i] = SceneComponentDisplayName(types[i]);
-        if (types[i] == SceneComponentType::MeshRenderer) {
-            // Mesh Renderer is repeatable: every click appends another one.
+        if (types[i] == SceneComponentType::MeshRenderer ||
+            types[i] == SceneComponentType::Collider) {
+            // Mesh Renderer / Collider are repeatable: every click appends.
             propertyPopup_.enabled[i] = true;
             propertyPopup_.hints[i] = owned ? "可添加多个" : "";
         } else {
@@ -831,25 +861,26 @@ bool EditorWorkspace::SetScenePropertyEnum(Panel& panel, ScenePropertyField fiel
         return true;
     }
     if (IsColliderEnumField(field)) {
-        if (!object->collider.has_value()) {
+        SceneCollider* collider = object->ColliderAt(state.activeCollider);
+        if (collider == nullptr) {
             return false;
         }
-        SceneCollider& collider = *object->collider;
-        const int current = SceneEnumCurrentIndex(*object, field);
+        const int current =
+            SceneEnumCurrentIndex(*object, field, state.activeCollider);
         if (optionIndex == current) {
             return true;
         }
         if (field == ScenePropertyField::ColliderShape) {
-            collider.shape = static_cast<SceneColliderShape>(optionIndex);
-            if (collider.shape == SceneColliderShape::Auto) {
+            collider->shape = static_cast<SceneColliderShape>(optionIndex);
+            if (collider->shape == SceneColliderShape::Auto) {
                 // Auto follows the mesh exactly. Drop any stale cube offsets
                 // so switching back to Cube starts from the mesh bounds.
-                collider.boxPosition = {};
-                collider.boxRotation = {};
-                collider.boxScale = {1.0f, 1.0f, 1.0f};
+                collider->boxPosition = {};
+                collider->boxRotation = {};
+                collider->boxScale = {1.0f, 1.0f, 1.0f};
             }
         } else {
-            collider.capsuleDirection = static_cast<SceneCapsuleDirection>(optionIndex);
+            collider->capsuleDirection = static_cast<SceneCapsuleDirection>(optionIndex);
         }
         MarkSceneDirty(panel);
         LayoutSceneProperties(panel);
@@ -935,6 +966,9 @@ bool EditorWorkspace::AddComponentToActiveObject(Panel& panel, SceneComponentTyp
         state.rigidbodyExpanded = true;
     }
     const SceneObject* activeAfter = state.doc.FindObject(state.activeObject);
+    if (type == SceneComponentType::Collider && activeAfter != nullptr) {
+        state.activeCollider = std::max(0, activeAfter->ColliderCount() - 1);
+    }
     if (activeAfter != nullptr && activeAfter->parentObjectId != oldParent) {
         state.expanded.insert(activeAfter->parentObjectId);
         state.rowsDirty = true;

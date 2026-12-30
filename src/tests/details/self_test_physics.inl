@@ -11,11 +11,12 @@
         const bool addedCollider = physicsDoc.AddComponent(boxId, SceneComponentType::Collider, componentError);
         const bool addedBody = physicsDoc.AddComponent(boxId, SceneComponentType::Rigidbody, componentError);
         const bool duplicateCollider = physicsDoc.AddComponent(boxId, SceneComponentType::Collider, componentError);
-        check(addedCollider && addedBody && !duplicateCollider && boxObject->collider.has_value() &&
+        check(addedCollider && addedBody && duplicateCollider && boxObject->collider.has_value() &&
+                  boxObject->ColliderCount() == 2 && boxObject->extraColliders.size() == 1 &&
                   boxObject->rigidbody.has_value() &&
                   physicsDoc.HasComponent(boxId, SceneComponentType::Collider) &&
                   physicsDoc.HasComponent(boxId, SceneComponentType::Rigidbody),
-              "Collider and Rigidbody can be added once per object");
+              "Collider can be added more than once per object while Rigidbody stays single-instance");
         boxObject = physicsDoc.FindObject(boxId);
         check(boxObject->rigidbody.has_value() && !boxObject->rigidbody->interpolate,
               "Rigidbody 自动补帧 (interpolate) defaults to off");
@@ -77,10 +78,99 @@
             std::string removeError;
             const bool removedBody = physicsDoc.RemoveComponent(boxId, SceneComponentType::Rigidbody, removeError);
             const bool removedCollider = physicsDoc.RemoveComponent(boxId, SceneComponentType::Collider, removeError);
-            check(removedBody && removedCollider && !physicsDoc.FindObject(boxId)->rigidbody.has_value() &&
+            const bool removedLastCollider =
+                physicsDoc.RemoveComponent(boxId, SceneComponentType::Collider, removeError);
+            check(removedBody && removedCollider && removedLastCollider &&
+                      !physicsDoc.FindObject(boxId)->rigidbody.has_value() &&
                       !physicsDoc.FindObject(boxId)->collider.has_value() &&
                       physicsDoc.FindObject(boxId)->components.size() == 1,
                   "Collider and Rigidbody components can be removed again");
+        }
+
+        // ---- Multiple Colliders on one object form a compound body -------
+        {
+            SceneDocument compound;
+            const int root = compound.RootCollection();
+            const int bodyId = compound.AddCubeObject(root);
+            compound.FindObject(bodyId)->name = "Compound";
+            (void)compound.AddComponent(bodyId, SceneComponentType::Collider, componentError);
+            (void)compound.AddComponent(bodyId, SceneComponentType::Collider, componentError);
+            (void)compound.AddComponent(bodyId, SceneComponentType::Rigidbody, componentError);
+            SceneObject* body = compound.FindObject(bodyId);
+            body->collider->shape = SceneColliderShape::Box;
+            body->collider->boxScale = {1.0f, 1.0f, 1.0f};
+            // The primary shape is far outside the ground; only the second
+            // Collider overlaps it and can keep the body from falling.
+            body->collider->boxPosition = {50.0f, 0.0f, 0.0f};
+            body->extraColliders[0].shape = SceneColliderShape::Box;
+            body->extraColliders[0].boxScale = {1.0f, 1.0f, 1.0f};
+            body->extraColliders[0].boxPosition = {0.0f, 0.0f, 0.0f};
+            body->extraColliders[0].friction = 0.4f;
+            body->extraColliders[0].isTrigger = false;
+            body->transform.position = {0.0f, 0.0f, 2.0f};
+            const int groundId = compound.AddCubeObject(root);
+            compound.FindObject(groundId)->name = "Ground";
+            compound.FindObject(groundId)->transform.position = {0.0f, 0.0f, -0.5f};
+            compound.FindObject(groundId)->transform.scale = {40.0f, 40.0f, 1.0f};
+            compound.FindObject(groundId)->collider = MakeDefaultSceneCollider();
+            compound.FindObject(groundId)->components.push_back(SceneComponentType::Collider);
+            const std::filesystem::path compoundPath =
+                outputDir / L"physics-compound.iscene";
+            const bool compoundSaved = compound.SaveToFile(compoundPath);
+            SceneDocument compoundLoaded;
+            const bool compoundRead = compoundLoaded.LoadFromFile(compoundPath);
+            const SceneObject* loadedCompound = compoundLoaded.FindObject(bodyId);
+            const bool compoundRoundTrip =
+                compoundSaved && compoundRead && loadedCompound != nullptr &&
+                loadedCompound->ColliderCount() == 2 &&
+                loadedCompound->extraColliders.size() == 1 &&
+                loadedCompound->extraColliders[0].shape == SceneColliderShape::Box &&
+                nearlyValue(loadedCompound->extraColliders[0].friction, 0.4f) &&
+                loadedCompound->components.size() ==
+                    std::count(loadedCompound->components.begin(),
+                               loadedCompound->components.end(),
+                               SceneComponentType::Collider) + 4;
+            physics::PhysicsWorld compoundWorld;
+            compoundWorld.Initialize(compound);
+            int compoundEnters = 0;
+            for (int step = 0; step < 240; ++step) {
+                compoundWorld.Step(compound, 1.0f / 60.0f);
+                for (const physics::PhysicsWorld::Event& event : compoundWorld.TakeEvents()) {
+                    if (event.type == physics::PhysicsWorld::CollisionEnter &&
+                        ((event.colliderA == bodyId && event.colliderB == groundId) ||
+                         (event.colliderA == groundId && event.colliderB == bodyId))) {
+                        ++compoundEnters;
+                    }
+                }
+            }
+            const SceneObject* settled = compound.FindObject(bodyId);
+            check(compoundRoundTrip && settled != nullptr &&
+                      settled->transform.position.z > -0.2f && compoundEnters >= 1,
+                  "serialized extra Colliders act as compound physics shapes and keep the body above the ground");
+
+            // Put both shapes at the same spot: every contact frame must
+            // still deliver at most one CollisionEnter for the owner pair.
+            SceneDocument overlapping = compound;
+            overlapping.FindObject(bodyId)->collider->boxPosition = {};
+            overlapping.FindObject(bodyId)->transform.position = {0.0f, 0.0f, 2.0f};
+            physics::PhysicsWorld overlapWorld;
+            overlapWorld.Initialize(overlapping);
+            int duplicateEnterFrames = 0;
+            for (int step = 0; step < 90; ++step) {
+                overlapWorld.Step(overlapping, 1.0f / 60.0f);
+                int entersThisFrame = 0;
+                for (const physics::PhysicsWorld::Event& event : overlapWorld.TakeEvents()) {
+                    if (event.type == physics::PhysicsWorld::CollisionEnter &&
+                        event.colliderA == bodyId && event.colliderB == groundId) {
+                        ++entersThisFrame;
+                    }
+                }
+                if (entersThisFrame > 1) {
+                    ++duplicateEnterFrames;
+                }
+            }
+            check(duplicateEnterFrames == 0,
+                  "two overlapping Colliders on one object emit at most one CollisionEnter per owner pair");
         }
 
         // ---- Direct physics world checks ----------------------------------

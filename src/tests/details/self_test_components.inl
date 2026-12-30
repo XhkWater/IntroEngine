@@ -287,7 +287,99 @@
                   ws.PropertyPopupItemEnabled(1) && ws.PropertyPopupItemHintAt(1).empty() &&
                   !ws.PropertyPopupItemEnabled(0),
               "after removal Light becomes available in the picker again while Transform stays protected");
+        {
+            const auto typeSearch = [&](const std::string& text) {
+                UiInput typing;
+                typing.time = advance();
+                typing.mouseX = idle.mouseX;
+                typing.mouseY = idle.mouseY;
+                typing.chars.assign(text.begin(), text.end());
+                (void)ws.Update(typing);
+            };
+            const auto backspaceSearch = [&](int count) {
+                for (int i = 0; i < count; ++i) {
+                    sendKeys({GLFW_KEY_BACKSPACE});
+                }
+            };
+            check(ws.PropertyPopupSearchRect().w > 1.0f &&
+                      ws.ComponentPickerSearchText().empty(),
+                  "the add-component picker exposes a focused text search field");
+            typeSearch("col");
+            check(ws.ComponentPickerSearchText() == "col" &&
+                      ws.PropertyPopupItemCount() == 1 &&
+                      ws.PropertyPopupItemLabelAt(0) == "Collider" &&
+                      ws.PropertyPopupItemEnabled(0),
+                  "typing col filters the component picker to the repeatable Collider entry");
+            backspaceSearch(3);
+            typeSearch("ui");
+            check(ws.PropertyPopupItemCount() == 7 &&
+                      ws.PropertyPopupItemLabelAt(0).rfind("UI", 0) == 0,
+                  "searching ui lists all seven UI component types");
+            backspaceSearch(2);
+            typeSearch("zzz");
+            sendKeys({GLFW_KEY_ENTER});
+            check(ws.ComponentPickerOpen() && ws.PropertyPopupItemCount() == 0 &&
+                      ws.SceneObjectComponentCount(panel, heroId) == 1,
+                  "a search with no matches shows an empty result without adding a component");
+            backspaceSearch(3);
+            typeSearch("light");
+            sendKeys({GLFW_KEY_ENTER});
+            check(!ws.ComponentPickerOpen() &&
+                      ws.SceneObjectComponentCount(panel, heroId) == 2 &&
+                      ws.SceneObjectHasComponent(panel, heroId,
+                                                 SceneComponentType::Light),
+                  "Enter accepts the filtered component and adds it to the active object");
+            (void)ws.UndoSceneHistory(panel);
+            check(ws.SceneObjectComponentCount(panel, heroId) == 1 &&
+                      !ws.SceneObjectHasComponent(panel, heroId,
+                                                  SceneComponentType::Light),
+                  "undo removes the component added through the picker search");
+            (void)clickAddComponent();
+        }
         sendKeys({GLFW_KEY_ESCAPE});
+        {
+            const auto filterAndAdd = [&](const std::string& text) {
+                if (!clickAddComponent()) {
+                    return false;
+                }
+                UiInput typing;
+                typing.time = advance();
+                typing.mouseX = idle.mouseX;
+                typing.mouseY = idle.mouseY;
+                typing.chars.assign(text.begin(), text.end());
+                (void)ws.Update(typing);
+                sendKeys({GLFW_KEY_ENTER});
+                return true;
+            };
+            const bool firstCollider = filterAndAdd("col");
+            const bool firstCount =
+                ws.SceneObjectComponentCount(panel, heroId) == 2 &&
+                ws.SceneObjectHasComponent(panel, heroId, SceneComponentType::Collider);
+            const bool secondPicker = clickAddComponent();
+            UiInput typing;
+            typing.time = advance();
+            typing.mouseX = idle.mouseX;
+            typing.mouseY = idle.mouseY;
+            typing.chars = {'c', 'o', 'l'};
+            (void)ws.Update(typing);
+            const bool colliderRepeatable =
+                ws.ComponentPickerOpen() && ws.PropertyPopupItemCount() == 1 &&
+                ws.PropertyPopupItemLabelAt(0) == "Collider" &&
+                ws.PropertyPopupItemEnabled(0) &&
+                ws.PropertyPopupItemHintAt(0) == "可添加多个";
+            sendKeys({GLFW_KEY_ENTER});
+            check(firstCollider && firstCount && secondPicker && colliderRepeatable &&
+                      ws.SceneObjectComponentCount(panel, heroId) == 3 &&
+                      ws.SceneObjectHasComponent(panel, heroId,
+                                                 SceneComponentType::Collider),
+                  "the searchable picker keeps Collider enabled after it is owned and adds multiple Colliders to one object");
+            (void)ws.UndoSceneHistory(panel);
+            (void)ws.UndoSceneHistory(panel);
+            check(ws.SceneObjectComponentCount(panel, heroId) == 1 &&
+                      !ws.SceneObjectHasComponent(panel, heroId,
+                                                  SceneComponentType::Collider),
+                  "undo removes the two Colliders added through repeated picker searches");
+        }
         sendKeys({GLFW_KEY_S}, true, false, false);
         check(!ws.SceneDirty(panel) && ws.PanelTitleAt(0) == "transform-components.iscene",
               "Ctrl+S saves the component edits and clears the dirty marker");

@@ -242,14 +242,16 @@ std::string SceneEnumOptionLabel(ScenePropertyField field, int optionIndex) {
     return {};
 }
 
-int SceneEnumCurrentIndex(const SceneObject& object, ScenePropertyField field) {
+int SceneEnumCurrentIndex(const SceneObject& object, ScenePropertyField field,
+                          int colliderIndex = 0) {
     if (IsColliderEnumField(field)) {
-        if (!object.collider.has_value()) {
+        const SceneCollider* collider = object.ColliderAt(colliderIndex);
+        if (collider == nullptr) {
             return -1;
         }
         return field == ScenePropertyField::ColliderShape
-                   ? static_cast<int>(object.collider->shape)
-                   : static_cast<int>(object.collider->capsuleDirection);
+                   ? static_cast<int>(collider->shape)
+                   : static_cast<int>(collider->capsuleDirection);
     }
     if (field == ScenePropertyField::MeshRendererMaterialMode) {
         return object.meshRenderers.empty()
@@ -859,19 +861,20 @@ std::string FormatLightFieldValue(const SceneLight& light, ScenePropertyField fi
 // selected shape. Auto (mesh) derives its bounds from the mesh, so it has no
 // editable relative transform; Cube exposes position / rotation / scale and
 // Capsule exposes position / radius / height / direction.
-std::vector<SceneLightRow> BuildSceneColliderRows(const SceneObject& object) {
+std::vector<SceneLightRow> BuildSceneColliderRows(const SceneObject& object,
+                                                  int colliderIndex = 0) {
     std::vector<SceneLightRow> rows;
-    if (!object.collider.has_value()) {
+    const SceneCollider* collider = object.ColliderAt(colliderIndex);
+    if (collider == nullptr) {
         return rows;
     }
-    const SceneCollider& collider = *object.collider;
     rows.push_back({ScenePropertyField::ColliderIsTrigger, "触发器"});
     rows.push_back({ScenePropertyField::ColliderShape, "形状"});
     rows.push_back({ScenePropertyField::ColliderFriction, "摩擦力"});
     rows.push_back({ScenePropertyField::ColliderBounciness, "弹性"});
-    if (collider.shape == SceneColliderShape::Auto) {
+    if (collider->shape == SceneColliderShape::Auto) {
         // Nothing else to expose: the mesh bounds define the shape.
-    } else if (collider.shape == SceneColliderShape::Capsule) {
+    } else if (collider->shape == SceneColliderShape::Capsule) {
         rows.push_back({ScenePropertyField::ColliderCapsulePositionX, "相对位置"});
         rows.push_back({ScenePropertyField::ColliderCapsuleRadius, "半径"});
         rows.push_back({ScenePropertyField::ColliderCapsuleHeight, "高度"});
@@ -1637,13 +1640,16 @@ bool SameSceneUiValues(const SceneUiElement& a, const SceneUiElement& b) {
 
 bool EditorWorkspace::SetSceneColliderFieldForPreview(int panelId, int objectId,
                                                       ScenePropertyField field, float value,
-                                                      std::string* error) {
+                                                      std::string* error,
+                                                      int colliderIndex) {
     Panel* panel = FindPanel(panelId);
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
         return false;
     }
     SceneObject* object = panel->scene.doc.FindObject(objectId);
-    if (!object || !object->collider.has_value()) {
+    SceneCollider* collider = object != nullptr ? object->ColliderAt(colliderIndex)
+                                                : nullptr;
+    if (collider == nullptr) {
         return false;
     }
     if (!object->linkedSceneFile.empty()) {
@@ -1653,7 +1659,7 @@ bool EditorWorkspace::SetSceneColliderFieldForPreview(int panelId, int objectId,
         return false;
     }
     std::string message;
-    if (!SetSceneColliderFieldValue(*object->collider, field, value, message)) {
+    if (!SetSceneColliderFieldValue(*collider, field, value, message)) {
         if (error) {
             *error = message;
         }

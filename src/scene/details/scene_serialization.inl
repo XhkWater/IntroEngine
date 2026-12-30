@@ -24,6 +24,21 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
     }
 
     json objects = json::array();
+    const auto colliderToJson = [](const SceneCollider& collider) {
+        json data;
+        data["isTrigger"] = collider.isTrigger;
+        data["friction"] = collider.friction;
+        data["bounciness"] = collider.bounciness;
+        data["shape"] = SceneColliderShapeName(collider.shape);
+        data["boxPosition"] = Vec3Json(collider.boxPosition);
+        data["boxRotation"] = Vec3Json(collider.boxRotation);
+        data["boxScale"] = Vec3Json(collider.boxScale);
+        data["capsulePosition"] = Vec3Json(collider.capsulePosition);
+        data["capsuleRadius"] = collider.capsuleRadius;
+        data["capsuleHeight"] = collider.capsuleHeight;
+        data["capsuleDirection"] = SceneCapsuleDirectionName(collider.capsuleDirection);
+        return data;
+    };
     for (const SceneObject& object : objects_) {
         json item;
         item["id"] = object.id;
@@ -161,20 +176,14 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
             item["camera"] = std::move(data);
         }
         if (object.collider.has_value()) {
-            const SceneCollider& collider = *object.collider;
-            json data;
-            data["isTrigger"] = collider.isTrigger;
-            data["friction"] = collider.friction;
-            data["bounciness"] = collider.bounciness;
-            data["shape"] = SceneColliderShapeName(collider.shape);
-            data["boxPosition"] = Vec3Json(collider.boxPosition);
-            data["boxRotation"] = Vec3Json(collider.boxRotation);
-            data["boxScale"] = Vec3Json(collider.boxScale);
-            data["capsulePosition"] = Vec3Json(collider.capsulePosition);
-            data["capsuleRadius"] = collider.capsuleRadius;
-            data["capsuleHeight"] = collider.capsuleHeight;
-            data["capsuleDirection"] = SceneCapsuleDirectionName(collider.capsuleDirection);
-            item["collider"] = std::move(data);
+            item["collider"] = colliderToJson(*object.collider);
+        }
+        if (!object.extraColliders.empty()) {
+            json colliders = json::array();
+            for (const SceneCollider& collider : object.extraColliders) {
+                colliders.push_back(colliderToJson(collider));
+            }
+            item["extraColliders"] = std::move(colliders);
         }
         if (object.rigidbody.has_value()) {
             const SceneRigidbody& rigidbody = *object.rigidbody;
@@ -540,6 +549,61 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
     }
 
     if (document.contains("objects") && document["objects"].is_array()) {
+        const auto parseColliderJson = [](const json& data) {
+            static const char* const kColliderShapes[] = {"Auto", "Box", "Capsule"};
+            SceneCollider collider = MakeDefaultSceneCollider();
+            collider.isTrigger = data.value("isTrigger", collider.isTrigger);
+            collider.friction = JsonNumber(json(data.value("friction", json(collider.friction))),
+                                           collider.friction);
+            collider.bounciness =
+                JsonNumber(json(data.value("bounciness", json(collider.bounciness))),
+                           collider.bounciness);
+            collider.shape = static_cast<SceneColliderShape>(ParseEnumValue(
+                data.value("shape", json(std::string("Auto"))), kColliderShapes, 3, 0));
+            const auto readVec = [&](const char* key, Vec3& target) {
+                if (!data.contains(key)) {
+                    return;
+                }
+                const json& v = data[key];
+                if (v.is_array() && v.size() >= 3) {
+                    target = {JsonNumber(v[0], target.x), JsonNumber(v[1], target.y),
+                              JsonNumber(v[2], target.z)};
+                } else if (v.is_object()) {
+                    target = {JsonNumber(json(v.value("x", target.x)), target.x),
+                              JsonNumber(json(v.value("y", target.y)), target.y),
+                              JsonNumber(json(v.value("z", target.z)), target.z)};
+                }
+            };
+            readVec("boxPosition", collider.boxPosition);
+            readVec("boxRotation", collider.boxRotation);
+            readVec("boxScale", collider.boxScale);
+            readVec("capsulePosition", collider.capsulePosition);
+            collider.capsuleRadius =
+                JsonNumber(json(data.value("capsuleRadius", json(collider.capsuleRadius))),
+                           collider.capsuleRadius);
+            collider.capsuleHeight =
+                JsonNumber(json(data.value("capsuleHeight", json(collider.capsuleHeight))),
+                           collider.capsuleHeight);
+            const std::string direction = data.value("capsuleDirection", std::string("Y"));
+            if (direction == "X" || direction == "x") {
+                collider.capsuleDirection = SceneCapsuleDirection::X;
+            } else if (direction == "Z" || direction == "z") {
+                collider.capsuleDirection = SceneCapsuleDirection::Z;
+            } else {
+                collider.capsuleDirection = SceneCapsuleDirection::Y;
+            }
+            collider.capsuleRadius = std::max(0.001f, collider.capsuleRadius);
+            collider.capsuleHeight = std::max(0.0f, collider.capsuleHeight);
+            collider.friction = std::max(0.0f, collider.friction);
+            collider.bounciness = std::clamp(collider.bounciness, 0.0f, 1.0f);
+            for (float* s : {&collider.boxScale.x, &collider.boxScale.y,
+                             &collider.boxScale.z}) {
+                if (!(*s > 0.0f)) {
+                    *s = 0.001f;
+                }
+            }
+            return collider;
+        };
         for (const json& item : document["objects"]) {
             if (!item.is_object() || !item.contains("id") || !item["id"].is_number_integer()) {
                 continue;
@@ -1120,62 +1184,16 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                 object.camera = MakeDefaultSceneCamera();
             }
             if (item.contains("collider") && item["collider"].is_object()) {
-                const json& data = item["collider"];
-                static const char* const kColliderShapes[] = {"Auto", "Box", "Capsule"};
-                SceneCollider collider = MakeDefaultSceneCollider();
-                collider.isTrigger = data.value("isTrigger", collider.isTrigger);
-                collider.friction = JsonNumber(json(data.value("friction", json(collider.friction))),
-                                               collider.friction);
-                collider.bounciness =
-                    JsonNumber(json(data.value("bounciness", json(collider.bounciness))),
-                               collider.bounciness);
-                collider.shape = static_cast<SceneColliderShape>(ParseEnumValue(
-                    data.value("shape", json(std::string("Auto"))), kColliderShapes, 3, 0));
-                const auto readVec = [&](const char* key, Vec3& target) {
-                    if (!data.contains(key)) {
-                        return;
-                    }
-                    const json& v = data[key];
-                    if (v.is_array() && v.size() >= 3) {
-                        target = {JsonNumber(v[0], target.x), JsonNumber(v[1], target.y),
-                                  JsonNumber(v[2], target.z)};
-                    } else if (v.is_object()) {
-                        target = {JsonNumber(json(v.value("x", target.x)), target.x),
-                                  JsonNumber(json(v.value("y", target.y)), target.y),
-                                  JsonNumber(json(v.value("z", target.z)), target.z)};
-                    }
-                };
-                readVec("boxPosition", collider.boxPosition);
-                readVec("boxRotation", collider.boxRotation);
-                readVec("boxScale", collider.boxScale);
-                readVec("capsulePosition", collider.capsulePosition);
-                collider.capsuleRadius =
-                    JsonNumber(json(data.value("capsuleRadius", json(collider.capsuleRadius))),
-                               collider.capsuleRadius);
-                collider.capsuleHeight =
-                    JsonNumber(json(data.value("capsuleHeight", json(collider.capsuleHeight))),
-                               collider.capsuleHeight);
-                const std::string direction = data.value("capsuleDirection", std::string("Y"));
-                if (direction == "X" || direction == "x") {
-                    collider.capsuleDirection = SceneCapsuleDirection::X;
-                } else if (direction == "Z" || direction == "z") {
-                    collider.capsuleDirection = SceneCapsuleDirection::Z;
-                } else {
-                    collider.capsuleDirection = SceneCapsuleDirection::Y;
-                }
-                collider.capsuleRadius = std::max(0.001f, collider.capsuleRadius);
-                collider.capsuleHeight = std::max(0.0f, collider.capsuleHeight);
-                collider.friction = std::max(0.0f, collider.friction);
-                collider.bounciness = std::clamp(collider.bounciness, 0.0f, 1.0f);
-                for (float* s : {&collider.boxScale.x, &collider.boxScale.y,
-                                 &collider.boxScale.z}) {
-                    if (!(*s > 0.0f)) {
-                        *s = 0.001f;
-                    }
-                }
-                object.collider = collider;
+                object.collider = parseColliderJson(item["collider"]);
             } else if (listedCollider) {
                 object.collider = MakeDefaultSceneCollider();
+            }
+            if (item.contains("extraColliders") && item["extraColliders"].is_array()) {
+                for (const json& data : item["extraColliders"]) {
+                    if (data.is_object()) {
+                        object.extraColliders.push_back(parseColliderJson(data));
+                    }
+                }
             }
             if (item.contains("rigidbody") && item["rigidbody"].is_object()) {
                 const json& data = item["rigidbody"];
