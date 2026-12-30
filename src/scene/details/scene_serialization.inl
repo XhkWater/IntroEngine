@@ -174,6 +174,7 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
             data["drag"] = rigidbody.drag;
             data["angularDrag"] = rigidbody.angularDrag;
             data["useGravity"] = rigidbody.useGravity;
+            data["interpolate"] = rigidbody.interpolate;
             item["rigidbody"] = std::move(data);
         }
         if (object.ui.has_value()) {
@@ -416,6 +417,7 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
 
     collections_.clear();
     objects_.clear();
+    presentationOverrides_.clear();
     std::unordered_set<int> usedIds;
     int maxId = 0;
 
@@ -1158,6 +1160,7 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                     JsonNumber(json(data.value("angularDrag", json(rigidbody.angularDrag))),
                                rigidbody.angularDrag);
                 rigidbody.useGravity = data.value("useGravity", rigidbody.useGravity);
+                rigidbody.interpolate = data.value("interpolate", rigidbody.interpolate);
                 rigidbody.mass = std::max(0.001f, rigidbody.mass);
                 rigidbody.drag = std::max(0.0f, rigidbody.drag);
                 rigidbody.angularDrag = std::max(0.0f, rigidbody.angularDrag);

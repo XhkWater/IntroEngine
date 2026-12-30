@@ -17,6 +17,8 @@
                   physicsDoc.HasComponent(boxId, SceneComponentType::Rigidbody),
               "Collider and Rigidbody can be added once per object");
         boxObject = physicsDoc.FindObject(boxId);
+        check(boxObject->rigidbody.has_value() && !boxObject->rigidbody->interpolate,
+              "Rigidbody 自动补帧 (interpolate) defaults to off");
         boxObject->collider->shape = SceneColliderShape::Box;
         boxObject->collider->isTrigger = true;
         boxObject->collider->friction = 0.35f;
@@ -28,6 +30,7 @@
         boxObject->rigidbody->drag = 0.25f;
         boxObject->rigidbody->angularDrag = 0.5f;
         boxObject->rigidbody->useGravity = false;
+        boxObject->rigidbody->interpolate = true;
         const std::filesystem::path physicsScenePath = outputDir / L"physics-components.iscene";
         const bool physicsSaved = physicsDoc.SaveToFile(physicsScenePath);
         SceneDocument physicsDocLoaded;
@@ -50,8 +53,8 @@
                   nearlyValue(loadedBox->rigidbody->mass, 4.0f) &&
                   nearlyValue(loadedBox->rigidbody->drag, 0.25f) &&
                   nearlyValue(loadedBox->rigidbody->angularDrag, 0.5f) &&
-                  !loadedBox->rigidbody->useGravity,
-              "Collider and Rigidbody fields survive a scene save/load round trip");
+                  !loadedBox->rigidbody->useGravity && loadedBox->rigidbody->interpolate,
+              "Collider and Rigidbody fields (including 自动补帧) survive a scene save/load round trip");
         {
             SceneObject* capsuleObject = physicsDoc.FindObject(boxId);
             capsuleObject->collider->shape = SceneColliderShape::Capsule;
@@ -291,6 +294,95 @@
                   "deep overlap with a thin floor is pushed out to the top surface instead of remaining wedged inside");
         }
 
+        {
+            // ---- Rigidbody 自动补帧 -----------------------------------------
+            // Physics advances in fixed steps (0.02 s). The interpolated pose
+            // is sampled between the previous and the current fixed-step pose
+            // at alpha = accumulator / fixedInterval; the simulated transform
+            // and every script-visible value stay at the current pose.
+            SceneDocument interpDoc;
+            const int interpRoot = interpDoc.RootCollection();
+            const int interpBody = addPhysicsBox(interpDoc, interpRoot, -1, {0.0f, 0.0f, 0.0f},
+                                                 {1.0f, 1.0f, 1.0f}, true);
+            SceneObject* interpObject = interpDoc.FindObject(interpBody);
+            interpObject->rigidbody->useGravity = false;
+            interpObject->rigidbody->interpolate = true;
+            // A Camera below the body must follow the smooth parent pose.
+            const int interpCamera = interpDoc.AddCameraObject(interpRoot);
+            {
+                SceneObject* cameraObject = interpDoc.FindObject(interpCamera);
+                cameraObject->parentObjectId = interpBody;
+                cameraObject->collectionId = interpObject->collectionId;
+                // Offset along the rotation axis so only the parent's
+                // translation / rotation interpolation moves the camera pose.
+                cameraObject->transform.position = {0.0f, 0.0f, 1.0f};
+            }
+            physics::PhysicsWorld interpWorld;
+            interpWorld.Initialize(interpDoc);
+            interpWorld.SetVelocity(interpBody, {5.0f, 0.0f, 0.0f});
+            interpWorld.SetAngularVelocity(interpBody, {0.0f, 0.0f, 2.0f});
+            interpWorld.Step(interpDoc, 0.02f);
+            Vec3 halfPos{};
+            Vec3 halfRot{};
+            const bool halfSampled =
+                interpWorld.GetInterpolatedPose(interpBody, 0.5f, halfPos, halfRot);
+            const Vec3 steppedPos = interpDoc.FindObject(interpBody)->transform.position;
+            check(halfSampled && std::fabs(halfPos.x - 0.05f) < 1.0e-4f &&
+                      std::fabs(halfPos.z) < 1.0e-4f &&
+                      std::fabs(halfRot.z - 1.1459f) < 0.05f &&
+                      std::fabs(steppedPos.x - 0.1f) < 1.0e-4f,
+                  "自动补帧 samples the Rigidbody between its previous and current fixed pose while physics keeps the current pose");
+
+            interpWorld.ApplyPresentationOverrides(interpDoc, 0.5f);
+            const Mat4 interpBodyWorld = interpDoc.WorldMatrix(interpBody);
+            const Mat4 interpCameraWorld = interpDoc.WorldMatrix(interpCamera);
+            check(interpDoc.HasPresentationOverrides() &&
+                      std::fabs(interpBodyWorld.m[0][3] - 0.05f) < 1.0e-4f &&
+                      std::fabs(interpCameraWorld.m[0][3] - 0.05f) < 1.0e-4f &&
+                      std::fabs(interpCameraWorld.m[1][3]) < 1.0e-4f &&
+                      std::fabs(interpCameraWorld.m[2][3] - 1.0f) < 1.0e-4f,
+                  "automatic interpolation renders a child Camera at the smooth interpolated parent pose");
+            interpDoc.ClearPresentationOverrides();
+            check(!interpDoc.HasPresentationOverrides() &&
+                      std::fabs(interpDoc.WorldMatrix(interpBody).m[0][3] - 0.1f) < 1.0e-4f,
+                  "clearing presentation overrides restores the real, stepped Rigidbody transform");
+
+            // Disabled: the render pose is the current pose (no blend).
+            interpDoc.FindObject(interpBody)->rigidbody->interpolate = false;
+            interpWorld.Step(interpDoc, 0.02f);
+            Vec3 offPos{};
+            Vec3 offRot{};
+            const bool offSampled =
+                interpWorld.GetInterpolatedPose(interpBody, 0.5f, offPos, offRot);
+            const Vec3 offNow = interpDoc.FindObject(interpBody)->transform.position;
+            interpWorld.ApplyPresentationOverrides(interpDoc, 0.5f);
+            check(offSampled && std::fabs(offPos.x - offNow.x) < 1.0e-5f &&
+                      !interpDoc.HasPresentationOverrides(),
+                  "turning 自动补帧 off renders the current physics pose without an interpolation override");
+
+            // Enabling again starts from the last real pose, no jump.
+            interpDoc.FindObject(interpBody)->rigidbody->interpolate = true;
+            interpWorld.Step(interpDoc, 0.02f);
+            Vec3 togglePos{};
+            Vec3 toggleRot{};
+            const Vec3 toggleNow = interpDoc.FindObject(interpBody)->transform.position;
+            const bool toggleSampled =
+                interpWorld.GetInterpolatedPose(interpBody, 0.5f, togglePos, toggleRot);
+            check(toggleSampled &&
+                      std::fabs(togglePos.x - (offNow.x + toggleNow.x) * 0.5f) < 1.0e-4f,
+                  "re-enabling 自动补帧 blends from the previous fixed step instead of jumping");
+
+            // Teleporting through the script API snaps instead of blending
+            // from the old pose.
+            interpWorld.SetPosition(interpDoc, interpBody, {2.0f, 0.0f, 0.0f});
+            Vec3 teleportPos{};
+            Vec3 teleportRot{};
+            const bool teleportSampled =
+                interpWorld.GetInterpolatedPose(interpBody, 0.5f, teleportPos, teleportRot);
+            check(teleportSampled && std::fabs(teleportPos.x - 2.0f) < 1.0e-5f,
+                  "SetPosition on an auto-interpolating Rigidbody snaps the render pose without a blend");
+        }
+
         // ---- End-to-end player run with a real compiled script ------------
         const std::filesystem::path physicsProject = outputDir / L"physics-e2e";
         std::error_code physicsEc;
@@ -325,6 +417,11 @@
             "            if (rb) {\n"
             "                rb->SetPosition(IE::Vector3{0.0f, 0.0f, 4.0f});\n"
             "                IE::Debug::Info(\"PHYS_FORMAT \" + std::to_string(rb->GetPosition().x) + \" \" + std::to_string(rb->GetPosition().z));\n"
+            "            }\n"
+            "            if (rb) {\n"
+            "                const bool before = rb->GetInterpolate();\n"
+            "                rb->SetInterpolate(true);\n"
+            "                IE::Debug::Info(std::string(\"PHYS_INTERP \") + (before ? \"1\" : \"0\") + (rb->GetInterpolate() ? \"1\" : \"0\"));\n"
             "            }\n"
             "        }\n"
             "        if (fixedCount == 2 && rb) {\n"
@@ -451,6 +548,8 @@
         check(hasPhysicsLog("PHYS_AFTER_LOCK 0.000000 0.000000") &&
                   hasPhysicsLog("PHYS_VEL -14.000000"),
               "direct Transform writes are overwritten by physics and Rigidbody forces use the body mass (Impulse on mass 2)");
+        check(hasPhysicsLog("PHYS_INTERP 01"),
+              "the Rigidbody script API reports 自动补帧 off by default and SetInterpolate(true) enables it live");
         check(hasPhysicsLog("PHYS_FALL ") && hasPhysicsLog("PHYS_NEW_INTERVAL 0.100000") &&
                   hasPhysicsLog("PHYS_TRIGGER Zone") &&
                   hasPhysicsLog("PHYS_UPDATE_LOCK ok") &&
@@ -731,5 +830,100 @@
                       objectPositionAfterKeys.y == 0.0f && objectPositionAfterKeys.z == 0.0f,
                   "G / R / S do not start a transform for an Auto (mesh) collider or leak into the object transform");
             ws.SetSceneColliderEditModeForPreview(dropdownPanel, false);
+        }
+        {
+            // ---- Rigidbody 自动补帧 inspector toggle -------------------------
+            const std::filesystem::path toggleScenePath =
+                outputDir / L"physics-interpolate-toggle.iscene";
+            SceneDocument toggleDoc;
+            const int toggleObjectId = toggleDoc.AddEmptyObject(toggleDoc.RootCollection());
+            toggleDoc.FindObject(toggleObjectId)->name = "InterpolateBody";
+            std::string toggleError;
+            toggleDoc.AddComponent(toggleObjectId, SceneComponentType::Rigidbody, toggleError);
+            const bool toggleSaved = toggleDoc.SaveToFile(toggleScenePath);
+
+            EditorWorkspace ws(fonts, workRoot);
+            ws.SetViewport(1280.0f, 800.0f, 1.0f);
+            ws.SetTheme(MakeTheme(true));
+            const int togglePanel = ws.OpenSceneEditor(toggleScenePath);
+            UiInput idle;
+            idle.time = 600.0;
+            idle.mouseX = 640.0f;
+            idle.mouseY = 400.0f;
+            (void)ws.Update(idle);
+            auto advance = [&]() {
+                idle.time += 0.05;
+                return idle.time;
+            };
+            auto clickAt = [&](float x, float y) {
+                idle.mouseX = x;
+                idle.mouseY = y;
+                UiInput down;
+                down.time = advance();
+                down.mouseX = x;
+                down.mouseY = y;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                (void)ws.Update(down);
+                UiInput up = down;
+                up.time = advance();
+                up.mouseDown = false;
+                up.mousePressed = false;
+                up.mouseReleased = true;
+                (void)ws.Update(up);
+            };
+            for (int row = 0; row < ws.OutlinerRowCount(togglePanel); ++row) {
+                if (ws.OutlinerRowId(togglePanel, row) != toggleObjectId) continue;
+                const Rect rowRect = ws.OutlinerRowRect(togglePanel, row);
+                if (rowRect.w > 1.0f && rowRect.h > 1.0f) {
+                    clickAt(rowRect.center().x, rowRect.center().y);
+                }
+                break;
+            }
+            bool reveal = false;
+            for (int attempt = 0; attempt < 64; ++attempt) {
+                const Rect prop = ws.ScenePropertiesRect(togglePanel);
+                const Rect fieldRect = ws.ScenePropertyFieldRect(
+                    togglePanel, ScenePropertyField::RigidbodyInterpolate);
+                if (fieldRect.w > 1.0f && fieldRect.h > 1.0f &&
+                    fieldRect.y >= prop.y + 34.0f &&
+                    fieldRect.bottom() <= prop.bottom() - 2.0f) {
+                    reveal = true;
+                    break;
+                }
+                UiInput scroll;
+                scroll.time = advance();
+                scroll.mouseX = prop.center().x;
+                scroll.mouseY = prop.center().y;
+                scroll.scrollY = fieldRect.y < prop.y + 34.0f ? 1.0f : -1.0f;
+                (void)ws.Update(scroll);
+            }
+            SceneRigidbody beforeToggle;
+            const bool toggleDefaultOff =
+                ws.ActiveObjectId(togglePanel) == toggleObjectId &&
+                ws.SceneObjectRigidbodyForPreview(togglePanel, toggleObjectId, &beforeToggle) &&
+                !beforeToggle.interpolate;
+            const Rect toggleRect = ws.ScenePropertyFieldRect(
+                togglePanel, ScenePropertyField::RigidbodyInterpolate);
+            if (reveal && toggleRect.w > 1.0f && toggleRect.h > 1.0f) {
+                clickAt(toggleRect.center().x, toggleRect.center().y);
+            }
+            SceneRigidbody afterToggle;
+            const bool toggleOn =
+                ws.SceneObjectRigidbodyForPreview(togglePanel, toggleObjectId, &afterToggle) &&
+                afterToggle.interpolate;
+            check(toggleSaved && toggleDefaultOff && reveal && toggleOn,
+                  "the Rigidbody 自动补帧 inspector row is shown as an off-by-default toggle and clicking it enables interpolation");
+            const Rect toggleRectAgain = ws.ScenePropertyFieldRect(
+                togglePanel, ScenePropertyField::RigidbodyInterpolate);
+            if (toggleRectAgain.w > 1.0f && toggleRectAgain.h > 1.0f) {
+                clickAt(toggleRectAgain.center().x, toggleRectAgain.center().y);
+            }
+            SceneRigidbody offAgain;
+            const bool toggleOff =
+                ws.SceneObjectRigidbodyForPreview(togglePanel, toggleObjectId, &offAgain) &&
+                !offAgain.interpolate;
+            check(toggleOff,
+                  "clicking the Rigidbody 自动补帧 toggle again turns interpolation back off");
         }
     }

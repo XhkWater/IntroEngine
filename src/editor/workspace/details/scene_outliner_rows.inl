@@ -300,6 +300,22 @@ int EditorWorkspace::SceneObjectScriptCount(int panelId, int objectId) const {
     return object ? static_cast<int>(object->scripts.size()) : 0;
 }
 
+bool EditorWorkspace::SceneObjectRigidbodyForPreview(int panelId, int objectId,
+                                                     SceneRigidbody* out) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return false;
+    }
+    const SceneObject* object = panel->scene.doc.FindObject(objectId);
+    if (!object || !object->rigidbody.has_value()) {
+        return false;
+    }
+    if (out) {
+        *out = *object->rigidbody;
+    }
+    return true;
+}
+
 bool EditorWorkspace::SceneObjectColliderForPreview(int panelId, int objectId,
                                                     SceneCollider* out) const {
     const Panel* panel = FindPanel(panelId);

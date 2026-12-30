@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/common.h"
@@ -109,6 +110,11 @@ struct SceneRigidbody {
     float drag = 0.0f;
     float angularDrag = 0.05f;
     bool useGravity = true;
+    // Unity-style automatic interpolation: when on, the player renders this
+    // body (and its children, including a child Camera) between its previous
+    // and current fixed-step poses instead of snapping once per physics step.
+    // Physics and scripts keep reading the real simulation pose.
+    bool interpolate = false;
 };
 
 SceneCollider MakeDefaultSceneCollider();
@@ -756,6 +762,15 @@ public:
     Mat4 LocalMatrix(int objectId) const;
     Mat4 WorldMatrix(int objectId) const;
 
+    // Presentation-only local transform overrides (never serialized). The
+    // player uses them for Rigidbody auto interpolation: rendering samples a
+    // smoothed pose while physics and scripts keep using the real transform.
+    // Players clear the overrides after the frame has been rendered and before
+    // physics or scripts run again.
+    void SetPresentationOverride(int objectId, const SceneTransform& transform);
+    void ClearPresentationOverrides() { presentationOverrides_.clear(); }
+    bool HasPresentationOverrides() const { return !presentationOverrides_.empty(); }
+
     std::vector<int> ChildCollectionIds(int parentCollectionId) const;
     std::vector<int> RootObjectIdsInCollection(int collectionId) const;
     std::vector<int> ChildObjectIds(int parentObjectId) const;
@@ -846,6 +861,8 @@ private:
 
     std::vector<SceneCollection> collections_;
     std::vector<SceneObject> objects_;
+    // (objectId, local transform) pairs set through SetPresentationOverride.
+    std::vector<std::pair<int, SceneTransform>> presentationOverrides_;
     std::vector<SceneActionClip> actions_;
     int rootId_ = 1;
     int nextId_ = 2;

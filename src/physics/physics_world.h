@@ -164,6 +164,64 @@ inline M3 M3Orthonormalize(const M3& r) {
     return M3FromColumns(c0, c1, c2);
 }
 
+struct Quat {
+    float x = 0.0f, y = 0.0f, z = 0.0f, w = 1.0f;
+};
+
+// Rotation matrix (orthonormal, column-vector convention) to quaternion.
+inline Quat QuatFromM3(const M3& r) {
+    Quat q;
+    const float trace = r.m[0][0] + r.m[1][1] + r.m[2][2];
+    if (trace > 0.0f) {
+        const float s = std::sqrt(trace + 1.0f) * 2.0f;
+        q.w = 0.25f * s;
+        q.x = (r.m[2][1] - r.m[1][2]) / s;
+        q.y = (r.m[0][2] - r.m[2][0]) / s;
+        q.z = (r.m[1][0] - r.m[0][1]) / s;
+    } else if (r.m[0][0] > r.m[1][1] && r.m[0][0] > r.m[2][2]) {
+        const float s = std::sqrt(1.0f + r.m[0][0] - r.m[1][1] - r.m[2][2]) * 2.0f;
+        q.w = (r.m[2][1] - r.m[1][2]) / s;
+        q.x = 0.25f * s;
+        q.y = (r.m[0][1] + r.m[1][0]) / s;
+        q.z = (r.m[0][2] + r.m[2][0]) / s;
+    } else if (r.m[1][1] > r.m[2][2]) {
+        const float s = std::sqrt(1.0f + r.m[1][1] - r.m[0][0] - r.m[2][2]) * 2.0f;
+        q.w = (r.m[0][2] - r.m[2][0]) / s;
+        q.x = (r.m[0][1] + r.m[1][0]) / s;
+        q.y = 0.25f * s;
+        q.z = (r.m[1][2] + r.m[2][1]) / s;
+    } else {
+        const float s = std::sqrt(1.0f + r.m[2][2] - r.m[0][0] - r.m[1][1]) * 2.0f;
+        q.w = (r.m[1][0] - r.m[0][1]) / s;
+        q.x = (r.m[0][2] + r.m[2][0]) / s;
+        q.y = (r.m[1][2] + r.m[2][1]) / s;
+        q.z = 0.25f * s;
+    }
+    return q;
+}
+
+// Shortest-arc rotation interpolation: returns the rotation reached after
+// turning `t` of the way from `a` to `b` (both orthonormal matrices).
+inline M3 M3Interpolate(const M3& a, const M3& b, float t) {
+    if (t <= 0.0f) return a;
+    if (t >= 1.0f) return b;
+    const M3 delta = M3Mul(b, M3Transpose(a));
+    Quat q = QuatFromM3(delta);
+    if (q.w < 0.0f) {
+        q.x = -q.x;
+        q.y = -q.y;
+        q.z = -q.z;
+        q.w = -q.w;
+    }
+    const Vec3 axis{q.x, q.y, q.z};
+    const float length = PLength(axis);
+    if (length < 1.0e-7f) {
+        return b;
+    }
+    const float angle = 2.0f * std::atan2(length, q.w);
+    return M3Orthonormalize(M3Mul(M3FromAxisAngle(axis, angle * t), a));
+}
+
 inline Vec3 Mat4Point(const Mat4& m, const Vec3& p) {
     return {m.m[0][0] * p.x + m.m[0][1] * p.y + m.m[0][2] * p.z + m.m[0][3],
             m.m[1][0] * p.x + m.m[1][1] * p.y + m.m[1][2] * p.z + m.m[1][3],
@@ -726,6 +784,8 @@ public:
         Body* body = Find(objectId);
         if (!body) return;
         body->position = position;
+        // A teleport must show up immediately: never blend from the old pose.
+        body->prevValid = false;
         SyncToDocument(doc);
     }
 
@@ -733,6 +793,7 @@ public:
         Body* body = Find(objectId);
         if (!body) return;
         body->orientation = detail::M3FromEuler(eulerDegrees);
+        body->prevValid = false;
         SyncToDocument(doc);
     }
 
@@ -830,6 +891,7 @@ public:
         dt = std::min(dt, 0.5f);
         EnsureBodies(doc);
         SyncToDocument(doc);
+        RememberPreviousPoses();
         const int substeps = std::clamp(static_cast<int>(std::ceil(dt / 0.0125f)), 1, 8);
         const float h = dt / static_cast<float>(substeps);
         for (int sub = 0; sub < substeps; ++sub) {
@@ -861,6 +923,54 @@ public:
         return result;
     }
 
+    // ---- Automatic interpolation (Rigidbody 自动补帧) ----------------------
+    // Step() remembers each interpolating body's pose before the step. A
+    // renderer can then sample between the previous and the current fixed-step
+    // pose with `alpha` in [0, 1) (elapsed / fixed interval) while the physics
+    // and script-visible transform stay at the current simulation pose.
+
+    // Interpolated local pose of one body. Returns false when the object has
+    // no dynamic Rigidbody. A body whose 自动补帧 is off (or that was just
+    // teleported) reports its current pose instead.
+    bool GetInterpolatedPose(int objectId, float alpha, Vec3& position,
+                             Vec3& rotationEuler) const {
+        const Body* body = ConstFind(objectId);
+        if (body == nullptr) return false;
+        if (!body->prevValid) {
+            position = body->position;
+            rotationEuler = detail::M3ToEuler(body->orientation);
+            return true;
+        }
+        const float t = std::clamp(alpha, 0.0f, 1.0f);
+        position = detail::PAdd(
+            body->prevPosition,
+            detail::PMul(detail::PSub(body->position, body->prevPosition), t));
+        rotationEuler = detail::M3ToEuler(
+            detail::M3Interpolate(body->prevOrientation, body->orientation, t));
+        return true;
+    }
+
+    // Writes one presentation-only local pose override per Rigidbody whose
+    // 自动补帧 is enabled into `doc`. The overrides feed rendering only:
+    // WorldMatrix() honours them (so children, including a child Camera, follow
+    // the smooth parent), while scripts and physics keep the real transforms.
+    // The caller must clear the overrides before the next physics / script
+    // evaluation and after rendering.
+    void ApplyPresentationOverrides(SceneDocument& doc, float alpha) const {
+        for (const auto& entry : bodies_) {
+            const Body& body = entry.second;
+            if (!body.dynamic || !body.interpolate) continue;
+            const SceneObject* object = doc.FindObject(body.objectId);
+            if (object == nullptr || !object->rigidbody.has_value() ||
+                !object->rigidbody->interpolate) {
+                continue;
+            }
+            SceneTransform pose = object->transform;
+            GetInterpolatedPose(body.objectId, alpha, pose.position, pose.rotation);
+            doc.SetPresentationOverride(body.objectId, pose);
+        }
+    }
+
 private:
     struct Body {
         int objectId = -1;
@@ -876,6 +986,12 @@ private:
         float drag = 0.0f;
         float angularDrag = 0.0f;
         bool useGravity = true;
+        bool interpolate = false;
+        // Pose before the most recent Step(), used only for rendering with
+        // 自动补帧. prevValid is false when interpolation is off / teleported.
+        bool prevValid = false;
+        Vec3 prevPosition{};
+        detail::M3 prevOrientation = detail::M3Identity();
     };
 
     struct Instance {
@@ -948,6 +1064,22 @@ private:
         return -1;
     }
 
+    // Called once at the beginning of a fixed step: the body state before the
+    // step becomes the interpolation source while the integrator advances the
+    // current state.
+    void RememberPreviousPoses() {
+        for (auto& entry : bodies_) {
+            Body& body = entry.second;
+            if (!body.dynamic || !body.interpolate) {
+                body.prevValid = false;
+                continue;
+            }
+            body.prevPosition = body.position;
+            body.prevOrientation = body.orientation;
+            body.prevValid = true;
+        }
+    }
+
     void EnsureBodies(SceneDocument& doc) {
         std::set<int> live;
         for (const SceneObject& object : doc.Objects()) {
@@ -981,6 +1113,17 @@ private:
             body.drag = std::max(0.0f, rb.drag);
             body.angularDrag = std::max(0.0f, rb.angularDrag);
             body.useGravity = rb.useGravity;
+            body.interpolate = rb.interpolate;
+            if (!body.interpolate) {
+                body.prevValid = false;
+            } else if (!body.prevValid) {
+                // Newly enabled (or freshly created): start with a still
+                // history so the first rendered frame never blends from a
+                // stale pose.
+                body.prevPosition = body.position;
+                body.prevOrientation = body.orientation;
+                body.prevValid = true;
+            }
 
             // Inertia: sum of the shapes owned by this body, mass split evenly.
             float inertia[3] = {0.0f, 0.0f, 0.0f};

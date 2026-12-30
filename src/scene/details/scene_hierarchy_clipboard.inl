@@ -305,12 +305,31 @@ Mat4 SceneDocument::WorldMatrix(int objectId) const {
     if (!object) {
         return IdentityMat4();
     }
-    const Mat4 local = SceneLocalMatrix(object->transform);
+    // Rendering may override the local pose (Rigidbody auto interpolation);
+    // every other consumer sees the saved/simulated transform.
+    const SceneTransform* transform = &object->transform;
+    for (const auto& entry : presentationOverrides_) {
+        if (entry.first == objectId) {
+            transform = &entry.second;
+            break;
+        }
+    }
+    const Mat4 local = SceneLocalMatrix(*transform);
     if (object->parentObjectId < 0 || !IsObject(object->parentObjectId)) {
         return local;
     }
     const Mat4 parentWorld = WorldMatrix(object->parentObjectId);
     return MultiplyMat4(MultiplyMat4(parentWorld, object->parentInverse), local);
+}
+
+void SceneDocument::SetPresentationOverride(int objectId, const SceneTransform& transform) {
+    for (auto& entry : presentationOverrides_) {
+        if (entry.first == objectId) {
+            entry.second = transform;
+            return;
+        }
+    }
+    presentationOverrides_.emplace_back(objectId, transform);
 }
 
 bool SceneDocument::ClearObjectParent(int objectId) {

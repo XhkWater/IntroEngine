@@ -377,6 +377,10 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
                            object->rigidbody.has_value()) {
                     object->rigidbody->useGravity = !object->rigidbody->useGravity;
                     toggled = true;
+                } else if (field == ScenePropertyField::RigidbodyInterpolate &&
+                           object->rigidbody.has_value()) {
+                    object->rigidbody->interpolate = !object->rigidbody->interpolate;
+                    toggled = true;
                 }
                 if (toggled) {
                     MarkSceneDirty(panel);

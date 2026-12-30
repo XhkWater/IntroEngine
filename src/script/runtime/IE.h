@@ -1538,6 +1538,13 @@ struct Rigidbody {
         return Object().SetBool("Rigidbody", "useGravity", value);
     }
     bool IsUsingGravity() const { return GetUseGravity(); }
+    // 自动补帧: render this body (and its children, including a Camera) smoothly
+    // between fixed physics steps. Off by default; physics and scripts keep
+    // reading the real simulation pose.
+    bool GetInterpolate() const { return Object().GetBool("Rigidbody", "interpolate", false); }
+    bool SetInterpolate(bool value) {
+        return Object().SetBool("Rigidbody", "interpolate", value);
+    }
 
     bool AddForce(const Vector3& force, ForceMode mode = ForceMode::Force) {
         return PhysicsApply(0, force.x, force.y, force.z, 0, 0, 0, 0, 0, mode);

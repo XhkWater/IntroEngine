@@ -42,7 +42,8 @@ Transform 的 G / R / S 操作一致（关闭该按钮后 G / R / S 仍作用于
 ## Rigidbody 组件
 
 每个物体最多一个 Rigidbody，字段：`mass`（质量，> 0）、`drag`（阻力）、
-`angularDrag`（角阻力）、`useGravity`（重力开关）。带有 Rigidbody 的物体会用
+`angularDrag`（角阻力）、`useGravity`（重力开关）、`interpolate`（自动补帧，默认
+关闭）。带有 Rigidbody 的物体会用
 **自己及所有子物体上非触发器的 Collider** 参与碰撞；没有 Rigidbody 的 Collider
 是静态障碍。
 
@@ -77,6 +78,7 @@ public:
         body->GetDrag(); body->SetDrag(0.1f);
         body->GetAngularDrag(); body->SetAngularDrag(0.05f);
         body->GetUseGravity(); body->SetUseGravity(true);
+        body->GetInterpolate(); body->SetInterpolate(true);  // 自动补帧，默认 false
 
         // 力（ForceMode: Force / Impulse / Acceleration / VelocityChange）
         body->AddForce(IE::Vector3::up * 10.0f);                       // 持续力（下一物理步生效）
@@ -113,6 +115,7 @@ go.SetInt("Collider", "shape", static_cast<int>(IE::ColliderShape::Capsule));
 go.SetFloat("Collider", "capsuleRadius", 0.5f);
 go.SetFloat("Rigidbody", "mass", 3.0f);         // 实时生效
 go.SetBool("Rigidbody", "useGravity", false);
+go.SetBool("Rigidbody", "interpolate", true);   // 自动补帧
 go.SetVector3("Rigidbody", "velocity", {0.0f, 0.0f, 5.0f});
 ```
 
@@ -138,3 +141,17 @@ IE::GameObject ball = IE::Scene::CreateObject(
   Trigger 回调；同一刚体自身及子碰撞体之间不产生回调。
 - 碰撞回调发送到碰撞体所在物体和拥有它的 Rigidbody 物体上的所有脚本组件。
 - 物理仅在 FixedUpdate 之后步进；`Update` 中施加的力会在下一个固定步生效。
+
+## 自动补帧（Rigidbody Interpolate）
+
+- 属性面板 Rigidbody 卡片的 **自动补帧** 开关默认关闭；运行时可用
+  `SetInterpolate(true)` 或 `SetField("Rigidbody", "interpolate", true)` 开启。
+- 开启后，播放器按 `累加器 / 固定步长`（0 ~ 1）在**上一次**与**当前**固定步姿态之间
+  插值并只把结果用于渲染；画面不再每 0.02 秒跳一次。物理模拟和脚本读取到的
+  Rigidbody / Transform 仍是当前物理步的值。
+- 渲染时作为该刚体子物体的 Camera 会跟随插值后的父物体变换，所以相机画面同样
+  流畅；刚体的所有子物体（模型、灯光等）也会一起平滑。
+- `SetPosition` / `SetRotation` / `MovePosition` 属于传送：会直接显示新位置，不会
+  从旧位置滑过去。关闭自动补帧后显示当前物理姿态；再次开启时从最近的固定步开始
+  平滑过渡。
+- 该选项保存在场景文件的 `rigidbody.interpolate` 中，旧场景缺省为关闭。

@@ -1021,6 +1021,8 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                         }
                         if (row.field == ScenePropertyField::RigidbodyUseGravity) {
                             drawToggleField(field, active->rigidbody->useGravity);
+                        } else if (row.field == ScenePropertyField::RigidbodyInterpolate) {
+                            drawToggleField(field, active->rigidbody->interpolate);
                         } else {
                             drawEditableField(field, row.field,
                                               FormatRigidbodyFieldValue(*active->rigidbody,

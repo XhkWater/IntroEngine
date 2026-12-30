@@ -159,7 +159,8 @@ enum class ScenePropertyField : int {
     RigidbodyDrag = 75,
     RigidbodyAngularDrag = 76,
     RigidbodyUseGravity = 77,
-    Count = 78,
+    RigidbodyInterpolate = 78,
+    Count = 79,
 };
 
 // Top-left mode capsule of the 3D viewport. Object Mode selects whole objects,
@@ -614,6 +615,8 @@ public:
     int AddUiObjectForPreview(int panelId, SceneUiWidgetType type);
     int SceneObjectScriptCount(int panelId, int objectId) const;
     bool SceneObjectColliderForPreview(int panelId, int objectId, SceneCollider* out) const;
+    bool SceneObjectRigidbodyForPreview(int panelId, int objectId,
+                                        SceneRigidbody* out) const;
     bool SetSceneColliderFieldForPreview(int panelId, int objectId, ScenePropertyField field,
                                          float value, std::string* error = nullptr);
     bool AttachScriptFileForPreview(int panelId, int objectId,

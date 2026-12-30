@@ -107,7 +107,8 @@ bool IsColliderField(ScenePropertyField field) {
 
 bool IsRigidbodyField(ScenePropertyField field) {
     return static_cast<int>(field) >= static_cast<int>(ScenePropertyField::RigidbodyMass) &&
-           static_cast<int>(field) <= static_cast<int>(ScenePropertyField::RigidbodyUseGravity);
+           static_cast<int>(field) <=
+               static_cast<int>(ScenePropertyField::RigidbodyInterpolate);
 }
 
 bool IsColliderEnumField(ScenePropertyField field) {
@@ -123,7 +124,8 @@ bool IsRigidbodyEnumField(ScenePropertyField field) {
 // Boolean component fields drawn as an on/off switch and toggled on click.
 bool IsSceneBoolField(ScenePropertyField field) {
     return field == ScenePropertyField::ColliderIsTrigger ||
-           field == ScenePropertyField::RigidbodyUseGravity;
+           field == ScenePropertyField::RigidbodyUseGravity ||
+           field == ScenePropertyField::RigidbodyInterpolate;
 }
 
 // For the first (X) field of an XYZ triple returns that X field, for Y / Z
@@ -539,7 +541,7 @@ bool SameSceneColliderValues(const SceneCollider& a, const SceneCollider& b) {
 
 bool SameSceneRigidbodyValues(const SceneRigidbody& a, const SceneRigidbody& b) {
     return a.mass == b.mass && a.drag == b.drag && a.angularDrag == b.angularDrag &&
-           a.useGravity == b.useGravity;
+           a.useGravity == b.useGravity && a.interpolate == b.interpolate;
 }
 
 // Timeline label shown by 编辑 -> 重做历史 for a confirmed property edit.
@@ -670,6 +672,8 @@ const char* ScenePropertyHistoryLabel(ScenePropertyField field) {
         return "修改阻力";
     case ScenePropertyField::RigidbodyUseGravity:
         return "切换重力";
+    case ScenePropertyField::RigidbodyInterpolate:
+        return "切换自动补帧";
     default:
         return "修改属性";
     }
@@ -889,6 +893,7 @@ std::vector<SceneLightRow> BuildSceneRigidbodyRows(const SceneObject& object) {
     rows.push_back({ScenePropertyField::RigidbodyDrag, "阻力"});
     rows.push_back({ScenePropertyField::RigidbodyAngularDrag, "角阻力"});
     rows.push_back({ScenePropertyField::RigidbodyUseGravity, "重力"});
+    rows.push_back({ScenePropertyField::RigidbodyInterpolate, "自动补帧"});
     return rows;
 }
 
@@ -947,6 +952,8 @@ float SceneRigidbodyFieldValue(const SceneRigidbody& rigidbody, ScenePropertyFie
         return rigidbody.angularDrag;
     case ScenePropertyField::RigidbodyUseGravity:
         return rigidbody.useGravity ? 1.0f : 0.0f;
+    case ScenePropertyField::RigidbodyInterpolate:
+        return rigidbody.interpolate ? 1.0f : 0.0f;
     default:
         return 0.0f;
     }
@@ -968,6 +975,9 @@ std::string FormatColliderFieldValue(const SceneCollider& collider, ScenePropert
 std::string FormatRigidbodyFieldValue(const SceneRigidbody& rigidbody, ScenePropertyField field) {
     if (field == ScenePropertyField::RigidbodyUseGravity) {
         return rigidbody.useGravity ? "true" : "false";
+    }
+    if (field == ScenePropertyField::RigidbodyInterpolate) {
+        return rigidbody.interpolate ? "true" : "false";
     }
     return FormatSceneNumber(SceneRigidbodyFieldValue(rigidbody, field));
 }

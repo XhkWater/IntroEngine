@@ -4,6 +4,7 @@ SceneDocument::SceneDocument() { Reset(); }
 void SceneDocument::Reset() {
     collections_.clear();
     objects_.clear();
+    presentationOverrides_.clear();
     actions_.clear();
     rootId_ = 1;
     nextId_ = 2;

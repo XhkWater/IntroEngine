@@ -2307,7 +2307,7 @@ int PlayerApiGetFieldType(int objectId, const char* component, const char* field
         if (!object->rigidbody.has_value()) {
             return -1;
         }
-        if (name == "useGravity") return 2;
+        if (name == "useGravity" || name == "interpolate") return 2;
         if (name == "position" || name == "rotation" || name == "velocity" ||
             name == "angularVelocity") {
             return 3;
@@ -2479,6 +2479,7 @@ bool PlayerApiGetFieldValue(int objectId, const char* component, const char* fie
         if (name == "drag") { out[0] = rigidbody.drag; return true; }
         if (name == "angularDrag") { out[0] = rigidbody.angularDrag; return true; }
         if (name == "useGravity") { out[0] = rigidbody.useGravity ? 1.0 : 0.0; return true; }
+        if (name == "interpolate") { out[0] = rigidbody.interpolate ? 1.0 : 0.0; return true; }
         if (name == "position") {
             out[0] = object->transform.position.x;
             out[1] = object->transform.position.y;
@@ -2758,6 +2759,7 @@ bool PlayerApiSetFieldValue(int objectId, const char* component, const char* fie
             return true;
         }
         if (name == "useGravity") { rigidbody.useGravity = in[0] != 0.0; return true; }
+        if (name == "interpolate") { rigidbody.interpolate = in[0] != 0.0; return true; }
         const float x = static_cast<float>(in[0]);
         const float y = static_cast<float>(in[1]);
         const float z = static_cast<float>(in[2]);
@@ -3574,6 +3576,37 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         PlayerUpdateActionPlaybacks(dt);
         PlayerAudioUpdate(dt);
 
+        // ---- Rigidbody automatic interpolation (自动补帧) ------------------
+        // A Rigidbody with interpolation enabled is rendered between its pose
+        // before the last fixed step and its current pose, sampled by how far
+        // the fixed-step accumulator is into the next step. The simulation
+        // document keeps the real stepped transforms; the overrides are
+        // presentation-only and are cleared again right after RenderWindow.
+        const float interpolationAlpha =
+            g_fixedInterval > 0.0f
+                ? std::clamp(g_fixedAccumulator / g_fixedInterval, 0.0f, 1.0f)
+                : 0.0f;
+        if (g_physicsWorld != nullptr) {
+            g_physicsWorld->ApplyPresentationOverrides(doc, interpolationAlpha);
+        }
+
+        // Rebuild the camera from the (possibly interpolated) scene: a Camera
+        // parented below an interpolating Rigidbody then sees a smooth parent
+        // transform, and the drawn UI / 3D view share the same camera.
+        if (!BuildGpuCamera(doc, camera)) {
+            camera = GpuSceneCamera{};
+        }
+        uiCamera = UiWidgetCamera{};
+        uiCamera.eye = camera.eye;
+        uiCamera.right = camera.right;
+        uiCamera.up = camera.up;
+        uiCamera.forward = camera.forward;
+        uiCamera.perspective = camera.perspective;
+        uiCamera.tanHalfFov = camera.tanHalfFov;
+        uiCamera.orthoSize = camera.orthoSize;
+        uiCamera.nearPlane = camera.nearPlane;
+        uiCamera.farPlane = camera.farPlane;
+
         // ---- Prepare the scene for the GPU through the default camera ----
         // Material evaluation / texture uploads happen here, before the UI
         // renderer waits on or acquires a swapchain image. The scene is then
@@ -3581,6 +3614,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         // sits between scene work and presentation.
         if (!gpuScene->PrepareFrame(doc, camera, projectRoot, static_cast<uint32_t>(fbWidth),
                                     static_cast<uint32_t>(fbHeight))) {
+            doc.ClearPresentationOverrides();
             logLine("[错误] GPU 场景准备失败");
             exitCode = 8;
             break;
@@ -3601,6 +3635,9 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                     gpuScene->RecordFrame(commandBuffer, frameIndex, backgroundView);
                 return sceneRecorded;
             });
+        // The presentation overrides must never leak into physics or scripts
+        // (they are only meaningful to the frame that was just recorded).
+        doc.ClearPresentationOverrides();
         if (!presented) {
             if (renderer->DeviceLost()) {
                 logLine("[错误] 运行窗口图形设备已丢失，无法继续渲染");
