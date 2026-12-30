@@ -1473,6 +1473,7 @@ private:
         std::vector<SceneLight> lightOriginals;
         // Collider G / R / S target: snapshot of the edited Collider component.
         int colliderObjectId = -1;
+        int colliderIndex = 0;
         SceneCollider colliderOriginal;
         bool restoreCollider = false;
         // Mesh-vertex editing target (Edit Mode G / R / S).

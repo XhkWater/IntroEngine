@@ -328,8 +328,14 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
         // "编辑碰撞体": G / R / S edit the active object's Collider shape
         // (position / rotation / size) instead of its Transform.
         SceneObject* active = doc.FindObject(state.activeObject);
-        if (active != nullptr && active->collider.has_value()) {
-            const SceneCollider& collider = *active->collider;
+        const int colliderIndex =
+            active != nullptr ? std::clamp(state.activeCollider, 0,
+                                           std::max(0, active->ColliderCount() - 1))
+                              : 0;
+        const SceneCollider* activeCollider =
+            active != nullptr ? active->ColliderAt(colliderIndex) : nullptr;
+        if (active != nullptr && activeCollider != nullptr) {
+            const SceneCollider& collider = *activeCollider;
             if (collider.shape == SceneColliderShape::Auto) {
                 // An auto (mesh) collider has no independent relative
                 // transform. Consume G / R / S as no-ops instead of letting
@@ -370,6 +376,7 @@ bool EditorWorkspace::TryStartSceneTransformModal(const UiInput& input) {
             modal.objectIds.push_back(active->id);
             modal.originals.push_back(active->transform);
             modal.colliderObjectId = active->id;
+            modal.colliderIndex = colliderIndex;
             modal.colliderOriginal = collider;
             modal.restoreCollider = true;
             transformModal_ = std::move(modal);
@@ -981,7 +988,9 @@ void EditorWorkspace::ApplySceneTransformModalDelta(const Vec3& delta, float ang
     }
     if (transformModal_.target == SceneTransformTarget::Collider) {
         SceneObject* object = doc.FindObject(transformModal_.colliderObjectId);
-        if (!object || !object->collider.has_value() || !transformModal_.restoreCollider) {
+        SceneCollider* colliderTarget =
+            object != nullptr ? object->ColliderAt(transformModal_.colliderIndex) : nullptr;
+        if (colliderTarget == nullptr || !transformModal_.restoreCollider) {
             transformModal_.changed = false;
             return;
         }
@@ -1059,7 +1068,7 @@ void EditorWorkspace::ApplySceneTransformModalDelta(const Vec3& delta, float ang
                 }
             }
         }
-        *object->collider = next;
+        *colliderTarget = next;
         const auto sameCollider = [](const SceneCollider& a, const SceneCollider& b) {
             const auto sameVec = [](const Vec3& x, const Vec3& y) {
                 return x.x == y.x && x.y == y.y && x.z == y.z;
@@ -1719,7 +1728,10 @@ void EditorWorkspace::CancelSceneTransformModal() {
                 if (SceneObject* object =
                         state.doc.FindObject(transformModal_.colliderObjectId)) {
                     if (object->collider.has_value()) {
-                        *object->collider = transformModal_.colliderOriginal;
+                        if (SceneCollider* collider =
+                                object->ColliderAt(transformModal_.colliderIndex)) {
+                            *collider = transformModal_.colliderOriginal;
+                        }
                     }
                 }
             }

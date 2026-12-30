@@ -892,8 +892,15 @@ void EditorWorkspace::DrawSceneViewport(DrawList& drawList, Panel& panel) {
         if (panel.scene.colliderEditMode && !panel.scene.editMode &&
             !panel.scene.materialMode && !panel.scene.poseMode) {
             const SceneObject* active = doc.FindObject(panel.scene.activeObject);
-            if (active != nullptr && active->collider.has_value()) {
-                const SceneCollider& collider = *active->collider;
+            const int colliderIndex =
+                active != nullptr
+                    ? std::clamp(panel.scene.activeCollider, 0,
+                                 std::max(0, active->ColliderCount() - 1))
+                    : 0;
+            const SceneCollider* activeCollider =
+                active != nullptr ? active->ColliderAt(colliderIndex) : nullptr;
+            if (active != nullptr && activeCollider != nullptr) {
+                const SceneCollider& collider = *activeCollider;
                 const Mat4 world = doc.WorldMatrix(active->id);
                 const Vec3 worldCols[3] = {{world.m[0][0], world.m[1][0], world.m[2][0]},
                                            {world.m[0][1], world.m[1][1], world.m[2][1]},
