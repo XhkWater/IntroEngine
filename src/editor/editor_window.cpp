@@ -121,6 +121,7 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
     }
     dark_ = darkTheme;
     themeMode_ = themeMode;
+    themeSelection_ = ThemeModeStorageName(themeMode);
     validationEnabled_ = enableValidation;
     theme_ = MakeTheme(dark_);
     projectRoot_ = projectRoot;
@@ -275,9 +276,18 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
 
     Plugins().BindEditor(
         &page_->Workspace(),
-        [this](const std::string& mode) { ApplyThemeModeFromSettings(ParseThemeMode(mode)); },
+        [this](const std::string& mode) { ApplyThemeSelection(mode); },
         hwnd_);
     lastPluginTickTime_ = 0.0;
+    {
+        std::string storedSelection;
+        if (LoadThemeSelection(ThemePreferencePath(), storedSelection) &&
+            storedSelection != themeSelection_ &&
+            storedSelection != "system" && storedSelection != "light" &&
+            storedSelection != "dark") {
+            ApplyThemeSelection(storedSelection);
+        }
+    }
 
     handCursor_ = glfwCreateStandardCursor(GLFW_POINTING_HAND_CURSOR);
     ibeamCursor_ = glfwCreateStandardCursor(GLFW_IBEAM_CURSOR);
@@ -399,8 +409,16 @@ void EditorWindow::SaveLayoutToStore() {
 }
 
 void EditorWindow::ApplyTheme(bool darkTheme) {
-    dark_ = darkTheme;
-    theme_ = MakeTheme(dark_);
+    Theme nextTheme = MakeTheme(darkTheme);
+    if (themeSelection_ != "system" && themeSelection_ != "light" &&
+        themeSelection_ != "dark") {
+        Theme pluginTheme;
+        if (Plugins().BuildPluginTheme(themeSelection_, &pluginTheme)) {
+            nextTheme = pluginTheme;
+        }
+    }
+    dark_ = nextTheme.dark;
+    theme_ = nextTheme;
     if (page_) {
         page_->SetTheme(theme_);
     }
@@ -735,6 +753,8 @@ bool EditorWindow::RenderFrame() {
                                : 0.0f;
                 dt = std::clamp(dt, 0.0f, 0.1f);
                 lastPluginTickTime_ = nowTime;
+                pluginFrameTime_ = nowTime;
+                pluginFrameDt_ = dt;
                 Plugins().Tick(nowTime, dt);
             }
             if (sceneSettingsWindow_ && sceneSettingsPanelId_ > 0 &&
@@ -766,8 +786,30 @@ bool EditorWindow::RenderFrame() {
 
             drawList_->Clear();
             page_->Draw(*drawList_);
-            editorRendered =
-                renderer_->RenderWindow(*drawList_, fonts_, theme_.editorBg);
+            const auto renderPluginPanels = [this](const UiRenderer::FrameRecordContext& record) {
+                if (!vulkan_) return;
+                PluginVulkanFrameContext context;
+                context.instance = reinterpret_cast<uint64_t>(vulkan_->instance);
+                context.physicalDevice = reinterpret_cast<uint64_t>(vulkan_->physicalDevice);
+                context.device = reinterpret_cast<uint64_t>(vulkan_->device);
+                context.graphicsQueue = reinterpret_cast<uint64_t>(vulkan_->graphicsQueue);
+                context.graphicsFamily = vulkan_->graphicsFamily;
+                context.commandBuffer = reinterpret_cast<uint64_t>(record.commandBuffer);
+                context.renderPass = reinterpret_cast<uint64_t>(record.renderPass);
+                context.framebuffer = reinterpret_cast<uint64_t>(record.framebuffer);
+                context.framebufferWidth = record.extent.width;
+                context.framebufferHeight = record.extent.height;
+                context.format = static_cast<uint32_t>(record.format);
+                context.sampleCount = static_cast<uint32_t>(record.samples);
+                context.frameIndex = record.frameIndex;
+                context.scale = scale_;
+                context.time = static_cast<float>(pluginFrameTime_);
+                context.dt = pluginFrameDt_;
+                context.dark = theme_.dark;
+                Plugins().RenderPluginPanels(context);
+            };
+            editorRendered = renderer_->RenderWindow(*drawList_, fonts_, theme_.editorBg,
+                                                     VK_NULL_HANDLE, {}, renderPluginPanels);
         }
     }
 
@@ -1244,13 +1286,21 @@ void EditorWindow::OpenSettings() {
     settings->onThemeModeChanged = [this](ThemeMode mode) {
         ApplyThemeModeFromSettings(mode);
     };
+    settings->onPluginThemeSelected = [this](const std::string& id) {
+        ApplyThemeSelection(id);
+    };
+    if (themeSelection_ != "system" && themeSelection_ != "light" &&
+        themeSelection_ != "dark") {
+        settings->SetPluginTheme(themeSelection_);
+    }
     settingsWindow_ = std::move(settings);
 }
 
 void EditorWindow::ApplyThemeModeFromSettings(ThemeMode mode) {
     themeMode_ = mode;
+    themeSelection_ = ThemeModeStorageName(mode);
     std::string error;
-    if (!SaveThemePreference(ThemePreferencePath(), mode, &error)) {
+    if (!SaveThemeSelection(ThemePreferencePath(), themeSelection_, &error)) {
         LogWarn("Could not save appearance preference: %s", error.c_str());
     }
     const bool dark = ResolveDarkTheme(mode, platform::SystemUsesDarkTheme());
@@ -1261,8 +1311,35 @@ void EditorWindow::ApplyThemeModeFromSettings(ThemeMode mode) {
     if (onThemeModeChanged) {
         onThemeModeChanged(mode);
     }
-    Plugins().NotifyThemeChanged(ThemeModeStorageName(mode));
+    Plugins().NotifyThemeChanged(themeSelection_, dark_);
     LogInfo("Theme mode changed to %s", ThemeModeStorageName(mode));
+}
+
+void EditorWindow::ApplyThemeSelection(const std::string& selectionIn) {
+    const std::string selection = selectionIn.empty() ? "system" : selectionIn;
+    const bool builtin =
+        selection == "system" || selection == "light" || selection == "dark";
+    if (builtin) {
+        ApplyThemeModeFromSettings(ParseThemeMode(selection));
+        return;
+    }
+    Theme custom;
+    if (!Plugins().BuildPluginTheme(selection, &custom)) {
+        LogWarn("Unknown theme '%s'; falling back to system", selection.c_str());
+        ApplyThemeModeFromSettings(ThemeMode::System);
+        return;
+    }
+    themeSelection_ = selection;
+    themeMode_ = custom.dark ? ThemeMode::Dark : ThemeMode::Light;
+    std::string error;
+    if (!SaveThemeSelection(ThemePreferencePath(), themeSelection_, &error)) {
+        LogWarn("Could not save appearance preference: %s", error.c_str());
+    }
+    ApplyTheme(custom.dark);
+    if (settingsWindow_) settingsWindow_->SetPluginTheme(selection);
+    if (onThemeModeChanged) onThemeModeChanged(themeMode_);
+    Plugins().NotifyThemeChanged(selection, dark_);
+    LogInfo("Theme changed to %s", selection.c_str());
 }
 
 LRESULT CALLBACK EditorWindow::WindowProc(HWND hwnd, UINT message, WPARAM wParam,

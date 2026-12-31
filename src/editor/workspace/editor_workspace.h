@@ -25,6 +25,7 @@
 #include "render/theme.h"
 #include "render/ui_widgets.h"
 #include "core/ui_types.h"
+#include "plugin/plugin_manager.h"
 
 namespace intro {
 
@@ -38,6 +39,7 @@ enum class PanelType {
     CodeEditor,
     SceneEditor,
     MaterialGraph,
+    Plugin,
 };
 
 enum class DropZone {
@@ -387,7 +389,10 @@ public:
     void SetViewport(float width, float height, float scale);
     void SetTheme(const Theme& theme);
     void SetProjectRoot(const std::filesystem::path& root);
-    void SetShortcuts(const ShortcutManager* shortcuts) { shortcuts_ = shortcuts; }
+    void SetShortcuts(ShortcutManager* shortcuts) { shortcuts_ = shortcuts; }
+    ShortcutManager& ShortcutStore() {
+        return shortcuts_ ? *shortcuts_ : fallbackShortcuts_;
+    }
     const std::filesystem::path& Root() const { return projectRoot_; }
     // Project settings: default scene, persisted in project.intro. When unset
     // the first .iscene file added to the project (oldest file) is used.
@@ -414,6 +419,17 @@ public:
     // Opens another panel. With no existing panels it covers the whole
     // workspace; otherwise it splits the active panel along its longer side.
     int OpenPanel(PanelType type);
+    // Opens a dockable panel owned by a plugin panel type registered through
+    // IntroHostApi::register_panel_type. The plugin draws its content through
+    // the Vulkan draw callback; this host draws only the title bar and close button.
+    int OpenPluginPanel(const std::string& typeId, const std::string& title,
+                        bool activate = true);
+    bool ClosePluginPanel(int panelId);
+    void ClosePluginPanelsByType(const std::string& typeId);
+    bool SetPluginPanelTitle(int panelId, const std::string& title);
+    bool ActivatePluginPanel(int panelId);
+    // Visible plugin panel content rectangles (framebuffer pixels) for drawing.
+    std::vector<PluginPanelSurface> PluginPanelSurfaces() const;
     // Opens a scene editor (or reuses an existing one) and binds it to the
     // given .iscene file.
     int OpenSceneEditor(const std::filesystem::path& scenePath);
@@ -1817,6 +1833,7 @@ private:
         SceneActionState sceneAction;
         std::unique_ptr<MaterialEditor> material;
         std::unique_ptr<CodeEditor> code;
+        std::string pluginTypeId;
     };
 
     enum class ContextMenuKind {
@@ -2529,7 +2546,7 @@ private:
     void DrawActionChildSubmenu(DrawList& drawList, float alpha, float slide);
 
     FontAtlas& fonts_;
-    const ShortcutManager* shortcuts_ = nullptr;
+    ShortcutManager* shortcuts_ = nullptr;
     ShortcutManager fallbackShortcuts_;
     Theme theme_ = MakeTheme(true);
     std::filesystem::path projectRoot_;

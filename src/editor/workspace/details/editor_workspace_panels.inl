@@ -77,6 +77,105 @@ int EditorWorkspace::OpenPanel(PanelType type) {
     return newId;
 }
 
+int EditorWorkspace::OpenPluginPanel(const std::string& typeId, const std::string& title,
+                                     bool activate) {
+    if (typeId.empty() || !Plugins().HasPanelType(typeId)) return -1;
+    ComputeLayout();
+    auto panel = std::make_unique<Panel>();
+    panel->id = nextPanelId_++;
+    panel->type = PanelType::Plugin;
+    panel->pluginTypeId = typeId;
+    panel->title = title;
+    const int newId = panel->id;
+    panels_.push_back(std::move(panel));
+    if (!root_) {
+        auto leaf = std::make_unique<LayoutNode>();
+        leaf->leaf = true;
+        leaf->panelId = newId;
+        root_ = std::move(leaf);
+    } else {
+        LayoutNode* targetLeaf = FindLeafNode(activePanelId_);
+        if (!targetLeaf) {
+            for (auto it = panels_.rbegin(); it != panels_.rend(); ++it) {
+                if ((*it)->id == newId) continue;
+                targetLeaf = FindLeafNode((*it)->id);
+                if (targetLeaf) break;
+            }
+        }
+        if (targetLeaf) {
+            const Rect bounds = targetLeaf->bounds;
+            const bool horizontal = bounds.w >= bounds.h * 1.15f;
+            auto newLeaf = std::make_unique<LayoutNode>();
+            newLeaf->leaf = true;
+            newLeaf->panelId = newId;
+            SurroundLeaf(targetLeaf, std::move(newLeaf), false, horizontal);
+        }
+    }
+    if (activate) activePanelId_ = newId;
+    ComputeLayout();
+    json payload;
+    payload["panel"] = newId;
+    payload["type"] = typeId;
+    payload["title"] = title;
+    Plugins().DispatchPanelEvent("plugin_panel_opened", payload.dump());
+    return newId;
+}
+
+bool EditorWorkspace::ClosePluginPanel(int panelId) {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::Plugin) return false;
+    const std::string typeId = panel->pluginTypeId;
+    ClosePanelInternal(panelId);
+    json payload;
+    payload["panel"] = panelId;
+    payload["type"] = typeId;
+    Plugins().DispatchPanelEvent("plugin_panel_closed", payload.dump());
+    return true;
+}
+
+void EditorWorkspace::ClosePluginPanelsByType(const std::string& typeId) {
+    std::vector<int> ids;
+    for (const auto& panel : panels_) {
+        if (panel->type == PanelType::Plugin && panel->pluginTypeId == typeId) {
+            ids.push_back(panel->id);
+        }
+    }
+    for (int id : ids) ClosePluginPanel(id);
+}
+
+bool EditorWorkspace::SetPluginPanelTitle(int panelId, const std::string& title) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::Plugin || title.empty()) return false;
+    panel->title = title;
+    return true;
+}
+
+bool EditorWorkspace::ActivatePluginPanel(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::Plugin) return false;
+    activePanelId_ = panelId;
+    ComputeLayout();
+    return true;
+}
+
+std::vector<PluginPanelSurface> EditorWorkspace::PluginPanelSurfaces() const {
+    std::vector<PluginPanelSurface> surfaces;
+    for (const auto& panel : panels_) {
+        if (panel->type != PanelType::Plugin) continue;
+        const float top = panel->headerRect.h > 0.0f ? panel->headerRect.bottom() : panel->rect.y;
+        PluginPanelSurface surface;
+        surface.panelId = panel->id;
+        surface.typeId = panel->pluginTypeId;
+        surface.x = panel->rect.x;
+        surface.y = top;
+        surface.width = panel->rect.w;
+        surface.height = std::max(0.0f, panel->rect.bottom() - top);
+        surface.active = panel->id == activePanelId_;
+        if (surface.width > 0.0f && surface.height > 0.0f) surfaces.push_back(std::move(surface));
+    }
+    return surfaces;
+}
+
 void EditorWorkspace::ClosePanelInternal(int panelId) {
     Panel* closing = FindPanel(panelId);
     if (!closing) {

@@ -26,6 +26,20 @@ public:
     using PreRecordCallback =
         std::function<bool(VkCommandBuffer, uint32_t frameIndex, VkImageView* backgroundView)>;
 
+    // State available to callbacks recorded inside the UI render pass after
+    // the CPU-drawn editor UI. Plugin panels use this to record their own
+    // Vulkan commands against the same target.
+    struct FrameRecordContext {
+        VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+        VkRenderPass renderPass = VK_NULL_HANDLE;
+        VkFramebuffer framebuffer = VK_NULL_HANDLE;
+        VkExtent2D extent{};
+        VkFormat format = VK_FORMAT_UNDEFINED;
+        VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
+        uint32_t frameIndex = 0;
+    };
+    using PostRecordCallback = std::function<void(const FrameRecordContext&)>;
+
     explicit UiRenderer(VulkanContext& context);
     ~UiRenderer();
 
@@ -38,7 +52,8 @@ public:
     // `preRecord` runs inside the same command buffer before that composite.
     bool RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color clearColor,
                       VkImageView backgroundView = VK_NULL_HANDLE,
-                      const PreRecordCallback& preRecord = {});
+                      const PreRecordCallback& preRecord = {},
+                      const PostRecordCallback& postRecord = {});
     bool RenderOffscreen(const DrawList& drawList, FontAtlas& fonts, Color clearColor,
                          const std::string& pngPath);
 
@@ -117,7 +132,8 @@ private:
     void PrepareBackground(FrameResources& frame, VkImageView view);
     void RecordDraw(VkCommandBuffer commandBuffer, VkFramebuffer framebuffer,
                     const DrawList& drawList, Color clearColor,
-                    VkImageView backgroundView = VK_NULL_HANDLE);
+                    VkImageView backgroundView = VK_NULL_HANDLE,
+                    const PostRecordCallback& postRecord = {});
     bool EnsureVertexCapacity(FrameResources& frame, VkDeviceSize bytes);
 
     VkFormat ChooseOffscreenFormat() const;

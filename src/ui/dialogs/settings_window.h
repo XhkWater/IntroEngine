@@ -38,6 +38,7 @@ public:
     void Destroy();
     void ApplyTheme(bool darkTheme);
     void SetThemeMode(ThemeMode mode);
+    void SetPluginTheme(const std::string& id);
     bool RenderFrame();
 
     bool ShouldClose() const;
@@ -45,6 +46,7 @@ public:
     GLFWwindow* Window() const { return window_; }
 
     std::function<void(ThemeMode)> onThemeModeChanged;
+    std::function<void(const std::string&)> onPluginThemeSelected;
 
 private:
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);

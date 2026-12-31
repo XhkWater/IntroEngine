@@ -2,7 +2,9 @@
 
 #include <array>
 #include <filesystem>
+#include <map>
 #include <string>
+#include <vector>
 
 namespace intro {
 
@@ -130,6 +132,18 @@ struct KeyBinding {
     bool operator!=(const KeyBinding& other) const { return !(*this == other); }
 };
 
+// One shortcut registered by a plugin. Unlike the built-in ShortcutAction
+// enum these are dynamic: they appear in 个性设置 → 快捷键 with their own
+// category and persist in shortcuts.json under "pluginShortcuts".
+struct PluginShortcutDef {
+    std::string id;
+    std::string label;
+    std::string category;
+    KeyBinding binding;
+    KeyBinding baseline;
+    KeyBinding defaultBinding;
+};
+
 ShortcutCategory ShortcutActionCategory(ShortcutAction action);
 const char* ShortcutCategoryLabel(ShortcutCategory category);
 const char* ShortcutActionId(ShortcutAction action);
@@ -162,9 +176,30 @@ public:
 
     static KeyBinding DefaultBinding(ShortcutAction action);
 
+    // Dynamic plugin shortcuts. RegisterPluginShortcut keeps an existing
+    // binding when the same id is registered again (for example after a hot
+    // reload) and otherwise starts from the stored user binding or `defaultBinding`.
+    void RegisterPluginShortcut(const std::string& id, const std::string& label,
+                                const std::string& category,
+                                const std::string& defaultBinding);
+    void UnregisterPluginShortcut(const std::string& id);
+    int PluginShortcutCount() const { return static_cast<int>(pluginShortcuts_.size()); }
+    const PluginShortcutDef& PluginShortcutAt(int index) const {
+        return pluginShortcuts_[static_cast<size_t>(index)];
+    }
+    int FindPluginShortcut(const std::string& id) const;
+    bool SetPluginShortcutBinding(int index, const KeyBinding& binding);
+    bool SetPluginShortcutBinding(const std::string& id, const KeyBinding& binding);
+    std::string DisplayPluginShortcut(int index) const;
+    std::string DisplayPluginShortcut(const std::string& id) const;
+
 private:
     std::array<KeyBinding, kShortcutActionCount> bindings_{};
     std::array<KeyBinding, kShortcutActionCount> baselineBindings_{};
+    std::vector<PluginShortcutDef> pluginShortcuts_;
+    // User bindings read from shortcuts.json keyed by plugin shortcut id, so a
+    // shortcut registered after Load still picks up its saved binding.
+    std::map<std::string, std::string> storedPluginBindings_;
 };
 
 } // namespace intro

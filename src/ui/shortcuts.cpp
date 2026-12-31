@@ -964,6 +964,10 @@ void ShortcutManager::ResetDefaults() {
     for (KeyBinding& binding : baselineBindings_) {
         binding = KeyBinding{};
     }
+    for (PluginShortcutDef& shortcut : pluginShortcuts_) {
+        shortcut.binding = shortcut.defaultBinding;
+        shortcut.baseline = shortcut.binding;
+    }
 }
 
 KeyBinding ShortcutManager::Binding(ShortcutAction action) const {
@@ -986,8 +990,69 @@ std::string ShortcutManager::Display(ShortcutAction action) const {
     return FormatKeyBinding(Binding(action));
 }
 
+int ShortcutManager::FindPluginShortcut(const std::string& id) const {
+    for (size_t i = 0; i < pluginShortcuts_.size(); ++i) {
+        if (pluginShortcuts_[i].id == id) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+void ShortcutManager::RegisterPluginShortcut(const std::string& id, const std::string& label,
+                                             const std::string& category,
+                                             const std::string& defaultBindingText) {
+    if (id.empty()) return;
+    KeyBinding defaultBinding;
+    (void)ParseKeyBinding(defaultBindingText, defaultBinding);
+    const int existing = FindPluginShortcut(id);
+    if (existing >= 0) {
+        PluginShortcutDef& shortcut = pluginShortcuts_[static_cast<size_t>(existing)];
+        shortcut.label = label;
+        shortcut.category = category;
+        shortcut.defaultBinding = defaultBinding;
+        return;
+    }
+    PluginShortcutDef shortcut;
+    shortcut.id = id;
+    shortcut.label = label.empty() ? id : label;
+    shortcut.category = category.empty() ? std::string("插件") : category;
+    shortcut.defaultBinding = defaultBinding;
+    shortcut.binding = defaultBinding;
+    const auto stored = storedPluginBindings_.find(id);
+    if (stored != storedPluginBindings_.end()) {
+        KeyBinding parsed;
+        if (ParseKeyBinding(stored->second, parsed)) shortcut.binding = parsed;
+    }
+    shortcut.baseline = shortcut.binding;
+    pluginShortcuts_.push_back(std::move(shortcut));
+}
+
+void ShortcutManager::UnregisterPluginShortcut(const std::string& id) {
+    const int index = FindPluginShortcut(id);
+    if (index >= 0) pluginShortcuts_.erase(pluginShortcuts_.begin() + index);
+}
+
+bool ShortcutManager::SetPluginShortcutBinding(int index, const KeyBinding& binding) {
+    if (index < 0 || index >= PluginShortcutCount()) return false;
+    pluginShortcuts_[static_cast<size_t>(index)].binding = binding;
+    return true;
+}
+
+bool ShortcutManager::SetPluginShortcutBinding(const std::string& id, const KeyBinding& binding) {
+    return SetPluginShortcutBinding(FindPluginShortcut(id), binding);
+}
+
+std::string ShortcutManager::DisplayPluginShortcut(int index) const {
+    if (index < 0 || index >= PluginShortcutCount()) return {};
+    return FormatKeyBinding(pluginShortcuts_[static_cast<size_t>(index)].binding);
+}
+
+std::string ShortcutManager::DisplayPluginShortcut(const std::string& id) const {
+    return DisplayPluginShortcut(FindPluginShortcut(id));
+}
+
 bool ShortcutManager::Load(const std::filesystem::path& path) {
     ResetDefaults();
+    storedPluginBindings_.clear();
     baselineBindings_ = bindings_;
     if (path.empty()) {
         return false;
@@ -1057,6 +1122,25 @@ bool ShortcutManager::Load(const std::filesystem::path& path) {
                            DefaultBinding(ShortcutAction::OutlinerAddObject));
             }
         }
+        // Plugin shortcuts: remember every saved binding by id so shortcuts
+        // registered later (after a plugin loads) still pick it up.
+        const auto pluginIt = root.find("pluginShortcuts");
+        if (pluginIt != root.end() && pluginIt->is_object()) {
+            for (auto it = pluginIt->begin(); it != pluginIt->end(); ++it) {
+                if (it.value().is_string()) {
+                    storedPluginBindings_[it.key()] = it.value().get<std::string>();
+                }
+            }
+            for (PluginShortcutDef& shortcut : pluginShortcuts_) {
+                const auto stored = storedPluginBindings_.find(shortcut.id);
+                KeyBinding parsed;
+                if (stored != storedPluginBindings_.end() &&
+                    ParseKeyBinding(stored->second, parsed)) {
+                    shortcut.binding = parsed;
+                    shortcut.baseline = parsed;
+                }
+            }
+        }
         baselineBindings_ = bindings_;
         return true;
     } catch (...) {
@@ -1085,7 +1169,7 @@ bool ShortcutManager::Save(const std::filesystem::path& path) {
         }
     }
     json root;
-    root["version"] = 5;
+    root["version"] = 6;
     json shortcuts = json::object();
     for (int i = 0; i < kShortcutActionCount; ++i) {
         const auto action = static_cast<ShortcutAction>(i);
@@ -1094,12 +1178,29 @@ bool ShortcutManager::Save(const std::filesystem::path& path) {
     }
     root["shortcuts"] = std::move(shortcuts);
 
+    // Plugin shortcuts: start from every binding on disk (keeps entries for
+    // plugins that are not currently loaded), then overlay the changes made
+    // in this instance since its baseline.
+    std::map<std::string, std::string> pluginShortcuts = latest.storedPluginBindings_;
+    for (const PluginShortcutDef& shortcut : pluginShortcuts_) {
+        if (shortcut.binding != shortcut.baseline) {
+            pluginShortcuts[shortcut.id] = FormatKeyBinding(shortcut.binding);
+        }
+    }
+    json pluginJson = json::object();
+    for (const auto& [id, text] : pluginShortcuts) pluginJson[id] = text;
+    root["pluginShortcuts"] = std::move(pluginJson);
+
     std::string error;
     if (!platform::WriteFileAtomically(path, root.dump(2) + "\n", &error)) {
         return false;
     }
     bindings_ = merged;
     baselineBindings_ = merged;
+    storedPluginBindings_ = std::move(pluginShortcuts);
+    for (PluginShortcutDef& shortcut : pluginShortcuts_) {
+        shortcut.baseline = shortcut.binding;
+    }
     return true;
 }
 

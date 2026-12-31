@@ -1,46 +1,12 @@
 {
   "id": "com.example.api_showcase",
   "name": "API Showcase",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "author": "Intro Engine",
-  "description": "完整示例插件：展示命令、事件、浮层、声明式设置、场景与物体操作、项目文件读写、工作区命令、主题与剪贴板等主要插件 API。",
+  "description": "API v3 综合示例：菜单、快捷键、主题、Vulkan 面板、物体类型、事件与场景/项目 API。",
   "entry": "api_showcase.dll",
+  "thirdParty": true,
   "settings": [
-    { "key": "show_overlay", "type": "toggle", "label": "显示状态浮层", "default": true },
-    { "key": "title", "type": "text", "label": "浮层标题", "default": "API Showcase" },
-    {
-      "key": "overlay_position",
-      "type": "select",
-      "label": "浮层位置",
-      "default": "top_right",
-      "options": [
-        { "value": "top_left", "label": "左上角" },
-        { "value": "top_right", "label": "右上角" },
-        { "value": "bottom_left", "label": "左下角" },
-        { "value": "bottom_right", "label": "右下角" }
-      ]
-    },
-    {
-      "key": "spawn_kind",
-      "type": "select",
-      "label": "演示生成的物体",
-      "default": "sphere",
-      "options": [
-        { "value": "cube", "label": "立方体" },
-        { "value": "sphere", "label": "球体" },
-        { "value": "cylinder", "label": "圆柱体" },
-        { "value": "light", "label": "点光源" }
-      ]
-    },
-    {
-      "key": "refresh_seconds",
-      "type": "number",
-      "label": "浮层刷新间隔（秒）",
-      "default": 2,
-      "min": 1,
-      "max": 30,
-      "step": 1
-    },
     { "key": "log_events", "type": "toggle", "label": "记录编辑器事件到日志", "default": false }
   ]
 }

@@ -239,4 +239,39 @@ bool SaveThemePreference(const std::filesystem::path& path, ThemeMode mode, std:
     return true;
 }
 
+bool LoadThemeSelection(const std::filesystem::path& path, std::string& outSelection) {
+    outSelection = ThemeModeStorageName(ThemeMode::System);
+    if (path.empty()) return false;
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) return false;
+    try {
+        json document;
+        stream >> document;
+        if (!document.is_object() || !document.contains("themeMode") ||
+            !document["themeMode"].is_string()) {
+            return false;
+        }
+        outSelection = document["themeMode"].get<std::string>();
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+bool SaveThemeSelection(const std::filesystem::path& path, const std::string& selection,
+                        std::string* error) {
+    if (path.empty()) {
+        if (error) *error = "外观设置路径为空";
+        return false;
+    }
+    json document = json::object();
+    document["themeMode"] = selection;
+    std::string writeError;
+    if (!platform::WriteFileAtomically(path, document.dump(2) + "\n", &writeError)) {
+        if (error) *error = writeError;
+        return false;
+    }
+    return true;
+}
+
 } // namespace intro

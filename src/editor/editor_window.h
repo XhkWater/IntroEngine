@@ -42,6 +42,9 @@ public:
                 ThemeMode themeMode = ThemeMode::System);
     void Destroy();
     void ApplyTheme(bool darkTheme);
+    // Applies a built-in ("system"/"light"/"dark") or plugin theme id, and
+    // persists the choice in appearance.json.
+    void ApplyThemeSelection(const std::string& selection);
     bool RenderFrame();
 
     // Consumes a pending window-close request. When a scene editor holds
@@ -102,6 +105,7 @@ private:
     HHOOK keyboardHook_ = nullptr;
     bool dark_ = true;
     ThemeMode themeMode_ = ThemeMode::System;
+    std::string themeSelection_ = "system";
     bool validationEnabled_ = false;
     Theme theme_ = MakeTheme(true);
 
@@ -146,6 +150,8 @@ private:
     bool projectSettingsRequested_ = false;
     bool exitApproved_ = false;
     double lastPluginTickTime_ = 0.0;
+    double pluginFrameTime_ = 0.0;
+    float pluginFrameDt_ = 0.0f;
     float pendingScroll_ = 0.0f;
     float pendingScrollX_ = 0.0f;
     bool pendingCtrl_ = false;

@@ -49,6 +49,8 @@ void EditorWorkspace::DrawPanel(DrawList& drawList, Panel& panel) {
         DrawCodeTitleBar(drawList, panel);
         drawList.ResetScissor();
         panel.code->Draw(drawList, CodeBodyRect(panel));
+    } else if (panel.type == PanelType::Plugin) {
+        DrawPanelHeader(drawList, panel);
     } else {
         DrawPanelHeader(drawList, panel);
         DrawPlaceholder(drawList, panel);

@@ -592,6 +592,9 @@ struct SceneObject {
     // Set on built-in shapes so serialization and the outliner know whether a
     // mesh object was created as a Cube or a Sphere.
     std::optional<SceneShapeKind> shapeKind;
+    // Serialized "type" of an object created from a plugin-registered object
+    // type (a plain string kept verbatim across saves).
+    std::string customTypeId;
     // Attached C++ script components (independent from the built-in component
     // enum list above).
     std::vector<SceneScriptInstance> scripts;

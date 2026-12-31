@@ -1373,7 +1373,7 @@ bool UiRenderer::UploadBitmapImages(FrameResources& frame, const DrawList& drawL
 
 void UiRenderer::RecordDraw(VkCommandBuffer commandBuffer, VkFramebuffer framebuffer,
                             const DrawList& drawList, Color clearColor,
-                            VkImageView backgroundView) {
+                            VkImageView backgroundView, const PostRecordCallback& postRecord) {
     FrameResources& frame = frames_[frameIndex_];
     // New glyphs are copied inside this frame's command buffer. The barrier
     // both transitions the atlas and orders the write after any previous
@@ -1535,11 +1535,23 @@ void UiRenderer::RecordDraw(VkCommandBuffer commandBuffer, VkFramebuffer framebu
         bitmap.pendingUpload = false;
     }
 
+    if (postRecord) {
+        FrameRecordContext context;
+        context.commandBuffer = commandBuffer;
+        context.renderPass = renderPass_;
+        context.framebuffer = framebuffer;
+        context.extent = extent_;
+        context.format = format_;
+        context.samples = samples_;
+        context.frameIndex = frameIndex_;
+        postRecord(context);
+    }
     vkCmdEndRenderPass(commandBuffer);
 }
 
 bool UiRenderer::RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color clearColor,
-                              VkImageView backgroundView, const PreRecordCallback& preRecord) {
+                              VkImageView backgroundView, const PreRecordCallback& preRecord,
+                              const PostRecordCallback& postRecord) {
     if (offscreen_ || swapchain_ == VK_NULL_HANDLE || deviceLost_) {
         return false;
     }
@@ -1634,7 +1646,7 @@ bool UiRenderer::RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color 
     }
     PrepareBackground(frame, effectiveBackground);
     RecordDraw(frame.commandBuffer, framebuffers_[imageIndex], drawList, clearColor,
-               effectiveBackground);
+               effectiveBackground, postRecord);
     vkEndCommandBuffer(frame.commandBuffer);
 
     VkSemaphore waitSemaphores[] = {frame.imageAvailable};

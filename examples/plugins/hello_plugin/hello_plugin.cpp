@@ -1,202 +1,140 @@
-// Hello Plugin - a complete Intro Engine native plugin example.
+// Intro Engine plugin API v3 example.
+// Build (x64 Native Tools):  build.bat
 //
-// Build (x64 Native Tools / Developer Command Prompt for VS):
-//   cl /nologo /std:c++17 /O2 /LD /MT /EHsc /utf-8 hello_plugin.cpp ^
-//      /I ..\..\..\src\plugin /Fe:hello_plugin.dll
-// or run build.bat from the same prompt.
-//
-// The resulting folder (plugin.json + hello_plugin.dll) can be installed from
-// 个性设置 -> 插件 -> 从磁盘安装. Its declared "settings" appear under the
-// plugin card in 个性设置 -> 插件 and are persisted as plugin config.
-
+// A plugin contributes real editor features: a top-level menu, a menu item in
+// 视图, an editable shortcut, a custom theme, a dockable Vulkan panel and a
+// new object type (with its category). There is no implicit 插件 menu and no
+// CPU overlay canvas any more.
 #include "intro_plugin_api.h"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <string>
 
 namespace {
 
 const IntroHostApi* g_api = nullptr;
-int g_overlaySub = 0;
-int g_updateSub = 0;
-int g_selectionSub = 0;
-int g_themeSub = 0;
-int g_configSub = 0;
-int g_cubesSpawned = 0;
-bool g_dark = true;
-bool g_showOverlay = true;
-int g_batchSize = 1;
-std::string g_title = "Hello Plugin";
-std::string g_spawnKind = "cube";
-double g_elapsed = 0.0;
+int g_panelFrames = 0;
 
-void Log(const char* message) {
-    if (g_api && g_api->log) {
-        g_api->log(g_api->host, INTRO_LOG_INFO, message);
+const char* kHelloMenu = "com.example.hello";
+const char* kPanelType = "com.example.hello.panel";
+const char* kShortcutSpawn = "com.example.hello.spawn";
+const char* kThemeId = "com.example.hello.ocean";
+const char* kObjectCategory = "com.example.hello.shapes";
+const char* kObjectType = "com.example.hello.diamond";
+
+void OnSpawn(void*);
+
+void HelloMenuCommand(void*) {
+    g_api->notify(g_api->host, "Hello Plugin v3：来自插件自有菜单的命令", 0);
+}
+
+void OpenHelloPanel(void*) {
+    const int panelId = g_api->open_panel(g_api->host, kPanelType, 1);
+    if (panelId < 0) {
+        g_api->notify(g_api->host, "无法创建 Hello 面板", 1);
     }
 }
 
-std::string ConfigString(const char* key, const char* fallback) {
-    if (!g_api) return fallback;
-    char* value = g_api->config_get(g_api->host, key);
-    if (!value) return fallback;
-    std::string result = value;
-    g_api->free_string(g_api->host, value);
-    return result;
-}
-
-void ReloadSettings() {
-    g_showOverlay = ConfigString("show_overlay", "true") != "false";
-    g_title = ConfigString("title", "Hello Plugin");
-    g_batchSize = std::atoi(ConfigString("batch_size", "1").c_str());
-    if (g_batchSize < 1) g_batchSize = 1;
-    if (g_batchSize > 10) g_batchSize = 10;
-    g_spawnKind = ConfigString("spawn_kind", "cube");
-}
-
-// ---- Menu command: 插件 -> 示例 · 添加测试物体 ----
-void CommandSpawnCube(void* /*userdata*/) {
-    if (!g_api) {
-        return;
-    }
-    int created = 0;
-    for (int i = 0; i < g_batchSize; ++i) {
-        const std::string name =
-            "Plugin " + g_spawnKind + " " + std::to_string(g_cubesSpawned + i + 1);
-        const int objectId =
-            g_api->scene_add_object(g_api->host, g_spawnKind.c_str(), -1, name.c_str());
-        if (objectId < 0) break;
-        ++created;
-        ++g_cubesSpawned;
-    }
-    if (created > 0) {
-        std::string message = "已添加 " + std::to_string(created) + " 个物体";
-        g_api->notify(g_api->host, message.c_str(), 0);
-        const std::string next = std::to_string(g_cubesSpawned);
-        g_api->config_set(g_api->host, "total_spawned", next.c_str());
-    } else {
-        g_api->notify(g_api->host, "请先打开一个场景编辑器", 1);
+void ApplyOceanTheme(void*) {
+    if (!g_api->workspace_command(g_api->host, "set_theme", kThemeId)) {
+        g_api->notify(g_api->host, "无法应用 Hello Ocean 主题", 1);
     }
 }
 
-// ---- Hook: update ----
-void OnUpdate(void* /*userdata*/, const char* /*eventName*/, const char* payload) {
-    // payload looks like {"dt":0.016,"time":12.34}
-    if (!payload) {
-        return;
-    }
-    const char* dtText = std::strstr(payload, "\"dt\":");
-    if (dtText) {
-        const double dt = std::atof(dtText + 5);
-        if (dt > 0.0 && dt < 1.0) {
-            g_elapsed += dt;
-        }
-    }
+void ResetTheme(void*) {
+    g_api->workspace_command(g_api->host, "set_theme", "system");
 }
 
-// ---- Hook: selection_changed ----
-void OnSelectionChanged(void* /*userdata*/, const char* /*eventName*/, const char* /*payload*/) {
-    if (!g_api) {
-        return;
-    }
-    char* selection = g_api->selection_get_json(g_api->host);
-    if (selection) {
-        std::string message = "当前选中：";
-        message += selection;
-        Log(message.c_str());
-        g_api->free_string(g_api->host, selection);
-    }
+void OnShortcut(void*) {
+    g_api->notify(g_api->host, "Hello 快捷键被触发", 0);
 }
 
-// ---- Hook: theme_changed ----
-void OnThemeChanged(void* /*userdata*/, const char* /*eventName*/, const char* /*payload*/) {
-    if (!g_api) {
-        return;
-    }
-    char* theme = g_api->theme_get_json(g_api->host);
-    if (theme) {
-        g_dark = std::strstr(theme, "\"dark\":true") != nullptr;
-        g_api->free_string(g_api->host, theme);
-    }
-}
-
-// ---- Hook: config_changed ----
-void OnConfigChanged(void* /*userdata*/, const char* /*eventName*/, const char* /*payload*/) {
-    ReloadSettings();
-}
-
-// ---- Overlay: a small status card in the top-right corner ----
-void DrawOverlay(void* /*userdata*/, IntroCanvas* canvas) {
-    if (!canvas || !g_api || !g_showOverlay) {
-        return;
-    }
-    const float s = canvas->scale > 0.0f ? canvas->scale : 1.0f;
-    const std::string text = g_title + "  ·  已生成 " + std::to_string(g_cubesSpawned) +
-                             "  ·  " + std::to_string(static_cast<int>(g_elapsed)) + "s";
-    const float fontSize = 13.0f * s;
-    const float textWidth = canvas->measure_text(canvas->ctx, text.c_str(), fontSize, 0);
-    const float padX = 12.0f * s;
-    const float padY = 8.0f * s;
-    const float boxW = textWidth + padX * 2.0f;
-    const float boxH = fontSize + padY * 2.0f;
-    const float x = static_cast<float>(canvas->width) - boxW - 16.0f * s;
-    const float y = 34.0f * s + 10.0f * s;
-    const uint32_t bg = canvas->dark ? 0x202027E6u : 0xF4F5F8E6u;
-    const uint32_t fg = canvas->dark ? 0xE6E6F0FFu : 0x202027FFu;
-    canvas->draw_rect(canvas->ctx, x, y, boxW, boxH, bg, 8.0f * s);
-    canvas->draw_rect_outline(canvas->ctx, x, y, boxW, boxH, 0x4C8DFF66u, 1.0f * s, 8.0f * s);
-    canvas->draw_text(canvas->ctx, x + padX, y + padY, text.c_str(), fontSize, fg, 0);
+// Called by the host inside the editor UI render pass. A real plugin would
+// create VkPipeline objects from frame->instance/device/render_pass/format/
+// sample_count once and record vkCmdBindPipeline + vkCmdDraw here. This
+// example only records the frame counter so it stays dependency-free.
+void DrawHelloPanel(void*, IntroPanelFrame* frame) {
+    ++g_panelFrames;
+    // The frame exposes: command_buffer, render_pass, framebuffer, format,
+    // sample_count, extent, panel content rect (x/y/width/height) in pixels,
+    // Vulkan instance/physical_device/device/graphics_queue/family and an
+    // input snapshot (mouse_x/y in DIPs, buttons, wheel, keys, chars).
+    (void)frame;
 }
 
 int OnLoad(const IntroHostApi* api) {
-    if (!api || api->api_version != INTRO_PLUGIN_API_VERSION) {
-        return 0;
-    }
+    if (!api || api->api_version != INTRO_PLUGIN_API_VERSION) return 0;
     g_api = api;
+    IntroHost* host = api->host;
 
-    api->register_command(api->host, "hello.spawn_cube", "添加测试物体", "示例",
-                          &CommandSpawnCube, nullptr);
-    g_updateSub = api->subscribe(api->host, "update", &OnUpdate, nullptr);
-    g_selectionSub =
-        api->subscribe(api->host, "selection_changed", &OnSelectionChanged, nullptr);
-    g_themeSub = api->subscribe(api->host, "theme_changed", &OnThemeChanged, nullptr);
-    g_configSub = api->subscribe(api->host, "config_changed", &OnConfigChanged, nullptr);
-    g_overlaySub = api->register_overlay(api->host, &DrawOverlay, nullptr);
+    // 1. Menus: a top-level menu owned by this plugin plus an item in 视图.
+    api->register_menu(host, kHelloMenu, "Hello", 100);
+    api->menu_add_item(host, kHelloMenu, "say_hi", "打个招呼", 10, nullptr,
+                       &HelloMenuCommand, nullptr);
+    api->menu_add_item(host, "view", "hello.panel", "Hello 面板", 50, nullptr,
+                       &OpenHelloPanel, nullptr);
+    api->menu_add_item(host, kHelloMenu, "ocean_theme", "应用 Hello Ocean 主题", 20,
+                       nullptr, &ApplyOceanTheme, nullptr);
+    api->menu_add_item(host, kHelloMenu, "system_theme", "恢复系统主题", 30, nullptr,
+                       &ResetTheme, nullptr);
 
-    // Read persisted config from a previous run, if any.
-    ReloadSettings();
-    if (char* value = api->config_get(api->host, "total_spawned")) {
-        g_cubesSpawned = std::atoi(value);
-        api->free_string(api->host, value);
-    }
-    if (char* theme = api->theme_get_json(api->host)) {
-        g_dark = std::strstr(theme, "\"dark\":true") != nullptr;
-        api->free_string(api->host, theme);
-    }
+    // 2. Shortcut: appears in 个性设置 -> 快捷键 under its own category and is
+    //    rebindable there. The menu item below shows its current binding.
+    api->register_shortcut(host, kShortcutSpawn, "生成 Hello 物体", "插件 · Hello",
+                           "Ctrl+Alt+H", &OnSpawn, nullptr);
+    api->menu_add_item(host, kHelloMenu, "spawn", "生成 Hello 物体", 40, kShortcutSpawn,
+                       &OnSpawn, nullptr);
 
-    api->log(api->host, INTRO_LOG_INFO, "Hello Plugin loaded");
-    api->notify(api->host, "Hello 插件已加载", 0);
+    // 3. Theme: full palette override including code syntax highlighting.
+    static const char* kOceanColors = R"({
+      "window_bg":"#0b1a24","content_bg":"#0e2230","nav_bg":"#081621",
+      "editor_bg":"#091824","accent":"#3fb6c9","accent_hover":"#55c8db",
+      "accent_pressed":"#2d97a8","text":"#e2f2f7","text_dim":"#9fc0cc",
+      "menu_bg":"#102a3a","menu_border":"#1e4558",
+      "code_bg":"#081722","code_gutter_bg":"#0a1d29",
+      "code_line_highlight":"#123243","code_selection":"#1d4b60",
+      "syntax_text":"#d7edf4","syntax_keyword":"#7fd7ff","syntax_string":"#a5e6b8",
+      "syntax_number":"#ffcf8a","syntax_comment":"#618796","syntax_function":"#8fd0ff",
+      "syntax_type":"#e9c46a","syntax_punctuation":"#b7d4de",
+      "syntax_heading":"#9fe0ff","syntax_link":"#7fd7ff","syntax_tag":"#f4a261",
+      "syntax_attribute":"#f6bd60","syntax_property":"#c3a6ff"
+    })";
+    api->register_theme(host, kThemeId, "Hello Ocean", "dark", kOceanColors);
+
+    // 4. Dockable panel type drawn by the plugin inside the host render pass.
+    api->register_panel_type(host, kPanelType, "Hello 面板", &DrawHelloPanel, nullptr);
+
+    // 5. Object category + type. The template is a normal .iscene object
+    //    (transform, mesh, components, ...) without an id.
+    static const char* kTemplate = R"({
+      "type":"com.example.hello.diamond",
+      "transform":{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]},
+      "components":["Transform","Mesh","MeshRenderer"],
+      "mesh":{
+        "vertices":[[0,0,0.9],[0.9,0,0],[0,0.9,0],[-0.9,0,0],[0,-0.9,0],[0,0,-0.9]],
+        "polygons":[[0,1,2],[0,2,3],[0,3,4],[0,4,1],[5,2,1],[5,3,2],[5,4,3],[5,1,4]],
+        "wireEdges":[]
+      },
+      "meshRenderers":[{"id":"默认","materialFile":"","materialMode":"Realtime","faces":[]}]
+    })";
+    api->register_object_category(host, kObjectCategory, "Hello 物体", 100);
+    api->register_object_type(host, kObjectType, "八面体", kObjectCategory, kTemplate, 0);
+
+    api->log(host, INTRO_LOG_INFO, "Hello Plugin v3 loaded");
     return 1;
 }
 
-void OnUnload() {
-    if (g_api) {
-        // Host removes subscriptions automatically on unload; these calls are
-        // shown here for completeness and are harmless.
-        if (g_overlaySub) g_api->unregister_overlay(g_api->host, g_overlaySub);
-        if (g_updateSub) g_api->unsubscribe(g_api->host, g_updateSub);
-        if (g_selectionSub) g_api->unsubscribe(g_api->host, g_selectionSub);
-        if (g_themeSub) g_api->unsubscribe(g_api->host, g_themeSub);
-        if (g_configSub) g_api->unsubscribe(g_api->host, g_configSub);
+void OnSpawn(void*) {
+    const int id = g_api->scene_add_object(g_api->host, kObjectType, -1, "八面体");
+    if (id < 0) {
+        g_api->notify(g_api->host, "请先打开一个场景编辑器", 1);
+    } else {
+        g_api->notify(g_api->host, "已生成八面体（插件物体类型）", 0);
     }
+}
+
+void OnUnload() {
     g_api = nullptr;
-    g_overlaySub = 0;
-    g_updateSub = 0;
-    g_selectionSub = 0;
-    g_themeSub = 0;
-    g_configSub = 0;
 }
 
 const IntroPluginDescriptor kDescriptor = {
@@ -204,9 +142,9 @@ const IntroPluginDescriptor kDescriptor = {
     sizeof(IntroPluginDescriptor),
     "com.example.hello",
     "Hello Plugin",
-    "1.1.0",
+    "2.0.0",
     "Intro Engine",
-    "示例插件：在「插件」菜单添加命令，绘制角落浮层，在场景中生成物体，并在个性设置里声明插件自己的设置项。",
+    "API v3 示例：自有菜单、快捷键、自定义主题、Vulkan 面板、自定义物体类型。",
     &OnLoad,
     &OnUnload,
 };

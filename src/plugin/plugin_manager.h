@@ -5,6 +5,9 @@
 #include <string>
 #include <vector>
 
+#include "core/ui_types.h"
+#include "render/theme.h"
+
 namespace intro {
 
 class DrawList;
@@ -46,6 +49,10 @@ struct PluginInfo {
     std::filesystem::path directory;
     bool enabled = false;
     bool loaded = false;
+    // True unless the manifest explicitly says "thirdParty": false. Third-party
+    // plugins stay disabled until the user trusts them.
+    bool thirdParty = true;
+    bool trusted = false;
     std::string error; // load / manifest error, empty when healthy
     std::vector<PluginSettingDef> settings;
 };
@@ -56,6 +63,85 @@ struct PluginCommandInfo {
     std::string label;
     std::string category;
     std::string pluginId;
+};
+
+// A top-level menu or item contributed by a loaded plugin.
+struct PluginMenuInfo {
+    std::string id;
+    std::string label;
+    int order = 0;
+    std::string pluginId;
+};
+
+struct PluginMenuItemInfo {
+    std::string menuId;
+    std::string id;
+    std::string label;
+    std::string shortcutId;
+    int order = 0;
+    std::string pluginId;
+};
+
+struct PluginThemeInfo {
+    std::string id;
+    std::string label;
+    std::string baseMode;   // "dark" | "light"
+    std::string colorsJson;
+    std::string pluginId;
+};
+
+struct PluginPanelTypeInfo {
+    std::string id;
+    std::string title;
+    std::string pluginId;
+};
+
+struct PluginObjectCategoryInfo {
+    std::string id;
+    std::string label;
+    int order = 0;
+    std::string pluginId;
+};
+
+struct PluginObjectTypeInfo {
+    std::string id;
+    std::string label;
+    std::string categoryId;
+    std::string templateJson;
+    std::string pluginId;
+};
+
+// Vulkan state handed to plugin panel draw callbacks for one editor frame.
+// Handles are stored as uint64_t so this header stays free of <vulkan/vulkan.h>.
+struct PluginVulkanFrameContext {
+    uint64_t instance = 0;
+    uint64_t physicalDevice = 0;
+    uint64_t device = 0;
+    uint64_t graphicsQueue = 0;
+    uint32_t graphicsFamily = 0;
+    uint64_t commandBuffer = 0;
+    uint64_t renderPass = 0;
+    uint64_t framebuffer = 0;
+    uint32_t framebufferWidth = 0;
+    uint32_t framebufferHeight = 0;
+    uint32_t format = 0;
+    uint32_t sampleCount = 1;
+    uint32_t frameIndex = 0;
+    float scale = 1.0f;
+    float time = 0.0f;
+    float dt = 0.0f;
+    bool dark = true;
+};
+
+// One plugin-owned dockable panel surface for drawing.
+struct PluginPanelSurface {
+    int panelId = 0;
+    std::string typeId;
+    float x = 0.0f;
+    float y = 0.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+    bool active = false;
 };
 
 // Process-wide plugin host. Plugins are native C++ DLLs installed under
@@ -81,6 +167,9 @@ public:
 
     // Enable / disable an installed plugin. Disabling unloads its DLL.
     bool SetEnabled(const std::string& id, bool enabled, std::string* error = nullptr);
+    // Marks a third-party plugin as trusted (and enables it) or revokes trust
+    // (which disables it). Third-party plugins never load before being trusted.
+    bool SetTrusted(const std::string& id, bool trusted, std::string* error = nullptr);
     // Unloads and removes the plugin directory.
     bool Uninstall(const std::string& id, std::string* error = nullptr);
     // Installs a plugin from a local folder that contains plugin.json and the
@@ -96,11 +185,38 @@ public:
                                    std::filesystem::path* outExtracted,
                                    std::string* error);
 
-    std::vector<PluginCommandInfo> Commands() const;
-    void ExecuteCommand(const std::string& commandId);
+    // ---- v3 menus ----
+    std::vector<PluginMenuInfo> Menus() const;
+    std::vector<PluginMenuItemInfo> MenuItems() const;
+    bool IsMenuItemHidden(const std::string& menuId, const std::string& itemId) const;
+    bool InvokeMenuItem(const std::string& menuId, const std::string& itemId);
+
+    // ---- v3 shortcuts ----
+    void InvokePluginShortcut(const std::string& shortcutId);
+    std::string PluginShortcutDisplay(const std::string& shortcutId) const;
+
+    // ---- v3 themes ----
+    std::vector<PluginThemeInfo> Themes() const;
+    // Builds a complete Theme from a plugin theme definition. Returns false
+    // when the id is not a registered plugin theme.
+    bool BuildPluginTheme(const std::string& themeId, Theme* outTheme) const;
+
+    // ---- v3 panels ----
+    std::vector<PluginPanelTypeInfo> PanelTypes() const;
+    bool HasPanelType(const std::string& typeId) const;
+    std::string PanelTypeTitle(const std::string& typeId) const;
+    void SetPanelInput(const UiInput& input);
+    void RenderPluginPanels(const PluginVulkanFrameContext& context);
+
+    // ---- v3 object types / categories ----
+    std::vector<PluginObjectCategoryInfo> ObjectCategories() const;
+    std::vector<PluginObjectTypeInfo> ObjectTypes() const;
+    bool HasObjectType(const std::string& typeId) const;
+    std::string ObjectTypeTemplate(const std::string& typeId) const;
 
     // Editor binding: called by EditorWindow. While bound, plugin hooks receive
-    // editor events and overlays draw into the editor frame.
+    // editor events, plugin panels draw inside the editor's Vulkan frame and
+    // plugin shortcuts are synced into the editor's ShortcutManager.
     void BindEditor(EditorWorkspace* workspace, std::function<void(const std::string&)> themeSetter,
                     void* hwnd);
     void UnbindEditor();
@@ -110,10 +226,10 @@ public:
     // selection / scene / save changes for hooks.
     void Tick(double time, float dt);
     // Emits the "theme_changed" hook (called by the editor on theme switches).
-    void NotifyThemeChanged(const std::string& mode);
-    // Draws every registered overlay on top of the editor frame.
-    void DrawOverlays(DrawList& drawList, FontAtlas& fonts, float width, float height,
-                      float scale, const Theme& theme, bool dark);
+    void NotifyThemeChanged(const std::string& mode, bool dark = true);
+    // Emits a panel lifecycle event to plugin subscribers (for example
+    // "plugin_panel_opened" / "plugin_panel_closed").
+    void DispatchPanelEvent(const std::string& event, const std::string& payload);
 
     // Settings page support: read / write a plugin's persistent key-value
     // config even while the plugin is disabled. SetConfigValue emits the

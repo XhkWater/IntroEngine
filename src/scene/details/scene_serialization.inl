@@ -43,7 +43,9 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
         json item;
         item["id"] = object.id;
         item["name"] = object.name;
-        if (object.IsMeshLike()) {
+        if (!object.customTypeId.empty()) {
+            item["type"] = object.customTypeId;
+        } else if (object.IsMeshLike()) {
             item["type"] =
                 SceneShapeTypeName(object.shapeKind.value_or(SceneShapeKind::Cube));
         } else if (object.light.has_value()) {
@@ -679,6 +681,13 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
             }
             const std::string declaredType =
                 item.value("type", std::string("Empty"));
+            if (declaredType != "Cube" && declaredType != "Sphere" &&
+                declaredType != "Plane" && declaredType != "Circle" &&
+                declaredType != "Ring" && declaredType != "Cylinder" &&
+                declaredType != "Cone" && declaredType != "Light" &&
+                declaredType != "Camera" && declaredType != "Empty") {
+                object.customTypeId = declaredType;
+            }
             if (item.contains("mesh") && item["mesh"].is_object()) {
                 const json& data = item["mesh"];
                 SceneMesh mesh;

@@ -100,5 +100,11 @@ std::filesystem::path ThemePreferencePath();
 bool LoadThemePreference(const std::filesystem::path& path, ThemeMode& outMode);
 bool SaveThemePreference(const std::filesystem::path& path, ThemeMode mode,
                          std::string* error = nullptr);
+// Raw theme selection stored in appearance.json as "themeMode". Unlike
+// LoadThemePreference this preserves plugin theme ids such as
+// "com.example.ocean" that are not one of system / light / dark.
+bool LoadThemeSelection(const std::filesystem::path& path, std::string& outSelection);
+bool SaveThemeSelection(const std::filesystem::path& path, const std::string& selection,
+                        std::string* error = nullptr);
 
 } // namespace intro

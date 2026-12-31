@@ -194,6 +194,11 @@ bool SettingsWindow::Create(ShortcutManager& shortcuts,
             onThemeModeChanged(mode);
         }
     };
+    page_->onPluginThemeSelected = [this](const std::string& id) {
+        if (onPluginThemeSelected) {
+            onPluginThemeSelected(id);
+        }
+    };
     page_->SetViewport(static_cast<float>(framebufferWidth),
                        static_cast<float>(framebufferHeight), scale_);
     page_->PreloadFonts();
@@ -293,6 +298,13 @@ void SettingsWindow::ApplyTheme(bool darkTheme) {
 void SettingsWindow::SetThemeMode(ThemeMode mode) {
     if (page_) {
         page_->SetThemeMode(mode);
+        page_->SetPluginTheme({});
+    }
+}
+
+void SettingsWindow::SetPluginTheme(const std::string& id) {
+    if (page_) {
+        page_->SetPluginTheme(id);
     }
 }
 

@@ -76,9 +76,29 @@ private:
         int index = -1;
     };
 
-    static constexpr int kMenuCount = 6;
-    static constexpr int kPluginMenuIndex = 5;
-    static constexpr int kMaxPluginMenuItems = 12;
+    static constexpr int kBuiltinMenuCount = 5;
+    static constexpr int kMaxMenus = 24;
+    static constexpr int kMaxMenuItems = 40;
+
+    // One rendered menu row. Built-in rows carry builtinMenu/builtinIndex so
+    // ExecuteMenuItem keeps its original action mapping; plugin rows carry the
+    // menu id and item id used with Plugins().InvokeMenuItem.
+    struct MenuItemView {
+        std::string label;
+        std::string shortcutText;
+        bool submenu = false;
+        int builtinMenu = -1;
+        int builtinIndex = -1;
+        std::string pluginMenuId;
+        std::string pluginItemId;
+    };
+
+    struct MenuView {
+        std::string id;
+        std::string label;
+        bool plugin = false;
+        std::vector<MenuItemView> items;
+    };
 
     struct Layout {
         float scale = 1.0f;
@@ -86,10 +106,11 @@ private:
         float height = 0.0f;
 
         Rect menuBar;
-        Rect menuTitles[kMenuCount];
-        Rect menuDropdown[kMenuCount];
-        int menuItemCount[kMenuCount] = {};
-        Rect menuItems[kMenuCount][kMaxPluginMenuItems];
+        Rect menuTitles[kMaxMenus];
+        Rect menuDropdown[kMaxMenus];
+        int menuItemCount[kMaxMenus] = {};
+        Rect menuItems[kMaxMenus][kMaxMenuItems];
+        int historyItemIndex = -1;
 
         // Edit -> 重做历史 flyout. Only the visible window of the timeline is
         // stored here; historyFirst is the first entry it shows.
@@ -122,6 +143,8 @@ private:
     void DrawMenuDropdown(DrawList& drawList, int menu);
     void DrawHistorySubmenu(DrawList& drawList);
     void SetHistorySubmenuOpen(bool open);
+    bool MenuSeparatorAfter(int menu, int index) const;
+    int MenuCount() const { return static_cast<int>(menuView_.size()); }
 
     float S(float value) const;
     int Px(float dip) const;
@@ -141,13 +164,12 @@ private:
     float mouseX_ = 0.0f;
     float mouseY_ = 0.0f;
 
+    std::vector<MenuView> menuView_;
     int openMenu_ = -1;
     int shownMenu_ = -1;
     float menuAnim_ = 0.0f;
-    float titleHover_[kMenuCount] = {};
-    float itemHover_[kMenuCount][kMaxPluginMenuItems] = {};
-    std::vector<std::string> pluginMenuLabels_;
-    std::vector<std::string> pluginMenuCommandIds_;
+    float titleHover_[kMaxMenus] = {};
+    float itemHover_[kMaxMenus][kMaxMenuItems] = {};
     bool historySubmenuOpen_ = false;
     float historyAnim_ = 0.0f;
     float historyHover_[kMaxVisibleHistoryEntries] = {};

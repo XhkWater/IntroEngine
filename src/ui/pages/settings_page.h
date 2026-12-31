@@ -29,6 +29,7 @@ public:
     void SetViewport(float width, float height, float scale);
     void SetTheme(const Theme& theme);
     void SetThemeMode(ThemeMode mode);
+    void SetPluginTheme(const std::string& id) { pluginTheme_ = id; }
     ThemeMode CurrentThemeMode() const { return themeMode_; }
     void SetTab(Tab tab);
     Tab CurrentTab() const { return tab_; }
@@ -71,6 +72,7 @@ public:
 
     std::function<void()> onCloseRequested;
     std::function<void(ThemeMode)> onThemeModeChanged;
+    std::function<void(const std::string&)> onPluginThemeSelected;
     // Called when 从磁盘安装 is clicked; returns true on success. Implemented by
     // SettingsWindow with a native folder picker.
     std::function<bool(std::string& error)> onInstallFromDisk;
@@ -117,6 +119,12 @@ private:
         Rect valueField;
     };
 
+    struct PluginShortcutLayout {
+        Rect header;
+        Rect row;
+        Rect button;
+    };
+
     struct Layout {
         float scale = 1.0f;
         float width = 0.0f;
@@ -131,11 +139,14 @@ private:
         Rect appearanceHeading;
         Rect appearanceHint;
         Rect themeOptions[3];
+        std::vector<Rect> pluginThemeOptions;
+        std::vector<std::string> pluginThemeIds;
         Rect listViewport;
         float maxScroll = 0.0f;
         Rect categoryHeaders[kShortcutCategoryCount];
         Rect shortcutRows[kShortcutActionCount];
         Rect shortcutButtons[kShortcutActionCount];
+        std::vector<PluginShortcutLayout> pluginShortcutRows;
         Rect restoreButton;
 
         // 插件 tab.
@@ -195,9 +206,11 @@ private:
     float mouseY_ = 0.0f;
 
     int captureAction_ = -1;
+    int capturePlugin_ = -1;
     float scroll_ = 0.0f;
     std::string settingsMessage_;
     ThemeMode themeMode_ = ThemeMode::System;
+    std::string pluginTheme_;
     Tab tab_ = Tab::Appearance;
     PressState press_;
     CursorType cursor_ = CursorType::Arrow;

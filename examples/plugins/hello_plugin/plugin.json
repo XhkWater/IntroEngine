@@ -1,33 +1,9 @@
 {
   "id": "com.example.hello",
   "name": "Hello Plugin",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "author": "Intro Engine",
-  "description": "示例插件：在「插件」菜单添加命令，绘制角落浮层，在场景中生成物体，并在个性设置里声明插件自己的设置项。",
+  "description": "API v3 示例：自有菜单、可重绑快捷键、自定义主题、可停靠 Vulkan 面板、自定义物体类型。",
   "entry": "hello_plugin.dll",
-  "settings": [
-    { "key": "show_overlay", "type": "toggle", "label": "显示角落浮层", "default": true },
-    { "key": "title", "type": "text", "label": "浮层标题", "default": "Hello Plugin" },
-    {
-      "key": "spawn_kind",
-      "type": "select",
-      "label": "生成的物体类型",
-      "default": "cube",
-      "options": [
-        { "value": "cube", "label": "立方体" },
-        { "value": "sphere", "label": "球体" },
-        { "value": "cylinder", "label": "圆柱体" },
-        { "value": "light", "label": "点光源" }
-      ]
-    },
-    {
-      "key": "batch_size",
-      "type": "number",
-      "label": "每次生成数量",
-      "default": 1,
-      "min": 1,
-      "max": 10,
-      "step": 1
-    }
-  ]
+  "thirdParty": true
 }

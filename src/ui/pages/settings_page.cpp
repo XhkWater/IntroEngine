@@ -549,9 +549,10 @@ void SettingsPage::HandleInput(const UiInput& input) {
             HandleRepoKeys(input);
         }
     }
-    if (captureAction_ >= 0) {
+    if (captureAction_ >= 0 || capturePlugin_ >= 0) {
         if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
             captureAction_ = -1;
+            capturePlugin_ = -1;
             settingsMessage_.clear();
             ClearPress();
             return;
@@ -567,6 +568,30 @@ void SettingsPage::HandleInput(const UiInput& input) {
             binding.alt = input.alt;
             if (FormatKeyBinding(binding).empty()) {
                 continue;
+            }
+            if (capturePlugin_ >= 0) {
+                const int pluginIndex = capturePlugin_;
+                bool conflict = false;
+                for (int k = 0; k < kShortcutActionCount; ++k) {
+                    if (shortcuts_.Binding(static_cast<ShortcutAction>(k)) == binding) {
+                        conflict = true;
+                        break;
+                    }
+                }
+                for (int k = 0; !conflict && k < shortcuts_.PluginShortcutCount(); ++k) {
+                    if (k != pluginIndex && shortcuts_.PluginShortcutAt(k).binding == binding) {
+                        conflict = true;
+                    }
+                }
+                if (conflict) {
+                    settingsMessage_ = "该快捷键已被其他操作使用";
+                } else {
+                    shortcuts_.SetPluginShortcutBinding(pluginIndex, binding);
+                    settingsMessage_.clear();
+                    SaveShortcuts();
+                }
+                capturePlugin_ = -1;
+                break;
             }
             const auto action = static_cast<ShortcutAction>(captureAction_);
             const int conflict = FindConflict(binding, action);
@@ -662,6 +687,19 @@ void SettingsPage::HandleInput(const UiInput& input) {
                     break;
                 }
             }
+            for (size_t i = 0; i < layout_.pluginThemeOptions.size(); ++i) {
+                if (!layout_.pluginThemeOptions[i].contains(input.mouseX, input.mouseY)) {
+                    continue;
+                }
+                const std::string id = layout_.pluginThemeIds[i];
+                pluginTheme_ = id;
+                captureAction_ = -1;
+                settingsMessage_.clear();
+                press_ = PressState{};
+                if (onPluginThemeSelected) onPluginThemeSelected(id);
+                pressedTheme = true;
+                break;
+            }
         }
         if (tab_ == Tab::Plugins && input.mousePressed) {
             const bool overField = layout_.pluginRepoField.contains(input.mouseX, input.mouseY);
@@ -685,6 +723,15 @@ void SettingsPage::HandleInput(const UiInput& input) {
             for (int i = 0; i < kShortcutActionCount; ++i) {
                 if (layout_.shortcutButtons[i].contains(input.mouseX, input.mouseY)) {
                     SetPress(PressKind::ShortcutBinding, static_cast<ShortcutAction>(i));
+                    break;
+                }
+            }
+            for (size_t i = 0; i < layout_.pluginShortcutRows.size(); ++i) {
+                if (layout_.pluginShortcutRows[i].button.contains(input.mouseX, input.mouseY)) {
+                    captureAction_ = -1;
+                    capturePlugin_ = static_cast<int>(i);
+                    settingsMessage_.clear();
+                    press_ = PressState{};
                     break;
                 }
             }
@@ -952,8 +999,13 @@ void SettingsPage::HandleInput(const UiInput& input) {
                 const PluginInfo& info = infos[static_cast<size_t>(press_.index)];
                 std::string error;
                 const bool enable = !info.enabled;
-                if (Plugins().SetEnabled(info.id, enable, &error)) {
-                    pluginMessage_ = std::string(enable ? "已启用：" : "已禁用：") + info.name;
+                const bool needTrust = enable && info.thirdParty && !info.trusted;
+                const bool ok = needTrust ? Plugins().SetTrusted(info.id, true, &error)
+                                          : Plugins().SetEnabled(info.id, enable, &error);
+                if (ok) {
+                    pluginMessage_ =
+                        (needTrust ? "已信任并启用：" : std::string(enable ? "已启用：" : "已禁用：")) +
+                        info.name;
                     pluginMessageError_ = false;
                 } else {
                     pluginMessage_ = "操作失败：" + (error.empty() ? "未知错误" : error);
@@ -989,6 +1041,7 @@ void SettingsPage::HandleInput(const UiInput& input) {
             layout_.restoreButton.contains(input.mouseX, input.mouseY)) {
             shortcuts_.ResetDefaults();
             captureAction_ = -1;
+            capturePlugin_ = -1;
             settingsMessage_.clear();
             SaveShortcuts();
         } else if (IsPressed(PressKind::ShortcutBinding) &&
@@ -997,6 +1050,7 @@ void SettingsPage::HandleInput(const UiInput& input) {
             if (index >= 0 &&
                 layout_.shortcutButtons[index].contains(input.mouseX, input.mouseY)) {
                 captureAction_ = index;
+                capturePlugin_ = -1;
                 settingsMessage_.clear();
             }
         }
@@ -1037,6 +1091,15 @@ void SettingsPage::ComputeLayout() {
             layout.themeOptions[i] = {
                 contentX + static_cast<float>(i) * (themeWidth + themeGap), themeY,
                 themeWidth, S(44.0f)};
+        }
+        layout.pluginThemeOptions.clear();
+        layout.pluginThemeIds.clear();
+        float pluginThemeY = themeY + S(44.0f) + S(12.0f);
+        for (const PluginThemeInfo& themeInfo : Plugins().Themes()) {
+            layout.pluginThemeIds.push_back(themeInfo.id);
+            layout.pluginThemeOptions.push_back(
+                {contentX, pluginThemeY, std::min(contentWidth, S(360.0f)), S(38.0f)});
+            pluginThemeY += S(46.0f);
         }
     } else if (tab_ == Tab::Plugins) {
         layout.heading = {contentX, S(22.0f), contentWidth, S(24.0f)};
@@ -1106,7 +1169,7 @@ void SettingsPage::ComputeLayout() {
         layout.maxScroll = std::max(0.0f, total - layout.pluginList.h);
         scroll_ = std::clamp(scroll_, 0.0f, layout.maxScroll);
 
-        const float toggleW = S(62.0f);
+        const float toggleW = S(92.0f);
         const float uninstallW = S(56.0f);
         const float btnH = S(28.0f);
         float y = listTop - scroll_;
@@ -1190,6 +1253,17 @@ void SettingsPage::ComputeLayout() {
                 }
             }
         }
+        {
+            std::string lastPluginCategory;
+            for (int i = 0; i < shortcuts_.PluginShortcutCount(); ++i) {
+                const PluginShortcutDef& def = shortcuts_.PluginShortcutAt(i);
+                if (def.category != lastPluginCategory) {
+                    contentHeight += headerHeight;
+                    lastPluginCategory = def.category;
+                }
+                contentHeight += rowHeight;
+            }
+        }
         layout.listViewport = {contentX, listTop, contentWidth, available};
         layout.maxScroll = std::max(0.0f, contentHeight - available);
         scroll_ = std::clamp(scroll_, 0.0f, layout.maxScroll);
@@ -1211,6 +1285,26 @@ void SettingsPage::ComputeLayout() {
             layout.shortcutButtons[i] = {contentRight - buttonWidth,
                                          rowY + (rowHeight - buttonHeight) * 0.5f,
                                          buttonWidth, buttonHeight};
+            cursor += rowHeight;
+        }
+
+        // Plugin shortcuts (registered at runtime) follow the built-in
+        // categories and are grouped by their own category strings.
+        layout.pluginShortcutRows.clear();
+        std::string lastPluginCategory;
+        for (int i = 0; i < shortcuts_.PluginShortcutCount(); ++i) {
+            const PluginShortcutDef& def = shortcuts_.PluginShortcutAt(i);
+            PluginShortcutLayout row;
+            if (def.category != lastPluginCategory) {
+                row.header = {contentX, listTop + cursor - scroll_, contentWidth, headerHeight};
+                cursor += headerHeight;
+                lastPluginCategory = def.category;
+            }
+            const float rowY = listTop + cursor - scroll_;
+            row.row = {contentX, rowY, contentWidth, rowHeight};
+            row.button = {contentRight - buttonWidth, rowY + (rowHeight - buttonHeight) * 0.5f,
+                          buttonWidth, buttonHeight};
+            layout.pluginShortcutRows.push_back(row);
             cursor += rowHeight;
         }
     }
@@ -1240,6 +1334,12 @@ void SettingsPage::UpdateCursor() {
     }
     if (tab_ == Tab::Appearance) {
         for (const Rect& option : layout_.themeOptions) {
+            if (option.w > 1.0f && option.contains(mouseX_, mouseY_)) {
+                cursor_ = CursorType::Hand;
+                return;
+            }
+        }
+        for (const Rect& option : layout_.pluginThemeOptions) {
             if (option.w > 1.0f && option.contains(mouseX_, mouseY_)) {
                 cursor_ = CursorType::Hand;
                 return;
@@ -1317,6 +1417,12 @@ void SettingsPage::UpdateCursor() {
                 return;
             }
         }
+        for (const PluginShortcutLayout& row : layout_.pluginShortcutRows) {
+            if (row.button.contains(mouseX_, mouseY_)) {
+                cursor_ = CursorType::Hand;
+                return;
+            }
+        }
     }
 }
 
@@ -1366,7 +1472,7 @@ void SettingsPage::Draw(DrawList& drawList) {
             continue;
         }
         const ThemeMode mode = modes[i];
-        const bool selected = themeMode_ == mode;
+        const bool selected = pluginTheme_.empty() && themeMode_ == mode;
         const bool hovered = option.contains(mouseX_, mouseY_);
         const bool pressed = IsPressed(PressKind::ThemeOption, ShortcutAction::Count, i);
         Color background = hovered ? theme_.menuHover : theme_.fieldBg;
@@ -1407,6 +1513,52 @@ void SettingsPage::Draw(DrawList& drawList) {
                                    ThemeModeLabel(mode), kFaceRegular, labelPx,
                                    selected ? theme_.text : theme_.textDim, labelWidth);
     }
+    for (size_t i = 0; i < layout_.pluginThemeOptions.size(); ++i) {
+        if (i >= layout_.pluginThemeIds.size()) break;
+        const std::string& themeId = layout_.pluginThemeIds[i];
+        const Rect& option = layout_.pluginThemeOptions[i];
+        Theme preview;
+        const bool built = Plugins().BuildPluginTheme(themeId, &preview);
+        const bool selected = pluginTheme_ == themeId;
+        const bool hovered = option.contains(mouseX_, mouseY_);
+        Color background = hovered ? theme_.menuHover : theme_.fieldBg;
+        Color border = theme_.fieldBorder;
+        if (selected) {
+            background = Mix(theme_.fieldBg, theme_.accent, theme_.dark ? 0.20f : 0.12f);
+            border = theme_.accent;
+        }
+        drawList.AddRoundedRect(option, S(8.0f), background);
+        drawList.AddRoundedRectOutline(option, S(8.0f),
+                                       selected ? std::max(1.5f, S(1.5f)) : std::max(1.0f, S(1.0f)),
+                                       border);
+        const Rect swatch{option.x + S(12.0f), option.y + S(10.0f), S(18.0f), S(18.0f)};
+        drawList.AddRect(swatch, built ? preview.contentBg : theme_.fieldBg);
+        drawList.AddRect({swatch.x, swatch.y, swatch.w, S(9.0f)},
+                         built ? preview.navBg : theme_.navBg);
+        drawList.AddRect({swatch.x + S(2.0f), swatch.bottom() - S(4.0f), S(14.0f), S(3.0f)},
+                         built ? preview.accent : theme_.accent);
+        drawList.AddRoundedRectOutline(swatch, S(3.5f), std::max(1.0f, S(1.0f)),
+                                       WithAlpha(theme_.textDim, 190));
+        std::string label = themeId;
+        for (const PluginThemeInfo& info : Plugins().Themes()) {
+            if (info.id == themeId) {
+                label = info.label;
+                break;
+            }
+        }
+        const int labelPx = Px(13.0f);
+        drawList.AddTextEllipsized(
+            fonts_, swatch.right() + S(10.0f),
+            BaselineInRect(option, kFaceRegular, labelPx), label, kFaceRegular, labelPx,
+            selected ? theme_.text : theme_.textDim,
+            std::max(0.0f, option.right() - swatch.right() - S(80.0f)));
+        const std::string tag = "插件主题";
+        const int tagPx = Px(11.0f);
+        drawList.AddText(fonts_, option.right() - S(12.0f) -
+                                      fonts_.Measure(tag, kFaceRegular, tagPx),
+                         BaselineInRect(option, kFaceRegular, tagPx), tag, kFaceRegular, tagPx,
+                         theme_.textFaint);
+    }
     } else if (tab_ == Tab::Shortcuts) {
     drawList.AddText(fonts_, layout_.heading.x,
                      BaselineInRect(layout_.heading, kFaceBold, headingPx), "快捷键",
@@ -1415,7 +1567,7 @@ void SettingsPage::Draw(DrawList& drawList) {
     const int hintPx = Px(12.0f);
     std::string hint = "点击右侧按键可重新绑定快捷键";
     Color hintColor = theme_.textFaint;
-    if (captureAction_ >= 0) {
+    if (captureAction_ >= 0 || capturePlugin_ >= 0) {
         hint = "按下新的快捷键，按 Esc 取消";
         hintColor = theme_.accent;
     } else if (!settingsMessage_.empty()) {
@@ -1492,6 +1644,43 @@ void SettingsPage::Draw(DrawList& drawList) {
             drawList.AddRect({row.x, row.bottom() - line, row.w, line},
                              WithAlpha(theme_.rowSeparator, 255));
         }
+    }
+    for (size_t pi = 0; pi < layout_.pluginShortcutRows.size(); ++pi) {
+        if (pi >= static_cast<size_t>(shortcuts_.PluginShortcutCount())) break;
+        const PluginShortcutLayout& pluginRow = layout_.pluginShortcutRows[pi];
+        const PluginShortcutDef& def = shortcuts_.PluginShortcutAt(static_cast<int>(pi));
+        if (pluginRow.header.h > 0.0f && pluginRow.header.bottom() >= layout_.listViewport.y &&
+            pluginRow.header.y <= layout_.listViewport.bottom()) {
+            drawList.AddText(fonts_, pluginRow.header.x + S(2.0f),
+                             BaselineInRect(pluginRow.header, kFaceBold, categoryPx),
+                             def.category, kFaceBold, categoryPx, theme_.textDim);
+        }
+        const Rect& row = pluginRow.row;
+        const Rect& button = pluginRow.button;
+        if (row.bottom() < layout_.listViewport.y || row.y > layout_.listViewport.bottom()) {
+            continue;
+        }
+        drawList.AddTextEllipsized(fonts_, row.x + S(2.0f),
+                                   BaselineInRect(row, kFaceRegular, labelPx), def.label,
+                                   kFaceRegular, labelPx, theme_.text,
+                                   std::max(0.0f, button.x - S(12.0f) - row.x - S(2.0f)));
+        const bool capturing = capturePlugin_ == static_cast<int>(pi);
+        const bool hover = !capturing && button.contains(mouseX_, mouseY_);
+        Color background = capturing ? Mix(theme_.fieldBg, theme_.accent, 0.18f)
+                                     : (hover ? theme_.menuHover : theme_.fieldBg);
+        Color border = capturing || hover ? Mix(theme_.fieldBorder, theme_.accent, 0.6f)
+                                          : theme_.fieldBorder;
+        drawList.AddRoundedRect(button, S(8.0f), background);
+        drawList.AddRoundedRectOutline(button, S(8.0f), std::max(1.0f, S(1.0f)), border);
+        const std::string text = capturing
+                                     ? "按下快捷键…"
+                                     : shortcuts_.DisplayPluginShortcut(static_cast<int>(pi));
+        const float textWidth = fonts_.Measure(text, kFaceRegular, keyPx);
+        const float available = std::max(0.0f, button.w - S(16.0f));
+        drawList.AddTextEllipsized(
+            fonts_, button.center().x - std::min(textWidth, available) * 0.5f,
+            BaselineInRect(button, kFaceRegular, keyPx), text, kFaceRegular, keyPx,
+            capturing ? theme_.accent : theme_.text, available);
     }
     drawList.ResetScissor();
 
@@ -1767,7 +1956,9 @@ void SettingsPage::DrawPluginsTab(DrawList& drawList) {
             meta = "作者：" + info.author;
         }
         const char* status = "";
-        if (!info.enabled) {
+        if (info.thirdParty && !info.trusted) {
+            status = "第三方插件 · 需要信任";
+        } else if (!info.enabled) {
             status = "已禁用";
         } else if (!info.error.empty()) {
             status = "加载失败";
@@ -1779,6 +1970,7 @@ void SettingsPage::DrawPluginsTab(DrawList& drawList) {
         if (!meta.empty()) {
             meta += "  ·  ";
         }
+        if (info.thirdParty) meta += "第三方  ·  ";
         meta += status;
         const Color metaColor =
             info.enabled && !info.error.empty() ? theme_.danger : theme_.textDim;
@@ -1818,7 +2010,9 @@ void SettingsPage::DrawPluginsTab(DrawList& drawList) {
                                   : theme_.fieldBorder;
             drawList.AddRoundedRect(toggleBtn, S(7.0f), bg);
             drawList.AddRoundedRectOutline(toggleBtn, S(7.0f), border, outline);
-            const std::string label = info.enabled ? "禁用" : "启用";
+            const bool needTrust = info.thirdParty && !info.trusted;
+            const std::string label =
+                needTrust ? "信任并启用" : (info.enabled ? "禁用" : "启用");
             const int px = Px(12.0f);
             const float width = fonts_.Measure(label, kFaceRegular, px);
             drawList.AddText(fonts_, toggleBtn.center().x - width * 0.5f,

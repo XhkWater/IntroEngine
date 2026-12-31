@@ -2,11 +2,15 @@
 
 #include "material/material_editor.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <utility>
 
 namespace intro {
 namespace {
+
+using json = nlohmann::json;
 
 // Older entries are dropped once the timeline grows past this many steps.
 constexpr int kMaxSceneHistoryEntries = 64;
@@ -110,6 +114,44 @@ bool EditorWorkspace::AddSceneObjectWithHistory(const std::string& kind, int par
         newId = doc.AddCameraObject(collectionId);
     } else if (kind == "ui_panel") {
         newId = doc.AddUiPanelObject(collectionId);
+    } else if (Plugins().HasObjectType(kind)) {
+        const std::string templateJson = Plugins().ObjectTypeTemplate(kind);
+        newId = doc.AddEmptyObject(collectionId);
+        if (newId >= 0) {
+            try {
+                json patch = nlohmann::json::parse(templateJson);
+                nlohmann::json full = nlohmann::json::parse(doc.ToJson());
+                if (full.is_object() && full.contains("objects") &&
+                    full["objects"].is_array()) {
+                    for (nlohmann::json& object : full["objects"]) {
+                        if (!object.is_object() || object.value("id", -1) != newId) continue;
+                        patch["id"] = newId;
+                        patch["collection"] = collectionId;
+                        patch.erase("parent");
+                        if (!patch.contains("name") || !patch["name"].is_string()) {
+                            patch["name"] = object.value("name", std::string());
+                        }
+                        patch["type"] = kind;
+                        object = patch;
+                        break;
+                    }
+                    SceneDocument replacement;
+                    if (replacement.LoadFromJson(full.dump())) {
+                        doc = std::move(replacement);
+                    } else {
+                        doc.DeleteObject(newId);
+                        newId = -1;
+                    }
+                }
+            } catch (...) {
+                doc.DeleteObject(newId);
+                newId = -1;
+            }
+        }
+        if (newId < 0) {
+            if (error) *error = "插件物体类型模板无效";
+            return false;
+        }
     } else {
         if (error) *error = "未知的物体类型：" + kind;
         return false;

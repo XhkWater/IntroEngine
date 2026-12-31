@@ -63,26 +63,19 @@ const MenuEntry kViewEntries[] = {
     {"材质编辑器", ShortcutAction::Count},
 };
 
-const MenuSpec kMenus[6] = {
+const MenuSpec kMenus[5] = {
     {"文件", kFileEntries, 3},
     {"编辑", kEditEntries, 6},
     {"运行", kRunEntries, 2},
     {"项目", kProjectEntries, 1},
     {"视图", kViewEntries, 4},
-    {"插件", nullptr, 0},
 };
-
-constexpr int kMenuCount = 6;
 
 constexpr float kMenuOpenSeconds = 0.16f;
 constexpr float kMenuCloseSeconds = 0.13f;
 constexpr float kMenuHoverSeconds = 0.08f;
 constexpr float kHistoryOpenSeconds = 0.10f;
 constexpr float kMenuSeparatorHeight = 9.0f;
-
-bool MenuHasSeparatorAfter(int menu, int index) {
-    return menu == 1 && index == 2;
-}
 
 } // namespace
 
@@ -157,7 +150,7 @@ bool EditorPage::IsPressed(PressKind kind, int menu, int index) const {
 }
 
 void EditorPage::OpenMenu(int menu) {
-    if (menu < 0 || menu >= kMenuCount) {
+    if (menu < 0 || menu >= MenuCount()) {
         return;
     }
     workspace_.DismissActionMenu();
@@ -193,14 +186,14 @@ void EditorPage::SetHistorySubmenuOpen(bool open) {
 
 void EditorPage::OpenMenuForPreview(int menu) {
     OpenMenu(menu);
-    if (menu >= 0 && menu < kMenuCount) {
+    if (menu >= 0 && menu < MenuCount()) {
         shownMenu_ = menu;
         menuAnim_ = 1.0f;
-        for (int i = 0; i < kMenuCount; ++i) {
+        for (int i = 0; i < MenuCount(); ++i) {
             titleHover_[i] = i == menu ? 1.0f : 0.0f;
         }
-        for (int m = 0; m < kMenuCount; ++m) {
-            for (int i = 0; i < kMaxPluginMenuItems; ++i) {
+        for (int m = 0; m < MenuCount(); ++m) {
+            for (int i = 0; i < kMaxMenuItems; ++i) {
                 itemHover_[m][i] = 0.0f;
             }
         }
@@ -218,9 +211,9 @@ void EditorPage::CloseTransientForPreview() {
     CloseMenu();
     shownMenu_ = -1;
     menuAnim_ = 0.0f;
-    for (int i = 0; i < kMenuCount; ++i) {
+    for (int i = 0; i < MenuCount(); ++i) {
         titleHover_[i] = 0.0f;
-        for (int item = 0; item < kMaxPluginMenuItems; ++item) {
+        for (int item = 0; item < kMaxMenuItems; ++item) {
             itemHover_[i][item] = 0.0f;
         }
     }
@@ -251,14 +244,14 @@ void EditorPage::AdvanceAnimations(const UiInput& input) {
         }
     }
 
-    for (int i = 0; i < kMenuCount; ++i) {
+    for (int i = 0; i < MenuCount(); ++i) {
         const bool overTitle = layout_.menuTitles[i].contains(mouseX_, mouseY_);
         const float target =
             (openMenu_ == i || IsPressed(PressKind::MenuTitle, i) || overTitle) ? 1.0f : 0.0f;
         titleHover_[i] = Approach(titleHover_[i], target, dt, kMenuHoverSeconds);
     }
-    for (int menu = 0; menu < kMenuCount; ++menu) {
-        for (int item = 0; item < kMaxPluginMenuItems; ++item) {
+    for (int menu = 0; menu < MenuCount(); ++menu) {
+        for (int item = 0; item < kMaxMenuItems; ++item) {
             const bool enabled = MenuItemEnabled(menu, item);
             const bool hovered = enabled && menu == openMenu_ &&
                                  item < layout_.menuItemCount[menu] &&
@@ -282,40 +275,34 @@ void EditorPage::AdvanceAnimations(const UiInput& input) {
 void EditorPage::ResetWorkspaceForPreview() { workspace_.ResetPanelsForPreview(); }
 
 Rect EditorPage::MenuTitleRect(int menu) const {
-    if (menu < 0 || menu >= kMenuCount) {
+    if (menu < 0 || menu >= MenuCount()) {
         return {};
     }
     return layout_.menuTitles[menu];
 }
 
 Rect EditorPage::MenuItemRect(int menu, int item) const {
-    if (menu < 0 || menu >= kMenuCount || item < 0 || item >= layout_.menuItemCount[menu]) {
+    if (menu < 0 || menu >= MenuCount() || item < 0 || item >= layout_.menuItemCount[menu]) {
         return {};
     }
     return layout_.menuItems[menu][item];
 }
 
 bool EditorPage::MenuItemEnabled(int menu, int item) const {
-    if (menu < 0 || menu >= kMenuCount) {
-        return false;
-    }
-    if (menu == kPluginMenuIndex) {
-        return item >= 0 && item < static_cast<int>(pluginMenuCommandIds_.size());
-    }
-    if (item < 0 || item >= kMenus[menu].count) {
-        return false;
-    }
-    if (menu != 1) {
-        return true;
-    }
+    if (menu < 0 || menu >= MenuCount()) return false;
+    const MenuView& view = menuView_[static_cast<size_t>(menu)];
+    if (item < 0 || item >= static_cast<int>(view.items.size())) return false;
+    const MenuItemView& row = view.items[static_cast<size_t>(item)];
+    if (row.builtinMenu != 1) return true;
+    const int builtin = row.builtinIndex;
     const int panelId = layout_.historyPanelId;
-    if (item == 0) {
+    if (builtin == 0) {
         return panelId >= 0 && workspace_.CanUndoSceneHistory(panelId);
     }
-    if (item == 1) {
+    if (builtin == 1) {
         return panelId >= 0 && workspace_.CanRedoSceneHistory(panelId);
     }
-    if (item == 2) {
+    if (builtin == 2) {
         return panelId >= 0 && layout_.historyCount > 0;
     }
     return true;
@@ -345,6 +332,13 @@ bool EditorPage::MatchesShortcut(const UiInput& input, const KeyBinding& binding
 }
 
 void EditorPage::HandleMainInput(const UiInput& input) {
+    for (int i = 0; i < shortcuts_.PluginShortcutCount(); ++i) {
+        const PluginShortcutDef& shortcut = shortcuts_.PluginShortcutAt(i);
+        if (MatchesShortcut(input, shortcut.binding)) {
+            Plugins().InvokePluginShortcut(shortcut.id);
+            return;
+        }
+    }
     if (MatchesShortcut(input, shortcuts_.Binding(ShortcutAction::Add))) {
         if (onOpenAdd) {
             onOpenAdd();
@@ -372,7 +366,7 @@ void EditorPage::HandleMainInput(const UiInput& input) {
 
     if (input.mousePressed) {
         ClearPress();
-        for (int i = 0; i < kMenuCount; ++i) {
+        for (int i = 0; i < MenuCount(); ++i) {
             if (layout_.menuTitles[i].contains(input.mouseX, input.mouseY)) {
                 SetPress(PressKind::MenuTitle, i);
                 break;
@@ -382,7 +376,7 @@ void EditorPage::HandleMainInput(const UiInput& input) {
 
     if (input.mouseReleased) {
         if (IsPressed(PressKind::MenuTitle) && press_.menu >= 0 &&
-            press_.menu < kMenuCount &&
+            press_.menu < MenuCount() &&
             layout_.menuTitles[press_.menu].contains(input.mouseX, input.mouseY)) {
             if (openMenu_ != press_.menu) {
                 SetHistorySubmenuOpen(false);
@@ -428,7 +422,7 @@ void EditorPage::HandleMenuInput(const UiInput& input) {
     // switch on the press/release frame so clicking another title keeps that
     // menu open instead of treating it as a toggle on the hovered menu.
     if (press_.kind == PressKind::None && !input.mousePressed && !input.mouseReleased) {
-        for (int i = 0; i < kMenuCount; ++i) {
+        for (int i = 0; i < MenuCount(); ++i) {
             if (layout_.menuTitles[i].contains(mx, my)) {
                 if (openMenu_ != i) {
                     SetHistorySubmenuOpen(false);
@@ -449,7 +443,9 @@ void EditorPage::HandleMenuInput(const UiInput& input) {
     // moving from the entry into the flyout keeps it open.
     if (openMenu_ == 1 && press_.kind == PressKind::None && !input.mousePressed &&
         !input.mouseReleased) {
-        const bool overHistoryEntry = layout_.menuItems[1][2].contains(mx, my);
+        const bool overHistoryEntry =
+            layout_.historyItemIndex >= 0 &&
+            layout_.menuItems[1][layout_.historyItemIndex].contains(mx, my);
         const bool overHistoryFlyout = historySubmenuOpen_ && layout_.historyRect.contains(mx, my);
         if (overHistoryEntry && !historySubmenuOpen_ && layout_.historyCount > 0) {
             const int maxScroll = std::max(0, layout_.historyCount - kMaxVisibleHistoryEntries);
@@ -464,8 +460,10 @@ void EditorPage::HandleMenuInput(const UiInput& input) {
 
     // The mouse wheel scrolls a timeline longer than the flyout.
     if (openMenu_ == 1 && historySubmenuOpen_ && std::fabs(input.scrollY) > 0.0001f) {
-        const bool overHistoryArea = layout_.menuItems[1][2].contains(mx, my) ||
-                                     layout_.historyRect.contains(mx, my);
+        const bool overHistoryArea =
+            (layout_.historyItemIndex >= 0 &&
+             layout_.menuItems[1][layout_.historyItemIndex].contains(mx, my)) ||
+            layout_.historyRect.contains(mx, my);
         if (overHistoryArea && layout_.historyCount > layout_.historyVisible) {
             const int maxScroll = layout_.historyCount - layout_.historyVisible;
             const int step = input.scrollY > 0.0f ? -1 : 1;
@@ -477,7 +475,7 @@ void EditorPage::HandleMenuInput(const UiInput& input) {
     if (input.mousePressed) {
         ClearPress();
         bool handled = false;
-        for (int i = 0; i < kMenuCount; ++i) {
+        for (int i = 0; i < MenuCount(); ++i) {
             if (layout_.menuTitles[i].contains(mx, my)) {
                 SetPress(PressKind::MenuTitle, i);
                 handled = true;
@@ -515,7 +513,7 @@ void EditorPage::HandleMenuInput(const UiInput& input) {
 
     if (input.mouseReleased) {
         if (IsPressed(PressKind::MenuTitle) && press_.menu >= 0 &&
-            press_.menu < kMenuCount &&
+            press_.menu < MenuCount() &&
             layout_.menuTitles[press_.menu].contains(mx, my)) {
             if (openMenu_ == press_.menu) {
                 CloseMenu();
@@ -539,7 +537,7 @@ void EditorPage::HandleMenuInput(const UiInput& input) {
             if (index >= 0 && index < layout_.menuItemCount[menu] &&
                 layout_.menuItems[menu][index].contains(mx, my) &&
                 MenuItemEnabled(menu, index)) {
-                if (menu == 1 && index == 2) {
+                if (menu == 1 && index == layout_.historyItemIndex) {
                     // Clicking the history entry pins its flyout open.
                     ClearPress();
                     if (!historySubmenuOpen_) {
@@ -576,12 +574,16 @@ void EditorPage::HandleMenuInput(const UiInput& input) {
 }
 
 void EditorPage::ExecuteMenuItem(int menu, int index) {
-    if (menu == kPluginMenuIndex) {
-        if (index >= 0 && index < static_cast<int>(pluginMenuCommandIds_.size())) {
-            Plugins().ExecuteCommand(pluginMenuCommandIds_[index]);
-        }
+    if (menu < 0 || menu >= MenuCount()) return;
+    const MenuView& view = menuView_[static_cast<size_t>(menu)];
+    if (index < 0 || index >= static_cast<int>(view.items.size())) return;
+    const MenuItemView& row = view.items[static_cast<size_t>(index)];
+    if (row.builtinMenu < 0) {
+        Plugins().InvokeMenuItem(row.pluginMenuId, row.pluginItemId);
         return;
     }
+    menu = row.builtinMenu;
+    index = row.builtinIndex;
     if (menu == 0 && index == 0) {
         if (onOpenAdd) {
             onOpenAdd();
@@ -652,24 +654,106 @@ void EditorPage::ExecuteMenuItem(int menu, int index) {
     }
 }
 
+bool EditorPage::MenuSeparatorAfter(int menu, int index) const {
+    if (menu < 0 || menu >= MenuCount()) return false;
+    const auto& items = menuView_[static_cast<size_t>(menu)].items;
+    if (index < 0 || index >= static_cast<int>(items.size())) return false;
+    return items[static_cast<size_t>(index)].builtinMenu == 1 &&
+           items[static_cast<size_t>(index)].builtinIndex == 2;
+}
+
 void EditorPage::ComputeLayout() {
     Layout layout;
     layout.scale = scale_;
     layout.width = width_;
     layout.height = height_;
 
-    // Plugin commands are dynamic: refresh them every layout pass so newly
-    // enabled/disabled plugins show up in the 插件 menu immediately.
-    pluginMenuLabels_.clear();
-    pluginMenuCommandIds_.clear();
-    for (const PluginCommandInfo& command : Plugins().Commands()) {
-        if (static_cast<int>(pluginMenuLabels_.size()) >= kMaxPluginMenuItems) {
-            break;
+    // Rebuild the menu model every layout pass: built-in menus, then menus
+    // and items contributed by loaded plugins. There is no dedicated 插件 menu.
+    menuView_.clear();
+    const char* builtinIds[kBuiltinMenuCount] = {"file", "edit", "run", "project", "view"};
+    const char* builtinLabels[kBuiltinMenuCount] = {"文件", "编辑", "运行", "项目", "视图"};
+    static const char* builtinItemIds[5][6] = {
+        {"add", "save", "package", nullptr, nullptr, nullptr},
+        {"undo", "redo", "history", "search", "settings", "project-settings"},
+        {"compile", "run", nullptr, nullptr, nullptr, nullptr},
+        {"project-settings", nullptr, nullptr, nullptr, nullptr, nullptr},
+        {"explorer", "code", "scene", "material", nullptr, nullptr},
+    };
+    for (int m = 0; m < kBuiltinMenuCount; ++m) {
+        MenuView view;
+        view.id = builtinIds[m];
+        view.label = builtinLabels[m];
+        const MenuSpec& spec = kMenus[m];
+        for (int i = 0; i < spec.count; ++i) {
+            const char* builtinItemId = builtinItemIds[m][i];
+            if (!builtinItemId || Plugins().IsMenuItemHidden(view.id, builtinItemId)) continue;
+            const MenuEntry& entry = spec.entries[i];
+            MenuItemView item;
+            item.label = entry.label;
+            item.submenu = entry.submenu;
+            item.builtinMenu = m;
+            item.builtinIndex = i;
+            if (entry.action != ShortcutAction::Count) {
+                item.shortcutText = shortcuts_.Display(entry.action);
+            }
+            view.items.push_back(std::move(item));
         }
-        pluginMenuCommandIds_.push_back(command.id);
-        pluginMenuLabels_.push_back(command.category.empty()
-                                        ? command.label
-                                        : command.category + " · " + command.label);
+        menuView_.push_back(std::move(view));
+    }
+
+    std::vector<PluginMenuInfo> pluginMenus = Plugins().Menus();
+    std::stable_sort(pluginMenus.begin(), pluginMenus.end(),
+                     [](const PluginMenuInfo& a, const PluginMenuInfo& b) {
+                         if (a.order != b.order) return a.order < b.order;
+                         return a.id < b.id;
+                     });
+    for (const PluginMenuInfo& menu : pluginMenus) {
+        if (static_cast<int>(menuView_.size()) >= kMaxMenus) break;
+        bool exists = false;
+        for (const MenuView& view : menuView_) exists = exists || view.id == menu.id;
+        if (exists) continue;
+        MenuView view;
+        view.id = menu.id;
+        view.label = menu.label;
+        view.plugin = true;
+        menuView_.push_back(std::move(view));
+    }
+    std::vector<PluginMenuItemInfo> pluginItems = Plugins().MenuItems();
+    std::stable_sort(pluginItems.begin(), pluginItems.end(),
+                     [](const PluginMenuItemInfo& a, const PluginMenuItemInfo& b) {
+                         if (a.order != b.order) return a.order < b.order;
+                         return a.id < b.id;
+                     });
+    for (const PluginMenuItemInfo& source : pluginItems) {
+        if (Plugins().IsMenuItemHidden(source.menuId, source.id)) continue;
+        MenuView* target = nullptr;
+        for (MenuView& view : menuView_) {
+            if (view.id == source.menuId) {
+                target = &view;
+                break;
+            }
+        }
+        if (!target || static_cast<int>(target->items.size()) >= kMaxMenuItems) continue;
+        MenuItemView item;
+        item.label = source.label;
+        item.pluginMenuId = source.menuId;
+        item.pluginItemId = source.id;
+        if (!source.shortcutId.empty()) {
+            item.shortcutText = Plugins().PluginShortcutDisplay(source.shortcutId);
+        }
+        target->items.push_back(std::move(item));
+    }
+
+    layout.historyItemIndex = -1;
+    if (menuView_.size() > 1) {
+        for (size_t i = 0; i < menuView_[1].items.size(); ++i) {
+            const MenuItemView& item = menuView_[1].items[i];
+            if (item.builtinMenu == 1 && item.builtinIndex == 2) {
+                layout.historyItemIndex = static_cast<int>(i);
+                break;
+            }
+        }
     }
 
     const float barHeight = S(kEditorMenuBarHeight);
@@ -679,8 +763,9 @@ void EditorPage::ComputeLayout() {
     const float titleHeight = S(28.0f);
     const float titleY = (barHeight - titleHeight) * 0.5f;
     float titleX = S(10.0f);
-    for (int i = 0; i < kMenuCount; ++i) {
-        const float textWidth = fonts_.Measure(kMenus[i].title, kFaceRegular, titlePx);
+    for (int i = 0; i < MenuCount(); ++i) {
+        const float textWidth =
+            fonts_.Measure(menuView_[static_cast<size_t>(i)].label, kFaceRegular, titlePx);
         const float itemWidth = textWidth + S(24.0f);
         layout.menuTitles[i] = {titleX, titleY, itemWidth, titleHeight};
         titleX += itemWidth + S(2.0f);
@@ -690,41 +775,26 @@ void EditorPage::ComputeLayout() {
     const int itemShortcutPx = Px(12.0f);
     const float itemHeight = S(34.0f);
     const float menuPadding = S(6.0f);
-    for (int menu = 0; menu < kMenuCount; ++menu) {
-        const MenuSpec& spec = kMenus[menu];
-        const bool pluginMenu = menu == kPluginMenuIndex;
-        const int count = pluginMenu
-                              ? std::max(1, static_cast<int>(pluginMenuLabels_.size()))
-                              : spec.count;
+    for (int menu = 0; menu < MenuCount(); ++menu) {
+        const auto& items = menuView_[static_cast<size_t>(menu)].items;
+        const int count = static_cast<int>(items.size());
         layout.menuItemCount[menu] = count;
         float maxLabel = 0.0f;
         float maxShortcut = 0.0f;
         bool hasSubmenu = false;
         for (int i = 0; i < count; ++i) {
-            const std::string label =
-                pluginMenu
-                    ? (i < static_cast<int>(pluginMenuLabels_.size())
-                           ? pluginMenuLabels_[i]
-                           : std::string("暂无插件命令"))
-                    : std::string(spec.entries[i].label);
-            maxLabel = std::max(maxLabel, fonts_.Measure(label, kFaceRegular, itemLabelPx));
-            if (pluginMenu) {
-                continue;
-            }
-            hasSubmenu = hasSubmenu || spec.entries[i].submenu;
-            if (spec.entries[i].action != ShortcutAction::Count) {
-                const std::string shortcut = shortcuts_.Display(spec.entries[i].action);
+            const MenuItemView& item = items[static_cast<size_t>(i)];
+            maxLabel = std::max(maxLabel, fonts_.Measure(item.label, kFaceRegular, itemLabelPx));
+            hasSubmenu = hasSubmenu || item.submenu;
+            if (!item.shortcutText.empty()) {
                 maxShortcut = std::max(
-                    maxShortcut, fonts_.Measure(shortcut, kFaceRegular, itemShortcutPx));
+                    maxShortcut,
+                    fonts_.Measure(item.shortcutText, kFaceRegular, itemShortcutPx));
             }
         }
         float contentWidth = maxLabel;
-        if (hasSubmenu) {
-            contentWidth += S(24.0f);
-        }
-        if (maxShortcut > 0.0f) {
-            contentWidth += S(20.0f) + maxShortcut;
-        }
+        if (hasSubmenu) contentWidth += S(24.0f);
+        if (maxShortcut > 0.0f) contentWidth += S(20.0f) + maxShortcut;
         const float menuWidth =
             std::max(S(220.0f), contentWidth + S(14.0f) + S(12.0f) + menuPadding * 2.0f);
         float menuX = layout.menuTitles[menu].x;
@@ -733,28 +803,19 @@ void EditorPage::ComputeLayout() {
         const float menuY = barHeight + S(2.0f);
         float menuHeight = itemHeight * static_cast<float>(count) + menuPadding * 2.0f;
         for (int i = 0; i < count; ++i) {
-            if (MenuHasSeparatorAfter(menu, i)) {
-                menuHeight += S(kMenuSeparatorHeight);
-            }
+            if (MenuSeparatorAfter(menu, i)) menuHeight += S(kMenuSeparatorHeight);
         }
         layout.menuDropdown[menu] = {menuX, menuY, menuWidth, menuHeight};
         float itemY = menuY + menuPadding;
         for (int i = 0; i < count; ++i) {
-            layout.menuItems[menu][i] = {
-                menuX + menuPadding,
-                itemY,
-                menuWidth - menuPadding * 2.0f,
-                itemHeight,
-            };
+            layout.menuItems[menu][i] = {menuX + menuPadding, itemY,
+                                         menuWidth - menuPadding * 2.0f, itemHeight};
             itemY += itemHeight;
-            if (MenuHasSeparatorAfter(menu, i)) {
-                itemY += S(kMenuSeparatorHeight);
-            }
+            if (MenuSeparatorAfter(menu, i)) itemY += S(kMenuSeparatorHeight);
         }
     }
 
-    // The Edit menu mirrors the active scene editor's timeline. Reading it
-    // here keeps the flyout live while entries are added, undone or redone.
+    // The Edit menu mirrors the active scene editor's timeline.
     layout.historyPanelId = workspace_.HistoryPanelId();
     if (layout.historyPanelId >= 0) {
         layout.historyCount = workspace_.SceneHistoryCount(layout.historyPanelId);
@@ -810,6 +871,7 @@ void EditorPage::LayoutHistorySubmenu(Layout& layout) {
 CursorType EditorPage::Update(const UiInput& input) {
     mouseX_ = input.mouseX;
     mouseY_ = input.mouseY;
+    Plugins().SetPanelInput(input);
 
     ComputeLayout();
     AdvanceAnimations(input);
@@ -854,7 +916,7 @@ void EditorPage::UpdateCursor() {
         return;
     }
     if (openMenu_ >= 0) {
-        for (int i = 0; i < kMenuCount; ++i) {
+        for (int i = 0; i < MenuCount(); ++i) {
             if (layout_.menuTitles[i].contains(mouseX_, mouseY_)) {
                 cursor_ = CursorType::Hand;
                 return;
@@ -878,7 +940,7 @@ void EditorPage::UpdateCursor() {
         }
         return;
     }
-    for (int i = 0; i < kMenuCount; ++i) {
+    for (int i = 0; i < MenuCount(); ++i) {
         if (layout_.menuTitles[i].contains(mouseX_, mouseY_)) {
             cursor_ = CursorType::Hand;
             return;
@@ -899,7 +961,6 @@ void EditorPage::Draw(DrawList& drawList) {
             DrawHistorySubmenu(drawList);
         }
     }
-    Plugins().DrawOverlays(drawList, fonts_, width_, height_, scale_, theme_, theme_.dark);
 }
 
 void EditorPage::DrawMenuBar(DrawList& drawList) {
@@ -909,7 +970,7 @@ void EditorPage::DrawMenuBar(DrawList& drawList) {
                      theme_.divider);
 
     const int titlePx = Px(14.0f);
-    for (int i = 0; i < kMenuCount; ++i) {
+    for (int i = 0; i < MenuCount(); ++i) {
         const Rect& title = layout_.menuTitles[i];
         const bool pressed = IsPressed(PressKind::MenuTitle, i);
         const float hover = EaseOutCubic(titleHover_[i]);
@@ -920,13 +981,14 @@ void EditorPage::DrawMenuBar(DrawList& drawList) {
         }
         const Color textColor = Mix(theme_.textDim, theme_.text, pressed ? 1.0f : hover);
         drawList.AddText(fonts_, title.x + S(12.0f),
-                         BaselineInRect(title, kFaceRegular, titlePx), kMenus[i].title,
+                         BaselineInRect(title, kFaceRegular, titlePx),
+                         menuView_[static_cast<size_t>(i)].label,
                          kFaceRegular, titlePx, textColor);
     }
 }
 
 void EditorPage::DrawMenuDropdown(DrawList& drawList, int menu) {
-    if (menu < 0 || menu >= kMenuCount) {
+    if (menu < 0 || menu >= MenuCount()) {
         return;
     }
     const float alpha = EaseOutCubic(menuAnim_);
@@ -941,23 +1003,14 @@ void EditorPage::DrawMenuDropdown(DrawList& drawList, int menu) {
     drawList.AddRoundedRect(dropdown, radius, WithOpacity(theme_.menuBg, alpha));
     drawList.AddRoundedRectOutline(dropdown, radius, border, WithOpacity(theme_.menuBorder, alpha));
 
-    const MenuSpec& spec = kMenus[menu];
+    const auto& menuItemsView = menuView_[static_cast<size_t>(menu)].items;
     const int count = layout_.menuItemCount[menu];
     const int labelPx = Px(14.0f);
     const int shortcutPx = Px(12.0f);
     for (int i = 0; i < count; ++i) {
-        const MenuEntry* entry = menu == kPluginMenuIndex
-                                     ? nullptr
-                                     : (i < spec.count ? &spec.entries[i] : nullptr);
-        const std::string pluginLabel =
-            menu == kPluginMenuIndex
-                ? (i < static_cast<int>(pluginMenuLabels_.size())
-                       ? pluginMenuLabels_[i]
-                       : std::string("暂无插件命令"))
-                : std::string();
-        const std::string label = entry ? std::string(entry->label) : pluginLabel;
-        const ShortcutAction action = entry ? entry->action : ShortcutAction::Count;
-        const bool submenu = entry ? entry->submenu : false;
+        const MenuItemView& entry = menuItemsView[static_cast<size_t>(i)];
+        const std::string& label = entry.label;
+        const bool submenu = entry.submenu;
         Rect item = layout_.menuItems[menu][i];
         item.y -= slide;
         const bool enabled = MenuItemEnabled(menu, i);
@@ -976,8 +1029,8 @@ void EditorPage::DrawMenuDropdown(DrawList& drawList, int menu) {
                                    BaselineInRect(item, kFaceRegular, labelPx), label,
                                    kFaceRegular, labelPx, WithOpacity(labelColor, alpha),
                                    std::max(0.0f, item.w - S(28.0f)));
-        if (action != ShortcutAction::Count) {
-            const std::string shortcut = shortcuts_.Display(action);
+        if (!entry.shortcutText.empty()) {
+            const std::string& shortcut = entry.shortcutText;
             const float shortcutWidth = fonts_.Measure(shortcut, kFaceRegular, shortcutPx);
             drawList.AddText(fonts_, item.right() - S(12.0f) - shortcutWidth,
                              BaselineInRect(item, kFaceRegular, shortcutPx), shortcut,
@@ -997,7 +1050,7 @@ void EditorPage::DrawMenuDropdown(DrawList& drawList, int menu) {
             drawList.AddPolyline(arrow, 3, std::max(1.0f, S(1.4f)),
                                  WithOpacity(arrowColor, alpha));
         }
-        if (MenuHasSeparatorAfter(menu, i)) {
+        if (MenuSeparatorAfter(menu, i)) {
             const float lineHeight = std::max(1.0f, S(1.0f));
             const float lineY = item.bottom() + S(kMenuSeparatorHeight) * 0.5f - lineHeight * 0.5f;
             drawList.AddRect({item.x + S(8.0f), lineY, std::max(0.0f, item.w - S(16.0f)),

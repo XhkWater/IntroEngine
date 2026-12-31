@@ -64,11 +64,69 @@ struct HookEntry {
     void* userdata = nullptr;
 };
 
-struct OverlayEntry {
-    int id = 0;
+struct MenuEntry {
+    std::string id;
+    std::string label;
+    int order = 0;
+    std::string pluginId;
     Runtime* owner = nullptr;
-    IntroOverlayCallback callback = nullptr;
+};
+
+struct MenuItemEntry {
+    std::string menuId;
+    std::string id;
+    std::string label;
+    std::string shortcutId;
+    int order = 0;
+    std::string pluginId;
+    Runtime* owner = nullptr;
+    IntroCommandCallback callback = nullptr;
     void* userdata = nullptr;
+};
+
+struct ShortcutEntry {
+    std::string id;
+    std::string label;
+    std::string category;
+    std::string defaultBinding;
+    Runtime* owner = nullptr;
+    IntroCommandCallback callback = nullptr;
+    void* userdata = nullptr;
+};
+
+struct ThemeEntry {
+    std::string id;
+    std::string label;
+    std::string baseMode;
+    std::string colorsJson;
+    std::string pluginId;
+    Runtime* owner = nullptr;
+};
+
+struct PanelTypeEntry {
+    std::string id;
+    std::string title;
+    std::string pluginId;
+    Runtime* owner = nullptr;
+    IntroPanelDrawCallback draw = nullptr;
+    void* userdata = nullptr;
+};
+
+struct ObjectCategoryEntry {
+    std::string id;
+    std::string label;
+    int order = 0;
+    std::string pluginId;
+    Runtime* owner = nullptr;
+};
+
+struct ObjectTypeEntry {
+    std::string id;
+    std::string label;
+    std::string categoryId;
+    std::string templateJson;
+    std::string pluginId;
+    Runtime* owner = nullptr;
 };
 
 Runtime* RuntimeFromHost(IntroHost* host) { return reinterpret_cast<Runtime*>(host); }
@@ -367,63 +425,6 @@ std::wstring QuoteSingle(const std::wstring& text) {
     return L"'" + out + L"'";
 }
 
-// ---- Canvas implementation ----
-struct CanvasCtx {
-    DrawList* drawList = nullptr;
-    FontAtlas* fonts = nullptr;
-    float scale = 1.0f;
-};
-
-void CanvasDrawRect(void* ctx, float x, float y, float w, float h, uint32_t rgba, float radius) {
-    auto* c = static_cast<CanvasCtx*>(ctx);
-    if (!c || !c->drawList || w <= 0.0f || h <= 0.0f) return;
-    const Rect rect{x, y, w, h};
-    if (radius > 0.5f) {
-        c->drawList->AddRoundedRect(rect, radius, RgbaToColor(rgba));
-    } else {
-        c->drawList->AddRect(rect, RgbaToColor(rgba));
-    }
-}
-
-void CanvasDrawRectOutline(void* ctx, float x, float y, float w, float h, uint32_t rgba,
-                           float thickness, float radius) {
-    auto* c = static_cast<CanvasCtx*>(ctx);
-    if (!c || !c->drawList || w <= 0.0f || h <= 0.0f) return;
-    c->drawList->AddRoundedRectOutline({x, y, w, h}, radius, std::max(1.0f, thickness),
-                                       RgbaToColor(rgba));
-}
-
-void CanvasDrawText(void* ctx, float x, float y, const char* utf8, float size, uint32_t rgba,
-                    int bold) {
-    auto* c = static_cast<CanvasCtx*>(ctx);
-    if (!c || !c->drawList || !c->fonts || !utf8) return;
-    const int face = bold ? 1 : 0;
-    const int px = std::clamp(static_cast<int>(size + 0.5f), 6, 96);
-    c->drawList->AddText(*c->fonts, x, y + c->fonts->Ascent(face, px), utf8, face, px,
-                         RgbaToColor(rgba));
-}
-
-void CanvasDrawLine(void* ctx, float x1, float y1, float x2, float y2, uint32_t rgba,
-                    float thickness) {
-    auto* c = static_cast<CanvasCtx*>(ctx);
-    if (!c || !c->drawList) return;
-    c->drawList->AddLine({x1, y1}, {x2, y2}, std::max(1.0f, thickness), RgbaToColor(rgba));
-}
-
-void CanvasDrawCircle(void* ctx, float cx, float cy, float radius, uint32_t rgba) {
-    auto* c = static_cast<CanvasCtx*>(ctx);
-    if (!c || !c->drawList || radius <= 0.0f) return;
-    c->drawList->AddCircle({cx, cy}, radius, RgbaToColor(rgba), 32);
-}
-
-float CanvasMeasureText(void* ctx, const char* utf8, float size, int bold) {
-    auto* c = static_cast<CanvasCtx*>(ctx);
-    if (!c || !c->fonts || !utf8) return 0.0f;
-    const int face = bold ? 1 : 0;
-    const int px = std::clamp(static_cast<int>(size + 0.5f), 6, 96);
-    return c->fonts->Measure(utf8, face, px);
-}
-
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -438,12 +439,21 @@ struct PluginManager::Impl {
     std::map<std::string, std::unique_ptr<Runtime>> runtimes;
     std::vector<CommandEntry> commands;
     std::vector<HookEntry> hooks;
-    std::vector<OverlayEntry> overlays;
+    std::vector<MenuEntry> menus;
+    std::vector<MenuItemEntry> menuItems;
+    std::set<std::pair<std::string, std::string>> hiddenMenuItems;
+    std::vector<ShortcutEntry> shortcutDefs;
+    std::vector<ThemeEntry> themes;
+    std::vector<PanelTypeEntry> panelTypes;
+    std::vector<ObjectCategoryEntry> objectCategories;
+    std::vector<ObjectTypeEntry> objectTypes;
     int nextSubscriptionId = 1;
 
     EditorWorkspace* workspace = nullptr;
+    ShortcutManager* shortcuts = nullptr;
     std::function<void(const std::string&)> themeSetter;
     void* hwnd = nullptr;
+    UiInput panelInput;
 
     // Polled editor state for hook events.
     int lastScenePanel = -2;
@@ -521,9 +531,53 @@ void PluginManager::Impl::RemoveRuntimeBindings(Runtime* runtime) {
     hooks.erase(std::remove_if(hooks.begin(), hooks.end(),
                                [&](const HookEntry& h) { return h.owner == runtime; }),
                 hooks.end());
-    overlays.erase(std::remove_if(overlays.begin(), overlays.end(),
-                                  [&](const OverlayEntry& o) { return o.owner == runtime; }),
-                   overlays.end());
+    menus.erase(std::remove_if(menus.begin(), menus.end(),
+                               [&](const MenuEntry& m) { return m.owner == runtime; }),
+                menus.end());
+    menuItems.erase(std::remove_if(menuItems.begin(), menuItems.end(),
+                                   [&](const MenuItemEntry& m) { return m.owner == runtime; }),
+                    menuItems.end());
+    // Menu items owned by this plugin disappear; drop their hidden flags too.
+    for (auto it = hiddenMenuItems.begin(); it != hiddenMenuItems.end();) {
+        bool fromPluginItem = false;
+        for (const MenuItemEntry& item : menuItems) {
+            if (item.menuId == it->first && item.id == it->second && item.owner == runtime) {
+                fromPluginItem = true;
+                break;
+            }
+        }
+        if (fromPluginItem) it = hiddenMenuItems.erase(it);
+        else ++it;
+    }
+    if (shortcuts) {
+        for (const ShortcutEntry& shortcut : shortcutDefs) {
+            if (shortcut.owner == runtime) shortcuts->UnregisterPluginShortcut(shortcut.id);
+        }
+    }
+    shortcutDefs.erase(
+        std::remove_if(shortcutDefs.begin(), shortcutDefs.end(),
+                       [&](const ShortcutEntry& s) { return s.owner == runtime; }),
+        shortcutDefs.end());
+    themes.erase(std::remove_if(themes.begin(), themes.end(),
+                                [&](const ThemeEntry& t) { return t.owner == runtime; }),
+                 themes.end());
+    for (const PanelTypeEntry& panel : panelTypes) {
+        if (panel.owner == runtime && workspace) {
+            workspace->ClosePluginPanelsByType(panel.id);
+        }
+    }
+    panelTypes.erase(
+        std::remove_if(panelTypes.begin(), panelTypes.end(),
+                       [&](const PanelTypeEntry& p) { return p.owner == runtime; }),
+        panelTypes.end());
+    objectCategories.erase(
+        std::remove_if(objectCategories.begin(), objectCategories.end(),
+                       [&](const ObjectCategoryEntry& c) { return c.owner == runtime; }),
+        objectCategories.end());
+    objectTypes.erase(
+        std::remove_if(objectTypes.begin(), objectTypes.end(),
+                       [&](const ObjectTypeEntry& t) { return t.owner == runtime; }),
+        objectTypes.end());
 }
 
 void PluginManager::Impl::DispatchEvent(const std::string& event, const std::string& payload) {
@@ -569,6 +623,11 @@ bool PluginManager::Impl::LoadPlugin(const std::string& id, std::string* error) 
     if (runtimes.count(id)) {
         info->loaded = true;
         return true;
+    }
+    if (info->thirdParty && !info->trusted) {
+        info->error = "第三方插件尚未信任，请在插件页确认信任后再启用";
+        if (error) *error = info->error;
+        return false;
     }
     info->error.clear();
     const fs::path dllPath = info->directory / platform::Utf8ToWide(info->entry);
@@ -704,45 +763,541 @@ const char* HostProjectRoot(IntroHost*) {
     return root.c_str();
 }
 
-int HostRegisterCommand(IntroHost* host, const char* id, const char* label, const char* category,
-                        IntroCommandCallback callback, void* userdata) {
+bool IsBuiltinMenuId(const std::string& id) {
+    return id == "file" || id == "edit" || id == "run" || id == "project" || id == "view";
+}
+
+bool IsBuiltinMenuItem(const std::string& menuId, const std::string& itemId) {
+    if (menuId == "file") return itemId == "add" || itemId == "save" || itemId == "package";
+    if (menuId == "edit")
+        return itemId == "undo" || itemId == "redo" || itemId == "history" ||
+               itemId == "search" || itemId == "settings" || itemId == "project-settings";
+    if (menuId == "run") return itemId == "compile" || itemId == "run";
+    if (menuId == "project") return itemId == "project-settings";
+    if (menuId == "view")
+        return itemId == "explorer" || itemId == "code" || itemId == "scene" ||
+               itemId == "material";
+    return false;
+}
+
+bool IsReservedPanelType(const std::string& id) {
+    return id == "scene" || id == "code" || id == "explorer" || id == "material";
+}
+
+bool ParseHexColor(const std::string& text, Color* out) {
+    if (!out) return false;
+    std::string hex = Trim(text);
+    if (!hex.empty() && hex.front() == '#') hex.erase(hex.begin());
+    if (hex.size() != 6 && hex.size() != 8) return false;
+    auto nibble = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    unsigned values[4] = {0, 0, 0, 255};
+    const size_t count = hex.size() / 2;
+    for (size_t i = 0; i < count; ++i) {
+        const int hi = nibble(hex[i * 2]);
+        const int lo = nibble(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        values[i] = static_cast<unsigned>(hi * 16 + lo);
+    }
+    out->r = static_cast<uint8_t>(values[0]);
+    out->g = static_cast<uint8_t>(values[1]);
+    out->b = static_cast<uint8_t>(values[2]);
+    out->a = static_cast<uint8_t>(values[3]);
+    return true;
+}
+
+bool ApplyThemeColors(Theme* theme, const std::string& colorsJson) {
+    if (!theme) return false;
+    json doc;
+    try {
+        doc = json::parse(colorsJson.empty() ? "{}" : colorsJson);
+    } catch (...) {
+        return false;
+    }
+    if (!doc.is_object()) return false;
+    auto apply = [&](const char* key, Color* field) {
+        const auto it = doc.find(key);
+        if (it == doc.end() || !it->is_string()) return;
+        Color color{};
+        if (ParseHexColor(it->get<std::string>(), &color)) *field = color;
+    };
+    apply("window_bg", &theme->windowBg);
+    apply("content_bg", &theme->contentBg);
+    apply("nav_bg", &theme->navBg);
+    apply("divider", &theme->divider);
+    apply("text", &theme->text);
+    apply("text_dim", &theme->textDim);
+    apply("text_faint", &theme->textFaint);
+    apply("accent", &theme->accent);
+    apply("accent_hover", &theme->accentHover);
+    apply("accent_pressed", &theme->accentPressed);
+    apply("accent_text", &theme->accentText);
+    apply("nav_hover", &theme->navHover);
+    apply("nav_selected_bg", &theme->navSelectedBg);
+    apply("nav_selected_text", &theme->navSelectedText);
+    apply("nav_selected_icon", &theme->navSelectedIcon);
+    apply("field_bg", &theme->fieldBg);
+    apply("field_border", &theme->fieldBorder);
+    apply("field_border_focus", &theme->fieldBorderFocus);
+    apply("header_bg", &theme->headerBg);
+    apply("header_text", &theme->headerText);
+    apply("row_hover", &theme->rowHover);
+    apply("row_separator", &theme->rowSeparator);
+    apply("star_idle", &theme->starIdle);
+    apply("star_active", &theme->starActive);
+    apply("menu_bg", &theme->menuBg);
+    apply("menu_border", &theme->menuBorder);
+    apply("menu_hover", &theme->menuHover);
+    apply("overlay", &theme->overlay);
+    apply("dialog_bg", &theme->dialogBg);
+    apply("dialog_border", &theme->dialogBorder);
+    apply("danger", &theme->danger);
+    apply("shadow", &theme->shadow);
+    apply("scroll_thumb", &theme->scrollThumb);
+    apply("editor_bg", &theme->editorBg);
+    apply("code_bg", &theme->codeBg);
+    apply("code_gutter_bg", &theme->codeGutterBg);
+    apply("code_line_highlight", &theme->codeLineHighlight);
+    apply("code_selection", &theme->codeSelection);
+    apply("code_tab_bar_bg", &theme->codeTabBarBg);
+    apply("code_tab_active_bg", &theme->codeTabActiveBg);
+    apply("code_tab_hover_bg", &theme->codeTabHoverBg);
+    apply("code_status_bg", &theme->codeStatusBg);
+    apply("code_status_text", &theme->codeStatusText);
+    apply("syntax_text", &theme->syntaxText);
+    apply("syntax_keyword", &theme->syntaxKeyword);
+    apply("syntax_string", &theme->syntaxString);
+    apply("syntax_number", &theme->syntaxNumber);
+    apply("syntax_comment", &theme->syntaxComment);
+    apply("syntax_function", &theme->syntaxFunction);
+    apply("syntax_type", &theme->syntaxType);
+    apply("syntax_punctuation", &theme->syntaxPunctuation);
+    apply("syntax_heading", &theme->syntaxHeading);
+    apply("syntax_link", &theme->syntaxLink);
+    apply("syntax_tag", &theme->syntaxTag);
+    apply("syntax_attribute", &theme->syntaxAttribute);
+    apply("syntax_property", &theme->syntaxProperty);
+    return true;
+}
+
+int HostRegisterMenu(IntroHost* host, const char* menuId, const char* label, int order) {
     Runtime* r = RuntimeFromHost(host);
-    if (!r || !id || !label || !callback) return 0;
+    if (!r || !menuId || !label || !*label) return 0;
+    const std::string id = menuId;
+    if (!ValidPluginId(id) || IsBuiltinMenuId(id)) return 0;
     auto& impl = *PluginManager::Instance().ImplAccess();
-    // Replace an existing command with the same id (re-register after reload).
-    impl.commands.erase(
-        std::remove_if(impl.commands.begin(), impl.commands.end(),
-                       [&](const CommandEntry& c) { return c.id == id; }),
-        impl.commands.end());
-    CommandEntry entry;
+    for (const MenuEntry& menu : impl.menus) {
+        if (menu.id == id && menu.owner != r) return 0;
+    }
+    impl.menus.erase(std::remove_if(impl.menus.begin(), impl.menus.end(),
+                                    [&](const MenuEntry& m) { return m.id == id; }),
+                     impl.menus.end());
+    MenuEntry entry;
     entry.id = id;
     entry.label = label;
-    entry.category = category ? category : "";
+    entry.order = order;
+    entry.pluginId = r->id;
+    entry.owner = r;
+    impl.menus.push_back(std::move(entry));
+    return 1;
+}
+
+int HostUnregisterMenu(IntroHost* host, const char* menuId) {
+    Runtime* r = RuntimeFromHost(host);
+    if (!r || !menuId) return 0;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    const std::string id = menuId;
+    const size_t before = impl.menus.size();
+    impl.menus.erase(std::remove_if(impl.menus.begin(), impl.menus.end(),
+                                    [&](const MenuEntry& m) {
+                                        return m.owner == r && m.id == id;
+                                    }),
+                     impl.menus.end());
+    if (impl.menus.size() == before) return 0;
+    impl.menuItems.erase(std::remove_if(impl.menuItems.begin(), impl.menuItems.end(),
+                                        [&](const MenuItemEntry& item) {
+                                            return item.owner == r && item.menuId == id;
+                                        }),
+                         impl.menuItems.end());
+    return 1;
+}
+
+int HostMenuAddItem(IntroHost* host, const char* menuId, const char* itemId, const char* label,
+                    int order, const char* shortcutId, IntroCommandCallback callback,
+                    void* userdata) {
+    Runtime* r = RuntimeFromHost(host);
+    if (!r || !menuId || !itemId || !*itemId || !label || !*label || !callback) return 0;
+    const std::string menu = menuId;
+    const std::string item = itemId;
+    if (!ValidPluginId(menu) || !ValidPluginId(item)) return 0;
+    if (IsBuiltinMenuItem(menu, item)) return 0;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    bool menuExists = IsBuiltinMenuId(menu);
+    for (const MenuEntry& entry : impl.menus) {
+        if (entry.id == menu) menuExists = true;
+    }
+    if (!menuExists) return 0;
+    for (const MenuItemEntry& entry : impl.menuItems) {
+        if (entry.menuId == menu && entry.id == item && entry.owner != r) return 0;
+    }
+    impl.menuItems.erase(std::remove_if(impl.menuItems.begin(), impl.menuItems.end(),
+                                        [&](const MenuItemEntry& e) {
+                                            return e.menuId == menu && e.id == item &&
+                                                   e.owner == r;
+                                        }),
+                         impl.menuItems.end());
+    MenuItemEntry entry;
+    entry.menuId = menu;
+    entry.id = item;
+    entry.label = label;
+    entry.shortcutId = shortcutId ? shortcutId : "";
+    entry.order = order;
     entry.pluginId = r->id;
     entry.owner = r;
     entry.callback = callback;
     entry.userdata = userdata;
-    impl.commands.push_back(std::move(entry));
+    impl.menuItems.push_back(std::move(entry));
     return 1;
 }
 
-int HostUnregisterCommand(IntroHost* host, const char* id) {
+int HostMenuRemoveItem(IntroHost* host, const char* menuId, const char* itemId) {
+    Runtime* r = RuntimeFromHost(host);
+    if (!r || !menuId || !itemId) return 0;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    const size_t before = impl.menuItems.size();
+    impl.menuItems.erase(std::remove_if(impl.menuItems.begin(), impl.menuItems.end(),
+                                        [&](const MenuItemEntry& e) {
+                                            return e.owner == r && e.menuId == menuId &&
+                                                   e.id == itemId;
+                                        }),
+                         impl.menuItems.end());
+    return impl.menuItems.size() != before ? 1 : 0;
+}
+
+int HostMenuSetItemVisible(IntroHost* host, const char* menuId, const char* itemId,
+                           int visible) {
+    Runtime* r = RuntimeFromHost(host);
+    if (!r || !menuId || !itemId) return 0;
+    const std::string menu = menuId;
+    const std::string item = itemId;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    bool exists = IsBuiltinMenuItem(menu, item);
+    for (const MenuItemEntry& e : impl.menuItems) {
+        if (e.menuId == menu && e.id == item) exists = true;
+    }
+    if (!exists) return 0;
+    const std::pair<std::string, std::string> key{menu, item};
+    if (visible) {
+        impl.hiddenMenuItems.erase(key);
+    } else {
+        impl.hiddenMenuItems.insert(key);
+    }
+    return 1;
+}
+
+int HostRegisterShortcut(IntroHost* host, const char* id, const char* label,
+                         const char* category, const char* defaultBinding,
+                         IntroCommandCallback callback, void* userdata) {
+    Runtime* r = RuntimeFromHost(host);
+    if (!r || !id || !*id || !label || !callback) return 0;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    for (const ShortcutEntry& entry : impl.shortcutDefs) {
+        if (entry.id == id && entry.owner != r) return 0;
+    }
+    KeyBinding parsed;
+    const std::string bindingText = defaultBinding ? defaultBinding : "";
+    if (!bindingText.empty() && !ParseKeyBinding(bindingText, parsed)) return 0;
+    impl.shortcutDefs.erase(
+        std::remove_if(impl.shortcutDefs.begin(), impl.shortcutDefs.end(),
+                       [&](const ShortcutEntry& s) { return s.id == id; }),
+        impl.shortcutDefs.end());
+    ShortcutEntry entry;
+    entry.id = id;
+    entry.label = label;
+    entry.category = category ? category : "插件";
+    entry.defaultBinding = bindingText;
+    entry.owner = r;
+    entry.callback = callback;
+    entry.userdata = userdata;
+    impl.shortcutDefs.push_back(std::move(entry));
+    if (impl.shortcuts) {
+        impl.shortcuts->RegisterPluginShortcut(id, label, entry.category, bindingText);
+    }
+    return 1;
+}
+
+int HostUnregisterShortcut(IntroHost* host, const char* id) {
     Runtime* r = RuntimeFromHost(host);
     if (!r || !id) return 0;
-    auto& commands = PluginManager::Instance().ImplAccess()->commands;
-    const size_t before = commands.size();
-    commands.erase(std::remove_if(commands.begin(), commands.end(),
-                                  [&](const CommandEntry& c) {
-                                      return c.owner == r && c.id == id;
-                                  }),
-                   commands.end());
-    return commands.size() != before ? 1 : 0;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    const size_t before = impl.shortcutDefs.size();
+    impl.shortcutDefs.erase(
+        std::remove_if(impl.shortcutDefs.begin(), impl.shortcutDefs.end(),
+                       [&](const ShortcutEntry& s) { return s.owner == r && s.id == id; }),
+        impl.shortcutDefs.end());
+    if (impl.shortcutDefs.size() == before) return 0;
+    if (impl.shortcuts) impl.shortcuts->UnregisterPluginShortcut(id);
+    return 1;
 }
 
-int HostInvokeCommand(IntroHost*, const char* id) {
-    if (!id) return 0;
-    PluginManager::Instance().ExecuteCommand(id);
+int HostSetShortcutBinding(IntroHost* host, const char* id, const char* bindingText) {
+    Runtime* r = RuntimeFromHost(host);
+    if (!r || !id || !bindingText) return 0;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    bool owns = false;
+    for (const ShortcutEntry& s : impl.shortcutDefs) {
+        if (s.owner == r && s.id == id) owns = true;
+    }
+    if (!owns) return 0;
+    KeyBinding binding;
+    if (!ParseKeyBinding(bindingText, binding)) return 0;
+    if (impl.shortcuts && !impl.shortcuts->SetPluginShortcutBinding(id, binding)) return 0;
     return 1;
+}
+
+char* HostShortcutBinding(IntroHost*, const char* id) {
+    if (!id) return nullptr;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    if (impl.shortcuts) {
+        const std::string display = impl.shortcuts->DisplayPluginShortcut(id);
+        if (!display.empty()) return DupString(display);
+    }
+    for (const ShortcutEntry& s : impl.shortcutDefs) {
+        if (s.id == id) return DupString(s.defaultBinding);
+    }
+    return nullptr;
+}
+
+int HostRegisterTheme(IntroHost* host, const char* themeId, const char* label,
+                      const char* baseMode, const char* colorsJson) {
+    Runtime* r = RuntimeFromHost(host);
+    if (!r || !themeId || !*themeId || !label) return 0;
+    const std::string id = themeId;
+    if (id == "system" || id == "light" || id == "dark" || !ValidPluginId(id)) return 0;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    for (const ThemeEntry& entry : impl.themes) {
+        if (entry.id == id && entry.owner != r) return 0;
+    }
+    Theme probe;
+    if (!ApplyThemeColors(&probe, colorsJson ? colorsJson : "")) return 0;
+    impl.themes.erase(std::remove_if(impl.themes.begin(), impl.themes.end(),
+                                     [&](const ThemeEntry& t) { return t.id == id; }),
+                      impl.themes.end());
+    ThemeEntry entry;
+    entry.id = id;
+    entry.label = label;
+    entry.baseMode = baseMode && std::string(baseMode) == "light" ? "light" : "dark";
+    entry.colorsJson = colorsJson ? colorsJson : "{}";
+    entry.pluginId = r->id;
+    entry.owner = r;
+    impl.themes.push_back(std::move(entry));
+    return 1;
+}
+
+int HostUpdateTheme(IntroHost* host, const char* themeId, const char* label,
+                    const char* colorsJson) {
+    Runtime* r = RuntimeFromHost(host);
+    if (!r || !themeId) return 0;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    for (ThemeEntry& entry : impl.themes) {
+        if (entry.id != themeId || entry.owner != r) continue;
+        Theme probe;
+        if (colorsJson && !ApplyThemeColors(&probe, colorsJson)) return 0;
+        if (label && *label) entry.label = label;
+        if (colorsJson) entry.colorsJson = colorsJson;
+        return 1;
+    }
+    return 0;
+}
+
+int HostUnregisterTheme(IntroHost* host, const char* themeId) {
+    Runtime* r = RuntimeFromHost(host);
+    if (!r || !themeId) return 0;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    const size_t before = impl.themes.size();
+    impl.themes.erase(std::remove_if(impl.themes.begin(), impl.themes.end(),
+                                     [&](const ThemeEntry& t) {
+                                         return t.owner == r && t.id == themeId;
+                                     }),
+                      impl.themes.end());
+    return impl.themes.size() != before ? 1 : 0;
+}
+
+int HostRegisterPanelType(IntroHost* host, const char* typeId, const char* title,
+                          IntroPanelDrawCallback draw, void* userdata) {
+    Runtime* r = RuntimeFromHost(host);
+    if (!r || !typeId || !*typeId || !title || !*title || !draw) return 0;
+    const std::string id = typeId;
+    if (!ValidPluginId(id) || IsReservedPanelType(id)) return 0;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    for (const PanelTypeEntry& entry : impl.panelTypes) {
+        if (entry.id == id && entry.owner != r) return 0;
+    }
+    impl.panelTypes.erase(std::remove_if(impl.panelTypes.begin(), impl.panelTypes.end(),
+                                         [&](const PanelTypeEntry& p) { return p.id == id; }),
+                          impl.panelTypes.end());
+    PanelTypeEntry entry;
+    entry.id = id;
+    entry.title = title;
+    entry.pluginId = r->id;
+    entry.owner = r;
+    entry.draw = draw;
+    entry.userdata = userdata;
+    impl.panelTypes.push_back(std::move(entry));
+    return 1;
+}
+
+int HostUnregisterPanelType(IntroHost* host, const char* typeId) {
+    Runtime* r = RuntimeFromHost(host);
+    if (!r || !typeId) return 0;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    const size_t before = impl.panelTypes.size();
+    bool owned = false;
+    for (const PanelTypeEntry& p : impl.panelTypes) {
+        if (p.owner == r && p.id == typeId) owned = true;
+    }
+    if (!owned) return 0;
+    if (impl.workspace) impl.workspace->ClosePluginPanelsByType(typeId);
+    impl.panelTypes.erase(std::remove_if(impl.panelTypes.begin(), impl.panelTypes.end(),
+                                         [&](const PanelTypeEntry& p) {
+                                             return p.owner == r && p.id == typeId;
+                                         }),
+                          impl.panelTypes.end());
+    return impl.panelTypes.size() != before ? 1 : 0;
+}
+
+int HostOpenPanel(IntroHost*, const char* typeId, int activate) {
+    if (!typeId) return -1;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    for (const PanelTypeEntry& p : impl.panelTypes) {
+        if (p.id == typeId && impl.workspace) {
+            return impl.workspace->OpenPluginPanel(p.id, p.title, activate != 0);
+        }
+    }
+    return -1;
+}
+
+int HostPanelClose(IntroHost*, int panelId) {
+    EditorWorkspace* ws = PluginManager::Instance().BoundWorkspace();
+    return ws && ws->ClosePluginPanel(panelId) ? 1 : 0;
+}
+
+int HostPanelSetTitle(IntroHost*, int panelId, const char* title) {
+    if (!title) return 0;
+    EditorWorkspace* ws = PluginManager::Instance().BoundWorkspace();
+    return ws && ws->SetPluginPanelTitle(panelId, title) ? 1 : 0;
+}
+
+int HostPanelActivate(IntroHost*, int panelId) {
+    EditorWorkspace* ws = PluginManager::Instance().BoundWorkspace();
+    return ws && ws->ActivatePluginPanel(panelId) ? 1 : 0;
+}
+
+int HostRegisterObjectCategory(IntroHost* host, const char* categoryId, const char* label,
+                               int order) {
+    Runtime* r = RuntimeFromHost(host);
+    if (!r || !categoryId || !label || !*label) return 0;
+    const std::string id = categoryId;
+    if (!ValidPluginId(id)) return 0;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    for (const ObjectCategoryEntry& entry : impl.objectCategories) {
+        if (entry.id == id && entry.owner != r) return 0;
+    }
+    impl.objectCategories.erase(
+        std::remove_if(impl.objectCategories.begin(), impl.objectCategories.end(),
+                       [&](const ObjectCategoryEntry& c) { return c.id == id; }),
+        impl.objectCategories.end());
+    ObjectCategoryEntry entry;
+    entry.id = id;
+    entry.label = label;
+    entry.order = order;
+    entry.pluginId = r->id;
+    entry.owner = r;
+    impl.objectCategories.push_back(std::move(entry));
+    return 1;
+}
+
+int HostUnregisterObjectCategory(IntroHost* host, const char* categoryId) {
+    Runtime* r = RuntimeFromHost(host);
+    if (!r || !categoryId) return 0;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    const std::string id = categoryId;
+    const size_t before = impl.objectCategories.size();
+    impl.objectCategories.erase(
+        std::remove_if(impl.objectCategories.begin(), impl.objectCategories.end(),
+                       [&](const ObjectCategoryEntry& c) {
+                           return c.owner == r && c.id == id;
+                       }),
+        impl.objectCategories.end());
+    if (impl.objectCategories.size() == before) return 0;
+    impl.objectTypes.erase(std::remove_if(impl.objectTypes.begin(), impl.objectTypes.end(),
+                                          [&](const ObjectTypeEntry& t) {
+                                              return t.owner == r && t.categoryId == id;
+                                          }),
+                           impl.objectTypes.end());
+    return 1;
+}
+
+int HostRegisterObjectType(IntroHost* host, const char* typeId, const char* label,
+                           const char* categoryId, const char* templateJson, int order) {
+    (void)order;
+    Runtime* r = RuntimeFromHost(host);
+    if (!r || !typeId || !*typeId || !label || !*label || !categoryId || !templateJson)
+        return 0;
+    const std::string id = typeId;
+    if (!ValidPluginId(id)) return 0;
+    static const char* kBuiltinKinds[] = {"empty", "cube", "sphere", "plane", "circle",
+                                          "ring", "cylinder", "cone", "light", "camera",
+                                          "ui_panel"};
+    for (const char* builtin : kBuiltinKinds) {
+        if (id == builtin) return 0;
+    }
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    bool categoryExists = false;
+    for (const ObjectCategoryEntry& c : impl.objectCategories) {
+        if (c.id == categoryId) categoryExists = true;
+    }
+    if (!categoryExists) return 0;
+    for (const ObjectTypeEntry& entry : impl.objectTypes) {
+        if (entry.id == id && entry.owner != r) return 0;
+    }
+    try {
+        json parsed = json::parse(templateJson);
+        if (!parsed.is_object()) return 0;
+    } catch (...) {
+        return 0;
+    }
+    impl.objectTypes.erase(
+        std::remove_if(impl.objectTypes.begin(), impl.objectTypes.end(),
+                       [&](const ObjectTypeEntry& t) { return t.id == id; }),
+        impl.objectTypes.end());
+    ObjectTypeEntry entry;
+    entry.id = id;
+    entry.label = label;
+    entry.categoryId = categoryId;
+    entry.templateJson = templateJson;
+    entry.pluginId = r->id;
+    entry.owner = r;
+    impl.objectTypes.push_back(std::move(entry));
+    return 1;
+}
+
+int HostUnregisterObjectType(IntroHost* host, const char* typeId) {
+    Runtime* r = RuntimeFromHost(host);
+    if (!r || !typeId) return 0;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    const size_t before = impl.objectTypes.size();
+    impl.objectTypes.erase(
+        std::remove_if(impl.objectTypes.begin(), impl.objectTypes.end(),
+                       [&](const ObjectTypeEntry& t) {
+                           return t.owner == r && t.id == typeId;
+                       }),
+        impl.objectTypes.end());
+    return impl.objectTypes.size() != before ? 1 : 0;
 }
 
 int HostSubscribe(IntroHost* host, const char* eventName, IntroEventCallback callback,
@@ -771,32 +1326,6 @@ int HostUnsubscribe(IntroHost* host, int subscription) {
                                }),
                 hooks.end());
     return hooks.size() != before ? 1 : 0;
-}
-
-int HostRegisterOverlay(IntroHost* host, IntroOverlayCallback callback, void* userdata) {
-    Runtime* r = RuntimeFromHost(host);
-    if (!r || !callback) return 0;
-    auto& impl = *PluginManager::Instance().ImplAccess();
-    OverlayEntry entry;
-    entry.id = impl.nextSubscriptionId++;
-    entry.owner = r;
-    entry.callback = callback;
-    entry.userdata = userdata;
-    impl.overlays.push_back(entry);
-    return entry.id;
-}
-
-int HostUnregisterOverlay(IntroHost* host, int subscription) {
-    Runtime* r = RuntimeFromHost(host);
-    if (!r) return 0;
-    auto& overlays = PluginManager::Instance().ImplAccess()->overlays;
-    const size_t before = overlays.size();
-    overlays.erase(std::remove_if(overlays.begin(), overlays.end(),
-                                  [&](const OverlayEntry& o) {
-                                      return o.owner == r && o.id == subscription;
-                                  }),
-                   overlays.end());
-    return overlays.size() != before ? 1 : 0;
 }
 
 EditorWorkspace* BoundWorkspace() { return PluginManager::Instance().BoundWorkspace(); }
@@ -1185,8 +1714,7 @@ int HostWorkspaceCommand(IntroHost*, const char* command, const char* arg) {
     const std::string value = arg ? arg : "";
     if (cmd == "set_theme") {
         auto& impl = *PluginManager::Instance().ImplAccess();
-        if (!impl.themeSetter) return 0;
-        if (value != "system" && value != "light" && value != "dark") return 0;
+        if (!impl.themeSetter || value.empty()) return 0;
         impl.themeSetter(value);
         return 1;
     }
@@ -1226,6 +1754,11 @@ int HostWorkspaceCommand(IntroHost*, const char* command, const char* arg) {
         return ws->OpenSceneEditor(resolved) >= 0 ? 1 : 0;
     }
     if (cmd == "open_panel") {
+        if (PluginManager::Instance().HasPanelType(value)) {
+            return ws->OpenPluginPanel(value, PluginManager::Instance().PanelTypeTitle(value)) >= 0
+                       ? 1
+                       : 0;
+        }
         PanelType type = PanelType::SceneEditor;
         if (value == "explorer") type = PanelType::FileExplorer;
         else if (value == "code") type = PanelType::CodeEditor;
@@ -1244,11 +1777,19 @@ void HostNotify(IntroHost*, const char* message, int isError) {
 
 char* HostThemeGetJson(IntroHost*) {
     ThemeMode mode = ThemeMode::System;
-    (void)LoadThemePreference(ThemePreferencePath(), mode);
-    const bool dark = ResolveDarkTheme(mode, platform::SystemUsesDarkTheme());
-    const Theme theme = MakeTheme(dark);
+    std::string selection;
+    if (!LoadThemeSelection(ThemePreferencePath(), selection)) selection = "system";
+    Theme theme;
+    if (selection != "system" && selection != "light" && selection != "dark" &&
+        PluginManager::Instance().BuildPluginTheme(selection, &theme)) {
+        // custom plugin theme
+    } else {
+        (void)LoadThemePreference(ThemePreferencePath(), mode);
+        const bool dark = ResolveDarkTheme(mode, platform::SystemUsesDarkTheme());
+        theme = MakeTheme(dark);
+    }
     json doc;
-    doc["mode"] = ThemeModeStorageName(mode);
+    doc["mode"] = selection;
     doc["dark"] = theme.dark;
     auto hex = [](Color c) {
         char buffer[8];
@@ -1263,6 +1804,10 @@ char* HostThemeGetJson(IntroHost*) {
     doc["field_bg"] = hex(theme.fieldBg);
     doc["field_border"] = hex(theme.fieldBorder);
     doc["danger"] = hex(theme.danger);
+    doc["code_bg"] = hex(theme.codeBg);
+    doc["syntax_keyword"] = hex(theme.syntaxKeyword);
+    doc["syntax_string"] = hex(theme.syntaxString);
+    doc["syntax_comment"] = hex(theme.syntaxComment);
     return DupString(doc.dump());
 }
 
@@ -1322,13 +1867,30 @@ IntroHostApi MakeHostApi() {
     api.plugin_dir = &HostPluginDir;
     api.project_root = &HostProjectRoot;
     api.panels_json = &HostPanelsJson;
-    api.register_command = &HostRegisterCommand;
-    api.unregister_command = &HostUnregisterCommand;
-    api.invoke_command = &HostInvokeCommand;
     api.subscribe = &HostSubscribe;
     api.unsubscribe = &HostUnsubscribe;
-    api.register_overlay = &HostRegisterOverlay;
-    api.unregister_overlay = &HostUnregisterOverlay;
+    api.register_menu = &HostRegisterMenu;
+    api.unregister_menu = &HostUnregisterMenu;
+    api.menu_add_item = &HostMenuAddItem;
+    api.menu_remove_item = &HostMenuRemoveItem;
+    api.menu_set_item_visible = &HostMenuSetItemVisible;
+    api.register_shortcut = &HostRegisterShortcut;
+    api.unregister_shortcut = &HostUnregisterShortcut;
+    api.set_shortcut_binding = &HostSetShortcutBinding;
+    api.shortcut_binding = &HostShortcutBinding;
+    api.register_theme = &HostRegisterTheme;
+    api.update_theme = &HostUpdateTheme;
+    api.unregister_theme = &HostUnregisterTheme;
+    api.register_panel_type = &HostRegisterPanelType;
+    api.unregister_panel_type = &HostUnregisterPanelType;
+    api.open_panel = &HostOpenPanel;
+    api.panel_close = &HostPanelClose;
+    api.panel_set_title = &HostPanelSetTitle;
+    api.panel_activate = &HostPanelActivate;
+    api.register_object_category = &HostRegisterObjectCategory;
+    api.unregister_object_category = &HostUnregisterObjectCategory;
+    api.register_object_type = &HostRegisterObjectType;
+    api.unregister_object_type = &HostUnregisterObjectType;
     api.scene_get_json = &HostSceneGetJson;
     api.scene_set_json = &HostSceneSetJson;
     api.scene_open = &HostSceneOpen;
@@ -1445,6 +2007,9 @@ void PluginManager::Rescan() {
                         info.description = Trim(str("description"));
                         info.entry = Trim(str("entry"));
                         info.settings = ParseSettingsFromManifest(manifest);
+                        info.thirdParty = !(manifest.contains("thirdParty") &&
+                                            manifest["thirdParty"].is_boolean() &&
+                                            !manifest["thirdParty"].get<bool>());
                         if (info.name.empty()) info.name = info.id;
                         manifestOk = true;
                     }
@@ -1466,12 +2031,15 @@ void PluginManager::Rescan() {
                     }
                 }
                 auto reg = impl_->registry.find(info.id);
-                info.enabled = reg == impl_->registry.end()
-                                   ? true
-                                   : (reg->second.is_object() && reg->second.contains("enabled") &&
-                                      reg->second["enabled"].is_boolean()
-                                          ? reg->second["enabled"].get<bool>()
-                                          : true);
+                const bool hasReg = reg != impl_->registry.end() && reg->second.is_object();
+                info.enabled =
+                    hasReg && reg->second.contains("enabled") &&
+                            reg->second["enabled"].is_boolean()
+                        ? reg->second["enabled"].get<bool>()
+                        : !info.thirdParty;
+                info.trusted = !info.thirdParty ||
+                               (hasReg && reg->second.value("trusted", false));
+                if (info.thirdParty && !info.trusted) info.enabled = false;
                 auto runtime = impl_->runtimes.find(info.id);
                 if (runtime != impl_->runtimes.end()) {
                     info.loaded = runtime->second->onLoadOk;
@@ -1560,6 +2128,10 @@ bool PluginManager::SetEnabled(const std::string& id, bool enabled, std::string*
         if (error) *error = "插件不存在";
         return false;
     }
+    if (enabled && info->thirdParty && !info->trusted) {
+        if (error) *error = "第三方插件需要先在插件页确认信任";
+        return false;
+    }
     if (info->enabled == enabled) return true;
     impl_->registry[id]["enabled"] = enabled;
     impl_->SaveRegistry();
@@ -1575,6 +2147,37 @@ bool PluginManager::SetEnabled(const std::string& id, bool enabled, std::string*
         }
     } else {
         impl_->UnloadPlugin(id);
+        info->error.clear();
+    }
+    return true;
+}
+
+bool PluginManager::SetTrusted(const std::string& id, bool trusted, std::string* error) {
+    PluginInfo* info = impl_->FindInfo(id);
+    if (!info) {
+        if (error) *error = "插件不存在";
+        return false;
+    }
+    if (!info->thirdParty) return true;
+    impl_->registry[id]["trusted"] = trusted;
+    if (trusted) {
+        impl_->registry[id]["enabled"] = true;
+        impl_->SaveRegistry();
+        info->trusted = true;
+        info->enabled = true;
+        std::string loadError;
+        if (!impl_->LoadPlugin(id, &loadError)) {
+            info->loaded = false;
+            info->error = loadError;
+            if (error) *error = loadError;
+            return false;
+        }
+    } else {
+        impl_->registry[id]["enabled"] = false;
+        impl_->SaveRegistry();
+        impl_->UnloadPlugin(id);
+        info->trusted = false;
+        info->enabled = false;
         info->error.clear();
     }
     return true;
@@ -1741,12 +2344,16 @@ bool PluginManager::InstallFromFolder(const fs::path& folderIn, std::string* err
         return false;
     }
     impl_->LoadRegistry();
-    impl_->registry[id]["enabled"] = true;
+    const bool thirdParty = !(manifest.contains("thirdParty") &&
+                              manifest["thirdParty"].is_boolean() &&
+                              !manifest["thirdParty"].get<bool>());
+    impl_->registry[id]["enabled"] = !thirdParty;
+    impl_->registry[id]["trusted"] = !thirdParty;
     impl_->registry[id]["source"] = "installed";
     impl_->SaveRegistry();
     Rescan();
     std::string loadError;
-    if (!impl_->LoadPlugin(id, &loadError)) {
+    if (!thirdParty && !impl_->LoadPlugin(id, &loadError)) {
         // Installed but failed to load: surface the load error in the list.
         LogWarn("Plugin '%s' installed but failed to load: %s", id.c_str(), loadError.c_str());
     }
@@ -1871,37 +2478,208 @@ bool PluginManager::DownloadRepository(const std::string& specIn, bool useMirror
     return fail(lastError + "（已尝试国内镜像和直连）；请检查仓库地址或网络");
 }
 
-std::vector<PluginCommandInfo> PluginManager::Commands() const {
-    std::vector<PluginCommandInfo> result;
-    for (const CommandEntry& command : impl_->commands) {
-        PluginCommandInfo info;
-        info.id = command.id;
-        info.label = command.label;
-        info.category = command.category;
-        info.pluginId = command.pluginId;
-        result.push_back(std::move(info));
+std::vector<PluginMenuInfo> PluginManager::Menus() const {
+    std::vector<PluginMenuInfo> result;
+    for (const MenuEntry& menu : impl_->menus) {
+        result.push_back({menu.id, menu.label, menu.order, menu.pluginId});
     }
     return result;
 }
 
-void PluginManager::ExecuteCommand(const std::string& commandId) {
-    CommandEntry found;
-    bool exists = false;
-    for (const CommandEntry& command : impl_->commands) {
-        if (command.id == commandId) {
-            found = command;
-            exists = true;
-            break;
-        }
+std::vector<PluginMenuItemInfo> PluginManager::MenuItems() const {
+    std::vector<PluginMenuItemInfo> result;
+    for (const MenuItemEntry& item : impl_->menuItems) {
+        result.push_back(
+            {item.menuId, item.id, item.label, item.shortcutId, item.order, item.pluginId});
     }
-    if (!exists) return;
-    impl_->DispatchEvent("command", "{\"id\":" + json(commandId).dump() + "}");
-    if (found.callback) found.callback(found.userdata);
+    return result;
+}
+
+bool PluginManager::IsMenuItemHidden(const std::string& menuId, const std::string& itemId) const {
+    return impl_->hiddenMenuItems.count({menuId, itemId}) > 0;
+}
+
+bool PluginManager::InvokeMenuItem(const std::string& menuId, const std::string& itemId) {
+    for (const MenuItemEntry& item : impl_->menuItems) {
+        if (item.menuId != menuId || item.id != itemId) continue;
+        const IntroCommandCallback callback = item.callback;
+        void* userdata = item.userdata;
+        json payload;
+        payload["menu"] = menuId;
+        payload["id"] = itemId;
+        impl_->DispatchEvent("command", payload.dump());
+        if (callback) callback(userdata);
+        return true;
+    }
+    return false;
+}
+
+void PluginManager::InvokePluginShortcut(const std::string& shortcutId) {
+    for (const ShortcutEntry& shortcut : impl_->shortcutDefs) {
+        if (shortcut.id != shortcutId) continue;
+        const IntroCommandCallback callback = shortcut.callback;
+        void* userdata = shortcut.userdata;
+        json payload;
+        payload["id"] = shortcutId;
+        impl_->DispatchEvent("shortcut", payload.dump());
+        if (callback) callback(userdata);
+        return;
+    }
+}
+
+std::string PluginManager::PluginShortcutDisplay(const std::string& shortcutId) const {
+    if (impl_->shortcuts) {
+        const std::string display = impl_->shortcuts->DisplayPluginShortcut(shortcutId);
+        if (!display.empty()) return display;
+    }
+    for (const ShortcutEntry& shortcut : impl_->shortcutDefs) {
+        if (shortcut.id == shortcutId) return shortcut.defaultBinding;
+    }
+    return {};
+}
+
+std::vector<PluginThemeInfo> PluginManager::Themes() const {
+    std::vector<PluginThemeInfo> result;
+    for (const ThemeEntry& theme : impl_->themes) {
+        result.push_back({theme.id, theme.label, theme.baseMode, theme.colorsJson, theme.pluginId});
+    }
+    return result;
+}
+
+bool PluginManager::BuildPluginTheme(const std::string& themeId, Theme* outTheme) const {
+    if (!outTheme) return false;
+    for (const ThemeEntry& entry : impl_->themes) {
+        if (entry.id != themeId) continue;
+        const bool dark = entry.baseMode != "light";
+        *outTheme = MakeTheme(dark);
+        return ApplyThemeColors(outTheme, entry.colorsJson);
+    }
+    return false;
+}
+
+std::vector<PluginPanelTypeInfo> PluginManager::PanelTypes() const {
+    std::vector<PluginPanelTypeInfo> result;
+    for (const PanelTypeEntry& panel : impl_->panelTypes) {
+        result.push_back({panel.id, panel.title, panel.pluginId});
+    }
+    return result;
+}
+
+bool PluginManager::HasPanelType(const std::string& typeId) const {
+    for (const PanelTypeEntry& panel : impl_->panelTypes) {
+        if (panel.id == typeId) return true;
+    }
+    return false;
+}
+
+std::string PluginManager::PanelTypeTitle(const std::string& typeId) const {
+    for (const PanelTypeEntry& panel : impl_->panelTypes) {
+        if (panel.id == typeId) return panel.title;
+    }
+    return {};
+}
+
+std::vector<PluginObjectCategoryInfo> PluginManager::ObjectCategories() const {
+    std::vector<PluginObjectCategoryInfo> result;
+    for (const ObjectCategoryEntry& c : impl_->objectCategories) {
+        result.push_back({c.id, c.label, c.order, c.pluginId});
+    }
+    return result;
+}
+
+std::vector<PluginObjectTypeInfo> PluginManager::ObjectTypes() const {
+    std::vector<PluginObjectTypeInfo> result;
+    for (const ObjectTypeEntry& t : impl_->objectTypes) {
+        result.push_back({t.id, t.label, t.categoryId, t.templateJson, t.pluginId});
+    }
+    return result;
+}
+
+bool PluginManager::HasObjectType(const std::string& typeId) const {
+    for (const ObjectTypeEntry& t : impl_->objectTypes) {
+        if (t.id == typeId) return true;
+    }
+    return false;
+}
+
+std::string PluginManager::ObjectTypeTemplate(const std::string& typeId) const {
+    for (const ObjectTypeEntry& t : impl_->objectTypes) {
+        if (t.id == typeId) return t.templateJson;
+    }
+    return {};
+}
+
+void PluginManager::SetPanelInput(const UiInput& input) { impl_->panelInput = input; }
+
+void PluginManager::RenderPluginPanels(const PluginVulkanFrameContext& context) {
+    if (!impl_->workspace) return;
+    const std::vector<PluginPanelSurface> surfaces = impl_->workspace->PluginPanelSurfaces();
+    for (const PluginPanelSurface& surface : surfaces) {
+        IntroPanelDrawCallback callback = nullptr;
+        void* userdata = nullptr;
+        std::string typeId;
+        for (const PanelTypeEntry& panel : impl_->panelTypes) {
+            if (panel.id == surface.typeId) {
+                callback = panel.draw;
+                userdata = panel.userdata;
+                typeId = panel.id;
+                break;
+            }
+        }
+        if (!callback || surface.width <= 0.0f || surface.height <= 0.0f) continue;
+        IntroPanelFrame frame{};
+        frame.struct_size = sizeof(frame);
+        frame.panel_id = surface.panelId;
+        frame.type_id = typeId.c_str();
+        frame.instance = context.instance;
+        frame.physical_device = context.physicalDevice;
+        frame.device = context.device;
+        frame.graphics_queue = context.graphicsQueue;
+        frame.graphics_queue_family = context.graphicsFamily;
+        frame.command_buffer = context.commandBuffer;
+        frame.render_pass = context.renderPass;
+        frame.framebuffer = context.framebuffer;
+        frame.framebuffer_width = context.framebufferWidth;
+        frame.framebuffer_height = context.framebufferHeight;
+        frame.format = context.format;
+        frame.sample_count = context.sampleCount;
+        frame.frame_index = context.frameIndex;
+        frame.x = static_cast<int32_t>(std::lround(surface.x));
+        frame.y = static_cast<int32_t>(std::lround(surface.y));
+        frame.width = static_cast<uint32_t>(std::max(0.0f, surface.width));
+        frame.height = static_cast<uint32_t>(std::max(0.0f, surface.height));
+        frame.scale = context.scale;
+        frame.time = context.time;
+        frame.dt = context.dt;
+        frame.dark = context.dark ? 1u : 0u;
+        frame.focused = surface.active ? 1u : 0u;
+        const UiInput& input = impl_->panelInput;
+        const float invScale = context.scale > 0.0f ? 1.0f / context.scale : 1.0f;
+        frame.mouse_x = (input.mouseX - surface.x) * invScale;
+        frame.mouse_y = (input.mouseY - surface.y) * invScale;
+        frame.buttons = (input.mouseDown ? 1u : 0u) | (input.mouseDownRight ? 2u : 0u) |
+                        (input.mouseDownMiddle ? 4u : 0u);
+        frame.buttons_pressed = (input.mousePressed ? 1u : 0u) |
+                                (input.mousePressedRight ? 2u : 0u) |
+                                (input.mousePressedMiddle ? 4u : 0u);
+        frame.buttons_released = (input.mouseReleased ? 1u : 0u) |
+                                 (input.mouseReleasedRight ? 2u : 0u) |
+                                 (input.mouseReleasedMiddle ? 4u : 0u);
+        frame.wheel_y = input.scrollY;
+        frame.keys_pressed = input.keys.empty() ? nullptr : input.keys.data();
+        frame.keys_pressed_count = static_cast<uint32_t>(input.keys.size());
+        frame.keys_held = input.keysHeld.empty() ? nullptr : input.keysHeld.data();
+        frame.keys_held_count = static_cast<uint32_t>(input.keysHeld.size());
+        frame.chars = input.chars.empty() ? nullptr : input.chars.data();
+        frame.chars_count = static_cast<uint32_t>(input.chars.size());
+        callback(userdata, &frame);
+    }
 }
 
 void PluginManager::BindEditor(EditorWorkspace* workspace,
                                std::function<void(const std::string&)> themeSetter, void* hwnd) {
     impl_->workspace = workspace;
+    impl_->shortcuts = workspace ? &workspace->ShortcutStore() : nullptr;
     impl_->themeSetter = std::move(themeSetter);
     impl_->hwnd = hwnd;
     impl_->bound = workspace != nullptr;
@@ -1911,6 +2689,13 @@ void PluginManager::BindEditor(EditorWorkspace* workspace,
     impl_->lastActivePanel = -2;
     impl_->lastDirty.clear();
     if (workspace) {
+        if (impl_->shortcuts) {
+            for (const ShortcutEntry& shortcut : impl_->shortcutDefs) {
+                impl_->shortcuts->RegisterPluginShortcut(shortcut.id, shortcut.label,
+                                                         shortcut.category,
+                                                         shortcut.defaultBinding);
+            }
+        }
         Rescan();
         json payload;
         payload["project_root"] = platform::PathToUtf8(workspace->Root());
@@ -1923,8 +2708,10 @@ void PluginManager::UnbindEditor() {
         impl_->DispatchEvent("editor_closed", "{}");
     }
     impl_->workspace = nullptr;
+    impl_->shortcuts = nullptr;
     impl_->themeSetter = nullptr;
     impl_->hwnd = nullptr;
+    impl_->panelInput = UiInput{};
     impl_->bound = false;
 }
 
@@ -1990,40 +2777,17 @@ void PluginManager::Tick(double time, float dt) {
     (void)time;
 }
 
-void PluginManager::NotifyThemeChanged(const std::string& mode) {
+void PluginManager::NotifyThemeChanged(const std::string& mode, bool dark) {
     if (!impl_->bound) return;
     json payload;
     payload["mode"] = mode;
+    payload["dark"] = dark;
     impl_->DispatchEvent("theme_changed", payload.dump());
 }
 
-void PluginManager::DrawOverlays(DrawList& drawList, FontAtlas& fonts, float width, float height,
-                                 float scale, const Theme& theme, bool dark) {
-    if (impl_->overlays.empty() || !impl_->bound) return;
-    CanvasCtx ctx;
-    ctx.drawList = &drawList;
-    ctx.fonts = &fonts;
-    ctx.scale = scale;
-    IntroCanvas canvas{};
-    canvas.ctx = &ctx;
-    canvas.width = static_cast<uint32_t>(std::max(0.0f, width));
-    canvas.height = static_cast<uint32_t>(std::max(0.0f, height));
-    canvas.scale = scale;
-    canvas.dark = dark ? 1 : 0;
-    canvas.draw_rect = &CanvasDrawRect;
-    canvas.draw_rect_outline = &CanvasDrawRectOutline;
-    canvas.draw_text = &CanvasDrawText;
-    canvas.draw_line = &CanvasDrawLine;
-    canvas.draw_circle = &CanvasDrawCircle;
-    canvas.measure_text = &CanvasMeasureText;
-
-    std::vector<std::pair<IntroOverlayCallback, void*>> targets;
-    for (const OverlayEntry& overlay : impl_->overlays) {
-        targets.push_back({overlay.callback, overlay.userdata});
-    }
-    for (auto& [cb, userdata] : targets) {
-        if (cb) cb(userdata, &canvas);
-    }
+void PluginManager::DispatchPanelEvent(const std::string& event, const std::string& payload) {
+    if (!impl_->bound) return;
+    impl_->DispatchEvent(event, payload);
 }
 
 } // namespace intro
