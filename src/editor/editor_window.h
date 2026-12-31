@@ -89,6 +89,7 @@ private:
     void OpenSceneSettings(int panelId);
     void OpenProjectSettings();
     void OpenProjectScenePicker();
+    void OpenProjectIncludedScenePicker();
     void OpenMaterialPicker(int panelId, const std::filesystem::path& initial);
     void OpenSceneMaterialPicker(int panelId, int objectId, int rendererIndex,
                                  const std::filesystem::path& initial);

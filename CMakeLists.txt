@@ -189,6 +189,8 @@ add_executable(IntroEngine WIN32
     src/core/platform.h
     src/project/project_store.cpp
     src/project/project_store.h
+    src/project/project_scene_list.cpp
+    src/project/project_scene_list.h
     src/render/font.cpp
     src/render/font.h
     src/render/draw.cpp

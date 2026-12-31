@@ -47,6 +47,29 @@ def find_default_scene(project_root: Path, project: dict) -> Path:
     return scenes[0].resolve()
 
 
+def resolve_included_scenes(project_root: Path, project: dict, default_scene: Path) -> list[Path]:
+    """Resolve 项目设置 > 包含场景; the default scene is always included."""
+    root = project_root.resolve()
+    raw = project.get("includedScenes")
+    scenes: list[Path] = []
+    if isinstance(raw, list):
+        for entry in raw:
+            if not isinstance(entry, str) or not entry.strip():
+                continue
+            candidate = (root / entry).resolve()
+            try:
+                candidate.relative_to(root)
+            except ValueError:
+                continue
+            if candidate.suffix.lower() == ".iscene" and candidate.is_file() and candidate not in scenes:
+                scenes.append(candidate)
+    else:
+        scenes = sorted(p.resolve() for p in root.rglob("*.iscene"))
+    if default_scene not in scenes:
+        scenes.insert(0, default_scene)
+    return scenes
+
+
 def resolve_sysroot(source_root: Path) -> Path:
     env = os.environ.get("INTRO_WASI_SYSROOT")
     if env:
@@ -144,6 +167,7 @@ def compile_scripts(source_root: Path, project_root: Path, glue: Path,
         "web_component_set_field", "web_component_get_string", "web_component_set_string",
         "web_component_call_physics",
         "web_set_transform", "web_get_transform", "web_set_time", "web_fixed_interval",
+        "web_reset_scene_state",
         "web_alloc", "web_free",
     ]
     args.extend(f"-Wl,--export={name}" for name in exports)
@@ -224,7 +248,7 @@ def compile_native_runtime(source_root: Path, wasm_out: Path) -> None:
         fail("WebAssembly 运行时编译失败，请查看上面的 clang 诊断")
 
 
-def collect_assets(project_root: Path, staging: Path) -> dict:
+def collect_assets(project_root: Path, staging: Path, included_scenes: list[Path]) -> dict:
     """Embed project assets so file:// packages work without a web server."""
     generated = {
         "index.html", "runtime.js", "styles.css", "project_data.js", "scripts_data.js",
@@ -233,6 +257,8 @@ def collect_assets(project_root: Path, staging: Path) -> dict:
     text_suffixes = {".iscene", ".imaterial", ".intro", ".cpp", ".h", ".hpp", ".json",
                      ".txt", ".md", ".vert", ".frag", ".wgsl", ".glsl"}
     skipped_dirs = {"build", ".git", ".intro_build", ".web_build", "node_modules", ".vs"}
+    included_scene_names = {p.relative_to(project_root.resolve()).as_posix().lower()
+                            for p in included_scenes}
     assets = {}
     total = 0
     for directory, dirnames, filenames in os.walk(project_root):
@@ -241,6 +267,8 @@ def collect_assets(project_root: Path, staging: Path) -> dict:
             path = Path(directory) / filename
             relative = path.relative_to(project_root).as_posix()
             if relative in generated or relative.startswith("."):
+                continue
+            if path.suffix.lower() == ".iscene" and relative.lower() not in included_scene_names:
                 continue
             try:
                 size = path.stat().st_size
@@ -264,15 +292,17 @@ def collect_assets(project_root: Path, staging: Path) -> dict:
 
 
 def write_data_files(source_root: Path, staging: Path, project_root: Path,
-                     project: dict, scene_path: Path, wasm_out: Path,
+                     project: dict, scene_path: Path, included_scenes: list[Path], wasm_out: Path,
                      runtime_wasm: Path) -> None:
     scene = read_json(scene_path)
     relative_scene = scene_path.relative_to(project_root.resolve()).as_posix()
+    included_refs = [p.relative_to(project_root.resolve()).as_posix() for p in included_scenes]
     data = {
         "project": project,
         "defaultScene": relative_scene,
         "scene": scene,
-        "assets": collect_assets(project_root, staging),
+        "includedScenes": included_refs,
+        "assets": collect_assets(project_root, staging, included_scenes),
         "build": {
             "engine": "Intro Engine",
             "renderer": "WebGPU",
@@ -323,12 +353,13 @@ def main() -> int:
         fail("项目缺少 project.intro")
     project = read_json(project_file)
     scene_path = find_default_scene(project_root, project)
+    included_scenes = resolve_included_scenes(project_root, project, scene_path)
     wasm_out = staging / "scripts.wasm"
     compile_scripts(source_root, project_root, glue, wasm_out)
     runtime_wasm = staging / "runtime.wasm"
     compile_native_runtime(source_root, runtime_wasm)
-    write_data_files(source_root, staging, project_root, project, scene_path, wasm_out,
-                     runtime_wasm)
+    write_data_files(source_root, staging, project_root, project, scene_path,
+                     included_scenes, wasm_out, runtime_wasm)
     print(
         f"[web] packaged scripts.wasm ({wasm_out.stat().st_size} bytes), "
         f"scene {scene_path.name}, entry index.html"

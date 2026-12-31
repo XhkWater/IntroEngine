@@ -660,6 +660,16 @@ const IE::Detail::WindowApi g_windowApi = {
     &HostWindowSetFullscreen, &HostWindowIsDecorated, &HostWindowSetDecorated,
     &HostWindowRequestClose};
 
+bool HostSceneIsIncluded(const char* sceneName) {
+    return RpcBool("scene_is_included", {{"scene", sceneName != nullptr ? sceneName : ""}});
+}
+bool HostSceneSwitchTo(const char* sceneName) {
+    return RpcBool("scene_switch", {{"scene", sceneName != nullptr ? sceneName : ""}});
+}
+const char* HostSceneCurrent() { return RpcString("scene_current"); }
+const IE::Detail::SceneApi g_sceneApi = {
+    &HostSceneIsIncluded, &HostSceneSwitchTo, &HostSceneCurrent};
+
 IE::Detail::GameObjectApi MakeGameObjectApi() {
     IE::Detail::GameObjectApi api{};
     api.FindObject = &ObjFindObject;
@@ -745,6 +755,7 @@ int web_script_init() {
     if (g_api->InitGameObject) g_api->InitGameObject(&g_gameObjectApi);
     if (g_api->InitAudio) g_api->InitAudio(&g_audioApi);
     if (g_api->InitWindow) g_api->InitWindow(&g_windowApi);
+    if (g_api->InitScene) g_api->InitScene(&g_sceneApi);
     if (g_api->InitFixedInterval) g_api->InitFixedInterval(&HostSetFixedInterval);
     g_fixedInterval = 0.02f;
     if (g_api->SetFixedInterval) g_api->SetFixedInterval(g_fixedInterval);
@@ -910,6 +921,12 @@ void web_set_time(float dt, float fps, float fixedTime) {
 }
 
 float web_fixed_interval() { return g_fixedInterval; }
+
+void web_reset_scene_state() {
+    g_transforms.clear();
+    g_byObject.clear();
+    g_stringResult.clear();
+}
 
 void* web_alloc(int bytes) {
     return std::malloc(static_cast<std::size_t>(std::max(1, bytes)));

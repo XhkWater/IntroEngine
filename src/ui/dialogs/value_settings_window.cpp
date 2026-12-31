@@ -74,10 +74,11 @@ bool ValueSettingsWindow::Create(ValueSettingsKind kind, bool darkTheme, bool sh
         glfwGetMonitorWorkarea(monitor, &workX, &workY, &workWidth, &workHeight);
     }
 
-    int width = static_cast<int>(std::lround(560.0f * monitorScale));
-    int height = static_cast<int>(std::lround(450.0f * monitorScale));
+    const bool projectSettings = kind_ == ValueSettingsKind::ProjectDefaultScene;
+    int width = static_cast<int>(std::lround((projectSettings ? 640.0f : 560.0f) * monitorScale));
+    int height = static_cast<int>(std::lround((projectSettings ? 640.0f : 450.0f) * monitorScale));
     width = std::min(width, std::max(420, workWidth - 80));
-    height = std::min(height, std::max(260, workHeight - 80));
+    height = std::min(height, std::max(300, workHeight - 80));
 
     int posX = workX + (workWidth - width) / 2;
     int posY = workY + (workHeight - height) / 2;
@@ -108,8 +109,10 @@ bool ValueSettingsWindow::Create(ValueSettingsKind kind, bool darkTheme, bool sh
     }
 
     glfwSetWindowSizeLimits(window_,
-                            std::min(static_cast<int>(std::lround(440.0f * monitorScale)), width),
-                            std::min(static_cast<int>(std::lround(340.0f *
+                            std::min(static_cast<int>(std::lround((projectSettings ? 500.0f : 440.0f) *
+                                                                 monitorScale)),
+                                     width),
+                            std::min(static_cast<int>(std::lround((projectSettings ? 420.0f : 340.0f) *
                                                                  monitorScale)),
                                      height),
                             GLFW_DONT_CARE, GLFW_DONT_CARE);
@@ -333,40 +336,113 @@ void ValueSettingsWindow::ApplyCursor(CursorType cursor) {
 
 void ValueSettingsWindow::Layout() {
     const float padding = S(24.0f);
+    const bool project = kind_ == ValueSettingsKind::ProjectDefaultScene;
     titleRect_ = {padding, padding - S(2.0f), std::max(0.0f, bounds_.w - padding * 2.0f),
-                  S(30.0f)};
+                  project ? S(28.0f) : S(30.0f)};
     subtitleRect_ = {padding, titleRect_.bottom() + S(2.0f),
                      std::max(0.0f, bounds_.w - padding * 2.0f), S(18.0f)};
-    cardRect_ = {padding, subtitleRect_.bottom() + S(18.0f),
+    cardRect_ = {padding, subtitleRect_.bottom() + (project ? S(14.0f) : S(18.0f)),
                  std::max(0.0f, bounds_.w - padding * 2.0f), S(84.0f)};
     const float buttonWidth = S(88.0f);
-    const float buttonHeight = S(38.0f);
+    const float buttonHeight = S(36.0f);
     buttonRect_ = {cardRect_.right() - S(16.0f) - buttonWidth,
                    cardRect_.y + (cardRect_.h - buttonHeight) * 0.5f, buttonWidth,
                    buttonHeight};
     valueRect_ = {cardRect_.x + S(16.0f), cardRect_.y + S(28.0f),
                   std::max(0.0f, buttonRect_.x - S(12.0f) - (cardRect_.x + S(16.0f))),
                   S(44.0f)};
-    const bool project = kind_ == ValueSettingsKind::ProjectDefaultScene;
+    includeCardRect_ = {};
+    includeHeaderRect_ = {};
+    includeListRect_ = {};
+    includeAddButton_ = {};
+    includeScrollTrack_ = {};
+    includeRows_.clear();
+    includeRemoveButtons_.clear();
+    includeRemovable_.clear();
+    includePaths_.clear();
+    includeMaxScroll_ = 0.0f;
+    chooserRect_ = {};
+    chooserHeaderRect_ = {};
+    chooserListRect_ = {};
     if (project) {
-        fixedCardRect_ = {padding, cardRect_.bottom() + S(14.0f),
-                          std::max(0.0f, bounds_.w - padding * 2.0f), S(84.0f)};
+        const float contentWidth = std::max(0.0f, bounds_.w - padding * 2.0f);
+        includeHintRect_ = {padding, std::max(0.0f, bounds_.h - padding - S(22.0f)),
+                            contentWidth, S(22.0f)};
+        fixedCardRect_ = {padding, includeHintRect_.y - S(10.0f) - S(78.0f), contentWidth,
+                          S(78.0f)};
         fixedValueRect_ = {fixedCardRect_.x + S(16.0f), fixedCardRect_.y + S(28.0f),
-                           std::max(0.0f, fixedCardRect_.w - S(32.0f)), S(44.0f)};
-        hintRect_ = {padding, fixedCardRect_.bottom() + S(10.0f),
-                     std::max(0.0f, bounds_.w - padding * 2.0f), S(38.0f)};
+                           std::max(0.0f, fixedCardRect_.w - S(32.0f)), S(40.0f)};
+        hintRect_ = includeHintRect_;
+
+        // 包含场景 card fills the space between the default-scene card and
+        // the FixedUpdate card at the bottom.
+        const float includeTop = cardRect_.bottom() + S(12.0f);
+        const float includeBottom = std::max(includeTop, fixedCardRect_.y - S(14.0f));
+        includeCardRect_ = {padding, includeTop, contentWidth, includeBottom - includeTop};
+        includeHeaderRect_ = {includeCardRect_.x + S(16.0f), includeCardRect_.y + S(10.0f),
+                              std::max(0.0f, includeCardRect_.w - S(32.0f)), S(30.0f)};
+        const float addWidth = S(76.0f);
+        const float addHeight = S(28.0f);
+        includeAddButton_ = {includeCardRect_.right() - S(16.0f) - addWidth,
+                            includeHeaderRect_.center().y - addHeight * 0.5f, addWidth,
+                            addHeight};
+        const float listTop = includeHeaderRect_.bottom() + S(4.0f);
+        const float listBottom =
+            std::max(listTop, includeCardRect_.bottom() - S(10.0f));
+        includeListRect_ = {includeCardRect_.x + S(8.0f), listTop,
+                            std::max(0.0f, includeCardRect_.w - S(16.0f)),
+                            listBottom - listTop};
+
+        std::vector<ValueSettingsChoice> items;
+        if (getIncludedScenes) {
+            items = getIncludedScenes();
+        }
+        const float rowHeight = S(34.0f);
+        const float rowGap = S(4.0f);
+        const float rowPitch = rowHeight + rowGap;
+        const float content =
+            items.empty()
+                ? 0.0f
+                : static_cast<float>(items.size()) * rowHeight +
+                      static_cast<float>(items.size() - 1) * rowGap;
+        includeMaxScroll_ = std::max(0.0f, content - includeListRect_.h);
+        includeScroll_ = std::clamp(includeScroll_, 0.0f, includeMaxScroll_);
+        for (size_t i = 0; i < items.size(); ++i) {
+            const float rowY = includeListRect_.y +
+                               static_cast<float>(i) * rowPitch - includeScroll_;
+            includeRows_.push_back({includeListRect_.x, rowY, includeListRect_.w, rowHeight});
+            includePaths_.push_back(items[i].name);
+            includeRemovable_.push_back(!items[i].selected);
+            if (!items[i].selected) {
+                const float removeWidth = S(30.0f);
+                const float removeHeight = S(26.0f);
+                includeRemoveButtons_.push_back(
+                    {includeRows_.back().right() - S(6.0f) - removeWidth,
+                     includeRows_.back().y + (rowHeight - removeHeight) * 0.5f, removeWidth,
+                     removeHeight});
+            } else {
+                includeRemoveButtons_.push_back({});
+            }
+        }
+        if (includeMaxScroll_ > 0.0f) {
+            const float trackWidth = S(5.0f);
+            includeScrollTrack_ = {includeListRect_.right() - S(6.0f) - trackWidth,
+                                   includeListRect_.y + S(2.0f), trackWidth,
+                                   std::max(0.0f, includeListRect_.h - S(4.0f))};
+        }
     } else {
         fixedCardRect_ = {};
         fixedValueRect_ = {};
+        includeHintRect_ = {};
         hintRect_ = {padding, cardRect_.bottom() + S(12.0f),
                      std::max(0.0f, bounds_.w - padding * 2.0f), S(20.0f)};
+        const float chooserTop = hintRect_.bottom() + S(10.0f);
+        chooserRect_ = {padding, chooserTop, std::max(0.0f, bounds_.w - padding * 2.0f),
+                        std::max(0.0f, bounds_.bottom() - padding - chooserTop)};
+        chooserHeaderRect_ = {chooserRect_.x, chooserRect_.y, chooserRect_.w, S(34.0f)};
+        chooserListRect_ = {chooserRect_.x, chooserHeaderRect_.bottom(), chooserRect_.w,
+                            std::max(0.0f, chooserRect_.h - S(34.0f))};
     }
-    const float chooserTop = hintRect_.bottom() + S(10.0f);
-    chooserRect_ = {padding, chooserTop, std::max(0.0f, bounds_.w - padding * 2.0f),
-                    std::max(0.0f, bounds_.bottom() - padding - chooserTop)};
-    chooserHeaderRect_ = {chooserRect_.x, chooserRect_.y, chooserRect_.w, S(34.0f)};
-    chooserListRect_ = {chooserRect_.x, chooserHeaderRect_.bottom(), chooserRect_.w,
-                        std::max(0.0f, chooserRect_.h - S(34.0f))};
 }
 
 int ValueSettingsWindow::ChooserRowAt(float x, float y) const {
@@ -380,6 +456,23 @@ int ValueSettingsWindow::ChooserRowAt(float x, float y) const {
         return -1;
     }
     return row;
+}
+
+int ValueSettingsWindow::IncludedRowAt(float x, float y) const {
+    if (!includeListRect_.contains(x, y)) {
+        return -1;
+    }
+    for (size_t i = 0; i < includeRows_.size(); ++i) {
+        if (includeRows_[i].contains(x, y)) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+void ValueSettingsWindow::SetSceneMessage(const std::string& message, bool error) {
+    sceneMessage_ = message;
+    sceneMessageError_ = error;
 }
 
 bool ValueSettingsWindow::ApplyChoice(int id) {
@@ -416,15 +509,22 @@ bool ValueSettingsWindow::RenderFrame() {
     lastMouseY_ = input.mouseY;
     Layout();
 
+    const bool project = kind_ == ValueSettingsKind::ProjectDefaultScene;
+    if (project && !chooserOpen_ && includeCardRect_.contains(lastMouseX_, lastMouseY_) &&
+        std::fabs(input.scrollY) > 0.0001f && includeMaxScroll_ > 0.0f) {
+        includeScroll_ = std::clamp(includeScroll_ - input.scrollY * S(56.0f), 0.0f,
+                                    includeMaxScroll_);
+        Layout();
+    }
+
     if (chooserOpen_) {
         if (getChoices) {
             choices_ = getChoices();
         }
     }
 
-    // Project settings host two cards: default scene + FixedUpdate interval.
-    // The interval value is edited inline (click the value, type, Enter).
-    const bool project = kind_ == ValueSettingsKind::ProjectDefaultScene;
+    // Project settings also edit the FixedUpdate interval inline (click the
+    // value, type, Enter).
     bool escapeConsumed = false;
     if (project) {
         if (fixedEditing_) {
@@ -481,14 +581,38 @@ bool ValueSettingsWindow::RenderFrame() {
     }
 
     if (input.mousePressed && !(project && fixedEditing_)) {
-        if (chooserOpen_ && chooserRect_.contains(lastMouseX_, lastMouseY_)) {
+        bool consumed = false;
+        if (project && includeAddButton_.contains(lastMouseX_, lastMouseY_)) {
+            sceneMessage_.clear();
+            sceneMessageError_ = false;
+            if (onAddIncluded) {
+                onAddIncluded();
+            }
+            consumed = true;
+        } else if (project) {
+            const int row = IncludedRowAt(lastMouseX_, lastMouseY_);
+            if (row >= 0 && includeRemovable_[static_cast<size_t>(row)] &&
+                includeRemoveButtons_[static_cast<size_t>(row)].contains(lastMouseX_,
+                                                                         lastMouseY_)) {
+                const std::string path = includePaths_[static_cast<size_t>(row)];
+                if (onRemoveIncludedScene && onRemoveIncludedScene(path)) {
+                    sceneMessage_.clear();
+                    sceneMessageError_ = false;
+                } else {
+                    sceneMessage_ = "默认场景必须保留在包含场景列表中";
+                    sceneMessageError_ = true;
+                }
+                consumed = true;
+            }
+        }
+        if (!consumed && chooserOpen_ && chooserRect_.contains(lastMouseX_, lastMouseY_)) {
             const int row = ChooserRowAt(lastMouseX_, lastMouseY_);
             if (row >= 0) {
                 const int choiceId = choices_[static_cast<size_t>(row)].id;
                 (void)ApplyChoice(choiceId);
                 chooserOpen_ = false;
             }
-        } else if (buttonRect_.contains(lastMouseX_, lastMouseY_)) {
+        } else if (!consumed && buttonRect_.contains(lastMouseX_, lastMouseY_)) {
             if (kind_ == ValueSettingsKind::SceneDefaultCamera) {
                 chooserOpen_ = !chooserOpen_;
                 chooserScroll_ = 0.0f;
@@ -498,7 +622,7 @@ bool ValueSettingsWindow::RenderFrame() {
             } else if (onBrowse) {
                 onBrowse();
             }
-        } else if (chooserOpen_) {
+        } else if (!consumed && chooserOpen_) {
             chooserOpen_ = false;
         }
     }
@@ -513,8 +637,17 @@ bool ValueSettingsWindow::RenderFrame() {
         chooserScroll_ = 0.0f;
     }
 
-    const bool overButton = (buttonRect_.contains(lastMouseX_, lastMouseY_)) ||
-                            (project && fixedValueRect_.contains(lastMouseX_, lastMouseY_));
+    bool overButton = (buttonRect_.contains(lastMouseX_, lastMouseY_)) ||
+                      (project && fixedValueRect_.contains(lastMouseX_, lastMouseY_));
+    if (project) {
+        overButton = overButton || includeAddButton_.contains(lastMouseX_, lastMouseY_);
+        const int includeRow = IncludedRowAt(lastMouseX_, lastMouseY_);
+        if (includeRow >= 0 && includeRemovable_[static_cast<size_t>(includeRow)] &&
+            includeRemoveButtons_[static_cast<size_t>(includeRow)].contains(lastMouseX_,
+                                                                             lastMouseY_)) {
+            overButton = true;
+        }
+    }
     const bool overChoice = chooserOpen_ && ChooserRowAt(lastMouseX_, lastMouseY_) >= 0;
     const CursorType cursor =
         (overButton || overChoice) ? CursorType::Hand : CursorType::Arrow;
@@ -533,7 +666,7 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
     const bool project = kind_ == ValueSettingsKind::ProjectDefaultScene;
     const std::string title = scene ? "场景设置" : "项目设置";
     const std::string subtitle =
-        scene ? "设置当前场景的默认相机" : "设置项目的默认场景与 FixedUpdate 间隔";
+        scene ? "设置当前场景的默认相机" : "设置默认场景、包含场景与 FixedUpdate 间隔";
     const int titlePx = Px(18.0f);
     const int subtitlePx = Px(12.0f);
     drawList.AddText(fonts_, titleRect_.x,
@@ -581,15 +714,141 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
                      kFaceRegular, buttonPx2, theme_.accentText);
 
     const int hintPx = Px(12.0f);
-    const std::string hint = scene ? "点击“选择”，在列表中选择默认相机"
-                                   : "点击“选择”，从项目中选择默认场景";
-    drawList.AddTextEllipsized(fonts_, hintRect_.x,
-                               BaselineInRect(hintRect_, kFaceRegular, hintPx), hint,
-                               kFaceRegular, hintPx,
-                               theme_.textFaint, hintRect_.w);
+    if (scene) {
+        const std::string hint = "点击“选择”，在列表中选择默认相机";
+        drawList.AddTextEllipsized(fonts_, hintRect_.x,
+                                   BaselineInRect(hintRect_, kFaceRegular, hintPx), hint,
+                                   kFaceRegular, hintPx, theme_.textFaint, hintRect_.w);
+    }
 
     if (project) {
-        // Second card: FixedUpdate interval ("fixedTimestep" in project.intro).
+        // 包含场景 card: a scrollable list with an add button in the header.
+        drawList.AddRoundedRect(includeCardRect_, S(10.0f), theme_.fieldBg);
+        drawList.AddRoundedRectOutline(includeCardRect_, S(10.0f), S(1.0f),
+                                       theme_.fieldBorder);
+        const int headerPx = Px(13.0f);
+        const std::string includeCaption = "包含场景";
+        drawList.AddText(fonts_, includeHeaderRect_.x,
+                         BaselineInRect(includeHeaderRect_, kFaceBold, headerPx),
+                         includeCaption, kFaceBold, headerPx, theme_.text);
+
+        const bool addHover = includeAddButton_.contains(lastMouseX_, lastMouseY_);
+        const bool addPressed = addHover && mouseDown_;
+        const Color addBg = addPressed
+                                ? theme_.accentPressed
+                                : (addHover ? theme_.accentHover : theme_.accent);
+        drawList.AddRoundedRect(includeAddButton_, S(7.0f), addBg);
+        const int addPx = Px(12.0f);
+        const std::string addLabel = "添加";
+        const float addIconSize = S(11.0f);
+        const float addTextWidth = fonts_.Measure(addLabel, kFaceBold, addPx);
+        const float addTotal = addIconSize + S(5.0f) + addTextWidth;
+        const float addStartX = includeAddButton_.center().x - addTotal * 0.5f;
+        icons::Plus(drawList,
+                    {addStartX, includeAddButton_.center().y - addIconSize * 0.5f,
+                     addIconSize, addIconSize},
+                    theme_.accentText);
+        drawList.AddText(fonts_, addStartX + addIconSize + S(5.0f),
+                         BaselineInRect(includeAddButton_, kFaceBold, addPx), addLabel,
+                         kFaceBold, addPx, theme_.accentText);
+
+        drawList.SetScissor(includeListRect_);
+        const int rowPx = Px(12.0f);
+        const int hoverIncludeRow = IncludedRowAt(lastMouseX_, lastMouseY_);
+        for (size_t i = 0; i < includeRows_.size(); ++i) {
+            const Rect& row = includeRows_[i];
+            if (row.bottom() < includeListRect_.y || row.y > includeListRect_.bottom()) {
+                continue;
+            }
+            const bool isDefault = !includeRemovable_[i];
+            if (isDefault) {
+                drawList.AddRoundedRect(row, S(7.0f), WithAlpha(theme_.accent, 26));
+            } else if (static_cast<int>(i) == hoverIncludeRow) {
+                drawList.AddRoundedRect(row, S(7.0f), theme_.menuHover);
+            }
+            const float iconSize = S(15.0f);
+            const Rect iconBox{row.x + S(10.0f), row.y + (row.h - iconSize) * 0.5f,
+                               iconSize, iconSize};
+            icons::File(drawList, iconBox, isDefault ? theme_.accent : theme_.textDim);
+            const float textX = iconBox.right() + S(9.0f);
+            const float rightReserve = isDefault ? S(62.0f) : S(44.0f);
+            std::string shown = includePaths_[i].empty() ? "（无效场景）" : includePaths_[i];
+            drawList.AddTextEllipsized(
+                fonts_, textX, BaselineInRect(row, kFaceRegular, rowPx), shown,
+                kFaceRegular, rowPx, theme_.text,
+                std::max(0.0f, row.right() - rightReserve - textX));
+            if (isDefault) {
+                const float badgeWidth = S(40.0f);
+                const float badgeHeight = S(22.0f);
+                const Rect badge{row.right() - S(10.0f) - badgeWidth,
+                                 row.y + (row.h - badgeHeight) * 0.5f, badgeWidth,
+                                 badgeHeight};
+                drawList.AddRoundedRect(badge, S(11.0f), WithAlpha(theme_.accent, 42));
+                const int badgePx = Px(10.0f);
+                const std::string badgeLabel = "默认";
+                const float badgeTextWidth =
+                    fonts_.Measure(badgeLabel, kFaceBold, badgePx);
+                drawList.AddText(fonts_, badge.center().x - badgeTextWidth * 0.5f,
+                                 BaselineInRect(badge, kFaceBold, badgePx), badgeLabel,
+                                 kFaceBold, badgePx, theme_.accent);
+            } else {
+                const Rect& remove = includeRemoveButtons_[i];
+                const bool removeHover = remove.contains(lastMouseX_, lastMouseY_) &&
+                                         static_cast<int>(i) == hoverIncludeRow;
+                if (removeHover) {
+                    drawList.AddRoundedRect(remove, S(6.0f),
+                                            WithAlpha(theme_.danger, 30));
+                }
+                const float trashSize = S(15.0f);
+                icons::Trash(drawList,
+                             {remove.center().x - trashSize * 0.5f,
+                              remove.center().y - trashSize * 0.5f, trashSize, trashSize},
+                             removeHover ? theme_.danger : theme_.textDim);
+            }
+        }
+        if (includeRows_.empty()) {
+            const std::string emptyText = "还没有包含场景";
+            const int emptyPx = Px(12.0f);
+            const float width = fonts_.Measure(emptyText, kFaceRegular, emptyPx);
+            drawList.AddText(fonts_, includeListRect_.center().x - width * 0.5f,
+                             BaselineInRect(includeListRect_, kFaceRegular, emptyPx),
+                             emptyText, kFaceRegular, emptyPx, theme_.textFaint);
+        }
+        drawList.ResetScissor();
+
+        if (includeMaxScroll_ > 0.0f && includeScrollTrack_.h > 0.0f) {
+            const float trackHeight = includeScrollTrack_.h;
+            const float visible = std::max(includeListRect_.h, 1.0f);
+            const float total = visible + includeMaxScroll_;
+            const float thumbHeight =
+                std::max(S(22.0f), trackHeight * (visible / std::max(total, 1.0f)));
+            const float travel = std::max(0.0f, trackHeight - thumbHeight);
+            const float thumbY = includeScrollTrack_.y +
+                                 travel * std::clamp(includeScroll_ /
+                                                         std::max(includeMaxScroll_, 1.0f),
+                                                     0.0f, 1.0f);
+            drawList.AddRoundedRect(includeScrollTrack_, includeScrollTrack_.w * 0.5f,
+                                    WithAlpha(theme_.divider, 150));
+            drawList.AddRoundedRect({includeScrollTrack_.x, thumbY, includeScrollTrack_.w,
+                                     thumbHeight},
+                                    includeScrollTrack_.w * 0.5f, theme_.textDim);
+        }
+
+        const int includeHintPx = Px(11.0f);
+        std::string includeHint;
+        Color includeHintColor = theme_.textFaint;
+        if (!sceneMessage_.empty()) {
+            includeHint = sceneMessage_;
+            includeHintColor = sceneMessageError_ ? theme_.danger : theme_.textDim;
+        } else {
+            includeHint = "默认场景始终包含，不能移除；脚本用 IE::Scene::SwitchTo(\"场景路径\") 切换";
+        }
+        drawList.AddTextEllipsized(
+            fonts_, includeHintRect_.x,
+            BaselineInRect(includeHintRect_, kFaceRegular, includeHintPx), includeHint,
+            kFaceRegular, includeHintPx, includeHintColor, includeHintRect_.w);
+
+        // FixedUpdate interval ("fixedTimestep" in project.intro).
         drawList.AddRoundedRect(fixedCardRect_, S(10.0f), theme_.fieldBg);
         drawList.AddRoundedRectOutline(fixedCardRect_, S(10.0f),
                                        fixedEditing_ ? std::max(1.5f, S(1.5f)) : S(1.0f),
@@ -635,7 +894,7 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
             fixedEditError_ ? "请输入 0.001 ~ 10 之间的秒数"
                             : "默认 0.02 秒；点击数值后输入，回车保存，Esc 取消";
         drawList.AddTextEllipsized(fonts_, hintRect_.x,
-                                   hintRect_.y + S(25.0f) + fonts_.Ascent(kFaceRegular, hintPx),
+                                   BaselineInRect(hintRect_, kFaceRegular, hintPx),
                                    fixedHint, kFaceRegular, hintPx,
                                    fixedEditError_ ? theme_.danger : theme_.textFaint,
                                    hintRect_.w);

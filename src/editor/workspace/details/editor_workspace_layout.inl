@@ -1,135 +1,86 @@
 // Scene discovery, panel bookkeeping, split layout tree, and splitter calculations.
-namespace {
-
-uint64_t SceneFileOrderTime(const std::filesystem::path& path) {
-    WIN32_FILE_ATTRIBUTE_DATA info{};
-    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info)) {
-        const uint64_t created =
-            (static_cast<uint64_t>(info.ftCreationTime.dwHighDateTime) << 32) |
-            static_cast<uint64_t>(info.ftCreationTime.dwLowDateTime);
-        if (created != 0) {
-            return created;
-        }
-    }
-    std::error_code ec;
-    const auto time = std::filesystem::last_write_time(path, ec);
-    if (ec) {
-        return 0;
-    }
-    return static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count());
-}
-
-std::string ProjectSceneStorageString(const std::filesystem::path& root,
-                                      const std::filesystem::path& path) {
-    std::error_code ec;
-    const std::filesystem::path absolutePath = std::filesystem::absolute(path, ec);
-    const std::filesystem::path normalizedPath =
-        ec ? path.lexically_normal() : absolutePath.lexically_normal();
-    std::filesystem::path stored = normalizedPath;
-    if (PathIsInsideOrEqual(normalizedPath, root)) {
-        stored = normalizedPath.lexically_relative(root.lexically_normal());
-    }
-    std::string text = platform::PathToUtf8(stored);
-    std::replace(text.begin(), text.end(), '\\', '/');
-    return text;
-}
-
-} // namespace
 
 std::vector<std::filesystem::path> EditorWorkspace::ProjectSceneFiles() const {
-    std::vector<std::filesystem::path> scenes;
-    if (projectRoot_.empty()) {
-        return scenes;
-    }
-    std::error_code ec;
-    std::filesystem::recursive_directory_iterator it(
-        projectRoot_, std::filesystem::directory_options::skip_permission_denied, ec);
-    const std::filesystem::recursive_directory_iterator end;
-    if (!ec) {
-        while (it != end) {
-            std::error_code entryEc;
-            const std::filesystem::directory_entry& entry = *it;
-            if (entry.is_regular_file(entryEc) && IsSceneFilePath(entry.path())) {
-                scenes.push_back(entry.path().lexically_normal());
-            }
-            it.increment(ec);
-            if (ec) {
-                break;
-            }
-        }
-    }
-    std::sort(scenes.begin(), scenes.end(),
-              [](const std::filesystem::path& a, const std::filesystem::path& b) {
-                  const uint64_t timeA = SceneFileOrderTime(a);
-                  const uint64_t timeB = SceneFileOrderTime(b);
-                  if (timeA != timeB) {
-                      return timeA < timeB;
-                  }
-                  const std::string nameA = platform::PathToUtf8(a);
-                  const std::string nameB = platform::PathToUtf8(b);
-                  return nameA < nameB;
-              });
-    return scenes;
+    return ListProjectSceneFiles(projectRoot_);
 }
 
 std::filesystem::path EditorWorkspace::DefaultScenePath() const {
-    if (projectRoot_.empty()) {
-        return {};
-    }
-    const std::filesystem::path metadataPath = projectRoot_ / L"project.intro";
-    std::ifstream input(metadataPath, std::ios::binary);
-    if (input) {
-        try {
-            const json metadata = json::parse(input);
-            if (metadata.is_object() && metadata.contains("defaultScene") &&
-                metadata["defaultScene"].is_string()) {
-                std::filesystem::path stored =
-                    platform::PathFromUtf8(metadata["defaultScene"].get<std::string>());
-                if (stored.is_relative()) {
-                    stored = projectRoot_ / stored;
-                }
-                stored = stored.lexically_normal();
-                std::error_code ec;
-                if (IsSceneFilePath(stored) && std::filesystem::is_regular_file(stored, ec)) {
-                    return stored;
-                }
-            }
-        } catch (...) {
-        }
-    }
-    const std::vector<std::filesystem::path> scenes = ProjectSceneFiles();
-    return scenes.empty() ? std::filesystem::path{} : scenes.front();
+    return LoadProjectSceneList(projectRoot_).defaultScene;
+}
+
+std::vector<std::filesystem::path> EditorWorkspace::ProjectIncludedScenes() const {
+    return LoadProjectSceneList(projectRoot_).includedScenes;
+}
+
+bool EditorWorkspace::ProjectSceneIsIncluded(const std::filesystem::path& path) const {
+    return ProjectSceneListContains(ProjectIncludedScenes(), path);
 }
 
 bool EditorWorkspace::SetDefaultScenePath(const std::filesystem::path& path) {
     if (projectRoot_.empty() || path.empty()) {
         return false;
     }
-    std::error_code ec;
-    if (!IsSceneFilePath(path) || !std::filesystem::is_regular_file(path, ec)) {
+    if (!ProjectSceneListContains(ProjectSceneFiles(), path)) {
         return false;
     }
-    const std::filesystem::path metadataPath = projectRoot_ / L"project.intro";
-    json metadata = json::object();
-    {
-        std::ifstream input(metadataPath, std::ios::binary);
-        if (input) {
-            try {
-                const json parsed = json::parse(input);
-                if (parsed.is_object()) {
-                    metadata = parsed;
-                }
-            } catch (...) {
-            }
+    ProjectSceneList list = LoadProjectSceneList(projectRoot_);
+    if (!ProjectSceneListContains(list.includedScenes, path)) {
+        list.includedScenes.push_back(path);
+    }
+    return SaveProjectSceneList(projectRoot_, path, list.includedScenes);
+}
+
+bool EditorWorkspace::AddProjectIncludedScene(const std::filesystem::path& path,
+                                              std::string* error) {
+    const auto fail = [&](const char* text) {
+        if (error) {
+            *error = text;
         }
-    }
-    metadata["defaultScene"] = ProjectSceneStorageString(projectRoot_, path);
-    std::string error;
-    if (!platform::WriteFileAtomically(metadataPath, metadata.dump(2) + "\n", &error)) {
-        LogWarn("Could not save project default scene to '%s': %s",
-                platform::PathToUtf8(metadataPath).c_str(), error.c_str());
         return false;
+    };
+    if (!ProjectSceneListContains(ProjectSceneFiles(), path)) {
+        return fail("只能添加项目内存在的 .iscene 场景文件");
+    }
+    ProjectSceneList list = LoadProjectSceneList(projectRoot_);
+    if (ProjectSceneListContains(list.includedScenes, path)) {
+        return fail("该场景已在包含场景列表中");
+    }
+    list.includedScenes.push_back(path);
+    std::string saveError;
+    if (!SaveProjectSceneList(projectRoot_, list.defaultScene, list.includedScenes,
+                              &saveError)) {
+        return fail(saveError.c_str());
+    }
+    if (error) {
+        error->clear();
+    }
+    return true;
+}
+
+bool EditorWorkspace::RemoveProjectIncludedScene(const std::filesystem::path& path,
+                                                 std::string* error) {
+    const auto fail = [&](const char* text) {
+        if (error) {
+            *error = text;
+        }
+        return false;
+    };
+    ProjectSceneList list = LoadProjectSceneList(projectRoot_);
+    const int index = FindProjectSceneIndex(list.includedScenes, path);
+    if (index < 0) {
+        return fail("该场景不在包含场景列表中");
+    }
+    if (SameProjectScenePath(list.defaultScene, path)) {
+        return fail("默认场景必须保留在包含场景列表中");
+    }
+    list.includedScenes.erase(list.includedScenes.begin() + index);
+    std::string saveError;
+    if (!SaveProjectSceneList(projectRoot_, list.defaultScene, list.includedScenes,
+                              &saveError)) {
+        return fail(saveError.c_str());
+    }
+    if (error) {
+        error->clear();
     }
     return true;
 }

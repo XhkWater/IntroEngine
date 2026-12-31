@@ -1702,6 +1702,8 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
            "IE::Detail::g_audioApi = audioApi; }\n";
     out << "static void ie_InitWindow(const IE::Detail::WindowApi* windowApi) { "
            "IE::Detail::g_windowApi = windowApi; }\n";
+    out << "static void ie_InitScene(const IE::Detail::SceneApi* sceneApi) { "
+           "IE::Detail::g_sceneApi = sceneApi; }\n";
     if (webExports) {
         out << "extern \"C\" __attribute__((used)) const IE::ScriptApi* IE_GetScriptApi() {\n";
     } else {
@@ -1715,8 +1717,8 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
            "        &ie_GetFieldString, &ie_SetFieldString, &ie_InitDebug, &ie_InitMouse,\n"
             "        &ie_InitMouseButtons, &ie_InitGameObject, &ie_GetClassSourcePath,\n"
             "        &ie_SetFPS, &ie_CallFixedUpdate, &ie_SetFixedInterval, &ie_SetFixedTime,\n"
-            "        &ie_CallPhysicsEvent, &ie_InitFixedInterval, &ie_InitAudio,\n"
-            "        &ie_InitWindow};\n"
+           "        &ie_CallPhysicsEvent, &ie_InitFixedInterval, &ie_InitAudio,\n"
+           "        &ie_InitWindow, &ie_InitScene};\n"
            "    return &api;\n"
            "}\n";
     if (webExports) {

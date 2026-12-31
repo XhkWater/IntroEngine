@@ -66,11 +66,33 @@ public:
     std::function<bool(int)> onChooseId;
     std::function<bool(const std::filesystem::path&)> onChoosePath;
     std::function<void()> onBrowse;
+    // Project settings: the editable 包含场景 list. `selected` marks the
+    // default scene; `name` is the project-relative scene path shown in the UI.
+    std::function<std::vector<ValueSettingsChoice>()> getIncludedScenes;
+    std::function<bool(const std::string&)> onRemoveIncludedScene;
+    std::function<void()> onAddIncluded;
+    void SetSceneMessage(const std::string& message, bool error = true);
     // Project settings: called with the parsed FixedUpdate interval on Enter.
     std::function<bool(float)> onSetFixedInterval;
 
     // Preview / self-test helpers.
     bool ChooserOpen() const { return chooserOpen_; }
+    int IncludedSceneRowCount() const {
+        return static_cast<int>(includeRows_.size());
+    }
+    Rect IncludedSceneRowRect(int row) const {
+        return row >= 0 && row < static_cast<int>(includeRows_.size())
+                   ? includeRows_[static_cast<size_t>(row)]
+                   : Rect{};
+    }
+    Rect IncludedSceneRemoveRect(int row) const {
+        return row >= 0 && row < static_cast<int>(includeRemoveButtons_.size())
+                   ? includeRemoveButtons_[static_cast<size_t>(row)]
+                   : Rect{};
+    }
+    Rect IncludedSceneAddRect() const { return includeAddButton_; }
+    Rect DefaultSceneSelectRect() const { return buttonRect_; }
+    const std::string& SceneMessage() const { return sceneMessage_; }
 
 private:
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -94,6 +116,7 @@ private:
     void Draw(DrawList& drawList, const UiInput& input);
     bool ApplyChoice(int id);
     int ChooserRowAt(float x, float y) const;
+    int IncludedRowAt(float x, float y) const;
 
     GLFWwindow* window_ = nullptr;
     HWND hwnd_ = nullptr;
@@ -136,10 +159,24 @@ private:
     Rect chooserListRect_{};
     Rect fixedCardRect_{};
     Rect fixedValueRect_{};
+    Rect includeCardRect_{};
+    Rect includeHeaderRect_{};
+    Rect includeListRect_{};
+    Rect includeAddButton_{};
+    Rect includeHintRect_{};
+    Rect includeScrollTrack_{};
+    std::vector<Rect> includeRows_;
+    std::vector<Rect> includeRemoveButtons_;
+    std::vector<bool> includeRemovable_;
+    std::vector<std::string> includePaths_;
+    float includeMaxScroll_ = 0.0f;
 
     bool chooserOpen_ = false;
     float chooserScroll_ = 0.0f;
+    float includeScroll_ = 0.0f;
     std::vector<ValueSettingsChoice> choices_;
+    std::string sceneMessage_;
+    bool sceneMessageError_ = false;
     float lastMouseX_ = 0.0f;
     float lastMouseY_ = 0.0f;
     // Inline numeric editor of the project's FixedUpdate interval.

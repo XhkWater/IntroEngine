@@ -1,6 +1,6 @@
 # 音频与窗口脚本 API
 
-运行时版本：`IE::kScriptApiVersion == 11`。新增脚本 API 位于 `IE::Audio`、
+运行时版本：`IE::kScriptApiVersion == 12`。该版本的脚本 API 位于 `IE::Audio`、
 `IE::Window` 和 `IE::Application`，旧脚本库需要重新编译。
 
 ## 音频

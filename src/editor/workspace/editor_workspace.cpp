@@ -6,6 +6,7 @@
 #include "core/log.h"
 #include "material/material_editor.h"
 #include "core/platform.h"
+#include "project/project_scene_list.h"
 #include "scene/scene_material.h"
 #include "render/scene_projection.h"
 

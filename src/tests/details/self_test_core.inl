@@ -729,6 +729,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
               "version 3 outliner add-object default migrates to Ctrl+Alt+N");
     }
 
+    // 项目设置 > 包含场景 + IE::Scene::SwitchTo end-to-end coverage.
+    RunSceneSwitchingSelfTest(workRoot, fonts, check);
+
     // Multi-instance safety: shared per-user stores are exercised in their own
     // helper frame to keep RunSelfTest's Debug stack frame small.
     RunMultiInstanceStoresSelfTest(workRoot, check);

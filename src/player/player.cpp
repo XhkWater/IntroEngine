@@ -6,6 +6,7 @@
 #include "render/gpu/gpu_scene_renderer.h"
 #include "core/log.h"
 #include "core/platform.h"
+#include "project/project_scene_list.h"
 #include "scene/scene.h"
 #include "physics/physics_world.h"
 #include "script/scripting.h"
@@ -104,61 +105,6 @@ bool BuildGpuCamera(const SceneDocument& doc, GpuSceneCamera& out) {
 // ---------------------------------------------------------------------------
 // Project / scene resolution
 // ---------------------------------------------------------------------------
-
-bool IsSceneFile(const std::filesystem::path& path) {
-    return ContainsCaseInsensitive(platform::PathToUtf8(path.extension()), ".iscene");
-}
-
-std::filesystem::path ResolveDefaultScene(const std::filesystem::path& projectRoot) {
-    const std::filesystem::path metadataPath = projectRoot / L"project.intro";
-    std::error_code ec;
-    std::ifstream input(metadataPath, std::ios::binary);
-    if (input) {
-        try {
-            const json metadata = json::parse(input);
-            if (metadata.is_object() && metadata.contains("defaultScene") &&
-                metadata["defaultScene"].is_string()) {
-                std::filesystem::path stored =
-                    platform::PathFromUtf8(metadata["defaultScene"].get<std::string>());
-                if (stored.is_relative()) {
-                    stored = projectRoot / stored;
-                }
-                stored = stored.lexically_normal();
-                if (IsSceneFile(stored) && std::filesystem::is_regular_file(stored, ec)) {
-                    return stored;
-                }
-            }
-        } catch (...) {
-        }
-    }
-    const std::filesystem::path fallback =
-        projectRoot / L"Assets" / L"Scenes" / L"Main.iscene";
-    if (std::filesystem::is_regular_file(fallback, ec)) {
-        return fallback;
-    }
-    // Fall back to the first .iscene file found anywhere inside the project.
-    std::filesystem::path first;
-    std::filesystem::recursive_directory_iterator it(
-        projectRoot, std::filesystem::directory_options::skip_permission_denied, ec);
-    const std::filesystem::recursive_directory_iterator end;
-    if (!ec) {
-        while (it != end) {
-            std::error_code entryEc;
-            if (it->is_regular_file(entryEc) && IsSceneFile(it->path())) {
-                const std::filesystem::path candidate = it->path().lexically_normal();
-                if (first.empty() || platform::PathToUtf8(candidate) <
-                                         platform::PathToUtf8(first)) {
-                    first = candidate;
-                }
-            }
-            it.increment(ec);
-            if (ec) {
-                break;
-            }
-        }
-    }
-    return first;
-}
 
 // FixedUpdate interval from project.intro ("fixedTimestep", seconds). Older
 // projects without the key use the default 0.02 s.
@@ -409,17 +355,30 @@ bool PlayerWindowSetFullscreen(bool fullscreen) {
         if (fullscreen) {
             GLFWmonitor* monitor = glfwGetPrimaryMonitor();
             const GLFWvidmode* mode = monitor != nullptr ? glfwGetVideoMode(monitor) : nullptr;
-            if (mode == nullptr) {
-                return false;
-            }
             g_playerWindowState.windowedX = g_playerWindowState.virtualX;
             g_playerWindowState.windowedY = g_playerWindowState.virtualY;
             g_playerWindowState.windowedW = g_playerWindowState.virtualW;
             g_playerWindowState.windowedH = g_playerWindowState.virtualH;
             g_playerWindowState.virtualX = 0;
             g_playerWindowState.virtualY = 0;
-            g_playerWindowState.virtualW = mode->width;
-            g_playerWindowState.virtualH = mode->height;
+            if (mode != nullptr) {
+                g_playerWindowState.virtualW = mode->width;
+                g_playerWindowState.virtualH = mode->height;
+            } else {
+                // A hidden automation run has no real fullscreen window to
+                // resize. If Windows cannot report the display mode (for
+                // example while the desktop is asleep/locked), use the work
+                // area, then a deterministic widescreen size.
+                int workX = 0;
+                int workY = 0;
+                int workWidth = 0;
+                int workHeight = 0;
+                if (monitor != nullptr) {
+                    glfwGetMonitorWorkarea(monitor, &workX, &workY, &workWidth, &workHeight);
+                }
+                g_playerWindowState.virtualW = workWidth > 0 ? workWidth : 1920;
+                g_playerWindowState.virtualH = workHeight > 0 ? workHeight : 1080;
+            }
             g_playerWindowState.fullscreen = true;
         } else {
             g_playerWindowState.virtualX = g_playerWindowState.windowedX;
@@ -931,6 +890,76 @@ ScriptLibrary* g_runtimeLibrary = nullptr;
 UiWidgetSystem* g_uiRuntime = nullptr;
 std::vector<uint32_t> g_playerPendingChars;
 std::vector<int> g_playerPendingKeys;
+
+struct RuntimeSceneEntry {
+    std::filesystem::path path;
+    std::string reference;
+    std::string fileName;
+};
+
+std::vector<RuntimeSceneEntry> g_runtimeScenes;
+size_t g_runtimeSceneIndex = 0;
+std::string g_runtimeCurrentScene;
+std::string g_runtimePendingScene;
+bool g_runtimeSceneSwitchBusy = false;
+
+std::string NormalizedSceneLookup(std::string text) {
+    text = TrimAscii(std::move(text));
+    for (char& c : text) {
+        if (c == '\\') {
+            c = '/';
+        }
+    }
+    while (text.rfind("./", 0) == 0) {
+        text.erase(0, 2);
+    }
+    return ToLowerAscii(std::move(text));
+}
+
+int FindRuntimeScene(const std::string& sceneName) {
+    const std::string lookup = NormalizedSceneLookup(sceneName);
+    if (lookup.empty()) {
+        return -1;
+    }
+    for (size_t i = 0; i < g_runtimeScenes.size(); ++i) {
+        if (NormalizedSceneLookup(g_runtimeScenes[i].reference) == lookup) {
+            return static_cast<int>(i);
+        }
+    }
+    int match = -1;
+    for (size_t i = 0; i < g_runtimeScenes.size(); ++i) {
+        if (ToLowerAscii(g_runtimeScenes[i].fileName) == lookup) {
+            if (match >= 0) {
+                return -1; // ambiguous file name: require the relative path
+            }
+            match = static_cast<int>(i);
+        }
+    }
+    return match;
+}
+
+bool PlayerSceneIsIncluded(const char* sceneName) {
+    return sceneName != nullptr && FindRuntimeScene(sceneName) >= 0;
+}
+
+bool PlayerSceneSwitchTo(const char* sceneName) {
+    if (sceneName == nullptr || g_runtimeSceneSwitchBusy || !g_runtimePendingScene.empty()) {
+        return false;
+    }
+    const int index = FindRuntimeScene(sceneName);
+    if (index < 0) {
+        return false;
+    }
+    if (static_cast<size_t>(index) == g_runtimeSceneIndex) {
+        return true;
+    }
+    g_runtimePendingScene = g_runtimeScenes[static_cast<size_t>(index)].reference;
+    return true;
+}
+
+const char* PlayerSceneCurrent() {
+    return g_runtimeCurrentScene.c_str();
+}
 
 void PlayerCharCallback(GLFWwindow*, unsigned int codepoint) {
     if (codepoint >= 32 && codepoint != 127) {
@@ -2995,7 +3024,8 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         return 1;
     }
 
-    const fs::path scenePath = ResolveDefaultScene(projectRoot);
+    const ProjectSceneList projectScenes = LoadProjectSceneList(projectRoot);
+    const fs::path scenePath = projectScenes.defaultScene;
     if (scenePath.empty()) {
         logLine("[错误] 项目中没有可运行的默认场景（.iscene）");
         return 2;
@@ -3014,6 +3044,26 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     if (hiddenWindow) {
         logLine("[运行] 隐藏窗口验证模式");
     }
+    g_runtimeScenes.clear();
+    for (const fs::path& included : projectScenes.includedScenes) {
+        RuntimeSceneEntry entry;
+        entry.path = included;
+        entry.reference = ProjectSceneFileReference(projectRoot, included);
+        entry.fileName = platform::PathToUtf8(included.filename());
+        g_runtimeScenes.push_back(std::move(entry));
+    }
+    g_runtimeSceneIndex = 0;
+    g_runtimeCurrentScene = ProjectSceneFileReference(projectRoot, scenePath);
+    for (size_t i = 0; i < g_runtimeScenes.size(); ++i) {
+        if (NormalizedSceneLookup(g_runtimeScenes[i].reference) ==
+            NormalizedSceneLookup(g_runtimeCurrentScene)) {
+            g_runtimeSceneIndex = i;
+            g_runtimeCurrentScene = g_runtimeScenes[i].reference;
+            break;
+        }
+    }
+    g_runtimePendingScene.clear();
+    g_runtimeSceneSwitchBusy = false;
 
     ScriptLibrary library;
     std::string libraryError;
@@ -3033,85 +3083,92 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     std::vector<std::unique_ptr<ObjectTransformEntry>> objectTransforms;
     std::map<int, std::unique_ptr<IE::Collider>> colliderHandles;
     std::map<int, std::unique_ptr<IE::Rigidbody>> rigidbodyHandles;
-    auto physicsWorld = std::make_unique<physics::PhysicsWorld>();
+    std::unique_ptr<physics::PhysicsWorld> physicsWorld;
     g_runtimeDoc = &doc;
     g_runtimeApi = api;
     g_runtimeLibrary = &library;
     g_componentRuntime = &runtime;
     g_objectTransforms = &objectTransforms;
-    g_physicsWorld = physicsWorld.get();
     g_colliderHandles = &colliderHandles;
     g_rigidbodyHandles = &rigidbodyHandles;
-    physicsWorld->Initialize(doc);
-    g_actionPlaybacks.clear();
-    for (const SceneObject& object : doc.Objects()) {
-        for (size_t s = 0; s < object.scripts.size(); ++s) {
-            const SceneScriptInstance& script = object.scripts[s];
-            if (script.path.empty() || script.className.empty() ||
-                script.path.rfind("@plugin/", 0) == 0) {
-                continue;
-            }
-            const int classIndex = library.FindClass(script.className);
-            if (classIndex < 0) {
-                logLine("[警告] 未找到脚本组件类 " + script.className + "（" + script.path + "）");
-                continue;
-            }
-            IE::Component* component = api->Create ? api->Create(classIndex) : nullptr;
-            if (!component) {
-                logLine("[警告] 无法创建脚本组件 " + script.className);
-                continue;
-            }
-            auto instance = std::make_unique<RuntimeInstance>();
-            instance->objectId = object.id;
-            instance->scriptIndex = static_cast<int>(s);
-            instance->classIndex = classIndex;
-            instance->className = script.className;
-            instance->scriptPath = script.path;
-            instance->component = component;
-            IE::Transform* transform = GetOrCreateObjectTransform(object.id);
-            if (api->AttachTransform && transform != nullptr) {
-                api->AttachTransform(component, transform);
-            }
-            // Push the inspector's field values (including user edits) into
-            // the freshly created component before Start / Update run.
-            const int fieldCount = api->GetFieldCount ? api->GetFieldCount(classIndex) : 0;
-            for (int f = 0; f < fieldCount; ++f) {
-                const char* fieldName = api->GetFieldName ? api->GetFieldName(classIndex, f)
-                                                          : nullptr;
-                if (!fieldName) {
+    const auto mountSceneRuntime = [&](SceneDocument& source) {
+        physicsWorld = std::make_unique<physics::PhysicsWorld>();
+        g_physicsWorld = physicsWorld.get();
+        physicsWorld->Initialize(source);
+        g_actionPlaybacks.clear();
+        for (const SceneObject& object : source.Objects()) {
+            for (size_t s = 0; s < object.scripts.size(); ++s) {
+                const SceneScriptInstance& script = object.scripts[s];
+                if (script.path.empty() || script.className.empty() ||
+                    script.path.rfind("@plugin/", 0) == 0) {
                     continue;
                 }
-                const int fieldType = api->GetFieldType ? api->GetFieldType(classIndex, f) : 0;
-                for (const SceneScriptField& field : script.fields) {
-                    if (field.name != fieldName) {
+                const int classIndex = library.FindClass(script.className);
+                if (classIndex < 0) {
+                    logLine("[警告] 未找到脚本组件类 " + script.className + "（" +
+                            script.path + "）");
+                    continue;
+                }
+                IE::Component* component = api->Create ? api->Create(classIndex) : nullptr;
+                if (!component) {
+                    logLine("[警告] 无法创建脚本组件 " + script.className);
+                    continue;
+                }
+                auto instance = std::make_unique<RuntimeInstance>();
+                instance->objectId = object.id;
+                instance->scriptIndex = static_cast<int>(s);
+                instance->classIndex = classIndex;
+                instance->className = script.className;
+                instance->scriptPath = script.path;
+                instance->component = component;
+                IE::Transform* transform = GetOrCreateObjectTransform(object.id);
+                if (api->AttachTransform && transform != nullptr) {
+                    api->AttachTransform(component, transform);
+                }
+                // Push the inspector's field values (including user edits) into
+                // the freshly created component before Start / Update run.
+                const int fieldCount = api->GetFieldCount ? api->GetFieldCount(classIndex) : 0;
+                for (int f = 0; f < fieldCount; ++f) {
+                    const char* fieldName =
+                        api->GetFieldName ? api->GetFieldName(classIndex, f) : nullptr;
+                    if (!fieldName) {
                         continue;
                     }
-                    if (fieldType == static_cast<int>(ScriptFieldType::String)) {
-                        if (api->SetFieldString) {
-                            api->SetFieldString(classIndex, component, f, field.text.c_str());
+                    const int fieldType =
+                        api->GetFieldType ? api->GetFieldType(classIndex, f) : 0;
+                    for (const SceneScriptField& field : script.fields) {
+                        if (field.name != fieldName) {
+                            continue;
                         }
-                    } else {
-                        const double values[4] = {static_cast<double>(field.value[0]),
-                                                  static_cast<double>(field.value[1]),
-                                                  static_cast<double>(field.value[2]),
-                                                  static_cast<double>(field.value[3])};
-                        if (api->SetFieldValue) {
-                            api->SetFieldValue(classIndex, component, f, values);
+                        if (fieldType == static_cast<int>(ScriptFieldType::String)) {
+                            if (api->SetFieldString) {
+                                api->SetFieldString(classIndex, component, f,
+                                                    field.text.c_str());
+                            }
+                        } else {
+                            const double values[4] = {static_cast<double>(field.value[0]),
+                                                      static_cast<double>(field.value[1]),
+                                                      static_cast<double>(field.value[2]),
+                                                      static_cast<double>(field.value[3])};
+                            if (api->SetFieldValue) {
+                                api->SetFieldValue(classIndex, component, f, values);
+                            }
                         }
+                        break;
                     }
-                    break;
                 }
+                logLine("[运行] 挂载组件：" + script.className + " → " + object.name);
+                runtime.push_back(std::move(instance));
             }
-            logLine("[运行] 挂载组件：" + script.className + " → " + object.name);
-            runtime.push_back(std::move(instance));
         }
-    }
+    };
+    mountSceneRuntime(doc);
     if (api->InitComponentLookup) {
         api->InitComponentLookup(&PlayerFindComponent, &PlayerFindComponents);
     }
 
     int exitCode = 0;
-    const auto destroyRuntime = [&]() {
+    const auto destroySceneRuntime = [&]() {
         if (!api) {
             return;
         }
@@ -3134,16 +3191,27 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             }
             instance.component = nullptr;
         }
+        runtime.clear();
+        g_actionPlaybacks.clear();
+        objectTransforms.clear();
+        colliderHandles.clear();
+        rigidbodyHandles.clear();
+        physicsWorld.reset();
+        g_physicsWorld = nullptr;
+    };
+    const auto destroyRuntime = [&]() {
+        destroySceneRuntime();
         g_componentRuntime = nullptr;
         g_objectTransforms = nullptr;
-        g_physicsWorld = nullptr;
         g_colliderHandles = nullptr;
         g_rigidbodyHandles = nullptr;
         g_runtimeDoc = nullptr;
         g_runtimeApi = nullptr;
         g_runtimeLibrary = nullptr;
-        g_actionPlaybacks.clear();
-        objectTransforms.clear();
+        g_runtimeScenes.clear();
+        g_runtimeCurrentScene.clear();
+        g_runtimePendingScene.clear();
+        g_runtimeSceneSwitchBusy = false;
     };
 
     // ---- Window + Vulkan UI renderer ------------------------------------
@@ -3368,9 +3436,68 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     if (api->InitWindow) {
         api->InitWindow(&windowApi);
     }
+    static const IE::Detail::SceneApi sceneApi = {
+        &PlayerSceneIsIncluded,
+        &PlayerSceneSwitchTo,
+        &PlayerSceneCurrent,
+    };
+    if (api->InitScene) {
+        api->InitScene(&sceneApi);
+    }
     if (!hiddenWindow) {
         glfwShowWindow(window);
     }
+
+    // Applies a scene-switch request queued by IE::Scene::SwitchTo. Called only
+    // after a script callback has returned, so the old components can be
+    // destroyed and the new scene mounted without invalidating the call stack.
+    const auto performPendingSceneSwitch = [&]() -> bool {
+        if (g_runtimePendingScene.empty()) {
+            return false;
+        }
+        const std::string requested = g_runtimePendingScene;
+        g_runtimePendingScene.clear();
+        int targetIndex = -1;
+        for (size_t i = 0; i < g_runtimeScenes.size(); ++i) {
+            if (NormalizedSceneLookup(g_runtimeScenes[i].reference) ==
+                NormalizedSceneLookup(requested)) {
+                targetIndex = static_cast<int>(i);
+                break;
+            }
+        }
+        if (targetIndex < 0) {
+            logLine("[错误] 切换场景失败：该场景不在包含场景中：" + requested);
+            return false;
+        }
+        RuntimeSceneEntry& target = g_runtimeScenes[static_cast<size_t>(targetIndex)];
+        SceneDocument nextDoc;
+        if (!nextDoc.LoadFromFile(target.path)) {
+            logLine("[错误] 切换场景失败：无法加载 " + target.reference);
+            return false;
+        }
+        if (nextDoc.DefaultCameraId() < 0) {
+            logLine("[错误] 切换场景失败：" + target.reference + " 没有默认相机");
+            return false;
+        }
+
+        g_runtimeSceneSwitchBusy = true;
+        destroySceneRuntime();
+        doc = std::move(nextDoc);
+        g_fixedAccumulator = 0.0f;
+        g_fixedTime = 0.0f;
+        if (api->SetFixedTime) {
+            api->SetFixedTime(0.0f);
+        }
+        uiRuntime.Reset();
+        g_playerPendingChars.clear();
+        g_playerPendingKeys.clear();
+        mountSceneRuntime(doc);
+        g_runtimeSceneIndex = static_cast<size_t>(targetIndex);
+        g_runtimeCurrentScene = target.reference;
+        g_runtimeSceneSwitchBusy = false;
+        logLine("[运行] 切换场景：" + target.reference);
+        return true;
+    };
 
     double lastTime = glfwGetTime();
     double fpsStart = lastTime;
@@ -3470,7 +3597,8 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         constexpr int kMaxFixedStepsPerFrame = 8;
         while (g_fixedInterval > 0.0f &&
                g_fixedAccumulator + 1.0e-6f >= g_fixedInterval &&
-               fixedStepsThisFrame < kMaxFixedStepsPerFrame) {
+               fixedStepsThisFrame < kMaxFixedStepsPerFrame &&
+               g_runtimePendingScene.empty()) {
             g_fixedAccumulator -= g_fixedInterval;
             if (g_fixedAccumulator < 0.0f) {
                 g_fixedAccumulator = 0.0f;
@@ -3510,6 +3638,10 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                     break;
                 }
             }
+            if (!g_runtimePendingScene.empty()) {
+                CleanupRemovedRuntime();
+                break;
+            }
             CleanupRemovedRuntime();
             SyncObjectTransforms();
             if (runtimeError) {
@@ -3524,7 +3656,9 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             const std::vector<physics::PhysicsWorld::Event> events = physicsWorld->TakeEvents();
             for (const physics::PhysicsWorld::Event& event : events) {
                 const int colliderIds[2] = {event.colliderA, event.colliderB};
-                for (int side = 0; side < 2 && !runtimeError; ++side) {
+                for (int side = 0; side < 2 && !runtimeError &&
+                                      g_runtimePendingScene.empty();
+                     ++side) {
                     const int otherObject = colliderIds[1 - side];
                     IE::Collider* other = GetColliderHandle(otherObject);
                     int receivers[2] = {colliderIds[side], -1};
@@ -3544,7 +3678,8 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                         }
                     }
                     for (int receiver : receivers) {
-                        if (receiver < 0 || receiver == otherObject || runtimeError) {
+                        if (receiver < 0 || receiver == otherObject || runtimeError ||
+                            !g_runtimePendingScene.empty()) {
                             continue;
                         }
                         for (size_t index = 0; index < runtime.size(); ++index) {
@@ -3568,12 +3703,18 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                                 runtimeError = true;
                                 break;
                             }
+                            if (!g_runtimePendingScene.empty()) {
+                                break;
+                            }
+                        }
+                        if (!g_runtimePendingScene.empty()) {
+                            break;
                         }
                     }
                 }
             }
             CleanupRemovedRuntime();
-            if (runtimeError) {
+            if (runtimeError || !g_runtimePendingScene.empty()) {
                 break;
             }
             ++fixedStepsThisFrame;
@@ -3581,6 +3722,9 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         if (runtimeError) {
             exitCode = 7;
             break;
+        }
+        if (!g_runtimePendingScene.empty()) {
+            (void)performPendingSceneSwitch();
         }
 
         for (size_t index = 0; index < runtime.size(); ++index) {
@@ -3615,6 +3759,9 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                 runtimeError = true;
                 break;
             }
+            if (!g_runtimePendingScene.empty()) {
+                break;
+            }
         }
         CleanupRemovedRuntime();
         SyncObjectTransforms();
@@ -3624,6 +3771,9 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         if (runtimeError) {
             exitCode = 7;
             break;
+        }
+        if (!g_runtimePendingScene.empty()) {
+            (void)performPendingSceneSwitch();
         }
         PlayerUpdateActionPlaybacks(dt);
         PlayerAudioUpdate(dt);

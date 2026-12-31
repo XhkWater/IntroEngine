@@ -1382,21 +1382,40 @@ void EditorWorkspace::CompileProjectScriptsFromMenu() {
 
 bool EditorWorkspace::QueueDefaultSceneCompile(bool runOnSuccess) {
     const std::filesystem::path defaultScene = DefaultScenePath();
-    SceneDocument defaultDoc;
-    const SceneDocument* doc = nullptr;
-    for (const auto& panel : panels_) {
-        if (panel->type == PanelType::SceneEditor && panel->scene.loaded &&
-            SamePathIgnoringCase(panel->scenePath, defaultScene)) {
-            doc = &panel->scene.doc;
-            break;
+    std::vector<SceneDocument> loadedScenes;
+    const std::vector<std::filesystem::path> includedScenes = ProjectIncludedScenes();
+    loadedScenes.reserve(includedScenes.size());
+    std::vector<const SceneDocument*> docs;
+    bool defaultLoaded = false;
+    for (const std::filesystem::path& scenePath : includedScenes) {
+        const SceneDocument* source = nullptr;
+        for (const auto& panel : panels_) {
+            if (panel->type == PanelType::SceneEditor && panel->scene.loaded &&
+                SamePathIgnoringCase(panel->scenePath, scenePath)) {
+                source = &panel->scene.doc;
+                break;
+            }
+        }
+        if (!source) {
+            loadedScenes.emplace_back();
+            if (loadedScenes.back().LoadFromFile(scenePath)) {
+                source = &loadedScenes.back();
+            } else {
+                loadedScenes.pop_back();
+            }
+        }
+        if (source) {
+            docs.push_back(source);
+            if (SamePathIgnoringCase(scenePath, defaultScene)) {
+                defaultLoaded = true;
+            }
         }
     }
-    if (!doc && !defaultScene.empty() && defaultDoc.LoadFromFile(defaultScene)) {
-        doc = &defaultDoc;
-    }
-    if (doc) {
+    if (defaultLoaded) {
         ScriptCompileJob job;
-        AppendSceneScriptPaths(*doc, job.scriptPaths);
+        for (const SceneDocument* doc : docs) {
+            AppendSceneScriptPaths(*doc, job.scriptPaths);
+        }
         job.validateDefaultScene = true;
         job.runOnSuccess = runOnSuccess;
         EnqueueScriptCompile(std::move(job));

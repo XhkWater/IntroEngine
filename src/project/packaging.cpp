@@ -3,6 +3,7 @@
 #include "core/common.h"
 #include "core/log.h"
 #include "core/platform.h"
+#include "project/project_scene_list.h"
 #include "scene/scene.h"
 #include "script/scripting.h"
 
@@ -12,6 +13,7 @@
 #include <cstdint>
 #include <fstream>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <system_error>
 #include <vector>
@@ -33,64 +35,6 @@ struct SourceEntry {
     std::string relative;
     fs::path absolute;
 };
-
-std::string LowerExtension(const fs::path& path) {
-    return ToLowerAscii(platform::PathToUtf8(path.extension()));
-}
-
-bool IsScenePath(const fs::path& path) {
-    return LowerExtension(path) == ".iscene";
-}
-
-// Mirrors the player's default scene resolution: project.intro defaultScene,
-// then Assets/Scenes/Main.iscene, then the first .iscene in the project.
-fs::path ResolveDefaultScene(const fs::path& projectRoot) {
-    std::error_code ec;
-    std::ifstream input(projectRoot / L"project.intro", std::ios::binary);
-    if (input) {
-        try {
-            const json metadata = json::parse(input);
-            if (metadata.is_object() && metadata.contains("defaultScene") &&
-                metadata["defaultScene"].is_string()) {
-                fs::path stored =
-                    platform::PathFromUtf8(metadata["defaultScene"].get<std::string>());
-                if (stored.is_relative()) {
-                    stored = projectRoot / stored;
-                }
-                stored = stored.lexically_normal();
-                if (IsScenePath(stored) && fs::is_regular_file(stored, ec)) {
-                    return stored;
-                }
-            }
-        } catch (...) {
-        }
-    }
-    const fs::path fallback = projectRoot / L"Assets" / L"Scenes" / L"Main.iscene";
-    if (fs::is_regular_file(fallback, ec)) {
-        return fallback;
-    }
-    fs::path first;
-    fs::recursive_directory_iterator it(
-        projectRoot, fs::directory_options::skip_permission_denied, ec);
-    const fs::recursive_directory_iterator end;
-    if (!ec) {
-        while (it != end) {
-            std::error_code entryEc;
-            if (it->is_regular_file(entryEc) && IsScenePath(it->path())) {
-                const fs::path candidate = it->path().lexically_normal();
-                if (first.empty() ||
-                    platform::PathToUtf8(candidate) < platform::PathToUtf8(first)) {
-                    first = candidate;
-                }
-            }
-            it.increment(ec);
-            if (ec) {
-                break;
-            }
-        }
-    }
-    return first;
-}
 
 bool IsReservedDeviceName(const std::string& base) {
     std::string upper = base;
@@ -337,8 +281,9 @@ PackageResult PackageProject(const fs::path& projectRootIn,
 
     report("项目：" + packageName + " · 平台：" + PackagePlatformDisplayName(targetPlatform));
 
-    // --- Default scene / camera validation (the packaged player needs both) ---
-    const fs::path defaultScene = ResolveDefaultScene(projectRoot);
+    // --- Included scenes: only these are shipped and switchable at runtime ---
+    const ProjectSceneList projectScenes = LoadProjectSceneList(projectRoot);
+    const fs::path defaultScene = projectScenes.defaultScene;
     if (defaultScene.empty() || !fs::is_regular_file(defaultScene, ec)) {
         return fail("项目没有默认场景，无法打包；请先在项目中添加场景并设置默认场景");
     }
@@ -350,13 +295,39 @@ PackageResult PackageProject(const fs::path& projectRootIn,
         return fail("默认场景 " + platform::PathToUtf8(defaultScene.filename()) +
                     " 没有默认相机，无法打包");
     }
+    std::set<std::string> includedSceneKeys;
+    std::vector<SceneDocument> includedDocs;
+    includedDocs.reserve(projectScenes.includedScenes.size());
+    for (const fs::path& scene : projectScenes.includedScenes) {
+        includedSceneKeys.insert(ToLowerAscii(ProjectSceneFileReference(projectRoot, scene)));
+        if (SameProjectScenePath(scene, defaultScene)) {
+            includedDocs.push_back(defaultDoc);
+            continue;
+        }
+        SceneDocument sceneDoc;
+        if (!sceneDoc.LoadFromFile(scene)) {
+            return fail("包含场景 " + ProjectSceneFileReference(projectRoot, scene) +
+                        " 加载失败");
+        }
+        if (sceneDoc.DefaultCameraId() < 0) {
+            return fail("包含场景 " + ProjectSceneFileReference(projectRoot, scene) +
+                        " 没有默认相机，无法切换");
+        }
+        includedDocs.push_back(std::move(sceneDoc));
+    }
+    std::vector<const SceneDocument*> includedDocPointers;
+    includedDocPointers.reserve(includedDocs.size());
+    for (const SceneDocument& sceneDoc : includedDocs) {
+        includedDocPointers.push_back(&sceneDoc);
+    }
 
     // --- Script library ---
     fs::path scriptDll;
     if (targetPlatform == PackagePlatform::WindowsX64) {
         // Native scripts ship as a static-CRT DLL next to the project files.
         report("正在编译脚本…");
-        const ScriptBuildResult scriptBuild = CompileProjectScripts(projectRoot, defaultDoc);
+        const ScriptBuildResult scriptBuild =
+            CompileProjectScripts(projectRoot, includedDocPointers);
         if (!scriptBuild.success) {
             std::string detail = scriptBuild.summary.empty() ? "脚本编译失败" : scriptBuild.summary;
             for (const ScriptMessage& message : scriptBuild.messages) {
@@ -422,6 +393,15 @@ PackageResult PackageProject(const fs::path& projectRootIn,
                 it.disable_recursion_pending();
             }
         } else if (entry.is_regular_file(entryEc)) {
+            if (IsProjectSceneFilePath(entry.path()) &&
+                includedSceneKeys.count(ToLowerAscii(
+                    ProjectSceneFileReference(projectRoot, entry.path()))) == 0) {
+                it.increment(ec);
+                if (ec) {
+                    return fail("遍历项目文件夹失败：" + ec.message());
+                }
+                continue;
+            }
             SourceEntry sourceEntry;
             sourceEntry.relative = relative;
             sourceEntry.absolute = entry.path();
@@ -499,12 +479,14 @@ PackageResult PackageProject(const fs::path& projectRootIn,
         // --- Web: compile the C++ scripts to a WASI WebAssembly reactor ---
         report("正在生成 Web 脚本运行时…");
         std::vector<std::string> scriptPaths;
-        for (const SceneObject& object : defaultDoc.Objects()) {
-            for (const SceneScriptInstance& script : object.scripts) {
-                if (!script.path.empty() &&
-                    std::find(scriptPaths.begin(), scriptPaths.end(), script.path) ==
-                        scriptPaths.end()) {
-                    scriptPaths.push_back(script.path);
+        for (const SceneDocument& sceneDoc : includedDocs) {
+            for (const SceneObject& object : sceneDoc.Objects()) {
+                for (const SceneScriptInstance& script : object.scripts) {
+                    if (!script.path.empty() &&
+                        std::find(scriptPaths.begin(), scriptPaths.end(), script.path) ==
+                            scriptPaths.end()) {
+                        scriptPaths.push_back(script.path);
+                    }
                 }
             }
         }

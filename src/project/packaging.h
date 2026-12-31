@@ -59,11 +59,12 @@ std::filesystem::path PackageOutputDirectory(
 // Builds the folder package for a project. No self-extracting archive is
 // produced: the output folder is ready to run as-is.
 //
-// Steps: compile the default scene's scripts (static CRT), collect project
-// files (without build/ and the old .intro_build/ outputs) into a staging
-// folder, copy the engine executable next to them, write the folder marker,
-// then replace <projectRoot>/build/win64/ as a whole. Web packages compile the
-// C++ scripts to a WASI reactor WebAssembly module and write build/web/.
+// Steps: compile the included scenes' scripts (static CRT), collect project
+// files (without build/, the old .intro_build/ outputs, and .iscene files not
+// listed under "includedScenes" in project.intro) into a staging folder, copy
+// the engine executable next to them, write the folder marker, then replace
+// <projectRoot>/build/win64/ as a whole. Web packages compile the C++ scripts
+// to a WASI reactor WebAssembly module and write build/web/.
 //
 // `progress` is invoked from the calling thread with short status lines.
 PackageResult PackageProject(

@@ -383,6 +383,7 @@ bool ProjectStore::CreateProject(const std::string& rawName,
     metadata["template"] = ProjectTemplateStorageName(projectTemplate);
     if (projectTemplate == ProjectTemplate::Empty) {
         metadata["defaultScene"] = "Assets/Scenes/Main.iscene";
+        metadata["includedScenes"] = json::array({"Assets/Scenes/Main.iscene"});
     }
     {
         std::ofstream out(target / L"project.intro", std::ios::binary | std::ios::trunc);

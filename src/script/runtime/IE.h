@@ -437,6 +437,16 @@ struct WindowApi {
 };
 inline const WindowApi* g_windowApi = nullptr;
 
+// Runtime scene switching. Only scenes listed under 项目设置 > 包含场景 are
+// accepted. SwitchTo queues the change and returns true when the request was
+// accepted; the host swaps scenes after the current script callback returns.
+struct SceneApi {
+    bool (*IsIncluded)(const char* sceneName);
+    bool (*SwitchTo)(const char* sceneName);
+    const char* (*CurrentScene)();
+};
+inline const SceneApi* g_sceneApi = nullptr;
+
 // Host services backing GameObject and the IE::Scene helpers. The host owns
 // the scene document; every id is a SceneDocument object / collection id.
 struct PhysicsApi {
@@ -2203,6 +2213,36 @@ inline std::vector<Component*> GameObject::GetComponents<Component>() const {
 // the target does not exist.
 namespace Scene {
 
+// True when sceneName (project-relative path such as
+// "Assets/Scenes/Level2.iscene", or a unique file name) is in 包含场景.
+inline bool IsIncluded(const std::string& sceneName) {
+    const Detail::SceneApi* api = Detail::g_sceneApi;
+    return api != nullptr && api->IsIncluded != nullptr &&
+           api->IsIncluded(sceneName.c_str());
+}
+
+// Requests a switch to a scene from 包含场景. The current scene name can be
+// passed either as its project-relative path or as its unique file name. The
+// switch is applied after the current script callback returns, so the calling
+// component may finish safely. Calling it for the current scene succeeds as a
+// no-op. Returns false for a scene that is not included or when another switch
+// is already pending.
+inline bool SwitchTo(const std::string& sceneName) {
+    const Detail::SceneApi* api = Detail::g_sceneApi;
+    return api != nullptr && api->SwitchTo != nullptr && api->SwitchTo(sceneName.c_str());
+}
+
+// Project-relative path ('/' separators) of the currently running scene, or an
+// empty string outside a running player.
+inline std::string CurrentScene() {
+    const Detail::SceneApi* api = Detail::g_sceneApi;
+    if (api == nullptr || api->CurrentScene == nullptr) {
+        return {};
+    }
+    const char* name = api->CurrentScene();
+    return name != nullptr ? std::string(name) : std::string();
+}
+
 inline int RootCollectionId() {
     const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
     return api != nullptr && api->GetRootCollection != nullptr ? api->GetRootCollection()
@@ -2413,7 +2453,7 @@ inline void StopAll() {
 // 4 = std::string, 5 = Vector2 (double[2]), 6 = Vector4 (double[4]).
 // Numeric fields use GetFieldValue / SetFieldValue with one double per
 // component (out[0] for scalars); strings use GetFieldString / SetFieldString.
-constexpr int kScriptApiVersion = 11;
+constexpr int kScriptApiVersion = 12;
 struct ScriptApi {
     void (*InitRuntime)(bool (*getKey)(int));
     void (*SetDeltaTime)(float);
@@ -2463,6 +2503,8 @@ struct ScriptApi {
     // Audio playback and window control. Appended for API version 10.
     void (*InitAudio)(const Detail::AudioApi* audioApi);
     void (*InitWindow)(const Detail::WindowApi* windowApi);
+    // Scene list and switching. Appended for API version 12.
+    void (*InitScene)(const Detail::SceneApi* sceneApi);
 };
 
 } // namespace IE

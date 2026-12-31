@@ -7,6 +7,7 @@
 #include "editor/editor_layout.h"
 #include "ui/pages/editor_page.h"
 #include "core/log.h"
+#include "project/project_scene_list.h"
 #include "plugin/plugin_manager.h"
 #include "material/material_gpu.h"
 #include "ui/dialogs/package_window.h"
@@ -1104,6 +1105,30 @@ void EditorWindow::OpenProjectSettings() {
     window->onChoosePath = [this](const std::filesystem::path& path) {
         return page_ && page_->Workspace().SetDefaultScenePath(path);
     };
+    window->getIncludedScenes = [this]() {
+        std::vector<ValueSettingsChoice> items;
+        if (!page_) {
+            return items;
+        }
+        EditorWorkspace& workspace = page_->Workspace();
+        const std::filesystem::path defaultScene = workspace.DefaultScenePath();
+        for (const std::filesystem::path& scene : workspace.ProjectIncludedScenes()) {
+            ValueSettingsChoice choice;
+            choice.name = ProjectSceneFileReference(workspace.Root(), scene);
+            choice.selected = SameProjectScenePath(scene, defaultScene);
+            items.push_back(std::move(choice));
+        }
+        return items;
+    };
+    window->onRemoveIncludedScene = [this](const std::string& reference) {
+        if (!page_) {
+            return false;
+        }
+        EditorWorkspace& workspace = page_->Workspace();
+        return workspace.RemoveProjectIncludedScene(
+            ProjectScenePathFromReference(workspace.Root(), reference));
+    };
+    window->onAddIncluded = [this]() { OpenProjectIncludedScenePicker(); };
     window->getFixedDisplayValue = [this]() {
         if (!page_) {
             return std::string("0.05");
@@ -1139,8 +1164,51 @@ void EditorWindow::OpenProjectScenePicker() {
         return;
     }
     picker->onAccepted = [this](const std::filesystem::path& picked) {
-        if (page_) {
-            page_->Workspace().SetDefaultScenePath(picked);
+        if (!page_) {
+            return;
+        }
+        if (!page_->Workspace().SetDefaultScenePath(picked) && projectSettingsWindow_ &&
+            projectSettingsWindow_->Exists()) {
+            projectSettingsWindow_->SetSceneMessage("无法将所选场景设为默认场景", true);
+        }
+    };
+    projectScenePickerWindow_ = std::move(picker);
+}
+
+void EditorWindow::OpenProjectIncludedScenePicker() {
+    if (!page_) {
+        return;
+    }
+    if (projectScenePickerWindow_ && projectScenePickerWindow_->Exists()) {
+        projectScenePickerWindow_.reset();
+    }
+    EditorWorkspace& workspace = page_->Workspace();
+    std::filesystem::path initial = workspace.Root() / L"Assets" / L"Scenes";
+    std::error_code ec;
+    if (!std::filesystem::is_directory(initial, ec)) {
+        initial = workspace.Root();
+    }
+    auto picker = std::make_unique<FilePickerWindow>();
+    if (!picker->Create(FilePicker::Mode::SceneFile, workspace.Root(), initial, dark_, true,
+                        validationEnabled_, window_)) {
+        LogError("Could not open the included scene picker");
+        if (projectSettingsWindow_ && projectSettingsWindow_->Exists()) {
+            projectSettingsWindow_->SetSceneMessage("无法打开场景选择窗口", true);
+        }
+        return;
+    }
+    picker->onAccepted = [this](const std::filesystem::path& picked) {
+        if (!page_) {
+            return;
+        }
+        std::string error;
+        if (!page_->Workspace().AddProjectIncludedScene(picked, &error)) {
+            if (projectSettingsWindow_ && projectSettingsWindow_->Exists()) {
+                projectSettingsWindow_->SetSceneMessage(
+                    error.empty() ? "无法添加该场景" : error, true);
+            }
+        } else if (projectSettingsWindow_ && projectSettingsWindow_->Exists()) {
+            projectSettingsWindow_->SetSceneMessage("", false);
         }
     };
     projectScenePickerWindow_ = std::move(picker);

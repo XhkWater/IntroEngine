@@ -25,6 +25,35 @@
   if (!projectData || !projectData.scene) { bootFail('无法启动 Web 包', '缺少 project_data.js。请重新用 Intro Engine 打包项目。'); return; }
 
   const model = new IE.SceneModel(projectData), assets = new IE.AssetStore(projectData);
+  const sceneLookup = (value) => String(value || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+  let includedScenes = (Array.isArray(projectData.includedScenes) ? projectData.includedScenes : [])
+    .filter((value) => typeof value === 'string' && value.trim())
+    .filter((value, index, list) => list.findIndex((other) => sceneLookup(other) === sceneLookup(value)) === index);
+  let currentSceneRef = includedScenes.find((value) => sceneLookup(value) === sceneLookup(projectData.defaultScene)) || projectData.defaultScene;
+  if (!includedScenes.includes(currentSceneRef)) includedScenes.unshift(currentSceneRef);
+  let pendingSceneSwitch = null, sceneSwitchBusy = false;
+  function findIncludedScene(name) {
+    const lookup = sceneLookup(name);
+    if (!lookup) return null;
+    const exact = includedScenes.find((value) => sceneLookup(value) === lookup);
+    if (exact) return exact;
+    const byFileName = includedScenes.filter((value) => sceneLookup(value.split('/').pop()) === lookup);
+    return byFileName.length === 1 ? byFileName[0] : null;
+  }
+  function requestSceneSwitch(name) {
+    if (sceneSwitchBusy || pendingSceneSwitch) return false;
+    const target = findIncludedScene(name);
+    if (!target) return false;
+    if (target === currentSceneRef) return true;
+    pendingSceneSwitch = target;
+    return true;
+  }
+  function sceneDocumentFor(ref) {
+    const entry = (projectData.assets || {})[ref];
+    if (entry && typeof entry.text === 'string') return JSON.parse(entry.text);
+    if (ref === projectData.defaultScene) return JSON.parse(JSON.stringify(projectData.scene));
+    return null;
+  }
   const projectName = (projectData.project && projectData.project.name) || 'Intro Engine';
   document.title = projectName; $('exitTitle').textContent = projectName;
   let renderer = null, materials = null, ui = null, runtimeWasm = null, scriptsWasm = null, scriptsMemory = null;
@@ -192,6 +221,57 @@
   }
   function cleanupRemovedScripts() {
     for (let i = scripts.length - 1; i >= 0; --i) { const s = scripts[i]; if (s.removed || !model.objectById(s.objectId)) { try { scriptsWasm.web_component_call_destroy(s.handle); } catch (_) {} try { scriptsWasm.web_component_free(s.handle); } catch (_) {} s.removed = true; scripts.splice(i, 1); } }
+  }
+
+  function prepareSceneVisuals() {
+    if (!materials) return;
+    (async () => {
+      try {
+        await materials.prepare();
+        for (const o of model.objects) if (o.ui && o.ui.fontFile) {
+          const path = IE.resolveAsset(assets, o.ui.fontFile), family = 'IE_' + path.split('/').pop().replace(/[^a-zA-Z0-9]/g, '_');
+          await assets.font(path, family);
+        }
+      } catch (e) { console.warn('[web] scene asset preparation failed', e); }
+    })();
+  }
+
+  // Replaces the live scene only after the requesting C++ callback returned.
+  // Destroys every old component, clears WASM-side object state, loads the
+  // included scene document and mounts the new scene's components before any
+  // further Update / FixedUpdate runs.
+  function applySceneSwitch(target) {
+    if (sceneSwitchBusy) return false;
+    sceneSwitchBusy = true;
+    pendingSceneSwitch = null;
+    try {
+      const scene = sceneDocumentFor(target);
+      if (!scene) throw new Error('无法读取包含场景：' + target);
+      for (const s of scripts.slice()) {
+        try { scriptsWasm?.web_component_call_destroy(s.handle); } catch (_) {}
+        try { scriptsWasm?.web_component_free(s.handle); } catch (_) {}
+      }
+      scripts.length = 0;
+      actionPlaybacks.length = 0;
+      lastBodies.clear();
+      model.loadScene(scene);
+      if (ui) ui.reset();
+      if (scriptsReady) {
+        scriptsWasm.web_reset_scene_state?.();
+        createScriptInstances();
+        fixedAccumulator = 0; fixedTime = 0; setScriptTime(0, fpsSmoothed);
+      }
+      currentSceneRef = target;
+      prepareSceneVisuals();
+      console.log('[web] switched scene', target);
+      return true;
+    } catch (e) {
+      console.error('[web] scene switch failed', e);
+      toast('切换场景失败：' + (e?.message || e), true);
+      return false;
+    } finally {
+      sceneSwitchBusy = false;
+    }
   }
 
   // ---------------------------------------------------------------------
@@ -452,6 +532,9 @@
     try {
       const op = req.op, obj = req.id != null ? model.objectById(req.id) : null;
       switch (op) {
+        case 'scene_is_included': return !!findIncludedScene(req.scene);
+        case 'scene_current': return currentSceneRef;
+        case 'scene_switch': return requestSceneSwitch(req.scene);
         case 'find_object': return model.findObject(String(req.name ?? ''), req.collectionId)?.id ?? -1;
         case 'create_object': { const id = model.nextObjectId++, o = model.defaultObject(id, req.name || 'Object', Number(req.parentId), Number(req.collectionId)); model.addObject(o); return id; }
         case 'duplicate_object': return duplicateObject(Number(req.id), Number(req.parentId), Number(req.collectionId));
@@ -538,14 +621,17 @@
       fixedAccumulator = Math.min(fixedAccumulator + dt, 0.25); syncTransformsToWasm();
       if (runtimeReady) { try { runtimeCall('web_phys_step', [0, 0, model.physicsScene()]); } catch (e) { console.warn('[web] physics init failed', e); } }
       let guard = 0, interval = scriptsWasm.web_fixed_interval() || IE.num(projectData.project?.fixedTimestep, 0.02);
-      while (fixedAccumulator + 1e-6 >= interval && guard++ < 8) {
+      while (fixedAccumulator + 1e-6 >= interval && guard++ < 8 && !pendingSceneSwitch) {
         fixedAccumulator -= interval; if (fixedAccumulator < 0) fixedAccumulator = 0; fixedTime += interval; setScriptTime(dt, fps);
-        for (const s of scripts.slice()) { if (s.removed) continue; try { if (!s.started) { s.started = true; scriptsWasm.web_component_call_start(s.handle); } if (!s.removed) scriptsWasm.web_component_call_fixed(s.handle); } catch (e) { console.error('[web] FixedUpdate failed', e); } }
+        for (const s of scripts.slice()) { if (s.removed) continue; try { if (!s.started) { s.started = true; scriptsWasm.web_component_call_start(s.handle); } if (!s.removed) scriptsWasm.web_component_call_fixed(s.handle); } catch (e) { console.error('[web] FixedUpdate failed', e); } if (pendingSceneSwitch) break; }
+        if (pendingSceneSwitch) break;
         cleanupRemovedScripts(); syncTransformsFromWasm(); stepPhysics(interval); syncTransformsToWasm();
         interval = scriptsWasm.web_fixed_interval() || interval;
       }
+      if (pendingSceneSwitch && applySceneSwitch(pendingSceneSwitch)) { fixedAccumulator = 0; setScriptTime(dt, fps); syncTransformsToWasm(); }
       setScriptTime(dt, fps);
-      for (const s of scripts.slice()) { if (s.removed) continue; try { if (!s.started) { s.started = true; scriptsWasm.web_component_call_start(s.handle); } if (!s.removed) scriptsWasm.web_component_call_update(s.handle); } catch (e) { console.error('[web] Update failed', e); } }
+      for (const s of scripts.slice()) { if (s.removed) continue; try { if (!s.started) { s.started = true; scriptsWasm.web_component_call_start(s.handle); } if (!s.removed) scriptsWasm.web_component_call_update(s.handle); } catch (e) { console.error('[web] Update failed', e); } if (pendingSceneSwitch) break; }
+      if (pendingSceneSwitch) applySceneSwitch(pendingSceneSwitch);
       cleanupRemovedScripts(); syncTransformsFromWasm();
       // Rigidbody owns position/rotation: discard direct Transform writes.
       for (const o of model.objects) { const b = lastBodies.get(o.id); if (o.rigidbody && b) { o.transform.position = b.position.slice(); o.transform.rotation = b.rotation.slice(); } }
@@ -567,7 +653,7 @@
   }
 
   window.__IE_WEB_DEBUG__ = {
-    state() { return { scriptsReady, runtimeReady, scriptClasses: scriptClasses.map((c) => c.name), scriptCount: scripts.length, objectCount: model.objects.length, gpuBatches: renderer?.batchBuffers?.length || 0, uiPanels: ui?.panels?.length || 0, uiWidgets: ui?.widgets?.length || 0, lightCount: model.objects.filter((o) => o.light).length, shadowLayers: renderer?.shadow?.layers || 0, status: running ? 'running' : 'exited', logs: scriptLogs.slice(-20), transforms: model.objects.slice(0, 8).map((o) => ({ name: o.name, transform: o.transform })) }; },
+    state() { return { scriptsReady, runtimeReady, currentScene: currentSceneRef, includedScenes: includedScenes.slice(), scriptClasses: scriptClasses.map((c) => c.name), scriptCount: scripts.length, objectCount: model.objects.length, gpuBatches: renderer?.batchBuffers?.length || 0, uiPanels: ui?.panels?.length || 0, uiWidgets: ui?.widgets?.length || 0, lightCount: model.objects.filter((o) => o.light).length, shadowLayers: renderer?.shadow?.layers || 0, status: running ? 'running' : 'exited', logs: scriptLogs.slice(-20), transforms: model.objects.slice(0, 8).map((o) => ({ name: o.name, transform: o.transform })) }; },
     model, assets, get renderer() { return renderer; }, get ui() { return ui; }, get audio() { return audio; }, get runtimeWasm() { return runtimeWasm; }, get scriptsWasm() { return scriptsWasm; }, playAction, stopAction, handleHostRpc,
   };
 

@@ -398,7 +398,15 @@ public:
     // Project settings: default scene, persisted in project.intro. When unset
     // the first .iscene file added to the project (oldest file) is used.
     std::vector<std::filesystem::path> ProjectSceneFiles() const;
+    // Scenes listed under 项目设置 > 包含场景. The default scene is always
+    // present; only these scenes are shipped and accepted by SwitchTo.
+    std::vector<std::filesystem::path> ProjectIncludedScenes() const;
     std::filesystem::path DefaultScenePath() const;
+    bool ProjectSceneIsIncluded(const std::filesystem::path& path) const;
+    bool AddProjectIncludedScene(const std::filesystem::path& path,
+                                 std::string* error = nullptr);
+    bool RemoveProjectIncludedScene(const std::filesystem::path& path,
+                                    std::string* error = nullptr);
     bool SetDefaultScenePath(const std::filesystem::path& path);
     // Project settings: FixedUpdate interval in seconds (project.intro
     // "fixedTimestep"; default 0.02, allowed range 0.001..10).

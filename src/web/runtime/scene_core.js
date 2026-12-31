@@ -153,6 +153,37 @@
       }
     }
 
+    // Replaces the live document in place so renderer / UI / material objects
+    // that hold this model reference follow an IE::Scene::SwitchTo call.
+    loadScene(scene) {
+      this.scene = scene || {};
+      this.objects = [];
+      this.objectMap = new Map();
+      this.collections = new Map();
+      this.actions = Array.isArray(this.scene.actions) ? this.scene.actions : [];
+      this.rootCollection = Number.isFinite(this.scene.rootCollection) ? this.scene.rootCollection : 1;
+      this.nextObjectId = 1;
+      this.nextCollectionId = 1;
+      this.presentationOverrides = new Map();
+      for (const raw of Array.isArray(this.scene.collections) ? this.scene.collections : []) {
+        if (!raw || !Number.isFinite(raw.id)) continue;
+        this.collections.set(raw.id, raw);
+        this.nextCollectionId = Math.max(this.nextCollectionId, raw.id + 1);
+      }
+      if (!this.collections.has(this.rootCollection)) this.collections.set(this.rootCollection, { id: this.rootCollection, name: '场景集合', parent: null });
+      for (const raw of Array.isArray(this.scene.objects) ? this.scene.objects : []) {
+        if (!raw || !Number.isFinite(raw.id)) continue;
+        this.objects.push(this.normalizeObject(raw));
+      }
+      for (const o of this.objects) {
+        this.objectMap.set(o.id, o);
+        this.nextObjectId = Math.max(this.nextObjectId, o.id + 1);
+      }
+      this.geometryRevision++;
+      this.visibleRevision++;
+      this.assetRevision++;
+    }
+
     normalizeObject(raw) {
       const t = raw.transform || {};
       raw.transform = { position: vec3(t.position, [0, 0, 0]), rotation: vec3(t.rotation, [0, 0, 0]), scale: vec3(t.scale, [1, 1, 1]) };
