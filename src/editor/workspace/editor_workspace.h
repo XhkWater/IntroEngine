@@ -1107,6 +1107,12 @@ public:
     bool AddSceneObjectWithHistory(const std::string& kind, int parentObjectId,
                                    const std::string& name, int* outId, std::string* error);
     bool DeleteSceneObjectWithHistory(int objectId, std::string* error);
+    bool RenameSceneObjectWithHistory(int objectId, const std::string& newName,
+                                      std::string* error);
+    bool AddSceneComponentWithHistory(int objectId, const std::string& componentName,
+                                      std::string* error);
+    bool RemoveSceneComponentWithHistory(int objectId, const std::string& componentName,
+                                         std::string* error);
     std::vector<int> ActiveSceneSelectedObjectIds() const;
     bool SelectSceneObject(int objectId);
     std::string PanelListJson() const;

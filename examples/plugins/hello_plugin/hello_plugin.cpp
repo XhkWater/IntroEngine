@@ -6,7 +6,8 @@
 // or run build.bat from the same prompt.
 //
 // The resulting folder (plugin.json + hello_plugin.dll) can be installed from
-// 个性设置 -> 插件 -> 从磁盘安装.
+// 个性设置 -> 插件 -> 从磁盘安装. Its declared "settings" appear under the
+// plugin card in 个性设置 -> 插件 and are persisted as plugin config.
 
 #include "intro_plugin_api.h"
 
@@ -22,8 +23,13 @@ int g_overlaySub = 0;
 int g_updateSub = 0;
 int g_selectionSub = 0;
 int g_themeSub = 0;
+int g_configSub = 0;
 int g_cubesSpawned = 0;
 bool g_dark = true;
+bool g_showOverlay = true;
+int g_batchSize = 1;
+std::string g_title = "Hello Plugin";
+std::string g_spawnKind = "cube";
 double g_elapsed = 0.0;
 
 void Log(const char* message) {
@@ -32,24 +38,44 @@ void Log(const char* message) {
     }
 }
 
-// ---- Menu command: 插件 -> 示例 · 添加测试立方体 ----
+std::string ConfigString(const char* key, const char* fallback) {
+    if (!g_api) return fallback;
+    char* value = g_api->config_get(g_api->host, key);
+    if (!value) return fallback;
+    std::string result = value;
+    g_api->free_string(g_api->host, value);
+    return result;
+}
+
+void ReloadSettings() {
+    g_showOverlay = ConfigString("show_overlay", "true") != "false";
+    g_title = ConfigString("title", "Hello Plugin");
+    g_batchSize = std::atoi(ConfigString("batch_size", "1").c_str());
+    if (g_batchSize < 1) g_batchSize = 1;
+    if (g_batchSize > 10) g_batchSize = 10;
+    g_spawnKind = ConfigString("spawn_kind", "cube");
+}
+
+// ---- Menu command: 插件 -> 示例 · 添加测试物体 ----
 void CommandSpawnCube(void* /*userdata*/) {
     if (!g_api) {
         return;
     }
-    const int objectId = g_api->scene_add_object(g_api->host, "cube", -1, "Plugin Cube");
-    if (objectId >= 0) {
+    int created = 0;
+    for (int i = 0; i < g_batchSize; ++i) {
+        const std::string name =
+            "Plugin " + g_spawnKind + " " + std::to_string(g_cubesSpawned + i + 1);
+        const int objectId =
+            g_api->scene_add_object(g_api->host, g_spawnKind.c_str(), -1, name.c_str());
+        if (objectId < 0) break;
+        ++created;
         ++g_cubesSpawned;
-        std::string message = "已添加立方体，ID = " + std::to_string(objectId);
+    }
+    if (created > 0) {
+        std::string message = "已添加 " + std::to_string(created) + " 个物体";
         g_api->notify(g_api->host, message.c_str(), 0);
-
-        char* value = g_api->config_get(g_api->host, "spawn_count");
-        const int previous = value ? std::atoi(value) : 0;
-        if (value) {
-            g_api->free_string(g_api->host, value);
-        }
-        const std::string next = std::to_string(previous + 1);
-        g_api->config_set(g_api->host, "spawn_count", next.c_str());
+        const std::string next = std::to_string(g_cubesSpawned);
+        g_api->config_set(g_api->host, "total_spawned", next.c_str());
     } else {
         g_api->notify(g_api->host, "请先打开一个场景编辑器", 1);
     }
@@ -71,8 +97,8 @@ void OnUpdate(void* /*userdata*/, const char* /*eventName*/, const char* payload
 }
 
 // ---- Hook: selection_changed ----
-void OnSelectionChanged(void* /*userdata*/, const char* /*eventName*/, const char* payload) {
-    if (!g_api || !payload) {
+void OnSelectionChanged(void* /*userdata*/, const char* /*eventName*/, const char* /*payload*/) {
+    if (!g_api) {
         return;
     }
     char* selection = g_api->selection_get_json(g_api->host);
@@ -96,13 +122,18 @@ void OnThemeChanged(void* /*userdata*/, const char* /*eventName*/, const char* /
     }
 }
 
+// ---- Hook: config_changed ----
+void OnConfigChanged(void* /*userdata*/, const char* /*eventName*/, const char* /*payload*/) {
+    ReloadSettings();
+}
+
 // ---- Overlay: a small status card in the top-right corner ----
 void DrawOverlay(void* /*userdata*/, IntroCanvas* canvas) {
-    if (!canvas || !g_api) {
+    if (!canvas || !g_api || !g_showOverlay) {
         return;
     }
     const float s = canvas->scale > 0.0f ? canvas->scale : 1.0f;
-    const std::string text = "Hello Plugin  ·  立方体 " + std::to_string(g_cubesSpawned) +
+    const std::string text = g_title + "  ·  已生成 " + std::to_string(g_cubesSpawned) +
                              "  ·  " + std::to_string(static_cast<int>(g_elapsed)) + "s";
     const float fontSize = 13.0f * s;
     const float textWidth = canvas->measure_text(canvas->ctx, text.c_str(), fontSize, 0);
@@ -125,16 +156,18 @@ int OnLoad(const IntroHostApi* api) {
     }
     g_api = api;
 
-    api->register_command(api->host, "hello.spawn_cube", "添加测试立方体", "示例",
+    api->register_command(api->host, "hello.spawn_cube", "添加测试物体", "示例",
                           &CommandSpawnCube, nullptr);
     g_updateSub = api->subscribe(api->host, "update", &OnUpdate, nullptr);
     g_selectionSub =
         api->subscribe(api->host, "selection_changed", &OnSelectionChanged, nullptr);
     g_themeSub = api->subscribe(api->host, "theme_changed", &OnThemeChanged, nullptr);
+    g_configSub = api->subscribe(api->host, "config_changed", &OnConfigChanged, nullptr);
     g_overlaySub = api->register_overlay(api->host, &DrawOverlay, nullptr);
 
     // Read persisted config from a previous run, if any.
-    if (char* value = api->config_get(api->host, "spawn_count")) {
+    ReloadSettings();
+    if (char* value = api->config_get(api->host, "total_spawned")) {
         g_cubesSpawned = std::atoi(value);
         api->free_string(api->host, value);
     }
@@ -156,12 +189,14 @@ void OnUnload() {
         if (g_updateSub) g_api->unsubscribe(g_api->host, g_updateSub);
         if (g_selectionSub) g_api->unsubscribe(g_api->host, g_selectionSub);
         if (g_themeSub) g_api->unsubscribe(g_api->host, g_themeSub);
+        if (g_configSub) g_api->unsubscribe(g_api->host, g_configSub);
     }
     g_api = nullptr;
     g_overlaySub = 0;
     g_updateSub = 0;
     g_selectionSub = 0;
     g_themeSub = 0;
+    g_configSub = 0;
 }
 
 const IntroPluginDescriptor kDescriptor = {
@@ -169,9 +204,9 @@ const IntroPluginDescriptor kDescriptor = {
     sizeof(IntroPluginDescriptor),
     "com.example.hello",
     "Hello Plugin",
-    "1.0.0",
+    "1.1.0",
     "Intro Engine",
-    "示例插件：在「插件」菜单添加命令，绘制角落浮层，并在场景中生成一个立方体。",
+    "示例插件：在「插件」菜单添加命令，绘制角落浮层，在场景中生成物体，并在个性设置里声明插件自己的设置项。",
     &OnLoad,
     &OnUnload,
 };

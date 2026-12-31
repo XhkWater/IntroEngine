@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <system_error>
 #include <utility>
 
@@ -25,6 +26,48 @@ bool ContainsKey(const UiInput& input, int key) {
 Rect InsetRect(const Rect& rect, float inset) {
     return {rect.x + inset, rect.y + inset, std::max(0.0f, rect.w - inset * 2.0f),
             std::max(0.0f, rect.h - inset * 2.0f)};
+}
+
+std::string SettingCurrentValue(const PluginInfo& info, const PluginSettingDef& def) {
+    return Plugins().GetConfigValue(info.id, def.key, def.defaultValue);
+}
+
+bool SettingBool(const std::string& value) {
+    std::string lower;
+    for (char c : value) {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+        lower.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
+    }
+    return lower == "true" || lower == "1" || lower == "yes" || lower == "on";
+}
+
+std::string FormatSettingNumber(double value) {
+    if (std::fabs(value - std::round(value)) < 1e-9) {
+        return std::to_string(static_cast<long long>(std::llround(value)));
+    }
+    char buffer[64];
+    std::snprintf(buffer, sizeof(buffer), "%.6g", value);
+    return buffer;
+}
+
+double ClampSettingNumber(const PluginSettingDef& def, double value) {
+    if (def.hasMin && value < def.minValue) value = def.minValue;
+    if (def.hasMax && value > def.maxValue) value = def.maxValue;
+    return value;
+}
+
+std::string SettingOptionLabel(const PluginSettingDef& def, const std::string& value) {
+    for (const PluginSettingOption& option : def.options) {
+        if (option.value == value) return option.label.empty() ? option.value : option.label;
+    }
+    return value;
+}
+
+const PluginSettingDef* FindSettingDef(const PluginInfo& info, const std::string& key) {
+    for (const PluginSettingDef& def : info.settings) {
+        if (def.key == key) return &def;
+    }
+    return nullptr;
 }
 
 } // namespace
@@ -59,6 +102,9 @@ void SettingsPage::SetTab(Tab tab) {
     pluginMessage_.clear();
     pluginMessageError_ = false;
     repoFocused_ = false;
+    editingSettingPlugin_ = -1;
+    editingSettingIndex_ = -1;
+    settingEditText_.clear();
     scroll_ = 0.0f;
     ClearPress();
     if (tab_ == Tab::Plugins) {
@@ -303,6 +349,136 @@ void SettingsPage::HandleRepoKeys(const UiInput& input) {
     }
 }
 
+void SettingsPage::ApplySettingValue(int pluginIndex, int settingIndex,
+                                     const std::string& value) {
+    const std::vector<PluginInfo> infos = Plugins().List();
+    if (pluginIndex < 0 || pluginIndex >= static_cast<int>(infos.size())) return;
+    const PluginInfo& info = infos[static_cast<size_t>(pluginIndex)];
+    if (settingIndex < 0 || settingIndex >= static_cast<int>(info.settings.size())) return;
+    const PluginSettingDef& def = info.settings[static_cast<size_t>(settingIndex)];
+    std::string error;
+    if (Plugins().SetConfigValue(info.id, def.key, value, &error)) {
+        pluginMessage_ = "已更新设置：" + def.label;
+        pluginMessageError_ = false;
+    } else {
+        pluginMessage_ = "保存设置失败：" + (error.empty() ? "未知错误" : error);
+        pluginMessageError_ = true;
+    }
+}
+
+void SettingsPage::StartSettingEdit(int pluginIndex, int settingIndex) {
+    const std::vector<PluginInfo> infos = Plugins().List();
+    if (pluginIndex < 0 || pluginIndex >= static_cast<int>(infos.size())) return;
+    const PluginInfo& info = infos[static_cast<size_t>(pluginIndex)];
+    if (settingIndex < 0 || settingIndex >= static_cast<int>(info.settings.size())) return;
+    const PluginSettingDef& def = info.settings[static_cast<size_t>(settingIndex)];
+    if (def.type != "text" && def.type != "number") return;
+    if (editingSettingPlugin_ == pluginIndex && editingSettingIndex_ == settingIndex) return;
+    if (editingSettingPlugin_ >= 0) CommitSettingEdit(false);
+    editingSettingPlugin_ = pluginIndex;
+    editingSettingIndex_ = settingIndex;
+    settingEditText_ = SettingCurrentValue(info, def);
+    settingEditCursor_ = settingEditText_.size();
+    repoFocused_ = false;
+}
+
+void SettingsPage::CommitSettingEdit(bool cancel) {
+    const int pluginIndex = editingSettingPlugin_;
+    const int settingIndex = editingSettingIndex_;
+    std::string text = settingEditText_;
+    editingSettingPlugin_ = -1;
+    editingSettingIndex_ = -1;
+    settingEditText_.clear();
+    settingEditCursor_ = 0;
+    if (cancel || pluginIndex < 0 || settingIndex < 0) return;
+    const std::vector<PluginInfo> infos = Plugins().List();
+    if (pluginIndex >= static_cast<int>(infos.size())) return;
+    const PluginInfo& info = infos[static_cast<size_t>(pluginIndex)];
+    if (settingIndex >= static_cast<int>(info.settings.size())) return;
+    const PluginSettingDef& def = info.settings[static_cast<size_t>(settingIndex)];
+    if (def.type == "number") {
+        double value = 0.0;
+        bool ok = false;
+        try {
+            size_t used = 0;
+            value = std::stod(text, &used);
+            while (used < text.size() && (text[used] == ' ' || text[used] == '\t')) ++used;
+            ok = used == text.size();
+        } catch (...) {
+            ok = false;
+        }
+        if (!ok) {
+            pluginMessage_ = "请输入有效数字";
+            pluginMessageError_ = true;
+            return;
+        }
+        ApplySettingValue(pluginIndex, settingIndex, FormatSettingNumber(ClampSettingNumber(def, value)));
+    } else {
+        if (text.size() > 512) text.resize(512);
+        ApplySettingValue(pluginIndex, settingIndex, text);
+    }
+}
+
+void SettingsPage::HandleSettingEditKeys(const UiInput& input) {
+    if (editingSettingPlugin_ < 0 || editingSettingIndex_ < 0) return;
+    const bool ctrlOnly = input.ctrl && !input.alt;
+    if (ctrlOnly && ContainsKey(input, GLFW_KEY_V)) {
+        std::string clip = platform::GetClipboardUtf8();
+        std::string clean;
+        for (char c : clip) {
+            if (c != '\r' && c != '\n' && c != '\t' && static_cast<unsigned char>(c) >= 32) {
+                clean.push_back(c);
+            }
+        }
+        if (!clean.empty() && settingEditText_.size() < 512) {
+            if (settingEditText_.size() + clean.size() > 512) {
+                clean.resize(512 - settingEditText_.size());
+            }
+            settingEditText_.insert(settingEditCursor_, clean);
+            settingEditCursor_ += clean.size();
+        }
+    } else if (ctrlOnly && ContainsKey(input, GLFW_KEY_A)) {
+        settingEditCursor_ = 0;
+    } else {
+        for (uint32_t cp : input.chars) {
+            if (cp < 32 || settingEditText_.size() >= 512) continue;
+            const std::string encoded = Utf8Encode(cp);
+            if (settingEditText_.size() + encoded.size() > 512) continue;
+            settingEditText_.insert(settingEditCursor_, encoded);
+            settingEditCursor_ += encoded.size();
+        }
+    }
+    for (int key : input.keys) {
+        if (key == GLFW_KEY_BACKSPACE) {
+            if (settingEditCursor_ > 0) {
+                const size_t prev = Utf8PrevIndex(settingEditText_, settingEditCursor_);
+                settingEditText_.erase(prev, settingEditCursor_ - prev);
+                settingEditCursor_ = prev;
+            }
+        } else if (key == GLFW_KEY_DELETE) {
+            if (settingEditCursor_ < settingEditText_.size()) {
+                const size_t next = Utf8NextIndex(settingEditText_, settingEditCursor_);
+                settingEditText_.erase(settingEditCursor_, next - settingEditCursor_);
+            }
+        } else if (key == GLFW_KEY_LEFT) {
+            settingEditCursor_ = Utf8PrevIndex(settingEditText_, settingEditCursor_);
+        } else if (key == GLFW_KEY_RIGHT) {
+            settingEditCursor_ = Utf8NextIndex(settingEditText_, settingEditCursor_);
+        } else if (key == GLFW_KEY_HOME) {
+            settingEditCursor_ = 0;
+        } else if (key == GLFW_KEY_END) {
+            settingEditCursor_ = settingEditText_.size();
+        } else if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
+            CommitSettingEdit(false);
+            break;
+        } else if (key == GLFW_KEY_ESCAPE) {
+            // Caller checks Escape separately and swallows the close request.
+            CommitSettingEdit(true);
+            break;
+        }
+    }
+}
+
 void SettingsPage::HandleInput(const UiInput& input) {
     if (tab_ == Tab::Plugins) {
         if (!pluginScanned_) {
@@ -310,7 +486,13 @@ void SettingsPage::HandleInput(const UiInput& input) {
             pluginScanned_ = true;
         }
         PollInstall();
-        HandleRepoKeys(input);
+        if (editingSettingPlugin_ >= 0) {
+            const bool escape = ContainsKey(input, GLFW_KEY_ESCAPE);
+            HandleSettingEditKeys(input);
+            if (escape) return;
+        } else {
+            HandleRepoKeys(input);
+        }
     }
     if (captureAction_ >= 0) {
         if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
@@ -368,6 +550,19 @@ void SettingsPage::HandleInput(const UiInput& input) {
 
     if (input.mousePressed) {
         ClearPress();
+        if (tab_ == Tab::Plugins && editingSettingPlugin_ >= 0) {
+            Rect editRect;
+            for (const SettingRowLayout& row : layout_.pluginSettingRows) {
+                if (row.pluginIndex == editingSettingPlugin_ &&
+                    row.settingIndex == editingSettingIndex_) {
+                    editRect = row.type == "number" ? row.valueField : row.control;
+                    break;
+                }
+            }
+            if (editRect.w <= 0.0f || !editRect.contains(input.mouseX, input.mouseY)) {
+                CommitSettingEdit(false);
+            }
+        }
         bool pressedTab = false;
         for (int i = 0; i < 3; ++i) {
             if (layout_.tabs[i].contains(input.mouseX, input.mouseY)) {
@@ -420,24 +615,70 @@ void SettingsPage::HandleInput(const UiInput& input) {
                        !installRunning_.load()) {
                 SetPress(PressKind::InstallDisk);
             } else if (layout_.pluginList.contains(input.mouseX, input.mouseY)) {
-                for (size_t row = 0; row < layout_.pluginRows.size(); ++row) {
-                    const int pluginIndex = row < layout_.pluginRowIndices.size()
-                                                ? layout_.pluginRowIndices[row]
-                                                : -1;
-                    if (pluginIndex < 0) {
-                        continue;
+                bool pressedSetting = false;
+                for (const SettingRowLayout& srow : layout_.pluginSettingRows) {
+                    if (!srow.row.contains(input.mouseX, input.mouseY)) continue;
+                    if (srow.type == "toggle" || srow.type == "select") {
+                        if (srow.control.contains(input.mouseX, input.mouseY)) {
+                            SetPress(PressKind::PluginSettingControl, ShortcutAction::Count,
+                                     srow.pluginIndex);
+                            press_.setting = srow.settingIndex;
+                            pressedSetting = true;
+                            break;
+                        }
+                    } else if (srow.type == "number") {
+                        if (srow.minusButton.contains(input.mouseX, input.mouseY)) {
+                            SetPress(PressKind::PluginSettingMinus, ShortcutAction::Count,
+                                     srow.pluginIndex);
+                            press_.setting = srow.settingIndex;
+                            pressedSetting = true;
+                            break;
+                        }
+                        if (srow.plusButton.contains(input.mouseX, input.mouseY)) {
+                            SetPress(PressKind::PluginSettingPlus, ShortcutAction::Count,
+                                     srow.pluginIndex);
+                            press_.setting = srow.settingIndex;
+                            pressedSetting = true;
+                            break;
+                        }
+                        if (srow.valueField.contains(input.mouseX, input.mouseY)) {
+                            SetPress(PressKind::PluginSettingField, ShortcutAction::Count,
+                                     srow.pluginIndex);
+                            press_.setting = srow.settingIndex;
+                            pressedSetting = true;
+                            break;
+                        }
+                    } else if (srow.type == "text") {
+                        if (srow.control.contains(input.mouseX, input.mouseY)) {
+                            SetPress(PressKind::PluginSettingField, ShortcutAction::Count,
+                                     srow.pluginIndex);
+                            press_.setting = srow.settingIndex;
+                            pressedSetting = true;
+                            break;
+                        }
                     }
-                    if (row < layout_.pluginToggleButtons.size() &&
-                        layout_.pluginToggleButtons[row].contains(input.mouseX,
-                                                                  input.mouseY)) {
-                        SetPress(PressKind::PluginToggle, ShortcutAction::Count, pluginIndex);
-                        break;
-                    }
-                    if (row < layout_.pluginUninstallButtons.size() &&
-                        layout_.pluginUninstallButtons[row].contains(input.mouseX,
-                                                                     input.mouseY)) {
-                        SetPress(PressKind::PluginUninstall, ShortcutAction::Count, pluginIndex);
-                        break;
+                }
+                if (!pressedSetting) {
+                    for (size_t row = 0; row < layout_.pluginRows.size(); ++row) {
+                        const int pluginIndex = row < layout_.pluginRowIndices.size()
+                                                    ? layout_.pluginRowIndices[row]
+                                                    : -1;
+                        if (pluginIndex < 0) {
+                            continue;
+                        }
+                        if (row < layout_.pluginToggleButtons.size() &&
+                            layout_.pluginToggleButtons[row].contains(input.mouseX,
+                                                                      input.mouseY)) {
+                            SetPress(PressKind::PluginToggle, ShortcutAction::Count, pluginIndex);
+                            break;
+                        }
+                        if (row < layout_.pluginUninstallButtons.size() &&
+                            layout_.pluginUninstallButtons[row].contains(input.mouseX,
+                                                                         input.mouseY)) {
+                            SetPress(PressKind::PluginUninstall, ShortcutAction::Count,
+                                     pluginIndex);
+                            break;
+                        }
                     }
                 }
             }
@@ -472,6 +713,72 @@ void SettingsPage::HandleInput(const UiInput& input) {
             } else if (!error.empty()) {
                 pluginMessage_ = "安装失败：" + error;
                 pluginMessageError_ = true;
+            }
+        } else if (IsPressed(PressKind::PluginSettingControl) ||
+                   IsPressed(PressKind::PluginSettingMinus) ||
+                   IsPressed(PressKind::PluginSettingPlus) ||
+                   IsPressed(PressKind::PluginSettingField)) {
+            const SettingRowLayout* target = nullptr;
+            for (const SettingRowLayout& srow : layout_.pluginSettingRows) {
+                if (srow.pluginIndex == press_.index && srow.settingIndex == press_.setting) {
+                    target = &srow;
+                    break;
+                }
+            }
+            const std::vector<PluginInfo> infos = Plugins().List();
+            if (target && press_.index >= 0 &&
+                press_.index < static_cast<int>(infos.size())) {
+                const PluginInfo& info = infos[static_cast<size_t>(press_.index)];
+                if (press_.setting >= 0 &&
+                    press_.setting < static_cast<int>(info.settings.size())) {
+                    const PluginSettingDef& def =
+                        info.settings[static_cast<size_t>(press_.setting)];
+                    const bool overTarget =
+                        IsPressed(PressKind::PluginSettingField)
+                            ? (target->type == "number" ? target->valueField : target->control)
+                                  .contains(input.mouseX, input.mouseY)
+                            : target->control.contains(input.mouseX, input.mouseY);
+                    if (IsPressed(PressKind::PluginSettingControl) && overTarget) {
+                        const std::string current = SettingCurrentValue(info, def);
+                        if (def.type == "toggle") {
+                            ApplySettingValue(press_.index, press_.setting,
+                                              SettingBool(current) ? "false" : "true");
+                        } else if (def.type == "select" && !def.options.empty()) {
+                            size_t index = 0;
+                            for (size_t i = 0; i < def.options.size(); ++i) {
+                                if (def.options[i].value == current) {
+                                    index = i;
+                                    break;
+                                }
+                            }
+                            index = (index + 1) % def.options.size();
+                            ApplySettingValue(press_.index, press_.setting,
+                                              def.options[index].value);
+                        }
+                    } else if (IsPressed(PressKind::PluginSettingMinus) && overTarget) {
+                        double value = 0.0;
+                        try {
+                            value = std::stod(SettingCurrentValue(info, def));
+                        } catch (...) {
+                            value = 0.0;
+                        }
+                        value -= def.hasStep ? def.step : 1.0;
+                        ApplySettingValue(press_.index, press_.setting,
+                                          FormatSettingNumber(ClampSettingNumber(def, value)));
+                    } else if (IsPressed(PressKind::PluginSettingPlus) && overTarget) {
+                        double value = 0.0;
+                        try {
+                            value = std::stod(SettingCurrentValue(info, def));
+                        } catch (...) {
+                            value = 0.0;
+                        }
+                        value += def.hasStep ? def.step : 1.0;
+                        ApplySettingValue(press_.index, press_.setting,
+                                          FormatSettingNumber(ClampSettingNumber(def, value)));
+                    } else if (IsPressed(PressKind::PluginSettingField) && overTarget) {
+                        StartSettingEdit(press_.index, press_.setting);
+                    }
+                }
             }
         } else if (IsPressed(PressKind::PluginToggle)) {
             const std::vector<PluginInfo> infos = Plugins().List();
@@ -592,11 +899,22 @@ void SettingsPage::ComputeLayout() {
                              std::max(0.0f, listBottom - listTop)};
 
         const std::vector<PluginInfo> infos = Plugins().List();
-        const float cardH = S(88.0f);
+        const float baseCardH = S(88.0f);
         const float cardGap = S(8.0f);
-        const float total =
-            infos.empty() ? 0.0f
-                          : static_cast<float>(infos.size()) * (cardH + cardGap) - cardGap;
+        const float settingRowH = S(34.0f);
+        const float total = [&]() {
+            float sum = 0.0f;
+            for (size_t i = 0; i < infos.size(); ++i) {
+                const float extra = infos[i].settings.empty()
+                                        ? 0.0f
+                                        : S(4.0f) +
+                                              static_cast<float>(infos[i].settings.size()) *
+                                                  settingRowH;
+                sum += baseCardH + extra;
+                if (i + 1 < infos.size()) sum += cardGap;
+            }
+            return sum;
+        }();
         layout.maxScroll = std::max(0.0f, total - layout.pluginList.h);
         scroll_ = std::clamp(scroll_, 0.0f, layout.maxScroll);
 
@@ -605,6 +923,12 @@ void SettingsPage::ComputeLayout() {
         const float btnH = S(28.0f);
         float y = listTop - scroll_;
         for (size_t i = 0; i < infos.size(); ++i) {
+            const PluginInfo& info = infos[i];
+            const float settingsH =
+                info.settings.empty()
+                    ? 0.0f
+                    : S(4.0f) + static_cast<float>(info.settings.size()) * settingRowH;
+            const float cardH = baseCardH + settingsH;
             const Rect row{contentX, y, contentWidth, cardH};
             layout.pluginRows.push_back(row);
             layout.pluginRowIndices.push_back(static_cast<int>(i));
@@ -613,6 +937,40 @@ void SettingsPage::ComputeLayout() {
             const Rect toggle{uninstall.x - S(8.0f) - toggleW, uninstall.y, toggleW, btnH};
             layout.pluginToggleButtons.push_back(toggle);
             layout.pluginUninstallButtons.push_back(uninstall);
+
+            float settingY = row.y + baseCardH + S(2.0f);
+            const float rowX = contentX + S(14.0f);
+            const float rowW = std::max(0.0f, contentWidth - S(28.0f));
+            const float controlW =
+                std::min(S(190.0f), std::max(S(110.0f), rowW * 0.42f));
+            for (size_t s = 0; s < info.settings.size(); ++s) {
+                const PluginSettingDef& def = info.settings[s];
+                SettingRowLayout srow;
+                srow.pluginIndex = static_cast<int>(i);
+                srow.settingIndex = static_cast<int>(s);
+                srow.pluginId = info.id;
+                srow.key = def.key;
+                srow.type = def.type;
+                srow.row = {rowX, settingY, rowW, settingRowH};
+                const float controlH = S(26.0f);
+                const float controlY = settingY + (settingRowH - controlH) * 0.5f;
+                const float controlX = rowX + rowW - controlW;
+                srow.control = {controlX, controlY, controlW, controlH};
+                srow.label = {rowX, settingY, std::max(0.0f, controlX - S(10.0f) - rowX),
+                              settingRowH};
+                if (def.type == "number") {
+                    const float btnW = S(26.0f);
+                    srow.minusButton = {controlX, controlY, btnW, controlH};
+                    srow.plusButton = {controlX + controlW - btnW, controlY, btnW, controlH};
+                    srow.valueField = {srow.minusButton.right() + S(4.0f), controlY,
+                                       std::max(0.0f, controlW - btnW * 2.0f - S(8.0f)),
+                                       controlH};
+                } else {
+                    srow.valueField = srow.control;
+                }
+                layout.pluginSettingRows.push_back(std::move(srow));
+                settingY += settingRowH;
+            }
             y += cardH + cardGap;
         }
     } else {
@@ -711,6 +1069,29 @@ void SettingsPage::UpdateCursor() {
             layout_.pluginMirrorToggle.contains(mouseX_, mouseY_)) {
             cursor_ = CursorType::Hand;
             return;
+        }
+        for (const SettingRowLayout& srow : layout_.pluginSettingRows) {
+            if (!srow.row.contains(mouseX_, mouseY_)) continue;
+            if (srow.type == "text" && srow.control.contains(mouseX_, mouseY_)) {
+                cursor_ = CursorType::IBeam;
+                return;
+            }
+            if (srow.type == "number" && srow.valueField.contains(mouseX_, mouseY_)) {
+                cursor_ = CursorType::IBeam;
+                return;
+            }
+            if (srow.type == "toggle" || srow.type == "select") {
+                if (srow.control.contains(mouseX_, mouseY_)) {
+                    cursor_ = CursorType::Hand;
+                    return;
+                }
+            } else if (srow.type == "number") {
+                if (srow.minusButton.contains(mouseX_, mouseY_) ||
+                    srow.plusButton.contains(mouseX_, mouseY_)) {
+                    cursor_ = CursorType::Hand;
+                    return;
+                }
+            }
         }
         if (layout_.pluginList.contains(mouseX_, mouseY_)) {
             for (const Rect& button : layout_.pluginToggleButtons) {
@@ -1228,6 +1609,153 @@ void SettingsPage::DrawPluginsTab(DrawList& drawList) {
             drawList.AddText(fonts_, uninstallBtn.center().x - width * 0.5f,
                              BaselineInRect(uninstallBtn, kFaceRegular, px), label,
                              kFaceRegular, px, hover ? theme_.danger : theme_.textDim);
+        }
+
+        // ---- Plugin-declared settings ----
+        if (!info.settings.empty()) {
+            const int settingLabelPx = Px(12.0f);
+            const int fieldPx = Px(12.0f);
+            drawList.AddRect({card.x + S(14.0f), card.y + S(88.0f) - S(5.0f),
+                              std::max(0.0f, card.w - S(28.0f)), std::max(1.0f, S(1.0f))},
+                             WithAlpha(theme_.divider, 180));
+            for (const SettingRowLayout& srow : layout_.pluginSettingRows) {
+                if (srow.pluginIndex != pluginIndex) continue;
+                if (srow.settingIndex < 0 ||
+                    srow.settingIndex >= static_cast<int>(info.settings.size())) {
+                    continue;
+                }
+                const PluginSettingDef& def =
+                    info.settings[static_cast<size_t>(srow.settingIndex)];
+                const std::string value = SettingCurrentValue(info, def);
+                const bool editing = editingSettingPlugin_ == pluginIndex &&
+                                     editingSettingIndex_ == srow.settingIndex;
+                drawList.AddTextEllipsized(
+                    fonts_, srow.label.x,
+                    BaselineInRect(srow.label, kFaceRegular, settingLabelPx),
+                    def.label, kFaceRegular, settingLabelPx, theme_.textDim,
+                    srow.label.w);
+                if (def.type == "toggle") {
+                    const bool on = SettingBool(value);
+                    const float boxSize = S(18.0f);
+                    const bool hover = srow.control.contains(mouseX_, mouseY_);
+                    const Rect box{srow.control.x,
+                                   srow.control.y + (srow.control.h - boxSize) * 0.5f,
+                                   boxSize, boxSize};
+                    drawList.AddRoundedRect(box, S(4.0f), on ? theme_.accent : theme_.fieldBg);
+                    drawList.AddRoundedRectOutline(
+                        box, S(4.0f), border,
+                        on ? theme_.accent
+                           : (hover ? Mix(theme_.fieldBorder, theme_.text, 0.3f)
+                                    : theme_.fieldBorder));
+                    if (on) {
+                        const Vec2 check[3] = {
+                            {box.x + box.w * 0.24f, box.y + box.h * 0.52f},
+                            {box.x + box.w * 0.43f, box.y + box.h * 0.70f},
+                            {box.x + box.w * 0.77f, box.y + box.h * 0.32f},
+                        };
+                        drawList.AddPolyline(check, 3, std::max(1.5f, S(1.8f)),
+                                             theme_.accentText);
+                    }
+                    drawList.AddText(
+                        fonts_, box.right() + S(8.0f),
+                        BaselineInRect(srow.control, kFaceRegular, settingLabelPx),
+                        on ? "开启" : "关闭", kFaceRegular, settingLabelPx,
+                        hover ? theme_.text : theme_.textDim);
+                } else if (def.type == "select") {
+                    const bool hover = srow.control.contains(mouseX_, mouseY_);
+                    const bool pressed = IsPressed(PressKind::PluginSettingControl,
+                                                   ShortcutAction::Count, pluginIndex) &&
+                                         press_.setting == srow.settingIndex;
+                    const Color bg = pressed
+                                         ? theme_.fieldBorder
+                                         : (hover ? theme_.menuHover : theme_.fieldBg);
+                    drawList.AddRoundedRect(srow.control, S(7.0f), bg);
+                    drawList.AddRoundedRectOutline(
+                        srow.control, S(7.0f), border,
+                        hover ? Mix(theme_.fieldBorder, theme_.text, 0.25f)
+                              : theme_.fieldBorder);
+                    const std::string label = SettingOptionLabel(def, value);
+                    drawList.AddTextEllipsized(
+                        fonts_, srow.control.x + S(9.0f),
+                        BaselineInRect(srow.control, kFaceRegular, fieldPx),
+                        label, kFaceRegular, fieldPx, theme_.text,
+                        std::max(0.0f, srow.control.w - S(30.0f)));
+                    const float ax = srow.control.right() - S(14.0f);
+                    const float ay = srow.control.center().y;
+                    const Vec2 arrow[3] = {{ax, ay - S(2.5f)},
+                                           {ax + S(4.5f), ay + S(2.5f)},
+                                           {ax + S(9.0f), ay - S(2.5f)}};
+                    drawList.AddPolyline(arrow, 3, std::max(1.2f, S(1.4f)), theme_.textDim);
+                } else {
+                    // Text and number fields share an editable value box.
+                    const Rect& field = srow.type == "number" ? srow.valueField : srow.control;
+                    if (srow.type == "number") {
+                        const bool minusHover = srow.minusButton.contains(mouseX_, mouseY_);
+                        const bool plusHover = srow.plusButton.contains(mouseX_, mouseY_);
+                        auto drawStep = [&](const Rect& btn, const char* glyph, bool hover) {
+                            drawList.AddRoundedRect(
+                                btn, S(6.0f),
+                                hover ? theme_.menuHover : theme_.fieldBg);
+                            drawList.AddRoundedRectOutline(btn, S(6.0f), border,
+                                                           theme_.fieldBorder);
+                            const float gw = fonts_.Measure(glyph, kFaceRegular, Px(13.0f));
+                            drawList.AddText(
+                                fonts_, btn.center().x - gw * 0.5f,
+                                BaselineInRect(btn, kFaceRegular, Px(13.0f)), glyph,
+                                kFaceRegular, Px(13.0f),
+                                hover ? theme_.text : theme_.textDim);
+                        };
+                        drawStep(srow.minusButton, "-", minusHover);
+                        drawStep(srow.plusButton, "+", plusHover);
+                    }
+                    const bool hover = field.contains(mouseX_, mouseY_);
+                    const Color bg =
+                        editing ? Mix(theme_.fieldBg, theme_.accent, 0.08f)
+                                : (hover ? theme_.menuHover : theme_.fieldBg);
+                    const Color outline = editing
+                                              ? theme_.fieldBorderFocus
+                                              : (hover ? Mix(theme_.fieldBorder,
+                                                             theme_.text, 0.25f)
+                                                       : theme_.fieldBorder);
+                    drawList.AddRoundedRect(field, S(7.0f), bg);
+                    drawList.AddRoundedRectOutline(
+                        field, S(7.0f),
+                        editing ? std::max(1.5f, S(1.5f)) : border, outline);
+                    const int textPx = fieldPx;
+                    const float inset = S(8.0f);
+                    const float baseline = BaselineInRect(field, kFaceRegular, textPx);
+                    const Rect inner = InsetRect(field, S(2.0f));
+                    drawList.SetScissor(inner);
+                    if (editing) {
+                        const std::string before = settingEditText_.substr(0, settingEditCursor_);
+                        const float caretOffset =
+                            fonts_.Measure(before, kFaceRegular, textPx);
+                        const float available = std::max(0.0f, field.w - inset * 2.0f);
+                        const float scrollOffset =
+                            std::max(0.0f, caretOffset - available);
+                        drawList.AddText(fonts_, field.x + inset - scrollOffset, baseline,
+                                         settingEditText_, kFaceRegular, textPx, theme_.text);
+                        if (std::fmod(lastTime_, 1.0) < 0.55) {
+                            const float caretX =
+                                field.x + inset + caretOffset - scrollOffset;
+                            drawList.AddRect(
+                                {caretX, field.y + S(6.0f), std::max(1.0f, S(1.5f)),
+                                 std::max(0.0f, field.h - S(12.0f))},
+                                theme_.accent);
+                        }
+                    } else if (value.empty() && def.type == "text") {
+                        drawList.AddTextEllipsized(
+                            fonts_, field.x + inset, baseline,
+                            def.type == "number" ? "0" : "输入文本", kFaceRegular, textPx,
+                            theme_.textFaint, std::max(0.0f, field.w - inset * 2.0f));
+                    } else {
+                        drawList.AddTextEllipsized(
+                            fonts_, field.x + inset, baseline, value, kFaceRegular, textPx,
+                            theme_.text, std::max(0.0f, field.w - inset * 2.0f));
+                    }
+                    drawList.ResetScissor();
+                }
+            }
         }
     }
     drawList.ResetScissor();

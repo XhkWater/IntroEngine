@@ -155,6 +155,97 @@ bool EditorWorkspace::DeleteSceneObjectWithHistory(int objectId, std::string* er
     return true;
 }
 
+bool EditorWorkspace::RenameSceneObjectWithHistory(int objectId, const std::string& newName,
+                                                   std::string* error) {
+    const int panelId = ActiveScenePanelId();
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        if (error) *error = "没有打开的场景编辑器";
+        return false;
+    }
+    if (!panel->scene.doc.RenameObject(objectId, newName, *error)) return false;
+    CommitSceneHistory(*panel, "插件重命名物体");
+    return true;
+}
+
+namespace {
+
+bool ResolvePluginComponentType(const std::string& name, SceneComponentType* out) {
+    auto normalize = [](std::string text) {
+        std::string result;
+        for (char c : text) {
+            if (c == ' ' || c == '_' || c == '-') continue;
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            result.push_back(c);
+        }
+        return result;
+    };
+    const std::string wanted = normalize(name);
+    static const SceneComponentType kTypes[] = {
+        SceneComponentType::Transform, SceneComponentType::Mesh,
+        SceneComponentType::MeshRenderer, SceneComponentType::Light,
+        SceneComponentType::Camera, SceneComponentType::UIImage,
+        SceneComponentType::UIText, SceneComponentType::UIButton,
+        SceneComponentType::UICheckbox, SceneComponentType::UISlider,
+        SceneComponentType::UIInputField, SceneComponentType::UIPanel,
+        SceneComponentType::Collider, SceneComponentType::Rigidbody,
+    };
+    for (SceneComponentType type : kTypes) {
+        if (normalize(SceneComponentTypeName(type)) == wanted) {
+            if (out) *out = type;
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+bool EditorWorkspace::AddSceneComponentWithHistory(int objectId, const std::string& componentName,
+                                                   std::string* error) {
+    const int panelId = ActiveScenePanelId();
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        if (error) *error = "没有打开的场景编辑器";
+        return false;
+    }
+    SceneComponentType type = SceneComponentType::Transform;
+    if (!ResolvePluginComponentType(componentName, &type)) {
+        if (error) *error = "未知的组件类型：" + componentName;
+        return false;
+    }
+    std::string addError;
+    if (!panel->scene.doc.AddComponent(objectId, type, addError)) {
+        if (error) *error = addError;
+        return false;
+    }
+    CommitSceneHistory(*panel, "插件添加组件");
+    return true;
+}
+
+bool EditorWorkspace::RemoveSceneComponentWithHistory(int objectId,
+                                                       const std::string& componentName,
+                                                       std::string* error) {
+    const int panelId = ActiveScenePanelId();
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        if (error) *error = "没有打开的场景编辑器";
+        return false;
+    }
+    SceneComponentType type = SceneComponentType::Transform;
+    if (!ResolvePluginComponentType(componentName, &type)) {
+        if (error) *error = "未知的组件类型：" + componentName;
+        return false;
+    }
+    std::string removeError;
+    if (!panel->scene.doc.RemoveComponent(objectId, type, removeError)) {
+        if (error) *error = removeError;
+        return false;
+    }
+    CommitSceneHistory(*panel, "插件移除组件");
+    return true;
+}
+
 std::vector<int> EditorWorkspace::ActiveSceneSelectedObjectIds() const {
     std::vector<int> ids;
     const Panel* panel = FindPanel(ActiveScenePanelId());

@@ -5,6 +5,7 @@
 #include "core/common.h"
 #include "core/log.h"
 #include "core/platform.h"
+#include "editor/code/code_editor.h"
 #include "editor/workspace/editor_workspace.h"
 #include "render/draw.h"
 #include "render/font.h"
@@ -17,6 +18,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -102,6 +104,193 @@ bool ValidPluginId(const std::string& id) {
         if (!ok) return false;
     }
     return id != "." && id != "..";
+}
+
+std::string JsonScalarToString(const json& value) {
+    if (value.is_boolean()) return value.get<bool>() ? "true" : "false";
+    if (value.is_string()) return value.get<std::string>();
+    if (value.is_number_integer()) return std::to_string(value.get<long long>());
+    if (value.is_number_unsigned()) return std::to_string(value.get<unsigned long long>());
+    if (value.is_number_float()) {
+        char buffer[64];
+        std::snprintf(buffer, sizeof(buffer), "%.6g", value.get<double>());
+        return buffer;
+    }
+    return {};
+}
+
+std::vector<PluginSettingDef> ParseSettingsFromManifest(const json& manifest) {
+    std::vector<PluginSettingDef> settings;
+    if (!manifest.is_object() || !manifest.contains("settings") ||
+        !manifest["settings"].is_array()) {
+        return settings;
+    }
+    for (const json& item : manifest["settings"]) {
+        if (!item.is_object() || settings.size() >= 32) continue;
+        PluginSettingDef def;
+        auto str = [&](const char* key) {
+            return item.contains(key) && item[key].is_string()
+                       ? Trim(item[key].get<std::string>())
+                       : std::string();
+        };
+        def.key = str("key");
+        def.type = LowerAscii(str("type"));
+        def.label = str("label");
+        if (def.key.empty() || def.key.size() > 64) continue;
+        bool validKey = true;
+        for (char c : def.key) {
+            const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                            (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+            if (!ok) {
+                validKey = false;
+                break;
+            }
+        }
+        if (!validKey) continue;
+        if (def.type.empty()) def.type = "text";
+        if (def.type != "toggle" && def.type != "select" && def.type != "text" &&
+            def.type != "number") {
+            continue;
+        }
+        if (def.label.empty()) def.label = def.key;
+        if (def.type == "select" && item.contains("options") && item["options"].is_array()) {
+            for (const json& opt : item["options"]) {
+                if (def.options.size() >= 64) break;
+                PluginSettingOption option;
+                if (opt.is_string()) {
+                    option.value = opt.get<std::string>();
+                    option.label = option.value;
+                } else if (opt.is_object()) {
+                    option.value = opt.contains("value") && opt["value"].is_string()
+                                       ? opt["value"].get<std::string>()
+                                       : JsonScalarToString(opt.value("value", json()));
+                    option.label = opt.contains("label") && opt["label"].is_string()
+                                       ? opt["label"].get<std::string>()
+                                       : option.value;
+                }
+                if (!option.value.empty()) def.options.push_back(std::move(option));
+            }
+        }
+        if (item.contains("default")) def.defaultValue = JsonScalarToString(item["default"]);
+        if (def.type == "toggle") {
+            const std::string lower = LowerAscii(Trim(def.defaultValue));
+            def.defaultValue = (lower == "true" || lower == "1" || lower == "yes" ||
+                                lower == "on")
+                                   ? "true"
+                                   : "false";
+        } else if (def.type == "select") {
+            if (def.options.empty()) {
+                // A select without options is useless; degrade to text.
+                def.type = "text";
+            } else {
+                bool found = false;
+                for (const auto& option : def.options) {
+                    if (option.value == def.defaultValue) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) def.defaultValue = def.options.front().value;
+            }
+        } else if (def.type == "number") {
+            if (item.contains("min") && item["min"].is_number()) {
+                def.hasMin = true;
+                def.minValue = item["min"].get<double>();
+            }
+            if (item.contains("max") && item["max"].is_number()) {
+                def.hasMax = true;
+                def.maxValue = item["max"].get<double>();
+            }
+            if (item.contains("step") && item["step"].is_number()) {
+                def.hasStep = true;
+                def.step = item["step"].get<double>();
+                if (def.step <= 0.0) def.step = 1.0;
+            }
+            if (def.defaultValue.empty()) def.defaultValue = "0";
+            if (!item.contains("default") || !item["default"].is_number()) {
+                double v = 0.0;
+                try {
+                    v = std::stod(def.defaultValue);
+                    def.defaultValue = JsonScalarToString(json(v));
+                } catch (...) {
+                    def.defaultValue = "0";
+                }
+            }
+            double v = 0.0;
+            try {
+                v = std::stod(def.defaultValue);
+            } catch (...) {
+                v = 0.0;
+            }
+            if (def.hasMin && v < def.minValue) v = def.minValue;
+            if (def.hasMax && v > def.maxValue) v = def.maxValue;
+            def.defaultValue = JsonScalarToString(json(v));
+        }
+        settings.push_back(std::move(def));
+    }
+    return settings;
+}
+
+std::string FormatPluginNumber(double value) {
+    if (std::fabs(value - std::round(value)) < 1e-9) {
+        return std::to_string(static_cast<long long>(std::llround(value)));
+    }
+    char buffer[64];
+    std::snprintf(buffer, sizeof(buffer), "%.6g", value);
+    return buffer;
+}
+
+bool ParsePluginBool(const std::string& value) {
+    const std::string lower = LowerAscii(Trim(value));
+    return lower == "true" || lower == "1" || lower == "yes" || lower == "on";
+}
+
+// Resolves `text` (absolute or relative to workspace root) into a path inside
+// the workspace root. Returns false when it escapes the project.
+bool ResolveInsideProject(EditorWorkspace* ws, const std::string& text, fs::path* out,
+                          std::string* error, bool allowRoot) {
+    if (!ws || ws->Root().empty()) {
+        if (error) *error = "没有打开的项目";
+        return false;
+    }
+    if (text.empty()) {
+        if (allowRoot) {
+            if (out) *out = ws->Root();
+            return true;
+        }
+        if (error) *error = "路径为空";
+        return false;
+    }
+    std::error_code ec;
+    const fs::path root = fs::absolute(ws->Root(), ec).lexically_normal();
+    fs::path candidate = platform::PathFromUtf8(text);
+    if (candidate.is_relative()) candidate = root / candidate;
+    candidate = fs::absolute(candidate, ec).lexically_normal();
+    const fs::path relative = candidate.lexically_relative(root);
+    if (relative.empty() || (!allowRoot && relative == L".")) {
+        if (allowRoot && relative == L".") {
+            if (out) *out = candidate;
+            return true;
+        }
+        if (error) *error = "路径不在项目目录内";
+        return false;
+    }
+    if (*relative.begin() == L"..") {
+        if (error) *error = "路径不在项目目录内";
+        return false;
+    }
+    if (out) *out = candidate;
+    return true;
+}
+
+const char* PanelTypePluginName(PanelType type) {
+    switch (type) {
+        case PanelType::SceneEditor: return "scene";
+        case PanelType::CodeEditor: return "code";
+        case PanelType::FileExplorer: return "explorer";
+        case PanelType::MaterialGraph: return "material";
+    }
+    return "unknown";
 }
 
 fs::path ResolveProjectPath(EditorWorkspace* ws, const std::string& text) {
@@ -260,6 +449,7 @@ struct PluginManager::Impl {
     int lastScenePanel = -2;
     std::string lastScenePath;
     int lastActiveObject = -2;
+    int lastActivePanel = -2;
     std::map<int, bool> lastDirty;
     bool bound = false;
 
@@ -677,6 +867,318 @@ char* HostSelectionGetJson(IntroHost*) {
     return DupString(doc.dump());
 }
 
+char* HostSceneListObjectsJson(IntroHost*) {
+    EditorWorkspace* ws = BoundWorkspace();
+    if (!ws) return nullptr;
+    std::string text;
+    if (!ws->GetActiveSceneJson(&text)) return nullptr;
+    try {
+        const json doc = json::parse(text);
+        json result = json::array();
+        if (doc.is_object() && doc.contains("objects") && doc["objects"].is_array()) {
+            for (const json& object : doc["objects"]) {
+                if (!object.is_object() || !object.contains("id")) continue;
+                json item;
+                item["id"] = object["id"];
+                item["name"] = object.value("name", std::string());
+                item["type"] = object.value("type", std::string());
+                item["collection"] = object.value("collection", 0);
+                item["parent"] = object.contains("parent") && object["parent"].is_number()
+                                     ? object["parent"].get<int>()
+                                     : -1;
+                item["visible"] = object.value("visible", true);
+                item["components"] =
+                    object.contains("components") && object["components"].is_array()
+                        ? object["components"]
+                        : json::array();
+                result.push_back(std::move(item));
+            }
+        }
+        return DupString(result.dump());
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+char* HostSceneGetObjectJson(IntroHost*, int objectId) {
+    EditorWorkspace* ws = BoundWorkspace();
+    if (!ws) return nullptr;
+    std::string text;
+    if (!ws->GetActiveSceneJson(&text)) return nullptr;
+    try {
+        const json doc = json::parse(text);
+        if (doc.is_object() && doc.contains("objects") && doc["objects"].is_array()) {
+            for (const json& object : doc["objects"]) {
+                if (object.is_object() && object.value("id", -1) == objectId) {
+                    return DupString(object.dump());
+                }
+            }
+        }
+    } catch (...) {
+    }
+    return nullptr;
+}
+
+int HostSceneSetObjectJson(IntroHost*, int objectId, const char* jsonText,
+                           const char* undoLabel) {
+    EditorWorkspace* ws = BoundWorkspace();
+    if (!ws || !jsonText) return 0;
+    std::string sceneText;
+    if (!ws->GetActiveSceneJson(&sceneText)) return 0;
+    try {
+        json replacement = json::parse(jsonText);
+        if (!replacement.is_object()) return 0;
+        json doc = json::parse(sceneText);
+        if (!doc.is_object() || !doc.contains("objects") || !doc["objects"].is_array()) {
+            return 0;
+        }
+        bool found = false;
+        for (json& object : doc["objects"]) {
+            if (!object.is_object() || object.value("id", -1) != objectId) continue;
+            found = true;
+            if (!replacement.contains("name") && object.contains("name")) {
+                replacement["name"] = object["name"];
+            }
+            if (!replacement.contains("collection") && object.contains("collection")) {
+                replacement["collection"] = object["collection"];
+            }
+            replacement["id"] = objectId;
+            object = replacement;
+            break;
+        }
+        if (!found) return 0;
+        const bool ok = ws->SetActiveSceneJson(
+            doc.dump(), undoLabel ? undoLabel : "插件修改物体", nullptr);
+        return ok ? 1 : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
+int HostSceneAddComponent(IntroHost*, int objectId, const char* componentName) {
+    EditorWorkspace* ws = BoundWorkspace();
+    if (!ws || !componentName) return 0;
+    std::string error;
+    const bool ok = ws->AddSceneComponentWithHistory(objectId, componentName, &error);
+    if (!ok) LogWarn("Plugin scene_add_component failed: %s", error.c_str());
+    return ok ? 1 : 0;
+}
+
+int HostSceneRemoveComponent(IntroHost*, int objectId, const char* componentName) {
+    EditorWorkspace* ws = BoundWorkspace();
+    if (!ws || !componentName) return 0;
+    std::string error;
+    const bool ok = ws->RemoveSceneComponentWithHistory(objectId, componentName, &error);
+    if (!ok) LogWarn("Plugin scene_remove_component failed: %s", error.c_str());
+    return ok ? 1 : 0;
+}
+
+int HostSceneRenameObject(IntroHost*, int objectId, const char* newName) {
+    EditorWorkspace* ws = BoundWorkspace();
+    if (!ws || !newName || !*newName) return 0;
+    std::string error;
+    const bool ok = ws->RenameSceneObjectWithHistory(objectId, newName, &error);
+    if (!ok) LogWarn("Plugin scene_rename_object failed: %s", error.c_str());
+    return ok ? 1 : 0;
+}
+
+int HostSceneSelectObject(IntroHost*, int objectId) {
+    EditorWorkspace* ws = BoundWorkspace();
+    if (!ws) return 0;
+    return ws->SelectSceneObject(objectId) ? 1 : 0;
+}
+
+char* HostProjectInfoJson(IntroHost*) {
+    EditorWorkspace* ws = BoundWorkspace();
+    if (!ws || ws->Root().empty()) return nullptr;
+    json doc;
+    const fs::path root = ws->Root();
+    doc["root"] = platform::PathToUtf8(root);
+    doc["name"] = platform::PathToUtf8(root.filename());
+    const fs::path defaultScene = ws->DefaultScenePath();
+    std::string scenePath;
+    if (!defaultScene.empty()) {
+        std::error_code ec;
+        const fs::path absRoot = fs::absolute(root, ec).lexically_normal();
+        const fs::path absScene = fs::absolute(defaultScene, ec).lexically_normal();
+        const fs::path rel = absScene.lexically_relative(absRoot);
+        scenePath = rel.empty() || *rel.begin() == L".." ? platform::PathToUtf8(defaultScene)
+                                                          : platform::PathToUtf8(rel);
+    }
+    doc["default_scene"] = scenePath;
+    doc["fixed_timestep"] = ws->ProjectFixedInterval();
+    doc["scene_count"] = static_cast<int>(ws->ProjectSceneFiles().size());
+    return DupString(doc.dump());
+}
+
+char* HostProjectListFilesJson(IntroHost*, const char* subdir, int recursive) {
+    EditorWorkspace* ws = BoundWorkspace();
+    if (!ws) return nullptr;
+    fs::path base;
+    std::string error;
+    if (!ResolveInsideProject(ws, subdir ? subdir : "", &base, &error, true)) return nullptr;
+    std::error_code ec;
+    if (!fs::is_directory(base, ec)) return DupString("[]");
+    const fs::path root = fs::absolute(ws->Root(), ec).lexically_normal();
+    json result = json::array();
+    size_t count = 0;
+    constexpr size_t kMaxEntries = 4000;
+    auto addEntry = [&](const fs::directory_entry& entry) {
+        if (count >= kMaxEntries) return;
+        std::error_code de;
+        const fs::path path = entry.path();
+        const bool dir = entry.is_directory(de);
+        if (dir && path.filename() == L".git") return;
+        const fs::path rel = fs::absolute(path, de).lexically_normal().lexically_relative(root);
+        json item;
+        item["path"] = platform::PathToUtf8(rel.generic_wstring());
+        item["dir"] = dir;
+        item["size"] = dir ? 0 : static_cast<uint64_t>(entry.file_size(de));
+        result.push_back(std::move(item));
+        ++count;
+    };
+    if (recursive) {
+        fs::recursive_directory_iterator it(base, fs::directory_options::skip_permission_denied,
+                                            ec);
+        const fs::recursive_directory_iterator end;
+        while (!ec && it != end && count < kMaxEntries) {
+            std::error_code de;
+            if (it->is_directory(de) && it->path().filename() == L".git") {
+                it.disable_recursion_pending();
+            } else {
+                addEntry(*it);
+            }
+            it.increment(ec);
+        }
+    } else {
+        for (fs::directory_iterator it(base, fs::directory_options::skip_permission_denied, ec),
+             end;
+             !ec && it != end && count < kMaxEntries; it.increment(ec)) {
+            addEntry(*it);
+        }
+    }
+    return DupString(result.dump());
+}
+
+char* HostProjectReadTextFile(IntroHost*, const char* path) {
+    EditorWorkspace* ws = BoundWorkspace();
+    if (!ws || !path || !*path) return nullptr;
+    fs::path resolved;
+    std::string error;
+    if (!ResolveInsideProject(ws, path, &resolved, &error, false)) return nullptr;
+    std::error_code ec;
+    if (!fs::is_regular_file(resolved, ec)) return nullptr;
+    const auto size = fs::file_size(resolved, ec);
+    if (ec || size > 4u * 1024u * 1024u) return nullptr;
+    std::ifstream input(resolved, std::ios::binary);
+    if (!input) return nullptr;
+    std::string text;
+    text.resize(static_cast<size_t>(size));
+    if (size > 0) input.read(text.data(), static_cast<std::streamsize>(size));
+    if (!input && !input.eof()) return nullptr;
+    text.resize(static_cast<size_t>(input.gcount() > 0 ? input.gcount() : size));
+    return DupString(text);
+}
+
+int HostProjectWriteTextFile(IntroHost*, const char* path, const char* text) {
+    EditorWorkspace* ws = BoundWorkspace();
+    if (!ws || !path || !*path) return 0;
+    fs::path resolved;
+    std::string error;
+    if (!ResolveInsideProject(ws, path, &resolved, &error, false)) return 0;
+    std::string content = text ? text : "";
+    if (content.size() > 8u * 1024u * 1024u) return 0;
+    std::error_code ec;
+    fs::create_directories(resolved.parent_path(), ec);
+    if (ec) return 0;
+    return platform::WriteFileAtomically(resolved, content, &error) ? 1 : 0;
+}
+
+int HostProjectRevealPath(IntroHost*, const char* path) {
+    EditorWorkspace* ws = BoundWorkspace();
+    if (!ws || !path || !*path) return 0;
+    fs::path resolved;
+    std::string error;
+    if (!ResolveInsideProject(ws, path, &resolved, &error, true)) return 0;
+    std::error_code ec;
+    if (!fs::exists(resolved, ec)) return 0;
+    platform::RevealInExplorer(resolved);
+    return 1;
+}
+
+char* HostWorkspaceStateJson(IntroHost*) {
+    EditorWorkspace* ws = BoundWorkspace();
+    if (!ws) return nullptr;
+    json doc;
+    doc["project_root"] = platform::PathToUtf8(ws->Root());
+    const int activePanelId = ws->ActivePanelId();
+    PanelType activeType = PanelType::FileExplorer;
+    bool activeTypeKnown = false;
+    json panels = json::array();
+    for (int i = 0; i < ws->PanelCount(); ++i) {
+        const int id = ws->PanelIdAt(i);
+        const PanelType type = ws->PanelTypeAt(i);
+        json item;
+        item["id"] = id;
+        item["type"] = PanelTypePluginName(type);
+        item["title"] = ws->PanelTitleAt(i);
+        panels.push_back(std::move(item));
+        if (id == activePanelId) {
+            activeType = type;
+            activeTypeKnown = true;
+        }
+    }
+    doc["active_panel"] = activePanelId;
+    doc["active_panel_type"] = activeTypeKnown ? PanelTypePluginName(activeType) : "";
+    doc["panels"] = std::move(panels);
+
+    const int scenePanel = ws->ActiveScenePanelId();
+    if (scenePanel >= 0) {
+        std::string sceneText;
+        if (ws->GetActiveSceneJson(&sceneText)) {
+            json scene;
+            scene["panel"] = scenePanel;
+            scene["path"] = platform::PathToUtf8(ws->ScenePath(scenePanel));
+            scene["dirty"] = ws->SceneDirty(scenePanel);
+            scene["selected"] = ws->ActiveSceneSelectedObjectIds();
+            scene["active_object"] = ws->ActiveObjectId(scenePanel);
+            try {
+                const json parsed = json::parse(sceneText);
+                scene["object_count"] = parsed.contains("objects") &&
+                                                parsed["objects"].is_array()
+                                            ? parsed["objects"].size()
+                                            : 0;
+            } catch (...) {
+                scene["object_count"] = 0;
+            }
+            doc["scene"] = std::move(scene);
+        } else {
+            doc["scene"] = nullptr;
+        }
+    } else {
+        doc["scene"] = nullptr;
+    }
+
+    if (activeTypeKnown && activeType == PanelType::CodeEditor) {
+        if (const CodeEditor* code = ws->CodePanel(activePanelId)) {
+            json info;
+            info["panel"] = activePanelId;
+            info["path"] = platform::PathToUtf8(code->ActivePath());
+            info["title"] = code->ActiveTitle();
+            info["dirty"] = code->ActiveDirty();
+            info["line"] = code->ActiveLine();
+            info["column"] = code->ActiveColumn();
+            info["tabs"] = code->TabCount();
+            doc["code"] = std::move(info);
+        } else {
+            doc["code"] = nullptr;
+        }
+    } else {
+        doc["code"] = nullptr;
+    }
+    return DupString(doc.dump());
+}
+
 int HostWorkspaceCommand(IntroHost*, const char* command, const char* arg) {
     if (!command) return 0;
     const std::string cmd = command;
@@ -696,6 +1198,7 @@ int HostWorkspaceCommand(IntroHost*, const char* command, const char* arg) {
     if (!ws) return 0;
     if (cmd == "save_all") return ws->SaveAllForPackage() ? 1 : 1;
     if (cmd == "save_scene") return ws->SaveActiveScene() ? 1 : 0;
+    if (cmd == "save_active_code") return ws->SaveActiveCode() ? 1 : 0;
     if (cmd == "undo") {
         const int panelId = ws->HistoryPanelId();
         return panelId >= 0 && ws->UndoSceneHistory(panelId) ? 1 : 0;
@@ -783,7 +1286,13 @@ int HostConfigSet(IntroHost* host, const char* key, const char* value) {
     if (!r || !key) return 0;
     if (value) r->config[key] = value;
     else r->config.erase(key);
-    PluginManager::Instance().ImplAccess()->SaveConfig(r);
+    auto* impl = PluginManager::Instance().ImplAccess();
+    impl->SaveConfig(r);
+    json payload;
+    payload["plugin"] = r->id;
+    payload["key"] = key;
+    payload["value"] = value ? value : "";
+    impl->DispatchEvent("config_changed", payload.dump());
     return 1;
 }
 
@@ -827,6 +1336,19 @@ IntroHostApi MakeHostApi() {
     api.scene_add_object = &HostSceneAddObject;
     api.scene_delete_object = &HostSceneDeleteObject;
     api.selection_get_json = &HostSelectionGetJson;
+    api.scene_list_objects_json = &HostSceneListObjectsJson;
+    api.scene_get_object_json = &HostSceneGetObjectJson;
+    api.scene_set_object_json = &HostSceneSetObjectJson;
+    api.scene_add_component = &HostSceneAddComponent;
+    api.scene_remove_component = &HostSceneRemoveComponent;
+    api.scene_rename_object = &HostSceneRenameObject;
+    api.scene_select_object = &HostSceneSelectObject;
+    api.project_info_json = &HostProjectInfoJson;
+    api.project_list_files_json = &HostProjectListFilesJson;
+    api.project_read_text_file = &HostProjectReadTextFile;
+    api.project_write_text_file = &HostProjectWriteTextFile;
+    api.project_reveal_path = &HostProjectRevealPath;
+    api.workspace_state_json = &HostWorkspaceStateJson;
     api.workspace_command = &HostWorkspaceCommand;
     api.notify = &HostNotify;
     api.theme_get_json = &HostThemeGetJson;
@@ -922,6 +1444,7 @@ void PluginManager::Rescan() {
                         info.author = Trim(str("author"));
                         info.description = Trim(str("description"));
                         info.entry = Trim(str("entry"));
+                        info.settings = ParseSettingsFromManifest(manifest);
                         if (info.name.empty()) info.name = info.id;
                         manifestOk = true;
                     }
@@ -967,6 +1490,69 @@ void PluginManager::Rescan() {
 }
 
 std::vector<PluginInfo> PluginManager::List() const { return impl_->infos; }
+
+std::string PluginManager::GetConfigValue(const std::string& id, const std::string& key,
+                                         const std::string& fallback) const {
+    if (key.empty()) return fallback;
+    auto runtime = impl_->runtimes.find(id);
+    if (runtime != impl_->runtimes.end()) {
+        auto it = runtime->second->config.find(key);
+        return it == runtime->second->config.end() ? fallback : it->second;
+    }
+    const fs::path path = impl_->DataDirFor(id) / L"data.json";
+    std::ifstream input(path, std::ios::binary);
+    if (!input) return fallback;
+    try {
+        const json doc = json::parse(input);
+        if (doc.is_object() && doc.contains(key) && doc[key].is_string()) {
+            return doc[key].get<std::string>();
+        }
+    } catch (...) {
+    }
+    return fallback;
+}
+
+bool PluginManager::SetConfigValue(const std::string& id, const std::string& key,
+                                   const std::string& value, std::string* error) {
+    if (key.empty()) {
+        if (error) *error = "设置键为空";
+        return false;
+    }
+    if (!impl_->FindInfo(id)) {
+        if (error) *error = "插件不存在";
+        return false;
+    }
+    auto runtime = impl_->runtimes.find(id);
+    if (runtime != impl_->runtimes.end()) {
+        runtime->second->config[key] = value;
+        impl_->SaveConfig(runtime->second.get());
+    } else {
+        const fs::path path = impl_->DataDirFor(id) / L"data.json";
+        json doc = json::object();
+        std::ifstream input(path, std::ios::binary);
+        if (input) {
+            try {
+                const json parsed = json::parse(input);
+                if (parsed.is_object()) doc = parsed;
+            } catch (...) {
+            }
+        }
+        doc[key] = value;
+        std::error_code ec;
+        fs::create_directories(path.parent_path(), ec);
+        std::string writeError;
+        if (!platform::WriteFileAtomically(path, doc.dump(2), &writeError)) {
+            if (error) *error = "无法保存插件设置：" + writeError;
+            return false;
+        }
+    }
+    json payload;
+    payload["plugin"] = id;
+    payload["key"] = key;
+    payload["value"] = value;
+    impl_->DispatchEvent("config_changed", payload.dump());
+    return true;
+}
 
 bool PluginManager::SetEnabled(const std::string& id, bool enabled, std::string* error) {
     PluginInfo* info = impl_->FindInfo(id);
@@ -1322,6 +1908,7 @@ void PluginManager::BindEditor(EditorWorkspace* workspace,
     impl_->lastScenePanel = -2;
     impl_->lastScenePath.clear();
     impl_->lastActiveObject = -2;
+    impl_->lastActivePanel = -2;
     impl_->lastDirty.clear();
     if (workspace) {
         Rescan();
@@ -1353,6 +1940,21 @@ void PluginManager::Tick(double time, float dt) {
     }
     EditorWorkspace* ws = impl_->workspace;
     if (!ws) return;
+    const int activePanel = ws->ActivePanelId();
+    if (activePanel != impl_->lastActivePanel) {
+        impl_->lastActivePanel = activePanel;
+        std::string panelType;
+        for (int i = 0; i < ws->PanelCount(); ++i) {
+            if (ws->PanelIdAt(i) == activePanel) {
+                panelType = PanelTypePluginName(ws->PanelTypeAt(i));
+                break;
+            }
+        }
+        json payload;
+        payload["panel"] = activePanel;
+        payload["type"] = panelType;
+        impl_->DispatchEvent("panel_changed", payload.dump());
+    }
     const int panelId = ws->ActiveScenePanelId();
     if (panelId != impl_->lastScenePanel) {
         impl_->lastScenePanel = panelId;

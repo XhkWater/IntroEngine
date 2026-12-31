@@ -87,12 +87,31 @@ private:
         InstallDisk,
         PluginToggle,
         PluginUninstall,
+        PluginSettingControl,
+        PluginSettingMinus,
+        PluginSettingPlus,
+        PluginSettingField,
     };
 
     struct PressState {
         PressKind kind = PressKind::None;
         ShortcutAction action = ShortcutAction::Count;
         int index = -1;
+        int setting = -1;
+    };
+
+    struct SettingRowLayout {
+        int pluginIndex = -1;
+        int settingIndex = -1;
+        std::string pluginId;
+        std::string key;
+        std::string type;
+        Rect row;
+        Rect label;
+        Rect control;
+        Rect minusButton;
+        Rect plusButton;
+        Rect valueField;
     };
 
     struct Layout {
@@ -127,12 +146,17 @@ private:
         std::vector<Rect> pluginToggleButtons;
         std::vector<Rect> pluginUninstallButtons;
         std::vector<int> pluginRowIndices;
+        std::vector<SettingRowLayout> pluginSettingRows;
     };
 
     void ComputeLayout();
     void UpdateCursor();
     void HandleInput(const UiInput& input);
     void HandleRepoKeys(const UiInput& input);
+    void HandleSettingEditKeys(const UiInput& input);
+    void StartSettingEdit(int pluginIndex, int settingIndex);
+    void CommitSettingEdit(bool cancel);
+    void ApplySettingValue(int pluginIndex, int settingIndex, const std::string& value);
     void StartGithubInstall();
     void PollInstall();
     void DrawPluginsTab(DrawList& drawList);
@@ -183,6 +207,10 @@ private:
     bool installOk_ = false;
     std::filesystem::path installExtracted_;
     std::string installError_;
+    int editingSettingPlugin_ = -1;
+    int editingSettingIndex_ = -1;
+    std::string settingEditText_;
+    size_t settingEditCursor_ = 0;
 };
 
 } // namespace intro

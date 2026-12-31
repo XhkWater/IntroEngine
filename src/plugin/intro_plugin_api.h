@@ -1,4 +1,4 @@
-// Intro Engine native plugin API (C ABI, version 1).
+// Intro Engine native plugin API (C ABI, version 2).
 //
 // A plugin is a Windows DLL that exports:
 //
@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define INTRO_PLUGIN_API_VERSION 1u
+#define INTRO_PLUGIN_API_VERSION 2u
 
 // Opaque host handle passed back to every host function.
 typedef struct IntroHost IntroHost;
@@ -40,7 +40,11 @@ enum {
 //   "scene_saved"       payload: {"panel": id, "path": "..."}       scene became clean on disk
 //   "project_opened"    payload: {"project_root": "..."}            editor bound / opened
 //   "theme_changed"     payload: {"mode": "system|light|dark"}
+//   "panel_changed"     payload: {"panel": id, "type": "scene|code|explorer|material"}
+//   "config_changed"    payload: {"plugin": id, "key": "...", "value": "..."}
+//                       a setting was edited in 个性设置 -> 插件 or config_set
 //   "command"           payload: {"id": "command id"}               a registered command ran
+//   "editor_closed"     payload: {}                                 editor window closed
 // Callbacks are invoked on the main thread. Payload strings stay valid only for
 // the duration of the call; copy what you need.
 
@@ -132,10 +136,65 @@ struct IntroHostApi {
     // JSON: {"panel":id,"active_object":id,"selected":[ids],"scene_path":"..."}
     char* (*selection_get_json)(IntroHost* host); // caller frees
 
+    // ---- Extended scene object access ----
+    // JSON array of object summaries:
+    // [{"id":1,"name":"...","type":"Cube|Sphere|...|Light|Camera|Empty",
+    //   "collection":0,"parent":-1,"visible":true,"components":["Transform",...]}]
+    // Returns nullptr when no scene editor is open. Caller frees.
+    char* (*scene_list_objects_json)(IntroHost* host);
+    // Full serialized JSON of one object (same shape as an entry of the scene
+    // document's "objects" array), or nullptr when not found. Caller frees.
+    char* (*scene_get_object_json)(IntroHost* host, int object_id);
+    // Replaces one object with the given serialized object JSON as one undoable
+    // edit. The object id is preserved; missing name/collection fields keep
+    // their previous values. Returns 1 on success.
+    int (*scene_set_object_json)(IntroHost* host, int object_id, const char* json,
+                                 const char* undo_label);
+    // Adds / removes a built-in component by serialized name: "Mesh",
+    // "MeshRenderer", "Light", "Camera", "Collider", "Rigidbody", "UIImage",
+    // "UIText", "UIButton", "UICheckbox", "UISlider", "UIInputField", "UIPanel".
+    // Each call is one undoable edit. Returns 1 on success.
+    int (*scene_add_component)(IntroHost* host, int object_id, const char* component_name);
+    int (*scene_remove_component)(IntroHost* host, int object_id, const char* component_name);
+    // Renames an object as one undoable edit. Returns 1 on success.
+    int (*scene_rename_object)(IntroHost* host, int object_id, const char* new_name);
+    // Selects a single object in the active scene editor. Returns 1 on success.
+    int (*scene_select_object)(IntroHost* host, int object_id);
+
+    // ---- Project files ----
+    // JSON: {"root":"...","name":"...","default_scene":"...",
+    //        "fixed_timestep":0.02,"scene_count":3}
+    char* (*project_info_json)(IntroHost* host); // caller frees
+    // JSON array of entries under project_root/subdir (subdir may be ""):
+    // [{"path":"scripts/Main.cpp","dir":false,"size":1234}]
+    // `recursive` != 0 walks subdirectories (up to 4000 entries). Caller frees.
+    char* (*project_list_files_json)(IntroHost* host, const char* subdir, int recursive);
+    // Reads a UTF-8 text file inside the project (relative paths are resolved
+    // against project_root; paths escaping the project are rejected). Files
+    // larger than 4 MiB or unreadable return nullptr. Caller frees.
+    char* (*project_read_text_file)(IntroHost* host, const char* path);
+    // Writes a UTF-8 text file inside the project, creating parent folders as
+    // needed (one undoable editor step is not recorded; file changes are
+    // external to scene history). Returns 1 on success.
+    int (*project_write_text_file)(IntroHost* host, const char* path, const char* text);
+    // Reveals a project file / folder in Windows Explorer. Returns 1 if found.
+    int (*project_reveal_path)(IntroHost* host, const char* path);
+
+    // ---- Editor state ----
+    // JSON snapshot of the editor workspace:
+    // {"project_root":"...","active_panel":3,"active_panel_type":"scene",
+    //  "panels":[{"id":3,"type":"scene","title":"..."}],
+    //  "scene":{"panel":3,"path":"...","dirty":false,"selected":[1],
+    //           "active_object":1,"object_count":5},
+    //  "code":{"panel":4,"path":"...","title":"...","dirty":false,
+    //          "line":1,"column":1,"tabs":2}}
+    // "scene" / "code" are null when no such panel is active. Caller frees.
+    char* (*workspace_state_json)(IntroHost* host);
+
     // ---- Editor / workspace commands ----
-    // command: "save_all", "save_scene", "undo", "redo", "compile_scripts",
-    //          "run_project", "open_code" (arg = path), "open_panel"
-    //          (arg = "explorer"|"code"|"scene"|"material"),
+    // command: "save_all", "save_scene", "save_active_code", "undo", "redo",
+    //          "compile_scripts", "run_project", "open_code" (arg = path),
+    //          "open_panel" (arg = "explorer"|"code"|"scene"|"material"),
     //          "set_theme" (arg = "system"|"light"|"dark"),
     //          "open_scene" (arg = path).
     // Returns 1 on success.

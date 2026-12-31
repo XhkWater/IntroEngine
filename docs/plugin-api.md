@@ -32,8 +32,42 @@ hello_plugin\
 | `author` | 否 | 作者 |
 | `description` | 否 | 简介 |
 | `entry` | 否 | 入口 DLL 文件名，例如 `hello_plugin.dll`；省略时自动使用目录中第一个 `.dll` |
+| `settings` | 否 | 声明式设置项数组，会直接渲染在「个性设置 → 插件」对应插件卡片下方 |
 
-插件自己的持久化键值配置保存在 `<插件目录>\data.json`（通过 `config_get` / `config_set` 读写）。
+### 1.1 声明设置项（`settings`）
+
+每个设置项是一个对象：
+
+```json
+{
+  "settings": [
+    { "key": "show_overlay", "type": "toggle", "label": "显示角落浮层", "default": true },
+    { "key": "title", "type": "text", "label": "浮层标题", "default": "Hello Plugin" },
+    {
+      "key": "spawn_kind", "type": "select", "label": "生成类型", "default": "cube",
+      "options": [
+        { "value": "cube", "label": "立方体" },
+        { "value": "sphere", "label": "球体" }
+      ]
+    },
+    {
+      "key": "batch_size", "type": "number", "label": "每次生成数量",
+      "default": 1, "min": 1, "max": 10, "step": 1
+    }
+  ]
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `key` | 配置键，只能包含字母、数字、`.`、`_`、`-`，最长 64 字符 |
+| `type` | `toggle`（开关）/ `select`（下拉选择）/ `text`（文本）/ `number`（数字） |
+| `label` | 在设置页显示的标签；缺省为 `key` |
+| `default` | 默认值；缺省时开关为 `false`、数字为 `0`、选择为第一个选项、文本为空 |
+| `options` | 仅 `select`：`{ "value": "...", "label": "..." }` 数组（也接受纯字符串） |
+| `min` / `max` / `step` | 仅 `number`：范围限制与加减步长（默认步长 1） |
+
+设置值以字符串形式保存在插件自己的 `<插件目录>\data.json` 中，与 `config_get` / `config_set` 是同一份存储。玩家在设置页修改变更后，宿主会向已加载的插件派发 `config_changed` 事件；插件启动时应主动读取一次当前值。未加载/已禁用的插件也可以在设置页预先修改设置。
 
 ## 2. 最小插件
 
@@ -140,6 +174,8 @@ cl /nologo /std:c++17 /O2 /LD /MT /EHsc /utf-8 hello_plugin.cpp /I ..\..\..\src\
 | `scene_saved` | `{"panel":3,"path":"scenes/main.iscene"}` | 活动场景保存完成（从未保存变为已保存） |
 | `project_opened` | `{"project_root":"D:/proj"}` | 编辑器绑定项目 |
 | `theme_changed` | `{"mode":"dark"}` | 主题切换（`system` / `light` / `dark`） |
+| `panel_changed` | `{"panel":4,"type":"code"}` | 活动面板切换；`type` 为 `scene` / `code` / `explorer` / `material` |
+| `config_changed` | `{"plugin":"com.example.hello","key":"title","value":"Hi"}` | 设置页修改了插件设置，或插件调用 `config_set` |
 | `command` | `{"id":"hello.spawn_cube"}` | 某个已注册命令被触发 |
 | `editor_closed` | `{}` | 编辑器窗口关闭、插件解绑前 |
 
@@ -154,10 +190,44 @@ cl /nologo /std:c++17 /O2 /LD /MT /EHsc /utf-8 hello_plugin.cpp /I ..\..\..\src\
 | `scene_add_object(host, kind, parent_object_id, name)` | 添加物体（可撤销），返回新物体 id 或 -1 |
 | `scene_delete_object(host, object_id)` | 删除物体（可撤销），成功返回 1 |
 | `selection_get_json(host)` | 返回 `{"panel":id,"active_object":id,"selected":[ids],"scene_path":"..."}`；由调用方释放 |
+| `scene_list_objects_json(host)` | 返回物体摘要数组：`id`、`name`、`type`、`collection`、`parent`、`visible`、`components`；无场景返回 `nullptr`；由调用方释放 |
+| `scene_get_object_json(host, object_id)` | 返回单个物体的完整序列化 JSON；找不到返回 `nullptr`；由调用方释放 |
+| `scene_set_object_json(host, object_id, json, undo_label)` | 用给定物体 JSON 替换指定物体（保留 id，缺失的 `name`/`collection` 沿用旧值），作为一次可撤销编辑；成功返回 1 |
+| `scene_add_component(host, object_id, component_name)` | 给物体添加内置组件（可撤销），成功返回 1 |
+| `scene_remove_component(host, object_id, component_name)` | 移除物体上的内置组件（可撤销），成功返回 1 |
+| `scene_rename_object(host, object_id, new_name)` | 重命名物体（可撤销），成功返回 1 |
+| `scene_select_object(host, object_id)` | 在活动场景编辑器中选中单个物体，成功返回 1 |
 
 `kind` 支持：`empty`、`cube`、`sphere`、`plane`、`circle`、`ring`、`cylinder`、`cone`、`light`、`camera`、`ui_panel`。`parent_object_id` 传 `-1` 表示放到场景根集合；`name` 传 `nullptr` 或 `""` 使用默认命名。添加/删除后会自动选中新物体。
 
-### 5.4 编辑器 / 工作区命令
+组件名支持（忽略大小写、空格、`_`、`-`）：`Transform`、`Mesh`、`MeshRenderer`、`Light`、`Camera`、`UIImage`、`UIText`、`UIButton`、`UICheckbox`、`UISlider`、`UIInputField`、`UIPanel`、`Collider`、`Rigidbody`。返回值与错误原因可通过日志查看。
+
+### 5.4 项目文件与编辑器状态
+
+| 函数 | 说明 |
+| --- | --- |
+| `project_info_json(host)` | 项目信息：`root`、`name`、`default_scene`、`fixed_timestep`、`scene_count`；无项目返回 `nullptr`；由调用方释放 |
+| `project_list_files_json(host, subdir, recursive)` | 列出项目内文件：`[{"path":"scripts/Main.cpp","dir":false,"size":123}]`；`subdir` 可传 `""`，`recursive != 0` 递归（最多 4000 项）；由调用方释放 |
+| `project_read_text_file(host, path)` | 读取项目内 UTF-8 文本文件（≤ 4 MiB）；越出项目目录或失败返回 `nullptr`；由调用方释放 |
+| `project_write_text_file(host, path, text)` | 写入项目内 UTF-8 文本文件（≤ 8 MiB），自动创建父目录；路径必须在项目目录内；成功返回 1 |
+| `project_reveal_path(host, path)` | 在 Windows 资源管理器中定位项目内文件/文件夹；存在返回 1 |
+| `workspace_state_json(host)` | 工作区状态快照：活动面板、面板列表、场景信息、代码编辑器信息；由调用方释放 |
+
+`workspace_state_json` 结构示例：
+
+```json
+{
+  "project_root": "D:/MyProject",
+  "active_panel": 3,
+  "active_panel_type": "scene",
+  "panels": [{ "id": 3, "type": "scene", "title": "main.iscene" }],
+  "scene": { "panel": 3, "path": "scenes/main.iscene", "dirty": false,
+             "selected": [1], "active_object": 1, "object_count": 5 },
+  "code": null
+}
+```
+
+### 5.5 编辑器 / 工作区命令与主题
 
 | 函数 | 说明 |
 | --- | --- |
@@ -171,6 +241,7 @@ cl /nologo /std:c++17 /O2 /LD /MT /EHsc /utf-8 hello_plugin.cpp /I ..\..\..\src\
 | --- | --- | --- |
 | `save_all` | — | 保存所有文件 |
 | `save_scene` | — | 保存活动场景 |
+| `save_active_code` | — | 保存当前代码编辑器标签页 |
 | `undo` / `redo` | — | 撤销 / 重做活动场景 |
 | `compile_scripts` | — | 编译项目脚本 |
 | `run_project` | — | 运行项目 |
@@ -180,17 +251,17 @@ cl /nologo /std:c++17 /O2 /LD /MT /EHsc /utf-8 hello_plugin.cpp /I ..\..\..\src\
 | `set_theme` | `system` / `light` / `dark` | 切换编辑器主题 |
 | `notify` | 文本 | 写入日志 |
 
-### 5.5 配置与剪贴板
+### 5.6 配置与剪贴板
 
 | 函数 | 说明 |
 | --- | --- |
 | `config_get(host, key)` | 读取插件配置，不存在返回 `nullptr`；由调用方释放 |
-| `config_set(host, key, value)` | 写入并持久化到 `<插件目录>\data.json` |
+| `config_set(host, key, value)` | 写入并持久化到 `<插件目录>\data.json`，并派发 `config_changed` |
 | `clipboard_get(host)` | 读取系统剪贴板文本；由调用方释放 |
 | `clipboard_set(host, text)` | 写入系统剪贴板 |
 | `free_string(host, text)` | 释放由 Host API 返回的字符串 |
 
-### 5.6 浮层绘制（`IntroCanvas`）
+### 5.7 浮层绘制（`IntroCanvas`）
 
 `register_overlay` 注册的回调每帧收到 `IntroCanvas*`。画布坐标和尺寸均为**帧缓冲像素**，使用 `canvas->scale`（DPI 缩放）把 DIP 换算为像素。颜色格式为 `0xRRGGBBAA`。画布指针仅在回调期间有效，不要保存。
 
@@ -212,19 +283,23 @@ cl /nologo /std:c++17 /O2 /LD /MT /EHsc /utf-8 hello_plugin.cpp /I ..\..\..\src\
 
 `examples/plugins/hello_plugin/` 演示了：
 
-- 注册「示例 · 添加测试立方体」命令，调用 `scene_add_object` 并在场景中生成物体；
-- 订阅 `update`、`selection_changed`、`theme_changed` 事件；
-- 注册右上角状态浮层，根据主题切换配色；
-- 使用 `config_get` / `config_set` 持久化已生成立方体的数量；
+- 在 `plugin.json` 中声明 `show_overlay`（开关）、`title`（文本）、`spawn_kind`（选择）、`batch_size`（数字）四个设置项；
+- 订阅 `update`、`selection_changed`、`theme_changed`、`config_changed` 事件；
+- 在 `config_changed` 回调里即时重新读取设置；
+- 注册「示例 · 添加测试物体」命令，按 `batch_size` 调用 `scene_add_object` 生成所选类型的物体；
+- 注册右上角状态浮层，根据主题切换配色，并可通过设置页开关；
+- 使用 `config_get` / `config_set` 持久化累计生成数量；
 - 使用 `notify`、`log`、`theme_get_json`。
 
-构建后在「个性设置 → 插件 → 从磁盘安装」选择 `examples/plugins/hello_plugin` 文件夹即可体验。
+构建后在「个性设置 → 插件 → 从磁盘安装」选择 `examples/plugins/hello_plugin` 文件夹即可体验；插件卡片下方会显示四个可直接操作的设置控件。
 
 ## 7. 注意事项与排错
 
 - **加载失败**：插件列表中会显示错误原因。常见原因：DLL 不是 x64、缺少 `plugin.json`、`api_version` 不匹配、`on_load` 返回 0、入口 DLL 名与 `entry` 不一致。
 - **无法卸载**：确认插件没有在编辑器外部被占用；卸载时编辑器会先调用 `on_unload` 并释放 DLL。
 - **场景操作无效**：需要先在编辑器中打开至少一个场景编辑器面板；否则 `scene_*`、`selection_get_json` 会返回 `nullptr` / `-1` / `0`。
+- **API 版本**：当前为 `INTRO_PLUGIN_API_VERSION = 2`，旧版 API 1 编译的 DLL 会被拒绝加载，请用最新 `intro_plugin_api.h` 重新编译。
+- **声明式设置不生效**：检查 `plugin.json` 的 `settings` 数组格式；`key` 只能包含字母、数字、`.`、`_`、`-`，`type` 必须是 `toggle` / `select` / `text` / `number`，`select` 必须提供非空 `options`。修改清单后卸载并重新安装插件（或重启编辑器）即可重新扫描。
 - **线程**：Host API 只能在主线程调用（命令、事件、浮层回调以及 `on_load`/`on_unload` 都在主线程）。如需网络或耗时任务，请自行创建工作线程，完成后把结果投递回主线程（例如在 `update` 里轮询）。
 - **GitHub 安装**：仓库里的插件必须是已编译好的 DLL + `plugin.json`；编辑器不会自动编译源码。若仓库把插件放在子目录（如 `plugins/hello/plugin.json`），安装器会自动定位最浅层的 `plugin.json`。
 - **国内镜像**：默认勾选「使用国内镜像」，依次尝试 `https://ghfast.top/` 和 `https://gh-proxy.com/` 代理 GitHub 的 codeload 压缩包地址；取消勾选后直接访问 GitHub。
