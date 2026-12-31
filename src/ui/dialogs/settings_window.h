@@ -77,12 +77,16 @@ private:
     std::unique_ptr<SettingsPage> page_;
 
     GLFWcursor* handCursor_ = nullptr;
+    GLFWcursor* ibeamCursor_ = nullptr;
     CursorType currentCursor_ = CursorType::Arrow;
     float scale_ = 1.0f;
 
     bool mouseDown_ = false;
     bool mousePressed_ = false;
     bool mouseReleased_ = false;
+    bool mouseDownRight_ = false;
+    bool mousePressedRight_ = false;
+    bool mouseReleasedRight_ = false;
     float pendingScroll_ = 0.0f;
     std::vector<int> pendingKeys_;
     std::vector<uint32_t> pendingChars_;

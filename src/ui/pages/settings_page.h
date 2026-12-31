@@ -9,6 +9,7 @@
 
 #include "core/common.h"
 #include "ui/shortcuts.h"
+#include "ui/text_edit.h"
 #include "render/theme.h"
 #include "core/ui_types.h"
 
@@ -64,7 +65,7 @@ public:
                    : Rect{};
     }
     bool MirrorEnabled() const { return mirror_; }
-    const std::string& RepoInput() const { return repoInput_; }
+    const std::string& RepoInput() const { return repoEdit_.text; }
     const std::string& PluginMessage() const { return pluginMessage_; }
     bool PluginBusy() const { return installRunning_.load(); }
 
@@ -82,6 +83,8 @@ private:
         ThemeOption,
         Tab,
         RepoField,
+        RepoClear,
+        RepoMenuItem,
         GithubInstall,
         MirrorToggle,
         InstallDisk,
@@ -137,6 +140,9 @@ private:
 
         // 插件 tab.
         Rect pluginRepoField;
+        Rect pluginRepoClear;
+        Rect pluginRepoMenu;
+        Rect pluginRepoMenuItems[5];
         Rect pluginGithubButton;
         Rect pluginInstallDiskButton;
         Rect pluginMirrorToggle;
@@ -153,6 +159,10 @@ private:
     void UpdateCursor();
     void HandleInput(const UiInput& input);
     void HandleRepoKeys(const UiInput& input);
+    float RepoScrollOffset() const;
+    size_t RepoTextIndexAtX(float mouseX) const;
+    void CloseRepoMenu();
+    void ExecuteRepoMenuAction(int item);
     void HandleSettingEditKeys(const UiInput& input);
     void StartSettingEdit(int pluginIndex, int settingIndex);
     void CommitSettingEdit(bool cancel);
@@ -194,9 +204,15 @@ private:
 
     // 插件 tab state.
     double lastTime_ = 0.0;
-    std::string repoInput_;
-    size_t repoCursor_ = 0;
+    TextEditState repoEdit_;
     bool repoFocused_ = false;
+    bool repoDragging_ = false;
+    size_t repoDragAnchor_ = 0;
+    double lastRepoClickTime_ = -10.0;
+    float lastRepoClickX_ = 0.0f;
+    float lastRepoClickY_ = 0.0f;
+    int repoClickCount_ = 0;
+    bool repoMenuOpen_ = false;
     bool mirror_ = true;
     std::string pluginMessage_;
     bool pluginMessageError_ = false;

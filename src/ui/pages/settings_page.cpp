@@ -19,6 +19,11 @@ namespace {
 constexpr int kFaceRegular = 0;
 constexpr int kFaceBold = 1;
 
+const char* const kRepoMenuLabels[5] = {"剪切", "复制", "粘贴", "全选", "清空"};
+const char* const kRepoMenuShortcuts[5] = {"Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+A", ""};
+
+constexpr TextEditLimits kRepoEditLimits{512, 256, true, false};
+
 bool ContainsKey(const UiInput& input, int key) {
     return std::find(input.keys.begin(), input.keys.end(), key) != input.keys.end();
 }
@@ -102,6 +107,8 @@ void SettingsPage::SetTab(Tab tab) {
     pluginMessage_.clear();
     pluginMessageError_ = false;
     repoFocused_ = false;
+    repoDragging_ = false;
+    repoMenuOpen_ = false;
     editingSettingPlugin_ = -1;
     editingSettingIndex_ = -1;
     settingEditText_.clear();
@@ -225,7 +232,7 @@ void SettingsPage::StartGithubInstall() {
     if (installRunning_.load()) {
         return;
     }
-    std::string spec = repoInput_;
+    std::string spec = repoEdit_.text;
     const size_t first = spec.find_first_not_of(" \t\r\n");
     const size_t last = spec.find_last_not_of(" \t\r\n");
     if (first == std::string::npos) {
@@ -247,6 +254,8 @@ void SettingsPage::StartGithubInstall() {
     pluginMessage_ = mirror_ ? "正在通过国内镜像下载并安装…" : "正在从 GitHub 下载并安装…";
     pluginMessageError_ = false;
     repoFocused_ = false;
+    repoDragging_ = false;
+    repoMenuOpen_ = false;
     const bool useMirror = mirror_;
     installThread_ = std::thread([this, spec, useMirror]() {
         std::filesystem::path extracted;
@@ -283,8 +292,7 @@ void SettingsPage::PollInstall() {
     if (ok) {
         pluginMessage_ = "插件安装成功";
         pluginMessageError_ = false;
-        repoInput_.clear();
-        repoCursor_ = 0;
+        repoEdit_ = TextEditState{};
     } else {
         pluginMessage_ = "安装失败：" + (error.empty() ? "未知错误" : error);
         pluginMessageError_ = true;
@@ -295,58 +303,105 @@ void SettingsPage::HandleRepoKeys(const UiInput& input) {
     if (!repoFocused_ || installRunning_.load()) {
         return;
     }
-    const bool ctrlOnly = input.ctrl && !input.alt;
-    if (ctrlOnly && ContainsKey(input, GLFW_KEY_V)) {
-        std::string clip = platform::GetClipboardUtf8();
-        std::string clean;
-        for (char c : clip) {
-            if (c != '\r' && c != '\n' && c != '\t' && static_cast<unsigned char>(c) >= 32) {
-                clean.push_back(c);
-            }
-        }
-        if (!clean.empty()) {
-            repoInput_.insert(repoCursor_, clean);
-            repoCursor_ += clean.size();
-            pluginMessage_.clear();
-        }
-    } else if (ctrlOnly && ContainsKey(input, GLFW_KEY_A)) {
-        repoCursor_ = repoInput_.size();
-    } else {
-        for (uint32_t cp : input.chars) {
-            if (cp < 32) {
-                continue;
-            }
-            const std::string encoded = Utf8Encode(cp);
-            repoInput_.insert(repoCursor_, encoded);
-            repoCursor_ += encoded.size();
-            pluginMessage_.clear();
-        }
+    if (repoMenuOpen_ && (!input.keys.empty() || !input.chars.empty())) {
+        CloseRepoMenu();
     }
+    bool enter = false;
     for (int key : input.keys) {
-        if (key == GLFW_KEY_BACKSPACE) {
-            if (repoCursor_ > 0) {
-                const size_t prev = Utf8PrevIndex(repoInput_, repoCursor_);
-                repoInput_.erase(prev, repoCursor_ - prev);
-                repoCursor_ = prev;
-            }
-        } else if (key == GLFW_KEY_DELETE) {
-            if (repoCursor_ < repoInput_.size()) {
-                const size_t next = Utf8NextIndex(repoInput_, repoCursor_);
-                repoInput_.erase(repoCursor_, next - repoCursor_);
-            }
-        } else if (key == GLFW_KEY_LEFT) {
-            repoCursor_ = Utf8PrevIndex(repoInput_, repoCursor_);
-        } else if (key == GLFW_KEY_RIGHT) {
-            repoCursor_ = Utf8NextIndex(repoInput_, repoCursor_);
-        } else if (key == GLFW_KEY_HOME) {
-            repoCursor_ = 0;
-        } else if (key == GLFW_KEY_END) {
-            repoCursor_ = repoInput_.size();
-        } else if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
-            StartGithubInstall();
+        if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
+            enter = true;
             break;
         }
     }
+    bool changed = TextEditHandleKeys(repoEdit_, input, kRepoEditLimits);
+    changed = TextEditHandleChars(repoEdit_, input, kRepoEditLimits) || changed;
+    if (changed) {
+        pluginMessage_.clear();
+        repoEdit_.blinkStart = lastTime_;
+    }
+    if (enter) {
+        StartGithubInstall();
+    }
+}
+
+float SettingsPage::RepoScrollOffset() const {
+    const Rect& field = layout_.pluginRepoField;
+    if (!repoFocused_ || repoEdit_.text.empty()) {
+        return 0.0f;
+    }
+    const int textPx = Px(13.0f);
+    const float inset = S(12.0f);
+    const float available = std::max(
+        0.0f, field.w - inset * 2.0f - S(26.0f));
+    const std::string before = repoEdit_.text.substr(0, repoEdit_.caret);
+    const float caretOffset = fonts_.Measure(before, kFaceRegular, textPx);
+    return std::max(0.0f, caretOffset - available);
+}
+
+size_t SettingsPage::RepoTextIndexAtX(float mouseX) const {
+    const Rect& field = layout_.pluginRepoField;
+    const int textPx = Px(13.0f);
+    const float inset = S(12.0f);
+    const float localX = mouseX - field.x - inset + RepoScrollOffset();
+    const std::string& text = repoEdit_.text;
+    size_t best = 0;
+    float bestDistance = std::fabs(localX);
+    size_t index = 0;
+    while (index < text.size()) {
+        const size_t next = Utf8NextIndex(text, index);
+        if (next <= index) {
+            break;
+        }
+        const float width = fonts_.Measure(text.substr(0, next), kFaceRegular, textPx);
+        const float distance = std::fabs(width - localX);
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            best = next;
+        }
+        index = next;
+    }
+    return best;
+}
+
+void SettingsPage::CloseRepoMenu() {
+    repoMenuOpen_ = false;
+}
+
+void SettingsPage::ExecuteRepoMenuAction(int item) {
+    if (installRunning_.load()) {
+        return;
+    }
+    switch (item) {
+    case 0: {
+        if (TextEditCutSelection(repoEdit_)) {
+            pluginMessage_.clear();
+            repoEdit_.blinkStart = lastTime_;
+        }
+        break;
+    }
+    case 1:
+        (void)TextEditCopySelection(repoEdit_);
+        break;
+    case 2: {
+        if (TextEditPaste(repoEdit_, kRepoEditLimits)) {
+            pluginMessage_.clear();
+            repoEdit_.blinkStart = lastTime_;
+        }
+        break;
+    }
+    case 3:
+        repoEdit_.SelectAll();
+        repoEdit_.blinkStart = lastTime_;
+        break;
+    case 4:
+        repoEdit_ = TextEditState{};
+        pluginMessage_.clear();
+        break;
+    default:
+        break;
+    }
+    repoDragging_ = false;
+    CloseRepoMenu();
 }
 
 void SettingsPage::ApplySettingValue(int pluginIndex, int settingIndex,
@@ -529,8 +584,13 @@ void SettingsPage::HandleInput(const UiInput& input) {
             break;
         }
     } else if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        if (tab_ == Tab::Plugins && repoMenuOpen_) {
+            CloseRepoMenu();
+            return;
+        }
         if (tab_ == Tab::Plugins && repoFocused_) {
             repoFocused_ = false;
+            repoDragging_ = false;
             return;
         }
         if (onCloseRequested) {
@@ -545,6 +605,27 @@ void SettingsPage::HandleInput(const UiInput& input) {
             tab_ == Tab::Shortcuts ? layout_.listViewport : layout_.pluginList;
         if (viewport.contains(mouseX_, mouseY_)) {
             scroll_ = std::clamp(scroll_ - input.scrollY * S(64.0f), 0.0f, layout_.maxScroll);
+        }
+    }
+
+    if (tab_ == Tab::Plugins && input.mousePressedRight) {
+        if (repoMenuOpen_ && layout_.pluginRepoMenu.contains(input.mouseX, input.mouseY)) {
+            // Keep the open menu while interacting with it.
+        } else if (layout_.pluginRepoField.contains(input.mouseX, input.mouseY)) {
+            if (editingSettingPlugin_ >= 0) {
+                CommitSettingEdit(false);
+            }
+            repoFocused_ = true;
+            repoDragging_ = false;
+            const size_t index = RepoTextIndexAtX(input.mouseX);
+            if (!repoEdit_.HasSelection() || index < repoEdit_.SelectionStart() ||
+                index > repoEdit_.SelectionEnd()) {
+                repoEdit_.SetCaret(index);
+            }
+            repoEdit_.blinkStart = lastTime_;
+            repoMenuOpen_ = true;
+        } else if (repoMenuOpen_) {
+            CloseRepoMenu();
         }
     }
 
@@ -584,8 +665,14 @@ void SettingsPage::HandleInput(const UiInput& input) {
         }
         if (tab_ == Tab::Plugins && input.mousePressed) {
             const bool overField = layout_.pluginRepoField.contains(input.mouseX, input.mouseY);
-            if (!overField) {
+            const bool overMenu =
+                repoMenuOpen_ && layout_.pluginRepoMenu.contains(input.mouseX, input.mouseY);
+            if (!overField && !overMenu) {
                 repoFocused_ = false;
+                repoDragging_ = false;
+                if (repoMenuOpen_) {
+                    CloseRepoMenu();
+                }
             }
         }
         if (pressedTab || pressedTheme) {
@@ -602,17 +689,69 @@ void SettingsPage::HandleInput(const UiInput& input) {
                 }
             }
         } else if (tab_ == Tab::Plugins) {
-            if (layout_.pluginRepoField.contains(input.mouseX, input.mouseY)) {
-                SetPress(PressKind::RepoField);
+            bool handledRepoPress = false;
+            if (repoMenuOpen_) {
+                if (layout_.pluginRepoMenu.contains(input.mouseX, input.mouseY)) {
+                    for (int i = 0; i < 5; ++i) {
+                        if (layout_.pluginRepoMenuItems[i].contains(input.mouseX, input.mouseY)) {
+                            SetPress(PressKind::RepoMenuItem, ShortcutAction::Count, i);
+                            break;
+                        }
+                    }
+                    handledRepoPress = true;
+                } else {
+                    CloseRepoMenu();
+                }
+            }
+            const bool busy = installRunning_.load();
+            if (handledRepoPress) {
+                // The context menu item press is handled on release.
+            } else if (layout_.pluginRepoField.contains(input.mouseX, input.mouseY)) {
                 repoFocused_ = true;
-                repoCursor_ = repoInput_.size();
+                repoDragging_ = false;
+                if (!repoEdit_.text.empty() &&
+                    layout_.pluginRepoClear.contains(input.mouseX, input.mouseY)) {
+                    if (!busy) {
+                        SetPress(PressKind::RepoClear);
+                    }
+                } else {
+                    SetPress(PressKind::RepoField);
+                    const size_t index = RepoTextIndexAtX(input.mouseX);
+                    const bool nearLastClick =
+                        std::fabs(input.mouseX - lastRepoClickX_) <= S(8.0f) &&
+                        std::fabs(input.mouseY - lastRepoClickY_) <= S(8.0f) &&
+                        input.time - lastRepoClickTime_ <= 0.4 &&
+                        input.time >= lastRepoClickTime_;
+                    repoClickCount_ = nearLastClick ? std::min(3, repoClickCount_ + 1) : 1;
+                    lastRepoClickTime_ = input.time;
+                    lastRepoClickX_ = input.mouseX;
+                    lastRepoClickY_ = input.mouseY;
+                    if (input.shift) {
+                        if (!repoEdit_.HasSelection()) {
+                            repoEdit_.anchor = repoEdit_.caret;
+                        }
+                        repoEdit_.caret = index;
+                        repoDragging_ = false;
+                    } else if (repoClickCount_ == 2) {
+                        TextEditSelectWord(repoEdit_, index);
+                        repoDragging_ = false;
+                    } else if (repoClickCount_ >= 3) {
+                        repoEdit_.SelectAll();
+                        repoDragging_ = false;
+                    } else {
+                        repoEdit_.SetCaret(index);
+                        repoDragAnchor_ = index;
+                        repoDragging_ = !busy;
+                    }
+                    repoEdit_.blinkStart = lastTime_;
+                }
             } else if (layout_.pluginGithubButton.contains(input.mouseX, input.mouseY) &&
-                       !installRunning_.load() && !repoInput_.empty()) {
+                       !busy && !repoEdit_.text.empty()) {
                 SetPress(PressKind::GithubInstall);
             } else if (layout_.pluginMirrorToggle.contains(input.mouseX, input.mouseY)) {
                 SetPress(PressKind::MirrorToggle);
             } else if (layout_.pluginInstallDiskButton.contains(input.mouseX, input.mouseY) &&
-                       !installRunning_.load()) {
+                       !busy) {
                 SetPress(PressKind::InstallDisk);
             } else if (layout_.pluginList.contains(input.mouseX, input.mouseY)) {
                 bool pressedSetting = false;
@@ -685,8 +824,35 @@ void SettingsPage::HandleInput(const UiInput& input) {
         }
     }
 
+    if (tab_ == Tab::Plugins && repoDragging_ && input.mouseDown && repoFocused_ &&
+        editingSettingPlugin_ < 0) {
+        const size_t index = RepoTextIndexAtX(input.mouseX);
+        if (repoEdit_.anchor != repoDragAnchor_ || repoEdit_.caret != index) {
+            repoEdit_.anchor = repoDragAnchor_;
+            repoEdit_.caret = index;
+            repoEdit_.blinkStart = lastTime_;
+        }
+    } else if (!input.mouseDown) {
+        repoDragging_ = false;
+    }
+
     if (input.mouseReleased) {
-        if (IsPressed(PressKind::Tab) && press_.index >= 0 && press_.index < 3 &&
+        repoDragging_ = false;
+        if (IsPressed(PressKind::RepoMenuItem)) {
+            const int item = press_.index;
+            if (item >= 0 && item < 5 &&
+                layout_.pluginRepoMenuItems[item].contains(input.mouseX, input.mouseY)) {
+                ExecuteRepoMenuAction(item);
+            } else {
+                CloseRepoMenu();
+            }
+        } else if (IsPressed(PressKind::RepoClear)) {
+            if (layout_.pluginRepoClear.contains(input.mouseX, input.mouseY) &&
+                !repoEdit_.text.empty() && !installRunning_.load()) {
+                repoEdit_ = TextEditState{};
+                pluginMessage_.clear();
+            }
+        } else if (IsPressed(PressKind::Tab) && press_.index >= 0 && press_.index < 3 &&
             layout_.tabs[press_.index].contains(input.mouseX, input.mouseY)) {
             SetTab(static_cast<Tab>(press_.index));
         } else if (IsPressed(PressKind::GithubInstall) &&
@@ -884,6 +1050,28 @@ void SettingsPage::ComputeLayout() {
         layout.pluginRepoField = {contentX, row1Y, fieldW, rowH};
         layout.pluginGithubButton = {layout.pluginRepoField.right() + gap, row1Y, githubW,
                                      rowH};
+        const float clearSize = S(22.0f);
+        layout.pluginRepoClear = {
+            layout.pluginRepoField.right() - S(6.0f) - clearSize,
+            layout.pluginRepoField.y + (rowH - clearSize) * 0.5f, clearSize, clearSize};
+        const float menuPad = S(4.0f);
+        const float menuItemH = S(30.0f);
+        const float menuW = std::min(S(176.0f), std::max(S(120.0f), contentWidth));
+        const float menuH = menuItemH * 5.0f + menuPad * 2.0f;
+        float menuX = layout.pluginRepoField.x;
+        if (menuX + menuW > width_ - S(8.0f)) {
+            menuX = std::max(S(8.0f), width_ - S(8.0f) - menuW);
+        }
+        float menuY = layout.pluginRepoField.bottom() + S(4.0f);
+        if (menuY + menuH > height_ - S(8.0f)) {
+            menuY = std::max(S(8.0f), layout.pluginRepoField.y - S(4.0f) - menuH);
+        }
+        layout.pluginRepoMenu = {menuX, menuY, menuW, menuH};
+        for (int i = 0; i < 5; ++i) {
+            layout.pluginRepoMenuItems[i] = {
+                menuX + menuPad, menuY + menuPad + static_cast<float>(i) * menuItemH,
+                std::max(0.0f, menuW - menuPad * 2.0f), menuItemH};
+        }
         const float row2Y = row1Y + rowH + S(8.0f);
         const float buttonH = S(32.0f);
         const float diskW = S(112.0f);
@@ -1060,8 +1248,17 @@ void SettingsPage::UpdateCursor() {
         return;
     }
     if (tab_ == Tab::Plugins) {
+        if (repoMenuOpen_ && layout_.pluginRepoMenu.contains(mouseX_, mouseY_)) {
+            cursor_ = CursorType::Hand;
+            return;
+        }
         if (layout_.pluginRepoField.contains(mouseX_, mouseY_)) {
-            cursor_ = CursorType::IBeam;
+            if (!repoEdit_.text.empty() &&
+                layout_.pluginRepoClear.contains(mouseX_, mouseY_)) {
+                cursor_ = CursorType::Hand;
+            } else {
+                cursor_ = CursorType::IBeam;
+            }
             return;
         }
         if (layout_.pluginGithubButton.contains(mouseX_, mouseY_) ||
@@ -1354,7 +1551,7 @@ void SettingsPage::DrawPluginsTab(DrawList& drawList) {
                                theme_.textFaint, layout_.hint.w);
 
     const bool busy = installRunning_.load();
-    const bool canInstallGithub = !busy && !repoInput_.empty();
+    const bool canInstallGithub = !busy && !repoEdit_.text.empty();
     const float border = std::max(1.0f, S(1.0f));
 
     // ---- GitHub repository input + install button ----
@@ -1369,29 +1566,69 @@ void SettingsPage::DrawPluginsTab(DrawList& drawList) {
         const int textPx = Px(13.0f);
         const float inset = S(12.0f);
         const float baseline = BaselineInRect(field, kFaceRegular, textPx);
-        const Rect inner = InsetRect(field, S(2.0f));
-        drawList.SetScissor(inner);
-        if (repoInput_.empty()) {
+        const bool hasText = !repoEdit_.text.empty();
+        const float reserve = hasText ? S(26.0f) : 0.0f;
+        const float available = std::max(0.0f, field.w - inset * 2.0f - reserve);
+        const Rect textClip{field.x + S(2.0f), field.y + S(2.0f),
+                            std::max(0.0f, field.w - S(4.0f) - reserve),
+                            std::max(0.0f, field.h - S(4.0f))};
+        drawList.SetScissor(textClip);
+        if (!hasText) {
             drawList.AddTextEllipsized(fonts_, field.x + inset, baseline,
                                        "GitHub 仓库，例如 owner/repo", kFaceRegular, textPx,
                                        theme_.textFaint,
                                        std::max(0.0f, field.w - inset * 2.0f));
         } else {
-            const std::string before = repoInput_.substr(0, repoCursor_);
-            const float caretOffset = fonts_.Measure(before, kFaceRegular, textPx);
-            const float available = std::max(0.0f, field.w - inset * 2.0f);
-            const float scrollOffset = repoFocused_ ? std::max(0.0f, caretOffset - available)
-                                                    : 0.0f;
-            drawList.AddText(fonts_, field.x + inset - scrollOffset, baseline, repoInput_,
-                             kFaceRegular, textPx, theme_.text);
-            if (repoFocused_ && std::fmod(lastTime_, 1.0) < 0.55) {
+            const float scrollOffset = RepoScrollOffset();
+            const float caretOffset = fonts_.Measure(
+                repoEdit_.text.substr(0, repoEdit_.caret), kFaceRegular, textPx);
+            if (repoFocused_ && repoEdit_.HasSelection()) {
+                const float startWidth = fonts_.Measure(
+                    repoEdit_.text.substr(0, repoEdit_.SelectionStart()), kFaceRegular,
+                    textPx);
+                const float endWidth = fonts_.Measure(
+                    repoEdit_.text.substr(0, repoEdit_.SelectionEnd()), kFaceRegular, textPx);
+                const float sx = field.x + inset + startWidth - scrollOffset;
+                const float ex = field.x + inset + endWidth - scrollOffset;
+                if (ex > sx) {
+                    drawList.AddRect({sx, field.y + S(7.0f), ex - sx,
+                                      std::max(0.0f, field.h - S(14.0f))},
+                                     WithAlpha(theme_.accent, 72));
+                }
+            }
+            drawList.AddText(fonts_, field.x + inset - scrollOffset, baseline,
+                             repoEdit_.text, kFaceRegular, textPx, theme_.text);
+            const double blink =
+                std::fmod(std::max(0.0, lastTime_ - repoEdit_.blinkStart), 1.0);
+            if (repoFocused_ && blink < 0.55) {
                 const float caretX = field.x + inset + caretOffset - scrollOffset;
-                drawList.AddRect({caretX, field.y + S(8.0f), std::max(1.0f, S(1.5f)),
-                                  std::max(0.0f, field.h - S(16.0f))},
-                                 theme_.accent);
+                if (caretX >= textClip.x - S(1.0f) &&
+                    caretX <= textClip.right() + S(1.0f)) {
+                    drawList.AddRect(
+                        {caretX, field.y + S(8.0f), std::max(1.0f, S(1.5f)),
+                         std::max(0.0f, field.h - S(16.0f))},
+                        theme_.accent);
+                }
             }
         }
         drawList.ResetScissor();
+        if (hasText) {
+            const Rect& clear = layout_.pluginRepoClear;
+            const bool hover = !busy && clear.contains(mouseX_, mouseY_);
+            const bool pressed = !busy && IsPressed(PressKind::RepoClear);
+            if (hover || pressed) {
+                drawList.AddRoundedRect(clear, S(6.0f),
+                                        pressed ? theme_.fieldBorder : theme_.menuHover);
+            }
+            const int clearPx = Px(15.0f);
+            const std::string glyph = "×";
+            const float glyphWidth = fonts_.Measure(glyph, kFaceRegular, clearPx);
+            drawList.AddText(fonts_, clear.center().x - glyphWidth * 0.5f,
+                             BaselineInRect(clear, kFaceRegular, clearPx), glyph,
+                             kFaceRegular, clearPx,
+                             busy ? theme_.textFaint
+                                  : (hover || pressed ? theme_.text : theme_.textDim));
+        }
     }
     {
         const Rect& button = layout_.pluginGithubButton;
@@ -1777,6 +2014,49 @@ void SettingsPage::DrawPluginsTab(DrawList& drawList) {
                                     trackWidth * 0.5f, WithAlpha(theme_.divider, 150));
             drawList.AddRoundedRect({trackX, thumbY, trackWidth, thumbHeight},
                                     trackWidth * 0.5f, theme_.textDim);
+        }
+    }
+
+    // ---- Repository input context menu ----
+    if (repoMenuOpen_) {
+        const Rect& menu = layout_.pluginRepoMenu;
+        drawList.AddRoundedRect({menu.x + S(2.0f), menu.y + S(4.0f), menu.w, menu.h},
+                                S(9.0f), theme_.shadow);
+        drawList.AddRoundedRect(menu, S(9.0f), theme_.menuBg);
+        drawList.AddRoundedRectOutline(menu, S(9.0f), border, theme_.menuBorder);
+        const bool hasSelection = repoEdit_.HasSelection();
+        const bool hasText = !repoEdit_.text.empty();
+        const int labelPx = Px(13.0f);
+        const int shortcutPx = Px(11.0f);
+        for (int i = 0; i < 5; ++i) {
+            const Rect& item = layout_.pluginRepoMenuItems[i];
+            const bool enabled =
+                i == 0 || i == 1 ? hasSelection : (i == 4 ? hasText : true);
+            const bool hover = enabled && item.contains(mouseX_, mouseY_);
+            if (hover) {
+                drawList.AddRoundedRect(item, S(5.0f), theme_.menuHover);
+            }
+            drawList.AddText(
+                fonts_, item.x + S(10.0f),
+                BaselineInRect(item, kFaceRegular, labelPx), kRepoMenuLabels[i],
+                kFaceRegular, labelPx,
+                enabled ? (hover ? theme_.text : theme_.textDim) : theme_.textFaint);
+            if (kRepoMenuShortcuts[i][0] != '\0') {
+                const float shortcutWidth = fonts_.Measure(kRepoMenuShortcuts[i],
+                                                           kFaceRegular, shortcutPx);
+                drawList.AddText(
+                    fonts_, item.right() - S(10.0f) - shortcutWidth,
+                    BaselineInRect(item, kFaceRegular, shortcutPx), kRepoMenuShortcuts[i],
+                    kFaceRegular, shortcutPx,
+                    enabled ? theme_.textFaint : WithAlpha(theme_.textFaint, 140));
+            }
+            if (i == 3) {
+                drawList.AddRect({menu.x + S(8.0f),
+                                  layout_.pluginRepoMenuItems[4].y - S(0.5f),
+                                  std::max(0.0f, menu.w - S(16.0f)),
+                                  std::max(1.0f, S(1.0f))},
+                                 WithAlpha(theme_.divider, 200));
+            }
         }
     }
 }

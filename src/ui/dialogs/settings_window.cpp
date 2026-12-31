@@ -217,6 +217,7 @@ bool SettingsWindow::Create(ShortcutManager& shortcuts,
     };
 
     handCursor_ = glfwCreateStandardCursor(GLFW_POINTING_HAND_CURSOR);
+    ibeamCursor_ = glfwCreateStandardCursor(GLFW_IBEAM_CURSOR);
 
     bool firstFrameRendered = false;
     for (int attempt = 0; attempt < 3 && !firstFrameRendered; ++attempt) {
@@ -251,6 +252,10 @@ void SettingsWindow::Destroy() {
         if (handCursor_) {
             glfwDestroyCursor(handCursor_);
             handCursor_ = nullptr;
+        }
+        if (ibeamCursor_) {
+            glfwDestroyCursor(ibeamCursor_);
+            ibeamCursor_ = nullptr;
         }
         if (hwnd_ && originalProc_) {
             SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
@@ -312,6 +317,9 @@ UiInput SettingsWindow::BuildInput(int framebufferWidth, int framebufferHeight,
     input.mouseDown = mouseDown_;
     input.mousePressed = mousePressed_;
     input.mouseReleased = mouseReleased_;
+    input.mouseDownRight = mouseDownRight_;
+    input.mousePressedRight = mousePressedRight_;
+    input.mouseReleasedRight = mouseReleasedRight_;
     input.scrollY = pendingScroll_;
     input.keys = pendingKeys_;
     input.chars = pendingChars_;
@@ -330,6 +338,8 @@ UiInput SettingsWindow::BuildInput(int framebufferWidth, int framebufferHeight,
 void SettingsWindow::ResetInputEdges() {
     mousePressed_ = false;
     mouseReleased_ = false;
+    mousePressedRight_ = false;
+    mouseReleasedRight_ = false;
     pendingScroll_ = 0.0f;
     pendingKeys_.clear();
     pendingChars_.clear();
@@ -343,7 +353,12 @@ void SettingsWindow::ApplyCursor(CursorType cursor) {
         return;
     }
     currentCursor_ = cursor;
-    GLFWcursor* native = cursor == CursorType::Hand ? handCursor_ : nullptr;
+    GLFWcursor* native = nullptr;
+    if (cursor == CursorType::Hand) {
+        native = handCursor_;
+    } else if (cursor == CursorType::IBeam) {
+        native = ibeamCursor_;
+    }
     glfwSetCursor(window_, native);
 }
 
@@ -448,15 +463,25 @@ void SettingsWindow::MouseButtonCallback(GLFWwindow* window, int button, int act
                                          int mods) {
     (void)mods;
     auto* self = static_cast<SettingsWindow*>(glfwGetWindowUserPointer(window));
-    if (!self || button != GLFW_MOUSE_BUTTON_LEFT) {
+    if (!self) {
         return;
     }
-    if (action == GLFW_PRESS) {
-        self->mouseDown_ = true;
-        self->mousePressed_ = true;
-    } else if (action == GLFW_RELEASE) {
-        self->mouseDown_ = false;
-        self->mouseReleased_ = true;
+    if (button == GLFW_MOUSE_BUTTON_LEFT) {
+        if (action == GLFW_PRESS) {
+            self->mouseDown_ = true;
+            self->mousePressed_ = true;
+        } else if (action == GLFW_RELEASE) {
+            self->mouseDown_ = false;
+            self->mouseReleased_ = true;
+        }
+    } else if (button == GLFW_MOUSE_BUTTON_RIGHT) {
+        if (action == GLFW_PRESS) {
+            self->mouseDownRight_ = true;
+            self->mousePressedRight_ = true;
+        } else if (action == GLFW_RELEASE) {
+            self->mouseDownRight_ = false;
+            self->mouseReleasedRight_ = true;
+        }
     }
 }
 

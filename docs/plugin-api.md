@@ -130,6 +130,7 @@ cl /nologo /std:c++17 /O2 /LD /MT /EHsc /utf-8 hello_plugin.cpp /I ..\..\..\src\
 
 - **从磁盘安装**：点击后选择包含 `plugin.json` 的文件夹。若选择的是上层文件夹，会递归查找最浅层的 `plugin.json`。
 - **从 GitHub 安装**：输入 `owner/repo`、`https://github.com/owner/repo` 或 `owner/repo@branch`，点击「从 GitHub 安装」。
+  - 仓库输入框支持完整的文本编辑操作：鼠标点击/拖拽选择、双击选词、三击全选、`Shift` + 方向键/`Home`/`End` 扩展选区、`Ctrl` + 方向键按词移动、`Ctrl+A/C/X/V`、`Delete`、`Backspace`、右侧 `×` 清空按钮，以及右键菜单（剪切/复制/粘贴/全选/清空）。
   - 仓库根目录（或浅层子目录）需要包含 `plugin.json` 和编译好的入口 DLL。
   - 勾选「使用国内镜像」时，会优先通过 `https://ghfast.top/`、`https://gh-proxy.com/` 下载仓库 zip，失败后再直连 GitHub；分支依次尝试 `main`、`master`。
   - 下载在后台线程进行，完成后自动解压、安装并重新扫描插件列表。
@@ -281,7 +282,9 @@ cl /nologo /std:c++17 /O2 /LD /MT /EHsc /utf-8 hello_plugin.cpp /I ..\..\..\src\
 
 ## 6. 完整示例
 
-`examples/plugins/hello_plugin/` 演示了：
+仓库提供两个可直接构建安装的插件示例：
+
+### 6.1 `examples/plugins/hello_plugin/`（入门）
 
 - 在 `plugin.json` 中声明 `show_overlay`（开关）、`title`（文本）、`spawn_kind`（选择）、`batch_size`（数字）四个设置项；
 - 订阅 `update`、`selection_changed`、`theme_changed`、`config_changed` 事件；
@@ -291,7 +294,24 @@ cl /nologo /std:c++17 /O2 /LD /MT /EHsc /utf-8 hello_plugin.cpp /I ..\..\..\src\
 - 使用 `config_get` / `config_set` 持久化累计生成数量；
 - 使用 `notify`、`log`、`theme_get_json`。
 
-构建后在「个性设置 → 插件 → 从磁盘安装」选择 `examples/plugins/hello_plugin` 文件夹即可体验；插件卡片下方会显示四个可直接操作的设置控件。
+### 6.2 `examples/plugins/api_showcase/`（主要 API 巡览）
+
+`api_showcase.cpp` 演示了大部分插件 API，适合作为新插件的起点：
+
+- 在 `plugin.json` 声明 6 个设置项（开关/文本/选择/数字），并在 `config_changed` 中即时生效；
+- 注册 7 个「API 示例」菜单命令：
+  - **显示工作区摘要并复制到剪贴板**：调用 `workspace_state_json`、`project_info_json`、`selection_get_json`、`theme_get_json`、`panels_json`、`clipboard_set`、`log`、`notify`；
+  - **场景操作：添加并修改物体**：调用 `scene_add_object`、`scene_select_object`、`scene_rename_object`、`scene_add_component`、`scene_get_object_json` / `scene_set_object_json`（可撤销标签）、`scene_list_objects_json`；
+  - **切换选中物体可见性**：读取选中物体 JSON，修改 `visible` 后通过 `scene_set_object_json` 写回；
+  - **生成项目报告文件**：调用 `project_list_files_json`、`project_write_text_file`、`project_read_text_file`、`clipboard_set`；
+  - **在资源管理器中显示报告文件**：调用 `project_reveal_path`；
+  - **工作区命令：保存全部**：调用 `workspace_command("save_all", nullptr)`；
+  - **工作区命令：切换亮色/暗色主题**：调用 `workspace_command("set_theme", ...)`。
+- 订阅 `update`、`selection_changed`、`scene_switched`、`scene_saved`、`project_opened`、`theme_changed`、`panel_changed`、`config_changed`、`command`、`editor_closed` 事件；
+- 绘制可切换四角位置的 DPI 感知状态浮层，使用 `draw_rect`、`draw_rect_outline`、`draw_line`、`draw_circle`、`draw_text`、`measure_text`；
+- 使用 `config_get` / `config_set` 持久化命令次数与物体序号。
+
+构建后在「个性设置 → 插件 → 从磁盘安装」选择对应示例文件夹即可体验；插件卡片下方会显示其声明的设置控件。
 
 ## 7. 注意事项与排错
 
