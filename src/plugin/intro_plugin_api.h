@@ -266,9 +266,12 @@ int (*unregister_object_type)(IntroHost* host, const char* type_id);
 // Supported types: float, int, bool, vector2, vector3, vector4, string.
 // Instances are stored with the scene document (under the scripts array, with
 // a "@plugin/<component_id>" path). They appear in the scene inspector as a
-// component card with editable fields and the normal remove button. Add an
-// instance with scene_add_plugin_component (one undoable edit); remove all
-// instances of the type from an object with scene_remove_plugin_component.
+// component card with editable fields and the normal remove button. Registered
+// components also appear after the built-ins in the inspector's add-component
+// picker (searchable by label or component_id); an entry is disabled once the
+// object already owns that component. Add an instance with
+// scene_add_plugin_component (one undoable edit); remove all instances of the
+// type from an object with scene_remove_plugin_component.
 // `update` receives the current field values each editor frame and may return
 // changed values (see IntroPluginComponentUpdateCallback). It is called only
 // while the project is open in the editor; the standalone player does not run

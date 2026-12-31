@@ -1503,11 +1503,21 @@ private:
         int itemCount = 0;
         int selectedIndex = -1;
         int pressedItem = -1;
-        // Searchable component picker: all* holds the unfiltered 14 entries;
-        // labels/hints/enabled above hold the filtered view and pickerIndex
-        // maps each visible row back to kComponentPickerTypes. The search box
-        // uses the shared single-line editor for caret, selection, clipboard,
-        // Unicode and mouse selection; undo/redo history stays per popup.
+        struct PickerEntry {
+            std::string label;
+            std::string hint;
+            bool enabled = false;
+            SceneComponentType type = SceneComponentType::Transform; // built-in entry
+            std::string componentId; // non-empty for a plugin-registered component
+        };
+        // Searchable component picker: pickerEntries holds the unfiltered
+        // built-in + plugin entries, pickerFiltered indexes the current search
+        // matches, and pickerSelected/pickerScroll address that filtered list.
+        // labels/hints/enabled above are only the visible window (at most
+        // kMaxPropertyPopupItems rows), with pickerIndex mapping each visible
+        // row back to pickerEntries. The search box uses the shared
+        // single-line editor for caret, selection, clipboard, Unicode and
+        // mouse selection; undo/redo history stays per popup.
         TextEditState search;
         bool searchFocused = false;
         double searchBlinkStart = 0.0;
@@ -1518,12 +1528,11 @@ private:
         std::vector<std::string> searchUndo;
         std::vector<std::string> searchRedo;
         Rect searchRect{};
-        std::string allLabels[kMaxPropertyPopupItems];
-        std::string allHints[kMaxPropertyPopupItems];
-        std::array<bool, kMaxPropertyPopupItems> allEnabled{};
         std::array<int, kMaxPropertyPopupItems> pickerIndex{};
-        std::array<int, kMaxPropertyPopupItems> allPickerIndex{};
-        int allItemCount = 0;
+        std::vector<PickerEntry> pickerEntries;
+        std::vector<int> pickerFiltered;
+        int pickerSelected = -1;
+        int pickerScroll = 0;
         // Bone indices represented by the rows of a bone-picker popup; row 0
         // is always the 根 / 无 option and has no entry here.
         std::vector<int> boneChoices;
@@ -2545,6 +2554,7 @@ private:
                               const std::vector<int>* boneChoices = nullptr);
     bool SetSceneUiEnum(Panel& panel, int uiField, int optionIndex);
     bool AddComponentToActiveObject(Panel& panel, SceneComponentType type);
+    bool AddPluginComponentToActiveObject(Panel& panel, const std::string& componentId);
     bool RemoveSceneComponentFromActiveObject(Panel& panel, SceneComponentType type);
     bool ToggleActiveObjectVisibility(Panel& panel);
     bool RemoveLightFromActiveObject(Panel& panel);

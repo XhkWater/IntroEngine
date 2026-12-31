@@ -112,6 +112,12 @@ struct PluginObjectTypeInfo {
     std::string pluginId;
 };
 
+struct PluginComponentInfo {
+    std::string id;
+    std::string label;
+    std::string pluginId;
+};
+
 // Vulkan state handed to plugin panel draw callbacks for one editor frame.
 // Handles are stored as uint64_t so this header stays free of <vulkan/vulkan.h>.
 struct PluginVulkanFrameContext {
@@ -222,6 +228,9 @@ public:
 
     // ---- v3 plugin components ----
     bool HasComponentType(const std::string& componentId) const;
+    // All component definitions in registration order (used by the inspector's
+    // 添加组件 picker in addition to the built-in component types).
+    std::vector<PluginComponentInfo> ComponentTypes() const;
     // Field definitions of a registered plugin component (for the inspector's
     // script-component field rendering). Returns nullptr when unregistered.
     const ScriptClassInfo* FindComponentClassInfo(const std::string& componentId) const;
@@ -230,6 +239,14 @@ public:
     bool UpdatePluginComponent(const std::string& componentId, int objectId, float dt,
                                const std::string& fieldsJson,
                                std::string* outFieldsJson) const;
+#ifdef INTRO_SOURCE_DIR
+    // In-process registration used by the built-in self-test to cover the
+    // inspector's component picker without installing a DLL into the user's
+    // real plugin directory. Entries are not owned by a plugin runtime.
+    bool RegisterTestComponent(const std::string& componentId, const std::string& label,
+                               const std::string& fieldsJson);
+    bool UnregisterTestComponent(const std::string& componentId);
+#endif
 
     // Editor binding: called by EditorWindow. While bound, plugin hooks receive
     // editor events, plugin panels draw inside the editor's Vulkan frame and

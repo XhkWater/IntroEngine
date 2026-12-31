@@ -622,27 +622,6 @@ void EditorWorkspace::OpenComponentPicker(Panel& panel) {
     propertyPopup_.field = ScenePropertyField::None;
     propertyPopup_.anchor = anchor;
     propertyPopup_.searchFocused = true;
-    const SceneComponentType* types = kComponentPickerTypes;
-    propertyPopup_.itemCount = kComponentPickerCount;
-    const bool hasUi = object->ui.has_value();
-    for (int i = 0; i < kComponentPickerCount; ++i) {
-        const bool owned = state.doc.HasComponent(state.activeObject, types[i]);
-        propertyPopup_.labels[i] = SceneComponentDisplayName(types[i]);
-        if (types[i] == SceneComponentType::MeshRenderer ||
-            types[i] == SceneComponentType::Collider) {
-            // Mesh Renderer / Collider are repeatable: every click appends.
-            propertyPopup_.enabled[i] = true;
-            propertyPopup_.hints[i] = owned ? "可添加多个" : "";
-        } else {
-            const bool uiType = SceneComponentIsUi(types[i]);
-            propertyPopup_.enabled[i] = types[i] != SceneComponentType::Transform && !owned &&
-                                        !(uiType && hasUi);
-            propertyPopup_.hints[i] = types[i] == SceneComponentType::Transform
-                                          ? "已有（唯一）"
-                                          : (uiType && hasUi ? "已有 UI 组件" : (owned ? "已有" : ""));
-        }
-    }
-    propertyPopup_.selectedIndex = -1;
     LayoutPropertyPopup();
 }
 
@@ -1052,6 +1031,26 @@ bool EditorWorkspace::AddComponentToActiveObject(Panel& panel, SceneComponentTyp
         label = "添加 Rigidbody 组件";
     }
     CommitSceneHistory(panel, label);
+    return true;
+}
+
+bool EditorWorkspace::AddPluginComponentToActiveObject(Panel& panel,
+                                                       const std::string& componentId) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded || ActiveScenePanelId() != panel.id) {
+        return false;
+    }
+    const SceneObject* activeBefore = panel.scene.doc.FindObject(panel.scene.activeObject);
+    if (activeBefore == nullptr || !activeBefore->linkedSceneFile.empty()) {
+        return false;
+    }
+    std::string error;
+    if (!AddPluginComponentWithHistory(panel.scene.activeObject, componentId, &error)) {
+        return false;
+    }
+    panel.scene.componentsExpanded = true;
+    LayoutSceneProperties(panel);
+    ClampScenePropertiesScroll(panel);
     return true;
 }
 

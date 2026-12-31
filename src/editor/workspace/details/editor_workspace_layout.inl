@@ -539,6 +539,13 @@ void EditorWorkspace::SurroundLeaf(LayoutNode* leaf, std::unique_ptr<LayoutNode>
 void EditorWorkspace::RenumberTitles() {
     int counts[4] = {0, 0, 0, 0};
     for (auto& panel : panels_) {
+        // Plugin panels keep the title chosen by their plugin (default or via
+        // panel_set_title) and are not part of the built-in numbering. They
+        // must also never index the four-entry built-in type counter: doing so
+        // writes counts[4] past the end of the stack array.
+        if (panel->type == PanelType::Plugin) {
+            continue;
+        }
         const int typeIndex = static_cast<int>(panel->type);
         ++counts[typeIndex];
         if (panel->type == PanelType::SceneEditor) {

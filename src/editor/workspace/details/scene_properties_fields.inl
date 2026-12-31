@@ -23,6 +23,15 @@ bool ContainsKey(const UiInput& input, int key) {
     return std::find(input.keys.begin(), input.keys.end(), key) != input.keys.end();
 }
 
+bool SceneObjectHasPluginComponent(const SceneObject& object,
+                                   const std::string& componentId) {
+    const std::string path = "@plugin/" + componentId;
+    for (const SceneScriptInstance& script : object.scripts) {
+        if (script.path == path && script.className == componentId) return true;
+    }
+    return false;
+}
+
 std::string TrimNumberText(const std::string& text) {
     size_t start = 0;
     size_t end = text.size();

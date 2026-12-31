@@ -42,6 +42,7 @@ struct Runtime {
     fs::path directory;
     HMODULE module = nullptr;
     const IntroPluginDescriptor* desc = nullptr;
+    IntroHostApi api{};
     std::map<std::string, std::string> config;
     fs::path configPath;
     bool onLoadOk = false;
@@ -718,9 +719,15 @@ bool PluginManager::Impl::LoadPlugin(const std::string& id, std::string* error) 
     Runtime* raw = runtime.get();
     runtimes[id] = std::move(runtime);
 
+    // Each plugin gets its own copy of the host table with IntroHost* bound to
+    // its runtime. Plugins commonly store this pointer for their whole lifetime,
+    // so sharing one table would make g_api->host drift to whichever plugin
+    // loaded most recently and break ownership of unregister/remove calls.
+    raw->api = api;
+    raw->api.host = reinterpret_cast<IntroHost*>(raw);
     int loadedOk = 1;
     if (desc->on_load) {
-        loadedOk = desc->on_load(&api);
+        loadedOk = desc->on_load(&raw->api);
     }
     if (!loadedOk) {
         RemoveRuntimeBindings(raw);
@@ -2858,6 +2865,15 @@ bool PluginManager::HasComponentType(const std::string& componentId) const {
     return false;
 }
 
+std::vector<PluginComponentInfo> PluginManager::ComponentTypes() const {
+    std::vector<PluginComponentInfo> result;
+    result.reserve(impl_->components.size());
+    for (const ComponentEntry& entry : impl_->components) {
+        result.push_back({entry.id, entry.label, entry.pluginId});
+    }
+    return result;
+}
+
 const ScriptClassInfo* PluginManager::FindComponentClassInfo(
     const std::string& componentId) const {
     for (const ComponentEntry& entry : impl_->components) {
@@ -2883,6 +2899,38 @@ bool PluginManager::UpdatePluginComponent(const std::string& componentId, int ob
     }
     return false;
 }
+
+#ifdef INTRO_SOURCE_DIR
+bool PluginManager::RegisterTestComponent(const std::string& componentId,
+                                          const std::string& label,
+                                          const std::string& fieldsJson) {
+    if (!ValidPluginId(componentId) || componentId.size() > 64) return false;
+    for (const ComponentEntry& entry : impl_->components) {
+        if (entry.id == componentId) return false;
+    }
+    ComponentEntry entry;
+    entry.id = componentId;
+    entry.label = label.empty() ? componentId : label;
+    entry.pluginId = "intro.self_test";
+    entry.info.name = componentId;
+    entry.info.sourcePath = "@plugin/" + componentId;
+    if (!ParseComponentFieldsJson(fieldsJson.c_str(), &entry.info)) return false;
+    entry.owner = nullptr; // test-owned: never unloaded with a DLL runtime
+    impl_->components.push_back(std::move(entry));
+    return true;
+}
+
+bool PluginManager::UnregisterTestComponent(const std::string& componentId) {
+    const size_t before = impl_->components.size();
+    impl_->components.erase(
+        std::remove_if(impl_->components.begin(), impl_->components.end(),
+                       [&](const ComponentEntry& entry) {
+                           return entry.owner == nullptr && entry.id == componentId;
+                       }),
+        impl_->components.end());
+    return impl_->components.size() != before;
+}
+#endif
 
 void PluginManager::SetPanelInput(const UiInput& input) { impl_->panelInput = input; }
 

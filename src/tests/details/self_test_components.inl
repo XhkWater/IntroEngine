@@ -464,6 +464,75 @@
             (void)platform::SetClipboardUtf8(previousClipboard);
             sendKeys({GLFW_KEY_ESCAPE});
         }
+        {
+            // Plugin-registered components are part of the same add-component
+            // picker. The in-process test definition follows the exact code
+            // path used for DLL components without touching user plugin data.
+            const std::string testComponent = "self_test.spinner";
+            const bool registered = Plugins().RegisterTestComponent(
+                testComponent, "SelfTest Spinner",
+                R"([{"name":"speed","type":"float","default":2.0},{"name":"running","type":"bool","default":true}])");
+            check(registered, "the self-test registers a plugin-style component definition");
+            if (registered) {
+                const bool opened = clickAddComponent();
+                check(opened && ws.ComponentPickerOpen() &&
+                          ws.PropertyPopupItemCount() == 15 &&
+                          ws.PropertyPopupItemLabelAt(14) == "SelfTest Spinner" &&
+                          ws.PropertyPopupItemEnabled(14) &&
+                          ws.PropertyPopupItemHintAt(14).empty(),
+                      "the add-component picker appends a registered plugin component after the built-ins");
+                UiInput typing;
+                typing.time = advance();
+                typing.mouseX = idle.mouseX;
+                typing.mouseY = idle.mouseY;
+                typing.chars.assign({'s', 'e', 'l', 'f', 't', 'e', 's', 't'});
+                (void)ws.Update(typing);
+                check(ws.ComponentPickerOpen() &&
+                          ws.PropertyPopupItemCount() == 1 &&
+                          ws.PropertyPopupItemLabelAt(0) == "SelfTest Spinner" &&
+                          ws.PropertyPopupItemEnabled(0),
+                      "searching the picker finds a plugin component by its display label");
+                sendKeys({GLFW_KEY_ENTER});
+                std::string sceneWithPlugin;
+                (void)ws.GetActiveSceneJson(&sceneWithPlugin);
+                check(!ws.ComponentPickerOpen() &&
+                          sceneWithPlugin.find("\"@plugin/" + testComponent + "\"") !=
+                              std::string::npos,
+                      "Enter on a plugin component adds its serialized @plugin instance");
+                (void)clickAddComponent();
+                check(ws.ComponentPickerOpen() &&
+                          ws.PropertyPopupItemCount() == 15 &&
+                          !ws.PropertyPopupItemEnabled(14) &&
+                          ws.PropertyPopupItemHintAt(14) == "已有",
+                      "an owned plugin component is disabled in the picker with the 已有 hint");
+                sendKeys({GLFW_KEY_ESCAPE});
+                (void)ws.UndoSceneHistory(panel);
+                std::string sceneAfterUndo;
+                (void)ws.GetActiveSceneJson(&sceneAfterUndo);
+                check(sceneAfterUndo.find("\"@plugin/" + testComponent + "\"") ==
+                          std::string::npos,
+                      "undo removes the plugin component added through the picker");
+                (void)clickAddComponent();
+                UiInput idSearch;
+                idSearch.time = advance();
+                idSearch.mouseX = idle.mouseX;
+                idSearch.mouseY = idle.mouseY;
+                idSearch.chars.assign(testComponent.begin(), testComponent.end());
+                (void)ws.Update(idSearch);
+                check(ws.ComponentPickerOpen() &&
+                          ws.PropertyPopupItemCount() == 1 &&
+                          ws.PropertyPopupItemLabelAt(0) == "SelfTest Spinner",
+                      "the plugin component id is searchable in the picker");
+                sendKeys({GLFW_KEY_ESCAPE});
+                check(Plugins().UnregisterTestComponent(testComponent),
+                      "the self-test component definition unregisters cleanly");
+                (void)clickAddComponent();
+                check(ws.ComponentPickerOpen() && ws.PropertyPopupItemCount() == 14 &&
+                          ws.PropertyPopupItemLabelAt(13) == "Rigidbody",
+                      "unregistering the plugin component restores the built-in-only picker");
+                sendKeys({GLFW_KEY_ESCAPE});
+            }
+        }
         sendKeys({GLFW_KEY_S}, true, false, false);
         check(!ws.SceneDirty(panel) && ws.PanelTitleAt(0) == "transform-components.iscene",
               "Ctrl+S saves the component edits and clears the dirty marker");

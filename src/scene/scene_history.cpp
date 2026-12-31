@@ -582,20 +582,27 @@ bool EditorWorkspace::SelectSceneObject(int objectId) {
 }
 
 std::string EditorWorkspace::PanelListJson() const {
-    std::string out = "[";
+    // Documented v3 shape: comma separated "panelId:type" tokens such as
+    // "3:scene,4:com.example.panel". Plugin panels report their registered type
+    // id so a plugin can find and re-activate its own existing instances.
+    std::string out;
     bool first = true;
     for (int i = 0; i < PanelCount(); ++i) {
         const int panelId = PanelIdAt(i);
         const PanelType type = PanelTypeAt(i);
-        const char* name = type == PanelType::SceneEditor      ? "scene"
-                           : type == PanelType::CodeEditor     ? "code"
-                           : type == PanelType::FileExplorer   ? "explorer"
-                                                               : "material";
+        std::string name = "unknown";
+        if (type == PanelType::SceneEditor) name = "scene";
+        else if (type == PanelType::CodeEditor) name = "code";
+        else if (type == PanelType::FileExplorer) name = "explorer";
+        else if (type == PanelType::MaterialGraph) name = "material";
+        else if (type == PanelType::Plugin) {
+            const Panel* panel = FindPanel(panelId);
+            name = panel && !panel->pluginTypeId.empty() ? panel->pluginTypeId : "plugin";
+        }
         if (!first) out += ",";
         first = false;
-        out += "{\"id\":" + std::to_string(panelId) + ",\"type\":\"" + name + "\"}";
+        out += std::to_string(panelId) + ":" + name;
     }
-    out += "]";
     return out;
 }
 

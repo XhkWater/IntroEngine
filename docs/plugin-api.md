@@ -158,7 +158,7 @@ int unregister_object_type(host, type_id);
 - `template_json` 是普通 `.iscene` 物体 JSON（`transform`、`components`、`mesh`、`meshRenderers`、`light`、`camera`……），不需要 `id`。
 - `scene_add_object(host, type_id, parent_id, name)` 可用插件类型创建：宿主先建空物体，再用模板替换对象字段，`type` 保持为 type_id，最终作为一次可撤销编辑。`.iscene` 会原样保存/读取该自定义 `type` 字符串。
 - 插件分类自动追加到大纲「添加物体」菜单和场景「添加物体」菜单末尾（最多显示 8 个分类，每分类最多 8 个类型）；点选分类弹出该分类的类型列表，点击类型即按模板在目标集合中创建并选中，记一次撤销历史。若通过菜单添加，`template_json` 的 `name` 或宿主默认命名生效。
-- **尚未提供**：插件注册「组件」（与 Transform/Collider 同级、随 DLL 安装即用、带脚本式生命周期）的 API。
+- 插件也可以注册可复用「组件」（带字段与脚本式更新回调）；见下方「插件组件」一节。
 
 ## 8. 宿主拦截钩子（API 3 新）
 
@@ -205,9 +205,10 @@ int scene_remove_plugin_component(host, object_id, component_id);
 - **字段定义**：`fields_json` 是最多 32 项的 JSON 数组：`{"name":"speed","type":"float","default":1.5}`。支持 `float`、`int`、`bool`、`vector2`、`vector3`、`vector4`、`string`；默认值按类型写数字 / 布尔 / 字符串 / 数字数组。
 - **添加/移除**：`scene_add_plugin_component` 往活动场景的指定物体追加一个实例（一次可撤销编辑）；`scene_remove_plugin_component` 移除该物体上所有该类型实例。重复调用添加会得到多个独立实例。
 - **检查器卡片**：实例按「脚本组件」同款卡片显示在场景检查器中（标题为组件 id，字段可编辑、右侧 × 可移除），无需额外代码。字段编辑、撤销/重做、场景保存都走已有脚本组件通道。
+- **添加组件下拉框**：`register_component` 成功后，组件会追加在检查器「＋ 添加组件」选择器的内置条目之后，显示 `label`，并可按 `label` 或 `component_id` 搜索。点击（或按 Enter）走与 `scene_add_plugin_component` 相同的可撤销添加路径并立即生成检查器卡片；该物体已有同类实例时条目禁用并提示「已有」。条目超过一屏（16 行）时可用鼠标滚轮滚动；搜索会匹配全部已注册组件，不受可见窗口限制。
 - **场景序列化**：实例保存在 `.iscene` 的 `scripts` 数组里，`path` 为 `@plugin/<component_id>`、`class` 为组件 id，字段值照常保存/读取。
 - **生命周期（更新回调）**：编辑器每个主窗口帧对**每个打开的 Scene 编辑器**里的每个实例调用一次 `update`（主线程）。`fields_json` 是当前字段值对象。返回 0 表示不修改；返回 1 并在 `result_json`（≤16384 字节）写入同名字段的 JSON 对象（如 `{"phase":12.5}`），宿主把匹配类型的值写回实例并标脏场景（不新增撤销历史、不保存到磁盘，等待正常保存）。`dt` 为该帧秒数。
-- **不运行的地方**：独立播放器（运行项目）**不会**执行插件组件回调，只跳过这些实例；`scripts` 中 `@plugin/` 路径也不会进入脚本编译器。插件组件目前只能通过 `scene_add_plugin_component` 或菜单/快捷键调用添加（内置的「添加组件」选择器尚未列出插件组件）。
+- **不运行的地方**：独立播放器（运行项目）**不会**执行插件组件回调，只跳过这些实例；`scripts` 中 `@plugin/` 路径也不会进入脚本编译器。除「添加组件」选择器外，也可通过 `scene_add_plugin_component` 或菜单/快捷键调用添加。
 - 卸载插件会注销定义与回调，但场景里的实例保留；重新安装同 id 插件后继续可用，检查器字段丢失定义时按已存字段值兜底显示。
 
 示例见 `examples/plugins/api_showcase/`：注册 `com.example.api_showcase.spinner`（`speed`、`enabled`、`phase`、`title` 四个字段），`update` 每帧按 `speed` 推进 `phase` 并写回检查器；菜单里有「为选中物体添加 Showcase 旋转器」「移除 Showcase 旋转器」。
