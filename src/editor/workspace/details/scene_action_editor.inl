@@ -2918,6 +2918,7 @@ void EditorWorkspace::DrawSceneActionEditor(DrawList& drawList, Panel& panel) {
         const SceneActionCurveLayoutRects curve =
             ComputeSceneActionCurveLayout(layout, panel.rect, scale_);
         if (curve.panel.w > 0.0f && curve.panel.h > 0.0f) {
+            DrawLayerScope overlay(drawList, DrawLayer::Overlay);
             drawList.AddRoundedRect({curve.panel.x - S(1.0f), curve.panel.y + S(3.0f),
                                      curve.panel.w + S(2.0f), curve.panel.h + S(2.0f)},
                                     S(10.0f), WithAlpha(Color{0, 0, 0, 255}, 70));

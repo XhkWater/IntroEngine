@@ -1562,6 +1562,7 @@ void MaterialEditor::Impl::DrawPopup(DrawList& dl) {
     if (popupKind == PopupKind::None || popupItems.empty()) {
         return;
     }
+    DrawLayerScope overlay(dl, DrawLayer::Overlay);
     dl.ResetScissor();
     const float radius = S(10.0f);
     dl.AddRoundedRect({popupRect.x, popupRect.y + S(5.0f), popupRect.w, popupRect.h}, radius,
@@ -1614,6 +1615,7 @@ void MaterialEditor::Impl::DrawSaveDialog(DrawList& dl) {
         saveDialogCancelRect = {};
         return;
     }
+    DrawLayerScope overlay(dl, DrawLayer::Overlay);
     dl.ResetScissor();
     dl.AddRect(bodyRect, Color{0, 0, 0, static_cast<uint8_t>(palette.dark ? 145 : 72)});
     const float width = std::min(S(430.0f), std::max(S(240.0f), bodyRect.w - S(32.0f)));

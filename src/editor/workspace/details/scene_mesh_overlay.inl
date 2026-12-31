@@ -565,6 +565,7 @@ void EditorWorkspace::DrawSceneMaterialPalette(DrawList& drawList, const Panel& 
     if (buttons.empty()) {
         return;
     }
+    DrawLayerScope overlay(drawList, DrawLayer::Overlay);
     const bool interactive = !actionMenu_.open && modal_.kind == ModalKind::None &&
                              propertyPopup_.kind == PropertyPopupKind::None &&
                              !HasScenePropertyEdit();

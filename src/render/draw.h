@@ -16,6 +16,13 @@ enum class PrimitiveKind : uint8_t {
     Image,
 };
 
+// Menu / popup overlays are drawn in their own layer after plugin panels so
+// a plugin's native Vulkan content can never cover host menus and dialogs.
+enum class DrawLayer : uint8_t {
+    Base = 0,
+    Overlay = 1,
+};
+
 struct UiVertex {
     float x = 0.0f;
     float y = 0.0f;
@@ -26,6 +33,7 @@ struct UiVertex {
 
 struct DrawCommand {
     PrimitiveKind kind = PrimitiveKind::Solid;
+    DrawLayer layer = DrawLayer::Base;
     Rect scissor{0.0f, 0.0f, 1.0e9f, 1.0e9f};
     bool clip = false;
     uint32_t first = 0;
@@ -58,6 +66,8 @@ public:
     void Clear();
     void SetScissor(const Rect& rect);
     void ResetScissor();
+    void SetLayer(DrawLayer layer) { layer_ = layer; }
+    DrawLayer Layer() const { return layer_; }
 
     void AddRect(const Rect& rect, Color color);
     void AddSolidRects(const SolidRect* rects, size_t count);
@@ -104,6 +114,24 @@ private:
     std::vector<DrawImage> images_;
     Rect scissor_{0.0f, 0.0f, 1.0e9f, 1.0e9f};
     bool clip_ = false;
+    DrawLayer layer_ = DrawLayer::Base;
+};
+
+// RAII helper for drawing a menu / popup into the overlay layer while keeping
+// nested overlay calls and the caller's current layer intact.
+class DrawLayerScope {
+public:
+    DrawLayerScope(DrawList& list, DrawLayer layer)
+        : list_(list), previous_(list.Layer()) {
+        list_.SetLayer(layer);
+    }
+    ~DrawLayerScope() { list_.SetLayer(previous_); }
+    DrawLayerScope(const DrawLayerScope&) = delete;
+    DrawLayerScope& operator=(const DrawLayerScope&) = delete;
+
+private:
+    DrawList& list_;
+    DrawLayer previous_;
 };
 
 } // namespace intro

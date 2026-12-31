@@ -22,6 +22,7 @@ void DrawList::Clear() {
     images_.clear();
     scissor_ = {0.0f, 0.0f, 1.0e9f, 1.0e9f};
     clip_ = false;
+    layer_ = DrawLayer::Base;
 }
 
 void DrawList::SetScissor(const Rect& rect) {
@@ -45,9 +46,11 @@ bool DrawList::SameScissor(const DrawCommand& cmd, bool clip, const Rect& rect) 
 
 void DrawList::Ensure(PrimitiveKind kind) {
     if (commands_.empty() || commands_.back().kind != kind ||
+        commands_.back().layer != layer_ ||
         !SameScissor(commands_.back(), clip_, scissor_)) {
         DrawCommand command;
         command.kind = kind;
+        command.layer = layer_;
         command.scissor = scissor_;
         command.clip = clip_;
         command.first = static_cast<uint32_t>(vertices_.size());
@@ -58,6 +61,7 @@ void DrawList::Ensure(PrimitiveKind kind) {
 void DrawList::EnsureImage() {
     DrawCommand command;
     command.kind = PrimitiveKind::Image;
+    command.layer = layer_;
     command.scissor = scissor_;
     command.clip = clip_;
     command.first = static_cast<uint32_t>(vertices_.size());

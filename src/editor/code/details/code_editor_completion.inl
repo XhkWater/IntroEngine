@@ -268,6 +268,7 @@ void CodeEditor::DrawCompletionPopup(DrawList& drawList) {
     if (popup.w <= 0.0f || count == 0) {
         return;
     }
+    DrawLayerScope overlay(drawList, DrawLayer::Overlay);
     const float padding = S(kCompletionPadding);
     const float rowHeight = S(kCompletionRowHeight);
     const float radius = S(6.0f);

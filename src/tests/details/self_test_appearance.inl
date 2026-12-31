@@ -74,6 +74,21 @@
                   darkPicked && lightPicked && systemPicked && !themeDraw.Vertices().empty(),
               "个性设置 exposes clickable 跟随系统 / 浅色 / 深色 theme choices and notifies the host");
 
+        DrawList layerDraw;
+        layerDraw.AddRect({0.0f, 0.0f, 8.0f, 8.0f}, Color{255, 255, 255, 255});
+        {
+            DrawLayerScope overlay(layerDraw, DrawLayer::Overlay);
+            layerDraw.AddRect({1.0f, 1.0f, 8.0f, 8.0f}, Color{255, 255, 255, 255});
+        }
+        layerDraw.AddRect({2.0f, 2.0f, 8.0f, 8.0f}, Color{255, 255, 255, 255});
+        const bool layerCommandsOk =
+            layerDraw.Commands().size() == 3 &&
+            layerDraw.Commands()[0].layer == DrawLayer::Base &&
+            layerDraw.Commands()[1].layer == DrawLayer::Overlay &&
+            layerDraw.Commands()[2].layer == DrawLayer::Base;
+        check(layerCommandsOk,
+              "DrawLayerScope places menus and popups in the overlay layer and restores the base layer");
+
         const std::filesystem::path templateStoreDir = workRoot / L"template-project-store";
         std::filesystem::create_directories(templateStoreDir, ec);
         const std::filesystem::path templateParent = workRoot / L"template-projects";

@@ -614,6 +614,7 @@ void EditorWorkspace::DrawOutlinerDragOverlay(DrawList& drawList) {
     if (outlinerDragPanelId_ < 0 || outlinerDragIds_.empty()) {
         return;
     }
+    DrawLayerScope overlay(drawList, DrawLayer::Overlay);
     const std::string label =
         outlinerDragIds_.size() > 1
             ? "移动 " + std::to_string(outlinerDragIds_.size()) + " 项"

@@ -964,6 +964,7 @@ void EditorPage::Draw(DrawList& drawList) {
 }
 
 void EditorPage::DrawMenuBar(DrawList& drawList) {
+    DrawLayerScope overlay(drawList, DrawLayer::Overlay);
     drawList.AddRect(layout_.menuBar, theme_.navBg);
     drawList.AddRect({0.0f, layout_.menuBar.bottom() - std::max(1.0f, S(1.0f)), width_,
                       std::max(1.0f, S(1.0f))},
@@ -995,6 +996,7 @@ void EditorPage::DrawMenuDropdown(DrawList& drawList, int menu) {
     if (alpha <= 0.001f) {
         return;
     }
+    DrawLayerScope overlay(drawList, DrawLayer::Overlay);
     const float slide = (1.0f - alpha) * S(10.0f);
     const float radius = S(10.0f);
     const float border = std::max(1.0f, S(1.0f));
@@ -1070,6 +1072,7 @@ void EditorPage::DrawHistorySubmenu(DrawList& drawList) {
     if (alpha <= 0.001f) {
         return;
     }
+    DrawLayerScope overlay(drawList, DrawLayer::Overlay);
     const float slide = (1.0f - open) * S(8.0f);
     Rect menu = layout_.historyRect;
     menu.y -= slide;

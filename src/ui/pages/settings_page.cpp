@@ -624,10 +624,10 @@ void SettingsPage::HandleInput(const UiInput& input) {
         return;
     }
 
-    if ((tab_ == Tab::Shortcuts || tab_ == Tab::Plugins) &&
+    if ((tab_ == Tab::Appearance || tab_ == Tab::Shortcuts || tab_ == Tab::Plugins) &&
         std::fabs(input.scrollY) > 0.0001f) {
         const Rect& viewport =
-            tab_ == Tab::Shortcuts ? layout_.listViewport : layout_.pluginList;
+            tab_ == Tab::Plugins ? layout_.pluginList : layout_.listViewport;
         if (viewport.contains(mouseX_, mouseY_)) {
             scroll_ = std::clamp(scroll_ - input.scrollY * S(64.0f), 0.0f, layout_.maxScroll);
         }
@@ -688,7 +688,8 @@ void SettingsPage::HandleInput(const UiInput& input) {
                 }
             }
             for (size_t i = 0; i < layout_.pluginThemeOptions.size(); ++i) {
-                if (!layout_.pluginThemeOptions[i].contains(input.mouseX, input.mouseY)) {
+                if (!layout_.listViewport.contains(input.mouseX, input.mouseY) ||
+                    !layout_.pluginThemeOptions[i].contains(input.mouseX, input.mouseY)) {
                     continue;
                 }
                 const std::string id = layout_.pluginThemeIds[i];
@@ -1092,14 +1093,27 @@ void SettingsPage::ComputeLayout() {
                 contentX + static_cast<float>(i) * (themeWidth + themeGap), themeY,
                 themeWidth, S(44.0f)};
         }
+        const float pluginTop = themeY + S(44.0f) + S(12.0f);
+        const float pluginBottom = height_ - S(20.0f);
+        layout.listViewport = {contentX, pluginTop, contentWidth,
+                               std::max(0.0f, pluginBottom - pluginTop)};
         layout.pluginThemeOptions.clear();
         layout.pluginThemeIds.clear();
-        float pluginThemeY = themeY + S(44.0f) + S(12.0f);
-        for (const PluginThemeInfo& themeInfo : Plugins().Themes()) {
+        const std::vector<PluginThemeInfo> pluginThemes = Plugins().Themes();
+        const float rowHeight = S(38.0f);
+        const float rowGap = S(8.0f);
+        const float contentHeight =
+            pluginThemes.empty()
+                ? 0.0f
+                : static_cast<float>(pluginThemes.size()) * (rowHeight + rowGap) - rowGap;
+        layout.maxScroll = std::max(0.0f, contentHeight - layout.listViewport.h);
+        scroll_ = std::clamp(scroll_, 0.0f, layout.maxScroll);
+        float pluginThemeY = pluginTop - scroll_;
+        for (const PluginThemeInfo& themeInfo : pluginThemes) {
             layout.pluginThemeIds.push_back(themeInfo.id);
             layout.pluginThemeOptions.push_back(
-                {contentX, pluginThemeY, std::min(contentWidth, S(360.0f)), S(38.0f)});
-            pluginThemeY += S(46.0f);
+                {contentX, pluginThemeY, std::min(contentWidth, S(360.0f)), rowHeight});
+            pluginThemeY += rowHeight + rowGap;
         }
     } else if (tab_ == Tab::Plugins) {
         layout.heading = {contentX, S(22.0f), contentWidth, S(24.0f)};
@@ -1340,7 +1354,8 @@ void SettingsPage::UpdateCursor() {
             }
         }
         for (const Rect& option : layout_.pluginThemeOptions) {
-            if (option.w > 1.0f && option.contains(mouseX_, mouseY_)) {
+            if (option.w > 1.0f && layout_.listViewport.contains(mouseX_, mouseY_) &&
+                option.contains(mouseX_, mouseY_)) {
                 cursor_ = CursorType::Hand;
                 return;
             }
@@ -1513,10 +1528,15 @@ void SettingsPage::Draw(DrawList& drawList) {
                                    ThemeModeLabel(mode), kFaceRegular, labelPx,
                                    selected ? theme_.text : theme_.textDim, labelWidth);
     }
+    drawList.SetScissor(layout_.listViewport);
     for (size_t i = 0; i < layout_.pluginThemeOptions.size(); ++i) {
         if (i >= layout_.pluginThemeIds.size()) break;
         const std::string& themeId = layout_.pluginThemeIds[i];
         const Rect& option = layout_.pluginThemeOptions[i];
+        if (option.bottom() < layout_.listViewport.y ||
+            option.y > layout_.listViewport.bottom()) {
+            continue;
+        }
         Theme preview;
         const bool built = Plugins().BuildPluginTheme(themeId, &preview);
         const bool selected = pluginTheme_ == themeId;
@@ -1558,6 +1578,27 @@ void SettingsPage::Draw(DrawList& drawList) {
                                       fonts_.Measure(tag, kFaceRegular, tagPx),
                          BaselineInRect(option, kFaceRegular, tagPx), tag, kFaceRegular, tagPx,
                          theme_.textFaint);
+    }
+    drawList.ResetScissor();
+
+    if (layout_.maxScroll > 0.0f) {
+        const float trackWidth = S(6.0f);
+        const float trackX = layout_.listViewport.right() - S(2.0f) - trackWidth;
+        const float trackY = layout_.listViewport.y + S(2.0f);
+        const float trackHeight = std::max(0.0f, layout_.listViewport.h - S(4.0f));
+        const float contentHeight = layout_.listViewport.h + layout_.maxScroll;
+        const float thumbHeight =
+            std::max(S(28.0f), trackHeight * (layout_.listViewport.h /
+                                              std::max(contentHeight, 1.0f)));
+        const float travel = std::max(0.0f, trackHeight - thumbHeight);
+        const float thumbY =
+            trackY + travel * std::clamp(scroll_ / layout_.maxScroll, 0.0f, 1.0f);
+        if (trackHeight > 0.0f) {
+            drawList.AddRoundedRect({trackX, trackY, trackWidth, trackHeight},
+                                    trackWidth * 0.5f, WithAlpha(theme_.divider, 150));
+            drawList.AddRoundedRect({trackX, thumbY, trackWidth, thumbHeight},
+                                    trackWidth * 0.5f, theme_.textDim);
+        }
     }
     } else if (tab_ == Tab::Shortcuts) {
     drawList.AddText(fonts_, layout_.heading.x,

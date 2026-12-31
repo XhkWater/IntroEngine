@@ -5,5 +5,25 @@
   "author": "Intro Engine",
   "description": "API v3 示例：自有菜单、可重绑快捷键、自定义主题、可停靠 Vulkan 面板、自定义物体类型。",
   "entry": "hello_plugin.dll",
-  "thirdParty": true
+  "thirdParty": true,
+  "themes": [
+    {
+      "id": "com.example.hello.ocean",
+      "label": "Hello Ocean",
+      "baseMode": "dark",
+      "colors": {
+        "window_bg": "#0b1a24", "content_bg": "#0e2230", "nav_bg": "#081621",
+        "editor_bg": "#091824", "accent": "#3fb6c9", "accent_hover": "#55c8db",
+        "accent_pressed": "#2d97a8", "text": "#e2f2f7", "text_dim": "#9fc0cc",
+        "menu_bg": "#102a3a", "menu_border": "#1e4558",
+        "code_bg": "#081722", "code_gutter_bg": "#0a1d29",
+        "code_line_highlight": "#123243", "code_selection": "#1d4b60",
+        "syntax_text": "#d7edf4", "syntax_keyword": "#7fd7ff", "syntax_string": "#a5e6b8",
+        "syntax_number": "#ffcf8a", "syntax_comment": "#618796", "syntax_function": "#8fd0ff",
+        "syntax_type": "#e9c46a", "syntax_punctuation": "#b7d4de",
+        "syntax_heading": "#9fe0ff", "syntax_link": "#7fd7ff", "syntax_tag": "#f4a261",
+        "syntax_attribute": "#f6bd60", "syntax_property": "#c3a6ff"
+      }
+    }
+  ]
 }

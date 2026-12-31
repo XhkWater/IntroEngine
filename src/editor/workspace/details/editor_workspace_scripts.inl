@@ -220,6 +220,7 @@ void EditorWorkspace::DrawScriptOutput(DrawList& drawList) {
     if (drawer.w <= 1.0f || drawer.h <= 1.0f) {
         return;
     }
+    DrawLayerScope overlay(drawList, DrawLayer::Overlay);
     // Soft shadow, surface and hairline border.
     drawList.AddRoundedRect({drawer.x + S(2.0f), drawer.y + S(8.0f), drawer.w, drawer.h},
                             S(12.0f), WithAlpha(theme_.shadow, 70));

@@ -1527,8 +1527,17 @@
                   "timeline rows are laid out top-to-bottom in chronological order");
             DrawList historyDraw;
             historyPage.Draw(historyDraw);
-            check(!historyDraw.Vertices().empty(),
-                  "the history flyout renders through the normal 2D draw list");
+            bool sawOverlay = false;
+            bool overlayStillOnTop = true;
+            for (const DrawCommand& command : historyDraw.Commands()) {
+                if (command.layer == DrawLayer::Overlay) {
+                    sawOverlay = true;
+                } else if (sawOverlay) {
+                    overlayStillOnTop = false;
+                }
+            }
+            check(!historyDraw.Vertices().empty() && sawOverlay && overlayStillOnTop,
+                  "the history flyout renders through the normal 2D draw list in the overlay layer above plugin panels");
         }
         {
             const Rect firstEntry = historyPage.HistoryMenuItemRect(0);

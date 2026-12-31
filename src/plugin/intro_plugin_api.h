@@ -193,7 +193,10 @@ char* (*shortcut_binding)(IntroHost* host, const char* id);
 // The theme appears in the appearance page next to the built-in modes and can
 // be selected with workspace_command("set_theme", "<theme_id>"). Returning 1
 // from `register_theme` signals success; duplicate ids from the same plugin
-// update the theme. Themes are removed automatically on unload.
+// update the theme. The host caches runtime theme definitions, so a theme
+// stays listed (and selectable) after the plugin is disabled or unloaded.
+// Themes may also be declared up front in plugin.json's "themes" array, which
+// makes them available before the plugin has ever been loaded.
 int (*register_theme)(IntroHost* host, const char* theme_id, const char* label,
                       const char* base_mode, const char* colors_json);
 int (*update_theme)(IntroHost* host, const char* theme_id, const char* label,
@@ -208,13 +211,15 @@ int (*unregister_theme)(IntroHost* host, const char* theme_id);
 // instance in the workspace at the same level as the scene editor.
 //
 // `draw` is called once per editor frame INSIDE the editor UI render pass,
-// after the CPU-drawn editor UI and before vkCmdEndRenderPass. Use the given
+// after the CPU-drawn base editor UI (panel bodies/titles) and before the
+// host's menu / popup overlay layer and vkCmdEndRenderPass. Use the given
 // command buffer to record your own Vulkan draw commands. The command buffer
 // is in the render pass `render_pass` with framebuffer `framebuffer` and the
 // format / sample count / extent in the frame. Restrict drawing to
 // (x, y, width, height) — the panel's content rectangle in framebuffer pixels
 // (excluding the host-drawn title bar) — with vkCmdSetViewport and
-// vkCmdSetScissor. The host re-binds its own state for the following frame.
+// vkCmdSetScissor. The host re-binds its own state after the callback so host
+// menus, popups and dialogs draw on top of the plugin's content.
 // Pipelines must be created for `render_pass` compatibility and the given
 // format / sample count. The frame and its pointers are valid only during
 // the callback. The draw callback runs on the main thread.

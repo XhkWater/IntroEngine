@@ -17,6 +17,7 @@ Intro Engine 的插件是**原生 C++ DLL**。编辑器启动时加载已启用�
 | `id` | 是 | 唯一标识，只含字母、数字、`.`、`_`、`-` |
 | `name` / `version` / `author` / `description` | 否 | 显示信息 |
 | `entry` | 否 | 入口 DLL；省略取目录中第一个 `.dll` |
+| `themes` | 否 | 预先声明的主题数组：`{ "id", "label", "baseMode": "dark"\|"light", "colors": { ... } }`。即使插件 DLL 尚未加载，主题也会出现在「个性设置 → 外观」 |
 | `settings` | 否 | 声明式设置项：`toggle` / `select` / `text` / `number`，渲染在「个性设置 → 插件」；值存于插件目录的 `data.json`，与 `config_get` / `config_set` 同一份存储 |
 | `thirdParty` | 否 | 默认 **true**；只有显式写 `"thirdParty": false` 才视为引擎自带插件 |
 
@@ -55,7 +56,7 @@ extern "C" __declspec(dllexport) const IntroPluginDescriptor* intro_plugin_entry
 }
 ```
 
-必须导出 `intro_plugin_entry()`；所有回调都在编辑器主线程执行。卸载时自动清理菜单、菜单项、快捷键、主题、面板类型、事件订阅。
+必须导出 `intro_plugin_entry()`；所有回调都在编辑器主线程执行。卸载时自动清理菜单、菜单项、快捷键、面板类型、事件订阅；已注册的插件主题会保留在主题列表中（定义会缓存），重新加载插件时再次注册即可恢复。
 
 构建示例（x64 Native Tools）：在示例目录执行 `build.bat`，或
 
@@ -112,6 +113,8 @@ int unregister_theme(host, theme_id);
 ```
 
 - 主题出现在「个性设置 → 外观」内置三选项下方，标记为「插件主题」，可点击选中；`workspace_command("set_theme", theme_id)` 也能切换。当前选择保存在 `appearance.json` 的 `themeMode` 字段（值即主题 id），重启后恢复。
+- 外观页会列出**所有已安装插件**的主题：当前已加载插件注册的主题排在前面，其余来自插件缓存（曾由 `register_theme` 注册的主题）和 `plugin.json` 的 `themes` 声明。因此禁用、未信任或尚未加载的插件不会让它的主题从列表消失；主题较多时列表可滚轮滚动。
+- `register_theme` / `update_theme` 的定义会自动写入宿主缓存，`unregister_theme` 和卸载插件会清除对应缓存条目；插件清单中声明的主题在该插件加载后会被运行时注册的同 id 主题覆盖。
 - 主题 id 不得是 `system`/`light`/`dark`；从该插件的 `id` 命名空间起名更安全。
 - `colors_json` 是 `{ "key": "#RRGGBB" | "#RRGGBBAA" }` 对象，全部颜色可省略，缺省继承 `base_mode` 的内置调色板。
 
@@ -137,7 +140,7 @@ int panel_activate(host, panel_id);
 ```
 
 - 面板打开在工作区的分栏树里，与场景/代码/材质/资源管理器面板同级：可拖动、分栏、关闭；标题栏由宿主绘制，右上角有关闭按钮。
-- `draw_callback` 签名为 `void (*)(void* userdata, IntroPanelFrame* frame)`，**每个编辑器帧在主线程调用一次**，位置在宿主 UI 的 render pass 内、`vkCmdEndRenderPass` 之前。
+- `draw_callback` 签名为 `void (*)(void* userdata, IntroPanelFrame* frame)`，**每个编辑器帧在主线程调用一次**，位置在宿主 UI 的 render pass 内、基础面板 UI 之后、菜单/弹出菜单/对话框等宿主覆盖层之前，`vkCmdEndRenderPass` 也在这之后。宿主会在回调返回后重新绑定自己的管线状态，因此顶部菜单、右键菜单、属性下拉、代码补全、材质弹窗和模态对话框都会盖在插件面板内容之上。
 - 插件用 `frame->command_buffer` 记录自己的 Vulkan 绘制命令。必须使用与 `frame->render_pass` 兼容的管线（`format` / `sample_count` / `framebuffer_*`）；用 `vkCmdSetViewport` / `vkCmdSetScissor` 把绘制限制在 `x/y/width/height`（面板内容区，帧缓冲像素，不含标题栏）。宿主每帧会重新绑定自己的状态。
 - 句柄以 `uint64_t` 传递；包含 `<vulkan/vulkan.h>` 后 cast 回 `VkInstance` / `VkDevice` / `VkCommandBuffer` 等。`IntroPanelFrame` 还给出 `instance`、`physical_device`、`device`、`graphics_queue`、`graphics_queue_family`、`frame_index`、`scale`、`time`、`dt`、`dark`。
 - 输入快照：`mouse_x/mouse_y`（相对内容区左上角的 DIP）、`buttons`（bit0 左/bit1 右/bit2 中；held / pressed / released 各一）、`wheel_y`、`keys_pressed` / `keys_held`（GLFW 键码）、`chars`（Unicode 码点）、`focused`（是否为当前活动面板）。数组仅在回调期间有效。
@@ -232,7 +235,7 @@ int scene_remove_plugin_component(host, object_id, component_id);
 
 - API 版本当前为 `INTRO_PLUGIN_API_VERSION = 3`；`api_version` 不匹配或 `struct_size` 小于当前结构体大小会被拒绝加载。
 - 「加载失败」「第三方插件尚未信任」等错误显示在插件卡片。第三方插件必须在卡片上点「信任并启用」。
-- 自定义主题被卸载后，若它仍是当前选择，编辑器回退到系统主题。
+- 自定义主题在插件卸载/禁用后仍然保留在列表中并可继续使用；只有显式 `unregister_theme` 或卸载插件本身才会移除其缓存定义。若当前选择的主题 id 已不存在，编辑器才回退到系统主题。
 - 面板绘制在每个编辑器主窗口帧发生（设置等独立窗口没有编辑器工作区，不会触发），不可在回调外保存 `IntroPanelFrame` 指针。
 - 需要网络/耗时任务的插件自行创建工作线程，然后在 `update` 事件里把结果投递回主线程。
 - 仍是 x64 DLL、MSVC C++17 构建；`.iscene` 自定义 type 仅保存字符串，绘制/行为依赖模板中的内置组件。

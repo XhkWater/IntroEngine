@@ -465,6 +465,12 @@ struct PluginManager::Impl {
     std::set<std::pair<std::string, std::string>> hiddenMenuItems;
     std::vector<ShortcutEntry> shortcutDefs;
     std::vector<ThemeEntry> themes;
+    // Themes stay visible when their plugin is unloaded: manifest-declared
+    // themes are re-read on every scan, while runtime registrations are cached
+    // on disk so disabling a plugin never hides its themes.
+    std::vector<ThemeEntry> manifestThemes;
+    std::vector<ThemeEntry> cachedThemes;
+    fs::path themeCachePath;
     std::vector<PanelTypeEntry> panelTypes;
     std::vector<ObjectCategoryEntry> objectCategories;
     std::vector<ObjectTypeEntry> objectTypes;
@@ -491,6 +497,10 @@ struct PluginManager::Impl {
 
     void LoadRegistry();
     void SaveRegistry();
+    void LoadThemeCache();
+    void SaveThemeCache();
+    void UpsertCachedTheme(const ThemeEntry& theme);
+    void PruneThemeCatalog(const std::vector<PluginInfo>& installed);
     PluginInfo* FindInfo(const std::string& id);
     const PluginInfo* FindInfo(const std::string& id) const;
     bool LoadPlugin(const std::string& id, std::string* error);
@@ -500,6 +510,8 @@ struct PluginManager::Impl {
     void SaveConfig(Runtime* runtime);
     fs::path DataDirFor(const std::string& id) const;
 };
+
+bool ParseThemeDefinition(const json& item, const std::string& pluginId, ThemeEntry* out);
 
 void PluginManager::Impl::LoadRegistry() {
     registry.clear();
@@ -528,6 +540,90 @@ void PluginManager::Impl::SaveRegistry() {
     if (!platform::WriteFileAtomically(registryPath, doc.dump(2), &error)) {
         LogWarn("Could not save plugin registry: %s", error.c_str());
     }
+}
+
+void PluginManager::Impl::LoadThemeCache() {
+    cachedThemes.clear();
+    std::ifstream input(themeCachePath, std::ios::binary);
+    if (!input) return;
+    try {
+        const json doc = json::parse(input);
+        const json* list = nullptr;
+        if (doc.is_array()) list = &doc;
+        else if (doc.is_object() && doc.contains("themes") && doc["themes"].is_array()) {
+            list = &doc["themes"];
+        }
+        if (!list) return;
+        for (const json& item : *list) {
+            if (cachedThemes.size() >= 512) break;
+            if (!item.is_object() || !item.contains("pluginId") ||
+                !item["pluginId"].is_string()) {
+                continue;
+            }
+            ThemeEntry theme;
+            if (!ParseThemeDefinition(item, item["pluginId"].get<std::string>(), &theme)) {
+                continue;
+            }
+            bool duplicate = false;
+            for (const ThemeEntry& existing : cachedThemes) {
+                if (existing.id == theme.id) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) cachedThemes.push_back(std::move(theme));
+        }
+    } catch (...) {
+        cachedThemes.clear();
+    }
+}
+
+void PluginManager::Impl::SaveThemeCache() {
+    json themes = json::array();
+    for (const ThemeEntry& theme : cachedThemes) {
+        json item;
+        item["id"] = theme.id;
+        item["label"] = theme.label;
+        item["baseMode"] = theme.baseMode;
+        try {
+            item["colors"] = json::parse(theme.colorsJson.empty() ? "{}" : theme.colorsJson);
+        } catch (...) {
+            item["colors"] = json::object();
+        }
+        item["pluginId"] = theme.pluginId;
+        themes.push_back(std::move(item));
+    }
+    json doc;
+    doc["version"] = 1;
+    doc["themes"] = std::move(themes);
+    std::string error;
+    std::error_code ec;
+    fs::create_directories(themeCachePath.parent_path(), ec);
+    if (!platform::WriteFileAtomically(themeCachePath, doc.dump(2), &error)) {
+        LogWarn("Could not save plugin theme cache: %s", error.c_str());
+    }
+}
+
+void PluginManager::Impl::UpsertCachedTheme(const ThemeEntry& theme) {
+    cachedThemes.erase(std::remove_if(cachedThemes.begin(), cachedThemes.end(),
+                                      [&](const ThemeEntry& t) { return t.id == theme.id; }),
+                       cachedThemes.end());
+    ThemeEntry cached = theme;
+    cached.owner = nullptr;
+    cachedThemes.push_back(std::move(cached));
+}
+
+void PluginManager::Impl::PruneThemeCatalog(const std::vector<PluginInfo>& installed) {
+    std::set<std::string> ids;
+    for (const PluginInfo& info : installed) ids.insert(info.id);
+    cachedThemes.erase(
+        std::remove_if(cachedThemes.begin(), cachedThemes.end(),
+                       [&](const ThemeEntry& t) { return ids.find(t.pluginId) == ids.end(); }),
+        cachedThemes.end());
+    manifestThemes.erase(
+        std::remove_if(manifestThemes.begin(), manifestThemes.end(),
+                       [&](const ThemeEntry& t) { return ids.find(t.pluginId) == ids.end(); }),
+        manifestThemes.end());
 }
 
 PluginInfo* PluginManager::Impl::FindInfo(const std::string& id) {
@@ -922,6 +1018,88 @@ bool ApplyThemeColors(Theme* theme, const std::string& colorsJson) {
     return true;
 }
 
+} // namespace
+
+bool IsReservedThemeId(const std::string& id) {
+    return id == "system" || id == "light" || id == "dark";
+}
+
+// Parses one theme definition from either plugin.json's "themes" array or the
+// host-owned theme cache. Runtime registrations and declarative themes share
+// the same shape so an unloaded plugin's theme can still be previewed/selected.
+bool ParseThemeDefinition(const json& item, const std::string& pluginId, ThemeEntry* out) {
+    if (!out || !item.is_object() || !ValidPluginId(pluginId)) return false;
+    if (!item.contains("id") || !item["id"].is_string()) return false;
+    const std::string id = Trim(item["id"].get<std::string>());
+    if (!ValidPluginId(id) || IsReservedThemeId(id)) return false;
+    std::string label = id;
+    if (item.contains("label") && item["label"].is_string()) {
+        const std::string value = Trim(item["label"].get<std::string>());
+        if (!value.empty()) label = value;
+    }
+    std::string baseMode = "dark";
+    const auto readBase = [&](const char* key) {
+        if (item.contains(key) && item[key].is_string()) {
+            baseMode = LowerAscii(Trim(item[key].get<std::string>()));
+        }
+    };
+    readBase("baseMode");
+    if (baseMode == "dark") readBase("base_mode");
+    baseMode = baseMode == "light" ? "light" : "dark";
+    std::string colorsJson = "{}";
+    const auto readColors = [&](const char* key) -> bool {
+        if (!item.contains(key)) return false;
+        const json& value = item[key];
+        if (value.is_string()) {
+            colorsJson = value.get<std::string>();
+            if (Trim(colorsJson).empty()) colorsJson = "{}";
+            return true;
+        }
+        if (value.is_object()) {
+            colorsJson = value.dump();
+            return true;
+        }
+        return false;
+    };
+    if (!readColors("colors") && !readColors("colorsJson")) {
+        if (item.contains("colors") || item.contains("colorsJson")) return false;
+    }
+    Theme probe = MakeTheme(baseMode != "light");
+    if (!ApplyThemeColors(&probe, colorsJson)) return false;
+    out->id = id;
+    out->label = label;
+    out->baseMode = baseMode;
+    out->colorsJson = colorsJson;
+    out->pluginId = pluginId;
+    out->owner = nullptr;
+    return true;
+}
+
+std::vector<ThemeEntry> ParseThemesFromManifest(const json& manifest,
+                                                const std::string& pluginId) {
+    std::vector<ThemeEntry> themes;
+    if (!manifest.is_object() || !manifest.contains("themes") ||
+        !manifest["themes"].is_array()) {
+        return themes;
+    }
+    for (const json& item : manifest["themes"]) {
+        if (themes.size() >= 64) break;
+        ThemeEntry theme;
+        if (!ParseThemeDefinition(item, pluginId, &theme)) continue;
+        bool duplicate = false;
+        for (const ThemeEntry& existing : themes) {
+            if (existing.id == theme.id) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate) themes.push_back(std::move(theme));
+    }
+    return themes;
+}
+
+namespace {
+
 int HostRegisterMenu(IntroHost* host, const char* menuId, const char* label, int order) {
     Runtime* r = RuntimeFromHost(host);
     if (!r || !menuId || !label || !*label) return 0;
@@ -1120,6 +1298,12 @@ int HostRegisterTheme(IntroHost* host, const char* themeId, const char* label,
     for (const ThemeEntry& entry : impl.themes) {
         if (entry.id == id && entry.owner != r) return 0;
     }
+    for (const ThemeEntry& entry : impl.cachedThemes) {
+        if (entry.id == id && entry.pluginId != r->id) return 0;
+    }
+    for (const ThemeEntry& entry : impl.manifestThemes) {
+        if (entry.id == id && entry.pluginId != r->id) return 0;
+    }
     Theme probe;
     if (!ApplyThemeColors(&probe, colorsJson ? colorsJson : "")) return 0;
     impl.themes.erase(std::remove_if(impl.themes.begin(), impl.themes.end(),
@@ -1132,7 +1316,18 @@ int HostRegisterTheme(IntroHost* host, const char* themeId, const char* label,
     entry.colorsJson = colorsJson ? colorsJson : "{}";
     entry.pluginId = r->id;
     entry.owner = r;
+    bool declaredInManifest = false;
+    for (const ThemeEntry& manifestTheme : impl.manifestThemes) {
+        if (manifestTheme.pluginId == r->id && manifestTheme.id == id) {
+            declaredInManifest = true;
+            break;
+        }
+    }
+    // Manifest-declared themes are already available while unloaded; the
+    // manifest remains their source of truth after this plugin unloads.
+    if (!declaredInManifest) impl.UpsertCachedTheme(entry);
     impl.themes.push_back(std::move(entry));
+    impl.SaveThemeCache();
     return 1;
 }
 
@@ -1147,6 +1342,23 @@ int HostUpdateTheme(IntroHost* host, const char* themeId, const char* label,
         if (colorsJson && !ApplyThemeColors(&probe, colorsJson)) return 0;
         if (label && *label) entry.label = label;
         if (colorsJson) entry.colorsJson = colorsJson;
+        bool cachedFound = false;
+        for (ThemeEntry& cached : impl.cachedThemes) {
+            if (cached.id != themeId || cached.pluginId != r->id) continue;
+            cached.label = entry.label;
+            cached.colorsJson = entry.colorsJson;
+            cached.baseMode = entry.baseMode;
+            cachedFound = true;
+        }
+        bool declaredInManifest = false;
+        for (const ThemeEntry& manifestTheme : impl.manifestThemes) {
+            if (manifestTheme.pluginId == r->id && manifestTheme.id == themeId) {
+                declaredInManifest = true;
+                break;
+            }
+        }
+        if (!cachedFound && !declaredInManifest) impl.UpsertCachedTheme(entry);
+        impl.SaveThemeCache();
         return 1;
     }
     return 0;
@@ -1162,6 +1374,13 @@ int HostUnregisterTheme(IntroHost* host, const char* themeId) {
                                          return t.owner == r && t.id == themeId;
                                      }),
                       impl.themes.end());
+    impl.cachedThemes.erase(
+        std::remove_if(impl.cachedThemes.begin(), impl.cachedThemes.end(),
+                       [&](const ThemeEntry& t) {
+                           return t.pluginId == r->id && t.id == themeId;
+                       }),
+        impl.cachedThemes.end());
+    if (impl.themes.size() != before) impl.SaveThemeCache();
     return impl.themes.size() != before ? 1 : 0;
 }
 
@@ -2150,6 +2369,7 @@ IntroHostApi MakeHostApi() {
 PluginManager::PluginManager() : impl_(new Impl()) {
     impl_->root = platform::AppDataDir() / L"plugins";
     impl_->registryPath = platform::AppDataDir() / L"plugins.json";
+    impl_->themeCachePath = platform::AppDataDir() / L"plugin-themes.json";
     impl_->api = MakeHostApi();
 }
 
@@ -2176,6 +2396,7 @@ void PluginManager::Initialize() {
     std::error_code ec;
     fs::create_directories(impl_->root, ec);
     impl_->LoadRegistry();
+    impl_->LoadThemeCache();
     Rescan();
     for (const PluginInfo& info : impl_->infos) {
         if (info.enabled) {
@@ -2198,6 +2419,7 @@ void PluginManager::Shutdown() {
 
 void PluginManager::Rescan() {
     std::vector<PluginInfo> infos;
+    std::vector<ThemeEntry> manifestThemes;
     std::error_code ec;
     if (fs::is_directory(impl_->root, ec)) {
         for (fs::directory_iterator it(impl_->root, ec), end; !ec && it != end; it.increment(ec)) {
@@ -2231,6 +2453,18 @@ void PluginManager::Rescan() {
                                             !manifest["thirdParty"].get<bool>());
                         if (info.name.empty()) info.name = info.id;
                         manifestOk = true;
+                        std::vector<ThemeEntry> themes =
+                            ParseThemesFromManifest(manifest, info.id);
+                        for (ThemeEntry& theme : themes) {
+                            bool duplicate = false;
+                            for (const ThemeEntry& existing : manifestThemes) {
+                                if (existing.id == theme.id) {
+                                    duplicate = true;
+                                    break;
+                                }
+                            }
+                            if (!duplicate) manifestThemes.push_back(std::move(theme));
+                        }
                     }
                 } catch (const std::exception& ex) {
                     info.error = std::string("plugin.json 解析失败：") + ex.what();
@@ -2274,6 +2508,8 @@ void PluginManager::Rescan() {
     // Run error strings are stored on the live info; keep loaded/runtime error
     // in sync for entries that were loaded before this scan.
     impl_->infos = std::move(infos);
+    impl_->manifestThemes = std::move(manifestThemes);
+    impl_->PruneThemeCatalog(impl_->infos);
 }
 
 std::vector<PluginInfo> PluginManager::List() const { return impl_->infos; }
@@ -2418,6 +2654,7 @@ bool PluginManager::Uninstall(const std::string& id, std::string* error) {
     impl_->registry.erase(id);
     impl_->SaveRegistry();
     Rescan();
+    impl_->SaveThemeCache();
     LogInfo("Plugin uninstalled: %s", id.c_str());
     return true;
 }
@@ -2759,19 +2996,43 @@ std::string PluginManager::PluginShortcutDisplay(const std::string& shortcutId) 
 
 std::vector<PluginThemeInfo> PluginManager::Themes() const {
     std::vector<PluginThemeInfo> result;
-    for (const ThemeEntry& theme : impl_->themes) {
-        result.push_back({theme.id, theme.label, theme.baseMode, theme.colorsJson, theme.pluginId});
+    std::set<std::string> seen;
+    const auto add = [&](const ThemeEntry& theme) {
+        if (!seen.insert(theme.id).second) return;
+        result.push_back(
+            {theme.id, theme.label, theme.baseMode, theme.colorsJson, theme.pluginId});
+    };
+    for (const ThemeEntry& theme : impl_->themes) add(theme);
+    // Installed plugins contribute their cached runtime themes and any themes
+    // declared in plugin.json even while the plugin DLL is not loaded.
+    for (const PluginInfo& info : impl_->infos) {
+        for (const ThemeEntry& theme : impl_->manifestThemes) {
+            if (theme.pluginId == info.id) add(theme);
+        }
+        for (const ThemeEntry& theme : impl_->cachedThemes) {
+            if (theme.pluginId == info.id) add(theme);
+        }
     }
+    for (const ThemeEntry& theme : impl_->manifestThemes) add(theme);
+    for (const ThemeEntry& theme : impl_->cachedThemes) add(theme);
     return result;
 }
 
 bool PluginManager::BuildPluginTheme(const std::string& themeId, Theme* outTheme) const {
     if (!outTheme) return false;
-    for (const ThemeEntry& entry : impl_->themes) {
-        if (entry.id != themeId) continue;
+    const auto apply = [&](const ThemeEntry& entry) {
         const bool dark = entry.baseMode != "light";
         *outTheme = MakeTheme(dark);
         return ApplyThemeColors(outTheme, entry.colorsJson);
+    };
+    for (const ThemeEntry& entry : impl_->themes) {
+        if (entry.id == themeId) return apply(entry);
+    }
+    for (const ThemeEntry& entry : impl_->manifestThemes) {
+        if (entry.id == themeId) return apply(entry);
+    }
+    for (const ThemeEntry& entry : impl_->cachedThemes) {
+        if (entry.id == themeId) return apply(entry);
     }
     return false;
 }

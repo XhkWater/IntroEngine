@@ -203,9 +203,12 @@ public:
     std::string PluginShortcutDisplay(const std::string& shortcutId) const;
 
     // ---- v3 themes ----
+    // All installed plugin themes: active registrations first, then runtime
+    // themes cached from earlier loads and declarative manifest themes, so
+    // disabled / unloaded plugins still appear in the appearance panel.
     std::vector<PluginThemeInfo> Themes() const;
-    // Builds a complete Theme from a plugin theme definition. Returns false
-    // when the id is not a registered plugin theme.
+    // Builds a complete Theme from a plugin theme definition (active, cached
+    // or declared in plugin.json). Returns false for an unknown id.
     bool BuildPluginTheme(const std::string& themeId, Theme* outTheme) const;
 
     // ---- v3 panels ----

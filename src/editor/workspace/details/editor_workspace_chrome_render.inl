@@ -404,6 +404,7 @@ void EditorWorkspace::DrawSplitters(DrawList& drawList) {
 }
 
 void EditorWorkspace::DrawDragOverlay(DrawList& drawList) {
+    DrawLayerScope overlay(drawList, DrawLayer::Overlay);
     if (dropTargetId_ >= 0 && dropZone_ != DropZone::None) {
         const Panel* target = FindPanel(dropTargetId_);
         if (target && target->rect.w > S(12.0f) && target->rect.h > S(12.0f)) {
@@ -515,6 +516,7 @@ void EditorWorkspace::DrawFileDragOverlay(DrawList& drawList) {
     if (draggingFilesPanelId_ < 0 || draggingFiles_.empty()) {
         return;
     }
+    DrawLayerScope overlay(drawList, DrawLayer::Overlay);
     bool dropTargetsScene = false;
     bool dropTargetsMaterial = false;
     if (fileDropPanelId_ >= 0) {
@@ -678,6 +680,7 @@ void EditorWorkspace::DrawActionOverlay(DrawList& drawList) {
     if (menu.w <= 0.0f || menu.h <= 0.0f) {
         return;
     }
+    DrawLayerScope overlay(drawList, DrawLayer::Overlay);
     menu.y -= slide;
     const float radius = S(10.0f);
     const float border = std::max(1.0f, S(1.0f));
@@ -736,6 +739,7 @@ void EditorWorkspace::DrawModal(DrawList& drawList) {
     if (modal_.kind == ModalKind::None) {
         return;
     }
+    DrawLayerScope overlay(drawList, DrawLayer::Overlay);
     drawList.AddRect(WorkArea(), theme_.overlay);
     const Rect& dialog = modal_.dialogRect;
     if (dialog.w <= 0.0f || dialog.h <= 0.0f) {

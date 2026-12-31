@@ -6,6 +6,23 @@
   "description": "API v3 综合示例：菜单、快捷键、主题、Vulkan 面板、物体类型、事件与场景/项目 API。",
   "entry": "api_showcase.dll",
   "thirdParty": true,
+  "themes": [
+    {
+      "id": "com.example.api_showcase.amber",
+      "label": "Showcase Amber",
+      "baseMode": "dark",
+      "colors": {
+        "window_bg": "#1b1408", "content_bg": "#221a0c", "nav_bg": "#161006",
+        "editor_bg": "#191307", "accent": "#ffb703", "accent_hover": "#ffc233",
+        "accent_pressed": "#e09e00", "text": "#fff3d6", "text_dim": "#d9c79c",
+        "menu_bg": "#2a1f0d", "menu_border": "#4a3818",
+        "code_bg": "#171106", "code_gutter_bg": "#0a1d29",
+        "syntax_keyword": "#ffcc66", "syntax_string": "#b8e986", "syntax_number": "#ff9966",
+        "syntax_comment": "#8a7a5c", "syntax_function": "#ffd479", "syntax_type": "#ffa94d",
+        "syntax_text": "#f7ecd2", "syntax_punctuation": "#d9c79c"
+      }
+    }
+  ],
   "settings": [
     { "key": "log_events", "type": "toggle", "label": "记录编辑器事件到日志", "default": false }
   ]

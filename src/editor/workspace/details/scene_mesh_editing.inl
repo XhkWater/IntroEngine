@@ -3529,6 +3529,7 @@ void EditorWorkspace::DrawSceneMeshSeparateMenu(DrawList& drawList, const Panel&
     if (rect.w <= 1.0f || rect.h <= 1.0f) {
         return;
     }
+    DrawLayerScope overlay(drawList, DrawLayer::Overlay);
     drawList.AddRect({rect.x + S(2.0f), rect.y + S(4.0f), rect.w, rect.h},
                      Color{0, 0, 0, 70});
     drawList.AddRoundedRect(rect, S(7.0f), Color{0x1F, 0x1B, 0x18, 250});
@@ -3891,6 +3892,7 @@ void EditorWorkspace::DrawSceneMeshDeleteMenu(DrawList& drawList, const Panel& p
     if (rect.w <= 1.0f || rect.h <= 1.0f) {
         return;
     }
+    DrawLayerScope overlay(drawList, DrawLayer::Overlay);
     drawList.AddRect({rect.x + S(2.0f), rect.y + S(4.0f), rect.w, rect.h},
                      Color{0, 0, 0, 70});
     drawList.AddRoundedRect(rect, S(7.0f), Color{0x1F, 0x1B, 0x18, 250});

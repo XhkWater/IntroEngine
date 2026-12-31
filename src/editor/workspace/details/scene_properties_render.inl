@@ -1618,6 +1618,7 @@ void EditorWorkspace::DrawPropertyPopup(DrawList& drawList, const Panel& panel) 
     if (popup.w <= 0.0f || popup.h <= 0.0f) {
         return;
     }
+    DrawLayerScope overlay(drawList, DrawLayer::Overlay);
     const float radius = S(9.0f);
     const float border = std::max(1.0f, S(1.0f));
     // Soft drop shadow, then the menu surface.
@@ -1732,6 +1733,7 @@ void EditorWorkspace::DrawBoneDragOverlay(DrawList& drawList, const Panel& panel
     if (!object || static_cast<size_t>(boneDragIndex_) >= object->bones.size()) {
         return;
     }
+    DrawLayerScope overlay(drawList, DrawLayer::Overlay);
     const SceneBone& dragged = object->bones[static_cast<size_t>(boneDragIndex_)];
     std::string label;
     Color border = theme_.menuBorder;

@@ -1454,27 +1454,30 @@ void UiRenderer::RecordDraw(VkCommandBuffer commandBuffer, VkFramebuffer framebu
     beginInfo.pClearValues = &clear;
     vkCmdBeginRenderPass(commandBuffer, &beginInfo, VK_SUBPASS_CONTENTS_INLINE);
 
-    VkViewport viewport{};
-    viewport.x = 0.0f;
-    viewport.y = 0.0f;
-    viewport.width = static_cast<float>(extent_.width);
-    viewport.height = static_cast<float>(extent_.height);
-    viewport.minDepth = 0.0f;
-    viewport.maxDepth = 1.0f;
-    vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
-
     VkRect2D fullScissor{};
     fullScissor.offset = {0, 0};
     fullScissor.extent = extent_;
-    vkCmdSetScissor(commandBuffer, 0, 1, &fullScissor);
-
-    VkDeviceSize offset = 0;
-    vkCmdBindVertexBuffers(commandBuffer, 0, 1, &frame.vertexBuffer, &offset);
-
     const float screen[2] = {static_cast<float>(extent_.width),
                              static_cast<float>(extent_.height)};
-    vkCmdPushConstants(commandBuffer, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0,
-                       sizeof(screen), screen);
+    // Plugin panel callbacks record arbitrary Vulkan commands between the
+    // base and overlay UI layers. Re-bind all host pipeline state afterwards
+    // rather than assuming the callback left the UI state untouched.
+    const auto bindUiState = [&]() {
+        VkViewport viewport{};
+        viewport.x = 0.0f;
+        viewport.y = 0.0f;
+        viewport.width = static_cast<float>(extent_.width);
+        viewport.height = static_cast<float>(extent_.height);
+        viewport.minDepth = 0.0f;
+        viewport.maxDepth = 1.0f;
+        vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
+        vkCmdSetScissor(commandBuffer, 0, 1, &fullScissor);
+        VkDeviceSize offset = 0;
+        vkCmdBindVertexBuffers(commandBuffer, 0, 1, &frame.vertexBuffer, &offset);
+        vkCmdPushConstants(commandBuffer, pipelineLayout_, VK_SHADER_STAGE_VERTEX_BIT, 0,
+                           sizeof(screen), screen);
+    };
+    bindUiState();
 
     if (backgroundView != VK_NULL_HANDLE && backgroundPipeline_ != VK_NULL_HANDLE &&
         frame.backgroundDescriptorSet != VK_NULL_HANDLE) {
@@ -1486,55 +1489,58 @@ void UiRenderer::RecordDraw(VkCommandBuffer commandBuffer, VkFramebuffer framebu
         vkCmdDraw(commandBuffer, 3, 1, 0, 0);
     }
 
-    PrimitiveKind boundKind = static_cast<PrimitiveKind>(255);
-    for (const DrawCommand& command : drawList.Commands()) {
-        if (command.count == 0) {
-            continue;
-        }
-        if (command.kind != boundKind) {
-            boundKind = command.kind;
-            VkPipeline pipeline =
-                boundKind == PrimitiveKind::Text
-                    ? textPipeline_
-                    : (boundKind == PrimitiveKind::Image ? imagePipeline_ : solidPipeline_);
-            vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-        }
-        VkDescriptorSet descriptorSet = frame.descriptorSet;
-        if (command.kind == PrimitiveKind::Image) {
-            if (command.image >= frame.bitmaps.size()) {
+    const auto drawLayer = [&](DrawLayer layer) {
+        PrimitiveKind boundKind = static_cast<PrimitiveKind>(255);
+        for (const DrawCommand& command : drawList.Commands()) {
+            if (command.layer != layer || command.count == 0) {
                 continue;
             }
-            descriptorSet = frame.bitmaps[command.image].descriptorSet;
-        }
-        vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0,
-                                1, &descriptorSet, 0, nullptr);
+            if (command.kind != boundKind) {
+                boundKind = command.kind;
+                VkPipeline pipeline =
+                    boundKind == PrimitiveKind::Text
+                        ? textPipeline_
+                        : (boundKind == PrimitiveKind::Image ? imagePipeline_ : solidPipeline_);
+                vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            }
+            VkDescriptorSet descriptorSet = frame.descriptorSet;
+            if (command.kind == PrimitiveKind::Image) {
+                if (command.image >= frame.bitmaps.size()) {
+                    continue;
+                }
+                descriptorSet = frame.bitmaps[command.image].descriptorSet;
+            }
+            vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    pipelineLayout_, 0, 1, &descriptorSet, 0, nullptr);
 
-        VkRect2D scissor = fullScissor;
-        if (command.clip) {
-            const float left = std::max(0.0f, command.scissor.x);
-            const float top = std::max(0.0f, command.scissor.y);
-            const float right = std::min(static_cast<float>(extent_.width),
-                                         command.scissor.right());
-            const float bottom = std::min(static_cast<float>(extent_.height),
-                                          command.scissor.bottom());
-            if (right <= left || bottom <= top) {
-                continue;
+            VkRect2D scissor = fullScissor;
+            if (command.clip) {
+                const float left = std::max(0.0f, command.scissor.x);
+                const float top = std::max(0.0f, command.scissor.y);
+                const float right = std::min(static_cast<float>(extent_.width),
+                                             command.scissor.right());
+                const float bottom = std::min(static_cast<float>(extent_.height),
+                                              command.scissor.bottom());
+                if (right <= left || bottom <= top) {
+                    continue;
+                }
+                scissor.offset = {static_cast<int32_t>(std::floor(left)),
+                                  static_cast<int32_t>(std::floor(top))};
+                scissor.extent = {static_cast<uint32_t>(std::max(0.0f, std::ceil(right - left))),
+                                  static_cast<uint32_t>(
+                                      std::max(0.0f, std::ceil(bottom - top)))};
+                if (scissor.extent.width == 0 || scissor.extent.height == 0) {
+                    continue;
+                }
             }
-            scissor.offset = {static_cast<int32_t>(std::floor(left)),
-                              static_cast<int32_t>(std::floor(top))};
-            scissor.extent = {static_cast<uint32_t>(std::max(0.0f, std::ceil(right - left))),
-                              static_cast<uint32_t>(std::max(0.0f, std::ceil(bottom - top)))};
-            if (scissor.extent.width == 0 || scissor.extent.height == 0) {
-                continue;
-            }
+            vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+            vkCmdDraw(commandBuffer, command.count, 1, command.first, 0);
         }
-        vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
-        vkCmdDraw(commandBuffer, command.count, 1, command.first, 0);
-    }
-    for (FrameBitmap& bitmap : frame.bitmaps) {
-        bitmap.pendingUpload = false;
-    }
+    };
 
+    // Base UI (panels, titles, backgrounds), then plugin-owned Vulkan panel
+    // content, then menus / popups / dialogs on top.
+    drawLayer(DrawLayer::Base);
     if (postRecord) {
         FrameRecordContext context;
         context.commandBuffer = commandBuffer;
@@ -1545,7 +1551,14 @@ void UiRenderer::RecordDraw(VkCommandBuffer commandBuffer, VkFramebuffer framebu
         context.samples = samples_;
         context.frameIndex = frameIndex_;
         postRecord(context);
+        bindUiState();
     }
+    drawLayer(DrawLayer::Overlay);
+
+    for (FrameBitmap& bitmap : frame.bitmaps) {
+        bitmap.pendingUpload = false;
+    }
+
     vkCmdEndRenderPass(commandBuffer);
 }
 
