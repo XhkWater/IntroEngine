@@ -129,6 +129,15 @@ struct ObjectTypeEntry {
     Runtime* owner = nullptr;
 };
 
+struct HostHookEntry {
+    std::string name;
+    int priority = 0;
+    int order = 0;
+    IntroHostHookCallback callback = nullptr;
+    void* userdata = nullptr;
+    Runtime* owner = nullptr;
+};
+
 Runtime* RuntimeFromHost(IntroHost* host) { return reinterpret_cast<Runtime*>(host); }
 
 char* DupString(const std::string& text) {
@@ -447,6 +456,8 @@ struct PluginManager::Impl {
     std::vector<PanelTypeEntry> panelTypes;
     std::vector<ObjectCategoryEntry> objectCategories;
     std::vector<ObjectTypeEntry> objectTypes;
+    std::vector<HostHookEntry> hostHooks;
+    int nextHostHookOrder = 1;
     int nextSubscriptionId = 1;
 
     EditorWorkspace* workspace = nullptr;
@@ -578,6 +589,10 @@ void PluginManager::Impl::RemoveRuntimeBindings(Runtime* runtime) {
         std::remove_if(objectTypes.begin(), objectTypes.end(),
                        [&](const ObjectTypeEntry& t) { return t.owner == runtime; }),
         objectTypes.end());
+    hostHooks.erase(
+        std::remove_if(hostHooks.begin(), hostHooks.end(),
+                       [&](const HostHookEntry& h) { return h.owner == runtime; }),
+        hostHooks.end());
 }
 
 void PluginManager::Impl::DispatchEvent(const std::string& event, const std::string& payload) {
@@ -1300,6 +1315,49 @@ int HostUnregisterObjectType(IntroHost* host, const char* typeId) {
     return impl.objectTypes.size() != before ? 1 : 0;
 }
 
+int HostRegisterHostHook(IntroHost* host, const char* name, int priority,
+                         IntroHostHookCallback callback, void* userdata) {
+    Runtime* r = RuntimeFromHost(host);
+    if (!r || !name || !*name || !callback) return 0;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    impl.hostHooks.erase(
+        std::remove_if(impl.hostHooks.begin(), impl.hostHooks.end(),
+                       [&](const HostHookEntry& h) {
+                           return h.owner == r && h.name == name && h.callback == callback;
+                       }),
+        impl.hostHooks.end());
+    HostHookEntry entry;
+    entry.name = name;
+    entry.priority = priority;
+    entry.order = impl.nextHostHookOrder++;
+    entry.callback = callback;
+    entry.userdata = userdata;
+    entry.owner = r;
+    impl.hostHooks.push_back(std::move(entry));
+    std::stable_sort(impl.hostHooks.begin(), impl.hostHooks.end(),
+                     [](const HostHookEntry& a, const HostHookEntry& b) {
+                         if (a.priority != b.priority) return a.priority < b.priority;
+                         return a.order < b.order;
+                     });
+    return 1;
+}
+
+int HostUnregisterHostHook(IntroHost* host, const char* name,
+                           IntroHostHookCallback callback, void* userdata) {
+    (void)userdata;
+    Runtime* r = RuntimeFromHost(host);
+    if (!r || !name || !callback) return 0;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    const size_t before = impl.hostHooks.size();
+    impl.hostHooks.erase(
+        std::remove_if(impl.hostHooks.begin(), impl.hostHooks.end(),
+                       [&](const HostHookEntry& h) {
+                           return h.owner == r && h.name == name && h.callback == callback;
+                       }),
+        impl.hostHooks.end());
+    return impl.hostHooks.size() != before ? 1 : 0;
+}
+
 int HostSubscribe(IntroHost* host, const char* eventName, IntroEventCallback callback,
                   void* userdata) {
     Runtime* r = RuntimeFromHost(host);
@@ -1891,6 +1949,8 @@ IntroHostApi MakeHostApi() {
     api.unregister_object_category = &HostUnregisterObjectCategory;
     api.register_object_type = &HostRegisterObjectType;
     api.unregister_object_type = &HostUnregisterObjectType;
+    api.register_host_hook = &HostRegisterHostHook;
+    api.unregister_host_hook = &HostUnregisterHostHook;
     api.scene_get_json = &HostSceneGetJson;
     api.scene_set_json = &HostSceneSetJson;
     api.scene_open = &HostSceneOpen;
@@ -2607,6 +2667,36 @@ std::string PluginManager::ObjectTypeTemplate(const std::string& typeId) const {
         if (t.id == typeId) return t.templateJson;
     }
     return {};
+}
+
+std::string PluginManager::RunHostHook(const std::string& name,
+                                      const std::string& payloadJson) const {
+    std::string current = payloadJson;
+    // Callbacks may register/unregister hooks; iterate over a snapshot of
+    // entries that match this hook name.
+    std::vector<HostHookEntry> snapshot;
+    for (const HostHookEntry& entry : impl_->hostHooks) {
+        if (entry.name == name) snapshot.push_back(entry);
+    }
+    for (const HostHookEntry& entry : snapshot) {
+        bool stillRegistered = false;
+        for (const HostHookEntry& live : impl_->hostHooks) {
+            if (live.owner == entry.owner && live.callback == entry.callback &&
+                live.name == entry.name) {
+                stillRegistered = true;
+                break;
+            }
+        }
+        if (!stillRegistered || !entry.callback) continue;
+        std::vector<char> result(INTRO_HOST_HOOK_RESULT_CAPACITY, '\0');
+        const int replaced = entry.callback(entry.userdata, name.c_str(), current.c_str(),
+                                            result.data(),
+                                            static_cast<uint32_t>(result.size() - 1));
+        if (replaced && result[0] != '\0') {
+            current.assign(result.data());
+        }
+    }
+    return current;
 }
 
 void PluginManager::SetPanelInput(const UiInput& input) { impl_->panelInput = input; }

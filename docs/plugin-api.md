@@ -145,7 +145,7 @@ int panel_activate(host, panel_id);
 - 每个 `open_panel` 调用都会新建一个实例（不合并已有实例）。
 - 示例见 `examples/plugins/hello_plugin/hello_plugin.cpp` 的 `DrawHelloPanel`（只计数，不包含管线代码）。
 
-## 7. 物体分类与物体类型（API 3 新，部分能力）
+## 7. 物体分类与物体类型（API 3 新）
 
 ```c
 int register_object_category(host, category_id, label, order);
@@ -157,10 +157,40 @@ int unregister_object_type(host, type_id);
 - 类型必须先放在已注册的插件分类中；id 不能与内置物体种类（`empty` `cube` `sphere` `plane` `circle` `ring` `cylinder` `cone` `light` `camera` `ui_panel`）重名。
 - `template_json` 是普通 `.iscene` 物体 JSON（`transform`、`components`、`mesh`、`meshRenderers`、`light`、`camera`……），不需要 `id`。
 - `scene_add_object(host, type_id, parent_id, name)` 可用插件类型创建：宿主先建空物体，再用模板替换对象字段，`type` 保持为 type_id，最终作为一次可撤销编辑。`.iscene` 会原样保存/读取该自定义 `type` 字符串。
-- **尚未完成**：插件类型/分类尚未接入大纲「添加物体」菜单，只可通过 `scene_add_object` 或菜单回调/快捷键创建。
+- 插件分类自动追加到大纲「添加物体」菜单和场景「添加物体」菜单末尾（最多显示 8 个分类，每分类最多 8 个类型）；点选分类弹出该分类的类型列表，点击类型即按模板在目标集合中创建并选中，记一次撤销历史。若通过菜单添加，`template_json` 的 `name` 或宿主默认命名生效。
 - **尚未提供**：插件注册「组件」（与 Transform/Collider 同级、随 DLL 安装即用、带脚本式生命周期）的 API。
 
-## 8. 保留的 v2 能力
+## 8. 宿主拦截钩子（API 3 新）
+
+```c
+typedef int (*IntroHostHookCallback)(void* userdata, const char* hook_name,
+                                     const char* payload_json, char* result_json,
+                                     uint32_t result_capacity);
+int register_host_hook(host, name, priority, callback, userdata);
+int unregister_host_hook(host, name, callback, userdata);
+```
+
+- 钩子按 `priority` 升序（同值按注册顺序）串行执行；每个回调收到上一个回调产生的 JSON payload。返回 1 并往 `result_json`（容量 `INTRO_HOST_HOOK_RESULT_CAPACITY` = 16384 字节）写入 JSON，就把修改后的 payload 传给下一个钩子；返回 0 表示不修改。
+- **`explorer.before_action`**：文件资源管理器启动一个操作前触发。payload：`{"panel":id,"action":"new_file"|"new_folder"|"copy"|"cut"|"paste"|"rename"|"delete"|"refresh"|"edit_root","paths":[...]}`。返回 `{"cancel":true}` 可取消内置操作（例如禁止删除某些扩展名的文件）。目前只能取消，不能改写操作参数。
+- **`file_picker.before_accept`**：内置文件/文件夹选择窗口点「确定」时触发。payload：`{"mode":"Folder"|"SceneFile"|"TextureFile"|"ImageFile"|"MaterialFile"|"FontFile","root":"...","path":"..."}`。返回 `{"cancel":true}` 拒绝选择；返回 `{"path":"..."}` 可替换路径，随后仍走原有类型与存在性校验。
+- 这些钩子是「拦截/否决/改写这个操作」级别，不能整体替换内置面板的绘制或内容；文件选择器目前只支持接受时改写/否决，不支持改写浏览列表。
+- 回调中的 JSON 必须是合法对象；解析失败时宿主忽略该钩子的修改。插件卸载时自动移除其全部钩子。
+
+示例（禁止资源管理器删除 `.iscene` 文件）：
+
+```cpp
+static int GuardScenes(void* userdata, const char* hook, const char* payloadJson,
+                       char* result, uint32_t capacity) {
+    if (std::strcmp(hook, "explorer.before_action") != 0) return 0;
+    if (!std::strstr(payloadJson, "\"action\":\"delete\"")) return 0;
+    if (!std::strstr(payloadJson, ".iscene")) return 0;
+    std::snprintf(result, capacity, "{\"cancel\":true}");
+    return 1;
+}
+// OnLoad: api->register_host_hook(api->host, "explorer.before_action", 0, &GuardScenes, nullptr);
+```
+
+## 9. 保留的 v2 能力
 
 - 事件：`subscribe` / `unsubscribe`；事件 `update`、`selection_changed`、`scene_switched`、`scene_saved`、`project_opened`、`theme_changed`、`panel_changed`、`config_changed`、`shortcut`、`command`、`plugin_panel_opened`、`plugin_panel_closed`。payload 字符串只在回调期间有效。
 - 场景：`scene_get_json` / `scene_set_json`（整场景可撤销）、`scene_open` / `scene_save`、`scene_add_object`、`scene_delete_object`、`selection_get_json`、`scene_list_objects_json`、`scene_get_object_json` / `scene_set_object_json`、`scene_add_component` / `scene_remove_component`（内置组件）、`scene_rename_object`、`scene_select_object`。
@@ -168,19 +198,18 @@ int unregister_object_type(host, type_id);
 - 编辑器状态/命令：`workspace_state_json`、`workspace_command`（`save_all`、`save_scene`、`save_active_code`、`undo`、`redo`、`compile_scripts`、`run_project`、`open_code`、`open_scene`、`open_panel`（内置名或插件面板类型 id）、`set_theme`（内置名或插件主题 id）、`notify`）。
 - 身份/工具：`log`、`engine_version`、`app_data_dir`、`plugin_dir`、`project_root`、`panels_json`、`notify`、`theme_get_json`、`config_get` / `config_set`、`clipboard_get` / `clipboard_set`、`free_string`。返回字符串标记为 caller frees 的必须用 `free_string` 释放。
 
-### 尚未提供的两项 v3 诉求
+### 尚未提供的 v3 诉求
 
-- **插件可修改宿主既有面板 / 文件与文件夹对话框**：尚无拦截/替换 API（文件资源管理器上下文菜单、文件选择对话框过滤器等钩子未实现）。
-- **插件组件**：尚无注册 API；当前只能用 `scene_add_component` 操作引擎内置组件。
+- **插件组件**：尚无注册 API；当前只能用 `scene_add_component` 操作引擎内置组件。计划中的 API 会支持字段定义、场景序列化、检查器卡片与脚本式生命周期。
 
-## 9. 完整示例
+## 10. 完整示例
 
 - `examples/plugins/hello_plugin/`：自有菜单 + 「视图」菜单项、快捷键（Ctrl+Alt+H）、Hello Ocean 主题、`Hello 面板`、`Hello 物体` 分类与八面体类型。
 - `examples/plugins/api_showcase/`：在 hello 的基础上增加工作区摘要/剪贴板、项目文件读写、内置组件添加、物体 JSON 读写、隐藏切换、事件日志（`log_events` 设置）。
 
 安装：**编辑 → 个性设置 → 插件 → 从磁盘安装** 选择示例文件夹；安装后点击插件卡片上的 **信任并启用**。之后在顶部菜单栏会看到插件创建的新顶级菜单，在「视图」菜单末尾可打开插件面板，在外观页可选择插件主题，在快捷键页可重绑插件快捷键。
 
-## 10. 注意与排错
+## 11. 注意与排错
 
 - API 版本当前为 `INTRO_PLUGIN_API_VERSION = 3`；`api_version` 不匹配或 `struct_size` 小于当前结构体大小会被拒绝加载。
 - 「加载失败」「第三方插件尚未信任」等错误显示在插件卡片。第三方插件必须在卡片上点「信任并启用」。

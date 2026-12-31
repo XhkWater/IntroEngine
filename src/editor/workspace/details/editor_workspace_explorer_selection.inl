@@ -1272,6 +1272,17 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
             } else {
                 choice = 1 + pressedChildItem;
             }
+            if (actionMenu_.childParentSubItem >= 6) {
+                const int targetCollection = actionMenu_.contextCollectionId;
+                Panel* targetPanel = FindPanel(actionMenu_.panelId);
+                const std::string typeId = PluginObjectTypeIdForMenu(
+                    actionMenu_.childParentSubItem - 6, pressedChildItem);
+                DismissActionMenu();
+                if (targetPanel && !typeId.empty()) {
+                    (void)AddPluginObjectInCollection(*targetPanel, targetCollection, typeId);
+                }
+                return;
+            }
             const int targetCollection = actionMenu_.contextCollectionId;
             Panel* targetPanel = FindPanel(actionMenu_.panelId);
             DismissActionMenu();
@@ -1324,6 +1335,16 @@ void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
                     choice = pressedSubmenuItem >= 0 && pressedSubmenuItem < 7
                                  ? 11 + pressedSubmenuItem
                                  : -1;
+                }
+                if (parentItem >= 6) {
+                    const std::string typeId = PluginObjectTypeIdForMenu(
+                        parentItem - 6, pressedSubmenuItem);
+                    DismissActionMenu();
+                    if (targetPanel && !typeId.empty()) {
+                        (void)AddPluginObjectInCollection(*targetPanel, targetCollection,
+                                                          typeId);
+                    }
+                    return;
                 }
                 DismissActionMenu();
                 if (targetPanel && choice >= 0) {
@@ -1559,6 +1580,36 @@ void EditorWorkspace::ExecuteExplorerAction(Panel& panel, ExplorerAction action)
 }
 
 bool EditorWorkspace::StartExplorerAction(Panel& panel, ExplorerAction action) {
+    {
+        const char* actionName = "unknown";
+        switch (action) {
+        case ExplorerAction::NewFile: actionName = "new_file"; break;
+        case ExplorerAction::NewFolder: actionName = "new_folder"; break;
+        case ExplorerAction::Copy: actionName = "copy"; break;
+        case ExplorerAction::Cut: actionName = "cut"; break;
+        case ExplorerAction::Paste: actionName = "paste"; break;
+        case ExplorerAction::Rename: actionName = "rename"; break;
+        case ExplorerAction::Delete: actionName = "delete"; break;
+        case ExplorerAction::Refresh: actionName = "refresh"; break;
+        case ExplorerAction::EditRoot: actionName = "edit_root"; break;
+        default: break;
+        }
+        nlohmann::json payload;
+        payload["panel"] = panel.id;
+        payload["action"] = actionName;
+        nlohmann::json paths = nlohmann::json::array();
+        for (const std::filesystem::path& path : SelectedExplorerPaths(panel)) {
+            paths.push_back(platform::PathToUtf8(path));
+        }
+        payload["paths"] = std::move(paths);
+        const std::string hooked =
+            Plugins().RunHostHook("explorer.before_action", payload.dump());
+        try {
+            const nlohmann::json result = nlohmann::json::parse(hooked);
+            if (result.is_object() && result.value("cancel", false)) return false;
+        } catch (...) {
+        }
+    }
     switch (action) {
     case ExplorerAction::NewFile:
         return StartInlineNewEntry(panel, InlineEditKind::NewFile);

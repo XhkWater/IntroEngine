@@ -4,11 +4,14 @@
 #include "render/font.h"
 #include "render/icons.h"
 #include "core/platform.h"
+#include "plugin/plugin_manager.h"
 
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
 #include <cmath>
+
+#include <nlohmann/json.hpp>
 
 namespace intro {
 namespace {
@@ -417,6 +420,33 @@ int FilePicker::RowAt(float x, float y) const {
 }
 
 FilePicker::Result FilePicker::Confirm() {
+    {
+        const char* modeName = "Folder";
+        switch (mode_) {
+        case Mode::Folder: modeName = "Folder"; break;
+        case Mode::SceneFile: modeName = "SceneFile"; break;
+        case Mode::TextureFile: modeName = "TextureFile"; break;
+        case Mode::ImageFile: modeName = "ImageFile"; break;
+        case Mode::MaterialFile: modeName = "MaterialFile"; break;
+        case Mode::FontFile: modeName = "FontFile"; break;
+        }
+        nlohmann::json payload;
+        payload["mode"] = modeName;
+        payload["root"] = platform::PathToUtf8(root_);
+        payload["path"] = platform::PathToUtf8(selected_);
+        const std::string hooked =
+            Plugins().RunHostHook("file_picker.before_accept", payload.dump());
+        try {
+            const nlohmann::json result = nlohmann::json::parse(hooked);
+            if (result.is_object()) {
+                if (result.value("cancel", false)) return Result::None;
+                if (result.contains("path") && result["path"].is_string()) {
+                    selected_ = platform::Utf8ToWide(result["path"].get<std::string>());
+                }
+            }
+        } catch (...) {
+        }
+    }
     std::error_code ec;
     if (mode_ == Mode::Folder) {
         if (selected_.empty() || !std::filesystem::is_directory(selected_, ec)) {

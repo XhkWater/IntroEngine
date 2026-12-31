@@ -214,6 +214,11 @@ public:
     bool HasObjectType(const std::string& typeId) const;
     std::string ObjectTypeTemplate(const std::string& typeId) const;
 
+    // ---- v3 host interception hooks ----
+    // Runs the registered hooks for `name` in priority order, chaining their
+    // JSON replacements, and returns the final payload.
+    std::string RunHostHook(const std::string& name, const std::string& payloadJson) const;
+
     // Editor binding: called by EditorWindow. While bound, plugin hooks receive
     // editor events, plugin panels draw inside the editor's Vulkan frame and
     // plugin shortcuts are synced into the editor's ShortcutManager.

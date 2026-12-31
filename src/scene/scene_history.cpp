@@ -178,6 +178,74 @@ bool EditorWorkspace::AddSceneObjectWithHistory(const std::string& kind, int par
     return true;
 }
 
+int EditorWorkspace::AddPluginObjectInCollection(Panel& panel, int targetCollectionId,
+                                                 const std::string& typeId) {
+    if (panel.type != PanelType::SceneEditor || panel.scenePath.empty() ||
+        !panel.scene.loaded) {
+        return -1;
+    }
+    SceneDocument& doc = panel.scene.doc;
+    if (!doc.IsCollection(targetCollectionId) ||
+        doc.SceneCollectionIsLinked(targetCollectionId) || !Plugins().HasObjectType(typeId)) {
+        return -1;
+    }
+    const int newId = doc.AddEmptyObject(targetCollectionId);
+    if (newId < 0) return -1;
+    try {
+        json patch = json::parse(Plugins().ObjectTypeTemplate(typeId));
+        json full = json::parse(doc.ToJson());
+        bool replaced = false;
+        if (full.is_object() && full.contains("objects") && full["objects"].is_array()) {
+            for (json& object : full["objects"]) {
+                if (!object.is_object() || object.value("id", -1) != newId) continue;
+                patch["id"] = newId;
+                patch["collection"] = targetCollectionId;
+                patch.erase("parent");
+                if (!patch.contains("name") || !patch["name"].is_string()) {
+                    patch["name"] = object.value("name", std::string());
+                }
+                patch["type"] = typeId;
+                object = patch;
+                replaced = true;
+                break;
+            }
+            if (replaced) {
+                SceneDocument replacement;
+                if (replacement.LoadFromJson(full.dump())) {
+                    doc = std::move(replacement);
+                } else {
+                    replaced = false;
+                }
+            }
+        }
+        if (!replaced) {
+            doc.DeleteObject(newId);
+            return -1;
+        }
+    } catch (...) {
+        doc.DeleteObject(newId);
+        return -1;
+    }
+    SceneUiState& state = panel.scene;
+    state.expanded.insert(targetCollectionId);
+    state.selected.clear();
+    state.selected.insert(newId);
+    state.activeObject = newId;
+    state.activeCollection = targetCollectionId;
+    state.selectionAnchor = newId;
+    state.lastClickId = -1;
+    state.lastClickTime = -10000.0;
+    state.typeAheadPrefix.clear();
+    state.rowsDirty = true;
+    ExpandOutlinerAncestors(panel, newId);
+    RebuildOutlinerRows(panel);
+    EnsureOutlinerRowVisible(panel, newId);
+    MarkSceneDirty(panel);
+    LayoutSceneProperties(panel);
+    CommitSceneHistory(panel, "添加插件物体");
+    return newId;
+}
+
 bool EditorWorkspace::DeleteSceneObjectWithHistory(int objectId, std::string* error) {
     const int panelId = ActiveScenePanelId();
     Panel* panel = FindPanel(panelId);

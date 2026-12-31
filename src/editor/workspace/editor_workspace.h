@@ -382,6 +382,7 @@ enum class SceneTransformTarget {
 // splitter.
 class EditorWorkspace {
 public:
+    struct Panel;
     explicit EditorWorkspace(FontAtlas& fonts,
                              std::filesystem::path projectRoot = {});
     ~EditorWorkspace();
@@ -1122,6 +1123,11 @@ public:
                             std::string* error);
     bool AddSceneObjectWithHistory(const std::string& kind, int parentObjectId,
                                    const std::string& name, int* outId, std::string* error);
+    // Creates an object from a plugin-registered object type in the given
+    // collection (used by the outliner add-object menu). Returns the new id
+    // or -1; commits one undoable history entry and selects the object.
+    int AddPluginObjectInCollection(Panel& panel, int targetCollectionId,
+                                    const std::string& typeId);
     bool DeleteSceneObjectWithHistory(int objectId, std::string* error);
     bool RenameSceneObjectWithHistory(int objectId, const std::string& newName,
                                       std::string* error);
@@ -2475,6 +2481,8 @@ private:
     bool ContextMenuSubmenuItemHasChild(int index) const;
     int ContextMenuChildCount() const;
     const char* ContextMenuChildLabel(int index) const;
+    // Resolves a plugin object type from the chooser's category/type indices.
+    std::string PluginObjectTypeIdForMenu(int categoryIndex, int typeIndex) const;
 
     // Scene properties panel
     void LayoutSceneProperties(Panel& panel);

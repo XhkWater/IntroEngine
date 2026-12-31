@@ -124,6 +124,16 @@ typedef struct IntroPanelFrame {
 } IntroPanelFrame;
 
 typedef void (*IntroPanelDrawCallback)(void* userdata, IntroPanelFrame* frame);
+
+// Host interception hook. `payload_json` is the current chained payload.
+// Return 0 to keep the payload unchanged. Return 1 after writing a JSON
+// replacement (for example {"cancel":true}) into result_json; the host copies
+// it into the chain. result_capacity is INTRO_HOST_HOOK_RESULT_CAPACITY.
+#define INTRO_HOST_HOOK_RESULT_CAPACITY 16384u
+typedef int (*IntroHostHookCallback)(void* userdata, const char* hook_name,
+                                     const char* payload_json, char* result_json,
+                                     uint32_t result_capacity);
+
 struct IntroHostApi {
     uint32_t api_version;
     uint32_t struct_size;
@@ -231,6 +241,33 @@ int (*unregister_object_category)(IntroHost* host, const char* category_id);
 int (*register_object_type)(IntroHost* host, const char* type_id, const char* label,
                             const char* category_id, const char* template_json, int order);
 int (*unregister_object_type)(IntroHost* host, const char* type_id);
+
+// ---------------------------------------------------------------------------
+// Host interception hooks
+// ---------------------------------------------------------------------------
+// Points where plugins can inspect or change built-in behaviour. Hooks run in
+// ascending `priority`, then registration order. Each hook receives the JSON
+// produced by the previous one; return 1 with a replacement written to
+// result_json to pass a modified payload on (return 0 keeps it unchanged).
+//
+// Current hook names:
+//   "explorer.before_action"
+//       payload: {"panel":id,"action":"new_file"|"new_folder"|"copy"|"cut"|
+//                 "paste"|"rename"|"delete"|"refresh"|"edit_root",
+//                 "paths":["relative path",...]}
+//       Result key: {"cancel":true} skips the built-in explorer action.
+//   "file_picker.before_accept"   (file / folder picker windows)
+//       payload: {"mode":"Folder"|"SceneFile"|"TextureFile"|"ImageFile"|
+//                 "MaterialFile"|"FontFile","root":"...","path":"..."}
+//       Result keys: {"cancel":true} refuses the selection; {"path":"..."}
+//       replaces the accepted path before the normal validation runs.
+//
+// These hooks can veto or adjust those operations; replacing a whole built-in
+// panel or its drawing is not included.
+int (*register_host_hook)(IntroHost* host, const char* name, int priority,
+                          IntroHostHookCallback callback, void* userdata);
+int (*unregister_host_hook)(IntroHost* host, const char* name,
+                            IntroHostHookCallback callback, void* userdata);
 
 // ---------------------------------------------------------------------------
 // Host event hooks

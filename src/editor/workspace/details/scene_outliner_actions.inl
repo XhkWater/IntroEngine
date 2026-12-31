@@ -1,4 +1,55 @@
 // Outliner drag/drop, parent assignment, and context-menu action definitions.
+namespace {
+
+// Plugin object categories are appended after the six built-in chooser
+// entries (空物体 / 光源 / 形状 / 相机 / 平面 / UI). Both the chooser and the
+// flyouts are bounded by the host's fixed submenu arrays.
+constexpr int kBuiltinSceneAddChoices = 6;
+constexpr int kMaxPluginCategoriesInMenu = 8;
+constexpr int kMaxPluginTypesPerCategory = 8;
+
+int PluginObjectCategoryUiCount() {
+    return std::min(static_cast<int>(Plugins().ObjectCategories().size()),
+                    kMaxPluginCategoriesInMenu);
+}
+
+std::vector<PluginObjectTypeInfo> PluginObjectTypesForCategory(int categoryIndex) {
+    std::vector<PluginObjectTypeInfo> result;
+    const std::vector<PluginObjectCategoryInfo> categories = Plugins().ObjectCategories();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(categories.size()) ||
+        categoryIndex >= kMaxPluginCategoriesInMenu) {
+        return result;
+    }
+    const std::string& categoryId = categories[static_cast<size_t>(categoryIndex)].id;
+    for (const PluginObjectTypeInfo& type : Plugins().ObjectTypes()) {
+        if (type.categoryId != categoryId) continue;
+        result.push_back(type);
+        if (static_cast<int>(result.size()) >= kMaxPluginTypesPerCategory) break;
+    }
+    return result;
+}
+
+const char* PluginObjectTypeLabel(int categoryIndex, int typeIndex) {
+    static std::string label;
+    const std::vector<PluginObjectTypeInfo> types =
+        PluginObjectTypesForCategory(categoryIndex);
+    if (typeIndex < 0 || typeIndex >= static_cast<int>(types.size())) {
+        label.clear();
+    } else {
+        label = types[static_cast<size_t>(typeIndex)].label;
+    }
+    return label.c_str();
+}
+
+std::string PluginObjectTypeId(int categoryIndex, int typeIndex) {
+    const std::vector<PluginObjectTypeInfo> types =
+        PluginObjectTypesForCategory(categoryIndex);
+    if (typeIndex < 0 || typeIndex >= static_cast<int>(types.size())) return {};
+    return types[static_cast<size_t>(typeIndex)].id;
+}
+
+} // namespace
+
 void EditorWorkspace::ExecuteSceneAdd(Panel& panel, int targetCollectionId, int choice) {
     if (panel.scene.doc.SceneCollectionIsLinked(targetCollectionId)) {
         return;
@@ -624,13 +675,17 @@ int EditorWorkspace::ContextMenuSubmenuCount() const {
         if (actionMenu_.submenuParentItem == 5) {
             return 7;
         }
+        if (actionMenu_.submenuParentItem >= kBuiltinSceneAddChoices) {
+            return static_cast<int>(PluginObjectTypesForCategory(
+                       actionMenu_.submenuParentItem - kBuiltinSceneAddChoices).size());
+        }
     }
     if (actionMenu_.kind == ContextMenuKind::Scene && actionMenu_.submenuParentItem == 0) {
-        return 6;
+        return kBuiltinSceneAddChoices + PluginObjectCategoryUiCount();
     }
     if (actionMenu_.kind == ContextMenuKind::Outliner) {
         if (actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::AddObject)) {
-            return 6;
+            return kBuiltinSceneAddChoices + PluginObjectCategoryUiCount();
         }
         if (actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::SetChildObject)) {
             return 4;
@@ -640,6 +695,17 @@ int EditorWorkspace::ContextMenuSubmenuCount() const {
 }
 
 const char* EditorWorkspace::SceneAddChoiceLabel(int index) const {
+    if (index >= kBuiltinSceneAddChoices) {
+        static std::string pluginLabel;
+        const std::vector<PluginObjectCategoryInfo> categories = Plugins().ObjectCategories();
+        const int categoryIndex = index - kBuiltinSceneAddChoices;
+        if (categoryIndex >= 0 && categoryIndex < PluginObjectCategoryUiCount() &&
+            categoryIndex < static_cast<int>(categories.size())) {
+            pluginLabel = categories[static_cast<size_t>(categoryIndex)].label;
+            return pluginLabel.c_str();
+        }
+        return "";
+    }
     switch (index) {
     case 0:
         return "空物体";
@@ -659,6 +725,10 @@ const char* EditorWorkspace::SceneAddChoiceLabel(int index) const {
 }
 
 const char* EditorWorkspace::ContextMenuChildLabel(int index) const {
+    if (actionMenu_.childParentSubItem >= kBuiltinSceneAddChoices) {
+        return PluginObjectTypeLabel(actionMenu_.childParentSubItem - kBuiltinSceneAddChoices,
+                                     index);
+    }
     if (actionMenu_.childParentSubItem == 5) {
         static const char* const kUiLabels[] = {"面板",     "图片",   "文本", "按钮",
                                                 "复选框", "滑动条", "输入框"};
@@ -705,6 +775,11 @@ const char* EditorWorkspace::ContextMenuChildLabel(int index) const {
 }
 
 const char* EditorWorkspace::ContextMenuSubmenuLabel(int index) const {
+    if (actionMenu_.kind == ContextMenuKind::SceneAdd &&
+        actionMenu_.submenuParentItem >= kBuiltinSceneAddChoices) {
+        return PluginObjectTypeLabel(actionMenu_.submenuParentItem - kBuiltinSceneAddChoices,
+                                     index);
+    }
     if (actionMenu_.kind == ContextMenuKind::SceneAdd &&
         actionMenu_.submenuParentItem == 1) {
         return ContextMenuChildLabel(index);
@@ -759,13 +834,25 @@ bool EditorWorkspace::ContextMenuSubmenuItemHasChild(int index) const {
          actionMenu_.submenuParentItem == static_cast<int>(OutlinerAction::AddObject));
     // Entries 1, 2, 4 and 5 are the 光源 / 形状 / 平面 / UI categories;
     // 0 空物体 and 3 相机 are created directly without a category.
-    return chooserSubmenu && (index == 1 || index == 2 || index == 4 || index == 5);
+    return chooserSubmenu &&
+           (index == 1 || index == 2 || index == 4 || index == 5 ||
+            (index >= kBuiltinSceneAddChoices &&
+             index < kBuiltinSceneAddChoices + PluginObjectCategoryUiCount()));
+}
+
+std::string EditorWorkspace::PluginObjectTypeIdForMenu(int categoryIndex,
+                                                       int typeIndex) const {
+    return PluginObjectTypeId(categoryIndex, typeIndex);
 }
 
 int EditorWorkspace::ContextMenuChildCount() const {
     if (!actionMenu_.submenuOpen || actionMenu_.childParentSubItem < 0 ||
         !ContextMenuSubmenuItemHasChild(actionMenu_.childParentSubItem)) {
         return 0;
+    }
+    if (actionMenu_.childParentSubItem >= kBuiltinSceneAddChoices) {
+        return static_cast<int>(PluginObjectTypesForCategory(
+                   actionMenu_.childParentSubItem - kBuiltinSceneAddChoices).size());
     }
     if (actionMenu_.childParentSubItem == 2) {
         return 4;

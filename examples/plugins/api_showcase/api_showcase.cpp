@@ -148,6 +148,17 @@ void OnEvent(void*, const char* event, const char* payload) {
     Log(line);
 }
 
+// Interception example: refuse deleting .iscene files from the built-in file
+// explorer. Return {"cancel":true} to skip the built-in action.
+int GuardSceneFiles(void*, const char* hook, const char* payloadJson, char* result,
+                    uint32_t capacity) {
+    if (std::strcmp(hook, "explorer.before_action") != 0) return 0;
+    if (!payloadJson || !std::strstr(payloadJson, "\"action\":\"delete\"")) return 0;
+    if (!std::strstr(payloadJson, ".iscene")) return 0;
+    std::snprintf(result, capacity, "{\"cancel\":true}");
+    return 1;
+}
+
 int OnLoad(const IntroHostApi* api) {
     if (!api || api->api_version != INTRO_PLUGIN_API_VERSION) return 0;
     g_api = api;
@@ -222,6 +233,9 @@ int OnLoad(const IntroHostApi* api) {
     api->subscribe(host, "config_changed", &OnEvent, nullptr);
     api->subscribe(host, "plugin_panel_opened", &OnEvent, nullptr);
     api->subscribe(host, "plugin_panel_closed", &OnEvent, nullptr);
+
+    // Host interception hook (veto deleting .iscene files in the explorer).
+    api->register_host_hook(host, "explorer.before_action", 0, &GuardSceneFiles, nullptr);
 
     Log("API Showcase v3 loaded");
     return 1;
