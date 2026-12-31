@@ -621,7 +621,7 @@ void EditorWorkspace::AppendSceneScriptPaths(const SceneDocument& doc,
                                              std::vector<std::string>& out) const {
     for (const SceneObject& object : doc.Objects()) {
         for (const SceneScriptInstance& script : object.scripts) {
-            if (!script.path.empty() &&
+            if (!script.path.empty() && script.path.rfind("@plugin/", 0) != 0 &&
                 std::find(out.begin(), out.end(), script.path) == out.end()) {
                 out.push_back(script.path);
             }
@@ -1329,7 +1329,7 @@ void EditorWorkspace::PollScriptFileChanges(double time) {
         }
         for (const SceneObject& object : panel->scene.doc.Objects()) {
             for (const SceneScriptInstance& script : object.scripts) {
-                if (script.path.empty()) {
+                if (script.path.empty() || script.path.rfind("@plugin/", 0) == 0) {
                     continue;
                 }
                 const std::filesystem::path absolute =

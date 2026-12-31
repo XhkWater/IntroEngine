@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace intro {
@@ -244,6 +245,203 @@ int EditorWorkspace::AddPluginObjectInCollection(Panel& panel, int targetCollect
     LayoutSceneProperties(panel);
     CommitSceneHistory(panel, "添加插件物体");
     return newId;
+}
+
+namespace {
+
+json PluginComponentFieldsToJson(const std::vector<SceneScriptField>& fields) {
+    json result = json::object();
+    for (const SceneScriptField& field : fields) {
+        switch (static_cast<ScriptFieldType>(field.type)) {
+        case ScriptFieldType::String:
+            result[field.name] = field.text;
+            break;
+        case ScriptFieldType::Vector2:
+            result[field.name] = {field.value[0], field.value[1]};
+            break;
+        case ScriptFieldType::Vector3:
+        case ScriptFieldType::Vector4:
+            result[field.name] = {field.value[0], field.value[1], field.value[2]};
+            if (field.type == static_cast<int>(ScriptFieldType::Vector4)) {
+                result[field.name].push_back(field.value[3]);
+            }
+            break;
+        case ScriptFieldType::Bool:
+            result[field.name] = field.value[0] != 0.0f;
+            break;
+        case ScriptFieldType::Int:
+            result[field.name] = static_cast<int>(std::lround(field.value[0]));
+            break;
+        case ScriptFieldType::Float:
+        default:
+            result[field.name] = field.value[0];
+            break;
+        }
+    }
+    return result;
+}
+
+bool ApplyPluginComponentFieldsFromJson(const json& patch,
+                                        std::vector<SceneScriptField>& fields) {
+    if (!patch.is_object()) return false;
+    bool changed = false;
+    for (SceneScriptField& field : fields) {
+        const auto it = patch.find(field.name);
+        if (it == patch.end()) continue;
+        const ScriptFieldType type = static_cast<ScriptFieldType>(field.type);
+        if (type == ScriptFieldType::String) {
+            if (it->is_string()) {
+                const std::string text = it->get<std::string>();
+                if (text != field.text) {
+                    field.text = text;
+                    changed = true;
+                }
+            }
+        } else if (type == ScriptFieldType::Vector2 || type == ScriptFieldType::Vector3 ||
+                   type == ScriptFieldType::Vector4) {
+            if (it->is_array()) {
+                const size_t count = type == ScriptFieldType::Vector2
+                                         ? 2
+                                         : (type == ScriptFieldType::Vector3 ? 3 : 4);
+                for (size_t i = 0; i < count && i < it->size(); ++i) {
+                    if (!(*it)[i].is_number()) continue;
+                    const float value = static_cast<float>((*it)[i].get<double>());
+                    if (field.value[i] != value) {
+                        field.value[i] = value;
+                        changed = true;
+                    }
+                }
+            }
+        } else {
+            float value = field.value[0];
+            if (it->is_boolean()) {
+                value = it->get<bool>() ? 1.0f : 0.0f;
+            } else if (it->is_number()) {
+                value = static_cast<float>(it->get<double>());
+                if (type == ScriptFieldType::Int) value = std::round(value);
+                if (type == ScriptFieldType::Bool) value = value != 0.0f ? 1.0f : 0.0f;
+            } else {
+                continue;
+            }
+            if (field.value[0] != value) {
+                field.value[0] = value;
+                changed = true;
+            }
+        }
+    }
+    return changed;
+}
+
+} // namespace
+
+bool EditorWorkspace::AddPluginComponentWithHistory(int objectId,
+                                                    const std::string& componentId,
+                                                    std::string* error) {
+    Panel* panel = FindPanel(ActiveScenePanelId());
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        if (error) *error = "没有打开的场景编辑器";
+        return false;
+    }
+    SceneObject* object = panel->scene.doc.FindObject(objectId);
+    if (!object) {
+        if (error) *error = "物体不存在";
+        return false;
+    }
+    const ScriptClassInfo* info = Plugins().FindComponentClassInfo(componentId);
+    if (!info) {
+        if (error) *error = "未注册的插件组件：" + componentId;
+        return false;
+    }
+    SceneScriptInstance instance;
+    instance.path = info->sourcePath;
+    instance.className = info->name;
+    for (const ScriptFieldInfo& fieldInfo : info->fields) {
+        SceneScriptField field;
+        field.name = fieldInfo.name;
+        field.type = static_cast<int>(fieldInfo.type);
+        for (int i = 0; i < 4; ++i) field.value[i] = fieldInfo.defaultValues[i];
+        field.text = fieldInfo.defaultString;
+        instance.fields.push_back(std::move(field));
+    }
+    object->scripts.push_back(std::move(instance));
+    MarkSceneDirty(*panel);
+    CommitSceneHistory(*panel, "添加插件组件");
+    return true;
+}
+
+bool EditorWorkspace::RemovePluginComponentWithHistory(int objectId,
+                                                       const std::string& componentId,
+                                                       std::string* error) {
+    Panel* panel = FindPanel(ActiveScenePanelId());
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        if (error) *error = "没有打开的场景编辑器";
+        return false;
+    }
+    SceneObject* object = panel->scene.doc.FindObject(objectId);
+    if (!object) {
+        if (error) *error = "物体不存在";
+        return false;
+    }
+    const std::string path = "@plugin/" + componentId;
+    const size_t before = object->scripts.size();
+    object->scripts.erase(
+        std::remove_if(object->scripts.begin(), object->scripts.end(),
+                       [&](const SceneScriptInstance& s) { return s.path == path; }),
+        object->scripts.end());
+    if (object->scripts.size() == before) {
+        if (error) *error = "物体没有该插件组件";
+        return false;
+    }
+    MarkSceneDirty(*panel);
+    CommitSceneHistory(*panel, "移除插件组件");
+    return true;
+}
+
+void EditorWorkspace::UpdatePluginComponents(float dt) {
+    struct Job {
+        int objectId = -1;
+        int instanceIndex = -1;
+        std::string componentId;
+        std::string fieldsJson;
+    };
+    for (auto& panelPtr : panels_) {
+        Panel* panel = panelPtr.get();
+        if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) continue;
+        std::vector<Job> jobs;
+        for (const SceneObject& object : panel->scene.doc.Objects()) {
+            for (size_t i = 0; i < object.scripts.size(); ++i) {
+                const SceneScriptInstance& script = object.scripts[i];
+                if (script.path.empty() || script.className.empty() ||
+                    script.path != "@plugin/" + script.className) {
+                    continue;
+                }
+                jobs.push_back({object.id, static_cast<int>(i), script.className,
+                                PluginComponentFieldsToJson(script.fields).dump()});
+            }
+        }
+        for (const Job& job : jobs) {
+            std::string resultJson;
+            if (!Plugins().UpdatePluginComponent(job.componentId, job.objectId, dt,
+                                                 job.fieldsJson, &resultJson)) {
+                continue;
+            }
+            try {
+                const json patch = json::parse(resultJson);
+                SceneObject* object = panel->scene.doc.FindObject(job.objectId);
+                if (!object || job.instanceIndex < 0 ||
+                    job.instanceIndex >= static_cast<int>(object->scripts.size())) {
+                    continue;
+                }
+                SceneScriptInstance& instance =
+                    object->scripts[static_cast<size_t>(job.instanceIndex)];
+                if (instance.className != job.componentId) continue;
+                if (ApplyPluginComponentFieldsFromJson(patch, instance.fields)) {
+                    MarkSceneDirty(*panel);
+                }
+            } catch (...) {
+            }
+        }
+    }
 }
 
 bool EditorWorkspace::DeleteSceneObjectWithHistory(int objectId, std::string* error) {

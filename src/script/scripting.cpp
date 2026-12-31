@@ -1831,7 +1831,7 @@ ScriptBuildResult CompileProjectScripts(const std::filesystem::path& projectRoot
         }
         for (const SceneObject& object : scene->Objects()) {
             for (const SceneScriptInstance& script : object.scripts) {
-                if (script.path.empty()) {
+                if (script.path.empty() || script.path.rfind("@plugin/", 0) == 0) {
                     continue;
                 }
                 if (std::find(scriptPaths.begin(), scriptPaths.end(), script.path) ==

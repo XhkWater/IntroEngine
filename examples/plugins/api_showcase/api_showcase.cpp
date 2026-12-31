@@ -132,6 +132,58 @@ void ShowcaseShortcut(void*) {
     ShowWorkspaceSummary(nullptr);
 }
 
+int ActiveSceneObjectId() {
+    char* selection = g_api->selection_get_json(g_api->host);
+    const char* key = "\"active_object\":";
+    const char* at = selection ? std::strstr(selection, key) : nullptr;
+    const int id = at ? std::atoi(at + std::strlen(key)) : -1;
+    if (selection) g_api->free_string(g_api->host, selection);
+    return id;
+}
+
+const char* kSpinnerComponent = "com.example.api_showcase.spinner";
+
+void AddSpinnerComponent(void*) {
+    const int id = ActiveSceneObjectId();
+    if (id < 0) {
+        Notify("请先选中一个物体", true);
+        return;
+    }
+    const bool ok = g_api->scene_add_plugin_component(g_api->host, id,
+                                                      kSpinnerComponent) != 0;
+    Notify(ok ? "已添加插件组件 Showcase 旋转器（可在检查器编辑字段）"
+              : "添加插件组件失败（请确认已打开场景且插件已加载）",
+           !ok);
+}
+
+void RemoveSpinnerComponent(void*) {
+    const int id = ActiveSceneObjectId();
+    if (id < 0) {
+        Notify("请先选中一个物体", true);
+        return;
+    }
+    const bool ok = g_api->scene_remove_plugin_component(g_api->host, id,
+                                                         kSpinnerComponent) != 0;
+    Notify(ok ? "已移除插件组件 Showcase 旋转器" : "物体上没有该插件组件", !ok);
+}
+
+// Script-like component update: once per editor frame for every instance.
+// Return a JSON object with changed fields; the inspector reflects them.
+int UpdateSpinner(void*, int objectId, const char* componentId, const char* fieldsJson,
+                  float dt, char* result, uint32_t capacity) {
+    (void)objectId;
+    (void)componentId;
+    if (!fieldsJson || !std::strstr(fieldsJson, "\"enabled\":true")) return 0;
+    const char* speedText = std::strstr(fieldsJson, "\"speed\":");
+    const char* phaseText = std::strstr(fieldsJson, "\"phase\":");
+    const float speed = speedText ? std::atof(speedText + 8) : 1.0f;
+    float phase = phaseText ? std::atof(phaseText + 8) : 0.0f;
+    phase += speed * dt;
+    if (phase > 360.0f) phase -= 360.0f;
+    std::snprintf(result, capacity, "{\"phase\":%.4f}", phase);
+    return 1;
+}
+
 void DrawShowcasePanel(void*, IntroPanelFrame* frame) {
     ++g_frames;
     // See hello_plugin/hello_plugin.cpp for the fields available on the frame.
@@ -176,6 +228,10 @@ int OnLoad(const IntroHostApi* api) {
                        nullptr, &AddComponent, nullptr);
     api->menu_add_item(host, kMenu, "toggle_visible", "切换选中物体可见性", 50, nullptr,
                        &ToggleObjectVisibility, nullptr);
+    api->menu_add_item(host, kMenu, "add_spinner", "为选中物体添加 Showcase 旋转器", 52,
+                       nullptr, &AddSpinnerComponent, nullptr);
+    api->menu_add_item(host, kMenu, "remove_spinner", "移除 Showcase 旋转器", 54, nullptr,
+                       &RemoveSpinnerComponent, nullptr);
     api->menu_add_item(host, kMenu, "panel", "打开 Showcase 面板", 60, nullptr,
                        &OpenShowcasePanel, nullptr);
     api->menu_add_item(host, kMenu, "theme", "应用 Showcase Amber 主题", 70, nullptr,
@@ -221,6 +277,17 @@ int OnLoad(const IntroHostApi* api) {
       "meshRenderers":[{"id":"默认","materialFile":"","materialMode":"Realtime","faces":[]}]
     })";
     api->register_object_type(host, kType, "金字塔", kCategory, kTemplate, 0);
+
+    // Script-like plugin component packaged with this DLL. Fields become an
+    // inspector card; UpdateSpinner runs every editor frame.
+    static const char* kComponentFields = R"([
+      {"name":"speed","type":"float","default":30.0},
+      {"name":"enabled","type":"bool","default":true},
+      {"name":"phase","type":"float","default":0.0},
+      {"name":"title","type":"string","default":"Showcase 旋转器"}
+    ])";
+    api->register_component(host, kSpinnerComponent, "Showcase 旋转器", kComponentFields,
+                            &UpdateSpinner, nullptr);
 
     // Event subscriptions.
     api->subscribe(host, "update", &OnEvent, nullptr);

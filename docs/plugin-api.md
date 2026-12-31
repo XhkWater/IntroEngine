@@ -190,7 +190,29 @@ static int GuardScenes(void* userdata, const char* hook, const char* payloadJson
 // OnLoad: api->register_host_hook(api->host, "explorer.before_action", 0, &GuardScenes, nullptr);
 ```
 
-## 9. 保留的 v2 能力
+## 9. 插件组件（API 3 新，脚本式）
+
+```c
+typedef int (*IntroPluginComponentUpdateCallback)(void* userdata, int object_id,
+        const char* component_id, const char* fields_json, float dt,
+        char* result_json, uint32_t result_capacity);
+int register_component(host, component_id, label, fields_json, update_callback, userdata);
+int unregister_component(host, component_id);
+int scene_add_plugin_component(host, object_id, component_id);
+int scene_remove_plugin_component(host, object_id, component_id);
+```
+
+- **字段定义**：`fields_json` 是最多 32 项的 JSON 数组：`{"name":"speed","type":"float","default":1.5}`。支持 `float`、`int`、`bool`、`vector2`、`vector3`、`vector4`、`string`；默认值按类型写数字 / 布尔 / 字符串 / 数字数组。
+- **添加/移除**：`scene_add_plugin_component` 往活动场景的指定物体追加一个实例（一次可撤销编辑）；`scene_remove_plugin_component` 移除该物体上所有该类型实例。重复调用添加会得到多个独立实例。
+- **检查器卡片**：实例按「脚本组件」同款卡片显示在场景检查器中（标题为组件 id，字段可编辑、右侧 × 可移除），无需额外代码。字段编辑、撤销/重做、场景保存都走已有脚本组件通道。
+- **场景序列化**：实例保存在 `.iscene` 的 `scripts` 数组里，`path` 为 `@plugin/<component_id>`、`class` 为组件 id，字段值照常保存/读取。
+- **生命周期（更新回调）**：编辑器每个主窗口帧对**每个打开的 Scene 编辑器**里的每个实例调用一次 `update`（主线程）。`fields_json` 是当前字段值对象。返回 0 表示不修改；返回 1 并在 `result_json`（≤16384 字节）写入同名字段的 JSON 对象（如 `{"phase":12.5}`），宿主把匹配类型的值写回实例并标脏场景（不新增撤销历史、不保存到磁盘，等待正常保存）。`dt` 为该帧秒数。
+- **不运行的地方**：独立播放器（运行项目）**不会**执行插件组件回调，只跳过这些实例；`scripts` 中 `@plugin/` 路径也不会进入脚本编译器。插件组件目前只能通过 `scene_add_plugin_component` 或菜单/快捷键调用添加（内置的「添加组件」选择器尚未列出插件组件）。
+- 卸载插件会注销定义与回调，但场景里的实例保留；重新安装同 id 插件后继续可用，检查器字段丢失定义时按已存字段值兜底显示。
+
+示例见 `examples/plugins/api_showcase/`：注册 `com.example.api_showcase.spinner`（`speed`、`enabled`、`phase`、`title` 四个字段），`update` 每帧按 `speed` 推进 `phase` 并写回检查器；菜单里有「为选中物体添加 Showcase 旋转器」「移除 Showcase 旋转器」。
+
+## 10. 保留的 v2 能力
 
 - 事件：`subscribe` / `unsubscribe`；事件 `update`、`selection_changed`、`scene_switched`、`scene_saved`、`project_opened`、`theme_changed`、`panel_changed`、`config_changed`、`shortcut`、`command`、`plugin_panel_opened`、`plugin_panel_closed`。payload 字符串只在回调期间有效。
 - 场景：`scene_get_json` / `scene_set_json`（整场景可撤销）、`scene_open` / `scene_save`、`scene_add_object`、`scene_delete_object`、`selection_get_json`、`scene_list_objects_json`、`scene_get_object_json` / `scene_set_object_json`、`scene_add_component` / `scene_remove_component`（内置组件）、`scene_rename_object`、`scene_select_object`。
@@ -198,18 +220,14 @@ static int GuardScenes(void* userdata, const char* hook, const char* payloadJson
 - 编辑器状态/命令：`workspace_state_json`、`workspace_command`（`save_all`、`save_scene`、`save_active_code`、`undo`、`redo`、`compile_scripts`、`run_project`、`open_code`、`open_scene`、`open_panel`（内置名或插件面板类型 id）、`set_theme`（内置名或插件主题 id）、`notify`）。
 - 身份/工具：`log`、`engine_version`、`app_data_dir`、`plugin_dir`、`project_root`、`panels_json`、`notify`、`theme_get_json`、`config_get` / `config_set`、`clipboard_get` / `clipboard_set`、`free_string`。返回字符串标记为 caller frees 的必须用 `free_string` 释放。
 
-### 尚未提供的 v3 诉求
-
-- **插件组件**：尚无注册 API；当前只能用 `scene_add_component` 操作引擎内置组件。计划中的 API 会支持字段定义、场景序列化、检查器卡片与脚本式生命周期。
-
-## 10. 完整示例
+## 11. 完整示例
 
 - `examples/plugins/hello_plugin/`：自有菜单 + 「视图」菜单项、快捷键（Ctrl+Alt+H）、Hello Ocean 主题、`Hello 面板`、`Hello 物体` 分类与八面体类型。
-- `examples/plugins/api_showcase/`：在 hello 的基础上增加工作区摘要/剪贴板、项目文件读写、内置组件添加、物体 JSON 读写、隐藏切换、事件日志（`log_events` 设置）。
+- `examples/plugins/api_showcase/`：在 hello 的基础上增加工作区摘要/剪贴板、项目文件读写、内置组件添加、物体 JSON 读写、隐藏切换、事件日志（`log_events` 设置）、宿主拦截钩子（禁止删除 `.iscene`）与插件组件 `spinner`。
 
 安装：**编辑 → 个性设置 → 插件 → 从磁盘安装** 选择示例文件夹；安装后点击插件卡片上的 **信任并启用**。之后在顶部菜单栏会看到插件创建的新顶级菜单，在「视图」菜单末尾可打开插件面板，在外观页可选择插件主题，在快捷键页可重绑插件快捷键。
 
-## 11. 注意与排错
+## 12. 注意与排错
 
 - API 版本当前为 `INTRO_PLUGIN_API_VERSION = 3`；`api_version` 不匹配或 `struct_size` 小于当前结构体大小会被拒绝加载。
 - 「加载失败」「第三方插件尚未信任」等错误显示在插件卡片。第三方插件必须在卡片上点「信任并启用」。

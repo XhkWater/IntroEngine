@@ -3047,7 +3047,8 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     for (const SceneObject& object : doc.Objects()) {
         for (size_t s = 0; s < object.scripts.size(); ++s) {
             const SceneScriptInstance& script = object.scripts[s];
-            if (script.path.empty() || script.className.empty()) {
+            if (script.path.empty() || script.className.empty() ||
+                script.path.rfind("@plugin/", 0) == 0) {
                 continue;
             }
             const int classIndex = library.FindClass(script.className);

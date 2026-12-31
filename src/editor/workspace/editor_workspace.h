@@ -1133,6 +1133,15 @@ public:
                                       std::string* error);
     bool AddSceneComponentWithHistory(int objectId, const std::string& componentName,
                                       std::string* error);
+    // Plugin components are stored as script-like instances with a
+    // "@plugin/<component id>" path. Adding / removing records one undoable edit.
+    bool AddPluginComponentWithHistory(int objectId, const std::string& componentId,
+                                       std::string* error);
+    bool RemovePluginComponentWithHistory(int objectId, const std::string& componentId,
+                                          std::string* error);
+    // Per-frame update of every plugin component instance in all open scene
+    // editors: runs the registered update callback and applies returned fields.
+    void UpdatePluginComponents(float dt);
     bool RemoveSceneComponentWithHistory(int objectId, const std::string& componentName,
                                          std::string* error);
     std::vector<int> ActiveSceneSelectedObjectIds() const;

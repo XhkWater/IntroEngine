@@ -10,6 +10,7 @@
 #include "render/draw.h"
 #include "render/font.h"
 #include "render/theme.h"
+#include "script/scripting.h"
 
 #include <nlohmann/json.hpp>
 
@@ -134,6 +135,16 @@ struct HostHookEntry {
     int priority = 0;
     int order = 0;
     IntroHostHookCallback callback = nullptr;
+    void* userdata = nullptr;
+    Runtime* owner = nullptr;
+};
+
+struct ComponentEntry {
+    std::string id;
+    std::string label;
+    std::string pluginId;
+    ScriptClassInfo info;
+    IntroPluginComponentUpdateCallback update = nullptr;
     void* userdata = nullptr;
     Runtime* owner = nullptr;
 };
@@ -458,6 +469,7 @@ struct PluginManager::Impl {
     std::vector<ObjectTypeEntry> objectTypes;
     std::vector<HostHookEntry> hostHooks;
     int nextHostHookOrder = 1;
+    std::vector<ComponentEntry> components;
     int nextSubscriptionId = 1;
 
     EditorWorkspace* workspace = nullptr;
@@ -593,6 +605,10 @@ void PluginManager::Impl::RemoveRuntimeBindings(Runtime* runtime) {
         std::remove_if(hostHooks.begin(), hostHooks.end(),
                        [&](const HostHookEntry& h) { return h.owner == runtime; }),
         hostHooks.end());
+    components.erase(
+        std::remove_if(components.begin(), components.end(),
+                       [&](const ComponentEntry& c) { return c.owner == runtime; }),
+        components.end());
 }
 
 void PluginManager::Impl::DispatchEvent(const std::string& event, const std::string& payload) {
@@ -1315,6 +1331,138 @@ int HostUnregisterObjectType(IntroHost* host, const char* typeId) {
     return impl.objectTypes.size() != before ? 1 : 0;
 }
 
+bool ParseComponentFieldsJson(const char* text, ScriptClassInfo* out) {
+    if (!text || !out) return false;
+    json document;
+    try {
+        document = json::parse(text);
+    } catch (...) {
+        return false;
+    }
+    if (!document.is_array() || document.size() > 32) return false;
+    out->fields.clear();
+    for (const json& item : document) {
+        if (!item.is_object()) return false;
+        if (!item.contains("name") || !item["name"].is_string()) return false;
+        const std::string name = item["name"].get<std::string>();
+        if (name.empty() || name.size() > 64) return false;
+        for (const ScriptFieldInfo& existing : out->fields) {
+            if (existing.name == name) return false;
+        }
+        const std::string type =
+            item.contains("type") && item["type"].is_string()
+                ? LowerAscii(item["type"].get<std::string>())
+                : std::string("float");
+        ScriptFieldInfo field;
+        field.name = name;
+        if (type == "float" || type == "double") {
+            field.type = ScriptFieldType::Float;
+        } else if (type == "int") {
+            field.type = ScriptFieldType::Int;
+        } else if (type == "bool") {
+            field.type = ScriptFieldType::Bool;
+        } else if (type == "vector2") {
+            field.type = ScriptFieldType::Vector2;
+        } else if (type == "vector3") {
+            field.type = ScriptFieldType::Vector3;
+        } else if (type == "vector4") {
+            field.type = ScriptFieldType::Vector4;
+        } else if (type == "string") {
+            field.type = ScriptFieldType::String;
+        } else {
+            return false;
+        }
+        if (item.contains("default")) {
+            const json& value = item["default"];
+            if (field.type == ScriptFieldType::String) {
+                if (value.is_string()) field.defaultString = value.get<std::string>();
+            } else if (field.type == ScriptFieldType::Bool) {
+                if (value.is_boolean()) field.defaultValues[0] = value.get<bool>() ? 1.0f : 0.0f;
+                else if (value.is_number()) field.defaultValues[0] = value.get<double>() != 0.0;
+            } else if (field.type == ScriptFieldType::Int || field.type == ScriptFieldType::Float) {
+                if (value.is_number()) field.defaultValues[0] = static_cast<float>(value.get<double>());
+                else if (value.is_boolean()) field.defaultValues[0] = value.get<bool>() ? 1.0f : 0.0f;
+            } else {
+                if (value.is_array()) {
+                    for (size_t i = 0; i < 4 && i < value.size(); ++i) {
+                        if (value[i].is_number())
+                            field.defaultValues[i] = static_cast<float>(value[i].get<double>());
+                    }
+                } else if (value.is_number()) {
+                    field.defaultValues[0] = static_cast<float>(value.get<double>());
+                }
+            }
+        }
+        out->fields.push_back(std::move(field));
+    }
+    return true;
+}
+
+int HostRegisterComponent(IntroHost* host, const char* componentId, const char* label,
+                          const char* fieldsJson,
+                          IntroPluginComponentUpdateCallback update, void* userdata) {
+    Runtime* r = RuntimeFromHost(host);
+    if (!r || !componentId || !*componentId || !label || !fieldsJson) return 0;
+    const std::string id = componentId;
+    if (!ValidPluginId(id) || id.size() > 64) return 0;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    for (const ComponentEntry& entry : impl.components) {
+        if (entry.id == id && entry.owner != r) return 0;
+    }
+    ScriptClassInfo info;
+    info.name = id;
+    info.sourcePath = "@plugin/" + id;
+    if (!ParseComponentFieldsJson(fieldsJson, &info)) return 0;
+    impl.components.erase(
+        std::remove_if(impl.components.begin(), impl.components.end(),
+                       [&](const ComponentEntry& c) { return c.id == id; }),
+        impl.components.end());
+    ComponentEntry entry;
+    entry.id = id;
+    entry.label = label;
+    entry.pluginId = r->id;
+    entry.info = std::move(info);
+    entry.update = update;
+    entry.userdata = userdata;
+    entry.owner = r;
+    impl.components.push_back(std::move(entry));
+    return 1;
+}
+
+int HostUnregisterComponent(IntroHost* host, const char* componentId) {
+    Runtime* r = RuntimeFromHost(host);
+    if (!r || !componentId) return 0;
+    auto& impl = *PluginManager::Instance().ImplAccess();
+    const size_t before = impl.components.size();
+    impl.components.erase(
+        std::remove_if(impl.components.begin(), impl.components.end(),
+                       [&](const ComponentEntry& c) {
+                           return c.owner == r && c.id == componentId;
+                       }),
+        impl.components.end());
+    return impl.components.size() != before ? 1 : 0;
+}
+
+int HostSceneAddPluginComponent(IntroHost*, int objectId, const char* componentId) {
+    if (!componentId) return 0;
+    EditorWorkspace* ws = PluginManager::Instance().BoundWorkspace();
+    if (!ws) return 0;
+    std::string error;
+    const bool ok = ws->AddPluginComponentWithHistory(objectId, componentId, &error);
+    if (!ok) LogWarn("Plugin scene_add_plugin_component failed: %s", error.c_str());
+    return ok ? 1 : 0;
+}
+
+int HostSceneRemovePluginComponent(IntroHost*, int objectId, const char* componentId) {
+    if (!componentId) return 0;
+    EditorWorkspace* ws = PluginManager::Instance().BoundWorkspace();
+    if (!ws) return 0;
+    std::string error;
+    const bool ok = ws->RemovePluginComponentWithHistory(objectId, componentId, &error);
+    if (!ok) LogWarn("Plugin scene_remove_plugin_component failed: %s", error.c_str());
+    return ok ? 1 : 0;
+}
+
 int HostRegisterHostHook(IntroHost* host, const char* name, int priority,
                          IntroHostHookCallback callback, void* userdata) {
     Runtime* r = RuntimeFromHost(host);
@@ -1949,6 +2097,10 @@ IntroHostApi MakeHostApi() {
     api.unregister_object_category = &HostUnregisterObjectCategory;
     api.register_object_type = &HostRegisterObjectType;
     api.unregister_object_type = &HostUnregisterObjectType;
+    api.register_component = &HostRegisterComponent;
+    api.unregister_component = &HostUnregisterComponent;
+    api.scene_add_plugin_component = &HostSceneAddPluginComponent;
+    api.scene_remove_plugin_component = &HostSceneRemovePluginComponent;
     api.register_host_hook = &HostRegisterHostHook;
     api.unregister_host_hook = &HostUnregisterHostHook;
     api.scene_get_json = &HostSceneGetJson;
@@ -2699,6 +2851,39 @@ std::string PluginManager::RunHostHook(const std::string& name,
     return current;
 }
 
+bool PluginManager::HasComponentType(const std::string& componentId) const {
+    for (const ComponentEntry& entry : impl_->components) {
+        if (entry.id == componentId) return true;
+    }
+    return false;
+}
+
+const ScriptClassInfo* PluginManager::FindComponentClassInfo(
+    const std::string& componentId) const {
+    for (const ComponentEntry& entry : impl_->components) {
+        if (entry.id == componentId) return &entry.info;
+    }
+    return nullptr;
+}
+
+bool PluginManager::UpdatePluginComponent(const std::string& componentId, int objectId,
+                                         float dt, const std::string& fieldsJson,
+                                         std::string* outFieldsJson) const {
+    for (const ComponentEntry& entry : impl_->components) {
+        if (entry.id != componentId || !entry.update) continue;
+        std::vector<char> result(INTRO_HOST_HOOK_RESULT_CAPACITY, '\0');
+        const int changed = entry.update(entry.userdata, objectId, componentId.c_str(),
+                                         fieldsJson.c_str(), dt, result.data(),
+                                         static_cast<uint32_t>(result.size() - 1));
+        if (changed && result[0] != '\0') {
+            if (outFieldsJson) outFieldsJson->assign(result.data());
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
 void PluginManager::SetPanelInput(const UiInput& input) { impl_->panelInput = input; }
 
 void PluginManager::RenderPluginPanels(const PluginVulkanFrameContext& context) {
@@ -2817,6 +3002,7 @@ void PluginManager::Tick(double time, float dt) {
     }
     EditorWorkspace* ws = impl_->workspace;
     if (!ws) return;
+    ws->UpdatePluginComponents(dt);
     const int activePanel = ws->ActivePanelId();
     if (activePanel != impl_->lastActivePanel) {
         impl_->lastActivePanel = activePanel;

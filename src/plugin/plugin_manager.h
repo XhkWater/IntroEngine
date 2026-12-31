@@ -14,6 +14,7 @@ class DrawList;
 class EditorWorkspace;
 class FontAtlas;
 struct Theme;
+struct ScriptClassInfo;
 
 // One option of a "select" plugin setting declared in plugin.json.
 struct PluginSettingOption {
@@ -218,6 +219,17 @@ public:
     // Runs the registered hooks for `name` in priority order, chaining their
     // JSON replacements, and returns the final payload.
     std::string RunHostHook(const std::string& name, const std::string& payloadJson) const;
+
+    // ---- v3 plugin components ----
+    bool HasComponentType(const std::string& componentId) const;
+    // Field definitions of a registered plugin component (for the inspector's
+    // script-component field rendering). Returns nullptr when unregistered.
+    const ScriptClassInfo* FindComponentClassInfo(const std::string& componentId) const;
+    // Runs the component's update callback; on a JSON-object result returns
+    // true and stores the replacement fields in outFieldsJson.
+    bool UpdatePluginComponent(const std::string& componentId, int objectId, float dt,
+                               const std::string& fieldsJson,
+                               std::string* outFieldsJson) const;
 
     // Editor binding: called by EditorWindow. While bound, plugin hooks receive
     // editor events, plugin panels draw inside the editor's Vulkan frame and

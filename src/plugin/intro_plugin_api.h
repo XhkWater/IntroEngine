@@ -134,6 +134,18 @@ typedef int (*IntroHostHookCallback)(void* userdata, const char* hook_name,
                                      const char* payload_json, char* result_json,
                                      uint32_t result_capacity);
 
+// Plugin component update callback (script-like lifecycle). Called on the
+// editor main thread for every instance of the component in every open scene
+// editor once per editor frame. fields_json is an object with the instance's
+// current field values. Return 1 and write a JSON object of changed fields
+// (same field names/types) into result_json to update the instance; return 0
+// to leave it unchanged.
+typedef int (*IntroPluginComponentUpdateCallback)(void* userdata, int object_id,
+                                                  const char* component_id,
+                                                  const char* fields_json, float dt,
+                                                  char* result_json,
+                                                  uint32_t result_capacity);
+
 struct IntroHostApi {
     uint32_t api_version;
     uint32_t struct_size;
@@ -241,6 +253,35 @@ int (*unregister_object_category)(IntroHost* host, const char* category_id);
 int (*register_object_type)(IntroHost* host, const char* type_id, const char* label,
                             const char* category_id, const char* template_json, int order);
 int (*unregister_object_type)(IntroHost* host, const char* type_id);
+
+// ---------------------------------------------------------------------------
+// Plugin components (same inspector/serialization level as script components)
+// ---------------------------------------------------------------------------
+// `register_component` adds a reusable component definition packaged with the
+// plugin. `fields_json` is a JSON array of field definitions, at most 32:
+//   [{"name":"speed","type":"float","default":1.5},
+//    {"name":"enabled","type":"bool","default":true},
+//    {"name":"color","type":"vector3","default":[1,1,1]},
+//    {"name":"label","type":"string","default":"hello"}]
+// Supported types: float, int, bool, vector2, vector3, vector4, string.
+// Instances are stored with the scene document (under the scripts array, with
+// a "@plugin/<component_id>" path). They appear in the scene inspector as a
+// component card with editable fields and the normal remove button. Add an
+// instance with scene_add_plugin_component (one undoable edit); remove all
+// instances of the type from an object with scene_remove_plugin_component.
+// `update` receives the current field values each editor frame and may return
+// changed values (see IntroPluginComponentUpdateCallback). It is called only
+// while the project is open in the editor; the standalone player does not run
+// plugin component callbacks.
+// Returns 1 on success. Definitions are removed on unload; existing instances
+// stay in the scene (their field definitions disappear until re-registered).
+int (*register_component)(IntroHost* host, const char* component_id, const char* label,
+                          const char* fields_json, IntroPluginComponentUpdateCallback update,
+                          void* userdata);
+int (*unregister_component)(IntroHost* host, const char* component_id);
+int (*scene_add_plugin_component)(IntroHost* host, int object_id, const char* component_id);
+int (*scene_remove_plugin_component)(IntroHost* host, int object_id,
+                                     const char* component_id);
 
 // ---------------------------------------------------------------------------
 // Host interception hooks

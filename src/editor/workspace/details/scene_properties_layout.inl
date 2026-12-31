@@ -1057,6 +1057,10 @@ const intro::ScriptClassInfo* EditorWorkspace::FindScriptClassInfo(const std::st
     if (scriptPath.empty()) {
         return nullptr;
     }
+    if (scriptPath.rfind("@plugin/", 0) == 0) {
+        // Plugin components reuse the script-component storage and inspector.
+        return Plugins().FindComponentClassInfo(className);
+    }
     if (scriptInfoParsed_.find(scriptPath) == scriptInfoParsed_.end()) {
         scriptInfoParsed_[scriptPath] = true;
         intro::ScriptParseResult parsed;
