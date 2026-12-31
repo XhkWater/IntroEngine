@@ -385,6 +385,58 @@
         }
 
         {
+            // Regression for the "test3" project: a cube listed before a
+            // large, flat, non-uniformly scaled Auto floor. When the static B
+            // box owns the reference face, the face manifold must use B's
+            // outward normal (-n); passing n made the penetration ~2 m, so the
+            // position correction kicked the cube back up by ~0.8 m every
+            // landing and it bounced forever without losing height.
+            SceneDocument flatDoc;
+            const int flatRoot = flatDoc.RootCollection();
+            std::string flatError;
+            const int flatCube = flatDoc.AddEmptyObject(flatRoot);
+            SceneObject* flatCubeObject = flatDoc.FindObject(flatCube);
+            flatCubeObject->mesh = MakeCubeSceneMesh();
+            flatCubeObject->transform.position = {0.0f, 0.0f, 0.0f};
+            flatDoc.AddComponent(flatCube, SceneComponentType::Collider, flatError);
+            flatCubeObject = flatDoc.FindObject(flatCube);
+            flatCubeObject->collider->shape = SceneColliderShape::Auto;
+            flatCubeObject->collider->bounciness = 0.0f;
+            flatCubeObject->collider->friction = 0.5f;
+            flatDoc.AddComponent(flatCube, SceneComponentType::Rigidbody, flatError);
+            const int flatFloor = flatDoc.AddEmptyObject(flatRoot);
+            SceneObject* flatFloorObject = flatDoc.FindObject(flatFloor);
+            flatFloorObject->mesh = MakeCubeSceneMesh();
+            flatFloorObject->transform.position = {0.0f, 0.0f, -17.078838f};
+            flatFloorObject->transform.scale = {41.893597f, 31.673597f, 1.0f};
+            flatDoc.AddComponent(flatFloor, SceneComponentType::Collider, flatError);
+            flatFloorObject = flatDoc.FindObject(flatFloor);
+            flatFloorObject->collider->shape = SceneColliderShape::Auto;
+            flatFloorObject->collider->bounciness = 0.0f;
+            flatFloorObject->collider->friction = 0.5f;
+            physics::PhysicsWorld flatWorld;
+            flatWorld.Initialize(flatDoc);
+            float tailMinZ = 1.0e9f;
+            float tailMaxZ = -1.0e9f;
+            for (int i = 0; i < 400; ++i) {
+                flatWorld.Step(flatDoc, 0.02f);
+                if (i >= 300) {
+                    const float z = flatDoc.FindObject(flatCube)->transform.position.z;
+                    tailMinZ = std::min(tailMinZ, z);
+                    tailMaxZ = std::max(tailMaxZ, z);
+                }
+            }
+            const SceneObject* flatSettled = flatDoc.FindObject(flatCube);
+            const Vec3 flatPosition = flatSettled->transform.position;
+            check(std::fabs(flatPosition.z - (-16.078838f)) < 0.03f &&
+                      std::fabs(flatPosition.x) < 0.05f &&
+                      std::fabs(flatPosition.y) < 0.05f &&
+                      std::fabs(flatWorld.GetVelocity(flatCube).z) < 0.05f &&
+                      tailMaxZ - tailMinZ < 0.005f,
+                  "a cube dropped onto a large flat Auto floor comes to rest without endlessly bouncing back up (static reference-face manifold regression)");
+        }
+
+        {
             // ---- Rigidbody 自动补帧 -----------------------------------------
             // Physics advances in fixed steps (0.02 s). The interpolated pose
             // is sampled between the previous and the current fixed-step pose

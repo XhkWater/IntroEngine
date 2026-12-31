@@ -527,9 +527,18 @@ inline int CollideBoxBox(const Shape& A, const Shape& B, ContactPoint* out, int 
     } else {
         return 0;
     }
-    const int count = bestFaceOwner == 0
-                          ? CollideBoxFaceManifold(A, bestFaceAxis, B, n, out, maxOut)
-                          : CollideBoxFaceManifold(B, bestFaceAxis, A, n, out, maxOut);
+    int count = 0;
+    if (bestFaceOwner == 0) {
+        count = CollideBoxFaceManifold(A, bestFaceAxis, B, n, out, maxOut);
+    } else {
+        // When B owns the reference face, the manifold builder needs B's
+        // outward face normal (pointing from B towards A), which is -n. The
+        // returned contact normals are B->A, so flip them back to A->B.
+        count = CollideBoxFaceManifold(B, bestFaceAxis, A, PMul(n, -1.0f), out, maxOut);
+        for (int i = 0; i < count; ++i) {
+            out[i].normal = PMul(out[i].normal, -1.0f);
+        }
+    }
     if (count > 0) return count;
 
     // Robust fallback for a degenerate clipped polygon: use the centre of the
