@@ -3,6 +3,7 @@
 #include "render/draw.h"
 #include "core/log.h"
 #include "core/platform.h"
+#include "plugin/plugin_manager.h"
 #include "ui/pages/settings_page.h"
 #include "ui/shortcuts.h"
 #include "render/vk_context.h"
@@ -12,11 +13,49 @@
 #include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
 
+#include <shobjidl.h>
+
 #include <algorithm>
 #include <cmath>
 #include <vector>
 
 namespace intro {
+namespace {
+
+bool PickFolderDialog(HWND owner, std::filesystem::path* out) {
+    if (!out) {
+        return false;
+    }
+    IFileOpenDialog* dialog = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&dialog));
+    if (FAILED(hr) || !dialog) {
+        return false;
+    }
+    DWORD options = 0;
+    if (SUCCEEDED(dialog->GetOptions(&options))) {
+        dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
+                           FOS_PATHMUSTEXIST);
+    }
+    dialog->SetTitle(L"选择插件文件夹（包含 plugin.json 与入口 DLL）");
+    bool ok = false;
+    if (SUCCEEDED(dialog->Show(owner))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item)) && item) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+                *out = std::filesystem::path(path);
+                CoTaskMemFree(path);
+                ok = true;
+            }
+            item->Release();
+        }
+    }
+    dialog->Release();
+    return ok;
+}
+
+} // namespace
 
 SettingsWindow::SettingsWindow() = default;
 
@@ -108,6 +147,7 @@ bool SettingsWindow::Create(ShortcutManager& shortcuts,
 
     glfwSetWindowUserPointer(window_, this);
     glfwSetKeyCallback(window_, &SettingsWindow::KeyCallback);
+    glfwSetCharCallback(window_, &SettingsWindow::CharCallback);
     glfwSetMouseButtonCallback(window_, &SettingsWindow::MouseButtonCallback);
     glfwSetScrollCallback(window_, &SettingsWindow::ScrollCallback);
     glfwSetWindowContentScaleCallback(window_, &SettingsWindow::ContentScaleCallback);
@@ -161,6 +201,19 @@ bool SettingsWindow::Create(ShortcutManager& shortcuts,
         if (window_) {
             glfwSetWindowShouldClose(window_, GLFW_TRUE);
         }
+    };
+    page_->onInstallFromDisk = [this](std::string& error) -> bool {
+        std::filesystem::path folder;
+        if (!PickFolderDialog(hwnd_, &folder)) {
+            error.clear();
+            return false;
+        }
+        const bool ok = Plugins().InstallFromFolder(folder, &error);
+        if (ok) {
+            LogInfo("Plugin installed from folder: %s",
+                    platform::PathToUtf8(folder).c_str());
+        }
+        return ok;
     };
 
     handCursor_ = glfwCreateStandardCursor(GLFW_POINTING_HAND_CURSOR);
@@ -261,6 +314,7 @@ UiInput SettingsWindow::BuildInput(int framebufferWidth, int framebufferHeight,
     input.mouseReleased = mouseReleased_;
     input.scrollY = pendingScroll_;
     input.keys = pendingKeys_;
+    input.chars = pendingChars_;
     if (window_) {
         auto down = [&](int key) {
             return glfwGetKey(window_, key) == GLFW_PRESS;
@@ -278,6 +332,7 @@ void SettingsWindow::ResetInputEdges() {
     mouseReleased_ = false;
     pendingScroll_ = 0.0f;
     pendingKeys_.clear();
+    pendingChars_.clear();
 }
 
 void SettingsWindow::ApplyCursor(CursorType cursor) {
@@ -379,6 +434,13 @@ void SettingsWindow::KeyCallback(GLFWwindow* window, int key, int scancode, int 
     }
     if (action == GLFW_PRESS || action == GLFW_REPEAT) {
         self->pendingKeys_.push_back(key);
+    }
+}
+
+void SettingsWindow::CharCallback(GLFWwindow* window, unsigned int codepoint) {
+    auto* self = static_cast<SettingsWindow*>(glfwGetWindowUserPointer(window));
+    if (self) {
+        self->pendingChars_.push_back(codepoint);
     }
 }
 

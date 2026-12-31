@@ -129,10 +129,16 @@ void PackagePage::ComputeLayout() const {
     layout.platformCards[1] = {pad + cardWidth + cardGap, cardY, cardWidth, S(78.0f)};
 
     const float buttonWidth = S(132.0f);
+    const float runWidth = S(96.0f);
+    const float buttonGap = S(10.0f);
     const float buttonHeight = S(40.0f);
     const float buttonY = height_ - S(26.0f) - buttonHeight;
     layout.packageButton = {width_ - pad - buttonWidth, buttonY, buttonWidth, buttonHeight};
-    layout.footerHint = {pad, buttonY, std::max(0.0f, contentWidth - buttonWidth - S(18.0f)),
+    layout.runButton = {layout.packageButton.x - buttonGap - runWidth, buttonY, runWidth,
+                        buttonHeight};
+    layout.footerHint = {pad, buttonY,
+                         std::max(0.0f, contentWidth - buttonWidth - runWidth - buttonGap -
+                                            S(18.0f)),
                          buttonHeight};
 
     const float statusY = cardY + S(78.0f) + S(18.0f);
@@ -230,6 +236,18 @@ void PackagePage::ApplyResult(PackageResult&& produced) {
     statusLine_ = result_.summary;
     logLines_ = result_.messages;
     phase_ = result_.success ? Phase::Done : Phase::Failed;
+    runCheckPlatform_ = -1;
+    RefreshRunState();
+}
+
+void PackagePage::RefreshRunState() {
+    if (projectRoot_.empty()) {
+        runEnabled_ = false;
+        return;
+    }
+    const PackagePlatform platform =
+        selectedPlatform_ == 1 ? PackagePlatform::Web : PackagePlatform::WindowsX64;
+    runEnabled_ = HasPackagedOutput(projectRoot_, platform);
 }
 
 bool PackagePage::WaitForPackagingForPreview(int timeoutMs) {
@@ -257,14 +275,29 @@ CursorType PackagePage::Update(const UiInput& input) {
     Poll();
     ComputeLayout();
 
+    // Re-check the packaged output periodically (and whenever the platform
+    // changes) so the 运行 button enables as soon as a package exists on disk.
+    if (runCheckPlatform_ != selectedPlatform_ || time_ - runCheckTime_ > 0.4 ||
+        time_ < runCheckTime_) {
+        runCheckPlatform_ = selectedPlatform_;
+        runCheckTime_ = time_;
+        RefreshRunState();
+    }
+
     const Rect button = layout_.packageButton;
     const bool overButton = button.contains(mouseX_, mouseY_) && phase_ != Phase::Running;
+    const Rect runButton = layout_.runButton;
+    const bool overRun =
+        runEnabled_ && runButton.contains(mouseX_, mouseY_) && phase_ != Phase::Running;
 
     if (input.mousePressed) {
         packagePressed_ = false;
+        runPressed_ = false;
         cardPressed_ = -1;
         if (overButton) {
             packagePressed_ = true;
+        } else if (overRun) {
+            runPressed_ = true;
         } else if (phase_ != Phase::Running) {
             for (int i = 0; i < PlatformCount(); ++i) {
                 if (layout_.platformCards[i].contains(mouseX_, mouseY_)) {
@@ -277,15 +310,28 @@ CursorType PackagePage::Update(const UiInput& input) {
     if (input.mouseReleased) {
         if (packagePressed_ && overButton) {
             StartPackaging();
+        } else if (runPressed_ && overRun) {
+            const PackagePlatform platform =
+                selectedPlatform_ == 1 ? PackagePlatform::Web : PackagePlatform::WindowsX64;
+            std::string error;
+            if (!RunPackagedOutput(projectRoot_, platform, &error)) {
+                statusLine_ = error;
+            } else {
+                statusLine_ = selectedPlatform_ == 1 ? "已在浏览器中打开 Web 打包"
+                                                     : "已启动打包后的程序";
+            }
         } else if (cardPressed_ >= 0 && cardPressed_ < PlatformCount() &&
                    layout_.platformCards[cardPressed_].contains(mouseX_, mouseY_)) {
             selectedPlatform_ = cardPressed_;
+            runCheckPlatform_ = -1;
         }
         packagePressed_ = false;
+        runPressed_ = false;
         cardPressed_ = -1;
     }
     if (!input.mouseDown) {
         packagePressed_ = false;
+        runPressed_ = false;
         cardPressed_ = -1;
     }
 
@@ -306,7 +352,7 @@ CursorType PackagePage::Update(const UiInput& input) {
         overCard = overCard || (layout_.platformCards[i].contains(mouseX_, mouseY_) &&
                                 phase_ != Phase::Running);
     }
-    const bool hand = overButton || overCard;
+    const bool hand = overButton || overRun || overCard;
     return hand ? CursorType::Hand : CursorType::Arrow;
 }
 
@@ -540,6 +586,45 @@ void PackagePage::Draw(DrawList& drawList) {
                                BaselineInRect(layout_.footerHint, kFaceRegular, Px(12.0f)),
                                outputHint, kFaceRegular, Px(12.0f), theme_.textFaint,
                                layout_.footerHint.w);
+
+    // ---- "运行" button (left of 打包), enabled only when the selected
+    // platform already has a package on disk. ----
+    {
+        const Rect& runRect = layout_.runButton;
+        const bool running = phase_ == Phase::Running;
+        const bool enabled = runEnabled_ && !running;
+        const bool overRun = enabled && runRect.contains(mouseX_, mouseY_);
+        Color bg = theme_.fieldBg;
+        Color border = theme_.fieldBorder;
+        Color fg = theme_.textFaint;
+        if (enabled) {
+            fg = theme_.text;
+            border = Mix(theme_.fieldBorder, theme_.text, 0.28f);
+        }
+        if (runPressed_ && overRun) {
+            bg = Mix(theme_.fieldBg, theme_.accent, 0.22f);
+            border = theme_.accent;
+        } else if (overRun) {
+            bg = theme_.menuHover;
+            border = Mix(theme_.fieldBorder, theme_.accent, 0.55f);
+        }
+        drawList.AddRoundedRect(runRect, S(8.0f), bg);
+        drawList.AddRoundedRectOutline(runRect, S(8.0f), std::max(1.0f, S(1.0f)), border);
+        const std::string runLabel = "运行";
+        const int runPx = Px(14.0f);
+        const float runLabelWidth = fonts_.Measure(runLabel, kFaceBold, runPx);
+        // Small play triangle to the left of the label.
+        const float triSize = S(8.0f);
+        const float triX = runRect.center().x - (runLabelWidth + triSize + S(6.0f)) * 0.5f;
+        const float triY = runRect.center().y;
+        const Vec2 tri[3] = {{triX, triY - triSize * 0.55f},
+                             {triX + triSize, triY},
+                             {triX, triY + triSize * 0.55f}};
+        drawList.AddPolygonFan(tri, 3, fg);
+        drawList.AddText(fonts_, triX + triSize + S(6.0f),
+                         BaselineInRect(runRect, kFaceBold, runPx), runLabel, kFaceBold, runPx,
+                         fg);
+    }
 
     const Rect& button = layout_.packageButton;
     const bool running = phase_ == Phase::Running;

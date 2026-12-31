@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <windows.h>
+#include <shellapi.h>
 
 #ifndef INTRO_SOURCE_DIR
 #define INTRO_SOURCE_DIR "."
@@ -630,6 +631,60 @@ PackagedPlayerStatus FindPackagedPlayer(const fs::path& exePathIn,
     }
     projectRoot = directory;
     return PackagedPlayerStatus::Ready;
+}
+
+bool HasPackagedOutput(const fs::path& projectRoot, PackagePlatform targetPlatform) {
+    if (projectRoot.empty()) {
+        return false;
+    }
+    std::error_code ec;
+    const fs::path outputDir = PackageOutputDirectory(projectRoot, targetPlatform);
+    if (targetPlatform == PackagePlatform::Web) {
+        return fs::is_regular_file(outputDir / L"index.html", ec);
+    }
+    const std::string packageName = PackageProjectDisplayName(projectRoot);
+    return fs::is_regular_file(outputDir / platform::Utf8ToWide(packageName + ".exe"), ec) &&
+           fs::is_regular_file(outputDir / kPackageMarkerFileName, ec) &&
+           fs::is_regular_file(outputDir / L"project.intro", ec);
+}
+
+bool RunPackagedOutput(const fs::path& projectRoot, PackagePlatform targetPlatform,
+                       std::string* error) {
+    const auto fail = [&](const std::string& text) {
+        if (error) {
+            *error = text;
+        }
+        return false;
+    };
+    if (!HasPackagedOutput(projectRoot, targetPlatform)) {
+        return fail(targetPlatform == PackagePlatform::Web
+                        ? "尚未打包 Web 版本"
+                        : "尚未打包 Windows 版本");
+    }
+    std::error_code ec;
+    const fs::path outputDir = fs::absolute(PackageOutputDirectory(projectRoot, targetPlatform), ec);
+    if (targetPlatform == PackagePlatform::Web) {
+        const fs::path index = outputDir / L"index.html";
+        const HINSTANCE result = ShellExecuteW(nullptr, L"open", index.c_str(), nullptr,
+                                               outputDir.c_str(), SW_SHOWNORMAL);
+        if (reinterpret_cast<INT_PTR>(result) <= 32) {
+            return fail("无法打开浏览器运行 Web 版本");
+        }
+        return true;
+    }
+    const std::string packageName = PackageProjectDisplayName(projectRoot);
+    const fs::path exePath = outputDir / platform::Utf8ToWide(packageName + ".exe");
+    std::wstring commandLine = L"\"" + exePath.wstring() + L"\"";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                        outputDir.c_str(), &startup, &process)) {
+        return fail("无法启动打包后的程序");
+    }
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return true;
 }
 
 } // namespace intro

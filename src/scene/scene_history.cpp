@@ -14,6 +14,193 @@ constexpr int kMaxSceneHistoryEntries = 64;
 } // namespace
 
 // ---------------------------------------------------------------------------
+// Plugin host support: read / replace the active scene document as one
+// undoable history edit, and small object helpers built on SceneDocument.
+// ---------------------------------------------------------------------------
+
+int EditorWorkspace::ActiveScenePanelId() const {
+    const Panel* active = FindPanel(activePanelId_);
+    if (active && active->type == PanelType::SceneEditor && !active->scenePath.empty() &&
+        active->scene.loaded) {
+        return active->id;
+    }
+    for (const auto& panel : panels_) {
+        if (panel->type == PanelType::SceneEditor && !panel->scenePath.empty() &&
+            panel->scene.loaded) {
+            return panel->id;
+        }
+    }
+    return -1;
+}
+
+bool EditorWorkspace::GetActiveSceneJson(std::string* out) const {
+    const int panelId = ActiveScenePanelId();
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        return false;
+    }
+    if (out) {
+        *out = panel->scene.doc.ToJson();
+    }
+    return true;
+}
+
+bool EditorWorkspace::SetActiveSceneJson(const std::string& json,
+                                         const std::string& undoLabel, std::string* error) {
+    const int panelId = ActiveScenePanelId();
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        if (error) *error = "没有打开的场景编辑器";
+        return false;
+    }
+    SceneDocument replacement;
+    if (!replacement.LoadFromJson(json)) {
+        if (error) *error = "场景 JSON 解析失败";
+        return false;
+    }
+    panel->scene.doc = std::move(replacement);
+    panel->scene.selected.clear();
+    panel->scene.activeObject = -1;
+    panel->scene.activeCollection = -1;
+    panel->scene.selectionAnchor = -1;
+    panel->scene.expanded.clear();
+    CommitSceneHistory(*panel, undoLabel.empty() ? "插件修改" : undoLabel);
+    return true;
+}
+
+bool EditorWorkspace::AddSceneObjectWithHistory(const std::string& kind, int parentObjectId,
+                                                const std::string& name, int* outId,
+                                                std::string* error) {
+    const int panelId = ActiveScenePanelId();
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        if (error) *error = "没有打开的场景编辑器";
+        return false;
+    }
+    SceneDocument& doc = panel->scene.doc;
+    int collectionId = doc.RootCollection();
+    if (parentObjectId >= 0) {
+        const SceneObject* parent = doc.FindObject(parentObjectId);
+        if (!parent) {
+            if (error) *error = "父物体不存在";
+            return false;
+        }
+        collectionId = parent->collectionId;
+    }
+    int newId = -1;
+    if (kind == "empty") {
+        newId = doc.AddEmptyObject(collectionId);
+    } else if (kind == "cube") {
+        newId = doc.AddCubeObject(collectionId);
+    } else if (kind == "sphere") {
+        newId = doc.AddSphereObject(collectionId);
+    } else if (kind == "plane") {
+        newId = doc.AddPlaneObject(collectionId);
+    } else if (kind == "circle") {
+        newId = doc.AddCircleObject(collectionId);
+    } else if (kind == "ring") {
+        newId = doc.AddRingObject(collectionId);
+    } else if (kind == "cylinder") {
+        newId = doc.AddCylinderObject(collectionId);
+    } else if (kind == "cone") {
+        newId = doc.AddConeObject(collectionId);
+    } else if (kind == "light") {
+        newId = doc.AddLightObject(collectionId, SceneLightType::Point);
+    } else if (kind == "camera") {
+        newId = doc.AddCameraObject(collectionId);
+    } else if (kind == "ui_panel") {
+        newId = doc.AddUiPanelObject(collectionId);
+    } else {
+        if (error) *error = "未知的物体类型：" + kind;
+        return false;
+    }
+    if (newId < 0) {
+        if (error) *error = "创建物体失败";
+        return false;
+    }
+    if (!name.empty()) {
+        std::string renameError;
+        if (!doc.RenameObject(newId, name, renameError)) {
+            // Keep the generated name; not fatal.
+        }
+    }
+    if (parentObjectId >= 0) {
+        doc.MoveObjectToObject(newId, parentObjectId);
+    }
+    panel->scene.selected.clear();
+    panel->scene.selected.insert(newId);
+    panel->scene.activeObject = newId;
+    panel->scene.selectionAnchor = newId;
+    CommitSceneHistory(*panel, "插件添加物体");
+    if (outId) *outId = newId;
+    return true;
+}
+
+bool EditorWorkspace::DeleteSceneObjectWithHistory(int objectId, std::string* error) {
+    const int panelId = ActiveScenePanelId();
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded) {
+        if (error) *error = "没有打开的场景编辑器";
+        return false;
+    }
+    if (!panel->scene.doc.DeleteObject(objectId)) {
+        if (error) *error = "物体不存在或无法删除";
+        return false;
+    }
+    panel->scene.selected.erase(objectId);
+    if (panel->scene.activeObject == objectId) {
+        panel->scene.activeObject = -1;
+    }
+    CommitSceneHistory(*panel, "插件删除物体");
+    return true;
+}
+
+std::vector<int> EditorWorkspace::ActiveSceneSelectedObjectIds() const {
+    std::vector<int> ids;
+    const Panel* panel = FindPanel(ActiveScenePanelId());
+    if (!panel || panel->type != PanelType::SceneEditor) {
+        return ids;
+    }
+    for (int id : panel->scene.selected) {
+        if (id >= 0 && panel->scene.doc.IsObject(id)) {
+            ids.push_back(id);
+        }
+    }
+    return ids;
+}
+
+bool EditorWorkspace::SelectSceneObject(int objectId) {
+    Panel* panel = FindPanel(ActiveScenePanelId());
+    if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded || objectId < 0 ||
+        !panel->scene.doc.IsObject(objectId)) {
+        return false;
+    }
+    panel->scene.selected.clear();
+    panel->scene.selected.insert(objectId);
+    panel->scene.activeObject = objectId;
+    panel->scene.selectionAnchor = objectId;
+    return true;
+}
+
+std::string EditorWorkspace::PanelListJson() const {
+    std::string out = "[";
+    bool first = true;
+    for (int i = 0; i < PanelCount(); ++i) {
+        const int panelId = PanelIdAt(i);
+        const PanelType type = PanelTypeAt(i);
+        const char* name = type == PanelType::SceneEditor      ? "scene"
+                           : type == PanelType::CodeEditor     ? "code"
+                           : type == PanelType::FileExplorer   ? "explorer"
+                                                               : "material";
+        if (!first) out += ",";
+        first = false;
+        out += "{\"id\":" + std::to_string(panelId) + ",\"type\":\"" + name + "\"}";
+    }
+    out += "]";
+    return out;
+}
+
+// ---------------------------------------------------------------------------
 // Scene editing history: snapshot stack, undo / redo and the timeline shown by
 // 编辑 -> 重做历史.
 // ---------------------------------------------------------------------------

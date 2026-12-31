@@ -1,8 +1,11 @@
 #pragma once
 
+#include <atomic>
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "core/common.h"
 #include "ui/shortcuts.h"
@@ -18,8 +21,9 @@ class SettingsPage {
 public:
     SettingsPage(FontAtlas& fonts, ShortcutManager& shortcuts,
                           std::filesystem::path settingsPath = {});
+    ~SettingsPage();
 
-    enum class Tab { Appearance, Shortcuts };
+    enum class Tab { Appearance, Shortcuts, Plugins };
 
     void SetViewport(float width, float height, float scale);
     void SetTheme(const Theme& theme);
@@ -47,8 +51,28 @@ public:
         return shortcuts_.Display(action);
     }
 
+    // Preview / self-test helpers for the 插件 tab.
+    Rect RepoFieldRect() const { return layout_.pluginRepoField; }
+    Rect GithubInstallRect() const { return layout_.pluginGithubButton; }
+    Rect InstallDiskRect() const { return layout_.pluginInstallDiskButton; }
+    Rect MirrorToggleRect() const { return layout_.pluginMirrorToggle; }
+    Rect PluginListRect() const { return layout_.pluginList; }
+    int PluginRowCount() const { return static_cast<int>(layout_.pluginRows.size()); }
+    Rect PluginRowRect(int row) const {
+        return row >= 0 && row < static_cast<int>(layout_.pluginRows.size())
+                   ? layout_.pluginRows[row]
+                   : Rect{};
+    }
+    bool MirrorEnabled() const { return mirror_; }
+    const std::string& RepoInput() const { return repoInput_; }
+    const std::string& PluginMessage() const { return pluginMessage_; }
+    bool PluginBusy() const { return installRunning_.load(); }
+
     std::function<void()> onCloseRequested;
     std::function<void(ThemeMode)> onThemeModeChanged;
+    // Called when 从磁盘安装 is clicked; returns true on success. Implemented by
+    // SettingsWindow with a native folder picker.
+    std::function<bool(std::string& error)> onInstallFromDisk;
 
 private:
     enum class PressKind {
@@ -57,6 +81,12 @@ private:
         ShortcutBinding,
         ThemeOption,
         Tab,
+        RepoField,
+        GithubInstall,
+        MirrorToggle,
+        InstallDisk,
+        PluginToggle,
+        PluginUninstall,
     };
 
     struct PressState {
@@ -72,7 +102,7 @@ private:
 
         Rect sidebar;
         Rect sidebarTitle;
-        Rect tabs[2];
+        Rect tabs[3];
         Rect content;
         Rect heading;
         Rect hint;
@@ -85,11 +115,27 @@ private:
         Rect shortcutRows[kShortcutActionCount];
         Rect shortcutButtons[kShortcutActionCount];
         Rect restoreButton;
+
+        // 插件 tab.
+        Rect pluginRepoField;
+        Rect pluginGithubButton;
+        Rect pluginInstallDiskButton;
+        Rect pluginMirrorToggle;
+        Rect pluginMessage;
+        Rect pluginList;
+        std::vector<Rect> pluginRows;
+        std::vector<Rect> pluginToggleButtons;
+        std::vector<Rect> pluginUninstallButtons;
+        std::vector<int> pluginRowIndices;
     };
 
     void ComputeLayout();
     void UpdateCursor();
     void HandleInput(const UiInput& input);
+    void HandleRepoKeys(const UiInput& input);
+    void StartGithubInstall();
+    void PollInstall();
+    void DrawPluginsTab(DrawList& drawList);
     void SetPress(PressKind kind, ShortcutAction action = ShortcutAction::Count, int index = -1);
     void ClearPress();
     bool IsPressed(PressKind kind, ShortcutAction action = ShortcutAction::Count,
@@ -121,6 +167,22 @@ private:
     Tab tab_ = Tab::Appearance;
     PressState press_;
     CursorType cursor_ = CursorType::Arrow;
+
+    // 插件 tab state.
+    double lastTime_ = 0.0;
+    std::string repoInput_;
+    size_t repoCursor_ = 0;
+    bool repoFocused_ = false;
+    bool mirror_ = true;
+    std::string pluginMessage_;
+    bool pluginMessageError_ = false;
+    bool pluginScanned_ = false;
+    std::thread installThread_;
+    std::atomic<bool> installRunning_{false};
+    std::atomic<bool> installDone_{false};
+    bool installOk_ = false;
+    std::filesystem::path installExtracted_;
+    std::string installError_;
 };
 
 } // namespace intro

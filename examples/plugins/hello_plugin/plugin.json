@@ -1,0 +1,8 @@
+{
+  "id": "com.example.hello",
+  "name": "Hello Plugin",
+  "version": "1.0.0",
+  "author": "Intro Engine",
+  "description": "示例插件：在「插件」菜单添加命令，绘制角落浮层，并在场景中生成一个立方体。",
+  "entry": "hello_plugin.dll"
+}

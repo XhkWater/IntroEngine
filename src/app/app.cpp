@@ -6,6 +6,7 @@
 #include "core/log.h"
 #include "core/platform.h"
 #include "app/tray.h"
+#include "plugin/plugin_manager.h"
 #include "render/vk_renderer.h"
 
 #define GLFW_EXPOSE_NATIVE_WIN32
@@ -137,6 +138,8 @@ bool Application::Initialize(bool enableValidation, bool hiddenTest) {
         LogError("UI renderer initialization failed");
         return false;
     }
+
+    Plugins().Initialize();
 
     int framebufferWidth = 1;
     int framebufferHeight = 1;
@@ -601,6 +604,7 @@ void Application::Shutdown() {
     if (editor_) {
         editor_.reset();
     }
+    Plugins().Shutdown();
     if (tray_) {
         tray_->Remove();
         tray_.reset();

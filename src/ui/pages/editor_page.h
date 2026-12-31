@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "core/common.h"
 #include "editor/workspace/editor_workspace.h"
@@ -75,16 +76,20 @@ private:
         int index = -1;
     };
 
+    static constexpr int kMenuCount = 6;
+    static constexpr int kPluginMenuIndex = 5;
+    static constexpr int kMaxPluginMenuItems = 12;
+
     struct Layout {
         float scale = 1.0f;
         float width = 0.0f;
         float height = 0.0f;
 
         Rect menuBar;
-        Rect menuTitles[5];
-        Rect menuDropdown[5];
-        int menuItemCount[5] = {0, 0, 0, 0, 0};
-        Rect menuItems[5][6];
+        Rect menuTitles[kMenuCount];
+        Rect menuDropdown[kMenuCount];
+        int menuItemCount[kMenuCount] = {};
+        Rect menuItems[kMenuCount][kMaxPluginMenuItems];
 
         // Edit -> 重做历史 flyout. Only the visible window of the timeline is
         // stored here; historyFirst is the first entry it shows.
@@ -139,8 +144,10 @@ private:
     int openMenu_ = -1;
     int shownMenu_ = -1;
     float menuAnim_ = 0.0f;
-    float titleHover_[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-    float itemHover_[5][6] = {};
+    float titleHover_[kMenuCount] = {};
+    float itemHover_[kMenuCount][kMaxPluginMenuItems] = {};
+    std::vector<std::string> pluginMenuLabels_;
+    std::vector<std::string> pluginMenuCommandIds_;
     bool historySubmenuOpen_ = false;
     float historyAnim_ = 0.0f;
     float historyHover_[kMaxVisibleHistoryEntries] = {};

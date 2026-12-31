@@ -145,6 +145,7 @@ private:
     bool packageRequested_ = false;
     bool projectSettingsRequested_ = false;
     bool exitApproved_ = false;
+    double lastPluginTickTime_ = 0.0;
     float pendingScroll_ = 0.0f;
     float pendingScrollX_ = 0.0f;
     bool pendingCtrl_ = false;

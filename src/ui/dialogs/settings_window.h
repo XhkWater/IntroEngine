@@ -52,6 +52,7 @@ private:
     static HBRUSH MakeBackgroundBrush(bool dark);
 
     static void KeyCallback(GLFWwindow* window, int key, int scancode, int action, int mods);
+    static void CharCallback(GLFWwindow* window, unsigned int codepoint);
     static void MouseButtonCallback(GLFWwindow* window, int button, int action, int mods);
     static void ScrollCallback(GLFWwindow* window, double xoffset, double yoffset);
     static void ContentScaleCallback(GLFWwindow* window, float xscale, float yscale);
@@ -84,6 +85,7 @@ private:
     bool mouseReleased_ = false;
     float pendingScroll_ = 0.0f;
     std::vector<int> pendingKeys_;
+    std::vector<uint32_t> pendingChars_;
 };
 
 } // namespace intro

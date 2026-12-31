@@ -77,4 +77,18 @@ PackagedPlayerStatus FindPackagedPlayer(const std::filesystem::path& exePath,
                                         std::filesystem::path& projectRoot,
                                         std::string& error);
 
+// True when the project already has a complete package for the platform under
+// <projectRoot>/build/win64 (EXE + marker + project.intro) or
+// <projectRoot>/build/web (index.html).
+bool HasPackagedOutput(const std::filesystem::path& projectRoot,
+                       PackagePlatform platform = PackagePlatform::WindowsX64);
+
+// Launches the existing package for the platform: starts the packaged EXE
+// detached (working directory = package folder) or opens index.html with the
+// default browser. Returns false and fills `error` when nothing is packaged or
+// the launch fails.
+bool RunPackagedOutput(const std::filesystem::path& projectRoot,
+                       PackagePlatform platform = PackagePlatform::WindowsX64,
+                       std::string* error = nullptr);
+
 } // namespace intro

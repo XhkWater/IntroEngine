@@ -7,6 +7,7 @@
 #include "editor/editor_layout.h"
 #include "ui/pages/editor_page.h"
 #include "core/log.h"
+#include "plugin/plugin_manager.h"
 #include "material/material_gpu.h"
 #include "ui/dialogs/package_window.h"
 #include "core/platform.h"
@@ -272,6 +273,12 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
     page_->onOpenPackage = [this]() { packageRequested_ = true; };
     page_->onOpenProjectSettings = [this]() { projectSettingsRequested_ = true; };
 
+    Plugins().BindEditor(
+        &page_->Workspace(),
+        [this](const std::string& mode) { ApplyThemeModeFromSettings(ParseThemeMode(mode)); },
+        hwnd_);
+    lastPluginTickTime_ = 0.0;
+
     handCursor_ = glfwCreateStandardCursor(GLFW_POINTING_HAND_CURSOR);
     ibeamCursor_ = glfwCreateStandardCursor(GLFW_IBEAM_CURSOR);
     resizeCursor_ = glfwCreateStandardCursor(GLFW_HRESIZE_CURSOR);
@@ -304,6 +311,7 @@ void EditorWindow::Destroy() {
         // on shutdown paths that do not pass through the exit prompt.
         page_->Workspace().PersistSceneEditorCamerasOnExit();
     }
+    Plugins().UnbindEditor();
     SaveLayoutToStore();
     if (g_keyboardHookOwner == this) {
         if (keyboardHook_) {
@@ -720,6 +728,15 @@ bool EditorWindow::RenderFrame() {
             const UiInput input =
                 BuildInput(framebufferWidth, framebufferHeight, windowWidth, windowHeight);
             const CursorType cursor = page_->Update(input);
+            {
+                const double nowTime = input.time;
+                float dt = lastPluginTickTime_ > 0.0
+                               ? static_cast<float>(nowTime - lastPluginTickTime_)
+                               : 0.0f;
+                dt = std::clamp(dt, 0.0f, 0.1f);
+                lastPluginTickTime_ = nowTime;
+                Plugins().Tick(nowTime, dt);
+            }
             if (sceneSettingsWindow_ && sceneSettingsPanelId_ > 0 &&
                 page_->Workspace().ScenePath(sceneSettingsPanelId_).empty()) {
                 sceneSettingsWindow_.reset();
@@ -1244,6 +1261,7 @@ void EditorWindow::ApplyThemeModeFromSettings(ThemeMode mode) {
     if (onThemeModeChanged) {
         onThemeModeChanged(mode);
     }
+    Plugins().NotifyThemeChanged(ThemeModeStorageName(mode));
     LogInfo("Theme mode changed to %s", ThemeModeStorageName(mode));
 }
 

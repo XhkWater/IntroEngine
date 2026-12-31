@@ -228,6 +228,9 @@ add_executable(IntroEngine WIN32
     src/ui/dialogs/package_window.h
     src/project/packaging.cpp
     src/project/packaging.h
+    src/plugin/intro_plugin_api.h
+    src/plugin/plugin_manager.cpp
+    src/plugin/plugin_manager.h
     src/editor/workspace/editor_workspace.cpp
     src/editor/workspace/editor_workspace.h
     src/editor/code/code_editor.cpp

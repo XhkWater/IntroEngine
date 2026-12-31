@@ -1097,6 +1097,20 @@ public:
     bool ModalSkipWarningChecked() const { return modal_.skipChecked; }
     std::string ModalDescription() const { return modal_.description; }
 
+    // ---- Plugin host support ----
+    // Active scene editor panel id (active panel when it is a scene editor,
+    // otherwise the first loaded scene editor), or -1.
+    int ActiveScenePanelId() const;
+    bool GetActiveSceneJson(std::string* out) const;
+    bool SetActiveSceneJson(const std::string& json, const std::string& undoLabel,
+                            std::string* error);
+    bool AddSceneObjectWithHistory(const std::string& kind, int parentObjectId,
+                                   const std::string& name, int* outId, std::string* error);
+    bool DeleteSceneObjectWithHistory(int objectId, std::string* error);
+    std::vector<int> ActiveSceneSelectedObjectIds() const;
+    bool SelectSceneObject(int objectId);
+    std::string PanelListJson() const;
+
 private:
     enum class PressKind {
         None,

@@ -69,7 +69,11 @@ public:
     }
     Rect PlatformCardRect(int index) const;
     Rect PackageButtonRect() const { return layout_.packageButton; }
+    Rect RunButtonRect() const { return layout_.runButton; }
     Rect StatusBoxRect() const { return layout_.statusBox; }
+    // True when the selected platform's package exists on disk ("运行" enabled).
+    bool CanRunPackaged() const { return runEnabled_; }
+    void RefreshRunState();
     std::string OutputFileName() const;
 
     std::function<void()> onCancel;
@@ -90,6 +94,7 @@ private:
         Rect statusBox;
         Rect footerHint;
         Rect packageButton;
+        Rect runButton;
     };
 
     float S(float value) const;
@@ -116,6 +121,10 @@ private:
 
     int selectedPlatform_ = 0;
     bool packagePressed_ = false;
+    bool runPressed_ = false;
+    bool runEnabled_ = false;
+    int runCheckPlatform_ = -1;
+    double runCheckTime_ = -100.0;
     int cardPressed_ = -1;
     Phase phase_ = Phase::Idle;
     PackageResult result_;
