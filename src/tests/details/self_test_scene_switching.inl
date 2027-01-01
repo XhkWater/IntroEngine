@@ -90,13 +90,43 @@ public:
                     "  \"name\": \"Scene Switching Project\",\n"
                     "  \"defaultScene\": \"Assets/Scenes/Main.iscene\",\n"
                     "  \"includedScenes\": [\"Assets/Scenes/Main.iscene\", "
-                    "\"Assets/Scenes/Level2.iscene\"],\n"
+                    "\"Assets/Scenes/Level2.iscene\", "
+                    "\"build/win64/client/Assets/Scenes/Main.iscene\", "
+                    "\"build/win64/server/Assets/Scenes/Main.iscene\"],\n"
                     "  \"custom\": \"keep-me\"\n"
                     "}\n";
     }
+    const fs::path buildScene = project / L"build" / L"win64" / L"client" / L"Assets" /
+                                L"Scenes" / L"Main.iscene";
+    (void)saveScene(buildScene, false, nullptr);
+    const fs::path buildServerScene = project / L"build" / L"win64" / L"server" /
+                                      L"Assets" / L"Scenes" / L"Main.iscene";
+    (void)saveScene(buildServerScene, false, nullptr);
+
+    // ---- Editable project name (project.intro "name") -------------------
+    EditorWorkspace nameWs(fonts, project);
+    check(nameWs.ProjectName() == "Scene Switching Project" &&
+              PackageProjectDisplayName(project) == "Scene Switching Project",
+          "项目设置 reads the project name from project.intro");
+    std::string nameError;
+    check(!nameWs.SetProjectName("Bad/Name", &nameError) &&
+              !nameError.empty() &&
+              nameWs.SetProjectName("  Renamed Project  ", &nameError) &&
+              nameError.empty() &&
+              ReadProjectName(project) == "Renamed Project" &&
+              nameWs.ProjectName() == "Renamed Project" &&
+              PackageProjectDisplayName(project) == "Renamed Project",
+          "项目设置 edits and persists the project name while rejecting illegal characters");
+    check(nameWs.SetProjectName("Scene Switching Project") &&
+              nameWs.ProjectName() == "Scene Switching Project",
+          "restoring the original project name keeps packaging names stable");
 
     // ---- Shared project.intro scene-list rules --------------------------
     ProjectSceneList listed = LoadProjectSceneList(project);
+    check(!ProjectSceneListContains(ListProjectSceneFiles(project), buildScene) &&
+              !ProjectSceneListContains(listed.includedScenes, buildScene) &&
+              !ProjectSceneListContains(listed.includedScenes, buildServerScene),
+          "scenes under the build folder are ignored by 包含场景");
     check(scenesSaved && listed.includedScenes.size() == 2 &&
               SameProjectScenePath(listed.defaultScene, mainScene) &&
               !ProjectSceneListContains(listed.includedScenes, bonusScene),
@@ -200,6 +230,7 @@ public:
     // input is used. It verifies the list rows and the protected default row.
     if (glfwInit()) {
         ValueSettingsWindow settings;
+        settings.getNameDisplayValue = []() { return std::string("Scene Switching Project"); };
         settings.getDisplayValue = []() { return std::string("Assets/Scenes/Main.iscene"); };
         settings.getFixedDisplayValue = []() { return std::string("0.02"); };
         settings.getIncludedScenes = []() {
@@ -228,7 +259,15 @@ public:
                          settings.IncludedSceneRemoveRect(0).empty() &&
                          !settings.IncludedSceneRemoveRect(1).empty() &&
                          !settings.IncludedSceneAddRect().empty() &&
+                         !settings.ProjectNameRect().empty() &&
+                         !settings.ProjectNameEditing() &&
+                         settings.ProjectNameRect().bottom() <=
+                             settings.DefaultSceneSelectRect().y + 0.5f &&
                          !settings.DefaultSceneSelectRect().empty() &&
+                         !settings.IncludedSceneHintRect().empty() &&
+                         !settings.FixedHintRect().empty() &&
+                         settings.IncludedSceneHintRect().bottom() <=
+                             settings.FixedHintRect().y + 0.5f &&
                          settings.SceneMessage().empty() && removeRequests == 0 &&
                          addRequests == 0;
             settings.Destroy();

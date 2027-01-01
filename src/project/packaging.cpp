@@ -345,9 +345,93 @@ std::string PackageProjectDisplayName(const fs::path& projectRoot) {
 
 fs::path PackageOutputDirectory(const fs::path& projectRoot,
                                 PackagePlatform targetPlatform) {
-    return fs::absolute(projectRoot).lexically_normal() / L"build" /
+    return fs::absolute(projectRoot).lexically_normal() / L"build" / L"client" /
            platform::Utf8ToWide(PackagePlatformDirectoryName(targetPlatform));
 }
+
+fs::path PackageServerOutputDirectory(const fs::path& projectRoot,
+                                      PackagePlatform targetPlatform) {
+    return fs::absolute(projectRoot).lexically_normal() / L"build" / L"server" /
+           platform::Utf8ToWide(PackagePlatformDirectoryName(targetPlatform));
+}
+
+namespace {
+
+// Older packages lived under build/<platform>/client and /server. Detection
+// still accepts them, while a new package removes the stale marked folders so
+// the "运行服务器" menu never points at an outdated server build.
+fs::path LegacyPackageRoot(const fs::path& projectRoot, PackagePlatform platform) {
+    return fs::absolute(projectRoot).lexically_normal() / L"build" /
+           platform::Utf8ToWide(PackagePlatformDirectoryName(platform));
+}
+
+bool IsMarkedPackageDir(const fs::path& directory) {
+    std::error_code ec;
+    return fs::is_regular_file(directory / kPackageMarkerFileName, ec);
+}
+
+void RemoveLegacyMarkedDir(const fs::path& directory) {
+    std::error_code ec;
+    if (IsMarkedPackageDir(directory)) {
+        fs::remove_all(directory, ec);
+    }
+}
+
+bool ClientPackageReadyAt(const fs::path& directory,
+                          const std::wstring& exeName,
+                          PackagePlatform platform) {
+    std::error_code ec;
+    if (platform == PackagePlatform::Web) {
+        return fs::is_regular_file(directory / L"index.html", ec);
+    }
+    return fs::is_regular_file(directory / exeName, ec) &&
+           fs::is_regular_file(directory / kPackageMarkerFileName, ec) &&
+           fs::is_regular_file(directory / L"project.intro", ec);
+}
+
+bool ServerPackageReadyAt(const fs::path& directory, const std::wstring& exeName) {
+    std::error_code ec;
+    return fs::is_regular_file(directory / exeName, ec) &&
+           fs::is_regular_file(directory / kPackageMarkerFileName, ec) &&
+           fs::is_regular_file(directory / L"project.intro", ec);
+}
+
+fs::path ResolvePackagedClientDir(const fs::path& projectRoot,
+                                  PackagePlatform platform) {
+    const std::wstring exeName =
+        platform::Utf8ToWide(PackageProjectDisplayName(projectRoot) + ".exe");
+    const fs::path primary = PackageOutputDirectory(projectRoot, platform);
+    if (ClientPackageReadyAt(primary, exeName, platform)) {
+        return primary;
+    }
+    const fs::path legacyRoot = LegacyPackageRoot(projectRoot, platform);
+    const fs::path legacyNested = legacyRoot / L"client";
+    if (ClientPackageReadyAt(legacyNested, exeName, platform)) {
+        return legacyNested;
+    }
+    if (platform != PackagePlatform::Web &&
+        ClientPackageReadyAt(legacyRoot, exeName, platform)) {
+        return legacyRoot;
+    }
+    return {};
+}
+
+fs::path ResolvePackagedServerDir(const fs::path& projectRoot) {
+    const std::wstring exeName =
+        platform::Utf8ToWide(PackageProjectDisplayName(projectRoot) + ".exe");
+    const fs::path primary = PackageServerOutputDirectory(projectRoot, PackagePlatform::WindowsX64);
+    if (ServerPackageReadyAt(primary, exeName)) {
+        return primary;
+    }
+    const fs::path legacy =
+        LegacyPackageRoot(projectRoot, PackagePlatform::WindowsX64) / L"server";
+    if (ServerPackageReadyAt(legacy, exeName)) {
+        return legacy;
+    }
+    return {};
+}
+
+} // namespace
 
 PackageResult PackageProject(const fs::path& projectRootIn,
                              const fs::path& playerExePathIn,
@@ -366,7 +450,7 @@ PackageResult PackageProject(const fs::path& projectRootIn,
     const fs::path projectRoot = fs::absolute(projectRootIn, ec).lexically_normal();
     const std::string platformDir = PackagePlatformDirectoryName(targetPlatform);
     const std::string packageName = PackageProjectDisplayName(projectRoot);
-    const fs::path platformRoot = projectRoot / L"build" / platform::Utf8ToWide(platformDir);
+    const fs::path legacyPlatformRoot = LegacyPackageRoot(projectRoot, targetPlatform);
     const fs::path stagingDir =
         projectRoot / L"build" /
         platform::Utf8ToWide("." + platformDir + "." + packageName + ".packaging.tmp");
@@ -433,11 +517,10 @@ PackageResult PackageProject(const fs::path& projectRootIn,
     }
     const bool usesNetworking = DocumentsUseNetworking(projectRoot, includedDocs);
     const bool splitServer = usesNetworking && targetPlatform == PackagePlatform::WindowsX64;
-    const bool nestedClient = usesNetworking;
-    fs::path outputDir = platformRoot;
-    if (nestedClient && targetPlatform == PackagePlatform::Web) {
-        outputDir = platformRoot / L"client";
-    }
+    const fs::path clientOutputDir = PackageOutputDirectory(projectRoot, targetPlatform);
+    const fs::path serverOutputDir = splitServer
+                                         ? PackageServerOutputDirectory(projectRoot, targetPlatform)
+                                         : fs::path{};
     result.networked = usesNetworking;
 
     // --- Script library ---
@@ -605,11 +688,11 @@ PackageResult PackageProject(const fs::path& projectRootIn,
             if (!WritePackageMarker(serverStaging, packageName, "server", copyError)) {
                 return fail(copyError);
             }
-            result.serverOutputPath = outputDir / L"server" / exeName;
+            result.serverOutputPath = serverOutputDir / exeName;
             result.hasServerPackage = true;
-            outputFile = outputDir / L"client" / exeName;
+            outputFile = clientOutputDir / exeName;
         } else {
-            outputFile = outputDir / exeName;
+            outputFile = clientOutputDir / exeName;
         }
     } else {
         // --- Web: compile the C++ scripts to a WASI WebAssembly reactor ---
@@ -701,45 +784,60 @@ PackageResult PackageProject(const fs::path& projectRootIn,
                 ec.clear();
             }
         }
-        outputFile = outputDir / L"index.html";
+        outputFile = clientOutputDir / L"index.html";
     }
 
     // --- Replace the previous package with the finished staging folder ---
-    report("正在写入 build\\" + platformDir + "…");
-    if (nestedClient && outputDir != platformRoot) {
-        std::error_code parentEc;
-        fs::create_directories(outputDir.parent_path(), parentEc);
-    }
-    fs::remove_all(outputDir, ec);
+    const std::string clientDisplay = "build\\client\\" + platformDir;
+    report("正在写入 " + clientDisplay + "…");
+    fs::create_directories(clientOutputDir.parent_path(), ec);
+    ec.clear();
+    fs::remove_all(clientOutputDir, ec);
     if (ec) {
-        return fail("无法覆盖 build\\" + platformDir +
+        return fail("无法覆盖 " + clientDisplay +
                     "：文件正在运行或被占用，请先关闭它（" + ec.message() + "）");
     }
-    fs::rename(stagingDir, outputDir, ec);
+    const fs::path clientFrom = splitServer ? stagingDir / L"client" : stagingDir;
+    fs::rename(clientFrom, clientOutputDir, ec);
     if (ec) {
-        return fail("无法写入 build\\" + platformDir + "（" + ec.message() + "）");
+        return fail("无法写入 " + clientDisplay + "（" + ec.message() + "）");
+    }
+    if (splitServer) {
+        const std::string serverDisplay = "build\\server\\" + platformDir;
+        report("正在写入 " + serverDisplay + "…");
+        fs::create_directories(serverOutputDir.parent_path(), ec);
+        ec.clear();
+        fs::remove_all(serverOutputDir, ec);
+        if (ec) {
+            return fail("无法覆盖 " + serverDisplay +
+                        "：文件正在运行或被占用，请先关闭它（" + ec.message() + "）");
+        }
+        fs::rename(stagingDir / L"server", serverOutputDir, ec);
+        if (ec) {
+            return fail("无法写入 " + serverDisplay + "（" + ec.message() + "）");
+        }
     }
     stagingActive = false;
+    ec.clear();
+    fs::remove_all(stagingDir, ec);
+    RemoveLegacyMarkedDir(legacyPlatformRoot / L"client");
+    RemoveLegacyMarkedDir(legacyPlatformRoot / L"server");
+    RemoveLegacyMarkedDir(legacyPlatformRoot);
 
     result.success = true;
     result.outputPath = outputFile;
     if (targetPlatform == PackagePlatform::Web) {
-        if (usesNetworking) {
-            result.summary = "打包成功：build\\web\\client\\index.html";
-            report("[信息] 打包完成，已写入 build\\web\\client\\（静态前端 · WebGPU · "
-                   "WebAssembly 脚本；专用服务器仅支持 win64）");
-        } else {
-            result.summary = "打包成功：build\\web\\index.html";
-            report("[信息] 打包完成，已写入 build\\web\\（静态前端 · WebGPU · WebAssembly 脚本）");
-        }
+        result.summary = "打包成功：build\\client\\web\\index.html";
+        report("[信息] 打包完成，已写入 build\\client\\web\\（静态前端 · WebGPU · "
+               "WebAssembly 脚本；专用服务器仅支持 win64）");
     } else if (splitServer) {
-        result.summary = "打包成功：build\\win64\\client\\" + packageName +
-                         ".exe（服务器：build\\win64\\server\\" + packageName + ".exe）";
-        report("[信息] 打包完成，已写入 build\\win64\\client\\ 与 build\\win64\\server\\（共 " +
+        result.summary = "打包成功：build\\client\\win64\\" + packageName +
+                         ".exe（服务器：build\\server\\win64\\" + packageName + ".exe）";
+        report("[信息] 打包完成，已写入 build\\client\\win64\\ 与 build\\server\\win64\\（共 " +
                std::to_string(result.fileCount) + " 个项目文件与引擎 EXE）");
     } else {
-        result.summary = "打包成功：build\\win64\\" + packageName + ".exe";
-        report("[信息] 打包完成，已写入 build\\win64\\（共 " +
+        result.summary = "打包成功：build\\client\\win64\\" + packageName + ".exe";
+        report("[信息] 打包完成，已写入 build\\client\\win64\\（共 " +
                std::to_string(result.fileCount) + " 个项目文件与引擎 EXE）");
     }
     return result;
@@ -813,24 +911,7 @@ bool HasPackagedOutput(const fs::path& projectRoot, PackagePlatform targetPlatfo
     if (projectRoot.empty()) {
         return false;
     }
-    std::error_code ec;
-    const fs::path outputDir = PackageOutputDirectory(projectRoot, targetPlatform);
-    if (targetPlatform == PackagePlatform::Web) {
-        if (fs::is_regular_file(outputDir / L"client" / L"index.html", ec)) {
-            return true;
-        }
-        return fs::is_regular_file(outputDir / L"index.html", ec);
-    }
-    const fs::path exeName = platform::Utf8ToWide(PackageProjectDisplayName(projectRoot) + ".exe");
-    const fs::path clientDir = outputDir / L"client";
-    if (fs::is_regular_file(clientDir / exeName, ec) &&
-        fs::is_regular_file(clientDir / kPackageMarkerFileName, ec) &&
-        fs::is_regular_file(clientDir / L"project.intro", ec)) {
-        return true;
-    }
-    return fs::is_regular_file(outputDir / exeName, ec) &&
-           fs::is_regular_file(outputDir / kPackageMarkerFileName, ec) &&
-           fs::is_regular_file(outputDir / L"project.intro", ec);
+    return !ResolvePackagedClientDir(projectRoot, targetPlatform).empty();
 }
 
 bool RunPackagedOutput(const fs::path& projectRoot, PackagePlatform targetPlatform,
@@ -847,28 +928,22 @@ bool RunPackagedOutput(const fs::path& projectRoot, PackagePlatform targetPlatfo
                         : "尚未打包 Windows 版本");
     }
     std::error_code ec;
-    const fs::path outputDir = fs::absolute(PackageOutputDirectory(projectRoot, targetPlatform), ec);
+    const fs::path launchDir = fs::absolute(
+        ResolvePackagedClientDir(projectRoot, targetPlatform), ec);
+    if (launchDir.empty() || ec) {
+        return fail("无法解析打包目录");
+    }
     if (targetPlatform == PackagePlatform::Web) {
-        fs::path webDir = outputDir;
-        if (fs::is_regular_file(outputDir / L"client" / L"index.html", ec)) {
-            webDir = outputDir / L"client";
-        }
-        const fs::path index = webDir / L"index.html";
+        const fs::path index = launchDir / L"index.html";
         const HINSTANCE result = ShellExecuteW(nullptr, L"open", index.c_str(), nullptr,
-                                               webDir.c_str(), SW_SHOWNORMAL);
+                                               launchDir.c_str(), SW_SHOWNORMAL);
         if (reinterpret_cast<INT_PTR>(result) <= 32) {
             return fail("无法打开浏览器运行 Web 版本");
         }
         return true;
     }
     const std::string packageName = PackageProjectDisplayName(projectRoot);
-    fs::path launchDir = outputDir;
-    fs::path exePath = outputDir / platform::Utf8ToWide(packageName + ".exe");
-    if (fs::is_regular_file(outputDir / L"client" / platform::Utf8ToWide(packageName + ".exe"),
-                            ec)) {
-        launchDir = outputDir / L"client";
-        exePath = launchDir / platform::Utf8ToWide(packageName + ".exe");
-    }
+    const fs::path exePath = launchDir / platform::Utf8ToWide(packageName + ".exe");
     std::wstring commandLine = L"\"" + exePath.wstring() + L"\"";
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
@@ -886,14 +961,7 @@ bool HasPackagedServerOutput(const fs::path& projectRoot) {
     if (projectRoot.empty()) {
         return false;
     }
-    std::error_code ec;
-    const fs::path outputDir = PackageOutputDirectory(projectRoot, PackagePlatform::WindowsX64);
-    const fs::path exeName =
-        platform::Utf8ToWide(PackageProjectDisplayName(projectRoot) + ".exe");
-    const fs::path serverDir = outputDir / L"server";
-    return fs::is_regular_file(serverDir / exeName, ec) &&
-           fs::is_regular_file(serverDir / kPackageMarkerFileName, ec) &&
-           fs::is_regular_file(serverDir / L"project.intro", ec);
+    return !ResolvePackagedServerDir(projectRoot).empty();
 }
 
 bool RunPackagedServerOutput(const fs::path& projectRoot, std::string* error) {
@@ -903,16 +971,12 @@ bool RunPackagedServerOutput(const fs::path& projectRoot, std::string* error) {
         }
         return false;
     };
-    if (!HasPackagedServerOutput(projectRoot)) {
+    std::error_code ec;
+    const fs::path serverDir = fs::absolute(ResolvePackagedServerDir(projectRoot), ec);
+    if (serverDir.empty() || ec) {
         return fail("尚未打包服务器版本");
     }
-    std::error_code ec;
-    const fs::path outputDir = fs::absolute(PackageOutputDirectory(projectRoot), ec);
-    if (ec) {
-        return fail("无法解析打包目录");
-    }
     const std::string packageName = PackageProjectDisplayName(projectRoot);
-    const fs::path serverDir = outputDir / L"server";
     const fs::path exePath = serverDir / platform::Utf8ToWide(packageName + ".exe");
     std::wstring commandLine = L"\"" + exePath.wstring() + L"\"";
     STARTUPINFOW startup{};

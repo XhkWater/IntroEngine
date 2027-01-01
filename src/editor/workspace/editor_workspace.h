@@ -397,6 +397,10 @@ public:
         return shortcuts_ ? *shortcuts_ : fallbackShortcuts_;
     }
     const std::filesystem::path& Root() const { return projectRoot_; }
+    // Project settings: display name persisted in project.intro ("name"),
+    // used by the start page and packaged EXE/folder names.
+    std::string ProjectName() const;
+    bool SetProjectName(const std::string& name, std::string* error = nullptr);
     // Project settings: default scene, persisted in project.intro. When unset
     // the first .iscene file added to the project (oldest file) is used.
     std::vector<std::filesystem::path> ProjectSceneFiles() const;

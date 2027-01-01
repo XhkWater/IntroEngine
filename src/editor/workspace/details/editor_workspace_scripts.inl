@@ -172,7 +172,7 @@ void EditorWorkspace::RunServerFromMenu() {
         ShowScriptOutput(1);
         return;
     }
-    scriptDebugLog_.push_back("[运行] 已启动打包后的服务器程序（build\\win64\\server）");
+    scriptDebugLog_.push_back("[运行] 已启动打包后的服务器程序（build\\server\\win64）");
     ShowScriptOutput(1);
 }
 

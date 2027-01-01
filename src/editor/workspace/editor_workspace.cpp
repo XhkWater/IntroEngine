@@ -9,6 +9,7 @@
 #include "material/material_editor.h"
 #include "core/platform.h"
 #include "project/project_scene_list.h"
+#include "project/project_store.h"
 #include "scene/scene_material.h"
 #include "render/scene_projection.h"
 

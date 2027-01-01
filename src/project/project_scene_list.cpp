@@ -47,10 +47,22 @@ bool IsInsideRoot(const fs::path& root, const fs::path& path) {
     return first == relative.end() || *first != L"..";
 }
 
+// Exported build output can contain packaged copies of every scene. Those
+// copies are generated artefacts, never project scenes to include or package.
+bool IsUnderBuildDirectory(const fs::path& root, const fs::path& path) {
+    const fs::path relative = AbsoluteNormal(path).lexically_relative(AbsoluteNormal(root));
+    if (relative.empty() || relative.is_absolute() || relative.has_root_name()) {
+        return false;
+    }
+    const auto first = relative.begin();
+    return first != relative.end() &&
+           LowerAsciiText(platform::PathToUtf8(*first)) == "build";
+}
+
 bool IsExistingSceneAt(const fs::path& root, const fs::path& path) {
     std::error_code ec;
-    return IsInsideRoot(root, path) && IsProjectSceneFilePath(path) &&
-           fs::is_regular_file(path, ec);
+    return IsInsideRoot(root, path) && !IsUnderBuildDirectory(root, path) &&
+           IsProjectSceneFilePath(path) && fs::is_regular_file(path, ec);
 }
 
 std::string PathKey(const fs::path& path) {
@@ -132,7 +144,12 @@ std::vector<fs::path> ListProjectSceneFiles(const fs::path& projectRoot) {
         while (it != end) {
             std::error_code entryEc;
             const fs::directory_entry& entry = *it;
-            if (entry.is_regular_file(entryEc) && IsProjectSceneFilePath(entry.path())) {
+            if (IsUnderBuildDirectory(projectRoot, entry.path())) {
+                if (entry.is_directory(entryEc)) {
+                    it.disable_recursion_pending();
+                }
+            } else if (entry.is_regular_file(entryEc) &&
+                       IsProjectSceneFilePath(entry.path())) {
                 scenes.push_back(AbsoluteNormal(entry.path()));
             }
             it.increment(ec);

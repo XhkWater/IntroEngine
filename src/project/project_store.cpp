@@ -54,7 +54,9 @@ bool IsReservedName(const std::wstring& name) {
     return false;
 }
 
-std::string ValidateName(const std::string& rawName) {
+} // namespace
+
+std::string ValidateProjectName(const std::string& rawName) {
     const std::string name = TrimAscii(rawName);
     if (name.empty()) {
         return "请输入项目名称";
@@ -96,8 +98,6 @@ std::string ReadProjectName(const std::filesystem::path& folder) {
     }
     return {};
 }
-
-} // namespace
 
 namespace {
 
@@ -333,7 +333,7 @@ bool ProjectStore::CreateProject(const std::string& rawName,
         RefreshFromDiskLocked();
     }
     const std::string name = TrimAscii(rawName);
-    errorMessage = ValidateName(name);
+    errorMessage = ValidateProjectName(name);
     if (!errorMessage.empty()) {
         return false;
     }

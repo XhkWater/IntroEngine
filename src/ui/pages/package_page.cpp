@@ -174,11 +174,10 @@ bool PackagePage::UsesNetworking() const {
 std::string PackagePage::OutputFileName() const {
     const bool networked = UsesNetworking();
     if (selectedPlatform_ == 1) {
-        return networked ? "build\\web\\client\\index.html" : "build\\web\\index.html";
+        return "build\\client\\web\\index.html";
     }
     const std::string name = PackageProjectDisplayName(projectRoot_);
-    return networked ? "build\\win64\\client\\" + name + ".exe"
-                     : "build\\win64\\" + name + ".exe";
+    return "build\\client\\win64\\" + name + ".exe";
 }
 
 void PackagePage::StartPackaging() {
@@ -534,13 +533,11 @@ void PackagePage::Draw(DrawList& drawList) {
         float hintY = y + S(2.0f);
         std::string doneHint;
         if (selectedPlatform_ == 1) {
-            doneHint = result_.networked
-                           ? "build/web/client 是纯静态客户端；把整个文件夹上传到静态站点即可运行。"
-                           : "build/web 是纯静态前端：把整个文件夹上传到任意静态站点即可运行，"
-                             "无需后端；C++ 脚本已编译为 WebAssembly，图形使用 WebGPU。";
+            doneHint = "build/client/web 是纯静态前端：把整个文件夹上传到任意静态站点即可运行，"
+                       "无需后端；C++ 脚本已编译为 WebAssembly，图形使用 WebGPU。";
         } else if (result_.hasServerPackage) {
-            doneHint = "客户端位于 build\\win64\\client，专用服务器位于 build\\win64\\server；"
-                       "服务器程序无界面自动监听 7777 端口。";
+            doneHint = "客户端位于 build\\client\\win64，专用服务器位于 build\\server\\win64；"
+                       "服务器程序打开控制台显示调试信息并自动监听 7777 端口。";
         } else {
             doneHint = "整个输出文件夹就是可运行的游戏，无需解压；复制整个文件夹到其他 Windows "
                        "电脑即可直接运行，无需安装 Visual C++ 运行库。";
@@ -587,15 +584,15 @@ void PackagePage::Draw(DrawList& drawList) {
         const std::string readyText =
             selectedPlatform_ == 1
                 ? (networked
-                       ? "检测到网络脚本：Web 打包会把 C++ 脚本编译为 WebAssembly，输出客户端到 "
-                         "build\\web\\client；专用服务器仅支持 win64。"
+                       ? "检测到网络脚本：Web 打包会把 C++ 脚本编译为 WebAssembly，并输出静态客户端到 "
+                         "build\\client\\web；专用服务器仅支持 win64。"
                        : "Web 打包会把默认场景的 C++ 脚本编译为 WebAssembly，并生成纯前端 "
-                         "WebGPU 运行页面；输出到 build\\web，不依赖后端服务。")
+                         "WebGPU 运行页面；输出到 build\\client\\web，不依赖后端服务。")
                 : (networked
-                       ? "检测到网络脚本：Windows 打包会同时生成客户端 build\\win64\\client 与"
-                         "专用服务器 build\\win64\\server。"
+                       ? "检测到网络脚本：Windows 打包会同时生成客户端 build\\client\\win64 与"
+                         "专用服务器 build\\server\\win64。"
                        : "Windows 打包会重新编译默认场景的脚本，并把项目文件、脚本库和引擎 EXE "
-                         "复制到 build\\win64；不会生成自解压 EXE。");
+                         "复制到 build\\client\\win64；不会生成自解压 EXE。");
         AppendWrapped(drawList, readyText, contentX, y, contentWidth, kFaceRegular, bodyPx,
                       theme_.textDim, bodyStep, contentBottom - S(50.0f));
         AppendWrapped(drawList, "输出位置：" + OutputFileName(), contentX, y, contentWidth,

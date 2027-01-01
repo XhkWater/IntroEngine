@@ -108,7 +108,7 @@
         // ---- Alt+F5 invokes 运行 -> 运行服务器 ----
         {
             const std::filesystem::path altProject = workRoot / L"alt-f5-project";
-            std::filesystem::create_directories(altProject / L"build" / L"win64" / L"server",
+            std::filesystem::create_directories(altProject / L"build" / L"server" / L"win64",
                                                 ec);
             {
                 std::ofstream metadata(altProject / L"project.intro",
@@ -116,7 +116,7 @@
                 metadata << "{\"name\":\"AltF5\"}\n";
             }
             const std::filesystem::path serverDir =
-                altProject / L"build" / L"win64" / L"server";
+                altProject / L"build" / L"server" / L"win64";
             auto writeStub = [](const std::filesystem::path& path) {
                 std::ofstream out(path, std::ios::binary | std::ios::trunc);
                 out << "not a real executable\n";

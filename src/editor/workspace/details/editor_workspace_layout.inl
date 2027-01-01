@@ -1,5 +1,57 @@
 // Scene discovery, panel bookkeeping, split layout tree, and splitter calculations.
 
+std::string EditorWorkspace::ProjectName() const {
+    if (projectRoot_.empty()) {
+        return {};
+    }
+    std::string name = ReadProjectName(projectRoot_);
+    if (name.empty()) {
+        name = platform::PathToUtf8(projectRoot_.filename());
+    }
+    return name;
+}
+
+bool EditorWorkspace::SetProjectName(const std::string& name, std::string* error) {
+    const auto fail = [&](const std::string& message) {
+        if (error) {
+            *error = message;
+        }
+        return false;
+    };
+    if (projectRoot_.empty()) {
+        return fail("项目路径无效");
+    }
+    const std::string trimmed = TrimAscii(name);
+    const std::string validation = ValidateProjectName(trimmed);
+    if (!validation.empty()) {
+        return fail(validation);
+    }
+    const std::filesystem::path metadataPath = projectRoot_ / L"project.intro";
+    json metadata = json::object();
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(metadataPath, ec)) {
+        std::ifstream input(metadataPath, std::ios::binary);
+        if (input) {
+            try {
+                const json parsed = json::parse(input);
+                if (parsed.is_object()) {
+                    metadata = parsed;
+                }
+            } catch (...) {
+            }
+        }
+    }
+    metadata["name"] = trimmed;
+    std::string writeError;
+    if (!platform::WriteFileAtomically(metadataPath, metadata.dump(2) + "\n", &writeError)) {
+        return fail("无法写入 project.intro：" + writeError);
+    }
+    if (error) {
+        error->clear();
+    }
+    return true;
+}
+
 std::vector<std::filesystem::path> EditorWorkspace::ProjectSceneFiles() const {
     return ListProjectSceneFiles(projectRoot_);
 }

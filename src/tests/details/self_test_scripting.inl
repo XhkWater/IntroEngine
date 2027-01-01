@@ -152,6 +152,67 @@
             check(stringMembers && autoMembers,
                   "member completion infers std::string variables and auto GetComponent<T>() types");
 
+            // All IE::NetworkBehaviour / networking API symbols are offered.
+            auto hasCppCandidate = [](const std::string& source, const char* label) {
+                const CompletionResult result = CppCompletions(source, source.size());
+                for (const CompletionItem& item : result.items) {
+                    if (item.label == label) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            const std::string netIeScope = "IE::";
+            const std::string netNbScope = "IE::NetworkBehaviour::";
+            const std::string netNmScope = "IE::NetworkManager::";
+            const std::string globalScope = "";
+            const bool ieNetworkTypes =
+                hasCppCandidate(netIeScope, "NetworkBehaviour") &&
+                hasCppCandidate(netIeScope, "NetworkManager") &&
+                hasCppCandidate(netIeScope, "NetworkVariable") &&
+                hasCppCandidate(netIeScope, "NetworkRole");
+            const bool rpcMacros =
+                hasCppCandidate(globalScope, "IE_SERVER_RPC") &&
+                hasCppCandidate(globalScope, "IE_CLIENT_RPC") &&
+                hasCppCandidate(globalScope, "IE_TARGET_RPC");
+            const bool nbMembers =
+                hasCppCandidate(netNbScope, "OnNetworkSpawn") &&
+                hasCppCandidate(netNbScope, "OnOwnershipChanged") &&
+                hasCppCandidate(netNbScope, "ServerRpc") &&
+                hasCppCandidate(netNbScope, "ClientRpc") &&
+                hasCppCandidate(netNbScope, "TargetRpc") &&
+                hasCppCandidate(netNbScope, "OwnerRpc") &&
+                hasCppCandidate(netNbScope, "IsServer") &&
+                hasCppCandidate(netNbScope, "IsOwner") &&
+                hasCppCandidate(netNbScope, "syncPosition") &&
+                hasCppCandidate(netNbScope, "GetComponent");
+            const bool nmMembers =
+                hasCppCandidate(netNmScope, "StartServer") &&
+                hasCppCandidate(netNmScope, "StartHost") &&
+                hasCppCandidate(netNmScope, "StartClient") &&
+                hasCppCandidate(netNmScope, "Spawn") &&
+                hasCppCandidate(netNmScope, "GetRole");
+            const std::string derivedNb =
+                "class DemoNet : public IE::NetworkBehaviour {\npublic:\n    void Start() {\n        OnNet\n    }\n};\n";
+            const std::size_t netDerivedCaret = derivedNb.find("OnNet") + 5;
+            auto hasDerivedCandidate = [&](const char* label) {
+                const CompletionResult result = CppCompletions(derivedNb, netDerivedCaret);
+                for (const CompletionItem& item : result.items) {
+                    if (item.label == label) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            const bool derivedHooks = hasDerivedCandidate("OnNetworkSpawn") &&
+                                      hasDerivedCandidate("OnNetworkDespawn") &&
+                                      hasDerivedCandidate("OnNetworkTick");
+            check(ieNetworkTypes, "code completion lists IE networking types and NetworkRole");
+            check(rpcMacros, "code completion lists IE_SERVER_RPC / IE_CLIENT_RPC / IE_TARGET_RPC macros");
+            check(nbMembers, "code completion lists all IE::NetworkBehaviour members and inherited Component API");
+            check(nmMembers, "code completion lists IE::NetworkManager server/client/spawn API");
+            check(derivedHooks, "code completion offers network lifecycle hooks in classes derived from IE::NetworkBehaviour");
+
             completionEditor.OpenBufferForPreview("scope.cpp", "IE::", CodeLanguage::Cpp);
             completionEditor.SetCaretForPreview(4);
             completionEditor.OpenCompletionForPreview();

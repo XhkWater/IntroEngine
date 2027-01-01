@@ -552,6 +552,25 @@
                       layoutRestored.PanelCount() == countBefore,
                   "invalid saved layout is ignored without losing panels");
 
+            {
+                const int midId = layoutRestored.PanelIdAt(1);
+                const Rect header = layoutRestored.PanelHeaderRect(midId);
+                UiInput middleClick;
+                middleClick.time = 51.0;
+                middleClick.mouseX = header.x + std::min(header.w * 0.5f, 40.0f);
+                middleClick.mouseY = header.center().y;
+                middleClick.mousePressedMiddle = true;
+                (void)layoutRestored.Update(middleClick);
+                bool midStillPresent = false;
+                for (int i = 0; i < layoutRestored.PanelCount(); ++i) {
+                    if (layoutRestored.PanelIdAt(i) == midId) {
+                        midStillPresent = true;
+                    }
+                }
+                check(layoutRestored.PanelCount() == countBefore - 1 && !midStillPresent,
+                      "middle-clicking a panel title bar closes that panel");
+            }
+
             const std::filesystem::path layoutFile = workRoot / L"editor-layout-store.json";
             check(SaveProjectLayout(layoutFile, workspaceProject, serialized),
                   "editor layout saves to the layout store");

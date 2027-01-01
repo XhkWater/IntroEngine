@@ -358,7 +358,7 @@
 
         // 运行 -> 运行服务器 appears only after a server package exists.
         const std::filesystem::path serverDir =
-            terminalProject / L"build" / L"win64" / L"server";
+            terminalProject / L"build" / L"server" / L"win64";
         std::filesystem::create_directories(serverDir, ec);
         auto writeStub = [](const std::filesystem::path& path) {
             std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -367,9 +367,23 @@
         writeStub(serverDir / L"TerminalCheck.exe");
         writeStub(serverDir / kPackageMarkerFileName);
         writeStub(serverDir / L"project.intro");
-        check(HasPackagedServerOutput(terminalProject) &&
+        check(PackageOutputDirectory(terminalProject, PackagePlatform::WindowsX64) ==
+                  terminalProject / L"build" / L"client" / L"win64" &&
+              PackageOutputDirectory(terminalProject, PackagePlatform::Web) ==
+                  terminalProject / L"build" / L"client" / L"web" &&
+              PackageServerOutputDirectory(terminalProject, PackagePlatform::WindowsX64) ==
+                  serverDir,
+              "package output directories use build/(client|server)/<platform>");
+        const std::filesystem::path clientDir =
+            PackageOutputDirectory(terminalProject, PackagePlatform::WindowsX64);
+        std::filesystem::create_directories(clientDir, ec);
+        writeStub(clientDir / L"TerminalCheck.exe");
+        writeStub(clientDir / kPackageMarkerFileName);
+        writeStub(clientDir / L"project.intro");
+        check(HasPackagedOutput(terminalProject, PackagePlatform::WindowsX64) &&
+                  HasPackagedServerOutput(terminalProject) &&
                   terminalWs.HasPackagedServerPackage(),
-              "build\\win64\\server with the packaged marker is detected as a server package");
+              "build\\server\\win64 with the packaged marker is detected as a server package");
         std::string missingServerError;
         check(!RunPackagedServerOutput(workRoot / L"no-server-project", &missingServerError) &&
                   missingServerError == "尚未打包服务器版本",

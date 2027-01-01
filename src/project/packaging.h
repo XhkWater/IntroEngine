@@ -23,20 +23,20 @@ const char* PackagePlatformDirectoryName(PackagePlatform platform);
 // in the EXE or unpacked at launch.
 inline constexpr wchar_t kPackageMarkerFileName[] = L".intro_packaged";
 
-// Result of "File -> Package". Output is grouped by platform under the
-// project's build directory:
-//   build/win64/<project name>.exe  (plus .intro_packaged and project files)
-//   build/web/index.html            (static WebGPU frontend, no backend)
+// Result of "File -> Package". Output is grouped by role then platform under
+// the project's build directory:
+//   build/client/win64/<project name>.exe  (+ .intro_packaged and project files)
+//   build/server/win64/<project name>.exe  (networked Windows packages)
+//   build/client/web/index.html            (static WebGPU frontend, no backend)
 struct PackageResult {
     bool success = false;
     bool cancelled = false;
     std::string summary;
     std::vector<std::string> messages;
-    // Executable for Windows or index.html for Web. For networked packages
-    // this points at the client build under build/<platform>/client.
+    // Executable for Windows or index.html for Web, under build/client/<platform>.
     std::filesystem::path outputPath;
     // Dedicated server executable for networked Windows packages
-    // (build/win64/server/<name>.exe); empty otherwise.
+    // (build/server/win64/<name>.exe); empty otherwise.
     std::filesystem::path serverOutputPath;
     bool networked = false;
     bool hasServerPackage = false;
@@ -57,8 +57,13 @@ enum class PackagedPlayerStatus {
 // strips characters that are not valid in a Windows file name.
 std::string PackageProjectDisplayName(const std::filesystem::path& projectRoot);
 
-// <projectRoot>/build/win64 or <projectRoot>/build/web.
+// <projectRoot>/build/client/win64 or <projectRoot>/build/client/web.
 std::filesystem::path PackageOutputDirectory(
+    const std::filesystem::path& projectRoot,
+    PackagePlatform platform = PackagePlatform::WindowsX64);
+
+// <projectRoot>/build/server/<platform> (currently win64 only).
+std::filesystem::path PackageServerOutputDirectory(
     const std::filesystem::path& projectRoot,
     PackagePlatform platform = PackagePlatform::WindowsX64);
 
@@ -69,8 +74,9 @@ std::filesystem::path PackageOutputDirectory(
 // files (without build/, the old .intro_build/ outputs, and .iscene files not
 // listed under "includedScenes" in project.intro) into a staging folder, copy
 // the engine executable next to them, write the folder marker, then replace
-// <projectRoot>/build/win64/ as a whole. Web packages compile the C++ scripts
-// to a WASI reactor WebAssembly module and write build/web/.
+// <projectRoot>/build/client/<platform>/ (and build/server/win64/ when
+// networked). Web packages compile the C++ scripts to a WASI reactor
+// WebAssembly module and write build/client/web/.
 //
 // `progress` is invoked from the calling thread with short status lines.
 PackageResult PackageProject(
@@ -91,8 +97,8 @@ PackagedPlayerStatus FindPackagedPlayer(const std::filesystem::path& exePath,
                                         std::string& error, std::string* role = nullptr);
 
 // True when the project already has a complete package for the platform under
-// <projectRoot>/build/win64 (EXE + marker + project.intro) or
-// <projectRoot>/build/web (index.html).
+// <projectRoot>/build/client/<platform> (EXE + marker + project.intro, or
+// index.html for Web). Legacy build/<platform>/client paths are still accepted.
 bool HasPackagedOutput(const std::filesystem::path& projectRoot,
                        PackagePlatform platform = PackagePlatform::WindowsX64);
 
@@ -105,7 +111,8 @@ bool RunPackagedOutput(const std::filesystem::path& projectRoot,
                        std::string* error = nullptr);
 
 // True when a networked Windows package has a complete dedicated server
-// folder under <projectRoot>/build/win64/server (EXE + marker + project.intro).
+// folder under <projectRoot>/build/server/win64 (EXE + marker + project.intro).
+// Legacy build/win64/server paths are still accepted.
 bool HasPackagedServerOutput(const std::filesystem::path& projectRoot);
 
 // Launches the packaged dedicated server executable (working directory =

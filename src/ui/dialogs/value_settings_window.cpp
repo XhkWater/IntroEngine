@@ -76,7 +76,7 @@ bool ValueSettingsWindow::Create(ValueSettingsKind kind, bool darkTheme, bool sh
 
     const bool projectSettings = kind_ == ValueSettingsKind::ProjectDefaultScene;
     int width = static_cast<int>(std::lround((projectSettings ? 640.0f : 560.0f) * monitorScale));
-    int height = static_cast<int>(std::lround((projectSettings ? 640.0f : 450.0f) * monitorScale));
+    int height = static_cast<int>(std::lround((projectSettings ? 740.0f : 450.0f) * monitorScale));
     width = std::min(width, std::max(420, workWidth - 80));
     height = std::min(height, std::max(300, workHeight - 80));
 
@@ -112,7 +112,7 @@ bool ValueSettingsWindow::Create(ValueSettingsKind kind, bool darkTheme, bool sh
                             std::min(static_cast<int>(std::lround((projectSettings ? 500.0f : 440.0f) *
                                                                  monitorScale)),
                                      width),
-                            std::min(static_cast<int>(std::lround((projectSettings ? 420.0f : 340.0f) *
+                            std::min(static_cast<int>(std::lround((projectSettings ? 520.0f : 340.0f) *
                                                                  monitorScale)),
                                      height),
                             GLFW_DONT_CARE, GLFW_DONT_CARE);
@@ -341,8 +341,18 @@ void ValueSettingsWindow::Layout() {
                   project ? S(28.0f) : S(30.0f)};
     subtitleRect_ = {padding, titleRect_.bottom() + S(2.0f),
                      std::max(0.0f, bounds_.w - padding * 2.0f), S(18.0f)};
-    cardRect_ = {padding, subtitleRect_.bottom() + (project ? S(14.0f) : S(18.0f)),
-                 std::max(0.0f, bounds_.w - padding * 2.0f), S(84.0f)};
+    const float contentWidth = std::max(0.0f, bounds_.w - padding * 2.0f);
+    nameCardRect_ = {};
+    nameValueRect_ = {};
+    if (project) {
+        nameCardRect_ = {padding, subtitleRect_.bottom() + S(12.0f), contentWidth, S(72.0f)};
+        nameValueRect_ = {nameCardRect_.x + S(16.0f), nameCardRect_.y + S(28.0f),
+                          std::max(0.0f, nameCardRect_.w - S(32.0f)), S(36.0f)};
+    }
+    cardRect_ = {padding,
+                 project ? nameCardRect_.bottom() + S(12.0f)
+                         : subtitleRect_.bottom() + S(18.0f),
+                 contentWidth, S(84.0f)};
     const float buttonWidth = S(88.0f);
     const float buttonHeight = S(36.0f);
     buttonRect_ = {cardRect_.right() - S(16.0f) - buttonWidth,
@@ -365,14 +375,16 @@ void ValueSettingsWindow::Layout() {
     chooserHeaderRect_ = {};
     chooserListRect_ = {};
     if (project) {
-        const float contentWidth = std::max(0.0f, bounds_.w - padding * 2.0f);
-        includeHintRect_ = {padding, std::max(0.0f, bounds_.h - padding - S(22.0f)),
-                            contentWidth, S(22.0f)};
+        const float hintHeight = S(18.0f);
+        const float hintGap = S(4.0f);
+        hintRect_ = {padding, std::max(0.0f, bounds_.h - padding - hintHeight),
+                     contentWidth, hintHeight};
+        includeHintRect_ = {padding, hintRect_.y - hintGap - hintHeight, contentWidth,
+                            hintHeight};
         fixedCardRect_ = {padding, includeHintRect_.y - S(10.0f) - S(78.0f), contentWidth,
                           S(78.0f)};
         fixedValueRect_ = {fixedCardRect_.x + S(16.0f), fixedCardRect_.y + S(28.0f),
                            std::max(0.0f, fixedCardRect_.w - S(32.0f)), S(40.0f)};
-        hintRect_ = includeHintRect_;
 
         // 包含场景 card fills the space between the default-scene card and
         // the FixedUpdate card at the bottom.
@@ -523,11 +535,54 @@ bool ValueSettingsWindow::RenderFrame() {
         }
     }
 
-    // Project settings also edit the FixedUpdate interval inline (click the
-    // value, type, Enter).
+    // Project settings edit the project name and FixedUpdate interval inline
+    // (click the value, type, Enter to commit, Esc to cancel).
     bool escapeConsumed = false;
     if (project) {
-        if (fixedEditing_) {
+        if (nameEditing_) {
+            TextEditLimits limits;
+            limits.maxBytes = 128;
+            limits.allowNewline = false;
+            TextEditHandleKeys(nameEdit_, input, limits);
+            TextEditHandleChars(nameEdit_, input, limits);
+            const bool commit = ContainsKey(input, GLFW_KEY_ENTER) ||
+                                ContainsKey(input, GLFW_KEY_KP_ENTER);
+            if (commit) {
+                std::string saveError;
+                if (onSetProjectName && onSetProjectName(nameEdit_.text, &saveError)) {
+                    nameEditing_ = false;
+                    nameEditError_ = false;
+                    nameEditMessage_.clear();
+                } else {
+                    nameEditError_ = true;
+                    nameEditMessage_ = saveError.empty() ? "项目名称无效" : saveError;
+                }
+            } else if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+                nameEditing_ = false;
+                nameEditError_ = false;
+                nameEditMessage_.clear();
+                escapeConsumed = true;
+            }
+        }
+        if (input.mousePressed) {
+            if (nameEditing_ && !nameValueRect_.contains(lastMouseX_, lastMouseY_)) {
+                nameEditing_ = false;
+                nameEditError_ = false;
+                nameEditMessage_.clear();
+            }
+            if (!nameEditing_ && !chooserOpen_ &&
+                nameValueRect_.contains(lastMouseX_, lastMouseY_)) {
+                nameEditing_ = true;
+                nameEditError_ = false;
+                nameEditMessage_.clear();
+                nameEdit_.text =
+                    getNameDisplayValue ? getNameDisplayValue()
+                                        : (getDisplayValue ? getDisplayValue() : std::string());
+                nameEdit_.SelectAll();
+                nameEdit_.blinkStart = input.time;
+            }
+        }
+        if (fixedEditing_ && !nameEditing_) {
             TextEditLimits limits;
             limits.maxBytes = 16;
             limits.allowNewline = false;
@@ -559,7 +614,7 @@ bool ValueSettingsWindow::RenderFrame() {
                 fixedEditing_ = false;
                 fixedEditError_ = false;
             }
-            if (!fixedEditing_ && !chooserOpen_ &&
+            if (!fixedEditing_ && !nameEditing_ && !chooserOpen_ &&
                 fixedValueRect_.contains(lastMouseX_, lastMouseY_)) {
                 fixedEditing_ = true;
                 fixedEditError_ = false;
@@ -580,7 +635,7 @@ bool ValueSettingsWindow::RenderFrame() {
         }
     }
 
-    if (input.mousePressed && !(project && fixedEditing_)) {
+    if (input.mousePressed && !(project && (fixedEditing_ || nameEditing_))) {
         bool consumed = false;
         if (project && includeAddButton_.contains(lastMouseX_, lastMouseY_)) {
             sceneMessage_.clear();
@@ -638,7 +693,8 @@ bool ValueSettingsWindow::RenderFrame() {
     }
 
     bool overButton = (buttonRect_.contains(lastMouseX_, lastMouseY_)) ||
-                      (project && fixedValueRect_.contains(lastMouseX_, lastMouseY_));
+                      (project && (fixedValueRect_.contains(lastMouseX_, lastMouseY_) ||
+                                   nameValueRect_.contains(lastMouseX_, lastMouseY_)));
     if (project) {
         overButton = overButton || includeAddButton_.contains(lastMouseX_, lastMouseY_);
         const int includeRow = IncludedRowAt(lastMouseX_, lastMouseY_);
@@ -666,9 +722,12 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
     const bool project = kind_ == ValueSettingsKind::ProjectDefaultScene;
     const std::string title = scene ? "场景设置" : "项目设置";
     const std::string subtitle =
-        scene ? "设置当前场景的默认相机" : "设置默认场景、包含场景与 FixedUpdate 间隔";
+        scene ? "设置当前场景的默认相机"
+              : "设置项目名称、默认场景、包含场景与 FixedUpdate 间隔";
     const int titlePx = Px(18.0f);
     const int subtitlePx = Px(12.0f);
+    const int captionPx = Px(11.0f);
+    const int valuePx = Px(15.0f);
     drawList.AddText(fonts_, titleRect_.x,
                      BaselineInRect(titleRect_, kFaceBold, titlePx), title, kFaceBold,
                      titlePx, theme_.text);
@@ -677,6 +736,55 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
                                subtitle, kFaceRegular, subtitlePx, theme_.textDim,
                                subtitleRect_.w);
 
+    if (project) {
+        // Editable project name ("name" in project.intro): drives the start
+        // page entry and the packaged EXE / folder name.
+        drawList.AddRoundedRect(nameCardRect_, S(10.0f), theme_.fieldBg);
+        drawList.AddRoundedRectOutline(
+            nameCardRect_, S(10.0f),
+            nameEditing_ ? std::max(1.5f, S(1.5f)) : S(1.0f),
+            nameEditError_ ? theme_.danger
+                           : (nameEditing_ ? theme_.accent : theme_.fieldBorder));
+        const std::string nameCaption = nameEditError_ ? nameEditMessage_ : "项目名称";
+        drawList.AddTextEllipsized(fonts_, nameCardRect_.x + S(16.0f),
+                                   nameCardRect_.y + S(22.0f), nameCaption, kFaceRegular,
+                                   captionPx, nameEditError_ ? theme_.danger : theme_.textDim,
+                                   std::max(0.0f, nameCardRect_.w - S(32.0f)));
+        const std::string nameValue =
+            nameEditing_ ? nameEdit_.text
+                         : (getNameDisplayValue ? getNameDisplayValue()
+                                                : (getDisplayValue ? getDisplayValue()
+                                                                   : std::string()));
+        drawList.AddTextEllipsized(fonts_, nameValueRect_.x,
+                                   BaselineInRect(nameValueRect_, kFaceBold, valuePx),
+                                   nameValue.empty() ? "未命名项目" : nameValue, kFaceBold,
+                                   valuePx, nameValue.empty() ? theme_.textFaint : theme_.text,
+                                   nameValueRect_.w);
+        if (nameEditing_) {
+            const float caretTop = nameValueRect_.y + S(4.0f);
+            const float caretHeight = nameValueRect_.h - S(8.0f);
+            if (nameEdit_.HasSelection()) {
+                const float selStartX =
+                    nameValueRect_.x +
+                    fonts_.Measure(nameEdit_.text.substr(0, nameEdit_.SelectionStart()),
+                                   kFaceBold, valuePx);
+                const float selEndX =
+                    nameValueRect_.x +
+                    fonts_.Measure(nameEdit_.text.substr(0, nameEdit_.SelectionEnd()),
+                                   kFaceBold, valuePx);
+                drawList.AddRect({selStartX, caretTop, std::max(1.0f, selEndX - selStartX),
+                                  caretHeight},
+                                 WithAlpha(theme_.accent, 90));
+            } else {
+                const std::string prefix = nameEdit_.text.substr(0, nameEdit_.caret);
+                const float caretX =
+                    nameValueRect_.x + fonts_.Measure(prefix, kFaceBold, valuePx) + S(1.0f);
+                drawList.AddRect({caretX, caretTop, std::max(1.0f, S(1.5f)), caretHeight},
+                                 theme_.accent);
+            }
+        }
+    }
+
     drawList.AddRoundedRect(cardRect_, S(10.0f), theme_.fieldBg);
     drawList.AddRoundedRectOutline(cardRect_, S(10.0f),
                                    chooserOpen_ ? std::max(1.5f, S(1.5f)) : S(1.0f),
@@ -684,7 +792,6 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
 
     const std::string caption = scene ? "默认相机" : "默认场景";
     const float captionBaseline = cardRect_.y + S(22.0f);
-    const int captionPx = Px(11.0f);
     drawList.AddTextEllipsized(fonts_, cardRect_.x + S(16.0f), captionBaseline, caption,
                                kFaceRegular, captionPx, theme_.textDim,
                                std::max(0.0f, cardRect_.w - S(32.0f)));
@@ -694,7 +801,6 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
     if (emptyValue) {
         value = scene ? "无" : "无";
     }
-    const int valuePx = Px(15.0f);
     drawList.AddTextEllipsized(fonts_, valueRect_.x,
                                BaselineInRect(valueRect_, kFaceBold, valuePx), value,
                                kFaceBold, valuePx,

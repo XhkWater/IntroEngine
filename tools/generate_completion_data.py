@@ -122,6 +122,9 @@ def main() -> None:
     # Top-level names exposed by the generated IE.h header.
     add("IE", "namespace", "Namespace", "")
     add("IE_FIELD", "macro: marks an inspector field", "Macro", "")
+    add("IE_SERVER_RPC", "macro: client -> server RPC on IE::NetworkBehaviour", "Macro", "")
+    add("IE_CLIENT_RPC", "macro: server -> all clients RPC on IE::NetworkBehaviour", "Macro", "")
+    add("IE_TARGET_RPC", "macro: server -> one client RPC on IE::NetworkBehaviour", "Macro", "")
     add("std", "namespace", "Namespace", "")
     for name, kind in (
         ("Detail", "Namespace"),
@@ -199,6 +202,7 @@ def main() -> None:
         "ScriptApi", "Time", "Input", "Debug", "Scene", "Action", "Detail",
         "Collider", "Rigidbody", "ColliderShape", "CapsuleDirection", "ForceMode",
         "Audio", "Application", "Window",
+        "NetworkVariable", "NetworkManager", "NetworkBehaviour",
     ):
         kind = (
             "Enum"
@@ -341,6 +345,9 @@ def main() -> None:
     # list in sync with IE.h when adding a free function to these namespaces.
     namespace_members: dict[str, list[tuple[str, str, str]]] = {
         "Scene": [
+            ("IsIncluded", "bool IsIncluded(const std::string& sceneName)", "Method"),
+            ("SwitchTo", "bool SwitchTo(const std::string& sceneName)", "Method"),
+            ("CurrentScene", "std::string CurrentScene()", "Method"),
             ("RootCollectionId", "int RootCollectionId()", "Method"),
             ("FindObject", "GameObject FindObject(const std::string& name, int collectionId=-1)", "Method"),
             ("FindCollectionId", "int FindCollectionId(const std::string& name, int parentCollectionId=-1)", "Method"),
@@ -373,6 +380,12 @@ def main() -> None:
             ("g_gameObjectApi", "const GameObjectApi*", "Field"),
             ("g_audioApi", "const AudioApi*", "Field"),
             ("g_windowApi", "const WindowApi*", "Field"),
+            ("g_sceneApi", "const SceneApi*", "Field"),
+            ("g_networkApi", "const NetworkApi*", "Field"),
+            ("RpcWriter", "struct RpcWriter (RPC argument writer)", "Type"),
+            ("RpcReader", "using RpcReader = ByteReader (RPC argument reader)", "Type"),
+            ("ByteWriter", "class ByteWriter", "Type"),
+            ("ByteReader", "class ByteReader", "Type"),
         ],
     }
     for namespace_name, items in namespace_members.items():

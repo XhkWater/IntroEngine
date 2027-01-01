@@ -16,6 +16,11 @@ const char* ProjectTemplateName(ProjectTemplate projectTemplate);
 const char* ProjectTemplateDescription(ProjectTemplate projectTemplate);
 const char* ProjectTemplateStorageName(ProjectTemplate projectTemplate);
 
+// Reads "name" from <folder>/project.intro, or an empty string when absent.
+std::string ReadProjectName(const std::filesystem::path& folder);
+// Returns an empty string when valid, otherwise a user-facing error message.
+std::string ValidateProjectName(const std::string& rawName);
+
 struct Project {
     std::string id;
     std::string name;

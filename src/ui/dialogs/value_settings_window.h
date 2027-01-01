@@ -60,6 +60,9 @@ public:
 
     // Read live display data from the owning workspace.
     std::function<std::string()> getDisplayValue;
+    // Project settings: editable project name stored in project.intro.
+    std::function<std::string()> getNameDisplayValue;
+    std::function<bool(const std::string&, std::string*)> onSetProjectName;
     // Project settings: current FixedUpdate interval formatted for display.
     std::function<std::string()> getFixedDisplayValue;
     std::function<std::vector<ValueSettingsChoice>()> getChoices;
@@ -91,6 +94,10 @@ public:
                    : Rect{};
     }
     Rect IncludedSceneAddRect() const { return includeAddButton_; }
+    Rect ProjectNameRect() const { return nameValueRect_; }
+    bool ProjectNameEditing() const { return nameEditing_; }
+    Rect IncludedSceneHintRect() const { return includeHintRect_; }
+    Rect FixedHintRect() const { return hintRect_; }
     Rect DefaultSceneSelectRect() const { return buttonRect_; }
     const std::string& SceneMessage() const { return sceneMessage_; }
 
@@ -157,6 +164,8 @@ private:
     Rect chooserRect_{};
     Rect chooserHeaderRect_{};
     Rect chooserListRect_{};
+    Rect nameCardRect_{};
+    Rect nameValueRect_{};
     Rect fixedCardRect_{};
     Rect fixedValueRect_{};
     Rect includeCardRect_{};
@@ -179,7 +188,11 @@ private:
     bool sceneMessageError_ = false;
     float lastMouseX_ = 0.0f;
     float lastMouseY_ = 0.0f;
-    // Inline numeric editor of the project's FixedUpdate interval.
+    // Inline editors of the project's name and FixedUpdate interval.
+    TextEditState nameEdit_;
+    bool nameEditing_ = false;
+    bool nameEditError_ = false;
+    std::string nameEditMessage_;
     TextEditState fixedEdit_;
     bool fixedEditing_ = false;
     bool fixedEditError_ = false;

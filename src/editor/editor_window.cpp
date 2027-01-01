@@ -1077,6 +1077,12 @@ void EditorWindow::OpenProjectSettings() {
         LogError("Could not open the project settings window");
         return;
     }
+    window->getNameDisplayValue = [this]() {
+        return page_ ? page_->Workspace().ProjectName() : std::string();
+    };
+    window->onSetProjectName = [this](const std::string& name, std::string* error) {
+        return page_ && page_->Workspace().SetProjectName(name, error);
+    };
     window->getDisplayValue = [this]() {
         if (!page_) {
             return std::string();

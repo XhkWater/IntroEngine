@@ -164,6 +164,26 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     }
     LayoutActionMenu();
     LayoutModal();
+
+    // Middle-clicking a panel's title bar closes that panel (VS Code style).
+    // Handle it before sub-editors and overlays so it works even while another
+    // editor owns keyboard focus or an inline edit is active.
+    if (input.mousePressedMiddle) {
+        if (Panel* panel = PanelAt(mouseX_, mouseY_)) {
+            if (panel->headerRect.contains(mouseX_, mouseY_)) {
+                CancelDragState();
+                ClosePanelInternal(panel->id);
+                RenumberTitles();
+                ComputeLayout();
+                LayoutActionMenu();
+                LayoutModal();
+                hoverSplitterIndex_ = -1;
+                UpdateCursor();
+                return cursor_;
+            }
+        }
+    }
+
     AdvanceAnimations(input.time);
     UpdateSceneActionPlayback(input.time);
 

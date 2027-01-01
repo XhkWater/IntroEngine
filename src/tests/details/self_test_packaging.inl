@@ -34,8 +34,8 @@
             const PackageResult rejected = PackageProject(noCameraProject.path);
             noCameraRejected =
                 !rejected.success && !rejected.summary.empty() &&
-                !std::filesystem::exists(noCameraProject.path / L"build" / L"win64" /
-                                         L"NoCameraCheck.exe",
+                !std::filesystem::exists(noCameraProject.path / L"build" / L"client" /
+                                             L"win64" / L"NoCameraCheck.exe",
                                          ec);
         }
         check(noCameraRejected,
@@ -112,11 +112,11 @@
             pageFinished = packagePage.WaitForPackagingForPreview();
             pagePacked = pageStarted && pageFinished && packagePage.Succeeded() &&
                          std::filesystem::is_regular_file(
-                             packageProject.path / L"build" / L"win64" /
+                             packageProject.path / L"build" / L"client" / L"win64" /
                                  L"PackageCheck.exe",
                              ec);
             pageStatusHasOutput =
-                packagePage.StatusLine().find("build\\win64\\PackageCheck.exe") !=
+                packagePage.StatusLine().find("build\\client\\win64\\PackageCheck.exe") !=
                 std::string::npos;
             if (pageFinished) {
                 DrawList doneDraw;
@@ -132,7 +132,7 @@
                 }
             }
             check(pagePacked && pageStillBusyBeforeResult && pageStatusHasOutput,
-                  "clicking 打包 builds build\\win64\\PackageCheck.exe and reports success in the window");
+                  "clicking 打包 builds build\\client\\win64\\PackageCheck.exe and reports success in the window");
 
             // Select the Web card, package again, and check the static output.
             clickRect(webCard, 101.0);
@@ -140,7 +140,7 @@
             clickRect(packageButton, 101.1);
             const bool webFinished = packagePage.WaitForPackagingForPreview();
             const std::filesystem::path webDir =
-                packageProject.path / L"build" / L"web";
+                packageProject.path / L"build" / L"client" / L"web";
             const bool webFilesReady =
                 std::filesystem::is_regular_file(webDir / L"index.html", ec) &&
                 std::filesystem::is_regular_file(webDir / L"runtime.js", ec) &&
@@ -159,16 +159,16 @@
                 }
             }
             check(webSelected && webFinished && packagePage.Succeeded() &&
-                      packagePage.StatusLine().find("build\\web\\index.html") !=
+                      packagePage.StatusLine().find("build\\client\\web\\index.html") !=
                           std::string::npos &&
                       webFilesReady && noWebBackendFiles &&
                       PackageOutputDirectory(packageProject.path, PackagePlatform::Web) ==
                           webDir,
-                  "choosing Web builds a static build\\web frontend with WebGPU runtime, WebAssembly scripts and no backend artifacts");
+                  "choosing Web builds a static build\\client\\web frontend with WebGPU runtime, WebAssembly scripts and no backend artifacts");
         }
 
         const std::filesystem::path packageExe =
-            packageProject.path / L"build" / L"win64" / L"PackageCheck.exe";
+            packageProject.path / L"build" / L"client" / L"win64" / L"PackageCheck.exe";
         const bool packageExeExists = std::filesystem::is_regular_file(packageExe, ec);
 
         // Read the PE import directory (data directory 1) and make sure the
@@ -575,7 +575,7 @@
 
                 const PackageResult spinResult = PackageProject(spinProject.path);
                 const std::filesystem::path spinExe =
-                    spinProject.path / L"build" / L"win64" / L"SpinCheck.exe";
+                    spinProject.path / L"build" / L"client" / L"win64" / L"SpinCheck.exe";
                 const std::filesystem::path spinPackageDir = spinExe.parent_path();
                 spinPackaged = spinSaved && spinResult.success &&
                                std::filesystem::is_regular_file(spinExe, ec);
