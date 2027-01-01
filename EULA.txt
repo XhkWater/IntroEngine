@@ -1,0 +1,22 @@
+# End User License Agreement (EULA)
+By downloading, compiling, running or using this engine, you agree to the terms below. If you do not agree, you may not use this software.
+
+1. License Grant
+You receive a limited, non-exclusive, non-transferable, revocable license only for personal, educational and non-commercial purposes.
+
+2. Prohibitions
+Without prior written permission from XhkWater, you may not use, redistribute, sublicense or modify this engine for any commercial purpose, including any activity for direct or indirect profit. You may not remove any copyright notices.
+
+3. Derivative Works
+Non-commercial derivative works are permitted and must retain this EULA and the original copyright notice. Commercial use of derivative works is forbidden.
+
+4. No Warranty
+The software is provided "AS IS", without any warranty. XhkWater shall not be liable for any damages arising from its use.
+
+5. Termination
+This license terminates automatically upon breach. You must delete all copies after termination.
+
+6. Commercial Use
+All commercial usage requires a separate written commercial license from XhkWater.
+
+Copyright © 2027.1.1 XhkWater. All rights reserved.
