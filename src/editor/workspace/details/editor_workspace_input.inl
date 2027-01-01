@@ -251,31 +251,116 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
-    // Embedded terminal panels own their pointer / keyboard input. The active
-    // terminal receives keys; clicking a terminal body also focuses it. The
-    // terminal polls its hidden cmd process and keeps its grid sized here.
-    for (auto& terminalPanel : panels_) {
-        if (terminalPanel->type != PanelType::Terminal || !terminalPanel->terminal) {
+    // Embedded terminal panels own their pointer / keyboard input. Each panel
+    // hosts one or more hidden cmd sessions shown as VS Code-style tabs on the
+    // right edge; the active terminal receives keys, clicking a terminal body
+    // focuses it, and background sessions keep draining their ConPTY output.
+    for (size_t panelIndex = 0; panelIndex < panels_.size(); ++panelIndex) {
+        Panel* terminalPanel = panels_[panelIndex].get();
+        if (terminalPanel->type != PanelType::Terminal || terminalPanel->terminals.empty()) {
             continue;
         }
-        const Rect terminalBody =
-            MaterialBodyArea(terminalPanel->rect, terminalPanel->headerRect);
-        if (terminalBody.w <= 1.0f || terminalBody.h <= 1.0f) {
+        const TerminalTabLayout tabs = ComputeTerminalTabLayout(*terminalPanel);
+        if (tabs.content.w <= 1.0f || tabs.content.h <= 1.0f) {
             continue;
         }
-        bool terminalFocused = terminalPanel->id == activePanelId_;
-        if (input.mousePressed && terminalBody.contains(mouseX_, mouseY_) && !terminalFocused) {
-            activePanelId_ = terminalPanel->id;
-            terminalFocused = true;
-        }
-        if (terminalPanel->terminal->Update(input, terminalBody, terminalFocused)) {
+
+        // Right-hand tab strip: select a session, close one (the last close
+        // closes the panel) or add a new hidden cmd session.
+        if (tabs.strip.w > 1.0f && input.mousePressed &&
+            tabs.strip.contains(mouseX_, mouseY_)) {
+            const int panelId = terminalPanel->id;
+            bool handledTabs = false;
+            for (int slot = 0; slot < static_cast<int>(tabs.tabs.size()); ++slot) {
+                const int index = tabs.firstTab + slot;
+                if (index < 0 || index >= static_cast<int>(terminalPanel->terminals.size())) {
+                    continue;
+                }
+                if (tabs.closes[static_cast<size_t>(slot)].contains(mouseX_, mouseY_)) {
+                    if (terminalPanel->terminals.size() > 1) {
+                        terminalPanel->terminals.erase(terminalPanel->terminals.begin() + index);
+                        if (terminalPanel->activeTerminal >=
+                            static_cast<int>(terminalPanel->terminals.size())) {
+                            terminalPanel->activeTerminal =
+                                static_cast<int>(terminalPanel->terminals.size()) - 1;
+                        } else if (terminalPanel->activeTerminal > index) {
+                            --terminalPanel->activeTerminal;
+                        }
+                        activePanelId_ = panelId;
+                    } else {
+                        ClosePanelInternal(panelId);
+                    }
+                    handledTabs = true;
+                    break;
+                }
+                if (tabs.tabs[static_cast<size_t>(slot)].contains(mouseX_, mouseY_)) {
+                    terminalPanel->activeTerminal = index;
+                    activePanelId_ = panelId;
+                    handledTabs = true;
+                    break;
+                }
+            }
+            if (!handledTabs && tabs.addButton.w > 1.0f && tabs.addButton.h > 1.0f &&
+                tabs.addButton.contains(mouseX_, mouseY_)) {
+                if (static_cast<int>(terminalPanel->terminals.size()) < kMaxTerminalTabs) {
+                    AddTerminalSessionToPanel(*terminalPanel);
+                    terminalPanel->activeTerminal =
+                        static_cast<int>(terminalPanel->terminals.size()) - 1;
+                    activePanelId_ = panelId;
+                }
+                handledTabs = true;
+            }
+            if (!handledTabs) {
+                // Clicking empty strip space only focuses the terminal panel.
+                activePanelId_ = panelId;
+            }
             RenumberTitles();
             ComputeLayout();
             LayoutActionMenu();
             LayoutModal();
             hoverSplitterIndex_ = -1;
-            cursor_ = terminalBody.contains(mouseX_, mouseY_) ? CursorType::IBeam
+            cursor_ = CursorType::Arrow;
+            return cursor_;
+        }
+
+        const int activeIndex =
+            std::clamp(terminalPanel->activeTerminal, 0,
+                       static_cast<int>(terminalPanel->terminals.size()) - 1);
+        bool terminalFocused = terminalPanel->id == activePanelId_;
+        if (input.mousePressed && tabs.content.contains(mouseX_, mouseY_) && !terminalFocused) {
+            activePanelId_ = terminalPanel->id;
+            terminalFocused = true;
+        }
+        // Background sessions keep polling their ConPTY output and follow the
+        // current content rectangle so switching tabs never shows a stale grid.
+        UiInput pollInput;
+        pollInput.time = input.time;
+        pollInput.mouseX = -100000.0f;
+        pollInput.mouseY = -100000.0f;
+        for (int i = 0; i < static_cast<int>(terminalPanel->terminals.size()); ++i) {
+            if (i == activeIndex) {
+                continue;
+            }
+            Terminal* background =
+                terminalPanel->terminals[static_cast<size_t>(i)].terminal.get();
+            if (background) {
+                (void)background->Update(pollInput, tabs.content, false);
+            }
+        }
+        Terminal* activeTerminal =
+            terminalPanel->terminals[static_cast<size_t>(activeIndex)].terminal.get();
+        if (activeTerminal && activeTerminal->Update(input, tabs.content, terminalFocused)) {
+            RenumberTitles();
+            ComputeLayout();
+            LayoutActionMenu();
+            LayoutModal();
+            hoverSplitterIndex_ = -1;
+            cursor_ = tabs.content.contains(mouseX_, mouseY_) ? CursorType::IBeam
                                                              : CursorType::Arrow;
+            return cursor_;
+        }
+        if (tabs.strip.w > 1.0f && tabs.strip.contains(mouseX_, mouseY_)) {
+            cursor_ = CursorType::Arrow;
             return cursor_;
         }
     }

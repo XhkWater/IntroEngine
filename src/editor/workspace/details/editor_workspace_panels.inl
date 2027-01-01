@@ -44,14 +44,7 @@ int EditorWorkspace::OpenPanel(PanelType type) {
         };
     }
     if (type == PanelType::Terminal) {
-        panel->terminal = std::make_unique<Terminal>(fonts_);
-        panel->terminal->SetScale(scale_);
-        std::error_code terminalEc;
-        const std::filesystem::path terminalCwd =
-            projectRoot_.empty() ? std::filesystem::current_path(terminalEc) : projectRoot_;
-        if (!terminalCwd.empty()) {
-            panel->terminal->Start(terminalCwd);
-        }
+        AddTerminalSessionToPanel(*panel);
     }
     const int newId = panel->id;
     panels_.push_back(std::move(panel));
@@ -430,6 +423,8 @@ std::string EditorWorkspace::SerializeLayout() const {
                 break;
             case PanelType::Terminal:
                 leaf["panel"] = "terminal";
+                leaf["terminals"] = static_cast<int>(panel->terminals.size());
+                leaf["activeTerminal"] = panel->activeTerminal;
                 break;
             case PanelType::Plugin:
                 break;
@@ -480,6 +475,8 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
         std::filesystem::path materialPath;
         std::vector<std::filesystem::path> codeFiles;
         int activeCodeTab = 0;
+        int terminalCount = 1;
+        int activeTerminal = 0;
         float viewRatio = 0.76f;
         float outlineRatio = 0.5f;
         float materialUvRatio = -1.0f;
@@ -549,6 +546,14 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
                 }
             } else if (type == "terminal") {
                 node->type = PanelType::Terminal;
+                if (nodeJson.contains("terminals") && nodeJson["terminals"].is_number_integer()) {
+                    node->terminalCount =
+                        std::clamp(nodeJson["terminals"].get<int>(), 1, kMaxTerminalTabs);
+                }
+                if (nodeJson.contains("activeTerminal") &&
+                    nodeJson["activeTerminal"].is_number_integer()) {
+                    node->activeTerminal = nodeJson["activeTerminal"].get<int>();
+                }
             } else {
                 valid = false;
                 return nullptr;
@@ -660,15 +665,12 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
                 }
             }
             if (panel->type == PanelType::Terminal) {
-                panel->terminal = std::make_unique<Terminal>(fonts_);
-                panel->terminal->SetScale(scale_);
-                std::error_code terminalEc;
-                const std::filesystem::path terminalCwd =
-                    projectRoot_.empty() ? std::filesystem::current_path(terminalEc)
-                                         : projectRoot_;
-                if (!terminalCwd.empty()) {
-                    panel->terminal->Start(terminalCwd);
+                for (int i = 0; i < parsedNode->terminalCount; ++i) {
+                    AddTerminalSessionToPanel(*panel);
                 }
+                panel->activeTerminal =
+                    std::clamp(parsedNode->activeTerminal, 0,
+                               std::max(0, static_cast<int>(panel->terminals.size()) - 1));
             }
             const int id = panel->id;
             panels_.push_back(std::move(panel));

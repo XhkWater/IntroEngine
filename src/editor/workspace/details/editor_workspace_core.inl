@@ -767,8 +767,12 @@ void EditorWorkspace::SetViewport(float width, float height, float scale) {
             ClampExplorerScroll(*panel);
         } else if (panel->type == PanelType::MaterialGraph && panel->material) {
             panel->material->SetScale(scale_);
-        } else if (panel->type == PanelType::Terminal && panel->terminal) {
-            panel->terminal->SetScale(scale_);
+        } else if (panel->type == PanelType::Terminal) {
+            for (auto& session : panel->terminals) {
+                if (session.terminal) {
+                    session.terminal->SetScale(scale_);
+                }
+            }
         }
     }
 }
@@ -814,8 +818,12 @@ void EditorWorkspace::SetProjectRoot(const std::filesystem::path& root) {
             InitExplorer(*panel);
         } else if (panel->type == PanelType::MaterialGraph && panel->material) {
             panel->material->SetProjectRoot(projectRoot_);
-        } else if (panel->type == PanelType::Terminal && panel->terminal) {
-            panel->terminal->Restart(projectRoot_);
+        } else if (panel->type == PanelType::Terminal) {
+            for (auto& session : panel->terminals) {
+                if (session.terminal) {
+                    session.terminal->Restart(projectRoot_);
+                }
+            }
         }
     }
 }

@@ -835,9 +835,24 @@ public:
     // window). The menu entry is only offered when HasPackagedServerPackage().
     bool HasPackagedServerPackage() const;
     void RunServerFromMenu();
-    // Preview / self-test access to a terminal panel's session.
+    // Preview / self-test access to a terminal panel's active session.
     Terminal* TerminalPanel(int panelId);
     const Terminal* TerminalPanel(int panelId) const;
+    // Terminal tabs (VS Code-style list on the right edge of the panel): each
+    // tab is an independent hidden cmd session inside the same panel.
+    int TerminalTabCount(int panelId) const;
+    Terminal* TerminalTab(int panelId, int index);
+    const Terminal* TerminalTab(int panelId, int index) const;
+    int ActiveTerminalTab(int panelId) const;
+    int AddTerminalTab(int panelId);
+    bool SelectTerminalTab(int panelId, int index);
+    // Closes a tab; closing the last tab closes the whole terminal panel.
+    bool CloseTerminalTab(int panelId, int index);
+    // Preview / self-test geometry of the right-hand tab strip.
+    Rect TerminalTabsRect(int panelId) const;
+    Rect TerminalTabRect(int panelId, int index) const;
+    Rect TerminalTabCloseRect(int panelId, int index) const;
+    Rect TerminalAddButtonRect(int panelId) const;
     // True while a background script compile is queued or running.
     bool ScriptCompileRunning() const { return scriptCompileRunning_; }
     // Preview / self-test hook: blocks until all queued script compiles have
@@ -1874,7 +1889,13 @@ private:
         SceneActionState sceneAction;
         std::unique_ptr<MaterialEditor> material;
         std::unique_ptr<CodeEditor> code;
-        std::unique_ptr<Terminal> terminal;
+        struct TerminalSession {
+            std::unique_ptr<Terminal> terminal;
+            std::string title;
+        };
+        std::vector<TerminalSession> terminals;
+        int activeTerminal = 0;
+        int nextTerminalNumber = 1;
         std::string pluginTypeId;
     };
 
@@ -2184,6 +2205,19 @@ private:
     void DrawMaterialTitleBar(DrawList& drawList, Panel& panel);
     void DrawCodeTitleBar(DrawList& drawList, Panel& panel);
     void DrawTerminalTitleBar(DrawList& drawList, Panel& panel);
+    void DrawTerminalTabs(DrawList& drawList, Panel& panel);
+    struct TerminalTabLayout {
+        Rect body{};
+        Rect content{};
+        Rect strip{};
+        Rect addButton{};
+        std::vector<Rect> tabs;
+        std::vector<Rect> closes;
+        int firstTab = 0;
+    };
+    static constexpr int kMaxTerminalTabs = 8;
+    TerminalTabLayout ComputeTerminalTabLayout(const Panel& panel) const;
+    void AddTerminalSessionToPanel(Panel& panel);
     Rect CodeBodyRect(const Panel& panel) const;
     bool HandleCodeEditorInput(const UiInput& input);
     void StartUnsavedCodeModal(Panel& panel, int tabIndex);

@@ -160,12 +160,210 @@ const MaterialEditor* EditorWorkspace::MaterialPanel(int panelId) const {
 
 Terminal* EditorWorkspace::TerminalPanel(int panelId) {
     Panel* panel = FindPanel(panelId);
-    return panel && panel->type == PanelType::Terminal ? panel->terminal.get() : nullptr;
+    if (!panel || panel->type != PanelType::Terminal || panel->terminals.empty()) {
+        return nullptr;
+    }
+    const int index = std::clamp(panel->activeTerminal, 0,
+                                 static_cast<int>(panel->terminals.size()) - 1);
+    return panel->terminals[static_cast<size_t>(index)].terminal.get();
 }
 
 const Terminal* EditorWorkspace::TerminalPanel(int panelId) const {
     const Panel* panel = FindPanel(panelId);
-    return panel && panel->type == PanelType::Terminal ? panel->terminal.get() : nullptr;
+    if (!panel || panel->type != PanelType::Terminal || panel->terminals.empty()) {
+        return nullptr;
+    }
+    const int index = std::clamp(panel->activeTerminal, 0,
+                                 static_cast<int>(panel->terminals.size()) - 1);
+    return panel->terminals[static_cast<size_t>(index)].terminal.get();
+}
+
+int EditorWorkspace::TerminalTabCount(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::Terminal
+               ? static_cast<int>(panel->terminals.size())
+               : 0;
+}
+
+Terminal* EditorWorkspace::TerminalTab(int panelId, int index) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::Terminal || index < 0 ||
+        index >= static_cast<int>(panel->terminals.size())) {
+        return nullptr;
+    }
+    return panel->terminals[static_cast<size_t>(index)].terminal.get();
+}
+
+const Terminal* EditorWorkspace::TerminalTab(int panelId, int index) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::Terminal || index < 0 ||
+        index >= static_cast<int>(panel->terminals.size())) {
+        return nullptr;
+    }
+    return panel->terminals[static_cast<size_t>(index)].terminal.get();
+}
+
+int EditorWorkspace::ActiveTerminalTab(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::Terminal || panel->terminals.empty()) {
+        return -1;
+    }
+    return std::clamp(panel->activeTerminal, 0,
+                      static_cast<int>(panel->terminals.size()) - 1);
+}
+
+void EditorWorkspace::AddTerminalSessionToPanel(Panel& panel) {
+    auto terminal = std::make_unique<Terminal>(fonts_);
+    terminal->SetScale(scale_);
+    std::error_code terminalEc;
+    const std::filesystem::path terminalCwd =
+        projectRoot_.empty() ? std::filesystem::current_path(terminalEc) : projectRoot_;
+    if (!terminalCwd.empty()) {
+        terminal->Start(terminalCwd);
+    }
+    Panel::TerminalSession session;
+    const int number = panel.nextTerminalNumber++;
+    session.title = number <= 1 ? std::string("cmd") : "cmd " + std::to_string(number);
+    session.terminal = std::move(terminal);
+    panel.terminals.push_back(std::move(session));
+}
+
+int EditorWorkspace::AddTerminalTab(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::Terminal) {
+        return -1;
+    }
+    if (static_cast<int>(panel->terminals.size()) >= kMaxTerminalTabs) {
+        return -1;
+    }
+    AddTerminalSessionToPanel(*panel);
+    panel->activeTerminal = static_cast<int>(panel->terminals.size()) - 1;
+    activePanelId_ = panelId;
+    return panel->activeTerminal;
+}
+
+bool EditorWorkspace::SelectTerminalTab(int panelId, int index) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::Terminal || index < 0 ||
+        index >= static_cast<int>(panel->terminals.size())) {
+        return false;
+    }
+    panel->activeTerminal = index;
+    activePanelId_ = panelId;
+    return true;
+}
+
+bool EditorWorkspace::CloseTerminalTab(int panelId, int index) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::Terminal || index < 0 ||
+        index >= static_cast<int>(panel->terminals.size())) {
+        return false;
+    }
+    if (panel->terminals.size() <= 1) {
+        ClosePanelInternal(panelId);
+        return true;
+    }
+    panel->terminals.erase(panel->terminals.begin() + index);
+    if (panel->activeTerminal >= static_cast<int>(panel->terminals.size())) {
+        panel->activeTerminal = static_cast<int>(panel->terminals.size()) - 1;
+    } else if (panel->activeTerminal > index) {
+        --panel->activeTerminal;
+    }
+    return true;
+}
+
+EditorWorkspace::TerminalTabLayout EditorWorkspace::ComputeTerminalTabLayout(
+    const Panel& panel) const {
+    TerminalTabLayout layout;
+    const Rect body = MaterialBodyArea(panel.rect, panel.headerRect);
+    if (body.w <= 1.0f || body.h <= 1.0f) {
+        return layout;
+    }
+    layout.body = body;
+    layout.content = body;
+    const int count = static_cast<int>(panel.terminals.size());
+    if (count <= 0) {
+        return layout;
+    }
+    // Right-hand vertical tab strip (VS Code style). Keep a minimum content
+    // width so the terminal stays usable in narrow splits.
+    const float preferred = S(142.0f);
+    const float stripWidth = std::min(preferred, std::max(0.0f, body.w - S(180.0f)));
+    if (stripWidth < S(72.0f)) {
+        return layout;
+    }
+    layout.strip = {body.right() - stripWidth, body.y, stripWidth, body.h};
+    layout.content = {body.x, body.y, body.w - stripWidth, body.h};
+
+    const float padX = S(6.0f);
+    const float padY = S(6.0f);
+    const float rowH = S(28.0f);
+    const float gap = S(2.0f);
+    const float addH = S(26.0f);
+    const float closeSize = S(20.0f);
+    const float available = layout.strip.h - padY * 2.0f - addH - gap;
+    const int visibleRows =
+        std::max(1, static_cast<int>(std::floor((available + gap) / (rowH + gap))));
+    int first = 0;
+    if (count > visibleRows) {
+        const int active = std::clamp(panel.activeTerminal, 0, count - 1);
+        first = std::clamp(active - visibleRows + 1, 0, count - visibleRows);
+    }
+    layout.firstTab = first;
+    float y = layout.strip.y + padY;
+    for (int i = first; i < count && static_cast<int>(layout.tabs.size()) < visibleRows; ++i) {
+        const Rect row{layout.strip.x + padX, y, layout.strip.w - padX * 2.0f, rowH};
+        if (row.bottom() > layout.strip.bottom() - padY) {
+            break;
+        }
+        layout.tabs.push_back(row);
+        layout.closes.push_back({row.right() - closeSize - S(2.0f),
+                                 row.y + (row.h - closeSize) * 0.5f, closeSize, closeSize});
+        y = row.bottom() + gap;
+    }
+    const Rect addButton{layout.strip.x + padX, y, layout.strip.w - padX * 2.0f, addH};
+    if (addButton.bottom() <= layout.strip.bottom() - padY) {
+        layout.addButton = addButton;
+    }
+    return layout;
+}
+
+Rect EditorWorkspace::TerminalTabsRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::Terminal ? ComputeTerminalTabLayout(*panel).strip
+                                                       : Rect{};
+}
+
+Rect EditorWorkspace::TerminalTabRect(int panelId, int index) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::Terminal) {
+        return {};
+    }
+    const TerminalTabLayout layout = ComputeTerminalTabLayout(*panel);
+    const int slot = index - layout.firstTab;
+    if (slot < 0 || slot >= static_cast<int>(layout.tabs.size())) {
+        return {};
+    }
+    return layout.tabs[static_cast<size_t>(slot)];
+}
+
+Rect EditorWorkspace::TerminalTabCloseRect(int panelId, int index) const {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel || panel->type != PanelType::Terminal) {
+        return {};
+    }
+    const TerminalTabLayout layout = ComputeTerminalTabLayout(*panel);
+    const int slot = index - layout.firstTab;
+    if (slot < 0 || slot >= static_cast<int>(layout.closes.size())) {
+        return {};
+    }
+    return layout.closes[static_cast<size_t>(slot)];
+}
+
+Rect EditorWorkspace::TerminalAddButtonRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::Terminal ? ComputeTerminalTabLayout(*panel).addButton
+                                                       : Rect{};
 }
 
 void EditorWorkspace::PreloadFonts() {

@@ -49,11 +49,19 @@ void EditorWorkspace::DrawPanel(DrawList& drawList, Panel& panel) {
         DrawCodeTitleBar(drawList, panel);
         drawList.ResetScissor();
         panel.code->Draw(drawList, CodeBodyRect(panel));
-    } else if (panel.type == PanelType::Terminal && panel.terminal) {
+    } else if (panel.type == PanelType::Terminal && !panel.terminals.empty()) {
         DrawTerminalTitleBar(drawList, panel);
         drawList.ResetScissor();
-        panel.terminal->Draw(drawList, MaterialBodyArea(panel.rect, panel.headerRect), theme_,
-                             panel.id == activePanelId_);
+        const TerminalTabLayout tabs = ComputeTerminalTabLayout(panel);
+        const int activeIndex =
+            std::clamp(panel.activeTerminal, 0,
+                       std::max(0, static_cast<int>(panel.terminals.size()) - 1));
+        Terminal* activeTerminal =
+            panel.terminals[static_cast<size_t>(activeIndex)].terminal.get();
+        if (activeTerminal) {
+            activeTerminal->Draw(drawList, tabs.content, theme_, panel.id == activePanelId_);
+        }
+        DrawTerminalTabs(drawList, panel);
     } else if (panel.type == PanelType::Plugin) {
         DrawPanelHeader(drawList, panel);
     } else {
@@ -212,6 +220,91 @@ void EditorWorkspace::DrawTerminalTitleBar(DrawList& drawList, Panel& panel) {
         drawList.AddTextEllipsized(fonts_, textX,
                                    BaselineInRect(title, kFaceBold, titlePx), panel.title,
                                    kFaceBold, titlePx, theme_.text, titleWidth);
+    }
+}
+
+void EditorWorkspace::DrawTerminalTabs(DrawList& drawList, Panel& panel) {
+    const TerminalTabLayout layout = ComputeTerminalTabLayout(panel);
+    if (layout.strip.w <= 1.0f || layout.strip.h <= 1.0f) {
+        return;
+    }
+    // VS Code-like vertical terminal list pinned to the right edge of the
+    // terminal body: one row per hidden cmd session, a close cross on the
+    // active / hovered row and a "新建终端" row underneath.
+    drawList.AddRect(layout.strip, theme_.codeTabBarBg);
+    drawList.AddRect({layout.strip.x, layout.strip.y, std::max(1.0f, S(1.0f)), layout.strip.h},
+                     theme_.divider);
+
+    const float iconSize = S(15.0f);
+    const int titlePx = Px(12.0f);
+    for (int slot = 0; slot < static_cast<int>(layout.tabs.size()); ++slot) {
+        const int index = layout.firstTab + slot;
+        if (index < 0 || index >= static_cast<int>(panel.terminals.size())) {
+            continue;
+        }
+        const Rect& row = layout.tabs[static_cast<size_t>(slot)];
+        const Rect& closeRect = layout.closes[static_cast<size_t>(slot)];
+        const bool active = index == panel.activeTerminal;
+        const bool rowHover = row.contains(mouseX_, mouseY_);
+        const bool overClose = closeRect.contains(mouseX_, mouseY_);
+        if (active) {
+            drawList.AddRoundedRect(row, S(5.0f), theme_.codeTabHoverBg);
+            drawList.AddRoundedRect(
+                {row.x, row.y + S(5.0f), std::max(2.0f, S(2.0f)), row.h - S(10.0f)},
+                S(1.0f), theme_.accent);
+        } else if (rowHover) {
+            drawList.AddRoundedRect(row, S(5.0f), theme_.rowHover);
+        }
+
+        const float iconX = row.x + S(9.0f);
+        const Rect iconBox{iconX, row.y + (row.h - iconSize) * 0.5f, iconSize, iconSize};
+        icons::Terminal(drawList, iconBox, active ? theme_.text : theme_.textDim);
+
+        const bool showClose = active || rowHover;
+        const float textX = iconBox.right() + S(6.0f);
+        float textRight = row.right() - S(6.0f);
+        if (showClose) {
+            textRight = closeRect.x - S(2.0f);
+        }
+        const float titleWidth = std::max(0.0f, textRight - textX);
+        if (titleWidth > S(8.0f)) {
+            drawList.AddTextEllipsized(
+                fonts_, textX, BaselineInRect(row, kFaceRegular, titlePx),
+                panel.terminals[static_cast<size_t>(index)].title, kFaceRegular, titlePx,
+                active ? theme_.text : theme_.textDim, titleWidth);
+        }
+
+        if (showClose) {
+            if (overClose) {
+                drawList.AddRoundedRect(closeRect, S(4.0f), theme_.rowHover);
+            }
+            const Color cross =
+                overClose ? theme_.danger : (active ? theme_.textDim : theme_.textFaint);
+            const float cx = closeRect.center().x;
+            const float cy = closeRect.center().y;
+            const float r = S(3.6f);
+            const float thickness = std::max(1.2f, S(1.2f));
+            drawList.AddLine({cx - r, cy - r}, {cx + r, cy + r}, thickness, cross);
+            drawList.AddLine({cx - r, cy + r}, {cx + r, cy - r}, thickness, cross);
+        }
+    }
+
+    if (layout.addButton.w > 1.0f && layout.addButton.h > 1.0f) {
+        const bool hovered = layout.addButton.contains(mouseX_, mouseY_);
+        if (hovered) {
+            drawList.AddRoundedRect(layout.addButton, S(5.0f), theme_.rowHover);
+        }
+        const Color color = hovered ? theme_.text : theme_.textDim;
+        const float plusX = layout.addButton.x + S(9.0f) + S(7.0f);
+        const float plusY = layout.addButton.center().y;
+        const float r = S(4.5f);
+        const float thickness = std::max(1.3f, S(1.4f));
+        drawList.AddLine({plusX - r, plusY}, {plusX + r, plusY}, thickness, color);
+        drawList.AddLine({plusX, plusY - r}, {plusX, plusY + r}, thickness, color);
+        const int labelPx = Px(12.0f);
+        drawList.AddText(fonts_, layout.addButton.x + S(9.0f) + S(14.0f) + S(7.0f),
+                         BaselineInRect(layout.addButton, kFaceRegular, labelPx), "新建终端",
+                         kFaceRegular, labelPx, color);
     }
 }
 
