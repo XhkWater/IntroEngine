@@ -170,6 +170,12 @@ int KeyFromName(std::string_view name) {
 
 ShortcutCategory ShortcutActionCategory(ShortcutAction action) {
     switch (action) {
+    case ShortcutAction::ViewExplorer:
+    case ShortcutAction::ViewCode:
+    case ShortcutAction::ViewScene:
+    case ShortcutAction::ViewMaterial:
+    case ShortcutAction::ViewTerminal:
+        return ShortcutCategory::View;
     case ShortcutAction::ExplorerNewFile:
     case ShortcutAction::ExplorerNewFolder:
     case ShortcutAction::ExplorerCopy:
@@ -249,6 +255,8 @@ const char* ShortcutCategoryLabel(ShortcutCategory category) {
     switch (category) {
     case ShortcutCategory::Editor:
         return "编辑器";
+    case ShortcutCategory::View:
+        return "视图";
     case ShortcutCategory::Explorer:
         return "文件资源管理器";
     case ShortcutCategory::Scene:
@@ -417,6 +425,36 @@ const char* ShortcutActionId(ShortcutAction action) {
         return "material.assign_8";
     case ShortcutAction::MaterialAssign9:
         return "material.assign_9";
+    case ShortcutAction::RunServer:
+        return "run_server";
+    case ShortcutAction::ViewExplorer:
+        return "view.explorer";
+    case ShortcutAction::ViewCode:
+        return "view.code";
+    case ShortcutAction::ViewScene:
+        return "view.scene";
+    case ShortcutAction::ViewMaterial:
+        return "view.material";
+    case ShortcutAction::ViewTerminal:
+        return "view.terminal";
+    case ShortcutAction::CodeFind:
+        return "code.find";
+    case ShortcutAction::CodeReplace:
+        return "code.replace";
+    case ShortcutAction::CodeGotoLine:
+        return "code.goto_line";
+    case ShortcutAction::CodeToggleComment:
+        return "code.toggle_comment";
+    case ShortcutAction::CodeCompletion:
+        return "code.completion";
+    case ShortcutAction::CodeFindNext:
+        return "code.find_next";
+    case ShortcutAction::CodeCloseTab:
+        return "code.close_tab";
+    case ShortcutAction::CodeNextTab:
+        return "code.next_tab";
+    case ShortcutAction::CodePrevTab:
+        return "code.prev_tab";
     default:
         return "";
     }
@@ -574,6 +612,36 @@ const char* ShortcutActionLabel(ShortcutAction action) {
         return "分配给材质 8";
     case ShortcutAction::MaterialAssign9:
         return "分配给材质 9";
+    case ShortcutAction::RunServer:
+        return "运行服务器";
+    case ShortcutAction::ViewExplorer:
+        return "文件资源管理器";
+    case ShortcutAction::ViewCode:
+        return "代码编辑器";
+    case ShortcutAction::ViewScene:
+        return "场景编辑器";
+    case ShortcutAction::ViewMaterial:
+        return "材质编辑器";
+    case ShortcutAction::ViewTerminal:
+        return "终端";
+    case ShortcutAction::CodeFind:
+        return "查找";
+    case ShortcutAction::CodeReplace:
+        return "替换";
+    case ShortcutAction::CodeGotoLine:
+        return "转到行";
+    case ShortcutAction::CodeToggleComment:
+        return "切换行注释";
+    case ShortcutAction::CodeCompletion:
+        return "代码补全";
+    case ShortcutAction::CodeFindNext:
+        return "查找下一个";
+    case ShortcutAction::CodeCloseTab:
+        return "关闭代码标签页";
+    case ShortcutAction::CodeNextTab:
+        return "下一个代码标签页";
+    case ShortcutAction::CodePrevTab:
+        return "上一个代码标签页";
     default:
         return "";
     }
@@ -592,6 +660,11 @@ bool ShortcutCategoriesConflict(ShortcutCategory a, ShortcutCategory b) {
     // or viewport mode that owns its own key presses.
     if (a == ShortcutCategory::Editor || b == ShortcutCategory::Editor) {
         return true;
+    }
+    // View panel shortcuts yield to panel-local actions such as F2 rename in
+    // the file explorer / outliner, so sharing a key does not shadow them.
+    if (a == ShortcutCategory::View || b == ShortcutCategory::View) {
+        return false;
     }
     // The file explorer is a separate panel and never competes with the
     // scene editor or the outliner for a key.
@@ -948,6 +1021,61 @@ KeyBinding ShortcutManager::DefaultBinding(ShortcutAction action) {
     case ShortcutAction::MaterialAssign9:
         binding.key = GLFW_KEY_1 + (static_cast<int>(action) -
                                     static_cast<int>(ShortcutAction::MaterialAssign1));
+        break;
+    case ShortcutAction::RunServer:
+        binding.key = GLFW_KEY_F5;
+        binding.alt = true;
+        break;
+    case ShortcutAction::ViewExplorer:
+        binding.key = GLFW_KEY_F1;
+        break;
+    case ShortcutAction::ViewCode:
+        binding.key = GLFW_KEY_F2;
+        break;
+    case ShortcutAction::ViewScene:
+        binding.key = GLFW_KEY_F3;
+        break;
+    case ShortcutAction::ViewMaterial:
+        binding.key = GLFW_KEY_F4;
+        break;
+    case ShortcutAction::ViewTerminal:
+        binding.key = GLFW_KEY_F5;
+        break;
+    case ShortcutAction::CodeFind:
+        binding.key = GLFW_KEY_F;
+        binding.ctrl = true;
+        break;
+    case ShortcutAction::CodeReplace:
+        binding.key = GLFW_KEY_H;
+        binding.ctrl = true;
+        break;
+    case ShortcutAction::CodeGotoLine:
+        binding.key = GLFW_KEY_G;
+        binding.ctrl = true;
+        break;
+    case ShortcutAction::CodeToggleComment:
+        binding.key = GLFW_KEY_SLASH;
+        binding.ctrl = true;
+        break;
+    case ShortcutAction::CodeCompletion:
+        binding.key = GLFW_KEY_SPACE;
+        binding.ctrl = true;
+        break;
+    case ShortcutAction::CodeFindNext:
+        binding.key = GLFW_KEY_F3;
+        break;
+    case ShortcutAction::CodeCloseTab:
+        binding.key = GLFW_KEY_W;
+        binding.ctrl = true;
+        break;
+    case ShortcutAction::CodeNextTab:
+        binding.key = GLFW_KEY_TAB;
+        binding.ctrl = true;
+        break;
+    case ShortcutAction::CodePrevTab:
+        binding.key = GLFW_KEY_TAB;
+        binding.ctrl = true;
+        binding.shift = true;
         break;
     default:
         break;

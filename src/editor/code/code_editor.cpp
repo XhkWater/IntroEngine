@@ -5,6 +5,7 @@
 #include "render/icons.h"
 #include "core/log.h"
 #include "core/platform.h"
+#include "ui/shortcuts.h"
 
 #include <GLFW/glfw3.h>
 

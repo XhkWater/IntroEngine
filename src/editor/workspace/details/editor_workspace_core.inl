@@ -721,6 +721,15 @@ std::filesystem::path EditorWorkspace::NormalizeRoot(const std::filesystem::path
 
 float EditorWorkspace::S(float value) const { return std::round(value * scale_); }
 
+void EditorWorkspace::SetShortcuts(ShortcutManager* shortcuts) {
+    shortcuts_ = shortcuts;
+    for (auto& panel : panels_) {
+        if (panel->type == PanelType::CodeEditor && panel->code) {
+            panel->code->SetShortcuts(shortcuts_);
+        }
+    }
+}
+
 int EditorWorkspace::Px(float dip) const {
     return std::max(1, static_cast<int>(std::lround(dip * scale_)));
 }

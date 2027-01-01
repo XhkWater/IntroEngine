@@ -101,6 +101,7 @@ namespace intro {
 #include "details/self_test_auto_smooth.inl"
 #include "details/self_test_code_editor.inl"
 #include "details/self_test_appearance.inl"
+#include "details/self_test_shortcuts_explorer.inl"
 #include "details/self_test_terminal.inl"
 #include "details/self_test_packaging.inl"
 } // namespace intro

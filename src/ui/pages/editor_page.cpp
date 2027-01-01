@@ -50,7 +50,7 @@ const MenuEntry kEditEntries[] = {
 const MenuEntry kRunEntries[] = {
     {"编译", ShortcutAction::Compile},
     {"运行", ShortcutAction::Run},
-    {"运行服务器", ShortcutAction::Count},
+    {"运行服务器", ShortcutAction::RunServer},
 };
 
 const MenuEntry kProjectEntries[] = {
@@ -58,11 +58,11 @@ const MenuEntry kProjectEntries[] = {
 };
 
 const MenuEntry kViewEntries[] = {
-    {"文件资源管理器", ShortcutAction::Count},
-    {"代码编辑器", ShortcutAction::Count},
-    {"场景编辑器", ShortcutAction::Count},
-    {"材质编辑器", ShortcutAction::Count},
-    {"终端", ShortcutAction::Count},
+    {"文件资源管理器", ShortcutAction::ViewExplorer},
+    {"代码编辑器", ShortcutAction::ViewCode},
+    {"场景编辑器", ShortcutAction::ViewScene},
+    {"材质编辑器", ShortcutAction::ViewMaterial},
+    {"终端", ShortcutAction::ViewTerminal},
 };
 
 const MenuSpec kMenus[5] = {
@@ -365,6 +365,12 @@ void EditorPage::HandleMainInput(const UiInput& input) {
         workspace_.RunProjectScriptsFromMenu();
         return;
     }
+    if (MatchesShortcut(input, shortcuts_.Binding(ShortcutAction::RunServer))) {
+        if (workspace_.HasPackagedServerPackage()) {
+            workspace_.RunServerFromMenu();
+        }
+        return;
+    }
 
     if (input.mousePressed) {
         ClearPress();
@@ -410,6 +416,13 @@ void EditorPage::HandleMenuInput(const UiInput& input) {
     if (MatchesShortcut(input, shortcuts_.Binding(ShortcutAction::Run))) {
         CloseMenu();
         workspace_.RunProjectScriptsFromMenu();
+        return;
+    }
+    if (MatchesShortcut(input, shortcuts_.Binding(ShortcutAction::RunServer))) {
+        CloseMenu();
+        if (workspace_.HasPackagedServerPackage()) {
+            workspace_.RunServerFromMenu();
+        }
         return;
     }
     if (ContainsKey(input, GLFW_KEY_ESCAPE)) {

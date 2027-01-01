@@ -181,10 +181,39 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             }
         } else if (packagedMode) {
             const bool dedicatedServer = packagedRole == "server";
-            // Dedicated server packages run as a normal visible window; only
-            // the explicit --headless automation switch hides the window.
-            exitCode = intro::RunPlayer(packagedRoot, runHeadless, runFrames,
-                                        runCapture, validation, dedicatedServer, 7777);
+            bool allocatedServerConsole = false;
+            if (dedicatedServer && !runHeadless) {
+                // A dedicated server package is a console program: reuse the
+                // cmd / terminal it was launched from, or open its own console
+                // window. It never opens the client GUI window.
+                if (GetConsoleWindow() == nullptr) {
+                    if (!AttachConsole(ATTACH_PARENT_PROCESS)) {
+                        AllocConsole();
+                        allocatedServerConsole = true;
+                    }
+                }
+                FILE* stream = nullptr;
+                freopen_s(&stream, "CONOUT$", "w", stdout);
+                freopen_s(&stream, "CONOUT$", "w", stderr);
+                freopen_s(&stream, "CONIN$", "r", stdin);
+                SetConsoleOutputCP(CP_UTF8);
+                SetConsoleCP(CP_UTF8);
+                std::setvbuf(stdout, nullptr, _IONBF, 0);
+                std::setvbuf(stderr, nullptr, _IONBF, 0);
+                const std::wstring consoleTitle =
+                    L"Intro Engine 专用服务器 — " + packagedRoot.filename().wstring();
+                SetConsoleTitleW(consoleTitle.c_str());
+                intro::LogSetMirrorToConsole(true);
+                intro::LogInfo("[服务器] 专用服务器已启动（无客户端窗口）");
+            }
+            exitCode = intro::RunPlayer(packagedRoot, runHeadless || dedicatedServer,
+                                        runFrames, runCapture, validation, dedicatedServer, 7777);
+            if (dedicatedServer && !runHeadless && allocatedServerConsole) {
+                std::fprintf(stderr, "\n服务器已退出（退出码 %d），按回车键关闭窗口...\n",
+                             exitCode);
+                std::fflush(stderr);
+                (void)std::getchar();
+            }
             if (validation) {
                 const int validationErrors = intro::ValidationErrorCount();
                 if (validationErrors > 0) {

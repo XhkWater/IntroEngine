@@ -39,6 +39,7 @@ int EditorWorkspace::OpenPanel(PanelType type) {
         panel->code->SetTheme(theme_);
         panel->code->SetScale(scale_);
         panel->code->SetProjectRoot(projectRoot_);
+        panel->code->SetShortcuts(shortcuts_);
         panel->code->onFileSaved = [this](const std::filesystem::path& savedPath) {
             HandleSavedScriptFiles(std::vector<std::filesystem::path>{savedPath});
         };
@@ -659,6 +660,7 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
                 panel->code->SetTheme(theme_);
                 panel->code->SetScale(scale_);
                 panel->code->SetProjectRoot(projectRoot_);
+                panel->code->SetShortcuts(shortcuts_);
                 panel->code->onFileSaved = [this](const std::filesystem::path& savedPath) {
                     HandleSavedScriptFiles(std::vector<std::filesystem::path>{savedPath});
                 };

@@ -392,7 +392,7 @@ public:
     void SetViewport(float width, float height, float scale);
     void SetTheme(const Theme& theme);
     void SetProjectRoot(const std::filesystem::path& root);
-    void SetShortcuts(ShortcutManager* shortcuts) { shortcuts_ = shortcuts; }
+    void SetShortcuts(ShortcutManager* shortcuts);
     ShortcutManager& ShortcutStore() {
         return shortcuts_ ? *shortcuts_ : fallbackShortcuts_;
     }
@@ -446,6 +446,13 @@ public:
     int OpenSceneEditor(const std::filesystem::path& scenePath);
     // Binds a dropped .iscene file to the scene editor under the point.
     bool DropSceneFileAt(float x, float y, const std::filesystem::path& path);
+    // Opens a file activated in the file explorer (double-click / Enter):
+    // .exe runs directly, .iscene opens a new scene editor bound to the file,
+    // .imaterial binds the material editor, other files open as a code editor
+    // tab (creating a code editor panel when none exists).
+    bool OpenPathFromExplorer(const std::filesystem::path& path);
+    // Test/preview hook: replaces the real process launch for .exe files.
+    std::function<bool(const std::filesystem::path&)> launchExecutableHandler;
     // Request for the host window to open the independent scene picker window.
     std::function<void(int panelId, const std::filesystem::path& initial)> onBrowseSceneFile;
     // Request for the host window to open the scene picker in Append / Link

@@ -431,10 +431,10 @@
                 }
             }
         }
-        check(!openedByDoubleClick,
-              "double-clicking a file in the file explorer no longer opens it in a code editor");
-        // Files now reach the code editor by being dragged onto it (tested
-        // below); create the dirty-prompt panel through the explicit API here.
+        check(openedByDoubleClick,
+              "double-clicking a file in the file explorer opens it in a code editor tab");
+        // The double-click already created the code editor panel; use the
+        // explicit API too so the dirty-prompt panel below is always present.
         (void)dw.OpenCodeFileInPanel(dwRoot / L"double.cpp");
 
         // Dirty close prompt integration.
@@ -590,7 +590,8 @@
                   "switching to the light theme also restyles an already-open code editor");
 
             // Dragging from the explorer onto the code editor's title row or
-            // body opens the file there; double-click no longer opens files.
+            // body opens the file there; double-click opens it in the
+            // existing code editor panel as a new tab.
             const std::filesystem::path dndRoot = workRoot / L"code-drag-drop";
             std::filesystem::create_directories(dndRoot / L"src", ec);
             writeCode(dndRoot / L"project.intro", "{}\n");
@@ -684,8 +685,9 @@
                 clickWorkspaceAt(dnd, dndIdle, t, rowRect.center().x, rowRect.center().y);
                 dndIdle.time = t + 0.05;
             }
-            check(noopenRow >= 0 && dndEditor && dndEditor->TabCount() == 3,
-                  "double-clicking a file in the explorer no longer opens it in the code editor");
+            check(noopenRow >= 0 && dndEditor && dndEditor->TabCount() == 4 &&
+                      dndEditor->TabTitle(3) == "noopen.cpp",
+                  "double-clicking a file in the explorer opens a new tab in the existing code editor");
 
             // Pressing / dragging the splitter at the code editor's side must
             // resize the dock layout, not start a text selection.
@@ -754,9 +756,10 @@
             dndIdle.mouseY = 4.0f;
             (void)dnd.Update(dndIdle);
             const bool externalRenamed =
-                dndEditor && dndEditor->TabCount() == 3 &&
+                dndEditor && dndEditor->TabCount() == 4 &&
                 dndEditor->TabTitle(0) == "drop.cpp" &&
-                dndEditor->TabTitle(1) == "drop2_renamed.cpp";
+                dndEditor->TabTitle(1) == "drop2_renamed.cpp" &&
+                dndEditor->TabTitle(3) == "noopen.cpp";
             check(externalRenamed,
                   "renaming a file outside the app retargets its code editor tab (path and title)");
 
@@ -765,9 +768,10 @@
             dndIdle.time = dndTime;
             (void)dnd.Update(dndIdle);
             const bool externalRemoved =
-                dndEditor && dndEditor->TabCount() == 2 &&
+                dndEditor && dndEditor->TabCount() == 3 &&
                 dndEditor->TabTitle(0) == "drop.cpp" &&
-                dndEditor->TabTitle(1) == "drop2_renamed.cpp";
+                dndEditor->TabTitle(1) == "drop2_renamed.cpp" &&
+                dndEditor->TabTitle(2) == "noopen.cpp";
             check(externalRemoved,
                   "deleting a file outside the app closes its code editor tab");
 
@@ -829,7 +833,7 @@
                     dndIdle.time = confirm.time;
                 }
                 explorerRenamed =
-                    dndEditor && dndEditor->TabCount() == 2 &&
+                    dndEditor && dndEditor->TabCount() == 3 &&
                     dndEditor->TabPath(0) == dndRoot / L"src" / L"drop_renamed.cpp" &&
                     dndEditor->TabTitle(0) == "drop_renamed.cpp" &&
                     std::filesystem::exists(dndRoot / L"src" / L"drop_renamed.cpp", ec);
@@ -843,8 +847,9 @@
                     dnd.ActionMenuItemRect(static_cast<int>(ExplorerAction::Delete));
                 clickWorkspaceAt(dnd, dndIdle, dndTime, item.center().x, item.center().y);
                 explorerRemoved =
-                    dndEditor && dndEditor->TabCount() == 1 &&
+                    dndEditor && dndEditor->TabCount() == 2 &&
                     dndEditor->TabTitle(0) == "drop2_renamed.cpp" &&
+                    dndEditor->TabTitle(1) == "noopen.cpp" &&
                     !std::filesystem::exists(dndRoot / L"src" / L"drop_renamed.cpp", ec);
             }
             check(explorerRemoved,

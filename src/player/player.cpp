@@ -5089,7 +5089,9 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         return 3;
     }
     logLine("[运行] 启动场景：" + sceneName);
-    if (hiddenWindow) {
+    if (autoStartServer) {
+        logLine("[服务器] 专用服务器模式（无客户端窗口）");
+    } else if (hiddenWindow) {
         logLine("[运行] 隐藏窗口验证模式");
     }
     g_runtimeScenes.clear();

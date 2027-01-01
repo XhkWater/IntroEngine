@@ -456,6 +456,82 @@ void EditorWorkspace::HandleExplorerPress(Panel& panel, const UiInput& input) {
     rowDragStartY_ = input.mouseY;
 }
 
+bool EditorWorkspace::OpenPathFromExplorer(const std::filesystem::path& rawPath) {
+    std::error_code ec;
+    const std::filesystem::path path = std::filesystem::absolute(rawPath, ec).lexically_normal();
+    if (ec || !std::filesystem::is_regular_file(path, ec)) {
+        return false;
+    }
+    std::string extension = platform::PathToUtf8(path.extension());
+    for (char& ch : extension) {
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
+    }
+    if (extension == ".exe") {
+        // Run the executable directly with its own folder as the working dir.
+        if (launchExecutableHandler) {
+            return launchExecutableHandler(path);
+        }
+        std::wstring commandLine = L"\"" + path.wstring() + L"\"";
+        const std::filesystem::path workDir = path.parent_path();
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        if (!CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                            workDir.empty() ? nullptr : workDir.c_str(), &startup, &process)) {
+            LogWarn("Could not launch executable '%s' (Win32 error %lu)",
+                    platform::PathToUtf8(path).c_str(),
+                    static_cast<unsigned long>(GetLastError()));
+            return false;
+        }
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+        return true;
+    }
+    if (IsSceneFilePath(path)) {
+        // Always create a fresh scene editor panel bound to the double-clicked
+        // scene file.
+        const int panelId = OpenPanel(PanelType::SceneEditor);
+        Panel* panel = FindPanel(panelId);
+        if (!panel) {
+            return false;
+        }
+        activePanelId_ = panelId;
+        BindScene(*panel, path);
+        RefreshOtherExplorers(-1);
+        ComputeLayout();
+        return true;
+    }
+    if (IsMaterialFilePath(path)) {
+        // The material editor is a singleton: reuse it when open, otherwise
+        // create it, then bind the double-clicked material file.
+        int panelId = -1;
+        for (auto& existing : panels_) {
+            if (existing->type == PanelType::MaterialGraph && existing->material) {
+                panelId = existing->id;
+                break;
+            }
+        }
+        if (panelId < 0) {
+            panelId = OpenPanel(PanelType::MaterialGraph);
+        }
+        if (panelId < 0) {
+            return false;
+        }
+        const bool bound = BindMaterialFile(panelId, path);
+        ComputeLayout();
+        return bound;
+    }
+    // Any other file opens as a tab in an existing code editor, or creates a
+    // new code editor panel first when none exists.
+    const int panelId = OpenCodeFileInPanel(path);
+    if (panelId >= 0) {
+        ComputeLayout();
+    }
+    return panelId >= 0;
+}
+
 void EditorWorkspace::CompletePress(const UiInput& input) {
     if (press_.kind == PressKind::Header) {
         Panel* headerPanel = FindPanel(press_.panelId);
@@ -602,9 +678,9 @@ void EditorWorkspace::CompletePress(const UiInput& input) {
                 state.lastClickTime = -10000.0;
                 if (info.isDirectory) {
                     ToggleExplorerRow(*panel, row);
+                } else {
+                    (void)OpenPathFromExplorer(ExplorerRowPath(*panel, info));
                 }
-                // Files are opened by dragging them onto a code editor (title
-                // row or body); double-clicking a file no longer opens it.
             } else {
                 state.lastClickKey = info.key;
                 state.lastClickTime = input.time;

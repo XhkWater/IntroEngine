@@ -57,7 +57,7 @@
         ShortcutManager settingsShortcuts;
         const std::filesystem::path settingsPath = workRoot / L"extrude-settings.json";
         SettingsPage settings(fonts, settingsShortcuts, settingsPath);
-        settings.SetViewport(1000.0f, 2800.0f, 1.0f);
+        settings.SetViewport(1000.0f, 3600.0f, 1.0f);
         settings.SetTheme(MakeTheme(true));
         settings.SetTab(SettingsPage::Tab::Shortcuts);
         UiInput idle;

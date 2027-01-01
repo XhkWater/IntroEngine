@@ -47,6 +47,18 @@
         terminalIdle.mouseX = 640.0f;
         terminalIdle.mouseY = 400.0f;
         (void)terminalPage.Update(terminalIdle);
+        auto waitForPrompt = [&](const Terminal* session, double& clock) {
+            for (int i = 0; i < 240; ++i) {
+                if (session && session->ScreenText().find(">") != std::string::npos) {
+                    return true;
+                }
+                clock += 0.05;
+                terminalIdle.time = clock;
+                (void)terminalPage.Update(terminalIdle);
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+            return false;
+        };
 
         // 视图 -> 终端 (item 4, after scene editor and material editor).
         const Rect viewTitle = terminalPage.MenuTitleRect(4);
@@ -78,6 +90,7 @@
         }
 
         // Typing into the focused terminal reaches the real hidden cmd.exe.
+        (void)waitForPrompt(terminal, terminalIdle.time);
         const std::filesystem::path probeFile = terminalProject / L"terminal_probe.txt";
         std::error_code probeEc;
         std::filesystem::remove(probeFile, probeEc);
@@ -98,7 +111,7 @@
         (void)terminalPage.Update(pressEnter);
         bool probeWritten = false;
         std::string probeText;
-        for (int i = 0; i < 200 && !probeWritten; ++i) {
+        for (int i = 0; i < 500 && !probeWritten; ++i) {
             terminalIdle.time += 0.05;
             (void)terminalPage.Update(terminalIdle);
             std::ifstream probe(probeFile, std::ios::binary);
@@ -140,6 +153,7 @@
                       expectedCwd,
               "新建终端 adds a second hidden cmd session tab and activates it");
 
+        (void)waitForPrompt(secondTerminal, terminalIdle.time);
         const std::filesystem::path probeFile2 = terminalProject / L"terminal_probe2.txt";
         std::filesystem::remove(probeFile2, probeEc);
         const std::string command2 = "echo second>terminal_probe2.txt";
@@ -158,7 +172,7 @@
         pressEnterSecond.keys = {GLFW_KEY_ENTER};
         (void)terminalPage.Update(pressEnterSecond);
         bool probe2Written = false;
-        for (int i = 0; i < 200 && !probe2Written; ++i) {
+        for (int i = 0; i < 500 && !probe2Written; ++i) {
             terminalIdle.time += 0.05;
             (void)terminalPage.Update(terminalIdle);
             std::ifstream probe(probeFile2, std::ios::binary);
@@ -195,7 +209,7 @@
         pressEnterCd.keys = {GLFW_KEY_ENTER};
         (void)terminalPage.Update(pressEnterCd);
         bool cwdTracked = false;
-        for (int i = 0; i < 200 && !cwdTracked; ++i) {
+        for (int i = 0; i < 500 && !cwdTracked; ++i) {
             terminalIdle.time += 0.05;
             (void)terminalPage.Update(terminalIdle);
             cwdTracked = terminalWs.TerminalTabTitle(terminalId, 1) == "src";

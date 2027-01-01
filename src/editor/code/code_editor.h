@@ -19,6 +19,8 @@ namespace intro {
 
 class DrawList;
 class FontAtlas;
+class ShortcutManager;
+enum class ShortcutAction : int;
 
 enum class CodeLanguage {
     PlainText,
@@ -82,6 +84,7 @@ public:
     void SetTheme(const Theme& theme) { theme_ = theme; }
     void SetScale(float scale);
     void SetProjectRoot(const std::filesystem::path& root) { projectRoot_ = root; }
+    void SetShortcuts(const ShortcutManager* shortcuts) { shortcuts_ = shortcuts; }
 
     bool OpenFile(const std::filesystem::path& path, std::string* error = nullptr);
     bool OpenBufferForPreview(const std::string& name, const std::string& text,
@@ -334,6 +337,9 @@ private:
     bool HandleGotoKey(const UiInput& input);
     bool HandleEditorKeys(const UiInput& input);
     bool HandleTabShortcuts(const UiInput& input);
+    bool MatchesCodeShortcut(const UiInput& input, ShortcutAction action,
+                             bool allowExtraShift = false,
+                             bool allowExtraCtrl = false) const;
     bool HandleMouse(const UiInput& input);
     void RefreshCompletion(bool explicitRequest);
     void CloseCompletion();
@@ -356,6 +362,7 @@ private:
     Theme theme_ = MakeTheme(true);
     float scale_ = 1.0f;
     std::filesystem::path projectRoot_;
+    const ShortcutManager* shortcuts_ = nullptr;
     std::vector<std::unique_ptr<Tab>> tabs_;
     int active_ = -1;
 

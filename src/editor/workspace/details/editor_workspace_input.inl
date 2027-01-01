@@ -888,7 +888,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                 }
             } else if (selected) {
                 const std::filesystem::path path = ExplorerRowPath(*panel, *selected);
-                (void)OpenCodeFileInPanel(path);
+                (void)OpenPathFromExplorer(path);
             }
         } else if (panel && panel->type == PanelType::SceneEditor &&
                    !panel->scenePath.empty() && panel->scene.loaded) {
@@ -946,6 +946,42 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         } else if (panel && panel->type == PanelType::SceneEditor &&
                    !panel->scenePath.empty() && panel->scene.loaded) {
             HandleOutlinerTypeAhead(*panel, input);
+        }
+    }
+
+    // 视图 menu shortcuts (F1..F5 by default) open panels from anywhere the
+    // key was not consumed locally (F2 still renames in the explorer/outliner).
+    if (draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
+        outlinerDragPanelId_ < 0 && activeSplitter_.node == nullptr &&
+        activeSceneSplitter_.panelId < 0 && activeSceneSideSplitter_.panelId < 0 &&
+        activeSceneUvSplitter_.panelId < 0 && activeSceneActionSplitter_.panelId < 0 &&
+        press_.kind == PressKind::None && !input.mousePressed && !input.mousePressedRight) {
+        PanelType viewPanel = PanelType::FileExplorer;
+        bool openViewPanel = false;
+        if (MatchesShortcut(input, ShortcutAction::ViewExplorer)) {
+            viewPanel = PanelType::FileExplorer;
+            openViewPanel = true;
+        } else if (MatchesShortcut(input, ShortcutAction::ViewCode)) {
+            viewPanel = PanelType::CodeEditor;
+            openViewPanel = true;
+        } else if (MatchesShortcut(input, ShortcutAction::ViewScene)) {
+            viewPanel = PanelType::SceneEditor;
+            openViewPanel = true;
+        } else if (MatchesShortcut(input, ShortcutAction::ViewMaterial)) {
+            viewPanel = PanelType::MaterialGraph;
+            openViewPanel = true;
+        } else if (MatchesShortcut(input, ShortcutAction::ViewTerminal)) {
+            viewPanel = PanelType::Terminal;
+            openViewPanel = true;
+        }
+        if (openViewPanel) {
+            (void)OpenPanel(viewPanel);
+            ComputeLayout();
+            LayoutActionMenu();
+            LayoutModal();
+            hoverSplitterIndex_ = -1;
+            UpdateCursor();
+            return cursor_;
         }
     }
 

@@ -10,6 +10,7 @@ namespace intro {
 
 enum class ShortcutCategory : int {
     Editor = 0,
+    View,
     Explorer,
     Scene,
     Outliner,
@@ -31,6 +32,24 @@ enum class ShortcutAction : int {
     Settings,
     Compile,
     Run,
+    // 运行 -> 运行服务器
+    RunServer,
+    // Code editor commands (find / replace / goto / comment / completion / tabs)
+    CodeFind,
+    CodeReplace,
+    CodeGotoLine,
+    CodeToggleComment,
+    CodeCompletion,
+    CodeFindNext,
+    CodeCloseTab,
+    CodeNextTab,
+    CodePrevTab,
+    // 视图 -> panel shortcuts (file explorer / code / scene / material / terminal)
+    ViewExplorer,
+    ViewCode,
+    ViewScene,
+    ViewMaterial,
+    ViewTerminal,
     // File explorer panel
     ExplorerNewFile,
     ExplorerNewFolder,

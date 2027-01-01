@@ -87,6 +87,11 @@ void LogInit(const std::filesystem::path& logFile, bool mirrorToConsole) {
     }
 }
 
+void LogSetMirrorToConsole(bool mirror) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_mirror = mirror;
+}
+
 void LogInfo(const char* format, ...) {
     va_list args;
     va_start(args, format);

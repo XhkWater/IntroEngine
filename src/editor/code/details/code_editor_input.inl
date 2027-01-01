@@ -286,7 +286,7 @@ bool CodeEditor::HandleFindKey(const UiInput& input) {
         CloseOverlays();
         return true;
     }
-    if (hasKey(GLFW_KEY_F3)) {
+    if (hasKey(GLFW_KEY_F3) || MatchesCodeShortcut(input, ShortcutAction::CodeFindNext, true)) {
         FindStep(!input.shift);
         return true;
     }
@@ -309,14 +309,14 @@ bool CodeEditor::HandleFindKey(const UiInput& input) {
         }
         return true;
     }
-    if (input.ctrl && hasKey(GLFW_KEY_H)) {
+    if (MatchesCodeShortcut(input, ShortcutAction::CodeReplace)) {
         replaceVisible_ = true;
         fieldFocus_ = FieldFocus::Find;
         findInput_.SelectAll();
         Layout(body_);
         return true;
     }
-    if (input.ctrl && hasKey(GLFW_KEY_F)) {
+    if (MatchesCodeShortcut(input, ShortcutAction::CodeFind)) {
         replaceVisible_ = false;
         fieldFocus_ = FieldFocus::Find;
         findInput_.SelectAll();
@@ -353,23 +353,45 @@ bool CodeEditor::HandleFindKey(const UiInput& input) {
 // Ctrl+Tab / Ctrl+Shift+Tab cycle through the open tabs (wrapping around),
 // Ctrl+W asks to close the active one. These win over the find / goto fields
 // so switching or closing a tab works no matter where the keyboard focus is.
-bool CodeEditor::HandleTabShortcuts(const UiInput& input) {
-    if (!input.ctrl || input.alt) {
+bool CodeEditor::MatchesCodeShortcut(const UiInput& input, ShortcutAction action,
+                                     bool allowExtraShift, bool allowExtraCtrl) const {
+    static const ShortcutManager fallback;
+    const ShortcutManager& manager = shortcuts_ ? *shortcuts_ : fallback;
+    const KeyBinding binding = manager.Binding(action);
+    if (!binding.Valid()) {
         return false;
     }
-    auto hasKey = [&](int key) {
-        return std::find(input.keys.begin(), input.keys.end(), key) != input.keys.end();
-    };
-    if (hasKey(GLFW_KEY_TAB)) {
+    if (std::find(input.keys.begin(), input.keys.end(), binding.key) == input.keys.end()) {
+        return false;
+    }
+    if (input.alt != binding.alt) {
+        return false;
+    }
+    if (input.ctrl != binding.ctrl && !(allowExtraCtrl && input.ctrl && !binding.ctrl)) {
+        return false;
+    }
+    if (input.shift != binding.shift && !(allowExtraShift && input.shift && !binding.shift)) {
+        return false;
+    }
+    return true;
+}
+
+bool CodeEditor::HandleTabShortcuts(const UiInput& input) {
+    if (input.keys.empty()) {
+        return false;
+    }
+    const bool nextRequested = MatchesCodeShortcut(input, ShortcutAction::CodeNextTab);
+    const bool prevRequested = MatchesCodeShortcut(input, ShortcutAction::CodePrevTab);
+    if (nextRequested || prevRequested) {
         if (tabs_.size() > 1) {
             const int count = static_cast<int>(tabs_.size());
-            const int next =
-                input.shift ? (active_ - 1 + count) % count : (active_ + 1) % count;
+            const int next = prevRequested ? (active_ - 1 + count) % count
+                                           : (active_ + 1) % count;
             SetActiveTab(next);
         }
         return true;
     }
-    if (hasKey(GLFW_KEY_W)) {
+    if (MatchesCodeShortcut(input, ShortcutAction::CodeCloseTab)) {
         if (active_ >= 0) {
             (void)RequestCloseTab(active_);
         }
@@ -409,30 +431,57 @@ bool CodeEditor::HandleEditorKeys(const UiInput& input) {
             break;
         }
         handled = true;
+        // Configurable code editor commands (个性设置 → 快捷键) are checked
+        // before the hardcoded text-editing chords so rebinding them works.
+        if (MatchesCodeShortcut(input, ShortcutAction::Save) && !input.shift) {
+            std::string saveError;
+            if (!SaveActive(&saveError)) {
+                error_ = saveError.empty() ? "保存失败" : saveError;
+            }
+            continue;
+        }
+        if (MatchesCodeShortcut(input, ShortcutAction::Undo)) {
+            UndoForPreview();
+            continue;
+        }
+        if (MatchesCodeShortcut(input, ShortcutAction::Redo)) {
+            RedoForPreview();
+            continue;
+        }
+        if (input.ctrl && input.shift && key == GLFW_KEY_Z) {
+            RedoForPreview();
+            continue;
+        }
+        if (MatchesCodeShortcut(input, ShortcutAction::CodeFind)) {
+            ShowFind(false);
+            continue;
+        }
+        if (MatchesCodeShortcut(input, ShortcutAction::CodeReplace)) {
+            ShowFind(true);
+            continue;
+        }
+        if (MatchesCodeShortcut(input, ShortcutAction::CodeGotoLine)) {
+            RequestGotoForPreview();
+            continue;
+        }
+        if (MatchesCodeShortcut(input, ShortcutAction::CodeToggleComment)) {
+            ToggleLineComment(*tab);
+            continue;
+        }
+        if (MatchesCodeShortcut(input, ShortcutAction::CodeCompletion)) {
+            RefreshCompletion(true);
+            continue;
+        }
+        if (MatchesCodeShortcut(input, ShortcutAction::CodeFindNext, true)) {
+            FindStep(!input.shift);
+            continue;
+        }
         if (input.ctrl) {
             switch (key) {
             case GLFW_KEY_S:
                 if (input.shift) {
                     SaveAll();
-                    if (tab->dirty && !tab->path.empty()) {
-                        // SaveAll already attempted this tab; errors are in error_.
-                    }
-                } else {
-                    std::string saveError;
-                    if (!SaveActive(&saveError)) {
-                        error_ = saveError.empty() ? "保存失败" : saveError;
-                    }
                 }
-                break;
-            case GLFW_KEY_Z:
-                if (input.shift) {
-                    RedoForPreview();
-                } else {
-                    UndoForPreview();
-                }
-                break;
-            case GLFW_KEY_Y:
-                RedoForPreview();
                 break;
             case GLFW_KEY_A:
                 tab->anchor = 0;
@@ -478,21 +527,6 @@ bool CodeEditor::HandleEditorKeys(const UiInput& input) {
                 }
                 break;
             }
-            case GLFW_KEY_F:
-                ShowFind(false);
-                break;
-            case GLFW_KEY_H:
-                ShowFind(true);
-                break;
-            case GLFW_KEY_G:
-                RequestGotoForPreview();
-                break;
-            case GLFW_KEY_SLASH:
-                ToggleLineComment(*tab);
-                break;
-            case GLFW_KEY_SPACE:
-                RefreshCompletion(true);
-                break;
             case GLFW_KEY_HOME:
                 MoveHome(*tab, input.shift, true);
                 break;
@@ -527,9 +561,6 @@ bool CodeEditor::HandleEditorKeys(const UiInput& input) {
         switch (key) {
         case GLFW_KEY_ESCAPE:
             CloseOverlays();
-            break;
-        case GLFW_KEY_F3:
-            FindStep(!input.shift);
             break;
         case GLFW_KEY_LEFT:
             MoveLeft(*tab, input.shift, false);
