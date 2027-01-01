@@ -47,6 +47,11 @@ public:
     bool CreateProject(const std::string& name, const std::filesystem::path& parent,
                        Project& outProject, std::string& errorMessage,
                        ProjectTemplate projectTemplate = ProjectTemplate::Empty);
+    // Adds an existing project folder (anywhere on disk, including outside the
+    // default project directory) to the start page list. If it is already in
+    // the list, the existing entry is refreshed and returned.
+    bool ImportProject(const std::filesystem::path& folder, Project& outProject,
+                       std::string& errorMessage);
     bool RemoveFromList(const std::string& id);
     bool DeleteFromDisk(const std::string& id, std::string& errorMessage);
 

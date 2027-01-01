@@ -47,6 +47,7 @@ private:
     void ApplyCursor(CursorType cursor);
     void OpenEditor(const Project& project);
     void OpenFolderPicker(const std::filesystem::path& initial);
+    void OpenImportProjectPicker(const std::filesystem::path& initial);
     void CloseEditor();
     void HideStartToTray();
     void ShowStartPage();

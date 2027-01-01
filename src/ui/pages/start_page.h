@@ -52,6 +52,7 @@ public:
     void OpenDeleteDialogForPreview(const std::string& projectId);
     void ResetTransientUiForPreview();
     Rect DialogCreateButtonForPreview() const { return layout_.createButton; }
+    Rect ImportButtonForPreview() const { return layout_.importButton; }
     Rect SearchFieldForPreview() const { return layout_.search; }
     Rect NameFieldForPreview() const { return layout_.nameField; }
     Rect PathFieldForPreview() const { return layout_.pathField; }
@@ -68,6 +69,7 @@ public:
     std::function<bool(const std::string&, const std::filesystem::path&, std::string&)>
         onCreateProject;
     std::function<void(const std::filesystem::path&)> onBrowseFolder;
+    std::function<void(const std::filesystem::path&)> onBrowseImportProject;
     std::function<void()> onOpenStorage;
     std::function<void(const Project&)> onRevealProject;
 
@@ -83,6 +85,7 @@ private:
         None,
         Nav,
         NewProject,
+        ImportProject,
         HeaderTime,
         HeaderGear,
         RowStar,
@@ -135,6 +138,7 @@ private:
         Rect title;
         Rect search;
         Rect searchInner;
+        Rect importButton;
         Rect newButton;
         Rect header;
         Rect headerStar;
@@ -227,6 +231,7 @@ private:
                           int pixelSize) const;
     void TryCreateProject();
     void BrowseForFolder();
+    void BrowseImportProject();
     void RefreshProjects();
     void DrawNav(DrawList& drawList);
     void DrawProjectsPage(DrawList& drawList);

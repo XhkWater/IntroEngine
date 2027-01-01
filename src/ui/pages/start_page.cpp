@@ -490,6 +490,17 @@ void StartPage::BrowseForFolder() {
     onBrowseFolder(initial);
 }
 
+void StartPage::BrowseImportProject() {
+    if (!onBrowseImportProject) {
+        return;
+    }
+    std::filesystem::path initial = store_.DefaultParent().parent_path();
+    if (initial.empty()) {
+        initial = store_.DefaultParent();
+    }
+    onBrowseImportProject(initial);
+}
+
 void StartPage::SetProjectPath(const std::filesystem::path& path) {
     path_.text = platform::PathToUtf8(path);
     path_.SetCaret(path_.text.size());
@@ -777,6 +788,8 @@ void StartPage::HandleMainMouse(const UiInput& input) {
             RefreshFieldScroll(search_, inner, Px(14), true);
         } else if (MainHover(layout_.newButton)) {
             SetPress(ClickTarget::NewProject);
+        } else if (MainHover(layout_.importButton)) {
+            SetPress(ClickTarget::ImportProject);
         } else if (MainHover(layout_.headerTime)) {
             SetPress(ClickTarget::HeaderTime);
         } else if (MainHover(layout_.headerGear)) {
@@ -820,6 +833,10 @@ void StartPage::HandleMainMouse(const UiInput& input) {
         if (IsPressed(ClickTarget::NewProject) &&
             layout_.newButton.contains(input.mouseX, input.mouseY)) {
             OpenNewProjectDialog();
+        } else if (IsPressed(ClickTarget::ImportProject) &&
+                   layout_.importButton.contains(input.mouseX, input.mouseY)) {
+            focus_ = Focus::None;
+            BrowseImportProject();
         } else if (IsPressed(ClickTarget::HeaderTime) &&
                    layout_.headerTime.contains(input.mouseX, input.mouseY)) {
             sortDescending_ = !sortDescending_;
@@ -916,7 +933,8 @@ void StartPage::UpdateCursor() {
         cursor_ = CursorType::IBeam;
         return;
     }
-    if (layout_.newButton.contains(mouseX_, mouseY_) ||
+    if (layout_.importButton.contains(mouseX_, mouseY_) ||
+        layout_.newButton.contains(mouseX_, mouseY_) ||
         layout_.headerTime.contains(mouseX_, mouseY_) ||
         layout_.headerGear.contains(mouseX_, mouseY_)) {
         cursor_ = CursorType::Hand;
@@ -1079,16 +1097,22 @@ void StartPage::ComputeLayout() {
     layout.title = {layout.titleRow.x, layout.titleRow.y, titleWidth, layout.titleRow.h};
 
     const float buttonWidth = S(138.0f);
+    const float importButtonWidth = S(116.0f);
     const float buttonHeight = S(40.0f);
+    const float buttonGap = S(10.0f);
     layout.newButton = {layout.titleRow.right() - buttonWidth,
                         layout.titleRow.y + (layout.titleRow.h - buttonHeight) * 0.5f,
                         buttonWidth, buttonHeight};
+    layout.importButton = {layout.newButton.x - buttonGap - importButtonWidth,
+                           layout.titleRow.y + (layout.titleRow.h - buttonHeight) * 0.5f,
+                           importButtonWidth, buttonHeight};
 
     const float gap = S(12.0f);
-    float searchWidth = layout.titleRow.w - titleWidth - S(24.0f) - buttonWidth - gap;
+    float searchWidth = layout.titleRow.w - titleWidth - S(24.0f) - buttonWidth -
+                        importButtonWidth - buttonGap - gap;
     searchWidth = std::clamp(searchWidth, S(150.0f), S(290.0f));
     const float searchHeight = S(38.0f);
-    layout.search = {layout.newButton.x - gap - searchWidth,
+    layout.search = {layout.importButton.x - gap - searchWidth,
                      layout.titleRow.y + (layout.titleRow.h - searchHeight) * 0.5f,
                      searchWidth, searchHeight};
     layout.searchInner = {layout.search.x + S(37.0f), layout.search.y,
@@ -1348,6 +1372,9 @@ void StartPage::DrawProjectsPage(DrawList& drawList) {
     DrawFieldContents(drawList, layout_.searchInner, search_, "搜索项目", searchFocused,
                       Px(14.0f), theme_.text, theme_.textFaint);
 
+    DrawSecondaryButton(drawList, layout_.importButton, "导入项目",
+                        MainHover(layout_.importButton),
+                        IsPressed(ClickTarget::ImportProject));
     DrawPrimaryButton(drawList, layout_.newButton, "新建项目",
                       MainHover(layout_.newButton), IsPressed(ClickTarget::NewProject), true);
 
@@ -1468,7 +1495,7 @@ void StartPage::DrawEmptyState(DrawList& drawList, float top, float bottom) {
     const bool searching = !search_.text.empty();
     const std::string title = searching ? "未找到匹配的项目" : "还没有项目";
     const std::string body = searching ? "尝试使用其他关键词搜索"
-                                       : "点击右上角的“+ 新建项目”开始创作";
+                                       : "点击右上角的“新建项目”或“导入项目”开始创作";
     const int titlePx = Px(17.0f);
     const int bodyPx = Px(13.0f);
     const float titleWidth = fonts_.Measure(title, kFaceBold, titlePx);

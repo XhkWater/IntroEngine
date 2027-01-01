@@ -447,6 +447,90 @@ bool ProjectStore::CreateProject(const std::string& rawName,
     return true;
 }
 
+bool ProjectStore::ImportProject(const std::filesystem::path& rawPath, Project& outProject,
+                                 std::string& errorMessage) {
+    platform::NamedMutex lock(kProjectsStoreMutex);
+    if (!preview_) {
+        if (!lock.Lock()) {
+            errorMessage = "无法锁定项目存储，请稍后重试";
+            return false;
+        }
+        RefreshFromDiskLocked();
+    }
+    if (rawPath.empty()) {
+        errorMessage = "请选择项目文件夹";
+        return false;
+    }
+
+    std::error_code ec;
+    std::filesystem::path folder = rawPath;
+    if (std::filesystem::is_regular_file(folder, ec)) {
+        folder = folder.parent_path();
+    }
+    std::filesystem::path absolute = std::filesystem::absolute(folder, ec);
+    if (!ec) {
+        folder = std::move(absolute);
+    }
+    folder = folder.lexically_normal();
+    if (!std::filesystem::is_directory(folder, ec)) {
+        errorMessage = "所选项目文件夹不存在";
+        return false;
+    }
+    const std::filesystem::path projectFile = folder / L"project.intro";
+    if (!std::filesystem::is_regular_file(projectFile, ec)) {
+        errorMessage = "所选文件夹不是 IntroEngine 项目（缺少 project.intro）";
+        return false;
+    }
+    const std::string name = TrimAscii(ReadProjectName(folder));
+    if (name.empty()) {
+        errorMessage = "project.intro 缺少有效的项目名称";
+        return false;
+    }
+
+    auto pathKey = [](const std::filesystem::path& path) {
+        std::wstring key = path.lexically_normal().wstring();
+        std::transform(key.begin(), key.end(), key.begin(),
+                       [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+        return key;
+    };
+    const int64_t modified = platform::FileModifiedTime(projectFile);
+    const std::wstring key = pathKey(folder);
+    for (Project& existing : projects_) {
+        if (pathKey(existing.path) == key) {
+            existing.name = name;
+            existing.path = folder;
+            if (modified > 0) {
+                existing.modified = modified;
+            }
+            outProject = existing;
+            if (!preview_) {
+                WriteToDisk(projects_, navWidth_, defaultParent_);
+            }
+            LogInfo("Project already in list, using imported path '%s'",
+                    platform::PathToUtf8(folder).c_str());
+            return true;
+        }
+    }
+
+    Project project;
+    project.id = GenerateId();
+    project.name = name;
+    project.path = folder;
+    project.favorite = false;
+    project.modified = modified > 0 ? modified : platform::NowUnix();
+    project.created = project.modified;
+    projects_.push_back(project);
+    if (!preview_ && !WriteToDisk(projects_, navWidth_, defaultParent_)) {
+        projects_.pop_back();
+        errorMessage = "无法保存项目列表";
+        return false;
+    }
+    outProject = project;
+    LogInfo("Imported project '%s' from '%s'", project.name.c_str(),
+            platform::PathToUtf8(folder).c_str());
+    return true;
+}
+
 const char* ProjectTemplateName(ProjectTemplate projectTemplate) {
     switch (projectTemplate) {
     case ProjectTemplate::Empty:

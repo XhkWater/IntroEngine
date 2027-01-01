@@ -424,6 +424,7 @@ FilePicker::Result FilePicker::Confirm() {
         const char* modeName = "Folder";
         switch (mode_) {
         case Mode::Folder: modeName = "Folder"; break;
+        case Mode::ProjectFolder: modeName = "ProjectFolder"; break;
         case Mode::SceneFile: modeName = "SceneFile"; break;
         case Mode::TextureFile: modeName = "TextureFile"; break;
         case Mode::ImageFile: modeName = "ImageFile"; break;
@@ -448,9 +449,14 @@ FilePicker::Result FilePicker::Confirm() {
         }
     }
     std::error_code ec;
-    if (mode_ == Mode::Folder) {
+    if (mode_ == Mode::Folder || mode_ == Mode::ProjectFolder) {
         if (selected_.empty() || !std::filesystem::is_directory(selected_, ec)) {
             error_ = "请选择文件夹";
+            return Result::None;
+        }
+        if (mode_ == Mode::ProjectFolder &&
+            !std::filesystem::is_regular_file(selected_ / L"project.intro", ec)) {
+            error_ = "请选择包含 project.intro 的项目文件夹";
             return Result::None;
         }
         resultPath_ = selected_.lexically_normal();
@@ -646,7 +652,12 @@ FilePicker::Result FilePicker::AcceptDroppedPaths(
         path = path.lexically_normal();
         ec.clear();
         if (std::filesystem::is_directory(path, ec)) {
-            if (mode_ == Mode::Folder) {
+            if (mode_ == Mode::Folder || mode_ == Mode::ProjectFolder) {
+                if (mode_ == Mode::ProjectFolder &&
+                    !std::filesystem::is_regular_file(path / L"project.intro", ec)) {
+                    error_ = "请拖入包含 project.intro 的项目文件夹";
+                    continue;
+                }
                 selected_ = path;
                 resultPath_ = path;
                 Close();

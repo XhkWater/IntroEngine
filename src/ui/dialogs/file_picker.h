@@ -26,6 +26,7 @@ class FilePicker {
 public:
     enum class Mode {
         Folder,
+        ProjectFolder,
         SceneFile,
         TextureFile,
         ImageFile,

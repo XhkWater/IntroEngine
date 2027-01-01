@@ -78,6 +78,9 @@ bool FilePickerWindow::Create(FilePicker::Mode mode, const std::filesystem::path
     case FilePicker::Mode::Folder:
         title = "选择项目路径";
         break;
+    case FilePicker::Mode::ProjectFolder:
+        title = "导入项目文件夹";
+        break;
     case FilePicker::Mode::TextureFile:
         title = "选择 UV 贴图";
         break;

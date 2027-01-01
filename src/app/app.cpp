@@ -182,6 +182,10 @@ bool Application::Initialize(bool enableValidation, bool hiddenTest) {
         OpenFolderPicker(initial);
     };
 
+    startPage_->onBrowseImportProject = [this](const std::filesystem::path& initial) {
+        OpenImportProjectPicker(initial);
+    };
+
     startPage_->onOpenStorage = [this]() { platform::OpenInExplorer(store_.DataDir()); };
 
     startPage_->onRevealProject = [](const Project& project) {
@@ -332,6 +336,48 @@ void Application::OpenFolderPicker(const std::filesystem::path& initial) {
         if (startPage_) {
             startPage_->SetProjectPath(picked);
         }
+    };
+    folderPickerWindow_ = std::move(picker);
+}
+
+void Application::OpenImportProjectPicker(const std::filesystem::path& initial) {
+    if (folderPickerWindow_ && folderPickerWindow_->Exists()) {
+        folderPickerWindow_.reset();
+    }
+    // Import can pick any existing project folder, not only folders inside the
+    // default Documents project directory. Start browsing at the drive root so
+    // the whole drive is reachable, while expanding the Documents path for
+    // convenience.
+    std::error_code ec;
+    std::filesystem::path start = platform::DefaultProjectParent().parent_path();
+    if (start.empty() || !std::filesystem::is_directory(start, ec)) {
+        start = initial;
+    }
+    if (start.empty() || !std::filesystem::is_directory(start, ec)) {
+        start = std::filesystem::current_path(ec);
+    }
+    std::filesystem::path root = start.root_path();
+    if (root.empty()) {
+        root = start;
+    }
+    auto picker = std::make_unique<FilePickerWindow>();
+    if (!picker->Create(FilePicker::Mode::ProjectFolder, root, start, dark_, true,
+                        validationEnabled_, startWindow_)) {
+        if (startPage_) {
+            startPage_->ShowToast("无法打开导入项目窗口");
+        }
+        return;
+    }
+    picker->onAccepted = [this](const std::filesystem::path& picked) {
+        std::string error;
+        Project project;
+        if (!store_.ImportProject(picked, project, error)) {
+            if (startPage_) {
+                startPage_->ShowToast(error.empty() ? "导入项目失败" : error);
+            }
+            return;
+        }
+        OpenEditor(project);
     };
     folderPickerWindow_ = std::move(picker);
 }
@@ -530,6 +576,9 @@ int Application::Run() {
         ProcessWindowEvents();
         if (!running_) {
             break;
+        }
+        if (folderPickerWindow_ && folderPickerWindow_->ShouldClose()) {
+            folderPickerWindow_.reset();
         }
         UpdateThemeIfNeeded();
 

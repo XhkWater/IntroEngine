@@ -639,6 +639,89 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
             check(deleteStore.FindById(diskProject.id) == nullptr,
                   "delete from disk removes the list entry");
         }
+
+        {
+            auto clickImportPicker = [&](FilePicker& picker, float x, float y, double time) {
+                UiInput down;
+                down.time = time;
+                down.mouseX = x;
+                down.mouseY = y;
+                down.mouseDown = true;
+                down.mousePressed = true;
+                (void)picker.Update(down);
+                UiInput up = down;
+                up.time = time + 0.05;
+                up.mouseDown = false;
+                up.mousePressed = false;
+                up.mouseReleased = true;
+                return picker.Update(up);
+            };
+            std::error_code importEc;
+            ProjectStore importStore(workRoot / L"import-store");
+            const std::filesystem::path importDir = workRoot / L"imported-project";
+            std::filesystem::create_directories(importDir, importEc);
+            {
+                std::ofstream projectFile(importDir / L"project.intro",
+                                          std::ios::binary | std::ios::trunc);
+                projectFile << "{\"name\":\"外部导入项目\"}\n";
+            }
+            Project imported;
+            std::string importError;
+            check(importStore.ImportProject(importDir, imported, importError) &&
+                      imported.name == "外部导入项目" &&
+                      imported.path == importDir.lexically_normal() &&
+                      importStore.Projects().size() == 1,
+                  "existing project outside the default directory can be imported");
+            Project duplicate;
+            check(importStore.ImportProject(importDir, duplicate, importError) &&
+                      duplicate.id == imported.id && importStore.Projects().size() == 1,
+                  "importing the same project folder does not duplicate the list entry");
+            const std::filesystem::path notProjectDir = workRoot / L"not-a-project-folder";
+            std::filesystem::create_directories(notProjectDir, importEc);
+            Project rejected;
+            check(!importStore.ImportProject(notProjectDir, rejected, importError) &&
+                      !importError.empty(),
+                  "import rejects a folder without project.intro");
+
+            FilePicker importPicker(fonts);
+            importPicker.SetViewport({0.0f, 0.0f, 760.0f, 540.0f}, 1.0f);
+            importPicker.SetTheme(MakeTheme(true));
+            importPicker.Open(FilePicker::Mode::ProjectFolder, importDir, importDir);
+            const Rect importConfirm = importPicker.ConfirmRect();
+            const FilePicker::Result importResult =
+                clickImportPicker(importPicker, importConfirm.center().x,
+                                  importConfirm.center().y, 1.8);
+            check(importResult == FilePicker::Result::Accepted &&
+                      importPicker.ResultPath() == importDir.lexically_normal(),
+                  "the project folder picker accepts a folder containing project.intro");
+            FilePicker rejectPicker(fonts);
+            rejectPicker.SetViewport({0.0f, 0.0f, 760.0f, 540.0f}, 1.0f);
+            rejectPicker.SetTheme(MakeTheme(true));
+            rejectPicker.Open(FilePicker::Mode::ProjectFolder, notProjectDir, notProjectDir);
+            const Rect rejectConfirm = rejectPicker.ConfirmRect();
+            const FilePicker::Result rejectResult =
+                clickImportPicker(rejectPicker, rejectConfirm.center().x,
+                                  rejectConfirm.center().y, 1.9);
+            check(rejectResult == FilePicker::Result::None && rejectPicker.IsOpen() &&
+                      !rejectPicker.Error().empty(),
+                  "the project folder picker rejects a folder without project.intro");
+
+            StartPage importPage(importStore, fonts);
+            importPage.SetViewport(1200.0f, 800.0f, 1.0f);
+            importPage.SetTheme(MakeTheme(true));
+            bool importPickerRequested = false;
+            importPage.onBrowseImportProject = [&](const std::filesystem::path&) {
+                importPickerRequested = true;
+            };
+            UiInput importIdle;
+            importIdle.time = 3.0;
+            importIdle.mouseX = 600.0f;
+            importIdle.mouseY = 400.0f;
+            (void)importPage.Update(importIdle);
+            const Rect importButton = importPage.ImportButtonForPreview();
+            performClick(importPage, importButton.center().x, importButton.center().y, 3.1);
+            check(importPickerRequested, "start page import button requests the project picker");
+        }
     }
 
     {
