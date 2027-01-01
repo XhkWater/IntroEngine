@@ -174,6 +174,7 @@
             } else {
                 ShortcutManager previewShortcuts;
                 SettingsPage settingsPage(settingsFonts, previewShortcuts);
+                settingsPage.SetLanguage(CurrentLanguage());
                 settingsPage.PreloadFonts();
                 std::vector<SettingsSceneSpec> settingsScenes = {
                     {"settings-window-dark.png", true},

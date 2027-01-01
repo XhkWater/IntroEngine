@@ -2461,10 +2461,10 @@ void EditorWorkspace::DrawSceneActionEditor(DrawList& drawList, Panel& panel) {
     if (action.collapsed) {
         title += Tr("  ·  点击展开");
         if (activeObject) {
-            title += std::string(Tr("  ·  ")) + activeObject->name;
+            title += std::string(Tr("  ·  ")) + Tr(activeObject->name.c_str());
         }
     } else if (activeObject) {
-        title += std::string(Tr("  ·  ")) + activeObject->name + Tr("  ·  帧 ") +
+        title += std::string(Tr("  ·  ")) + Tr(activeObject->name.c_str()) + Tr("  ·  帧 ") +
                  std::to_string(currentFrame);
     } else {
         title += Tr("  ·  未选择物体");

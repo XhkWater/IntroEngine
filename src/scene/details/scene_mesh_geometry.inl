@@ -409,7 +409,7 @@ std::string SceneObjectUniqueMeshRendererId(const SceneObject& object,
         return false;
     };
     const std::string base = truncateCodepoints(
-        preferred.empty() ? std::string("默认") : preferred, kMaxMeshRendererIdCodepoints);
+        preferred.empty() ? std::string(Tr("默认")) : preferred, kMaxMeshRendererIdCodepoints);
     if (!taken(base)) {
         return base;
     }

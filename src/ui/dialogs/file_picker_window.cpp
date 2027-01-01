@@ -3,6 +3,7 @@
 #include "render/draw.h"
 #include "core/log.h"
 #include "core/platform.h"
+#include "core/i18n.h"
 #include "render/vk_context.h"
 #include "render/vk_renderer.h"
 
@@ -73,28 +74,28 @@ bool FilePickerWindow::Create(FilePicker::Mode mode, const std::filesystem::path
     glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
     glfwWindowHint(GLFW_DECORATED, GLFW_TRUE);
 
-    std::string title = "选择场景文件";
+    std::string title = Tr("选择场景文件");
     switch (mode) {
     case FilePicker::Mode::Folder:
-        title = "选择项目路径";
+        title = Tr("选择项目路径");
         break;
     case FilePicker::Mode::ProjectFolder:
-        title = "导入项目文件夹";
+        title = Tr("导入项目文件夹");
         break;
     case FilePicker::Mode::TextureFile:
-        title = "选择 UV 贴图";
+        title = Tr("选择 UV 贴图");
         break;
     case FilePicker::Mode::ImageFile:
-        title = "选择图片纹理";
+        title = Tr("选择图片纹理");
         break;
     case FilePicker::Mode::SceneFile:
-        title = "选择场景文件";
+        title = Tr("选择场景文件");
         break;
     case FilePicker::Mode::MaterialFile:
-        title = "选择材质文件";
+        title = Tr("选择材质文件");
         break;
     case FilePicker::Mode::FontFile:
-        title = "选择字体文件";
+        title = Tr("选择字体文件");
         break;
     }
     window_ = glfwCreateWindow(width, height, title.c_str(), nullptr, nullptr);

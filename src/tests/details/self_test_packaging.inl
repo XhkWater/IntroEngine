@@ -725,5 +725,6 @@
     report << (failures == 0 ? "RESULT PASS\n" : "RESULT FAIL\n");
     report.flush();
     LogInfo("Self-test finished with %d failure(s)", failures);
+    SetCurrentLanguage(previousTestLanguage);
     return failures == 0 ? 0 : 1;
 }

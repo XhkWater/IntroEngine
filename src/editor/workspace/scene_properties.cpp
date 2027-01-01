@@ -1,4 +1,5 @@
 #include "editor/workspace/editor_workspace.h"
+#include "core/i18n.h"
 
 #include "render/draw.h"
 #include "render/font.h"

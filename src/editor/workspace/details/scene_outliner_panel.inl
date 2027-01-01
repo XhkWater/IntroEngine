@@ -178,7 +178,7 @@ bool SameSceneEditorCamera(const SceneEditorCamera& a, const SceneEditorCamera& 
 
 std::string EditorWorkspace::ScenePanelTitle(const Panel& panel) const {
     if (panel.scenePath.empty()) {
-        return "场景编辑器";
+        return Tr("场景编辑器");
     }
     const std::filesystem::path filename = panel.scenePath.filename();
     std::string name = platform::PathToUtf8(filename.empty() ? panel.scenePath : filename);

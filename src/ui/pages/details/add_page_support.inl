@@ -59,11 +59,11 @@ const char* TypeLabel(int index) {
 const char* DefaultNameForType(int index) {
     switch (index) {
     case 0:
-        return "新场景";
+        return Tr("新场景");
     case 1:
-        return "新脚本";
+        return Tr("新脚本");
     case kTypeMaterial:
-        return "新材质";
+        return Tr("新材质");
     default:
         return "";
     }

@@ -172,7 +172,7 @@ SceneTexturePtr SceneTextureFromJson(const json& data) {
     }
     const std::string name =
         data.contains("name") && data["name"].is_string() ? data["name"].get<std::string>()
-                                                           : std::string("贴图");
+                                                           : std::string(Tr("贴图"));
     std::string error;
     return DecodeSceneTextureBase64(data["data"].get<std::string>(), name, error);
 }

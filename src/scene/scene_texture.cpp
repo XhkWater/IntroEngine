@@ -392,15 +392,15 @@ const std::vector<std::string>& BuiltinSceneTextureIds() {
 
 const char* BuiltinSceneTextureName(const std::string& id) {
     if (id == "checker") {
-        return "棋盘格";
+        return Tr("棋盘格");
     }
     if (id == "brick") {
-        return "砖墙";
+        return Tr("砖墙");
     }
     if (id == "wood") {
-        return "木纹";
+        return Tr("木纹");
     }
-    return "UV 网格";
+    return Tr("UV 网格");
 }
 
 SceneTexturePtr MakeBuiltinSceneTexture(const std::string& id) {
@@ -410,7 +410,7 @@ SceneTexturePtr MakeBuiltinSceneTexture(const std::string& id) {
 }
 
 const char* BuiltinSceneTextureLabel(const SceneTexturePtr& texture) {
-    return texture ? texture->name.c_str() : "UV 预览";
+    return Tr(texture ? texture->name.c_str() : "UV 预览");
 }
 
 SceneTexturePtr MakeSceneTextureFromRGBA(std::string name, uint32_t width, uint32_t height,
@@ -542,7 +542,7 @@ SceneTexturePtr DecodeSceneTexturePng(const uint8_t* data, size_t size, std::str
         error = "场景内嵌 PNG 解码失败";
         return nullptr;
     }
-    return DecodeWicFrame(factory.Get(), decoder.Get(), "贴图", error);
+    return DecodeWicFrame(factory.Get(), decoder.Get(), Tr("贴图"), error);
 }
 
 std::string EncodeSceneTextureBase64(const SceneTexture& texture, std::string& error) {
@@ -565,7 +565,7 @@ SceneTexturePtr DecodeSceneTextureBase64(const std::string& base64, const std::s
         return nullptr;
     }
     auto named = std::make_shared<SceneTexture>(*texture);
-    named->name = name.empty() ? std::string("贴图") : name;
+    named->name = name.empty() ? std::string(Tr("贴图")) : name;
     return named;
 }
 

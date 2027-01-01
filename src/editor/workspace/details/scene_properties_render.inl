@@ -325,7 +325,7 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
             drawList.AddRoundedRectOutline(field, S(5.0f), std::max(1.0f, S(1.0f)),
                                            theme_.fieldBorder);
             const bool empty = fileName.empty();
-            const std::string shown = empty ? std::string("未指定材质文件") : fileName;
+            const std::string shown = empty ? std::string(Tr("未指定材质文件")) : fileName;
             const float inset = S(9.0f);
             const float maxWidth = std::max(0.0f, field.w - inset - S(6.0f));
             if (maxWidth > 0.0f) {
@@ -693,7 +693,7 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                     // reason the material cannot currently be used.
                     const SceneMaterialRuntimePtr runtime = AcquireSceneMaterialRuntime(
                         projectRoot_, renderer.materialFile, renderer.materialMode);
-                    std::string status = runtime ? runtime->status : std::string("材质不可用");
+                    std::string status = runtime ? runtime->status : std::string(Tr("材质不可用"));
                     if (runtime && runtime->valid && runtime->mode == SceneMaterialMode::Baked &&
                         renderer.materialMode == SceneMaterialMode::Baked) {
                         const std::string badged = std::string(Tr("已加载 · ")) + status;
@@ -1197,7 +1197,7 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                     const std::string subLabel =
                         ui.type == SceneUiWidgetType::Panel
                             ? (ui.hud ? "HUD · 屏幕空间" : "世界空间")
-                            : std::string("面板子物体");
+                            : std::string(Tr("面板子物体"));
                     drawList.AddTextEllipsized(fonts_, subRect.x,
                                                BaselineInRect(subRect, kFaceRegular, bodyPx),
                                                subLabel,
@@ -1372,7 +1372,7 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                                        selected ? theme_.accent : theme_.textDim);
                     }
                     std::string label = isRootRow
-                                            ? std::string("根")
+                                            ? std::string(Tr("根"))
                                             : active->bones[static_cast<size_t>(boneIndex)].name;
                     const float textX = BoneRowLabelX(panel, b);
                     drawList.AddTextEllipsized(
@@ -1481,7 +1481,7 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                         drawOptionField(
                             layout.fields[static_cast<int>(
                                 ScenePropertyField::BoneConstraintTargetObject)],
-                            target ? target->name : std::string("无"), false,
+                            target ? Tr(target->name.c_str()) : std::string(Tr("无")), false,
                             ScenePropertyField::BoneConstraintTargetObject);
                         drawBoneRowLabel(ScenePropertyField::BoneConstraintTargetBone,
                                          "目标骨骼");
@@ -1490,7 +1490,7 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                                     static_cast<size_t>(constraint.targetBone) <
                                         target->bones.size()
                                 ? target->bones[static_cast<size_t>(constraint.targetBone)].name
-                                : std::string("整个物体");
+                                : std::string(Tr("整个物体"));
                         drawOptionField(
                             layout.fields[static_cast<int>(
                                 ScenePropertyField::BoneConstraintTargetBone)],

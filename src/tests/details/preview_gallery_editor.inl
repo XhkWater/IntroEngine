@@ -42,12 +42,14 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     store.CreatePreviewSamples();
     StartPage page(store, fonts);
     page.SetTheme(MakeTheme(true));
+    page.SetLanguage(CurrentLanguage());
     page.SetViewport(1280.0f, 800.0f, 1.0f);
     page.PreloadFonts();
 
     ProjectStore emptyStore;
     StartPage emptyPage(emptyStore, fonts);
     emptyPage.SetTheme(MakeTheme(true));
+    emptyPage.SetLanguage(CurrentLanguage());
     emptyPage.SetViewport(1280.0f, 800.0f, 1.0f);
     emptyPage.PreloadFonts();
 
@@ -1033,7 +1035,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     shapeObjectPreview.setup = setupPreviewShapeScene;
     shapeObjectPreview.beforeRender = [&](EditorPage& page) {
         EditorWorkspace& workspace = page.Workspace();
-        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        selectPreviewOutlinerRow(page, Tr("正方体"), 3.2);
         collapsePreviewTransformCard(page, 3.4);
         const Rect meshHeader = workspace.SceneMeshHeaderRect(previewShapePanel);
         if (meshHeader.w > 1.0f) {
@@ -1059,7 +1061,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         setupPreviewLightingScene(workspace);
     };
     lightingPreview.beforeRender = [&](EditorPage& page) {
-        selectPreviewOutlinerRow(page, "点光源", 3.2);
+        selectPreviewOutlinerRow(page, Tr("点光源"), 3.2);
         collapsePreviewTransformCard(page, 3.4);
     };
     editorScenes.push_back(lightingPreview);
@@ -1074,7 +1076,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         setupPreviewShadowScene(workspace);
     };
     shadowPreview.beforeRender = [&](EditorPage& page) {
-        selectPreviewOutlinerRow(page, "平行光", 3.2);
+        selectPreviewOutlinerRow(page, Tr("平行光"), 3.2);
         collapsePreviewTransformCard(page, 3.4);
     };
     editorScenes.push_back(shadowPreview);
@@ -1089,7 +1091,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         setupPreviewPenumbraScene(workspace);
     };
     penumbraPreview.beforeRender = [&](EditorPage& page) {
-        selectPreviewOutlinerRow(page, "点光源", 3.2);
+        selectPreviewOutlinerRow(page, Tr("点光源"), 3.2);
         collapsePreviewTransformCard(page, 3.4);
     };
     editorScenes.push_back(penumbraPreview);
@@ -1098,7 +1100,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     shapeMeshPropertiesPreview.filename = "scene-editor-mesh-renderer-dark.png";
     shapeMeshPropertiesPreview.beforeRender = [&](EditorPage& page) {
         EditorWorkspace& workspace = page.Workspace();
-        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        selectPreviewOutlinerRow(page, Tr("正方体"), 3.2);
         collapsePreviewTransformCard(page, 3.4);
         scrollPreviewProperties(page, 2, 3.6);
         const Rect metallicField = workspace.ScenePropertyFieldRect(
@@ -1120,7 +1122,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     uvInspectorPreview.setup = setupPreviewUvInspectorScene;
     uvInspectorPreview.beforeRender = [&](EditorPage& page) {
         EditorWorkspace& workspace = page.Workspace();
-        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        selectPreviewOutlinerRow(page, Tr("正方体"), 3.2);
         collapsePreviewTransformCard(page, 3.4);
         const Rect meshHeader = workspace.SceneMeshHeaderRect(previewScenePanel);
         if (meshHeader.w > 1.0f) {
@@ -1148,7 +1150,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     materialModePreview.setup = setupPreviewMaterialScene;
     materialModePreview.beforeRender = [&](EditorPage& page) {
         EditorWorkspace& workspace = page.Workspace();
-        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        selectPreviewOutlinerRow(page, Tr("正方体"), 3.2);
         collapsePreviewTransformCard(page, 3.4);
         const Rect materialSegment =
             workspace.SceneViewportModeRect(previewScenePanel, SceneViewportMode::Material);
@@ -1168,7 +1170,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     materialSelectionPreview.filename = "scene-editor-material-mode-selection-dark.png";
     materialSelectionPreview.beforeRender = [&](EditorPage& page) {
         EditorWorkspace& workspace = page.Workspace();
-        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        selectPreviewOutlinerRow(page, Tr("正方体"), 3.2);
         collapsePreviewTransformCard(page, 3.4);
         const Rect materialSegment =
             workspace.SceneViewportModeRect(previewScenePanel, SceneViewportMode::Material);
@@ -1212,7 +1214,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     multiRendererPreview.filename = "scene-editor-multi-renderer-dark.png";
     multiRendererPreview.beforeRender = [&](EditorPage& page) {
         EditorWorkspace& workspace = page.Workspace();
-        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        selectPreviewOutlinerRow(page, Tr("正方体"), 3.2);
         collapsePreviewTransformCard(page, 3.4);
         const Rect meshHeader = workspace.SceneMeshHeaderRect(previewScenePanel);
         if (meshHeader.w > 1.0f) {
@@ -1237,7 +1239,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     shapeEditVerticesPreview.filename = "scene-editor-edit-mode-vertices-dark.png";
     shapeEditVerticesPreview.beforeRender = [&](EditorPage& page) {
         EditorWorkspace& workspace = page.Workspace();
-        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        selectPreviewOutlinerRow(page, Tr("正方体"), 3.2);
         const Rect panelRect = workspace.PanelRect(previewShapePanel);
         const float moveX = panelRect.x + panelRect.w * 0.28f;
         const float moveY = panelRect.y + 300.0f;
@@ -1290,7 +1292,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     shapeEditGrabPreview.mouseY = 360.0f;
     shapeEditGrabPreview.beforeRender = [&](EditorPage& page) {
         EditorWorkspace& workspace = page.Workspace();
-        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        selectPreviewOutlinerRow(page, Tr("正方体"), 3.2);
         const Rect panelRect = workspace.PanelRect(previewShapePanel);
         const float moveX = panelRect.x + panelRect.w * 0.28f;
         const float moveY = panelRect.y + 300.0f;
@@ -1354,7 +1356,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     shapeEditFaceScalePreview.mouseY = 360.0f;
     shapeEditFaceScalePreview.beforeRender = [&](EditorPage& page) {
         EditorWorkspace& workspace = page.Workspace();
-        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        selectPreviewOutlinerRow(page, Tr("正方体"), 3.2);
         const Rect panelRect = workspace.PanelRect(previewShapePanel);
         const float viewX = panelRect.x + panelRect.w * 0.28f;
         const float viewY = panelRect.y + 300.0f;
@@ -1429,7 +1431,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     shapeEditExtrudePreview.mouseY = 360.0f;
     shapeEditExtrudePreview.beforeRender = [&](EditorPage& page) {
         EditorWorkspace& workspace = page.Workspace();
-        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        selectPreviewOutlinerRow(page, Tr("正方体"), 3.2);
         const Rect panelRect = workspace.PanelRect(previewShapePanel);
         const float viewX = panelRect.x + panelRect.w * 0.28f;
         const float viewY = panelRect.y + 300.0f;
@@ -1491,7 +1493,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
     shapeEditSubdividePreview.mouseY = 360.0f;
     shapeEditSubdividePreview.beforeRender = [&](EditorPage& page) {
         EditorWorkspace& workspace = page.Workspace();
-        selectPreviewOutlinerRow(page, "正方体", 3.2);
+        selectPreviewOutlinerRow(page, Tr("正方体"), 3.2);
         const Rect panelRect = workspace.PanelRect(previewShapePanel);
         const float viewX = panelRect.x + panelRect.w * 0.28f;
         const float viewY = panelRect.y + 300.0f;

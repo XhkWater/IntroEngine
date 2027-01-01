@@ -1,4 +1,5 @@
 #include "ui/dialogs/package_window.h"
+#include "core/i18n.h"
 
 #include "render/draw.h"
 #include "core/log.h"
@@ -73,7 +74,7 @@ bool PackageWindow::Create(const std::filesystem::path& projectRoot, bool darkTh
     glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
     glfwWindowHint(GLFW_DECORATED, GLFW_TRUE);
 
-    window_ = glfwCreateWindow(width, height, "打包", nullptr, nullptr);
+    window_ = glfwCreateWindow(width, height, Tr("打包"), nullptr, nullptr);
     if (!window_) {
         LogError("Could not create the package window");
         return false;

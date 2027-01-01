@@ -66,15 +66,15 @@ bool StartsWithIgnoreCase(const std::string& name, const std::string& prefix) {
 const char* PanelBaseLabel(PanelType type) {
     switch (type) {
     case PanelType::FileExplorer:
-        return "文件资源管理器";
+        return Tr("文件资源管理器");
     case PanelType::CodeEditor:
-        return "代码编辑器";
+        return Tr("代码编辑器");
     case PanelType::SceneEditor:
-        return "场景编辑器";
+        return Tr("场景编辑器");
     case PanelType::MaterialGraph:
-        return "材质编辑器";
+        return Tr("材质编辑器");
     case PanelType::Terminal:
-        return "终端";
+        return Tr("终端");
     }
     return "";
 }

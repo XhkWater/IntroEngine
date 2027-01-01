@@ -236,7 +236,7 @@ int SceneDocument::AddUiPanelObject(int collectionId) {
     }
     SceneObject object;
     object.id = AllocateId();
-    object.name = UniqueObjectName("UI 面板");
+    object.name = UniqueObjectName(Tr("UI 面板"));
     object.collectionId = collectionId;
     object.parentObjectId = -1;
     object.ui = MakeDefaultSceneUiElement(SceneUiWidgetType::Panel);
@@ -313,7 +313,7 @@ int SceneDocument::AddUiObject(int collectionId, SceneUiWidgetType type, int pan
         (void)DeleteObject(id);
         return -1;
     }
-    (void)RenameObject(id, UniqueObjectName(SceneUiWidgetTypeDisplayName(type)), error);
+    (void)RenameObject(id, UniqueObjectName(Tr(SceneUiWidgetTypeDisplayName(type))), error);
     return id;
 }
 
@@ -399,7 +399,7 @@ void SceneDocument::MigrateLegacyUi() {
             if (panelId < 0) {
                 panelId = AddUiPanelObject(object->collectionId);
                 if (SceneObject* panel = FindObject(panelId)) {
-                    panel->name = UniqueObjectName("HUD 面板");
+                    panel->name = UniqueObjectName(Tr("HUD 面板"));
                     panel->ui->hud = true;
                     panel->ui->hudDesignSize = design;
                     panel->ui->panelSize = design;
@@ -412,7 +412,7 @@ void SceneDocument::MigrateLegacyUi() {
             if (worldPanel < 0) {
                 worldPanel = AddUiPanelObject(object->collectionId);
                 if (SceneObject* panel = FindObject(worldPanel)) {
-                    panel->name = UniqueObjectName("UI 面板");
+                    panel->name = UniqueObjectName(Tr("UI 面板"));
                     panel->ui->hud = false;
                     // 10000 design pixels = 100 world units, with the panel
                     // centred on the legacy widget's world origin.

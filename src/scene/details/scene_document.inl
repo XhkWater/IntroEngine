@@ -10,7 +10,7 @@ void SceneDocument::Reset() {
     rootId_ = 1;
     nextId_ = 2;
     defaultCameraId_ = -1;
-    collections_.push_back({rootId_, kRootCollectionName, -1});
+    collections_.push_back({rootId_, Tr(kRootCollectionName), -1});
 }
 
 int SceneDocument::FirstCameraObjectId() const {
@@ -81,7 +81,7 @@ const SceneObject* SceneDocument::FindObject(int id) const {
 }
 
 std::string SceneDocument::UniqueObjectName(const std::string& base) const {
-    const std::string stem = base.empty() ? std::string(kDefaultObjectName) : base;
+    const std::string stem = base.empty() ? std::string(Tr(kDefaultObjectName)) : base;
     auto taken = [&](const std::string& candidate) {
         for (const SceneObject& object : objects_) {
             if (EqualsIgnoreCase(object.name, candidate)) {
@@ -103,7 +103,7 @@ std::string SceneDocument::UniqueObjectName(const std::string& base) const {
 }
 
 std::string SceneDocument::UniqueCollectionName(const std::string& base) const {
-    const std::string stem = base.empty() ? std::string(kDefaultCollectionName) : base;
+    const std::string stem = base.empty() ? std::string(Tr(kDefaultCollectionName)) : base;
     auto taken = [&](const std::string& candidate) {
         for (const SceneCollection& collection : collections_) {
             if (EqualsIgnoreCase(collection.name, candidate)) {
@@ -202,7 +202,7 @@ bool SceneDocument::AddComponent(int objectId, SceneComponentType type, std::str
         // a unique 编号. Only the first renderer owns all faces by default.
         SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
         if (object->meshRenderers.empty()) {
-            renderer.id = SceneObjectUniqueMeshRendererId(*object, "默认");
+            renderer.id = SceneObjectUniqueMeshRendererId(*object, Tr("默认"));
             if (object->mesh.has_value()) {
                 const size_t count = object->mesh->polygons.size();
                 for (size_t p = 0; p < count; ++p) {
@@ -542,7 +542,7 @@ int SceneDocument::AddEmptyObject(int collectionId) {
     }
     SceneObject object;
     object.id = AllocateId();
-    object.name = UniqueObjectName(kDefaultObjectName);
+    object.name = UniqueObjectName(Tr(kDefaultObjectName));
     object.collectionId = collectionId;
     object.parentObjectId = -1;
     CanonicalizeComponents(object);
@@ -556,13 +556,13 @@ int SceneDocument::AddCubeObject(int collectionId) {
     }
     SceneObject object;
     object.id = AllocateId();
-    object.name = UniqueObjectName("正方体");
+    object.name = UniqueObjectName(Tr("正方体"));
     object.collectionId = collectionId;
     object.parentObjectId = -1;
     object.mesh = MakeCubeSceneMesh();
     object.shapeKind = SceneShapeKind::Cube;
     SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
-    renderer.id = "默认";
+    renderer.id = Tr("默认");
     for (size_t p = 0; p < object.mesh->polygons.size(); ++p) {
         renderer.faces.push_back(static_cast<uint32_t>(p));
     }
@@ -578,13 +578,13 @@ int SceneDocument::AddSphereObject(int collectionId) {
     }
     SceneObject object;
     object.id = AllocateId();
-    object.name = UniqueObjectName("球体");
+    object.name = UniqueObjectName(Tr("球体"));
     object.collectionId = collectionId;
     object.parentObjectId = -1;
     object.mesh = MakeSphereSceneMesh();
     object.shapeKind = SceneShapeKind::Sphere;
     SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
-    renderer.id = "默认";
+    renderer.id = Tr("默认");
     renderer.faces.reserve(object.mesh->polygons.size());
     for (size_t p = 0; p < object.mesh->polygons.size(); ++p) {
         renderer.faces.push_back(static_cast<uint32_t>(p));
@@ -601,13 +601,13 @@ int SceneDocument::AddPlaneObject(int collectionId) {
     }
     SceneObject object;
     object.id = AllocateId();
-    object.name = UniqueObjectName("平面");
+    object.name = UniqueObjectName(Tr("平面"));
     object.collectionId = collectionId;
     object.parentObjectId = -1;
     object.mesh = MakePlaneSceneMesh();
     object.shapeKind = SceneShapeKind::Plane;
     SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
-    renderer.id = "默认";
+    renderer.id = Tr("默认");
     renderer.faces.push_back(0);
     object.meshRenderers.push_back(std::move(renderer));
     CanonicalizeComponents(object);
@@ -621,13 +621,13 @@ int SceneDocument::AddCircleObject(int collectionId, int vertices) {
     }
     SceneObject object;
     object.id = AllocateId();
-    object.name = UniqueObjectName("圆形");
+    object.name = UniqueObjectName(Tr("圆形"));
     object.collectionId = collectionId;
     object.parentObjectId = -1;
     object.mesh = MakeCircleSceneMesh(vertices);
     object.shapeKind = SceneShapeKind::Circle;
     SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
-    renderer.id = "默认";
+    renderer.id = Tr("默认");
     renderer.faces.push_back(0);
     object.meshRenderers.push_back(std::move(renderer));
     CanonicalizeComponents(object);
@@ -641,13 +641,13 @@ int SceneDocument::AddRingObject(int collectionId, int vertices) {
     }
     SceneObject object;
     object.id = AllocateId();
-    object.name = UniqueObjectName("圆环");
+    object.name = UniqueObjectName(Tr("圆环"));
     object.collectionId = collectionId;
     object.parentObjectId = -1;
     object.mesh = MakeRingSceneMesh(vertices);
     object.shapeKind = SceneShapeKind::Ring;
     SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
-    renderer.id = "默认";
+    renderer.id = Tr("默认");
     renderer.faces.reserve(object.mesh->polygons.size());
     for (size_t p = 0; p < object.mesh->polygons.size(); ++p) {
         renderer.faces.push_back(static_cast<uint32_t>(p));
@@ -664,13 +664,13 @@ int SceneDocument::AddCylinderObject(int collectionId, int vertices) {
     }
     SceneObject object;
     object.id = AllocateId();
-    object.name = UniqueObjectName("圆柱体");
+    object.name = UniqueObjectName(Tr("圆柱体"));
     object.collectionId = collectionId;
     object.parentObjectId = -1;
     object.mesh = MakeCylinderSceneMesh(vertices);
     object.shapeKind = SceneShapeKind::Cylinder;
     SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
-    renderer.id = "默认";
+    renderer.id = Tr("默认");
     renderer.faces.reserve(object.mesh->polygons.size());
     for (size_t p = 0; p < object.mesh->polygons.size(); ++p) {
         renderer.faces.push_back(static_cast<uint32_t>(p));
@@ -687,13 +687,13 @@ int SceneDocument::AddConeObject(int collectionId, int vertices) {
     }
     SceneObject object;
     object.id = AllocateId();
-    object.name = UniqueObjectName("圆锥体");
+    object.name = UniqueObjectName(Tr("圆锥体"));
     object.collectionId = collectionId;
     object.parentObjectId = -1;
     object.mesh = MakeConeSceneMesh(vertices);
     object.shapeKind = SceneShapeKind::Cone;
     SceneMeshRenderer renderer = MakeDefaultSceneMeshRenderer();
-    renderer.id = "默认";
+    renderer.id = Tr("默认");
     renderer.faces.reserve(object.mesh->polygons.size());
     for (size_t p = 0; p < object.mesh->polygons.size(); ++p) {
         renderer.faces.push_back(static_cast<uint32_t>(p));
@@ -747,7 +747,7 @@ int SceneDocument::AddLightObject(int collectionId, SceneLightType type) {
     }
     SceneObject object;
     object.id = AllocateId();
-    object.name = UniqueObjectName(baseName);
+    object.name = UniqueObjectName(Tr(baseName.c_str()));
     object.collectionId = collectionId;
     object.parentObjectId = -1;
     object.light = light;
@@ -762,7 +762,7 @@ int SceneDocument::AddCameraObject(int collectionId) {
     }
     SceneObject object;
     object.id = AllocateId();
-    object.name = UniqueObjectName("相机");
+    object.name = UniqueObjectName(Tr("相机"));
     object.collectionId = collectionId;
     object.parentObjectId = -1;
     object.camera = MakeDefaultSceneCamera();
@@ -777,7 +777,7 @@ int SceneDocument::AddCollection(int parentCollectionId) {
     }
     SceneCollection collection;
     collection.id = AllocateId();
-    collection.name = UniqueCollectionName(kDefaultCollectionName);
+    collection.name = UniqueCollectionName(Tr(kDefaultCollectionName));
     collection.parentCollectionId = parentCollectionId;
     collections_.push_back(std::move(collection));
     return collections_.back().id;

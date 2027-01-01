@@ -25,6 +25,8 @@ Color SuccessColor(const Theme& theme) {
 
 std::vector<std::string> WrapText(FontAtlas& fonts, const std::string& text, int face,
                                   int pixelSize, float maxWidth) {
+    const char* mapped = TranslateUiText(text.c_str());
+    const std::string source = mapped != text.c_str() ? std::string(mapped) : text;
     std::vector<std::string> lines;
     std::string current;
     size_t at = 0;
@@ -32,19 +34,19 @@ std::vector<std::string> WrapText(FontAtlas& fonts, const std::string& text, int
         lines.push_back(current);
         current.clear();
     };
-    while (at < text.size()) {
-        if (text[at] == '\r') {
+    while (at < source.size()) {
+        if (source[at] == '\r') {
             ++at;
             continue;
         }
-        if (text[at] == '\n') {
+        if (source[at] == '\n') {
             flush();
             ++at;
             continue;
         }
         const size_t begin = at;
-        const uint32_t cp = Utf8Decode(text, at);
-        const std::string piece = text.substr(begin, at - begin);
+        const uint32_t cp = Utf8Decode(source, at);
+        const std::string piece = source.substr(begin, at - begin);
         if (cp == ' ' && current.empty()) {
             continue;
         }

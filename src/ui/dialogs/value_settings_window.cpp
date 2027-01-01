@@ -102,7 +102,7 @@ bool ValueSettingsWindow::Create(ValueSettingsKind kind, bool darkTheme, bool sh
     glfwWindowHint(GLFW_DECORATED, GLFW_TRUE);
 
     const char* title =
-        kind_ == ValueSettingsKind::SceneDefaultCamera ? "场景设置" : "项目设置";
+        kind_ == ValueSettingsKind::SceneDefaultCamera ? Tr("场景设置") : Tr("项目设置");
     window_ = glfwCreateWindow(width, height, title, nullptr, nullptr);
     if (!window_) {
         LogError("Could not create the settings window");

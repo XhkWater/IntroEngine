@@ -616,9 +616,9 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
             }
             SceneObject object;
             object.id = id;
-            object.name = item.value("name", std::string(kDefaultObjectName));
+            object.name = item.value("name", std::string(Tr(kDefaultObjectName)));
             if (object.name.empty()) {
-                object.name = kDefaultObjectName;
+                object.name = Tr(kDefaultObjectName);
             }
             if (item.contains("linkedScene") && item["linkedScene"].is_string()) {
                 object.linkedSceneFile = item["linkedScene"].get<std::string>();

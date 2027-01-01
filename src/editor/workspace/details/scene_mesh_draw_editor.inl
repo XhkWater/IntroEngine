@@ -61,7 +61,7 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
                      BaselineInRect(badgeRect, kMeshFaceBold, Px(10.0f)), badge, kMeshFaceBold,
                      Px(10.0f), Color{0xD8, 0xEA, 0xFF, 255});
     const Rect subRect{dock.x + S(27.0f), dock.y + S(30.0f), dock.w - S(40.0f), S(20.0f)};
-    std::string subtitle = std::string(Tr("活动贴图 · ")) + texture->name;
+    std::string subtitle = std::string(Tr("活动贴图 · ")) + Tr(texture->name.c_str());
     if (!materialPreview) {
         subtitle += Tr("（预览）");
     }
@@ -604,7 +604,7 @@ void EditorWorkspace::DrawSceneMeshHud(DrawList& drawList, const Panel& panel) {
         if (highlighted >= 0 &&
             static_cast<size_t>(highlighted) < object->meshRenderers.size()) {
             status += std::string(Tr("   当前：")) +
-                      object->meshRenderers[static_cast<size_t>(highlighted)].id;
+                      Tr(object->meshRenderers[static_cast<size_t>(highlighted)].id.c_str());
         } else if (selected > 0) {
             status += Tr("   当前：多个材质");
         }

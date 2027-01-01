@@ -1,4 +1,5 @@
 #include "ui/dialogs/add_window.h"
+#include "core/i18n.h"
 
 #include "ui/pages/add_page.h"
 #include "render/draw.h"
@@ -73,7 +74,7 @@ bool AddWindow::Create(const std::filesystem::path& projectRoot, bool darkTheme,
     glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
     glfwWindowHint(GLFW_DECORATED, GLFW_TRUE);
 
-    const std::wstring wideTitle = L"添加";
+    const std::wstring wideTitle = platform::Utf8ToWide(Tr("添加"));
     window_ = glfwCreateWindow(width, height, platform::WideToUtf8(wideTitle).c_str(), nullptr,
                                nullptr);
     if (!window_) {

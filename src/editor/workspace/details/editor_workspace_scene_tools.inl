@@ -1668,12 +1668,13 @@ void EditorWorkspace::ConfirmSceneTransformModal() {
             historyLabel = extrudeLabel;
         } else if (uvTarget) {
             historyLabel = mode == SceneTransformMode::Grab
-                               ? "移动 UV"
-                               : (mode == SceneTransformMode::Rotate ? "旋转 UV" : "缩放 UV");
+                               ? Tr("移动 UV")
+                               : (mode == SceneTransformMode::Rotate ? Tr("旋转 UV")
+                                                                    : Tr("缩放 UV"));
         } else if (poseBoneTarget) {
-            historyLabel = "旋转骨骼";
+            historyLabel = Tr("旋转骨骼");
         } else if (boneJointTarget) {
-            historyLabel = "移动骨骼端点";
+            historyLabel = Tr("移动骨骼端点");
         } else if (areaLightTarget) {
             historyLabel = objectCount > 1
                                ? std::string(Tr("缩放 ")) + std::to_string(objectCount) +
@@ -1681,12 +1682,14 @@ void EditorWorkspace::ConfirmSceneTransformModal() {
                                : std::string(Tr("缩放发光区域"));
         } else if (colliderTarget) {
             historyLabel = mode == SceneTransformMode::Grab
-                               ? "移动碰撞体"
-                               : (mode == SceneTransformMode::Rotate ? "旋转碰撞体" : "缩放碰撞体");
+                               ? Tr("移动碰撞体")
+                               : (mode == SceneTransformMode::Rotate ? Tr("旋转碰撞体")
+                                                                    : Tr("缩放碰撞体"));
         } else if (meshTarget) {
             historyLabel = mode == SceneTransformMode::Grab
-                               ? "移动顶点"
-                               : (mode == SceneTransformMode::Rotate ? "旋转顶点" : "缩放顶点");
+                               ? Tr("移动顶点")
+                               : (mode == SceneTransformMode::Rotate ? Tr("旋转顶点")
+                                                                    : Tr("缩放顶点"));
             if (vertexCount > 1) {
                 historyLabel = std::string(Tr(mode == SceneTransformMode::Grab
                                                   ? "移动 "
@@ -1697,12 +1700,13 @@ void EditorWorkspace::ConfirmSceneTransformModal() {
             }
         } else {
             historyLabel = mode == SceneTransformMode::Grab
-                               ? "移动"
-                               : (mode == SceneTransformMode::Rotate ? "旋转" : "缩放");
+                               ? Tr("移动")
+                               : (mode == SceneTransformMode::Rotate ? Tr("旋转") : Tr("缩放"));
             if (objectCount > 1) {
                 historyLabel += " " + std::to_string(objectCount) + Tr(" 个物体");
             } else {
-                historyLabel += Tr("物体");
+                historyLabel +=
+                    (CurrentLanguage() == Language::English ? " " : "") + std::string(Tr("物体"));
             }
         }
         CommitSceneHistory(*panel, historyLabel);
@@ -2096,14 +2100,14 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
                    ? "Y"
                    : (guideAxis == SceneTransformAxis::Z
                           ? "Z"
-                          : (extrude ? "法线"
+                          : (extrude ? Tr("法线")
                                      : (transformModal_.mode == SceneTransformMode::Scale
-                                            ? "均匀"
+                                            ? Tr("均匀")
                                             : (numericInput &&
                                                        transformModal_.mode ==
                                                            SceneTransformMode::Grab
                                                    ? "XYZ"
-                                                   : "视图")))));
+                                                   : Tr("视图"))))));
     // Constraint guide through the pivot, coloured like the viewport axes.
     if (guideAxis != SceneTransformAxis::None || extrude) {
         const Vec3 axisVector =
@@ -2160,7 +2164,7 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
     const bool boneJointTarget =
         transformModal_.target == SceneTransformTarget::BoneJoint;
     const auto withKey = [this](const std::string& name, ShortcutAction action) {
-        return name + " (" + Shortcuts().Display(action) + ")";
+        return std::string(Tr(name.c_str())) + " (" + Shortcuts().Display(action) + ")";
     };
     std::string title;
     if (areaLightTarget) {
@@ -2296,7 +2300,8 @@ void EditorWorkspace::DrawSceneCameraPreviewHud(DrawList& drawList, const Panel&
         name = object->name;
     }
     const std::string title =
-        name.empty() ? std::string(Tr("相机预览")) : std::string(Tr("相机预览  ")) + name;
+        name.empty() ? std::string(Tr("相机预览"))
+                     : std::string(Tr("相机预览  ")) + Tr(name.c_str());
     const std::string key = Shortcuts().Display(ShortcutAction::SceneCameraPreview);
     const std::string hint =
         (key.empty() ? std::string(Tr("相机预览快捷键")) : std::string(Tr("按 ")) + key) +

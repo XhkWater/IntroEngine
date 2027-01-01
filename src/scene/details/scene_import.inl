@@ -194,7 +194,7 @@ bool SceneDocument::ReplaceLinkedScene(const std::string& sceneFile,
     if (targetRoot < 0) {
         std::filesystem::path displayPath = std::filesystem::u8path(sceneFile);
         std::string baseName = displayPath.stem().empty()
-                                   ? std::string("关联场景")
+                                   ? std::string(Tr("关联场景"))
                                    : displayPath.stem().string();
         SceneCollection collection;
         collection.id = AllocateId();

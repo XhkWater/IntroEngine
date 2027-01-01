@@ -1,4 +1,5 @@
 #include "editor/code/code_completion.h"
+#include "core/i18n.h"
 
 #include <algorithm>
 #include <cctype>

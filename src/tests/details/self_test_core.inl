@@ -6,6 +6,10 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         return 1;
     }
     std::ofstream report(outputDir / L"self-test.txt", std::ios::binary | std::ios::trunc);
+    // Tests assert Chinese defaults and UI strings; run them in a deterministic
+    // language regardless of the user's appearance preference.
+    const Language previousTestLanguage = CurrentLanguage();
+    SetCurrentLanguage(Language::Chinese);
     int failures = 0;
     auto check = [&](bool condition, const std::string& label) {
         report << (condition ? "PASS " : "FAIL ") << label << "\n";

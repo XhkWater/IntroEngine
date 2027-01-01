@@ -68,12 +68,14 @@ float MaterialEditor::Impl::DrawWrappedText(DrawList& dl, const std::string& tex
     if (text.empty()) {
         return top;
     }
+    const char* mapped = TranslateUiText(text.c_str());
+    const std::string source = mapped != text.c_str() ? std::string(mapped) : text;
     std::vector<std::string> lines;
     std::string current;
     size_t index = 0;
-    while (index < text.size()) {
-        const size_t next = Utf8NextIndex(text, index);
-        const std::string glyph = text.substr(index, next - index);
+    while (index < source.size()) {
+        const size_t next = Utf8NextIndex(source, index);
+        const std::string glyph = source.substr(index, next - index);
         index = next;
         if (glyph == "\n") {
             lines.push_back(current);
@@ -1016,7 +1018,7 @@ void MaterialEditor::Impl::DrawInspector(DrawList& dl) {
         const float textW = std::max(0.0f, card.right() - S(9.0f) - textX);
         const int namePx = Px(11.4f);
         const int metaPx = Px(10.0f);
-        const std::string name = hasPath ? fileName : std::string("未选择图片");
+        const std::string name = hasPath ? fileName : std::string(Tr("未选择图片"));
         const Rect nameRect{textX, card.y + S(13.0f), textW, S(20.0f)};
         dl.AddTextEllipsized(fonts, textX, Baseline(nameRect, kFaceBold, namePx), name, kFaceBold,
                              namePx, !hasPath ? palette.textMuted : (failed ? palette.danger : palette.text),
