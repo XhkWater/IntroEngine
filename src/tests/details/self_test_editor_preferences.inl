@@ -570,6 +570,36 @@
                 check(layoutRestored.PanelCount() == countBefore - 1 && !midStillPresent,
                       "middle-clicking a panel title bar closes that panel");
             }
+            {
+                int explorerId = -1;
+                for (int i = 0; i < layoutRestored.PanelCount(); ++i) {
+                    const int id = layoutRestored.PanelIdAt(i);
+                    if (layoutRestored.PanelTypeAt(i) == PanelType::FileExplorer) {
+                        explorerId = id;
+                        break;
+                    }
+                }
+                const int countBeforeExplorer = layoutRestored.PanelCount();
+                const Rect explorerTitle = layoutRestored.PanelTitleRect(explorerId);
+                check(explorerId >= 0 && layoutRestored.PanelHeaderRect(explorerId).empty() &&
+                          !explorerTitle.empty(),
+                      "文件资源管理器 uses its root title row instead of a separate header");
+                UiInput middleClick;
+                middleClick.time = 51.2;
+                middleClick.mouseX = explorerTitle.x + std::min(explorerTitle.w * 0.5f, 40.0f);
+                middleClick.mouseY = explorerTitle.center().y;
+                middleClick.mousePressedMiddle = true;
+                (void)layoutRestored.Update(middleClick);
+                bool explorerStillPresent = false;
+                for (int i = 0; i < layoutRestored.PanelCount(); ++i) {
+                    if (layoutRestored.PanelIdAt(i) == explorerId) {
+                        explorerStillPresent = true;
+                    }
+                }
+                check(layoutRestored.PanelCount() == countBeforeExplorer - 1 &&
+                          !explorerStillPresent,
+                      "middle-clicking the 文件资源管理器 title row closes that panel");
+            }
 
             const std::filesystem::path layoutFile = workRoot / L"editor-layout-store.json";
             check(SaveProjectLayout(layoutFile, workspaceProject, serialized),

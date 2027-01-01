@@ -170,7 +170,12 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     // editor owns keyboard focus or an inline edit is active.
     if (input.mousePressedMiddle) {
         if (Panel* panel = PanelAt(mouseX_, mouseY_)) {
-            if (panel->headerRect.contains(mouseX_, mouseY_)) {
+            // File explorers have no separate headerRect: their pinned root row
+            // doubles as the title bar (see ComputeLayout / ExplorerTitleRect).
+            const Rect titleBar = panel->type == PanelType::FileExplorer
+                                      ? ExplorerTitleRect(*panel)
+                                      : panel->headerRect;
+            if (titleBar.contains(mouseX_, mouseY_)) {
                 CancelDragState();
                 ClosePanelInternal(panel->id);
                 RenumberTitles();
