@@ -44,6 +44,10 @@ private:
     void ProcessWindowEvents();
     void UpdateThemeIfNeeded();
     void ApplyThemeModeFromEditor(ThemeMode mode);
+    void ApplyThemeSelectionFromEditor(const std::string& selection);
+    void ApplyThemeSelectionFromStartPage(const std::string& selection);
+    void ApplyLanguage(Language language, bool persist, bool notifyEditor);
+    void ApplyResolvedTheme(const std::string& selection);
     void ApplyCursor(CursorType cursor);
     void OpenEditor(const Project& project);
     void OpenFolderPicker(const std::filesystem::path& initial);
@@ -82,6 +86,8 @@ private:
     Theme theme_ = MakeTheme(true);
     bool dark_ = true;
     ThemeMode themeMode_ = ThemeMode::System;
+    std::string themeSelection_ = "system";
+    Language language_ = Language::Chinese;
     float scale_ = 1.0f;
 
     bool glfwInitialized_ = false;

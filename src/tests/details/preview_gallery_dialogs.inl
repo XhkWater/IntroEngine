@@ -178,6 +178,10 @@
                 std::vector<SettingsSceneSpec> settingsScenes = {
                     {"settings-window-dark.png", true},
                     {"settings-window-light.png", false},
+                    {"settings-window-interface-dark.png", true,
+                     SettingsPage::Tab::Appearance},
+                    {"settings-window-interface-light.png", false,
+                     SettingsPage::Tab::Appearance},
                     {"settings-window-capture-dark.png", true,
                      SettingsPage::Tab::Shortcuts, 0,
                      static_cast<int>(ShortcutAction::Add)},

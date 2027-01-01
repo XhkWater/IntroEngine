@@ -183,6 +183,8 @@ add_executable(IntroEngine WIN32
     src/app/app.cpp
     src/app/app.h
     src/core/common.h
+    src/core/i18n.cpp
+    src/core/i18n.h
     src/core/log.cpp
     src/core/log.h
     src/core/platform.cpp

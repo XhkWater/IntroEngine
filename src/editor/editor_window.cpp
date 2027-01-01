@@ -1363,6 +1363,9 @@ void EditorWindow::OpenSettings() {
     settings->onPluginThemeSelected = [this](const std::string& id) {
         ApplyThemeSelection(id);
     };
+    settings->onLanguageChanged = [this](Language language) {
+        ApplyLanguageFromSettings(language);
+    };
     if (themeSelection_ != "system" && themeSelection_ != "light" &&
         themeSelection_ != "dark") {
         settings->SetPluginTheme(themeSelection_);
@@ -1384,6 +1387,9 @@ void EditorWindow::ApplyThemeModeFromSettings(ThemeMode mode) {
     }
     if (onThemeModeChanged) {
         onThemeModeChanged(mode);
+    }
+    if (onThemeSelectionChanged) {
+        onThemeSelectionChanged(themeSelection_);
     }
     Plugins().NotifyThemeChanged(themeSelection_, dark_);
     LogInfo("Theme mode changed to %s", ThemeModeStorageName(mode));
@@ -1412,8 +1418,31 @@ void EditorWindow::ApplyThemeSelection(const std::string& selectionIn) {
     ApplyTheme(custom.dark);
     if (settingsWindow_) settingsWindow_->SetPluginTheme(selection);
     if (onThemeModeChanged) onThemeModeChanged(themeMode_);
+    if (onThemeSelectionChanged) onThemeSelectionChanged(selection);
     Plugins().NotifyThemeChanged(selection, dark_);
     LogInfo("Theme changed to %s", selection.c_str());
+}
+
+void EditorWindow::ApplyLanguage(Language language) {
+    SetCurrentLanguage(language);
+    if (settingsWindow_) {
+        settingsWindow_->SetLanguage(language);
+    }
+}
+
+void EditorWindow::ApplyLanguageFromSettings(Language language) {
+    SetCurrentLanguage(language);
+    std::string error;
+    if (!SaveLanguagePreference(ThemePreferencePath(), language, &error)) {
+        LogWarn("Could not save language preference: %s", error.c_str());
+    }
+    if (settingsWindow_) {
+        settingsWindow_->SetLanguage(language);
+    }
+    if (onLanguageChanged) {
+        onLanguageChanged(language);
+    }
+    LogInfo("Language changed to %s", LanguageStorageName(language));
 }
 
 LRESULT CALLBACK EditorWindow::WindowProc(HWND hwnd, UINT message, WPARAM wParam,

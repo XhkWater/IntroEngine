@@ -4,6 +4,7 @@
 #include "editor/editor_window.h"
 #include "ui/dialogs/file_picker_window.h"
 #include "core/log.h"
+#include "core/i18n.h"
 #include "core/platform.h"
 #include "app/tray.h"
 #include "plugin/plugin_manager.h"
@@ -105,7 +106,14 @@ void Application::SetCallbacks() {
 bool Application::Initialize(bool enableValidation, bool hiddenTest) {
     hiddenTest_ = hiddenTest;
     validationEnabled_ = enableValidation;
+    (void)LoadThemeSelection(ThemePreferencePath(), themeSelection_);
     (void)LoadThemePreference(ThemePreferencePath(), themeMode_);
+    if (themeSelection_ == "system" || themeSelection_ == "light" ||
+        themeSelection_ == "dark") {
+        themeMode_ = ParseThemeMode(themeSelection_);
+    }
+    (void)LoadLanguagePreference(ThemePreferencePath(), language_);
+    SetCurrentLanguage(language_);
     dark_ = ResolveDarkTheme(themeMode_, platform::SystemUsesDarkTheme());
     theme_ = MakeTheme(dark_);
     iconPixels_ = platform::MakeAppIconRGBA(64);
@@ -151,7 +159,10 @@ bool Application::Initialize(bool enableValidation, bool hiddenTest) {
 
     drawList_ = std::make_unique<DrawList>();
     startPage_ = std::make_unique<StartPage>(store_, fonts_);
+    ApplyResolvedTheme(themeSelection_);
     startPage_->SetTheme(theme_);
+    startPage_->SetThemeSelection(themeSelection_);
+    startPage_->SetLanguage(language_);
     startPage_->SetViewport(static_cast<float>(framebufferWidth),
                             static_cast<float>(framebufferHeight), scale_);
     startPage_->PreloadFonts();
@@ -159,7 +170,7 @@ bool Application::Initialize(bool enableValidation, bool hiddenTest) {
     startPage_->onOpenProject = [this](const Project& project) {
         std::error_code ec;
         if (!std::filesystem::exists(project.path, ec)) {
-            startPage_->ShowToast("项目文件夹不存在");
+            startPage_->ShowToast(Tr("项目文件夹不存在"));
             return;
         }
         OpenEditor(project);
@@ -192,8 +203,16 @@ bool Application::Initialize(bool enableValidation, bool hiddenTest) {
         platform::RevealInExplorer(project.path);
     };
 
+    startPage_->onThemeSelectionChanged = [this](const std::string& selection) {
+        ApplyThemeSelectionFromStartPage(selection);
+    };
+
+    startPage_->onLanguageChanged = [this](Language language) {
+        ApplyLanguage(language, true, true);
+    };
+
     if (!storeLoaded_) {
-        startPage_->ShowToast("项目列表读取失败，已从空列表开始");
+        startPage_->ShowToast(Tr("项目列表读取失败，已从空列表开始"));
     }
 
     handCursor_ = glfwCreateStandardCursor(GLFW_POINTING_HAND_CURSOR);
@@ -328,7 +347,7 @@ void Application::OpenFolderPicker(const std::filesystem::path& initial) {
     if (!picker->Create(FilePicker::Mode::Folder, initial, initial, dark_, true,
                         validationEnabled_, startWindow_)) {
         if (startPage_) {
-            startPage_->ShowToast("无法打开文件夹选择窗口");
+            startPage_->ShowToast(Tr("无法打开文件夹选择窗口"));
         }
         return;
     }
@@ -364,7 +383,7 @@ void Application::OpenImportProjectPicker(const std::filesystem::path& initial) 
     if (!picker->Create(FilePicker::Mode::ProjectFolder, root, start, dark_, true,
                         validationEnabled_, startWindow_)) {
         if (startPage_) {
-            startPage_->ShowToast("无法打开导入项目窗口");
+            startPage_->ShowToast(Tr("无法打开导入项目窗口"));
         }
         return;
     }
@@ -373,7 +392,7 @@ void Application::OpenImportProjectPicker(const std::filesystem::path& initial) 
         Project project;
         if (!store_.ImportProject(picked, project, error)) {
             if (startPage_) {
-                startPage_->ShowToast(error.empty() ? "导入项目失败" : error);
+                startPage_->ShowToast(error.empty() ? Tr("导入项目失败") : Tr(error.c_str()));
             }
             return;
         }
@@ -425,12 +444,18 @@ void Application::OpenEditor(const Project& project) {
     if (!editor->Create(project.name, dark_, true, validationEnabled_, project.path,
                         themeMode_)) {
         if (startPage_) {
-            startPage_->ShowToast("无法打开编辑器窗口");
+            startPage_->ShowToast(Tr("无法打开编辑器窗口"));
         }
         return;
     }
     editor->onThemeModeChanged = [this](ThemeMode mode) {
         ApplyThemeModeFromEditor(mode);
+    };
+    editor->onThemeSelectionChanged = [this](const std::string& selection) {
+        ApplyThemeSelectionFromEditor(selection);
+    };
+    editor->onLanguageChanged = [this](Language language) {
+        ApplyLanguage(language, false, false);
     };
     editor_ = std::move(editor);
 
@@ -458,7 +483,7 @@ void Application::OpenEditor(const Project& project) {
     } else {
         LogWarn("Could not add the system tray icon; keeping the start page visible");
         if (startPage_) {
-            startPage_->ShowToast("无法创建托盘图标，起始页保持显示");
+            startPage_->ShowToast(Tr("无法创建托盘图标，起始页保持显示"));
         }
     }
 }
@@ -512,34 +537,104 @@ void Application::UpdateThemeIfNeeded() {
         return;
     }
     lastThemeCheck_ = now;
-    const bool dark = ResolveDarkTheme(themeMode_, platform::SystemUsesDarkTheme());
+
+    // Sync theme / language preferences written by another window or engine
+    // instance (appearance.json is the single shared source of truth).
+    std::string storedSelection;
+    if (LoadThemeSelection(ThemePreferencePath(), storedSelection) &&
+        storedSelection != themeSelection_) {
+        ApplyResolvedTheme(storedSelection);
+        if (editor_) {
+            editor_->ApplyThemeSelection(storedSelection);
+        }
+        LogInfo("Theme synchronized to %s", storedSelection.c_str());
+    }
+    Language storedLanguage = language_;
+    if (LoadLanguagePreference(ThemePreferencePath(), storedLanguage) &&
+        storedLanguage != language_) {
+        ApplyLanguage(storedLanguage, false, true);
+    }
+
+    if (themeSelection_ != "system" && themeSelection_ != "light" &&
+        themeSelection_ != "dark") {
+        return;
+    }
+    const bool dark =
+        ResolveDarkTheme(ParseThemeMode(themeSelection_), platform::SystemUsesDarkTheme());
     if (dark == dark_) {
         return;
     }
-    dark_ = dark;
-    theme_ = MakeTheme(dark_);
+    ApplyResolvedTheme(themeSelection_);
+    if (editor_) {
+        editor_->ApplyThemeSelection(themeSelection_);
+    }
+    LogInfo("System theme changed to %s", dark ? "dark" : "light");
+}
+
+void Application::ApplyResolvedTheme(const std::string& selectionIn) {
+    const std::string selection = selectionIn.empty() ? "system" : selectionIn;
+    const bool builtin =
+        selection == "system" || selection == "light" || selection == "dark";
+    Theme next = MakeTheme(ResolveDarkTheme(builtin ? ParseThemeMode(selection)
+                                                     : ThemeMode::System,
+                                            platform::SystemUsesDarkTheme()));
+    if (!builtin) {
+        Theme pluginTheme;
+        if (Plugins().BuildPluginTheme(selection, &pluginTheme)) {
+            next = pluginTheme;
+        }
+    }
+    themeSelection_ = selection;
+    if (builtin) {
+        themeMode_ = ParseThemeMode(selection);
+    } else {
+        themeMode_ = next.dark ? ThemeMode::Dark : ThemeMode::Light;
+    }
+    dark_ = next.dark;
+    theme_ = next;
     if (startPage_) {
         startPage_->SetTheme(theme_);
+        startPage_->SetThemeSelection(themeSelection_);
     }
     ApplyNativeTheme(startHwnd_);
-    if (editor_) {
-        editor_->ApplyTheme(dark_);
-    }
-    LogInfo("System theme changed to %s", dark_ ? "dark" : "light");
 }
 
 void Application::ApplyThemeModeFromEditor(ThemeMode mode) {
-    themeMode_ = mode;
-    const bool dark = ResolveDarkTheme(mode, platform::SystemUsesDarkTheme());
-    if (dark == dark_) {
-        return;
+    ApplyResolvedTheme(ThemeModeStorageName(mode));
+}
+
+void Application::ApplyThemeSelectionFromEditor(const std::string& selection) {
+    ApplyResolvedTheme(selection);
+}
+
+void Application::ApplyThemeSelectionFromStartPage(const std::string& selectionIn) {
+    const std::string selection = selectionIn.empty() ? "system" : selectionIn;
+    std::string error;
+    if (!SaveThemeSelection(ThemePreferencePath(), selection, &error)) {
+        LogWarn("Could not save appearance preference: %s", error.c_str());
     }
-    dark_ = dark;
-    theme_ = MakeTheme(dark_);
+    ApplyResolvedTheme(selection);
+    if (editor_) {
+        editor_->ApplyThemeSelection(selection);
+    }
+    LogInfo("Theme changed to %s", selection.c_str());
+}
+
+void Application::ApplyLanguage(Language language, bool persist, bool notifyEditor) {
+    language_ = language;
+    SetCurrentLanguage(language);
+    if (persist) {
+        std::string error;
+        if (!SaveLanguagePreference(ThemePreferencePath(), language, &error)) {
+            LogWarn("Could not save language preference: %s", error.c_str());
+        }
+    }
     if (startPage_) {
-        startPage_->SetTheme(theme_);
+        startPage_->SetLanguage(language);
     }
-    ApplyNativeTheme(startHwnd_);
+    if (notifyEditor && editor_) {
+        editor_->ApplyLanguage(language);
+    }
 }
 
 void Application::ProcessWindowEvents() {

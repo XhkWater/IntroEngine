@@ -3,8 +3,10 @@
 #include "render/draw.h"
 #include "render/font.h"
 #include "render/icons.h"
+#include "core/i18n.h"
 #include "core/log.h"
 #include "core/platform.h"
+#include "plugin/plugin_manager.h"
 
 #include <GLFW/glfw3.h>
 
@@ -29,15 +31,19 @@ bool ContainsKey(const UiInput& input, int key) {
 const char* SectionTitle(Section section) {
     switch (section) {
     case Section::Projects:
-        return "项目";
+        return Tr("项目");
     case Section::Account:
-        return "账户";
+        return Tr("账户");
     case Section::Help:
-        return "帮助";
+        return Tr("帮助");
     case Section::Settings:
-        return "设置";
+        return Tr("设置");
     }
-    return "项目";
+    return Tr("项目");
+}
+
+bool IsBuiltinThemeSelection(const std::string& selection) {
+    return selection == "system" || selection == "light" || selection == "dark";
 }
 
 } // namespace
@@ -81,7 +87,7 @@ float StartPage::TopBaseline(float top, int face, int pixelSize) const {
 
 bool StartPage::MainHover(const Rect& rect) const {
     return !dialogOpen_ && !gearMenuOpen_ && !rowMenuOpen_ && !deleteDialogOpen_ &&
-           rect.contains(mouseX_, mouseY_);
+           !languageMenuOpen_ && rect.contains(mouseX_, mouseY_);
 }
 
 bool StartPage::DialogHover(const Rect& rect) const {
@@ -133,9 +139,19 @@ void StartPage::SetSection(Section section) {
     gearMenuOpen_ = false;
     rowMenuOpen_ = false;
     rowMenuProjectId_.clear();
+    languageMenuOpen_ = false;
     focus_ = Focus::None;
     scroll_ = 0.0f;
+    settingsScroll_ = 0.0f;
     ClearPress();
+}
+
+void StartPage::SetThemeSelection(const std::string& selection) {
+    themeSelection_ = selection.empty() ? "system" : selection;
+}
+
+void StartPage::SetLanguage(Language language) {
+    language_ = language;
 }
 
 void StartPage::SetGearMenuOpen(bool open) {
@@ -309,13 +325,13 @@ void StartPage::ConfirmDeleteProject() {
     const std::string name = project->name;
     std::string error;
     if (!store_.DeleteFromDisk(deleteProjectId_, error)) {
-        deleteError_ = error.empty() ? "删除项目失败" : error;
+        deleteError_ = error.empty() ? Tr("删除项目失败") : Tr(error.c_str());
         return;
     }
     CloseDeleteDialog();
     RebuildVisible();
     scroll_ = std::clamp(scroll_, 0.0f, layout_.maxScroll);
-    ShowToast("已删除项目“" + name + "”");
+    ShowToast(Tr("已删除项目“") + name + Tr("”"));
 }
 
 void StartPage::OpenProjectMenuForPreview(const std::string& projectId) {
@@ -332,6 +348,8 @@ void StartPage::ResetTransientUiForPreview() {
     rowMenuProjectId_.clear();
     CloseDeleteDialog();
     gearMenuOpen_ = false;
+    languageMenuOpen_ = false;
+    settingsScroll_ = 0.0f;
     gearMenuAnim_ = 0.0f;
     rowMenuAnim_ = 0.0f;
     gearItemHover_[0] = gearItemHover_[1] = 0.0f;
@@ -515,24 +533,24 @@ void StartPage::TryCreateProject() {
     const std::string name = TrimAscii(name_.text);
     const std::string pathText = TrimAscii(path_.text);
     if (name.empty()) {
-        dialogError_ = "请输入项目名称";
+        dialogError_ = Tr("请输入项目名称");
         SetFocus(Focus::Name);
         return;
     }
     if (pathText.empty()) {
-        dialogError_ = "请选择项目路径";
+        dialogError_ = Tr("请选择项目路径");
         SetFocus(Focus::Path);
         return;
     }
     if (!onCreateProject) {
-        dialogError_ = "当前无法创建项目";
+        dialogError_ = Tr("当前无法创建项目");
         return;
     }
 
     const std::filesystem::path parent = platform::PathFromUtf8(pathText);
     std::string error;
     if (!onCreateProject(name, parent, error)) {
-        dialogError_ = error.empty() ? "创建项目失败" : error;
+        dialogError_ = error.empty() ? Tr("创建项目失败") : Tr(error.c_str());
         return;
     }
     store_.SetDefaultParent(parent);
@@ -724,7 +742,8 @@ void StartPage::HandleRowMenuInput(const UiInput& input) {
         if (store_.RemoveFromList(projectId)) {
             RebuildVisible();
             scroll_ = std::clamp(scroll_, 0.0f, layout_.maxScroll);
-            ShowToast(name.empty() ? "已从列表中移除项目" : "已从列表中移除“" + name + "”");
+            ShowToast(name.empty() ? Tr("已从列表中移除项目")
+                                   : Tr("已从列表中移除“") + name + Tr("”"));
         }
     } else if (IsPressed(ClickTarget::RowMenuItem, 2, projectId) &&
                layout_.rowMenuItems[2].contains(input.mouseX, input.mouseY)) {
@@ -765,45 +784,58 @@ void StartPage::RefreshProjects() {
     store_.Reload();
     RebuildVisible();
     scroll_ = 0.0f;
-    ShowToast("项目列表已刷新");
+    ShowToast(Tr("项目列表已刷新"));
 }
 
 void StartPage::HandleMainMouse(const UiInput& input) {
     if (input.mousePressed) {
         ClearPress();
         search_.mouseSelecting = false;
-        if (MainHover(layout_.search)) {
-            // Text input is the one intentional press-time exception.
-            const bool extendSelection = input.shift && focus_ == Focus::Search;
-            SetFocus(Focus::Search);
-            const Rect inner = layout_.searchInner;
-            const size_t caret = CaretFromMouse(search_, input.mouseX, inner, Px(14));
-            if (extendSelection) {
-                search_.caret = caret;
-            } else {
-                search_.SetCaret(caret);
+        bool navPressed = false;
+        for (int i = 0; i < 4; ++i) {
+            if (MainHover(layout_.navItems[i])) {
+                SetPress(ClickTarget::Nav, i);
+                navPressed = true;
+                break;
             }
-            search_.blinkStart = time_;
-            search_.mouseSelecting = true;
-            RefreshFieldScroll(search_, inner, Px(14), true);
-        } else if (MainHover(layout_.newButton)) {
-            SetPress(ClickTarget::NewProject);
-        } else if (MainHover(layout_.importButton)) {
-            SetPress(ClickTarget::ImportProject);
-        } else if (MainHover(layout_.headerTime)) {
-            SetPress(ClickTarget::HeaderTime);
-        } else if (MainHover(layout_.headerGear)) {
-            SetPress(ClickTarget::HeaderGear);
-        } else {
-            bool navPressed = false;
-            for (int i = 0; i < 4; ++i) {
-                if (MainHover(layout_.navItems[i])) {
-                    SetPress(ClickTarget::Nav, i);
-                    navPressed = true;
+        }
+
+        if (!navPressed && languageMenuOpen_) {
+            bool menuOption = false;
+            for (int i = 0; i < 2; ++i) {
+                if (layout_.settingsLanguageOptions[i].contains(input.mouseX, input.mouseY)) {
+                    SetPress(ClickTarget::SettingsLanguageOption, i);
+                    menuOption = true;
                     break;
                 }
             }
-            if (!navPressed && layout_.listViewport.contains(input.mouseX, input.mouseY)) {
+            if (!menuOption) {
+                languageMenuOpen_ = false;
+            }
+        } else if (!navPressed && section_ == Section::Projects) {
+            if (MainHover(layout_.search)) {
+                // Text input is the one intentional press-time exception.
+                const bool extendSelection = input.shift && focus_ == Focus::Search;
+                SetFocus(Focus::Search);
+                const Rect inner = layout_.searchInner;
+                const size_t caret = CaretFromMouse(search_, input.mouseX, inner, Px(14));
+                if (extendSelection) {
+                    search_.caret = caret;
+                } else {
+                    search_.SetCaret(caret);
+                }
+                search_.blinkStart = time_;
+                search_.mouseSelecting = true;
+                RefreshFieldScroll(search_, inner, Px(14), true);
+            } else if (MainHover(layout_.newButton)) {
+                SetPress(ClickTarget::NewProject);
+            } else if (MainHover(layout_.importButton)) {
+                SetPress(ClickTarget::ImportProject);
+            } else if (MainHover(layout_.headerTime)) {
+                SetPress(ClickTarget::HeaderTime);
+            } else if (MainHover(layout_.headerGear)) {
+                SetPress(ClickTarget::HeaderGear);
+            } else if (layout_.listViewport.contains(input.mouseX, input.mouseY)) {
                 for (size_t i = 0; i < layout_.rows.size() && i < visible_.size(); ++i) {
                     const RowLayout& row = layout_.rows[i];
                     const Project* project = visible_[i];
@@ -821,7 +853,30 @@ void StartPage::HandleMainMouse(const UiInput& input) {
                     }
                 }
             }
+        } else if (!navPressed && section_ == Section::Settings) {
+            if (MainHover(layout_.settingsLanguageDropdown)) {
+                SetPress(ClickTarget::SettingsLanguageDropdown);
+            } else {
+                for (int i = 0; i < 3; ++i) {
+                    if (MainHover(layout_.settingsThemeOptions[i])) {
+                        SetPress(ClickTarget::SettingsThemeOption, i);
+                        break;
+                    }
+                }
+                if (press_.target == ClickTarget::None &&
+                    layout_.settingsPluginViewport.contains(input.mouseX, input.mouseY)) {
+                    for (size_t i = 0; i < layout_.settingsPluginOptions.size(); ++i) {
+                        const Rect& option = layout_.settingsPluginOptions[i];
+                        if (option.contains(input.mouseX, input.mouseY)) {
+                            SetPress(ClickTarget::SettingsPluginTheme, -1,
+                                     layout_.settingsPluginIds[i]);
+                            break;
+                        }
+                    }
+                }
+            }
         }
+
         if (focus_ == Focus::Search && !MainHover(layout_.search)) {
             SetFocus(Focus::None);
             search_.mouseSelecting = false;
@@ -830,48 +885,88 @@ void StartPage::HandleMainMouse(const UiInput& input) {
 
     if (input.mouseReleased) {
         search_.mouseSelecting = false;
-        if (IsPressed(ClickTarget::NewProject) &&
-            layout_.newButton.contains(input.mouseX, input.mouseY)) {
-            OpenNewProjectDialog();
-        } else if (IsPressed(ClickTarget::ImportProject) &&
-                   layout_.importButton.contains(input.mouseX, input.mouseY)) {
-            focus_ = Focus::None;
-            BrowseImportProject();
-        } else if (IsPressed(ClickTarget::HeaderTime) &&
-                   layout_.headerTime.contains(input.mouseX, input.mouseY)) {
-            sortDescending_ = !sortDescending_;
-            scroll_ = 0.0f;
-            RebuildVisible();
-        } else if (IsPressed(ClickTarget::HeaderGear) &&
-                   layout_.headerGear.contains(input.mouseX, input.mouseY)) {
-            gearMenuOpen_ = true;
-            focus_ = Focus::None;
-        } else if (IsPressed(ClickTarget::Nav, press_.index) &&
-                   press_.index >= 0 && press_.index < 4 &&
-                   layout_.navItems[press_.index].contains(input.mouseX, input.mouseY)) {
+        if (IsPressed(ClickTarget::Nav, press_.index) &&
+            press_.index >= 0 && press_.index < 4 &&
+            layout_.navItems[press_.index].contains(input.mouseX, input.mouseY)) {
             SetSection(static_cast<Section>(press_.index));
-        } else if (IsPressed(ClickTarget::RowStar) ||
-                   IsPressed(ClickTarget::RowName) ||
-                   IsPressed(ClickTarget::RowMore)) {
-            const std::string projectId = press_.projectId;
-            const Project* project = FindVisibleProject(projectId);
-            const int rowIndex = FindVisibleRowIndex(projectId);
-            if (project && rowIndex >= 0 &&
-                rowIndex < static_cast<int>(layout_.rows.size()) &&
-                layout_.listViewport.contains(input.mouseX, input.mouseY)) {
-                const RowLayout& row = layout_.rows[static_cast<size_t>(rowIndex)];
-                if (IsPressed(ClickTarget::RowStar) &&
-                    row.star.contains(input.mouseX, input.mouseY)) {
-                    store_.SetFavorite(projectId, !project->favorite);
-                    RebuildVisible();
-                    ComputeLayout();
-                } else if (IsPressed(ClickTarget::RowMore) &&
-                           row.more.contains(input.mouseX, input.mouseY)) {
-                    OpenProjectMenu(project->id);
-                } else if (IsPressed(ClickTarget::RowName) &&
-                           row.name.contains(input.mouseX, input.mouseY)) {
-                    if (onOpenProject) {
-                        onOpenProject(*project);
+        } else if (IsPressed(ClickTarget::SettingsLanguageDropdown) &&
+                   layout_.settingsLanguageDropdown.contains(input.mouseX, input.mouseY)) {
+            languageMenuOpen_ = !languageMenuOpen_;
+        } else if (IsPressed(ClickTarget::SettingsLanguageOption) &&
+                   press_.index >= 0 && press_.index < 2 &&
+                   layout_.settingsLanguageOptions[press_.index].contains(input.mouseX,
+                                                                         input.mouseY)) {
+            const Language next =
+                press_.index == 0 ? Language::English : Language::Chinese;
+            languageMenuOpen_ = false;
+            if (language_ != next) {
+                language_ = next;
+                if (onLanguageChanged) {
+                    onLanguageChanged(next);
+                }
+            }
+        } else if (IsPressed(ClickTarget::SettingsThemeOption) &&
+                   press_.index >= 0 && press_.index < 3 &&
+                   layout_.settingsThemeOptions[press_.index].contains(input.mouseX,
+                                                                      input.mouseY)) {
+            const ThemeMode modes[3] = {ThemeMode::System, ThemeMode::Light,
+                                        ThemeMode::Dark};
+            const std::string next = ThemeModeStorageName(modes[press_.index]);
+            if (themeSelection_ != next) {
+                themeSelection_ = next;
+                if (onThemeSelectionChanged) {
+                    onThemeSelectionChanged(next);
+                }
+            }
+        } else if (IsPressed(ClickTarget::SettingsPluginTheme) &&
+                   layout_.settingsPluginViewport.contains(input.mouseX, input.mouseY)) {
+            const std::string next = press_.projectId;
+            if (!next.empty() && themeSelection_ != next) {
+                themeSelection_ = next;
+                if (onThemeSelectionChanged) {
+                    onThemeSelectionChanged(next);
+                }
+            }
+        } else if (section_ == Section::Projects) {
+            if (IsPressed(ClickTarget::NewProject) &&
+                layout_.newButton.contains(input.mouseX, input.mouseY)) {
+                OpenNewProjectDialog();
+            } else if (IsPressed(ClickTarget::ImportProject) &&
+                       layout_.importButton.contains(input.mouseX, input.mouseY)) {
+                focus_ = Focus::None;
+                BrowseImportProject();
+            } else if (IsPressed(ClickTarget::HeaderTime) &&
+                       layout_.headerTime.contains(input.mouseX, input.mouseY)) {
+                sortDescending_ = !sortDescending_;
+                scroll_ = 0.0f;
+                RebuildVisible();
+            } else if (IsPressed(ClickTarget::HeaderGear) &&
+                       layout_.headerGear.contains(input.mouseX, input.mouseY)) {
+                gearMenuOpen_ = true;
+                focus_ = Focus::None;
+            } else if (IsPressed(ClickTarget::RowStar) ||
+                       IsPressed(ClickTarget::RowName) ||
+                       IsPressed(ClickTarget::RowMore)) {
+                const std::string projectId = press_.projectId;
+                const Project* project = FindVisibleProject(projectId);
+                const int rowIndex = FindVisibleRowIndex(projectId);
+                if (project && rowIndex >= 0 &&
+                    rowIndex < static_cast<int>(layout_.rows.size()) &&
+                    layout_.listViewport.contains(input.mouseX, input.mouseY)) {
+                    const RowLayout& row = layout_.rows[static_cast<size_t>(rowIndex)];
+                    if (IsPressed(ClickTarget::RowStar) &&
+                        row.star.contains(input.mouseX, input.mouseY)) {
+                        store_.SetFavorite(projectId, !project->favorite);
+                        RebuildVisible();
+                        ComputeLayout();
+                    } else if (IsPressed(ClickTarget::RowMore) &&
+                               row.more.contains(input.mouseX, input.mouseY)) {
+                        OpenProjectMenu(project->id);
+                    } else if (IsPressed(ClickTarget::RowName) &&
+                               row.name.contains(input.mouseX, input.mouseY)) {
+                        if (onOpenProject) {
+                            onOpenProject(*project);
+                        }
                     }
                 }
             }
@@ -879,9 +974,17 @@ void StartPage::HandleMainMouse(const UiInput& input) {
         ClearPress();
     }
 
-    if (input.scrollY != 0.0f && layout_.listViewport.contains(mouseX_, mouseY_) &&
-        !dialogOpen_ && !gearMenuOpen_ && !rowMenuOpen_ && !deleteDialogOpen_) {
-        scroll_ = std::clamp(scroll_ - input.scrollY * S(64.0f), 0.0f, layout_.maxScroll);
+    if (input.scrollY != 0.0f && !dialogOpen_ && !gearMenuOpen_ && !rowMenuOpen_ &&
+        !deleteDialogOpen_ && !languageMenuOpen_) {
+        if (section_ == Section::Projects &&
+            layout_.listViewport.contains(mouseX_, mouseY_)) {
+            scroll_ = std::clamp(scroll_ - input.scrollY * S(64.0f), 0.0f,
+                                 layout_.maxScroll);
+        } else if (section_ == Section::Settings &&
+                   layout_.settingsPluginViewport.contains(mouseX_, mouseY_)) {
+            settingsScroll_ = std::clamp(settingsScroll_ - input.scrollY * S(64.0f), 0.0f,
+                                         layout_.settingsMaxScroll);
+        }
     }
 }
 
@@ -929,15 +1032,31 @@ void StartPage::UpdateCursor() {
         cursor_ = CursorType::ResizeHorizontal;
         return;
     }
-    if (layout_.search.contains(mouseX_, mouseY_)) {
-        cursor_ = CursorType::IBeam;
+    if (languageMenuOpen_) {
+        if (layout_.settingsLanguageMenu.contains(mouseX_, mouseY_)) {
+            cursor_ = CursorType::Hand;
+        }
         return;
     }
-    if (layout_.importButton.contains(mouseX_, mouseY_) ||
-        layout_.newButton.contains(mouseX_, mouseY_) ||
-        layout_.headerTime.contains(mouseX_, mouseY_) ||
-        layout_.headerGear.contains(mouseX_, mouseY_)) {
-        cursor_ = CursorType::Hand;
+    if (section_ == Section::Settings) {
+        if (layout_.settingsLanguageDropdown.contains(mouseX_, mouseY_) ||
+            layout_.settingsThemeOptions[0].contains(mouseX_, mouseY_) ||
+            layout_.settingsThemeOptions[1].contains(mouseX_, mouseY_) ||
+            layout_.settingsThemeOptions[2].contains(mouseX_, mouseY_)) {
+            cursor_ = CursorType::Hand;
+            return;
+        }
+        if (layout_.settingsPluginViewport.contains(mouseX_, mouseY_)) {
+            for (const Rect& option : layout_.settingsPluginOptions) {
+                if (option.contains(mouseX_, mouseY_)) {
+                    cursor_ = CursorType::Hand;
+                    return;
+                }
+            }
+        }
+    }
+    if (section_ == Section::Projects && layout_.search.contains(mouseX_, mouseY_)) {
+        cursor_ = CursorType::IBeam;
         return;
     }
     for (const Rect& navItem : layout_.navItems) {
@@ -946,7 +1065,15 @@ void StartPage::UpdateCursor() {
             return;
         }
     }
-    if (layout_.listViewport.contains(mouseX_, mouseY_)) {
+    if (section_ == Section::Projects &&
+        (layout_.importButton.contains(mouseX_, mouseY_) ||
+         layout_.newButton.contains(mouseX_, mouseY_) ||
+         layout_.headerTime.contains(mouseX_, mouseY_) ||
+         layout_.headerGear.contains(mouseX_, mouseY_))) {
+        cursor_ = CursorType::Hand;
+        return;
+    }
+    if (section_ == Section::Projects && layout_.listViewport.contains(mouseX_, mouseY_)) {
         for (size_t i = 0; i < layout_.rows.size() && i < visible_.size(); ++i) {
             const RowLayout& row = layout_.rows[i];
             if (row.star.contains(mouseX_, mouseY_) ||
@@ -1035,6 +1162,10 @@ CursorType StartPage::Update(const UiInput& input) {
 
     if (focus_ == Focus::Search) {
         HandleSearchInput(input);
+    }
+    if (languageMenuOpen_ && ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        languageMenuOpen_ = false;
+        ClearPress();
     }
 
     HandleMainMouse(input);
@@ -1141,7 +1272,7 @@ void StartPage::ComputeLayout() {
     layout.headerTime = {timeX, layout.header.y, timeWidth, layout.header.h};
 
     const int headerPx = Px(13.0f);
-    const float timeLabelWidth = fonts_.Measure("修改时间", kFaceRegular, headerPx);
+    const float timeLabelWidth = fonts_.Measure(Tr("修改时间"), kFaceRegular, headerPx);
     layout.headerTimeChevron = {timeX + timeLabelWidth + S(7.0f),
                                 layout.header.y + (layout.header.h - S(14.0f)) * 0.5f,
                                 S(14.0f), S(14.0f)};
@@ -1166,6 +1297,82 @@ void StartPage::ComputeLayout() {
         row.time = {timeX, row.row.y, timeWidth, row.row.h};
         row.more = {gearX, row.row.y + (row.row.h - S(34.0f)) * 0.5f, gearSize, S(34.0f)};
         layout.rows.push_back(row);
+    }
+
+    // 帮助 / 设置 page content.
+    const float sectionTop = layout.titleRow.bottom() + S(24.0f);
+    const float sectionWidth = layout.content.w - margin * 2.0f;
+    layout.helpCard = {layout.content.x + margin, sectionTop + S(4.0f), sectionWidth,
+                       std::min(S(160.0f), std::max(0.0f, height_ - sectionTop - S(48.0f)))};
+    layout.helpEmail = {layout.helpCard.x + S(28.0f), layout.helpCard.y + S(44.0f),
+                        std::max(0.0f, layout.helpCard.w - S(56.0f)), S(28.0f)};
+    layout.helpNote = {layout.helpCard.x + S(28.0f), layout.helpCard.y + S(92.0f),
+                       std::max(0.0f, layout.helpCard.w - S(56.0f)), S(22.0f)};
+
+    layout.settingsThemeHeading = {layout.content.x + margin, sectionTop, sectionWidth,
+                                   S(22.0f)};
+    const float themeGap = S(10.0f);
+    const float themeWidth =
+        std::min(S(180.0f), std::max(S(90.0f), (sectionWidth - themeGap * 2.0f) / 3.0f));
+    const float themeY = layout.settingsThemeHeading.bottom() + S(12.0f);
+    for (int i = 0; i < 3; ++i) {
+        layout.settingsThemeOptions[i] = {
+            layout.content.x + margin + static_cast<float>(i) * (themeWidth + themeGap),
+            themeY, themeWidth, S(48.0f)};
+    }
+
+    layout.settingsLanguageHeading = {layout.content.x + margin,
+                                      themeY + S(48.0f) + S(26.0f), sectionWidth, S(22.0f)};
+    const float dropdownWidth = std::min(sectionWidth, S(240.0f));
+    layout.settingsLanguageDropdown = {
+        layout.content.x + margin, layout.settingsLanguageHeading.bottom() + S(10.0f),
+        dropdownWidth, S(40.0f)};
+    const float langMenuPad = S(4.0f);
+    const float langOptionHeight = S(40.0f);
+    const float langMenuHeight = langOptionHeight * 2.0f + langMenuPad * 2.0f;
+    float langMenuY = layout.settingsLanguageDropdown.bottom() + S(4.0f);
+    if (langMenuY + langMenuHeight > height_ - S(8.0f)) {
+        langMenuY = std::max(S(8.0f), layout.settingsLanguageDropdown.y - S(4.0f) -
+                                          langMenuHeight);
+    }
+    layout.settingsLanguageMenu = {layout.settingsLanguageDropdown.x, langMenuY,
+                                   dropdownWidth, langMenuHeight};
+    for (int i = 0; i < 2; ++i) {
+        layout.settingsLanguageOptions[i] = {
+            layout.settingsLanguageMenu.x + langMenuPad,
+            layout.settingsLanguageMenu.y + langMenuPad +
+                static_cast<float>(i) * langOptionHeight,
+            std::max(0.0f, dropdownWidth - langMenuPad * 2.0f), langOptionHeight};
+    }
+
+    const float pluginHeadingY = layout.settingsLanguageDropdown.bottom() + S(28.0f);
+    layout.settingsPluginHeading = {layout.content.x + margin, pluginHeadingY, sectionWidth,
+                                    S(22.0f)};
+    const float pluginTop = layout.settingsPluginHeading.bottom() + S(10.0f);
+    layout.settingsPluginViewport = {
+        layout.content.x + margin, pluginTop, sectionWidth,
+        std::max(0.0f, height_ - S(22.0f) - pluginTop)};
+    layout.settingsPluginOptions.clear();
+    layout.settingsPluginIds.clear();
+    const std::vector<PluginThemeInfo> pluginThemes = Plugins().Themes();
+    const float pluginRowHeight = S(40.0f);
+    const float pluginRowGap = S(8.0f);
+    const float pluginContentHeight =
+        pluginThemes.empty()
+            ? 0.0f
+            : static_cast<float>(pluginThemes.size()) * (pluginRowHeight + pluginRowGap) -
+                  pluginRowGap;
+    layout.settingsMaxScroll =
+        std::max(0.0f, pluginContentHeight - layout.settingsPluginViewport.h);
+    settingsScroll_ = std::clamp(settingsScroll_, 0.0f, layout.settingsMaxScroll);
+    float pluginThemeY =
+        layout.settingsPluginViewport.y - settingsScroll_;
+    for (const PluginThemeInfo& info : pluginThemes) {
+        layout.settingsPluginIds.push_back(info.id);
+        layout.settingsPluginOptions.push_back(
+            {layout.content.x + margin, pluginThemeY,
+             std::min(sectionWidth, S(360.0f)), pluginRowHeight});
+        pluginThemeY += pluginRowHeight + pluginRowGap;
     }
 
     layout.rowMenu = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -1297,7 +1504,7 @@ void StartPage::DrawNav(DrawList& drawList) {
     drawList.AddText(fonts_, layout_.intro.x, introBaseline, "Intro", kFaceBold, introPx,
                      theme_.text);
 
-    const char* labels[4] = {"项目", "账户", "帮助", "设置"};
+    const char* labels[4] = {Tr("项目"), Tr("账户"), Tr("帮助"), Tr("设置")};
     for (int i = 0; i < 4; ++i) {
         const Rect& item = layout_.navItems[i];
         const bool selected = static_cast<int>(section_) == i;
@@ -1355,7 +1562,7 @@ void StartPage::DrawNav(DrawList& drawList) {
 void StartPage::DrawProjectsPage(DrawList& drawList) {
     const int titlePx = Px(31.0f);
     drawList.AddText(fonts_, layout_.titleRow.x,
-                     BaselineInRect(layout_.titleRow, kFaceBold, titlePx), "项目",
+                     BaselineInRect(layout_.titleRow, kFaceBold, titlePx), Tr("项目"),
                      kFaceBold, titlePx, theme_.text);
 
     const bool searchFocused = focus_ == Focus::Search;
@@ -1369,13 +1576,13 @@ void StartPage::DrawProjectsPage(DrawList& drawList) {
                    layout_.search.y + (layout_.search.h - S(16.0f)) * 0.5f, S(16.0f),
                    S(16.0f)},
                   theme_.textDim);
-    DrawFieldContents(drawList, layout_.searchInner, search_, "搜索项目", searchFocused,
+    DrawFieldContents(drawList, layout_.searchInner, search_, Tr("搜索项目"), searchFocused,
                       Px(14.0f), theme_.text, theme_.textFaint);
 
-    DrawSecondaryButton(drawList, layout_.importButton, "导入项目",
+    DrawSecondaryButton(drawList, layout_.importButton, Tr("导入项目"),
                         MainHover(layout_.importButton),
                         IsPressed(ClickTarget::ImportProject));
-    DrawPrimaryButton(drawList, layout_.newButton, "新建项目",
+    DrawPrimaryButton(drawList, layout_.newButton, Tr("新建项目"),
                       MainHover(layout_.newButton), IsPressed(ClickTarget::NewProject), true);
 
     DrawProjectHeader(drawList);
@@ -1388,13 +1595,13 @@ void StartPage::DrawProjectHeader(DrawList& drawList) {
 
     const int headerPx = Px(13.0f);
     const float baseline = BaselineInRect(layout_.header, kFaceRegular, headerPx);
-    drawList.AddText(fonts_, layout_.headerName.x, baseline, "名称", kFaceRegular, headerPx,
+    drawList.AddText(fonts_, layout_.headerName.x, baseline, Tr("名称"), kFaceRegular, headerPx,
                      theme_.headerText);
 
     const bool timeActive =
         MainHover(layout_.headerTime) || IsPressed(ClickTarget::HeaderTime);
     const Color timeColor = timeActive ? theme_.text : theme_.headerText;
-    drawList.AddText(fonts_, layout_.headerTime.x, baseline, "修改时间", kFaceRegular, headerPx,
+    drawList.AddText(fonts_, layout_.headerTime.x, baseline, Tr("修改时间"), kFaceRegular, headerPx,
                      timeColor);
     icons::Chevron(drawList, layout_.headerTimeChevron, sortDescending_, timeColor);
 
@@ -1493,9 +1700,9 @@ void StartPage::DrawProjectRows(DrawList& drawList) {
 void StartPage::DrawEmptyState(DrawList& drawList, float top, float bottom) {
     const float centerY = (top + bottom) * 0.5f;
     const bool searching = !search_.text.empty();
-    const std::string title = searching ? "未找到匹配的项目" : "还没有项目";
-    const std::string body = searching ? "尝试使用其他关键词搜索"
-                                       : "点击右上角的“新建项目”或“导入项目”开始创作";
+    const std::string title = searching ? Tr("未找到匹配的项目") : Tr("还没有项目");
+    const std::string body = searching ? Tr("尝试使用其他关键词搜索")
+                                       : Tr("点击右上角的“新建项目”或“导入项目”开始创作");
     const int titlePx = Px(17.0f);
     const int bodyPx = Px(13.0f);
     const float titleWidth = fonts_.Measure(title, kFaceBold, titlePx);
@@ -1549,8 +1756,8 @@ void StartPage::DrawPlaceholderPage(DrawList& drawList) {
 
     const int emptyPx = Px(18.0f);
     const int subPx = Px(13.0f);
-    const std::string title = "暂无内容";
-    const std::string subtitle = "该页面正在建设中";
+    const std::string title = Tr("暂无内容");
+    const std::string subtitle = Tr("该页面正在建设中");
     const float titleWidth = fonts_.Measure(title, kFaceBold, emptyPx);
     const float subWidth = fonts_.Measure(subtitle, kFaceRegular, subPx);
     drawList.AddText(fonts_, centerX - titleWidth * 0.5f,
@@ -1559,6 +1766,237 @@ void StartPage::DrawPlaceholderPage(DrawList& drawList) {
     drawList.AddText(fonts_, centerX - subWidth * 0.5f,
                      TopBaseline(centerY + S(34.0f), kFaceRegular, subPx), subtitle,
                      kFaceRegular, subPx, theme_.textFaint);
+}
+
+void StartPage::DrawHelpPage(DrawList& drawList) {
+    const int titlePx = Px(31.0f);
+    drawList.AddText(fonts_, layout_.titleRow.x,
+                     BaselineInRect(layout_.titleRow, kFaceBold, titlePx),
+                     SectionTitle(section_), kFaceBold, titlePx, theme_.text);
+
+    const Rect& card = layout_.helpCard;
+    if (card.w <= 1.0f || card.h <= 1.0f) {
+        return;
+    }
+    drawList.AddRoundedRect(card, S(14.0f), theme_.fieldBg);
+    drawList.AddRoundedRectOutline(card, S(14.0f), std::max(1.0f, S(1.0f)),
+                                   theme_.fieldBorder);
+
+    Rect iconBox{layout_.helpEmail.x, layout_.helpEmail.y - S(2.0f), S(24.0f), S(24.0f)};
+    icons::Help(drawList, iconBox, theme_.accent);
+
+    const int emailPx = Px(18.0f);
+    const std::string email = Tr("帮助邮箱：2292088327@qq.com");
+    drawList.AddText(fonts_, iconBox.right() + S(12.0f),
+                     BaselineInRect(layout_.helpEmail, kFaceBold, emailPx), email,
+                     kFaceBold, emailPx, theme_.text);
+
+    const int notePx = Px(13.0f);
+    drawList.AddText(fonts_, layout_.helpNote.x,
+                     BaselineInRect(layout_.helpNote, kFaceRegular, notePx),
+                     Tr("回复时间不保证"), kFaceRegular, notePx, theme_.textDim);
+}
+
+void StartPage::DrawSettingsPage(DrawList& drawList) {
+    const int titlePx = Px(31.0f);
+    drawList.AddText(fonts_, layout_.titleRow.x,
+                     BaselineInRect(layout_.titleRow, kFaceBold, titlePx),
+                     SectionTitle(section_), kFaceBold, titlePx, theme_.text);
+
+    const int headingPx = Px(15.0f);
+    const int labelPx = Px(13.0f);
+
+    // ---- 主题 ----
+    drawList.AddText(fonts_, layout_.settingsThemeHeading.x,
+                     BaselineInRect(layout_.settingsThemeHeading, kFaceBold, headingPx),
+                     Tr("主题"), kFaceBold, headingPx, theme_.text);
+
+    const ThemeMode modes[3] = {ThemeMode::System, ThemeMode::Light, ThemeMode::Dark};
+    for (int i = 0; i < 3; ++i) {
+        const Rect& option = layout_.settingsThemeOptions[i];
+        if (option.w <= 1.0f) {
+            continue;
+        }
+        const ThemeMode mode = modes[i];
+        const bool selected =
+            IsBuiltinThemeSelection(themeSelection_) &&
+            themeSelection_ == ThemeModeStorageName(mode);
+        const bool hovered = MainHover(option);
+        const bool pressed = IsPressed(ClickTarget::SettingsThemeOption, i);
+        Color background = hovered ? theme_.menuHover : theme_.fieldBg;
+        Color border = theme_.fieldBorder;
+        if (selected) {
+            background = Mix(theme_.fieldBg, theme_.accent, theme_.dark ? 0.20f : 0.12f);
+            border = theme_.accent;
+        }
+        if (pressed) {
+            background = Mix(background, theme_.accent, 0.18f);
+        }
+        drawList.AddRoundedRect(option, S(8.0f), background);
+        drawList.AddRoundedRectOutline(option, S(8.0f),
+                                       selected ? std::max(1.5f, S(1.5f))
+                                                : std::max(1.0f, S(1.0f)),
+                                       border);
+        // Swatch: split for 跟随系统, solid for light / dark.
+        const float swatch = S(13.0f);
+        const Rect swatchRect{option.x + S(12.0f), option.y + (option.h - swatch) * 0.5f,
+                              swatch, swatch};
+        if (mode != ThemeMode::Dark) {
+            drawList.AddRect({swatchRect.x, swatchRect.y,
+                              swatchRect.w * (mode == ThemeMode::System ? 0.5f : 1.0f),
+                              swatchRect.h},
+                             Hex(0xF4F5F8));
+        }
+        if (mode != ThemeMode::Light) {
+            drawList.AddRect({swatchRect.x + (mode == ThemeMode::System
+                                                  ? swatchRect.w * 0.5f
+                                                  : 0.0f),
+                              swatchRect.y,
+                              swatchRect.w * (mode == ThemeMode::System ? 0.5f : 1.0f),
+                              swatchRect.h},
+                             Hex(0x202027));
+        }
+        drawList.AddRoundedRectOutline(swatchRect, S(3.5f), std::max(1.0f, S(1.0f)),
+                                       WithAlpha(theme_.textDim, 190));
+        const float labelX = swatchRect.right() + S(8.0f);
+        const float labelWidth = std::max(0.0f, option.right() - S(8.0f) - labelX);
+        drawList.AddTextEllipsized(fonts_, labelX,
+                                   BaselineInRect(option, kFaceRegular, labelPx),
+                                   ThemeModeLabel(mode), kFaceRegular, labelPx,
+                                   selected ? theme_.text : theme_.textDim, labelWidth);
+    }
+
+    // ---- 语言 ----
+    drawList.AddText(fonts_, layout_.settingsLanguageHeading.x,
+                     BaselineInRect(layout_.settingsLanguageHeading, kFaceBold, headingPx),
+                     Tr("语言"), kFaceBold, headingPx, theme_.text);
+
+    const Rect& dropdown = layout_.settingsLanguageDropdown;
+    if (dropdown.w > 1.0f) {
+        const bool hovered = MainHover(dropdown);
+        Color background = hovered ? theme_.menuHover : theme_.fieldBg;
+        Color border = theme_.fieldBorder;
+        if (languageMenuOpen_) {
+            border = theme_.accent;
+        }
+        drawList.AddRoundedRect(dropdown, S(8.0f), background);
+        drawList.AddRoundedRectOutline(dropdown, S(8.0f),
+                                       languageMenuOpen_ ? std::max(1.5f, S(1.5f))
+                                                         : std::max(1.0f, S(1.0f)),
+                                       border);
+        const int valuePx = Px(13.0f);
+        drawList.AddTextEllipsized(
+            fonts_, dropdown.x + S(12.0f), BaselineInRect(dropdown, kFaceRegular, valuePx),
+            LanguageLabel(language_), kFaceRegular, valuePx, theme_.text,
+            std::max(0.0f, dropdown.w - S(44.0f)));
+        Rect chevron{dropdown.right() - S(26.0f), dropdown.y + (dropdown.h - S(14.0f)) * 0.5f,
+                     S(14.0f), S(14.0f)};
+        icons::Chevron(drawList, chevron, false, theme_.textDim);
+    }
+
+    if (languageMenuOpen_ && layout_.settingsLanguageMenu.w > 1.0f) {
+        const Rect& menu = layout_.settingsLanguageMenu;
+        drawList.AddRoundedRect(menu, S(10.0f), theme_.menuBg);
+        drawList.AddRoundedRectOutline(menu, S(10.0f), std::max(1.0f, S(1.0f)),
+                                       theme_.menuBorder);
+        const Language options[2] = {Language::English, Language::Chinese};
+        for (int i = 0; i < 2; ++i) {
+            const Rect& item = layout_.settingsLanguageOptions[i];
+            const bool selected = language_ == options[i];
+            const bool hovered = menu.contains(mouseX_, mouseY_) &&
+                                 item.contains(mouseX_, mouseY_);
+            if (hovered) {
+                drawList.AddRoundedRect(item, S(7.0f), theme_.menuHover);
+            }
+            const int itemPx = Px(13.0f);
+            drawList.AddText(fonts_, item.x + S(12.0f),
+                             BaselineInRect(item, kFaceRegular, itemPx),
+                             LanguageLabel(options[i]), kFaceRegular, itemPx,
+                             selected ? theme_.text : theme_.textDim);
+            if (selected) {
+                Rect check{item.right() - S(26.0f), item.y + (item.h - S(14.0f)) * 0.5f,
+                           S(14.0f), S(14.0f)};
+                icons::Check(drawList, check, theme_.accent);
+            }
+        }
+    }
+
+    // ---- 插件主题 ----
+    if (!layout_.settingsPluginIds.empty()) {
+        drawList.AddText(fonts_, layout_.settingsPluginHeading.x,
+                         BaselineInRect(layout_.settingsPluginHeading, kFaceBold, headingPx),
+                         Tr("插件主题"), kFaceBold, headingPx, theme_.text);
+    }
+
+    drawList.SetScissor(layout_.settingsPluginViewport);
+    for (size_t i = 0; i < layout_.settingsPluginOptions.size(); ++i) {
+        if (i >= layout_.settingsPluginIds.size()) {
+            break;
+        }
+        const Rect& option = layout_.settingsPluginOptions[i];
+        if (option.bottom() < layout_.settingsPluginViewport.y ||
+            option.y > layout_.settingsPluginViewport.bottom()) {
+            continue;
+        }
+        const std::string& themeId = layout_.settingsPluginIds[i];
+        Theme preview;
+        const bool built = Plugins().BuildPluginTheme(themeId, &preview);
+        const bool selected = themeSelection_ == themeId;
+        const bool hovered = MainHover(option);
+        Color background = hovered ? theme_.menuHover : theme_.fieldBg;
+        Color border = theme_.fieldBorder;
+        if (selected) {
+            background = Mix(theme_.fieldBg, theme_.accent, theme_.dark ? 0.20f : 0.12f);
+            border = theme_.accent;
+        }
+        drawList.AddRoundedRect(option, S(8.0f), background);
+        drawList.AddRoundedRectOutline(option, S(8.0f),
+                                       selected ? std::max(1.5f, S(1.5f))
+                                                : std::max(1.0f, S(1.0f)),
+                                       border);
+        const Rect swatch{option.x + S(12.0f), option.y + S(10.0f), S(18.0f), S(18.0f)};
+        drawList.AddRect(swatch, built ? preview.contentBg : theme_.fieldBg);
+        drawList.AddRect({swatch.x, swatch.y, swatch.w, S(9.0f)},
+                         built ? preview.navBg : theme_.navBg);
+        drawList.AddRect({swatch.x + S(2.0f), swatch.bottom() - S(4.0f), S(14.0f), S(3.0f)},
+                         built ? preview.accent : theme_.accent);
+        drawList.AddRoundedRectOutline(swatch, S(3.5f), std::max(1.0f, S(1.0f)),
+                                       WithAlpha(theme_.textDim, 190));
+        std::string label = themeId;
+        for (const PluginThemeInfo& info : Plugins().Themes()) {
+            if (info.id == themeId) {
+                label = info.label;
+                break;
+            }
+        }
+        drawList.AddTextEllipsized(
+            fonts_, swatch.right() + S(10.0f),
+            BaselineInRect(option, kFaceRegular, labelPx), label, kFaceRegular, labelPx,
+            selected ? theme_.text : theme_.textDim,
+            std::max(0.0f, option.right() - swatch.right() - S(80.0f)));
+    }
+    drawList.ResetScissor();
+
+    if (layout_.settingsMaxScroll > 0.0f && layout_.settingsPluginViewport.h > S(4.0f)) {
+        const float trackWidth = S(6.0f);
+        const float trackX = layout_.settingsPluginViewport.right() - S(2.0f) - trackWidth;
+        const float trackY = layout_.settingsPluginViewport.y + S(2.0f);
+        const float trackHeight =
+            std::max(0.0f, layout_.settingsPluginViewport.h - S(4.0f));
+        const float contentHeight =
+            layout_.settingsPluginViewport.h + layout_.settingsMaxScroll;
+        const float thumbHeight = std::max(
+            S(28.0f), trackHeight * (layout_.settingsPluginViewport.h /
+                                     std::max(contentHeight, 1.0f)));
+        const float travel = std::max(0.0f, trackHeight - thumbHeight);
+        const float thumbY =
+            trackY + travel * std::clamp(settingsScroll_ / layout_.settingsMaxScroll,
+                                         0.0f, 1.0f);
+        drawList.AddRoundedRect({trackX, trackY, trackWidth, trackHeight},
+                                trackWidth * 0.5f, WithAlpha(theme_.divider, 150));
+        drawList.AddRoundedRect({trackX, thumbY, trackWidth, thumbHeight},
+                                trackWidth * 0.5f, theme_.textDim);
+    }
 }
 
 void StartPage::DrawGearMenu(DrawList& drawList) {
@@ -1574,7 +2012,7 @@ void StartPage::DrawGearMenu(DrawList& drawList) {
     drawList.AddRoundedRect(menu, radius, WithOpacity(theme_.menuBg, alpha));
     drawList.AddRoundedRectOutline(menu, radius, border, WithOpacity(theme_.menuBorder, alpha));
 
-    const char* labels[] = {"刷新列表", "打开项目存储目录"};
+    const char* labels[] = {Tr("刷新列表"), Tr("打开项目存储目录")};
     for (int i = 0; i < 2; ++i) {
         Rect item = layout_.gearItems[i];
         if (item.w <= 0.0f || item.h <= 0.0f) {
@@ -1617,8 +2055,8 @@ void StartPage::DrawRowMenu(DrawList& drawList) {
     drawList.AddRoundedRect(menu, radius, WithOpacity(theme_.menuBg, alpha));
     drawList.AddRoundedRectOutline(menu, radius, border, WithOpacity(theme_.menuBorder, alpha));
 
-    const char* labels[] = {"在文件资源管理器中显示", "从列表中移除项目",
-                            "从磁盘中删除项目"};
+    const char* labels[] = {Tr("在文件资源管理器中显示"), Tr("从列表中移除项目"),
+                            Tr("从磁盘中删除项目")};
     for (int i = 0; i < 3; ++i) {
         Rect item = layout_.rowMenuItems[i];
         if (item.w <= 0.0f || item.h <= 0.0f) {
@@ -1670,18 +2108,18 @@ void StartPage::DrawDeleteDialog(DrawList& drawList) {
     const int titlePx = Px(19.0f);
     drawList.AddText(fonts_, layout_.deleteTitle.x,
                      BaselineInRect(layout_.deleteTitle, kFaceBold, titlePx),
-                     "从磁盘中删除项目？", kFaceBold, titlePx, theme_.text);
+                     Tr("从磁盘中删除项目？"), kFaceBold, titlePx, theme_.text);
 
     const int messagePx = Px(13.0f);
     const std::string message =
-        "“" + projectName + "”及其全部文件将被永久删除。";
+        Tr("“") + projectName + Tr("”及其全部文件将被永久删除。");
     drawList.AddTextEllipsized(fonts_, layout_.deleteMessage.x,
                                BaselineInRect(layout_.deleteMessage, kFaceRegular, messagePx),
                                message, kFaceRegular, messagePx, theme_.text,
                                layout_.deleteMessage.w);
     drawList.AddText(fonts_, layout_.deleteMessage2.x,
                      BaselineInRect(layout_.deleteMessage2, kFaceRegular, messagePx),
-                     "此操作不可撤销。", kFaceRegular, messagePx, theme_.textDim);
+                     Tr("此操作不可撤销。"), kFaceRegular, messagePx, theme_.textDim);
     drawList.AddTextEllipsized(fonts_, layout_.deletePath.x,
                                BaselineInRect(layout_.deletePath, kFaceRegular, Px(12.0f)),
                                projectPath, kFaceRegular, Px(12.0f), theme_.textFaint,
@@ -1697,7 +2135,7 @@ void StartPage::DrawDeleteDialog(DrawList& drawList) {
                              layout_.deleteCancel.contains(mouseX_, mouseY_);
     const bool confirmHover = deleteDialogOpen_ &&
                               layout_.deleteConfirm.contains(mouseX_, mouseY_);
-    DrawSecondaryButton(drawList, layout_.deleteCancel, "取消", cancelHover,
+    DrawSecondaryButton(drawList, layout_.deleteCancel, Tr("取消"), cancelHover,
                         IsPressed(ClickTarget::DeleteCancel));
 
     const Color dangerBase = theme_.dark ? Hex(0xE5484D) : Hex(0xDC2626);
@@ -1709,9 +2147,9 @@ void StartPage::DrawDeleteDialog(DrawList& drawList) {
     }
     drawList.AddRoundedRect(layout_.deleteConfirm, S(9.0f), dangerBackground);
     const int buttonPx = Px(14.0f);
-    const float textWidth = fonts_.Measure("删除", kFaceRegular, buttonPx);
+    const float textWidth = fonts_.Measure(Tr("删除"), kFaceRegular, buttonPx);
     drawList.AddText(fonts_, layout_.deleteConfirm.center().x - textWidth * 0.5f,
-                     BaselineInRect(layout_.deleteConfirm, kFaceRegular, buttonPx), "删除",
+                     BaselineInRect(layout_.deleteConfirm, kFaceRegular, buttonPx), Tr("删除"),
                      kFaceRegular, buttonPx, Hex(0xFFFFFF));
 }
 
@@ -1843,25 +2281,25 @@ void StartPage::DrawNewProjectDialog(DrawList& drawList) {
     const int sidebarTitlePx = Px(14.0f);
     drawList.AddText(fonts_, layout_.dialogSidebarTitle.x,
                      BaselineInRect(layout_.dialogSidebarTitle, kFaceBold, sidebarTitlePx),
-                     "类型", kFaceBold, sidebarTitlePx, theme_.text);
+                     Tr("类型"), kFaceBold, sidebarTitlePx, theme_.text);
 
     const int dialogTitlePx = Px(20.0f);
     drawList.AddText(fonts_, layout_.dialogTitle.x,
                      BaselineInRect(layout_.dialogTitle, kFaceBold, dialogTitlePx),
-                     "新建项目", kFaceBold, dialogTitlePx, theme_.text);
+                     Tr("新建项目"), kFaceBold, dialogTitlePx, theme_.text);
     DrawIconButton(drawList, layout_.dialogClose, DialogHover(layout_.dialogClose));
 
     const int labelPx = Px(13.0f);
     drawList.AddText(fonts_, layout_.nameLabel.x,
-                     BaselineInRect(layout_.nameLabel, kFaceRegular, labelPx), "项目名称",
+                     BaselineInRect(layout_.nameLabel, kFaceRegular, labelPx), Tr("项目名称"),
                      kFaceRegular, labelPx, theme_.textDim);
     drawList.AddText(fonts_, layout_.pathLabel.x,
-                     BaselineInRect(layout_.pathLabel, kFaceRegular, labelPx), "项目路径",
+                     BaselineInRect(layout_.pathLabel, kFaceRegular, labelPx), Tr("项目路径"),
                      kFaceRegular, labelPx, theme_.textDim);
 
-    DrawTextField(drawList, layout_.nameField, name_, "例如：My First World", focus_ == Focus::Name,
+    DrawTextField(drawList, layout_.nameField, name_, Tr("例如：My First World"), focus_ == Focus::Name,
                   Px(14.0f), S(12.0f), S(12.0f));
-    DrawTextField(drawList, layout_.pathField, path_, "选择项目保存位置", focus_ == Focus::Path,
+    DrawTextField(drawList, layout_.pathField, path_, Tr("选择项目保存位置"), focus_ == Focus::Path,
                   Px(13.0f), S(12.0f), S(12.0f));
 
     const bool browseHover = DialogHover(layout_.browseButton);
@@ -1870,7 +2308,7 @@ void StartPage::DrawNewProjectDialog(DrawList& drawList) {
     {
         const int browsePx = Px(13.0f);
         const float folderSize = S(15.0f);
-        const float textWidth = fonts_.Measure("浏览", kFaceRegular, browsePx);
+        const float textWidth = fonts_.Measure(Tr("浏览"), kFaceRegular, browsePx);
         const float gap = S(6.0f);
         const float groupWidth = folderSize + gap + textWidth;
         const float startX = layout_.browseButton.center().x - groupWidth * 0.5f;
@@ -1880,7 +2318,7 @@ void StartPage::DrawNewProjectDialog(DrawList& drawList) {
                        folderSize, folderSize},
                       theme_.textDim);
         drawList.AddText(fonts_, startX + folderSize + gap,
-                         BaselineInRect(layout_.browseButton, kFaceRegular, browsePx), "浏览",
+                         BaselineInRect(layout_.browseButton, kFaceRegular, browsePx), Tr("浏览"),
                          kFaceRegular, browsePx, theme_.text);
     }
 
@@ -1926,7 +2364,7 @@ void StartPage::DrawNewProjectDialog(DrawList& drawList) {
 
     std::string targetName = TrimAscii(name_.text);
     if (targetName.empty()) {
-        targetName = "项目名称";
+        targetName = Tr("项目名称");
     }
     const std::string trimmedPath = TrimAscii(path_.text);
     std::string target;
@@ -1934,7 +2372,7 @@ void StartPage::DrawNewProjectDialog(DrawList& drawList) {
         const std::filesystem::path parent = platform::PathFromUtf8(trimmedPath);
         target = platform::PathToUtf8(parent / platform::Utf8ToWide(targetName));
     }
-    const std::string hint = target.empty() ? "创建位置：—" : "创建位置：" + target;
+    const std::string hint = target.empty() ? Tr("创建位置：—") : Tr("创建位置：") + target;
     drawList.AddTextEllipsized(fonts_, layout_.hint.x,
                                BaselineInRect(layout_.hint, kFaceRegular, Px(12.0f)), hint,
                                kFaceRegular, Px(12.0f), theme_.textFaint, layout_.hint.w);
@@ -1948,9 +2386,9 @@ void StartPage::DrawNewProjectDialog(DrawList& drawList) {
 
     const bool createHover = DialogHover(layout_.createButton);
     const bool cancelHover = DialogHover(layout_.cancelButton);
-    DrawSecondaryButton(drawList, layout_.cancelButton, "取消", cancelHover,
+    DrawSecondaryButton(drawList, layout_.cancelButton, Tr("取消"), cancelHover,
                         IsPressed(ClickTarget::DialogCancel));
-    DrawPrimaryButton(drawList, layout_.createButton, "创建", createHover,
+    DrawPrimaryButton(drawList, layout_.createButton, Tr("创建"), createHover,
                       IsPressed(ClickTarget::DialogCreate), false);
 }
 
@@ -1991,6 +2429,10 @@ void StartPage::Draw(DrawList& drawList) {
 
     if (section_ == Section::Projects) {
         DrawProjectsPage(drawList);
+    } else if (section_ == Section::Help) {
+        DrawHelpPage(drawList);
+    } else if (section_ == Section::Settings) {
+        DrawSettingsPage(drawList);
     } else {
         DrawPlaceholderPage(drawList);
     }

@@ -1,9 +1,11 @@
 #include "ui/pages/settings_page.h"
 
 #include "plugin/plugin_manager.h"
+#include "core/i18n.h"
 #include "core/platform.h"
 #include "render/draw.h"
 #include "render/font.h"
+#include "render/icons.h"
 
 #include <GLFW/glfw3.h>
 
@@ -19,7 +21,10 @@ namespace {
 constexpr int kFaceRegular = 0;
 constexpr int kFaceBold = 1;
 
-const char* const kRepoMenuLabels[5] = {"剪切", "复制", "粘贴", "全选", "清空"};
+const char* RepoMenuLabel(int index) {
+    static const char* const kLabels[] = {"剪切", "复制", "粘贴", "全选", "清空"};
+    return index >= 0 && index < 5 ? Tr(kLabels[index]) : "";
+}
 const char* const kRepoMenuShortcuts[5] = {"Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+A", ""};
 
 constexpr TextEditLimits kRepoEditLimits{512, 256, true, false};
@@ -97,6 +102,11 @@ void SettingsPage::SetTheme(const Theme& theme) { theme_ = theme; }
 
 void SettingsPage::SetThemeMode(ThemeMode mode) { themeMode_ = mode; }
 
+void SettingsPage::SetLanguage(Language language) {
+    language_ = language;
+    languageMenuOpen_ = false;
+}
+
 void SettingsPage::SetTab(Tab tab) {
     if (tab_ == tab) {
         return;
@@ -109,6 +119,7 @@ void SettingsPage::SetTab(Tab tab) {
     repoFocused_ = false;
     repoDragging_ = false;
     repoMenuOpen_ = false;
+    languageMenuOpen_ = false;
     editingSettingPlugin_ = -1;
     editingSettingIndex_ = -1;
     settingEditText_.clear();
@@ -164,6 +175,7 @@ void SettingsPage::ResetForPreview() {
     tab_ = Tab::Appearance;
     captureAction_ = -1;
     settingsMessage_.clear();
+    languageMenuOpen_ = false;
     ClearPress();
 }
 
@@ -224,7 +236,7 @@ void SettingsPage::SaveShortcuts() {
         return;
     }
     if (!shortcuts_.Save(settingsPath_)) {
-        settingsMessage_ = "无法保存快捷键设置";
+        settingsMessage_ = Tr("无法保存快捷键设置");
     }
 }
 
@@ -236,7 +248,7 @@ void SettingsPage::StartGithubInstall() {
     const size_t first = spec.find_first_not_of(" \t\r\n");
     const size_t last = spec.find_last_not_of(" \t\r\n");
     if (first == std::string::npos) {
-        pluginMessage_ = "请输入 GitHub 仓库，例如 owner/repo";
+        pluginMessage_ = Tr("请输入 GitHub 仓库，例如 owner/repo");
         pluginMessageError_ = true;
         return;
     }
@@ -251,7 +263,8 @@ void SettingsPage::StartGithubInstall() {
     installOk_ = false;
     installExtracted_.clear();
     installError_.clear();
-    pluginMessage_ = mirror_ ? "正在通过国内镜像下载并安装…" : "正在从 GitHub 下载并安装…";
+    pluginMessage_ = mirror_ ? Tr("正在通过国内镜像下载并安装…")
+                             : Tr("正在从 GitHub 下载并安装…");
     pluginMessageError_ = false;
     repoFocused_ = false;
     repoDragging_ = false;
@@ -278,7 +291,8 @@ void SettingsPage::PollInstall() {
     installRunning_.store(false);
     installDone_.store(false);
     if (!installOk_) {
-        pluginMessage_ = "安装失败：" + (installError_.empty() ? "下载失败" : installError_);
+        pluginMessage_ = std::string(Tr("安装失败：")) +
+                         (installError_.empty() ? Tr("下载失败") : installError_);
         pluginMessageError_ = true;
         return;
     }
@@ -290,11 +304,12 @@ void SettingsPage::PollInstall() {
     }
     Plugins().Rescan();
     if (ok) {
-        pluginMessage_ = "插件安装成功";
+        pluginMessage_ = Tr("插件安装成功");
         pluginMessageError_ = false;
         repoEdit_ = TextEditState{};
     } else {
-        pluginMessage_ = "安装失败：" + (error.empty() ? "未知错误" : error);
+        pluginMessage_ = std::string(Tr("安装失败：")) +
+                         (error.empty() ? Tr("未知错误") : error);
         pluginMessageError_ = true;
     }
 }
@@ -413,10 +428,11 @@ void SettingsPage::ApplySettingValue(int pluginIndex, int settingIndex,
     const PluginSettingDef& def = info.settings[static_cast<size_t>(settingIndex)];
     std::string error;
     if (Plugins().SetConfigValue(info.id, def.key, value, &error)) {
-        pluginMessage_ = "已更新设置：" + def.label;
+        pluginMessage_ = Tr("已更新设置：") + def.label;
         pluginMessageError_ = false;
     } else {
-        pluginMessage_ = "保存设置失败：" + (error.empty() ? "未知错误" : error);
+        pluginMessage_ = std::string(Tr("保存设置失败：")) +
+                         (error.empty() ? Tr("未知错误") : error);
         pluginMessageError_ = true;
     }
 }
@@ -463,7 +479,7 @@ void SettingsPage::CommitSettingEdit(bool cancel) {
             ok = false;
         }
         if (!ok) {
-            pluginMessage_ = "请输入有效数字";
+            pluginMessage_ = Tr("请输入有效数字");
             pluginMessageError_ = true;
             return;
         }
@@ -584,7 +600,7 @@ void SettingsPage::HandleInput(const UiInput& input) {
                     }
                 }
                 if (conflict) {
-                    settingsMessage_ = "该快捷键已被其他操作使用";
+                    settingsMessage_ = Tr("该快捷键已被其他操作使用");
                 } else {
                     shortcuts_.SetPluginShortcutBinding(pluginIndex, binding);
                     settingsMessage_.clear();
@@ -596,9 +612,9 @@ void SettingsPage::HandleInput(const UiInput& input) {
             const auto action = static_cast<ShortcutAction>(captureAction_);
             const int conflict = FindConflict(binding, action);
             if (conflict >= 0) {
-                settingsMessage_ = std::string("该快捷键已被“") +
+                settingsMessage_ = std::string(Tr("该快捷键已被“")) +
                                    ShortcutActionLabel(static_cast<ShortcutAction>(conflict)) +
-                                   "”使用";
+                                   Tr("”使用");
                 captureAction_ = -1;
                 break;
             }
@@ -609,6 +625,10 @@ void SettingsPage::HandleInput(const UiInput& input) {
             break;
         }
     } else if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+        if (tab_ == Tab::Appearance && languageMenuOpen_) {
+            languageMenuOpen_ = false;
+            return;
+        }
         if (tab_ == Tab::Plugins && repoMenuOpen_) {
             CloseRepoMenu();
             return;
@@ -679,27 +699,49 @@ void SettingsPage::HandleInput(const UiInput& input) {
         }
         bool pressedTheme = false;
         if (!pressedTab && tab_ == Tab::Appearance) {
-            for (int i = 0; i < 3; ++i) {
-                if (layout_.themeOptions[i].w > 1.0f &&
-                    layout_.themeOptions[i].contains(input.mouseX, input.mouseY)) {
-                    SetPress(PressKind::ThemeOption, ShortcutAction::Count, i);
+            if (languageMenuOpen_) {
+                bool menuOption = false;
+                for (int i = 0; i < 2; ++i) {
+                    if (layout_.languageOptions[i].contains(input.mouseX, input.mouseY)) {
+                        SetPress(PressKind::LanguageOption, ShortcutAction::Count, i);
+                        menuOption = true;
+                        break;
+                    }
+                }
+                if (!menuOption) {
+                    languageMenuOpen_ = false;
+                }
+                pressedTheme = true;
+            } else if (layout_.languageDropdown.w > 1.0f &&
+                       layout_.languageDropdown.contains(input.mouseX, input.mouseY)) {
+                SetPress(PressKind::LanguageDropdown);
+                pressedTheme = true;
+            }
+            if (!pressedTheme) {
+                for (int i = 0; i < 3; ++i) {
+                    if (layout_.themeOptions[i].w > 1.0f &&
+                        layout_.themeOptions[i].contains(input.mouseX, input.mouseY)) {
+                        SetPress(PressKind::ThemeOption, ShortcutAction::Count, i);
+                        pressedTheme = true;
+                        break;
+                    }
+                }
+            }
+            if (!pressedTheme) {
+                for (size_t i = 0; i < layout_.pluginThemeOptions.size(); ++i) {
+                    if (!layout_.listViewport.contains(input.mouseX, input.mouseY) ||
+                        !layout_.pluginThemeOptions[i].contains(input.mouseX, input.mouseY)) {
+                        continue;
+                    }
+                    const std::string id = layout_.pluginThemeIds[i];
+                    pluginTheme_ = id;
+                    captureAction_ = -1;
+                    settingsMessage_.clear();
+                    press_ = PressState{};
+                    if (onPluginThemeSelected) onPluginThemeSelected(id);
                     pressedTheme = true;
                     break;
                 }
-            }
-            for (size_t i = 0; i < layout_.pluginThemeOptions.size(); ++i) {
-                if (!layout_.listViewport.contains(input.mouseX, input.mouseY) ||
-                    !layout_.pluginThemeOptions[i].contains(input.mouseX, input.mouseY)) {
-                    continue;
-                }
-                const std::string id = layout_.pluginThemeIds[i];
-                pluginTheme_ = id;
-                captureAction_ = -1;
-                settingsMessage_.clear();
-                press_ = PressState{};
-                if (onPluginThemeSelected) onPluginThemeSelected(id);
-                pressedTheme = true;
-                break;
             }
         }
         if (tab_ == Tab::Plugins && input.mousePressed) {
@@ -918,14 +960,14 @@ void SettingsPage::HandleInput(const UiInput& input) {
             if (onInstallFromDisk) {
                 ok = onInstallFromDisk(error);
             } else {
-                error = "无法打开文件夹选择窗口";
+                error = Tr("无法打开文件夹选择窗口");
             }
             if (ok) {
                 Plugins().Rescan();
-                pluginMessage_ = "插件安装成功";
+                pluginMessage_ = Tr("插件安装成功");
                 pluginMessageError_ = false;
             } else if (!error.empty()) {
-                pluginMessage_ = "安装失败：" + error;
+                pluginMessage_ = std::string(Tr("安装失败：")) + error;
                 pluginMessageError_ = true;
             }
         } else if (IsPressed(PressKind::PluginSettingControl) ||
@@ -1005,11 +1047,13 @@ void SettingsPage::HandleInput(const UiInput& input) {
                                           : Plugins().SetEnabled(info.id, enable, &error);
                 if (ok) {
                     pluginMessage_ =
-                        (needTrust ? "已信任并启用：" : std::string(enable ? "已启用：" : "已禁用：")) +
+                        (needTrust ? Tr("已信任并启用：")
+                                   : std::string(enable ? Tr("已启用：") : Tr("已禁用："))) +
                         info.name;
                     pluginMessageError_ = false;
                 } else {
-                    pluginMessage_ = "操作失败：" + (error.empty() ? "未知错误" : error);
+                    pluginMessage_ = std::string(Tr("操作失败：")) +
+                                     (error.empty() ? Tr("未知错误") : error);
                     pluginMessageError_ = true;
                 }
             }
@@ -1019,11 +1063,27 @@ void SettingsPage::HandleInput(const UiInput& input) {
                 const PluginInfo& info = infos[static_cast<size_t>(press_.index)];
                 std::string error;
                 if (Plugins().Uninstall(info.id, &error)) {
-                    pluginMessage_ = "已卸载：" + info.name;
+                    pluginMessage_ = Tr("已卸载：") + info.name;
                     pluginMessageError_ = false;
                 } else {
-                    pluginMessage_ = "卸载失败：" + (error.empty() ? "未知错误" : error);
+                    pluginMessage_ = std::string(Tr("卸载失败：")) +
+                                     (error.empty() ? Tr("未知错误") : error);
                     pluginMessageError_ = true;
+                }
+            }
+        } else if (IsPressed(PressKind::LanguageDropdown) &&
+                   layout_.languageDropdown.contains(input.mouseX, input.mouseY)) {
+            languageMenuOpen_ = !languageMenuOpen_;
+        } else if (IsPressed(PressKind::LanguageOption) && press_.index >= 0 &&
+                   press_.index < 2 &&
+                   layout_.languageOptions[press_.index].contains(input.mouseX,
+                                                                  input.mouseY)) {
+            const Language next = press_.index == 0 ? Language::English : Language::Chinese;
+            languageMenuOpen_ = false;
+            if (language_ != next) {
+                language_ = next;
+                if (onLanguageChanged) {
+                    onLanguageChanged(next);
                 }
             }
         } else if (IsPressed(PressKind::ThemeOption) && press_.index >= 0 &&
@@ -1093,7 +1153,31 @@ void SettingsPage::ComputeLayout() {
                 contentX + static_cast<float>(i) * (themeWidth + themeGap), themeY,
                 themeWidth, S(44.0f)};
         }
-        const float pluginTop = themeY + S(44.0f) + S(12.0f);
+
+        layout.languageHeading = {contentX, themeY + S(44.0f) + S(22.0f), contentWidth,
+                                  S(20.0f)};
+        const float dropdownWidth = std::min(contentWidth, S(240.0f));
+        layout.languageDropdown = {contentX, layout.languageHeading.bottom() + S(8.0f),
+                                   dropdownWidth, S(36.0f)};
+        const float langMenuPad = S(4.0f);
+        const float langOptionHeight = S(34.0f);
+        const float langMenuHeight = langOptionHeight * 2.0f + langMenuPad * 2.0f;
+        float langMenuY = layout.languageDropdown.bottom() + S(4.0f);
+        if (langMenuY + langMenuHeight > height_ - S(8.0f)) {
+            langMenuY = std::max(S(8.0f), layout.languageDropdown.y - S(4.0f) -
+                                              langMenuHeight);
+        }
+        layout.languageMenu = {layout.languageDropdown.x, langMenuY, dropdownWidth,
+                               langMenuHeight};
+        for (int i = 0; i < 2; ++i) {
+            layout.languageOptions[i] = {
+                layout.languageMenu.x + langMenuPad,
+                layout.languageMenu.y + langMenuPad +
+                    static_cast<float>(i) * langOptionHeight,
+                std::max(0.0f, dropdownWidth - langMenuPad * 2.0f), langOptionHeight};
+        }
+
+        const float pluginTop = layout.languageDropdown.bottom() + S(18.0f);
         const float pluginBottom = height_ - S(20.0f);
         layout.listViewport = {contentX, pluginTop, contentWidth,
                                std::max(0.0f, pluginBottom - pluginTop)};
@@ -1347,6 +1431,17 @@ void SettingsPage::UpdateCursor() {
         }
     }
     if (tab_ == Tab::Appearance) {
+        if (languageMenuOpen_) {
+            if (layout_.languageMenu.contains(mouseX_, mouseY_)) {
+                cursor_ = CursorType::Hand;
+            }
+            return;
+        }
+        if (layout_.languageDropdown.w > 1.0f &&
+            layout_.languageDropdown.contains(mouseX_, mouseY_)) {
+            cursor_ = CursorType::Hand;
+            return;
+        }
         for (const Rect& option : layout_.themeOptions) {
             if (option.w > 1.0f && option.contains(mouseX_, mouseY_)) {
                 cursor_ = CursorType::Hand;
@@ -1452,11 +1547,11 @@ void SettingsPage::Draw(DrawList& drawList) {
 
     const int sidebarTitlePx = Px(18.0f);
     drawList.AddText(fonts_, layout_.sidebarTitle.x,
-                     BaselineInRect(layout_.sidebarTitle, kFaceBold, sidebarTitlePx), "设置",
+                     BaselineInRect(layout_.sidebarTitle, kFaceBold, sidebarTitlePx), Tr("设置"),
                      kFaceBold, sidebarTitlePx, theme_.text);
 
     const int tabPx = Px(14.0f);
-    const char* tabLabels[3] = {"外观", "快捷键", "插件"};
+    const char* tabLabels[3] = {Tr("界面"), Tr("快捷键"), Tr("插件")};
     for (int i = 0; i < 3; ++i) {
         const bool selected = static_cast<int>(tab_) == i;
         const bool hovered = layout_.tabs[i].contains(mouseX_, mouseY_);
@@ -1473,12 +1568,12 @@ void SettingsPage::Draw(DrawList& drawList) {
     const int headingPx = Px(15.0f);
     if (tab_ == Tab::Appearance) {
     drawList.AddText(fonts_, layout_.appearanceHeading.x,
-                     BaselineInRect(layout_.appearanceHeading, kFaceBold, headingPx), "外观",
+                     BaselineInRect(layout_.appearanceHeading, kFaceBold, headingPx), Tr("界面"),
                      kFaceBold, headingPx, theme_.text);
     const int appearanceHintPx = Px(12.0f);
     drawList.AddText(fonts_, layout_.appearanceHint.x,
                      BaselineInRect(layout_.appearanceHint, kFaceRegular, appearanceHintPx),
-                     "主题颜色", kFaceRegular, appearanceHintPx, theme_.textFaint);
+                     Tr("主题"), kFaceRegular, appearanceHintPx, theme_.textFaint);
 
     const ThemeMode modes[3] = {ThemeMode::System, ThemeMode::Light, ThemeMode::Dark};
     for (int i = 0; i < 3; ++i) {
@@ -1528,6 +1623,62 @@ void SettingsPage::Draw(DrawList& drawList) {
                                    ThemeModeLabel(mode), kFaceRegular, labelPx,
                                    selected ? theme_.text : theme_.textDim, labelWidth);
     }
+
+    // ---- 语言 ----
+    const int languageHeadingPx = Px(12.0f);
+    drawList.AddText(fonts_, layout_.languageHeading.x,
+                     BaselineInRect(layout_.languageHeading, kFaceRegular, languageHeadingPx),
+                     Tr("语言"), kFaceRegular, languageHeadingPx, theme_.textDim);
+    const Rect& dropdown = layout_.languageDropdown;
+    if (dropdown.w > 1.0f) {
+        const bool hovered = !languageMenuOpen_ && dropdown.contains(mouseX_, mouseY_);
+        Color background = hovered ? theme_.menuHover : theme_.fieldBg;
+        Color border = theme_.fieldBorder;
+        if (languageMenuOpen_) {
+            border = theme_.accent;
+        }
+        drawList.AddRoundedRect(dropdown, S(7.0f), background);
+        drawList.AddRoundedRectOutline(dropdown, S(7.0f),
+                                       languageMenuOpen_ ? std::max(1.5f, S(1.5f))
+                                                         : std::max(1.0f, S(1.0f)),
+                                       border);
+        const int valuePx = Px(13.0f);
+        drawList.AddTextEllipsized(
+            fonts_, dropdown.x + S(10.0f), BaselineInRect(dropdown, kFaceRegular, valuePx),
+            LanguageLabel(language_), kFaceRegular, valuePx, theme_.text,
+            std::max(0.0f, dropdown.w - S(40.0f)));
+        Rect chevron{dropdown.right() - S(24.0f), dropdown.y + (dropdown.h - S(12.0f)) * 0.5f,
+                     S(12.0f), S(12.0f)};
+        icons::Chevron(drawList, chevron, false, theme_.textDim);
+    }
+
+    if (languageMenuOpen_ && layout_.languageMenu.w > 1.0f) {
+        const Rect& menu = layout_.languageMenu;
+        drawList.AddRoundedRect(menu, S(8.0f), theme_.menuBg);
+        drawList.AddRoundedRectOutline(menu, S(8.0f), std::max(1.0f, S(1.0f)),
+                                       theme_.menuBorder);
+        const Language options[2] = {Language::English, Language::Chinese};
+        const int itemPx = Px(13.0f);
+        for (int i = 0; i < 2; ++i) {
+            const Rect& item = layout_.languageOptions[i];
+            const bool selected = language_ == options[i];
+            const bool hovered =
+                menu.contains(mouseX_, mouseY_) && item.contains(mouseX_, mouseY_);
+            if (hovered) {
+                drawList.AddRoundedRect(item, S(6.0f), theme_.menuHover);
+            }
+            drawList.AddText(fonts_, item.x + S(10.0f),
+                             BaselineInRect(item, kFaceRegular, itemPx),
+                             LanguageLabel(options[i]), kFaceRegular, itemPx,
+                             selected ? theme_.text : theme_.textDim);
+            if (selected) {
+                Rect check{item.right() - S(24.0f), item.y + (item.h - S(12.0f)) * 0.5f,
+                           S(12.0f), S(12.0f)};
+                icons::Check(drawList, check, theme_.accent);
+            }
+        }
+    }
+
     drawList.SetScissor(layout_.listViewport);
     for (size_t i = 0; i < layout_.pluginThemeOptions.size(); ++i) {
         if (i >= layout_.pluginThemeIds.size()) break;
@@ -1572,7 +1723,7 @@ void SettingsPage::Draw(DrawList& drawList) {
             BaselineInRect(option, kFaceRegular, labelPx), label, kFaceRegular, labelPx,
             selected ? theme_.text : theme_.textDim,
             std::max(0.0f, option.right() - swatch.right() - S(80.0f)));
-        const std::string tag = "插件主题";
+        const std::string tag = Tr("插件主题");
         const int tagPx = Px(11.0f);
         drawList.AddText(fonts_, option.right() - S(12.0f) -
                                       fonts_.Measure(tag, kFaceRegular, tagPx),
@@ -1602,14 +1753,14 @@ void SettingsPage::Draw(DrawList& drawList) {
     }
     } else if (tab_ == Tab::Shortcuts) {
     drawList.AddText(fonts_, layout_.heading.x,
-                     BaselineInRect(layout_.heading, kFaceBold, headingPx), "快捷键",
+                     BaselineInRect(layout_.heading, kFaceBold, headingPx), Tr("快捷键"),
                      kFaceBold, headingPx, theme_.text);
 
     const int hintPx = Px(12.0f);
-    std::string hint = "点击右侧按键可重新绑定快捷键";
+    std::string hint = Tr("点击右侧按键可重新绑定快捷键");
     Color hintColor = theme_.textFaint;
     if (captureAction_ >= 0 || capturePlugin_ >= 0) {
-        hint = "按下新的快捷键，按 Esc 取消";
+        hint = Tr("按下新的快捷键，按 Esc 取消");
         hintColor = theme_.accent;
     } else if (!settingsMessage_.empty()) {
         hint = settingsMessage_;
@@ -1671,7 +1822,7 @@ void SettingsPage::Draw(DrawList& drawList) {
             border);
 
         const std::string text =
-            capturing ? "按下快捷键…" : shortcuts_.Display(action);
+            capturing ? Tr("按下快捷键…") : shortcuts_.Display(action);
         const Color textColor = capturing ? theme_.accent : theme_.text;
         const float textWidth = fonts_.Measure(text, kFaceRegular, keyPx);
         const float available = std::max(0.0f, button.w - S(16.0f));
@@ -1714,7 +1865,7 @@ void SettingsPage::Draw(DrawList& drawList) {
         drawList.AddRoundedRect(button, S(8.0f), background);
         drawList.AddRoundedRectOutline(button, S(8.0f), std::max(1.0f, S(1.0f)), border);
         const std::string text = capturing
-                                     ? "按下快捷键…"
+                                     ? Tr("按下快捷键…")
                                      : shortcuts_.DisplayPluginShortcut(static_cast<int>(pi));
         const float textWidth = fonts_.Measure(text, kFaceRegular, keyPx);
         const float available = std::max(0.0f, button.w - S(16.0f));
@@ -1759,11 +1910,11 @@ void SettingsPage::Draw(DrawList& drawList) {
     drawList.AddRoundedRectOutline(layout_.restoreButton, S(9.0f),
                                    std::max(1.0f, S(1.0f)), restoreBorder);
     const int restorePx = Px(14.0f);
-    const float restoreTextWidth = fonts_.Measure("恢复默认", kFaceRegular, restorePx);
+    const float restoreTextWidth = fonts_.Measure(Tr("恢复默认"), kFaceRegular, restorePx);
     drawList.AddText(fonts_,
                      layout_.restoreButton.center().x - restoreTextWidth * 0.5f,
                      BaselineInRect(layout_.restoreButton, kFaceRegular, restorePx),
-                     "恢复默认", kFaceRegular, restorePx, theme_.text);
+                     Tr("恢复默认"), kFaceRegular, restorePx, theme_.text);
     } else {
         DrawPluginsTab(drawList);
     }
@@ -1772,12 +1923,12 @@ void SettingsPage::Draw(DrawList& drawList) {
 void SettingsPage::DrawPluginsTab(DrawList& drawList) {
     const int headingPx = Px(15.0f);
     drawList.AddText(fonts_, layout_.heading.x,
-                     BaselineInRect(layout_.heading, kFaceBold, headingPx), "插件",
+                     BaselineInRect(layout_.heading, kFaceBold, headingPx), Tr("插件"),
                      kFaceBold, headingPx, theme_.text);
     const int hintPx = Px(12.0f);
     drawList.AddTextEllipsized(fonts_, layout_.hint.x,
                                BaselineInRect(layout_.hint, kFaceRegular, hintPx),
-                               "安装并管理原生 C++ 插件（DLL）", kFaceRegular, hintPx,
+                               Tr("安装并管理原生 C++ 插件（DLL）"), kFaceRegular, hintPx,
                                theme_.textFaint, layout_.hint.w);
 
     const bool busy = installRunning_.load();
@@ -1805,7 +1956,7 @@ void SettingsPage::DrawPluginsTab(DrawList& drawList) {
         drawList.SetScissor(textClip);
         if (!hasText) {
             drawList.AddTextEllipsized(fonts_, field.x + inset, baseline,
-                                       "GitHub 仓库，例如 owner/repo", kFaceRegular, textPx,
+                                       Tr("GitHub 仓库，例如 owner/repo"), kFaceRegular, textPx,
                                        theme_.textFaint,
                                        std::max(0.0f, field.w - inset * 2.0f));
         } else {
@@ -1877,7 +2028,7 @@ void SettingsPage::DrawPluginsTab(DrawList& drawList) {
             drawList.AddRoundedRectOutline(button, S(8.0f), border, theme_.fieldBorder);
         }
         const int px = Px(13.0f);
-        const std::string label = busy ? "正在安装…" : "从 GitHub 安装";
+        const std::string label = busy ? Tr("正在安装…") : Tr("从 GitHub 安装");
         const Color textColor =
             canInstallGithub ? theme_.accentText
                              : (busy ? theme_.text : theme_.textFaint);
@@ -1900,7 +2051,7 @@ void SettingsPage::DrawPluginsTab(DrawList& drawList) {
         drawList.AddRoundedRect(button, S(8.0f), bg);
         drawList.AddRoundedRectOutline(button, S(8.0f), border, outline);
         const int px = Px(13.0f);
-        const std::string label = "从磁盘安装";
+        const std::string label = Tr("从磁盘安装");
         const float width = fonts_.Measure(label, kFaceRegular, px);
         drawList.AddText(fonts_, button.center().x - width * 0.5f,
                          BaselineInRect(button, kFaceRegular, px), label, kFaceRegular, px,
@@ -1924,7 +2075,7 @@ void SettingsPage::DrawPluginsTab(DrawList& drawList) {
         }
         const int px = Px(13.0f);
         drawList.AddText(fonts_, box.right() + S(8.0f),
-                         BaselineInRect(toggle, kFaceRegular, px), "使用国内镜像",
+                         BaselineInRect(toggle, kFaceRegular, px), Tr("使用国内镜像"),
                          kFaceRegular, px,
                          toggle.contains(mouseX_, mouseY_) ? theme_.text : theme_.textDim);
     }
@@ -1946,7 +2097,7 @@ void SettingsPage::DrawPluginsTab(DrawList& drawList) {
     const int metaPx = Px(12.0f);
     const int descPx = Px(12.0f);
     if (infos.empty()) {
-        const std::string empty = "尚未安装插件，可从上方 GitHub 仓库或本地磁盘安装";
+        const std::string empty = Tr("尚未安装插件，可从上方 GitHub 仓库或本地磁盘安装");
         const float width = fonts_.Measure(empty, kFaceRegular, metaPx);
         const float x = layout_.pluginList.x +
                         std::max(0.0f, (layout_.pluginList.w - width) * 0.5f);
@@ -1994,24 +2145,24 @@ void SettingsPage::DrawPluginsTab(DrawList& drawList) {
         // Author + status line.
         std::string meta;
         if (!info.author.empty()) {
-            meta = "作者：" + info.author;
+            meta = Tr("作者：") + info.author;
         }
         const char* status = "";
         if (info.thirdParty && !info.trusted) {
-            status = "第三方插件 · 需要信任";
+            status = Tr("第三方插件 · 需要信任");
         } else if (!info.enabled) {
-            status = "已禁用";
+            status = Tr("已禁用");
         } else if (!info.error.empty()) {
-            status = "加载失败";
+            status = Tr("加载失败");
         } else if (info.loaded) {
-            status = "已启用";
+            status = Tr("已启用");
         } else {
-            status = "已启用（未加载）";
+            status = Tr("已启用（未加载）");
         }
         if (!meta.empty()) {
             meta += "  ·  ";
         }
-        if (info.thirdParty) meta += "第三方  ·  ";
+        if (info.thirdParty) meta += Tr("第三方  ·  ");
         meta += status;
         const Color metaColor =
             info.enabled && !info.error.empty() ? theme_.danger : theme_.textDim;
@@ -2053,7 +2204,7 @@ void SettingsPage::DrawPluginsTab(DrawList& drawList) {
             drawList.AddRoundedRectOutline(toggleBtn, S(7.0f), border, outline);
             const bool needTrust = info.thirdParty && !info.trusted;
             const std::string label =
-                needTrust ? "信任并启用" : (info.enabled ? "禁用" : "启用");
+                needTrust ? Tr("信任并启用") : (info.enabled ? Tr("禁用") : Tr("启用"));
             const int px = Px(12.0f);
             const float width = fonts_.Measure(label, kFaceRegular, px);
             drawList.AddText(fonts_, toggleBtn.center().x - width * 0.5f,
@@ -2075,7 +2226,7 @@ void SettingsPage::DrawPluginsTab(DrawList& drawList) {
                                   : theme_.fieldBorder;
             drawList.AddRoundedRect(uninstallBtn, S(7.0f), bg);
             drawList.AddRoundedRectOutline(uninstallBtn, S(7.0f), border, outline);
-            const std::string label = "卸载";
+            const std::string label = Tr("卸载");
             const int px = Px(12.0f);
             const float width = fonts_.Measure(label, kFaceRegular, px);
             drawList.AddText(fonts_, uninstallBtn.center().x - width * 0.5f,
@@ -2131,7 +2282,7 @@ void SettingsPage::DrawPluginsTab(DrawList& drawList) {
                     drawList.AddText(
                         fonts_, box.right() + S(8.0f),
                         BaselineInRect(srow.control, kFaceRegular, settingLabelPx),
-                        on ? "开启" : "关闭", kFaceRegular, settingLabelPx,
+                        on ? Tr("开启") : Tr("关闭"), kFaceRegular, settingLabelPx,
                         hover ? theme_.text : theme_.textDim);
                 } else if (def.type == "select") {
                     const bool hover = srow.control.contains(mouseX_, mouseY_);
@@ -2218,7 +2369,7 @@ void SettingsPage::DrawPluginsTab(DrawList& drawList) {
                     } else if (value.empty() && def.type == "text") {
                         drawList.AddTextEllipsized(
                             fonts_, field.x + inset, baseline,
-                            def.type == "number" ? "0" : "输入文本", kFaceRegular, textPx,
+                            def.type == "number" ? "0" : Tr("输入文本"), kFaceRegular, textPx,
                             theme_.textFaint, std::max(0.0f, field.w - inset * 2.0f));
                     } else {
                         drawList.AddTextEllipsized(
@@ -2273,7 +2424,7 @@ void SettingsPage::DrawPluginsTab(DrawList& drawList) {
             }
             drawList.AddText(
                 fonts_, item.x + S(10.0f),
-                BaselineInRect(item, kFaceRegular, labelPx), kRepoMenuLabels[i],
+                BaselineInRect(item, kFaceRegular, labelPx), RepoMenuLabel(i),
                 kFaceRegular, labelPx,
                 enabled ? (hover ? theme_.text : theme_.textDim) : theme_.textFaint);
             if (kRepoMenuShortcuts[i][0] != '\0') {

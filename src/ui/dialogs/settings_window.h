@@ -11,6 +11,7 @@
 
 #include "render/font.h"
 #include "render/theme.h"
+#include "core/i18n.h"
 #include "core/ui_types.h"
 
 struct GLFWwindow;
@@ -39,6 +40,7 @@ public:
     void ApplyTheme(bool darkTheme);
     void SetThemeMode(ThemeMode mode);
     void SetPluginTheme(const std::string& id);
+    void SetLanguage(Language language);
     bool RenderFrame();
 
     bool ShouldClose() const;
@@ -47,6 +49,7 @@ public:
 
     std::function<void(ThemeMode)> onThemeModeChanged;
     std::function<void(const std::string&)> onPluginThemeSelected;
+    std::function<void(Language)> onLanguageChanged;
 
 private:
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -71,6 +74,7 @@ private:
     bool dark_ = true;
     bool validationEnabled_ = false;
     Theme theme_ = MakeTheme(true);
+    Language language_ = Language::Chinese;
 
     FontAtlas fonts_;
     std::unique_ptr<VulkanContext> vulkan_;

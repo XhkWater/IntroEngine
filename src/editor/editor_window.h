@@ -11,6 +11,7 @@
 
 #include "render/font.h"
 #include "render/theme.h"
+#include "core/i18n.h"
 #include "core/ui_types.h"
 
 struct GLFWwindow;
@@ -45,6 +46,7 @@ public:
     // Applies a built-in ("system"/"light"/"dark") or plugin theme id, and
     // persists the choice in appearance.json.
     void ApplyThemeSelection(const std::string& selection);
+    void ApplyLanguage(Language language);
     bool RenderFrame();
 
     // Consumes a pending window-close request. When a scene editor holds
@@ -61,6 +63,8 @@ public:
     // Called after the user picks a different appearance in 个性设置. The host
     // application uses this to update the start page as well.
     std::function<void(ThemeMode)> onThemeModeChanged;
+    std::function<void(const std::string&)> onThemeSelectionChanged;
+    std::function<void(Language)> onLanguageChanged;
 
 private:
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -83,6 +87,7 @@ private:
     void OpenPackage();
     void OpenSettings();
     void ApplyThemeModeFromSettings(ThemeMode mode);
+    void ApplyLanguageFromSettings(Language language);
     void OpenScenePicker(int panelId, const std::filesystem::path& initial);
     void OpenSceneReferencePicker(int panelId, bool link,
                                   const std::filesystem::path& initial);

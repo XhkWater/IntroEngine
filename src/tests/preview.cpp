@@ -4,6 +4,7 @@
 #include "ui/pages/add_page.h"
 #include "ui/dialogs/add_window.h"
 #include "core/common.h"
+#include "core/i18n.h"
 #include "render/draw.h"
 #include "editor/editor_layout.h"
 #include "ui/pages/editor_page.h"

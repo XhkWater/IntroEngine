@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "core/common.h"
+#include "core/i18n.h"
 #include "project/project_store.h"
 #include "ui/text_edit.h"
 #include "render/theme.h"
@@ -37,6 +38,11 @@ public:
     void SetSection(Section section);
     Section CurrentSection() const { return section_; }
 
+    void SetThemeSelection(const std::string& selection);
+    const std::string& ThemeSelection() const { return themeSelection_; }
+    void SetLanguage(Language language);
+    Language CurrentLanguage() const { return language_; }
+
     void OpenNewProjectDialog();
     void CloseNewProjectDialog();
     bool DialogOpen() const { return dialogOpen_; }
@@ -60,6 +66,21 @@ public:
     std::string NameTextForPreview() const { return name_.text; }
     std::string PathTextForPreview() const { return path_.text; }
     Rect TemplateCardForPreview() const { return layout_.templateCard; }
+    Rect ThemeOptionRect(int index) const {
+        return index >= 0 && index < 3 ? layout_.settingsThemeOptions[index] : Rect{};
+    }
+    Rect LanguageDropdownRect() const { return layout_.settingsLanguageDropdown; }
+    Rect LanguageOptionRect(int index) const {
+        return index >= 0 && index < 2 ? layout_.settingsLanguageOptions[index] : Rect{};
+    }
+    int PluginThemeOptionCount() const {
+        return static_cast<int>(layout_.settingsPluginIds.size());
+    }
+    Rect PluginThemeOptionRect(int index) const {
+        return index >= 0 && index < static_cast<int>(layout_.settingsPluginOptions.size())
+                   ? layout_.settingsPluginOptions[index]
+                   : Rect{};
+    }
     ProjectTemplate SelectedTemplate() const { return selectedTemplate_; }
     size_t NameSelectionStartForPreview() const { return name_.SelectionStart(); }
     size_t NameSelectionEndForPreview() const { return name_.SelectionEnd(); }
@@ -72,6 +93,8 @@ public:
     std::function<void(const std::filesystem::path&)> onBrowseImportProject;
     std::function<void()> onOpenStorage;
     std::function<void(const Project&)> onRevealProject;
+    std::function<void(const std::string&)> onThemeSelectionChanged;
+    std::function<void(Language)> onLanguageChanged;
 
 private:
     enum class Focus {
@@ -100,6 +123,10 @@ private:
         DialogTemplate,
         DeleteCancel,
         DeleteConfirm,
+        SettingsThemeOption,
+        SettingsPluginTheme,
+        SettingsLanguageDropdown,
+        SettingsLanguageOption,
         PopupDismiss,
     };
 
@@ -150,6 +177,22 @@ private:
         float rowHeight = 0.0f;
         float maxScroll = 0.0f;
         std::vector<RowLayout> rows;
+
+        // 帮助 / 设置 page layout.
+        Rect helpCard;
+        Rect helpEmail;
+        Rect helpNote;
+        Rect settingsThemeHeading;
+        Rect settingsThemeOptions[3];
+        Rect settingsLanguageHeading;
+        Rect settingsLanguageDropdown;
+        Rect settingsLanguageMenu;
+        Rect settingsLanguageOptions[2];
+        Rect settingsPluginHeading;
+        Rect settingsPluginViewport;
+        std::vector<Rect> settingsPluginOptions;
+        std::vector<std::string> settingsPluginIds;
+        float settingsMaxScroll = 0.0f;
 
         Rect gearMenu;
         Rect gearItems[2];
@@ -236,6 +279,8 @@ private:
     void DrawNav(DrawList& drawList);
     void DrawProjectsPage(DrawList& drawList);
     void DrawPlaceholderPage(DrawList& drawList);
+    void DrawHelpPage(DrawList& drawList);
+    void DrawSettingsPage(DrawList& drawList);
     void DrawProjectHeader(DrawList& drawList);
     void DrawProjectRows(DrawList& drawList);
     void DrawEmptyState(DrawList& drawList, float top, float bottom);
@@ -289,6 +334,11 @@ private:
     std::vector<const Project*> visible_;
     bool sortDescending_ = true;
     float scroll_ = 0.0f;
+
+    std::string themeSelection_ = "system";
+    Language language_ = Language::Chinese;
+    bool languageMenuOpen_ = false;
+    float settingsScroll_ = 0.0f;
 
     float mouseX_ = 0.0f;
     float mouseY_ = 0.0f;

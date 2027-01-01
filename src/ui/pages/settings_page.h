@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/common.h"
+#include "core/i18n.h"
 #include "ui/shortcuts.h"
 #include "ui/text_edit.h"
 #include "render/theme.h"
@@ -31,6 +32,8 @@ public:
     void SetThemeMode(ThemeMode mode);
     void SetPluginTheme(const std::string& id) { pluginTheme_ = id; }
     ThemeMode CurrentThemeMode() const { return themeMode_; }
+    void SetLanguage(Language language);
+    Language CurrentLanguage() const { return language_; }
     void SetTab(Tab tab);
     Tab CurrentTab() const { return tab_; }
     Rect TabRect(Tab tab) const;
@@ -46,6 +49,10 @@ public:
     Rect CategoryHeaderRect(ShortcutCategory category) const;
     Rect RestoreDefaultsRect() const { return layout_.restoreButton; }
     Rect ThemeOptionRect(int index) const;
+    Rect LanguageDropdownRect() const { return layout_.languageDropdown; }
+    Rect LanguageOptionRect(int index) const {
+        return index >= 0 && index < 2 ? layout_.languageOptions[index] : Rect{};
+    }
     float Scroll() const { return scroll_; }
     float MaxScroll() const { return layout_.maxScroll; }
     int CapturingAction() const { return captureAction_; }
@@ -73,6 +80,7 @@ public:
     std::function<void()> onCloseRequested;
     std::function<void(ThemeMode)> onThemeModeChanged;
     std::function<void(const std::string&)> onPluginThemeSelected;
+    std::function<void(Language)> onLanguageChanged;
     // Called when 从磁盘安装 is clicked; returns true on success. Implemented by
     // SettingsWindow with a native folder picker.
     std::function<bool(std::string& error)> onInstallFromDisk;
@@ -83,6 +91,8 @@ private:
         RestoreDefaults,
         ShortcutBinding,
         ThemeOption,
+        LanguageDropdown,
+        LanguageOption,
         Tab,
         RepoField,
         RepoClear,
@@ -139,6 +149,10 @@ private:
         Rect appearanceHeading;
         Rect appearanceHint;
         Rect themeOptions[3];
+        Rect languageHeading;
+        Rect languageDropdown;
+        Rect languageMenu;
+        Rect languageOptions[2];
         std::vector<Rect> pluginThemeOptions;
         std::vector<std::string> pluginThemeIds;
         Rect listViewport;
@@ -211,6 +225,8 @@ private:
     std::string settingsMessage_;
     ThemeMode themeMode_ = ThemeMode::System;
     std::string pluginTheme_;
+    Language language_ = Language::Chinese;
+    bool languageMenuOpen_ = false;
     Tab tab_ = Tab::Appearance;
     PressState press_;
     CursorType cursor_ = CursorType::Arrow;

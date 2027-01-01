@@ -1,5 +1,6 @@
 #include "render/theme.h"
 
+#include "core/i18n.h"
 #include "core/platform.h"
 
 #include <fstream>
@@ -8,6 +9,24 @@
 namespace intro {
 namespace {
 using json = nlohmann::json;
+
+json LoadAppearanceDocument(const std::filesystem::path& path) {
+    json document = json::object();
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        return document;
+    }
+    try {
+        json existing;
+        stream >> existing;
+        if (existing.is_object()) {
+            document = std::move(existing);
+        }
+    } catch (const std::exception&) {
+    }
+    return document;
+}
+
 }
 
 Theme MakeTheme(bool dark) {
@@ -151,11 +170,11 @@ Theme MakeTheme(bool dark) {
 
 const char* ThemeModeLabel(ThemeMode mode) {
     switch (mode) {
-    case ThemeMode::Light: return "浅色";
-    case ThemeMode::Dark: return "深色";
+    case ThemeMode::Light: return Tr("浅色");
+    case ThemeMode::Dark: return Tr("深色");
     case ThemeMode::System:
     default:
-        return "跟随系统";
+        return Tr("跟随系统");
     }
 }
 
@@ -227,7 +246,7 @@ bool SaveThemePreference(const std::filesystem::path& path, ThemeMode mode, std:
         }
         return false;
     }
-    json document = json::object();
+    json document = LoadAppearanceDocument(path);
     document["themeMode"] = ThemeModeStorageName(mode);
     std::string writeError;
     if (!platform::WriteFileAtomically(path, document.dump(2) + "\n", &writeError)) {
@@ -264,7 +283,7 @@ bool SaveThemeSelection(const std::filesystem::path& path, const std::string& se
         if (error) *error = "外观设置路径为空";
         return false;
     }
-    json document = json::object();
+    json document = LoadAppearanceDocument(path);
     document["themeMode"] = selection;
     std::string writeError;
     if (!platform::WriteFileAtomically(path, document.dump(2) + "\n", &writeError)) {

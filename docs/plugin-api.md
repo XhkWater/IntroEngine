@@ -112,8 +112,9 @@ int update_theme(host, theme_id, label, colors_json);
 int unregister_theme(host, theme_id);
 ```
 
-- 主题出现在「个性设置 → 外观」内置三选项下方，标记为「插件主题」，可点击选中；`workspace_command("set_theme", theme_id)` 也能切换。当前选择保存在 `appearance.json` 的 `themeMode` 字段（值即主题 id），重启后恢复。
-- 外观页会列出**所有已安装插件**的主题：当前已加载插件注册的主题排在前面，其余来自插件缓存（曾由 `register_theme` 注册的主题）和 `plugin.json` 的 `themes` 声明。因此禁用、未信任或尚未加载的插件不会让它的主题从列表消失；主题较多时列表可滚轮滚动。
+- 主题出现在「个性设置 → 界面」内置三选项下方，标记为「插件主题」，可点击选中；`workspace_command("set_theme", theme_id)` 也能切换。当前选择保存在 `appearance.json` 的 `themeMode` 字段（值即主题 id），重启后恢复。
+- 起始页「设置」页同样列出并应用插件主题；主题选择与「语言」（English / 简体中文）在起始页与主引擎之间实时同步，语言也保存在 `appearance.json` 的 `language` 字段。
+- 界面页会列出**所有已安装插件**的主题：当前已加载插件注册的主题排在前面，其余来自插件缓存（曾由 `register_theme` 注册的主题）和 `plugin.json` 的 `themes` 声明。因此禁用、未信任或尚未加载的插件不会让它的主题从列表消失；主题较多时列表可滚轮滚动。
 - `register_theme` / `update_theme` 的定义会自动写入宿主缓存，`unregister_theme` 和卸载插件会清除对应缓存条目；插件清单中声明的主题在该插件加载后会被运行时注册的同 id 主题覆盖。
 - 主题 id 不得是 `system`/`light`/`dark`；从该插件的 `id` 命名空间起名更安全。
 - `colors_json` 是 `{ "key": "#RRGGBB" | "#RRGGBBAA" }` 对象，全部颜色可省略，缺省继承 `base_mode` 的内置调色板。

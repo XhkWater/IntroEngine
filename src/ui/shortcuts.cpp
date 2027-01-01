@@ -1,6 +1,7 @@
 #include "ui/shortcuts.h"
 
 #include "core/common.h"
+#include "core/i18n.h"
 #include "core/platform.h"
 
 #include <GLFW/glfw3.h>
@@ -251,7 +252,7 @@ ShortcutCategory ShortcutActionCategory(ShortcutAction action) {
     }
 }
 
-const char* ShortcutCategoryLabel(ShortcutCategory category) {
+const char* ShortcutCategoryLabelZh(ShortcutCategory category) {
     switch (category) {
     case ShortcutCategory::Editor:
         return "编辑器";
@@ -271,6 +272,10 @@ const char* ShortcutCategoryLabel(ShortcutCategory category) {
         break;
     }
     return "";
+}
+
+const char* ShortcutCategoryLabel(ShortcutCategory category) {
+    return Tr(ShortcutCategoryLabelZh(category));
 }
 
 const char* ShortcutActionId(ShortcutAction action) {
@@ -460,7 +465,7 @@ const char* ShortcutActionId(ShortcutAction action) {
     }
 }
 
-const char* ShortcutActionLabel(ShortcutAction action) {
+const char* ShortcutActionLabelZh(ShortcutAction action) {
     switch (action) {
     case ShortcutAction::Add:
         return "添加";
@@ -645,6 +650,10 @@ const char* ShortcutActionLabel(ShortcutAction action) {
     default:
         return "";
     }
+}
+
+const char* ShortcutActionLabel(ShortcutAction action) {
+    return Tr(ShortcutActionLabelZh(action));
 }
 
 int ShortcutIndex(ShortcutAction action) {

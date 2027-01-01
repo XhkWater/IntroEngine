@@ -1,6 +1,7 @@
 #include "project/project_store.h"
 
 #include "core/common.h"
+#include "core/i18n.h"
 #include "core/log.h"
 #include "core/platform.h"
 #include "scene/scene.h"
@@ -535,7 +536,7 @@ const char* ProjectTemplateName(ProjectTemplate projectTemplate) {
     switch (projectTemplate) {
     case ProjectTemplate::Empty:
     default:
-        return "空项目";
+        return Tr("空项目");
     }
 }
 
@@ -543,7 +544,7 @@ const char* ProjectTemplateDescription(ProjectTemplate projectTemplate) {
     switch (projectTemplate) {
     case ProjectTemplate::Empty:
     default:
-        return "包含 project.intro、Assets/Scenes/Main.iscene（一个正方体和一个相机）和空的 Scripts 文件夹";
+        return Tr("包含 project.intro、Assets/Scenes/Main.iscene（一个正方体和一个相机）和空的 Scripts 文件夹");
     }
 }
 

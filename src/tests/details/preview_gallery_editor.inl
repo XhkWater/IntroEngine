@@ -55,6 +55,7 @@ int RunPreview(const std::filesystem::path& outputDir, bool enableValidation) {
         {"projects-dark.png", true, Section::Projects, false, false, "", 640.0f, 243.0f},
         {"projects-light.png", false, Section::Projects, false, false, "", 1165.0f, 50.0f},
         {"account-dark.png", true, Section::Account, false, false, "", 120.0f, 228.0f},
+        {"help-dark.png", true, Section::Help, false, false, "", 120.0f, 480.0f},
         {"settings-light.png", false, Section::Settings, false, false, "", 120.0f, 760.0f},
         {"new-project-dark.png", true, Section::Projects, true, false, "", 840.0f, 542.0f},
         {"new-project-light.png", false, Section::Projects, true, false, "", 840.0f, 542.0f},

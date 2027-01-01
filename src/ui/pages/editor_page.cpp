@@ -1,6 +1,7 @@
 #include "ui/pages/editor_page.h"
 
 #include "plugin/plugin_manager.h"
+#include "core/i18n.h"
 #include "render/draw.h"
 #include "render/font.h"
 
@@ -703,7 +704,7 @@ void EditorPage::ComputeLayout() {
     for (int m = 0; m < kBuiltinMenuCount; ++m) {
         MenuView view;
         view.id = builtinIds[m];
-        view.label = builtinLabels[m];
+        view.label = Tr(builtinLabels[m]);
         const MenuSpec& spec = kMenus[m];
         for (int i = 0; i < spec.count; ++i) {
             const char* builtinItemId = builtinItemIds[m][i];
@@ -713,7 +714,7 @@ void EditorPage::ComputeLayout() {
             if (m == 2 && i == 2 && !workspace_.HasPackagedServerPackage()) continue;
             const MenuEntry& entry = spec.entries[i];
             MenuItemView item;
-            item.label = entry.label;
+            item.label = Tr(entry.label);
             item.submenu = entry.submenu;
             item.builtinMenu = m;
             item.builtinIndex = i;
@@ -1124,7 +1125,7 @@ void EditorPage::DrawHistorySubmenu(DrawList& drawList) {
         if (empty) {
             drawList.AddTextEllipsized(fonts_, item.x + S(14.0f),
                                        BaselineInRect(item, kFaceRegular, labelPx),
-                                       "暂无历史记录", kFaceRegular, labelPx,
+                                       Tr("暂无历史记录"), kFaceRegular, labelPx,
                                        WithOpacity(theme_.textFaint, alpha), item.w - S(28.0f));
             break;
         }
@@ -1163,7 +1164,7 @@ void EditorPage::DrawHistorySubmenu(DrawList& drawList) {
         const Color labelColor = current ? theme_.accent : (past ? theme_.text : theme_.textDim);
         float textRight = item.right() - S(10.0f);
         if (current) {
-            const std::string tag = "当前";
+            const std::string tag = Tr("当前");
             const float tagWidth = fonts_.Measure(tag, kFaceBold, tagPx);
             const float tagX = item.right() - S(10.0f) - tagWidth;
             drawList.AddText(fonts_, tagX, BaselineInRect(item, kFaceBold, tagPx), tag, kFaceBold,

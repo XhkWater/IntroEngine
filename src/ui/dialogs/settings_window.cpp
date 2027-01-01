@@ -37,7 +37,7 @@ bool PickFolderDialog(HWND owner, std::filesystem::path* out) {
         dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
                            FOS_PATHMUSTEXIST);
     }
-    dialog->SetTitle(L"选择插件文件夹（包含 plugin.json 与入口 DLL）");
+    dialog->SetTitle(platform::Utf8ToWide(Tr("选择插件文件夹（包含 plugin.json 与入口 DLL）")).c_str());
     bool ok = false;
     if (SUCCEEDED(dialog->Show(owner))) {
         IShellItem* item = nullptr;
@@ -115,7 +115,7 @@ bool SettingsWindow::Create(ShortcutManager& shortcuts,
     glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
     glfwWindowHint(GLFW_DECORATED, GLFW_TRUE);
 
-    const std::wstring wideTitle = L"设置";
+    const std::wstring wideTitle = platform::Utf8ToWide(Tr("设置"));
     window_ = glfwCreateWindow(width, height, platform::WideToUtf8(wideTitle).c_str(), nullptr,
                                nullptr);
     if (!window_) {
@@ -187,8 +187,19 @@ bool SettingsWindow::Create(ShortcutManager& shortcuts,
 
     drawList_ = std::make_unique<DrawList>();
     page_ = std::make_unique<SettingsPage>(fonts_, shortcuts, settingsPath);
+    language_ = CurrentLanguage();
+    page_->SetLanguage(language_);
     page_->SetTheme(theme_);
     page_->SetThemeMode(themeMode);
+    page_->onLanguageChanged = [this](Language language) {
+        language_ = language;
+        if (window_) {
+            glfwSetWindowTitle(window_, Tr("设置"));
+        }
+        if (onLanguageChanged) {
+            onLanguageChanged(language);
+        }
+    };
     page_->onThemeModeChanged = [this](ThemeMode mode) {
         if (onThemeModeChanged) {
             onThemeModeChanged(mode);
@@ -305,6 +316,16 @@ void SettingsWindow::SetThemeMode(ThemeMode mode) {
 void SettingsWindow::SetPluginTheme(const std::string& id) {
     if (page_) {
         page_->SetPluginTheme(id);
+    }
+}
+
+void SettingsWindow::SetLanguage(Language language) {
+    language_ = language;
+    if (page_) {
+        page_->SetLanguage(language);
+    }
+    if (window_) {
+        glfwSetWindowTitle(window_, Tr("设置"));
     }
 }
 
