@@ -112,7 +112,16 @@ void EditorWorkspace::RunProjectScriptsFromMenu() {
     }
 }
 
-void EditorWorkspace::LaunchPlayerProcess() {
+void EditorWorkspace::RenderProjectScriptsFromMenu() {
+    // Same flow as 运行 (rebuild the default scene's scripts first), but the
+    // player is launched with --render to write the MP4 instead of only
+    // presenting frames on screen.
+    if (!QueueDefaultSceneCompile(true, true)) {
+        return;
+    }
+}
+
+void EditorWorkspace::LaunchPlayerProcess(bool renderMode) {
     std::error_code ec;
     const std::filesystem::path runRoot =
         std::filesystem::absolute(projectRoot_, ec).lexically_normal();
@@ -145,6 +154,9 @@ void EditorWorkspace::LaunchPlayerProcess() {
 
     std::wstring command = L"\"" + std::wstring(modulePath) + L"\" --run \"" +
                            runRoot.wstring() + L"\"";
+    if (renderMode) {
+        command += L" --render";
+    }
     // Automation hook for the smoke harness: launch the real player normally
     // on the desktop, or (when this is set to a frame count) create the same
     // window hidden for N frames so launch + log streaming can be verified
@@ -178,7 +190,9 @@ void EditorWorkspace::LaunchPlayerProcess() {
     }
     CloseHandle(process.hThread);
     runProcesses_.push_back(process.hProcess);
-    scriptDebugLog_.push_back("[运行] 已启动运行窗口，正在读取 .intro_build/run.log…");
+    scriptDebugLog_.push_back(renderMode
+                                  ? "[运行] 已启动渲染窗口，正在读取 .intro_build/run.log…"
+                                  : "[运行] 已启动运行窗口，正在读取 .intro_build/run.log…");
     ShowScriptOutput(1);
 }
 

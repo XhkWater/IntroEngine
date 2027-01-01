@@ -233,6 +233,12 @@ public:
         settings.getNameDisplayValue = []() { return std::string("Scene Switching Project"); };
         settings.getDisplayValue = []() { return std::string("Assets/Scenes/Main.iscene"); };
         settings.getFixedDisplayValue = []() { return std::string("0.02"); };
+        settings.getRenderFpsDisplayValue = []() { return std::string("30"); };
+        settings.getRenderEndFrameDisplayValue = []() { return std::string("300"); };
+        settings.onSetRenderFps = [](int fps) { return fps >= 1 && fps <= 240; };
+        settings.onSetRenderEndFrame = [](int frame) {
+            return frame >= 1 && frame <= 100000;
+        };
         settings.getIncludedScenes = []() {
             std::vector<ValueSettingsChoice> items;
             for (const char* name : {"Assets/Scenes/Main.iscene", "Assets/Scenes/Level2.iscene",
@@ -268,11 +274,18 @@ public:
                          !settings.FixedHintRect().empty() &&
                          settings.IncludedSceneHintRect().bottom() <=
                              settings.FixedHintRect().y + 0.5f &&
+                         !settings.RenderFpsRect().empty() &&
+                         !settings.RenderEndFrameRect().empty() &&
+                         settings.RenderFpsRect().y < settings.FixedHintRect().y &&
+                         settings.RenderEndFrameRect().x > settings.RenderFpsRect().x &&
+                         settings.RenderEndFrameRect().y <= settings.RenderFpsRect().y + 0.5f &&
+                         settings.RenderFpsRect().bottom() <=
+                             settings.FixedHintRect().y + 0.5f &&
                          settings.SceneMessage().empty() && removeRequests == 0 &&
                          addRequests == 0;
             settings.Destroy();
         }
         check(settingsOk,
-              "hidden 项目设置 lays out 包含场景 rows, an add button and no remove button for the default scene");
+              "hidden 项目设置 lays out 包含场景 rows, an add button, no remove button for the default scene and the 渲染 FPS / 渲染结束帧 cards");
     }
 }

@@ -378,7 +378,8 @@ bool UiRenderer::CreateSwapchain(uint32_t width, uint32_t height) {
     swapchainInfo.imageColorSpace = colorSpace_;
     swapchainInfo.imageExtent = extent_;
     swapchainInfo.imageArrayLayers = 1;
-    swapchainInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    swapchainInfo.imageUsage =
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     const uint32_t queueFamilies[] = {context_.graphicsFamily, context_.presentFamily};
     if (context_.graphicsFamily != context_.presentFamily) {
         swapchainInfo.imageSharingMode = VK_SHARING_MODE_CONCURRENT;
@@ -1027,6 +1028,29 @@ bool UiRenderer::CreateReadbackBuffer() {
     }
 
     readbackCapacity_ = static_cast<VkDeviceSize>(extent_.width) * extent_.height * 4ull;
+    // Host-cached memory keeps per-frame readbacks fast; uncached/write-combined
+    // host memory makes CPU reads of a full frame take hundreds of milliseconds.
+    // If no cached host-visible type exists, fall back to plain host-visible.
+    bool mapped = CreateBuffer(readbackCapacity_, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                   VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                               readbackBuffer_, readbackMemory_);
+    if (mapped && vkMapMemory(context_.device, readbackMemory_, 0, readbackCapacity_, 0,
+                              &readbackMapped_) == VK_SUCCESS) {
+        return true;
+    }
+    if (readbackMapped_) {
+        vkUnmapMemory(context_.device, readbackMemory_);
+        readbackMapped_ = nullptr;
+    }
+    if (readbackBuffer_ != VK_NULL_HANDLE) {
+        vkDestroyBuffer(context_.device, readbackBuffer_, nullptr);
+        readbackBuffer_ = VK_NULL_HANDLE;
+    }
+    if (readbackMemory_ != VK_NULL_HANDLE) {
+        vkFreeMemory(context_.device, readbackMemory_, nullptr);
+        readbackMemory_ = VK_NULL_HANDLE;
+    }
     if (!CreateBuffer(readbackCapacity_, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                           VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
@@ -1564,7 +1588,8 @@ void UiRenderer::RecordDraw(VkCommandBuffer commandBuffer, VkFramebuffer framebu
 
 bool UiRenderer::RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color clearColor,
                               VkImageView backgroundView, const PreRecordCallback& preRecord,
-                              const PostRecordCallback& postRecord) {
+                              const PostRecordCallback& postRecord,
+                              std::vector<uint8_t>* captureRgba) {
     if (offscreen_ || swapchain_ == VK_NULL_HANDLE || deviceLost_) {
         return false;
     }
@@ -1580,6 +1605,9 @@ bool UiRenderer::RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color 
             return false;
         }
         recreatePending_ = false;
+    }
+    if (captureRgba != nullptr && !EnsureCaptureReadback()) {
+        return false;
     }
 
     FrameResources& frame = frames_[frameIndex_];
@@ -1660,6 +1688,38 @@ bool UiRenderer::RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color 
     PrepareBackground(frame, effectiveBackground);
     RecordDraw(frame.commandBuffer, framebuffers_[imageIndex], drawList, clearColor,
                effectiveBackground, postRecord);
+    if (captureRgba != nullptr) {
+        // Copy the presented image into the host-visible readback buffer and
+        // return it to PRESENT_SRC_KHR before the queue submission.
+        VkImageMemoryBarrier toTransfer{};
+        toTransfer.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        toTransfer.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        toTransfer.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        toTransfer.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        toTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        toTransfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toTransfer.image = swapchainImages_[imageIndex];
+        toTransfer.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(frame.commandBuffer,
+                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &toTransfer);
+        VkBufferImageCopy copy{};
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.imageExtent = {extent_.width, extent_.height, 1};
+        vkCmdCopyImageToBuffer(frame.commandBuffer, swapchainImages_[imageIndex],
+                               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readbackBuffer_, 1,
+                               &copy);
+        VkImageMemoryBarrier toPresent = toTransfer;
+        toPresent.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        toPresent.dstAccessMask = 0;
+        toPresent.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        toPresent.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        vkCmdPipelineBarrier(frame.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr,
+                             1, &toPresent);
+    }
     vkEndCommandBuffer(frame.commandBuffer);
 
     VkSemaphore waitSemaphores[] = {frame.imageAvailable};
@@ -1698,7 +1758,49 @@ bool UiRenderer::RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color 
         LogError("vkQueuePresentKHR failed: %d", static_cast<int>(result));
         return false;
     }
+    if (captureRgba != nullptr) {
+        const VkResult wait =
+            vkWaitForFences(context_.device, 1, &frame.fence, VK_TRUE, kFrameFenceTimeoutNs);
+        if (wait != VK_SUCCESS) {
+            if (wait == VK_ERROR_DEVICE_LOST) deviceLost_ = true;
+            LogError("Could not wait for the captured frame: %d", static_cast<int>(wait));
+            return false;
+        }
+        const size_t pixelCount =
+            static_cast<size_t>(extent_.width) * static_cast<size_t>(extent_.height);
+        captureRgba->resize(pixelCount * 4);
+        VkMappedMemoryRange invalidate{};
+        invalidate.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+        invalidate.memory = readbackMemory_;
+        invalidate.offset = 0;
+        invalidate.size = VK_WHOLE_SIZE;
+        vkInvalidateMappedMemoryRanges(context_.device, 1, &invalidate);
+        const auto* source = static_cast<const uint8_t*>(readbackMapped_);
+        if (source == nullptr) {
+            return false;
+        }
+        if (format_ == VK_FORMAT_B8G8R8A8_UNORM || format_ == VK_FORMAT_B8G8R8A8_SRGB) {
+            const auto* src32 = reinterpret_cast<const uint32_t*>(source);
+            auto* dst32 = reinterpret_cast<uint32_t*>(captureRgba->data());
+            for (size_t i = 0; i < pixelCount; ++i) {
+                const uint32_t p = src32[i];
+                dst32[i] = (p & 0xFF00FF00u) | ((p & 0x000000FFu) << 16) |
+                           ((p >> 16) & 0x000000FFu);
+            }
+        } else {
+            std::memcpy(captureRgba->data(), source, pixelCount * 4);
+        }
+    }
     return true;
+}
+
+bool UiRenderer::EnsureCaptureReadback() {
+    const VkDeviceSize needed =
+        static_cast<VkDeviceSize>(extent_.width) * extent_.height * 4ull;
+    if (readbackMapped_ != nullptr && readbackCapacity_ >= needed) {
+        return true;
+    }
+    return CreateReadbackBuffer();
 }
 
 bool UiRenderer::RenderOffscreen(const DrawList& drawList, FontAtlas& fonts, Color clearColor,
@@ -1755,14 +1857,22 @@ bool UiRenderer::RenderOffscreen(const DrawList& drawList, FontAtlas& fonts, Col
         return false;
     }
 
+    VkMappedMemoryRange invalidate{};
+    invalidate.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+    invalidate.memory = readbackMemory_;
+    invalidate.offset = 0;
+    invalidate.size = VK_WHOLE_SIZE;
+    vkInvalidateMappedMemoryRanges(context_.device, 1, &invalidate);
     const auto* source = static_cast<const uint8_t*>(readbackMapped_);
     std::vector<uint8_t> rgba(static_cast<size_t>(extent_.width) * extent_.height * 4);
     if (format_ == VK_FORMAT_B8G8R8A8_UNORM) {
-        for (size_t i = 0; i < rgba.size(); i += 4) {
-            rgba[i + 0] = source[i + 2];
-            rgba[i + 1] = source[i + 1];
-            rgba[i + 2] = source[i + 0];
-            rgba[i + 3] = source[i + 3];
+        const size_t pixelCount = rgba.size() / 4;
+        const auto* src32 = reinterpret_cast<const uint32_t*>(source);
+        auto* dst32 = reinterpret_cast<uint32_t*>(rgba.data());
+        for (size_t i = 0; i < pixelCount; ++i) {
+            const uint32_t p = src32[i];
+            dst32[i] =
+                (p & 0xFF00FF00u) | ((p & 0x000000FFu) << 16) | ((p >> 16) & 0x000000FFu);
         }
     } else {
         std::memcpy(rgba.data(), source, rgba.size());

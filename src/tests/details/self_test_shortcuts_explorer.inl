@@ -135,8 +135,8 @@
             idle.mouseY = 400.0f;
             (void)altPage.Update(idle);
             altPage.OpenMenuForPreview(2);
-            check(!altPage.MenuItemRect(2, 2).empty(),
-                  "运行服务器 appears in the 运行 menu when the server package exists");
+            check(!altPage.MenuItemRect(2, 2).empty() && !altPage.MenuItemRect(2, 3).empty(),
+                  "渲染 and 运行服务器 appear in the 运行 menu when the server package exists");
             altPage.CloseTransientForPreview();
 
             UiInput altF5;

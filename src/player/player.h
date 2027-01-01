@@ -16,9 +16,18 @@ namespace intro {
 // GPU-rendered frame as PNG for visual verification. Normal launches pass
 // false / 0 / {}. `enableValidation` turns on the Vulkan validation layer for
 // this run (the standalone `--validation` switch forwards it here).
+//
+// `renderMode` is the offline video render used by 运行 → 渲染: FixedUpdate and
+// Update both advance by exactly 1 / renderFps per output frame (a slow frame
+// simply delays the next one instead of catching up), and every presented
+// frame is encoded into an H.264 MP4 at `renderOutput` (or
+// <project>/build/render/<name>.mp4 when empty). `renderFps <= 0` /
+// `renderEndFrame <= 0` read "renderFps" / "renderEndFrame" from project.intro
+// (defaults 30 and 300); `maxFrames > 0` overrides the end frame.
 int RunPlayer(const std::filesystem::path& projectRoot, bool hiddenWindow = false,
               int maxFrames = 0, const std::filesystem::path& capturePath = {},
               bool enableValidation = false, bool autoStartServer = false,
-              int autoStartPort = 7777);
+              int autoStartPort = 7777, bool renderMode = false, int renderFps = 0,
+              int renderEndFrame = 0, const std::filesystem::path& renderOutput = {});
 
 } // namespace intro

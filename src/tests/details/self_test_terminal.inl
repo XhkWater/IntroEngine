@@ -402,10 +402,12 @@
         clickTerminalUi(serverPage, serverRunTitle.center().x, serverRunTitle.center().y, 420.1);
         const Rect compileItem = serverPage.MenuItemRect(2, 0);
         const Rect runItem = serverPage.MenuItemRect(2, 1);
-        const Rect runServerItem = serverPage.MenuItemRect(2, 2);
-        check(!compileItem.empty() && !runItem.empty() && !runServerItem.empty() &&
-                  runServerItem.y > runItem.y,
-              "运行 menu shows 运行服务器 below 运行 once a server package has been built");
-        check(serverPage.MenuItemRect(2, 3).empty(),
+        const Rect renderItem = serverPage.MenuItemRect(2, 2);
+        const Rect runServerItem = serverPage.MenuItemRect(2, 3);
+        check(!compileItem.empty() && !runItem.empty() && !renderItem.empty() &&
+                  !runServerItem.empty() && renderItem.y > runItem.y &&
+                  runServerItem.y > renderItem.y,
+              "运行 menu shows 渲染 below 运行 and 运行服务器 below 渲染 once a server package has been built");
+        check(serverPage.MenuItemRect(2, 4).empty(),
               "运行 menu has no extra items after 运行服务器");
     }

@@ -907,8 +907,9 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         const Rect runTitle = editor.MenuTitleRect(2);
         clickEditor(editor, runTitle.center().x, runTitle.center().y, 3.2);
         check(editor.MenuOpen() && editor.OpenMenuIndex() == 2, "run menu opens");
-        check(!editor.MenuItemRect(2, 1).empty() && editor.MenuItemRect(2, 2).empty(),
-              "run menu has only compile and run after moving project settings");
+        check(!editor.MenuItemRect(2, 0).empty() && !editor.MenuItemRect(2, 1).empty() &&
+                  !editor.MenuItemRect(2, 2).empty() && editor.MenuItemRect(2, 3).empty(),
+              "run menu lists compile, run and render (运行服务器 stays hidden without a server package)");
         UiInput closeRun;
         closeRun.time = 3.22;
         closeRun.keys = {GLFW_KEY_ESCAPE};

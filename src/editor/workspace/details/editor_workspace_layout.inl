@@ -190,6 +190,84 @@ bool EditorWorkspace::SetProjectFixedInterval(float seconds) {
     return true;
 }
 
+namespace {
+
+int ReadProjectIntegerSetting(const std::filesystem::path& root, const char* key, int fallback,
+                              int minimum, int maximum) {
+    if (root.empty()) {
+        return fallback;
+    }
+    std::ifstream input(root / L"project.intro", std::ios::binary);
+    if (!input) {
+        return fallback;
+    }
+    try {
+        const json metadata = json::parse(input);
+        if (metadata.is_object() && metadata.contains(key) && metadata[key].is_number()) {
+            const double value = metadata[key].get<double>();
+            if (std::isfinite(value)) {
+                return std::clamp(static_cast<int>(std::lround(value)), minimum, maximum);
+            }
+        }
+    } catch (...) {
+    }
+    return fallback;
+}
+
+bool WriteProjectIntegerSetting(const std::filesystem::path& root, const char* key, int value,
+                                const char* label) {
+    if (root.empty()) {
+        return false;
+    }
+    const std::filesystem::path metadataPath = root / L"project.intro";
+    json metadata = json::object();
+    {
+        std::ifstream input(metadataPath, std::ios::binary);
+        if (input) {
+            try {
+                const json parsed = json::parse(input);
+                if (parsed.is_object()) {
+                    metadata = parsed;
+                }
+            } catch (...) {
+            }
+        }
+    }
+    metadata[key] = value;
+    std::string error;
+    if (!platform::WriteFileAtomically(metadataPath, metadata.dump(2) + "\n", &error)) {
+        LogWarn("Could not save project %s to '%s': %s", label,
+                platform::PathToUtf8(metadataPath).c_str(), error.c_str());
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+int EditorWorkspace::ProjectRenderFps() const {
+    return ReadProjectIntegerSetting(projectRoot_, "renderFps", 30, 1, 240);
+}
+
+bool EditorWorkspace::SetProjectRenderFps(int fps) {
+    if (fps < 1 || fps > 240) {
+        return false;
+    }
+    return WriteProjectIntegerSetting(projectRoot_, "renderFps", fps, "render FPS");
+}
+
+int EditorWorkspace::ProjectRenderEndFrame() const {
+    return ReadProjectIntegerSetting(projectRoot_, "renderEndFrame", 300, 1, 100000);
+}
+
+bool EditorWorkspace::SetProjectRenderEndFrame(int endFrame) {
+    if (endFrame < 1 || endFrame > 100000) {
+        return false;
+    }
+    return WriteProjectIntegerSetting(projectRoot_, "renderEndFrame", endFrame,
+                                      "render end frame");
+}
+
 EditorWorkspace::~EditorWorkspace() {
     if (scriptCompileThread_.joinable()) {
         scriptCompileThread_.join();

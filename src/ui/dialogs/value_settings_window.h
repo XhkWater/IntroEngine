@@ -77,6 +77,12 @@ public:
     void SetSceneMessage(const std::string& message, bool error = true);
     // Project settings: called with the parsed FixedUpdate interval on Enter.
     std::function<bool(float)> onSetFixedInterval;
+    // Project settings: offline render mode settings ("renderFps" default 30,
+    // "renderEndFrame" default 300), edited inline on Enter.
+    std::function<std::string()> getRenderFpsDisplayValue;
+    std::function<bool(int)> onSetRenderFps;
+    std::function<std::string()> getRenderEndFrameDisplayValue;
+    std::function<bool(int)> onSetRenderEndFrame;
 
     // Preview / self-test helpers.
     bool ChooserOpen() const { return chooserOpen_; }
@@ -98,6 +104,8 @@ public:
     bool ProjectNameEditing() const { return nameEditing_; }
     Rect IncludedSceneHintRect() const { return includeHintRect_; }
     Rect FixedHintRect() const { return hintRect_; }
+    Rect RenderFpsRect() const { return renderFpsValueRect_; }
+    Rect RenderEndFrameRect() const { return renderEndFrameValueRect_; }
     Rect DefaultSceneSelectRect() const { return buttonRect_; }
     const std::string& SceneMessage() const { return sceneMessage_; }
 
@@ -168,6 +176,10 @@ private:
     Rect nameValueRect_{};
     Rect fixedCardRect_{};
     Rect fixedValueRect_{};
+    Rect renderFpsCardRect_{};
+    Rect renderFpsValueRect_{};
+    Rect renderEndFrameCardRect_{};
+    Rect renderEndFrameValueRect_{};
     Rect includeCardRect_{};
     Rect includeHeaderRect_{};
     Rect includeListRect_{};
@@ -196,6 +208,12 @@ private:
     TextEditState fixedEdit_;
     bool fixedEditing_ = false;
     bool fixedEditError_ = false;
+    TextEditState renderFpsEdit_;
+    bool renderFpsEditing_ = false;
+    bool renderFpsEditError_ = false;
+    TextEditState renderEndFrameEdit_;
+    bool renderEndFrameEditing_ = false;
+    bool renderEndFrameEditError_ = false;
 
 };
 

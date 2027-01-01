@@ -21,6 +21,7 @@
 #include "material/material_graph.h"
 #include "ui/pages/package_page.h"
 #include "ui/dialogs/package_window.h"
+#include "player/mp4_writer.h"
 #include "project/packaging.h"
 #include "project/project_scene_list.h"
 #include "core/platform.h"
@@ -104,5 +105,6 @@ namespace intro {
 #include "details/self_test_appearance.inl"
 #include "details/self_test_shortcuts_explorer.inl"
 #include "details/self_test_terminal.inl"
+#include "details/self_test_render.inl"
 #include "details/self_test_packaging.inl"
 } // namespace intro

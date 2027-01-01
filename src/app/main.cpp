@@ -81,6 +81,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     int runFrames = 0;
     std::filesystem::path runProject;
     std::filesystem::path runCapture;
+    bool renderMode = false;
+    int renderFps = 0;
+    int renderEndFrame = 0;
+    std::filesystem::path renderOutput;
     std::filesystem::path previewDir = L"previews";
     std::filesystem::path selfTestDir =
         std::filesystem::temp_directory_path() / L"IntroEngineSelfTest";
@@ -124,6 +128,29 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         } else if (argument == "--run-capture") {
             if (i + 1 < arguments.size() && arguments[i + 1].rfind("--", 0) != 0) {
                 runCapture = intro::platform::PathFromUtf8(arguments[i + 1]);
+                ++i;
+            }
+        } else if (argument == "--render") {
+            renderMode = true;
+        } else if (argument == "--render-fps") {
+            if (i + 1 < arguments.size()) {
+                try {
+                    renderFps = std::clamp(std::stoi(arguments[i + 1]), 1, 240);
+                    ++i;
+                } catch (...) {
+                }
+            }
+        } else if (argument == "--render-end-frame") {
+            if (i + 1 < arguments.size()) {
+                try {
+                    renderEndFrame = std::clamp(std::stoi(arguments[i + 1]), 1, 100000);
+                    ++i;
+                } catch (...) {
+                }
+            }
+        } else if (argument == "--render-output") {
+            if (i + 1 < arguments.size() && arguments[i + 1].rfind("--", 0) != 0) {
+                renderOutput = intro::platform::PathFromUtf8(arguments[i + 1]);
                 ++i;
             }
         }
@@ -178,7 +205,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     try {
         if (runMode) {
             exitCode = intro::RunPlayer(runProject, runHeadless, runFrames, runCapture,
-                                        validation);
+                                        validation, false, 7777, renderMode, renderFps,
+                                        renderEndFrame, renderOutput);
             if (validation) {
                 const int validationErrors = intro::ValidationErrorCount();
                 if (validationErrors > 0) {

@@ -51,6 +51,7 @@ const MenuEntry kEditEntries[] = {
 const MenuEntry kRunEntries[] = {
     {"编译", ShortcutAction::Compile},
     {"运行", ShortcutAction::Run},
+    {"渲染", ShortcutAction::Count},
     {"运行服务器", ShortcutAction::RunServer},
 };
 
@@ -69,7 +70,7 @@ const MenuEntry kViewEntries[] = {
 const MenuSpec kMenus[5] = {
     {"文件", kFileEntries, 3},
     {"编辑", kEditEntries, 6},
-    {"运行", kRunEntries, 3},
+    {"运行", kRunEntries, 4},
     {"项目", kProjectEntries, 1},
     {"视图", kViewEntries, 5},
 };
@@ -647,6 +648,8 @@ void EditorPage::ExecuteMenuItem(int menu, int index) {
         } else if (index == 1) {
             workspace_.RunProjectScriptsFromMenu();
         } else if (index == 2) {
+            workspace_.RenderProjectScriptsFromMenu();
+        } else if (index == 3) {
             workspace_.RunServerFromMenu();
         }
         return;
@@ -697,7 +700,7 @@ void EditorPage::ComputeLayout() {
     static const char* builtinItemIds[5][6] = {
         {"add", "save", "package", nullptr, nullptr, nullptr},
         {"undo", "redo", "history", "search", "settings", "project-settings"},
-        {"compile", "run", "run-server", nullptr, nullptr, nullptr},
+        {"compile", "run", "render", "run-server", nullptr, nullptr},
         {"project-settings", nullptr, nullptr, nullptr, nullptr, nullptr},
         {"explorer", "code", "scene", "material", "terminal", nullptr},
     };
@@ -711,7 +714,7 @@ void EditorPage::ComputeLayout() {
             if (!builtinItemId || Plugins().IsMenuItemHidden(view.id, builtinItemId)) continue;
             // 运行 → 运行服务器 is only offered after a dedicated server has
             // been packaged for this project.
-            if (m == 2 && i == 2 && !workspace_.HasPackagedServerPackage()) continue;
+            if (m == 2 && i == 3 && !workspace_.HasPackagedServerPackage()) continue;
             const MenuEntry& entry = spec.entries[i];
             MenuItemView item;
             item.label = Tr(entry.label);

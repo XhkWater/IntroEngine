@@ -1147,6 +1147,18 @@ void EditorWindow::OpenProjectSettings() {
     window->onSetFixedInterval = [this](float seconds) {
         return page_ && page_->Workspace().SetProjectFixedInterval(seconds);
     };
+    window->getRenderFpsDisplayValue = [this]() {
+        return std::to_string(page_ ? page_->Workspace().ProjectRenderFps() : 30);
+    };
+    window->onSetRenderFps = [this](int fps) {
+        return page_ && page_->Workspace().SetProjectRenderFps(fps);
+    };
+    window->getRenderEndFrameDisplayValue = [this]() {
+        return std::to_string(page_ ? page_->Workspace().ProjectRenderEndFrame() : 300);
+    };
+    window->onSetRenderEndFrame = [this](int endFrame) {
+        return page_ && page_->Workspace().SetProjectRenderEndFrame(endFrame);
+    };
     window->onBrowse = [this]() { OpenProjectScenePicker(); };
     projectSettingsWindow_ = std::move(window);
 }

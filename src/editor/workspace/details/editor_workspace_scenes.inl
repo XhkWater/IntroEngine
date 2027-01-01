@@ -869,7 +869,7 @@ void EditorWorkspace::ApplyScriptCompileResult(const ScriptCompileJob& job,
             ApplyPendingScriptAttachments(lastScriptBuild_, job.attachments);
         }
         if (job.runOnSuccess) {
-            LaunchPlayerProcess();
+            LaunchPlayerProcess(job.renderOnSuccess);
         }
     }
 }
@@ -1381,7 +1381,7 @@ void EditorWorkspace::CompileProjectScriptsFromMenu() {
     (void)QueueDefaultSceneCompile(false);
 }
 
-bool EditorWorkspace::QueueDefaultSceneCompile(bool runOnSuccess) {
+bool EditorWorkspace::QueueDefaultSceneCompile(bool runOnSuccess, bool renderOnSuccess) {
     const std::filesystem::path defaultScene = DefaultScenePath();
     std::vector<SceneDocument> loadedScenes;
     const std::vector<std::filesystem::path> includedScenes = ProjectIncludedScenes();
@@ -1419,6 +1419,7 @@ bool EditorWorkspace::QueueDefaultSceneCompile(bool runOnSuccess) {
         }
         job.validateDefaultScene = true;
         job.runOnSuccess = runOnSuccess;
+        job.renderOnSuccess = renderOnSuccess;
         EnqueueScriptCompile(std::move(job));
         return true;
     }

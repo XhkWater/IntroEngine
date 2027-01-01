@@ -77,7 +77,7 @@ bool ValueSettingsWindow::Create(ValueSettingsKind kind, bool darkTheme, bool sh
 
     const bool projectSettings = kind_ == ValueSettingsKind::ProjectDefaultScene;
     int width = static_cast<int>(std::lround((projectSettings ? 640.0f : 560.0f) * monitorScale));
-    int height = static_cast<int>(std::lround((projectSettings ? 740.0f : 450.0f) * monitorScale));
+    int height = static_cast<int>(std::lround((projectSettings ? 860.0f : 450.0f) * monitorScale));
     width = std::min(width, std::max(420, workWidth - 80));
     height = std::min(height, std::max(300, workHeight - 80));
 
@@ -113,7 +113,7 @@ bool ValueSettingsWindow::Create(ValueSettingsKind kind, bool darkTheme, bool sh
                             std::min(static_cast<int>(std::lround((projectSettings ? 500.0f : 440.0f) *
                                                                  monitorScale)),
                                      width),
-                            std::min(static_cast<int>(std::lround((projectSettings ? 520.0f : 340.0f) *
+                            std::min(static_cast<int>(std::lround((projectSettings ? 660.0f : 340.0f) *
                                                                  monitorScale)),
                                      height),
                             GLFW_DONT_CARE, GLFW_DONT_CARE);
@@ -386,11 +386,26 @@ void ValueSettingsWindow::Layout() {
                           S(78.0f)};
         fixedValueRect_ = {fixedCardRect_.x + S(16.0f), fixedCardRect_.y + S(28.0f),
                            std::max(0.0f, fixedCardRect_.w - S(32.0f)), S(40.0f)};
+        // Render settings row above the FixedUpdate card: two half-width cards
+        // for 渲染 FPS and 渲染结束帧.
+        const float renderGap = S(12.0f);
+        const float renderWidth = std::max(0.0f, (contentWidth - renderGap) * 0.5f);
+        const float renderTop = fixedCardRect_.y - S(10.0f) - S(78.0f);
+        renderFpsCardRect_ = {padding, renderTop, renderWidth, S(78.0f)};
+        renderEndFrameCardRect_ = {padding + renderWidth + renderGap, renderTop, renderWidth,
+                                   S(78.0f)};
+        renderFpsValueRect_ = {renderFpsCardRect_.x + S(16.0f),
+                               renderFpsCardRect_.y + S(28.0f),
+                               std::max(0.0f, renderFpsCardRect_.w - S(32.0f)), S(40.0f)};
+        renderEndFrameValueRect_ = {renderEndFrameCardRect_.x + S(16.0f),
+                                    renderEndFrameCardRect_.y + S(28.0f),
+                                    std::max(0.0f, renderEndFrameCardRect_.w - S(32.0f)),
+                                    S(40.0f)};
 
         // 包含场景 card fills the space between the default-scene card and
-        // the FixedUpdate card at the bottom.
+        // the render settings row.
         const float includeTop = cardRect_.bottom() + S(12.0f);
-        const float includeBottom = std::max(includeTop, fixedCardRect_.y - S(14.0f));
+        const float includeBottom = std::max(includeTop, renderFpsCardRect_.y - S(14.0f));
         includeCardRect_ = {padding, includeTop, contentWidth, includeBottom - includeTop};
         includeHeaderRect_ = {includeCardRect_.x + S(16.0f), includeCardRect_.y + S(10.0f),
                               std::max(0.0f, includeCardRect_.w - S(32.0f)), S(30.0f)};
@@ -446,6 +461,10 @@ void ValueSettingsWindow::Layout() {
     } else {
         fixedCardRect_ = {};
         fixedValueRect_ = {};
+        renderFpsCardRect_ = {};
+        renderFpsValueRect_ = {};
+        renderEndFrameCardRect_ = {};
+        renderEndFrameValueRect_ = {};
         includeHintRect_ = {};
         hintRect_ = {padding, cardRect_.bottom() + S(12.0f),
                      std::max(0.0f, bounds_.w - padding * 2.0f), S(20.0f)};
@@ -610,12 +629,57 @@ bool ValueSettingsWindow::RenderFrame() {
                 escapeConsumed = true;
             }
         }
+        const auto handleIntegerEditor = [&](TextEditState& edit, bool& editing, bool& error,
+                                             int minimum, int maximum,
+                                             const std::function<bool(int)>& setter) {
+            if (!editing) {
+                return;
+            }
+            TextEditLimits limits;
+            limits.maxBytes = 12;
+            limits.allowNewline = false;
+            TextEditHandleKeys(edit, input, limits);
+            TextEditHandleChars(edit, input, limits);
+            const bool commit = ContainsKey(input, GLFW_KEY_ENTER) ||
+                                ContainsKey(input, GLFW_KEY_KP_ENTER);
+            if (commit) {
+                const std::string text = TrimAscii(edit.text);
+                char* end = nullptr;
+                const long parsed = text.empty() ? 0 : std::strtol(text.c_str(), &end, 10);
+                const bool valid = !text.empty() && end != text.c_str() && end != nullptr &&
+                                   *end == '\0' && parsed >= minimum && parsed <= maximum;
+                if (valid && setter && setter(static_cast<int>(parsed))) {
+                    editing = false;
+                    error = false;
+                } else {
+                    error = true;
+                }
+            } else if (ContainsKey(input, GLFW_KEY_ESCAPE)) {
+                editing = false;
+                error = false;
+                escapeConsumed = true;
+            }
+        };
+        handleIntegerEditor(renderFpsEdit_, renderFpsEditing_, renderFpsEditError_, 1, 240,
+                            onSetRenderFps);
+        handleIntegerEditor(renderEndFrameEdit_, renderEndFrameEditing_,
+                            renderEndFrameEditError_, 1, 100000, onSetRenderEndFrame);
         if (input.mousePressed) {
             if (fixedEditing_ && !fixedValueRect_.contains(lastMouseX_, lastMouseY_)) {
                 fixedEditing_ = false;
                 fixedEditError_ = false;
             }
-            if (!fixedEditing_ && !nameEditing_ && !chooserOpen_ &&
+            if (renderFpsEditing_ && !renderFpsValueRect_.contains(lastMouseX_, lastMouseY_)) {
+                renderFpsEditing_ = false;
+                renderFpsEditError_ = false;
+            }
+            if (renderEndFrameEditing_ &&
+                !renderEndFrameValueRect_.contains(lastMouseX_, lastMouseY_)) {
+                renderEndFrameEditing_ = false;
+                renderEndFrameEditError_ = false;
+            }
+            if (!fixedEditing_ && !nameEditing_ && !renderFpsEditing_ &&
+                !renderEndFrameEditing_ && !chooserOpen_ &&
                 fixedValueRect_.contains(lastMouseX_, lastMouseY_)) {
                 fixedEditing_ = true;
                 fixedEditError_ = false;
@@ -624,6 +688,27 @@ bool ValueSettingsWindow::RenderFrame() {
                                          : (getDisplayValue ? getDisplayValue() : std::string());
                 fixedEdit_.SelectAll();
                 fixedEdit_.blinkStart = input.time;
+            }
+            if (!fixedEditing_ && !nameEditing_ && !renderFpsEditing_ &&
+                !renderEndFrameEditing_ && !chooserOpen_ &&
+                renderFpsValueRect_.contains(lastMouseX_, lastMouseY_)) {
+                renderFpsEditing_ = true;
+                renderFpsEditError_ = false;
+                renderFpsEdit_.text =
+                    getRenderFpsDisplayValue ? getRenderFpsDisplayValue() : std::string("30");
+                renderFpsEdit_.SelectAll();
+                renderFpsEdit_.blinkStart = input.time;
+            }
+            if (!fixedEditing_ && !nameEditing_ && !renderFpsEditing_ &&
+                !renderEndFrameEditing_ && !chooserOpen_ &&
+                renderEndFrameValueRect_.contains(lastMouseX_, lastMouseY_)) {
+                renderEndFrameEditing_ = true;
+                renderEndFrameEditError_ = false;
+                renderEndFrameEdit_.text = getRenderEndFrameDisplayValue
+                                               ? getRenderEndFrameDisplayValue()
+                                               : std::string("300");
+                renderEndFrameEdit_.SelectAll();
+                renderEndFrameEdit_.blinkStart = input.time;
             }
         }
     }
@@ -636,7 +721,9 @@ bool ValueSettingsWindow::RenderFrame() {
         }
     }
 
-    if (input.mousePressed && !(project && (fixedEditing_ || nameEditing_))) {
+    if (input.mousePressed &&
+        !(project && (fixedEditing_ || nameEditing_ || renderFpsEditing_ ||
+                      renderEndFrameEditing_))) {
         bool consumed = false;
         if (project && includeAddButton_.contains(lastMouseX_, lastMouseY_)) {
             sceneMessage_.clear();
@@ -693,9 +780,12 @@ bool ValueSettingsWindow::RenderFrame() {
         chooserScroll_ = 0.0f;
     }
 
-    bool overButton = (buttonRect_.contains(lastMouseX_, lastMouseY_)) ||
-                      (project && (fixedValueRect_.contains(lastMouseX_, lastMouseY_) ||
-                                   nameValueRect_.contains(lastMouseX_, lastMouseY_)));
+    bool overButton =
+        (buttonRect_.contains(lastMouseX_, lastMouseY_)) ||
+        (project && (fixedValueRect_.contains(lastMouseX_, lastMouseY_) ||
+                     renderFpsValueRect_.contains(lastMouseX_, lastMouseY_) ||
+                     renderEndFrameValueRect_.contains(lastMouseX_, lastMouseY_) ||
+                     nameValueRect_.contains(lastMouseX_, lastMouseY_)));
     if (project) {
         overButton = overButton || includeAddButton_.contains(lastMouseX_, lastMouseY_);
         const int includeRow = IncludedRowAt(lastMouseX_, lastMouseY_);
@@ -724,7 +814,7 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
     const std::string title = scene ? "场景设置" : "项目设置";
     const std::string subtitle =
         scene ? "设置当前场景的默认相机"
-              : "设置项目名称、默认场景、包含场景与 FixedUpdate 间隔";
+              : "设置项目名称、默认场景、包含场景、FixedUpdate 间隔与渲染设置";
     const int titlePx = Px(18.0f);
     const int subtitlePx = Px(12.0f);
     const int captionPx = Px(11.0f);
@@ -965,6 +1055,66 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
             BaselineInRect(includeHintRect_, kFaceRegular, includeHintPx), includeHint,
             kFaceRegular, includeHintPx, includeHintColor, includeHintRect_.w);
 
+        // Offline render settings: 渲染 FPS ("renderFps") and 渲染结束帧
+        // ("renderEndFrame" in project.intro).
+        const auto drawIntegerCard = [&](const Rect& card, const Rect& valueRect,
+                                         const char* caption, const std::string& shown,
+                                         bool editing, bool error,
+                                         const TextEditState& edit) {
+            drawList.AddRoundedRect(card, S(10.0f), theme_.fieldBg);
+            drawList.AddRoundedRectOutline(
+                card, S(10.0f), editing ? std::max(1.5f, S(1.5f)) : S(1.0f),
+                error ? theme_.danger : (editing ? theme_.accent : theme_.fieldBorder));
+            drawList.AddTextEllipsized(fonts_, card.x + S(16.0f), card.y + S(22.0f), caption,
+                                       kFaceRegular, captionPx, theme_.textDim,
+                                       std::max(0.0f, card.w - S(32.0f)));
+            {
+                RawTextScope rawText;
+                drawList.AddTextEllipsized(fonts_, valueRect.x,
+                                           BaselineInRect(valueRect, kFaceBold, valuePx),
+                                           shown, kFaceBold, valuePx, theme_.text,
+                                           valueRect.w);
+            }
+            if (!editing) {
+                return;
+            }
+            const float caretTop = valueRect.y + S(8.0f);
+            if (edit.HasSelection()) {
+                const float selStartX =
+                    valueRect.x +
+                    fonts_.Measure(edit.text.substr(0, edit.SelectionStart()), kFaceBold,
+                                   valuePx);
+                const float selEndX =
+                    valueRect.x +
+                    fonts_.Measure(edit.text.substr(0, edit.SelectionEnd()), kFaceBold,
+                                   valuePx);
+                drawList.AddRect({selStartX, caretTop, std::max(1.0f, selEndX - selStartX),
+                                  valueRect.h - S(16.0f)},
+                                 WithAlpha(theme_.accent, 90));
+            } else {
+                const std::string prefix = edit.text.substr(0, edit.caret);
+                const float caretX =
+                    valueRect.x + fonts_.Measure(prefix, kFaceBold, valuePx) + S(1.0f);
+                drawList.AddRect({caretX, caretTop, std::max(1.0f, S(1.5f)),
+                                  valueRect.h - S(16.0f)},
+                                 theme_.accent);
+            }
+        };
+        const std::string renderFpsValue =
+            renderFpsEditing_ ? renderFpsEdit_.text
+                              : (getRenderFpsDisplayValue ? getRenderFpsDisplayValue()
+                                                          : std::string());
+        const std::string renderEndFrameValue =
+            renderEndFrameEditing_
+                ? renderEndFrameEdit_.text
+                : (getRenderEndFrameDisplayValue ? getRenderEndFrameDisplayValue()
+                                                 : std::string());
+        drawIntegerCard(renderFpsCardRect_, renderFpsValueRect_, "渲染 FPS", renderFpsValue,
+                        renderFpsEditing_, renderFpsEditError_, renderFpsEdit_);
+        drawIntegerCard(renderEndFrameCardRect_, renderEndFrameValueRect_, "渲染结束帧",
+                        renderEndFrameValue, renderEndFrameEditing_,
+                        renderEndFrameEditError_, renderEndFrameEdit_);
+
         // FixedUpdate interval ("fixedTimestep" in project.intro).
         drawList.AddRoundedRect(fixedCardRect_, S(10.0f), theme_.fieldBg);
         drawList.AddRoundedRectOutline(fixedCardRect_, S(10.0f),
@@ -1010,13 +1160,27 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
                                  theme_.accent);
             }
         }
-        const std::string fixedHint =
-            fixedEditError_ ? "请输入 0.001 ~ 10 之间的秒数"
-                            : "默认 0.02 秒；点击数值后输入，回车保存，Esc 取消";
+        std::string hintText;
+        Color hintColor = theme_.textFaint;
+        if (renderFpsEditError_) {
+            hintText = "请输入 1 ~ 240 之间的整数";
+            hintColor = theme_.danger;
+        } else if (renderEndFrameEditError_) {
+            hintText = "请输入 1 ~ 100000 之间的整数";
+            hintColor = theme_.danger;
+        } else if (renderFpsEditing_) {
+            hintText = "渲染 FPS 默认 30；输入 1 ~ 240 的整数，回车保存，Esc 取消";
+        } else if (renderEndFrameEditing_) {
+            hintText = "渲染结束帧默认 300；输入 1 ~ 100000 的整数，回车保存，Esc 取消";
+        } else if (fixedEditError_) {
+            hintText = "请输入 0.001 ~ 10 之间的秒数";
+            hintColor = theme_.danger;
+        } else {
+            hintText = "默认 0.02 秒；点击数值后输入，回车保存，Esc 取消";
+        }
         drawList.AddTextEllipsized(fonts_, hintRect_.x,
                                    BaselineInRect(hintRect_, kFaceRegular, hintPx),
-                                   fixedHint, kFaceRegular, hintPx,
-                                   fixedEditError_ ? theme_.danger : theme_.textFaint,
+                                   hintText, kFaceRegular, hintPx, hintColor,
                                    hintRect_.w);
     }
 

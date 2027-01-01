@@ -418,6 +418,14 @@ public:
     // "fixedTimestep"; default 0.02, allowed range 0.001..10).
     float ProjectFixedInterval() const;
     bool SetProjectFixedInterval(float seconds);
+    // Project settings: offline render mode (运行 -> 渲染). "renderFps" is the
+    // simulation/render frame rate (default 30, range 1..240) and
+    // "renderEndFrame" the number of frames written to the MP4 (default 300,
+    // range 1..100000).
+    int ProjectRenderFps() const;
+    bool SetProjectRenderFps(int fps);
+    int ProjectRenderEndFrame() const;
+    bool SetProjectRenderEndFrame(int endFrame);
     // Preferences shared by editor windows (defaults to no persistence).
     void SetPreferencesPath(const std::filesystem::path& path);
     bool SkipPermanentDeleteWarning() const { return skipPermanentDeleteWarning_; }
@@ -842,6 +850,9 @@ public:
     // standalone player window.
     void CompileProjectScriptsFromMenu();
     void RunProjectScriptsFromMenu();
+    // 运行 → 渲染: same compile + launch flow as 运行, but the player runs in
+    // offline render mode (FixedUpdate/Update at 渲染 FPS) and writes an MP4.
+    void RenderProjectScriptsFromMenu();
     // 运行 → 运行服务器: launches the packaged dedicated server (visible
     // window). The menu entry is only offered when HasPackagedServerPackage().
     bool HasPackagedServerPackage() const;
@@ -2715,6 +2726,7 @@ private:
         std::vector<PendingScriptAttachment> attachments;
         bool validateDefaultScene = false;
         bool runOnSuccess = false;
+        bool renderOnSuccess = false;
     };
     struct ScriptCompileWorker {
         std::atomic<bool> finished{false};
@@ -2731,8 +2743,8 @@ private:
     void ApplyPendingScriptAttachments(
         const intro::ScriptBuildResult& build,
         const std::vector<PendingScriptAttachment>& attachments);
-    bool QueueDefaultSceneCompile(bool runOnSuccess);
-    void LaunchPlayerProcess();
+    bool QueueDefaultSceneCompile(bool runOnSuccess, bool renderOnSuccess = false);
+    void LaunchPlayerProcess(bool renderMode = false);
     std::deque<ScriptCompileJob> scriptCompileQueue_;
     std::shared_ptr<ScriptCompileWorker> scriptCompileWorker_;
     ScriptCompileJob runningScriptCompileJob_;

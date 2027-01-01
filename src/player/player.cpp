@@ -8,7 +8,9 @@
 #include "core/log.h"
 #include "core/i18n.h"
 #include "core/platform.h"
+#include "player/mp4_writer.h"
 #include "project/project_scene_list.h"
+#include "project/project_store.h"
 #include "scene/scene.h"
 #include "physics/physics_world.h"
 #include "script/scripting.h"
@@ -22,6 +24,7 @@
 #include <mmsystem.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -32,6 +35,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace intro {
@@ -130,6 +134,67 @@ float ReadProjectFixedInterval(const std::filesystem::path& projectRoot) {
     } catch (...) {
     }
     return kDefaultInterval;
+}
+
+// Offline render settings from project.intro ("renderFps" / "renderEndFrame").
+int ReadProjectRenderFps(const std::filesystem::path& projectRoot) {
+    constexpr int kDefault = 30;
+    std::ifstream input(projectRoot / L"project.intro", std::ios::binary);
+    if (!input) {
+        return kDefault;
+    }
+    try {
+        const json metadata = json::parse(input);
+        if (metadata.is_object() && metadata.contains("renderFps") &&
+            metadata["renderFps"].is_number()) {
+            const double value = metadata["renderFps"].get<double>();
+            if (std::isfinite(value)) {
+                return std::clamp(static_cast<int>(std::lround(value)), 1, 240);
+            }
+        }
+    } catch (...) {
+    }
+    return kDefault;
+}
+
+int ReadProjectRenderEndFrame(const std::filesystem::path& projectRoot) {
+    constexpr int kDefault = 300;
+    std::ifstream input(projectRoot / L"project.intro", std::ios::binary);
+    if (!input) {
+        return kDefault;
+    }
+    try {
+        const json metadata = json::parse(input);
+        if (metadata.is_object() && metadata.contains("renderEndFrame") &&
+            metadata["renderEndFrame"].is_number()) {
+            const double value = metadata["renderEndFrame"].get<double>();
+            if (std::isfinite(value)) {
+                return std::clamp(static_cast<int>(std::lround(value)), 1, 100000);
+            }
+        }
+    } catch (...) {
+    }
+    return kDefault;
+}
+
+std::filesystem::path DefaultRenderOutputPath(const std::filesystem::path& projectRoot) {
+    std::string name = TrimAscii(ReadProjectName(projectRoot));
+    if (name.empty()) {
+        name = platform::PathToUtf8(projectRoot.filename());
+    }
+    for (char& c : name) {
+        if (c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' ||
+            c == '|' || c == '?' || c == '*') {
+            c = '_';
+        }
+    }
+    while (!name.empty() && (name.back() == ' ' || name.back() == '.')) {
+        name.pop_back();
+    }
+    if (name.empty()) {
+        name = "render";
+    }
+    return projectRoot / L"build" / L"render" / platform::PathFromUtf8(name + ".mp4");
 }
 
 // ---------------------------------------------------------------------------
@@ -5052,7 +5117,8 @@ bool PlayerApiSetFieldString(int objectId, const char* component, const char* fi
 
 int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int maxFrames,
               const std::filesystem::path& capturePath, bool enableValidation,
-              bool autoStartServer, int autoStartPort) {
+              bool autoStartServer, int autoStartPort, bool renderMode, int renderFps,
+              int renderEndFrame, const std::filesystem::path& renderOutput) {
     namespace fs = std::filesystem;
     const fs::path projectRoot = fs::absolute(projectRootIn).lexically_normal();
     const fs::path buildDir = ScriptBuildDir(projectRoot);
@@ -5090,10 +5156,29 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         return 3;
     }
     logLine(std::string(Tr("[运行] 启动场景：")) + sceneName);
+    const int effectiveRenderFps =
+        renderMode
+            ? (renderFps > 0 ? std::clamp(renderFps, 1, 240) : ReadProjectRenderFps(projectRoot))
+            : 30;
+    const int effectiveRenderEndFrame =
+        renderMode ? (renderEndFrame > 0 ? std::clamp(renderEndFrame, 1, 100000)
+                                         : ReadProjectRenderEndFrame(projectRoot))
+                   : 300;
+    const int renderFrameLimit =
+        renderMode ? (maxFrames > 0 ? maxFrames : effectiveRenderEndFrame) : 0;
+    const float renderStep = renderMode ? 1.0f / static_cast<float>(effectiveRenderFps) : 0.0f;
+    const fs::path resolvedRenderOutput =
+        renderMode ? (renderOutput.empty() ? DefaultRenderOutputPath(projectRoot) : renderOutput)
+                   : fs::path();
     if (autoStartServer) {
         logLine("[服务器] 专用服务器模式（无客户端窗口）");
     } else if (hiddenWindow) {
         logLine("[运行] 隐藏窗口验证模式");
+    }
+    if (renderMode) {
+        logLine(std::string(Tr("[运行] 渲染模式：")) + std::to_string(effectiveRenderFps) +
+                Tr(" FPS，共 ") + std::to_string(renderFrameLimit) + Tr(" 帧，输出 ") +
+                platform::PathToUtf8(resolvedRenderOutput));
     }
     g_runtimeScenes.clear();
     for (const fs::path& included : projectScenes.includedScenes) {
@@ -5126,7 +5211,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     logLine(std::string(Tr("[运行] 已加载脚本库：")) + std::to_string(api->GetClassCount ? api->GetClassCount() : 0) +
             Tr(" 个组件类"));
 
-    g_fixedInterval = ReadProjectFixedInterval(projectRoot);
+    g_fixedInterval = renderMode ? renderStep : ReadProjectFixedInterval(projectRoot);
     g_fixedTime = 0.0f;
     g_fixedAccumulator = 0.0f;
 
@@ -5299,13 +5384,20 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                                std::max(400, workWidth - 80));
     int windowHeight = std::min(static_cast<int>(std::lround(800.0f * monitorScale)),
                                 std::max(300, workHeight - 80));
+    if (renderMode) {
+        // The video frame size is fixed for the whole recording (H.264 needs
+        // even dimensions), so the render window cannot be resized.
+        windowWidth = std::max(2, windowWidth & ~1);
+        windowHeight = std::max(2, windowHeight & ~1);
+    }
 
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
-    glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
+    glfwWindowHint(GLFW_RESIZABLE, renderMode ? GLFW_FALSE : GLFW_TRUE);
     glfwWindowHint(GLFW_FOCUS_ON_SHOW, GLFW_FALSE);
     const std::wstring wideTitle = platform::Utf8ToWide(
-        std::string(Tr("Intro Engine 运行 — ")) + platform::PathToUtf8(projectRoot.filename()));
+        std::string(Tr(renderMode ? "Intro Engine 渲染 — " : "Intro Engine 运行 — ")) +
+        platform::PathToUtf8(projectRoot.filename()));
     GLFWwindow* window = glfwCreateWindow(windowWidth, windowHeight,
                                           platform::WideToUtf8(wideTitle).c_str(), nullptr,
                                           nullptr);
@@ -5567,31 +5659,57 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         return true;
     };
 
+    Mp4Writer videoWriter;
+    bool videoReady = true;
+    if (renderMode) {
+        int initialFbWidth = 0;
+        int initialFbHeight = 0;
+        glfwGetFramebufferSize(window, &initialFbWidth, &initialFbHeight);
+        std::string videoError;
+        if (!videoWriter.Open(resolvedRenderOutput,
+                              static_cast<uint32_t>(std::max(0, initialFbWidth)),
+                              static_cast<uint32_t>(std::max(0, initialFbHeight)),
+                              static_cast<uint32_t>(effectiveRenderFps), &videoError)) {
+            logLine(std::string(Tr("[错误] ")) + videoError);
+            videoReady = false;
+            exitCode = 11;
+        }
+    }
+    std::vector<uint8_t> capturedFrame;
+
     double lastTime = glfwGetTime();
     double fpsStart = lastTime;
     int fpsFrames = 0;
-    float fps = 0.0f;
+    float fps = renderMode ? static_cast<float>(effectiveRenderFps) : 0.0f;
     bool runtimeError = false;
     bool captureWritten = false;
     bool presentRetryLogged = false;
 
     int presentedFrames = 0;
-    while (!glfwWindowShouldClose(window) &&
-           (maxFrames <= 0 || presentedFrames < maxFrames)) {
+    while (videoReady && !glfwWindowShouldClose(window) &&
+           (renderMode ? presentedFrames < renderFrameLimit
+                       : (maxFrames <= 0 || presentedFrames < maxFrames))) {
         glfwPollEvents();
         const double now = glfwGetTime();
         float dt = static_cast<float>(now - lastTime);
         lastTime = now;
-        if (!(dt > 0.0f)) {
-            dt = 0.0f;
-        }
-        if (dt > 0.1f) {
-            dt = 0.1f;
-        }
-        if (hiddenWindow) {
-            // Deterministic automation clock: hidden validation runs always
-            // advance exactly 1/60 s per frame regardless of machine speed.
-            dt = 1.0f / 60.0f;
+        if (renderMode) {
+            // Offline render clock: every output frame advances the simulation
+            // by exactly 1 / renderFps. A slow frame only delays the next one
+            // (no catch-up steps).
+            dt = renderStep;
+        } else {
+            if (!(dt > 0.0f)) {
+                dt = 0.0f;
+            }
+            if (dt > 0.1f) {
+                dt = 0.1f;
+            }
+            if (hiddenWindow) {
+                // Deterministic automation clock: hidden validation runs always
+                // advance exactly 1/60 s per frame regardless of machine speed.
+                dt = 1.0f / 60.0f;
+            }
         }
 
         int fbWidth = 0;
@@ -5604,12 +5722,16 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
 
         // Refresh the smoothed FPS before scripts run so Time::GetFPS()
         // returns the value scripts would read.
-        fpsFrames += 1;
-        const double fpsElapsed = now - fpsStart;
-        if (fpsElapsed >= 0.5) {
-            fps = static_cast<float>(static_cast<double>(fpsFrames) / fpsElapsed);
-            fpsFrames = 0;
-            fpsStart = now;
+        if (renderMode) {
+            fps = static_cast<float>(effectiveRenderFps);
+        } else {
+            fpsFrames += 1;
+            const double fpsElapsed = now - fpsStart;
+            if (fpsElapsed >= 0.5) {
+                fps = static_cast<float>(static_cast<double>(fpsFrames) / fpsElapsed);
+                fpsFrames = 0;
+                fpsStart = now;
+            }
         }
 
         // ---- Tick script components ------------------------------------
@@ -5659,8 +5781,18 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         // ---- Fixed timestep: FixedUpdate + physics -----------------------
         // Accumulate real frame time; every time the configured interval
         // (project settings "fixedTimestep", default 0.02 s) is reached, run
-        // each component's FixedUpdate and then one physics step.
-        g_fixedAccumulator += dt;
+        // each component's FixedUpdate and then one physics step. In offline
+        // render mode FixedUpdate runs exactly once per frame at the render
+        // frame rate, matching Update.
+        if (renderMode) {
+            g_fixedInterval = renderStep;
+            if (api->SetFixedInterval) {
+                api->SetFixedInterval(g_fixedInterval);
+            }
+            g_fixedAccumulator = g_fixedInterval;
+        } else {
+            g_fixedAccumulator += dt;
+        }
         int fixedStepsThisFrame = 0;
         constexpr int kMaxFixedStepsPerFrame = 8;
         while (g_fixedInterval > 0.0f &&
@@ -5715,7 +5847,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             if (runtimeError) {
                 break;
             }
-            physicsWorld->Step(doc, g_fixedInterval);
+            physicsWorld->Step(doc, renderMode ? renderStep : g_fixedInterval);
             RefreshRigidbodyScriptTransforms();
 
             // Deliver collision / trigger callbacks. Both the collider owner
@@ -5906,7 +6038,8 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                 sceneRecorded =
                     gpuScene->RecordFrame(commandBuffer, frameIndex, backgroundView);
                 return sceneRecorded;
-            });
+            },
+            {}, renderMode ? &capturedFrame : nullptr);
         // The presentation overrides must never leak into physics or scripts
         // (they are only meaningful to the frame that was just recorded).
         doc.ClearPresentationOverrides();
@@ -5932,6 +6065,28 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             break;
         }
         ++presentedFrames;
+        if (renderMode) {
+            const VkExtent2D capturedExtent = renderer->Extent();
+            std::string frameError;
+            const bool writeOk = videoWriter.WriteFrame(capturedFrame.data(), capturedExtent.width,
+                                        capturedExtent.height, &frameError);
+            if (!writeOk) {
+                logLine(std::string(Tr("[错误] ")) + frameError);
+                exitCode = 12;
+                break;
+            }
+            if (!hiddenWindow) {
+                // Real-time pacing for the visible render window: if the frame
+                // finished early, wait until its 1 / renderFps slot ends; a slow
+                // frame simply starts the next one late (no catch-up).
+                const double target = now + static_cast<double>(renderStep);
+                const double current = glfwGetTime();
+                if (target > current) {
+                    std::this_thread::sleep_for(
+                        std::chrono::duration<double>(target - current));
+                }
+            }
+        }
         if (!capturePath.empty() && !captureWritten &&
             (maxFrames <= 0 || presentedFrames == maxFrames)) {
             captureWritten = true;
@@ -5950,6 +6105,20 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         }
     }
 
+    if (renderMode && videoWriter.IsOpen()) {
+        const uint32_t videoFrames = videoWriter.FrameCount();
+        std::string closeError;
+        if (!videoWriter.Close(&closeError)) {
+            logLine(std::string(Tr("[错误] ")) + closeError);
+            if (exitCode == 0) {
+                exitCode = 12;
+            }
+        } else {
+            logLine(std::string(Tr("[运行] 渲染完成：")) +
+                    platform::PathToUtf8(resolvedRenderOutput) + Tr("（") +
+                    std::to_string(videoFrames) + Tr(" 帧）"));
+        }
+    }
     g_uiRuntime = nullptr;
     destroyRuntime();
     PlayerShutdownAudio();

@@ -50,10 +50,14 @@ public:
     // SHADER_READ_ONLY_OPTIMAL layout and the same size as the swapchain. It
     // is composited behind the UI draw list without a CPU readback.
     // `preRecord` runs inside the same command buffer before that composite.
+    // When `captureRgba` is non-null, the presented swapchain image is copied
+    // back and stored as tightly packed RGBA8 pixels (top-down) after the
+    // frame finishes. Used by the player's offline MP4 render mode.
     bool RenderWindow(const DrawList& drawList, FontAtlas& fonts, Color clearColor,
                       VkImageView backgroundView = VK_NULL_HANDLE,
                       const PreRecordCallback& preRecord = {},
-                      const PostRecordCallback& postRecord = {});
+                      const PostRecordCallback& postRecord = {},
+                      std::vector<uint8_t>* captureRgba = nullptr);
     bool RenderOffscreen(const DrawList& drawList, FontAtlas& fonts, Color clearColor,
                          const std::string& pngPath);
 
@@ -121,6 +125,7 @@ private:
     bool CreateFramebuffers();
     bool CreateOffscreenTarget(VkExtent2D extent);
     bool CreateReadbackBuffer();
+    bool EnsureCaptureReadback();
     bool RecreateSwapchain(uint32_t width, uint32_t height);
     void DestroySwapchainTargets();
     void DestroyOffscreenTarget();

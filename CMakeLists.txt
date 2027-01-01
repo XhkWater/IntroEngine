@@ -263,6 +263,8 @@ add_executable(IntroEngine WIN32
     src/script/runtime/IE.h
     src/player/player.cpp
     src/player/player.h
+    src/player/mp4_writer.cpp
+    src/player/mp4_writer.h
     src/net/net_transport.cpp
     src/net/net_transport.h
     src/render/gpu/gpu_scene_renderer.cpp
@@ -336,6 +338,9 @@ target_link_libraries(IntroEngine PRIVATE
     windowscodecs
     winmm
     ws2_32
+    mfplat
+    mfreadwrite
+    mfuuid
 )
 
 set_property(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" PROPERTY VS_DPI_AWARE "PerMonitor")
