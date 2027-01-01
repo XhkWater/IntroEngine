@@ -264,13 +264,112 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         if (tabs.content.w <= 1.0f || tabs.content.h <= 1.0f) {
             continue;
         }
+        const int panelId = terminalPanel->id;
+        auto pollTerminalSessions = [&]() {
+            UiInput pollInput;
+            pollInput.time = input.time;
+            pollInput.mouseX = -100000.0f;
+            pollInput.mouseY = -100000.0f;
+            for (auto& session : terminalPanel->terminals) {
+                if (session.terminal) {
+                    (void)session.terminal->Update(pollInput, tabs.content, false);
+                }
+            }
+        };
+
+        // Dragging the vertical tab-list scrollbar thumb.
+        if (terminalPanel->terminalTabScrollDragging) {
+            if (input.mouseDown) {
+                const int maxScroll =
+                    std::max(0, tabs.totalTabs - std::max(1, tabs.visibleRows));
+                const float trackSpan = tabs.scrollbarTrack.h - tabs.scrollbarThumb.h;
+                if (trackSpan > 0.5f) {
+                    const float deltaY = mouseY_ - terminalPanel->terminalTabDragStartY;
+                    const int delta = static_cast<int>(
+                        std::lround(deltaY / trackSpan * static_cast<float>(maxScroll)));
+                    terminalPanel->terminalTabScroll =
+                        std::clamp(terminalPanel->terminalTabDragStartScroll + delta, 0,
+                                   maxScroll);
+                }
+                pollTerminalSessions();
+                cursor_ = CursorType::Arrow;
+                return cursor_;
+            }
+            terminalPanel->terminalTabScrollDragging = false;
+        }
+
+        // Draggable divider between the terminal content and the tab strip.
+        bool dividerCursor = false;
+        if (terminalTabsResizePanel_ == panelId) {
+            if (input.mouseDown) {
+                const float maxWidth = std::max(S(84.0f), tabs.body.w - S(180.0f));
+                const float width = std::clamp(tabs.body.right() - mouseX_, S(84.0f), maxWidth);
+                if (tabs.body.w > 1.0f) {
+                    terminalPanel->terminalTabsRatio =
+                        std::clamp(width / tabs.body.w, 0.05f, 0.6f);
+                }
+                pollTerminalSessions();
+                cursor_ = CursorType::ResizeHorizontal;
+                return cursor_;
+            }
+            terminalTabsResizePanel_ = -1;
+        } else if (tabs.divider.w > 1.0f && tabs.divider.contains(mouseX_, mouseY_)) {
+            dividerCursor = true;
+            if (input.mousePressed) {
+                terminalTabsResizePanel_ = panelId;
+                pollTerminalSessions();
+                cursor_ = CursorType::ResizeHorizontal;
+                return cursor_;
+            }
+        }
+        if (dividerCursor) {
+            pollTerminalSessions();
+            cursor_ = CursorType::ResizeHorizontal;
+            return cursor_;
+        }
+
+        // Mouse wheel over the tab strip scrolls the vertical tab list.
+        if (tabs.strip.w > 1.0f && tabs.strip.contains(mouseX_, mouseY_) &&
+            std::fabs(input.scrollY) > 0.0001f) {
+            int delta = static_cast<int>(std::lround(input.scrollY * 3.0f));
+            if (delta == 0) {
+                delta = input.scrollY > 0.0f ? 1 : -1;
+            }
+            const int maxScroll = std::max(0, tabs.totalTabs - std::max(1, tabs.visibleRows));
+            terminalPanel->terminalTabScroll =
+                std::clamp(tabs.firstTab - delta, 0, maxScroll);
+            pollTerminalSessions();
+            cursor_ = CursorType::Arrow;
+            return cursor_;
+        }
 
         // Right-hand tab strip: select a session, close one (the last close
-        // closes the panel) or add a new hidden cmd session.
+        // closes the panel), add a new hidden cmd session or drag the scrollbar.
         if (tabs.strip.w > 1.0f && input.mousePressed &&
             tabs.strip.contains(mouseX_, mouseY_)) {
-            const int panelId = terminalPanel->id;
+            if (tabs.scrollbarTrack.w > 1.0f && tabs.scrollbarTrack.contains(mouseX_, mouseY_)) {
+                const int maxScroll =
+                    std::max(0, tabs.totalTabs - std::max(1, tabs.visibleRows));
+                if (tabs.scrollbarThumb.contains(mouseX_, mouseY_)) {
+                    terminalPanel->terminalTabScrollDragging = true;
+                    terminalPanel->terminalTabDragStartY = mouseY_;
+                    terminalPanel->terminalTabDragStartScroll = tabs.firstTab;
+                } else {
+                    const float trackSpan = tabs.scrollbarTrack.h - tabs.scrollbarThumb.h;
+                    if (trackSpan > 0.5f) {
+                        const float frac = (mouseY_ - tabs.scrollbarTrack.y -
+                                            tabs.scrollbarThumb.h * 0.5f) / trackSpan;
+                        terminalPanel->terminalTabScroll =
+                            std::clamp(static_cast<int>(std::lround(frac * maxScroll)), 0,
+                                       maxScroll);
+                    }
+                }
+                pollTerminalSessions();
+                cursor_ = CursorType::Arrow;
+                return cursor_;
+            }
             bool handledTabs = false;
+            bool closedPanel = false;
             for (int slot = 0; slot < static_cast<int>(tabs.tabs.size()); ++slot) {
                 const int index = tabs.firstTab + slot;
                 if (index < 0 || index >= static_cast<int>(terminalPanel->terminals.size())) {
@@ -289,6 +388,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
                         activePanelId_ = panelId;
                     } else {
                         ClosePanelInternal(panelId);
+                        closedPanel = true;
                     }
                     handledTabs = true;
                     break;
@@ -313,6 +413,9 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             if (!handledTabs) {
                 // Clicking empty strip space only focuses the terminal panel.
                 activePanelId_ = panelId;
+            }
+            if (!closedPanel) {
+                EnsureTerminalTabVisible(*terminalPanel);
             }
             RenumberTitles();
             ComputeLayout();

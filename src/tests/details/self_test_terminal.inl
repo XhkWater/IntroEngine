@@ -174,6 +174,38 @@
         check(probe2Written,
               "typing after adding a tab reaches the newly created hidden cmd session");
 
+        // Tab labels show the session cwd relative to the project root (or the
+        // project name while the session is in the project root).
+        check(terminalWs.TerminalTabTitle(terminalId, 0) == "TerminalCheck" &&
+                  terminalWs.TerminalTabTitle(terminalId, 1) == "TerminalCheck",
+              "terminal tab labels show the project name while sessions are in the project root");
+        const std::string cdCommand = "cd src";
+        UiInput typeCd;
+        typeCd.time = 402.5;
+        typeCd.mouseX = 640.0f;
+        typeCd.mouseY = 400.0f;
+        for (unsigned char ch : cdCommand) {
+            typeCd.chars.push_back(ch);
+        }
+        (void)terminalPage.Update(typeCd);
+        UiInput pressEnterCd;
+        pressEnterCd.time = 402.6;
+        pressEnterCd.mouseX = 640.0f;
+        pressEnterCd.mouseY = 400.0f;
+        pressEnterCd.keys = {GLFW_KEY_ENTER};
+        (void)terminalPage.Update(pressEnterCd);
+        bool cwdTracked = false;
+        for (int i = 0; i < 200 && !cwdTracked; ++i) {
+            terminalIdle.time += 0.05;
+            (void)terminalPage.Update(terminalIdle);
+            cwdTracked = terminalWs.TerminalTabTitle(terminalId, 1) == "src";
+            if (!cwdTracked) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+        }
+        check(cwdTracked && terminalWs.TerminalTabTitle(terminalId, 0) == "TerminalCheck",
+              "tab labels follow cd and show the cwd relative to the project root");
+
         const Rect tab0 = terminalWs.TerminalTabRect(terminalId, 0);
         const Rect tab1 = terminalWs.TerminalTabRect(terminalId, 1);
         clickTerminalUi(terminalPage, tab0.center().x, tab0.center().y, 403.0);
@@ -182,12 +214,41 @@
                   !tab1.empty() && tab1.y >= tab0.bottom(),
               "clicking a tab switches the active terminal session");
 
+        // Dragging the divider between the terminal content and the tab strip
+        // changes the layout ratio.
+        const Rect dividerBefore = terminalWs.TerminalTabsDividerRect(terminalId);
+        const float stripBefore = terminalWs.TerminalTabsRect(terminalId).w;
+        UiInput dividerDown;
+        dividerDown.time = 404.0;
+        dividerDown.mouseX = dividerBefore.center().x;
+        dividerDown.mouseY = dividerBefore.center().y;
+        dividerDown.mouseDown = true;
+        dividerDown.mousePressed = true;
+        (void)terminalPage.Update(dividerDown);
+        UiInput dividerMove = dividerDown;
+        dividerMove.time = 404.1;
+        dividerMove.mousePressed = false;
+        dividerMove.mouseX = dividerBefore.center().x - 60.0f;
+        const CursorType dividerCursor = terminalPage.Update(dividerMove);
+        UiInput dividerUp = dividerMove;
+        dividerUp.time = 404.2;
+        dividerUp.mouseDown = false;
+        dividerUp.mouseReleased = true;
+        (void)terminalPage.Update(dividerUp);
+        const float stripAfter = terminalWs.TerminalTabsRect(terminalId).w;
+        const float tabsRatio = terminalWs.TerminalTabsRatio(terminalId);
+        check(dividerCursor == CursorType::ResizeHorizontal && tabsRatio > 0.0f &&
+                  stripAfter > stripBefore + 40.0f &&
+                  terminalWs.TerminalTabsRect(terminalId).x < dividerBefore.x,
+              "dragging the divider between terminal and tabs resizes the tab strip");
+
         // Layout persistence round-trips the terminal panel and its tabs.
         const std::string terminalLayout = terminalWs.SerializeLayout();
         check(terminalLayout.find("terminal") != std::string::npos &&
                   terminalLayout.find("\"terminals\":2") != std::string::npos &&
-                  terminalLayout.find("\"activeTerminal\":0") != std::string::npos,
-              "layout serialization records the terminal panel, tab count and active tab");
+                  terminalLayout.find("\"activeTerminal\":0") != std::string::npos &&
+                  terminalLayout.find("\"tabsRatio\"") != std::string::npos,
+              "layout serialization records the terminal panel, tab count, active tab and tabsRatio");
 
         // Clicking the close cross removes that tab while the panel stays.
         const Rect secondClose = terminalWs.TerminalTabCloseRect(terminalId, 1);
@@ -211,8 +272,10 @@
                       restored.TerminalTab(restoredPanel, 0) != nullptr &&
                       restored.TerminalTab(restoredPanel, 1) != nullptr &&
                       restored.TerminalTab(restoredPanel, 0) !=
-                          restored.TerminalTab(restoredPanel, 1),
-                  "restoring a layout recreates the terminal panel with both cmd sessions");
+                          restored.TerminalTab(restoredPanel, 1) &&
+                      std::fabs(restored.TerminalTabsRatio(restoredPanel) - tabsRatio) < 0.001f &&
+                      std::fabs(restored.TerminalTabsRect(restoredPanel).w - stripAfter) < 1.5f,
+                  "restoring a layout recreates the terminal panel with both cmd sessions and tab width");
             const bool closedSecond = restored.CloseTerminalTab(restoredPanel, 1);
             const bool keptOpen = restored.PanelCount() == 1 &&
                                   restored.TerminalTabCount(restoredPanel) == 1 &&
@@ -220,6 +283,63 @@
             const bool closedLast = restored.CloseTerminalTab(restoredPanel, 0);
             check(closedSecond && keptOpen && closedLast && restored.PanelCount() == 0,
                   "closing terminal tabs keeps the panel until the last tab closes it");
+        }
+
+        // A short terminal panel shows a vertical scrollbar for the tab list;
+        // the wheel and dragging the thumb scroll the tabs.
+        {
+            EditorWorkspace smallWs(fonts, terminalProject);
+            smallWs.SetViewport(900.0f, 260.0f, 1.0f);
+            smallWs.SetTheme(MakeTheme(false));
+            const int smallPanel = smallWs.OpenPanel(PanelType::Terminal);
+            for (int i = 0; i < 7; ++i) {
+                (void)smallWs.AddTerminalTab(smallPanel);
+            }
+            check(smallWs.TerminalTabCount(smallPanel) == 8 &&
+                      smallWs.AddTerminalTab(smallPanel) == -1,
+                  "terminal tabs are capped at the maximum count");
+            const Rect smallStrip = smallWs.TerminalTabsRect(smallPanel);
+            const Rect thumb = smallWs.TerminalTabScrollbarRect(smallPanel);
+            const int firstAfterAdd = smallWs.TerminalTabFirstVisible(smallPanel);
+            check(smallStrip.w > 60.0f && !thumb.empty() && thumb.x >= smallStrip.x &&
+                      thumb.right() <= smallStrip.right() + 0.5f && firstAfterAdd > 0,
+                  "overflowing terminal tabs show a vertical scrollbar in the tab strip");
+            UiInput wheel;
+            wheel.time = 410.0;
+            wheel.mouseX = smallStrip.center().x;
+            wheel.mouseY = smallStrip.center().y;
+            wheel.scrollY = 1.0f; // wheel up scrolls toward the first tab
+            (void)smallWs.Update(wheel);
+            const int firstAfterWheelUp = smallWs.TerminalTabFirstVisible(smallPanel);
+            UiInput wheelDown = wheel;
+            wheelDown.time = 410.1;
+            wheelDown.scrollY = -1.0f;
+            (void)smallWs.Update(wheelDown);
+            const int firstAfterWheelDown = smallWs.TerminalTabFirstVisible(smallPanel);
+            check(firstAfterWheelUp < firstAfterAdd && firstAfterWheelDown > firstAfterWheelUp,
+                  "the mouse wheel scrolls the vertical terminal tab list");
+            (void)smallWs.Update(wheel);
+            const int firstAtTop = smallWs.TerminalTabFirstVisible(smallPanel);
+            const Rect dragThumb = smallWs.TerminalTabScrollbarRect(smallPanel);
+            UiInput thumbDown;
+            thumbDown.time = 411.0;
+            thumbDown.mouseX = dragThumb.center().x;
+            thumbDown.mouseY = dragThumb.center().y;
+            thumbDown.mouseDown = true;
+            thumbDown.mousePressed = true;
+            (void)smallWs.Update(thumbDown);
+            UiInput thumbMove = thumbDown;
+            thumbMove.time = 411.1;
+            thumbMove.mousePressed = false;
+            thumbMove.mouseY = dragThumb.center().y + 20.0f;
+            (void)smallWs.Update(thumbMove);
+            UiInput thumbUp = thumbMove;
+            thumbUp.time = 411.2;
+            thumbUp.mouseDown = false;
+            thumbUp.mouseReleased = true;
+            (void)smallWs.Update(thumbUp);
+            check(smallWs.TerminalTabFirstVisible(smallPanel) > firstAtTop,
+                  "dragging the tab-list scrollbar thumb scrolls the tabs");
         }
 
         // 运行 -> 运行服务器 appears only after a server package exists.

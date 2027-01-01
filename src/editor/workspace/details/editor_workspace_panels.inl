@@ -425,6 +425,9 @@ std::string EditorWorkspace::SerializeLayout() const {
                 leaf["panel"] = "terminal";
                 leaf["terminals"] = static_cast<int>(panel->terminals.size());
                 leaf["activeTerminal"] = panel->activeTerminal;
+                if (panel->terminalTabsRatio > 0.0f) {
+                    leaf["tabsRatio"] = panel->terminalTabsRatio;
+                }
                 break;
             case PanelType::Plugin:
                 break;
@@ -477,6 +480,7 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
         int activeCodeTab = 0;
         int terminalCount = 1;
         int activeTerminal = 0;
+        float terminalTabsRatio = 0.0f;
         float viewRatio = 0.76f;
         float outlineRatio = 0.5f;
         float materialUvRatio = -1.0f;
@@ -553,6 +557,12 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
                 if (nodeJson.contains("activeTerminal") &&
                     nodeJson["activeTerminal"].is_number_integer()) {
                     node->activeTerminal = nodeJson["activeTerminal"].get<int>();
+                }
+                if (nodeJson.contains("tabsRatio") && nodeJson["tabsRatio"].is_number()) {
+                    const float ratio = nodeJson["tabsRatio"].get<float>();
+                    if (ratio > 0.0f) {
+                        node->terminalTabsRatio = std::clamp(ratio, 0.05f, 0.6f);
+                    }
                 }
             } else {
                 valid = false;
@@ -671,6 +681,7 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
                 panel->activeTerminal =
                     std::clamp(parsedNode->activeTerminal, 0,
                                std::max(0, static_cast<int>(panel->terminals.size()) - 1));
+                panel->terminalTabsRatio = parsedNode->terminalTabsRatio;
             }
             const int id = panel->id;
             panels_.push_back(std::move(panel));
@@ -709,6 +720,8 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
             } else {
                 ResetSceneState(*panel);
             }
+        } else if (panel->type == PanelType::Terminal) {
+            EnsureTerminalTabVisible(*panel);
         }
     }
     RenumberTitles();

@@ -91,6 +91,7 @@ private:
     void PutChar(uint32_t cp, int width);
     void ClearCellForOverwrite(int row, int col);
     void Feed(std::string_view bytes);
+    void HandleOsc(const std::string& payload);
     void ParsePending();
     void HandleCsi(const std::string& params, char finalChar);
     void HandleSgr(const std::vector<int>& params);

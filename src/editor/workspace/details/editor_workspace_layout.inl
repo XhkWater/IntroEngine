@@ -223,7 +223,7 @@ void EditorWorkspace::AddTerminalSessionToPanel(Panel& panel) {
     }
     Panel::TerminalSession session;
     const int number = panel.nextTerminalNumber++;
-    session.title = number <= 1 ? std::string("cmd") : "cmd " + std::to_string(number);
+    session.title = number <= 1 ? std::string("终端") : "终端 " + std::to_string(number);
     session.terminal = std::move(terminal);
     panel.terminals.push_back(std::move(session));
 }
@@ -239,6 +239,7 @@ int EditorWorkspace::AddTerminalTab(int panelId) {
     AddTerminalSessionToPanel(*panel);
     panel->activeTerminal = static_cast<int>(panel->terminals.size()) - 1;
     activePanelId_ = panelId;
+    EnsureTerminalTabVisible(*panel);
     return panel->activeTerminal;
 }
 
@@ -250,6 +251,7 @@ bool EditorWorkspace::SelectTerminalTab(int panelId, int index) {
     }
     panel->activeTerminal = index;
     activePanelId_ = panelId;
+    EnsureTerminalTabVisible(*panel);
     return true;
 }
 
@@ -269,6 +271,7 @@ bool EditorWorkspace::CloseTerminalTab(int panelId, int index) {
     } else if (panel->activeTerminal > index) {
         --panel->activeTerminal;
     }
+    EnsureTerminalTabVisible(*panel);
     return true;
 }
 
@@ -286,14 +289,21 @@ EditorWorkspace::TerminalTabLayout EditorWorkspace::ComputeTerminalTabLayout(
         return layout;
     }
     // Right-hand vertical tab strip (VS Code style). Keep a minimum content
-    // width so the terminal stays usable in narrow splits.
-    const float preferred = S(142.0f);
-    const float stripWidth = std::min(preferred, std::max(0.0f, body.w - S(180.0f)));
+    // width so the terminal stays usable in narrow splits. The strip width is
+    // driven by the draggable divider (a fraction of the body width).
+    const float maxWidth = std::max(0.0f, body.w - S(180.0f));
+    float stripWidth = std::min(S(142.0f), maxWidth);
+    if (panel.terminalTabsRatio > 0.0f) {
+        stripWidth = std::clamp(body.w * panel.terminalTabsRatio, S(84.0f),
+                                std::max(S(84.0f), maxWidth));
+        stripWidth = std::min(stripWidth, maxWidth);
+    }
     if (stripWidth < S(72.0f)) {
         return layout;
     }
     layout.strip = {body.right() - stripWidth, body.y, stripWidth, body.h};
     layout.content = {body.x, body.y, body.w - stripWidth, body.h};
+    layout.divider = {layout.strip.x - S(3.5f), body.y, S(7.0f), body.h};
 
     const float padX = S(6.0f);
     const float padY = S(6.0f);
@@ -304,15 +314,17 @@ EditorWorkspace::TerminalTabLayout EditorWorkspace::ComputeTerminalTabLayout(
     const float available = layout.strip.h - padY * 2.0f - addH - gap;
     const int visibleRows =
         std::max(1, static_cast<int>(std::floor((available + gap) / (rowH + gap))));
-    int first = 0;
-    if (count > visibleRows) {
-        const int active = std::clamp(panel.activeTerminal, 0, count - 1);
-        first = std::clamp(active - visibleRows + 1, 0, count - visibleRows);
-    }
+    const int maxScroll = std::max(0, count - visibleRows);
+    const int first = std::clamp(panel.terminalTabScroll, 0, maxScroll);
     layout.firstTab = first;
+    layout.visibleRows = visibleRows;
+    layout.totalTabs = count;
+    const bool needScroll = count > visibleRows;
+    const float rightPad = needScroll ? S(14.0f) : padX;
+
     float y = layout.strip.y + padY;
     for (int i = first; i < count && static_cast<int>(layout.tabs.size()) < visibleRows; ++i) {
-        const Rect row{layout.strip.x + padX, y, layout.strip.w - padX * 2.0f, rowH};
+        const Rect row{layout.strip.x + padX, y, layout.strip.w - padX - rightPad, rowH};
         if (row.bottom() > layout.strip.bottom() - padY) {
             break;
         }
@@ -321,11 +333,101 @@ EditorWorkspace::TerminalTabLayout EditorWorkspace::ComputeTerminalTabLayout(
                                  row.y + (row.h - closeSize) * 0.5f, closeSize, closeSize});
         y = row.bottom() + gap;
     }
-    const Rect addButton{layout.strip.x + padX, y, layout.strip.w - padX * 2.0f, addH};
+    const Rect addButton{layout.strip.x + padX, y, layout.strip.w - padX - rightPad, addH};
     if (addButton.bottom() <= layout.strip.bottom() - padY) {
         layout.addButton = addButton;
     }
+    if (needScroll && !layout.tabs.empty()) {
+        const float trackW = S(6.0f);
+        layout.scrollbarTrack = {layout.strip.right() - S(4.0f) - trackW,
+                                 layout.strip.y + padY, trackW,
+                                 layout.strip.h - padY * 2.0f};
+        const float trackH = layout.scrollbarTrack.h;
+        const float thumbH = std::min(
+            trackH, std::max(S(26.0f), trackH * static_cast<float>(visibleRows) /
+                                            static_cast<float>(count)));
+        const float frac =
+            maxScroll > 0 ? static_cast<float>(first) / static_cast<float>(maxScroll) : 0.0f;
+        const float thumbY =
+            layout.scrollbarTrack.y + (trackH - thumbH) * std::clamp(frac, 0.0f, 1.0f);
+        layout.scrollbarThumb = {layout.scrollbarTrack.x, thumbY, trackW, thumbH};
+    }
     return layout;
+}
+
+void EditorWorkspace::EnsureTerminalTabVisible(Panel& panel) {
+    if (panel.terminals.empty()) {
+        panel.terminalTabScroll = 0;
+        return;
+    }
+    const TerminalTabLayout layout = ComputeTerminalTabLayout(panel);
+    const int visible = std::max(1, layout.visibleRows);
+    const int count = static_cast<int>(panel.terminals.size());
+    const int maxScroll = std::max(0, count - visible);
+    int scroll = std::clamp(panel.terminalTabScroll, 0, maxScroll);
+    const int active = std::clamp(panel.activeTerminal, 0, count - 1);
+    if (active < scroll) {
+        scroll = active;
+    } else if (active >= scroll + visible) {
+        scroll = active - visible + 1;
+    }
+    panel.terminalTabScroll = std::clamp(scroll, 0, maxScroll);
+}
+
+std::string EditorWorkspace::TerminalTabTitleFor(const Panel& panel, int index) const {
+    if (index < 0 || index >= static_cast<int>(panel.terminals.size())) {
+        return {};
+    }
+    const Panel::TerminalSession& session = panel.terminals[static_cast<size_t>(index)];
+    if (!session.terminal) {
+        return session.title;
+    }
+    const std::filesystem::path cwd = session.terminal->WorkingDirectory();
+    if (cwd.empty()) {
+        return session.title;
+    }
+    const std::filesystem::path normalizedCwd = cwd.lexically_normal();
+    if (projectRoot_.empty()) {
+        const std::string name = platform::PathToUtf8(normalizedCwd.filename());
+        return name.empty() ? session.title : name;
+    }
+    const std::filesystem::path normalizedRoot = projectRoot_.lexically_normal();
+    std::string rootName = projectDisplayName_;
+    if (rootName.empty()) {
+        rootName = platform::PathToUtf8(normalizedRoot.filename());
+    }
+    if (rootName.empty()) {
+        rootName = "项目";
+    }
+    std::string rootText = platform::PathToUtf8(normalizedRoot);
+    std::string cwdText = platform::PathToUtf8(normalizedCwd);
+    auto trimSeparators = [](std::string& text) {
+        while (text.size() > 3 && (text.back() == '\\' || text.back() == '/')) {
+            text.pop_back();
+        }
+    };
+    trimSeparators(rootText);
+    trimSeparators(cwdText);
+    auto lower = [](std::string text) {
+        for (char& c : text) {
+            if (c >= 'A' && c <= 'Z') {
+                c = static_cast<char>(c - 'A' + 'a');
+            }
+        }
+        return text;
+    };
+    const std::string rootLower = lower(rootText);
+    const std::string cwdLower = lower(cwdText);
+    if (cwdLower == rootLower) {
+        return rootName;
+    }
+    if (cwdLower.size() > rootLower.size() &&
+        cwdLower.compare(0, rootLower.size(), rootLower) == 0 &&
+        (cwdLower[rootLower.size()] == '\\' || cwdLower[rootLower.size()] == '/')) {
+        return cwdText.substr(rootLower.size() + 1);
+    }
+    const std::string name = platform::PathToUtf8(normalizedCwd.filename());
+    return name.empty() ? cwdText : name;
 }
 
 Rect EditorWorkspace::TerminalTabsRect(int panelId) const {
@@ -364,6 +466,38 @@ Rect EditorWorkspace::TerminalAddButtonRect(int panelId) const {
     const Panel* panel = FindPanel(panelId);
     return panel && panel->type == PanelType::Terminal ? ComputeTerminalTabLayout(*panel).addButton
                                                        : Rect{};
+}
+
+Rect EditorWorkspace::TerminalTabsDividerRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::Terminal ? ComputeTerminalTabLayout(*panel).divider
+                                                       : Rect{};
+}
+
+Rect EditorWorkspace::TerminalTabScrollbarRect(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::Terminal
+               ? ComputeTerminalTabLayout(*panel).scrollbarThumb
+               : Rect{};
+}
+
+int EditorWorkspace::TerminalTabFirstVisible(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::Terminal
+               ? ComputeTerminalTabLayout(*panel).firstTab
+               : 0;
+}
+
+float EditorWorkspace::TerminalTabsRatio(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::Terminal ? panel->terminalTabsRatio : 0.0f;
+}
+
+std::string EditorWorkspace::TerminalTabTitle(int panelId, int index) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::Terminal
+               ? TerminalTabTitleFor(*panel, index)
+               : std::string();
 }
 
 void EditorWorkspace::PreloadFonts() {

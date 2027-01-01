@@ -850,9 +850,16 @@ public:
     bool CloseTerminalTab(int panelId, int index);
     // Preview / self-test geometry of the right-hand tab strip.
     Rect TerminalTabsRect(int panelId) const;
+    Rect TerminalTabsDividerRect(int panelId) const;
     Rect TerminalTabRect(int panelId, int index) const;
     Rect TerminalTabCloseRect(int panelId, int index) const;
     Rect TerminalAddButtonRect(int panelId) const;
+    Rect TerminalTabScrollbarRect(int panelId) const;
+    int TerminalTabFirstVisible(int panelId) const;
+    float TerminalTabsRatio(int panelId) const;
+    // Tab label: the session cwd relative to the project root, or the project
+    // name when the session is still in the project root.
+    std::string TerminalTabTitle(int panelId, int index) const;
     // True while a background script compile is queued or running.
     bool ScriptCompileRunning() const { return scriptCompileRunning_; }
     // Preview / self-test hook: blocks until all queued script compiles have
@@ -1896,6 +1903,13 @@ private:
         std::vector<TerminalSession> terminals;
         int activeTerminal = 0;
         int nextTerminalNumber = 1;
+        // Fraction of the terminal body width used by the right-hand tab
+        // strip; <= 0 uses the default width. Dragging the divider updates it.
+        float terminalTabsRatio = 0.0f;
+        int terminalTabScroll = 0;
+        bool terminalTabScrollDragging = false;
+        float terminalTabDragStartY = 0.0f;
+        int terminalTabDragStartScroll = 0;
         std::string pluginTypeId;
     };
 
@@ -2210,14 +2224,21 @@ private:
         Rect body{};
         Rect content{};
         Rect strip{};
+        Rect divider{};
         Rect addButton{};
+        Rect scrollbarTrack{};
+        Rect scrollbarThumb{};
         std::vector<Rect> tabs;
         std::vector<Rect> closes;
         int firstTab = 0;
+        int visibleRows = 0;
+        int totalTabs = 0;
     };
     static constexpr int kMaxTerminalTabs = 8;
     TerminalTabLayout ComputeTerminalTabLayout(const Panel& panel) const;
     void AddTerminalSessionToPanel(Panel& panel);
+    void EnsureTerminalTabVisible(Panel& panel);
+    std::string TerminalTabTitleFor(const Panel& panel, int index) const;
     Rect CodeBodyRect(const Panel& panel) const;
     bool HandleCodeEditorInput(const UiInput& input);
     void StartUnsavedCodeModal(Panel& panel, int tabIndex);
@@ -2630,6 +2651,7 @@ private:
     ShortcutManager fallbackShortcuts_;
     Theme theme_ = MakeTheme(true);
     std::filesystem::path projectRoot_;
+    std::string projectDisplayName_;
 
     float width_ = 1280.0f;
     float height_ = 800.0f;
@@ -2759,6 +2781,7 @@ private:
 
     SplitterHit activeSplitter_;
     int hoverSplitterIndex_ = -1;
+    int terminalTabsResizePanel_ = -1;
     CursorType cursor_ = CursorType::Arrow;
 
     ActionMenuState actionMenu_;

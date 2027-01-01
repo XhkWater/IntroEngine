@@ -651,7 +651,10 @@ std::vector<std::filesystem::path> TopLevelPaths(
 } // namespace
 
 EditorWorkspace::EditorWorkspace(FontAtlas& fonts, std::filesystem::path projectRoot)
-    : fonts_(fonts), projectRoot_(NormalizeRoot(projectRoot)) {}
+    : fonts_(fonts),
+      projectRoot_(NormalizeRoot(projectRoot)),
+      projectDisplayName_(projectRoot_.empty() ? std::string()
+                                               : PackageProjectDisplayName(projectRoot_)) {}
 
 void EditorWorkspace::SetPreferencesPath(const std::filesystem::path& path) {
     preferencesPath_ = path;
@@ -805,6 +808,8 @@ void EditorWorkspace::SetProjectRoot(const std::filesystem::path& root) {
     runLogOffset_ = 0;
     runLogPending_.clear();
     projectRoot_ = normalized;
+    projectDisplayName_ =
+        projectRoot_.empty() ? std::string() : PackageProjectDisplayName(projectRoot_);
     ClearInlineEdit();
     clipboardPaths_.clear();
     clipboardCut_ = false;

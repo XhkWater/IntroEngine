@@ -8,6 +8,7 @@
 #include <GLFW/glfw3.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 
@@ -327,7 +328,9 @@ bool Terminal::Start(const std::filesystem::path& cwd) {
         (comspecLength > 0 && comspecLength < 1024)
             ? std::wstring(comspecBuffer, comspecLength)
             : std::wstring(L"C:\\Windows\\System32\\cmd.exe");
-    std::wstring commandLine = L"\"" + comspec + L"\" /Q /K chcp 65001>nul";
+    std::wstring commandLine =
+        L"\"" + comspec +
+        L"\" /Q /K \"chcp 65001>nul & prompt $E]7;file:///$P$E\\$P$G\"";
 
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof(STARTUPINFOEXW);
@@ -651,6 +654,61 @@ void Terminal::FeedForPreview(const std::string& bytes) {
     Feed(bytes);
 }
 
+void Terminal::HandleOsc(const std::string& payload) {
+    // OSC 7: "7;file://host/path" reports the shell's current directory. The
+    // cmd prompt is configured to emit it on every prompt so tab titles follow
+    // `cd` changes.
+    if (payload.size() < 4 || payload[0] != '7' || payload[1] != ';') {
+        return;
+    }
+    const std::string uri = payload.substr(2);
+    const std::string prefix = "file://";
+    if (uri.size() <= prefix.size() || uri.compare(0, prefix.size(), prefix) != 0) {
+        return;
+    }
+    const std::string rest = uri.substr(prefix.size());
+    const size_t slash = rest.find('/');
+    if (slash == std::string::npos) {
+        return;
+    }
+    const std::string rawPath = rest.substr(slash);
+    std::string decoded;
+    decoded.reserve(rawPath.size());
+    for (size_t i = 0; i < rawPath.size(); ++i) {
+        if (rawPath[i] == '%' && i + 2 < rawPath.size() &&
+            std::isxdigit(static_cast<unsigned char>(rawPath[i + 1])) != 0 &&
+            std::isxdigit(static_cast<unsigned char>(rawPath[i + 2])) != 0) {
+            const auto hexValue = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                return c - 'A' + 10;
+            };
+            decoded.push_back(static_cast<char>(
+                (hexValue(rawPath[i + 1]) << 4) | hexValue(rawPath[i + 2])));
+            i += 2;
+        } else {
+            decoded.push_back(rawPath[i]);
+        }
+    }
+    if (decoded.size() >= 3 && decoded[0] == '/' &&
+        std::isalpha(static_cast<unsigned char>(decoded[1])) != 0 && decoded[2] == ':') {
+        decoded.erase(decoded.begin());
+    }
+    for (char& ch : decoded) {
+        if (ch == '/') {
+            ch = '\\';
+        }
+    }
+    if (decoded.empty()) {
+        return;
+    }
+    std::filesystem::path newCwd = platform::PathFromUtf8(decoded);
+    std::error_code ec;
+    if (!newCwd.empty() && std::filesystem::is_directory(newCwd, ec)) {
+        cwd_ = newCwd.lexically_normal();
+    }
+}
+
 void Terminal::ParsePending() {
     size_t pos = 0;
     const size_t n = pending_.size();
@@ -707,6 +765,9 @@ void Terminal::ParsePending() {
                 }
                 if (!found) {
                     break;
+                }
+                if (next == ']') {
+                    HandleOsc(pending_.substr(pos + 2, p - (pos + 2)));
                 }
                 pos = endPos;
                 continue;

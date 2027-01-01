@@ -232,8 +232,13 @@ void EditorWorkspace::DrawTerminalTabs(DrawList& drawList, Panel& panel) {
     // terminal body: one row per hidden cmd session, a close cross on the
     // active / hovered row and a "新建终端" row underneath.
     drawList.AddRect(layout.strip, theme_.codeTabBarBg);
-    drawList.AddRect({layout.strip.x, layout.strip.y, std::max(1.0f, S(1.0f)), layout.strip.h},
-                     theme_.divider);
+    const bool dividerActive =
+        panel.id == terminalTabsResizePanel_ || layout.divider.contains(mouseX_, mouseY_);
+    const float dividerW =
+        dividerActive ? std::max(2.0f, S(2.0f)) : std::max(1.0f, S(1.0f));
+    drawList.AddRect({layout.strip.x - dividerW * 0.5f, layout.strip.y, dividerW,
+                      layout.strip.h},
+                     dividerActive ? theme_.accent : theme_.divider);
 
     const float iconSize = S(15.0f);
     const int titlePx = Px(12.0f);
@@ -270,7 +275,7 @@ void EditorWorkspace::DrawTerminalTabs(DrawList& drawList, Panel& panel) {
         if (titleWidth > S(8.0f)) {
             drawList.AddTextEllipsized(
                 fonts_, textX, BaselineInRect(row, kFaceRegular, titlePx),
-                panel.terminals[static_cast<size_t>(index)].title, kFaceRegular, titlePx,
+                TerminalTabTitleFor(panel, index), kFaceRegular, titlePx,
                 active ? theme_.text : theme_.textDim, titleWidth);
         }
 
@@ -305,6 +310,16 @@ void EditorWorkspace::DrawTerminalTabs(DrawList& drawList, Panel& panel) {
         drawList.AddText(fonts_, layout.addButton.x + S(9.0f) + S(14.0f) + S(7.0f),
                          BaselineInRect(layout.addButton, kFaceRegular, labelPx), "新建终端",
                          kFaceRegular, labelPx, color);
+    }
+
+    if (layout.scrollbarTrack.w > 1.0f && layout.scrollbarThumb.w > 1.0f) {
+        drawList.AddRoundedRect(layout.scrollbarTrack, layout.scrollbarTrack.w * 0.5f,
+                                WithAlpha(theme_.divider, 110));
+        const bool thumbActive = panel.terminalTabScrollDragging ||
+                                 layout.scrollbarThumb.contains(mouseX_, mouseY_);
+        drawList.AddRoundedRect(layout.scrollbarThumb, layout.scrollbarThumb.w * 0.5f,
+                                thumbActive ? theme_.textDim
+                                            : WithAlpha(theme_.scrollThumb, 210));
     }
 }
 
