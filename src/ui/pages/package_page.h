@@ -75,6 +75,7 @@ public:
     bool CanRunPackaged() const { return runEnabled_; }
     void RefreshRunState();
     std::string OutputFileName() const;
+    bool UsesNetworking() const;
 
     std::function<void()> onCancel;
 
@@ -109,6 +110,9 @@ private:
 
     FontAtlas& fonts_;
     std::filesystem::path projectRoot_;
+    mutable std::filesystem::path networkingCacheRoot_;
+    mutable bool networkingCacheValue_ = false;
+    mutable bool networkingCacheValid_ = false;
     std::filesystem::path playerExeOverride_;
     Theme theme_ = MakeTheme(true);
     float width_ = 720.0f;

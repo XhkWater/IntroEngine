@@ -138,6 +138,117 @@ bool CopyOneFile(const fs::path& source, const fs::path& destination, std::strin
     return true;
 }
 
+bool ScriptSourceUsesNetworking(const fs::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        return false;
+    }
+    std::ostringstream stream;
+    stream << input.rdbuf();
+    const std::string source = stream.str();
+    static const char* kTokens[] = {
+        "NetworkBehaviour", "NetworkManager", "NetworkVariable", "NetworkRole",
+        "ServerRpc",          "ClientRpc",      "TargetRpc",      "OwnerRpc",
+        "IE_SERVER_RPC",      "IE_CLIENT_RPC",  "IE_TARGET_RPC",
+    };
+    for (const char* token : kTokens) {
+        if (source.find(token) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool DocumentsUseNetworking(const fs::path& projectRoot,
+                            const std::vector<SceneDocument>& docs,
+                            const std::vector<ScriptClassInfo>* classes = nullptr) {
+    if (classes != nullptr) {
+        for (const ScriptClassInfo& info : *classes) {
+            if (info.isNetworkBehaviour) {
+                return true;
+            }
+        }
+    }
+    std::set<std::string> seenScripts;
+    for (const SceneDocument& doc : docs) {
+        for (const SceneObject& object : doc.Objects()) {
+            for (const SceneScriptInstance& script : object.scripts) {
+                if (script.path.empty() || script.path.rfind("@plugin/", 0) == 0 ||
+                    !seenScripts.insert(script.path).second) {
+                    continue;
+                }
+                if (ScriptSourceUsesNetworking(projectRoot /
+                                               platform::Utf8ToWide(script.path))) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool CopyDirectoryContents(const fs::path& source, const fs::path& destination,
+                           std::string& error) {
+    std::error_code ec;
+    fs::create_directories(destination, ec);
+    if (ec) {
+        error = "无法创建目录 " + platform::PathToUtf8(destination);
+        return false;
+    }
+    fs::recursive_directory_iterator it(source, fs::directory_options::skip_permission_denied,
+                                        ec);
+    const fs::recursive_directory_iterator end;
+    if (ec) {
+        error = "无法遍历目录 " + platform::PathToUtf8(source);
+        return false;
+    }
+    while (it != end) {
+        const fs::path relative = fs::relative(it->path(), source, ec);
+        if (ec) {
+            error = "无法计算相对路径";
+            return false;
+        }
+        const fs::path target = destination / relative;
+        std::error_code entryEc;
+        if (it->is_directory(entryEc)) {
+            fs::create_directories(target, ec);
+            if (ec) {
+                error = "无法创建目录 " + platform::PathToUtf8(target);
+                return false;
+            }
+        } else if (it->is_regular_file(entryEc)) {
+            if (!CopyOneFile(it->path(), target, error)) {
+                return false;
+            }
+        }
+        it.increment(ec);
+        if (ec) {
+            error = "无法遍历目录 " + platform::PathToUtf8(source);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool WritePackageMarker(const fs::path& directory, const std::string& packageName,
+                        const char* role, std::string& error) {
+    std::ofstream marker(directory / kPackageMarkerFileName, std::ios::binary | std::ios::trunc);
+    if (!marker) {
+        error = "无法写入打包标记文件";
+        return false;
+    }
+    marker << "IntroEngine folder package\n"
+           << "format=1\n"
+           << "project=" << packageName << "\n"
+           << "role=" << (role != nullptr ? role : "client") << "\n";
+    marker.flush();
+    if (!marker) {
+        error = "写入打包标记文件失败";
+        return false;
+    }
+    return true;
+}
+
 bool RunHiddenCapture(const std::wstring& commandLine, const fs::path& cwd,
                       std::string* output, DWORD* exitCode) {
     if (output) output->clear();
@@ -255,7 +366,7 @@ PackageResult PackageProject(const fs::path& projectRootIn,
     const fs::path projectRoot = fs::absolute(projectRootIn, ec).lexically_normal();
     const std::string platformDir = PackagePlatformDirectoryName(targetPlatform);
     const std::string packageName = PackageProjectDisplayName(projectRoot);
-    const fs::path outputDir = projectRoot / L"build" / platform::Utf8ToWide(platformDir);
+    const fs::path platformRoot = projectRoot / L"build" / platform::Utf8ToWide(platformDir);
     const fs::path stagingDir =
         projectRoot / L"build" /
         platform::Utf8ToWide("." + platformDir + "." + packageName + ".packaging.tmp");
@@ -320,6 +431,14 @@ PackageResult PackageProject(const fs::path& projectRootIn,
     for (const SceneDocument& sceneDoc : includedDocs) {
         includedDocPointers.push_back(&sceneDoc);
     }
+    const bool usesNetworking = DocumentsUseNetworking(projectRoot, includedDocs);
+    const bool splitServer = usesNetworking && targetPlatform == PackagePlatform::WindowsX64;
+    const bool nestedClient = usesNetworking;
+    fs::path outputDir = platformRoot;
+    if (nestedClient && targetPlatform == PackagePlatform::Web) {
+        outputDir = platformRoot / L"client";
+    }
+    result.networked = usesNetworking;
 
     // --- Script library ---
     fs::path scriptDll;
@@ -341,6 +460,15 @@ PackageResult PackageProject(const fs::path& projectRootIn,
         scriptDll = ScriptLibraryPath(projectRoot);
         if (!fs::is_regular_file(scriptDll, ec)) {
             return fail("脚本编译成功但没有生成 .intro_build/IntroScripts.dll");
+        }
+        if (!usesNetworking) {
+            for (const ScriptClassInfo& info : scriptBuild.classes) {
+                if (info.isNetworkBehaviour) {
+                    // Source scanning normally catches this before the layout
+                    // decision; keep the flag for diagnostics.
+                    break;
+                }
+            }
         }
     }
 
@@ -427,9 +555,10 @@ PackageResult PackageProject(const fs::path& projectRootIn,
                     ec.message() + "）");
     }
     stagingActive = true;
+    const fs::path clientStaging = splitServer ? stagingDir / L"client" : stagingDir;
 
     for (const SourceEntry& entry : entries) {
-        const fs::path destination = stagingDir / platform::Utf8ToWide(entry.relative);
+        const fs::path destination = clientStaging / platform::Utf8ToWide(entry.relative);
         std::string copyError;
         if (!CopyOneFile(entry.absolute, destination, copyError)) {
             return fail(copyError);
@@ -445,7 +574,7 @@ PackageResult PackageProject(const fs::path& projectRootIn,
         // project-local .intro_build cache itself is not copied.
         {
             std::string copyError;
-            if (!CopyOneFile(scriptDll, stagingDir / L".intro_build" / L"IntroScripts.dll",
+            if (!CopyOneFile(scriptDll, clientStaging / L".intro_build" / L"IntroScripts.dll",
                              copyError)) {
                 return fail(copyError);
             }
@@ -456,25 +585,32 @@ PackageResult PackageProject(const fs::path& projectRootIn,
         const fs::path exeName = platform::Utf8ToWide(packageName + ".exe");
         {
             std::string copyError;
-            if (!CopyOneFile(playerExe, stagingDir / exeName, copyError)) {
+            if (!CopyOneFile(playerExe, clientStaging / exeName, copyError)) {
                 return fail(copyError);
             }
         }
         {
-            std::ofstream marker(stagingDir / kPackageMarkerFileName,
-                                 std::ios::binary | std::ios::trunc);
-            if (!marker) {
-                return fail("无法写入打包标记文件");
-            }
-            marker << "IntroEngine folder package\n"
-                   << "format=1\n"
-                   << "project=" << packageName << "\n";
-            marker.flush();
-            if (!marker) {
-                return fail("写入打包标记文件失败");
+            std::string markerError;
+            if (!WritePackageMarker(clientStaging, packageName,
+                                    usesNetworking ? "client" : nullptr, markerError)) {
+                return fail(markerError);
             }
         }
-        outputFile = outputDir / exeName;
+        if (splitServer) {
+            const fs::path serverStaging = stagingDir / L"server";
+            std::string copyError;
+            if (!CopyDirectoryContents(clientStaging, serverStaging, copyError)) {
+                return fail(copyError);
+            }
+            if (!WritePackageMarker(serverStaging, packageName, "server", copyError)) {
+                return fail(copyError);
+            }
+            result.serverOutputPath = outputDir / L"server" / exeName;
+            result.hasServerPackage = true;
+            outputFile = outputDir / L"client" / exeName;
+        } else {
+            outputFile = outputDir / exeName;
+        }
     } else {
         // --- Web: compile the C++ scripts to a WASI WebAssembly reactor ---
         report("正在生成 Web 脚本运行时…");
@@ -570,6 +706,10 @@ PackageResult PackageProject(const fs::path& projectRootIn,
 
     // --- Replace the previous package with the finished staging folder ---
     report("正在写入 build\\" + platformDir + "…");
+    if (nestedClient && outputDir != platformRoot) {
+        std::error_code parentEc;
+        fs::create_directories(outputDir.parent_path(), parentEc);
+    }
     fs::remove_all(outputDir, ec);
     if (ec) {
         return fail("无法覆盖 build\\" + platformDir +
@@ -584,8 +724,19 @@ PackageResult PackageProject(const fs::path& projectRootIn,
     result.success = true;
     result.outputPath = outputFile;
     if (targetPlatform == PackagePlatform::Web) {
-        result.summary = "打包成功：build\\web\\index.html";
-        report("[信息] 打包完成，已写入 build\\web\\（静态前端 · WebGPU · WebAssembly 脚本）");
+        if (usesNetworking) {
+            result.summary = "打包成功：build\\web\\client\\index.html";
+            report("[信息] 打包完成，已写入 build\\web\\client\\（静态前端 · WebGPU · "
+                   "WebAssembly 脚本；专用服务器仅支持 win64）");
+        } else {
+            result.summary = "打包成功：build\\web\\index.html";
+            report("[信息] 打包完成，已写入 build\\web\\（静态前端 · WebGPU · WebAssembly 脚本）");
+        }
+    } else if (splitServer) {
+        result.summary = "打包成功：build\\win64\\client\\" + packageName +
+                         ".exe（服务器：build\\win64\\server\\" + packageName + ".exe）";
+        report("[信息] 打包完成，已写入 build\\win64\\client\\ 与 build\\win64\\server\\（共 " +
+               std::to_string(result.fileCount) + " 个项目文件与引擎 EXE）");
     } else {
         result.summary = "打包成功：build\\win64\\" + packageName + ".exe";
         report("[信息] 打包完成，已写入 build\\win64\\（共 " +
@@ -594,10 +745,37 @@ PackageResult PackageProject(const fs::path& projectRootIn,
     return result;
 }
 
+bool ProjectUsesNetworking(const fs::path& projectRootIn) {
+    std::error_code ec;
+    const fs::path projectRoot = fs::absolute(projectRootIn, ec).lexically_normal();
+    if (ec || !fs::is_directory(projectRoot, ec)) {
+        return false;
+    }
+    const ProjectSceneList scenes = LoadProjectSceneList(projectRoot);
+    std::vector<SceneDocument> docs;
+    for (const fs::path& scene : scenes.includedScenes) {
+        SceneDocument doc;
+        if (doc.LoadFromFile(scene)) {
+            docs.push_back(std::move(doc));
+        }
+    }
+    if (docs.empty() && !scenes.defaultScene.empty()) {
+        SceneDocument doc;
+        if (doc.LoadFromFile(scenes.defaultScene)) {
+            docs.push_back(std::move(doc));
+        }
+    }
+    return DocumentsUseNetworking(projectRoot, docs);
+}
+
 PackagedPlayerStatus FindPackagedPlayer(const fs::path& exePathIn,
-                                        fs::path& projectRoot, std::string& error) {
+                                        fs::path& projectRoot, std::string& error,
+                                        std::string* role) {
     projectRoot.clear();
     error.clear();
+    if (role != nullptr) {
+        *role = "client";
+    }
     std::error_code ec;
     const fs::path exePath = fs::absolute(exePathIn, ec).lexically_normal();
     if (ec) {
@@ -611,6 +789,22 @@ PackagedPlayerStatus FindPackagedPlayer(const fs::path& exePathIn,
         error = "打包目录缺少 project.intro，无法启动打包后的程序";
         return PackagedPlayerStatus::Error;
     }
+    if (role != nullptr) {
+        std::ifstream marker(directory / kPackageMarkerFileName, std::ios::binary);
+        std::string line;
+        while (std::getline(marker, line)) {
+            if (!line.empty() && line.back() == '\r') {
+                line.pop_back();
+            }
+            if (line.rfind("role=", 0) == 0) {
+                const std::string value = TrimAscii(line.substr(5));
+                if (!value.empty()) {
+                    *role = value;
+                }
+                break;
+            }
+        }
+    }
     projectRoot = directory;
     return PackagedPlayerStatus::Ready;
 }
@@ -622,10 +816,19 @@ bool HasPackagedOutput(const fs::path& projectRoot, PackagePlatform targetPlatfo
     std::error_code ec;
     const fs::path outputDir = PackageOutputDirectory(projectRoot, targetPlatform);
     if (targetPlatform == PackagePlatform::Web) {
+        if (fs::is_regular_file(outputDir / L"client" / L"index.html", ec)) {
+            return true;
+        }
         return fs::is_regular_file(outputDir / L"index.html", ec);
     }
-    const std::string packageName = PackageProjectDisplayName(projectRoot);
-    return fs::is_regular_file(outputDir / platform::Utf8ToWide(packageName + ".exe"), ec) &&
+    const fs::path exeName = platform::Utf8ToWide(PackageProjectDisplayName(projectRoot) + ".exe");
+    const fs::path clientDir = outputDir / L"client";
+    if (fs::is_regular_file(clientDir / exeName, ec) &&
+        fs::is_regular_file(clientDir / kPackageMarkerFileName, ec) &&
+        fs::is_regular_file(clientDir / L"project.intro", ec)) {
+        return true;
+    }
+    return fs::is_regular_file(outputDir / exeName, ec) &&
            fs::is_regular_file(outputDir / kPackageMarkerFileName, ec) &&
            fs::is_regular_file(outputDir / L"project.intro", ec);
 }
@@ -646,22 +849,32 @@ bool RunPackagedOutput(const fs::path& projectRoot, PackagePlatform targetPlatfo
     std::error_code ec;
     const fs::path outputDir = fs::absolute(PackageOutputDirectory(projectRoot, targetPlatform), ec);
     if (targetPlatform == PackagePlatform::Web) {
-        const fs::path index = outputDir / L"index.html";
+        fs::path webDir = outputDir;
+        if (fs::is_regular_file(outputDir / L"client" / L"index.html", ec)) {
+            webDir = outputDir / L"client";
+        }
+        const fs::path index = webDir / L"index.html";
         const HINSTANCE result = ShellExecuteW(nullptr, L"open", index.c_str(), nullptr,
-                                               outputDir.c_str(), SW_SHOWNORMAL);
+                                               webDir.c_str(), SW_SHOWNORMAL);
         if (reinterpret_cast<INT_PTR>(result) <= 32) {
             return fail("无法打开浏览器运行 Web 版本");
         }
         return true;
     }
     const std::string packageName = PackageProjectDisplayName(projectRoot);
-    const fs::path exePath = outputDir / platform::Utf8ToWide(packageName + ".exe");
+    fs::path launchDir = outputDir;
+    fs::path exePath = outputDir / platform::Utf8ToWide(packageName + ".exe");
+    if (fs::is_regular_file(outputDir / L"client" / platform::Utf8ToWide(packageName + ".exe"),
+                            ec)) {
+        launchDir = outputDir / L"client";
+        exePath = launchDir / platform::Utf8ToWide(packageName + ".exe");
+    }
     std::wstring commandLine = L"\"" + exePath.wstring() + L"\"";
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
     if (!CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, FALSE, 0, nullptr,
-                        outputDir.c_str(), &startup, &process)) {
+                        launchDir.c_str(), &startup, &process)) {
         return fail("无法启动打包后的程序");
     }
     CloseHandle(process.hThread);

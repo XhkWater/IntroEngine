@@ -30,10 +30,33 @@ struct ScriptFieldInfo {
     std::string defaultString;
 };
 
+struct ScriptNetworkVariableInfo {
+    std::string name;
+    ScriptFieldType type = ScriptFieldType::Float;
+};
+
+// RPC kind codes shared with the generated glue and the host runtime.
+enum class ScriptRpcKind : int {
+    Server = 0, // IE_SERVER_RPC: client -> server
+    Client = 1, // IE_CLIENT_RPC: server -> all clients
+    Target = 2, // IE_TARGET_RPC: server -> one client
+};
+
+struct ScriptRpcInfo {
+    std::string name;
+    ScriptRpcKind kind = ScriptRpcKind::Server;
+    // Normalized value parameter types (const / references removed), suitable
+    // for IE::Detail::RpcReader::Read<T>() in the generated dispatcher.
+    std::vector<std::string> paramTypes;
+};
+
 struct ScriptClassInfo {
     std::string name;
     std::string sourcePath; // project-relative, '/' separators
     std::vector<ScriptFieldInfo> fields;
+    bool isNetworkBehaviour = false;
+    std::vector<ScriptNetworkVariableInfo> networkVariables;
+    std::vector<ScriptRpcInfo> rpcs;
 };
 
 struct ScriptParseResult {

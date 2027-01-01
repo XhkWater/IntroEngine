@@ -17,10 +17,14 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <functional>
 #include <initializer_list>
 #include <string>
 #include <type_traits>
 #include <typeinfo>
+#include <utility>
 #include <vector>
 
 // Marks the data member that follows as an inspector-editable component
@@ -35,6 +39,16 @@
 // members. Scripts with no IE_FIELD at all keep the legacy rule and expose
 // every supported public data member.
 #define IE_FIELD
+
+// Marks an RPC member function on a NetworkBehaviour subclass. The C++
+// compiler sees these markers expand to nothing; the script metadata pass
+// records each RPC and its parameter types for the generated glue.
+//   IE_SERVER_RPC void Fire(int damage);  // client -> server
+//   IE_CLIENT_RPC void PlayFx(float delay); // server -> all clients
+//   IE_TARGET_RPC void GrantItem(int id);   // server -> one client
+#define IE_SERVER_RPC
+#define IE_CLIENT_RPC
+#define IE_TARGET_RPC
 
 namespace IE {
 
@@ -138,6 +152,9 @@ inline const Vector4 Vector4::one{1.0f, 1.0f, 1.0f, 1.0f};
 inline Vector4 operator*(float s, const Vector4& v) { return v * s; }
 
 namespace Detail {
+
+struct NetworkApi;
+inline const NetworkApi* g_networkApi = nullptr;
 
 // The type key used by GetComponent<T> / GetComponents<T> to describe a
 // component type to the host. The generated glue specializes this for every
@@ -860,6 +877,7 @@ struct Debug {
     }
 };
 
+class GameObject;
 class Component {
 public:
     virtual ~Component() = default;
@@ -892,6 +910,10 @@ public:
 
     template <typename T>
     std::vector<T*> GetComponents();
+
+    // The scene object this component is attached to. Invalid outside a
+    // running player / before the component has been attached.
+    GameObject GetGameObject() const;
 
     Transform* transform_ = nullptr;
 };
@@ -967,6 +989,252 @@ inline std::vector<T*> Component::GetComponents() {
     }
     return result;
 }
+
+// ---------------------------------------------------------------------------
+// Multiplayer / networking
+// ---------------------------------------------------------------------------
+
+namespace Detail {
+
+// Serializes RPC arguments and NetworkVariable values into a compact binary
+// blob shared by the host and the generated glue. All arithmetic types,
+// bool, IE::Vector2/3/4, std::string and string literals are supported.
+class ByteWriter {
+public:
+    template <typename T>
+    void Write(const T& value) {
+        using D = std::decay_t<T>;
+        if constexpr (std::is_same_v<D, std::string> || std::is_same_v<D, const char*> ||
+                      std::is_same_v<D, char*>) {
+            const char* text = value;
+            const std::uint32_t length =
+                static_cast<std::uint32_t>(text != nullptr ? std::strlen(text) : 0);
+            WriteRaw(&length, sizeof(length));
+            if (length > 0) {
+                data_.append(text, length);
+            }
+        } else if constexpr (std::is_same_v<D, Vector2>) {
+            Write(value.x);
+            Write(value.y);
+        } else if constexpr (std::is_same_v<D, Vector3>) {
+            Write(value.x);
+            Write(value.y);
+            Write(value.z);
+        } else if constexpr (std::is_same_v<D, Vector4>) {
+            Write(value.x);
+            Write(value.y);
+            Write(value.z);
+            Write(value.w);
+        } else if constexpr (std::is_same_v<D, bool>) {
+            const std::uint8_t byte = value ? 1 : 0;
+            WriteRaw(&byte, 1);
+        } else if constexpr (std::is_arithmetic_v<D>) {
+            WriteRaw(&value, sizeof(value));
+        }
+    }
+
+    const char* Data() const { return data_.data(); }
+    std::size_t Size() const { return data_.size(); }
+    std::string Take() { return std::move(data_); }
+    void Clear() { data_.clear(); }
+
+private:
+    void WriteRaw(const void* bytes, std::size_t size) {
+        if (size > 0) {
+            data_.append(static_cast<const char*>(bytes), size);
+        }
+    }
+    std::string data_;
+};
+
+class ByteReader {
+public:
+    ByteReader() = default;
+    ByteReader(const char* data, std::size_t size) : data_(data), size_(size) {}
+
+    template <typename T>
+    T Read() {
+        using D = std::decay_t<T>;
+        if constexpr (std::is_same_v<D, std::string>) {
+            std::uint32_t length = 0;
+            if (!ReadRaw(&length, sizeof(length)) || length > 16u * 1024u * 1024u ||
+                offset_ + length > size_) {
+                ok_ = false;
+                return {};
+            }
+            std::string result(data_ + offset_, length);
+            offset_ += length;
+            return result;
+        } else if constexpr (std::is_same_v<D, Vector2>) {
+            Vector2 result;
+            result.x = Read<float>();
+            result.y = Read<float>();
+            return result;
+        } else if constexpr (std::is_same_v<D, Vector3>) {
+            Vector3 result;
+            result.x = Read<float>();
+            result.y = Read<float>();
+            result.z = Read<float>();
+            return result;
+        } else if constexpr (std::is_same_v<D, Vector4>) {
+            Vector4 result;
+            result.x = Read<float>();
+            result.y = Read<float>();
+            result.z = Read<float>();
+            result.w = Read<float>();
+            return result;
+        } else if constexpr (std::is_same_v<D, bool>) {
+            std::uint8_t byte = 0;
+            if (!ReadRaw(&byte, 1)) {
+                ok_ = false;
+                return false;
+            }
+            return byte != 0;
+        } else if constexpr (std::is_arithmetic_v<D>) {
+            D result{};
+            if (!ReadRaw(&result, sizeof(result))) {
+                ok_ = false;
+                return D{};
+            }
+            return result;
+        } else {
+            return {};
+        }
+    }
+
+    bool Ok() const { return ok_; }
+    bool HasMore() const { return offset_ < size_; }
+
+private:
+    bool ReadRaw(void* out, std::size_t size) {
+        if (!ok_ || offset_ + size > size_) {
+            ok_ = false;
+            return false;
+        }
+        if (size > 0) {
+            std::memcpy(out, data_ + offset_, size);
+        }
+        offset_ += size;
+        return true;
+    }
+
+    const char* data_ = nullptr;
+    std::size_t size_ = 0;
+    std::size_t offset_ = 0;
+    bool ok_ = true;
+};
+
+struct RpcWriter {
+    ByteWriter writer;
+
+    void Add() {}
+    template <typename T, typename... Rest>
+    void Add(const T& value, const Rest&... rest) {
+        writer.Write(value);
+        Add(rest...);
+    }
+};
+
+using RpcReader = ByteReader;
+
+inline bool RpcNameEquals(const char* a, const char* b) {
+    return a != nullptr && b != nullptr && std::strcmp(a, b) == 0;
+}
+
+} // namespace Detail
+
+// A replicated component parameter. Assigning to Value on the server and
+// calling SetValue are both observed by the host at the next network tick;
+// remote changes overwrite Value and invoke registered listeners.
+template <typename T>
+class NetworkVariable {
+public:
+    T Value{};
+
+    NetworkVariable() = default;
+    NetworkVariable(const T& initial) : Value(initial) {}
+    NetworkVariable(T&& initial) : Value(std::move(initial)) {}
+
+    T& ValueRef() { return Value; }
+    const T& ValueRef() const { return Value; }
+
+    void SetValue(const T& value) {
+        Value = value;
+        InvokeCallbacks();
+    }
+    void SetValue(T&& value) {
+        Value = std::move(value);
+        InvokeCallbacks();
+    }
+
+    void AddListener(const std::function<void(const T&)>& callback) {
+        if (callback) {
+            callbacks_.push_back(callback);
+        }
+    }
+    void OnValueChanged(const std::function<void(const T&)>& callback) {
+        AddListener(callback);
+    }
+    void ClearListeners() { callbacks_.clear(); }
+
+    void InvokeCallbacks() {
+        for (const auto& callback : callbacks_) {
+            if (callback) {
+                callback(Value);
+            }
+        }
+    }
+
+private:
+    std::vector<std::function<void(const T&)>> callbacks_;
+};
+
+enum class NetworkRole : int {
+    None = 0,
+    Server = 1,
+    Client = 2,
+    Host = 3,
+};
+
+namespace Detail {
+
+// Host services backing IE::NetworkManager. Append-only within the script ABI.
+struct NetworkApi {
+    int (*GetComponentObjectId)(Component* component);
+    bool (*StartServer)(int port, int maxConnections);
+    bool (*StartHost)(int port, int maxConnections);
+    bool (*StartClient)(const char* address, int port);
+    void (*Shutdown)();
+    int (*GetRole)();
+    bool (*IsServer)();
+    bool (*IsClient)();
+    bool (*IsHost)();
+    bool (*IsRunning)();
+    bool (*IsConnected)();
+    int (*GetLocalClientId)();
+    int (*GetPort)();
+    const char* (*GetServerAddress)();
+    int (*GetTickRate)();
+    bool (*SetTickRate)(int tickRate);
+    int (*GetConnectionCount)();
+    int (*GetConnectionIds)(int* out, int capacity);
+    bool (*IsClientConnected)(int clientId);
+    void (*DisconnectClient)(int clientId);
+    bool (*Spawn)(int objectId, int ownerClientId);
+    bool (*Despawn)(int objectId, bool destroyObject);
+    bool (*SetOwner)(int objectId, int ownerClientId);
+    bool (*RemoveOwnership)(int objectId);
+    int (*GetOwner)(int objectId);
+    int (*GetNetworkId)(int objectId);
+    int (*GetObjectIdFromNetworkId)(int networkId);
+    int (*GetLocalPlayerObjectId)();
+    bool (*RequestOwnership)(int objectId);
+    bool (*SendRpc)(Component* component, const char* method, int mode,
+                    int targetClientId, const char* data, int size);
+    const char* (*GetLastError)();
+};
+
+} // namespace Detail
 
 // A typed value passed to GameObject::SetField / returned by GetField.
 // Type codes match the script field ABI: 0 = float, 1 = int, 2 = bool,
@@ -1399,6 +1667,319 @@ public:
 
 private:
     int objectId_ = -1;
+};
+
+// Global entry points for authoritative client/server networking. StartServer
+// / StartHost / StartClient select the role of the running player; a packaged
+// dedicated server starts itself automatically. All queries are safe when
+// networking is not running (they return false / empty values).
+class NetworkManager {
+public:
+    static bool StartServer(int port = 7777, int maxConnections = 16) {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->StartServer != nullptr &&
+               api->StartServer(port, maxConnections);
+    }
+    static bool StartHost(int port = 7777, int maxConnections = 16) {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->StartHost != nullptr &&
+               api->StartHost(port, maxConnections);
+    }
+    static bool StartClient(const std::string& address = "127.0.0.1", int port = 7777) {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->StartClient != nullptr &&
+               api->StartClient(address.c_str(), port);
+    }
+    static void Shutdown() {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        if (api != nullptr && api->Shutdown != nullptr) {
+            api->Shutdown();
+        }
+    }
+
+    static NetworkRole GetRole() {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        const int role = api != nullptr && api->GetRole != nullptr ? api->GetRole() : 0;
+        if (role == 1) return NetworkRole::Server;
+        if (role == 2) return NetworkRole::Client;
+        if (role == 3) return NetworkRole::Host;
+        return NetworkRole::None;
+    }
+    static bool IsServer() {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->IsServer != nullptr && api->IsServer();
+    }
+    static bool IsClient() {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->IsClient != nullptr && api->IsClient();
+    }
+    static bool IsHost() {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->IsHost != nullptr && api->IsHost();
+    }
+    static bool IsRunning() {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->IsRunning != nullptr && api->IsRunning();
+    }
+    static bool IsConnected() {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->IsConnected != nullptr && api->IsConnected();
+    }
+    static bool IsServerOnly() {
+        return IsServer() && !IsClient();
+    }
+
+    static int GetLocalClientId() {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->GetLocalClientId != nullptr ? api->GetLocalClientId() : -1;
+    }
+    static int GetPort() {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->GetPort != nullptr ? api->GetPort() : 0;
+    }
+    static std::string GetServerAddress() {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        const char* address =
+            api != nullptr && api->GetServerAddress != nullptr ? api->GetServerAddress() : nullptr;
+        return address != nullptr ? std::string(address) : std::string("127.0.0.1");
+    }
+    static int GetTickRate() {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->GetTickRate != nullptr ? api->GetTickRate() : 20;
+    }
+    static bool SetTickRate(int tickRate) {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->SetTickRate != nullptr && api->SetTickRate(tickRate);
+    }
+    static int GetConnectedClientCount() {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->GetConnectionCount != nullptr
+                   ? api->GetConnectionCount()
+                   : 0;
+    }
+    static std::vector<int> GetConnectedClients() {
+        std::vector<int> result;
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        if (api == nullptr || api->GetConnectionCount == nullptr ||
+            api->GetConnectionIds == nullptr) {
+            return result;
+        }
+        const int count = api->GetConnectionCount();
+        if (count <= 0) {
+            return result;
+        }
+        result.resize(static_cast<std::size_t>(count));
+        const int filled = api->GetConnectionIds(result.data(), count);
+        if (filled < count) {
+            result.resize(static_cast<std::size_t>(filled > 0 ? filled : 0));
+        }
+        return result;
+    }
+    static bool IsClientConnected(int clientId) {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->IsClientConnected != nullptr &&
+               api->IsClientConnected(clientId);
+    }
+    static void DisconnectClient(int clientId) {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        if (api != nullptr && api->DisconnectClient != nullptr) {
+            api->DisconnectClient(clientId);
+        }
+    }
+
+    static bool Spawn(const GameObject& object, int ownerClientId = 0) {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->Spawn != nullptr && object.IsValid() &&
+               api->Spawn(object.Id(), ownerClientId);
+    }
+    static bool Despawn(const GameObject& object, bool destroyObject = true) {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->Despawn != nullptr && object.IsValid() &&
+               api->Despawn(object.Id(), destroyObject);
+    }
+    static bool SetOwner(const GameObject& object, int clientId) {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->SetOwner != nullptr && object.IsValid() &&
+               api->SetOwner(object.Id(), clientId);
+    }
+    static bool SetOwnerClientId(const GameObject& object, int clientId) {
+        return SetOwner(object, clientId);
+    }
+    static bool RemoveOwnership(const GameObject& object) {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->RemoveOwnership != nullptr && object.IsValid() &&
+               api->RemoveOwnership(object.Id());
+    }
+    static int GetOwnerClientId(const GameObject& object) {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->GetOwner != nullptr && object.IsValid()
+                   ? api->GetOwner(object.Id())
+                   : -1;
+    }
+    static int GetOwner(const GameObject& object) { return GetOwnerClientId(object); }
+    static int GetNetworkId(const GameObject& object) {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->GetNetworkId != nullptr && object.IsValid()
+                   ? api->GetNetworkId(object.Id())
+                   : -1;
+    }
+    static GameObject FindNetworkObject(int networkId) {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        const int objectId = api != nullptr && api->GetObjectIdFromNetworkId != nullptr
+                                 ? api->GetObjectIdFromNetworkId(networkId)
+                                 : -1;
+        return GameObject(objectId);
+    }
+    static GameObject GetLocalPlayer() {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        const int objectId = api != nullptr && api->GetLocalPlayerObjectId != nullptr
+                                 ? api->GetLocalPlayerObjectId()
+                                 : -1;
+        return GameObject(objectId);
+    }
+    static bool RequestOwnership(const GameObject& object) {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        return api != nullptr && api->RequestOwnership != nullptr && object.IsValid() &&
+               api->RequestOwnership(object.Id());
+    }
+    static std::string GetLastError() {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        const char* text =
+            api != nullptr && api->GetLastError != nullptr ? api->GetLastError() : nullptr;
+        return text != nullptr ? std::string(text) : std::string();
+    }
+};
+
+inline GameObject Component::GetGameObject() const {
+    const Detail::NetworkApi* api = Detail::g_networkApi;
+    const int objectId = api != nullptr && api->GetComponentObjectId != nullptr
+                             ? api->GetComponentObjectId(const_cast<Component*>(this))
+                             : -1;
+    return GameObject(objectId);
+}
+
+// Base class for replicated script components. Attach it to a scene object
+// (which spawns automatically when networking starts) or to a runtime-created
+// object and call IE::NetworkManager::Spawn on the server. Override the
+// lifecycle hooks you need; call ServerRpc / ClientRpc / TargetRpc to invoke
+// methods marked with IE_SERVER_RPC / IE_CLIENT_RPC / IE_TARGET_RPC.
+class NetworkBehaviour : public Component {
+public:
+    // Transform replication flags. They can be changed in Start or in the
+    // inspector through IE_FIELD (they are ordinary public fields).
+    IE_FIELD bool syncPosition = true;
+    IE_FIELD bool syncRotation = true;
+    IE_FIELD bool syncScale = true;
+    // Server RPCs are rejected unless the sending client owns this object.
+    IE_FIELD bool requireOwnershipForServerRpc = true;
+
+    virtual void OnStartServer() {}
+    virtual void OnStartClient() {}
+    virtual void OnStopServer() {}
+    virtual void OnStopClient() {}
+    virtual void OnNetworkSpawn() {}
+    virtual void OnNetworkDespawn() {}
+    virtual void OnOwnershipChanged(int previousOwner, int newOwner) {
+        (void)previousOwner;
+        (void)newOwner;
+    }
+    virtual void OnNetworkVariableChanged(const char* variableName) {
+        (void)variableName;
+    }
+    virtual void OnServerStarted() {}
+    virtual void OnServerStopped() {}
+    virtual void OnClientConnected(int clientId) { (void)clientId; }
+    virtual void OnClientDisconnected(int clientId) { (void)clientId; }
+    virtual void OnConnectedToServer() {}
+    virtual void OnDisconnectedFromServer() {}
+    virtual void OnNetworkError(const char* message) { (void)message; }
+    virtual void OnNetworkTick(float deltaTime) { (void)deltaTime; }
+
+    GameObject GetObject() const { return GetGameObject(); }
+    int GetNetworkId() const { return NetworkManager::GetNetworkId(GetGameObject()); }
+    int NetworkId() const { return GetNetworkId(); }
+    bool IsSpawned() const { return GetNetworkId() >= 0; }
+    int OwnerClientId() const { return NetworkManager::GetOwnerClientId(GetGameObject()); }
+    int GetOwnerClientId() const { return OwnerClientId(); }
+    bool IsServer() const { return NetworkManager::IsServer(); }
+    bool IsClient() const { return NetworkManager::IsClient(); }
+    bool IsHost() const { return NetworkManager::IsHost(); }
+    bool IsOwnedByServer() const { return IsSpawned() && OwnerClientId() == 0; }
+    bool IsOwner() const {
+        if (!IsSpawned()) {
+            return false;
+        }
+        const int owner = OwnerClientId();
+        if (owner < 0) {
+            return false;
+        }
+        if (IsServer() && owner == 0) {
+            return true;
+        }
+        return IsClient() && owner == NetworkManager::GetLocalClientId();
+    }
+    bool HasAuthority() const { return IsServer() || IsOwner(); }
+    bool IsLocalPlayer() const {
+        return IsClient() && IsSpawned() && OwnerClientId() == NetworkManager::GetLocalClientId();
+    }
+    bool IsMine() const { return IsOwner(); }
+    bool IsNetworkOwned() const { return IsSpawned(); }
+
+    bool SetOwner(int clientId) { return NetworkManager::SetOwner(GetGameObject(), clientId); }
+    bool RemoveOwnership() { return NetworkManager::RemoveOwnership(GetGameObject()); }
+    bool RequestOwnership() { return NetworkManager::RequestOwnership(GetGameObject()); }
+
+    // RPC targets: 0 = server, 1 = all clients, 2 = one client.
+    template <typename... Args>
+    bool ServerRpc(const char* method, const Args&... args) const {
+        return SendRpcInternal(0, 0, method, args...);
+    }
+    template <typename... Args>
+    bool ServerRpc(const std::string& method, const Args&... args) const {
+        return SendRpcInternal(0, 0, method.c_str(), args...);
+    }
+    template <typename... Args>
+    bool ClientRpc(const char* method, const Args&... args) const {
+        return SendRpcInternal(1, -1, method, args...);
+    }
+    template <typename... Args>
+    bool ClientRpc(const std::string& method, const Args&... args) const {
+        return SendRpcInternal(1, -1, method.c_str(), args...);
+    }
+    template <typename... Args>
+    bool TargetRpc(int targetClientId, const char* method, const Args&... args) const {
+        return SendRpcInternal(2, targetClientId, method, args...);
+    }
+    template <typename... Args>
+    bool TargetRpc(int targetClientId, const std::string& method, const Args&... args) const {
+        return SendRpcInternal(2, targetClientId, method.c_str(), args...);
+    }
+    template <typename... Args>
+    bool TargetClientRpc(int targetClientId, const char* method, const Args&... args) const {
+        return TargetRpc(targetClientId, method, args...);
+    }
+    template <typename... Args>
+    bool OwnerRpc(const char* method, const Args&... args) const {
+        return TargetRpc(OwnerClientId(), method, args...);
+    }
+    template <typename... Args>
+    bool TargetOwnerRpc(const char* method, const Args&... args) const {
+        return OwnerRpc(method, args...);
+    }
+
+private:
+    template <typename... Args>
+    bool SendRpcInternal(int mode, int targetClientId, const char* method,
+                         const Args&... args) const {
+        const Detail::NetworkApi* api = Detail::g_networkApi;
+        if (api == nullptr || api->SendRpc == nullptr || method == nullptr) {
+            return false;
+        }
+        Detail::RpcWriter writer;
+        writer.Add(args...);
+        return api->SendRpc(const_cast<NetworkBehaviour*>(this), method, mode, targetClientId,
+                            writer.writer.Data(), static_cast<int>(writer.writer.Size()));
+    }
 };
 
 // ---------------------------------------------------------------------------
@@ -2453,7 +3034,7 @@ inline void StopAll() {
 // 4 = std::string, 5 = Vector2 (double[2]), 6 = Vector4 (double[4]).
 // Numeric fields use GetFieldValue / SetFieldValue with one double per
 // component (out[0] for scalars); strings use GetFieldString / SetFieldString.
-constexpr int kScriptApiVersion = 12;
+constexpr int kScriptApiVersion = 13;
 struct ScriptApi {
     void (*InitRuntime)(bool (*getKey)(int));
     void (*SetDeltaTime)(float);
@@ -2505,6 +3086,28 @@ struct ScriptApi {
     void (*InitWindow)(const Detail::WindowApi* windowApi);
     // Scene list and switching. Appended for API version 12.
     void (*InitScene)(const Detail::SceneApi* sceneApi);
+    // Multiplayer script runtime. Appended for API version 13.
+    void (*InitNetwork)(const Detail::NetworkApi* networkApi);
+    int (*GetComponentObjectId)(Component* component);
+    // Bit 0: class derives from IE::NetworkBehaviour.
+    int (*GetClassFlags)(int classIndex);
+    int (*GetNetworkVariableCount)(int classIndex);
+    const char* (*GetNetworkVariableName)(int classIndex, int variableIndex);
+    int (*GetNetworkVariableType)(int classIndex, int variableIndex);
+    const char* (*GetNetworkVariableBlob)(int classIndex, Component* component,
+                                          int variableIndex, int* outSize);
+    void (*SetNetworkVariableBlob)(int classIndex, Component* component,
+                                   int variableIndex, const char* data, int size);
+    int (*GetRpcCount)(int classIndex);
+    const char* (*GetRpcName)(int classIndex, int rpcIndex);
+    int (*GetRpcKind)(int classIndex, int rpcIndex);
+    void (*CallRpc)(int classIndex, Component* component, const char* method,
+                    const char* data, int size);
+    void (*CallNetworkEvent)(int classIndex, Component* component, int event,
+                             int a, int b, const char* text);
+    // Bit 0 syncPosition, bit 1 syncRotation, bit 2 syncScale,
+    // bit 3 requireOwnershipForServerRpc. Returns 0 for non-network classes.
+    int (*GetNetworkBehaviourFlags)(int classIndex, Component* component);
 };
 
 } // namespace IE

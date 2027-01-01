@@ -1,8 +1,8 @@
 // Audio playback and window control script APIs (IE::Audio / IE::Window).
 // Included from preview.cpp after self_test_physics.inl.
     {
-        check(IE::kScriptApiVersion == 12,
-              "script API version 12 exposes audio, window control, application quit and scene switching");
+        check(IE::kScriptApiVersion == 13,
+              "script API version 13 exposes audio, window control, application quit, scene switching and networking");
 
         const std::filesystem::path awProject = outputDir / L"audio-window-e2e";
         std::error_code awEc;
@@ -199,7 +199,7 @@ public:
         };
         check(awSaved && awBuild.success && awExit == 0,
               "the audio/window end-to-end project compiles its script and exits the hidden player cleanly");
-        check(hasAwLog("AW_VERSION 12") && hasAwLog("AW_WIN_INIT ok"),
+        check(hasAwLog("AW_VERSION 13") && hasAwLog("AW_WIN_INIT ok"),
               "Window reports initial size, position, title, title bar and fullscreen state");
         check(hasAwLog("AW_WIN_EDIT ok 640 480 42 77 Audio Window Title 0"),
               "Window can resize, move, retitle and hide its title bar");

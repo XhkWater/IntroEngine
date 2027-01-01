@@ -134,13 +134,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // simply continues to the start page.
     bool packagedMode = false;
     std::filesystem::path packagedRoot;
+    std::string packagedRole = "client";
     if (!runMode && !previewMode && !selfTestMode && !smokeEditor && !smokeWindow) {
         wchar_t modulePath[32768]{};
         const DWORD moduleLength = GetModuleFileNameW(nullptr, modulePath, 32768);
         if (moduleLength > 0 && moduleLength < 32768) {
             std::string packagedError;
             const intro::PackagedPlayerStatus packagedStatus =
-                intro::FindPackagedPlayer(modulePath, packagedRoot, packagedError);
+                intro::FindPackagedPlayer(modulePath, packagedRoot, packagedError,
+                                          &packagedRole);
             if (packagedStatus == intro::PackagedPlayerStatus::Ready) {
                 packagedMode = true;
                 intro::LogInfo("Running folder package from '%s'",
@@ -178,8 +180,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 }
             }
         } else if (packagedMode) {
-            exitCode = intro::RunPlayer(packagedRoot, runHeadless, runFrames, runCapture,
-                                        validation);
+            const bool dedicatedServer = packagedRole == "server";
+            exitCode = intro::RunPlayer(packagedRoot, runHeadless || dedicatedServer, runFrames,
+                                        runCapture, validation, dedicatedServer, 7777);
             if (validation) {
                 const int validationErrors = intro::ValidationErrorCount();
                 if (validationErrors > 0) {

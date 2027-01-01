@@ -497,6 +497,271 @@ size_t MatchBrace(const std::vector<Tok>& toks, size_t openIndex) {
 // returns the index just past the matching close token. `end` is returned
 // when the pair is not closed before the end of the class body, so callers
 // can never run past the class while looking for an initializer's ';'.
+bool ParseFieldTypeAt(const std::vector<Tok>& toks, size_t& i, size_t end,
+                      ScriptFieldType& type);
+size_t SkipAttributes(const std::vector<Tok>& toks, size_t i, size_t end);
+size_t SkipBalanced(const std::vector<Tok>& toks, size_t openIndex, size_t end,
+                    const char* openToken, const char* closeToken);
+size_t SkipClassMember(const std::vector<Tok>& toks, size_t start, size_t end);
+
+bool TryParseNetworkVariableDeclaration(const std::vector<Tok>& toks, size_t begin, size_t end,
+                                        std::vector<ScriptNetworkVariableInfo>& out,
+                                        size_t& after) {
+    size_t i = begin;
+    // Accept `IE::NetworkVariable<T>`, `::IE::NetworkVariable<T>` and the bare
+    // `NetworkVariable<T>` spelling.
+    if (i < end && toks[i].kind == TokKind::Punct && toks[i].text == "::") {
+        ++i;
+    }
+    if (i + 2 < end && toks[i].kind == TokKind::Ident &&
+        (toks[i].text == "IE" || toks[i].text == "std") &&
+        toks[i + 1].kind == TokKind::Punct && toks[i + 1].text == "::") {
+        i += 2;
+    }
+    if (i >= end || toks[i].kind != TokKind::Ident || toks[i].text != "NetworkVariable") {
+        return false;
+    }
+    ++i;
+    if (i >= end || toks[i].kind != TokKind::Punct || toks[i].text != "<") {
+        return false;
+    }
+    ++i;
+    ScriptFieldType type = ScriptFieldType::Float;
+    if (!ParseFieldTypeAt(toks, i, end, type) || i >= end || toks[i].kind != TokKind::Punct ||
+        toks[i].text != ">") {
+        return false;
+    }
+    ++i;
+    std::vector<ScriptNetworkVariableInfo> parsed;
+    for (;;) {
+        i = SkipAttributes(toks, i, end);
+        if (i >= end || toks[i].kind != TokKind::Ident) {
+            return false;
+        }
+        ScriptNetworkVariableInfo variable;
+        variable.name = toks[i].text;
+        variable.type = type;
+        parsed.push_back(std::move(variable));
+        ++i;
+        if (i >= end) {
+            return false;
+        }
+        if (toks[i].kind == TokKind::Punct && toks[i].text == ";") {
+            after = i + 1;
+            for (auto& item : parsed) {
+                out.push_back(std::move(item));
+            }
+            return true;
+        }
+        if (toks[i].kind == TokKind::Punct && toks[i].text == ",") {
+            ++i;
+            continue;
+        }
+        if (!(toks[i].kind == TokKind::Punct &&
+              (toks[i].text == "=" || toks[i].text == "{" || toks[i].text == "("))) {
+            return false;
+        }
+        int parenDepth = 0;
+        int braceDepth = 0;
+        int bracketDepth = 0;
+        bool finished = false;
+        size_t j = i;
+        for (; j < end; ++j) {
+            const Tok& token = toks[j];
+            if (token.kind != TokKind::Punct) {
+                continue;
+            }
+            if (token.text == "(") {
+                ++parenDepth;
+            } else if (token.text == ")") {
+                if (parenDepth > 0) --parenDepth;
+            } else if (token.text == "{") {
+                ++braceDepth;
+            } else if (token.text == "}") {
+                if (braceDepth > 0) --braceDepth;
+            } else if (token.text == "[") {
+                ++bracketDepth;
+            } else if (token.text == "]") {
+                if (bracketDepth > 0) --bracketDepth;
+            } else if (parenDepth == 0 && braceDepth == 0 && bracketDepth == 0 &&
+                       (token.text == ";" || token.text == ",")) {
+                if (token.text == ";") {
+                    after = j + 1;
+                    for (auto& item : parsed) {
+                        out.push_back(std::move(item));
+                    }
+                    return true;
+                }
+                i = j + 1;
+                finished = true;
+                break;
+            }
+        }
+        if (!finished) {
+            return false;
+        }
+    }
+}
+
+std::string NormalizedRpcParamType(const std::vector<Tok>& toks, size_t begin, size_t end) {
+    size_t valueEnd = end;
+    int depth = 0;
+    for (size_t i = begin; i < end; ++i) {
+        const Tok& token = toks[i];
+        if (token.kind != TokKind::Punct) {
+            continue;
+        }
+        if (token.text == "(" || token.text == "{" || token.text == "[") {
+            ++depth;
+        } else if (token.text == ")" || token.text == "}" || token.text == "]") {
+            if (depth > 0) --depth;
+        } else if (depth == 0 && token.text == "=") {
+            valueEnd = i;
+            break;
+        }
+    }
+    if (begin >= valueEnd) {
+        return {};
+    }
+    // Parameter name is the last identifier before a default argument.
+    size_t nameIndex = valueEnd;
+    for (size_t i = valueEnd; i > begin; --i) {
+        const Tok& token = toks[i - 1];
+        if (token.kind == TokKind::Ident) {
+            nameIndex = i - 1;
+            break;
+        }
+        if (token.kind == TokKind::Punct && token.text != "&" && token.text != "&&" &&
+            token.text != "]") {
+            return {};
+        }
+    }
+    if (nameIndex >= valueEnd) {
+        return {};
+    }
+    std::string typeText;
+    bool attached = false;
+    for (size_t i = begin; i < nameIndex; ++i) {
+        const Tok& token = toks[i];
+        if (token.kind == TokKind::Ident) {
+            if (token.text == "const" || token.text == "volatile" ||
+                token.text == "mutable" || token.text == "struct") {
+                continue;
+            }
+            if (!typeText.empty() && !attached) {
+                typeText.push_back(' ');
+            }
+            typeText += token.text;
+            attached = false;
+        } else if (token.kind == TokKind::Punct) {
+            if (token.text == "&" || token.text == "&&") {
+                continue;
+            }
+            if (token.text == "::") {
+                typeText += "::";
+                attached = true;
+            } else if (token.text == "<" || token.text == "," || token.text == ">" ||
+                       token.text == "*") {
+                if (token.text == "<" || token.text == ",") {
+                    typeText += token.text;
+                    if (token.text == ",") {
+                        typeText.push_back(' ');
+                    }
+                } else if (token.text == ">") {
+                    typeText += ">";
+                } else {
+                    if (!typeText.empty() && !attached) typeText.push_back(' ');
+                    typeText += token.text;
+                    attached = false;
+                }
+            } else {
+                typeText += token.text;
+            }
+        } else if (token.kind == TokKind::Number) {
+            if (!typeText.empty() && !attached) typeText.push_back(' ');
+            typeText += token.text;
+            attached = false;
+        }
+    }
+    return typeText;
+}
+
+bool TryParseRpcDeclaration(const std::vector<Tok>& toks, size_t begin, size_t end,
+                            const std::string& marker, ScriptRpcInfo& out, size_t& after) {
+    ScriptRpcKind kind = ScriptRpcKind::Server;
+    if (marker == "IE_CLIENT_RPC") {
+        kind = ScriptRpcKind::Client;
+    } else if (marker == "IE_TARGET_RPC") {
+        kind = ScriptRpcKind::Target;
+    }
+    size_t open = begin + 1;
+    while (open < end) {
+        if (toks[open].kind == TokKind::Punct && toks[open].text == "(") {
+            break;
+        }
+        if (toks[open].kind == TokKind::Punct &&
+            (toks[open].text == ";" || toks[open].text == "{")) {
+            return false;
+        }
+        ++open;
+    }
+    if (open >= end || open == begin + 1 ||
+        toks[open - 1].kind != TokKind::Ident) {
+        return false;
+    }
+    const size_t closeAfter = SkipBalanced(toks, open, end, "(", ")");
+    if (closeAfter <= open + 1 || closeAfter > end || toks[closeAfter - 1].text != ")") {
+        return false;
+    }
+    ScriptRpcInfo info;
+    info.name = toks[open - 1].text;
+    info.kind = kind;
+    // Split the parameter list by top-level commas.
+    size_t paramBegin = open + 1;
+    int angleDepth = 0;
+    int parenDepth = 0;
+    int braceDepth = 0;
+    int bracketDepth = 0;
+    auto addParam = [&](size_t pBegin, size_t pEnd) {
+        if (pBegin >= pEnd) {
+            return;
+        }
+        if (pEnd == pBegin + 1 && toks[pBegin].kind == TokKind::Ident &&
+            toks[pBegin].text == "void") {
+            return;
+        }
+        const std::string type = NormalizedRpcParamType(toks, pBegin, pEnd);
+        if (!type.empty()) {
+            info.paramTypes.push_back(type);
+        }
+    };
+    for (size_t i = open + 1; i < closeAfter - 1; ++i) {
+        const Tok& token = toks[i];
+        if (token.kind == TokKind::Punct) {
+            if (token.text == "<") ++angleDepth;
+            else if (token.text == ">" && angleDepth > 0) --angleDepth;
+            else if (token.text == "(") ++parenDepth;
+            else if (token.text == ")" && parenDepth > 0) --parenDepth;
+            else if (token.text == "{") ++braceDepth;
+            else if (token.text == "}" && braceDepth > 0) --braceDepth;
+            else if (token.text == "[") ++bracketDepth;
+            else if (token.text == "]" && bracketDepth > 0) --bracketDepth;
+            else if (token.text == "," && angleDepth == 0 && parenDepth == 0 &&
+                     braceDepth == 0 && bracketDepth == 0) {
+                addParam(paramBegin, i);
+                paramBegin = i + 1;
+            }
+        }
+    }
+    addParam(paramBegin, closeAfter - 1);
+    out = std::move(info);
+    after = SkipClassMember(toks, begin, end);
+    if (after <= begin) {
+        after = closeAfter;
+    }
+    return true;
+}
+
 size_t SkipBalanced(const std::vector<Tok>& toks, size_t openIndex, size_t end,
                     const char* openToken, const char* closeToken) {
     int depth = 0;
@@ -975,13 +1240,15 @@ size_t SkipClassMember(const std::vector<Tok>& toks, size_t start, size_t end) {
 }
 
 void ParseComponentBody(const std::vector<Tok>& toks, size_t bodyBegin, size_t bodyEnd,
-                        bool defaultPublic, const std::string& className,
+                        bool defaultPublic, bool isNetworkBehaviour,
+                        const std::string& className,
                         const std::string& relativePath,
                         std::vector<ScriptClassInfo>& classes,
                         std::vector<std::string>* errors) {
     ScriptClassInfo info;
     info.name = className;
     info.sourcePath = relativePath;
+    info.isNetworkBehaviour = isNetworkBehaviour;
 
     enum class Access { Private, Protected, Public };
     Access access = defaultPublic ? Access::Public : Access::Private;
@@ -1011,6 +1278,24 @@ void ParseComponentBody(const std::vector<Tok>& toks, size_t bodyBegin, size_t b
                 continue;
             }
         }
+        if (token.kind == TokKind::Ident &&
+            (token.text == "IE_SERVER_RPC" || token.text == "IE_CLIENT_RPC" ||
+             token.text == "IE_TARGET_RPC")) {
+            ScriptRpcInfo rpc;
+            size_t after = i + 1;
+            if (TryParseRpcDeclaration(toks, i, bodyEnd, token.text, rpc, after)) {
+                info.rpcs.push_back(std::move(rpc));
+                i = std::max(after, i + 1);
+                continue;
+            }
+            if (errors != nullptr) {
+                errors->push_back("脚本 " + relativePath + " 的组件类 " + className +
+                                  "：" + token.text +
+                                  " 必须标记在形如 void Method(args...) 的成员函数前");
+            }
+            i = std::max(SkipClassMember(toks, i, bodyEnd), i + 1);
+            continue;
+        }
         const bool startsWithFieldMarker =
             token.kind == TokKind::Ident && token.text == "IE_FIELD";
         if (startsWithFieldMarker && access != Access::Public) {
@@ -1022,6 +1307,19 @@ void ParseComponentBody(const std::vector<Tok>& toks, size_t bodyBegin, size_t b
             continue;
         }
         if (access == Access::Public) {
+            {
+                std::vector<ScriptNetworkVariableInfo> networkVariables;
+                size_t networkAfter = i;
+                if (TryParseNetworkVariableDeclaration(toks, i, bodyEnd, networkVariables,
+                                                       networkAfter) &&
+                    networkAfter > i) {
+                    for (ScriptNetworkVariableInfo& variable : networkVariables) {
+                        info.networkVariables.push_back(std::move(variable));
+                    }
+                    i = networkAfter;
+                    continue;
+                }
+            }
             std::vector<ScriptFieldInfo> fields;
             size_t after = i;
             bool annotated = false;
@@ -1416,7 +1714,8 @@ std::string EnsureComponentClassSemicolons(const std::string& source) {
             if (toks[j].kind == TokKind::Punct && toks[j].text == ";") {
                 break;
             }
-            if (toks[j].kind == TokKind::Ident && toks[j].text == "Component") {
+            if (toks[j].kind == TokKind::Ident &&
+                (toks[j].text == "Component" || toks[j].text == "NetworkBehaviour")) {
                 derivesComponent = true;
             }
         }
@@ -1582,12 +1881,102 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
         out << "\n";
     }
 
+    // NetworkVariable + RPC glue for every class. Functions are emitted even
+    // for ordinary components so the class tables stay uniform.
+    for (size_t c = 0; c < classes.size(); ++c) {
+        const ScriptClassInfo& cls = classes[c];
+        for (size_t v = 0; v < cls.networkVariables.size(); ++v) {
+            const ScriptNetworkVariableInfo& variable = cls.networkVariables[v];
+            out << "static const char* ie_getnet_" << c << "_" << v
+                << "(IE::Component* c, int* outSize) { auto* s = static_cast<" << cls.name
+                << "*>(c);\n"
+                << "    IE::Detail::ByteWriter w; w.Write(s->" << variable.name
+                << ".Value);\n"
+                << "    static thread_local std::string scratch; scratch.assign(w.Data(), "
+                   "w.Size());\n"
+                << "    if (outSize) *outSize = static_cast<int>(w.Size());\n"
+                << "    return scratch.data();\n"
+                << "}\n";
+            out << "static void ie_setnet_" << c << "_" << v
+                << "(IE::Component* c, const char* data, int size) { auto* s = static_cast<"
+                << cls.name << "*>(c);\n"
+                << "    IE::Detail::ByteReader r(data, size > 0 ? static_cast<std::size_t>(size) "
+                   ": 0);\n"
+                << "    using ValueType = std::remove_cv_t<std::remove_reference_t<decltype(s->"
+                << variable.name << ".Value)>>;\n"
+                << "    ValueType value = r.Read<ValueType>();\n"
+                << "    if (!r.Ok()) return;\n"
+                << "    s->" << variable.name << ".Value = value;\n"
+                << "    s->" << variable.name << ".InvokeCallbacks();\n";
+            if (cls.isNetworkBehaviour) {
+                out << "    s->OnNetworkVariableChanged(\"" << EscapeCppString(variable.name)
+                    << "\");\n";
+            }
+            out << "}\n";
+        }
+        out << "static void ie_callrpc_" << c
+            << "(IE::Component* c, const char* method, const char* data, int size) {\n"
+            << "    if (!c || !method) return;\n"
+            << "    auto* s = static_cast<" << cls.name << "*>(c);\n";
+        for (const ScriptRpcInfo& rpc : cls.rpcs) {
+            out << "    if (IE::Detail::RpcNameEquals(method, \"" << EscapeCppString(rpc.name)
+                << "\")) {\n"
+                << "        IE::Detail::RpcReader r(data, size > 0 ? static_cast<std::size_t>(size) "
+                   ": 0);\n";
+            for (size_t p = 0; p < rpc.paramTypes.size(); ++p) {
+                out << "        " << rpc.paramTypes[p] << " a" << p << " = r."
+                    << "Read<" << rpc.paramTypes[p] << ">();\n";
+            }
+            out << "        if (!r.Ok()) return;\n"
+                << "        s->" << rpc.name << "(";
+            for (size_t p = 0; p < rpc.paramTypes.size(); ++p) {
+                if (p > 0) out << ", ";
+                out << "a" << p;
+            }
+            out << ");\n"
+                << "        return;\n"
+                << "    }\n";
+        }
+        out << "}\n";
+        if (cls.isNetworkBehaviour) {
+            out << "static void ie_netevent_" << c
+                << "(IE::Component* c, int event, int a, int b, const char* text) {\n"
+                << "    if (!c) return;\n"
+                << "    auto* s = static_cast<" << cls.name << "*>(c);\n"
+                << "    switch (event) {\n"
+                << "    case 0: s->OnNetworkSpawn(); break;\n"
+                << "    case 1: s->OnNetworkDespawn(); break;\n"
+                << "    case 2: s->OnStartServer(); break;\n"
+                << "    case 3: s->OnStartClient(); break;\n"
+                << "    case 4: s->OnStopServer(); break;\n"
+                << "    case 5: s->OnStopClient(); break;\n"
+                << "    case 6: s->OnOwnershipChanged(a, b); break;\n"
+                << "    case 7: s->OnServerStarted(); break;\n"
+                << "    case 8: s->OnServerStopped(); break;\n"
+                << "    case 9: s->OnClientConnected(a); break;\n"
+                << "    case 10: s->OnClientDisconnected(a); break;\n"
+                << "    case 11: s->OnConnectedToServer(); break;\n"
+                << "    case 12: s->OnDisconnectedFromServer(); break;\n"
+                << "    case 13: s->OnNetworkError(text); break;\n"
+                << "    case 14: { float dt = 0.0f; std::memcpy(&dt, &a, sizeof(dt)); "
+                   "s->OnNetworkTick(dt); break; }\n"
+                << "    default: break;\n"
+                << "    }\n"
+                << "}\n";
+        }
+    }
+
     out << "namespace {\nstruct IE_GlueField { const char* name; int type; "
            "void (*get)(IE::Component*, double*); void (*set)(IE::Component*, const double*); "
            "const char* (*getString)(IE::Component*); "
            "void (*setString)(IE::Component*, const char*); };\n"
+           "struct IE_GlueNetVar { const char* name; int type; "
+           "const char* (*get)(IE::Component*, int*); "
+           "void (*set)(IE::Component*, const char*, int); };\n"
+           "struct IE_GlueRpc { const char* name; int kind; };\n"
            "struct IE_GlueClass { const char* name; const char* source; int fieldCount; "
-           "const IE_GlueField* fields; IE::Component* (*create)(); };\n\n";
+           "const IE_GlueField* fields; IE::Component* (*create)(); int flags; int netVarCount; "
+           "const IE_GlueNetVar* netVars; int rpcCount; const IE_GlueRpc* rpcs; };\n\n";
     for (size_t c = 0; c < classes.size(); ++c) {
         const ScriptClassInfo& cls = classes[c];
         if (cls.fields.empty()) {
@@ -1608,16 +1997,42 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
         }
         out << "};\n";
     }
+    for (size_t c = 0; c < classes.size(); ++c) {
+        const ScriptClassInfo& cls = classes[c];
+        if (!cls.networkVariables.empty()) {
+            out << "static const IE_GlueNetVar ie_netvars_" << c << "[] = {\n";
+            for (size_t v = 0; v < cls.networkVariables.size(); ++v) {
+                out << "    {\"" << EscapeCppString(cls.networkVariables[v].name) << "\", "
+                    << static_cast<int>(cls.networkVariables[v].type) << ", &ie_getnet_" << c
+                    << "_" << v << ", &ie_setnet_" << c << "_" << v << "},\n";
+            }
+            out << "};\n";
+        }
+        if (!cls.rpcs.empty()) {
+            out << "static const IE_GlueRpc ie_rpcs_" << c << "[] = {\n";
+            for (const ScriptRpcInfo& rpc : cls.rpcs) {
+                out << "    {\"" << EscapeCppString(rpc.name) << "\", "
+                    << static_cast<int>(rpc.kind) << "},\n";
+            }
+            out << "};\n";
+        }
+    }
     out << "static const IE_GlueClass ie_classes[] = {\n";
     if (classes.empty()) {
-        out << "    {\"\", \"\", 0, nullptr, nullptr},\n";
+        out << "    {\"\", \"\", 0, nullptr, nullptr, 0, 0, nullptr, 0, nullptr},\n";
     }
     for (size_t c = 0; c < classes.size(); ++c) {
         const ScriptClassInfo& cls = classes[c];
         out << "    {\"" << EscapeCppString(cls.name) << "\", \""
             << EscapeCppString(cls.sourcePath) << "\", " << cls.fields.size() << ", "
             << (cls.fields.empty() ? std::string("nullptr") : "ie_fields_" + std::to_string(c))
-            << ", &ie_create_" << c << "},\n";
+            << ", &ie_create_" << c << ", " << (cls.isNetworkBehaviour ? 1 : 0) << ", "
+            << cls.networkVariables.size() << ", "
+            << (cls.networkVariables.empty() ? std::string("nullptr")
+                                             : "ie_netvars_" + std::to_string(c))
+            << ", " << cls.rpcs.size() << ", "
+            << (cls.rpcs.empty() ? std::string("nullptr") : "ie_rpcs_" + std::to_string(c))
+            << "},\n";
     }
     out << "};\n";
     out << "const int ie_classCount = " << classes.size() << ";\n";
@@ -1704,6 +2119,68 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
            "IE::Detail::g_windowApi = windowApi; }\n";
     out << "static void ie_InitScene(const IE::Detail::SceneApi* sceneApi) { "
            "IE::Detail::g_sceneApi = sceneApi; }\n";
+    out << "static void ie_InitNetwork(const IE::Detail::NetworkApi* networkApi) { "
+           "IE::Detail::g_networkApi = networkApi; }\n";
+    out << "static int ie_GetComponentObjectId(IE::Component* component) { "
+           "return component && IE::Detail::g_networkApi && "
+           "IE::Detail::g_networkApi->GetComponentObjectId ? "
+           "IE::Detail::g_networkApi->GetComponentObjectId(component) : -1; }\n";
+    out << "static int ie_GetClassFlags(int c) { "
+           "return c >= 0 && c < ie_classCount ? ie_classes[c].flags : 0; }\n";
+    out << "static int ie_GetNetworkVariableCount(int c) { "
+           "return c >= 0 && c < ie_classCount ? ie_classes[c].netVarCount : 0; }\n";
+    out << "static const char* ie_GetNetworkVariableName(int c, int v) { "
+           "return c >= 0 && c < ie_classCount && v >= 0 && v < ie_classes[c].netVarCount "
+           "? ie_classes[c].netVars[v].name : nullptr; }\n";
+    out << "static int ie_GetNetworkVariableType(int c, int v) { "
+           "return c >= 0 && c < ie_classCount && v >= 0 && v < ie_classes[c].netVarCount "
+           "? ie_classes[c].netVars[v].type : 0; }\n";
+    out << "static const char* ie_GetNetworkVariableBlob(int c, IE::Component* comp, int v, "
+           "int* outSize) { "
+           "if (c >= 0 && c < ie_classCount && comp && v >= 0 && v < ie_classes[c].netVarCount) "
+           "return ie_classes[c].netVars[v].get(comp, outSize); "
+           "if (outSize) *outSize = 0; return nullptr; }\n";
+    out << "static void ie_SetNetworkVariableBlob(int c, IE::Component* comp, int v, "
+           "const char* data, int size) { "
+           "if (c >= 0 && c < ie_classCount && comp && v >= 0 && v < ie_classes[c].netVarCount) "
+           "ie_classes[c].netVars[v].set(comp, data, size); }\n";
+    out << "static int ie_GetRpcCount(int c) { "
+           "return c >= 0 && c < ie_classCount ? ie_classes[c].rpcCount : 0; }\n";
+    out << "static const char* ie_GetRpcName(int c, int r) { "
+           "return c >= 0 && c < ie_classCount && r >= 0 && r < ie_classes[c].rpcCount "
+           "? ie_classes[c].rpcs[r].name : nullptr; }\n";
+    out << "static int ie_GetRpcKind(int c, int r) { "
+           "return c >= 0 && c < ie_classCount && r >= 0 && r < ie_classes[c].rpcCount "
+           "? ie_classes[c].rpcs[r].kind : 0; }\n";
+    out << "static void ie_CallRpc(int c, IE::Component* comp, const char* method, "
+           "const char* data, int size) {\n"
+           "    switch (c) {\n";
+    for (size_t c = 0; c < classes.size(); ++c) {
+        out << "    case " << c << ": ie_callrpc_" << c << "(comp, method, data, size); break;\n";
+    }
+    out << "    default: break;\n    }\n}\n";
+    out << "static void ie_CallNetworkEvent(int c, IE::Component* comp, int event, int a, int b, "
+           "const char* text) {\n"
+           "    switch (c) {\n";
+    for (size_t c = 0; c < classes.size(); ++c) {
+        if (classes[c].isNetworkBehaviour) {
+            out << "    case " << c << ": ie_netevent_" << c
+                << "(comp, event, a, b, text); break;\n";
+        }
+    }
+    out << "    default: break;\n    }\n}\n";
+    out << "static int ie_GetNetworkBehaviourFlags(int c, IE::Component* comp) {\n"
+           "    if (!comp) return 0;\n"
+           "    switch (c) {\n";
+    for (size_t c = 0; c < classes.size(); ++c) {
+        if (!classes[c].isNetworkBehaviour) {
+            continue;
+        }
+        out << "    case " << c << ": { auto* s = static_cast<" << classes[c].name
+            << "*>(comp); return (s->syncPosition ? 1 : 0) | (s->syncRotation ? 2 : 0) | "
+               "(s->syncScale ? 4 : 0) | (s->requireOwnershipForServerRpc ? 8 : 0); }\n";
+    }
+    out << "    default: return 0;\n    }\n}\n";
     if (webExports) {
         out << "extern \"C\" __attribute__((used)) const IE::ScriptApi* IE_GetScriptApi() {\n";
     } else {
@@ -1718,7 +2195,13 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
             "        &ie_InitMouseButtons, &ie_InitGameObject, &ie_GetClassSourcePath,\n"
             "        &ie_SetFPS, &ie_CallFixedUpdate, &ie_SetFixedInterval, &ie_SetFixedTime,\n"
            "        &ie_CallPhysicsEvent, &ie_InitFixedInterval, &ie_InitAudio,\n"
-           "        &ie_InitWindow, &ie_InitScene};\n"
+           "        &ie_InitWindow, &ie_InitScene, &ie_InitNetwork,\n"
+           "        &ie_GetComponentObjectId, &ie_GetClassFlags,\n"
+           "        &ie_GetNetworkVariableCount, &ie_GetNetworkVariableName,\n"
+           "        &ie_GetNetworkVariableType, &ie_GetNetworkVariableBlob,\n"
+           "        &ie_SetNetworkVariableBlob, &ie_GetRpcCount, &ie_GetRpcName,\n"
+           "        &ie_GetRpcKind, &ie_CallRpc, &ie_CallNetworkEvent,\n"
+           "        &ie_GetNetworkBehaviourFlags};\n"
            "    return &api;\n"
            "}\n";
     if (webExports) {
@@ -1778,6 +2261,7 @@ ScriptParseResult ParseScriptSource(const std::string& source,
         }
         ++j;
         bool derivesComponent = false;
+        bool derivesNetworkBehaviour = false;
         size_t brace = toks.size();
         while (j < toks.size()) {
             const Tok& tj = toks[j];
@@ -1791,6 +2275,10 @@ ScriptParseResult ParseScriptSource(const std::string& source,
             if (tj.kind == TokKind::Ident && tj.text == "Component") {
                 derivesComponent = true;
             }
+            if (tj.kind == TokKind::Ident && tj.text == "NetworkBehaviour") {
+                derivesComponent = true;
+                derivesNetworkBehaviour = true;
+            }
             ++j;
         }
         if (!derivesComponent || brace >= toks.size()) {
@@ -1802,8 +2290,8 @@ ScriptParseResult ParseScriptSource(const std::string& source,
                                     " 缺少结束大括号 '}'");
             return result;
         }
-        ParseComponentBody(toks, brace + 1, close - 1, defaultPublic, className,
-                           relativePath, result.classes, &result.errors);
+        ParseComponentBody(toks, brace + 1, close - 1, defaultPublic, derivesNetworkBehaviour,
+                           className, relativePath, result.classes, &result.errors);
         i = close - 1;
     }
     if (result.classes.empty()) {

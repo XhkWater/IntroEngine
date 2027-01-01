@@ -1,6 +1,7 @@
 #include "player/player.h"
 
 #include "core/common.h"
+#include "net/net_transport.h"
 #include "render/draw.h"
 #include "render/font.h"
 #include "render/gpu/gpu_scene_renderer.h"
@@ -2052,6 +2053,2052 @@ bool PlayerApiRemoveScriptComponent(IE::Component* component) {
     return false;
 }
 
+// ---------------------------------------------------------------------------
+// Multiplayer runtime (server-authoritative TCP networking)
+// ---------------------------------------------------------------------------
+
+std::function<void(const std::string&)> g_networkLog;
+
+void NetLog(const std::string& message) {
+    if (g_networkLog) {
+        g_networkLog("[网络] " + message);
+    }
+}
+
+namespace netmsg {
+constexpr uint8_t Hello = 1;
+constexpr uint8_t RequestOwnership = 2;
+constexpr uint8_t ServerRpc = 3;
+constexpr uint8_t ClientTransform = 4;
+
+constexpr uint8_t Welcome = 10;
+constexpr uint8_t Spawn = 11;
+constexpr uint8_t Despawn = 12;
+constexpr uint8_t ObjectUpdate = 13;
+constexpr uint8_t Ownership = 14;
+constexpr uint8_t ClientRpc = 15;
+constexpr uint8_t TargetRpc = 16;
+} // namespace netmsg
+
+struct NetWriter {
+    std::string data;
+
+    void U8(uint8_t value) { data.push_back(static_cast<char>(value)); }
+    void Bool(bool value) { U8(value ? 1 : 0); }
+    void I32(int32_t value) {
+        data.append(reinterpret_cast<const char*>(&value), sizeof(value));
+    }
+    void U32(uint32_t value) {
+        data.append(reinterpret_cast<const char*>(&value), sizeof(value));
+    }
+    void F32(float value) {
+        data.append(reinterpret_cast<const char*>(&value), sizeof(value));
+    }
+    void F64(double value) {
+        data.append(reinterpret_cast<const char*>(&value), sizeof(value));
+    }
+    void Str(const std::string& value) {
+        U32(static_cast<uint32_t>(value.size()));
+        data.append(value);
+    }
+    void Bytes(const char* bytes, int size) {
+        I32(size);
+        if (bytes != nullptr && size > 0) {
+            data.append(bytes, static_cast<size_t>(size));
+        }
+    }
+};
+
+struct NetReader {
+    const char* data = nullptr;
+    size_t size = 0;
+    size_t offset = 0;
+    bool ok = true;
+
+    NetReader() = default;
+    NetReader(const void* bytes, size_t length)
+        : data(static_cast<const char*>(bytes)), size(length) {}
+
+    bool Ensure(size_t count) {
+        if (!ok || count > size - offset) {
+            ok = false;
+            return false;
+        }
+        return true;
+    }
+    uint8_t U8() {
+        if (!Ensure(1)) return 0;
+        return static_cast<uint8_t>(data[offset++]);
+    }
+    bool Bool() { return U8() != 0; }
+    int32_t I32() {
+        int32_t value = 0;
+        if (!Ensure(sizeof(value))) return 0;
+        std::memcpy(&value, data + offset, sizeof(value));
+        offset += sizeof(value);
+        return value;
+    }
+    uint32_t U32() {
+        uint32_t value = 0;
+        if (!Ensure(sizeof(value))) return 0;
+        std::memcpy(&value, data + offset, sizeof(value));
+        offset += sizeof(value);
+        return value;
+    }
+    float F32() {
+        float value = 0.0f;
+        if (!Ensure(sizeof(value))) return 0.0f;
+        std::memcpy(&value, data + offset, sizeof(value));
+        offset += sizeof(value);
+        return value;
+    }
+    double F64() {
+        double value = 0.0;
+        if (!Ensure(sizeof(value))) return 0.0;
+        std::memcpy(&value, data + offset, sizeof(value));
+        offset += sizeof(value);
+        return value;
+    }
+    std::string Str() {
+        const uint32_t length = U32();
+        if (!ok || length > 16u * 1024u * 1024u || !Ensure(length)) {
+            ok = false;
+            return {};
+        }
+        std::string value(data + offset, length);
+        offset += length;
+        return value;
+    }
+    std::string Bytes() {
+        const int32_t length = I32();
+        if (!ok || length < 0 || length > 16 * 1024 * 1024 ||
+            !Ensure(static_cast<size_t>(length))) {
+            ok = false;
+            return {};
+        }
+        std::string value(data + offset, static_cast<size_t>(length));
+        offset += static_cast<size_t>(length);
+        return value;
+    }
+};
+
+struct NetObjectState {
+    int networkId = -1;
+    int objectId = -1;
+    int owner = 0;
+    bool dynamicObject = false;
+    bool hasSentTransform = false;
+    Vec3 sentPosition{};
+    Vec3 sentRotation{};
+    Vec3 sentScale{};
+    bool hasClientSentTransform = false;
+    Vec3 clientPosition{};
+    Vec3 clientRotation{};
+    Vec3 clientScale{};
+    // Indexed by component slot, then network variable index.
+    std::vector<std::vector<std::string>> serverBlobs;
+    std::vector<std::vector<std::string>> seenBlobs;
+};
+
+intro::net::TcpServer g_netServer;
+intro::net::TcpClient g_netClient;
+int g_netRole = 0; // 0 none, 1 server, 2 client, 3 host
+bool g_netServerRunning = false;
+bool g_netConnected = false;
+bool g_netShuttingDown = false;
+int g_netLocalClientId = 0;
+int g_netPort = 0;
+std::string g_netAddress = "127.0.0.1";
+std::string g_netLastError;
+int g_netTickRate = 20;
+float g_netTickAccumulator = 0.0f;
+int g_netNextNetworkId = 1000000;
+std::set<int> g_netInitialObjects;
+std::map<int, NetObjectState> g_netObjects; // keyed by network id
+std::map<int, int> g_netIdByObject;
+std::vector<int> g_netSpawnOrder;
+
+bool NetIsServerSide() { return g_netRole == 1 || g_netRole == 3; }
+bool NetIsClientSide() { return g_netRole == 2 || g_netRole == 3; }
+
+std::vector<RuntimeInstance*> NetObjectComponents(int objectId) {
+    std::vector<RuntimeInstance*> result;
+    if (g_componentRuntime == nullptr) {
+        return result;
+    }
+    for (auto& pointer : *g_componentRuntime) {
+        RuntimeInstance& instance = *pointer;
+        if (instance.removed || instance.component == nullptr ||
+            instance.objectId != objectId) {
+            continue;
+        }
+        result.push_back(&instance);
+    }
+    return result;
+}
+
+RuntimeInstance* NetComponentBySlot(int objectId, int slot) {
+    if (slot < 0 || g_componentRuntime == nullptr) {
+        return nullptr;
+    }
+    int index = 0;
+    for (auto& pointer : *g_componentRuntime) {
+        RuntimeInstance& instance = *pointer;
+        if (instance.removed || instance.component == nullptr ||
+            instance.objectId != objectId) {
+            continue;
+        }
+        if (index == slot) {
+            return &instance;
+        }
+        ++index;
+    }
+    return nullptr;
+}
+
+int NetComponentSlot(RuntimeInstance* target) {
+    if (target == nullptr || g_componentRuntime == nullptr) {
+        return -1;
+    }
+    int index = 0;
+    for (auto& pointer : *g_componentRuntime) {
+        RuntimeInstance& instance = *pointer;
+        if (instance.removed || instance.component == nullptr ||
+            instance.objectId != target->objectId) {
+            continue;
+        }
+        if (&instance == target) {
+            return index;
+        }
+        ++index;
+    }
+    return -1;
+}
+
+int NetClassFlags(int classIndex) {
+    if (g_runtimeApi == nullptr || g_runtimeApi->GetClassFlags == nullptr) {
+        return 0;
+    }
+    return g_runtimeApi->GetClassFlags(classIndex);
+}
+
+bool NetObjectHasNetworkBehaviour(int objectId) {
+    for (RuntimeInstance* instance : NetObjectComponents(objectId)) {
+        if ((NetClassFlags(instance->classIndex) & 1) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int NetObjectSyncFlags(int objectId) {
+    int flags = 0;
+    if (g_runtimeApi == nullptr || g_runtimeApi->GetNetworkBehaviourFlags == nullptr) {
+        return 0;
+    }
+    for (RuntimeInstance* instance : NetObjectComponents(objectId)) {
+        if ((NetClassFlags(instance->classIndex) & 1) == 0) {
+            continue;
+        }
+        flags |= g_runtimeApi->GetNetworkBehaviourFlags(instance->classIndex,
+                                                        instance->component) &
+                 7;
+    }
+    return flags;
+}
+
+bool NetObjectRequiresOwnership(int objectId) {
+    if (g_runtimeApi == nullptr || g_runtimeApi->GetNetworkBehaviourFlags == nullptr) {
+        return true;
+    }
+    for (RuntimeInstance* instance : NetObjectComponents(objectId)) {
+        if ((NetClassFlags(instance->classIndex) & 1) == 0) {
+            continue;
+        }
+        const int flags = g_runtimeApi->GetNetworkBehaviourFlags(instance->classIndex,
+                                                                 instance->component);
+        if ((flags & 8) != 0) {
+            return true;
+        }
+        return false;
+    }
+    return true;
+}
+
+void NetCallEventOnInstance(RuntimeInstance* instance, int event, int a = 0, int b = 0,
+                            const char* text = nullptr) {
+    if (instance == nullptr || instance->component == nullptr || instance->removed ||
+        g_runtimeApi == nullptr || g_runtimeApi->CallNetworkEvent == nullptr) {
+        return;
+    }
+    if ((NetClassFlags(instance->classIndex) & 1) == 0) {
+        return;
+    }
+    try {
+        g_runtimeApi->CallNetworkEvent(instance->classIndex, instance->component, event, a, b,
+                                       text != nullptr ? text : "");
+    } catch (const std::exception& ex) {
+        NetLog("脚本 " + instance->className + " 网络事件异常：" + ex.what());
+    } catch (...) {
+        NetLog("脚本 " + instance->className + " 网络事件抛出未知异常");
+    }
+}
+
+void NetEmitEventAll(int event, int a = 0, int b = 0, const char* text = nullptr) {
+    if (g_componentRuntime == nullptr) {
+        return;
+    }
+    std::vector<std::pair<int, RuntimeInstance*>> targets;
+    for (auto& pointer : *g_componentRuntime) {
+        RuntimeInstance& instance = *pointer;
+        if (instance.removed || instance.component == nullptr ||
+            (NetClassFlags(instance.classIndex) & 1) == 0) {
+            continue;
+        }
+        targets.emplace_back(instance.classIndex, &instance);
+    }
+    for (auto& entry : targets) {
+        RuntimeInstance* instance = entry.second;
+        if (instance->removed || instance->component == nullptr) {
+            continue;
+        }
+        NetCallEventOnInstance(instance, event, a, b, text);
+    }
+}
+
+void NetEmitEventToObject(int objectId, int event, int a = 0, int b = 0) {
+    for (RuntimeInstance* instance : NetObjectComponents(objectId)) {
+        NetCallEventOnInstance(instance, event, a, b);
+    }
+}
+
+std::string NetGetVarBlob(int classIndex, IE::Component* component, int variableIndex) {
+    if (g_runtimeApi == nullptr || g_runtimeApi->GetNetworkVariableBlob == nullptr ||
+        component == nullptr) {
+        return {};
+    }
+    int size = 0;
+    const char* data = g_runtimeApi->GetNetworkVariableBlob(classIndex, component, variableIndex,
+                                                            &size);
+    if (data == nullptr || size <= 0) {
+        return {};
+    }
+    return std::string(data, static_cast<size_t>(size));
+}
+
+int NetClassNetworkVarCount(int classIndex) {
+    if (g_runtimeApi == nullptr || g_runtimeApi->GetNetworkVariableCount == nullptr) {
+        return 0;
+    }
+    return g_runtimeApi->GetNetworkVariableCount(classIndex);
+}
+
+void NetWriteFields(NetWriter& writer, RuntimeInstance* instance) {
+    const int count = g_runtimeApi != nullptr && g_runtimeApi->GetFieldCount != nullptr
+                          ? g_runtimeApi->GetFieldCount(instance->classIndex)
+                          : 0;
+    writer.I32(count);
+    for (int f = 0; f < count; ++f) {
+        const int type = g_runtimeApi->GetFieldType != nullptr
+                             ? g_runtimeApi->GetFieldType(instance->classIndex, f)
+                             : 0;
+        writer.I32(type);
+        if (type == static_cast<int>(ScriptFieldType::String)) {
+            const char* text = g_runtimeApi->GetFieldString != nullptr
+                                   ? g_runtimeApi->GetFieldString(instance->classIndex,
+                                                                  instance->component, f)
+                                   : nullptr;
+            writer.Str(text != nullptr ? text : "");
+        } else {
+            double values[4] = {0.0, 0.0, 0.0, 0.0};
+            if (g_runtimeApi->GetFieldValue != nullptr) {
+                g_runtimeApi->GetFieldValue(instance->classIndex, instance->component, f,
+                                            values);
+            }
+            for (double value : values) {
+                writer.F64(value);
+            }
+        }
+    }
+}
+
+void NetReadApplyFields(NetReader& reader, RuntimeInstance* instance) {
+    const int count = reader.I32();
+    if (!reader.ok || count < 0 || count > 4096) {
+        reader.ok = false;
+        return;
+    }
+    const int fieldCount =
+        instance != nullptr && g_runtimeApi != nullptr && g_runtimeApi->GetFieldCount != nullptr
+            ? g_runtimeApi->GetFieldCount(instance->classIndex)
+            : 0;
+    for (int f = 0; f < count; ++f) {
+        const int type = reader.I32();
+        if (!reader.ok) {
+            return;
+        }
+        if (type == static_cast<int>(ScriptFieldType::String)) {
+            const std::string text = reader.Str();
+            if (reader.ok && instance != nullptr && f < fieldCount &&
+                g_runtimeApi->SetFieldString != nullptr) {
+                g_runtimeApi->SetFieldString(instance->classIndex, instance->component, f,
+                                             text.c_str());
+            }
+        } else {
+            double values[4] = {0.0, 0.0, 0.0, 0.0};
+            for (double& value : values) {
+                value = reader.F64();
+            }
+            if (reader.ok && instance != nullptr && f < fieldCount &&
+                g_runtimeApi->SetFieldValue != nullptr) {
+                g_runtimeApi->SetFieldValue(instance->classIndex, instance->component, f,
+                                            values);
+            }
+        }
+    }
+}
+
+void NetGetObjectTransformValue(int objectId, Vec3& position, Vec3& rotation, Vec3& scale) {
+    IE::Transform* transform = GetOrCreateObjectTransform(objectId);
+    if (transform != nullptr) {
+        position = {transform->position.x, transform->position.y, transform->position.z};
+        rotation = {transform->rotation.x, transform->rotation.y, transform->rotation.z};
+        scale = {transform->scale.x, transform->scale.y, transform->scale.z};
+        return;
+    }
+    if (g_runtimeDoc != nullptr) {
+        if (const SceneObject* object = g_runtimeDoc->FindObject(objectId)) {
+            position = object->transform.position;
+            rotation = object->transform.rotation;
+            scale = object->transform.scale;
+            return;
+        }
+    }
+    position = {};
+    rotation = {};
+    scale = {1.0f, 1.0f, 1.0f};
+}
+
+void NetSetObjectTransform(int objectId, int flags, const Vec3& position, const Vec3& rotation,
+                           const Vec3& scale) {
+    IE::Transform* transform = GetOrCreateObjectTransform(objectId);
+    if (transform == nullptr) {
+        return;
+    }
+    if ((flags & 1) != 0) {
+        transform->position = {position.x, position.y, position.z};
+    }
+    if ((flags & 2) != 0) {
+        transform->rotation = {rotation.x, rotation.y, rotation.z};
+    }
+    if ((flags & 4) != 0) {
+        transform->scale = {scale.x, scale.y, scale.z};
+    }
+    if (g_runtimeDoc != nullptr) {
+        if (SceneObject* object = g_runtimeDoc->FindObject(objectId)) {
+            object->transform.position = {transform->position.x, transform->position.y,
+                                          transform->position.z};
+            object->transform.rotation = {transform->rotation.x, transform->rotation.y,
+                                          transform->rotation.z};
+            object->transform.scale = {transform->scale.x, transform->scale.y,
+                                       transform->scale.z};
+        }
+    }
+}
+
+bool NetRpcExists(int classIndex, const std::string& method, int expectedKind) {
+    if (g_runtimeApi == nullptr || g_runtimeApi->GetRpcCount == nullptr ||
+        g_runtimeApi->GetRpcName == nullptr) {
+        return false;
+    }
+    const int count = g_runtimeApi->GetRpcCount(classIndex);
+    for (int r = 0; r < count; ++r) {
+        const char* name = g_runtimeApi->GetRpcName(classIndex, r);
+        if (name == nullptr || method != name) {
+            continue;
+        }
+        if (expectedKind >= 0 && g_runtimeApi->GetRpcKind != nullptr &&
+            g_runtimeApi->GetRpcKind(classIndex, r) != expectedKind) {
+            return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+void NetBroadcastToClients(const std::string& payload) {
+    if (g_netServerRunning && !payload.empty()) {
+        g_netServer.Broadcast(payload.data(), payload.size());
+    }
+}
+
+bool NetSendToClient(int clientId, const std::string& payload) {
+    if (!g_netServerRunning || clientId <= 0 || payload.empty()) {
+        return false;
+    }
+    return g_netServer.Send(clientId, payload.data(), payload.size());
+}
+
+std::string NetBuildSpawnMessage(const NetObjectState& state) {
+    NetWriter writer;
+    writer.U8(netmsg::Spawn);
+    writer.I32(state.networkId);
+    writer.I32(state.owner);
+    writer.Bool(state.dynamicObject);
+    const SceneObject* object =
+        g_runtimeDoc != nullptr ? g_runtimeDoc->FindObject(state.objectId) : nullptr;
+    writer.Str(object != nullptr ? object->name : std::string());
+    int parentNetId = -1;
+    int parentObjectId = -1;
+    if (object != nullptr && object->parentObjectId >= 0) {
+        parentObjectId = object->parentObjectId;
+        auto it = g_netIdByObject.find(parentObjectId);
+        if (it != g_netIdByObject.end()) {
+            parentNetId = it->second;
+        }
+    }
+    writer.I32(parentNetId);
+    writer.I32(parentObjectId);
+    writer.Bool(object != nullptr ? object->visible : true);
+    Vec3 position;
+    Vec3 rotation;
+    Vec3 scale;
+    NetGetObjectTransformValue(state.objectId, position, rotation, scale);
+    writer.F32(position.x);
+    writer.F32(position.y);
+    writer.F32(position.z);
+    writer.F32(rotation.x);
+    writer.F32(rotation.y);
+    writer.F32(rotation.z);
+    writer.F32(scale.x);
+    writer.F32(scale.y);
+    writer.F32(scale.z);
+    const std::vector<RuntimeInstance*> components = NetObjectComponents(state.objectId);
+    writer.I32(static_cast<int32_t>(components.size()));
+    for (RuntimeInstance* instance : components) {
+        writer.I32(instance->classIndex);
+        writer.Str(instance->className);
+        NetWriteFields(writer, instance);
+        const int varCount = NetClassNetworkVarCount(instance->classIndex);
+        writer.I32(varCount);
+        for (int v = 0; v < varCount; ++v) {
+            writer.Str(NetGetVarBlob(instance->classIndex, instance->component, v));
+        }
+    }
+    return writer.data;
+}
+
+void NetRefreshServerBlobs(NetObjectState& state) {
+    const std::vector<RuntimeInstance*> components = NetObjectComponents(state.objectId);
+    state.serverBlobs.resize(components.size());
+    for (size_t slot = 0; slot < components.size(); ++slot) {
+        RuntimeInstance* instance = components[slot];
+        const int varCount = NetClassNetworkVarCount(instance->classIndex);
+        state.serverBlobs[slot].resize(static_cast<size_t>(varCount));
+        for (int v = 0; v < varCount; ++v) {
+            state.serverBlobs[slot][static_cast<size_t>(v)] =
+                NetGetVarBlob(instance->classIndex, instance->component, v);
+        }
+    }
+}
+
+void NetCaptureServerTransform(NetObjectState& state) {
+    NetGetObjectTransformValue(state.objectId, state.sentPosition, state.sentRotation,
+                               state.sentScale);
+    state.hasSentTransform = true;
+}
+
+void NetCaptureClientTransform(NetObjectState& state) {
+    NetGetObjectTransformValue(state.objectId, state.clientPosition, state.clientRotation,
+                               state.clientScale);
+    state.hasClientSentTransform = true;
+}
+
+void NetClearState() {
+    g_netObjects.clear();
+    g_netIdByObject.clear();
+    g_netSpawnOrder.clear();
+    g_netInitialObjects.clear();
+    g_netNextNetworkId = 1000000;
+    g_netTickAccumulator = 0.0f;
+}
+
+bool NetServerSpawnObject(int objectId, int owner, bool autoSpawn);
+
+bool NetServerSetOwner(int networkId, int newOwner) {
+    auto it = g_netObjects.find(networkId);
+    if (it == g_netObjects.end() || !NetIsServerSide()) {
+        return false;
+    }
+    if (newOwner < 0) {
+        newOwner = 0;
+    }
+    if (newOwner != 0 && !g_netServer.IsClientConnected(newOwner)) {
+        g_netLastError = "目标客户端未连接";
+        return false;
+    }
+    const int previous = it->second.owner;
+    if (previous == newOwner) {
+        return true;
+    }
+    const int objectId = it->second.objectId;
+    it->second.owner = newOwner;
+    NetEmitEventToObject(objectId, 6, previous, newOwner);
+    NetWriter writer;
+    writer.U8(netmsg::Ownership);
+    writer.I32(networkId);
+    writer.I32(newOwner);
+    NetBroadcastToClients(writer.data);
+    return true;
+}
+
+bool NetServerDespawnObject(int objectId, bool destroyObject, bool emitEvents) {
+    auto mapIt = g_netIdByObject.find(objectId);
+    if (mapIt == g_netIdByObject.end()) {
+        g_netLastError = "对象未生成或不是网络对象";
+        return false;
+    }
+    const int networkId = mapIt->second;
+    if (emitEvents) {
+        const std::vector<RuntimeInstance*> components = NetObjectComponents(objectId);
+        for (RuntimeInstance* instance : components) {
+            NetCallEventOnInstance(instance, 1); // OnNetworkDespawn
+        }
+        for (RuntimeInstance* instance : components) {
+            if (!instance->removed) {
+                NetCallEventOnInstance(instance, 4); // OnStopServer
+            }
+        }
+        if (NetIsClientSide()) {
+            for (RuntimeInstance* instance : components) {
+                if (!instance->removed) {
+                    NetCallEventOnInstance(instance, 5); // OnStopClient (host)
+                }
+            }
+        }
+    }
+    NetWriter writer;
+    writer.U8(netmsg::Despawn);
+    writer.I32(networkId);
+    writer.Bool(destroyObject);
+    NetBroadcastToClients(writer.data);
+    g_netObjects.erase(networkId);
+    g_netIdByObject.erase(objectId);
+    g_netSpawnOrder.erase(std::remove(g_netSpawnOrder.begin(), g_netSpawnOrder.end(), networkId),
+                          g_netSpawnOrder.end());
+    if (destroyObject && g_runtimeDoc != nullptr && g_runtimeDoc->IsObject(objectId)) {
+        PlayerApiDeleteObject(objectId);
+    }
+    return true;
+}
+
+bool NetServerSpawnObject(int objectId, int owner, bool autoSpawn) {
+    (void)autoSpawn;
+    if (!NetIsServerSide() || g_runtimeDoc == nullptr) {
+        g_netLastError = "只有服务器可以生成网络对象";
+        return false;
+    }
+    if (g_netIdByObject.find(objectId) != g_netIdByObject.end()) {
+        return true;
+    }
+    if (!g_runtimeDoc->IsObject(objectId)) {
+        g_netLastError = "要生成的对象不存在";
+        return false;
+    }
+    if (owner < 0) {
+        owner = 0;
+    }
+    if (owner != 0 && !g_netServer.IsClientConnected(owner)) {
+        g_netLastError = "目标客户端未连接";
+        return false;
+    }
+    int networkId = -1;
+    const bool sceneObject = g_netInitialObjects.count(objectId) != 0;
+    if (sceneObject && g_netObjects.find(objectId) == g_netObjects.end()) {
+        networkId = objectId;
+    } else {
+        while (g_netObjects.find(g_netNextNetworkId) != g_netObjects.end() ||
+               g_netNextNetworkId < 1000000) {
+            ++g_netNextNetworkId;
+        }
+        networkId = g_netNextNetworkId++;
+    }
+    NetObjectState state;
+    state.networkId = networkId;
+    state.objectId = objectId;
+    state.owner = owner;
+    state.dynamicObject = !sceneObject || networkId != objectId;
+    auto inserted = g_netObjects.emplace(networkId, state);
+    g_netIdByObject[objectId] = networkId;
+    g_netSpawnOrder.push_back(networkId);
+    NetRefreshServerBlobs(inserted.first->second);
+    NetCaptureServerTransform(inserted.first->second);
+
+    const std::vector<RuntimeInstance*> components = NetObjectComponents(objectId);
+    for (RuntimeInstance* instance : components) {
+        NetCallEventOnInstance(instance, 2); // OnStartServer
+    }
+    if (NetIsClientSide()) {
+        for (RuntimeInstance* instance : components) {
+            if (!instance->removed) {
+                NetCallEventOnInstance(instance, 3); // OnStartClient (host)
+            }
+        }
+    }
+    for (RuntimeInstance* instance : components) {
+        if (!instance->removed) {
+            NetCallEventOnInstance(instance, 0); // OnNetworkSpawn
+        }
+    }
+    auto live = g_netObjects.find(networkId);
+    if (live == g_netObjects.end()) {
+        return true; // despawned from a lifecycle callback
+    }
+    NetRefreshServerBlobs(live->second);
+    NetCaptureServerTransform(live->second);
+    NetBroadcastToClients(NetBuildSpawnMessage(live->second));
+    return true;
+}
+
+void NetClientHandleWelcome(NetReader& reader) {
+    const int assignedId = reader.I32();
+    const int tickRate = reader.I32();
+    if (!reader.ok) {
+        return;
+    }
+    g_netLocalClientId = assignedId;
+    if (tickRate > 0) {
+        g_netTickRate = std::clamp(tickRate, 1, 120);
+    }
+    g_netConnected = true;
+    NetEmitEventAll(11); // OnConnectedToServer
+}
+
+void NetClientApplyVarBlob(int objectId, NetObjectState& state, int slot, int variableIndex,
+                           const std::string& blob) {
+    if (slot < 0 || variableIndex < 0) {
+        return;
+    }
+    if (state.seenBlobs.size() <= static_cast<size_t>(slot)) {
+        state.seenBlobs.resize(static_cast<size_t>(slot) + 1);
+    }
+    std::vector<std::string>& row = state.seenBlobs[static_cast<size_t>(slot)];
+    if (row.size() <= static_cast<size_t>(variableIndex)) {
+        row.resize(static_cast<size_t>(variableIndex) + 1);
+    }
+    if (row[static_cast<size_t>(variableIndex)] == blob) {
+        return;
+    }
+    row[static_cast<size_t>(variableIndex)] = blob;
+    RuntimeInstance* instance = NetComponentBySlot(objectId, slot);
+    if (instance == nullptr || g_runtimeApi == nullptr ||
+        g_runtimeApi->SetNetworkVariableBlob == nullptr) {
+        return;
+    }
+    try {
+        g_runtimeApi->SetNetworkVariableBlob(instance->classIndex, instance->component,
+                                             variableIndex, blob.data(),
+                                             static_cast<int>(blob.size()));
+    } catch (const std::exception& ex) {
+        NetLog("脚本 " + instance->className + " 网络变量回调异常：" + ex.what());
+    } catch (...) {
+        NetLog("脚本 " + instance->className + " 网络变量回调抛出未知异常");
+    }
+}
+
+void NetClientHandleSpawn(NetReader& reader) {
+    const int networkId = reader.I32();
+    const int owner = reader.I32();
+    const bool dynamicObject = reader.Bool();
+    const std::string name = reader.Str();
+    const int parentNetId = reader.I32();
+    const int parentObjectId = reader.I32();
+    const bool visible = reader.Bool();
+    const float px = reader.F32();
+    const float py = reader.F32();
+    const float pz = reader.F32();
+    const float rx = reader.F32();
+    const float ry = reader.F32();
+    const float rz = reader.F32();
+    const float sx = reader.F32();
+    const float sy = reader.F32();
+    const float sz = reader.F32();
+    const int componentCount = reader.I32();
+    if (!reader.ok || networkId < 0 || componentCount < 0 || componentCount > 4096 ||
+        g_runtimeDoc == nullptr) {
+        return;
+    }
+    if (g_netObjects.find(networkId) != g_netObjects.end()) {
+        // Already known: ignore duplicate spawn.
+        return;
+    }
+    int objectId = -1;
+    if (!dynamicObject && g_runtimeDoc->IsObject(networkId)) {
+        objectId = networkId;
+    } else {
+        int parentLocal = -1;
+        if (parentNetId >= 0) {
+            auto parentIt = g_netObjects.find(parentNetId);
+            if (parentIt != g_netObjects.end()) {
+                parentLocal = parentIt->second.objectId;
+            }
+        }
+        if (parentLocal < 0 && parentObjectId >= 0 &&
+            g_runtimeDoc->IsObject(parentObjectId)) {
+            parentLocal = parentObjectId;
+        }
+        objectId = PlayerApiCreateObject(name.c_str(), parentLocal,
+                                         g_runtimeDoc->RootCollection());
+        if (objectId < 0) {
+            NetLog("无法在客户端创建网络对象：" + name);
+            return;
+        }
+        std::string renameError;
+        g_runtimeDoc->RenameObject(objectId, name, renameError);
+    }
+    PlayerApiSetObjectVisible(objectId, visible);
+    NetSetObjectTransform(objectId, 7, {px, py, pz}, {rx, ry, rz}, {sx, sy, sz});
+
+    NetObjectState state;
+    state.networkId = networkId;
+    state.objectId = objectId;
+    state.owner = owner;
+    state.dynamicObject = dynamicObject;
+
+    std::set<RuntimeInstance*> used;
+    for (int slot = 0; slot < componentCount; ++slot) {
+        const int classIndex = reader.I32();
+        const std::string className = reader.Str();
+        if (!reader.ok) {
+            return;
+        }
+        std::vector<RuntimeInstance*> existing = NetObjectComponents(objectId);
+        RuntimeInstance* target = nullptr;
+        if (slot < static_cast<int>(existing.size()) &&
+            existing[static_cast<size_t>(slot)]->className == className &&
+            used.count(existing[static_cast<size_t>(slot)]) == 0) {
+            target = existing[static_cast<size_t>(slot)];
+        }
+        if (target == nullptr) {
+            for (RuntimeInstance* candidate : existing) {
+                if (used.count(candidate) == 0 && candidate->className == className) {
+                    target = candidate;
+                    break;
+                }
+            }
+        }
+        if (target == nullptr) {
+            IE::Component* component = PlayerApiAddScriptComponent(objectId, className.c_str());
+            if (component != nullptr) {
+                target = FindRuntimeInstance(component);
+            }
+        }
+        (void)classIndex;
+        if (target != nullptr) {
+            used.insert(target);
+        }
+        NetReadApplyFields(reader, target);
+        if (!reader.ok) {
+            return;
+        }
+        const int varCount = reader.I32();
+        if (!reader.ok || varCount < 0 || varCount > 4096) {
+            return;
+        }
+        std::vector<std::string> blobs;
+        blobs.reserve(static_cast<size_t>(varCount));
+        for (int v = 0; v < varCount; ++v) {
+            blobs.push_back(reader.Str());
+            if (!reader.ok) {
+                return;
+            }
+        }
+        if (target != nullptr && g_runtimeApi != nullptr &&
+            g_runtimeApi->SetNetworkVariableBlob != nullptr) {
+            // Store the blob first so the setter's change callback does not
+            // trigger a redundant update comparison.
+            while (state.seenBlobs.size() <= static_cast<size_t>(slot)) {
+                state.seenBlobs.emplace_back();
+            }
+            state.seenBlobs[static_cast<size_t>(slot)] = blobs;
+            for (int v = 0; v < varCount; ++v) {
+                try {
+                    g_runtimeApi->SetNetworkVariableBlob(
+                        target->classIndex, target->component, v,
+                        blobs[static_cast<size_t>(v)].data(),
+                        static_cast<int>(blobs[static_cast<size_t>(v)].size()));
+                } catch (...) {
+                }
+            }
+        } else {
+            while (state.seenBlobs.size() <= static_cast<size_t>(slot)) {
+                state.seenBlobs.emplace_back();
+            }
+            state.seenBlobs[static_cast<size_t>(slot)] = blobs;
+        }
+    }
+    NetCaptureClientTransform(state);
+    NetObjectState& stored = g_netObjects.emplace(networkId, std::move(state)).first->second;
+    g_netIdByObject[objectId] = networkId;
+    g_netSpawnOrder.push_back(networkId);
+
+    const std::vector<RuntimeInstance*> components = NetObjectComponents(objectId);
+    for (RuntimeInstance* instance : components) {
+        NetCallEventOnInstance(instance, 3); // OnStartClient
+    }
+    for (RuntimeInstance* instance : components) {
+        if (!instance->removed) {
+            NetCallEventOnInstance(instance, 0); // OnNetworkSpawn
+        }
+    }
+    (void)stored;
+}
+
+void NetClientHandleDespawn(NetReader& reader) {
+    const int networkId = reader.I32();
+    const bool destroyObject = reader.Bool();
+    if (!reader.ok) {
+        return;
+    }
+    auto it = g_netObjects.find(networkId);
+    if (it == g_netObjects.end()) {
+        return;
+    }
+    const int objectId = it->second.objectId;
+    const std::vector<RuntimeInstance*> components = NetObjectComponents(objectId);
+    for (RuntimeInstance* instance : components) {
+        NetCallEventOnInstance(instance, 1); // OnNetworkDespawn
+    }
+    for (RuntimeInstance* instance : components) {
+        if (!instance->removed) {
+            NetCallEventOnInstance(instance, 5); // OnStopClient
+        }
+    }
+    g_netObjects.erase(it);
+    g_netIdByObject.erase(objectId);
+    g_netSpawnOrder.erase(std::remove(g_netSpawnOrder.begin(), g_netSpawnOrder.end(), networkId),
+                          g_netSpawnOrder.end());
+    if (destroyObject && g_runtimeDoc != nullptr && g_runtimeDoc->IsObject(objectId)) {
+        PlayerApiDeleteObject(objectId);
+    }
+}
+
+void NetClientHandleObjectUpdate(NetReader& reader) {
+    const int networkId = reader.I32();
+    const uint8_t transformFlags = reader.U8();
+    Vec3 position;
+    Vec3 rotation;
+    Vec3 scale;
+    if ((transformFlags & 1) != 0) {
+        position.x = reader.F32();
+        position.y = reader.F32();
+        position.z = reader.F32();
+    }
+    if ((transformFlags & 2) != 0) {
+        rotation.x = reader.F32();
+        rotation.y = reader.F32();
+        rotation.z = reader.F32();
+    }
+    if ((transformFlags & 4) != 0) {
+        scale.x = reader.F32();
+        scale.y = reader.F32();
+        scale.z = reader.F32();
+    }
+    const int varCount = reader.I32();
+    if (!reader.ok || varCount < 0 || varCount > 4096) {
+        return;
+    }
+    struct VarUpdate {
+        int slot = 0;
+        int variable = 0;
+        std::string blob;
+    };
+    std::vector<VarUpdate> updates;
+    updates.reserve(static_cast<size_t>(varCount));
+    for (int i = 0; i < varCount; ++i) {
+        VarUpdate update;
+        update.slot = reader.I32();
+        update.variable = reader.I32();
+        update.blob = reader.Str();
+        if (!reader.ok) {
+            return;
+        }
+        updates.push_back(std::move(update));
+    }
+    auto it = g_netObjects.find(networkId);
+    if (it == g_netObjects.end()) {
+        return;
+    }
+    NetObjectState& state = it->second;
+    const int objectId = state.objectId;
+    if (g_runtimeDoc == nullptr || !g_runtimeDoc->IsObject(objectId)) {
+        return;
+    }
+    const bool isLocalOwner = g_netRole == 2 && state.owner == g_netLocalClientId;
+    if (transformFlags != 0) {
+        if (!isLocalOwner) {
+            NetSetObjectTransform(objectId, transformFlags, position, rotation, scale);
+            NetCaptureClientTransform(state);
+        }
+    }
+    for (const VarUpdate& update : updates) {
+        NetClientApplyVarBlob(objectId, state, update.slot, update.variable, update.blob);
+    }
+}
+
+void NetClientHandleOwnership(NetReader& reader) {
+    const int networkId = reader.I32();
+    const int newOwner = reader.I32();
+    if (!reader.ok) {
+        return;
+    }
+    auto it = g_netObjects.find(networkId);
+    if (it == g_netObjects.end()) {
+        return;
+    }
+    const int previous = it->second.owner;
+    it->second.owner = newOwner;
+    if (newOwner == g_netLocalClientId) {
+        NetCaptureClientTransform(it->second);
+    }
+    if (previous != newOwner) {
+        NetEmitEventToObject(it->second.objectId, 6, previous, newOwner);
+    }
+}
+
+void NetClientHandleRpc(NetReader& reader, int expectedKind) {
+    const int networkId = reader.I32();
+    const int classIndex = reader.I32();
+    const int slot = reader.I32();
+    const std::string method = reader.Str();
+    const std::string payload = reader.Bytes();
+    if (!reader.ok) {
+        return;
+    }
+    auto it = g_netObjects.find(networkId);
+    if (it == g_netObjects.end()) {
+        return;
+    }
+    RuntimeInstance* instance = NetComponentBySlot(it->second.objectId, slot);
+    if (instance == nullptr || instance->classIndex != classIndex ||
+        g_runtimeApi == nullptr || g_runtimeApi->CallRpc == nullptr) {
+        return;
+    }
+    if (!NetRpcExists(classIndex, method, expectedKind)) {
+        return;
+    }
+    try {
+        g_runtimeApi->CallRpc(classIndex, instance->component, method.c_str(), payload.data(),
+                              static_cast<int>(payload.size()));
+    } catch (const std::exception& ex) {
+        NetLog("脚本 " + instance->className + " RPC 异常：" + ex.what());
+    } catch (...) {
+        NetLog("脚本 " + instance->className + " RPC 抛出未知异常");
+    }
+}
+
+void NetClientHandleDisconnect(const char* reason) {
+    if (g_netRole != 2) {
+        return;
+    }
+    std::vector<int> dynamicIds;
+    for (auto& entry : g_netObjects) {
+        if (entry.second.dynamicObject) {
+            dynamicIds.push_back(entry.second.objectId);
+        }
+    }
+    const std::vector<int> order = g_netSpawnOrder;
+    for (int networkId : order) {
+        auto it = g_netObjects.find(networkId);
+        if (it == g_netObjects.end()) {
+            continue;
+        }
+        const int objectId = it->second.objectId;
+        const std::vector<RuntimeInstance*> components = NetObjectComponents(objectId);
+        for (RuntimeInstance* instance : components) {
+            NetCallEventOnInstance(instance, 1); // OnNetworkDespawn
+        }
+        for (RuntimeInstance* instance : components) {
+            if (!instance->removed) {
+                NetCallEventOnInstance(instance, 5); // OnStopClient
+            }
+        }
+    }
+    g_netObjects.clear();
+    g_netIdByObject.clear();
+    g_netSpawnOrder.clear();
+    g_netLocalClientId = 0;
+    g_netConnected = false;
+    g_netRole = 0;
+    g_netPort = 0;
+    g_netClient.Disconnect();
+    NetEmitEventAll(12, 0, 0, reason); // OnDisconnectedFromServer
+    for (int objectId : dynamicIds) {
+        if (g_runtimeDoc != nullptr && g_runtimeDoc->IsObject(objectId)) {
+            PlayerApiDeleteObject(objectId);
+        }
+    }
+}
+
+void NetServerHandleClientDisconnected(int clientId) {
+    if (!NetIsServerSide() || clientId <= 0) {
+        return;
+    }
+    std::vector<int> changedObjects;
+    for (auto& entry : g_netObjects) {
+        if (entry.second.owner == clientId) {
+            changedObjects.push_back(entry.first);
+        }
+    }
+    for (int networkId : changedObjects) {
+        NetServerSetOwner(networkId, 0);
+    }
+    NetEmitEventAll(10, clientId); // OnClientDisconnected
+    NetLog("客户端断开连接：" + std::to_string(clientId));
+}
+
+void NetServerHandleMessage(int clientId, const std::vector<uint8_t>& bytes) {
+    if (bytes.empty()) {
+        return;
+    }
+    NetReader reader(bytes.data(), bytes.size());
+    const uint8_t type = reader.U8();
+    if (type == netmsg::Hello) {
+        return;
+    }
+    if (type == netmsg::RequestOwnership) {
+        const int networkId = reader.I32();
+        if (!reader.ok) {
+            return;
+        }
+        auto it = g_netObjects.find(networkId);
+        if (it == g_netObjects.end()) {
+            return;
+        }
+        if (it->second.owner == clientId || it->second.owner == 0) {
+            NetServerSetOwner(networkId, clientId);
+        }
+        return;
+    }
+    if (type == netmsg::ServerRpc) {
+        const int networkId = reader.I32();
+        const int classIndex = reader.I32();
+        const int slot = reader.I32();
+        const std::string method = reader.Str();
+        const std::string payload = reader.Bytes();
+        if (!reader.ok) {
+            return;
+        }
+        auto it = g_netObjects.find(networkId);
+        if (it == g_netObjects.end()) {
+            return;
+        }
+        const int objectId = it->second.objectId;
+        if (NetObjectRequiresOwnership(objectId) && it->second.owner != clientId) {
+            NetLog("拒绝未拥有对象的 ServerRpc：" + method);
+            return;
+        }
+        RuntimeInstance* instance = NetComponentBySlot(objectId, slot);
+        if (instance == nullptr || instance->classIndex != classIndex ||
+            g_runtimeApi == nullptr || g_runtimeApi->CallRpc == nullptr) {
+            return;
+        }
+        if (!NetRpcExists(classIndex, method, 0)) {
+            return;
+        }
+        try {
+            g_runtimeApi->CallRpc(classIndex, instance->component, method.c_str(),
+                                  payload.data(), static_cast<int>(payload.size()));
+        } catch (const std::exception& ex) {
+            NetLog("脚本 " + instance->className + " ServerRpc 异常：" + ex.what());
+        } catch (...) {
+            NetLog("脚本 " + instance->className + " ServerRpc 抛出未知异常");
+        }
+        return;
+    }
+    if (type == netmsg::ClientTransform) {
+        const int networkId = reader.I32();
+        const uint8_t flags = reader.U8();
+        Vec3 position;
+        Vec3 rotation;
+        Vec3 scale;
+        if ((flags & 1) != 0) {
+            position.x = reader.F32();
+            position.y = reader.F32();
+            position.z = reader.F32();
+        }
+        if ((flags & 2) != 0) {
+            rotation.x = reader.F32();
+            rotation.y = reader.F32();
+            rotation.z = reader.F32();
+        }
+        if ((flags & 4) != 0) {
+            scale.x = reader.F32();
+            scale.y = reader.F32();
+            scale.z = reader.F32();
+        }
+        if (!reader.ok) {
+            return;
+        }
+        auto it = g_netObjects.find(networkId);
+        if (it == g_netObjects.end() || it->second.owner != clientId) {
+            return;
+        }
+        NetSetObjectTransform(it->second.objectId, flags, position, rotation, scale);
+        return;
+    }
+}
+
+void NetServerPoll() {
+    if (!g_netServerRunning) {
+        return;
+    }
+    std::vector<int> connected;
+    std::vector<int> disconnected;
+    std::vector<std::pair<int, std::vector<uint8_t>>> messages;
+    g_netServer.Poll(connected, disconnected, messages);
+
+    for (int clientId : connected) {
+        NetWriter welcome;
+        welcome.U8(netmsg::Welcome);
+        welcome.I32(clientId);
+        welcome.I32(g_netTickRate);
+        NetSendToClient(clientId, welcome.data);
+        const std::vector<int> order = g_netSpawnOrder;
+        for (int networkId : order) {
+            auto it = g_netObjects.find(networkId);
+            if (it != g_netObjects.end()) {
+                NetSendToClient(clientId, NetBuildSpawnMessage(it->second));
+            }
+        }
+        NetLog("客户端已连接：" + std::to_string(clientId));
+        NetEmitEventAll(9, clientId); // OnClientConnected
+    }
+    for (const auto& message : messages) {
+        if (g_netServer.IsClientConnected(message.first) ||
+            std::find(connected.begin(), connected.end(), message.first) != connected.end()) {
+            NetServerHandleMessage(message.first, message.second);
+        }
+    }
+    for (int clientId : disconnected) {
+        NetServerHandleClientDisconnected(clientId);
+    }
+}
+
+void NetClientPoll() {
+    if (g_netRole != 2) {
+        return;
+    }
+    std::vector<std::vector<uint8_t>> messages;
+    bool disconnected = false;
+    g_netClient.Poll(messages, disconnected);
+    for (const std::vector<uint8_t>& bytes : messages) {
+        if (bytes.empty()) {
+            continue;
+        }
+        NetReader reader(bytes.data(), bytes.size());
+        const uint8_t type = reader.U8();
+        switch (type) {
+        case netmsg::Welcome:
+            NetClientHandleWelcome(reader);
+            break;
+        case netmsg::Spawn:
+            NetClientHandleSpawn(reader);
+            break;
+        case netmsg::Despawn:
+            NetClientHandleDespawn(reader);
+            break;
+        case netmsg::ObjectUpdate:
+            NetClientHandleObjectUpdate(reader);
+            break;
+        case netmsg::Ownership:
+            NetClientHandleOwnership(reader);
+            break;
+        case netmsg::ClientRpc:
+            NetClientHandleRpc(reader, 1);
+            break;
+        case netmsg::TargetRpc:
+            NetClientHandleRpc(reader, 2);
+            break;
+        default:
+            break;
+        }
+        if (g_netRole != 2) {
+            return;
+        }
+    }
+    if (disconnected || !g_netClient.Connected()) {
+        NetClientHandleDisconnect("与服务器断开连接");
+    }
+}
+
+void NetServerTick() {
+    if (!NetIsServerSide() || !g_runtimeDoc) {
+        return;
+    }
+    const std::vector<int> order = g_netSpawnOrder;
+    for (int networkId : order) {
+        auto it = g_netObjects.find(networkId);
+        if (it == g_netObjects.end()) {
+            continue;
+        }
+        const int objectId = it->second.objectId;
+        if (!g_runtimeDoc->IsObject(objectId)) {
+            NetWriter writer;
+            writer.U8(netmsg::Despawn);
+            writer.I32(networkId);
+            writer.Bool(true);
+            NetBroadcastToClients(writer.data);
+            g_netObjects.erase(it);
+            g_netIdByObject.erase(objectId);
+            g_netSpawnOrder.erase(
+                std::remove(g_netSpawnOrder.begin(), g_netSpawnOrder.end(), networkId),
+                g_netSpawnOrder.end());
+            continue;
+        }
+        NetObjectState& state = it->second;
+        const std::vector<RuntimeInstance*> components = NetObjectComponents(objectId);
+        if (state.serverBlobs.size() != components.size()) {
+            state.serverBlobs.resize(components.size());
+        }
+        struct VarUpdate {
+            int slot = 0;
+            int variable = 0;
+            std::string blob;
+        };
+        std::vector<VarUpdate> updates;
+        for (size_t slot = 0; slot < components.size(); ++slot) {
+            RuntimeInstance* instance = components[slot];
+            const int varCount = NetClassNetworkVarCount(instance->classIndex);
+            std::vector<std::string>& row = state.serverBlobs[slot];
+            if (row.size() != static_cast<size_t>(varCount)) {
+                row.resize(static_cast<size_t>(varCount));
+            }
+            for (int v = 0; v < varCount; ++v) {
+                std::string blob = NetGetVarBlob(instance->classIndex, instance->component, v);
+                if (row[static_cast<size_t>(v)] == blob) {
+                    continue;
+                }
+                row[static_cast<size_t>(v)] = blob;
+                VarUpdate update;
+                update.slot = static_cast<int>(slot);
+                update.variable = v;
+                update.blob = std::move(blob);
+                updates.push_back(std::move(update));
+            }
+        }
+        int transformFlags = 0;
+        const int syncFlags = NetObjectSyncFlags(objectId);
+        Vec3 currentPos;
+        Vec3 currentRot;
+        Vec3 currentScale;
+        NetGetObjectTransformValue(objectId, currentPos, currentRot, currentScale);
+        if (!state.hasSentTransform) {
+            transformFlags = syncFlags & 7;
+        } else {
+            if ((syncFlags & 1) != 0 &&
+                (currentPos.x != state.sentPosition.x || currentPos.y != state.sentPosition.y ||
+                 currentPos.z != state.sentPosition.z)) {
+                transformFlags |= 1;
+            }
+            if ((syncFlags & 2) != 0 &&
+                (currentRot.x != state.sentRotation.x || currentRot.y != state.sentRotation.y ||
+                 currentRot.z != state.sentRotation.z)) {
+                transformFlags |= 2;
+            }
+            if ((syncFlags & 4) != 0 &&
+                (currentScale.x != state.sentScale.x ||
+                 currentScale.y != state.sentScale.y ||
+                 currentScale.z != state.sentScale.z)) {
+                transformFlags |= 4;
+            }
+        }
+        if (transformFlags != 0 || !state.hasSentTransform) {
+            state.sentPosition = currentPos;
+            state.sentRotation = currentRot;
+            state.sentScale = currentScale;
+            state.hasSentTransform = true;
+        }
+        if (updates.empty() && transformFlags == 0) {
+            continue;
+        }
+        NetWriter writer;
+        writer.U8(netmsg::ObjectUpdate);
+        writer.I32(networkId);
+        writer.U8(static_cast<uint8_t>(transformFlags));
+        if ((transformFlags & 1) != 0) {
+            writer.F32(currentPos.x);
+            writer.F32(currentPos.y);
+            writer.F32(currentPos.z);
+        }
+        if ((transformFlags & 2) != 0) {
+            writer.F32(currentRot.x);
+            writer.F32(currentRot.y);
+            writer.F32(currentRot.z);
+        }
+        if ((transformFlags & 4) != 0) {
+            writer.F32(currentScale.x);
+            writer.F32(currentScale.y);
+            writer.F32(currentScale.z);
+        }
+        writer.I32(static_cast<int32_t>(updates.size()));
+        for (const VarUpdate& update : updates) {
+            writer.I32(update.slot);
+            writer.I32(update.variable);
+            writer.Str(update.blob);
+        }
+        NetBroadcastToClients(writer.data);
+        if (NetIsClientSide() && !updates.empty() && g_runtimeApi != nullptr &&
+            g_runtimeApi->SetNetworkVariableBlob != nullptr) {
+            // Host local client shares the server component: invoke local
+            // change callbacks for variables that changed on the server.
+            for (const VarUpdate& update : updates) {
+                auto live = g_netObjects.find(networkId);
+                if (live == g_netObjects.end() ||
+                    !g_runtimeDoc->IsObject(live->second.objectId)) {
+                    break;
+                }
+                RuntimeInstance* instance =
+                    NetComponentBySlot(live->second.objectId, update.slot);
+                if (instance == nullptr) {
+                    continue;
+                }
+                try {
+                    g_runtimeApi->SetNetworkVariableBlob(
+                        instance->classIndex, instance->component, update.variable,
+                        update.blob.data(), static_cast<int>(update.blob.size()));
+                } catch (...) {
+                }
+                if (g_netObjects.find(networkId) == g_netObjects.end()) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+void NetClientTick() {
+    if (g_netRole != 2 || !g_netClient.Connected() || g_runtimeDoc == nullptr ||
+        g_netLocalClientId <= 0) {
+        return;
+    }
+    const std::vector<int> order = g_netSpawnOrder;
+    for (int networkId : order) {
+        auto it = g_netObjects.find(networkId);
+        if (it == g_netObjects.end()) {
+            continue;
+        }
+        NetObjectState& state = it->second;
+        if (state.owner != g_netLocalClientId) {
+            continue;
+        }
+        if (!g_runtimeDoc->IsObject(state.objectId)) {
+            continue;
+        }
+        const int syncFlags = NetObjectSyncFlags(state.objectId);
+        if ((syncFlags & 7) == 0) {
+            continue;
+        }
+        Vec3 currentPos;
+        Vec3 currentRot;
+        Vec3 currentScale;
+        NetGetObjectTransformValue(state.objectId, currentPos, currentRot, currentScale);
+        int flags = 0;
+        if (!state.hasClientSentTransform) {
+            flags = syncFlags & 7;
+        } else {
+            if ((syncFlags & 1) != 0 &&
+                (currentPos.x != state.clientPosition.x ||
+                 currentPos.y != state.clientPosition.y ||
+                 currentPos.z != state.clientPosition.z)) {
+                flags |= 1;
+            }
+            if ((syncFlags & 2) != 0 &&
+                (currentRot.x != state.clientRotation.x ||
+                 currentRot.y != state.clientRotation.y ||
+                 currentRot.z != state.clientRotation.z)) {
+                flags |= 2;
+            }
+            if ((syncFlags & 4) != 0 &&
+                (currentScale.x != state.clientScale.x ||
+                 currentScale.y != state.clientScale.y ||
+                 currentScale.z != state.clientScale.z)) {
+                flags |= 4;
+            }
+        }
+        if (flags == 0) {
+            continue;
+        }
+        state.clientPosition = currentPos;
+        state.clientRotation = currentRot;
+        state.clientScale = currentScale;
+        state.hasClientSentTransform = true;
+        NetWriter writer;
+        writer.U8(netmsg::ClientTransform);
+        writer.I32(networkId);
+        writer.U8(static_cast<uint8_t>(flags));
+        if ((flags & 1) != 0) {
+            writer.F32(currentPos.x);
+            writer.F32(currentPos.y);
+            writer.F32(currentPos.z);
+        }
+        if ((flags & 2) != 0) {
+            writer.F32(currentRot.x);
+            writer.F32(currentRot.y);
+            writer.F32(currentRot.z);
+        }
+        if ((flags & 4) != 0) {
+            writer.F32(currentScale.x);
+            writer.F32(currentScale.y);
+            writer.F32(currentScale.z);
+        }
+        g_netClient.Send(writer.data.data(), writer.data.size());
+    }
+}
+
+void NetDispatchNetworkTick(float dt) {
+    if (g_netRole == 0) {
+        return;
+    }
+    float value = dt;
+    int bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    const std::vector<int> order = g_netSpawnOrder;
+    for (int networkId : order) {
+        auto it = g_netObjects.find(networkId);
+        if (it == g_netObjects.end()) {
+            continue;
+        }
+        const int objectId = it->second.objectId;
+        const std::vector<RuntimeInstance*> components = NetObjectComponents(objectId);
+        for (RuntimeInstance* instance : components) {
+            NetCallEventOnInstance(instance, 14, bits); // OnNetworkTick
+        }
+    }
+}
+
+void PlayerNetTick(float dt) {
+    if (g_netRole == 0) {
+        return;
+    }
+    if (NetIsServerSide()) {
+        NetServerPoll();
+    }
+    if (g_netRole == 2) {
+        NetClientPoll();
+    }
+    if (g_netRole == 0) {
+        return;
+    }
+    const float interval = 1.0f / static_cast<float>(std::clamp(g_netTickRate, 1, 120));
+    g_netTickAccumulator += dt;
+    int steps = 0;
+    while (g_netTickAccumulator >= interval && steps < 4) {
+        g_netTickAccumulator -= interval;
+        if (NetIsServerSide()) {
+            NetServerTick();
+        }
+        if (g_netRole == 2) {
+            NetClientTick();
+        }
+        if (g_netRole != 0) {
+            NetDispatchNetworkTick(interval);
+        }
+        ++steps;
+    }
+    if (g_netTickAccumulator > interval * 4.0f) {
+        g_netTickAccumulator = 0.0f;
+    }
+}
+
+void NetShutdownInternal(bool destroyRuntimeSide) {
+    if (g_netShuttingDown || g_netRole == 0) {
+        return;
+    }
+    g_netShuttingDown = true;
+    const int role = g_netRole;
+    if (role == 1 || role == 3) {
+        const std::vector<int> order = g_netSpawnOrder;
+        for (int networkId : order) {
+            auto it = g_netObjects.find(networkId);
+            if (it == g_netObjects.end()) {
+                continue;
+            }
+            const int objectId = it->second.objectId;
+            const std::vector<RuntimeInstance*> components = NetObjectComponents(objectId);
+            for (RuntimeInstance* instance : components) {
+                NetCallEventOnInstance(instance, 1); // OnNetworkDespawn
+            }
+            for (RuntimeInstance* instance : components) {
+                if (!instance->removed) {
+                    NetCallEventOnInstance(instance, 4); // OnStopServer
+                }
+            }
+            if (role == 3) {
+                for (RuntimeInstance* instance : components) {
+                    if (!instance->removed) {
+                        NetCallEventOnInstance(instance, 5); // OnStopClient (host)
+                    }
+                }
+            }
+        }
+        g_netObjects.clear();
+        g_netIdByObject.clear();
+        g_netSpawnOrder.clear();
+        g_netServer.Stop();
+        g_netServerRunning = false;
+        if (role == 3) {
+            NetEmitEventAll(12); // OnDisconnectedFromServer (host local client)
+        }
+        NetEmitEventAll(8); // OnServerStopped
+    } else if (role == 2) {
+        std::vector<int> dynamicIds;
+        const std::vector<int> order = g_netSpawnOrder;
+        for (int networkId : order) {
+            auto it = g_netObjects.find(networkId);
+            if (it == g_netObjects.end()) {
+                continue;
+            }
+            if (it->second.dynamicObject) {
+                dynamicIds.push_back(it->second.objectId);
+            }
+            const int objectId = it->second.objectId;
+            const std::vector<RuntimeInstance*> components = NetObjectComponents(objectId);
+            for (RuntimeInstance* instance : components) {
+                NetCallEventOnInstance(instance, 1); // OnNetworkDespawn
+            }
+            for (RuntimeInstance* instance : components) {
+                if (!instance->removed) {
+                    NetCallEventOnInstance(instance, 5); // OnStopClient
+                }
+            }
+        }
+        g_netObjects.clear();
+        g_netIdByObject.clear();
+        g_netSpawnOrder.clear();
+        g_netClient.Disconnect();
+        NetEmitEventAll(12); // OnDisconnectedFromServer
+        if (!destroyRuntimeSide) {
+            for (int objectId : dynamicIds) {
+                if (g_runtimeDoc != nullptr && g_runtimeDoc->IsObject(objectId)) {
+                    PlayerApiDeleteObject(objectId);
+                }
+            }
+        }
+    }
+    g_netRole = 0;
+    g_netConnected = false;
+    g_netLocalClientId = 0;
+    g_netPort = 0;
+    g_netTickAccumulator = 0.0f;
+    g_netInitialObjects.clear();
+    g_netNextNetworkId = 1000000;
+    g_netShuttingDown = false;
+}
+
+void PlayerNetShutdownRuntime(bool destroyRuntimeSide) { NetShutdownInternal(destroyRuntimeSide); }
+
+bool PlayerNetStartServerInternal(int port, int maxConnections, bool host) {
+    if (g_netRole != 0) {
+        NetShutdownInternal(false);
+    }
+    g_netLastError.clear();
+    if (port < 0 || port > 65535) {
+        g_netLastError = "端口超出范围";
+        return false;
+    }
+    maxConnections = std::clamp(maxConnections <= 0 ? 16 : maxConnections, 1, 64);
+    std::string error;
+    if (!g_netServer.Start(static_cast<std::uint16_t>(port), maxConnections, &error)) {
+        g_netLastError = error.empty() ? std::string("无法启动服务器") : error;
+        NetLog(g_netLastError);
+        return false;
+    }
+    NetClearState();
+    g_netRole = host ? 3 : 1;
+    g_netServerRunning = true;
+    g_netConnected = true;
+    g_netPort = static_cast<int>(g_netServer.Port());
+    g_netAddress = "0.0.0.0";
+    g_netLocalClientId = 0;
+    g_netTickRate = std::clamp(g_netTickRate, 1, 120);
+    if (g_runtimeDoc != nullptr) {
+        for (const SceneObject& object : g_runtimeDoc->Objects()) {
+            g_netInitialObjects.insert(object.id);
+        }
+    }
+    NetLog(std::string(host ? "主机已启动，端口 " : "服务器已启动，端口 ") +
+           std::to_string(g_netPort));
+    NetEmitEventAll(7); // OnServerStarted
+
+    std::vector<int> sceneIds;
+    if (g_runtimeDoc != nullptr) {
+        for (const SceneObject& object : g_runtimeDoc->Objects()) {
+            sceneIds.push_back(object.id);
+        }
+    }
+    for (int objectId : sceneIds) {
+        if (g_netRole == 0) {
+            return true;
+        }
+        if (!NetObjectHasNetworkBehaviour(objectId)) {
+            continue;
+        }
+        if (g_netIdByObject.find(objectId) != g_netIdByObject.end()) {
+            continue;
+        }
+        NetServerSpawnObject(objectId, 0, true);
+    }
+    if (host && g_netRole == 3) {
+        NetEmitEventAll(11); // OnConnectedToServer (host local client)
+    }
+    return true;
+}
+
+bool PlayerNetStartServer(int port, int maxConnections) {
+    return PlayerNetStartServerInternal(port, maxConnections, false);
+}
+
+bool PlayerNetStartHost(int port, int maxConnections) {
+    return PlayerNetStartServerInternal(port, maxConnections, true);
+}
+
+bool PlayerNetStartClient(const char* address, int port) {
+    if (g_netRole != 0) {
+        NetShutdownInternal(false);
+    }
+    g_netLastError.clear();
+    if (port <= 0 || port > 65535) {
+        g_netLastError = "端口超出范围";
+        return false;
+    }
+    const std::string hostAddress =
+        address != nullptr && address[0] != '\0' ? std::string(address) : std::string("127.0.0.1");
+    std::string error;
+    if (!g_netClient.Connect(hostAddress.c_str(), static_cast<std::uint16_t>(port), &error)) {
+        g_netLastError = error.empty() ? std::string("连接服务器失败") : error;
+        NetLog(g_netLastError);
+        return false;
+    }
+    NetClearState();
+    g_netRole = 2;
+    g_netConnected = true;
+    g_netLocalClientId = 0;
+    g_netPort = port;
+    g_netAddress = hostAddress;
+    NetLog("正在连接服务器 " + hostAddress + ":" + std::to_string(port));
+    NetWriter hello;
+    hello.U8(netmsg::Hello);
+    hello.I32(1);
+    g_netClient.Send(hello.data.data(), hello.data.size());
+    return true;
+}
+
+void PlayerNetShutdown() {
+    if (g_netShuttingDown) {
+        return;
+    }
+    NetShutdownInternal(false);
+}
+
+void PlayerNetResetRuntime() {
+    g_netServer.Stop();
+    g_netClient.Disconnect();
+    g_netRole = 0;
+    g_netServerRunning = false;
+    g_netConnected = false;
+    g_netShuttingDown = false;
+    g_netLocalClientId = 0;
+    g_netPort = 0;
+    g_netAddress = "127.0.0.1";
+    g_netTickRate = 20;
+    g_netLastError.clear();
+    NetClearState();
+}
+
+int PlayerNetGetComponentObjectId(IE::Component* component) {
+    RuntimeInstance* instance = FindRuntimeInstance(component);
+    return instance != nullptr ? instance->objectId : -1;
+}
+
+int PlayerNetGetRole() { return g_netRole; }
+bool PlayerNetIsServer() { return g_netRole == 1 || g_netRole == 3; }
+bool PlayerNetIsClient() { return g_netRole == 2 || g_netRole == 3; }
+bool PlayerNetIsHost() { return g_netRole == 3; }
+bool PlayerNetIsRunning() { return g_netRole != 0; }
+bool PlayerNetIsConnected() { return g_netRole != 0 && g_netConnected; }
+int PlayerNetGetLocalClientId() {
+    return g_netRole == 0 ? -1 : g_netLocalClientId;
+}
+int PlayerNetGetPort() { return g_netPort; }
+const char* PlayerNetGetServerAddress() { return g_netAddress.c_str(); }
+int PlayerNetGetTickRate() { return g_netTickRate; }
+bool PlayerNetSetTickRate(int tickRate) {
+    if (tickRate < 1 || tickRate > 120) {
+        return false;
+    }
+    g_netTickRate = tickRate;
+    return true;
+}
+
+int PlayerNetGetConnectionCount() {
+    if (g_netRole == 1 || g_netRole == 3) {
+        return static_cast<int>(g_netServer.Clients().size()) + (g_netRole == 3 ? 1 : 0);
+    }
+    return (g_netRole == 2 && g_netClient.Connected()) ? 1 : 0;
+}
+
+int PlayerNetGetConnectionIds(int* out, int capacity) {
+    if (out == nullptr || capacity <= 0) {
+        return 0;
+    }
+    int count = 0;
+    if (g_netRole == 3) {
+        out[count++] = 0;
+    }
+    if (g_netRole == 1 || g_netRole == 3) {
+        const std::vector<int> clients = g_netServer.Clients();
+        for (int id : clients) {
+            if (count >= capacity) {
+                break;
+            }
+            out[count++] = id;
+        }
+    } else if (g_netRole == 2 && g_netConnected && count < capacity) {
+        out[count++] = g_netLocalClientId;
+    }
+    return count;
+}
+
+bool PlayerNetIsClientConnected(int clientId) {
+    if (g_netRole == 0) {
+        return false;
+    }
+    if (clientId == 0) {
+        return g_netRole == 3 || g_netRole == 1;
+    }
+    if (g_netRole == 1 || g_netRole == 3) {
+        return g_netServer.IsClientConnected(clientId);
+    }
+    return g_netRole == 2 && g_netLocalClientId == clientId && g_netConnected;
+}
+
+void PlayerNetDisconnectClient(int clientId) {
+    if (!NetIsServerSide() || clientId <= 0) {
+        return;
+    }
+    if (!g_netServer.IsClientConnected(clientId)) {
+        return;
+    }
+    g_netServer.Disconnect(clientId);
+    NetServerHandleClientDisconnected(clientId);
+}
+
+bool PlayerNetSpawn(int objectId, int ownerClientId) {
+    return NetServerSpawnObject(objectId, ownerClientId, false);
+}
+
+bool PlayerNetDespawn(int objectId, bool destroyObject) {
+    return NetServerDespawnObject(objectId, destroyObject, true);
+}
+
+bool PlayerNetSetOwner(int objectId, int clientId) {
+    auto it = g_netIdByObject.find(objectId);
+    if (it == g_netIdByObject.end()) {
+        g_netLastError = "对象未生成或不是网络对象";
+        return false;
+    }
+    return NetServerSetOwner(it->second, clientId);
+}
+
+bool PlayerNetRemoveOwnership(int objectId) { return PlayerNetSetOwner(objectId, 0); }
+
+int PlayerNetGetOwner(int objectId) {
+    auto it = g_netIdByObject.find(objectId);
+    if (it == g_netIdByObject.end()) {
+        return -1;
+    }
+    auto state = g_netObjects.find(it->second);
+    return state != g_netObjects.end() ? state->second.owner : -1;
+}
+
+int PlayerNetGetNetworkId(int objectId) {
+    auto it = g_netIdByObject.find(objectId);
+    return it != g_netIdByObject.end() ? it->second : -1;
+}
+
+int PlayerNetGetObjectIdFromNetworkId(int networkId) {
+    auto it = g_netObjects.find(networkId);
+    return it != g_netObjects.end() ? it->second.objectId : -1;
+}
+
+int PlayerNetGetLocalPlayerObjectId() {
+    if (g_netRole == 0) {
+        return -1;
+    }
+    const std::vector<int> order = g_netSpawnOrder;
+    for (int networkId : order) {
+        auto it = g_netObjects.find(networkId);
+        if (it != g_netObjects.end() && it->second.owner == g_netLocalClientId) {
+            return it->second.objectId;
+        }
+    }
+    return -1;
+}
+
+bool PlayerNetRequestOwnership(int objectId) {
+    auto it = g_netIdByObject.find(objectId);
+    if (it == g_netIdByObject.end()) {
+        g_netLastError = "对象未生成或不是网络对象";
+        return false;
+    }
+    if (NetIsServerSide()) {
+        return NetServerSetOwner(it->second, g_netLocalClientId);
+    }
+    if (g_netRole != 2 || !g_netClient.Connected()) {
+        return false;
+    }
+    NetWriter writer;
+    writer.U8(netmsg::RequestOwnership);
+    writer.I32(it->second);
+    return g_netClient.Send(writer.data.data(), writer.data.size());
+}
+
+bool PlayerNetSendRpc(IE::Component* component, const char* method, int mode, int targetClientId,
+                      const char* data, int size) {
+    if (method == nullptr || component == nullptr) {
+        g_netLastError = "RPC 参数无效";
+        return false;
+    }
+    RuntimeInstance* instance = FindRuntimeInstance(component);
+    if (instance == nullptr || instance->removed) {
+        g_netLastError = "RPC 所属组件不存在";
+        return false;
+    }
+    auto mapIt = g_netIdByObject.find(instance->objectId);
+    if (mapIt == g_netIdByObject.end()) {
+        g_netLastError = "对象尚未生成，无法发送 RPC";
+        return false;
+    }
+    const int networkId = mapIt->second;
+    const int slot = NetComponentSlot(instance);
+    const std::string payload(data != nullptr && size > 0 ? std::string(data, static_cast<size_t>(size))
+                                                          : std::string());
+    auto dispatchLocal = [&]() {
+        if (g_runtimeApi == nullptr || g_runtimeApi->CallRpc == nullptr) {
+            return false;
+        }
+        try {
+            g_runtimeApi->CallRpc(instance->classIndex, instance->component, method,
+                                  payload.data(), static_cast<int>(payload.size()));
+            return true;
+        } catch (const std::exception& ex) {
+            NetLog("脚本 " + instance->className + " RPC 异常：" + ex.what());
+        } catch (...) {
+            NetLog("脚本 " + instance->className + " RPC 抛出未知异常");
+        }
+        return false;
+    };
+    if (mode == 0) {
+        if (NetIsServerSide()) {
+            auto state = g_netObjects.find(networkId);
+            if (state == g_netObjects.end()) {
+                return false;
+            }
+            if (NetObjectRequiresOwnership(instance->objectId) &&
+                state->second.owner != g_netLocalClientId) {
+                g_netLastError = "当前客户端不拥有该对象，无法调用 ServerRpc";
+                return false;
+            }
+            return dispatchLocal();
+        }
+        if (g_netRole != 2 || !g_netClient.Connected()) {
+            return false;
+        }
+        NetWriter writer;
+        writer.U8(netmsg::ServerRpc);
+        writer.I32(networkId);
+        writer.I32(instance->classIndex);
+        writer.I32(slot);
+        writer.Str(method);
+        writer.Bytes(payload.data(), static_cast<int>(payload.size()));
+        return g_netClient.Send(writer.data.data(), writer.data.size());
+    }
+    if (!NetIsServerSide()) {
+        g_netLastError = "只有服务器可以发送 ClientRpc / TargetRpc";
+        return false;
+    }
+    bool delivered = false;
+    if (mode == 1) {
+        NetWriter writer;
+        writer.U8(netmsg::ClientRpc);
+        writer.I32(networkId);
+        writer.I32(instance->classIndex);
+        writer.I32(slot);
+        writer.Str(method);
+        writer.Bytes(payload.data(), static_cast<int>(payload.size()));
+        NetBroadcastToClients(writer.data);
+        delivered = !g_netServer.Clients().empty();
+        if (g_netRole == 3) {
+            delivered = dispatchLocal() || delivered;
+        }
+        return delivered;
+    }
+    if (mode == 2) {
+        if (g_netRole == 3 && targetClientId == 0) {
+            return dispatchLocal();
+        }
+        if (targetClientId <= 0) {
+            return false;
+        }
+        NetWriter writer;
+        writer.U8(netmsg::TargetRpc);
+        writer.I32(networkId);
+        writer.I32(instance->classIndex);
+        writer.I32(slot);
+        writer.Str(method);
+        writer.Bytes(payload.data(), static_cast<int>(payload.size()));
+        return NetSendToClient(targetClientId, writer.data);
+    }
+    return false;
+}
+
+const char* PlayerNetGetLastError() { return g_netLastError.c_str(); }
+
+const IE::Detail::NetworkApi g_playerNetworkApi = {
+    &PlayerNetGetComponentObjectId,
+    &PlayerNetStartServer,
+    &PlayerNetStartHost,
+    &PlayerNetStartClient,
+    &PlayerNetShutdown,
+    &PlayerNetGetRole,
+    &PlayerNetIsServer,
+    &PlayerNetIsClient,
+    &PlayerNetIsHost,
+    &PlayerNetIsRunning,
+    &PlayerNetIsConnected,
+    &PlayerNetGetLocalClientId,
+    &PlayerNetGetPort,
+    &PlayerNetGetServerAddress,
+    &PlayerNetGetTickRate,
+    &PlayerNetSetTickRate,
+    &PlayerNetGetConnectionCount,
+    &PlayerNetGetConnectionIds,
+    &PlayerNetIsClientConnected,
+    &PlayerNetDisconnectClient,
+    &PlayerNetSpawn,
+    &PlayerNetDespawn,
+    &PlayerNetSetOwner,
+    &PlayerNetRemoveOwnership,
+    &PlayerNetGetOwner,
+    &PlayerNetGetNetworkId,
+    &PlayerNetGetObjectIdFromNetworkId,
+    &PlayerNetGetLocalPlayerObjectId,
+    &PlayerNetRequestOwnership,
+    &PlayerNetSendRpc,
+    &PlayerNetGetLastError,
+};
+
 void RefreshRigidbodyScriptTransforms() {
     if (g_runtimeDoc == nullptr) {
         return;
@@ -3003,7 +5050,8 @@ bool PlayerApiSetFieldString(int objectId, const char* component, const char* fi
 } // namespace
 
 int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int maxFrames,
-              const std::filesystem::path& capturePath, bool enableValidation) {
+              const std::filesystem::path& capturePath, bool enableValidation,
+              bool autoStartServer, int autoStartPort) {
     namespace fs = std::filesystem;
     const fs::path projectRoot = fs::absolute(projectRootIn).lexically_normal();
     const fs::path buildDir = ScriptBuildDir(projectRoot);
@@ -3091,6 +5139,11 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     g_objectTransforms = &objectTransforms;
     g_colliderHandles = &colliderHandles;
     g_rigidbodyHandles = &rigidbodyHandles;
+    g_networkLog = logLine;
+    PlayerNetResetRuntime();
+    if (api->InitNetwork) {
+        api->InitNetwork(&g_playerNetworkApi);
+    }
     const auto mountSceneRuntime = [&](SceneDocument& source) {
         physicsWorld = std::make_unique<physics::PhysicsWorld>();
         g_physicsWorld = physicsWorld.get();
@@ -3169,6 +5222,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
 
     int exitCode = 0;
     const auto destroySceneRuntime = [&]() {
+        PlayerNetShutdownRuntime(true);
         if (!api) {
             return;
         }
@@ -3208,6 +5262,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         g_runtimeDoc = nullptr;
         g_runtimeApi = nullptr;
         g_runtimeLibrary = nullptr;
+        g_networkLog = nullptr;
         g_runtimeScenes.clear();
         g_runtimeCurrentScene.clear();
         g_runtimePendingScene.clear();
@@ -3443,6 +5498,15 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     };
     if (api->InitScene) {
         api->InitScene(&sceneApi);
+    }
+    if (autoStartServer) {
+        if (!PlayerNetStartServer(autoStartPort, 16)) {
+            const std::string message =
+                std::string("[错误] 专用服务器启动失败：") + PlayerNetGetLastError();
+            logLine(message);
+            return shutdown(10, std::string());
+        }
+        logLine("[运行] 专用服务器已自动启动，端口 " + std::to_string(PlayerNetGetPort()));
     }
     if (!hiddenWindow) {
         glfwShowWindow(window);
@@ -3765,6 +5829,8 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         }
         CleanupRemovedRuntime();
         SyncObjectTransforms();
+        PlayerNetTick(dt);
+        CleanupRemovedRuntime();
         // Physics owns the Transform of every Rigidbody object: discard any
         // direct position / rotation writes scripts made during Update.
         EnforceRigidbodyTransformLock();

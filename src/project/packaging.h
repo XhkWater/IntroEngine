@@ -32,8 +32,14 @@ struct PackageResult {
     bool cancelled = false;
     std::string summary;
     std::vector<std::string> messages;
-    // Executable for Windows or index.html for Web.
+    // Executable for Windows or index.html for Web. For networked packages
+    // this points at the client build under build/<platform>/client.
     std::filesystem::path outputPath;
+    // Dedicated server executable for networked Windows packages
+    // (build/win64/server/<name>.exe); empty otherwise.
+    std::filesystem::path serverOutputPath;
+    bool networked = false;
+    bool hasServerPackage = false;
     // Sum of the copied project file bytes (not including the engine EXE).
     std::uint64_t payloadBytes = 0;
     // Number of copied project files (including IntroScripts.dll).
@@ -73,10 +79,16 @@ PackageResult PackageProject(
     const std::function<void(const std::string&)>& progress = {},
     PackagePlatform targetPlatform = PackagePlatform::WindowsX64);
 
-// Checks whether exePath sits in a packaged folder.
+// True when any script attached in the project's included scenes references
+// the networking scripting API (NetworkBehaviour / NetworkManager / RPCs).
+bool ProjectUsesNetworking(const std::filesystem::path& projectRoot);
+
+// Checks whether exePath sits in a packaged folder. When `role` is non-null
+// it receives the marker's `role=` value ("client" or "server"; "client" for
+// legacy packages without the key).
 PackagedPlayerStatus FindPackagedPlayer(const std::filesystem::path& exePath,
                                         std::filesystem::path& projectRoot,
-                                        std::string& error);
+                                        std::string& error, std::string* role = nullptr);
 
 // True when the project already has a complete package for the platform under
 // <projectRoot>/build/win64 (EXE + marker + project.intro) or

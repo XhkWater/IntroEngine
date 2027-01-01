@@ -18,6 +18,7 @@ namespace intro {
 // this run (the standalone `--validation` switch forwards it here).
 int RunPlayer(const std::filesystem::path& projectRoot, bool hiddenWindow = false,
               int maxFrames = 0, const std::filesystem::path& capturePath = {},
-              bool enableValidation = false);
+              bool enableValidation = false, bool autoStartServer = false,
+              int autoStartPort = 7777);
 
 } // namespace intro

@@ -162,12 +162,23 @@ Rect PackagePage::PlatformCardRect(int index) const {
     return layout_.platformCards[index];
 }
 
+bool PackagePage::UsesNetworking() const {
+    if (!networkingCacheValid_ || networkingCacheRoot_ != projectRoot_) {
+        networkingCacheRoot_ = projectRoot_;
+        networkingCacheValue_ = !projectRoot_.empty() && ProjectUsesNetworking(projectRoot_);
+        networkingCacheValid_ = true;
+    }
+    return networkingCacheValue_;
+}
+
 std::string PackagePage::OutputFileName() const {
+    const bool networked = UsesNetworking();
     if (selectedPlatform_ == 1) {
-        return "build\\web\\index.html";
+        return networked ? "build\\web\\client\\index.html" : "build\\web\\index.html";
     }
     const std::string name = PackageProjectDisplayName(projectRoot_);
-    return "build\\win64\\" + name + ".exe";
+    return networked ? "build\\win64\\client\\" + name + ".exe"
+                     : "build\\win64\\" + name + ".exe";
 }
 
 void PackagePage::StartPackaging() {
@@ -232,6 +243,7 @@ void PackagePage::Poll() {
 }
 
 void PackagePage::ApplyResult(PackageResult&& produced) {
+    networkingCacheValid_ = false;
     result_ = std::move(produced);
     statusLine_ = result_.summary;
     logLines_ = result_.messages;
@@ -520,14 +532,21 @@ void PackagePage::Draw(DrawList& drawList) {
         AppendWrapped(drawList, "完整路径：" + fullPath, contentX, y, contentWidth, kFaceRegular,
                       Px(12.0f), theme_.textDim, S(20.0f), contentBottom - S(26.0f));
         float hintY = y + S(2.0f);
-        AppendWrapped(drawList,
-                      selectedPlatform_ == 1
-                          ? "build/web 是纯静态前端：把整个文件夹上传到任意静态站点即可运行，"
-                            "无需后端；C++ 脚本已编译为 WebAssembly，图形使用 WebGPU。"
-                          : "整个输出文件夹就是可运行的游戏，无需解压；复制整个文件夹到其他 Windows "
-                            "电脑即可直接运行，无需安装 Visual C++ 运行库。",
-                      contentX, hintY, contentWidth, kFaceRegular, Px(12.0f),
-                      theme_.textDim, S(20.0f), contentBottom);
+        std::string doneHint;
+        if (selectedPlatform_ == 1) {
+            doneHint = result_.networked
+                           ? "build/web/client 是纯静态客户端；把整个文件夹上传到静态站点即可运行。"
+                           : "build/web 是纯静态前端：把整个文件夹上传到任意静态站点即可运行，"
+                             "无需后端；C++ 脚本已编译为 WebAssembly，图形使用 WebGPU。";
+        } else if (result_.hasServerPackage) {
+            doneHint = "客户端位于 build\\win64\\client，专用服务器位于 build\\win64\\server；"
+                       "服务器程序无界面自动监听 7777 端口。";
+        } else {
+            doneHint = "整个输出文件夹就是可运行的游戏，无需解压；复制整个文件夹到其他 Windows "
+                       "电脑即可直接运行，无需安装 Visual C++ 运行库。";
+        }
+        AppendWrapped(drawList, doneHint, contentX, hintY, contentWidth, kFaceRegular,
+                      Px(12.0f), theme_.textDim, S(20.0f), contentBottom);
     } else if (phase_ == Phase::Failed) {
         const Vec2 center{iconCenterX, headerY + S(11.0f)};
         drawList.AddCircle(center, S(10.0f), theme_.danger, 32);
@@ -564,14 +583,21 @@ void PackagePage::Draw(DrawList& drawList) {
         drawList.AddText(fonts_, bodyX, headerY + fonts_.Ascent(kFaceBold, headerPx),
                          "准备就绪", kFaceBold, headerPx, theme_.text);
         float y = headerY + S(34.0f);
-        AppendWrapped(drawList,
-                      selectedPlatform_ == 1
-                          ? "Web 打包会把默认场景的 C++ 脚本编译为 WebAssembly，并生成纯前端 "
-                            "WebGPU 运行页面；输出到 build\\web，不依赖后端服务。"
-                          : "Windows 打包会重新编译默认场景的脚本，并把项目文件、脚本库和引擎 EXE "
-                            "复制到 build\\win64；不会生成自解压 EXE。",
-                      contentX, y, contentWidth, kFaceRegular, bodyPx, theme_.textDim, bodyStep,
-                      contentBottom - S(50.0f));
+        const bool networked = UsesNetworking();
+        const std::string readyText =
+            selectedPlatform_ == 1
+                ? (networked
+                       ? "检测到网络脚本：Web 打包会把 C++ 脚本编译为 WebAssembly，输出客户端到 "
+                         "build\\web\\client；专用服务器仅支持 win64。"
+                       : "Web 打包会把默认场景的 C++ 脚本编译为 WebAssembly，并生成纯前端 "
+                         "WebGPU 运行页面；输出到 build\\web，不依赖后端服务。")
+                : (networked
+                       ? "检测到网络脚本：Windows 打包会同时生成客户端 build\\win64\\client 与"
+                         "专用服务器 build\\win64\\server。"
+                       : "Windows 打包会重新编译默认场景的脚本，并把项目文件、脚本库和引擎 EXE "
+                         "复制到 build\\win64；不会生成自解压 EXE。");
+        AppendWrapped(drawList, readyText, contentX, y, contentWidth, kFaceRegular, bodyPx,
+                      theme_.textDim, bodyStep, contentBottom - S(50.0f));
         AppendWrapped(drawList, "输出位置：" + OutputFileName(), contentX, y, contentWidth,
                       kFaceRegular, Px(12.0f), theme_.textDim, S(20.0f), contentBottom - S(24.0f));
         float hintY = y + S(2.0f);
