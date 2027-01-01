@@ -1,5 +1,6 @@
 #include "editor/terminal/terminal.h"
 
+#include "core/i18n.h"
 #include "core/platform.h"
 #include "render/draw.h"
 #include "render/font.h"
@@ -261,7 +262,7 @@ bool Terminal::Start(const std::filesystem::path& cwd) {
     if (!api.create || !api.resize || !api.close) {
         error_ = "当前系统不支持 ConPTY，无法启动终端";
         started_ = false;
-        FeedForPreview(error_ + "\r\n");
+        FeedForPreview(std::string(Tr(error_.c_str())) + "\r\n");
         return false;
     }
 
@@ -277,7 +278,7 @@ bool Terminal::Start(const std::filesystem::path& cwd) {
         if (outputRead != INVALID_HANDLE_VALUE) CloseHandle(outputRead);
         error_ = "无法创建终端管道";
         started_ = false;
-        FeedForPreview(error_ + "\r\n");
+        FeedForPreview(std::string(Tr(error_.c_str())) + "\r\n");
         return false;
     }
     SetHandleInformation(inputWrite, HANDLE_FLAG_INHERIT, 0);
@@ -294,7 +295,7 @@ bool Terminal::Start(const std::filesystem::path& cwd) {
         CloseHandle(outputRead);
         error_ = "无法创建伪控制台（ConPTY）";
         started_ = false;
-        FeedForPreview(error_ + "\r\n");
+        FeedForPreview(std::string(Tr(error_.c_str())) + "\r\n");
         return false;
     }
 
@@ -318,7 +319,7 @@ bool Terminal::Start(const std::filesystem::path& cwd) {
         CloseHandle(outputRead);
         error_ = "无法配置伪控制台属性";
         started_ = false;
-        FeedForPreview(error_ + "\r\n");
+        FeedForPreview(std::string(Tr(error_.c_str())) + "\r\n");
         return false;
     }
 
@@ -349,10 +350,10 @@ bool Terminal::Start(const std::filesystem::path& cwd) {
         api.close(pseudoConsole);
         CloseHandle(inputWrite);
         CloseHandle(outputRead);
-        error_ = "无法启动隐藏的 cmd.exe（Win32 错误 " +
-                 std::to_string(static_cast<unsigned long>(createError)) + "）";
+        error_ = std::string(Tr("无法启动隐藏的 cmd.exe（Win32 错误 ")) +
+                 std::to_string(static_cast<unsigned long>(createError)) + Tr("）");
         started_ = false;
-        FeedForPreview(error_ + "\r\n");
+        FeedForPreview(std::string(Tr(error_.c_str())) + "\r\n");
         return false;
     }
     CloseHandle(processInfo.hThread);
@@ -394,7 +395,8 @@ void Terminal::CleanupSession(bool appendExitNotice) {
         pseudoConsole_ = nullptr;
     }
     if (appendExitNotice) {
-        Feed("\r\n\x1b[90m[终端进程已退出，按 Enter 重新启动]\x1b[0m\r\n");
+        Feed(std::string("\r\n\x1b[90m") + Tr("[终端进程已退出，按 Enter 重新启动]") +
+             "\x1b[0m\r\n");
     }
 }
 
@@ -1590,6 +1592,8 @@ void Terminal::Draw(DrawList& drawList, const Rect& body, const Theme& theme,
     if (body.w <= 1.0f || body.h <= 1.0f) {
         return;
     }
+    // Terminal output is raw process data, never UI copy.
+    RawTextScope rawText;
     const bool dark = theme.dark;
     const Color defaultBg = dark ? Hex(0x1E1E1E) : Hex(0xFFFFFF);
     const Color defaultFg = dark ? Hex(0xCCCCCC) : Hex(0x333333);

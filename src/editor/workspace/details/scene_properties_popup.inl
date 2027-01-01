@@ -1099,7 +1099,7 @@ void EditorWorkspace::ConfirmScenePropertyEdit(bool blur) {
                                       field.value[i] != propertyEdit_.originalScriptValue[i];
                         }
                     }
-                    label = "脚本属性 " + field.name;
+                    label = std::string(Tr("脚本属性 ")) + field.name;
                 }
             }
             propertyEdit_ = PropertyEditState{};

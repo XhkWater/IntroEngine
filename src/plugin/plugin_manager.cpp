@@ -4,6 +4,7 @@
 
 #include "core/common.h"
 #include "core/log.h"
+#include "core/i18n.h"
 #include "core/platform.h"
 #include "editor/code/code_editor.h"
 #include "editor/workspace/editor_workspace.h"
@@ -762,13 +763,13 @@ bool PluginManager::Impl::LoadPlugin(const std::string& id, std::string* error) 
     const fs::path dllPath = info->directory / platform::Utf8ToWide(info->entry);
     std::error_code ec;
     if (info->entry.empty() || !fs::is_regular_file(dllPath, ec)) {
-        info->error = "找不到插件 DLL：" + platform::PathToUtf8(dllPath);
+        info->error = std::string(Tr("找不到插件 DLL：")) + platform::PathToUtf8(dllPath);
         if (error) *error = info->error;
         return false;
     }
     HMODULE module = LoadLibraryW(dllPath.c_str());
     if (!module) {
-        info->error = "无法加载插件 DLL（错误码 " + std::to_string(GetLastError()) + "）";
+        info->error = std::string(Tr("无法加载插件 DLL（错误码 ")) + std::to_string(GetLastError()) + Tr("）");
         if (error) *error = info->error;
         return false;
     }
@@ -785,8 +786,8 @@ bool PluginManager::Impl::LoadPlugin(const std::string& id, std::string* error) 
     if (!desc || desc->api_version != INTRO_PLUGIN_API_VERSION || desc->struct_size <
                                                                        sizeof(IntroPluginDescriptor)) {
         FreeLibrary(module);
-        info->error = "插件 API 版本不兼容（需要 API " + std::to_string(INTRO_PLUGIN_API_VERSION) +
-                      "）";
+        info->error = std::string(Tr("插件 API 版本不兼容（需要 API ")) + std::to_string(INTRO_PLUGIN_API_VERSION) +
+                      Tr("）");
         if (error) *error = info->error;
         return false;
     }
@@ -2469,7 +2470,7 @@ void PluginManager::Rescan() {
                         }
                     }
                 } catch (const std::exception& ex) {
-                    info.error = std::string("plugin.json 解析失败：") + ex.what();
+                    info.error = std::string(Tr("plugin.json 解析失败：")) + ex.what();
                 }
             } else {
                 info.error = "缺少 plugin.json";
@@ -2567,7 +2568,7 @@ bool PluginManager::SetConfigValue(const std::string& id, const std::string& key
         fs::create_directories(path.parent_path(), ec);
         std::string writeError;
         if (!platform::WriteFileAtomically(path, doc.dump(2), &writeError)) {
-            if (error) *error = "无法保存插件设置：" + writeError;
+            if (error) *error = std::string(Tr("无法保存插件设置：")) + writeError;
             return false;
         }
     }
@@ -2650,7 +2651,7 @@ bool PluginManager::Uninstall(const std::string& id, std::string* error) {
     std::error_code ec;
     fs::remove_all(info->directory, ec);
     if (ec) {
-        if (error) *error = "无法删除插件文件夹：" + ec.message();
+        if (error) *error = std::string(Tr("无法删除插件文件夹：")) + ec.message();
         return false;
     }
     impl_->registry.erase(id);
@@ -2709,7 +2710,7 @@ bool PluginManager::InstallFromFolder(const fs::path& folderIn, std::string* err
         try {
             manifest = json::parse(input);
         } catch (const std::exception& ex) {
-            if (error) *error = std::string("plugin.json 解析失败：") + ex.what();
+            if (error) *error = std::string(Tr("plugin.json 解析失败：")) + ex.what();
             return false;
         }
     }
@@ -2738,7 +2739,7 @@ bool PluginManager::InstallFromFolder(const fs::path& folderIn, std::string* err
         }
     }
     if (entry.empty() || !fs::is_regular_file(folder / platform::Utf8ToWide(entry), ec)) {
-        if (error) *error = "插件目录缺少入口 DLL：" + (entry.empty() ? "未指定 entry" : entry);
+        if (error) *error = std::string(Tr("插件目录缺少入口 DLL：")) + (entry.empty() ? std::string(Tr("未指定 entry")) : entry);
         return false;
     }
     if (entry.find('/') != std::string::npos || entry.find('\\') != std::string::npos) {
@@ -2753,7 +2754,7 @@ bool PluginManager::InstallFromFolder(const fs::path& folderIn, std::string* err
     fs::remove_all(staging, ec);
     fs::create_directories(staging, ec);
     if (ec) {
-        if (error) *error = "无法创建插件目录：" + ec.message();
+        if (error) *error = std::string(Tr("无法创建插件目录：")) + ec.message();
         return false;
     }
     fs::recursive_directory_iterator it(folder, fs::directory_options::skip_permission_denied, ec);
@@ -2791,14 +2792,14 @@ bool PluginManager::InstallFromFolder(const fs::path& folderIn, std::string* err
     }
     if (!copyOk) {
         fs::remove_all(staging, ec);
-        if (error) *error = "复制插件文件失败：" + copyError;
+        if (error) *error = std::string(Tr("复制插件文件失败：")) + copyError;
         return false;
     }
     fs::remove_all(target, ec);
     fs::rename(staging, target, ec);
     if (ec) {
         fs::remove_all(staging, ec);
-        if (error) *error = "无法写入插件目录：" + ec.message();
+        if (error) *error = std::string(Tr("无法写入插件目录：")) + ec.message();
         return false;
     }
     impl_->LoadRegistry();
@@ -2921,11 +2922,11 @@ bool PluginManager::DownloadRepository(const std::string& specIn, bool useMirror
         const bool ok = RunPowerShellHidden(script, &output);
         if (!ok || !fs::is_directory(extractDir, fec) ||
             fs::directory_iterator(extractDir, fec) == fs::directory_iterator()) {
-            lastError = ok ? "下载的压缩包为空" : "下载或解压失败";
+            lastError = ok ? std::string(Tr("下载的压缩包为空")) : std::string(Tr("下载或解压失败"));
             if (!output.empty()) {
                 std::string trimmed = Trim(output);
                 if (trimmed.size() > 160) trimmed.resize(160);
-                lastError += "：" + trimmed;
+                lastError += std::string(Tr("：")) + trimmed;
             }
             continue;
         }
@@ -2933,7 +2934,7 @@ bool PluginManager::DownloadRepository(const std::string& specIn, bool useMirror
         return true;
     }
     fs::remove_all(tempRoot, ec);
-    return fail(lastError + "（已尝试国内镜像和直连）；请检查仓库地址或网络");
+    return fail(lastError + Tr("（已尝试国内镜像和直连）；请检查仓库地址或网络"));
 }
 
 std::vector<PluginMenuInfo> PluginManager::Menus() const {

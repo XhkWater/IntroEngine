@@ -61,15 +61,15 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
                      BaselineInRect(badgeRect, kMeshFaceBold, Px(10.0f)), badge, kMeshFaceBold,
                      Px(10.0f), Color{0xD8, 0xEA, 0xFF, 255});
     const Rect subRect{dock.x + S(27.0f), dock.y + S(30.0f), dock.w - S(40.0f), S(20.0f)};
-    std::string subtitle = "活动贴图 · " + texture->name;
+    std::string subtitle = std::string(Tr("活动贴图 · ")) + texture->name;
     if (!materialPreview) {
-        subtitle += "（预览）";
+        subtitle += Tr("（预览）");
     }
     const char* selectionName = state.uvSelectMode == SceneMeshSelectMode::Vertex
-                                    ? "顶点"
+                                    ? Tr("顶点")
                                     : (state.uvSelectMode == SceneMeshSelectMode::Edge
-                                           ? "边"
-                                           : "面");
+                                           ? Tr("边")
+                                           : Tr("面"));
     subtitle += " · ";
     subtitle += selectionName;
     subtitle += " " + std::to_string(state.uvSelected.size());
@@ -416,9 +416,9 @@ void EditorWorkspace::DrawSceneMaterialUvEditor(DrawList& drawList, const Panel&
 
     // Modal transform tools: 移动 / 旋转 / 缩放, mirroring the 3D view's G/R/S.
     const std::string toolLabels[3] = {
-        "移动 " + Shortcuts().Display(ShortcutAction::SceneGrab),
-        "旋转 " + Shortcuts().Display(ShortcutAction::SceneRotate),
-        "缩放 " + Shortcuts().Display(ShortcutAction::SceneScale)};
+        std::string(Tr("移动 ")) + Shortcuts().Display(ShortcutAction::SceneGrab),
+        std::string(Tr("旋转 ")) + Shortcuts().Display(ShortcutAction::SceneRotate),
+        std::string(Tr("缩放 ")) + Shortcuts().Display(ShortcutAction::SceneScale)};
     static const SceneTransformMode kToolModes[3] = {
         SceneTransformMode::Grab, SceneTransformMode::Rotate, SceneTransformMode::Scale};
     const bool hasSelection = !state.uvSelected.empty();
@@ -598,15 +598,15 @@ void EditorWorkspace::DrawSceneMeshHud(DrawList& drawList, const Panel& panel) {
     const size_t total = EditElementCount(*object->mesh, state.editSelectMode);
     const size_t selected = state.editSelected.size();
     if (state.materialMode) {
-        std::string status = "UV 材质   已选面 " + std::to_string(selected) + " / " +
-                             std::to_string(object->mesh->polygons.size());
+        std::string status = std::string(Tr("UV 材质   已选面 ")) + std::to_string(selected) +
+                             " / " + std::to_string(object->mesh->polygons.size());
         const int highlighted = SceneMaterialHighlightedRenderer(panel.id);
         if (highlighted >= 0 &&
             static_cast<size_t>(highlighted) < object->meshRenderers.size()) {
-            status += "   当前：" +
+            status += std::string(Tr("   当前：")) +
                       object->meshRenderers[static_cast<size_t>(highlighted)].id;
         } else if (selected > 0) {
-            status += "   当前：多个材质";
+            status += Tr("   当前：多个材质");
         }
         std::string assignKeys;
         const size_t numbered = std::min<size_t>(9, object->meshRenderers.size());
@@ -616,10 +616,10 @@ void EditorWorkspace::DrawSceneMeshHud(DrawList& drawList, const Panel& panel) {
             }
             assignKeys += Shortcuts().Display(MaterialAssignAction(static_cast<int>(i)));
         }
-        status += "   " + assignKeys + " 或点击材质分配 · Shift 加选 · 拖拽框选 · " +
-                  Shortcuts().Display(ShortcutAction::MeshEditSelectAll) + " 全选 · " +
+        status += "   " + assignKeys + Tr(" 或点击材质分配 · Shift 加选 · 拖拽框选 · ") +
+                  Shortcuts().Display(ShortcutAction::MeshEditSelectAll) + Tr(" 全选 · ") +
                   Shortcuts().Display(ShortcutAction::MeshEditToggle) +
-                  " 返回物体 · 右侧 UV 编辑器 G/R/S 变换（1/2/3 选点/边/面）";
+                  Tr(" 返回物体 · 右侧 UV 编辑器 G/R/S 变换（1/2/3 选点/边/面）");
         const int hudPx = Px(12.0f);
         const float textWidth = fonts_.Measure(status, kMeshFaceRegular, hudPx);
         const Rect hud{body.x + S(12.0f), body.bottom() - S(42.0f),
@@ -634,23 +634,24 @@ void EditorWorkspace::DrawSceneMeshHud(DrawList& drawList, const Panel& panel) {
                                    hud.w - S(24.0f));
         return;
     }
-    std::string status = std::string("已选") + SelectModeName(state.editSelectMode) + " " +
-                         std::to_string(selected) + " / " + std::to_string(total);
-    status += "   Shift 加选 · 拖拽框选 · " +
-              Shortcuts().Display(ShortcutAction::MeshEditSelectAll) + " 全选 · " +
-              Shortcuts().Display(ShortcutAction::MeshEditDeselectAll) + " 取消 · " +
+    std::string status = std::string(Tr("已选")) + Tr(SelectModeName(state.editSelectMode)) +
+                         " " + std::to_string(selected) + " / " + std::to_string(total);
+    status += std::string(Tr("   Shift 加选 · 拖拽框选 · ")) +
+              Shortcuts().Display(ShortcutAction::MeshEditSelectAll) + Tr(" 全选 · ") +
+              Shortcuts().Display(ShortcutAction::MeshEditDeselectAll) + Tr(" 取消 · ") +
               Shortcuts().Display(ShortcutAction::SceneGrab) + "/" +
               Shortcuts().Display(ShortcutAction::SceneRotate) + "/" +
-              Shortcuts().Display(ShortcutAction::SceneScale) + " 变换 · " +
-              Shortcuts().Display(ShortcutAction::MeshEditExtrude) + " 挤出 · " +
-              Shortcuts().Display(ShortcutAction::MeshEditSubdivide) + " 细分 · " +
-              Shortcuts().Display(ShortcutAction::MeshEditKnife) + " 裁切 · " +
-              Shortcuts().Display(ShortcutAction::MeshEditConnectVertexPath) + " 连接顶点 · " +
-              Shortcuts().Display(ShortcutAction::MeshEditKnifeProject) + " 投影切割 · " +
-              Shortcuts().Display(ShortcutAction::MeshEditSeparate) + " 分离 · " +
+              Shortcuts().Display(ShortcutAction::SceneScale) + Tr(" 变换 · ") +
+              Shortcuts().Display(ShortcutAction::MeshEditExtrude) + Tr(" 挤出 · ") +
+              Shortcuts().Display(ShortcutAction::MeshEditSubdivide) + Tr(" 细分 · ") +
+              Shortcuts().Display(ShortcutAction::MeshEditKnife) + Tr(" 裁切 · ") +
+              Shortcuts().Display(ShortcutAction::MeshEditConnectVertexPath) +
+              Tr(" 连接顶点 · ") +
+              Shortcuts().Display(ShortcutAction::MeshEditKnifeProject) + Tr(" 投影切割 · ") +
+              Shortcuts().Display(ShortcutAction::MeshEditSeparate) + Tr(" 分离 · ") +
               Shortcuts().Display(ShortcutAction::MeshEditDelete) + "/" +
-              Shortcuts().Display(ShortcutAction::MeshEditDeleteAlt) + " 删除 · " +
-              Shortcuts().Display(ShortcutAction::MeshEditToggle) + " 退出编辑";
+              Shortcuts().Display(ShortcutAction::MeshEditDeleteAlt) + Tr(" 删除 · ") +
+              Shortcuts().Display(ShortcutAction::MeshEditToggle) + Tr(" 退出编辑");
     const int hudPx = Px(12.0f);
     const float textWidth = fonts_.Measure(status, kMeshFaceRegular, hudPx);
     const Rect hud{body.x + S(12.0f), body.bottom() - S(42.0f),

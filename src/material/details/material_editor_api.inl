@@ -160,7 +160,7 @@ int MaterialEditor::AddNodeForPreview(material::NodeType type, float x, float y)
     const int id = material::AddNode(impl_->graph, type, x, y);
     if (id >= 0) {
         impl_->TouchGraph(true);
-        impl_->CommitHistory("添加节点：" + std::string(NodeInfo(type).title));
+        impl_->CommitHistory(std::string(Tr("添加节点：")) + Tr(NodeInfo(type).title));
     }
     return id;
 }
@@ -306,7 +306,7 @@ bool MaterialEditor::JumpHistory(int index) {
         return index >= 0 && index < static_cast<int>(impl_->historyEntries.size());
     }
     impl_->RestoreHistory(index);
-    impl_->SetToast("已恢复到：" + impl_->historyEntries[static_cast<size_t>(index)].label);
+    impl_->SetToast(std::string(Tr("已恢复到：")) + impl_->historyEntries[static_cast<size_t>(index)].label);
     return true;
 }
 bool MaterialEditor::GraphSaved() const { return impl_->persisted && !impl_->dirty; }

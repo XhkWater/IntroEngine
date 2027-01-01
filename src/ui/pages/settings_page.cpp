@@ -2186,7 +2186,7 @@ void SettingsPage::DrawPluginsTab(DrawList& drawList) {
                 fonts_, textX,
                 BaselineInRect({card.x, card.y + S(66.0f), 1.0f, S(14.0f)}, kFaceRegular,
                                descPx),
-                "ID：" + info.id, kFaceRegular, descPx, theme_.textFaint, textWidth);
+                std::string(Tr("ID：")) + info.id, kFaceRegular, descPx, theme_.textFaint, textWidth);
         }
 
         // Toggle button (启用 / 禁用).

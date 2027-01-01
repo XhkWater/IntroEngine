@@ -2,6 +2,7 @@
 
 #include "render/draw.h"
 #include "render/icons.h"
+#include "core/i18n.h"
 #include "core/log.h"
 #include "core/platform.h"
 #include "render/vk_context.h"
@@ -755,11 +756,18 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
                          : (getNameDisplayValue ? getNameDisplayValue()
                                                 : (getDisplayValue ? getDisplayValue()
                                                                    : std::string()));
-        drawList.AddTextEllipsized(fonts_, nameValueRect_.x,
-                                   BaselineInRect(nameValueRect_, kFaceBold, valuePx),
-                                   nameValue.empty() ? "未命名项目" : nameValue, kFaceBold,
-                                   valuePx, nameValue.empty() ? theme_.textFaint : theme_.text,
-                                   nameValueRect_.w);
+        if (nameValue.empty()) {
+            drawList.AddTextEllipsized(fonts_, nameValueRect_.x,
+                                       BaselineInRect(nameValueRect_, kFaceBold, valuePx),
+                                       "未命名项目", kFaceBold, valuePx, theme_.textFaint,
+                                       nameValueRect_.w);
+        } else {
+            RawTextScope rawText;
+            drawList.AddTextEllipsized(fonts_, nameValueRect_.x,
+                                       BaselineInRect(nameValueRect_, kFaceBold, valuePx),
+                                       nameValue, kFaceBold, valuePx, theme_.text,
+                                       nameValueRect_.w);
+        }
         if (nameEditing_) {
             const float caretTop = nameValueRect_.y + S(4.0f);
             const float caretHeight = nameValueRect_.h - S(8.0f);
@@ -801,11 +809,14 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
     if (emptyValue) {
         value = scene ? "无" : "无";
     }
-    drawList.AddTextEllipsized(fonts_, valueRect_.x,
-                               BaselineInRect(valueRect_, kFaceBold, valuePx), value,
-                               kFaceBold, valuePx,
-                               emptyValue ? theme_.textFaint : theme_.text,
-                               valueRect_.w);
+    {
+        RawTextScope rawText;
+        drawList.AddTextEllipsized(fonts_, valueRect_.x,
+                                   BaselineInRect(valueRect_, kFaceBold, valuePx), value,
+                                   kFaceBold, valuePx,
+                                   emptyValue ? theme_.textFaint : theme_.text,
+                                   valueRect_.w);
+    }
     const bool buttonHover = buttonRect_.contains(lastMouseX_, lastMouseY_);
     const bool buttonPressed = buttonHover && mouseDown_;
     const Color buttonBg = buttonPressed
@@ -969,10 +980,13 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
         const std::string fixedValue =
             fixedEditing_ ? fixedEdit_.text
                           : (getFixedDisplayValue ? getFixedDisplayValue() : std::string());
-        drawList.AddTextEllipsized(fonts_, fixedValueRect_.x,
-                                   BaselineInRect(fixedValueRect_, kFaceBold, valuePx),
-                                   fixedValue, kFaceBold, valuePx, theme_.text,
-                                   fixedValueRect_.w);
+        {
+            RawTextScope rawText;
+            drawList.AddTextEllipsized(fonts_, fixedValueRect_.x,
+                                       BaselineInRect(fixedValueRect_, kFaceBold, valuePx),
+                                       fixedValue, kFaceBold, valuePx, theme_.text,
+                                       fixedValueRect_.w);
+        }
         if (fixedEditing_) {
             const float caretTop = fixedValueRect_.y + S(8.0f);
             if (fixedEdit_.HasSelection()) {

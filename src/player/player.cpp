@@ -6,6 +6,7 @@
 #include "render/font.h"
 #include "render/gpu/gpu_scene_renderer.h"
 #include "core/log.h"
+#include "core/i18n.h"
 #include "core/platform.h"
 #include "project/project_scene_list.h"
 #include "scene/scene.h"
@@ -153,11 +154,11 @@ void PlayerDebugLog(int level, const char* message) {
     const char* text = message != nullptr ? message : "";
     std::string line;
     if (level == 0) {
-        line = "[信息] [脚本] " + std::string(text);
+        line = std::string(Tr("[信息] [脚本] ")) + std::string(text);
     } else if (level == 1) {
-        line = "[警告] [脚本] " + std::string(text);
+        line = std::string(Tr("[警告] [脚本] ")) + std::string(text);
     } else if (level == 2) {
-        line = "[错误] [脚本] " + std::string(text);
+        line = std::string(Tr("[错误] [脚本] ")) + std::string(text);
     } else {
         return;
     }
@@ -489,10 +490,10 @@ void LogPlayerAudioMciError(const char* action, MCIERROR error) {
         return;
     }
     if (mciGetErrorStringW(error, message, 256) != FALSE) {
-        g_playerLogLine(std::string("[警告] 音频: ") + action + "失败 — " +
+        g_playerLogLine(std::string(Tr("[警告] 音频: ")) + Tr(action) + Tr("失败 — ") +
                         platform::WideToUtf8(message));
     } else {
-        g_playerLogLine(std::string("[警告] 音频: ") + action + "失败");
+        g_playerLogLine(std::string(Tr("[警告] 音频: ")) + Tr(action) + Tr("失败"));
     }
 }
 
@@ -2061,7 +2062,7 @@ std::function<void(const std::string&)> g_networkLog;
 
 void NetLog(const std::string& message) {
     if (g_networkLog) {
-        g_networkLog("[网络] " + message);
+        g_networkLog(std::string(Tr("[网络] ")) + message);
     }
 }
 
@@ -2338,9 +2339,9 @@ void NetCallEventOnInstance(RuntimeInstance* instance, int event, int a = 0, int
         g_runtimeApi->CallNetworkEvent(instance->classIndex, instance->component, event, a, b,
                                        text != nullptr ? text : "");
     } catch (const std::exception& ex) {
-        NetLog("脚本 " + instance->className + " 网络事件异常：" + ex.what());
+        NetLog(std::string(Tr("脚本 ")) + instance->className + Tr(" 网络事件异常：") + ex.what());
     } catch (...) {
-        NetLog("脚本 " + instance->className + " 网络事件抛出未知异常");
+        NetLog(std::string(Tr("脚本 ")) + instance->className + Tr(" 网络事件抛出未知异常"));
     }
 }
 
@@ -2634,7 +2635,7 @@ bool NetServerSetOwner(int networkId, int newOwner) {
         newOwner = 0;
     }
     if (newOwner != 0 && !g_netServer.IsClientConnected(newOwner)) {
-        g_netLastError = "目标客户端未连接";
+        g_netLastError = Tr("目标客户端未连接");
         return false;
     }
     const int previous = it->second.owner;
@@ -2655,7 +2656,7 @@ bool NetServerSetOwner(int networkId, int newOwner) {
 bool NetServerDespawnObject(int objectId, bool destroyObject, bool emitEvents) {
     auto mapIt = g_netIdByObject.find(objectId);
     if (mapIt == g_netIdByObject.end()) {
-        g_netLastError = "对象未生成或不是网络对象";
+        g_netLastError = Tr("对象未生成或不是网络对象");
         return false;
     }
     const int networkId = mapIt->second;
@@ -2695,21 +2696,21 @@ bool NetServerDespawnObject(int objectId, bool destroyObject, bool emitEvents) {
 bool NetServerSpawnObject(int objectId, int owner, bool autoSpawn) {
     (void)autoSpawn;
     if (!NetIsServerSide() || g_runtimeDoc == nullptr) {
-        g_netLastError = "只有服务器可以生成网络对象";
+        g_netLastError = Tr("只有服务器可以生成网络对象");
         return false;
     }
     if (g_netIdByObject.find(objectId) != g_netIdByObject.end()) {
         return true;
     }
     if (!g_runtimeDoc->IsObject(objectId)) {
-        g_netLastError = "要生成的对象不存在";
+        g_netLastError = Tr("要生成的对象不存在");
         return false;
     }
     if (owner < 0) {
         owner = 0;
     }
     if (owner != 0 && !g_netServer.IsClientConnected(owner)) {
-        g_netLastError = "目标客户端未连接";
+        g_netLastError = Tr("目标客户端未连接");
         return false;
     }
     int networkId = -1;
@@ -2800,9 +2801,9 @@ void NetClientApplyVarBlob(int objectId, NetObjectState& state, int slot, int va
                                              variableIndex, blob.data(),
                                              static_cast<int>(blob.size()));
     } catch (const std::exception& ex) {
-        NetLog("脚本 " + instance->className + " 网络变量回调异常：" + ex.what());
+        NetLog(std::string(Tr("脚本 ")) + instance->className + Tr(" 网络变量回调异常：") + ex.what());
     } catch (...) {
-        NetLog("脚本 " + instance->className + " 网络变量回调抛出未知异常");
+        NetLog(std::string(Tr("脚本 ")) + instance->className + Tr(" 网络变量回调抛出未知异常"));
     }
 }
 
@@ -2850,7 +2851,7 @@ void NetClientHandleSpawn(NetReader& reader) {
         objectId = PlayerApiCreateObject(name.c_str(), parentLocal,
                                          g_runtimeDoc->RootCollection());
         if (objectId < 0) {
-            NetLog("无法在客户端创建网络对象：" + name);
+            NetLog(std::string(Tr("无法在客户端创建网络对象：")) + name);
             return;
         }
         std::string renameError;
@@ -3091,9 +3092,9 @@ void NetClientHandleRpc(NetReader& reader, int expectedKind) {
         g_runtimeApi->CallRpc(classIndex, instance->component, method.c_str(), payload.data(),
                               static_cast<int>(payload.size()));
     } catch (const std::exception& ex) {
-        NetLog("脚本 " + instance->className + " RPC 异常：" + ex.what());
+        NetLog(std::string(Tr("脚本 ")) + instance->className + Tr(" RPC 异常：") + ex.what());
     } catch (...) {
-        NetLog("脚本 " + instance->className + " RPC 抛出未知异常");
+        NetLog(std::string(Tr("脚本 ")) + instance->className + Tr(" RPC 抛出未知异常"));
     }
 }
 
@@ -3154,7 +3155,7 @@ void NetServerHandleClientDisconnected(int clientId) {
         NetServerSetOwner(networkId, 0);
     }
     NetEmitEventAll(10, clientId); // OnClientDisconnected
-    NetLog("客户端断开连接：" + std::to_string(clientId));
+    NetLog(std::string(Tr("客户端断开连接：")) + std::to_string(clientId));
 }
 
 void NetServerHandleMessage(int clientId, const std::vector<uint8_t>& bytes) {
@@ -3195,7 +3196,7 @@ void NetServerHandleMessage(int clientId, const std::vector<uint8_t>& bytes) {
         }
         const int objectId = it->second.objectId;
         if (NetObjectRequiresOwnership(objectId) && it->second.owner != clientId) {
-            NetLog("拒绝未拥有对象的 ServerRpc：" + method);
+            NetLog(std::string(Tr("拒绝未拥有对象的 ServerRpc：")) + method);
             return;
         }
         RuntimeInstance* instance = NetComponentBySlot(objectId, slot);
@@ -3210,9 +3211,9 @@ void NetServerHandleMessage(int clientId, const std::vector<uint8_t>& bytes) {
             g_runtimeApi->CallRpc(classIndex, instance->component, method.c_str(),
                                   payload.data(), static_cast<int>(payload.size()));
         } catch (const std::exception& ex) {
-            NetLog("脚本 " + instance->className + " ServerRpc 异常：" + ex.what());
+            NetLog(std::string(Tr("脚本 ")) + instance->className + Tr(" ServerRpc 异常：") + ex.what());
         } catch (...) {
-            NetLog("脚本 " + instance->className + " ServerRpc 抛出未知异常");
+            NetLog(std::string(Tr("脚本 ")) + instance->className + Tr(" ServerRpc 抛出未知异常"));
         }
         return;
     }
@@ -3271,7 +3272,7 @@ void NetServerPoll() {
                 NetSendToClient(clientId, NetBuildSpawnMessage(it->second));
             }
         }
-        NetLog("客户端已连接：" + std::to_string(clientId));
+        NetLog(std::string(Tr("客户端已连接：")) + std::to_string(clientId));
         NetEmitEventAll(9, clientId); // OnClientConnected
     }
     for (const auto& message : messages) {
@@ -3328,7 +3329,7 @@ void NetClientPoll() {
         }
     }
     if (disconnected || !g_netClient.Connected()) {
-        NetClientHandleDisconnect("与服务器断开连接");
+        NetClientHandleDisconnect(Tr("与服务器断开连接"));
     }
 }
 
@@ -3704,13 +3705,13 @@ bool PlayerNetStartServerInternal(int port, int maxConnections, bool host) {
     }
     g_netLastError.clear();
     if (port < 0 || port > 65535) {
-        g_netLastError = "端口超出范围";
+        g_netLastError = Tr("端口超出范围");
         return false;
     }
     maxConnections = std::clamp(maxConnections <= 0 ? 16 : maxConnections, 1, 64);
     std::string error;
     if (!g_netServer.Start(static_cast<std::uint16_t>(port), maxConnections, &error)) {
-        g_netLastError = error.empty() ? std::string("无法启动服务器") : error;
+        g_netLastError = error.empty() ? std::string(Tr("无法启动服务器")) : error;
         NetLog(g_netLastError);
         return false;
     }
@@ -3727,7 +3728,7 @@ bool PlayerNetStartServerInternal(int port, int maxConnections, bool host) {
             g_netInitialObjects.insert(object.id);
         }
     }
-    NetLog(std::string(host ? "主机已启动，端口 " : "服务器已启动，端口 ") +
+    NetLog(std::string(host ? Tr("主机已启动，端口 ") : Tr("服务器已启动，端口 ")) +
            std::to_string(g_netPort));
     NetEmitEventAll(7); // OnServerStarted
 
@@ -3769,14 +3770,14 @@ bool PlayerNetStartClient(const char* address, int port) {
     }
     g_netLastError.clear();
     if (port <= 0 || port > 65535) {
-        g_netLastError = "端口超出范围";
+        g_netLastError = Tr("端口超出范围");
         return false;
     }
     const std::string hostAddress =
         address != nullptr && address[0] != '\0' ? std::string(address) : std::string("127.0.0.1");
     std::string error;
     if (!g_netClient.Connect(hostAddress.c_str(), static_cast<std::uint16_t>(port), &error)) {
-        g_netLastError = error.empty() ? std::string("连接服务器失败") : error;
+        g_netLastError = error.empty() ? std::string(Tr("连接服务器失败")) : error;
         NetLog(g_netLastError);
         return false;
     }
@@ -3786,7 +3787,7 @@ bool PlayerNetStartClient(const char* address, int port) {
     g_netLocalClientId = 0;
     g_netPort = port;
     g_netAddress = hostAddress;
-    NetLog("正在连接服务器 " + hostAddress + ":" + std::to_string(port));
+    NetLog(std::string(Tr("正在连接服务器 ")) + hostAddress + ":" + std::to_string(port));
     NetWriter hello;
     hello.U8(netmsg::Hello);
     hello.I32(1);
@@ -3905,7 +3906,7 @@ bool PlayerNetDespawn(int objectId, bool destroyObject) {
 bool PlayerNetSetOwner(int objectId, int clientId) {
     auto it = g_netIdByObject.find(objectId);
     if (it == g_netIdByObject.end()) {
-        g_netLastError = "对象未生成或不是网络对象";
+        g_netLastError = Tr("对象未生成或不是网络对象");
         return false;
     }
     return NetServerSetOwner(it->second, clientId);
@@ -3949,7 +3950,7 @@ int PlayerNetGetLocalPlayerObjectId() {
 bool PlayerNetRequestOwnership(int objectId) {
     auto it = g_netIdByObject.find(objectId);
     if (it == g_netIdByObject.end()) {
-        g_netLastError = "对象未生成或不是网络对象";
+        g_netLastError = Tr("对象未生成或不是网络对象");
         return false;
     }
     if (NetIsServerSide()) {
@@ -3967,17 +3968,17 @@ bool PlayerNetRequestOwnership(int objectId) {
 bool PlayerNetSendRpc(IE::Component* component, const char* method, int mode, int targetClientId,
                       const char* data, int size) {
     if (method == nullptr || component == nullptr) {
-        g_netLastError = "RPC 参数无效";
+        g_netLastError = Tr("RPC 参数无效");
         return false;
     }
     RuntimeInstance* instance = FindRuntimeInstance(component);
     if (instance == nullptr || instance->removed) {
-        g_netLastError = "RPC 所属组件不存在";
+        g_netLastError = Tr("RPC 所属组件不存在");
         return false;
     }
     auto mapIt = g_netIdByObject.find(instance->objectId);
     if (mapIt == g_netIdByObject.end()) {
-        g_netLastError = "对象尚未生成，无法发送 RPC";
+        g_netLastError = Tr("对象尚未生成，无法发送 RPC");
         return false;
     }
     const int networkId = mapIt->second;
@@ -3993,9 +3994,9 @@ bool PlayerNetSendRpc(IE::Component* component, const char* method, int mode, in
                                   payload.data(), static_cast<int>(payload.size()));
             return true;
         } catch (const std::exception& ex) {
-            NetLog("脚本 " + instance->className + " RPC 异常：" + ex.what());
+            NetLog(std::string(Tr("脚本 ")) + instance->className + Tr(" RPC 异常：") + ex.what());
         } catch (...) {
-            NetLog("脚本 " + instance->className + " RPC 抛出未知异常");
+            NetLog(std::string(Tr("脚本 ")) + instance->className + Tr(" RPC 抛出未知异常"));
         }
         return false;
     };
@@ -4007,7 +4008,7 @@ bool PlayerNetSendRpc(IE::Component* component, const char* method, int mode, in
             }
             if (NetObjectRequiresOwnership(instance->objectId) &&
                 state->second.owner != g_netLocalClientId) {
-                g_netLastError = "当前客户端不拥有该对象，无法调用 ServerRpc";
+                g_netLastError = Tr("当前客户端不拥有该对象，无法调用 ServerRpc");
                 return false;
             }
             return dispatchLocal();
@@ -4025,7 +4026,7 @@ bool PlayerNetSendRpc(IE::Component* component, const char* method, int mode, in
         return g_netClient.Send(writer.data.data(), writer.data.size());
     }
     if (!NetIsServerSide()) {
-        g_netLastError = "只有服务器可以发送 ClientRpc / TargetRpc";
+        g_netLastError = Tr("只有服务器可以发送 ClientRpc / TargetRpc");
         return false;
     }
     bool delivered = false;
@@ -5068,7 +5069,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     };
 
     if (!fs::is_directory(projectRoot, ec)) {
-        logLine("[错误] 项目目录不存在：" + platform::PathToUtf8(projectRoot));
+        logLine(std::string(Tr("[错误] 项目目录不存在：")) + platform::PathToUtf8(projectRoot));
         return 1;
     }
 
@@ -5081,14 +5082,14 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     const std::string sceneName = platform::PathToUtf8(scenePath.filename());
     SceneDocument doc;
     if (!doc.LoadFromFile(scenePath)) {
-        logLine("[错误] 默认场景加载失败：" + platform::PathToUtf8(scenePath));
+        logLine(std::string(Tr("[错误] 默认场景加载失败：")) + platform::PathToUtf8(scenePath));
         return 2;
     }
     if (doc.DefaultCameraId() < 0) {
         logLine("[错误] 场景没有默认相机，无法运行");
         return 3;
     }
-    logLine("[运行] 启动场景：" + sceneName);
+    logLine(std::string(Tr("[运行] 启动场景：")) + sceneName);
     if (autoStartServer) {
         logLine("[服务器] 专用服务器模式（无客户端窗口）");
     } else if (hiddenWindow) {
@@ -5118,12 +5119,12 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     ScriptLibrary library;
     std::string libraryError;
     if (!library.Load(ScriptLibraryPath(projectRoot), &libraryError)) {
-        logLine("[错误] " + libraryError);
+        logLine(std::string(Tr("[错误] ")) + libraryError);
         return 4;
     }
     const IE::ScriptApi* api = library.Api();
-    logLine("[运行] 已加载脚本库：" + std::to_string(api->GetClassCount ? api->GetClassCount() : 0) +
-            " 个组件类");
+    logLine(std::string(Tr("[运行] 已加载脚本库：")) + std::to_string(api->GetClassCount ? api->GetClassCount() : 0) +
+            Tr(" 个组件类"));
 
     g_fixedInterval = ReadProjectFixedInterval(projectRoot);
     g_fixedTime = 0.0f;
@@ -5160,13 +5161,13 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                 }
                 const int classIndex = library.FindClass(script.className);
                 if (classIndex < 0) {
-                    logLine("[警告] 未找到脚本组件类 " + script.className + "（" +
-                            script.path + "）");
+                    logLine(std::string(Tr("[警告] 未找到脚本组件类 ")) + script.className + Tr("（") +
+                            script.path + Tr("）"));
                     continue;
                 }
                 IE::Component* component = api->Create ? api->Create(classIndex) : nullptr;
                 if (!component) {
-                    logLine("[警告] 无法创建脚本组件 " + script.className);
+                    logLine(std::string(Tr("[警告] 无法创建脚本组件 ")) + script.className);
                     continue;
                 }
                 auto instance = std::make_unique<RuntimeInstance>();
@@ -5212,7 +5213,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                         break;
                     }
                 }
-                logLine("[运行] 挂载组件：" + script.className + " → " + object.name);
+                logLine(std::string(Tr("[运行] 挂载组件：")) + script.className + " → " + object.name);
                 runtime.push_back(std::move(instance));
             }
         }
@@ -5303,7 +5304,8 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
     glfwWindowHint(GLFW_FOCUS_ON_SHOW, GLFW_FALSE);
-    const std::wstring wideTitle = L"Intro Engine 运行 — " + projectRoot.filename().wstring();
+    const std::wstring wideTitle = platform::Utf8ToWide(
+        std::string(Tr("Intro Engine 运行 — ")) + platform::PathToUtf8(projectRoot.filename()));
     GLFWwindow* window = glfwCreateWindow(windowWidth, windowHeight,
                                           platform::WideToUtf8(wideTitle).c_str(), nullptr,
                                           nullptr);
@@ -5504,11 +5506,11 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     if (autoStartServer) {
         if (!PlayerNetStartServer(autoStartPort, 16)) {
             const std::string message =
-                std::string("[错误] 专用服务器启动失败：") + PlayerNetGetLastError();
+                std::string(Tr("[错误] 专用服务器启动失败：")) + PlayerNetGetLastError();
             logLine(message);
             return shutdown(10, std::string());
         }
-        logLine("[运行] 专用服务器已自动启动，端口 " + std::to_string(PlayerNetGetPort()));
+        logLine(std::string(Tr("[运行] 专用服务器已自动启动，端口 ")) + std::to_string(PlayerNetGetPort()));
     }
     if (!hiddenWindow) {
         glfwShowWindow(window);
@@ -5532,17 +5534,17 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             }
         }
         if (targetIndex < 0) {
-            logLine("[错误] 切换场景失败：该场景不在包含场景中：" + requested);
+            logLine(std::string(Tr("[错误] 切换场景失败：该场景不在包含场景中：")) + requested);
             return false;
         }
         RuntimeSceneEntry& target = g_runtimeScenes[static_cast<size_t>(targetIndex)];
         SceneDocument nextDoc;
         if (!nextDoc.LoadFromFile(target.path)) {
-            logLine("[错误] 切换场景失败：无法加载 " + target.reference);
+            logLine(std::string(Tr("[错误] 切换场景失败：无法加载 ")) + target.reference);
             return false;
         }
         if (nextDoc.DefaultCameraId() < 0) {
-            logLine("[错误] 切换场景失败：" + target.reference + " 没有默认相机");
+            logLine(std::string(Tr("[错误] 切换场景失败：")) + target.reference + Tr(" 没有默认相机"));
             return false;
         }
 
@@ -5561,7 +5563,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         g_runtimeSceneIndex = static_cast<size_t>(targetIndex);
         g_runtimeCurrentScene = target.reference;
         g_runtimeSceneSwitchBusy = false;
-        logLine("[运行] 切换场景：" + target.reference);
+        logLine(std::string(Tr("[运行] 切换场景：")) + target.reference);
         return true;
     };
 
@@ -5694,12 +5696,12 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                         api->CallFixedUpdate(instance.component);
                     }
                 } catch (const std::exception& ex) {
-                    logLine("[错误] 脚本 " + instance.className + " FixedUpdate 异常：" +
+                    logLine(std::string(Tr("[错误] 脚本 ")) + instance.className + Tr(" FixedUpdate 异常：") +
                             ex.what());
                     runtimeError = true;
                     break;
                 } catch (...) {
-                    logLine("[错误] 脚本 " + instance.className + " FixedUpdate 抛出未知异常");
+                    logLine(std::string(Tr("[错误] 脚本 ")) + instance.className + Tr(" FixedUpdate 抛出未知异常"));
                     runtimeError = true;
                     break;
                 }
@@ -5760,12 +5762,12 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                                     api->CallPhysicsEvent(pointer->component, event.type, other);
                                 }
                             } catch (const std::exception& ex) {
-                                logLine("[错误] 脚本 " + pointer->className + " 物理回调异常：" +
+                                logLine(std::string(Tr("[错误] 脚本 ")) + pointer->className + Tr(" 物理回调异常：") +
                                         ex.what());
                                 runtimeError = true;
                                 break;
                             } catch (...) {
-                                logLine("[错误] 脚本 " + pointer->className + " 物理回调抛出未知异常");
+                                logLine(std::string(Tr("[错误] 脚本 ")) + pointer->className + Tr(" 物理回调抛出未知异常"));
                                 runtimeError = true;
                                 break;
                             }
@@ -5817,11 +5819,11 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                     api->CallUpdate(instance.component);
                 }
             } catch (const std::exception& ex) {
-                logLine("[错误] 脚本 " + instance.className + " 运行时异常：" + ex.what());
+                logLine(std::string(Tr("[错误] 脚本 ")) + instance.className + Tr(" 运行时异常：") + ex.what());
                 runtimeError = true;
                 break;
             } catch (...) {
-                logLine("[错误] 脚本 " + instance.className + " 抛出未知异常");
+                logLine(std::string(Tr("[错误] 脚本 ")) + instance.className + Tr(" 抛出未知异常"));
                 runtimeError = true;
                 break;
             }
@@ -5941,9 +5943,9 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             const std::string captureUtf8 = platform::PathToUtf8(capturePath);
             std::string captureError;
             if (!gpuScene->CapturePng(sceneFrameIndex, capturePath, &captureError)) {
-                logLine("[警告] " + captureError);
+                logLine(std::string(Tr("[警告] ")) + captureError);
             } else {
-                logLine("[运行] 已写入运行截图：" + captureUtf8);
+                logLine(std::string(Tr("[运行] 已写入运行截图：")) + captureUtf8);
             }
         }
     }
@@ -5961,7 +5963,7 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     glfwDestroyWindow(window);
     glfwTerminate();
 
-    logLine("[运行] 运行窗口已关闭（" + std::to_string(presentedFrames) + " 帧）");
+    logLine(std::string(Tr("[运行] 运行窗口已关闭（")) + std::to_string(presentedFrames) + Tr(" 帧）"));
     if (runLog) {
         runLog.close();
     }

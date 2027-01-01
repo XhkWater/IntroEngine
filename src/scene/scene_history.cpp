@@ -1,6 +1,7 @@
 #include "editor/workspace/editor_workspace.h"
 
 #include "material/material_editor.h"
+#include "core/i18n.h"
 
 #include <nlohmann/json.hpp>
 
@@ -154,7 +155,7 @@ bool EditorWorkspace::AddSceneObjectWithHistory(const std::string& kind, int par
             return false;
         }
     } else {
-        if (error) *error = "未知的物体类型：" + kind;
+        if (error) *error = std::string(Tr("未知的物体类型：")) + kind;
         return false;
     }
     if (newId < 0) {
@@ -349,7 +350,7 @@ bool EditorWorkspace::AddPluginComponentWithHistory(int objectId,
     }
     const ScriptClassInfo* info = Plugins().FindComponentClassInfo(componentId);
     if (!info) {
-        if (error) *error = "未注册的插件组件：" + componentId;
+        if (error) *error = std::string(Tr("未注册的插件组件：")) + componentId;
         return false;
     }
     SceneScriptInstance instance;
@@ -519,7 +520,7 @@ bool EditorWorkspace::AddSceneComponentWithHistory(int objectId, const std::stri
     }
     SceneComponentType type = SceneComponentType::Transform;
     if (!ResolvePluginComponentType(componentName, &type)) {
-        if (error) *error = "未知的组件类型：" + componentName;
+        if (error) *error = std::string(Tr("未知的组件类型：")) + componentName;
         return false;
     }
     std::string addError;
@@ -542,7 +543,7 @@ bool EditorWorkspace::RemoveSceneComponentWithHistory(int objectId,
     }
     SceneComponentType type = SceneComponentType::Transform;
     if (!ResolvePluginComponentType(componentName, &type)) {
-        if (error) *error = "未知的组件类型：" + componentName;
+        if (error) *error = std::string(Tr("未知的组件类型：")) + componentName;
         return false;
     }
     std::string removeError;

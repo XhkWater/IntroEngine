@@ -320,7 +320,8 @@ void CodeEditor::DrawCompletionPopup(DrawList& drawList) {
                          kMonoFace, glyphPx, kindColor);
 
         const float labelX = row.x + S(28.0f);
-        const float detailWidth = fonts_.Measure(item.detail, kRegularFace, detailPx);
+        const std::string detailText = Tr(item.detail.c_str());
+        const float detailWidth = fonts_.Measure(detailText, kRegularFace, detailPx);
         const bool showDetail = detailWidth > 0.0f &&
                                 detailWidth < popup.w * 0.46f && popup.w > S(240.0f);
         const float detailX = popup.right() - S(10.0f) - detailWidth;
@@ -331,7 +332,7 @@ void CodeEditor::DrawCompletionPopup(DrawList& drawList) {
                                    item.label, kRegularFace, labelPx, theme_.text, labelWidth);
         if (showDetail) {
             drawList.AddText(fonts_, detailX, BaselineInRect(row, kRegularFace, detailPx),
-                             item.detail, kRegularFace, detailPx, theme_.textFaint);
+                             detailText, kRegularFace, detailPx, theme_.textFaint);
         }
     }
     if (count > kCompletionVisibleRows) {

@@ -1029,8 +1029,8 @@ bool SceneDocument::LoadFromJson(const std::string& text, SceneEditorCamera* edi
                     renderer.id = SceneObjectUniqueMeshRendererId(object, normalized);
                 } else {
                     renderer.id = SceneObjectUniqueMeshRendererId(
-                        object, r == 0 ? std::string("默认")
-                                       : "材质 " + std::to_string(r + 1));
+                        object, r == 0 ? std::string(Tr("默认"))
+                                       : std::string(Tr("材质 ")) + std::to_string(r + 1));
                 }
                 std::vector<uint32_t> faces;
                 if (parsedRenderers[r].hasFaces) {

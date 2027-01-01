@@ -260,7 +260,7 @@ int EditorWorkspace::AppendSceneFromFile(int panelId, const std::filesystem::pat
     MarkSceneDirty(*panel);
     LayoutSceneProperties(*panel);
     ClampScenePropertiesScroll(*panel);
-    CommitSceneHistory(*panel, "追加场景：" + absoluteSource.stem().string());
+    CommitSceneHistory(*panel, std::string(Tr("追加场景：")) + absoluteSource.stem().string());
     LogInfo("Appended scene '%s' into '%s'", platform::PathToUtf8(absoluteSource).c_str(),
             platform::PathToUtf8(panel->scenePath).c_str());
     return newRoots.front();
@@ -326,7 +326,7 @@ int EditorWorkspace::LinkSceneFromFile(int panelId, const std::filesystem::path&
     RebuildOutlinerRows(*panel);
     ClampOutlinerScroll(*panel);
     MarkSceneDirty(*panel);
-    CommitSceneHistory(*panel, "关联场景：" + absoluteSource.stem().string());
+    CommitSceneHistory(*panel, std::string(Tr("关联场景：")) + absoluteSource.stem().string());
     LogInfo("Linked scene '%s' into '%s'", platform::PathToUtf8(absoluteSource).c_str(),
             platform::PathToUtf8(panel->scenePath).c_str());
     return linkedRoot;
@@ -574,7 +574,7 @@ bool EditorWorkspace::AttachScriptFileToSceneObject(Panel& panel, int objectId,
         scriptDebugLog_.clear();
         for (const std::string& error : parsed.errors) {
             lastScriptBuild_.messages.push_back({intro::ScriptMessage::Kind::Error, error});
-            scriptDebugLog_.push_back("[错误] " + error);
+            scriptDebugLog_.push_back(std::string(Tr("[错误] ")) + error);
             LogWarn("Script parse error: %s", error.c_str());
         }
         InvalidateScriptInfoCache();
@@ -800,11 +800,11 @@ void EditorWorkspace::ApplyScriptCompileResult(const ScriptCompileJob& job,
     for (const intro::ScriptMessage& message : lastScriptBuild_.messages) {
         std::string line;
         if (message.kind == intro::ScriptMessage::Kind::Error) {
-            line = "[错误] " + message.text;
+            line = std::string(Tr("[错误] ")) + message.text;
         } else if (message.kind == intro::ScriptMessage::Kind::Warning) {
-            line = "[警告] " + message.text;
+            line = std::string(Tr("[警告] ")) + message.text;
         } else {
-            line = "[信息] " + message.text;
+            line = std::string(Tr("[信息] ")) + message.text;
         }
         scriptDebugLog_.push_back(line);
         if (message.kind == intro::ScriptMessage::Kind::Error) {
@@ -825,7 +825,7 @@ void EditorWorkspace::ApplyScriptCompileResult(const ScriptCompileJob& job,
             }
             lastScriptBuild_.success = false;
             lastScriptBuild_.messages.push_back({intro::ScriptMessage::Kind::Error, text});
-            scriptDebugLog_.push_back("[错误] " + text);
+            scriptDebugLog_.push_back(std::string(Tr("[错误] ")) + text);
             LogWarn("Script compile blocked: %s", text.c_str());
         };
         const std::filesystem::path defaultScene = DefaultScenePath();
@@ -846,14 +846,15 @@ void EditorWorkspace::ApplyScriptCompileResult(const ScriptCompileJob& job,
                 if (loadedDefault.LoadFromFile(defaultScene)) {
                     defaultDoc = &loadedDefault;
                 } else {
-                    addRunBlockingError("默认场景加载失败：" +
+                    addRunBlockingError(std::string(Tr("默认场景加载失败：")) +
                                         platform::PathToUtf8(defaultScene));
                 }
             }
             if (defaultDoc && defaultDoc->DefaultCameraId() < 0) {
                 addRunBlockingError(
-                    "默认场景 " + platform::PathToUtf8(defaultScene.filename()) +
-                    " 没有默认相机，无法运行；请在场景属性中设置默认相机后重新编译");
+                    std::string(Tr("默认场景 ")) +
+                    platform::PathToUtf8(defaultScene.filename()) +
+                    Tr(" 没有默认相机，无法运行；请在场景属性中设置默认相机后重新编译"));
             }
         }
     }
@@ -909,13 +910,13 @@ void EditorWorkspace::CompileLoadedSceneScripts(bool showOnFailure) {
     for (const intro::ScriptMessage& message : lastScriptBuild_.messages) {
         std::string line;
         if (message.kind == intro::ScriptMessage::Kind::Error) {
-            line = "[错误] " + message.text;
+            line = std::string(Tr("[错误] ")) + message.text;
             LogWarn("Script compile error: %s", message.text.c_str());
         } else if (message.kind == intro::ScriptMessage::Kind::Warning) {
-            line = "[警告] " + message.text;
+            line = std::string(Tr("[警告] ")) + message.text;
             LogInfo("Script compile: %s", message.text.c_str());
         } else {
-            line = "[信息] " + message.text;
+            line = std::string(Tr("[信息] ")) + message.text;
             LogInfo("Script compile: %s", message.text.c_str());
         }
         scriptDebugLog_.push_back(std::move(line));
@@ -1427,9 +1428,10 @@ bool EditorWorkspace::QueueDefaultSceneCompile(bool runOnSuccess) {
     lastScriptBuild_.messages.push_back(
         {intro::ScriptMessage::Kind::Error,
          defaultScene.empty() ? "项目没有默认场景，无法确定要编译和运行的场景"
-                              : "默认场景加载失败：" + platform::PathToUtf8(defaultScene)});
+                              : std::string(Tr("默认场景加载失败：")) +
+                                    platform::PathToUtf8(defaultScene)});
     scriptDebugLog_.clear();
-    scriptDebugLog_.push_back("[编译失败] " + lastScriptBuild_.messages.back().text);
+    scriptDebugLog_.push_back(std::string(Tr("[编译失败] ")) + lastScriptBuild_.messages.back().text);
     ShowScriptOutput(0);
     return false;
 }

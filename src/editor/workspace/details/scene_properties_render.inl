@@ -120,6 +120,7 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                         }
                     }
                     if (!lineText.empty()) {
+                        RawTextScope rawText;
                         drawList.AddText(fonts_, textStart,
                                          lineTop + fonts_.Ascent(kFaceRegular, inputPx),
                                          lineText, kFaceRegular, inputPx, theme_.text);
@@ -176,6 +177,7 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                     }
                 }
                 if (!editText.empty()) {
+                    RawTextScope rawText;
                     drawList.AddText(fonts_, textStart, baseline, editText, kFaceRegular,
                                      inputPx, theme_.text);
                 }
@@ -694,7 +696,7 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                     std::string status = runtime ? runtime->status : std::string("材质不可用");
                     if (runtime && runtime->valid && runtime->mode == SceneMaterialMode::Baked &&
                         renderer.materialMode == SceneMaterialMode::Baked) {
-                        const std::string badged = "已加载 · " + status;
+                        const std::string badged = std::string(Tr("已加载 · ")) + status;
                         status = badged;
                     }
                     Color statusColor = theme_.textFaint;
@@ -953,7 +955,7 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                                    std::max(0.0f, subRight - subX), colliderHeader.h};
                 if (subRect.w > 0.0f) {
                     const std::string subtitle =
-                        "碰撞体 " + std::to_string(activeColliderIndex + 1) + " / " +
+                        std::string(Tr("碰撞体 ")) + std::to_string(activeColliderIndex + 1) + " / " +
                         std::to_string(active->ColliderCount());
                     drawList.AddTextEllipsized(
                         fonts_, subRect.x, BaselineInRect(subRect, kFaceRegular, bodyPx),
@@ -1305,7 +1307,7 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                                  titlePx, theme_.text);
                 const float titleWidth = fonts_.Measure("骨骼", kFaceBold, titlePx);
                 const std::string countText =
-                    std::to_string(active->bones.size()) + " 根";
+                    std::to_string(active->bones.size()) + Tr(" 根");
                 const Rect countRect{header.x + S(22.0f) + titleWidth + S(8.0f), header.y,
                                      S(64.0f), header.h};
                 drawList.AddTextEllipsized(fonts_, countRect.x,
@@ -1663,6 +1665,7 @@ void EditorWorkspace::DrawPropertyPopup(DrawList& drawList, const Panel& panel) 
                 drawList.AddText(fonts_, inner.x, baseline, "搜索组件...", kFaceRegular,
                                  itemPx, theme_.textFaint);
             } else {
+                RawTextScope rawText;
                 drawList.AddText(fonts_, originX, baseline, editor.text, kFaceRegular,
                                  itemPx, theme_.text);
             }
@@ -1739,7 +1742,7 @@ void EditorWorkspace::DrawBoneDragOverlay(DrawList& drawList, const Panel& panel
     Color border = theme_.menuBorder;
     Color textColor = theme_.text;
     if (boneDropTargetIndex_ == -2) {
-        label = "拖动「" + dragged.name + "」到目标骨骼";
+        label = std::string(Tr("拖动「")) + dragged.name + Tr("」到目标骨骼");
     } else if (boneDropTargetIndex_ == -1) {
         label = boneDropValid_ ? "设为根骨骼（无父级）" : "已经是根骨骼";
         border = boneDropValid_ ? theme_.accent : theme_.menuBorder;
@@ -1748,8 +1751,8 @@ void EditorWorkspace::DrawBoneDragOverlay(DrawList& drawList, const Panel& panel
                static_cast<size_t>(boneDropTargetIndex_) < object->bones.size()) {
         const std::string& parentName =
             object->bones[static_cast<size_t>(boneDropTargetIndex_)].name;
-        label = boneDropValid_ ? "设为「" + parentName + "」的子骨骼"
-                               : "不能把「" + parentName + "」设为父级";
+        label = boneDropValid_ ? std::string(Tr("设为「")) + parentName + Tr("」的子骨骼")
+                               : std::string(Tr("不能把「")) + parentName + Tr("」设为父级");
         border = boneDropValid_ ? theme_.accent : theme_.danger;
         textColor = boneDropValid_ ? theme_.text : theme_.danger;
     } else {

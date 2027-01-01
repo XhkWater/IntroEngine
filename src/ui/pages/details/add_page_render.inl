@@ -152,6 +152,7 @@ void AddPage::Draw(DrawList& drawList) {
                                      WithAlpha(theme_.accent, 70));
                 }
             }
+            RawTextScope rawText;
             drawList.AddText(fonts_, textX, baseline, pathEdit_.text, kFaceRegular, pathPx,
                              rootValid_ ? theme_.text : theme_.textFaint);
         }
@@ -250,8 +251,11 @@ void AddPage::Draw(DrawList& drawList) {
                                          WithAlpha(theme_.accent, 70));
                     }
                 }
-                drawList.AddText(fonts_, textX, baseline, inlineEdit_.text, kFaceRegular,
-                                 editPx, theme_.text);
+                {
+                    RawTextScope rawText;
+                    drawList.AddText(fonts_, textX, baseline, inlineEdit_.text, kFaceRegular,
+                                     editPx, theme_.text);
+                }
                 const double blink = time_ - inlineEdit_.blinkStart;
                 if (blink < 0.0 || std::fmod(blink, 1.0) < 0.6) {
                     const float caretX =
@@ -333,8 +337,11 @@ void AddPage::Draw(DrawList& drawList) {
                                      WithAlpha(theme_.accent, 70));
                 }
             }
-            drawList.AddText(fonts_, textX, baseline, name_.text, kFaceRegular, namePx,
-                             theme_.text);
+            {
+                RawTextScope rawText;
+                drawList.AddText(fonts_, textX, baseline, name_.text, kFaceRegular, namePx,
+                                 theme_.text);
+            }
         }
         if (nameFocused_) {
             const double blink = time_ - name_.blinkStart;

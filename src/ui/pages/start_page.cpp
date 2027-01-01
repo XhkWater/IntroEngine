@@ -2194,6 +2194,8 @@ void StartPage::DrawFieldContents(DrawList& drawList, const Rect& inner, TextFie
         drawList.AddText(fonts_, inner.x, baseline, placeholder, kFaceRegular, pixelSize,
                          placeholderColor);
     } else {
+        // User-entered text is never translated by the UI dictionary.
+        RawTextScope rawText;
         drawList.AddText(fonts_, inner.x - field.scrollX, baseline, field.text, kFaceRegular,
                          pixelSize, textColor);
     }

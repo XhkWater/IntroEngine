@@ -399,17 +399,18 @@ bool EditorWorkspace::RequestEditorExit() {
     modal.panelId = -1; // Prompt for the whole editor: all dirty scenes are saved or discarded.
     modal.title = "未保存的场景";
     if (dirtyPanels.size() == 1) {
-        modal.description = "场景 “" + displayName(*dirtyPanels.front()) + "” 有未保存的更改。";
+        modal.description = std::string(Tr("场景 “")) + displayName(*dirtyPanels.front()) +
+                            Tr("” 有未保存的更改。");
     } else {
         std::string names;
         for (size_t i = 0; i < dirtyPanels.size(); ++i) {
             if (i > 0) {
-                names += "、";
+                names += Tr("、");
             }
             names += displayName(*dirtyPanels[i]);
         }
-        modal.description =
-            "有 " + std::to_string(dirtyPanels.size()) + " 个场景有未保存的更改：" + names + "。";
+        modal.description = std::string(Tr("有 ")) + std::to_string(dirtyPanels.size()) +
+                            Tr(" 个场景有未保存的更改：") + names + Tr("。");
     }
     modal.detail = "是否在退出前保存更改？";
     modal.confirmLabel = "保存";
@@ -441,9 +442,9 @@ bool EditorWorkspace::RequestClosePanel(int panelId) {
     modal.kind = ModalKind::UnsavedSceneChanges;
     modal.panelId = panelId; // Prompt for closing only this dirty scene panel.
     modal.title = "未保存的场景";
-    modal.description = "场景 “" +
+    modal.description = std::string(Tr("场景 “")) +
                         platform::PathToUtf8(filename.empty() ? panel->scenePath : filename) +
-                        "” 有未保存的更改。";
+                        Tr("” 有未保存的更改。");
     modal.detail = "是否在关闭前保存更改？";
     modal.confirmLabel = "保存";
     modal_ = std::move(modal);

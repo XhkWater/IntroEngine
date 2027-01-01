@@ -1,5 +1,6 @@
 #include "render/draw.h"
 
+#include "core/i18n.h"
 #include "render/font.h"
 
 #include <algorithm>
@@ -469,13 +470,23 @@ void DrawList::AddText(FontAtlas& fonts, float x, float baseline, const std::str
     if (text.empty() || color.a == 0) {
         return;
     }
+    // UI literals are translated here so every panel, menu and tooltip picks up
+    // the active interface language without threading Tr() through each label.
+    const std::string* display = &text;
+    std::string translated;
+    const char* mapped = TranslateUiText(text.c_str());
+    if (mapped != text.c_str()) {
+        translated = mapped;
+        display = &translated;
+    }
+    const std::string& drawText = *display;
     Ensure(PrimitiveKind::Text);
     const float roundedBaseline = std::floor(baseline + 0.5f);
     float pen = x;
     int previous = 0;
     size_t index = 0;
-    while (index < text.size()) {
-        const uint32_t cp = Utf8Decode(text, index);
+    while (index < drawText.size()) {
+        const uint32_t cp = Utf8Decode(drawText, index);
         if (previous != 0) {
             pen += fonts.Kerning(face, pixelSize, static_cast<uint32_t>(previous), cp);
         }
@@ -505,8 +516,16 @@ std::string DrawList::Ellipsize(FontAtlas& fonts, const std::string& text, int f
     if (text.empty() || maxWidth <= 0.0f) {
         return {};
     }
-    if (fonts.Measure(text, face, pixelSize) <= maxWidth) {
-        return text;
+    const std::string* display = &text;
+    std::string translated;
+    const char* mapped = TranslateUiText(text.c_str());
+    if (mapped != text.c_str()) {
+        translated = mapped;
+        display = &translated;
+    }
+    const std::string& source = *display;
+    if (fonts.Measure(source, face, pixelSize) <= maxWidth) {
+        return source;
     }
     const std::string ellipsis = "…";
     const float ellipsisWidth = fonts.Measure(ellipsis, face, pixelSize);
@@ -517,19 +536,19 @@ std::string DrawList::Ellipsize(FontAtlas& fonts, const std::string& text, int f
     std::vector<size_t> cuts;
     cuts.push_back(0);
     size_t index = 0;
-    while (index < text.size()) {
-        (void)Utf8Decode(text, index);
+    while (index < source.size()) {
+        (void)Utf8Decode(source, index);
         cuts.push_back(index);
     }
     size_t end = cuts.size() - 1;
     while (end > 0) {
-        const float width = fonts.MeasurePrefix(text, cuts[end], face, pixelSize);
+        const float width = fonts.MeasurePrefix(source, cuts[end], face, pixelSize);
         if (width + ellipsisWidth <= maxWidth) {
             break;
         }
         --end;
     }
-    return text.substr(0, cuts[end]) + ellipsis;
+    return source.substr(0, cuts[end]) + ellipsis;
 }
 
 void DrawList::AddTextEllipsized(FontAtlas& fonts, float x, float baseline,

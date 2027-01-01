@@ -1,6 +1,7 @@
 #include "scene/scene.h"
 #include "scene/scene_material.h"
 #include "script/scripting.h"
+#include "core/i18n.h"
 
 #include <algorithm>
 #include <cctype>

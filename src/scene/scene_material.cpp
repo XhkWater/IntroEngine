@@ -4,6 +4,7 @@
 #include "material/material_gpu.h"
 #include "material/material_graph.h"
 #include "core/platform.h"
+#include "core/i18n.h"
 
 #include <algorithm>
 #include <chrono>
@@ -195,7 +196,7 @@ SceneMaterialRuntimePtr BuildRealtimeRuntime(const std::filesystem::path& projec
         }
     }
     if (!imageError.empty()) {
-        runtime->status = "图片纹理不可用：" + imageError;
+        runtime->status = std::string(Tr("图片纹理不可用：")) + imageError;
         return runtime;
     }
     const auto evaluate = [&](MaterialComputeMode mode, int& size, std::vector<Color>& pixels,
@@ -208,7 +209,7 @@ SceneMaterialRuntimePtr BuildRealtimeRuntime(const std::filesystem::path& projec
     int size = kRealtimeResolution;
     std::vector<Color> pixels;
     if (!evaluate(MaterialComputeMode::BaseColor, size, pixels, error)) {
-        runtime->status = "实时计算失败：" + (error.empty() ? std::string("Vulkan 不可用") : error);
+        runtime->status = std::string(Tr("实时计算失败：")) + (error.empty() ? std::string(Tr("Vulkan 不可用")) : error);
         return runtime;
     }
     runtime->baseColor = MakeRgbTexture("BaseColor", size, pixels);
@@ -237,7 +238,7 @@ SceneMaterialRuntimePtr BuildRealtimeRuntime(const std::filesystem::path& projec
         return runtime;
     }
     if (runtime->status.empty()) {
-        runtime->status = "实时计算 · GPU · " + std::to_string(size) + "×" + std::to_string(size);
+        runtime->status = std::string(Tr("实时计算 · GPU · ")) + std::to_string(size) + "×" + std::to_string(size);
     }
     runtime->displayName = platform::PathToUtf8(materialPath.filename());
     return runtime;
@@ -275,7 +276,7 @@ SceneMaterialRuntimePtr BuildBakedRuntime(const std::filesystem::path& projectRo
     runtime->emission = load(5, "Emission");
     FinalizeRuntime(*runtime);
     if (runtime->valid) {
-        runtime->status = "烘焙贴图 · " + std::to_string(runtime->width()) + "×" +
+        runtime->status = std::string(Tr("烘焙贴图 · ")) + std::to_string(runtime->width()) + "×" +
                           std::to_string(runtime->height());
     } else {
         runtime->status = "烘焙贴图无效";

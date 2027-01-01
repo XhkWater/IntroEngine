@@ -35,7 +35,7 @@ void EditorWorkspace::HandleScenePropertiesPress(Panel& panel, const UiInput& in
                 object && !object->ui.has_value()) {
                 CancelScenePropertyEdit();
                 SceneBone bone;
-                bone.name = "骨骼 " + std::to_string(object->bones.size() + 1);
+                bone.name = std::string(Tr("骨骼 ")) + std::to_string(object->bones.size() + 1);
                 bone.parent = state.selectedBone;
                 if (state.selectedBone >= 0 &&
                     static_cast<size_t>(state.selectedBone) < object->bones.size()) {

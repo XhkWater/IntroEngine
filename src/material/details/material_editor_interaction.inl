@@ -395,8 +395,8 @@ void MaterialEditor::Impl::DeleteSelection() {
         selectedNodeId = -1;
         selectedLink = -1;
         TouchGraph(true);
-        CommitHistory("删除节点：" + title);
-        SetToast("已删除：" + title);
+        CommitHistory(std::string(Tr("删除节点：")) + Tr(title.c_str()));
+        SetToast(std::string(Tr("已删除：")) + Tr(title.c_str()));
     }
 }
 
@@ -487,7 +487,7 @@ void MaterialEditor::Impl::FinishWireDrag(const UiInput& input) {
                     selectedLink = -1;
                     TouchGraph(true);
                     CommitHistory("连接节点");
-                    SetToast("已连接 · " + std::string(NodeInfo(FindNode(graph, toNode)->type).title));
+                    SetToast(std::string(Tr("已连接 · ")) + Tr(NodeInfo(FindNode(graph, toNode)->type).title));
                 }
             } else if (!error.empty()) {
                 SetToast(error);
@@ -609,8 +609,8 @@ void MaterialEditor::Impl::ActivatePopupItem(int index) {
             rightTab = 0;
             rightScroll = 0.0f;
             TouchGraph(true);
-            CommitHistory("添加节点：" + std::string(NodeInfo(type).title));
-            SetToast("已添加：" + std::string(NodeInfo(type).title));
+            CommitHistory(std::string(Tr("添加节点：")) + Tr(NodeInfo(type).title));
+            SetToast(std::string(Tr("已添加：")) + Tr(NodeInfo(type).title));
         } else {
             SetToast("无法添加节点");
         }
@@ -621,8 +621,8 @@ void MaterialEditor::Impl::ActivatePopupItem(int index) {
             const std::string paramLabel = ParamLabelForSlot(node->type, popupSlot);
             node->params[static_cast<size_t>(popupSlot)] = value;
             TouchGraph(true);
-            CommitHistory("修改参数：" + paramLabel + " → " +
-                          EnumLabel(popupEnumKind, popupValues[static_cast<size_t>(index)]));
+            CommitHistory(std::string(Tr("修改参数：")) + Tr(paramLabel.c_str()) + " → " +
+                          Tr(EnumLabel(popupEnumKind, popupValues[static_cast<size_t>(index)])));
         }
     }
 }
@@ -666,8 +666,8 @@ void MaterialEditor::Impl::HandleHitPress(const Hit& hit) {
                 selectedLink = -1;
                 rightScroll = 0.0f;
                 TouchGraph(true);
-                CommitHistory("复制节点：" + std::string(NodeInfo(sourceType).title));
-                SetToast(std::string("已复制：") + NodeInfo(sourceType).title);
+                CommitHistory(std::string(Tr("复制节点：")) + Tr(NodeInfo(sourceType).title));
+                SetToast(std::string(Tr("已复制：")) + Tr(NodeInfo(sourceType).title));
             }
         }
         break;
@@ -804,7 +804,7 @@ void MaterialEditor::Impl::UpdateDragInput(const UiInput& input) {
                 if (dirty) {
                     SaveGraph();
                 }
-                CommitHistory("移动节点：" + title);
+                CommitHistory(std::string(Tr("移动节点：")) + Tr(title.c_str()));
             }
             dragMode = DragMode::None;
             nodeDrag = NodeDragState{};
@@ -836,7 +836,7 @@ void MaterialEditor::Impl::UpdateDragInput(const UiInput& input) {
             if (nodeDrag.moved) {
                 const std::string title = std::string(NodeInfo(node->type).title);
                 SaveGraph();
-                CommitHistory("移动节点：" + title);
+                CommitHistory(std::string(Tr("移动节点：")) + Tr(title.c_str()));
             }
             dragMode = DragMode::None;
             nodeDrag = NodeDragState{};
@@ -992,7 +992,7 @@ bool MaterialEditor::Impl::StartBakeInternal(std::string* error) {
         return fail("材质没有有效的输出节点");
     }
     if (!gpuImageError.empty()) {
-        return fail("图片纹理不可用：" + gpuImageError);
+        return fail(std::string(Tr("图片纹理不可用：")) + gpuImageError);
     }
     std::error_code ec;
     std::filesystem::create_directories(bakeDir, ec);
@@ -1021,7 +1021,7 @@ bool MaterialEditor::Impl::AdvanceBakeOneMap(std::string* error) {
         bakeJob.active = false;
         bakeJob.hasError = true;
         bakeJob.hasResult = false;
-        bakeJob.message = "烘焙失败：" + message;
+        bakeJob.message = std::string(Tr("烘焙失败：")) + message;
         if (error) {
             *error = message;
         }
@@ -1032,8 +1032,8 @@ bool MaterialEditor::Impl::AdvanceBakeOneMap(std::string* error) {
         bakeJob.active = false;
         bakeJob.hasResult = true;
         bakeJob.progress = 1.0f;
-        bakeJob.message = "已烘焙 " + std::to_string(bakeJob.maps.size()) + " 张贴图 · " +
-                          FormatMilliseconds(bakeJob.elapsedMs) + " ms";
+        bakeJob.message = std::string(Tr("已烘焙 ")) + std::to_string(bakeJob.maps.size()) +
+                          Tr(" 张贴图 · ") + FormatMilliseconds(bakeJob.elapsedMs) + " ms";
         return true;
     }
     const int map = bakeJob.maps[bakeJob.next];
@@ -1062,12 +1062,12 @@ bool MaterialEditor::Impl::AdvanceBakeOneMap(std::string* error) {
     const std::filesystem::path path = BakeFilePathNative(map);
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) {
-        return fail("无法写入 " + platform::PathToUtf8(path));
+        return fail(std::string(Tr("无法写入 ")) + platform::PathToUtf8(path));
     }
     out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
     out.flush();
     if (!out) {
-        return fail("写入贴图失败：" + platform::PathToUtf8(path));
+        return fail(std::string(Tr("写入贴图失败：")) + platform::PathToUtf8(path));
     }
     const auto finished = std::chrono::steady_clock::now();
     bakeJob.elapsedMs += std::chrono::duration<double, std::milli>(finished - started).count();
@@ -1081,12 +1081,12 @@ bool MaterialEditor::Impl::AdvanceBakeOneMap(std::string* error) {
         bakeJob.hasResult = true;
         bakeJob.hasError = false;
         bakeJob.progress = 1.0f;
-        bakeJob.message = "已烘焙 " + std::to_string(bakeJob.maps.size()) + " 张贴图 · " +
-                          FormatMilliseconds(bakeJob.elapsedMs) + " ms";
+        bakeJob.message = std::string(Tr("已烘焙 ")) + std::to_string(bakeJob.maps.size()) +
+                          Tr(" 张贴图 · ") + FormatMilliseconds(bakeJob.elapsedMs) + " ms";
     } else {
-        bakeJob.message = "正在烘焙 " + std::to_string(bakeJob.next + 1) + " / " +
-                          std::to_string(bakeJob.maps.size()) + " · " + kBakeMapLabels[map] +
-                          " 完成";
+        bakeJob.message = std::string(Tr("正在烘焙 ")) + std::to_string(bakeJob.next + 1) +
+                          " / " + std::to_string(bakeJob.maps.size()) + " · " +
+                          Tr(kBakeMapLabels[map]) + Tr(" 完成");
     }
     return true;
 }

@@ -212,7 +212,7 @@ bool SceneDocument::AddComponent(int objectId, SceneComponentType type, std::str
         } else {
             const int ordinal = static_cast<int>(object->meshRenderers.size()) + 1;
             renderer.id =
-                SceneObjectUniqueMeshRendererId(*object, "材质 " + std::to_string(ordinal));
+                SceneObjectUniqueMeshRendererId(*object, std::string(Tr("材质 ")) + std::to_string(ordinal));
         }
         object->meshRenderers.push_back(std::move(renderer));
         CanonicalizeComponents(*object);

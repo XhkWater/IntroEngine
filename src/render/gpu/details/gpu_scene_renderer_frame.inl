@@ -745,7 +745,7 @@ bool GpuSceneRenderer::CapturePng(uint32_t frameIndex, const std::filesystem::pa
                                        static_cast<int>(frame.extent.width * 4));
     release();
     if (written == 0) {
-        if (error) *error = "无法写入 GPU 场景截图：" + platform::PathToUtf8(path);
+        if (error) *error = std::string(Tr("无法写入 GPU 场景截图：")) + platform::PathToUtf8(path);
         return false;
     }
     return true;

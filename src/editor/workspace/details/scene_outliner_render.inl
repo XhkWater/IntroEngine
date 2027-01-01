@@ -219,6 +219,7 @@ void EditorWorkspace::DrawOutlinerRow(DrawList& drawList, const Panel& panel, in
                 }
             }
             if (!inlineEdit_.text.empty()) {
+                RawTextScope rawText;
                 drawList.AddText(fonts_, textStart, baseline, inlineEdit_.text, kFaceRegular,
                                  inputPx, theme_.text);
             }

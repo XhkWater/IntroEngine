@@ -1273,7 +1273,7 @@ bool EditorWorkspace::AssignSelectedFacesToMaterialRenderer(int panelId, int ren
     MarkSceneDirty(*panel);
     state.lastClickId = -1;
     state.lastClickTime = -10000.0;
-    CommitSceneHistory(*panel, "分配面材质：" + rendererId);
+    CommitSceneHistory(*panel, std::string(Tr("分配面材质：")) + rendererId);
     return true;
 }
 
@@ -1887,17 +1887,17 @@ bool EditorWorkspace::DeleteSceneMeshEditSelection(Panel& panel) {
     if (state.editSelectMode == SceneMeshSelectMode::Vertex) {
         label = "删除顶点";
         if (removedCount > 1) {
-            label = "删除 " + std::to_string(removedCount) + " 个顶点";
+            label = std::string(Tr("删除 ")) + std::to_string(removedCount) + Tr(" 个顶点");
         }
     } else if (state.editSelectMode == SceneMeshSelectMode::Edge) {
         label = "删除边";
         if (removedCount > 1) {
-            label = "删除 " + std::to_string(removedCount) + " 条边";
+            label = std::string(Tr("删除 ")) + std::to_string(removedCount) + Tr(" 条边");
         }
     } else {
         label = "删除面";
         if (removedCount > 1) {
-            label = "删除 " + std::to_string(removedCount) + " 个面";
+            label = std::string(Tr("删除 ")) + std::to_string(removedCount) + Tr(" 个面");
         }
     }
     CommitSceneHistory(panel, label);
@@ -1991,14 +1991,19 @@ bool EditorWorkspace::StartSceneExtrudeModal(Panel& panel) {
     std::string label;
     switch (built.kind) {
     case MeshExtrudeKind::Face:
-        label = built.count > 1 ? "挤出 " + std::to_string(built.count) + " 个面" : "挤出面";
+        label = built.count > 1
+                    ? std::string(Tr("挤出 ")) + std::to_string(built.count) + Tr(" 个面")
+                    : std::string(Tr("挤出面"));
         break;
     case MeshExtrudeKind::Edge:
-        label = built.count > 1 ? "挤出 " + std::to_string(built.count) + " 条边" : "挤出边";
+        label = built.count > 1
+                    ? std::string(Tr("挤出 ")) + std::to_string(built.count) + Tr(" 条边")
+                    : std::string(Tr("挤出边"));
         break;
     case MeshExtrudeKind::Vertex:
-        label = built.count > 1 ? "挤出 " + std::to_string(built.count) + " 个顶点"
-                                : "挤出顶点";
+        label = built.count > 1
+                    ? std::string(Tr("挤出 ")) + std::to_string(built.count) + Tr(" 个顶点")
+                    : std::string(Tr("挤出顶点"));
         break;
     }
 
@@ -2067,14 +2072,14 @@ std::string EditorWorkspace::SceneSubdivideHudText() const {
     if (!sceneSubdivide_.active) {
         return {};
     }
-    std::string status = "细分 (" +
+    std::string status = std::string(Tr("细分 (")) +
                          Shortcuts().Display(ShortcutAction::MeshEditSubdivide) +
-                         ")   切割次数 " + std::to_string(sceneSubdivide_.cuts);
+                         Tr(")   切割次数 ") + std::to_string(sceneSubdivide_.cuts);
     if (!sceneSubdivide_.typedCuts.empty()) {
-        status += "   输入: " + SceneSubdivideNumericField();
-        status += "   Enter/LMB 确认 · Esc/RMB 取消 · ←/→ 光标 · Backspace 删除 · ↑/↓ 调整";
+        status += std::string(Tr("   输入: ")) + SceneSubdivideNumericField();
+        status += Tr("   Enter/LMB 确认 · Esc/RMB 取消 · ←/→ 光标 · Backspace 删除 · ↑/↓ 调整");
     } else {
-        status += "   Enter/LMB 确认 · Esc/RMB 取消 · ↑/↓ 或滚轮调整 · 数字键输入刀数";
+        status += Tr("   Enter/LMB 确认 · Esc/RMB 取消 · ↑/↓ 或滚轮调整 · 数字键输入刀数");
     }
     return status;
 }
@@ -2213,7 +2218,7 @@ void EditorWorkspace::ConfirmSceneSubdivide() {
     if (panel && panel->type == PanelType::SceneEditor && panel->scene.loaded) {
         std::string label = "细分";
         if (cuts > 1) {
-            label += " " + std::to_string(cuts) + " 刀";
+            label += " " + std::to_string(cuts) + Tr(" 刀");
         }
         CommitSceneHistory(*panel, label);
     }
@@ -2669,7 +2674,7 @@ bool EditorWorkspace::ConfirmSceneKnife(bool closeLoop) {
     RefreshSceneTitle(*panel);
     std::string label = "裁切";
     if (built.cutCount > 1) {
-        label += " " + std::to_string(built.cutCount) + " 刀";
+        label += " " + std::to_string(built.cutCount) + Tr(" 刀");
     }
     CommitSceneHistory(*panel, label);
     return true;
@@ -2803,13 +2808,14 @@ std::string EditorWorkspace::SceneKnifeHudText() const {
     if (!sceneKnife_.active) {
         return {};
     }
-    std::string status = "裁切 (" + Shortcuts().Display(ShortcutAction::MeshEditKnife) +
-                         ")   切割点 " + std::to_string(sceneKnife_.points.size());
+    std::string status = std::string(Tr("裁切 (")) +
+                         Shortcuts().Display(ShortcutAction::MeshEditKnife) +
+                         Tr(")   切割点 ") + std::to_string(sceneKnife_.points.size());
     if (sceneKnife_.xray) {
-        status += "   X 射线：开";
+        status += Tr("   X 射线：开");
     }
-    status += "   Enter/双击 确认 · 点击起点闭合 · Backspace 撤销 · Esc 取消 · "
-              "Shift 中点吸附 · Ctrl 关闭吸附 · V X射线";
+    status += Tr("   Enter/双击 确认 · 点击起点闭合 · Backspace 撤销 · Esc 取消 · "
+                 "Shift 中点吸附 · Ctrl 关闭吸附 · V X射线");
     return status;
 }
 

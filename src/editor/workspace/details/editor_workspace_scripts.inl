@@ -1,4 +1,25 @@
 // Script build/run menu actions, process-log polling, and the script output panel.
+namespace {
+// Log lines keep their Chinese prefixes internally (colour classification and
+// dedup rely on them); only the displayed text is localized.
+std::string LocalizedLogEntry(const std::string& entry) {
+    const char* full = Tr(entry.c_str());
+    if (full != entry.c_str()) {
+        return full;
+    }
+    static const char* kPrefixes[] = {"[错误] ", "[警告] ", "[信息] ", "[编译失败] ",
+                                      "[运行] ", "[错误]",  "[警告]",  "[信息]",
+                                      "[编译失败]", "[运行]"};
+    for (const char* prefix : kPrefixes) {
+        const size_t length = std::string(prefix).size();
+        if (entry.compare(0, length, prefix) == 0) {
+            return std::string(Tr(prefix)) + entry.substr(length);
+        }
+    }
+    return entry;
+}
+} // namespace
+
 void EditorWorkspace::AppendRunLogLine(const std::string& rawLine) {
     std::string line = rawLine;
     if (!line.empty() && line.back() == '\r') {
@@ -10,7 +31,7 @@ void EditorWorkspace::AppendRunLogLine(const std::string& rawLine) {
     // The player already starts its semantic lines with [运行] / [警告] /
     // [错误]; preserve those so the debug tab can colour them.
     if (line.front() != '[') {
-        line = "[运行] " + line;
+        line = std::string(Tr("[运行] ")) + line;
     }
     scriptDebugLog_.push_back(std::move(line));
 }
@@ -67,13 +88,13 @@ void EditorWorkspace::PollRunProcessLog() {
             AppendRunLogLine(runLogPending_);
             runLogPending_.clear();
         }
-        scriptDebugLog_.push_back("[运行] 运行进程已退出（退出码 " +
-                                  std::to_string(static_cast<unsigned long>(exitCode)) + "）");
+        scriptDebugLog_.push_back(std::string(Tr("[运行] 运行进程已退出（退出码 ")) +
+                                  std::to_string(static_cast<unsigned long>(exitCode)) + Tr("）"));
         if (exitCode != 0) {
             scriptDebugLog_.push_back(
-                "[错误] 运行进程异常退出（退出码 " +
+                std::string(Tr("[错误] 运行进程异常退出（退出码 ")) +
                 std::to_string(static_cast<unsigned long>(exitCode)) +
-                "），请查看上方日志");
+                Tr("），请查看上方日志"));
         }
     }
 }
@@ -150,8 +171,8 @@ void EditorWorkspace::LaunchPlayerProcess() {
                        &startup, &process);
     if (!started) {
         const DWORD error = GetLastError();
-        scriptDebugLog_.push_back("[错误] 无法启动运行窗口（Win32 错误 " +
-                                  std::to_string(static_cast<unsigned long>(error)) + "）");
+        scriptDebugLog_.push_back(std::string(Tr("[错误] 无法启动运行窗口（Win32 错误 ")) +
+                                  std::to_string(static_cast<unsigned long>(error)) + Tr("）"));
         ShowScriptOutput(1);
         return;
     }
@@ -168,7 +189,8 @@ bool EditorWorkspace::HasPackagedServerPackage() const {
 void EditorWorkspace::RunServerFromMenu() {
     std::string error;
     if (!intro::RunPackagedServerOutput(projectRoot_, &error)) {
-        scriptDebugLog_.push_back("[错误] " + (error.empty() ? "无法启动打包后的服务器程序" : error));
+        scriptDebugLog_.push_back(std::string(Tr("[错误] ")) +
+                                  (error.empty() ? Tr("无法启动打包后的服务器程序") : error));
         ShowScriptOutput(1);
         return;
     }
@@ -289,12 +311,12 @@ void EditorWorkspace::DrawScriptOutput(DrawList& drawList) {
                 std::string prefix;
                 if (message.kind == intro::ScriptMessage::Kind::Error) {
                     color = theme_.danger;
-                    prefix = "错误  ";
+                    prefix = Tr("错误  ");
                 } else if (message.kind == intro::ScriptMessage::Kind::Warning) {
                     color = Color{0xE6, 0xA2, 0x3C, 255};
-                    prefix = "警告  ";
+                    prefix = Tr("警告  ");
                 } else {
-                    prefix = "信息  ";
+                    prefix = Tr("信息  ");
                 }
                 lines.push_back({prefix + message.text, color});
             }
@@ -305,14 +327,18 @@ void EditorWorkspace::DrawScriptOutput(DrawList& drawList) {
         } else {
             for (const std::string& entry : scriptDebugLog_) {
                 Color color = theme_.textDim;
-                if (entry.rfind("[错误]", 0) == 0 || entry.rfind("[编译失败]", 0) == 0) {
+                const bool isError = entry.rfind("[错误]", 0) == 0 ||
+                                     entry.rfind("[编译失败]", 0) == 0 ||
+                                     entry.rfind("[Error]", 0) == 0 ||
+                                     entry.rfind("[Compile Failed]", 0) == 0;
+                if (isError) {
                     color = theme_.danger;
-                } else if (entry.rfind("[警告]", 0) == 0) {
+                } else if (entry.rfind("[警告]", 0) == 0 || entry.rfind("[Warning]", 0) == 0) {
                     color = Color{0xE6, 0xA2, 0x3C, 255};
-                } else if (entry.rfind("[运行]", 0) == 0) {
+                } else if (entry.rfind("[运行]", 0) == 0 || entry.rfind("[Run]", 0) == 0) {
                     color = theme_.accent;
                 }
-                lines.push_back({entry, color});
+                lines.push_back({LocalizedLogEntry(entry), color});
             }
         }
     }

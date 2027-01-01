@@ -1,4 +1,5 @@
 #include "render/gpu/gpu_scene_renderer.h"
+#include "core/i18n.h"
 
 #include "core/log.h"
 #include "core/platform.h"

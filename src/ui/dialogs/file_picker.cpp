@@ -3,6 +3,7 @@
 #include "render/draw.h"
 #include "render/font.h"
 #include "render/icons.h"
+#include "core/i18n.h"
 #include "core/platform.h"
 #include "plugin/plugin_manager.h"
 
@@ -810,10 +811,13 @@ void FilePicker::Draw(DrawList& drawList) {
     // Include the selected file name in the path field, not just its folder.
     const std::string displayPath = RelativeDisplayPath(selected_);
     const int pathPx = Px(13.0f);
-    drawList.AddTextEllipsized(fonts_, layout_.pathBar.x + S(12.0f),
-                               BaselineInRect(layout_.pathBar, kFaceRegular, pathPx),
-                               displayPath, kFaceRegular, pathPx, theme_.text,
-                               std::max(0.0f, layout_.pathBar.w - S(24.0f)));
+    {
+        RawTextScope rawText;
+        drawList.AddTextEllipsized(fonts_, layout_.pathBar.x + S(12.0f),
+                                   BaselineInRect(layout_.pathBar, kFaceRegular, pathPx),
+                                   displayPath, kFaceRegular, pathPx, theme_.text,
+                                   std::max(0.0f, layout_.pathBar.w - S(24.0f)));
+    }
 
     // Folder tree / scene or material file list.
     drawList.AddRoundedRect(layout_.list, S(8.0f), theme_.fieldBg);
@@ -857,6 +861,7 @@ void FilePicker::Draw(DrawList& drawList) {
         const float textX = iconBox.right() + S(8.0f);
         const float textWidth = std::max(0.0f, row.right() - S(12.0f) - textX);
         if (textWidth > 0.0f) {
+            RawTextScope rawText;
             drawList.AddTextEllipsized(fonts_, textX,
                                        BaselineInRect(row, kFaceRegular, rowPx), info.name,
                                        kFaceRegular, rowPx,

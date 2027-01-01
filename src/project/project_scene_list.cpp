@@ -2,6 +2,7 @@
 
 #include "core/common.h"
 #include "core/log.h"
+#include "core/i18n.h"
 #include "core/platform.h"
 
 #include <nlohmann/json.hpp>
@@ -325,7 +326,7 @@ bool SaveProjectSceneList(const fs::path& projectRootIn, const fs::path& default
     if (!platform::WriteFileAtomically(metadataPath, metadata.dump(2) + "\n", &writeError)) {
         LogWarn("Could not save project scene list to '%s': %s",
                 platform::PathToUtf8(metadataPath).c_str(), writeError.c_str());
-        return fail("无法写入 project.intro：" + writeError);
+        return fail(std::string(Tr("无法写入 project.intro：")) + writeError);
     }
     if (error) {
         error->clear();

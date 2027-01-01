@@ -1,5 +1,6 @@
 #include "material/material_gpu.h"
 
+#include "core/i18n.h"
 #include "core/log.h"
 #include "material_eval_shader.h"
 #include "core/platform.h"
@@ -708,15 +709,17 @@ bool BuildMaterialGpuGraph(const material::Graph& graph,
                 SceneTexturePtr texture = LoadSceneTextureFile(resolved, loadError);
                 if (!texture || !texture->Valid()) {
                     if (reachable) {
-                        recordError("图片纹理无法加载（" + source.imagePath + "）：" +
-                                    (loadError.empty() ? std::string("无法读取图片") : loadError));
+                        recordError(std::string(Tr("图片纹理无法加载（")) + source.imagePath +
+                                    Tr("）：") +
+                                    (loadError.empty() ? std::string(Tr("无法读取图片")) : loadError));
                     }
                 } else {
                     const uint64_t pixels =
                         static_cast<uint64_t>(texture->width) * texture->height;
                     if (pixels > kMaxMaterialImageTexels - totalImageTexels) {
                         if (reachable) {
-                            recordError("图片纹理数据过大（最多 64M 像素）：" + source.imagePath);
+                            recordError(std::string(Tr("图片纹理数据过大（最多 64M 像素）：")) +
+                                        source.imagePath);
                         }
                     } else {
                         MaterialGpuImage image;

@@ -270,7 +270,7 @@ bool CodeEditor::JumpToLine(int oneBasedLine) {
     EnsureLineStarts(*tab);
     const int count = LineCount(*tab);
     if (oneBasedLine < 1 || oneBasedLine > count) {
-        gotoError_ = "行号超出范围 (1 - " + std::to_string(count) + ")";
+        gotoError_ = std::string(Tr("行号超出范围 (1 - ")) + std::to_string(count) + ")";
         return false;
     }
     const int lineIndex = oneBasedLine - 1;

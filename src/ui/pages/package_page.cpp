@@ -3,6 +3,7 @@
 #include "render/draw.h"
 #include "render/font.h"
 #include "render/icons.h"
+#include "core/i18n.h"
 #include "core/platform.h"
 
 #include <GLFW/glfw3.h>
@@ -514,7 +515,7 @@ void PackagePage::Draw(DrawList& drawList) {
         float y = headerY + S(34.0f);
         AppendWrapped(drawList, step, contentX, y, contentWidth, kFaceRegular, bodyPx,
                       theme_.textDim, bodyStep, contentBottom - S(24.0f));
-        const std::string hint = "输出位置：" + OutputFileName();
+        const std::string hint = std::string(Tr("输出位置：")) + OutputFileName();
         drawList.AddText(fonts_, contentX, box.bottom() - S(16.0f) - fonts_.Descent(kFaceRegular, Px(12.0f)),
                          hint, kFaceRegular, Px(12.0f), theme_.textFaint);
     } else if (phase_ == Phase::Done) {
@@ -525,10 +526,10 @@ void PackagePage::Draw(DrawList& drawList) {
         drawList.AddText(fonts_, bodyX, headerY + fonts_.Ascent(kFaceBold, headerPx),
                          "打包成功", kFaceBold, headerPx, theme_.text);
         float y = headerY + S(34.0f);
-        AppendWrapped(drawList, "已生成 " + OutputFileName(), contentX, y, contentWidth,
+        AppendWrapped(drawList, std::string(Tr("已生成 ")) + OutputFileName(), contentX, y, contentWidth,
                       kFaceBold, bodyPx, theme_.text, bodyStep, contentBottom - S(52.0f));
         const std::string fullPath = platform::PathToUtf8(result_.outputPath);
-        AppendWrapped(drawList, "完整路径：" + fullPath, contentX, y, contentWidth, kFaceRegular,
+        AppendWrapped(drawList, std::string(Tr("完整路径：")) + fullPath, contentX, y, contentWidth, kFaceRegular,
                       Px(12.0f), theme_.textDim, S(20.0f), contentBottom - S(26.0f));
         float hintY = y + S(2.0f);
         std::string doneHint;
@@ -560,7 +561,10 @@ void PackagePage::Draw(DrawList& drawList) {
             std::string text = line;
             if (text.rfind("[错误] ", 0) == 0) {
                 text.erase(0, std::string("[错误] ").size());
-            } else if (text.rfind("[信息] ", 0) == 0) {
+            } else if (text.rfind("[Error] ", 0) == 0) {
+                text.erase(0, std::string("[Error] ").size());
+            } else if (text.rfind("[信息] ", 0) == 0 ||
+                       text.rfind("[Info] ", 0) == 0) {
                 continue;
             }
             AppendWrapped(drawList, text, contentX, y, contentWidth, kFaceRegular, bodyPx,
@@ -595,7 +599,7 @@ void PackagePage::Draw(DrawList& drawList) {
                          "复制到 build\\client\\win64；不会生成自解压 EXE。");
         AppendWrapped(drawList, readyText, contentX, y, contentWidth, kFaceRegular, bodyPx,
                       theme_.textDim, bodyStep, contentBottom - S(50.0f));
-        AppendWrapped(drawList, "输出位置：" + OutputFileName(), contentX, y, contentWidth,
+        AppendWrapped(drawList, std::string(Tr("输出位置：")) + OutputFileName(), contentX, y, contentWidth,
                       kFaceRegular, Px(12.0f), theme_.textDim, S(20.0f), contentBottom - S(24.0f));
         float hintY = y + S(2.0f);
         AppendWrapped(drawList, "提示：打包前会保存当前已打开并且有未保存修改的场景和代码文件。",
@@ -604,7 +608,7 @@ void PackagePage::Draw(DrawList& drawList) {
     }
 
     // ---- Footer: output hint on the left, the "打包" button on the right. ----
-    const std::string outputHint = "输出：" + OutputFileName();
+    const std::string outputHint = std::string(Tr("输出：")) + OutputFileName();
     drawList.AddTextEllipsized(fonts_, layout_.footerHint.x,
                                BaselineInRect(layout_.footerHint, kFaceRegular, Px(12.0f)),
                                outputHint, kFaceRegular, Px(12.0f), theme_.textFaint,

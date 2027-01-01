@@ -1,6 +1,8 @@
 #include "app/tray.h"
 
+#include "core/i18n.h"
 #include "core/log.h"
+#include "core/platform.h"
 
 #include <shellapi.h>
 
@@ -106,9 +108,11 @@ void TrayIcon::ShowContextMenu() {
     if (!menu) {
         return;
     }
-    AppendMenuW(menu, MF_STRING, kCommandShow, L"显示起始页");
+    AppendMenuW(menu, MF_STRING, kCommandShow,
+                platform::Utf8ToWide(Tr("显示起始页")).c_str());
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, kCommandExit, L"退出 Intro Engine");
+    AppendMenuW(menu, MF_STRING, kCommandExit,
+                platform::Utf8ToWide(Tr("退出 Intro Engine")).c_str());
 
     POINT cursor{};
     GetCursorPos(&cursor);

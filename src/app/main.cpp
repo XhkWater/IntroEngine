@@ -1,11 +1,13 @@
 #include "app/app.h"
 #include "core/common.h"
 #include "core/log.h"
+#include "core/i18n.h"
 #include "project/packaging.h"
 #include "core/platform.h"
 #include "player/player.h"
 #include "tests/preview.h"
 #include "render/vk_context.h"
+#include "render/theme.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -127,6 +129,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
     }
 
+    {
+        intro::Language startupLanguage = intro::Language::Chinese;
+        if (intro::LoadLanguagePreference(intro::ThemePreferencePath(), startupLanguage)) {
+            intro::SetCurrentLanguage(startupLanguage);
+        }
+    }
+
     // File -> Package writes a regular folder containing a copy of this
     // executable, the project files and a .intro_packaged marker. When no
     // explicit mode was requested, a marked EXE plays the project next to it;
@@ -152,7 +161,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                 packagedError.c_str());
                 if (!runHeadless) {
                     const std::wstring text =
-                        L"无法启动打包后的程序：\n" + intro::platform::Utf8ToWide(packagedError);
+                        intro::platform::Utf8ToWide(std::string(intro::Tr("无法启动打包后的程序：\n")) +
+                                                    packagedError);
                     MessageBoxW(nullptr, text.c_str(), L"Intro Engine", MB_OK | MB_ICONERROR);
                 }
                 intro::LogFlush();
@@ -201,15 +211,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 std::setvbuf(stdout, nullptr, _IONBF, 0);
                 std::setvbuf(stderr, nullptr, _IONBF, 0);
                 const std::wstring consoleTitle =
-                    L"Intro Engine 专用服务器 — " + packagedRoot.filename().wstring();
+                    intro::platform::Utf8ToWide(std::string(intro::Tr("Intro Engine 专用服务器 — "))) +
+                    packagedRoot.filename().wstring();
                 SetConsoleTitleW(consoleTitle.c_str());
                 intro::LogSetMirrorToConsole(true);
-                intro::LogInfo("[服务器] 专用服务器已启动（无客户端窗口）");
+                intro::LogInfo("%s", intro::Tr("[服务器] 专用服务器已启动（无客户端窗口）"));
             }
             exitCode = intro::RunPlayer(packagedRoot, runHeadless || dedicatedServer,
                                         runFrames, runCapture, validation, dedicatedServer, 7777);
             if (dedicatedServer && !runHeadless && allocatedServerConsole) {
-                std::fprintf(stderr, "\n服务器已退出（退出码 %d），按回车键关闭窗口...\n",
+                std::fprintf(stderr, intro::Tr("\n服务器已退出（退出码 %d），按回车键关闭窗口...\n"),
                              exitCode);
                 std::fflush(stderr);
                 (void)std::getchar();

@@ -357,7 +357,7 @@ bool SceneDocument::RefreshLinkedScenes(const std::filesystem::path& sceneDirect
         if (!stream) {
             allOk = false;
             if (firstError.empty()) {
-                firstError = "无法读取关联场景：" + reference;
+                firstError = std::string(Tr("无法读取关联场景：")) + reference;
             }
             continue;
         }
@@ -367,7 +367,7 @@ bool SceneDocument::RefreshLinkedScenes(const std::filesystem::path& sceneDirect
         if (!source.LoadFromJson(buffer.str())) {
             allOk = false;
             if (firstError.empty()) {
-                firstError = "关联场景格式无效：" + reference;
+                firstError = std::string(Tr("关联场景格式无效：")) + reference;
             }
             continue;
         }

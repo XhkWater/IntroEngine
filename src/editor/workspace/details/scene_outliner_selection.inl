@@ -589,15 +589,18 @@ int EditorWorkspace::AddOutlinerObject(Panel& panel, int collectionId, int choic
         historyLabel = "添加圆锥体";
     } else if (choice >= 1 && choice <= 4) {
         historyLabel =
-            std::string("添加") +
-            SceneLightTypeDisplayName(static_cast<SceneLightType>(choice - 1));
+            std::string(Tr("添加")) +
+            (CurrentLanguage() == Language::English ? " " : "") +
+            Tr(SceneLightTypeDisplayName(static_cast<SceneLightType>(choice - 1)));
     } else if (choice >= 11 && choice <= 17) {
         const SceneUiWidgetType uiType =
             choice == 11
                 ? SceneUiWidgetType::Panel
                 : static_cast<SceneUiWidgetType>(static_cast<int>(SceneUiWidgetType::Image) +
                                                  (choice - 12));
-        historyLabel = std::string("添加") + SceneUiWidgetTypeDisplayName(uiType);
+        historyLabel = std::string(Tr("添加")) +
+                       (CurrentLanguage() == Language::English ? " " : "") +
+                       Tr(SceneUiWidgetTypeDisplayName(uiType));
     }
     CommitSceneHistory(panel, historyLabel);
     return id;

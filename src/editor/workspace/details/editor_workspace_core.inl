@@ -997,17 +997,17 @@ void EditorWorkspace::StartUnsavedCodeModal(Panel& panel, int tabIndex) {
     modal.codeTabIndex = tabIndex;
     modal.title = "未保存的文件";
     if (names.size() == 1) {
-        modal.description = "文件 “" + names.front() + "” 有未保存的更改。";
+        modal.description = std::string(Tr("文件 “")) + names.front() + Tr("” 有未保存的更改。");
     } else {
         std::string joined;
         for (size_t i = 0; i < names.size(); ++i) {
             if (i > 0) {
-                joined += "、";
+                joined += Tr("、");
             }
             joined += names[i];
         }
-        modal.description = "有 " + std::to_string(names.size()) +
-                            " 个文件有未保存的更改：" + joined + "。";
+        modal.description = std::string(Tr("有 ")) + std::to_string(names.size()) +
+                            Tr(" 个文件有未保存的更改：") + joined + Tr("。");
     }
     modal.detail = "是否在关闭前保存更改？";
     modal.confirmLabel = "保存";
@@ -1042,9 +1042,10 @@ void EditorWorkspace::StartUnsavedCodeExitModal() {
     modal.codeTabIndex = -1;
     modal.title = "未保存的文件";
     if (count == 1) {
-        modal.description = "文件 “" + first + "” 有未保存的更改。";
+        modal.description = std::string(Tr("文件 “")) + first + Tr("” 有未保存的更改。");
     } else {
-        modal.description = "有 " + std::to_string(count) + " 个文件有未保存的更改。";
+        modal.description =
+            std::string(Tr("有 ")) + std::to_string(count) + Tr(" 个文件有未保存的更改。");
     }
     modal.detail = "是否在退出前保存更改？";
     modal.confirmLabel = "保存";

@@ -5,6 +5,7 @@
 #include "render/draw.h"
 #include "render/font.h"
 #include "render/icons.h"
+#include "core/i18n.h"
 #include "core/log.h"
 #include "material/material_editor.h"
 #include "core/platform.h"

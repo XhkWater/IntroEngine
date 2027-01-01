@@ -299,6 +299,7 @@ void EditorWorkspace::DrawExplorerRow(DrawList& drawList, const Panel& panel, in
                 }
             }
             if (!inlineEdit_.text.empty()) {
+                RawTextScope rawText;
                 drawList.AddText(fonts_, textStart, baseline, inlineEdit_.text,
                                  kFaceRegular, inputPx, theme_.text);
             }
@@ -629,21 +630,27 @@ void EditorWorkspace::DrawFileDragOverlay(DrawList& drawList) {
                               IsMaterialFilePath(draggingFiles_.front());
     std::string label;
     if (fileDropKind_ == FileDropKind::SceneRendererMaterial) {
-        label = "指定材质 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”";
+        label = std::string(Tr("指定材质 “")) +
+                platform::PathToUtf8(draggingFiles_.front().filename()) + Tr("”");
     } else if (fileDropKind_ == FileDropKind::MaterialImage) {
-        label = "设置图片 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”";
+        label = std::string(Tr("设置图片 “")) +
+                platform::PathToUtf8(draggingFiles_.front().filename()) + Tr("”");
     } else if (fileDropKind_ == FileDropKind::CodePanel) {
         label = count == 1
-                    ? "打开 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”"
-                    : "打开 " + std::to_string(count) + " 个文件";
+                    ? std::string(Tr("打开 “")) +
+                          platform::PathToUtf8(draggingFiles_.front().filename()) + Tr("”")
+                    : std::string(Tr("打开 ")) + std::to_string(count) + Tr(" 个文件");
     } else if (sceneDrop) {
-        label = "绑定 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”";
+        label = std::string(Tr("绑定 “")) +
+                platform::PathToUtf8(draggingFiles_.front().filename()) + Tr("”");
     } else if (materialDrop) {
-        label = "打开 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”";
+        label = std::string(Tr("打开 “")) +
+                platform::PathToUtf8(draggingFiles_.front().filename()) + Tr("”");
     } else if (count > 1) {
-        label = "移动 " + std::to_string(count) + " 个项目";
+        label = std::string(Tr("移动 ")) + std::to_string(count) + Tr(" 个项目");
     } else {
-        label = "移动 “" + platform::PathToUtf8(draggingFiles_.front().filename()) + "”";
+        label = std::string(Tr("移动 “")) +
+                platform::PathToUtf8(draggingFiles_.front().filename()) + Tr("”");
     }
     const int labelPx = Px(12.0f);
     const float maxLabelWidth = std::max(S(40.0f), width_ - S(12.0f) - S(24.0f));

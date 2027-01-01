@@ -326,7 +326,7 @@ std::string SceneActionChannelLabel(const SceneObject* object, int channel) {
         return {};
     }
     static const char* kAxisNames[3] = {"X", "Y", "Z"};
-    return object->bones[static_cast<size_t>(boneIndex)].name + " 旋转 " + kAxisNames[axis];
+    return object->bones[static_cast<size_t>(boneIndex)].name + Tr(" 旋转 ") + kAxisNames[axis];
 }
 
 float SceneActionTimelineX(const Rect& timeline, double frame) {
@@ -740,7 +740,7 @@ SceneActionClip& EditorWorkspace::EnsureSceneActionClip(Panel& panel) {
     std::vector<SceneActionClip>& actions = panel.scene.doc.Actions();
     if (actions.empty()) {
         for (int suffix = 1;; ++suffix) {
-            const std::string candidate = "动作 " + std::to_string(suffix);
+            const std::string candidate = std::string(Tr("动作 ")) + std::to_string(suffix);
             bool taken = false;
             for (const SceneActionClip& clip : actions) {
                 if (clip.name == candidate) {
@@ -822,7 +822,7 @@ bool EditorWorkspace::CreateSceneAction(int panelId, const std::string& actionNa
     std::string name = actionName;
     if (name.empty()) {
         for (int suffix = 1;; ++suffix) {
-            const std::string candidate = "动作 " + std::to_string(suffix);
+            const std::string candidate = std::string(Tr("动作 ")) + std::to_string(suffix);
             bool taken = false;
             for (const SceneActionClip& clip : actions) {
                 if (clip.name == candidate) {
@@ -2457,25 +2457,27 @@ void EditorWorkspace::DrawSceneActionEditor(DrawList& drawList, Panel& panel) {
 
     // Header title with the active object name and current frame.
     const int titlePx = Px(12.0f);
-    std::string title = "动作编辑器";
+    std::string title = Tr("动作编辑器");
     if (action.collapsed) {
-        title += "  ·  点击展开";
+        title += Tr("  ·  点击展开");
         if (activeObject) {
-            title += "  ·  " + activeObject->name;
+            title += std::string(Tr("  ·  ")) + activeObject->name;
         }
     } else if (activeObject) {
-        title += "  ·  " + activeObject->name + "  ·  帧 " + std::to_string(currentFrame);
+        title += std::string(Tr("  ·  ")) + activeObject->name + Tr("  ·  帧 ") +
+                 std::to_string(currentFrame);
     } else {
-        title += "  ·  未选择物体";
+        title += Tr("  ·  未选择物体");
     }
     if (!action.collapsed) {
         const size_t selectedKeys = action.selectedKeyframes.size();
         if (selectedKeys == 1) {
-            title += "  ·  已选 1 个关键帧（Ctrl/Shift 加选 · Delete 删除）";
+            title += Tr("  ·  已选 1 个关键帧（Ctrl/Shift 加选 · Delete 删除）");
         } else if (selectedKeys == 2) {
-            title += "  ·  已选 2 个关键帧（T 曲线 · Delete 删除）";
+            title += Tr("  ·  已选 2 个关键帧（T 曲线 · Delete 删除）");
         } else if (selectedKeys > 2) {
-            title += "  ·  已选 " + std::to_string(selectedKeys) + " 个关键帧（Delete 删除）";
+            title += std::string(Tr("  ·  已选 ")) + std::to_string(selectedKeys) +
+                     Tr(" 个关键帧（Delete 删除）");
         }
     }
     const float titleX = layout.header.x + S(10.0f);
@@ -2539,6 +2541,7 @@ void EditorWorkspace::DrawSceneActionEditor(DrawList& drawList, Panel& panel) {
             }
         }
         if (!state.text.empty()) {
+            RawTextScope rawText;
             drawList.AddText(fonts_, textStart, baseline, state.text, kFaceRegular, px,
                              theme_.text);
         }
@@ -2556,7 +2559,7 @@ void EditorWorkspace::DrawSceneActionEditor(DrawList& drawList, Panel& panel) {
                       Px(10.0f), action.renameError, "动作名");
     } else if (layout.actionButton.w > 1.0f && layout.actionButton.h > 1.0f) {
         // Action selector: styled like a combo box with a downward chevron.
-        const std::string actionLabel = clip ? clip->name : std::string("无动作");
+        const std::string actionLabel = clip ? clip->name : std::string(Tr("无动作"));
         const Rect& rect = layout.actionButton;
         const bool hovered = mouseInDock && rect.contains(mouseX_, mouseY_);
         const bool open = action.actionDropdownOpen;
@@ -2609,7 +2612,7 @@ void EditorWorkspace::DrawSceneActionEditor(DrawList& drawList, Panel& panel) {
         const int endFrame = std::clamp(
             clip ? clip->endFrame : static_cast<int>(kSceneActionMaxFrame), 1,
             static_cast<int>(kSceneActionMaxFrame));
-        const std::string endLabel = "结束 " + std::to_string(endFrame);
+        const std::string endLabel = std::string(Tr("结束 ")) + std::to_string(endFrame);
         drawList.AddTextEllipsized(
             fonts_, field.x + S(6.0f), BaselineInRect(field, kFaceRegular, px), endLabel,
             kFaceRegular, px, clip ? theme_.text : theme_.textFaint,
@@ -2664,7 +2667,7 @@ void EditorWorkspace::DrawSceneActionEditor(DrawList& drawList, Panel& panel) {
     drawList.AddTextEllipsized(
         fonts_, layout.objectRow.x + S(10.0f),
         BaselineInRect(layout.objectRow, kFaceBold, rowPx),
-        activeObject ? activeObject->name : std::string("未选择物体"), kFaceBold, rowPx,
+        activeObject ? activeObject->name : std::string(Tr("未选择物体")), kFaceBold, rowPx,
         activeObject ? theme_.text : theme_.textFaint, layout.objectRow.w - S(18.0f));
 
     // Transform channel rows followed by one 3-axis rotation row per bone.
@@ -2929,9 +2932,10 @@ void EditorWorkspace::DrawSceneActionEditor(DrawList& drawList, Panel& panel) {
             drawList.AddTextEllipsized(
                 fonts_, curve.title.x, BaselineInRect(curve.title, kFaceBold, titlePx),
                 "函数曲线", kFaceBold, titlePx, theme_.text, curve.title.w);
-            const std::string subtitle = "帧 " + std::to_string(editor.frameA) + " → " +
+            const std::string subtitle = std::string(Tr("帧 ")) +
+                                         std::to_string(editor.frameA) + " → " +
                                          std::to_string(editor.frameB) +
-                                         "  ·  选择两个关键帧之间的插值";
+                                         Tr("  ·  选择两个关键帧之间的插值");
             const int subtitlePx = Px(9.0f);
             drawList.AddTextEllipsized(
                 fonts_, curve.subtitle.x,

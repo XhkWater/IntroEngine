@@ -28,4 +28,23 @@ bool SaveLanguagePreference(const std::filesystem::path& path, Language language
 // stay in their original Chinese so no UI text disappears.
 const char* Tr(const char* chinese);
 
+// Automatic translation applied by the text renderer (DrawList::AddText and
+// FontAtlas::Measure). Behaves like Tr() but can be suspended while drawing
+// raw content (source code, terminal output, user-editable fields) so literal
+// user data is never rewritten by the dictionary.
+const char* TranslateUiText(const char* text);
+bool UiTextTranslationEnabled();
+
+// RAII scope that suspends TranslateUiText() for its lifetime.
+class RawTextScope {
+public:
+    RawTextScope();
+    ~RawTextScope();
+    RawTextScope(const RawTextScope&) = delete;
+    RawTextScope& operator=(const RawTextScope&) = delete;
+
+private:
+    bool previous_ = true;
+};
+
 } // namespace intro

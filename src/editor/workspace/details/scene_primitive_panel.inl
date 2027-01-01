@@ -116,10 +116,10 @@ std::string EditorWorkspace::ScenePrimitivePanelHudText() const {
     }
     const ScenePrimitivePanelState& state = scenePrimitivePanel_;
     std::string status = state.choice == 9
-                             ? "创建圆形"
-                             : (state.choice == 10 ? "创建圆环"
-                                                   : "创建圆锥（底部顶点数）");
-    status += "   顶点数 " + std::to_string(ScenePrimitivePanelVertexCount());
+                             ? Tr("创建圆形")
+                             : (state.choice == 10 ? Tr("创建圆环")
+                                                   : Tr("创建圆锥（底部顶点数）"));
+    status += std::string(Tr("   顶点数 ")) + std::to_string(ScenePrimitivePanelVertexCount());
     if (!state.text.empty()) {
         const int size = static_cast<int>(state.text.size());
         const int caret = state.textSelected
@@ -128,10 +128,10 @@ std::string EditorWorkspace::ScenePrimitivePanelHudText() const {
         const std::string shown = state.text.substr(0, static_cast<size_t>(caret)) +
                                   "|" +
                                   state.text.substr(static_cast<size_t>(caret));
-        status += "   输入: " + shown;
+        status += std::string(Tr("   输入: ")) + shown;
     }
     status +=
-        "   Enter/LMB 确认 · Esc/RMB 取消 · ↑/↓ 或滚轮调整 · ←/→ 移动光标 · 数字键输入顶点数";
+        Tr("   Enter/LMB 确认 · Esc/RMB 取消 · ↑/↓ 或滚轮调整 · ←/→ 移动光标 · 数字键输入顶点数");
     return status;
 }
 

@@ -51,8 +51,8 @@ void CodeEditor::DrawField(DrawList& drawList, const Rect& rect, const TextEditS
     }
     if (field.text.empty()) {
         if (!placeholder.empty()) {
-            drawList.AddTextEllipsized(fonts_, textX, baseline, placeholder, kRegularFace, px,
-                                       theme_.textFaint, inner.w);
+            drawList.AddTextEllipsized(fonts_, textX, baseline, Tr(placeholder.c_str()),
+                                       kRegularFace, px, theme_.textFaint, inner.w);
         }
     } else {
         drawList.AddText(fonts_, textX, baseline, field.text, kRegularFace, px, theme_.text);
@@ -267,11 +267,11 @@ void CodeEditor::DrawUnsupportedState(DrawList& drawList, const Tab& tab) {
                                        px, color, maxWidth);
         }
     };
-    centered("暂不支持此格式", kFaceBold, Px(15.0f), theme_.textDim, centerY - S(12.0f),
-             S(26.0f));
+    centered(Tr("暂不支持此格式"), kFaceBold, Px(15.0f), theme_.textDim,
+             centerY - S(12.0f), S(26.0f));
     if (!tab.unsupportedDetail.empty()) {
-        centered(tab.unsupportedDetail, kRegularFace, Px(12.0f), theme_.textFaint,
-                 centerY + S(16.0f), S(20.0f));
+        centered(Tr(tab.unsupportedDetail.c_str()), kRegularFace, Px(12.0f),
+                 theme_.textFaint, centerY + S(16.0f), S(20.0f));
     }
     drawList.ResetScissor();
 }
@@ -285,7 +285,7 @@ void CodeEditor::DrawStatusBar(DrawList& drawList) {
                      WithAlpha(theme_.divider, 180));
     const int px = Px(11.5f);
     const Tab* tab = Active();
-    const std::string baselineText = "就绪";
+    const std::string baselineText = Tr("就绪");
     float rightX = statusBar_.right() - S(10.0f);
     auto drawRight = [&](const std::string& text) {
         const float width = fonts_.Measure(text, kRegularFace, px);
@@ -298,12 +298,12 @@ void CodeEditor::DrawStatusBar(DrawList& drawList) {
         rightX -= S(14.0f);
     };
     if (tab) {
-        drawRight(CodeLanguageDisplayName(tab->language));
+        drawRight(Tr(CodeLanguageDisplayName(tab->language)));
         drawRight("UTF-8");
         if (!tab->unsupported) {
             // The placeholder has no text cursor: no line / column readout.
-            drawRight("空格: 4");
-            drawRight("行 " + std::to_string(ActiveLine()) + ", 列 " +
+            drawRight(Tr("空格: 4"));
+            drawRight(std::string(Tr("行 ")) + std::to_string(ActiveLine()) + Tr(", 列 ") +
                       std::to_string(ActiveColumn()));
         }
         std::filesystem::path display = tab->path;
@@ -320,7 +320,7 @@ void CodeEditor::DrawStatusBar(DrawList& drawList) {
             }
         }
         if (!error_.empty()) {
-            left = error_;
+            left = Tr(error_.c_str());
         }
         const float maxLeft = std::max(0.0f, rightX - S(6.0f) - (statusBar_.x + S(10.0f)));
         if (maxLeft > 0.0f) {
@@ -362,10 +362,10 @@ void CodeEditor::DrawEmptyState(DrawList& drawList) {
                              face, px, color);
         }
     };
-    centered("代码编辑器", kFaceBold, Px(16.0f), theme_.textDim, centerY, S(26.0f));
-    centered("将文件拖到代码编辑器以打开", kRegularFace, Px(12.5f), theme_.textFaint,
+    centered(Tr("代码编辑器"), kFaceBold, Px(16.0f), theme_.textDim, centerY, S(26.0f));
+    centered(Tr("将文件拖到代码编辑器以打开"), kRegularFace, Px(12.5f), theme_.textFaint,
              centerY + S(28.0f), S(22.0f));
-    centered("Ctrl+F 查找   Ctrl+H 替换   Ctrl+G 转到行", kRegularFace, Px(12.0f),
+    centered(Tr("Ctrl+F 查找   Ctrl+H 替换   Ctrl+G 转到行"), kRegularFace, Px(12.0f),
              theme_.textFaint, centerY + S(52.0f), S(22.0f));
     drawList.ResetScissor();
 }
@@ -385,7 +385,7 @@ void CodeEditor::DrawFindBar(DrawList& drawList) {
         drawList.AddText(fonts_, findBar_.x + S(12.0f),
                          BaselineInRect({findBar_.x, findBar_.y + S(7.0f), S(54.0f), S(28.0f)},
                                         kRegularFace, labelPx),
-                         "转到行", kRegularFace, labelPx, theme_.textDim);
+                         Tr("转到行"), kRegularFace, labelPx, theme_.textDim);
         DrawField(drawList, gotoField_, gotoInput_, "输入行号，按 Enter 跳转",
                   fieldFocus_ == FieldFocus::Goto);
         if (!gotoError_.empty()) {
@@ -394,7 +394,8 @@ void CodeEditor::DrawFindBar(DrawList& drawList) {
                 BaselineInRect({findBar_.x, findBar_.y + S(40.0f), findBar_.w - S(24.0f),
                                 S(18.0f)},
                                kRegularFace, Px(11.5f)),
-                gotoError_, kRegularFace, Px(11.5f), theme_.danger, findBar_.w - S(24.0f));
+                Tr(gotoError_.c_str()), kRegularFace, Px(11.5f), theme_.danger,
+                findBar_.w - S(24.0f));
         } else {
             // Small hint on the right of the row: current line / total lines.
             if (const Tab* tab = Active()) {
@@ -418,10 +419,10 @@ void CodeEditor::DrawFindBar(DrawList& drawList) {
     Color countColor = theme_.textFaint;
     if (!findInput_.text.empty()) {
         if (!findError_.empty()) {
-            countText = findError_;
+            countText = Tr(findError_.c_str());
             countColor = theme_.danger;
         } else if (matches_.empty()) {
-            countText = "无结果";
+            countText = Tr("无结果");
             countColor = theme_.danger;
         } else {
             countText = std::to_string(currentMatch_ >= 0 ? currentMatch_ + 1 : 0) + " / " +
@@ -507,12 +508,16 @@ void CodeEditor::DrawFindBar(DrawList& drawList) {
                              BaselineInRect(rect, kRegularFace, labelPx), label, kRegularFace,
                              labelPx, primary ? theme_.accentText : theme_.text);
         };
-        drawButton(replaceButton_, "替换", false);
-        drawButton(replaceAll_, "全部替换", true);
+        drawButton(replaceButton_, Tr("替换"), false);
+        drawButton(replaceAll_, Tr("全部替换"), true);
     }
 }
 
 void CodeEditor::Draw(DrawList& drawList, const Rect& body) {
+    // Source text, file names and completion labels are raw user content and
+    // must never be rewritten by the UI dictionary; UI captions in this panel
+    // opt in explicitly through Tr().
+    RawTextScope rawText;
     Layout(body);
     if (body.w <= 0.0f || body.h <= 0.0f) {
         return;

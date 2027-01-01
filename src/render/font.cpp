@@ -2,6 +2,7 @@
 #include "render/font.h"
 
 #include "core/common.h"
+#include "core/i18n.h"
 #include "core/log.h"
 #include "core/platform.h"
 
@@ -203,6 +204,13 @@ const GlyphInfo* FontAtlas::GetGlyph(int face, int pixelSize, uint32_t codepoint
 }
 
 float FontAtlas::Measure(const std::string& text, int face, int pixelSize) const {
+    // Mirror DrawList::AddText so layouts measured from Chinese literals match
+    // the English text that is actually rendered.
+    const char* mapped = TranslateUiText(text.c_str());
+    if (mapped != text.c_str()) {
+        const std::string translated(mapped);
+        return MeasurePrefix(translated, translated.size(), face, pixelSize);
+    }
     return MeasurePrefix(text, text.size(), face, pixelSize);
 }
 

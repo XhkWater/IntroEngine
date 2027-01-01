@@ -867,7 +867,8 @@ void MaterialEditor::Impl::DrawInspector(DrawList& dl) {
         if (focused) {
             const float textStart = field.x + S(9.0f);
             const int editPx = valuePx;
-            dl.AddText(fonts, textStart, Baseline(field, kFaceRegular, editPx), editText.text,
+            RawTextScope rawText;
+        dl.AddText(fonts, textStart, Baseline(field, kFaceRegular, editPx), editText.text,
                        kFaceRegular, editPx, palette.text);
             const bool blink = std::fmod(lastTime - static_cast<float>(editText.blinkStart), 1.0f) < 0.62f;
             if (blink) {
@@ -938,6 +939,7 @@ void MaterialEditor::Impl::DrawInspector(DrawList& dl) {
                        kFaceBold, letterPx, channelColors[c]);
             if (focused) {
                 const float textStart = f.x + S(16.5f);
+                RawTextScope rawText;
                 dl.AddText(fonts, textStart, Baseline(f, kFaceRegular, numberPx), editText.text,
                            kFaceRegular, numberPx, palette.text);
                 const bool blink = std::fmod(lastTime - static_cast<float>(editText.blinkStart), 1.0f) < 0.62f;
@@ -1024,9 +1026,9 @@ void MaterialEditor::Impl::DrawInspector(DrawList& dl) {
         if (image) {
             const bool external = std::filesystem::path(node.imagePath).is_absolute();
             meta = std::to_string(image->width) + " × " + std::to_string(image->height) + " · " +
-                   (external ? "外部文件" : "项目内文件");
+                   Tr(external ? "外部文件" : "项目内文件");
             if (!reachable) {
-                meta += " · 未连接输出";
+                meta += Tr(" · 未连接输出");
             }
             metaColor = palette.textDim;
         } else if (failed) {
@@ -1082,7 +1084,7 @@ void MaterialEditor::Impl::DrawInspector(DrawList& dl) {
             const std::string message =
                 gpuImageError.find(node.imagePath) != std::string::npos
                     ? gpuImageError
-                    : ("图片纹理无法加载：" + node.imagePath);
+                    : (std::string(Tr("图片纹理无法加载：")) + node.imagePath);
             y = DrawWrappedText(dl, message, x, y, right - x, kFaceRegular, Px(10.2f),
                                 palette.danger, S(2.5f));
             y += S(5.0f);
@@ -1191,6 +1193,7 @@ void MaterialEditor::Impl::DrawRampEditor(DrawList& dl, const GraphNode& node, f
                        letterPx, channelColors[c]);
             if (focused) {
                 const float textStart = f.x + S(14.5f);
+                RawTextScope rawText;
                 dl.AddText(fonts, textStart, Baseline(f, kFaceRegular, numberPx), editText.text,
                            kFaceRegular, numberPx, palette.text);
                 const bool blink = std::fmod(lastTime - static_cast<float>(editText.blinkStart), 1.0f) < 0.62f;
@@ -1230,6 +1233,7 @@ void MaterialEditor::Impl::DrawRampEditor(DrawList& dl, const GraphNode& node, f
         DrawFieldBox(dl, positionRect, posHover || posDragging, posFocused, position, palette.accent);
         if (posFocused) {
             const float textStart = positionRect.x + S(6.0f);
+            RawTextScope rawText;
             dl.AddText(fonts, textStart, Baseline(positionRect, kFaceRegular, numberPx), editText.text,
                        kFaceRegular, numberPx, palette.text);
             const bool blink = std::fmod(lastTime - static_cast<float>(editText.blinkStart), 1.0f) < 0.62f;
@@ -1413,9 +1417,9 @@ void MaterialEditor::Impl::DrawBakePanel(DrawList& dl) {
     const bool activeJob = bakeJob.active;
     const Color startBg = activeJob ? WithAlpha(palette.accent, 135) : palette.accent;
     DrawButton(dl, bakeStartRect,
-               activeJob ? ("正在烘焙 " + std::to_string(bakeJob.next + 1) + " / " +
-                            std::to_string(bakeJob.maps.size()))
-                         : "开始烘焙",
+               activeJob ? (std::string(Tr("正在烘焙 ")) + std::to_string(bakeJob.next + 1) +
+                            " / " + std::to_string(bakeJob.maps.size()))
+                         : Tr("开始烘焙"),
                startBg, palette.accentHover, WithAlpha(palette.accentHover, 150),
                palette.accentText, startHover, true);
     Hit startHit;
@@ -1505,7 +1509,7 @@ void MaterialEditor::Impl::DrawStatus(DrawList& dl) {
         leftText = "正在保存…";
         leftColor = palette.textDim;
     } else {
-        leftText = "已保存 · " + MaterialRelativeLabel();
+        leftText = std::string(Tr("已保存 · ")) + MaterialRelativeLabel();
         leftColor = palette.textMuted;
     }
     Rect leftRect{leftX, statusRect.y, statusRect.w * 0.46f, statusRect.h};
@@ -1516,8 +1520,8 @@ void MaterialEditor::Impl::DrawStatus(DrawList& dl) {
                              kFaceRegular, px, leftColor, leftMax - S(12.0f));
     }
     const std::string rightText =
-        hasDocument ? std::to_string(graph.nodes.size()) + " 个节点  ·  " +
-                          std::to_string(graph.links.size()) + " 条连接"
+        hasDocument ? std::to_string(graph.nodes.size()) + Tr(" 个节点  ·  ") +
+                          std::to_string(graph.links.size()) + Tr(" 条连接")
                     : std::string();
     const float rightW = fonts.Measure(rightText, kFaceRegular, px);
     const float rightX = statusRect.right() - S(15.0f) - rightW;
@@ -1664,6 +1668,7 @@ void MaterialEditor::Impl::DrawSaveDialog(DrawList& dl) {
         dl.AddText(fonts, input.x + textInset, baseline, "例如 forge_copper.imaterial",
                    kFaceRegular, inputPx, palette.textMuted);
     } else {
+        RawTextScope rawText;
         dl.AddText(fonts, input.x + textInset, baseline, saveDialogText.text, kFaceRegular,
                    inputPx, palette.text);
     }

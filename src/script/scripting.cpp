@@ -1,6 +1,7 @@
 #include "script/scripting.h"
 
 #include "scene/scene.h"
+#include "core/i18n.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -1289,9 +1290,9 @@ void ParseComponentBody(const std::vector<Tok>& toks, size_t bodyBegin, size_t b
                 continue;
             }
             if (errors != nullptr) {
-                errors->push_back("脚本 " + relativePath + " 的组件类 " + className +
-                                  "：" + token.text +
-                                  " 必须标记在形如 void Method(args...) 的成员函数前");
+                errors->push_back(std::string(Tr("脚本 ")) + relativePath + Tr(" 的组件类 ") + className +
+                                  Tr("：") + token.text +
+                                  Tr(" 必须标记在形如 void Method(args...) 的成员函数前"));
             }
             i = std::max(SkipClassMember(toks, i, bodyEnd), i + 1);
             continue;
@@ -1300,8 +1301,8 @@ void ParseComponentBody(const std::vector<Tok>& toks, size_t bodyBegin, size_t b
             token.kind == TokKind::Ident && token.text == "IE_FIELD";
         if (startsWithFieldMarker && access != Access::Public) {
             if (errors != nullptr) {
-                errors->push_back("脚本 " + relativePath + " 的组件类 " + className +
-                                  "：IE_FIELD 只能用于 public 成员");
+                errors->push_back(std::string(Tr("脚本 ")) + relativePath + Tr(" 的组件类 ") + className +
+                                  Tr("：IE_FIELD 只能用于 public 成员"));
             }
             i = std::max(SkipClassMember(toks, i, bodyEnd), i + 1);
             continue;
@@ -1327,10 +1328,10 @@ void ParseComponentBody(const std::vector<Tok>& toks, size_t bodyBegin, size_t b
                 after > i) {
                 if (annotated && fields.empty() && errors != nullptr) {
                     errors->push_back(
-                        "脚本 " + relativePath + " 的组件类 " + className +
-                        "：IE_FIELD 只能标记受支持的 public 实例字段（float / double / int / "
-                        "bool / IE::Vector2 / IE::Vector3 / IE::Vector4 / std::string；"
-                        "不能是 static、const、指针、引用或数组）");
+                        std::string(Tr("脚本 ")) + relativePath + Tr(" 的组件类 ") + className +
+                        Tr("：IE_FIELD 只能标记受支持的 public 实例字段（float / double / int / "
+                           "bool / IE::Vector2 / IE::Vector3 / IE::Vector4 / std::string；"
+                           "不能是 static、const、指针、引用或数组）"));
                     i = after;
                     continue;
                 }
@@ -1348,10 +1349,10 @@ void ParseComponentBody(const std::vector<Tok>& toks, size_t bodyBegin, size_t b
             }
             if (startsWithFieldMarker && errors != nullptr) {
                 errors->push_back(
-                    "脚本 " + relativePath + " 的组件类 " + className +
-                    "：IE_FIELD 只能标记受支持的 public 实例字段（float / double / int / "
-                    "bool / IE::Vector2 / IE::Vector3 / IE::Vector4 / std::string；"
-                    "不能是 static、const、指针、引用或数组）");
+                    std::string(Tr("脚本 ")) + relativePath + Tr(" 的组件类 ") + className +
+                    Tr("：IE_FIELD 只能标记受支持的 public 实例字段（float / double / int / "
+                       "bool / IE::Vector2 / IE::Vector3 / IE::Vector4 / std::string；"
+                       "不能是 static、const、指针、引用或数组）"));
             }
         }
         const size_t next = SkipClassMember(toks, i, bodyEnd);
@@ -2286,8 +2287,8 @@ ScriptParseResult ParseScriptSource(const std::string& source,
         }
         const size_t close = MatchBrace(toks, brace);
         if (close > toks.size()) {
-            result.errors.push_back("脚本 " + relativePath + " 中的组件类 " + className +
-                                    " 缺少结束大括号 '}'");
+            result.errors.push_back(std::string(Tr("脚本 ")) + relativePath + Tr(" 中的组件类 ") + className +
+                                    Tr(" 缺少结束大括号 '}'"));
             return result;
         }
         ParseComponentBody(toks, brace + 1, close - 1, defaultPublic, derivesNetworkBehaviour,
@@ -2295,8 +2296,8 @@ ScriptParseResult ParseScriptSource(const std::string& source,
         i = close - 1;
     }
     if (result.classes.empty()) {
-        result.errors.push_back("脚本 " + relativePath +
-                                " 中没有找到继承自 IE::Component 的组件类");
+        result.errors.push_back(std::string(Tr("脚本 ")) + relativePath +
+                                Tr(" 中没有找到继承自 IE::Component 的组件类"));
     }
     return result;
 }
@@ -2353,7 +2354,7 @@ ScriptGlueResult GenerateWebScriptGlue(
         const std::filesystem::path abs =
             (root / std::filesystem::path(Utf8ToWide(rel))).lexically_normal();
         if (!std::filesystem::is_regular_file(abs, ec)) {
-            result.messages.push_back("找不到脚本文件：" + rel);
+            result.messages.push_back(std::string(Tr("找不到脚本文件：")) + rel);
             continue;
         }
         std::ifstream input(abs, std::ios::binary);
@@ -2375,8 +2376,8 @@ ScriptGlueResult GenerateWebScriptGlue(
     }
     result.glue = GenerateGlueSource(result.classes, absoluteScripts, true);
     result.success = true;
-    result.summary = "已生成 Web 脚本胶水（" + std::to_string(result.classes.size()) +
-                     " 个组件类）";
+    result.summary = std::string(Tr("已生成 Web 脚本胶水（")) + std::to_string(result.classes.size()) +
+                     Tr(" 个组件类）");
     return result;
 }
 
@@ -2419,7 +2420,7 @@ ScriptBuildResult CompileProjectScriptPaths(
             (root / std::filesystem::path(Utf8ToWide(rel))).lexically_normal();
         if (!std::filesystem::is_regular_file(abs, ec)) {
             result.messages.push_back(
-                {ScriptMessage::Kind::Error, "找不到脚本文件：" + rel});
+                {ScriptMessage::Kind::Error, std::string(Tr("找不到脚本文件：")) + rel});
             parseFailed = true;
             continue;
         }
@@ -2458,8 +2459,8 @@ ScriptBuildResult CompileProjectScriptPaths(
     if (!ec && dllSize > 0 && cachedFingerprint == fingerprint) {
         result.success = true;
         result.didCompile = false;
-        result.summary = "脚本未变化，已跳过编译（共 " +
-                         std::to_string(classes.size()) + " 个组件类）";
+        result.summary = std::string(Tr("脚本未变化，已跳过编译（共 ")) +
+                         std::to_string(classes.size()) + Tr(" 个组件类）");
         return result;
     }
     // Never let an old "last build succeeded" stamp survive the start of a
@@ -2592,18 +2593,18 @@ ScriptBuildResult CompileProjectScriptPaths(
             std::ofstream stamp(cachePath, std::ios::binary | std::ios::trunc);
             stamp << fingerprint << '\n';
         }
-        result.summary = "编译成功：" + std::to_string(classes.size()) + " 个组件类";
+        result.summary = std::string(Tr("编译成功：")) + std::to_string(classes.size()) + Tr(" 个组件类");
         if (warningCount > 0) {
-            result.summary += "，" + std::to_string(warningCount) + " 条警告";
+            result.summary += std::string(Tr("，")) + std::to_string(warningCount) + Tr(" 条警告");
         }
         return result;
     }
     if (errorCount == 0) {
         result.messages.push_back({ScriptMessage::Kind::Error,
-                                   "编译器退出码 " + std::to_string(exitCode) +
-                                       "，未解析到具体诊断信息"});
+                                   std::string(Tr("编译器退出码 ")) + std::to_string(exitCode) +
+                                       Tr("，未解析到具体诊断信息")});
     }
-    result.summary = "编译失败：" + std::to_string(std::max(1, errorCount)) + " 个错误";
+    result.summary = std::string(Tr("编译失败：")) + std::to_string(std::max(1, errorCount)) + Tr(" 个错误");
     return result;
 }
 
@@ -2626,7 +2627,7 @@ bool ScriptLibrary::Load(const std::filesystem::path& dllPath, std::string* erro
     HMODULE module = LoadLibraryW(dllPath.c_str());
     if (!module) {
         if (error) {
-            *error = "无法加载脚本库：" + Utf8FromWide(dllPath.wstring());
+            *error = std::string(Tr("无法加载脚本库：")) + Utf8FromWide(dllPath.wstring());
         }
         return false;
     }

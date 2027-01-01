@@ -44,7 +44,7 @@ bool EditorWorkspace::SetProjectName(const std::string& name, std::string* error
     metadata["name"] = trimmed;
     std::string writeError;
     if (!platform::WriteFileAtomically(metadataPath, metadata.dump(2) + "\n", &writeError)) {
-        return fail("无法写入 project.intro：" + writeError);
+        return fail(std::string(Tr("无法写入 project.intro：")) + writeError);
     }
     if (error) {
         error->clear();
@@ -275,7 +275,7 @@ void EditorWorkspace::AddTerminalSessionToPanel(Panel& panel) {
     }
     Panel::TerminalSession session;
     const int number = panel.nextTerminalNumber++;
-    session.title = number <= 1 ? std::string("终端") : "终端 " + std::to_string(number);
+    session.title = number <= 1 ? std::string(Tr("终端")) : std::string(Tr("终端 ")) + std::to_string(number);
     session.terminal = std::move(terminal);
     panel.terminals.push_back(std::move(session));
 }

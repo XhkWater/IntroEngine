@@ -266,7 +266,7 @@ CompletionResult CppCompletions(const std::string& text, std::size_t caretInput)
         for (const UserType& type : documentIndex.types) {
             CompletionItem item;
             item.label = type.name;
-            item.detail = "class " + type.name + "（当前文件）";
+            item.detail = "class " + type.name + Tr("（当前文件）");
             item.insertText = type.name;
             item.kind = CompletionKind::Type;
             AddCandidate(candidates, item, result.prefix, 0, order++);
@@ -454,7 +454,7 @@ CompletionResult CppCompletions(const std::string& text, std::size_t caretInput)
             seen.insert(word);
             CompletionItem item;
             item.label = word;
-            item.detail = "当前文件";
+            item.detail = Tr("当前文件");
             item.insertText = word;
             item.kind = CompletionKind::Variable;
             AddCandidate(candidates, item, result.prefix, 3, order++);

@@ -1675,8 +1675,10 @@ void EditorWorkspace::ConfirmSceneTransformModal() {
         } else if (boneJointTarget) {
             historyLabel = "移动骨骼端点";
         } else if (areaLightTarget) {
-            historyLabel = objectCount > 1 ? "缩放 " + std::to_string(objectCount) + " 个区域光"
-                                           : "缩放发光区域";
+            historyLabel = objectCount > 1
+                               ? std::string(Tr("缩放 ")) + std::to_string(objectCount) +
+                                     Tr(" 个区域光")
+                               : std::string(Tr("缩放发光区域"));
         } else if (colliderTarget) {
             historyLabel = mode == SceneTransformMode::Grab
                                ? "移动碰撞体"
@@ -1686,19 +1688,21 @@ void EditorWorkspace::ConfirmSceneTransformModal() {
                                ? "移动顶点"
                                : (mode == SceneTransformMode::Rotate ? "旋转顶点" : "缩放顶点");
             if (vertexCount > 1) {
-                historyLabel = (mode == SceneTransformMode::Grab
-                                    ? "移动 "
-                                    : (mode == SceneTransformMode::Rotate ? "旋转 " : "缩放 ")) +
-                               std::to_string(vertexCount) + " 个顶点";
+                historyLabel = std::string(Tr(mode == SceneTransformMode::Grab
+                                                  ? "移动 "
+                                                  : (mode == SceneTransformMode::Rotate
+                                                         ? "旋转 "
+                                                         : "缩放 "))) +
+                               std::to_string(vertexCount) + Tr(" 个顶点");
             }
         } else {
             historyLabel = mode == SceneTransformMode::Grab
                                ? "移动"
                                : (mode == SceneTransformMode::Rotate ? "旋转" : "缩放");
             if (objectCount > 1) {
-                historyLabel += " " + std::to_string(objectCount) + " 个物体";
+                historyLabel += " " + std::to_string(objectCount) + Tr(" 个物体");
             } else {
-                historyLabel += "物体";
+                historyLabel += Tr("物体");
             }
         }
         CommitSceneHistory(*panel, historyLabel);
@@ -2032,7 +2036,7 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
         drawList.AddCircle(pivotScreen, S(4.5f), Color{255, 255, 255, 240}, 24);
         drawList.AddRing(pivotScreen, S(7.5f), S(5.5f), WithAlpha(theme_.accent, 240), 24);
         const std::string title =
-            std::string(grab ? "移动 UV" : (rotate ? "旋转 UV" : "缩放 UV")) + " (" +
+            std::string(Tr(grab ? "移动 UV" : (rotate ? "旋转 UV" : "缩放 UV"))) + " (" +
             Shortcuts().Display(grab ? ShortcutAction::SceneGrab
                                      : (rotate ? ShortcutAction::SceneRotate
                                                : ShortcutAction::SceneScale)) +
@@ -2042,19 +2046,21 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
                                    ? "U"
                                    : (guideAxis == SceneTransformAxis::Y ? "V" : "自由");
         if (grab) {
-            std::snprintf(buffer, sizeof(buffer), "%s   轴: %s   \xCE\x94U %.3f  \xCE\x94V %.3f",
+            std::snprintf(buffer, sizeof(buffer),
+                          Tr("%s   轴: %s   \xCE\x94U %.3f  \xCE\x94V %.3f"),
                           title.c_str(), axisName, static_cast<double>(transformModal_.lastDelta.x),
                           static_cast<double>(transformModal_.lastDelta.y));
         } else if (rotate) {
             std::snprintf(buffer, sizeof(buffer), "%s   %.1f\xC2\xB0", title.c_str(),
                           static_cast<double>(transformModal_.lastAngle * 180.0f / kPi));
         } else {
-            std::snprintf(buffer, sizeof(buffer), "%s   轴: %s   倍率 %.3f", title.c_str(),
-                          axisName, static_cast<double>(transformModal_.lastFactor));
+            std::snprintf(buffer, sizeof(buffer), Tr("%s   轴: %s   倍率 %.3f"),
+                          title.c_str(), axisName,
+                          static_cast<double>(transformModal_.lastFactor));
         }
         std::string status = buffer;
         if (numericInput) {
-            status += "   输入: " + SceneTransformModalNumericField();
+            status += std::string(Tr("   输入: ")) + SceneTransformModalNumericField();
         }
         const std::string hint =
             "Enter/LMB 确认 · Esc/RMB 取消 · X=U / Y=V 约束轴 · 数字键输入增量";
@@ -2194,31 +2200,31 @@ void EditorWorkspace::DrawSceneTransformHud(DrawList& drawList, const Panel& pan
                               ? Vec3{0.0f, 0.0f, 1.0f}
                               : transformModal_.extrudeNormal));
         const float distance = Dot(transformModal_.lastDelta, direction);
-        std::snprintf(buffer, sizeof(buffer), "%s   方向: %s   距离 %.3f", title.c_str(),
+        std::snprintf(buffer, sizeof(buffer), Tr("%s   方向: %s   距离 %.3f"), title.c_str(),
                       axisName, static_cast<double>(distance));
     } else if (transformModal_.mode == SceneTransformMode::Grab) {
-        std::snprintf(buffer, sizeof(buffer), "%s   轴: %s   ΔX %.3f  ΔY %.3f  ΔZ %.3f",
+        std::snprintf(buffer, sizeof(buffer), Tr("%s   轴: %s   ΔX %.3f  ΔY %.3f  ΔZ %.3f"),
                       title.c_str(), axisName, static_cast<double>(transformModal_.lastDelta.x),
                       static_cast<double>(transformModal_.lastDelta.y),
                       static_cast<double>(transformModal_.lastDelta.z));
     } else if (transformModal_.mode == SceneTransformMode::Rotate) {
-        std::snprintf(buffer, sizeof(buffer), "%s   轴: %s   %.1f°", title.c_str(), axisName,
+        std::snprintf(buffer, sizeof(buffer), Tr("%s   轴: %s   %.1f°"), title.c_str(), axisName,
                       static_cast<double>(transformModal_.lastAngle * 180.0f / kPi));
     } else {
-        std::snprintf(buffer, sizeof(buffer), "%s   轴: %s   倍率 %.3f", title.c_str(), axisName,
-                      static_cast<double>(transformModal_.lastFactor));
+        std::snprintf(buffer, sizeof(buffer), Tr("%s   轴: %s   倍率 %.3f"), title.c_str(),
+                      axisName, static_cast<double>(transformModal_.lastFactor));
     }
     std::string status = buffer;
     const std::string axisHint = Shortcuts().Display(ShortcutAction::SceneAxisX) + "/" +
                                  Shortcuts().Display(ShortcutAction::SceneAxisY) + "/" +
                                  Shortcuts().Display(ShortcutAction::SceneAxisZ);
     if (numericInput) {
-        status += "   键盘输入: " + SceneTransformModalNumericField();
-        status += "   Enter/LMB 确认 · Esc/RMB 取消 · ←/→ 光标 · Backspace 删除 · " +
-                  axisHint + " 轴";
+        status += std::string(Tr("   键盘输入: ")) + SceneTransformModalNumericField();
+        status += std::string(Tr("   Enter/LMB 确认 · Esc/RMB 取消 · ←/→ 光标 · Backspace 删除 · ")) +
+                  axisHint + Tr(" 轴");
     } else {
-        status += "   Enter/LMB 确认 · Esc/RMB 取消 · " + axisHint +
-                  " 约束轴 · 数字键输入增量";
+        status += std::string(Tr("   Enter/LMB 确认 · Esc/RMB 取消 · ")) + axisHint +
+                  Tr(" 约束轴 · 数字键输入增量");
     }
     const int hudPx = Px(13.0f);
     const float textWidth = fonts_.Measure(status, kFaceRegular, hudPx);
@@ -2244,8 +2250,8 @@ void EditorWorkspace::DrawSceneFlyHud(DrawList& drawList, const Panel& panel) {
     char speedText[32]{};
     std::snprintf(speedText, sizeof(speedText), "%.1f",
                   static_cast<double>(sceneFly_.speed));
-    const std::string title = std::string("飞行导航   速度 ") + speedText +
-                              " 单位/秒 · Shift 加速 · Ctrl 减速";
+    const std::string title = std::string(Tr("飞行导航   速度 ")) + speedText +
+                              Tr(" 单位/秒 · Shift 加速 · Ctrl 减速");
     const std::string hint =
         "W/A/S/D 移动 · E/Q 升降 · 鼠标 转向 · 滚轮 调速 · 左键/Enter 确认 · "
         "右键/Esc 取消";
@@ -2290,10 +2296,11 @@ void EditorWorkspace::DrawSceneCameraPreviewHud(DrawList& drawList, const Panel&
         name = object->name;
     }
     const std::string title =
-        name.empty() ? std::string("相机预览") : "相机预览  " + name;
+        name.empty() ? std::string(Tr("相机预览")) : std::string(Tr("相机预览  ")) + name;
     const std::string key = Shortcuts().Display(ShortcutAction::SceneCameraPreview);
     const std::string hint =
-        (key.empty() ? std::string("相机预览快捷键") : "按 " + key) + " 或 Esc 退出预览";
+        (key.empty() ? std::string(Tr("相机预览快捷键")) : std::string(Tr("按 ")) + key) +
+        Tr(" 或 Esc 退出预览");
     const int titlePx = Px(12.0f);
     const int hintPx = Px(11.0f);
     const float titleWidth = fonts_.Measure(title, kFaceBold, titlePx);

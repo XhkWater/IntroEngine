@@ -617,8 +617,8 @@ void EditorWorkspace::DrawOutlinerDragOverlay(DrawList& drawList) {
     DrawLayerScope overlay(drawList, DrawLayer::Overlay);
     const std::string label =
         outlinerDragIds_.size() > 1
-            ? "移动 " + std::to_string(outlinerDragIds_.size()) + " 项"
-            : "移动";
+            ? std::string(Tr("移动 ")) + std::to_string(outlinerDragIds_.size()) + Tr(" 项")
+            : std::string(Tr("移动"));
     const int px = Px(12.0f);
     const float textWidth = fonts_.Measure(label, kFaceRegular, px);
     const float width = std::max(S(86.0f), textWidth + S(30.0f));

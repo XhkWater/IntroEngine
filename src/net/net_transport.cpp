@@ -1,5 +1,7 @@
 #include "net/net_transport.h"
 
+#include "core/i18n.h"
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -25,7 +27,7 @@ int g_socketUsers = 0;
 
 std::string SocketErrorText(const char* what) {
     const int code = WSAGetLastError();
-    return std::string(what) + " (Winsock " + std::to_string(code) + ")";
+    return std::string(Tr(what)) + " (Winsock " + std::to_string(code) + ")";
 }
 
 void SetNonBlocking(SOCKET socket) {
@@ -195,7 +197,7 @@ TcpServer::~TcpServer() {
 bool TcpServer::Start(std::uint16_t requestedPort, int maxConnections, std::string* error) {
     Stop();
     if (!InitializeSockets()) {
-        if (error) *error = "无法初始化 Winsock";
+        if (error) *error = Tr("无法初始化 Winsock");
         return false;
     }
     impl->maxConnections = std::max(1, maxConnections);
@@ -370,7 +372,7 @@ TcpClient::~TcpClient() {
 bool TcpClient::Connect(const char* host, std::uint16_t port, std::string* error) {
     Disconnect();
     if (!InitializeSockets()) {
-        if (error) *error = "无法初始化 Winsock";
+        if (error) *error = Tr("无法初始化 Winsock");
         return false;
     }
     if (host == nullptr || host[0] == '\0') {
@@ -383,7 +385,7 @@ bool TcpClient::Connect(const char* host, std::uint16_t port, std::string* error
     addrinfo* result = nullptr;
     const std::string portText = std::to_string(port);
     if (getaddrinfo(host, portText.c_str(), &hints, &result) != 0 || result == nullptr) {
-        if (error) *error = std::string("无法解析服务器地址：") + host;
+        if (error) *error = std::string(Tr("无法解析服务器地址：")) + host;
         ShutdownSockets();
         return false;
     }
@@ -404,7 +406,7 @@ bool TcpClient::Connect(const char* host, std::uint16_t port, std::string* error
         }
         const int code = WSAGetLastError();
         if (code != WSAEWOULDBLOCK && code != WSAEINPROGRESS) {
-            lastError = "连接被拒绝 (Winsock " + std::to_string(code) + ")";
+            lastError = std::string(Tr("连接被拒绝 (Winsock ")) + std::to_string(code) + ")";
             CloseSocket(socket);
             continue;
         }
@@ -426,15 +428,15 @@ bool TcpClient::Connect(const char* host, std::uint16_t port, std::string* error
                 connected = true;
                 break;
             }
-            lastError = "连接失败 (Winsock " + std::to_string(soError) + ")";
+            lastError = std::string(Tr("连接失败 (Winsock ")) + std::to_string(soError) + ")";
         } else {
-            lastError = ready == 0 ? "连接超时" : "连接失败";
+            lastError = ready == 0 ? Tr("连接超时") : Tr("连接失败");
         }
         CloseSocket(socket);
     }
     freeaddrinfo(result);
     if (!connected) {
-        if (error) *error = lastError.empty() ? "连接服务器失败" : lastError;
+        if (error) *error = lastError.empty() ? std::string(Tr("连接服务器失败")) : lastError;
         ShutdownSockets();
         return false;
     }

@@ -265,20 +265,22 @@ void EditorWorkspace::StartPermanentDeleteModal(
         if (selected && !selected->root) {
             modal.description =
                 selected->isDirectory
-                    ? "确定要永久删除文件夹 “" + selected->name + "” 及其中的所有内容吗？"
-                    : "确定要永久删除文件 “" + selected->name + "” 吗？";
+                    ? std::string(Tr("确定要永久删除文件夹 “")) + selected->name +
+                          Tr("” 及其中的所有内容吗？")
+                    : std::string(Tr("确定要永久删除文件 “")) + selected->name + Tr("” 吗？");
         } else {
             const std::string name = platform::PathToUtf8(targets.front().filename());
             std::error_code ec;
             const bool isDirectory = std::filesystem::is_directory(targets.front(), ec);
             modal.description =
                 isDirectory
-                    ? "确定要永久删除文件夹 “" + name + "” 及其中的所有内容吗？"
-                    : "确定要永久删除文件 “" + name + "” 吗？";
+                    ? std::string(Tr("确定要永久删除文件夹 “")) + name +
+                          Tr("” 及其中的所有内容吗？")
+                    : std::string(Tr("确定要永久删除文件 “")) + name + Tr("” 吗？");
         }
     } else {
-        modal.description =
-            "确定要永久删除选中的 " + std::to_string(targets.size()) + " 个项目吗？";
+        modal.description = std::string(Tr("确定要永久删除选中的 ")) +
+                            std::to_string(targets.size()) + Tr(" 个项目吗？");
     }
     modal.detail = "此操作无法撤销。";
     modal.confirmLabel = "永久删除";

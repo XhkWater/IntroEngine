@@ -1,6 +1,7 @@
 #include "scene/scene_texture.h"
 
 #include "core/platform.h"
+#include "core/i18n.h"
 #include "scene/scene.h"
 
 #include <wincodec.h>

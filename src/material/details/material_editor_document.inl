@@ -219,7 +219,7 @@ bool MaterialEditor::Impl::SaveMaterialAs(const std::string& fileName, std::stri
     persisted = true;
     dirty = false;
     saveError.clear();
-    SetToast("已保存材质：" + MaterialRelativeLabel());
+    SetToast(std::string(Tr("已保存材质：")) + MaterialRelativeLabel());
     LogInfo("Material saved as: %s", platform::PathToUtf8(target).c_str());
     return true;
 }
@@ -243,17 +243,17 @@ bool MaterialEditor::Impl::OpenMaterialFile(const std::filesystem::path& path, s
     }
     std::error_code ec;
     if (!std::filesystem::is_regular_file(normalized, ec)) {
-        return fail("找不到材质文件：" + platform::PathToUtf8(normalized.filename()));
+        return fail(std::string(Tr("找不到材质文件：")) + platform::PathToUtf8(normalized.filename()));
     }
     std::ifstream file(normalized, std::ios::binary);
     if (!file) {
-        return fail("无法读取材质文件：" + platform::PathToUtf8(normalized.filename()));
+        return fail(std::string(Tr("无法读取材质文件：")) + platform::PathToUtf8(normalized.filename()));
     }
     std::ostringstream buffer;
     buffer << file.rdbuf();
     Graph loaded;
     if (!DeserializeGraph(buffer.str(), loaded)) {
-        return fail("材质文件无法解析：" + platform::PathToUtf8(normalized.filename()));
+        return fail(std::string(Tr("材质文件无法解析：")) + platform::PathToUtf8(normalized.filename()));
     }
 
     materialPath = normalized;
@@ -299,7 +299,7 @@ bool MaterialEditor::Impl::OpenMaterialFile(const std::filesystem::path& path, s
     saveDialogOpen = false;
     saveDialogError.clear();
     saveDialogText = TextEditState{};
-    SetToast("已打开材质：" + platform::PathToUtf8(normalized.filename()));
+    SetToast(std::string(Tr("已打开材质：")) + platform::PathToUtf8(normalized.filename()));
     LogInfo("Material opened: %s", platform::PathToUtf8(normalized).c_str());
     return true;
 }
@@ -363,7 +363,7 @@ bool MaterialEditor::Impl::ApplyImagePath(int nodeId, const std::filesystem::pat
         ResolveMaterialImagePath(projectRoot, platform::PathToUtf8(path));
     std::error_code ec;
     if (!std::filesystem::is_regular_file(resolved, ec)) {
-        return fail("找不到图片文件：" + platform::PathToUtf8(path));
+        return fail(std::string(Tr("找不到图片文件：")) + platform::PathToUtf8(path));
     }
     if (!HasSupportedImageExtension(resolved)) {
         return fail("不支持的图片格式（支持 PNG / JPG / BMP / GIF / TIFF）");
@@ -371,15 +371,16 @@ bool MaterialEditor::Impl::ApplyImagePath(int nodeId, const std::filesystem::pat
     std::string loadError;
     SceneTexturePtr texture = LoadSceneTextureFile(resolved, loadError);
     if (!texture || !texture->Valid()) {
-        return fail(loadError.empty() ? "无法读取图片" : "无法读取图片：" + loadError);
+        return fail(loadError.empty() ? std::string(Tr("无法读取图片"))
+                                      : std::string(Tr("无法读取图片：")) + loadError);
     }
     const std::string stored = StoredImagePathFor(projectRoot, resolved);
     const bool changed = node->imagePath != stored;
     if (changed) {
         node->imagePath = stored;
         TouchGraph(true);
-        CommitHistory("设置图片：" + platform::PathToUtf8(resolved.filename()));
-        SetToast("已设置图片：" + platform::PathToUtf8(resolved.filename()) + " · " +
+        CommitHistory(std::string(Tr("设置图片：")) + platform::PathToUtf8(resolved.filename()));
+        SetToast(std::string(Tr("已设置图片：")) + platform::PathToUtf8(resolved.filename()) + " · " +
                  std::to_string(texture->width) + "×" + std::to_string(texture->height));
     } else {
         SetToast("图片未变化");
@@ -474,7 +475,7 @@ bool MaterialEditor::Impl::UndoHistory() {
         return false;
     }
     RestoreHistory(historyIndex - 1);
-    SetToast("已撤销：" + historyEntries[static_cast<size_t>(historyIndex)].label);
+    SetToast(std::string(Tr("已撤销：")) + historyEntries[static_cast<size_t>(historyIndex)].label);
     return true;
 }
 
@@ -484,7 +485,7 @@ bool MaterialEditor::Impl::RedoHistory() {
         return false;
     }
     RestoreHistory(historyIndex + 1);
-    SetToast("已重做：" + historyEntries[static_cast<size_t>(historyIndex)].label);
+    SetToast(std::string(Tr("已重做：")) + historyEntries[static_cast<size_t>(historyIndex)].label);
     return true;
 }
 
@@ -502,14 +503,14 @@ std::string MaterialEditor::Impl::HitHistoryLabel(const Hit& hit) const {
     const std::string nodeTitle = node ? NodeInfo(node->type).title : "节点";
     switch (hit.kind) {
     case HitKind::Scalar:
-        return "调整参数：" + nodeTitle + " · " +
-               (node ? ParamLabelForSlot(node->type, hit.slot) : std::string("参数"));
+        return std::string(Tr("调整参数：")) + Tr(nodeTitle.c_str()) + " · " +
+               Tr(node ? ParamLabelForSlot(node->type, hit.slot).c_str() : "参数");
     case HitKind::RampPosition:
         return "调整色带色标位置";
     case HitKind::RampColor:
         return "调整色带颜色";
     default:
-        return "编辑" + nodeTitle;
+        return std::string(Tr("编辑")) + Tr(nodeTitle.c_str());
     }
 }
 

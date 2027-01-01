@@ -4,6 +4,7 @@
 #include "render/font.h"
 #include "render/icons.h"
 #include "core/log.h"
+#include "core/i18n.h"
 #include "core/platform.h"
 #include "ui/shortcuts.h"
 
