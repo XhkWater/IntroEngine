@@ -50,6 +50,7 @@ const MenuEntry kEditEntries[] = {
 const MenuEntry kRunEntries[] = {
     {"编译", ShortcutAction::Compile},
     {"运行", ShortcutAction::Run},
+    {"运行服务器", ShortcutAction::Count},
 };
 
 const MenuEntry kProjectEntries[] = {
@@ -61,14 +62,15 @@ const MenuEntry kViewEntries[] = {
     {"代码编辑器", ShortcutAction::Count},
     {"场景编辑器", ShortcutAction::Count},
     {"材质编辑器", ShortcutAction::Count},
+    {"终端", ShortcutAction::Count},
 };
 
 const MenuSpec kMenus[5] = {
     {"文件", kFileEntries, 3},
     {"编辑", kEditEntries, 6},
-    {"运行", kRunEntries, 2},
+    {"运行", kRunEntries, 3},
     {"项目", kProjectEntries, 1},
-    {"视图", kViewEntries, 4},
+    {"视图", kViewEntries, 5},
 };
 
 constexpr float kMenuOpenSeconds = 0.16f;
@@ -630,6 +632,8 @@ void EditorPage::ExecuteMenuItem(int menu, int index) {
             workspace_.CompileProjectScriptsFromMenu();
         } else if (index == 1) {
             workspace_.RunProjectScriptsFromMenu();
+        } else if (index == 2) {
+            workspace_.RunServerFromMenu();
         }
         return;
     }
@@ -648,6 +652,9 @@ void EditorPage::ExecuteMenuItem(int menu, int index) {
         break;
     case 3:
         workspace_.OpenPanel(PanelType::MaterialGraph);
+        break;
+    case 4:
+        workspace_.OpenPanel(PanelType::Terminal);
         break;
     default:
         break;
@@ -676,9 +683,9 @@ void EditorPage::ComputeLayout() {
     static const char* builtinItemIds[5][6] = {
         {"add", "save", "package", nullptr, nullptr, nullptr},
         {"undo", "redo", "history", "search", "settings", "project-settings"},
-        {"compile", "run", nullptr, nullptr, nullptr, nullptr},
+        {"compile", "run", "run-server", nullptr, nullptr, nullptr},
         {"project-settings", nullptr, nullptr, nullptr, nullptr, nullptr},
-        {"explorer", "code", "scene", "material", nullptr, nullptr},
+        {"explorer", "code", "scene", "material", "terminal", nullptr},
     };
     for (int m = 0; m < kBuiltinMenuCount; ++m) {
         MenuView view;
@@ -688,6 +695,9 @@ void EditorPage::ComputeLayout() {
         for (int i = 0; i < spec.count; ++i) {
             const char* builtinItemId = builtinItemIds[m][i];
             if (!builtinItemId || Plugins().IsMenuItemHidden(view.id, builtinItemId)) continue;
+            // 运行 → 运行服务器 is only offered after a dedicated server has
+            // been packaged for this project.
+            if (m == 2 && i == 2 && !workspace_.HasPackagedServerPackage()) continue;
             const MenuEntry& entry = spec.entries[i];
             MenuItemView item;
             item.label = entry.label;

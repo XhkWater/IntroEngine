@@ -1642,6 +1642,44 @@
                 check(runLaunched && runExited &&
                           shortcutPage.Workspace().LastScriptBuildResult().success,
                       "Ctrl+F5 compiles and then launches the player (headless verification run)");
+
+                // 运行 -> 运行 can launch several player instances: two more
+                // requests each compile and start an independent player.
+                auto shortcutLogCount = [&](const char* needle) {
+                    int count = 0;
+                    for (const std::string& line :
+                         shortcutPage.Workspace().ScriptDebugLogLines()) {
+                        if (line.find(needle) != std::string::npos) {
+                            ++count;
+                        }
+                    }
+                    return count;
+                };
+                SetEnvironmentVariableW(L"INTRO_ENGINE_RUN_HEADLESS_FRAMES", L"1");
+                for (int launch = 0; launch < 2; ++launch) {
+                    UiInput anotherRun = runShortcut;
+                    anotherRun.time = 301.0 + 0.1 * launch;
+                    (void)shortcutPage.Update(anotherRun);
+                    shortcutPage.Workspace().WaitForScriptCompileForPreview();
+                }
+                const bool multipleLaunched = shortcutLogCount("已启动运行窗口") >= 3;
+                bool allExited = false;
+                for (int i = 0; i < 400 && !allExited; ++i) {
+                    shortcutIdle.time += 0.05;
+                    (void)shortcutPage.Update(shortcutIdle);
+                    allExited = shortcutLogCount("运行进程已退出") >= 3;
+                    if (!allExited) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                    }
+                }
+                if (previousHeadlessLength > 0 && previousHeadlessLength < 256) {
+                    SetEnvironmentVariableW(L"INTRO_ENGINE_RUN_HEADLESS_FRAMES",
+                                            previousHeadless);
+                } else {
+                    SetEnvironmentVariableW(L"INTRO_ENGINE_RUN_HEADLESS_FRAMES", nullptr);
+                }
+                check(multipleLaunched && allExited,
+                      "运行 launches multiple player instances instead of blocking new runs");
             }
         }
 

@@ -48,43 +48,39 @@ void EditorWorkspace::PollRunProcessLog() {
         }
     }
 
-    if (!runProcess_) {
+    if (runProcesses_.empty()) {
         return;
     }
-    if (WaitForSingleObject(static_cast<HANDLE>(runProcess_), 0) != WAIT_OBJECT_0) {
-        return;
-    }
-    DWORD exitCode = 0;
-    if (!GetExitCodeProcess(static_cast<HANDLE>(runProcess_), &exitCode)) {
-        exitCode = 1;
-    }
-    if (!runLogPending_.empty()) {
-        AppendRunLogLine(runLogPending_);
-        runLogPending_.clear();
-    }
-    CloseHandle(static_cast<HANDLE>(runProcess_));
-    runProcess_ = nullptr;
-    scriptDebugLog_.push_back("[运行] 运行进程已退出（退出码 " +
-                              std::to_string(static_cast<unsigned long>(exitCode)) + "）");
-    if (exitCode != 0) {
-        scriptDebugLog_.push_back(
-            "[错误] 运行进程异常退出（退出码 " +
-            std::to_string(static_cast<unsigned long>(exitCode)) +
-            "），请查看上方日志");
+    for (size_t i = 0; i < runProcesses_.size();) {
+        HANDLE process = static_cast<HANDLE>(runProcesses_[i]);
+        if (WaitForSingleObject(process, 0) != WAIT_OBJECT_0) {
+            ++i;
+            continue;
+        }
+        DWORD exitCode = 0;
+        if (!GetExitCodeProcess(process, &exitCode)) {
+            exitCode = 1;
+        }
+        CloseHandle(process);
+        runProcesses_.erase(runProcesses_.begin() + static_cast<std::ptrdiff_t>(i));
+        if (runProcesses_.empty() && !runLogPending_.empty()) {
+            AppendRunLogLine(runLogPending_);
+            runLogPending_.clear();
+        }
+        scriptDebugLog_.push_back("[运行] 运行进程已退出（退出码 " +
+                                  std::to_string(static_cast<unsigned long>(exitCode)) + "）");
+        if (exitCode != 0) {
+            scriptDebugLog_.push_back(
+                "[错误] 运行进程异常退出（退出码 " +
+                std::to_string(static_cast<unsigned long>(exitCode)) +
+                "），请查看上方日志");
+        }
     }
 }
 
 void EditorWorkspace::RunProjectScriptsFromMenu() {
-    if (runProcess_) {
-        if (WaitForSingleObject(static_cast<HANDLE>(runProcess_), 0) == WAIT_TIMEOUT) {
-            scriptDebugLog_.push_back("[运行] 已有一个运行窗口正在运行，请先关闭它再重新运行");
-            ShowScriptOutput(1);
-            return;
-        }
-        CloseHandle(static_cast<HANDLE>(runProcess_));
-        runProcess_ = nullptr;
-    }
-
+    // Every 运行 click starts a fresh compile + player launch. Multiple run
+    // windows may be open at the same time.
     // Always rebuild the default scene's scripts first (on a worker thread so
     // the editor stays responsive). A failed compile (including a missing
     // default camera) leaves the output tab visible and never launches a
@@ -96,16 +92,6 @@ void EditorWorkspace::RunProjectScriptsFromMenu() {
 }
 
 void EditorWorkspace::LaunchPlayerProcess() {
-    if (runProcess_) {
-        if (WaitForSingleObject(static_cast<HANDLE>(runProcess_), 0) == WAIT_TIMEOUT) {
-            scriptDebugLog_.push_back(
-                "[运行] 已有一个运行窗口正在运行，请先关闭它再重新运行");
-            ShowScriptOutput(1);
-            return;
-        }
-        CloseHandle(static_cast<HANDLE>(runProcess_));
-        runProcess_ = nullptr;
-    }
     std::error_code ec;
     const std::filesystem::path runRoot =
         std::filesystem::absolute(projectRoot_, ec).lexically_normal();
@@ -170,8 +156,23 @@ void EditorWorkspace::LaunchPlayerProcess() {
         return;
     }
     CloseHandle(process.hThread);
-    runProcess_ = process.hProcess;
+    runProcesses_.push_back(process.hProcess);
     scriptDebugLog_.push_back("[运行] 已启动运行窗口，正在读取 .intro_build/run.log…");
+    ShowScriptOutput(1);
+}
+
+bool EditorWorkspace::HasPackagedServerPackage() const {
+    return intro::HasPackagedServerOutput(projectRoot_);
+}
+
+void EditorWorkspace::RunServerFromMenu() {
+    std::string error;
+    if (!intro::RunPackagedServerOutput(projectRoot_, &error)) {
+        scriptDebugLog_.push_back("[错误] " + (error.empty() ? "无法启动打包后的服务器程序" : error));
+        ShowScriptOutput(1);
+        return;
+    }
+    scriptDebugLog_.push_back("[运行] 已启动打包后的服务器程序（build\\win64\\server）");
     ShowScriptOutput(1);
 }
 

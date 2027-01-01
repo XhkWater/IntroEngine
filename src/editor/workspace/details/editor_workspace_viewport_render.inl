@@ -49,6 +49,11 @@ void EditorWorkspace::DrawPanel(DrawList& drawList, Panel& panel) {
         DrawCodeTitleBar(drawList, panel);
         drawList.ResetScissor();
         panel.code->Draw(drawList, CodeBodyRect(panel));
+    } else if (panel.type == PanelType::Terminal && panel.terminal) {
+        DrawTerminalTitleBar(drawList, panel);
+        drawList.ResetScissor();
+        panel.terminal->Draw(drawList, MaterialBodyArea(panel.rect, panel.headerRect), theme_,
+                             panel.id == activePanelId_);
     } else if (panel.type == PanelType::Plugin) {
         DrawPanelHeader(drawList, panel);
     } else {
@@ -160,6 +165,41 @@ void EditorWorkspace::DrawCodeTitleBar(DrawList& drawList, Panel& panel) {
     const Rect iconBox{title.x + S(10.0f), title.y + (title.h - iconSize) * 0.5f, iconSize,
                        iconSize};
     icons::Code(drawList, iconBox, hovered ? theme_.accent : theme_.textDim);
+
+    const float textX = iconBox.right() + S(8.0f);
+    float titleRight = title.right() - S(8.0f);
+    if (panel.closeRect.w > 0.0f) {
+        titleRight = panel.closeRect.x - S(8.0f);
+    }
+    const float titleWidth = std::max(0.0f, titleRight - textX);
+    const int titlePx = Px(13.0f);
+    if (titleWidth > 0.0f) {
+        drawList.AddTextEllipsized(fonts_, textX,
+                                   BaselineInRect(title, kFaceBold, titlePx), panel.title,
+                                   kFaceBold, titlePx, theme_.text, titleWidth);
+    }
+}
+
+void EditorWorkspace::DrawTerminalTitleBar(DrawList& drawList, Panel& panel) {
+    // Shares the compact 26 DIP pinned title row with the code / scene /
+    // material panels: icon on the left, title next to it, hover lifts the row.
+    const Rect& title = panel.headerRect;
+    if (title.w <= 0.0f || title.h <= 0.0f) {
+        return;
+    }
+    const bool overClose = panel.closeRect.w > 0.0f &&
+                           panel.closeRect.contains(mouseX_, mouseY_);
+    const bool hovered = draggingPanelId_ < 0 && draggingFilesPanelId_ < 0 &&
+                         modal_.kind == ModalKind::None && !actionMenu_.open &&
+                         inlineEdit_.kind == InlineEditKind::None && !overClose &&
+                         title.contains(mouseX_, mouseY_);
+    if (hovered) {
+        drawList.AddRect(title, theme_.rowHover);
+    }
+    const float iconSize = std::min(S(16.0f), title.h);
+    const Rect iconBox{title.x + S(10.0f), title.y + (title.h - iconSize) * 0.5f, iconSize,
+                       iconSize};
+    icons::Terminal(drawList, iconBox, hovered ? theme_.accent : theme_.textDim);
 
     const float textX = iconBox.right() + S(8.0f);
     float titleRight = title.right() - S(8.0f);

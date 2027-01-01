@@ -595,6 +595,7 @@ std::string EditorWorkspace::PanelListJson() const {
         else if (type == PanelType::CodeEditor) name = "code";
         else if (type == PanelType::FileExplorer) name = "explorer";
         else if (type == PanelType::MaterialGraph) name = "material";
+        else if (type == PanelType::Terminal) name = "terminal";
         else if (type == PanelType::Plugin) {
             const Panel* panel = FindPanel(panelId);
             name = panel && !panel->pluginTypeId.empty() ? panel->pluginTypeId : "plugin";

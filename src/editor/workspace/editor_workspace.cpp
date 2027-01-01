@@ -1,5 +1,7 @@
 #include "editor/workspace/editor_workspace.h"
 
+#include "editor/terminal/terminal.h"
+#include "project/packaging.h"
 #include "render/draw.h"
 #include "render/font.h"
 #include "render/icons.h"

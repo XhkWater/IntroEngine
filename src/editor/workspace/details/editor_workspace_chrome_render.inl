@@ -34,6 +34,11 @@ void EditorWorkspace::DrawPanelHeader(DrawList& drawList, Panel& panel) {
         drawList.AddCircle(c, S(2.4f), iconColor, 12);
         break;
     }
+    case PanelType::Terminal:
+        icons::Terminal(drawList, iconBox, iconColor);
+        break;
+    case PanelType::Plugin:
+        break;
     }
 
     const float titleX = iconBox.right() + S(8.0f);
@@ -500,6 +505,9 @@ void EditorWorkspace::DrawDragOverlay(DrawList& drawList) {
         break;
     case PanelType::SceneEditor:
         icons::Cube(drawList, iconBox, theme_.textDim);
+        break;
+    case PanelType::Terminal:
+        icons::Terminal(drawList, iconBox, theme_.textDim);
         break;
     }
     const float titleX = iconBox.right() + S(8.0f);

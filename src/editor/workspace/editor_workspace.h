@@ -32,6 +32,7 @@ namespace intro {
 class DrawList;
 class FontAtlas;
 class MaterialEditor;
+class Terminal;
 struct SceneMaterialRuntime;
 
 enum class PanelType {
@@ -39,6 +40,7 @@ enum class PanelType {
     CodeEditor,
     SceneEditor,
     MaterialGraph,
+    Terminal,
     Plugin,
 };
 
@@ -829,6 +831,13 @@ public:
     // standalone player window.
     void CompileProjectScriptsFromMenu();
     void RunProjectScriptsFromMenu();
+    // 运行 → 运行服务器: launches the packaged dedicated server (visible
+    // window). The menu entry is only offered when HasPackagedServerPackage().
+    bool HasPackagedServerPackage() const;
+    void RunServerFromMenu();
+    // Preview / self-test access to a terminal panel's session.
+    Terminal* TerminalPanel(int panelId);
+    const Terminal* TerminalPanel(int panelId) const;
     // True while a background script compile is queued or running.
     bool ScriptCompileRunning() const { return scriptCompileRunning_; }
     // Preview / self-test hook: blocks until all queued script compiles have
@@ -1865,6 +1874,7 @@ private:
         SceneActionState sceneAction;
         std::unique_ptr<MaterialEditor> material;
         std::unique_ptr<CodeEditor> code;
+        std::unique_ptr<Terminal> terminal;
         std::string pluginTypeId;
     };
 
@@ -2173,6 +2183,7 @@ private:
     void DrawSceneTitleBar(DrawList& drawList, Panel& panel);
     void DrawMaterialTitleBar(DrawList& drawList, Panel& panel);
     void DrawCodeTitleBar(DrawList& drawList, Panel& panel);
+    void DrawTerminalTitleBar(DrawList& drawList, Panel& panel);
     Rect CodeBodyRect(const Panel& panel) const;
     bool HandleCodeEditorInput(const UiInput& input);
     void StartUnsavedCodeModal(Panel& panel, int tabIndex);
@@ -2678,10 +2689,10 @@ private:
     bool scriptOutputVisible_ = false;
     int scriptOutputTab_ = 0;
     float scriptOutputScroll_ = 0.0f;
-    // Standalone player launched by 运行 -> 运行. The editor keeps the process
-    // handle only to detect exit and tails .intro_build/run.log into the debug
-    // panel; it never waits on the player or takes focus from its window.
-    void* runProcess_ = nullptr;
+    // Standalone players launched by 运行 -> 运行. Multiple instances may run
+    // at once; the editor keeps the handles only to detect exits and tail
+    // .intro_build/run.log into the debug panel.
+    std::vector<void*> runProcesses_;
     std::filesystem::path runLogPath_;
     std::uint64_t runLogOffset_ = 0;
     std::string runLogPending_;

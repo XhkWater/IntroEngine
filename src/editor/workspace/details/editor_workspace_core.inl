@@ -73,6 +73,8 @@ const char* PanelBaseLabel(PanelType type) {
         return "场景编辑器";
     case PanelType::MaterialGraph:
         return "材质编辑器";
+    case PanelType::Terminal:
+        return "终端";
     }
     return "";
 }
@@ -765,6 +767,8 @@ void EditorWorkspace::SetViewport(float width, float height, float scale) {
             ClampExplorerScroll(*panel);
         } else if (panel->type == PanelType::MaterialGraph && panel->material) {
             panel->material->SetScale(scale_);
+        } else if (panel->type == PanelType::Terminal && panel->terminal) {
+            panel->terminal->SetScale(scale_);
         }
     }
 }
@@ -785,11 +789,13 @@ void EditorWorkspace::SetProjectRoot(const std::filesystem::path& root) {
     if (normalized == projectRoot_) {
         return;
     }
-    if (runProcess_) {
-        // Closing the handle does not stop the player. It simply belongs to
+    if (!runProcesses_.empty()) {
+        // Closing the handles does not stop the players. They simply belong to
         // the previous project and must not receive this project's log lines.
-        CloseHandle(static_cast<HANDLE>(runProcess_));
-        runProcess_ = nullptr;
+        for (void* handle : runProcesses_) {
+            CloseHandle(static_cast<HANDLE>(handle));
+        }
+        runProcesses_.clear();
     }
     runLogPath_.clear();
     runLogOffset_ = 0;
@@ -808,6 +814,8 @@ void EditorWorkspace::SetProjectRoot(const std::filesystem::path& root) {
             InitExplorer(*panel);
         } else if (panel->type == PanelType::MaterialGraph && panel->material) {
             panel->material->SetProjectRoot(projectRoot_);
+        } else if (panel->type == PanelType::Terminal && panel->terminal) {
+            panel->terminal->Restart(projectRoot_);
         }
     }
 }

@@ -9,6 +9,14 @@ int EditorWorkspace::OpenPanel(PanelType type) {
             }
         }
     }
+    if (type == PanelType::Terminal) {
+        for (const auto& existing : panels_) {
+            if (existing->type == PanelType::Terminal) {
+                activePanelId_ = existing->id;
+                return existing->id;
+            }
+        }
+    }
 
     auto panel = std::make_unique<Panel>();
     panel->id = nextPanelId_++;
@@ -34,6 +42,16 @@ int EditorWorkspace::OpenPanel(PanelType type) {
         panel->code->onFileSaved = [this](const std::filesystem::path& savedPath) {
             HandleSavedScriptFiles(std::vector<std::filesystem::path>{savedPath});
         };
+    }
+    if (type == PanelType::Terminal) {
+        panel->terminal = std::make_unique<Terminal>(fonts_);
+        panel->terminal->SetScale(scale_);
+        std::error_code terminalEc;
+        const std::filesystem::path terminalCwd =
+            projectRoot_.empty() ? std::filesystem::current_path(terminalEc) : projectRoot_;
+        if (!terminalCwd.empty()) {
+            panel->terminal->Start(terminalCwd);
+        }
     }
     const int newId = panel->id;
     panels_.push_back(std::move(panel));
@@ -410,6 +428,11 @@ std::string EditorWorkspace::SerializeLayout() const {
                     }
                 }
                 break;
+            case PanelType::Terminal:
+                leaf["panel"] = "terminal";
+                break;
+            case PanelType::Plugin:
+                break;
             }
             if (node->panelId == activePanelId_) {
                 activeLeaf = leafIndex;
@@ -524,6 +547,8 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
                     node->materialPath =
                         platform::PathFromUtf8(nodeJson["material"].get<std::string>());
                 }
+            } else if (type == "terminal") {
+                node->type = PanelType::Terminal;
             } else {
                 valid = false;
                 return nullptr;
@@ -632,6 +657,17 @@ bool EditorWorkspace::RestoreLayout(const std::string& layoutJson) {
                 if (panel->code->TabCount() > 0) {
                     panel->code->SetActiveTab(
                         std::clamp(parsedNode->activeCodeTab, 0, panel->code->TabCount() - 1));
+                }
+            }
+            if (panel->type == PanelType::Terminal) {
+                panel->terminal = std::make_unique<Terminal>(fonts_);
+                panel->terminal->SetScale(scale_);
+                std::error_code terminalEc;
+                const std::filesystem::path terminalCwd =
+                    projectRoot_.empty() ? std::filesystem::current_path(terminalEc)
+                                         : projectRoot_;
+                if (!terminalCwd.empty()) {
+                    panel->terminal->Start(terminalCwd);
                 }
             }
             const int id = panel->id;

@@ -142,10 +142,10 @@ EditorWorkspace::~EditorWorkspace() {
     if (scriptCompileThread_.joinable()) {
         scriptCompileThread_.join();
     }
-    if (runProcess_) {
-        CloseHandle(static_cast<HANDLE>(runProcess_));
-        runProcess_ = nullptr;
+    for (void* handle : runProcesses_) {
+        CloseHandle(static_cast<HANDLE>(handle));
     }
+    runProcesses_.clear();
 }
 
 MaterialEditor* EditorWorkspace::MaterialPanel(int panelId) {
@@ -156,6 +156,16 @@ MaterialEditor* EditorWorkspace::MaterialPanel(int panelId) {
 const MaterialEditor* EditorWorkspace::MaterialPanel(int panelId) const {
     const Panel* panel = FindPanel(panelId);
     return panel && panel->type == PanelType::MaterialGraph ? panel->material.get() : nullptr;
+}
+
+Terminal* EditorWorkspace::TerminalPanel(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::Terminal ? panel->terminal.get() : nullptr;
+}
+
+const Terminal* EditorWorkspace::TerminalPanel(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->type == PanelType::Terminal ? panel->terminal.get() : nullptr;
 }
 
 void EditorWorkspace::PreloadFonts() {
@@ -277,7 +287,7 @@ void EditorWorkspace::ComputeLayout() {
             continue;
         }
         if (panel->type == PanelType::SceneEditor || panel->type == PanelType::MaterialGraph ||
-            panel->type == PanelType::CodeEditor) {
+            panel->type == PanelType::CodeEditor || panel->type == PanelType::Terminal) {
             // The scene editor, material blueprint and code editor share one
             // short pinned title row like the explorer's root row: same
             // background colour and 26 DIP height, with an icon on the left
@@ -488,12 +498,12 @@ void EditorWorkspace::SurroundLeaf(LayoutNode* leaf, std::unique_ptr<LayoutNode>
 }
 
 void EditorWorkspace::RenumberTitles() {
-    int counts[4] = {0, 0, 0, 0};
+    int counts[5] = {0, 0, 0, 0, 0};
     for (auto& panel : panels_) {
         // Plugin panels keep the title chosen by their plugin (default or via
         // panel_set_title) and are not part of the built-in numbering. They
-        // must also never index the four-entry built-in type counter: doing so
-        // writes counts[4] past the end of the stack array.
+        // must also never index the built-in type counter: doing so writes
+        // past the end of the stack array.
         if (panel->type == PanelType::Plugin) {
             continue;
         }

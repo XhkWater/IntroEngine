@@ -368,6 +368,7 @@ const char* PanelTypePluginName(PanelType type) {
         case PanelType::CodeEditor: return "code";
         case PanelType::FileExplorer: return "explorer";
         case PanelType::MaterialGraph: return "material";
+        case PanelType::Terminal: return "terminal";
     }
     return "unknown";
 }
@@ -2196,6 +2197,7 @@ int HostWorkspaceCommand(IntroHost*, const char* command, const char* arg) {
         else if (value == "code") type = PanelType::CodeEditor;
         else if (value == "scene") type = PanelType::SceneEditor;
         else if (value == "material") type = PanelType::MaterialGraph;
+        else if (value == "terminal") type = PanelType::Terminal;
         else return 0;
         return ws->OpenPanel(type) >= 0 ? 1 : 0;
     }

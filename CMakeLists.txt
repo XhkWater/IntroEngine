@@ -239,6 +239,8 @@ add_executable(IntroEngine WIN32
     src/editor/code/code_editor.h
     src/editor/code/code_completion.cpp
     src/editor/code/code_completion.h
+    src/editor/terminal/terminal.cpp
+    src/editor/terminal/terminal.h
     src/editor/code/completion_data.inc
     src/scene/scene.cpp
     src/scene/scene.h

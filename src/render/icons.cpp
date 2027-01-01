@@ -197,6 +197,14 @@ void Code(DrawList& draw, const Rect& box, Color color) {
     draw.AddLine(PointAt(box, 0.56f, 0.20f), PointAt(box, 0.44f, 0.80f), t, color);
 }
 
+void Terminal(DrawList& draw, const Rect& box, Color color) {
+    const float t = StrokeWidth(box, 0.095f);
+    const Vec2 prompt[3] = {PointAt(box, 0.16f, 0.28f), PointAt(box, 0.42f, 0.50f),
+                            PointAt(box, 0.16f, 0.72f)};
+    draw.AddPolyline(prompt, 3, t, color);
+    draw.AddLine(PointAt(box, 0.54f, 0.72f), PointAt(box, 0.86f, 0.72f), t, color);
+}
+
 void Cube(DrawList& draw, const Rect& box, Color color) {
     const float t = StrokeWidth(box, 0.085f);
     const Vec2 hexagon[6] = {

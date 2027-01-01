@@ -181,7 +181,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             }
         } else if (packagedMode) {
             const bool dedicatedServer = packagedRole == "server";
-            exitCode = intro::RunPlayer(packagedRoot, runHeadless || dedicatedServer, runFrames,
+            // Dedicated server packages run as a normal visible window; only
+            // the explicit --headless automation switch hides the window.
+            exitCode = intro::RunPlayer(packagedRoot, runHeadless, runFrames,
                                         runCapture, validation, dedicatedServer, 7777);
             if (validation) {
                 const int validationErrors = intro::ValidationErrorCount();

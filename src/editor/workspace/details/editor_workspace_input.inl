@@ -251,6 +251,35 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
+    // Embedded terminal panels own their pointer / keyboard input. The active
+    // terminal receives keys; clicking a terminal body also focuses it. The
+    // terminal polls its hidden cmd process and keeps its grid sized here.
+    for (auto& terminalPanel : panels_) {
+        if (terminalPanel->type != PanelType::Terminal || !terminalPanel->terminal) {
+            continue;
+        }
+        const Rect terminalBody =
+            MaterialBodyArea(terminalPanel->rect, terminalPanel->headerRect);
+        if (terminalBody.w <= 1.0f || terminalBody.h <= 1.0f) {
+            continue;
+        }
+        bool terminalFocused = terminalPanel->id == activePanelId_;
+        if (input.mousePressed && terminalBody.contains(mouseX_, mouseY_) && !terminalFocused) {
+            activePanelId_ = terminalPanel->id;
+            terminalFocused = true;
+        }
+        if (terminalPanel->terminal->Update(input, terminalBody, terminalFocused)) {
+            RenumberTitles();
+            ComputeLayout();
+            LayoutActionMenu();
+            LayoutModal();
+            hoverSplitterIndex_ = -1;
+            cursor_ = terminalBody.contains(mouseX_, mouseY_) ? CursorType::IBeam
+                                                             : CursorType::Arrow;
+            return cursor_;
+        }
+    }
+
     if (sceneSubdivide_.active) {
         UpdateSceneSubdivideInput(input);
         ComputeLayout();

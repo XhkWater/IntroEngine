@@ -8,6 +8,7 @@
 #include "editor/editor_layout.h"
 #include "ui/pages/editor_page.h"
 #include "editor/workspace/editor_workspace.h"
+#include "editor/terminal/terminal.h"
 #include "editor/editor_window.h"
 #include "ui/dialogs/file_picker.h"
 #include "ui/dialogs/value_settings_window.h"
@@ -100,5 +101,6 @@ namespace intro {
 #include "details/self_test_auto_smooth.inl"
 #include "details/self_test_code_editor.inl"
 #include "details/self_test_appearance.inl"
+#include "details/self_test_terminal.inl"
 #include "details/self_test_packaging.inl"
 } // namespace intro

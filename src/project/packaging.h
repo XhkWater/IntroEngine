@@ -104,4 +104,14 @@ bool RunPackagedOutput(const std::filesystem::path& projectRoot,
                        PackagePlatform platform = PackagePlatform::WindowsX64,
                        std::string* error = nullptr);
 
+// True when a networked Windows package has a complete dedicated server
+// folder under <projectRoot>/build/win64/server (EXE + marker + project.intro).
+bool HasPackagedServerOutput(const std::filesystem::path& projectRoot);
+
+// Launches the packaged dedicated server executable (working directory =
+// server folder). The server window stays visible; returns false and fills
+// `error` when no server package exists or the launch fails.
+bool RunPackagedServerOutput(const std::filesystem::path& projectRoot,
+                             std::string* error = nullptr);
+
 } // namespace intro

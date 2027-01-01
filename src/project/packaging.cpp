@@ -882,4 +882,50 @@ bool RunPackagedOutput(const fs::path& projectRoot, PackagePlatform targetPlatfo
     return true;
 }
 
+bool HasPackagedServerOutput(const fs::path& projectRoot) {
+    if (projectRoot.empty()) {
+        return false;
+    }
+    std::error_code ec;
+    const fs::path outputDir = PackageOutputDirectory(projectRoot, PackagePlatform::WindowsX64);
+    const fs::path exeName =
+        platform::Utf8ToWide(PackageProjectDisplayName(projectRoot) + ".exe");
+    const fs::path serverDir = outputDir / L"server";
+    return fs::is_regular_file(serverDir / exeName, ec) &&
+           fs::is_regular_file(serverDir / kPackageMarkerFileName, ec) &&
+           fs::is_regular_file(serverDir / L"project.intro", ec);
+}
+
+bool RunPackagedServerOutput(const fs::path& projectRoot, std::string* error) {
+    const auto fail = [&](const std::string& text) {
+        if (error) {
+            *error = text;
+        }
+        return false;
+    };
+    if (!HasPackagedServerOutput(projectRoot)) {
+        return fail("尚未打包服务器版本");
+    }
+    std::error_code ec;
+    const fs::path outputDir = fs::absolute(PackageOutputDirectory(projectRoot), ec);
+    if (ec) {
+        return fail("无法解析打包目录");
+    }
+    const std::string packageName = PackageProjectDisplayName(projectRoot);
+    const fs::path serverDir = outputDir / L"server";
+    const fs::path exePath = serverDir / platform::Utf8ToWide(packageName + ".exe");
+    std::wstring commandLine = L"\"" + exePath.wstring() + L"\"";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    // The dedicated server is a visible desktop window; do not pass SW_HIDE.
+    if (!CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                        serverDir.c_str(), &startup, &process)) {
+        return fail("无法启动打包后的服务器程序");
+    }
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return true;
+}
+
 } // namespace intro
