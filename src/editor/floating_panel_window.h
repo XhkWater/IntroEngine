@@ -78,6 +78,7 @@ private:
     void UpdateWindowTitle();
     void UpdateClientBorder();
     bool CursorOverMainWindow(POINT* outCursor);
+    bool FloatingOverlapsMainWindow();
 
     EditorWorkspace* workspace_ = nullptr;
     GLFWwindow* mainWindow_ = nullptr;

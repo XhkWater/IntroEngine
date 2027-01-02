@@ -391,6 +391,42 @@ bool FloatingPanelWindow::CursorOverMainWindow(POINT* outCursor) {
     return true;
 }
 
+bool FloatingPanelWindow::FloatingOverlapsMainWindow() {
+    if (!window_ || !mainWindow_) {
+        return false;
+    }
+    HWND mainHwnd = glfwGetWin32Window(mainWindow_);
+    if (!mainHwnd) {
+        return false;
+    }
+    RECT mainClient{};
+    if (!GetClientRect(mainHwnd, &mainClient)) {
+        return false;
+    }
+    POINT mainOrigin{0, 0};
+    ClientToScreen(mainHwnd, &mainOrigin);
+    mainClient.left += mainOrigin.x;
+    mainClient.right += mainOrigin.x;
+    mainClient.top += mainOrigin.y;
+    mainClient.bottom += mainOrigin.y;
+
+    RECT selfRect{};
+    if (!GetWindowRect(hwnd_, &selfRect)) {
+        return false;
+    }
+    RECT intersection{};
+    if (!IntersectRect(&intersection, &selfRect, &mainClient)) {
+        return false;
+    }
+    const double selfArea =
+        static_cast<double>(selfRect.right - selfRect.left) *
+        static_cast<double>(selfRect.bottom - selfRect.top);
+    const double overlapArea =
+        static_cast<double>(intersection.right - intersection.left) *
+        static_cast<double>(intersection.bottom - intersection.top);
+    return selfArea > 0.0 && overlapArea >= selfArea * 0.5;
+}
+
 void FloatingPanelWindow::MoveWindowWithCursor() {
     if (!window_ || !workspace_ || !hwnd_) {
         return;
@@ -546,7 +582,10 @@ bool FloatingPanelWindow::RenderFrame() {
         workspace_->IsDraggingPanel() && workspace_->DraggingPanelId() == panelId_;
     if (headerDragActive_ && !draggingNow && !dockRequested_) {
         POINT cursorScreen{};
-        if (CursorOverMainWindow(&cursorScreen)) {
+        if (CursorOverMainWindow(&cursorScreen) || FloatingOverlapsMainWindow()) {
+            if (cursorScreen.x == 0 && cursorScreen.y == 0) {
+                GetCursorPos(&cursorScreen);
+            }
             dockRequested_ = true;
             dockScreenX_ = static_cast<float>(cursorScreen.x);
             dockScreenY_ = static_cast<float>(cursorScreen.y);
@@ -596,6 +635,37 @@ LRESULT FloatingPanelWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM l
     }
     case WM_SIZE:
         InvalidateRect(hwnd_, nullptr, TRUE);
+        break;
+    case WM_NCLBUTTONDOWN:
+        // Dragging the native title bar: the modal move loop runs inside the
+        // default window proc, so once it returns (button released) compare
+        // the window position and dock back when dropped over the main window.
+        if (wParam == HTCAPTION && window_) {
+            int startX = 0;
+            int startY = 0;
+            glfwGetWindowPos(window_, &startX, &startY);
+            const LRESULT result =
+                originalProc_
+                    ? CallWindowProcW(originalProc_, hwnd_, message, wParam, lParam)
+                    : DefWindowProcW(hwnd_, message, wParam, lParam);
+            if (window_ && !externalDrag_) {
+                int endX = 0;
+                int endY = 0;
+                glfwGetWindowPos(window_, &endX, &endY);
+                if ((endX != startX || endY != startY) && !dockRequested_) {
+                    POINT cursor{};
+                    if (CursorOverMainWindow(&cursor) || FloatingOverlapsMainWindow()) {
+                        if (cursor.x == 0 && cursor.y == 0) {
+                            GetCursorPos(&cursor);
+                        }
+                        dockRequested_ = true;
+                        dockScreenX_ = static_cast<float>(cursor.x);
+                        dockScreenY_ = static_cast<float>(cursor.y);
+                    }
+                }
+            }
+            return result;
+        }
         break;
     default:
         break;
