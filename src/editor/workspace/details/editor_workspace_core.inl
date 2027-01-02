@@ -778,6 +778,16 @@ void EditorWorkspace::SetViewport(float width, float height, float scale) {
     width_ = std::max(1.0f, width);
     height_ = std::max(1.0f, height);
     scale_ = std::max(0.5f, scale);
+    if (targetContainer_ == 0) {
+        mainWidth_ = width_;
+        mainHeight_ = height_;
+        mainScale_ = scale_;
+    } else if (auto it = floatingContainers_.find(targetContainer_);
+               it != floatingContainers_.end()) {
+        it->second.width = width_;
+        it->second.height = height_;
+        it->second.scale = scale_;
+    }
     ComputeLayout();
     for (auto& panel : panels_) {
         if (!PanelBelongsToTarget(panel->id)) {
@@ -797,40 +807,92 @@ void EditorWorkspace::SetViewport(float width, float height, float scale) {
     }
 }
 
-void EditorWorkspace::SetFloatingTarget(int panelId) {
-    if (floatingTarget_ == panelId) {
+void EditorWorkspace::SetTargetContainer(int containerId) {
+    if (targetContainer_ == containerId) {
         return;
     }
-    if (floatingTarget_ < 0) {
-        mainActivePanelId_ = activePanelId_;
+    if (containerId != 0 && floatingContainers_.find(containerId) == floatingContainers_.end()) {
+        return;
     }
-    floatingTarget_ = panelId;
-    if (panelId >= 0) {
-        activePanelId_ = panelId;
+    // Remember the outgoing target's active panel and viewport size.
+    activePanelByContainer_[targetContainer_] = activePanelId_;
+    if (targetContainer_ == 0) {
+        mainWidth_ = width_;
+        mainHeight_ = height_;
+        mainScale_ = scale_;
+    } else if (auto it = floatingContainers_.find(targetContainer_);
+               it != floatingContainers_.end()) {
+        it->second.width = width_;
+        it->second.height = height_;
+        it->second.scale = scale_;
+    }
+    targetContainer_ = containerId;
+    if (containerId == 0) {
+        width_ = mainWidth_;
+        height_ = mainHeight_;
+        scale_ = mainScale_;
     } else {
-        Panel* restored = FindPanel(mainActivePanelId_);
-        if (restored && !restored->floating) {
-            activePanelId_ = mainActivePanelId_;
-        } else {
-            activePanelId_ = -1;
-            for (auto& panel : panels_) {
-                if (!panel->floating) {
-                    activePanelId_ = panel->id;
-                    break;
-                }
+        const FloatingContainer& container = floatingContainers_[containerId];
+        width_ = container.width;
+        height_ = container.height;
+        scale_ = container.scale;
+    }
+    const auto saved = activePanelByContainer_.find(containerId);
+    Panel* restored = saved != activePanelByContainer_.end() ? FindPanel(saved->second) : nullptr;
+    if (restored && restored->containerId == containerId) {
+        activePanelId_ = restored->id;
+    } else {
+        activePanelId_ = -1;
+        for (auto& panel : panels_) {
+            if (panel->containerId == containerId) {
+                activePanelId_ = panel->id;
+                break;
             }
-            mainActivePanelId_ = activePanelId_;
         }
     }
+    ComputeLayout();
+}
+
+bool EditorWorkspace::ContainerExists(int containerId) const {
+    return containerId == 0 ||
+           floatingContainers_.find(containerId) != floatingContainers_.end();
 }
 
 bool EditorWorkspace::IsPanelFloating(int panelId) const {
     const Panel* panel = FindPanel(panelId);
-    return panel && panel->floating;
+    return panel && panel->containerId != 0;
 }
 
 bool EditorWorkspace::HasPanel(int panelId) const {
     return FindPanel(panelId) != nullptr;
+}
+
+int EditorWorkspace::ContainerOfPanel(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel ? panel->containerId : -1;
+}
+
+std::vector<int> EditorWorkspace::ContainerPanels(int containerId) const {
+    std::vector<int> ids;
+    for (const auto& panel : panels_) {
+        if (panel->containerId == containerId) {
+            ids.push_back(panel->id);
+        }
+    }
+    return ids;
+}
+
+std::string EditorWorkspace::ContainerTitle(int containerId) const {
+    const std::vector<int> ids = ContainerPanels(containerId);
+    if (ids.empty()) {
+        return Tr("面板");
+    }
+    const Panel* first = FindPanel(ids.front());
+    const std::string title = first ? first->title : std::string(Tr("面板"));
+    if (ids.size() == 1) {
+        return title;
+    }
+    return title + "  +" + std::to_string(ids.size() - 1);
 }
 
 std::string EditorWorkspace::PanelTitle(int panelId) const {
@@ -840,22 +902,51 @@ std::string EditorWorkspace::PanelTitle(int panelId) const {
 
 bool EditorWorkspace::PanelBelongsToTarget(int panelId) const {
     if (panelId < 0) {
-        return floatingTarget_ < 0;
+        return targetContainer_ == 0;
     }
     const Panel* panel = FindPanel(panelId);
     if (!panel) {
         return false;
     }
-    return floatingTarget_ >= 0 ? panelId == floatingTarget_ : !panel->floating;
+    return panel->containerId == targetContainer_;
 }
 
-bool EditorWorkspace::FloatPanel(int panelId) {
+std::unique_ptr<EditorWorkspace::LayoutNode>& EditorWorkspace::RootForContainer(
+    int containerId) {
+    if (containerId == 0) {
+        return root_;
+    }
+    return floatingContainers_[containerId].root;
+}
+
+void EditorWorkspace::ComputeRectsForContainer(int containerId) {
+    if (containerId == 0) {
+        if (root_) {
+            // The main window may not be the current target (for example when
+            // a floating window's panel is dropped onto it), so lay it out
+            // with its own remembered viewport size and menu-bar offset.
+            const float top = std::round(kEditorMenuBarHeight *
+                                         (targetContainer_ == 0 ? scale_ : mainScale_));
+            const Rect area{0.0f, top, mainWidth_, std::max(0.0f, mainHeight_ - top)};
+            ComputeRects(root_.get(), area);
+        }
+        return;
+    }
+    auto it = floatingContainers_.find(containerId);
+    if (it == floatingContainers_.end() || !it->second.root) {
+        return;
+    }
+    ComputeRects(it->second.root.get(),
+                 Rect{0.0f, 0.0f, it->second.width, it->second.height});
+}
+
+int EditorWorkspace::CreateFloatingContainer(int panelId) {
     Panel* panel = FindPanel(panelId);
-    if (!panel || panel->floating || panel->type == PanelType::Plugin) {
-        return false;
+    if (!panel || panel->type == PanelType::Plugin) {
+        return -1;
     }
     if (!FindLeafNode(panelId)) {
-        return false;
+        return -1;
     }
     if (actionMenu_.panelId == panelId) {
         DismissActionMenu();
@@ -869,48 +960,92 @@ bool EditorWorkspace::FloatPanel(int panelId) {
     if (press_.panelId == panelId) {
         press_ = PressState{};
     }
-    CancelDragState();
+    const int oldContainer = panel->containerId;
+    const Rect oldRect = panel->rect;
     std::unique_ptr<LayoutNode> detached = DetachLeaf(panelId);
-    detached.reset();
-    panel->floating = true;
+    if (!detached) {
+        return -1;
+    }
+    detached->parent = nullptr;
+    const int newContainer = nextContainerId_++;
+    FloatingContainer container;
+    container.root = std::move(detached);
+    container.width = oldRect.w > 1.0f ? oldRect.w : 900.0f;
+    container.height = oldRect.h > 1.0f ? oldRect.h : 640.0f;
+    container.scale = scale_;
+    floatingContainers_[newContainer] = std::move(container);
+    panel->containerId = newContainer;
     panel->rect = {};
     panel->headerRect = {};
     panel->closeRect = {};
+
+    if (oldContainer != 0 && oldContainer != targetContainer_) {
+        auto old = floatingContainers_.find(oldContainer);
+        if (old != floatingContainers_.end() && !old->second.root) {
+            floatingContainers_.erase(old);
+            activePanelByContainer_.erase(oldContainer);
+        }
+    } else if (oldContainer != 0) {
+        auto old = floatingContainers_.find(oldContainer);
+        if (old != floatingContainers_.end() && !old->second.root) {
+            floatingContainers_.erase(old);
+            activePanelByContainer_.erase(oldContainer);
+        }
+    }
     if (activePanelId_ == panelId) {
         activePanelId_ = -1;
         for (auto& other : panels_) {
-            if (!other->floating) {
+            if (other->containerId == targetContainer_) {
                 activePanelId_ = other->id;
                 break;
             }
         }
     }
-    mainActivePanelId_ = activePanelId_;
+    activePanelByContainer_[targetContainer_] = activePanelId_;
+    activePanelByContainer_[newContainer] = panelId;
     ComputeLayout();
-    return true;
+    return newContainer;
 }
 
-bool EditorWorkspace::DockPanel(int panelId, float x, float y) {
+bool EditorWorkspace::MovePanelToContainer(int panelId, int targetContainerId, float x,
+                                           float y) {
     Panel* panel = FindPanel(panelId);
-    if (!panel || !panel->floating) {
+    if (!panel || !ContainerExists(targetContainerId)) {
         return false;
     }
-    if (floatingTarget_ == panelId) {
-        floatingTarget_ = -1;
+    const int oldContainer = panel->containerId;
+    if (oldContainer == targetContainerId && !FindLeafNode(panelId)) {
+        return false;
     }
-    panel->floating = false;
-    // Recompute docked rects in main-window space before choosing the target.
-    ComputeLayout();
+    std::unique_ptr<LayoutNode> detached = DetachLeaf(panelId);
+    if (!detached) {
+        return false;
+    }
+    detached->leaf = true;
+    detached->panelId = panelId;
+    detached->parent = nullptr;
+    detached->first.reset();
+    detached->second.reset();
+    if (oldContainer != 0 && oldContainer != targetContainerId) {
+        auto old = floatingContainers_.find(oldContainer);
+        if (old != floatingContainers_.end() && !old->second.root) {
+            floatingContainers_.erase(old);
+            activePanelByContainer_.erase(oldContainer);
+        }
+    }
+    panel->containerId = targetContainerId;
+    panel->rect = {};
+    panel->headerRect = {};
+    panel->closeRect = {};
 
-    auto newLeaf = std::make_unique<LayoutNode>();
-    newLeaf->leaf = true;
-    newLeaf->panelId = panelId;
-    if (!root_) {
-        root_ = std::move(newLeaf);
+    auto& targetRoot = RootForContainer(targetContainerId);
+    if (!targetRoot) {
+        targetRoot = std::move(detached);
     } else {
+        ComputeRectsForContainer(targetContainerId);
         LayoutNode* targetLeaf = nullptr;
         for (auto it = panels_.rbegin(); it != panels_.rend(); ++it) {
-            if ((*it)->id == panelId || (*it)->floating) {
+            if ((*it)->id == panelId || (*it)->containerId != targetContainerId) {
                 continue;
             }
             if ((*it)->rect.w > 0.0f && (*it)->rect.h > 0.0f &&
@@ -923,7 +1058,8 @@ bool EditorWorkspace::DockPanel(int panelId, float x, float y) {
         }
         if (!targetLeaf) {
             for (auto& candidate : panels_) {
-                if (candidate->id == panelId || candidate->floating) {
+                if (candidate->id == panelId ||
+                    candidate->containerId != targetContainerId) {
                     continue;
                 }
                 targetLeaf = FindLeafNode(candidate->id);
@@ -933,7 +1069,7 @@ bool EditorWorkspace::DockPanel(int panelId, float x, float y) {
             }
         }
         if (!targetLeaf) {
-            root_ = std::move(newLeaf);
+            targetRoot = std::move(detached);
         } else {
             const Rect rect = targetLeaf->bounds;
             DropZone zone = rect.w >= rect.h ? DropZone::Right : DropZone::Bottom;
@@ -959,12 +1095,31 @@ bool EditorWorkspace::DockPanel(int panelId, float x, float y) {
             }
             const bool horizontal = zone == DropZone::Left || zone == DropZone::Right;
             const bool before = zone == DropZone::Left || zone == DropZone::Top;
-            SurroundLeaf(targetLeaf, std::move(newLeaf), before, horizontal);
+            SurroundLeaf(targetLeaf, std::move(detached), before, horizontal);
         }
     }
-    activePanelId_ = panelId;
-    mainActivePanelId_ = panelId;
+    activePanelByContainer_[targetContainerId] = panelId;
+    if (targetContainerId == targetContainer_) {
+        activePanelId_ = panelId;
+    }
     ComputeLayout();
+    return true;
+}
+
+bool EditorWorkspace::DockContainer(int containerId, int targetContainerId, float x,
+                                    float y) {
+    if (containerId == 0 || containerId == targetContainerId) {
+        return false;
+    }
+    const std::vector<int> ids = ContainerPanels(containerId);
+    if (ids.empty()) {
+        return false;
+    }
+    for (int id : ids) {
+        if (!MovePanelToContainer(id, targetContainerId, x, y)) {
+            return false;
+        }
+    }
     return true;
 }
 

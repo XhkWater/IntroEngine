@@ -265,7 +265,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
-    if (scriptOutputVisible_ && floatingTarget_ < 0) {
+    if (scriptOutputVisible_ && targetContainer_ == 0) {
         const ScriptOutputLayout outputLayout = ComputeScriptOutputLayout();
         if (outputLayout.drawer.contains(input.mouseX, input.mouseY)) {
             UpdateScriptOutputInput(input);
@@ -1252,7 +1252,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             activeSceneSplitter_ = SceneSplitterState{};
         }
     }
-    if (activeSplitter_.node && floatingTarget_ < 0) {
+    if (activeSplitter_.node && activeSplitter_.containerId == targetContainer_) {
         if (input.mouseDown) {
             UpdateSplitterDrag(input);
         } else if (!input.mouseReleased) {
@@ -1318,24 +1318,32 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
 
-    // Dragging a panel title row out of the main window tears the panel out
-    // immediately: the floating window takes over under the pointer and keeps
-    // following it until the button is released (docking back if released
-    // over the main window).
-    if (draggingPanelId_ >= 0 && input.mouseDown && floatingTarget_ < 0 &&
-        (mouseX_ < 0.0f || mouseY_ < 0.0f || mouseX_ > width_ || mouseY_ > height_)) {
-        const int draggedId = draggingPanelId_;
-        const float grabX = headerDragGrabX_;
-        const float grabY = headerDragGrabY_;
-        const Panel* dragged = FindPanel(draggedId);
-        const float panelWidth = dragged ? dragged->rect.w : 0.0f;
-        const float panelHeight = dragged ? dragged->rect.h : 0.0f;
-        draggingPanelId_ = -1;
-        dropTargetId_ = -1;
-        dropZone_ = DropZone::None;
-        press_ = PressState{};
-        if (FloatPanel(draggedId) && onFloatPanelRequested) {
-            onFloatPanelRequested(draggedId, grabX, grabY, panelWidth, panelHeight);
+    // Dragging a panel title row out of its window (or into another window)
+    // tears the panel out immediately: a new floating window takes over under
+    // the pointer and keeps following it until the button is released, where
+    // it docks into whichever window is under the pointer.
+    if (draggingPanelId_ >= 0 && input.mouseDown) {
+        const bool outsideViewport = mouseX_ < 0.0f || mouseY_ < 0.0f ||
+                                     mouseX_ > width_ || mouseY_ > height_;
+        const bool overOtherWindow =
+            !outsideViewport && onCursorOverOtherWindow &&
+            onCursorOverOtherWindow(targetContainer_) >= 0;
+        if (outsideViewport || overOtherWindow) {
+            const int draggedId = draggingPanelId_;
+            const float grabX = headerDragGrabX_;
+            const float grabY = headerDragGrabY_;
+            const Panel* dragged = FindPanel(draggedId);
+            const float panelWidth = dragged ? dragged->rect.w : 0.0f;
+            const float panelHeight = dragged ? dragged->rect.h : 0.0f;
+            draggingPanelId_ = -1;
+            dropTargetId_ = -1;
+            dropZone_ = DropZone::None;
+            press_ = PressState{};
+            const int newContainer = CreateFloatingContainer(draggedId);
+            if (newContainer >= 0 && onFloatPanelRequested) {
+                onFloatPanelRequested(draggedId, newContainer, grabX, grabY, panelWidth,
+                                      panelHeight, true);
+            }
         }
     }
 
@@ -1458,19 +1466,22 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             dropTargetId_ = -1;
             dropZone_ = DropZone::None;
             press_ = PressState{};
-            // Releasing a title-row drag outside the main editor window tears
-            // the panel out into its own floating window. Floating windows
-            // host their panel themselves, so only the main target does this.
-            const bool outsideWindow =
-                floatingTarget_ < 0 &&
-                (mouseX_ < 0.0f || mouseY_ < 0.0f || mouseX_ > width_ ||
-                 mouseY_ > height_);
-            if (outsideWindow) {
+            // Releasing outside this window (or over another window) tears the
+            // panel out: the host either docks it into the window under the
+            // pointer or opens a new floating window for it.
+            const bool outsideViewport = mouseX_ < 0.0f || mouseY_ < 0.0f ||
+                                         mouseX_ > width_ || mouseY_ > height_;
+            const bool overOtherWindow =
+                !outsideViewport && onCursorOverOtherWindow &&
+                onCursorOverOtherWindow(targetContainer_) >= 0;
+            if (outsideViewport || overOtherWindow) {
                 const Panel* dragged = FindPanel(draggedId);
                 const float panelWidth = dragged ? dragged->rect.w : 0.0f;
                 const float panelHeight = dragged ? dragged->rect.h : 0.0f;
-                if (FloatPanel(draggedId) && onFloatPanelRequested) {
-                    onFloatPanelRequested(draggedId, grabX, grabY, panelWidth, panelHeight);
+                const int newContainer = CreateFloatingContainer(draggedId);
+                if (newContainer >= 0 && onFloatPanelRequested) {
+                    onFloatPanelRequested(draggedId, newContainer, grabX, grabY, panelWidth,
+                                          panelHeight, false);
                 }
             } else if (targetId >= 0 && zone != DropZone::None) {
                 PerformDrop(draggedId, targetId, zone);

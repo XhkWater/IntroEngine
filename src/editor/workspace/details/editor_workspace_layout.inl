@@ -641,9 +641,8 @@ void EditorWorkspace::PreloadFonts() {
 }
 
 Rect EditorWorkspace::WorkArea() const {
-    // A floating panel window has no menu bar: its single panel fills the
-    // whole client area.
-    const float top = floatingTarget_ >= 0 ? 0.0f : S(kEditorMenuBarHeight);
+    // Floating windows have no menu bar: their panels fill the client area.
+    const float top = targetContainer_ == 0 ? S(kEditorMenuBarHeight) : 0.0f;
     return {0.0f, top, width_, std::max(0.0f, height_ - top)};
 }
 
@@ -693,11 +692,24 @@ int EditorWorkspace::PanelIndex(int panelId) const {
 }
 
 EditorWorkspace::LayoutNode* EditorWorkspace::FindLeafNode(int panelId) {
-    if (!root_) {
+    const Panel* panel = FindPanel(panelId);
+    if (!panel) {
+        return nullptr;
+    }
+    LayoutNode* root = nullptr;
+    if (panel->containerId == 0) {
+        root = root_.get();
+    } else {
+        auto it = floatingContainers_.find(panel->containerId);
+        if (it != floatingContainers_.end()) {
+            root = it->second.root.get();
+        }
+    }
+    if (!root) {
         return nullptr;
     }
     std::vector<LayoutNode*> stack;
-    stack.push_back(root_.get());
+    stack.push_back(root);
     while (!stack.empty()) {
         LayoutNode* node = stack.back();
         stack.pop_back();
@@ -727,13 +739,18 @@ void EditorWorkspace::ComputeLayout() {
         panel->headerRect = {};
         panel->closeRect = {};
     }
-    if (floatingTarget_ >= 0) {
-        if (Panel* panel = FindPanel(floatingTarget_)) {
-            panel->rect = WorkArea();
+    if (targetContainer_ == 0) {
+        if (root_) {
+            ComputeRects(root_.get(), WorkArea());
+            CollectSplitters(root_.get(), 0);
         }
-    } else if (root_) {
-        ComputeRects(root_.get(), WorkArea());
-        CollectSplitters(root_.get());
+    } else {
+        auto it = floatingContainers_.find(targetContainer_);
+        if (it != floatingContainers_.end() && it->second.root) {
+            const Rect bounds{0.0f, 0.0f, width_, height_};
+            ComputeRects(it->second.root.get(), bounds);
+            CollectSplitters(it->second.root.get(), targetContainer_);
+        }
     }
     for (auto& panel : panels_) {
         const Rect& rect = panel->rect;
@@ -863,7 +880,7 @@ float EditorWorkspace::ClampSplitRatio(const LayoutNode* node, float ratio,
     return 0.5f;
 }
 
-void EditorWorkspace::CollectSplitters(LayoutNode* node) {
+void EditorWorkspace::CollectSplitters(LayoutNode* node, int containerId) {
     if (!node || node->leaf) {
         return;
     }
@@ -876,17 +893,17 @@ void EditorWorkspace::CollectSplitters(LayoutNode* node) {
             const float width = std::min(hitSize, bounds.w);
             splitters_.push_back({node, true, bounds,
                                   {dividerX - width * 0.5f, bounds.y, width, bounds.h},
-                                  0.0f});
+                                  0.0f, containerId});
         } else {
             const float dividerY = bounds.y + bounds.h * ratio;
             const float height = std::min(hitSize, bounds.h);
             splitters_.push_back({node, false, bounds,
                                   {bounds.x, dividerY - height * 0.5f, bounds.w, height},
-                                  0.0f});
+                                  0.0f, containerId});
         }
     }
-    CollectSplitters(node->first.get());
-    CollectSplitters(node->second.get());
+    CollectSplitters(node->first.get(), containerId);
+    CollectSplitters(node->second.get(), containerId);
 }
 
 std::unique_ptr<EditorWorkspace::LayoutNode> EditorWorkspace::DetachLeaf(int panelId) {
@@ -894,10 +911,13 @@ std::unique_ptr<EditorWorkspace::LayoutNode> EditorWorkspace::DetachLeaf(int pan
     if (!leaf) {
         return nullptr;
     }
+    const Panel* panel = FindPanel(panelId);
+    const int containerId = panel ? panel->containerId : 0;
+    auto& containerRoot = RootForContainer(containerId);
     LayoutNode* parent = leaf->parent;
     if (!parent) {
         leaf->parent = nullptr;
-        return std::move(root_);
+        return std::move(containerRoot);
     }
     LayoutNode* grand = parent->parent;
     const bool parentWasFirst = grand && grand->first.get() == parent;
@@ -915,7 +935,7 @@ std::unique_ptr<EditorWorkspace::LayoutNode> EditorWorkspace::DetachLeaf(int pan
     leafHolder->parent = nullptr;
     sibling->parent = grand;
     if (!grand) {
-        root_ = std::move(sibling);
+        containerRoot = std::move(sibling);
     } else if (parentWasFirst) {
         grand->first = std::move(sibling);
     } else {
@@ -929,12 +949,20 @@ void EditorWorkspace::SurroundLeaf(LayoutNode* leaf, std::unique_ptr<LayoutNode>
     if (!leaf || !sibling) {
         return;
     }
+    // The split tree belongs to the container of the panels being joined.
+    int containerId = 0;
+    if (const Panel* siblingPanel = sibling->leaf ? FindPanel(sibling->panelId) : nullptr) {
+        containerId = siblingPanel->containerId;
+    } else if (const Panel* leafPanel = leaf->leaf ? FindPanel(leaf->panelId) : nullptr) {
+        containerId = leafPanel->containerId;
+    }
+    auto& containerRoot = RootForContainer(containerId);
     LayoutNode* parent = leaf->parent;
     const bool leafWasFirst = parent && parent->first.get() == leaf;
 
     std::unique_ptr<LayoutNode> leafHolder;
     if (!parent) {
-        leafHolder = std::move(root_);
+        leafHolder = std::move(containerRoot);
     } else if (leafWasFirst) {
         leafHolder = std::move(parent->first);
     } else {
@@ -957,7 +985,7 @@ void EditorWorkspace::SurroundLeaf(LayoutNode* leaf, std::unique_ptr<LayoutNode>
     }
 
     if (!parent) {
-        root_ = std::move(split);
+        containerRoot = std::move(split);
     } else if (leafWasFirst) {
         parent->first = std::move(split);
     } else {

@@ -21,6 +21,7 @@ int EditorWorkspace::OpenPanel(PanelType type) {
     auto panel = std::make_unique<Panel>();
     panel->id = nextPanelId_++;
     panel->type = type;
+    panel->containerId = targetContainer_;
     if (type == PanelType::MaterialGraph) {
         panel->material = std::make_unique<MaterialEditor>(fonts_);
         panel->material->SetTheme(theme_);
@@ -51,16 +52,18 @@ int EditorWorkspace::OpenPanel(PanelType type) {
     panels_.push_back(std::move(panel));
     RenumberTitles();
 
-    if (!root_) {
+    auto& containerRoot = RootForContainer(targetContainer_);
+    if (!containerRoot) {
         auto leaf = std::make_unique<LayoutNode>();
         leaf->leaf = true;
         leaf->panelId = newId;
-        root_ = std::move(leaf);
+        containerRoot = std::move(leaf);
     } else {
         LayoutNode* targetLeaf = FindLeafNode(activePanelId_);
-        if (!targetLeaf) {
+        if (!targetLeaf || !PanelBelongsToTarget(activePanelId_)) {
+            targetLeaf = nullptr;
             for (auto it = panels_.rbegin(); it != panels_.rend(); ++it) {
-                if ((*it)->id == newId) {
+                if ((*it)->id == newId || (*it)->containerId != targetContainer_) {
                     continue;
                 }
                 targetLeaf = FindLeafNode((*it)->id);
@@ -98,18 +101,21 @@ int EditorWorkspace::OpenPluginPanel(const std::string& typeId, const std::strin
     panel->type = PanelType::Plugin;
     panel->pluginTypeId = typeId;
     panel->title = title;
+    panel->containerId = targetContainer_;
     const int newId = panel->id;
     panels_.push_back(std::move(panel));
-    if (!root_) {
+    auto& containerRoot = RootForContainer(targetContainer_);
+    if (!containerRoot) {
         auto leaf = std::make_unique<LayoutNode>();
         leaf->leaf = true;
         leaf->panelId = newId;
-        root_ = std::move(leaf);
+        containerRoot = std::move(leaf);
     } else {
         LayoutNode* targetLeaf = FindLeafNode(activePanelId_);
-        if (!targetLeaf) {
+        if (!targetLeaf || !PanelBelongsToTarget(activePanelId_)) {
+            targetLeaf = nullptr;
             for (auto it = panels_.rbegin(); it != panels_.rend(); ++it) {
-                if ((*it)->id == newId) continue;
+                if ((*it)->id == newId || (*it)->containerId != targetContainer_) continue;
                 targetLeaf = FindLeafNode((*it)->id);
                 if (targetLeaf) break;
             }
@@ -245,19 +251,37 @@ void EditorWorkspace::ClosePanelInternal(int panelId) {
     activeSplitter_ = SplitterHit{};
     hoverSplitterIndex_ = -1;
 
+    const int closingContainer = closing->containerId;
     std::unique_ptr<LayoutNode> detached = DetachLeaf(panelId);
     detached.reset();
+    if (closingContainer != 0) {
+        auto container = floatingContainers_.find(closingContainer);
+        if (container != floatingContainers_.end() && !container->second.root) {
+            floatingContainers_.erase(container);
+            activePanelByContainer_.erase(closingContainer);
+        }
+    }
 
     const int index = PanelIndex(panelId);
     if (index >= 0) {
         panels_.erase(panels_.begin() + index);
     }
     if (activePanelId_ == panelId) {
-        activePanelId_ = panels_.empty() ? -1 : panels_.back()->id;
+        activePanelId_ = -1;
+        for (auto it = panels_.rbegin(); it != panels_.rend(); ++it) {
+            if ((*it)->containerId == targetContainer_) {
+                activePanelId_ = (*it)->id;
+                break;
+            }
+        }
+        if (activePanelId_ < 0 && !panels_.empty()) {
+            activePanelId_ = panels_.back()->id;
+        }
     }
     if (activePanelId_ < 0 && !panels_.empty()) {
         activePanelId_ = panels_.back()->id;
     }
+    activePanelByContainer_[targetContainer_] = activePanelId_;
     RenumberTitles();
     ComputeLayout();
     for (auto& panel : panels_) {
@@ -270,8 +294,12 @@ void EditorWorkspace::ClosePanelInternal(int panelId) {
 void EditorWorkspace::ResetPanelsForPreview() {
     panels_.clear();
     root_.reset();
+    floatingContainers_.clear();
+    activePanelByContainer_.clear();
     splitters_.clear();
     nextPanelId_ = 1;
+    nextContainerId_ = 1;
+    targetContainer_ = 0;
     activePanelId_ = -1;
     press_ = PressState{};
     draggingPanelId_ = -1;

@@ -21,12 +21,11 @@ class EditorWorkspace;
 class UiRenderer;
 class VulkanContext;
 
-// Independent native window that hosts one editor panel (scene editor, code
-// editor, file explorer, material editor or terminal) after it has been torn
-// out of the main editor window. The panel stays owned by the shared
-// EditorWorkspace, which renders only that panel while this window is being
-// updated. Dragging the panel's title row moves this window; releasing it over
-// the main editor window docks the panel back.
+// Independent native window hosting one floating container of the shared
+// EditorWorkspace. A container owns its own split layout tree, so a floating
+// window can hold several panels laid out and resized exactly like the main
+// window. Panels can be dragged between windows: the host resolves which
+// window is under the pointer and docks the panel into that container.
 class FloatingPanelWindow {
 public:
     FloatingPanelWindow();
@@ -37,9 +36,9 @@ public:
 
     // Creates the window and its own Vulkan UI surface. `clientX`/`clientY`
     // are the desired screen coordinates of the client area's top-left corner.
-    bool Create(EditorWorkspace& workspace, FontAtlas& fonts, int panelId, const Theme& theme,
-                int clientWidth, int clientHeight, int clientX, int clientY,
-                GLFWwindow* mainWindow, bool showWindow = true,
+    bool Create(EditorWorkspace& workspace, FontAtlas& fonts, int containerId,
+                const Theme& theme, int clientWidth, int clientHeight, int clientX,
+                int clientY, GLFWwindow* mainWindow, bool showWindow = true,
                 bool enableValidation = false, bool continueDrag = false,
                 float grabOffsetX = 0.0f, float grabOffsetY = 0.0f);
     void Destroy();
@@ -48,14 +47,29 @@ public:
 
     bool ShouldClose() const;
     bool Exists() const { return window_ != nullptr; }
-    int PanelId() const { return panelId_; }
+    int ContainerId() const { return containerId_; }
     GLFWwindow* Window() const { return window_; }
 
-    // Set during RenderFrame when a title-row drag was released over the main
-    // editor window. The host docks the panel back and destroys this window.
-    bool DockRequested() const { return dockRequested_; }
-    float DockScreenX() const { return dockScreenX_; }
-    float DockScreenY() const { return dockScreenY_; }
+    // Consumes a pending drop request raised when a panel drag (or a native
+    // title-bar move for `wholeWindow`) ended. The host resolves which window
+    // is under the screen point, docks the panel/container there when one is
+    // found and clears the request otherwise.
+    bool ConsumeDropRequest(float* screenX, float* screenY, bool* wholeWindow) {
+        if (!dropRequested_) {
+            return false;
+        }
+        dropRequested_ = false;
+        if (screenX) {
+            *screenX = dropScreenX_;
+        }
+        if (screenY) {
+            *screenY = dropScreenY_;
+        }
+        if (wholeWindow) {
+            *wholeWindow = dropWholeWindow_;
+        }
+        return true;
+    }
 
 private:
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
@@ -77,12 +91,10 @@ private:
     void SyncFlyPointerCapture();
     void UpdateWindowTitle();
     void UpdateClientBorder();
-    bool CursorOverMainWindow(POINT* outCursor);
-    bool FloatingOverlapsMainWindow();
 
     EditorWorkspace* workspace_ = nullptr;
     GLFWwindow* mainWindow_ = nullptr;
-    int panelId_ = -1;
+    int containerId_ = -1;
     GLFWwindow* window_ = nullptr;
     HWND hwnd_ = nullptr;
     WNDPROC originalProc_ = nullptr;
@@ -134,18 +146,16 @@ private:
     double flyPointerPrevX_ = 0.0;
     double flyPointerPrevY_ = 0.0;
 
-    // True while the window is still being dragged out of the main window:
-    // the main window owns the mouse capture, so this window follows the
-    // global cursor position and polls the left button to detect release.
-    // True while this window's own panel title row is being dragged inside
-    // this window; the frame the drag ends over the main window docks back.
-    bool headerDragActive_ = false;
+    // True while the window is still being dragged out of another window: the
+    // source window owns the mouse capture, so this window follows the global
+    // cursor position and polls the left button to detect release.
     bool externalDrag_ = false;
     float externalGrabX_ = 0.0f;
     float externalGrabY_ = 0.0f;
-    bool dockRequested_ = false;
-    float dockScreenX_ = 0.0f;
-    float dockScreenY_ = 0.0f;
+    bool dropRequested_ = false;
+    bool dropWholeWindow_ = false;
+    float dropScreenX_ = 0.0f;
+    float dropScreenY_ = 0.0f;
 };
 
 } // namespace intro

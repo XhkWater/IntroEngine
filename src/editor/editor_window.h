@@ -106,6 +106,8 @@ private:
     void SaveLayoutToStore();
     void ProcessFloatingRequests();
     void RenderFloatingWindows();
+    int FindDockTargetContainer(int excludeContainer, float screenX, float screenY,
+                                float* outLocalX, float* outLocalY);
 
     GLFWwindow* window_ = nullptr;
     HWND hwnd_ = nullptr;
@@ -137,10 +139,12 @@ private:
     std::unique_ptr<FilePickerWindow> sceneUiFilePickerWindow_;
     struct PendingFloatRequest {
         int panelId = -1;
+        int containerId = -1;
         float offsetX = 0.0f;
         float offsetY = 0.0f;
         float width = 0.0f;
         float height = 0.0f;
+        bool dragging = false;
     };
     std::vector<PendingFloatRequest> pendingFloatRequests_;
     std::vector<std::unique_ptr<FloatingPanelWindow>> floatingWindows_;

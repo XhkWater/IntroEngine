@@ -18,7 +18,7 @@ void EditorWorkspace::Draw(DrawList& drawList) {
         DrawOutlinerDragOverlay(drawList);
     }
     DrawActionOverlay(drawList);
-    if (floatingTarget_ < 0) {
+    if (targetContainer_ == 0) {
         DrawScriptOutput(drawList);
     }
     DrawModal(drawList);

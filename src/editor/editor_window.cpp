@@ -270,9 +270,39 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
         OpenSceneSettings(panelId);
     };
     page_->Workspace().onFloatPanelRequested =
-        [this](int panelId, float offsetX, float offsetY, float width, float height) {
-            pendingFloatRequests_.push_back({panelId, offsetX, offsetY, width, height});
+        [this](int panelId, int containerId, float offsetX, float offsetY, float width,
+               float height, bool dragging) {
+            pendingFloatRequests_.push_back(
+                {panelId, containerId, offsetX, offsetY, width, height, dragging});
         };
+    page_->Workspace().onCursorOverOtherWindow = [this](int excludeContainer) -> int {
+        POINT cursor{};
+        if (!GetCursorPos(&cursor)) {
+            return -1;
+        }
+        HWND hit = WindowFromPoint(cursor);
+        if (!hit) {
+            return -1;
+        }
+        HWND root = GetAncestor(hit, GA_ROOT);
+        if (!root) {
+            root = hit;
+        }
+        if (hwnd_ && root == hwnd_) {
+            return excludeContainer == 0 ? -1 : 0;
+        }
+        for (auto it = floatingWindows_.rbegin(); it != floatingWindows_.rend(); ++it) {
+            if (!*it || !(*it)->Exists()) {
+                continue;
+            }
+            HWND fh = glfwGetWin32Window((*it)->Window());
+            if (fh && root == fh) {
+                const int cid = (*it)->ContainerId();
+                return cid == excludeContainer ? -1 : cid;
+            }
+        }
+        return -1;
+    };
     page_->PreloadFonts();
     RestoreLayoutFromStore();
     page_->onOpenSettings = [this]() { settingsRequested_ = true; };
@@ -737,7 +767,7 @@ bool EditorWindow::RenderFrame() {
             glfwGetWindowContentScale(window_, &scaleX, &scaleY);
             scale_ = std::max(1.0f, std::max(scaleX, scaleY));
 
-            page_->Workspace().SetFloatingTarget(-1);
+            page_->Workspace().SetTargetContainer(0);
             page_->SetViewport(static_cast<float>(framebufferWidth),
                                static_cast<float>(framebufferHeight), scale_);
             page_->SetTheme(theme_);
@@ -904,6 +934,72 @@ bool EditorWindow::RenderFrame() {
     return editorRendered;
 }
 
+int EditorWindow::FindDockTargetContainer(int excludeContainer, float screenX,
+                                          float screenY, float* outLocalX,
+                                          float* outLocalY) {
+    const POINT cursor{static_cast<LONG>(std::lround(screenX)),
+                       static_cast<LONG>(std::lround(screenY))};
+    const auto tryWindow = [&](GLFWwindow* w, int containerId, bool isMain) -> bool {
+        if (!w || containerId == excludeContainer) {
+            return false;
+        }
+        HWND h = glfwGetWin32Window(w);
+        if (!h) {
+            return false;
+        }
+        RECT wr{};
+        if (!GetWindowRect(h, &wr)) {
+            return false;
+        }
+        if (cursor.x < wr.left || cursor.x >= wr.right || cursor.y < wr.top ||
+            cursor.y >= wr.bottom) {
+            return false;
+        }
+        RECT client{};
+        if (!GetClientRect(h, &client)) {
+            return false;
+        }
+        POINT origin{0, 0};
+        ClientToScreen(h, &origin);
+        int winW = 0;
+        int winH = 0;
+        int fbW = 0;
+        int fbH = 0;
+        glfwGetWindowSize(w, &winW, &winH);
+        glfwGetFramebufferSize(w, &fbW, &fbH);
+        if (winW <= 0 || winH <= 0 || fbW <= 0 || fbH <= 0) {
+            return false;
+        }
+        float lx = static_cast<float>(cursor.x - origin.x) *
+                   static_cast<float>(fbW) / static_cast<float>(winW);
+        float ly = static_cast<float>(cursor.y - origin.y) *
+                   static_cast<float>(fbH) / static_cast<float>(winH);
+        lx = std::clamp(lx, 1.0f, std::max(1.0f, static_cast<float>(fbW) - 1.0f));
+        ly = std::clamp(ly, 1.0f, std::max(1.0f, static_cast<float>(fbH) - 1.0f));
+        if (isMain) {
+            const float top = (kEditorMenuBarHeight + 1.0f) * scale_;
+            ly = std::clamp(ly, top, std::max(top + 1.0f, static_cast<float>(fbH) - 1.0f));
+        }
+        if (outLocalX) {
+            *outLocalX = lx;
+        }
+        if (outLocalY) {
+            *outLocalY = ly;
+        }
+        return true;
+    };
+    for (auto it = floatingWindows_.rbegin(); it != floatingWindows_.rend(); ++it) {
+        if (*it && (*it)->Exists() &&
+            tryWindow((*it)->Window(), (*it)->ContainerId(), false)) {
+            return (*it)->ContainerId();
+        }
+    }
+    if (tryWindow(window_, 0, true)) {
+        return 0;
+    }
+    return -1;
+}
+
 void EditorWindow::ProcessFloatingRequests() {
     if (!page_ || pendingFloatRequests_.empty()) {
         pendingFloatRequests_.clear();
@@ -913,12 +1009,13 @@ void EditorWindow::ProcessFloatingRequests() {
     requests.swap(pendingFloatRequests_);
     EditorWorkspace& workspace = page_->Workspace();
     for (const PendingFloatRequest& request : requests) {
-        if (!workspace.IsPanelFloating(request.panelId)) {
+        if (request.containerId < 0 || !workspace.ContainerExists(request.containerId) ||
+            !workspace.HasPanel(request.panelId)) {
             continue;
         }
         bool alreadyHosted = false;
         for (const auto& floating : floatingWindows_) {
-            if (floating && floating->PanelId() == request.panelId) {
+            if (floating && floating->ContainerId() == request.containerId) {
                 alreadyHosted = true;
                 break;
             }
@@ -930,6 +1027,22 @@ void EditorWindow::ProcessFloatingRequests() {
         GetCursorPos(&cursor);
         const float grabX = request.offsetX / std::max(0.5f, scale_);
         const float grabY = request.offsetY / std::max(0.5f, scale_);
+
+        // A release that happened over another window (or a fast drag out and
+        // back) docks straight into the window under the pointer without ever
+        // showing the temporary drag window.
+        if (!request.dragging) {
+            float localX = 0.0f;
+            float localY = 0.0f;
+            const int target = FindDockTargetContainer(
+                request.containerId, static_cast<float>(cursor.x),
+                static_cast<float>(cursor.y), &localX, &localY);
+            if (target >= 0) {
+                workspace.MovePanelToContainer(request.panelId, target, localX, localY);
+                continue;
+            }
+        }
+
         const int clientX = cursor.x - static_cast<int>(std::lround(grabX));
         const int clientY = cursor.y - static_cast<int>(std::lround(grabY));
         const int clientWidth = request.width > 0.0f
@@ -938,16 +1051,15 @@ void EditorWindow::ProcessFloatingRequests() {
         const int clientHeight = request.height > 0.0f
                                      ? static_cast<int>(std::lround(request.height / scale_))
                                      : 0;
-        const bool continueDrag = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         auto floating = std::make_unique<FloatingPanelWindow>();
-        if (floating->Create(workspace, fonts_, request.panelId, theme_, clientWidth,
+        if (floating->Create(workspace, fonts_, request.containerId, theme_, clientWidth,
                              clientHeight, clientX, clientY, window_, true,
-                             validationEnabled_, continueDrag, grabX, grabY)) {
+                             validationEnabled_, request.dragging, grabX, grabY)) {
             floatingWindows_.push_back(std::move(floating));
         } else {
-            LogWarn("Could not create a floating window for panel %d", request.panelId);
-            workspace.SetFloatingTarget(-1);
-            workspace.DockPanel(request.panelId, 0.0f, 0.0f);
+            LogWarn("Could not create a floating window for container %d",
+                    request.containerId);
+            workspace.MovePanelToContainer(request.panelId, 0, 1.0f, 1.0f);
         }
     }
 }
@@ -959,59 +1071,39 @@ void EditorWindow::RenderFloatingWindows() {
     EditorWorkspace& workspace = page_->Workspace();
     for (size_t i = 0; i < floatingWindows_.size();) {
         std::unique_ptr<FloatingPanelWindow>& floating = floatingWindows_[i];
-        if (!floating || !floating->Exists() || !workspace.HasPanel(floating->PanelId())) {
+        if (!floating || !floating->Exists() ||
+            !workspace.ContainerExists(floating->ContainerId())) {
             if (floating) {
                 floating->Destroy();
             }
             floatingWindows_.erase(floatingWindows_.begin() + static_cast<ptrdiff_t>(i));
             continue;
         }
-        const int panelId = floating->PanelId();
+        const int containerId = floating->ContainerId();
         if (!floating->RenderFrame()) {
             LogWarn("Skipped a floating panel frame while the swapchain was being updated");
         }
-        if (floating->DockRequested()) {
-            int mainWindowWidth = 0;
-            int mainWindowHeight = 0;
-            int mainFramebufferWidth = 0;
-            int mainFramebufferHeight = 0;
-            glfwGetWindowSize(window_, &mainWindowWidth, &mainWindowHeight);
-            glfwGetFramebufferSize(window_, &mainFramebufferWidth, &mainFramebufferHeight);
-            POINT clientOrigin{0, 0};
-            if (hwnd_) {
-                ClientToScreen(hwnd_, &clientOrigin);
+        float screenX = 0.0f;
+        float screenY = 0.0f;
+        bool wholeWindow = false;
+        if (floating->ConsumeDropRequest(&screenX, &screenY, &wholeWindow)) {
+            float localX = 0.0f;
+            float localY = 0.0f;
+            const int target = FindDockTargetContainer(containerId, screenX, screenY,
+                                                       &localX, &localY);
+            if (target >= 0) {
+                if (wholeWindow) {
+                    workspace.DockContainer(containerId, target, localX, localY);
+                } else {
+                    const std::vector<int> panels = workspace.ContainerPanels(containerId);
+                    if (!panels.empty()) {
+                        workspace.MovePanelToContainer(panels.front(), target, localX,
+                                                       localY);
+                    }
+                }
             }
-            const float scaleX = mainWindowWidth > 0
-                                     ? static_cast<float>(mainFramebufferWidth) / mainWindowWidth
-                                     : 1.0f;
-            const float scaleY = mainWindowHeight > 0
-                                     ? static_cast<float>(mainFramebufferHeight) / mainWindowHeight
-                                     : 1.0f;
-            float dockX = (floating->DockScreenX() - static_cast<float>(clientOrigin.x)) * scaleX;
-            float dockY = (floating->DockScreenY() - static_cast<float>(clientOrigin.y)) * scaleY;
-            // Releasing over the native title bar / menu bar still docks: clamp
-            // the point into the workspace area of the main window.
-            const float workspaceLeft = 1.0f;
-            const float workspaceTop = (kEditorMenuBarHeight + 1.0f) * scale_;
-            const float workspaceRight =
-                std::max(workspaceLeft + 1.0f,
-                         static_cast<float>(mainFramebufferWidth) - 1.0f);
-            const float workspaceBottom =
-                std::max(workspaceTop + 1.0f,
-                         static_cast<float>(mainFramebufferHeight) - 1.0f);
-            dockX = std::clamp(dockX, workspaceLeft, workspaceRight);
-            dockY = std::clamp(dockY, workspaceTop, workspaceBottom);
-            workspace.SetFloatingTarget(-1);
-            if (mainFramebufferWidth > 0 && mainFramebufferHeight > 0) {
-                workspace.SetViewport(static_cast<float>(mainFramebufferWidth),
-                                      static_cast<float>(mainFramebufferHeight), scale_);
-            }
-            workspace.DockPanel(panelId, dockX, dockY);
-            floating->Destroy();
-            floatingWindows_.erase(floatingWindows_.begin() + static_cast<ptrdiff_t>(i));
-            continue;
         }
-        if (!workspace.HasPanel(panelId)) {
+        if (!workspace.ContainerExists(containerId)) {
             floating->Destroy();
             floatingWindows_.erase(floatingWindows_.begin() + static_cast<ptrdiff_t>(i));
             continue;
@@ -1020,7 +1112,7 @@ void EditorWindow::RenderFloatingWindows() {
     }
     // Leave the shared workspace in main-window mode so the next frame starts
     // from the docked layout.
-    workspace.SetFloatingTarget(-1);
+    workspace.SetTargetContainer(0);
     int mainFramebufferWidth = 0;
     int mainFramebufferHeight = 0;
     glfwGetFramebufferSize(window_, &mainFramebufferWidth, &mainFramebufferHeight);

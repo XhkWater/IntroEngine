@@ -1,6 +1,7 @@
 #include "editor/floating_panel_window.h"
 
 #include "editor/workspace/editor_workspace.h"
+#include "core/i18n.h"
 #include "core/log.h"
 #include "core/platform.h"
 #include "render/draw.h"
@@ -24,17 +25,18 @@ HBRUSH FloatingPanelWindow::MakeBackgroundBrush(bool dark) {
     return CreateSolidBrush(dark ? RGB(20, 20, 24) : RGB(244, 245, 248));
 }
 
-bool FloatingPanelWindow::Create(EditorWorkspace& workspace, FontAtlas& fonts, int panelId,
-                                 const Theme& theme, int clientWidth, int clientHeight,
-                                 int clientX, int clientY, GLFWwindow* mainWindow,
-                                 bool showWindow, bool enableValidation, bool continueDrag,
+bool FloatingPanelWindow::Create(EditorWorkspace& workspace, FontAtlas& fonts,
+                                 int containerId, const Theme& theme, int clientWidth,
+                                 int clientHeight, int clientX, int clientY,
+                                 GLFWwindow* mainWindow, bool showWindow,
+                                 bool enableValidation, bool continueDrag,
                                  float grabOffsetX, float grabOffsetY) {
     if (window_) {
         return true;
     }
     workspace_ = &workspace;
     fonts_ = &fonts;
-    panelId_ = panelId;
+    containerId_ = containerId;
     mainWindow_ = mainWindow;
     theme_ = theme;
     dark_ = theme.dark;
@@ -42,7 +44,7 @@ bool FloatingPanelWindow::Create(EditorWorkspace& workspace, FontAtlas& fonts, i
     externalDrag_ = continueDrag;
     externalGrabX_ = grabOffsetX;
     externalGrabY_ = grabOffsetY;
-    dockRequested_ = false;
+    dropRequested_ = false;
 
     GLFWmonitor* monitor = glfwGetPrimaryMonitor();
     float scaleX = 1.0f;
@@ -65,9 +67,9 @@ bool FloatingPanelWindow::Create(EditorWorkspace& workspace, FontAtlas& fonts, i
     int height = std::clamp(clientHeight, static_cast<int>(std::lround(260.0f * monitorScale)),
                             std::max(260, workHeight - 40));
 
-    title_ = workspace.PanelTitle(panelId);
+    title_ = workspace.ContainerTitle(containerId);
     if (title_.empty()) {
-        title_ = "面板";
+        title_ = Tr("面板");
     }
 
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
@@ -211,11 +213,11 @@ void FloatingPanelWindow::Destroy() {
     flyCursorCaptured_ = false;
     flyRawMouseMotion_ = false;
     flyPointerTracking_ = false;
-    headerDragActive_ = false;
     externalDrag_ = false;
+    dropRequested_ = false;
     workspace_ = nullptr;
     fonts_ = nullptr;
-    panelId_ = -1;
+    containerId_ = -1;
 }
 
 void FloatingPanelWindow::ApplyTheme(const Theme& theme) {
@@ -256,7 +258,7 @@ void FloatingPanelWindow::UpdateWindowTitle() {
     if (!window_ || !workspace_) {
         return;
     }
-    const std::string title = workspace_->PanelTitle(panelId_);
+    const std::string title = workspace_->ContainerTitle(containerId_);
     if (!title.empty() && title != title_) {
         title_ = title;
         glfwSetWindowTitle(window_, title_.c_str());
@@ -365,90 +367,18 @@ void FloatingPanelWindow::ApplyCursor(CursorType cursor) {
     glfwSetCursor(window_, native);
 }
 
-bool FloatingPanelWindow::CursorOverMainWindow(POINT* outCursor) {
-    if (!mainWindow_) {
-        return false;
-    }
-    HWND mainHwnd = glfwGetWin32Window(mainWindow_);
-    if (!mainHwnd) {
-        return false;
-    }
-    POINT cursor{};
-    if (!GetCursorPos(&cursor)) {
-        return false;
-    }
-    RECT rect{};
-    if (!GetWindowRect(mainHwnd, &rect)) {
-        return false;
-    }
-    if (cursor.x < rect.left || cursor.x >= rect.right || cursor.y < rect.top ||
-        cursor.y >= rect.bottom) {
-        return false;
-    }
-    if (outCursor) {
-        *outCursor = cursor;
-    }
-    return true;
-}
-
-bool FloatingPanelWindow::FloatingOverlapsMainWindow() {
-    if (!window_ || !mainWindow_) {
-        return false;
-    }
-    HWND mainHwnd = glfwGetWin32Window(mainWindow_);
-    if (!mainHwnd) {
-        return false;
-    }
-    RECT mainClient{};
-    if (!GetClientRect(mainHwnd, &mainClient)) {
-        return false;
-    }
-    POINT mainOrigin{0, 0};
-    ClientToScreen(mainHwnd, &mainOrigin);
-    mainClient.left += mainOrigin.x;
-    mainClient.right += mainOrigin.x;
-    mainClient.top += mainOrigin.y;
-    mainClient.bottom += mainOrigin.y;
-
-    RECT selfRect{};
-    if (!GetWindowRect(hwnd_, &selfRect)) {
-        return false;
-    }
-    RECT intersection{};
-    if (!IntersectRect(&intersection, &selfRect, &mainClient)) {
-        return false;
-    }
-    const double selfArea =
-        static_cast<double>(selfRect.right - selfRect.left) *
-        static_cast<double>(selfRect.bottom - selfRect.top);
-    const double overlapArea =
-        static_cast<double>(intersection.right - intersection.left) *
-        static_cast<double>(intersection.bottom - intersection.top);
-    return selfArea > 0.0 && overlapArea >= selfArea * 0.5;
-}
-
 void FloatingPanelWindow::MoveWindowWithCursor() {
-    if (!window_ || !workspace_ || !hwnd_) {
-        return;
-    }
-    float grabX = 0.0f;
-    float grabY = 0.0f;
-    if (externalDrag_) {
-        grabX = externalGrabX_;
-        grabY = externalGrabY_;
-    } else if (workspace_->IsDraggingPanel() &&
-               workspace_->DraggingPanelId() == panelId_) {
-        grabX = workspace_->PanelDragGrabOffsetX() / std::max(0.5f, scale_);
-        grabY = workspace_->PanelDragGrabOffsetY() / std::max(0.5f, scale_);
-    } else {
+    if (!window_ || !hwnd_ || !externalDrag_) {
         return;
     }
     POINT cursor{};
     if (!GetCursorPos(&cursor)) {
         return;
     }
-    const int targetX = cursor.x - borderX_ - static_cast<int>(std::lround(grabX));
-    const int targetY = cursor.y - borderY_ - static_cast<int>(std::lround(grabY));
+    const int targetX =
+        cursor.x - borderX_ - static_cast<int>(std::lround(externalGrabX_));
+    const int targetY =
+        cursor.y - borderY_ - static_cast<int>(std::lround(externalGrabY_));
     glfwSetWindowPos(window_, targetX, targetY);
 }
 
@@ -456,7 +386,9 @@ void FloatingPanelWindow::SyncFlyPointerCapture() {
     if (!window_ || !workspace_) {
         return;
     }
-    const bool wantCapture = workspace_->SceneFlyActiveForPanel(panelId_);
+    const bool wantCapture =
+        workspace_->TargetContainer() == containerId_ &&
+        workspace_->SceneFlyActiveForPanel(workspace_->ActivePanelId());
     if (wantCapture == flyCursorCaptured_) {
         return;
     }
@@ -488,6 +420,23 @@ bool FloatingPanelWindow::RenderFrame() {
     if (!window_ || !workspace_ || !renderer_ || !drawList_) {
         return false;
     }
+    if (glfwWindowShouldClose(window_)) {
+        glfwSetWindowShouldClose(window_, GLFW_FALSE);
+        // Close every panel hosted by this window; stop at the first panel
+        // that needs confirmation (its prompt is drawn in this window).
+        const std::vector<int> ids = workspace_->ContainerPanels(containerId_);
+        for (int id : ids) {
+            if (!workspace_->HasPanel(id)) {
+                continue;
+            }
+            if (!workspace_->RequestClosePanelById(id)) {
+                break;
+            }
+        }
+    }
+    if (!workspace_->ContainerExists(containerId_)) {
+        return true;
+    }
     const bool focused = glfwGetWindowAttrib(window_, GLFW_FOCUSED) == GLFW_TRUE;
     if (focused != windowFocused_) {
         windowFocused_ = focused;
@@ -497,15 +446,6 @@ bool FloatingPanelWindow::RenderFrame() {
     }
     if (flyCursorCaptured_ && !focused) {
         workspace_->CancelSceneFlyNavigation();
-    }
-    if (glfwWindowShouldClose(window_)) {
-        glfwSetWindowShouldClose(window_, GLFW_FALSE);
-        if (workspace_->HasPanel(panelId_)) {
-            (void)workspace_->RequestClosePanelById(panelId_);
-        }
-    }
-    if (!workspace_->HasPanel(panelId_)) {
-        return true;
     }
     int framebufferWidth = 0;
     int framebufferHeight = 0;
@@ -521,30 +461,22 @@ bool FloatingPanelWindow::RenderFrame() {
     glfwGetWindowContentScale(window_, &scaleX, &scaleY);
     scale_ = std::max(1.0f, std::max(scaleX, scaleY));
 
-    // Finish a drag that started in the main window once the left button is
-    // released. Releasing over the main window docks the panel back.
+    // Finish a drag that started in another window once the left button is
+    // released; the host resolves which window is under the pointer.
     if (externalDrag_ && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
         externalDrag_ = false;
-        POINT cursorScreen{};
-        if (CursorOverMainWindow(&cursorScreen)) {
-            dockRequested_ = true;
-            dockScreenX_ = static_cast<float>(cursorScreen.x);
-            dockScreenY_ = static_cast<float>(cursorScreen.y);
+        POINT cursor{};
+        if (GetCursorPos(&cursor)) {
+            dropRequested_ = true;
+            dropWholeWindow_ = false;
+            dropScreenX_ = static_cast<float>(cursor.x);
+            dropScreenY_ = static_cast<float>(cursor.y);
         }
     }
-    // If the button was released without a mouse-up event reaching this
-    // window (focus/capture loss while dragging the title row), end the drag
-    // explicitly so the release still docks the panel back over the main window.
-    if (headerDragActive_ && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0 &&
-        workspace_->IsDraggingPanel() && workspace_->DraggingPanelId() == panelId_) {
-        workspace_->CancelPanelDrag();
-    }
-
-    // The panel's own title row doubles as this window's drag handle.
     MoveWindowWithCursor();
 
     workspace_->SetTheme(theme_);
-    workspace_->SetFloatingTarget(panelId_);
+    workspace_->SetTargetContainer(containerId_);
     workspace_->SetViewport(static_cast<float>(framebufferWidth),
                             static_cast<float>(framebufferHeight), scale_);
 
@@ -557,7 +489,7 @@ bool FloatingPanelWindow::RenderFrame() {
     ApplyCursor(cursor);
     SyncFlyPointerCapture();
 
-    if (!workspace_->HasPanel(panelId_)) {
+    if (!workspace_->ContainerExists(containerId_)) {
         return true;
     }
 
@@ -574,24 +506,6 @@ bool FloatingPanelWindow::RenderFrame() {
                              static_cast<double>(wrapY / pixelScaleY));
         }
     }
-
-    // A title-row drag released while the pointer is over the main editor
-    // window docks the panel back there. The drag may end through the normal
-    // mouse-up event or through the button-state poll above.
-    const bool draggingNow =
-        workspace_->IsDraggingPanel() && workspace_->DraggingPanelId() == panelId_;
-    if (headerDragActive_ && !draggingNow && !dockRequested_) {
-        POINT cursorScreen{};
-        if (CursorOverMainWindow(&cursorScreen) || FloatingOverlapsMainWindow()) {
-            if (cursorScreen.x == 0 && cursorScreen.y == 0) {
-                GetCursorPos(&cursorScreen);
-            }
-            dockRequested_ = true;
-            dockScreenX_ = static_cast<float>(cursorScreen.x);
-            dockScreenY_ = static_cast<float>(cursorScreen.y);
-        }
-    }
-    headerDragActive_ = draggingNow;
 
     UpdateWindowTitle();
 
@@ -639,7 +553,8 @@ LRESULT FloatingPanelWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM l
     case WM_NCLBUTTONDOWN:
         // Dragging the native title bar: the modal move loop runs inside the
         // default window proc, so once it returns (button released) compare
-        // the window position and dock back when dropped over the main window.
+        // the window position and ask the host to dock the container when it
+        // was dropped over another window.
         if (wParam == HTCAPTION && window_) {
             int startX = 0;
             int startY = 0;
@@ -652,15 +567,13 @@ LRESULT FloatingPanelWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM l
                 int endX = 0;
                 int endY = 0;
                 glfwGetWindowPos(window_, &endX, &endY);
-                if ((endX != startX || endY != startY) && !dockRequested_) {
+                if (endX != startX || endY != startY) {
                     POINT cursor{};
-                    if (CursorOverMainWindow(&cursor) || FloatingOverlapsMainWindow()) {
-                        if (cursor.x == 0 && cursor.y == 0) {
-                            GetCursorPos(&cursor);
-                        }
-                        dockRequested_ = true;
-                        dockScreenX_ = static_cast<float>(cursor.x);
-                        dockScreenY_ = static_cast<float>(cursor.y);
+                    if (GetCursorPos(&cursor)) {
+                        dropRequested_ = true;
+                        dropWholeWindow_ = true;
+                        dropScreenX_ = static_cast<float>(cursor.x);
+                        dropScreenY_ = static_cast<float>(cursor.y);
                     }
                 }
             }
