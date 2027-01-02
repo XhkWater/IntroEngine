@@ -1241,35 +1241,42 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
 
-    if (activeSceneSplitter_.panelId >= 0) {
+    // Each window only drives the splitters it owns. A floating window's
+    // update pass must never clear or resize a splitter that the main window
+    // is currently dragging (and vice versa).
+    if (activeSceneSplitter_.panelId >= 0 &&
+        PanelBelongsToTarget(activeSceneSplitter_.panelId)) {
         if (input.mouseDown) {
             UpdateSceneSplitterDrag(input);
         } else if (!input.mouseReleased) {
             activeSceneSplitter_ = SceneSplitterState{};
         }
     }
-    if (activeSplitter_.node) {
+    if (activeSplitter_.node && floatingTarget_ < 0) {
         if (input.mouseDown) {
             UpdateSplitterDrag(input);
         } else if (!input.mouseReleased) {
             activeSplitter_ = SplitterHit{};
         }
     }
-    if (activeSceneSideSplitter_.panelId >= 0) {
+    if (activeSceneSideSplitter_.panelId >= 0 &&
+        PanelBelongsToTarget(activeSceneSideSplitter_.panelId)) {
         if (input.mouseDown) {
             UpdateSceneHorizontalSplitterDrag(input);
         } else if (!input.mouseReleased) {
             activeSceneSideSplitter_ = SceneSideSplitterState{};
         }
     }
-    if (activeSceneUvSplitter_.panelId >= 0) {
+    if (activeSceneUvSplitter_.panelId >= 0 &&
+        PanelBelongsToTarget(activeSceneUvSplitter_.panelId)) {
         if (input.mouseDown) {
             UpdateSceneMaterialUvSplitterDrag(input);
         } else if (!input.mouseReleased) {
             activeSceneUvSplitter_ = SceneSplitterState{};
         }
     }
-    if (activeSceneActionSplitter_.panelId >= 0) {
+    if (activeSceneActionSplitter_.panelId >= 0 &&
+        PanelBelongsToTarget(activeSceneActionSplitter_.panelId)) {
         if (input.mouseDown) {
             UpdateSceneActionSplitterDrag(input);
         } else if (!input.mouseReleased) {

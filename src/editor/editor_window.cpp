@@ -987,8 +987,20 @@ void EditorWindow::RenderFloatingWindows() {
             const float scaleY = mainWindowHeight > 0
                                      ? static_cast<float>(mainFramebufferHeight) / mainWindowHeight
                                      : 1.0f;
-            const float dockX = (floating->DockScreenX() - static_cast<float>(clientOrigin.x)) * scaleX;
-            const float dockY = (floating->DockScreenY() - static_cast<float>(clientOrigin.y)) * scaleY;
+            float dockX = (floating->DockScreenX() - static_cast<float>(clientOrigin.x)) * scaleX;
+            float dockY = (floating->DockScreenY() - static_cast<float>(clientOrigin.y)) * scaleY;
+            // Releasing over the native title bar / menu bar still docks: clamp
+            // the point into the workspace area of the main window.
+            const float workspaceLeft = 1.0f;
+            const float workspaceTop = (kEditorMenuBarHeight + 1.0f) * scale_;
+            const float workspaceRight =
+                std::max(workspaceLeft + 1.0f,
+                         static_cast<float>(mainFramebufferWidth) - 1.0f);
+            const float workspaceBottom =
+                std::max(workspaceTop + 1.0f,
+                         static_cast<float>(mainFramebufferHeight) - 1.0f);
+            dockX = std::clamp(dockX, workspaceLeft, workspaceRight);
+            dockY = std::clamp(dockY, workspaceTop, workspaceBottom);
             workspace.SetFloatingTarget(-1);
             if (mainFramebufferWidth > 0 && mainFramebufferHeight > 0) {
                 workspace.SetViewport(static_cast<float>(mainFramebufferWidth),

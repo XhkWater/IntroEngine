@@ -1156,6 +1156,9 @@ public:
     bool SplitterHorizontalAt(int index) const;
     bool IsDraggingPanel() const { return draggingPanelId_ >= 0; }
     int DraggingPanelId() const { return draggingPanelId_; }
+    // Ends a title-row drag without performing a drop (used when a floating
+    // window notices the mouse button was released without an event).
+    void CancelPanelDrag();
     DropZone CurrentDropZone() const { return dropZone_; }
     bool IsDraggingSplitter() const { return activeSplitter_.node != nullptr; }
     bool IsDraggingFiles() const { return draggingFilesPanelId_ >= 0; }

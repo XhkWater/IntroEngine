@@ -336,6 +336,15 @@ void EditorWorkspace::ResetPanelsForPreview() {
     ComputeLayout();
 }
 
+void EditorWorkspace::CancelPanelDrag() {
+    if (draggingPanelId_ >= 0) {
+        draggingPanelId_ = -1;
+        dropTargetId_ = -1;
+        dropZone_ = DropZone::None;
+        press_ = PressState{};
+    }
+}
+
 void EditorWorkspace::CancelDragState() {
     press_ = PressState{};
     draggingPanelId_ = -1;

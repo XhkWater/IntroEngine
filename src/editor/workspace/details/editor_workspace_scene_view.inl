@@ -954,7 +954,7 @@ void EditorWorkspace::BeginSceneViewportSelection(Panel& panel, const UiInput& i
 }
 
 void EditorWorkspace::UpdateSceneViewportSelection(const UiInput& input) {
-    if (!sceneMarquee_.pressed) {
+    if (!sceneMarquee_.pressed || !PanelBelongsToTarget(sceneMarquee_.panelId)) {
         return;
     }
     Panel* panel = FindPanel(sceneMarquee_.panelId);
@@ -991,7 +991,8 @@ void EditorWorkspace::UpdateSceneViewportSelection(const UiInput& input) {
 }
 
 void EditorWorkspace::FinishSceneViewportSelection(const UiInput& input) {
-    if (!sceneMarquee_.pressed || !input.mouseReleased) {
+    if (!sceneMarquee_.pressed || !input.mouseReleased ||
+        !PanelBelongsToTarget(sceneMarquee_.panelId)) {
         return;
     }
     SceneMarqueeState finished = sceneMarquee_;

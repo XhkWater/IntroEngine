@@ -77,6 +77,7 @@ private:
     void SyncFlyPointerCapture();
     void UpdateWindowTitle();
     void UpdateClientBorder();
+    bool CursorOverMainWindow(POINT* outCursor);
 
     EditorWorkspace* workspace_ = nullptr;
     GLFWwindow* mainWindow_ = nullptr;
@@ -135,6 +136,9 @@ private:
     // True while the window is still being dragged out of the main window:
     // the main window owns the mouse capture, so this window follows the
     // global cursor position and polls the left button to detect release.
+    // True while this window's own panel title row is being dragged inside
+    // this window; the frame the drag ends over the main window docks back.
+    bool headerDragActive_ = false;
     bool externalDrag_ = false;
     float externalGrabX_ = 0.0f;
     float externalGrabY_ = 0.0f;
