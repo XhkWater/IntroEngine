@@ -63,6 +63,11 @@ public:
 
     void Shutdown();
 
+    // Number of FontAtlas glyph uploads already copied into this renderer's
+    // glyph texture. The atlas keeps an append-only upload log so several
+    // renderers (main window and floating panel windows) can share one atlas.
+    size_t glyphUploadCursor_ = 0;
+
     VkExtent2D Extent() const { return extent_; }
     bool IsOffscreen() const { return offscreen_; }
     VkSampleCountFlagBits SampleCount() const { return samples_; }

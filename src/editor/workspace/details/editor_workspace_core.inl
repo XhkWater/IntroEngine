@@ -780,6 +780,9 @@ void EditorWorkspace::SetViewport(float width, float height, float scale) {
     scale_ = std::max(0.5f, scale);
     ComputeLayout();
     for (auto& panel : panels_) {
+        if (!PanelBelongsToTarget(panel->id)) {
+            continue;
+        }
         if (panel->type == PanelType::FileExplorer) {
             ClampExplorerScroll(*panel);
         } else if (panel->type == PanelType::MaterialGraph && panel->material) {
@@ -792,6 +795,184 @@ void EditorWorkspace::SetViewport(float width, float height, float scale) {
             }
         }
     }
+}
+
+void EditorWorkspace::SetFloatingTarget(int panelId) {
+    if (floatingTarget_ == panelId) {
+        return;
+    }
+    if (floatingTarget_ < 0) {
+        mainActivePanelId_ = activePanelId_;
+    }
+    floatingTarget_ = panelId;
+    if (panelId >= 0) {
+        activePanelId_ = panelId;
+    } else {
+        Panel* restored = FindPanel(mainActivePanelId_);
+        if (restored && !restored->floating) {
+            activePanelId_ = mainActivePanelId_;
+        } else {
+            activePanelId_ = -1;
+            for (auto& panel : panels_) {
+                if (!panel->floating) {
+                    activePanelId_ = panel->id;
+                    break;
+                }
+            }
+            mainActivePanelId_ = activePanelId_;
+        }
+    }
+}
+
+bool EditorWorkspace::IsPanelFloating(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel && panel->floating;
+}
+
+bool EditorWorkspace::HasPanel(int panelId) const {
+    return FindPanel(panelId) != nullptr;
+}
+
+std::string EditorWorkspace::PanelTitle(int panelId) const {
+    const Panel* panel = FindPanel(panelId);
+    return panel ? panel->title : std::string();
+}
+
+bool EditorWorkspace::PanelBelongsToTarget(int panelId) const {
+    if (panelId < 0) {
+        return floatingTarget_ < 0;
+    }
+    const Panel* panel = FindPanel(panelId);
+    if (!panel) {
+        return false;
+    }
+    return floatingTarget_ >= 0 ? panelId == floatingTarget_ : !panel->floating;
+}
+
+bool EditorWorkspace::FloatPanel(int panelId) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || panel->floating || panel->type == PanelType::Plugin) {
+        return false;
+    }
+    if (!FindLeafNode(panelId)) {
+        return false;
+    }
+    if (actionMenu_.panelId == panelId) {
+        DismissActionMenu();
+    }
+    if (inlineEdit_.panelId == panelId) {
+        ClearInlineEdit();
+    }
+    if (propertyPopup_.panelId == panelId) {
+        propertyPopup_ = PropertyPopupState{};
+    }
+    if (press_.panelId == panelId) {
+        press_ = PressState{};
+    }
+    CancelDragState();
+    std::unique_ptr<LayoutNode> detached = DetachLeaf(panelId);
+    detached.reset();
+    panel->floating = true;
+    panel->rect = {};
+    panel->headerRect = {};
+    panel->closeRect = {};
+    if (activePanelId_ == panelId) {
+        activePanelId_ = -1;
+        for (auto& other : panels_) {
+            if (!other->floating) {
+                activePanelId_ = other->id;
+                break;
+            }
+        }
+    }
+    mainActivePanelId_ = activePanelId_;
+    ComputeLayout();
+    return true;
+}
+
+bool EditorWorkspace::DockPanel(int panelId, float x, float y) {
+    Panel* panel = FindPanel(panelId);
+    if (!panel || !panel->floating) {
+        return false;
+    }
+    if (floatingTarget_ == panelId) {
+        floatingTarget_ = -1;
+    }
+    panel->floating = false;
+    // Recompute docked rects in main-window space before choosing the target.
+    ComputeLayout();
+
+    auto newLeaf = std::make_unique<LayoutNode>();
+    newLeaf->leaf = true;
+    newLeaf->panelId = panelId;
+    if (!root_) {
+        root_ = std::move(newLeaf);
+    } else {
+        LayoutNode* targetLeaf = nullptr;
+        for (auto it = panels_.rbegin(); it != panels_.rend(); ++it) {
+            if ((*it)->id == panelId || (*it)->floating) {
+                continue;
+            }
+            if ((*it)->rect.w > 0.0f && (*it)->rect.h > 0.0f &&
+                (*it)->rect.contains(x, y)) {
+                targetLeaf = FindLeafNode((*it)->id);
+                if (targetLeaf) {
+                    break;
+                }
+            }
+        }
+        if (!targetLeaf) {
+            for (auto& candidate : panels_) {
+                if (candidate->id == panelId || candidate->floating) {
+                    continue;
+                }
+                targetLeaf = FindLeafNode(candidate->id);
+                if (targetLeaf) {
+                    break;
+                }
+            }
+        }
+        if (!targetLeaf) {
+            root_ = std::move(newLeaf);
+        } else {
+            const Rect rect = targetLeaf->bounds;
+            DropZone zone = rect.w >= rect.h ? DropZone::Right : DropZone::Bottom;
+            if (!rect.contains(x, y)) {
+                zone = x < rect.center().x ? DropZone::Left : DropZone::Right;
+            } else {
+                const float left = (x - rect.x) / std::max(1.0f, rect.w);
+                const float right = (rect.right() - x) / std::max(1.0f, rect.w);
+                const float top = (y - rect.y) / std::max(1.0f, rect.h);
+                const float bottom = (rect.bottom() - y) / std::max(1.0f, rect.h);
+                const float nearest = std::min(std::min(left, right), std::min(top, bottom));
+                if (nearest < 0.25f) {
+                    if (nearest == left) {
+                        zone = DropZone::Left;
+                    } else if (nearest == right) {
+                        zone = DropZone::Right;
+                    } else if (nearest == top) {
+                        zone = DropZone::Top;
+                    } else {
+                        zone = DropZone::Bottom;
+                    }
+                }
+            }
+            const bool horizontal = zone == DropZone::Left || zone == DropZone::Right;
+            const bool before = zone == DropZone::Left || zone == DropZone::Top;
+            SurroundLeaf(targetLeaf, std::move(newLeaf), before, horizontal);
+        }
+    }
+    activePanelId_ = panelId;
+    mainActivePanelId_ = panelId;
+    ComputeLayout();
+    return true;
+}
+
+bool EditorWorkspace::RequestClosePanelById(int panelId) {
+    if (!FindPanel(panelId)) {
+        return true;
+    }
+    return RequestClosePanel(panelId);
 }
 
 void EditorWorkspace::SetTheme(const Theme& theme) {

@@ -392,6 +392,40 @@ public:
 
     void SetViewport(float width, float height, float scale);
     void SetTheme(const Theme& theme);
+    // Selects which window is being updated/drawn: -1 is the main editor
+    // window (docked layout tree); a panel id renders only that panel filling
+    // the whole viewport, which is how floating panel windows host it.
+    void SetFloatingTarget(int panelId);
+    int FloatingTarget() const { return floatingTarget_; }
+    bool IsPanelFloating(int panelId) const;
+    bool HasPanel(int panelId) const;
+    // Hover position of the target currently being updated/drawn. Floating
+    // panel windows save and restore the main window's position around their
+    // own update/draw pass.
+    float MouseX() const { return mouseX_; }
+    float MouseY() const { return mouseY_; }
+    void RestoreMousePosition(float x, float y) {
+        mouseX_ = x;
+        mouseY_ = y;
+    }
+    // Detaches a docked panel from the split tree so it can be hosted in its
+    // own window, and inserts a floating panel back into the docked layout at
+    // the workspace point (x, y). Both keep the panel's state intact.
+    bool FloatPanel(int panelId);
+    bool DockPanel(int panelId, float x, float y);
+    // Closes a panel the same way the title-row close button does, including
+    // the unsaved-scene prompt. Returns true when the panel is gone.
+    bool RequestClosePanelById(int panelId);
+    std::string PanelTitle(int panelId) const;
+    // Cursor offset from the dragged panel's top-left when its title row drag
+    // began (framebuffer pixels); lets a floating window keep the pointer on
+    // the same spot of the header while it is moved.
+    float PanelDragGrabOffsetX() const { return headerDragGrabX_; }
+    float PanelDragGrabOffsetY() const { return headerDragGrabY_; }
+    // Raised when a panel title-row drag is released outside the main window;
+    // the host creates a floating window at the pointer with this grab offset.
+    std::function<void(int panelId, float offsetX, float offsetY, float width, float height)>
+        onFloatPanelRequested;
     void SetProjectRoot(const std::filesystem::path& root);
     void SetShortcuts(ShortcutManager* shortcuts);
     ShortcutManager& ShortcutStore() {
@@ -1937,6 +1971,9 @@ private:
         float terminalTabDragStartY = 0.0f;
         int terminalTabDragStartScroll = 0;
         std::string pluginTypeId;
+        // True while the panel is hosted by its own floating window instead
+        // of a leaf in the docked split tree.
+        bool floating = false;
     };
 
     enum class ContextMenuKind {
@@ -2053,6 +2090,8 @@ private:
 
     Panel* FindPanel(int panelId);
     const Panel* FindPanel(int panelId) const;
+    // True when panelId is rendered/interactive in the current target window.
+    bool PanelBelongsToTarget(int panelId) const;
     Panel* PanelAt(float x, float y);
     const Panel* PanelAt(float x, float y) const;
     int PanelIndex(int panelId) const;
@@ -2693,11 +2732,15 @@ private:
     std::vector<SplitterHit> splitters_;
     int nextPanelId_ = 1;
     int activePanelId_ = -1;
+    int floatingTarget_ = -1;
+    int mainActivePanelId_ = -1;
 
     PressState press_;
     int draggingPanelId_ = -1;
     float headerDragStartX_ = 0.0f;
     float headerDragStartY_ = 0.0f;
+    float headerDragGrabX_ = 0.0f;
+    float headerDragGrabY_ = 0.0f;
     int dropTargetId_ = -1;
     DropZone dropZone_ = DropZone::None;
     int draggingFilesPanelId_ = -1;

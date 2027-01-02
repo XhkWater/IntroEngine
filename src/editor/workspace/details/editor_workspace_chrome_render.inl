@@ -679,7 +679,8 @@ void EditorWorkspace::DrawFileDragOverlay(DrawList& drawList) {
 }
 
 void EditorWorkspace::DrawActionOverlay(DrawList& drawList) {
-    if (modal_.kind != ModalKind::None) {
+    if (modal_.kind != ModalKind::None ||
+        !PanelBelongsToTarget(actionMenu_.panelId)) {
         return;
     }
     if (!actionMenu_.open && actionMenu_.anim <= 0.001f) {
@@ -751,6 +752,9 @@ void EditorWorkspace::DrawActionOverlay(DrawList& drawList) {
 }
 
 void EditorWorkspace::DrawModal(DrawList& drawList) {
+    if (!PanelBelongsToTarget(modal_.panelId)) {
+        return;
+    }
     if (modal_.kind == ModalKind::None) {
         return;
     }

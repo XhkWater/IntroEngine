@@ -1,6 +1,7 @@
 #include "editor/editor_window.h"
 
 #include "ui/dialogs/file_picker_window.h"
+#include "editor/floating_panel_window.h"
 
 #include "ui/dialogs/add_window.h"
 #include "render/draw.h"
@@ -268,6 +269,10 @@ bool EditorWindow::Create(const std::string& projectName, bool darkTheme, bool s
     page_->Workspace().onOpenSceneSettings = [this](int panelId) {
         OpenSceneSettings(panelId);
     };
+    page_->Workspace().onFloatPanelRequested =
+        [this](int panelId, float offsetX, float offsetY, float width, float height) {
+            pendingFloatRequests_.push_back({panelId, offsetX, offsetY, width, height});
+        };
     page_->PreloadFonts();
     RestoreLayoutFromStore();
     page_->onOpenSettings = [this]() { settingsRequested_ = true; };
@@ -331,6 +336,11 @@ void EditorWindow::Destroy() {
         }
         g_keyboardHookOwner = nullptr;
     }
+    for (auto& floating : floatingWindows_) {
+        floating->Destroy();
+    }
+    floatingWindows_.clear();
+    pendingFloatRequests_.clear();
     scenePickerWindow_.reset();
     sceneSettingsWindow_.reset();
     projectSettingsWindow_.reset();
@@ -422,6 +432,9 @@ void EditorWindow::ApplyTheme(bool darkTheme) {
     theme_ = nextTheme;
     if (page_) {
         page_->SetTheme(theme_);
+    }
+    for (auto& floating : floatingWindows_) {
+        floating->ApplyTheme(theme_);
     }
     if (settingsWindow_) {
         settingsWindow_->ApplyTheme(dark_);
@@ -724,6 +737,7 @@ bool EditorWindow::RenderFrame() {
             glfwGetWindowContentScale(window_, &scaleX, &scaleY);
             scale_ = std::max(1.0f, std::max(scaleX, scaleY));
 
+            page_->Workspace().SetFloatingTarget(-1);
             page_->SetViewport(static_cast<float>(framebufferWidth),
                                static_cast<float>(framebufferHeight), scale_);
             page_->SetTheme(theme_);
@@ -885,7 +899,122 @@ bool EditorWindow::RenderFrame() {
             LogWarn("Skipped a UI file picker frame while the swapchain was being updated");
         }
     }
+    ProcessFloatingRequests();
+    RenderFloatingWindows();
     return editorRendered;
+}
+
+void EditorWindow::ProcessFloatingRequests() {
+    if (!page_ || pendingFloatRequests_.empty()) {
+        pendingFloatRequests_.clear();
+        return;
+    }
+    std::vector<PendingFloatRequest> requests;
+    requests.swap(pendingFloatRequests_);
+    EditorWorkspace& workspace = page_->Workspace();
+    for (const PendingFloatRequest& request : requests) {
+        if (!workspace.IsPanelFloating(request.panelId)) {
+            continue;
+        }
+        bool alreadyHosted = false;
+        for (const auto& floating : floatingWindows_) {
+            if (floating && floating->PanelId() == request.panelId) {
+                alreadyHosted = true;
+                break;
+            }
+        }
+        if (alreadyHosted) {
+            continue;
+        }
+        POINT cursor{};
+        GetCursorPos(&cursor);
+        const float grabX = request.offsetX / std::max(0.5f, scale_);
+        const float grabY = request.offsetY / std::max(0.5f, scale_);
+        const int clientX = cursor.x - static_cast<int>(std::lround(grabX));
+        const int clientY = cursor.y - static_cast<int>(std::lround(grabY));
+        const int clientWidth = request.width > 0.0f
+                                    ? static_cast<int>(std::lround(request.width / scale_))
+                                    : 0;
+        const int clientHeight = request.height > 0.0f
+                                     ? static_cast<int>(std::lround(request.height / scale_))
+                                     : 0;
+        auto floating = std::make_unique<FloatingPanelWindow>();
+        if (floating->Create(workspace, fonts_, request.panelId, theme_, clientWidth,
+                             clientHeight, clientX, clientY, window_, true,
+                             validationEnabled_)) {
+            floatingWindows_.push_back(std::move(floating));
+        } else {
+            LogWarn("Could not create a floating window for panel %d", request.panelId);
+            workspace.SetFloatingTarget(-1);
+            workspace.DockPanel(request.panelId, 0.0f, 0.0f);
+        }
+    }
+}
+
+void EditorWindow::RenderFloatingWindows() {
+    if (!page_ || floatingWindows_.empty()) {
+        return;
+    }
+    EditorWorkspace& workspace = page_->Workspace();
+    for (size_t i = 0; i < floatingWindows_.size();) {
+        std::unique_ptr<FloatingPanelWindow>& floating = floatingWindows_[i];
+        if (!floating || !floating->Exists() || !workspace.HasPanel(floating->PanelId())) {
+            if (floating) {
+                floating->Destroy();
+            }
+            floatingWindows_.erase(floatingWindows_.begin() + static_cast<ptrdiff_t>(i));
+            continue;
+        }
+        const int panelId = floating->PanelId();
+        if (!floating->RenderFrame()) {
+            LogWarn("Skipped a floating panel frame while the swapchain was being updated");
+        }
+        if (floating->DockRequested()) {
+            int mainWindowWidth = 0;
+            int mainWindowHeight = 0;
+            int mainFramebufferWidth = 0;
+            int mainFramebufferHeight = 0;
+            glfwGetWindowSize(window_, &mainWindowWidth, &mainWindowHeight);
+            glfwGetFramebufferSize(window_, &mainFramebufferWidth, &mainFramebufferHeight);
+            POINT clientOrigin{0, 0};
+            if (hwnd_) {
+                ClientToScreen(hwnd_, &clientOrigin);
+            }
+            const float scaleX = mainWindowWidth > 0
+                                     ? static_cast<float>(mainFramebufferWidth) / mainWindowWidth
+                                     : 1.0f;
+            const float scaleY = mainWindowHeight > 0
+                                     ? static_cast<float>(mainFramebufferHeight) / mainWindowHeight
+                                     : 1.0f;
+            const float dockX = (floating->DockScreenX() - static_cast<float>(clientOrigin.x)) * scaleX;
+            const float dockY = (floating->DockScreenY() - static_cast<float>(clientOrigin.y)) * scaleY;
+            workspace.SetFloatingTarget(-1);
+            if (mainFramebufferWidth > 0 && mainFramebufferHeight > 0) {
+                workspace.SetViewport(static_cast<float>(mainFramebufferWidth),
+                                      static_cast<float>(mainFramebufferHeight), scale_);
+            }
+            workspace.DockPanel(panelId, dockX, dockY);
+            floating->Destroy();
+            floatingWindows_.erase(floatingWindows_.begin() + static_cast<ptrdiff_t>(i));
+            continue;
+        }
+        if (!workspace.HasPanel(panelId)) {
+            floating->Destroy();
+            floatingWindows_.erase(floatingWindows_.begin() + static_cast<ptrdiff_t>(i));
+            continue;
+        }
+        ++i;
+    }
+    // Leave the shared workspace in main-window mode so the next frame starts
+    // from the docked layout.
+    workspace.SetFloatingTarget(-1);
+    int mainFramebufferWidth = 0;
+    int mainFramebufferHeight = 0;
+    glfwGetFramebufferSize(window_, &mainFramebufferWidth, &mainFramebufferHeight);
+    if (mainFramebufferWidth > 0 && mainFramebufferHeight > 0) {
+        workspace.SetViewport(static_cast<float>(mainFramebufferWidth),
+                              static_cast<float>(mainFramebufferHeight), scale_);
+    }
 }
 
 void EditorWindow::OpenAdd() {

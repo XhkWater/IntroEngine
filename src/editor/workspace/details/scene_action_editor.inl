@@ -1830,12 +1830,13 @@ bool EditorWorkspace::HandleSceneActionOverlayInput(const UiInput& input) {
                action.curveEditor.open;
     };
     Panel* panel = nullptr;
-    if (Panel* active = FindPanel(activePanelId_); active && hasOverlay(*active)) {
+    if (Panel* active = FindPanel(activePanelId_);
+        active && hasOverlay(*active) && PanelBelongsToTarget(active->id)) {
         panel = active;
     }
     if (!panel) {
         for (auto& candidate : panels_) {
-            if (hasOverlay(*candidate)) {
+            if (hasOverlay(*candidate) && PanelBelongsToTarget(candidate->id)) {
                 panel = candidate.get();
                 break;
             }

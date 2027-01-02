@@ -8,17 +8,19 @@ void EditorWorkspace::Draw(DrawList& drawList) {
         DrawPanel(drawList, *panel);
     }
     DrawSplitters(drawList);
-    if (draggingPanelId_ >= 0) {
+    if (draggingPanelId_ >= 0 && PanelBelongsToTarget(draggingPanelId_)) {
         DrawDragOverlay(drawList);
     }
-    if (draggingFilesPanelId_ >= 0) {
+    if (draggingFilesPanelId_ >= 0 && PanelBelongsToTarget(draggingFilesPanelId_)) {
         DrawFileDragOverlay(drawList);
     }
-    if (outlinerDragPanelId_ >= 0) {
+    if (outlinerDragPanelId_ >= 0 && PanelBelongsToTarget(outlinerDragPanelId_)) {
         DrawOutlinerDragOverlay(drawList);
     }
     DrawActionOverlay(drawList);
-    DrawScriptOutput(drawList);
+    if (floatingTarget_ < 0) {
+        DrawScriptOutput(drawList);
+    }
     DrawModal(drawList);
 }
 

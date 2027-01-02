@@ -103,6 +103,25 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     }
     mouseX_ = input.mouseX;
     mouseY_ = input.mouseY;
+    // Overlays opened in the other window (main vs. floating panel) are
+    // dismissed as soon as this window receives a pointer press, so a menu or
+    // inline field left open there can never swallow input in this window.
+    if (input.mousePressed || input.mousePressedRight) {
+        if (actionMenu_.open && !PanelBelongsToTarget(actionMenu_.panelId)) {
+            DismissActionMenu();
+        }
+        if (propertyPopup_.kind != PropertyPopupKind::None &&
+            !PanelBelongsToTarget(propertyPopup_.panelId)) {
+            propertyPopup_ = PropertyPopupState{};
+        }
+        if (inlineEdit_.kind != InlineEditKind::None &&
+            !PanelBelongsToTarget(inlineEdit_.panelId)) {
+            ClearInlineEdit();
+        }
+        if (HasScenePropertyEdit() && !PanelBelongsToTarget(propertyEdit_.panelId)) {
+            ConfirmScenePropertyEdit(true);
+        }
+    }
     hoverSceneObjectId_ = -1;
     for (auto& panel : panels_) {
         if (panel->type == PanelType::SceneEditor) {
@@ -124,7 +143,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
     lastFpsTime_ = input.time;
-    if (sceneFly_.active) {
+    if (sceneFly_.active && PanelBelongsToTarget(sceneFly_.panelId)) {
         // The pointer is captured while flying, so absolute cursor coordinates
         // are virtual and unrelated to the UI. Keep the UI anchored where the
         // mode started and consume every event in the navigation handler.
@@ -151,6 +170,9 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     ComputeLayout();
     UpdateScenePointerWrap(input);
     for (auto& panel : panels_) {
+        if (!PanelBelongsToTarget(panel->id)) {
+            continue;
+        }
         if (panel->type == PanelType::FileExplorer && panel->explorer.rowsDirty) {
             RebuildExplorerRows(*panel);
         } else if (panel->type == PanelType::SceneEditor && panel->scene.loaded) {
@@ -201,7 +223,8 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
-    if (inlineEdit_.kind != InlineEditKind::None) {
+    if (inlineEdit_.kind != InlineEditKind::None &&
+        PanelBelongsToTarget(inlineEdit_.panelId)) {
         UpdateInlineEditInput(input);
         ComputeLayout();
         LayoutActionMenu();
@@ -211,7 +234,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
-    if (HasScenePropertyEdit()) {
+    if (HasScenePropertyEdit() && PanelBelongsToTarget(propertyEdit_.panelId)) {
         UpdateScenePropertyEditInput(input);
         ComputeLayout();
         LayoutActionMenu();
@@ -221,7 +244,8 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
-    if (propertyPopup_.kind != PropertyPopupKind::None) {
+    if (propertyPopup_.kind != PropertyPopupKind::None &&
+        PanelBelongsToTarget(propertyPopup_.panelId)) {
         UpdatePropertyPopupInput(input);
         ComputeLayout();
         LayoutActionMenu();
@@ -231,7 +255,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
-    if (modal_.kind != ModalKind::None) {
+    if (modal_.kind != ModalKind::None && PanelBelongsToTarget(modal_.panelId)) {
         UpdateModalInput(input);
         ComputeLayout();
         LayoutActionMenu();
@@ -241,7 +265,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
-    if (scriptOutputVisible_) {
+    if (scriptOutputVisible_ && floatingTarget_ < 0) {
         const ScriptOutputLayout outputLayout = ComputeScriptOutputLayout();
         if (outputLayout.drawer.contains(input.mouseX, input.mouseY)) {
             UpdateScriptOutputInput(input);
@@ -258,7 +282,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
 
-    if (actionMenu_.open) {
+    if (actionMenu_.open && PanelBelongsToTarget(actionMenu_.panelId)) {
         if (input.mousePressedRight) {
             DismissActionMenu();
             if (!TryOpenContextMenu(mouseX_, mouseY_) &&
@@ -282,7 +306,8 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
     // focuses it, and background sessions keep draining their ConPTY output.
     for (size_t panelIndex = 0; panelIndex < panels_.size(); ++panelIndex) {
         Panel* terminalPanel = panels_[panelIndex].get();
-        if (terminalPanel->type != PanelType::Terminal || terminalPanel->terminals.empty()) {
+        if (terminalPanel->type != PanelType::Terminal || terminalPanel->terminals.empty() ||
+            !PanelBelongsToTarget(terminalPanel->id)) {
             continue;
         }
         const TerminalTabLayout tabs = ComputeTerminalTabLayout(*terminalPanel);
@@ -493,7 +518,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
 
-    if (sceneSubdivide_.active) {
+    if (sceneSubdivide_.active && PanelBelongsToTarget(sceneSubdivide_.panelId)) {
         UpdateSceneSubdivideInput(input);
         ComputeLayout();
         LayoutActionMenu();
@@ -503,7 +528,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
-    if (sceneKnife_.active) {
+    if (sceneKnife_.active && PanelBelongsToTarget(sceneKnife_.panelId)) {
         UpdateSceneKnifeInput(input);
         ComputeLayout();
         LayoutActionMenu();
@@ -513,7 +538,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
-    if (sceneDeleteMenu_.open) {
+    if (sceneDeleteMenu_.open && PanelBelongsToTarget(sceneDeleteMenu_.panelId)) {
         UpdateSceneDeleteMenuInput(input);
         ComputeLayout();
         LayoutActionMenu();
@@ -523,7 +548,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
-    if (sceneSeparateMenu_.open) {
+    if (sceneSeparateMenu_.open && PanelBelongsToTarget(sceneSeparateMenu_.panelId)) {
         UpdateSceneMeshSeparateMenuInput(input);
         ComputeLayout();
         LayoutActionMenu();
@@ -533,7 +558,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
-    if (scenePrimitivePanel_.active) {
+    if (scenePrimitivePanel_.active && PanelBelongsToTarget(scenePrimitivePanel_.panelId)) {
         UpdateScenePrimitivePanelInput(input);
         ComputeLayout();
         LayoutActionMenu();
@@ -543,7 +568,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
-    if (sceneUiTextResize_.active) {
+    if (sceneUiTextResize_.active && PanelBelongsToTarget(sceneUiTextResize_.panelId)) {
         UpdateSceneUiTextResize(input);
         ComputeLayout();
         LayoutActionMenu();
@@ -553,7 +578,7 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         return cursor_;
     }
 
-    if (transformModal_.active) {
+    if (transformModal_.active && PanelBelongsToTarget(transformModal_.panelId)) {
         UpdateSceneTransformModal(input);
         ComputeLayout();
         LayoutActionMenu();
@@ -1024,7 +1049,8 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         !actionMenu_.open && !transformModal_.active;
     if (materialGestureFree) {
         for (auto& materialPanel : panels_) {
-            if (materialPanel->type != PanelType::MaterialGraph || !materialPanel->material) {
+            if (materialPanel->type != PanelType::MaterialGraph || !materialPanel->material ||
+                !PanelBelongsToTarget(materialPanel->id)) {
                 continue;
             }
             const Rect materialBody = MaterialBodyArea(materialPanel->rect, materialPanel->headerRect);
@@ -1251,7 +1277,8 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
     for (auto& actionPanel : panels_) {
-        if (actionPanel->type != PanelType::SceneEditor || !actionPanel->sceneAction.scrubbing) {
+        if (actionPanel->type != PanelType::SceneEditor || !actionPanel->sceneAction.scrubbing ||
+            !PanelBelongsToTarget(actionPanel->id)) {
             continue;
         }
         if (input.mouseDown) {
@@ -1277,6 +1304,8 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         if (dx * dx + dy * dy >= threshold * threshold) {
             if (Panel* panel = FindPanel(press_.panelId)) {
                 draggingPanelId_ = panel->id;
+                headerDragGrabX_ = headerDragStartX_ - panel->rect.x;
+                headerDragGrabY_ = headerDragStartY_ - panel->rect.y;
                 press_ = PressState{};
             }
         }
@@ -1395,11 +1424,27 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             const int draggedId = draggingPanelId_;
             const int targetId = dropTargetId_;
             const DropZone zone = dropZone_;
+            const float grabX = headerDragGrabX_;
+            const float grabY = headerDragGrabY_;
             draggingPanelId_ = -1;
             dropTargetId_ = -1;
             dropZone_ = DropZone::None;
             press_ = PressState{};
-            if (targetId >= 0 && zone != DropZone::None) {
+            // Releasing a title-row drag outside the main editor window tears
+            // the panel out into its own floating window. Floating windows
+            // host their panel themselves, so only the main target does this.
+            const bool outsideWindow =
+                floatingTarget_ < 0 &&
+                (mouseX_ < 0.0f || mouseY_ < 0.0f || mouseX_ > width_ ||
+                 mouseY_ > height_);
+            if (outsideWindow) {
+                const Panel* dragged = FindPanel(draggedId);
+                const float panelWidth = dragged ? dragged->rect.w : 0.0f;
+                const float panelHeight = dragged ? dragged->rect.h : 0.0f;
+                if (FloatPanel(draggedId) && onFloatPanelRequested) {
+                    onFloatPanelRequested(draggedId, grabX, grabY, panelWidth, panelHeight);
+                }
+            } else if (targetId >= 0 && zone != DropZone::None) {
                 PerformDrop(draggedId, targetId, zone);
             }
         } else if (draggingFilesPanelId_ >= 0) {

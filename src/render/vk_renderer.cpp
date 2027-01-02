@@ -1102,7 +1102,7 @@ bool UiRenderer::EnsureVertexCapacity(FrameResources& frame, VkDeviceSize bytes)
 
 bool UiRenderer::UploadGlyphs(FrameResources& frame, FontAtlas& fonts) {
     const auto& uploads = fonts.Uploads();
-    if (uploads.empty()) {
+    if (glyphUploadCursor_ >= uploads.size()) {
         return true;
     }
 
@@ -1110,12 +1110,13 @@ bool UiRenderer::UploadGlyphs(FrameResources& frame, FontAtlas& fonts) {
     // image remain valid in this frame's staging buffer; append new glyphs
     // after them instead of discarding already rasterised pixels.
     VkDeviceSize total = frame.glyphStagingUsed;
-    for (const GlyphUpload& upload : uploads) {
+    for (size_t i = glyphUploadCursor_; i < uploads.size(); ++i) {
+        const GlyphUpload& upload = uploads[i];
         total = (total + 3) & ~static_cast<VkDeviceSize>(3);
         total += static_cast<VkDeviceSize>(upload.width) * upload.height;
     }
     if (total == 0) {
-        fonts.ClearUploads();
+        glyphUploadCursor_ = uploads.size();
         return true;
     }
     if (total > frame.glyphStagingCapacity || frame.glyphStaging == VK_NULL_HANDLE) {
@@ -1162,8 +1163,9 @@ bool UiRenderer::UploadGlyphs(FrameResources& frame, FontAtlas& fonts) {
 
     auto* destination = static_cast<uint8_t*>(frame.glyphStagingMapped);
     VkDeviceSize offset = frame.glyphStagingUsed;
-    frame.glyphCopies.reserve(uploads.size());
-    for (const GlyphUpload& upload : uploads) {
+    frame.glyphCopies.reserve(frame.glyphCopies.size() + uploads.size() - glyphUploadCursor_);
+    for (size_t i = glyphUploadCursor_; i < uploads.size(); ++i) {
+        const GlyphUpload& upload = uploads[i];
         const VkDeviceSize bytes =
             static_cast<VkDeviceSize>(upload.width) * static_cast<VkDeviceSize>(upload.height);
         offset = (offset + 3) & ~static_cast<VkDeviceSize>(3);
@@ -1190,7 +1192,10 @@ bool UiRenderer::UploadGlyphs(FrameResources& frame, FontAtlas& fonts) {
     flushRange.offset = 0;
     flushRange.size = VK_WHOLE_SIZE;
     vkFlushMappedMemoryRanges(context_.device, 1, &flushRange);
-    fonts.ClearUploads();
+    // The glyph log is append-only so every window's renderer (the main editor
+    // and each floating panel window) can upload glyphs independently; each
+    // renderer remembers how far it has consumed the log.
+    glyphUploadCursor_ = uploads.size();
     return true;
 }
 

@@ -24,6 +24,7 @@ class AddWindow;
 class PackageWindow;
 class EditorPage;
 class FilePickerWindow;
+class FloatingPanelWindow;
 class SettingsWindow;
 class ValueSettingsWindow;
 class UiRenderer;
@@ -103,6 +104,8 @@ private:
     void OpenImagePicker(int panelId, int nodeId, const std::string& currentStoredPath);
     void RestoreLayoutFromStore();
     void SaveLayoutToStore();
+    void ProcessFloatingRequests();
+    void RenderFloatingWindows();
 
     GLFWwindow* window_ = nullptr;
     HWND hwnd_ = nullptr;
@@ -132,6 +135,15 @@ private:
     std::unique_ptr<FilePickerWindow> sceneMaterialPickerWindow_;
     std::unique_ptr<FilePickerWindow> imagePickerWindow_;
     std::unique_ptr<FilePickerWindow> sceneUiFilePickerWindow_;
+    struct PendingFloatRequest {
+        int panelId = -1;
+        float offsetX = 0.0f;
+        float offsetY = 0.0f;
+        float width = 0.0f;
+        float height = 0.0f;
+    };
+    std::vector<PendingFloatRequest> pendingFloatRequests_;
+    std::vector<std::unique_ptr<FloatingPanelWindow>> floatingWindows_;
     std::filesystem::path projectRoot_;
 
     GLFWcursor* handCursor_ = nullptr;

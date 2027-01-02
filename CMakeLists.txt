@@ -203,6 +203,8 @@ add_executable(IntroEngine WIN32
     src/ui/dialogs/file_picker.h
     src/ui/dialogs/file_picker_window.cpp
     src/ui/dialogs/file_picker_window.h
+    src/editor/floating_panel_window.cpp
+    src/editor/floating_panel_window.h
     src/ui/dialogs/value_settings_window.cpp
     src/ui/dialogs/value_settings_window.h
     src/render/icons.cpp

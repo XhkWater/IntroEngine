@@ -641,7 +641,9 @@ void EditorWorkspace::PreloadFonts() {
 }
 
 Rect EditorWorkspace::WorkArea() const {
-    const float top = S(kEditorMenuBarHeight);
+    // A floating panel window has no menu bar: its single panel fills the
+    // whole client area.
+    const float top = floatingTarget_ >= 0 ? 0.0f : S(kEditorMenuBarHeight);
     return {0.0f, top, width_, std::max(0.0f, height_ - top)};
 }
 
@@ -725,7 +727,11 @@ void EditorWorkspace::ComputeLayout() {
         panel->headerRect = {};
         panel->closeRect = {};
     }
-    if (root_) {
+    if (floatingTarget_ >= 0) {
+        if (Panel* panel = FindPanel(floatingTarget_)) {
+            panel->rect = WorkArea();
+        }
+    } else if (root_) {
         ComputeRects(root_.get(), WorkArea());
         CollectSplitters(root_.get());
     }
