@@ -327,6 +327,11 @@ void EditorWorkspace::ResetPanelsForPreview() {
     outlinerDragIds_.clear();
     outlinerDropTargetId_ = -1;
     outlinerDropValid_ = false;
+    outlinerDragUnselectedRowId_ = -1;
+    outlinerDropScriptPanelId_ = -1;
+    outlinerDropScriptInstance_ = -1;
+    outlinerDropScriptField_ = -1;
+    outlinerDropScriptValid_ = false;
     CancelBoneDrag();
     ComputeLayout();
 }
@@ -360,6 +365,11 @@ void EditorWorkspace::CancelDragState() {
     outlinerDragIds_.clear();
     outlinerDropTargetId_ = -1;
     outlinerDropValid_ = false;
+    outlinerDragUnselectedRowId_ = -1;
+    outlinerDropScriptPanelId_ = -1;
+    outlinerDropScriptInstance_ = -1;
+    outlinerDropScriptField_ = -1;
+    outlinerDropScriptValid_ = false;
     CancelBoneDrag();
     sceneMarquee_ = SceneMarqueeState{};
     hoverSceneObjectId_ = -1;

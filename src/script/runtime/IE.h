@@ -34,7 +34,7 @@
 // metadata pass reads the marker and adds the declaration to the component's
 // field table; the generated glue still accesses the member directly, so it
 // must live in a public section and use one of float / double / int / bool /
-// IE::Vector2 / IE::Vector3 / IE::Vector4 / std::string. A class that uses
+// IE::Vector2 / IE::Vector3 / IE::Vector4 / IE::GameObject / std::string. A class that uses
 // IE_FIELD exposes only its marked fields; unmarked fields stay ordinary C++
 // members. Scripts with no IE_FIELD at all keep the legacy rule and expose
 // every supported public data member.
@@ -543,6 +543,10 @@ struct GameObjectApi {
     // their positions.
     void* (*GetPhysicsComponent)(int objectId, int type);
     const PhysicsApi* physicsApi;
+    // Appended ABI: the scene camera used to render the running player. The
+    // object must exist and own a Camera component.
+    bool (*SetViewportCamera)(int objectId);
+    int (*GetViewportCamera)();
 };
 inline const GameObjectApi* g_gameObjectApi = nullptr;
 } // namespace Detail
@@ -1253,7 +1257,8 @@ struct NetworkApi {
 
 // A typed value passed to GameObject::SetField / returned by GetField.
 // Type codes match the script field ABI: 0 = float, 1 = int, 2 = bool,
-// 3 = Vector3, 4 = string, 5 = Vector2, 6 = Vector4.
+// 3 = Vector3, 4 = string, 5 = Vector2, 6 = Vector4, 7 = GameObject (id in
+// value[0]).
 struct FieldValue {
     int type = 0;
     double value[4] = {0.0, 0.0, 0.0, 0.0};
@@ -1332,6 +1337,13 @@ public:
                api->IsObject(objectId_);
     }
     explicit operator bool() const { return IsValid(); }
+    // Makes this object (which must own a Camera component) the camera used to
+    // render the running player.
+    bool SetAsViewportCamera() const {
+        const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+        return api != nullptr && api->SetViewportCamera != nullptr && objectId_ >= 0 &&
+               api->SetViewportCamera(objectId_);
+    }
 
     std::string GetName() const {
         const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
@@ -2950,6 +2962,27 @@ inline int RootCollectionId() {
                                                                : -1;
 }
 
+// Sets the camera used to render the running player. The object must exist and
+// have a Camera component; returns false otherwise. The change takes effect on
+// the next rendered frame and is kept until another call or scene switch.
+inline bool SetViewportCamera(const GameObject& camera) {
+    return camera.SetAsViewportCamera();
+}
+
+inline bool SetViewportCamera(int objectId) {
+    return GameObject(objectId).SetAsViewportCamera();
+}
+
+// Returns the currently active viewport camera, or an invalid GameObject when
+// the scene has no camera or outside a running player.
+inline GameObject GetViewportCamera() {
+    const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+    if (api == nullptr || api->GetViewportCamera == nullptr) {
+        return GameObject();
+    }
+    return GameObject(api->GetViewportCamera());
+}
+
 // Finds an object by name. collectionId < 0 searches the whole scene;
 // otherwise the collection and its nested collections are searched.
 inline GameObject FindObject(const std::string& name, int collectionId = -1) {
@@ -3151,7 +3184,8 @@ inline void StopAll() {
 
 // ABI shared between the editor / player host and the generated script glue.
 // Field type codes: 0 = float, 1 = int, 2 = bool, 3 = Vector3 (double[3]),
-// 4 = std::string, 5 = Vector2 (double[2]), 6 = Vector4 (double[4]).
+// 4 = std::string, 5 = Vector2 (double[2]), 6 = Vector4 (double[4]),
+// 7 = GameObject (object id in double[0]).
 // Numeric fields use GetFieldValue / SetFieldValue with one double per
 // component (out[0] for scalars); strings use GetFieldString / SetFieldString.
 constexpr int kScriptApiVersion = 13;

@@ -1547,10 +1547,29 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             const int dragPanelId = outlinerDragPanelId_;
             const int targetId = outlinerDropTargetId_;
             const bool valid = outlinerDropValid_;
+            const int scriptPanelId = outlinerDropScriptPanelId_;
+            const int scriptInstance = outlinerDropScriptInstance_;
+            const int scriptField = outlinerDropScriptField_;
+            const bool scriptValid = outlinerDropScriptValid_;
+            const int unselectedRowId = outlinerDragUnselectedRowId_;
+            const int draggedObjectId =
+                outlinerDragIds_.empty() ? -1 : outlinerDragIds_.front();
             Panel* dragPanel = FindPanel(dragPanelId);
+            if (!scriptValid && unselectedRowId >= 0 && dragPanel &&
+                dragPanel->type == PanelType::SceneEditor) {
+                const int row = FindOutlinerRow(*dragPanel, unselectedRowId);
+                if (row >= 0) {
+                    SelectSingleOutlinerRow(*dragPanel, row);
+                }
+            }
             int pendingParentId = -1;
             std::vector<int> pendingParentChildren;
-            if (valid && dragPanel && dragPanel->type == PanelType::SceneEditor) {
+            if (scriptValid) {
+                if (Panel* target = FindPanel(scriptPanelId)) {
+                    AssignObjectToScriptField(*target, scriptInstance, scriptField,
+                                              draggedObjectId);
+                }
+            } else if (valid && dragPanel && dragPanel->type == PanelType::SceneEditor) {
                 SceneDocument& doc = dragPanel->scene.doc;
                 if (doc.IsObject(targetId)) {
                     // Dropping objects onto an object is "Set Child Object":
@@ -1579,6 +1598,11 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
             outlinerDragIds_.clear();
             outlinerDropTargetId_ = -1;
             outlinerDropValid_ = false;
+            outlinerDragUnselectedRowId_ = -1;
+            outlinerDropScriptPanelId_ = -1;
+            outlinerDropScriptInstance_ = -1;
+            outlinerDropScriptField_ = -1;
+            outlinerDropScriptValid_ = false;
             press_ = PressState{};
             if (pendingParentId >= 0 && !pendingParentChildren.empty()) {
                 if (Panel* targetPanel = FindPanel(dragPanelId)) {

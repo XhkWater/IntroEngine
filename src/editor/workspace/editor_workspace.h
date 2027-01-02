@@ -63,7 +63,8 @@ enum class ExplorerAction {
     Delete = 6,
     Refresh = 7,
     EditRoot = 8,
-    Count = 9,
+    ShowInExplorer = 9,
+    Count = 10,
 };
 
 enum class OutlinerAction {
@@ -1862,6 +1863,9 @@ private:
         bool shift = false;
         bool ctrl = false;
         bool meshEdit = false;
+        // Object under the initial press in Object Mode; dragging past the
+        // threshold starts an object drag instead of a marquee.
+        int objectId = -1;
     };
 
     // Left-button press / drag in Material Mode's UV editor. A click picks a
@@ -2570,9 +2574,12 @@ private:
     void PasteOutlinerClipboard(Panel& panel);
     void DeleteOutlinerSelection(Panel& panel);
     void StartOutlinerDrag(Panel& panel);
+    void StartSceneViewObjectDrag(Panel& panel, int objectId);
     void UpdateOutlinerDropTarget();
     bool CanDropOutlinerSelectionOn(const Panel& panel, int targetId) const;
     void PerformOutlinerDrop(Panel& panel, int targetId);
+    void AssignObjectToScriptField(Panel& panel, int instanceIndex, int fieldIndex,
+                                   int objectId);
     void DrawOutlinerDragOverlay(DrawList& drawList);
 
     // Scene context menus
@@ -2840,6 +2847,14 @@ private:
     std::vector<int> outlinerDragIds_;
     int outlinerDropTargetId_ = -1;
     bool outlinerDropValid_ = false;
+    // Row that was not selected when its drag began. It becomes selected when
+    // the drag ends on the outliner, but not when dropped on a script field.
+    int outlinerDragUnselectedRowId_ = -1;
+    // GameObject script-field hover target while dragging an object.
+    int outlinerDropScriptPanelId_ = -1;
+    int outlinerDropScriptInstance_ = -1;
+    int outlinerDropScriptField_ = -1;
+    bool outlinerDropScriptValid_ = false;
     float outlinerDragStartX_ = 0.0f;
     float outlinerDragStartY_ = 0.0f;
     // Skeleton tree drag: a bone row is dragged onto another bone row (or the

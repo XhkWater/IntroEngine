@@ -99,6 +99,8 @@ const char* ExplorerActionLabel(ExplorerAction action) {
         return "刷新";
     case ExplorerAction::EditRoot:
         return "编辑根目录";
+    case ExplorerAction::ShowInExplorer:
+        return "在文件资源管理器中显示";
     case ExplorerAction::Count:
         break;
     }
@@ -125,6 +127,8 @@ const char* ExplorerActionShortcut(ExplorerAction action) {
         return "";
     case ExplorerAction::EditRoot:
         return "F2";
+    case ExplorerAction::ShowInExplorer:
+        return "";
     case ExplorerAction::Count:
         break;
     }
@@ -134,7 +138,8 @@ const char* ExplorerActionShortcut(ExplorerAction action) {
 bool ActionHasSeparatorAfter(int index) {
     return index == static_cast<int>(ExplorerAction::NewFolder) ||
            index == static_cast<int>(ExplorerAction::Paste) ||
-           index == static_cast<int>(ExplorerAction::Delete);
+           index == static_cast<int>(ExplorerAction::Delete) ||
+           index == static_cast<int>(ExplorerAction::EditRoot);
 }
 
 size_t Utf8CodepointCount(const std::string& text) {

@@ -263,6 +263,9 @@ std::string SceneDocument::ToJson(const SceneEditorCamera* editorCamera) const {
                         fields[field.name] = {field.value[0], field.value[1], field.value[2],
                                               field.value[3]};
                         break;
+                    case ScriptFieldType::GameObject:
+                        fields[field.name] = static_cast<int>(std::lround(field.value[0]));
+                        break;
                     case ScriptFieldType::Float:
                     case ScriptFieldType::Int:
                     case ScriptFieldType::Bool:

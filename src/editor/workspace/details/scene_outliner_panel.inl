@@ -250,9 +250,12 @@ void EditorWorkspace::LoadSceneDocument(Panel& panel) {
             if (!cls) {
                 continue;
             }
-            for (size_t i = 0; i < script.fields.size() && i < cls->fields.size(); ++i) {
-                if (script.fields[i].name == cls->fields[i].name) {
-                    script.fields[i].type = static_cast<int>(cls->fields[i].type);
+            for (SceneScriptField& field : script.fields) {
+                for (const intro::ScriptFieldInfo& info : cls->fields) {
+                    if (field.name == info.name) {
+                        field.type = static_cast<int>(info.type);
+                        break;
+                    }
                 }
             }
         }

@@ -1603,6 +1603,9 @@ bool ParseComponentFieldsJson(const char* text, ScriptClassInfo* out) {
             field.type = ScriptFieldType::Vector4;
         } else if (type == "string") {
             field.type = ScriptFieldType::String;
+        } else if (type == "gameobject" || type == "object") {
+            field.type = ScriptFieldType::GameObject;
+            field.defaultValues[0] = -1.0f;
         } else {
             return false;
         }
@@ -1613,9 +1616,16 @@ bool ParseComponentFieldsJson(const char* text, ScriptClassInfo* out) {
             } else if (field.type == ScriptFieldType::Bool) {
                 if (value.is_boolean()) field.defaultValues[0] = value.get<bool>() ? 1.0f : 0.0f;
                 else if (value.is_number()) field.defaultValues[0] = value.get<double>() != 0.0;
-            } else if (field.type == ScriptFieldType::Int || field.type == ScriptFieldType::Float) {
-                if (value.is_number()) field.defaultValues[0] = static_cast<float>(value.get<double>());
-                else if (value.is_boolean()) field.defaultValues[0] = value.get<bool>() ? 1.0f : 0.0f;
+            } else if (field.type == ScriptFieldType::Int || field.type == ScriptFieldType::Float ||
+                       field.type == ScriptFieldType::GameObject) {
+                if (value.is_number()) {
+                    const double number = value.get<double>();
+                    field.defaultValues[0] = field.type == ScriptFieldType::GameObject
+                                                 ? static_cast<float>(std::llround(number))
+                                                 : static_cast<float>(number);
+                } else if (value.is_boolean()) {
+                    field.defaultValues[0] = value.get<bool>() ? 1.0f : 0.0f;
+                }
             } else {
                 if (value.is_array()) {
                     for (size_t i = 0; i < 4 && i < value.size(); ++i) {

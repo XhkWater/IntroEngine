@@ -21,6 +21,7 @@ enum class ScriptFieldType : int {
     String = 4,
     Vector2 = 5,
     Vector4 = 6,
+    GameObject = 7,
 };
 
 struct ScriptFieldInfo {
@@ -66,7 +67,7 @@ struct ScriptParseResult {
 
 // Parses user C++ source for classes deriving from IE::Component and their
 // public data fields (float / double / int / bool / IE::Vector2 / Vector3 /
-// Vector4 / std::string). Fields in private/protected sections, static/const
+// Vector4 / IE::GameObject / std::string). Fields in private/protected sections, static/const
 // members and non-value members (pointers, references, arrays) are not
 // exposed as editable parameters.
 ScriptParseResult ParseScriptSource(const std::string& source,

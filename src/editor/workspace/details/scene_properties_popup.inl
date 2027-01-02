@@ -667,6 +667,51 @@ bool EditorWorkspace::ApplyScenePropertyText(Panel& panel, const std::string& te
             propertyEdit_.error.clear();
             return true;
         }
+        if (type == static_cast<int>(intro::ScriptFieldType::GameObject)) {
+            const size_t first = text.find_first_not_of(" \t\r\n");
+            const size_t last = text.find_last_not_of(" \t\r\n");
+            const std::string trimmed =
+                first == std::string::npos ? std::string() : text.substr(first, last - first + 1);
+            int objectId = -1;
+            if (!trimmed.empty()) {
+                std::string lowered;
+                lowered.reserve(trimmed.size());
+                for (char c : trimmed) {
+                    lowered.push_back(
+                        static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+                }
+                if (lowered != "none" && lowered != "null") {
+                    char* end = nullptr;
+                    const long parsed = std::strtol(trimmed.c_str(), &end, 10);
+                    const bool numeric =
+                        end != trimmed.c_str() && end != nullptr && *end == '\0';
+                    if (numeric) {
+                        if (parsed >= 0 && state.doc.IsObject(static_cast<int>(parsed))) {
+                            objectId = static_cast<int>(parsed);
+                        }
+                    } else {
+                        for (const SceneObject& candidate : state.doc.Objects()) {
+                            if (candidate.name == trimmed) {
+                                objectId = candidate.id;
+                                break;
+                            }
+                        }
+                    }
+                    if (objectId < 0) {
+                        if (reportError) {
+                            propertyEdit_.error = "物体不存在";
+                        }
+                        return false;
+                    }
+                }
+            }
+            propertyEdit_.error.clear();
+            field.value[0] = static_cast<float>(objectId);
+            field.value[1] = 0.0f;
+            field.value[2] = 0.0f;
+            field.value[3] = 0.0f;
+            return true;
+        }
         const int element = propertyEdit_.scriptComponent >= 0 &&
                                     propertyEdit_.scriptComponent < 4
                                 ? propertyEdit_.scriptComponent

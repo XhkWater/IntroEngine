@@ -480,10 +480,20 @@ void EditorWorkspace::StartOutlinerDrag(Panel& panel) {
     if (row < 0) {
         return;
     }
-    if (state.selected.count(state.rows[row].id) == 0) {
-        SelectSingleOutlinerRow(panel, row);
+    const int rowId = state.rows[row].id;
+    if (rowId == state.doc.RootCollection()) {
+        return;
     }
-    const std::vector<int> ids = TopLevelOutlinerIds(panel);
+    std::vector<int> ids;
+    bool selectOnOutlinerDrop = false;
+    if (state.selected.count(rowId) == 0) {
+        // Drag just the pressed row without switching the active object: the
+        // inspector must keep showing the object whose field is the target.
+        ids = state.doc.TopLevelIds({rowId});
+        selectOnOutlinerDrop = true;
+    } else {
+        ids = TopLevelOutlinerIds(panel);
+    }
     if (ids.empty()) {
         return;
     }
@@ -491,9 +501,34 @@ void EditorWorkspace::StartOutlinerDrag(Panel& panel) {
     outlinerDragIds_ = ids;
     outlinerDropTargetId_ = -1;
     outlinerDropValid_ = false;
+    outlinerDragUnselectedRowId_ = selectOnOutlinerDrop ? rowId : -1;
+    outlinerDropScriptPanelId_ = -1;
+    outlinerDropScriptInstance_ = -1;
+    outlinerDropScriptField_ = -1;
+    outlinerDropScriptValid_ = false;
     state.lastClickId = -1;
     state.lastClickTime = -10000.0;
     state.typeAheadPrefix.clear();
+    UpdateOutlinerDropTarget();
+}
+
+void EditorWorkspace::StartSceneViewObjectDrag(Panel& panel, int objectId) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded ||
+        !panel.scene.doc.IsObject(objectId)) {
+        return;
+    }
+    outlinerDragPanelId_ = panel.id;
+    outlinerDragIds_ = {objectId};
+    outlinerDropTargetId_ = -1;
+    outlinerDropValid_ = false;
+    outlinerDragUnselectedRowId_ = -1;
+    outlinerDropScriptPanelId_ = -1;
+    outlinerDropScriptInstance_ = -1;
+    outlinerDropScriptField_ = -1;
+    outlinerDropScriptValid_ = false;
+    panel.scene.lastClickId = -1;
+    panel.scene.lastClickTime = -10000.0;
+    panel.scene.typeAheadPrefix.clear();
     UpdateOutlinerDropTarget();
 }
 
@@ -537,16 +572,50 @@ bool EditorWorkspace::CanDropOutlinerSelectionOn(const Panel& panel, int targetI
 }
 
 void EditorWorkspace::UpdateOutlinerDropTarget() {
+    outlinerDropTargetId_ = -1;
+    outlinerDropValid_ = false;
+    outlinerDropScriptPanelId_ = -1;
+    outlinerDropScriptInstance_ = -1;
+    outlinerDropScriptField_ = -1;
+    outlinerDropScriptValid_ = false;
     Panel* panel = FindPanel(outlinerDragPanelId_);
     if (!panel || panel->type != PanelType::SceneEditor || !panel->scene.loaded ||
         outlinerDragIds_.empty()) {
-        outlinerDropTargetId_ = -1;
-        outlinerDropValid_ = false;
         return;
     }
+    // A dragged object can be dropped onto a GameObject script field in the
+    // inspector of the same scene panel.
+    const int draggedId = outlinerDragIds_.front();
+    SceneUiState& state = panel->scene;
+    if (state.doc.IsObject(draggedId) &&
+        ScenePropertiesRect(*panel).contains(mouseX_, mouseY_)) {
+        const SceneObject* active = state.doc.FindObject(state.activeObject);
+        if (active != nullptr) {
+            for (const SceneScriptLayout& scriptLayout : state.propertyLayout.scripts) {
+                for (const SceneScriptFieldLayout& fieldLayout : scriptLayout.fields) {
+                    if (fieldLayout.type !=
+                            static_cast<int>(intro::ScriptFieldType::GameObject) ||
+                        fieldLayout.component != -1 ||
+                        !fieldLayout.rect.contains(mouseX_, mouseY_) ||
+                        fieldLayout.instance < 0 || fieldLayout.field < 0 ||
+                        static_cast<size_t>(fieldLayout.instance) >= active->scripts.size()) {
+                        continue;
+                    }
+                    const SceneScriptInstance& script =
+                        active->scripts[static_cast<size_t>(fieldLayout.instance)];
+                    if (static_cast<size_t>(fieldLayout.field) >= script.fields.size()) {
+                        continue;
+                    }
+                    outlinerDropScriptPanelId_ = panel->id;
+                    outlinerDropScriptInstance_ = fieldLayout.instance;
+                    outlinerDropScriptField_ = fieldLayout.field;
+                    outlinerDropScriptValid_ = true;
+                    return;
+                }
+            }
+        }
+    }
     if (!OutlinerListRect(*panel).contains(mouseX_, mouseY_)) {
-        outlinerDropTargetId_ = -1;
-        outlinerDropValid_ = false;
         return;
     }
     const int row = OutlinerRowAt(*panel, mouseX_, mouseY_);
@@ -554,6 +623,40 @@ void EditorWorkspace::UpdateOutlinerDropTarget() {
                                   : panel->scene.doc.RootCollection();
     outlinerDropTargetId_ = targetId;
     outlinerDropValid_ = CanDropOutlinerSelectionOn(*panel, targetId);
+}
+
+void EditorWorkspace::AssignObjectToScriptField(Panel& panel, int instanceIndex,
+                                                int fieldIndex, int objectId) {
+    if (panel.type != PanelType::SceneEditor || !panel.scene.loaded) {
+        return;
+    }
+    SceneUiState& state = panel.scene;
+    SceneObject* object = state.doc.FindObject(state.activeObject);
+    if (object == nullptr || !state.doc.IsObject(objectId) || instanceIndex < 0 ||
+        instanceIndex >= static_cast<int>(object->scripts.size())) {
+        return;
+    }
+    SceneScriptInstance& script = object->scripts[static_cast<size_t>(instanceIndex)];
+    if (fieldIndex < 0 || fieldIndex >= static_cast<int>(script.fields.size())) {
+        return;
+    }
+    if (ScriptFieldType(script, fieldIndex) !=
+        static_cast<int>(intro::ScriptFieldType::GameObject)) {
+        return;
+    }
+    SceneScriptField& field = script.fields[static_cast<size_t>(fieldIndex)];
+    const float value = static_cast<float>(objectId);
+    if (field.value[0] == value && field.value[1] == 0.0f && field.value[2] == 0.0f &&
+        field.value[3] == 0.0f) {
+        return;
+    }
+    field.value[0] = value;
+    field.value[1] = 0.0f;
+    field.value[2] = 0.0f;
+    field.value[3] = 0.0f;
+    MarkSceneDirty(panel);
+    LayoutSceneProperties(panel);
+    CommitSceneHistory(panel, std::string(Tr("脚本属性 ")) + field.name);
 }
 
 void EditorWorkspace::PerformOutlinerDrop(Panel& panel, int targetId) {

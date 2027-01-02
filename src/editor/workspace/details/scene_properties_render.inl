@@ -252,7 +252,7 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                        S(TextInsetForField(*this, fieldId)), displayText);
     };
     auto drawScriptField = [&](const SceneScriptFieldLayout& scriptField, const Rect& field,
-                               const std::string& displayText) {
+                               const std::string& displayText, bool dropHighlight = false) {
         if (field.w <= 1.0f || field.h <= 1.0f) {
             return;
         }
@@ -262,6 +262,10 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                              propertyEdit_.panelId == panel.id &&
                              propertyEdit_.objectId == active->id;
         drawInputField(field, editing, S(8.0f), displayText);
+        if (dropHighlight) {
+            drawList.AddRoundedRectOutline(field, S(5.0f), std::max(1.0f, S(1.5f)),
+                                           theme_.accent);
+        }
     };
     auto drawOptionField = [&](const Rect& field, const std::string& displayText, bool locked,
                                ScenePropertyField fieldId = ScenePropertyField::None,
@@ -1163,12 +1167,23 @@ void EditorWorkspace::DrawScenePropertiesPanel(DrawList& drawList, Panel& panel)
                 } else if (fieldLayout.type == static_cast<int>(intro::ScriptFieldType::Int)) {
                     display = std::to_string(static_cast<int>(field.value[element]));
                 } else if (fieldLayout.type ==
+                           static_cast<int>(intro::ScriptFieldType::GameObject)) {
+                    const int objectId = static_cast<int>(field.value[element]);
+                    const SceneObject* referenced =
+                        objectId >= 0 ? state.doc.FindObject(objectId) : nullptr;
+                    display = referenced != nullptr ? referenced->name : std::string(Tr("无"));
+                } else if (fieldLayout.type ==
                            static_cast<int>(intro::ScriptFieldType::String)) {
                     display = field.text;
                 } else {
                     display = FormatSceneNumber(field.value[element]);
                 }
-                drawScriptField(fieldLayout, fieldLayout.rect, display);
+                const bool dropHighlight =
+                    outlinerDragPanelId_ >= 0 && outlinerDropScriptValid_ &&
+                    outlinerDropScriptPanelId_ == panel.id &&
+                    outlinerDropScriptInstance_ == fieldLayout.instance &&
+                    outlinerDropScriptField_ == fieldLayout.field;
+                drawScriptField(fieldLayout, fieldLayout.rect, display, dropHighlight);
             }
         }
         if (active->ui.has_value() && layout.ui.card.w > 1.0f && layout.ui.card.h > 1.0f) {

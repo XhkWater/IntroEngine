@@ -1029,6 +1029,17 @@ const char* PlayerSceneCurrent() {
     return g_runtimeCurrentScene.c_str();
 }
 
+bool PlayerApiSetViewportCamera(int objectId) {
+    if (g_runtimeDoc == nullptr || objectId < 0) {
+        return false;
+    }
+    return g_runtimeDoc->SetDefaultCameraId(objectId);
+}
+
+int PlayerApiGetViewportCamera() {
+    return g_runtimeDoc != nullptr ? g_runtimeDoc->DefaultCameraId() : -1;
+}
+
 void PlayerCharCallback(GLFWwindow*, unsigned int codepoint) {
     if (codepoint >= 32 && codepoint != 127) {
         g_playerPendingChars.push_back(codepoint);
@@ -1171,7 +1182,7 @@ public:
         for (int i = 0; i < count; ++i) {
             double value = in[i];
             if (!std::isfinite(value)) return false;
-            if (field->type == ScriptFieldType::Int) {
+            if (field->type == ScriptFieldType::Int || field->type == ScriptFieldType::GameObject) {
                 value = static_cast<double>(std::lround(value));
             } else if (field->type == ScriptFieldType::Bool) {
                 value = value != 0.0 ? 1.0 : 0.0;
@@ -1205,6 +1216,7 @@ public:
                 result[field.name] = field.value[0] != 0.0f;
                 break;
             case ScriptFieldType::Int:
+            case ScriptFieldType::GameObject:
                 result[field.name] = static_cast<int>(std::lround(field.value[0]));
                 break;
             case ScriptFieldType::Vector2:
@@ -1256,6 +1268,7 @@ public:
                 }
                 break;
             case ScriptFieldType::Int:
+            case ScriptFieldType::GameObject:
                 if (value.is_number()) {
                     field->value[0] = static_cast<float>(std::llround(value.get<double>()));
                     changed = true;
@@ -5822,6 +5835,8 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         &PlayerActionStopCollection,
         &PlayerApiGetPhysicsComponent,
         &physicsApi,
+        &PlayerApiSetViewportCamera,
+        &PlayerApiGetViewportCamera,
     };
     if (api->InitGameObject) {
         api->InitGameObject(&gameObjectApi);

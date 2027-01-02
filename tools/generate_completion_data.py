@@ -348,6 +348,8 @@ def main() -> None:
             ("IsIncluded", "bool IsIncluded(const std::string& sceneName)", "Method"),
             ("SwitchTo", "bool SwitchTo(const std::string& sceneName)", "Method"),
             ("CurrentScene", "std::string CurrentScene()", "Method"),
+            ("SetViewportCamera", "bool SetViewportCamera(const GameObject& camera)", "Method"),
+            ("GetViewportCamera", "GameObject GetViewportCamera()", "Method"),
             ("RootCollectionId", "int RootCollectionId()", "Method"),
             ("FindObject", "GameObject FindObject(const std::string& name, int collectionId=-1)", "Method"),
             ("FindCollectionId", "int FindCollectionId(const std::string& name, int parentCollectionId=-1)", "Method"),

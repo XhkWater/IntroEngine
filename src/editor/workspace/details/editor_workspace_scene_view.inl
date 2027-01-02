@@ -947,6 +947,10 @@ void EditorWorkspace::BeginSceneViewportSelection(Panel& panel, const UiInput& i
     sceneMarquee_.currentY = input.mouseY;
     sceneMarquee_.shift = input.shift;
     sceneMarquee_.ctrl = input.ctrl;
+    if (!panel.scene.editMode && !panel.scene.materialMode && !panel.scene.poseMode &&
+        !PickSceneBoneJointAt(panel, input.mouseX, input.mouseY).Valid()) {
+        sceneMarquee_.objectId = PickSceneObject(panel, input.mouseX, input.mouseY);
+    }
 }
 
 void EditorWorkspace::UpdateSceneViewportSelection(const UiInput& input) {
@@ -965,6 +969,13 @@ void EditorWorkspace::UpdateSceneViewportSelection(const UiInput& input) {
             const float dy = mouseY_ - sceneMarquee_.startY;
             const float threshold = S(kPanelDragThreshold);
             if (dx * dx + dy * dy >= threshold * threshold) {
+                if (sceneMarquee_.objectId >= 0 && !panel->scene.editMode &&
+                    !panel->scene.materialMode && !panel->scene.poseMode) {
+                    const int draggedObjectId = sceneMarquee_.objectId;
+                    sceneMarquee_ = SceneMarqueeState{};
+                    StartSceneViewObjectDrag(*panel, draggedObjectId);
+                    return;
+                }
                 sceneMarquee_.dragging = true;
             }
         }

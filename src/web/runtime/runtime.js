@@ -535,6 +535,8 @@
         case 'scene_is_included': return !!findIncludedScene(req.scene);
         case 'scene_current': return currentSceneRef;
         case 'scene_switch': return requestSceneSwitch(req.scene);
+        case 'scene_get_camera': { const cam = model.defaultCamera(); return cam ? cam.id : -1; }
+        case 'scene_set_camera': { const cam = model.objectById(Number(req.objectId)); if (!cam || !cam.camera) return false; model.scene.defaultCamera = cam.id; return true; }
         case 'find_object': return model.findObject(String(req.name ?? ''), req.collectionId)?.id ?? -1;
         case 'create_object': { const id = model.nextObjectId++, o = model.defaultObject(id, req.name || 'Object', Number(req.parentId), Number(req.collectionId)); model.addObject(o); return id; }
         case 'duplicate_object': return duplicateObject(Number(req.id), Number(req.parentId), Number(req.collectionId));

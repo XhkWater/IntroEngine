@@ -271,6 +271,7 @@ json PluginComponentFieldsToJson(const std::vector<SceneScriptField>& fields) {
             result[field.name] = field.value[0] != 0.0f;
             break;
         case ScriptFieldType::Int:
+        case ScriptFieldType::GameObject:
             result[field.name] = static_cast<int>(std::lround(field.value[0]));
             break;
         case ScriptFieldType::Float:
@@ -319,7 +320,9 @@ bool ApplyPluginComponentFieldsFromJson(const json& patch,
                 value = it->get<bool>() ? 1.0f : 0.0f;
             } else if (it->is_number()) {
                 value = static_cast<float>(it->get<double>());
-                if (type == ScriptFieldType::Int) value = std::round(value);
+                if (type == ScriptFieldType::Int || type == ScriptFieldType::GameObject) {
+                    value = std::round(value);
+                }
                 if (type == ScriptFieldType::Bool) value = value != 0.0f ? 1.0f : 0.0f;
             } else {
                 continue;

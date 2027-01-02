@@ -670,6 +670,14 @@ const char* HostSceneCurrent() { return RpcString("scene_current"); }
 const IE::Detail::SceneApi g_sceneApi = {
     &HostSceneIsIncluded, &HostSceneSwitchTo, &HostSceneCurrent};
 
+int HostSceneGetCamera() {
+    const json value = Rpc("scene_get_camera");
+    return value.is_number_integer() ? value.get<int>() : -1;
+}
+bool HostSceneSetCamera(int objectId) {
+    return RpcBool("scene_set_camera", {{"objectId", objectId}});
+}
+
 IE::Detail::GameObjectApi MakeGameObjectApi() {
     IE::Detail::GameObjectApi api{};
     api.FindObject = &ObjFindObject;
@@ -718,6 +726,8 @@ IE::Detail::GameObjectApi MakeGameObjectApi() {
     api.StopActionCollection = &ObjStopActionCollection;
     api.GetPhysicsComponent = &ObjGetPhysicsComponent;
     api.physicsApi = &g_physicsApi;
+    api.SetViewportCamera = &HostSceneSetCamera;
+    api.GetViewportCamera = &HostSceneGetCamera;
     return api;
 }
 

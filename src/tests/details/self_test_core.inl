@@ -208,6 +208,24 @@ int RunSelfTest(const std::filesystem::path& outputDir) {
         }
         check(expandedOk,
               "script parser accepts IE::Vector2 / Vector4 and std::string defaults (escapes, raw strings)");
+
+        const ScriptParseResult gameObjectFields = ParseScriptSource(
+            "class RefComponent : public IE::Component {\n"
+            "public:\n"
+            "    IE_FIELD IE::GameObject target;\n"
+            "    IE_FIELD GameObject fallback = IE::GameObject();\n"
+            "};\n",
+            "Assets/Scripts/ref.cpp");
+        check(gameObjectFields.errors.empty() &&
+                  gameObjectFields.classes.size() == 1 &&
+                  gameObjectFields.classes[0].fields.size() == 2 &&
+                  gameObjectFields.classes[0].fields[0].type ==
+                      ScriptFieldType::GameObject &&
+                  gameObjectFields.classes[0].fields[0].defaultValues[0] == -1.0f &&
+                  gameObjectFields.classes[0].fields[1].type ==
+                      ScriptFieldType::GameObject &&
+                  gameObjectFields.classes[0].fields[1].defaultValues[0] == -1.0f,
+              "script parser accepts IE::GameObject fields with an invalid default");
     }
 
     const std::filesystem::path tempRoot =

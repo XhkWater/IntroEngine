@@ -219,7 +219,7 @@ int scene_remove_plugin_component(host, object_id, component_id);
 
 - `register_component_ex` 是追加在 `IntroHostApi` 末尾的新入口（原有字段偏移不变，旧插件 DLL 无需重编）。`callbacks->struct_size` 必须为 `sizeof(IntroPluginComponentCallbacks)`；除 `update` 外的回调都可为 `nullptr`。`fixed_update` 与 `update` 一样接收当前字段 JSON 并可写回修改后的字段；`destroy` 在组件实例销毁/场景切换/退出时调用；`physics_event` 的 `event` 为 0..2 碰撞进入/停留/离开、3..5 触发进入/停留/离开，`other_object_id` 为另一个物体 id。
 
-- **字段定义**：`fields_json` 是最多 32 项的 JSON 数组：`{"name":"speed","type":"float","default":1.5}`。支持 `float`、`int`、`bool`、`vector2`、`vector3`、`vector4`、`string`；默认值按类型写数字 / 布尔 / 字符串 / 数字数组。
+- **字段定义**：`fields_json` 是最多 32 项的 JSON 数组：`{"name":"speed","type":"float","default":1.5}`。支持 `float`、`int`、`bool`、`vector2`、`vector3`、`vector4`、`string`、`gameobject`；默认值按类型写数字 / 布尔 / 字符串 / 数字数组。`gameobject` 的值为场景物体 id（整数），默认 `-1` 表示未指定。
 - **添加/移除**：`scene_add_plugin_component` 往活动场景的指定物体追加一个实例（一次可撤销编辑）；`scene_remove_plugin_component` 移除该物体上所有该类型实例。重复调用添加会得到多个独立实例。
 - **检查器卡片**：实例按「脚本组件」同款卡片显示在场景检查器中（标题为组件 id，字段可编辑、右侧 × 可移除），无需额外代码。字段编辑、撤销/重做、场景保存都走已有脚本组件通道。
 - **添加组件下拉框**：`register_component` 成功后，组件会追加在检查器「＋ 添加组件」选择器的内置条目之后，显示 `label`，并可按 `label` 或 `component_id` 搜索。点击（或按 Enter）走与 `scene_add_plugin_component` 相同的可撤销添加路径并立即生成检查器卡片；该物体已有同类实例时条目禁用并提示「已有」。条目超过一屏（16 行）时可用鼠标滚轮滚动；搜索会匹配全部已注册组件，不受可见窗口限制。

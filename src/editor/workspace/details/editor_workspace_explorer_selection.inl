@@ -1002,6 +1002,8 @@ void EditorWorkspace::LayoutActionMenu() {
     actionMenu_.enabled[static_cast<int>(ExplorerAction::Refresh)] = true;
     actionMenu_.enabled[static_cast<int>(ExplorerAction::EditRoot)] =
         panel->explorer.rootValid && selected && selected->root;
+    actionMenu_.enabled[static_cast<int>(ExplorerAction::ShowInExplorer)] =
+        selected != nullptr && (selected->root ? panel->explorer.rootValid : !selectedPaths.empty());
 }
 
 void EditorWorkspace::UpdateActionMenuInput(const UiInput& input) {
@@ -1576,6 +1578,15 @@ void EditorWorkspace::ExecuteExplorerAction(Panel& panel, ExplorerAction action)
         PasteExplorerClipboard(panel);
         return;
     }
+    if (action == ExplorerAction::ShowInExplorer) {
+        const std::vector<std::filesystem::path> paths = SelectedExplorerPaths(panel);
+        if (!paths.empty()) {
+            platform::RevealInExplorer(paths.front());
+        } else if (panel.explorer.rootValid) {
+            platform::RevealInExplorer(panel.explorer.root);
+        }
+        return;
+    }
     StartExplorerAction(panel, action);
 }
 
@@ -1592,6 +1603,7 @@ bool EditorWorkspace::StartExplorerAction(Panel& panel, ExplorerAction action) {
         case ExplorerAction::Delete: actionName = "delete"; break;
         case ExplorerAction::Refresh: actionName = "refresh"; break;
         case ExplorerAction::EditRoot: actionName = "edit_root"; break;
+        case ExplorerAction::ShowInExplorer: actionName = "show_in_explorer"; break;
         default: break;
         }
         nlohmann::json payload;
@@ -1627,6 +1639,8 @@ bool EditorWorkspace::StartExplorerAction(Panel& panel, ExplorerAction action) {
         break;
     case ExplorerAction::EditRoot:
         return StartInlineRootEdit(panel);
+    case ExplorerAction::ShowInExplorer:
+        break;
     case ExplorerAction::Count:
         break;
     }

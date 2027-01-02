@@ -997,6 +997,11 @@ void EditorWorkspace::StartSceneScriptFieldEdit(Panel& panel, int instanceIndex,
         propertyEdit_.text = field.value[element] != 0.0f ? "true" : "false";
     } else if (type == static_cast<int>(intro::ScriptFieldType::Int)) {
         propertyEdit_.text = std::to_string(static_cast<int>(field.value[element]));
+    } else if (type == static_cast<int>(intro::ScriptFieldType::GameObject)) {
+        const int objectId = static_cast<int>(field.value[element]);
+        const SceneObject* referenced =
+            objectId >= 0 ? state.doc.FindObject(objectId) : nullptr;
+        propertyEdit_.text = referenced != nullptr ? referenced->name : std::string();
     } else if (type == static_cast<int>(intro::ScriptFieldType::String)) {
         propertyEdit_.text = field.text;
     } else {
@@ -1094,7 +1099,7 @@ int EditorWorkspace::ScriptFieldType(const SceneScriptInstance& script, int fiel
         }
         const int stored = script.fields[static_cast<size_t>(fieldIndex)].type;
         if (stored >= static_cast<int>(intro::ScriptFieldType::Float) &&
-            stored <= static_cast<int>(intro::ScriptFieldType::Vector4)) {
+            stored <= static_cast<int>(intro::ScriptFieldType::GameObject)) {
             return stored;
         }
     }

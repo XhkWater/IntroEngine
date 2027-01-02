@@ -436,7 +436,7 @@ ParsedValue ParseInitializer(const std::vector<Tok>& toks, size_t begin, size_t 
         if (t.kind == TokKind::Number) {
             float v = 0.0f;
             if (ParseFloatToken(t.text, v)) {
-                if (type == ScriptFieldType::Int) {
+                if (type == ScriptFieldType::Int || type == ScriptFieldType::GameObject) {
                     v = static_cast<float>(static_cast<int>(v));
                 } else if (type == ScriptFieldType::Bool) {
                     v = v != 0.0f ? 1.0f : 0.0f;
@@ -460,7 +460,7 @@ ParsedValue ParseInitializer(const std::vector<Tok>& toks, size_t begin, size_t 
             if (i + 1 < end && toks[i + 1].kind == TokKind::Number) {
                 float v = 0.0f;
                 if (ParseFloatToken(toks[i + 1].text, v)) {
-                    if (type == ScriptFieldType::Int) {
+                    if (type == ScriptFieldType::Int || type == ScriptFieldType::GameObject) {
                         v = static_cast<float>(static_cast<int>(v));
                     }
                     result.values[0] = -v;
@@ -817,11 +817,15 @@ bool ParseFieldTypeAt(const std::vector<Tok>& toks, size_t& i, size_t end,
         if (i + 2 < end && toks[i + 1].kind == TokKind::Punct &&
             toks[i + 1].text == "::" && toks[i + 2].kind == TokKind::Ident &&
             (toks[i + 2].text == "Vector2" || toks[i + 2].text == "Vector3" ||
-             toks[i + 2].text == "Vector4")) {
-            type = toks[i + 2].text == "Vector2"
-                       ? ScriptFieldType::Vector2
-                       : (toks[i + 2].text == "Vector3" ? ScriptFieldType::Vector3
-                                                        : ScriptFieldType::Vector4);
+             toks[i + 2].text == "Vector4" || toks[i + 2].text == "GameObject")) {
+            if (toks[i + 2].text == "GameObject") {
+                type = ScriptFieldType::GameObject;
+            } else {
+                type = toks[i + 2].text == "Vector2"
+                           ? ScriptFieldType::Vector2
+                           : (toks[i + 2].text == "Vector3" ? ScriptFieldType::Vector3
+                                                            : ScriptFieldType::Vector4);
+            }
             i += 3;
             return true;
         }
@@ -866,6 +870,8 @@ bool ParseFieldTypeAt(const std::vector<Tok>& toks, size_t& i, size_t end,
         type = word == "Vector2" ? ScriptFieldType::Vector2
                                  : (word == "Vector3" ? ScriptFieldType::Vector3
                                                       : ScriptFieldType::Vector4);
+    } else if (word == "GameObject") {
+        type = ScriptFieldType::GameObject;
     } else if (word == "float" || word == "double") {
         type = ScriptFieldType::Float;
     } else if (word == "bool") {
@@ -1080,6 +1086,9 @@ bool TryParsePublicFieldDeclaration(const std::vector<Tok>& toks, size_t begin, 
         ScriptFieldInfo field;
         field.name = toks[i].text;
         field.type = type;
+        if (type == ScriptFieldType::GameObject) {
+            field.defaultValues[0] = -1.0f;
+        }
         ++i;
         i = SkipAttributes(toks, i, end);
         if (i >= end || toks[i].kind != TokKind::Punct) {
@@ -1142,8 +1151,10 @@ bool TryParsePublicFieldDeclaration(const std::vector<Tok>& toks, size_t begin, 
                 }
             }
             const ParsedValue value = ParseInitializer(toks, valueBegin, j, type);
-            for (int k = 0; k < 4; ++k) {
-                field.defaultValues[k] = value.values[k];
+            if (type != ScriptFieldType::GameObject || value.any) {
+                for (int k = 0; k < 4; ++k) {
+                    field.defaultValues[k] = value.values[k];
+                }
             }
             field.defaultString = value.text;
             parsed.push_back(std::move(field));
@@ -1172,8 +1183,10 @@ bool TryParsePublicFieldDeclaration(const std::vector<Tok>& toks, size_t begin, 
                 return false;
             }
             const ParsedValue value = ParseInitializer(toks, i + 1, close - 1, type);
-            for (int k = 0; k < 4; ++k) {
-                field.defaultValues[k] = value.values[k];
+            if (type != ScriptFieldType::GameObject || value.any) {
+                for (int k = 0; k < 4; ++k) {
+                    field.defaultValues[k] = value.values[k];
+                }
             }
             field.defaultString = value.text;
             parsed.push_back(std::move(field));
@@ -1330,8 +1343,8 @@ void ParseComponentBody(const std::vector<Tok>& toks, size_t bodyBegin, size_t b
                     errors->push_back(
                         std::string(Tr("脚本 ")) + relativePath + Tr(" 的组件类 ") + className +
                         Tr("：IE_FIELD 只能标记受支持的 public 实例字段（float / double / int / "
-                           "bool / IE::Vector2 / IE::Vector3 / IE::Vector4 / std::string；"
-                           "不能是 static、const、指针、引用或数组）"));
+                           "bool / IE::Vector2 / IE::Vector3 / IE::Vector4 / IE::GameObject / "
+                           "std::string；不能是 static、const、指针、引用或数组）"));
                     i = after;
                     continue;
                 }
@@ -1351,8 +1364,8 @@ void ParseComponentBody(const std::vector<Tok>& toks, size_t bodyBegin, size_t b
                 errors->push_back(
                     std::string(Tr("脚本 ")) + relativePath + Tr(" 的组件类 ") + className +
                     Tr("：IE_FIELD 只能标记受支持的 public 实例字段（float / double / int / "
-                       "bool / IE::Vector2 / IE::Vector3 / IE::Vector4 / std::string；"
-                       "不能是 static、const、指针、引用或数组）"));
+                       "bool / IE::Vector2 / IE::Vector3 / IE::Vector4 / IE::GameObject / "
+                       "std::string；不能是 static、const、指针、引用或数组）"));
             }
         }
         const size_t next = SkipClassMember(toks, i, bodyEnd);
@@ -1823,6 +1836,9 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
                     << ".y; out[2] = s->" << field.name << ".z; out[3] = s->" << field.name
                     << ".w;\n";
                 break;
+            case ScriptFieldType::GameObject:
+                out << "    out[0] = static_cast<double>(s->" << field.name << ".Id());\n";
+                break;
             case ScriptFieldType::String:
                 out << "    (void)out;\n";
                 break;
@@ -1858,6 +1874,10 @@ std::string GenerateGlueSource(const std::vector<ScriptClassInfo>& classes,
                     << field.name << ".y = static_cast<float>(in[1]); s->" << field.name
                     << ".z = static_cast<float>(in[2]); s->" << field.name
                     << ".w = static_cast<float>(in[3]);\n";
+                break;
+            case ScriptFieldType::GameObject:
+                out << "    s->" << field.name
+                    << " = IE::GameObject(static_cast<int>(in[0]));\n";
                 break;
             case ScriptFieldType::String:
                 out << "    (void)in;\n";
@@ -2233,6 +2253,8 @@ const char* ScriptFieldTypeName(ScriptFieldType type) {
         return "Vector2";
     case ScriptFieldType::Vector4:
         return "Vector4";
+    case ScriptFieldType::GameObject:
+        return "GameObject";
     }
     return "float";
 }
