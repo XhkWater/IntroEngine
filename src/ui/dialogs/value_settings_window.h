@@ -28,6 +28,11 @@ enum class ValueSettingsKind {
     ProjectDefaultScene,
 };
 
+enum class ProjectSettingsTab {
+    General = 0,
+    GameRender = 1,
+};
+
 struct ValueSettingsChoice {
     int id = -1;
     std::string name;
@@ -83,6 +88,14 @@ public:
     std::function<bool(int)> onSetRenderFps;
     std::function<std::string()> getRenderEndFrameDisplayValue;
     std::function<bool(int)> onSetRenderEndFrame;
+
+    // Project settings: switch the left category tab (also used by tests).
+    void SetProjectTab(ProjectSettingsTab tab);
+    ProjectSettingsTab ProjectTab() const { return projectTab_; }
+    Rect ProjectTabRect(ProjectSettingsTab tab) const {
+        return tab == ProjectSettingsTab::General ? generalTabRect_ : gameRenderTabRect_;
+    }
+    Rect SidebarRect() const { return sidebarRect_; }
 
     // Preview / self-test helpers.
     bool ChooserOpen() const { return chooserOpen_; }
@@ -165,6 +178,10 @@ private:
     Rect bounds_{};
     Rect titleRect_{};
     Rect subtitleRect_{};
+    Rect sidebarRect_{};
+    Rect generalTabRect_{};
+    Rect gameRenderTabRect_{};
+    ProjectSettingsTab projectTab_ = ProjectSettingsTab::General;
     Rect cardRect_{};
     Rect valueRect_{};
     Rect buttonRect_{};

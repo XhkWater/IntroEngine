@@ -1557,6 +1557,8 @@
         {"脚本库版本过旧，请在编辑器中重新编译脚本后再运行", "Script library is outdated; rebuild scripts in the editor before running"},
         {"脚本库接口不完整", "Script library interface is incomplete"},
         {"渲染", "Render"},
+        {"通用", "General"},
+        {"游戏/渲染", "Game / Rendering"},
         {"渲染 FPS", "Render FPS"},
         {"渲染结束帧", "Render End Frame"},
         {"设置项目名称、默认场景、包含场景、FixedUpdate 间隔与渲染设置", "Set the project name, default scene, included scenes, FixedUpdate interval and render settings"},

@@ -55,6 +55,7 @@ bool ValueSettingsWindow::Create(ValueSettingsKind kind, bool darkTheme, bool sh
         return true;
     }
     kind_ = kind;
+    projectTab_ = ProjectSettingsTab::General;
     dark_ = darkTheme;
     validationEnabled_ = enableValidation;
     theme_ = MakeTheme(dark_);
@@ -76,8 +77,8 @@ bool ValueSettingsWindow::Create(ValueSettingsKind kind, bool darkTheme, bool sh
     }
 
     const bool projectSettings = kind_ == ValueSettingsKind::ProjectDefaultScene;
-    int width = static_cast<int>(std::lround((projectSettings ? 640.0f : 560.0f) * monitorScale));
-    int height = static_cast<int>(std::lround((projectSettings ? 860.0f : 450.0f) * monitorScale));
+    int width = static_cast<int>(std::lround((projectSettings ? 760.0f : 560.0f) * monitorScale));
+    int height = static_cast<int>(std::lround((projectSettings ? 600.0f : 450.0f) * monitorScale));
     width = std::min(width, std::max(420, workWidth - 80));
     height = std::min(height, std::max(300, workHeight - 80));
 
@@ -110,10 +111,10 @@ bool ValueSettingsWindow::Create(ValueSettingsKind kind, bool darkTheme, bool sh
     }
 
     glfwSetWindowSizeLimits(window_,
-                            std::min(static_cast<int>(std::lround((projectSettings ? 500.0f : 440.0f) *
+                            std::min(static_cast<int>(std::lround((projectSettings ? 620.0f : 440.0f) *
                                                                  monitorScale)),
                                      width),
-                            std::min(static_cast<int>(std::lround((projectSettings ? 660.0f : 340.0f) *
+                            std::min(static_cast<int>(std::lround((projectSettings ? 480.0f : 340.0f) *
                                                                  monitorScale)),
                                      height),
                             GLFW_DONT_CARE, GLFW_DONT_CARE);
@@ -342,30 +343,26 @@ void ValueSettingsWindow::Layout() {
                   project ? S(28.0f) : S(30.0f)};
     subtitleRect_ = {padding, titleRect_.bottom() + S(2.0f),
                      std::max(0.0f, bounds_.w - padding * 2.0f), S(18.0f)};
-    const float contentWidth = std::max(0.0f, bounds_.w - padding * 2.0f);
+    sidebarRect_ = {};
+    generalTabRect_ = {};
+    gameRenderTabRect_ = {};
     nameCardRect_ = {};
     nameValueRect_ = {};
-    if (project) {
-        nameCardRect_ = {padding, subtitleRect_.bottom() + S(12.0f), contentWidth, S(72.0f)};
-        nameValueRect_ = {nameCardRect_.x + S(16.0f), nameCardRect_.y + S(28.0f),
-                          std::max(0.0f, nameCardRect_.w - S(32.0f)), S(36.0f)};
-    }
-    cardRect_ = {padding,
-                 project ? nameCardRect_.bottom() + S(12.0f)
-                         : subtitleRect_.bottom() + S(18.0f),
-                 contentWidth, S(84.0f)};
-    const float buttonWidth = S(88.0f);
-    const float buttonHeight = S(36.0f);
-    buttonRect_ = {cardRect_.right() - S(16.0f) - buttonWidth,
-                   cardRect_.y + (cardRect_.h - buttonHeight) * 0.5f, buttonWidth,
-                   buttonHeight};
-    valueRect_ = {cardRect_.x + S(16.0f), cardRect_.y + S(28.0f),
-                  std::max(0.0f, buttonRect_.x - S(12.0f) - (cardRect_.x + S(16.0f))),
-                  S(44.0f)};
+    cardRect_ = {};
+    valueRect_ = {};
+    buttonRect_ = {};
+    hintRect_ = {};
+    fixedCardRect_ = {};
+    fixedValueRect_ = {};
+    renderFpsCardRect_ = {};
+    renderFpsValueRect_ = {};
+    renderEndFrameCardRect_ = {};
+    renderEndFrameValueRect_ = {};
     includeCardRect_ = {};
     includeHeaderRect_ = {};
     includeListRect_ = {};
     includeAddButton_ = {};
+    includeHintRect_ = {};
     includeScrollTrack_ = {};
     includeRows_.clear();
     includeRemoveButtons_.clear();
@@ -375,97 +372,142 @@ void ValueSettingsWindow::Layout() {
     chooserRect_ = {};
     chooserHeaderRect_ = {};
     chooserListRect_ = {};
+
     if (project) {
+        // Left category sidebar, right settings panel.
+        const float contentTop = subtitleRect_.bottom() + S(14.0f);
+        const float contentBottom = std::max(contentTop, bounds_.h - padding);
+        const float sidebarWidth = S(148.0f);
+        sidebarRect_ = {padding, contentTop, sidebarWidth, contentBottom - contentTop};
+        const float tabPad = S(8.0f);
+        const float tabHeight = S(38.0f);
+        const float tabGap = S(4.0f);
+        const float tabWidth = std::max(0.0f, sidebarRect_.w - tabPad * 2.0f);
+        generalTabRect_ = {sidebarRect_.x + tabPad, sidebarRect_.y + tabPad, tabWidth,
+                           tabHeight};
+        gameRenderTabRect_ = {sidebarRect_.x + tabPad, generalTabRect_.bottom() + tabGap,
+                              tabWidth, tabHeight};
+
+        const float panelX = sidebarRect_.right() + S(16.0f);
+        const float panelWidth = std::max(0.0f, bounds_.w - padding - panelX);
+        const float panelTop = contentTop;
+        const float panelBottom = contentBottom;
         const float hintHeight = S(18.0f);
         const float hintGap = S(4.0f);
-        hintRect_ = {padding, std::max(0.0f, bounds_.h - padding - hintHeight),
-                     contentWidth, hintHeight};
-        includeHintRect_ = {padding, hintRect_.y - hintGap - hintHeight, contentWidth,
-                            hintHeight};
-        fixedCardRect_ = {padding, includeHintRect_.y - S(10.0f) - S(78.0f), contentWidth,
-                          S(78.0f)};
-        fixedValueRect_ = {fixedCardRect_.x + S(16.0f), fixedCardRect_.y + S(28.0f),
-                           std::max(0.0f, fixedCardRect_.w - S(32.0f)), S(40.0f)};
-        // Render settings row above the FixedUpdate card: two half-width cards
-        // for 渲染 FPS and 渲染结束帧.
-        const float renderGap = S(12.0f);
-        const float renderWidth = std::max(0.0f, (contentWidth - renderGap) * 0.5f);
-        const float renderTop = fixedCardRect_.y - S(10.0f) - S(78.0f);
-        renderFpsCardRect_ = {padding, renderTop, renderWidth, S(78.0f)};
-        renderEndFrameCardRect_ = {padding + renderWidth + renderGap, renderTop, renderWidth,
-                                   S(78.0f)};
-        renderFpsValueRect_ = {renderFpsCardRect_.x + S(16.0f),
-                               renderFpsCardRect_.y + S(28.0f),
-                               std::max(0.0f, renderFpsCardRect_.w - S(32.0f)), S(40.0f)};
-        renderEndFrameValueRect_ = {renderEndFrameCardRect_.x + S(16.0f),
-                                    renderEndFrameCardRect_.y + S(28.0f),
-                                    std::max(0.0f, renderEndFrameCardRect_.w - S(32.0f)),
-                                    S(40.0f)};
 
-        // 包含场景 card fills the space between the default-scene card and
-        // the render settings row.
-        const float includeTop = cardRect_.bottom() + S(12.0f);
-        const float includeBottom = std::max(includeTop, renderFpsCardRect_.y - S(14.0f));
-        includeCardRect_ = {padding, includeTop, contentWidth, includeBottom - includeTop};
-        includeHeaderRect_ = {includeCardRect_.x + S(16.0f), includeCardRect_.y + S(10.0f),
-                              std::max(0.0f, includeCardRect_.w - S(32.0f)), S(30.0f)};
-        const float addWidth = S(76.0f);
-        const float addHeight = S(28.0f);
-        includeAddButton_ = {includeCardRect_.right() - S(16.0f) - addWidth,
-                            includeHeaderRect_.center().y - addHeight * 0.5f, addWidth,
-                            addHeight};
-        const float listTop = includeHeaderRect_.bottom() + S(4.0f);
-        const float listBottom =
-            std::max(listTop, includeCardRect_.bottom() - S(10.0f));
-        includeListRect_ = {includeCardRect_.x + S(8.0f), listTop,
-                            std::max(0.0f, includeCardRect_.w - S(16.0f)),
-                            listBottom - listTop};
+        if (projectTab_ == ProjectSettingsTab::General) {
+            nameCardRect_ = {panelX, panelTop, panelWidth, S(72.0f)};
+            nameValueRect_ = {nameCardRect_.x + S(16.0f), nameCardRect_.y + S(28.0f),
+                              std::max(0.0f, nameCardRect_.w - S(32.0f)), S(36.0f)};
+            cardRect_ = {panelX, nameCardRect_.bottom() + S(12.0f), panelWidth, S(84.0f)};
+            const float buttonWidth = S(88.0f);
+            const float buttonHeight = S(36.0f);
+            buttonRect_ = {cardRect_.right() - S(16.0f) - buttonWidth,
+                           cardRect_.y + (cardRect_.h - buttonHeight) * 0.5f, buttonWidth,
+                           buttonHeight};
+            valueRect_ = {cardRect_.x + S(16.0f), cardRect_.y + S(28.0f),
+                          std::max(0.0f,
+                                   buttonRect_.x - S(12.0f) - (cardRect_.x + S(16.0f))),
+                          S(44.0f)};
 
-        std::vector<ValueSettingsChoice> items;
-        if (getIncludedScenes) {
-            items = getIncludedScenes();
-        }
-        const float rowHeight = S(34.0f);
-        const float rowGap = S(4.0f);
-        const float rowPitch = rowHeight + rowGap;
-        const float content =
-            items.empty()
-                ? 0.0f
-                : static_cast<float>(items.size()) * rowHeight +
-                      static_cast<float>(items.size() - 1) * rowGap;
-        includeMaxScroll_ = std::max(0.0f, content - includeListRect_.h);
-        includeScroll_ = std::clamp(includeScroll_, 0.0f, includeMaxScroll_);
-        for (size_t i = 0; i < items.size(); ++i) {
-            const float rowY = includeListRect_.y +
-                               static_cast<float>(i) * rowPitch - includeScroll_;
-            includeRows_.push_back({includeListRect_.x, rowY, includeListRect_.w, rowHeight});
-            includePaths_.push_back(items[i].name);
-            includeRemovable_.push_back(!items[i].selected);
-            if (!items[i].selected) {
-                const float removeWidth = S(30.0f);
-                const float removeHeight = S(26.0f);
-                includeRemoveButtons_.push_back(
-                    {includeRows_.back().right() - S(6.0f) - removeWidth,
-                     includeRows_.back().y + (rowHeight - removeHeight) * 0.5f, removeWidth,
-                     removeHeight});
-            } else {
-                includeRemoveButtons_.push_back({});
+            includeHintRect_ = {panelX, std::max(panelTop, panelBottom - hintHeight),
+                                panelWidth, hintHeight};
+            const float includeTop = cardRect_.bottom() + S(12.0f);
+            const float includeBottom =
+                std::max(includeTop, includeHintRect_.y - hintGap - S(4.0f));
+            includeCardRect_ = {panelX, includeTop, panelWidth, includeBottom - includeTop};
+            includeHeaderRect_ = {includeCardRect_.x + S(16.0f),
+                                  includeCardRect_.y + S(10.0f),
+                                  std::max(0.0f, includeCardRect_.w - S(32.0f)), S(30.0f)};
+            const float addWidth = S(76.0f);
+            const float addHeight = S(28.0f);
+            includeAddButton_ = {includeCardRect_.right() - S(16.0f) - addWidth,
+                                 includeHeaderRect_.center().y - addHeight * 0.5f,
+                                 addWidth, addHeight};
+            const float listTop = includeHeaderRect_.bottom() + S(4.0f);
+            const float listBottom =
+                std::max(listTop, includeCardRect_.bottom() - S(10.0f));
+            includeListRect_ = {includeCardRect_.x + S(8.0f), listTop,
+                                std::max(0.0f, includeCardRect_.w - S(16.0f)),
+                                listBottom - listTop};
+
+            std::vector<ValueSettingsChoice> items;
+            if (getIncludedScenes) {
+                items = getIncludedScenes();
             }
-        }
-        if (includeMaxScroll_ > 0.0f) {
-            const float trackWidth = S(5.0f);
-            includeScrollTrack_ = {includeListRect_.right() - S(6.0f) - trackWidth,
-                                   includeListRect_.y + S(2.0f), trackWidth,
-                                   std::max(0.0f, includeListRect_.h - S(4.0f))};
+            const float rowHeight = S(34.0f);
+            const float rowGap = S(4.0f);
+            const float rowPitch = rowHeight + rowGap;
+            const float content =
+                items.empty()
+                    ? 0.0f
+                    : static_cast<float>(items.size()) * rowHeight +
+                          static_cast<float>(items.size() - 1) * rowGap;
+            includeMaxScroll_ = std::max(0.0f, content - includeListRect_.h);
+            includeScroll_ = std::clamp(includeScroll_, 0.0f, includeMaxScroll_);
+            for (size_t i = 0; i < items.size(); ++i) {
+                const float rowY = includeListRect_.y +
+                                   static_cast<float>(i) * rowPitch - includeScroll_;
+                includeRows_.push_back(
+                    {includeListRect_.x, rowY, includeListRect_.w, rowHeight});
+                includePaths_.push_back(items[i].name);
+                includeRemovable_.push_back(!items[i].selected);
+                if (!items[i].selected) {
+                    const float removeWidth = S(30.0f);
+                    const float removeHeight = S(26.0f);
+                    includeRemoveButtons_.push_back(
+                        {includeRows_.back().right() - S(6.0f) - removeWidth,
+                         includeRows_.back().y + (rowHeight - removeHeight) * 0.5f,
+                         removeWidth, removeHeight});
+                } else {
+                    includeRemoveButtons_.push_back({});
+                }
+            }
+            if (includeMaxScroll_ > 0.0f) {
+                const float trackWidth = S(5.0f);
+                includeScrollTrack_ = {
+                    includeListRect_.right() - S(6.0f) - trackWidth,
+                    includeListRect_.y + S(2.0f), trackWidth,
+                    std::max(0.0f, includeListRect_.h - S(4.0f))};
+            }
+        } else {
+            fixedCardRect_ = {panelX, panelTop, panelWidth, S(78.0f)};
+            fixedValueRect_ = {fixedCardRect_.x + S(16.0f), fixedCardRect_.y + S(28.0f),
+                               std::max(0.0f, fixedCardRect_.w - S(32.0f)), S(40.0f)};
+            // 渲染 FPS and 渲染结束帧 sit side by side below FixedUpdate.
+            const float renderGap = S(12.0f);
+            const float renderWidth = std::max(0.0f, (panelWidth - renderGap) * 0.5f);
+            const float renderTop = fixedCardRect_.bottom() + S(12.0f);
+            renderFpsCardRect_ = {panelX, renderTop, renderWidth, S(78.0f)};
+            renderEndFrameCardRect_ = {panelX + renderWidth + renderGap, renderTop,
+                                       renderWidth, S(78.0f)};
+            renderFpsValueRect_ = {renderFpsCardRect_.x + S(16.0f),
+                                   renderFpsCardRect_.y + S(28.0f),
+                                   std::max(0.0f, renderFpsCardRect_.w - S(32.0f)),
+                                   S(40.0f)};
+            renderEndFrameValueRect_ = {renderEndFrameCardRect_.x + S(16.0f),
+                                        renderEndFrameCardRect_.y + S(28.0f),
+                                        std::max(0.0f,
+                                                 renderEndFrameCardRect_.w - S(32.0f)),
+                                        S(40.0f)};
+            const float hintTop = std::min(
+                std::max(renderFpsCardRect_.bottom(), renderEndFrameCardRect_.bottom()) +
+                    S(12.0f),
+                std::max(panelTop, panelBottom - hintHeight));
+            hintRect_ = {panelX, hintTop, panelWidth, hintHeight};
         }
     } else {
-        fixedCardRect_ = {};
-        fixedValueRect_ = {};
-        renderFpsCardRect_ = {};
-        renderFpsValueRect_ = {};
-        renderEndFrameCardRect_ = {};
-        renderEndFrameValueRect_ = {};
-        includeHintRect_ = {};
+        cardRect_ = {padding, subtitleRect_.bottom() + S(18.0f),
+                     std::max(0.0f, bounds_.w - padding * 2.0f), S(84.0f)};
+        const float buttonWidth = S(88.0f);
+        const float buttonHeight = S(36.0f);
+        buttonRect_ = {cardRect_.right() - S(16.0f) - buttonWidth,
+                       cardRect_.y + (cardRect_.h - buttonHeight) * 0.5f, buttonWidth,
+                       buttonHeight};
+        valueRect_ = {cardRect_.x + S(16.0f), cardRect_.y + S(28.0f),
+                      std::max(0.0f,
+                               buttonRect_.x - S(12.0f) - (cardRect_.x + S(16.0f))),
+                      S(44.0f)};
         hintRect_ = {padding, cardRect_.bottom() + S(12.0f),
                      std::max(0.0f, bounds_.w - padding * 2.0f), S(20.0f)};
         const float chooserTop = hintRect_.bottom() + S(10.0f);
@@ -475,6 +517,26 @@ void ValueSettingsWindow::Layout() {
         chooserListRect_ = {chooserRect_.x, chooserHeaderRect_.bottom(), chooserRect_.w,
                             std::max(0.0f, chooserRect_.h - S(34.0f))};
     }
+}
+
+void ValueSettingsWindow::SetProjectTab(ProjectSettingsTab tab) {
+    if (projectTab_ == tab) {
+        return;
+    }
+    projectTab_ = tab;
+    nameEditing_ = false;
+    nameEditError_ = false;
+    nameEditMessage_.clear();
+    fixedEditing_ = false;
+    fixedEditError_ = false;
+    renderFpsEditing_ = false;
+    renderFpsEditError_ = false;
+    renderEndFrameEditing_ = false;
+    renderEndFrameEditError_ = false;
+    sceneMessage_.clear();
+    sceneMessageError_ = false;
+    includeScroll_ = 0.0f;
+    Layout();
 }
 
 int ValueSettingsWindow::ChooserRowAt(float x, float y) const {
@@ -725,14 +787,21 @@ bool ValueSettingsWindow::RenderFrame() {
         !(project && (fixedEditing_ || nameEditing_ || renderFpsEditing_ ||
                       renderEndFrameEditing_))) {
         bool consumed = false;
-        if (project && includeAddButton_.contains(lastMouseX_, lastMouseY_)) {
+        if (project && (generalTabRect_.contains(lastMouseX_, lastMouseY_) ||
+                        gameRenderTabRect_.contains(lastMouseX_, lastMouseY_))) {
+            SetProjectTab(generalTabRect_.contains(lastMouseX_, lastMouseY_)
+                              ? ProjectSettingsTab::General
+                              : ProjectSettingsTab::GameRender);
+            consumed = true;
+        }
+        if (!consumed && project && includeAddButton_.contains(lastMouseX_, lastMouseY_)) {
             sceneMessage_.clear();
             sceneMessageError_ = false;
             if (onAddIncluded) {
                 onAddIncluded();
             }
             consumed = true;
-        } else if (project) {
+        } else if (!consumed && project) {
             const int row = IncludedRowAt(lastMouseX_, lastMouseY_);
             if (row >= 0 && includeRemovable_[static_cast<size_t>(row)] &&
                 includeRemoveButtons_[static_cast<size_t>(row)].contains(lastMouseX_,
@@ -787,7 +856,9 @@ bool ValueSettingsWindow::RenderFrame() {
                      renderEndFrameValueRect_.contains(lastMouseX_, lastMouseY_) ||
                      nameValueRect_.contains(lastMouseX_, lastMouseY_)));
     if (project) {
-        overButton = overButton || includeAddButton_.contains(lastMouseX_, lastMouseY_);
+        overButton = overButton || includeAddButton_.contains(lastMouseX_, lastMouseY_) ||
+                     generalTabRect_.contains(lastMouseX_, lastMouseY_) ||
+                     gameRenderTabRect_.contains(lastMouseX_, lastMouseY_);
         const int includeRow = IncludedRowAt(lastMouseX_, lastMouseY_);
         if (includeRow >= 0 && includeRemovable_[static_cast<size_t>(includeRow)] &&
             includeRemoveButtons_[static_cast<size_t>(includeRow)].contains(lastMouseX_,
@@ -828,6 +899,36 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
                                subtitleRect_.w);
 
     if (project) {
+        // Left category sidebar: 通用 / 游戏/渲染.
+        drawList.AddRoundedRect(sidebarRect_, S(12.0f), theme_.fieldBg);
+        drawList.AddRoundedRectOutline(sidebarRect_, S(12.0f), S(1.0f),
+                                       theme_.fieldBorder);
+        const auto drawTab = [&](const Rect& rect, const char* label, bool active) {
+            if (rect.w <= 1.0f || rect.h <= 1.0f) {
+                return;
+            }
+            const bool hover = rect.contains(lastMouseX_, lastMouseY_);
+            if (active) {
+                drawList.AddRoundedRect(rect, S(8.0f), WithAlpha(theme_.accent, 38));
+                drawList.AddRoundedRect({rect.x, rect.y + S(9.0f), S(3.0f),
+                                         rect.h - S(18.0f)},
+                                        S(1.5f), theme_.accent);
+            } else if (hover) {
+                drawList.AddRoundedRect(rect, S(8.0f), theme_.menuHover);
+            }
+            const int tabPx = Px(13.0f);
+            const int face = active ? kFaceBold : kFaceRegular;
+            drawList.AddTextEllipsized(
+                fonts_, rect.x + S(14.0f), BaselineInRect(rect, face, tabPx), label, face,
+                tabPx, active ? theme_.accent : theme_.text,
+                std::max(0.0f, rect.w - S(22.0f)));
+        };
+        drawTab(generalTabRect_, "通用", projectTab_ == ProjectSettingsTab::General);
+        drawTab(gameRenderTabRect_, "游戏/渲染",
+                projectTab_ == ProjectSettingsTab::GameRender);
+    }
+
+    if (project && projectTab_ == ProjectSettingsTab::General) {
         // Editable project name ("name" in project.intro): drives the start
         // page entry and the packaged EXE / folder name.
         drawList.AddRoundedRect(nameCardRect_, S(10.0f), theme_.fieldBg);
@@ -883,42 +984,44 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
         }
     }
 
-    drawList.AddRoundedRect(cardRect_, S(10.0f), theme_.fieldBg);
-    drawList.AddRoundedRectOutline(cardRect_, S(10.0f),
-                                   chooserOpen_ ? std::max(1.5f, S(1.5f)) : S(1.0f),
-                                   chooserOpen_ ? theme_.accent : theme_.fieldBorder);
+    if (!project || projectTab_ == ProjectSettingsTab::General) {
+        drawList.AddRoundedRect(cardRect_, S(10.0f), theme_.fieldBg);
+        drawList.AddRoundedRectOutline(cardRect_, S(10.0f),
+                                       chooserOpen_ ? std::max(1.5f, S(1.5f)) : S(1.0f),
+                                       chooserOpen_ ? theme_.accent : theme_.fieldBorder);
 
-    const std::string caption = scene ? "默认相机" : "默认场景";
-    const float captionBaseline = cardRect_.y + S(22.0f);
-    drawList.AddTextEllipsized(fonts_, cardRect_.x + S(16.0f), captionBaseline, caption,
-                               kFaceRegular, captionPx, theme_.textDim,
-                               std::max(0.0f, cardRect_.w - S(32.0f)));
+        const std::string caption = scene ? "默认相机" : "默认场景";
+        const float captionBaseline = cardRect_.y + S(22.0f);
+        drawList.AddTextEllipsized(fonts_, cardRect_.x + S(16.0f), captionBaseline, caption,
+                                   kFaceRegular, captionPx, theme_.textDim,
+                                   std::max(0.0f, cardRect_.w - S(32.0f)));
 
-    std::string value = getDisplayValue ? getDisplayValue() : std::string();
-    const bool emptyValue = value.empty();
-    if (emptyValue) {
-        value = scene ? "无" : "无";
+        std::string value = getDisplayValue ? getDisplayValue() : std::string();
+        const bool emptyValue = value.empty();
+        if (emptyValue) {
+            value = scene ? "无" : "无";
+        }
+        {
+            RawTextScope rawText;
+            drawList.AddTextEllipsized(fonts_, valueRect_.x,
+                                       BaselineInRect(valueRect_, kFaceBold, valuePx), value,
+                                       kFaceBold, valuePx,
+                                       emptyValue ? theme_.textFaint : theme_.text,
+                                       valueRect_.w);
+        }
+        const bool buttonHover = buttonRect_.contains(lastMouseX_, lastMouseY_);
+        const bool buttonPressed = buttonHover && mouseDown_;
+        const Color buttonBg = buttonPressed
+                                   ? theme_.accentPressed
+                                   : (buttonHover ? theme_.accentHover : theme_.accent);
+        drawList.AddRoundedRect(buttonRect_, S(8.0f), buttonBg);
+        const int buttonPx2 = Px(13.0f);
+        const std::string buttonLabel = "选择";
+        const float labelWidth = fonts_.Measure(buttonLabel, kFaceRegular, buttonPx2);
+        drawList.AddText(fonts_, buttonRect_.center().x - labelWidth * 0.5f,
+                         BaselineInRect(buttonRect_, kFaceRegular, buttonPx2), buttonLabel,
+                         kFaceRegular, buttonPx2, theme_.accentText);
     }
-    {
-        RawTextScope rawText;
-        drawList.AddTextEllipsized(fonts_, valueRect_.x,
-                                   BaselineInRect(valueRect_, kFaceBold, valuePx), value,
-                                   kFaceBold, valuePx,
-                                   emptyValue ? theme_.textFaint : theme_.text,
-                                   valueRect_.w);
-    }
-    const bool buttonHover = buttonRect_.contains(lastMouseX_, lastMouseY_);
-    const bool buttonPressed = buttonHover && mouseDown_;
-    const Color buttonBg = buttonPressed
-                               ? theme_.accentPressed
-                               : (buttonHover ? theme_.accentHover : theme_.accent);
-    drawList.AddRoundedRect(buttonRect_, S(8.0f), buttonBg);
-    const int buttonPx2 = Px(13.0f);
-    const std::string buttonLabel = "选择";
-    const float labelWidth = fonts_.Measure(buttonLabel, kFaceRegular, buttonPx2);
-    drawList.AddText(fonts_, buttonRect_.center().x - labelWidth * 0.5f,
-                     BaselineInRect(buttonRect_, kFaceRegular, buttonPx2), buttonLabel,
-                     kFaceRegular, buttonPx2, theme_.accentText);
 
     const int hintPx = Px(12.0f);
     if (scene) {
@@ -928,7 +1031,7 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
                                    kFaceRegular, hintPx, theme_.textFaint, hintRect_.w);
     }
 
-    if (project) {
+    if (project && projectTab_ == ProjectSettingsTab::General) {
         // 包含场景 card: a scrollable list with an add button in the header.
         drawList.AddRoundedRect(includeCardRect_, S(10.0f), theme_.fieldBg);
         drawList.AddRoundedRectOutline(includeCardRect_, S(10.0f), S(1.0f),
@@ -1055,6 +1158,7 @@ void ValueSettingsWindow::Draw(DrawList& drawList, const UiInput& input) {
             BaselineInRect(includeHintRect_, kFaceRegular, includeHintPx), includeHint,
             kFaceRegular, includeHintPx, includeHintColor, includeHintRect_.w);
 
+    } else if (project) {
         // Offline render settings: 渲染 FPS ("renderFps") and 渲染结束帧
         // ("renderEndFrame" in project.intro).
         const auto drawIntegerCard = [&](const Rect& card, const Rect& valueRect,

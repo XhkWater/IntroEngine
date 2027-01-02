@@ -261,31 +261,59 @@ public:
         if (settings.Create(ValueSettingsKind::ProjectDefaultScene, true, false, false,
                             nullptr)) {
             (void)settings.RenderFrame();
-            settingsOk = settings.IncludedSceneRowCount() == 3 &&
-                         settings.IncludedSceneRemoveRect(0).empty() &&
-                         !settings.IncludedSceneRemoveRect(1).empty() &&
-                         !settings.IncludedSceneAddRect().empty() &&
-                         !settings.ProjectNameRect().empty() &&
-                         !settings.ProjectNameEditing() &&
-                         settings.ProjectNameRect().bottom() <=
-                             settings.DefaultSceneSelectRect().y + 0.5f &&
-                         !settings.DefaultSceneSelectRect().empty() &&
-                         !settings.IncludedSceneHintRect().empty() &&
-                         !settings.FixedHintRect().empty() &&
-                         settings.IncludedSceneHintRect().bottom() <=
-                             settings.FixedHintRect().y + 0.5f &&
-                         !settings.RenderFpsRect().empty() &&
-                         !settings.RenderEndFrameRect().empty() &&
-                         settings.RenderFpsRect().y < settings.FixedHintRect().y &&
-                         settings.RenderEndFrameRect().x > settings.RenderFpsRect().x &&
-                         settings.RenderEndFrameRect().y <= settings.RenderFpsRect().y + 0.5f &&
-                         settings.RenderFpsRect().bottom() <=
-                             settings.FixedHintRect().y + 0.5f &&
-                         settings.SceneMessage().empty() && removeRequests == 0 &&
-                         addRequests == 0;
+            const bool generalOk =
+                settings.ProjectTab() == ProjectSettingsTab::General &&
+                !settings.SidebarRect().empty() &&
+                !settings.ProjectTabRect(ProjectSettingsTab::General).empty() &&
+                !settings.ProjectTabRect(ProjectSettingsTab::GameRender).empty() &&
+                settings.SidebarRect().contains(
+                    settings.ProjectTabRect(ProjectSettingsTab::General).center().x,
+                    settings.ProjectTabRect(ProjectSettingsTab::General).center().y) &&
+                settings.SidebarRect().contains(
+                    settings.ProjectTabRect(ProjectSettingsTab::GameRender).center().x,
+                    settings.ProjectTabRect(ProjectSettingsTab::GameRender).center().y) &&
+                settings.ProjectTabRect(ProjectSettingsTab::General).bottom() <=
+                    settings.ProjectTabRect(ProjectSettingsTab::GameRender).y + 0.5f &&
+                settings.IncludedSceneRowCount() == 3 &&
+                settings.IncludedSceneRemoveRect(0).empty() &&
+                !settings.IncludedSceneRemoveRect(1).empty() &&
+                !settings.IncludedSceneAddRect().empty() &&
+                !settings.ProjectNameRect().empty() &&
+                !settings.ProjectNameEditing() &&
+                settings.ProjectNameRect().x >= settings.SidebarRect().right() - 0.5f &&
+                settings.ProjectNameRect().bottom() <=
+                    settings.DefaultSceneSelectRect().y + 0.5f &&
+                !settings.DefaultSceneSelectRect().empty() &&
+                !settings.IncludedSceneHintRect().empty() &&
+                settings.FixedHintRect().empty() && settings.RenderFpsRect().empty() &&
+                settings.RenderEndFrameRect().empty() && settings.SceneMessage().empty() &&
+                removeRequests == 0 && addRequests == 0;
+            settings.SetProjectTab(ProjectSettingsTab::GameRender);
+            (void)settings.RenderFrame();
+            const bool renderOk =
+                settings.ProjectTab() == ProjectSettingsTab::GameRender &&
+                settings.ProjectNameRect().empty() &&
+                settings.DefaultSceneSelectRect().empty() &&
+                settings.IncludedSceneAddRect().empty() &&
+                settings.IncludedSceneRowCount() == 0 &&
+                !settings.FixedHintRect().empty() && !settings.RenderFpsRect().empty() &&
+                !settings.RenderEndFrameRect().empty() &&
+                settings.RenderFpsRect().y < settings.FixedHintRect().y &&
+                settings.RenderEndFrameRect().x > settings.RenderFpsRect().x &&
+                settings.RenderEndFrameRect().y <= settings.RenderFpsRect().y + 0.5f &&
+                settings.RenderFpsRect().bottom() <=
+                    settings.FixedHintRect().y + 0.5f &&
+                settings.RenderFpsRect().x >= settings.SidebarRect().right() - 0.5f;
+            settings.SetProjectTab(ProjectSettingsTab::General);
+            (void)settings.RenderFrame();
+            const bool backOk =
+                settings.ProjectTab() == ProjectSettingsTab::General &&
+                settings.IncludedSceneRowCount() == 3 && !settings.ProjectNameRect().empty() &&
+                settings.RenderFpsRect().empty();
+            settingsOk = generalOk && renderOk && backOk;
             settings.Destroy();
         }
         check(settingsOk,
-              "hidden 项目设置 lays out 包含场景 rows, an add button, no remove button for the default scene and the 渲染 FPS / 渲染结束帧 cards");
+              "hidden 项目设置 splits 通用 (项目名 / 默认场景 / 包含场景) and 游戏/渲染 (FixedUpdate / 渲染 FPS / 渲染结束帧) into left tabs and right panels");
     }
 }
