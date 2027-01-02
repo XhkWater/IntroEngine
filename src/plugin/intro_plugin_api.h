@@ -145,6 +145,31 @@ typedef int (*IntroPluginComponentUpdateCallback)(void* userdata, int object_id,
                                                   const char* fields_json, float dt,
                                                   char* result_json,
                                                   uint32_t result_capacity);
+typedef void (*IntroPluginComponentStartCallback)(void* userdata, int object_id,
+                                                  const char* component_id);
+typedef void (*IntroPluginComponentDestroyCallback)(void* userdata, int object_id,
+                                                    const char* component_id,
+                                                    const char* fields_json);
+// Physics event codes: 0..2 collision enter/stay/exit, 3..5 trigger
+// enter/stay/exit (same order as IntroPluginComponentCallbacks::physics_event).
+typedef void (*IntroPluginComponentPhysicsCallback)(void* userdata, int object_id,
+                                                    const char* component_id,
+                                                    const char* fields_json, int event,
+                                                    int other_object_id);
+
+// Full script-like lifecycle for a component registered with
+// register_component_ex. All callbacks are optional. `update` and
+// `fixed_update` receive the current fields_json and may write a changed-fields
+// JSON object into result_json (return 1), exactly like the update callback of
+// register_component.
+typedef struct IntroPluginComponentCallbacks {
+    uint32_t struct_size; // sizeof(IntroPluginComponentCallbacks)
+    IntroPluginComponentUpdateCallback update;
+    IntroPluginComponentStartCallback start;
+    IntroPluginComponentUpdateCallback fixed_update;
+    IntroPluginComponentDestroyCallback destroy;
+    IntroPluginComponentPhysicsCallback physics_event;
+} IntroPluginComponentCallbacks;
 
 struct IntroHostApi {
     uint32_t api_version;
@@ -278,14 +303,19 @@ int (*unregister_object_type)(IntroHost* host, const char* type_id);
 // scene_add_plugin_component (one undoable edit); remove all instances of the
 // type from an object with scene_remove_plugin_component.
 // `update` receives the current field values each editor frame and may return
-// changed values (see IntroPluginComponentUpdateCallback). It is called only
-// while the project is open in the editor; the standalone player does not run
-// plugin component callbacks.
+// changed values (see IntroPluginComponentUpdateCallback). Plugin components
+// also run at runtime in the player (and packaged games, which bundle the
+// plugin folders of components used by the project), with Start / Update /
+// FixedUpdate / Destroy / physics callbacks when registered through
+// register_component_ex. Scripts can fetch the runtime instance with
+// GetComponentByName(component_id) or GetComponent<IE::PluginComponent>(id) and
+// edit its parameters through the returned object / GameObject field helpers.
 // Returns 1 on success. Definitions are removed on unload; existing instances
 // stay in the scene (their field definitions disappear until re-registered).
 int (*register_component)(IntroHost* host, const char* component_id, const char* label,
                           const char* fields_json, IntroPluginComponentUpdateCallback update,
                           void* userdata);
+// register_component_ex is appended at the end of IntroHostApi (see below).
 int (*unregister_component)(IntroHost* host, const char* component_id);
 int (*scene_add_plugin_component)(IntroHost* host, int object_id, const char* component_id);
 int (*scene_remove_plugin_component)(IntroHost* host, int object_id,
@@ -436,6 +466,12 @@ char* (*clipboard_get)(IntroHost* host); // caller frees
 int (*clipboard_set)(IntroHost* host, const char* text);
 
 void (*free_string)(IntroHost* host, char* text);
+
+// Appended ABI (existing members keep their positions): register a plugin
+// component with the full lifecycle callbacks. See IntroPluginComponentCallbacks.
+int (*register_component_ex)(IntroHost* host, const char* component_id, const char* label,
+                             const char* fields_json,
+                             const IntroPluginComponentCallbacks* callbacks, void* userdata);
 };
 
 // Descriptor returned by intro_plugin_entry(). Strings must be UTF-8 and stay

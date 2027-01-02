@@ -4,6 +4,7 @@
 #include "core/log.h"
 #include "core/i18n.h"
 #include "core/platform.h"
+#include "plugin/plugin_manager.h"
 #include "project/project_scene_list.h"
 #include "scene/scene.h"
 #include "script/scripting.h"
@@ -671,6 +672,38 @@ PackageResult PackageProject(const fs::path& projectRootIn,
             std::string copyError;
             if (!CopyOneFile(playerExe, clientStaging / exeName, copyError)) {
                 return fail(copyError);
+            }
+        }
+        // Bundle the plugin folders that own any plugin component used by the
+        // included scenes so those components also run in the packaged game.
+        {
+            const std::vector<PluginComponentInfo> componentTypes = Plugins().ComponentTypes();
+            std::set<std::string> pluginIds;
+            for (const SceneDocument& sceneDoc : includedDocs) {
+                for (const SceneObject& object : sceneDoc.Objects()) {
+                    for (const SceneScriptInstance& script : object.scripts) {
+                        if (script.path.rfind("@plugin/", 0) != 0) continue;
+                        const std::string componentId = script.className.empty()
+                                                            ? script.path.substr(8)
+                                                            : script.className;
+                        for (const PluginComponentInfo& info : componentTypes) {
+                            if (info.id == componentId) {
+                                pluginIds.insert(info.pluginId);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            for (const std::string& pluginId : pluginIds) {
+                const fs::path source = Plugins().PluginDirectory(pluginId);
+                if (source.empty() || !fs::is_directory(source, ec)) continue;
+                const fs::path destination =
+                    clientStaging / L"plugins" / platform::Utf8ToWide(pluginId);
+                std::string copyError;
+                if (!CopyDirectoryContents(source, destination, copyError)) {
+                    return fail(copyError);
+                }
             }
         }
         {

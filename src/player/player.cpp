@@ -11,6 +11,7 @@
 #include "player/mp4_writer.h"
 #include "project/project_scene_list.h"
 #include "project/project_store.h"
+#include "plugin/plugin_manager.h"
 #include "scene/scene.h"
 #include "physics/physics_world.h"
 #include "script/scripting.h"
@@ -1096,6 +1097,198 @@ bool PlayerSetFixedInterval(float seconds) {
 
 IE::Vector3 ToIeVector(const Vec3& v) { return IE::Vector3{v.x, v.y, v.z}; }
 
+// Host-side runtime instance of a plugin-registered component. It derives from
+// IE::PluginComponent so scripts can fetch it through GetComponent and edit its
+// fields through the normal GameObject field API.
+class PluginRuntimeComponent : public IE::PluginComponent {
+public:
+    struct Field {
+        std::string name;
+        ScriptFieldType type = ScriptFieldType::Float;
+        float value[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        std::string text;
+    };
+
+    PluginRuntimeComponent(const std::string& componentId, const ScriptClassInfo& definition)
+        : IE::PluginComponent(componentId.c_str()) {
+        for (const ScriptFieldInfo& source : definition.fields) {
+            Field field;
+            field.name = source.name;
+            field.type = source.type;
+            for (int i = 0; i < 4; ++i) field.value[i] = source.defaultValues[i];
+            field.text = source.defaultString;
+            fields.push_back(std::move(field));
+        }
+    }
+
+    void ApplySceneFields(const std::vector<SceneScriptField>& saved) {
+        for (const SceneScriptField& savedField : saved) {
+            Field* field = FindField(savedField.name.c_str());
+            if (field == nullptr) continue;
+            for (int i = 0; i < 4; ++i) field->value[i] = savedField.value[i];
+            field->text = savedField.text;
+        }
+    }
+
+    Field* FindField(const char* name) {
+        if (name == nullptr) return nullptr;
+        for (Field& field : fields) {
+            if (field.name == name) return &field;
+        }
+        return nullptr;
+    }
+    const Field* FindField(const char* name) const {
+        if (name == nullptr) return nullptr;
+        for (const Field& field : fields) {
+            if (field.name == name) return &field;
+        }
+        return nullptr;
+    }
+
+    int FieldTypeCode(const char* name) const {
+        const Field* field = FindField(name);
+        return field != nullptr ? static_cast<int>(field->type) : -1;
+    }
+
+    bool GetNumber(const char* name, double* out) const {
+        const Field* field = FindField(name);
+        if (field == nullptr || field->type == ScriptFieldType::String || out == nullptr) {
+            return false;
+        }
+        for (int i = 0; i < 4; ++i) out[i] = static_cast<double>(field->value[i]);
+        return true;
+    }
+
+    bool SetNumber(const char* name, const double* in) {
+        Field* field = FindField(name);
+        if (field == nullptr || field->type == ScriptFieldType::String || in == nullptr) {
+            return false;
+        }
+        int count = 1;
+        if (field->type == ScriptFieldType::Vector2) count = 2;
+        else if (field->type == ScriptFieldType::Vector3) count = 3;
+        else if (field->type == ScriptFieldType::Vector4) count = 4;
+        for (int i = 0; i < count; ++i) {
+            double value = in[i];
+            if (!std::isfinite(value)) return false;
+            if (field->type == ScriptFieldType::Int) {
+                value = static_cast<double>(std::lround(value));
+            } else if (field->type == ScriptFieldType::Bool) {
+                value = value != 0.0 ? 1.0 : 0.0;
+            }
+            field->value[i] = static_cast<float>(value);
+        }
+        return true;
+    }
+
+    const char* GetText(const char* name) const {
+        const Field* field = FindField(name);
+        return field != nullptr && field->type == ScriptFieldType::String ? field->text.c_str()
+                                                                           : nullptr;
+    }
+
+    bool SetText(const char* name, const std::string& text) {
+        Field* field = FindField(name);
+        if (field == nullptr || field->type != ScriptFieldType::String) return false;
+        field->text = text;
+        return true;
+    }
+
+    std::string BuildFieldsJson() const {
+        json result = json::object();
+        for (const Field& field : fields) {
+            switch (field.type) {
+            case ScriptFieldType::String:
+                result[field.name] = field.text;
+                break;
+            case ScriptFieldType::Bool:
+                result[field.name] = field.value[0] != 0.0f;
+                break;
+            case ScriptFieldType::Int:
+                result[field.name] = static_cast<int>(std::lround(field.value[0]));
+                break;
+            case ScriptFieldType::Vector2:
+                result[field.name] = json::array({field.value[0], field.value[1]});
+                break;
+            case ScriptFieldType::Vector3:
+            case ScriptFieldType::Vector4: {
+                json values = json::array({field.value[0], field.value[1], field.value[2]});
+                if (field.type == ScriptFieldType::Vector4) values.push_back(field.value[3]);
+                result[field.name] = std::move(values);
+                break;
+            }
+            case ScriptFieldType::Float:
+            default:
+                result[field.name] = field.value[0];
+                break;
+            }
+        }
+        return result.dump();
+    }
+
+    bool ApplyFieldsJson(const std::string& patchJson) {
+        json patch;
+        try {
+            patch = json::parse(patchJson);
+        } catch (...) {
+            return false;
+        }
+        if (!patch.is_object()) return false;
+        bool changed = false;
+        for (auto it = patch.begin(); it != patch.end(); ++it) {
+            Field* field = FindField(it.key().c_str());
+            if (field == nullptr) continue;
+            const json& value = it.value();
+            switch (field->type) {
+            case ScriptFieldType::String:
+                if (value.is_string()) {
+                    field->text = value.get<std::string>();
+                    changed = true;
+                }
+                break;
+            case ScriptFieldType::Bool:
+                if (value.is_boolean()) {
+                    field->value[0] = value.get<bool>() ? 1.0f : 0.0f;
+                    changed = true;
+                } else if (value.is_number()) {
+                    field->value[0] = value.get<double>() != 0.0 ? 1.0f : 0.0f;
+                    changed = true;
+                }
+                break;
+            case ScriptFieldType::Int:
+                if (value.is_number()) {
+                    field->value[0] = static_cast<float>(std::llround(value.get<double>()));
+                    changed = true;
+                }
+                break;
+            case ScriptFieldType::Float:
+                if (value.is_number()) {
+                    field->value[0] = static_cast<float>(value.get<double>());
+                    changed = true;
+                }
+                break;
+            case ScriptFieldType::Vector2:
+            case ScriptFieldType::Vector3:
+            case ScriptFieldType::Vector4: {
+                if (!value.is_array()) break;
+                const int count = field->type == ScriptFieldType::Vector2
+                                      ? 2
+                                      : (field->type == ScriptFieldType::Vector3 ? 3 : 4);
+                for (int i = 0; i < count && i < static_cast<int>(value.size()); ++i) {
+                    if (!value[static_cast<size_t>(i)].is_number()) continue;
+                    field->value[i] = static_cast<float>(value[static_cast<size_t>(i)].get<double>());
+                }
+                changed = true;
+                break;
+            }
+            }
+        }
+        return changed;
+    }
+
+    std::vector<Field> fields;
+};
+
 struct RuntimeInstance {
     int objectId = -1;
     int scriptIndex = -1;
@@ -1103,11 +1296,26 @@ struct RuntimeInstance {
     std::string className;
     std::string scriptPath;
     IE::Component* component = nullptr;
+    bool pluginComponent = false;
     bool started = false;
     bool removed = false;
 };
 
 std::vector<std::unique_ptr<RuntimeInstance>>* g_componentRuntime = nullptr;
+
+PluginRuntimeComponent* FindPluginRuntimeComponent(int objectId, const char* componentId) {
+    if (g_componentRuntime == nullptr || componentId == nullptr) return nullptr;
+    for (auto& instance : *g_componentRuntime) {
+        if (instance == nullptr || instance->removed || !instance->pluginComponent ||
+            instance->component == nullptr || instance->objectId != objectId) {
+            continue;
+        }
+        if (instance->className == componentId) {
+            return static_cast<PluginRuntimeComponent*>(instance->component);
+        }
+    }
+    return nullptr;
+}
 
 struct ObjectTransformEntry {
     int objectId = -1;
@@ -1438,17 +1646,29 @@ void CleanupRemovedRuntime() {
             continue;
         }
         if (instance.component != nullptr) {
-            try {
-                if (g_runtimeApi->CallDestroy) {
-                    g_runtimeApi->CallDestroy(instance.component);
+            if (instance.pluginComponent) {
+                auto* pluginComponent =
+                    static_cast<PluginRuntimeComponent*>(instance.component);
+                try {
+                    Plugins().DestroyPluginComponent(pluginComponent->GetComponentId(),
+                                                     instance.objectId,
+                                                     pluginComponent->BuildFieldsJson());
+                } catch (...) {
                 }
-            } catch (...) {
-            }
-            try {
-                if (g_runtimeApi->Destroy) {
-                    g_runtimeApi->Destroy(instance.classIndex, instance.component);
+                delete pluginComponent;
+            } else {
+                try {
+                    if (g_runtimeApi->CallDestroy) {
+                        g_runtimeApi->CallDestroy(instance.component);
+                    }
+                } catch (...) {
                 }
-            } catch (...) {
+                try {
+                    if (g_runtimeApi->Destroy) {
+                        g_runtimeApi->Destroy(instance.classIndex, instance.component);
+                    }
+                } catch (...) {
+                }
             }
             instance.component = nullptr;
         }
@@ -4511,6 +4731,9 @@ int PlayerApiGetFieldType(int objectId, const char* component, const char* field
         object->ui->type == uiType) {
         return UiFieldTypeCode(*object->ui, name);
     }
+    if (PluginRuntimeComponent* plugin = FindPluginRuntimeComponent(objectId, component)) {
+        return plugin->FieldTypeCode(field);
+    }
     const int classIndex = g_runtimeLibrary != nullptr ? g_runtimeLibrary->FindClass(comp)
                                                        : -1;
     if (classIndex < 0) {
@@ -4695,6 +4918,9 @@ bool PlayerApiGetFieldValue(int objectId, const char* component, const char* fie
     }
     if (const SceneUiElement* ui = FindUiElementForComponent(*object, comp)) {
         return UiFieldAllowed(*ui, name) && UiFieldNumber(*ui, name, out);
+    }
+    if (PluginRuntimeComponent* plugin = FindPluginRuntimeComponent(objectId, component)) {
+        return plugin->GetNumber(field, out);
     }
     const int classIndex = g_runtimeLibrary != nullptr ? g_runtimeLibrary->FindClass(comp)
                                                        : -1;
@@ -4983,6 +5209,9 @@ bool PlayerApiSetFieldValue(int objectId, const char* component, const char* fie
         }
         return true;
     }
+    if (PluginRuntimeComponent* plugin = FindPluginRuntimeComponent(objectId, component)) {
+        return plugin->SetNumber(field, in);
+    }
     const int classIndex = g_runtimeLibrary != nullptr ? g_runtimeLibrary->FindClass(comp)
                                                        : -1;
     if (classIndex < 0 || g_runtimeApi == nullptr ||
@@ -5030,6 +5259,9 @@ const char* PlayerApiGetFieldString(int objectId, const char* component, const c
         }
         const std::string* value = UiFieldString(*ui, name);
         return value != nullptr ? value->c_str() : nullptr;
+    }
+    if (PluginRuntimeComponent* plugin = FindPluginRuntimeComponent(objectId, component)) {
+        return plugin->GetText(field);
     }
     const int classIndex = g_runtimeLibrary != nullptr ? g_runtimeLibrary->FindClass(comp)
                                                        : -1;
@@ -5094,6 +5326,9 @@ bool PlayerApiSetFieldString(int objectId, const char* component, const char* fi
         else return false;
         NormalizeSceneUiElement(*ui);
         return true;
+    }
+    if (PluginRuntimeComponent* plugin = FindPluginRuntimeComponent(objectId, component)) {
+        return plugin->SetText(field, text);
     }
     const int classIndex = g_runtimeLibrary != nullptr ? g_runtimeLibrary->FindClass(comp)
                                                        : -1;
@@ -5201,6 +5436,18 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
     g_runtimePendingScene.clear();
     g_runtimeSceneSwitchBusy = false;
 
+    // Native plugins provide runtime plugin components. A packaged game loads
+    // the plugin folders bundled next to its project files; an editor-launched
+    // `--run` uses the user's installed (enabled) plugins.
+    const bool packagedProject =
+        fs::is_regular_file(projectRoot / L".intro_packaged", ec);
+    ec.clear();
+    Plugins().InitializeRuntime(packagedProject ? (projectRoot / L"plugins")
+                                                : fs::path{});
+    struct PluginRuntimeShutdown {
+        ~PluginRuntimeShutdown() { Plugins().Shutdown(); }
+    } pluginRuntimeShutdown;
+
     ScriptLibrary library;
     std::string libraryError;
     if (!library.Load(ScriptLibraryPath(projectRoot), &libraryError)) {
@@ -5240,11 +5487,36 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
         for (const SceneObject& object : source.Objects()) {
             for (size_t s = 0; s < object.scripts.size(); ++s) {
                 const SceneScriptInstance& script = object.scripts[s];
-                if (script.path.empty() || script.className.empty() ||
-                    script.path.rfind("@plugin/", 0) == 0) {
+                const bool isPluginPath = script.path.rfind("@plugin/", 0) == 0;
+                std::string runtimeClassName = script.className;
+                if (isPluginPath && runtimeClassName.empty()) {
+                    runtimeClassName = script.path.substr(std::strlen("@plugin/"));
+                }
+                if (script.path.empty() || runtimeClassName.empty()) {
                     continue;
                 }
-                const int classIndex = library.FindClass(script.className);
+                if (isPluginPath) {
+                    const ScriptClassInfo* info =
+                        Plugins().FindComponentClassInfo(runtimeClassName);
+                    if (info == nullptr) {
+                        logLine(std::string(Tr("[警告] 未找到插件组件：")) + runtimeClassName);
+                        continue;
+                    }
+                    auto* component = new PluginRuntimeComponent(runtimeClassName, *info);
+                    component->ApplySceneFields(script.fields);
+                    auto instance = std::make_unique<RuntimeInstance>();
+                    instance->objectId = object.id;
+                    instance->scriptIndex = static_cast<int>(s);
+                    instance->className = runtimeClassName;
+                    instance->scriptPath = script.path;
+                    instance->component = component;
+                    instance->pluginComponent = true;
+                    logLine(std::string(Tr("[运行] 挂载组件：")) + runtimeClassName + " → " +
+                            object.name);
+                    runtime.push_back(std::move(instance));
+                    continue;
+                }
+                const int classIndex = library.FindClass(runtimeClassName);
                 if (classIndex < 0) {
                     logLine(std::string(Tr("[警告] 未找到脚本组件类 ")) + script.className + Tr("（") +
                             script.path + Tr("）"));
@@ -5319,17 +5591,29 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             if (!instance.component) {
                 continue;
             }
-            try {
-                if (api->CallDestroy) {
-                    api->CallDestroy(instance.component);
+            if (instance.pluginComponent) {
+                auto* pluginComponent =
+                    static_cast<PluginRuntimeComponent*>(instance.component);
+                try {
+                    Plugins().DestroyPluginComponent(pluginComponent->GetComponentId(),
+                                                     instance.objectId,
+                                                     pluginComponent->BuildFieldsJson());
+                } catch (...) {
                 }
-            } catch (...) {
-            }
-            try {
-                if (api->Destroy) {
-                    api->Destroy(instance.classIndex, instance.component);
+                delete pluginComponent;
+            } else {
+                try {
+                    if (api->CallDestroy) {
+                        api->CallDestroy(instance.component);
+                    }
+                } catch (...) {
                 }
-            } catch (...) {
+                try {
+                    if (api->Destroy) {
+                        api->Destroy(instance.classIndex, instance.component);
+                    }
+                } catch (...) {
+                }
             }
             instance.component = nullptr;
         }
@@ -5820,12 +6104,26 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                 try {
                     if (!instance.started) {
                         instance.started = true;
-                        if (api->CallStart) {
+                        if (instance.pluginComponent) {
+                            Plugins().StartPluginComponent(instance.className,
+                                                           instance.objectId);
+                        } else if (api->CallStart) {
                             api->CallStart(instance.component);
                         }
                     }
-                    if (!instance.removed && instance.component && api->CallFixedUpdate) {
-                        api->CallFixedUpdate(instance.component);
+                    if (!instance.removed && instance.component) {
+                        if (instance.pluginComponent) {
+                            auto* pluginComponent =
+                                static_cast<PluginRuntimeComponent*>(instance.component);
+                            std::string patch;
+                            if (Plugins().FixedUpdatePluginComponent(
+                                    instance.className, instance.objectId, g_fixedInterval,
+                                    pluginComponent->BuildFieldsJson(), &patch)) {
+                                pluginComponent->ApplyFieldsJson(patch);
+                            }
+                        } else if (api->CallFixedUpdate) {
+                            api->CallFixedUpdate(instance.component);
+                        }
                     }
                 } catch (const std::exception& ex) {
                     logLine(std::string(Tr("[错误] 脚本 ")) + instance.className + Tr(" FixedUpdate 异常：") +
@@ -5890,7 +6188,14 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
                                 continue;
                             }
                             try {
-                                if (api->CallPhysicsEvent) {
+                                if (pointer->pluginComponent) {
+                                    auto* pluginComponent = static_cast<PluginRuntimeComponent*>(
+                                        pointer->component);
+                                    Plugins().PhysicsPluginComponent(
+                                        pointer->className, pointer->objectId,
+                                        pluginComponent->BuildFieldsJson(), event.type,
+                                        otherObject);
+                                } else if (api->CallPhysicsEvent) {
                                     api->CallPhysicsEvent(pointer->component, event.type, other);
                                 }
                             } catch (const std::exception& ex) {
@@ -5943,12 +6248,25 @@ int RunPlayer(const std::filesystem::path& projectRootIn, bool hiddenWindow, int
             try {
                 if (!instance.started) {
                     instance.started = true;
-                    if (api->CallStart) {
+                    if (instance.pluginComponent) {
+                        Plugins().StartPluginComponent(instance.className, instance.objectId);
+                    } else if (api->CallStart) {
                         api->CallStart(instance.component);
                     }
                 }
-                if (!instance.removed && instance.component && api->CallUpdate) {
-                    api->CallUpdate(instance.component);
+                if (!instance.removed && instance.component) {
+                    if (instance.pluginComponent) {
+                        auto* pluginComponent =
+                            static_cast<PluginRuntimeComponent*>(instance.component);
+                        std::string patch;
+                        if (Plugins().UpdatePluginComponent(
+                                instance.className, instance.objectId, dt,
+                                pluginComponent->BuildFieldsJson(), &patch)) {
+                            pluginComponent->ApplyFieldsJson(patch);
+                        }
+                    } else if (api->CallUpdate) {
+                        api->CallUpdate(instance.component);
+                    }
                 }
             } catch (const std::exception& ex) {
                 logLine(std::string(Tr("[错误] 脚本 ")) + instance.className + Tr(" 运行时异常：") + ex.what());

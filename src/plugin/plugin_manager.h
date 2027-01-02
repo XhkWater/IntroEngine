@@ -163,6 +163,10 @@ public:
 
     // Application lifetime: scans installed plugins and loads enabled ones.
     void Initialize();
+    // Player runtime: empty root uses the normal installed plugin store
+    // (editor-launched `--run`), a non-empty root loads every plugin bundled
+    // in a packaged game from that folder without checking the user registry.
+    void InitializeRuntime(const std::filesystem::path& bundledPluginsRoot = {});
     void Shutdown();
 
     const std::filesystem::path& PluginsRoot() const;
@@ -242,6 +246,18 @@ public:
     bool UpdatePluginComponent(const std::string& componentId, int objectId, float dt,
                                const std::string& fieldsJson,
                                std::string* outFieldsJson) const;
+    // Script-like lifecycle callbacks registered with register_component_ex.
+    bool StartPluginComponent(const std::string& componentId, int objectId) const;
+    bool FixedUpdatePluginComponent(const std::string& componentId, int objectId, float dt,
+                                    const std::string& fieldsJson,
+                                    std::string* outFieldsJson) const;
+    void DestroyPluginComponent(const std::string& componentId, int objectId,
+                                const std::string& fieldsJson) const;
+    void PhysicsPluginComponent(const std::string& componentId, int objectId,
+                                const std::string& fieldsJson, int event,
+                                int otherObjectId) const;
+    // Installed directory of the plugin (empty when unknown / not installed).
+    std::filesystem::path PluginDirectory(const std::string& pluginId) const;
 #ifdef INTRO_SOURCE_DIR
     // In-process registration used by the built-in self-test to cover the
     // inspector's component picker without installing a DLL into the user's

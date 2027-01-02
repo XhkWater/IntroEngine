@@ -200,11 +200,24 @@ static int GuardScenes(void* userdata, const char* hook, const char* payloadJson
 typedef int (*IntroPluginComponentUpdateCallback)(void* userdata, int object_id,
         const char* component_id, const char* fields_json, float dt,
         char* result_json, uint32_t result_capacity);
+typedef struct IntroPluginComponentCallbacks {
+    uint32_t struct_size; // sizeof(IntroPluginComponentCallbacks)
+    IntroPluginComponentUpdateCallback update;
+    void (*start)(void* userdata, int object_id, const char* component_id);
+    IntroPluginComponentUpdateCallback fixed_update;
+    void (*destroy)(void* userdata, int object_id, const char* component_id,
+                    const char* fields_json);
+    void (*physics_event)(void* userdata, int object_id, const char* component_id,
+                          const char* fields_json, int event, int other_object_id);
+} IntroPluginComponentCallbacks;
 int register_component(host, component_id, label, fields_json, update_callback, userdata);
+int register_component_ex(host, component_id, label, fields_json, callbacks, userdata);
 int unregister_component(host, component_id);
 int scene_add_plugin_component(host, object_id, component_id);
 int scene_remove_plugin_component(host, object_id, component_id);
 ```
+
+- `register_component_ex` 是追加在 `IntroHostApi` 末尾的新入口（原有字段偏移不变，旧插件 DLL 无需重编）。`callbacks->struct_size` 必须为 `sizeof(IntroPluginComponentCallbacks)`；除 `update` 外的回调都可为 `nullptr`。`fixed_update` 与 `update` 一样接收当前字段 JSON 并可写回修改后的字段；`destroy` 在组件实例销毁/场景切换/退出时调用；`physics_event` 的 `event` 为 0..2 碰撞进入/停留/离开、3..5 触发进入/停留/离开，`other_object_id` 为另一个物体 id。
 
 - **字段定义**：`fields_json` 是最多 32 项的 JSON 数组：`{"name":"speed","type":"float","default":1.5}`。支持 `float`、`int`、`bool`、`vector2`、`vector3`、`vector4`、`string`；默认值按类型写数字 / 布尔 / 字符串 / 数字数组。
 - **添加/移除**：`scene_add_plugin_component` 往活动场景的指定物体追加一个实例（一次可撤销编辑）；`scene_remove_plugin_component` 移除该物体上所有该类型实例。重复调用添加会得到多个独立实例。
@@ -212,7 +225,8 @@ int scene_remove_plugin_component(host, object_id, component_id);
 - **添加组件下拉框**：`register_component` 成功后，组件会追加在检查器「＋ 添加组件」选择器的内置条目之后，显示 `label`，并可按 `label` 或 `component_id` 搜索。点击（或按 Enter）走与 `scene_add_plugin_component` 相同的可撤销添加路径并立即生成检查器卡片；该物体已有同类实例时条目禁用并提示「已有」。条目超过一屏（16 行）时可用鼠标滚轮滚动；搜索会匹配全部已注册组件，不受可见窗口限制。
 - **场景序列化**：实例保存在 `.iscene` 的 `scripts` 数组里，`path` 为 `@plugin/<component_id>`、`class` 为组件 id，字段值照常保存/读取。
 - **生命周期（更新回调）**：编辑器每个主窗口帧对**每个打开的 Scene 编辑器**里的每个实例调用一次 `update`（主线程）。`fields_json` 是当前字段值对象。返回 0 表示不修改；返回 1 并在 `result_json`（≤16384 字节）写入同名字段的 JSON 对象（如 `{"phase":12.5}`），宿主把匹配类型的值写回实例并标脏场景（不新增撤销历史、不保存到磁盘，等待正常保存）。`dt` 为该帧秒数。
-- **不运行的地方**：独立播放器（运行项目）**不会**执行插件组件回调，只跳过这些实例；`scripts` 中 `@plugin/` 路径也不会进入脚本编译器。除「添加组件」选择器外，也可通过 `scene_add_plugin_component` 或菜单/快捷键调用添加。
+- **独立播放器与打包游戏**：插件组件和脚本组件一样在运行时生效。运行项目时播放器按同样顺序执行 Start / FixedUpdate / Update / 物理回调 / Destroy；`fields_json` 的写回直接更新实例参数。打包（Windows x64）会自动把项目场景用到的插件组件所属插件目录复制到包的 `plugins/<plugin_id>/`，打包后的游戏从该目录加载这些插件，无需用户本机安装。通过编辑器启动的 `--run` 则使用本机已启用/信任的插件。`scripts` 中 `@plugin/` 路径仍不会进入脚本编译器（插件 DLL 提供逻辑）。
+- **脚本读写插件组件参数**：脚本可用 `GetComponent<IE::PluginComponent>("<component_id>")` 或 `GetComponentByName("<component_id>")` / `GetPluginComponent("<component_id>")` 取得运行时实例，并通过 `IE::PluginComponent` 的类型化 `GetFloat/SetFloat/GetInt/SetInt/GetBool/SetBool/GetVector2/3/4/.../GetString/SetString` 或 `GetField/SetField` 读写参数；也可以继续使用 `GameObject::GetFloat/SetFloat` 等以 `component_id` 为组件名的字段接口。脚本写入的值会在下一次插件回调的 `fields_json` 中出现，插件回调写回的值也立即可被脚本读到（仅运行时内存，不回写 `.iscene`）。
 - 卸载插件会注销定义与回调，但场景里的实例保留；重新安装同 id 插件后继续可用，检查器字段丢失定义时按已存字段值兜底显示。
 
 示例见 `examples/plugins/api_showcase/`：注册 `com.example.api_showcase.spinner`（`speed`、`enabled`、`phase`、`title` 四个字段），`update` 每帧按 `speed` 推进 `phase` 并写回检查器；菜单里有「为选中物体添加 Showcase 旋转器」「移除 Showcase 旋转器」。

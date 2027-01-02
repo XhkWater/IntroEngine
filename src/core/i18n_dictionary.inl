@@ -1288,6 +1288,7 @@
         {"[运行] 已加载脚本库：", "[Run] Loaded script library: "},
         {" 个组件类", " component classes"},
         {"[警告] 未找到脚本组件类 ", "[Warning] Script component class not found: "},
+        {"[警告] 未找到插件组件：", "[Warning] Plugin component not found: "},
         {"（", " ("},
         {"[警告] 无法创建脚本组件 ", "[Warning] Could not create script component "},
         {"[运行] 挂载组件：", "[Run] Mounting component: "},

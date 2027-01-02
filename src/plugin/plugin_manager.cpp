@@ -147,6 +147,10 @@ struct ComponentEntry {
     std::string pluginId;
     ScriptClassInfo info;
     IntroPluginComponentUpdateCallback update = nullptr;
+    IntroPluginComponentStartCallback start = nullptr;
+    IntroPluginComponentUpdateCallback fixedUpdate = nullptr;
+    IntroPluginComponentDestroyCallback destroyCallback = nullptr;
+    IntroPluginComponentPhysicsCallback physicsEvent = nullptr;
     void* userdata = nullptr;
     Runtime* owner = nullptr;
 };
@@ -480,6 +484,8 @@ struct PluginManager::Impl {
     int nextHostHookOrder = 1;
     std::vector<ComponentEntry> components;
     int nextSubscriptionId = 1;
+    // True while the player loads plugins bundled inside a packaged game.
+    bool bundledMode = false;
 
     EditorWorkspace* workspace = nullptr;
     ShortcutManager* shortcuts = nullptr;
@@ -1626,9 +1632,9 @@ bool ParseComponentFieldsJson(const char* text, ScriptClassInfo* out) {
     return true;
 }
 
-int HostRegisterComponent(IntroHost* host, const char* componentId, const char* label,
-                          const char* fieldsJson,
-                          IntroPluginComponentUpdateCallback update, void* userdata) {
+int RegisterComponentEntry(IntroHost* host, const char* componentId, const char* label,
+                           const char* fieldsJson, const IntroPluginComponentCallbacks* callbacks,
+                           IntroPluginComponentUpdateCallback update, void* userdata) {
     Runtime* r = RuntimeFromHost(host);
     if (!r || !componentId || !*componentId || !label || !fieldsJson) return 0;
     const std::string id = componentId;
@@ -1650,11 +1656,32 @@ int HostRegisterComponent(IntroHost* host, const char* componentId, const char* 
     entry.label = label;
     entry.pluginId = r->id;
     entry.info = std::move(info);
-    entry.update = update;
+    entry.update = callbacks != nullptr ? callbacks->update : update;
+    if (callbacks != nullptr) {
+        entry.start = callbacks->start;
+        entry.fixedUpdate = callbacks->fixed_update;
+        entry.destroyCallback = callbacks->destroy;
+        entry.physicsEvent = callbacks->physics_event;
+    }
     entry.userdata = userdata;
     entry.owner = r;
     impl.components.push_back(std::move(entry));
     return 1;
+}
+
+int HostRegisterComponent(IntroHost* host, const char* componentId, const char* label,
+                          const char* fieldsJson,
+                          IntroPluginComponentUpdateCallback update, void* userdata) {
+    return RegisterComponentEntry(host, componentId, label, fieldsJson, nullptr, update,
+                                  userdata);
+}
+
+int HostRegisterComponentEx(IntroHost* host, const char* componentId, const char* label,
+                            const char* fieldsJson,
+                            const IntroPluginComponentCallbacks* callbacks, void* userdata) {
+    if (!callbacks || callbacks->struct_size < sizeof(IntroPluginComponentCallbacks)) return 0;
+    return RegisterComponentEntry(host, componentId, label, fieldsJson, callbacks, nullptr,
+                                  userdata);
 }
 
 int HostUnregisterComponent(IntroHost* host, const char* componentId) {
@@ -2360,6 +2387,7 @@ IntroHostApi MakeHostApi() {
     api.clipboard_get = &HostClipboardGet;
     api.clipboard_set = &HostClipboardSet;
     api.free_string = &HostFreeString;
+    api.register_component_ex = &HostRegisterComponentEx;
     return api;
 }
 
@@ -2411,8 +2439,31 @@ void PluginManager::Initialize() {
     }
 }
 
+void PluginManager::InitializeRuntime(const fs::path& bundledPluginsRoot) {
+    if (bundledPluginsRoot.empty()) {
+        Initialize();
+        return;
+    }
+    impl_->bundledMode = true;
+    impl_->root = bundledPluginsRoot;
+    impl_->registryPath = bundledPluginsRoot / L"plugins.json";
+    impl_->themeCachePath = bundledPluginsRoot / L"plugin-themes.json";
+    std::error_code ec;
+    fs::create_directories(impl_->root, ec);
+    Rescan();
+    const std::vector<PluginInfo> infos = impl_->infos;
+    for (const PluginInfo& info : infos) {
+        if (!info.enabled) continue;
+        std::string error;
+        if (!impl_->LoadPlugin(info.id, &error)) {
+            LogWarn("Bundled plugin '%s' failed to load: %s", info.id.c_str(), error.c_str());
+        }
+    }
+}
+
 void PluginManager::Shutdown() {
     if (!impl_) return;
+    impl_->bundledMode = false;
     std::vector<std::string> ids;
     for (const auto& [id, runtime] : impl_->runtimes) ids.push_back(id);
     for (const std::string& id : ids) impl_->UnloadPlugin(id);
@@ -2486,16 +2537,24 @@ void PluginManager::Rescan() {
                         }
                     }
                 }
-                auto reg = impl_->registry.find(info.id);
-                const bool hasReg = reg != impl_->registry.end() && reg->second.is_object();
-                info.enabled =
-                    hasReg && reg->second.contains("enabled") &&
-                            reg->second["enabled"].is_boolean()
-                        ? reg->second["enabled"].get<bool>()
-                        : !info.thirdParty;
-                info.trusted = !info.thirdParty ||
-                               (hasReg && reg->second.value("trusted", false));
-                if (info.thirdParty && !info.trusted) info.enabled = false;
+                if (impl_->bundledMode) {
+                    // Plugins shipped inside a packaged game are part of the
+                    // package and load unconditionally.
+                    info.thirdParty = false;
+                    info.enabled = true;
+                    info.trusted = true;
+                } else {
+                    auto reg = impl_->registry.find(info.id);
+                    const bool hasReg = reg != impl_->registry.end() && reg->second.is_object();
+                    info.enabled =
+                        hasReg && reg->second.contains("enabled") &&
+                                reg->second["enabled"].is_boolean()
+                            ? reg->second["enabled"].get<bool>()
+                            : !info.thirdParty;
+                    info.trusted = !info.thirdParty ||
+                                   (hasReg && reg->second.value("trusted", false));
+                    if (info.thirdParty && !info.trusted) info.enabled = false;
+                }
                 auto runtime = impl_->runtimes.find(info.id);
                 if (runtime != impl_->runtimes.end()) {
                     info.loaded = runtime->second->onLoadOk;
@@ -3162,6 +3221,58 @@ bool PluginManager::UpdatePluginComponent(const std::string& componentId, int ob
         return false;
     }
     return false;
+}
+
+bool PluginManager::StartPluginComponent(const std::string& componentId, int objectId) const {
+    for (const ComponentEntry& entry : impl_->components) {
+        if (entry.id != componentId || !entry.start) continue;
+        entry.start(entry.userdata, objectId, componentId.c_str());
+        return true;
+    }
+    return false;
+}
+
+bool PluginManager::FixedUpdatePluginComponent(const std::string& componentId, int objectId,
+                                               float dt, const std::string& fieldsJson,
+                                               std::string* outFieldsJson) const {
+    for (const ComponentEntry& entry : impl_->components) {
+        if (entry.id != componentId || !entry.fixedUpdate) continue;
+        std::vector<char> result(INTRO_HOST_HOOK_RESULT_CAPACITY, '\0');
+        const int changed = entry.fixedUpdate(entry.userdata, objectId, componentId.c_str(),
+                                              fieldsJson.c_str(), dt, result.data(),
+                                              static_cast<uint32_t>(result.size() - 1));
+        if (changed && result[0] != '\0') {
+            if (outFieldsJson) outFieldsJson->assign(result.data());
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+void PluginManager::DestroyPluginComponent(const std::string& componentId, int objectId,
+                                           const std::string& fieldsJson) const {
+    for (const ComponentEntry& entry : impl_->components) {
+        if (entry.id != componentId || !entry.destroyCallback) continue;
+        entry.destroyCallback(entry.userdata, objectId, componentId.c_str(), fieldsJson.c_str());
+        return;
+    }
+}
+
+void PluginManager::PhysicsPluginComponent(const std::string& componentId, int objectId,
+                                           const std::string& fieldsJson, int event,
+                                           int otherObjectId) const {
+    for (const ComponentEntry& entry : impl_->components) {
+        if (entry.id != componentId || !entry.physicsEvent) continue;
+        entry.physicsEvent(entry.userdata, objectId, componentId.c_str(), fieldsJson.c_str(),
+                           event, otherObjectId);
+        return;
+    }
+}
+
+std::filesystem::path PluginManager::PluginDirectory(const std::string& pluginId) const {
+    const PluginInfo* info = impl_->FindInfo(pluginId);
+    return info != nullptr ? info->directory : std::filesystem::path{};
 }
 
 #ifdef INTRO_SOURCE_DIR

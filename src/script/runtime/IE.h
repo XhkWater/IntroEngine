@@ -878,6 +878,7 @@ struct Debug {
 };
 
 class GameObject;
+class PluginComponent;
 class Component {
 public:
     virtual ~Component() = default;
@@ -910,6 +911,12 @@ public:
 
     template <typename T>
     std::vector<T*> GetComponents();
+
+    // Look up a component on the same object by its registered name. This is
+    // how scripts fetch plugin components, e.g.
+    // GetComponent<IE::PluginComponent>("com.example.my_spinner").
+    template <typename T>
+    T* GetComponent(const std::string& componentId);
 
     // The scene object this component is attached to. Invalid outside a
     // running player / before the component has been attached.
@@ -968,6 +975,14 @@ inline T* Component::GetComponent() {
 // component (including this one when it is a T). An object may have several
 // instances of the same script class; GetComponent<T> then returns one
 // unspecified instance while GetComponents<T> returns all of them.
+template <typename T>
+inline T* Component::GetComponent(const std::string& componentId) {
+    if (Detail::g_findComponent == nullptr) {
+        return nullptr;
+    }
+    return static_cast<T*>(Detail::g_findComponent(this, componentId.c_str()));
+}
+
 template <typename T>
 inline std::vector<T*> Component::GetComponents() {
     std::vector<T*> result;
@@ -1497,6 +1512,12 @@ public:
     T* GetComponent() const;
     template <typename T>
     std::vector<T*> GetComponents() const;
+    // Component lookup by registered name (script class name or plugin
+    // component id). Useful for plugin components:
+    //   IE::PluginComponent* spinner = obj.GetComponent<IE::PluginComponent>("com.example.spinner");
+    template <typename T>
+    T* GetComponent(const std::string& componentId) const;
+    PluginComponent* GetPluginComponent(const std::string& componentId) const;
 
     // Script component lookup by class name (the name after `class`).
     Component* GetComponentByName(const std::string& className) const {
@@ -1667,6 +1688,92 @@ public:
 
 private:
     int objectId_ = -1;
+};
+
+// Runtime handle to a component registered by a native plugin
+// (register_component / register_component_ex). All getter/setter methods edit
+// the live component parameters; values written by scripts are what the
+// plugin callback receives in its fields_json on the next update, and changes
+// returned by the plugin callback are visible through the getters immediately.
+class PluginComponent : public Component {
+public:
+    explicit PluginComponent(const char* componentId = "") {
+        if (componentId != nullptr) {
+            std::strncpy(componentId_, componentId, sizeof(componentId_) - 1);
+            componentId_[sizeof(componentId_) - 1] = '\0';
+        } else {
+            componentId_[0] = '\0';
+        }
+    }
+
+    // Plugin component ids are at most 64 characters; the fixed char buffer
+    // keeps this header class ABI-safe across script DLLs built with different
+    // STL debug settings than the engine executable.
+    std::string GetComponentId() const { return std::string(componentId_); }
+    const char* ComponentId() const { return componentId_; }
+    GameObject Object() const { return GetGameObject(); }
+
+    bool HasField(const std::string& field) const {
+        return Object().GetFieldType(componentId_, field) >= 0;
+    }
+    int GetFieldType(const std::string& field) const {
+        return Object().GetFieldType(componentId_, field);
+    }
+    bool GetField(const std::string& field, FieldValue& out) const {
+        return Object().GetField(componentId_, field, out);
+    }
+    bool SetField(const std::string& field, const FieldValue& value) const {
+        return Object().SetField(componentId_, field, value);
+    }
+    float GetFloat(const std::string& field, float fallback = 0.0f) const {
+        return Object().GetFloat(componentId_, field, fallback);
+    }
+    int GetInt(const std::string& field, int fallback = 0) const {
+        return Object().GetInt(componentId_, field, fallback);
+    }
+    bool GetBool(const std::string& field, bool fallback = false) const {
+        return Object().GetBool(componentId_, field, fallback);
+    }
+    Vector2 GetVector2(const std::string& field,
+                       const Vector2& fallback = Vector2::zero) const {
+        return Object().GetVector2(componentId_, field, fallback);
+    }
+    Vector3 GetVector3(const std::string& field,
+                       const Vector3& fallback = Vector3::zero) const {
+        return Object().GetVector3(componentId_, field, fallback);
+    }
+    Vector4 GetVector4(const std::string& field,
+                       const Vector4& fallback = Vector4::zero) const {
+        return Object().GetVector4(componentId_, field, fallback);
+    }
+    std::string GetString(const std::string& field,
+                          const std::string& fallback = {}) const {
+        return Object().GetString(componentId_, field, fallback);
+    }
+    bool SetFloat(const std::string& field, float value) const {
+        return Object().SetFloat(componentId_, field, value);
+    }
+    bool SetInt(const std::string& field, int value) const {
+        return Object().SetInt(componentId_, field, value);
+    }
+    bool SetBool(const std::string& field, bool value) const {
+        return Object().SetBool(componentId_, field, value);
+    }
+    bool SetVector2(const std::string& field, const Vector2& value) const {
+        return Object().SetVector2(componentId_, field, value);
+    }
+    bool SetVector3(const std::string& field, const Vector3& value) const {
+        return Object().SetVector3(componentId_, field, value);
+    }
+    bool SetVector4(const std::string& field, const Vector4& value) const {
+        return Object().SetVector4(componentId_, field, value);
+    }
+    bool SetString(const std::string& field, const std::string& value) const {
+        return Object().SetString(componentId_, field, value);
+    }
+
+private:
+    char componentId_[65] = {};
 };
 
 // Global entry points for authoritative client/server networking. StartServer
@@ -2721,6 +2828,19 @@ inline T* GameObject::GetComponent() const {
     }
     return static_cast<T*>(
         api->FindScriptComponent(objectId_, Detail::ComponentTypeName<T>::Get()));
+}
+
+template <typename T>
+inline T* GameObject::GetComponent(const std::string& componentId) const {
+    const Detail::GameObjectApi* api = Detail::g_gameObjectApi;
+    if (api == nullptr || api->FindScriptComponent == nullptr || objectId_ < 0) {
+        return nullptr;
+    }
+    return static_cast<T*>(api->FindScriptComponent(objectId_, componentId.c_str()));
+}
+
+inline PluginComponent* GameObject::GetPluginComponent(const std::string& componentId) const {
+    return GetComponent<PluginComponent>(componentId);
 }
 
 template <typename T>
