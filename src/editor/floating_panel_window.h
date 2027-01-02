@@ -40,7 +40,8 @@ public:
     bool Create(EditorWorkspace& workspace, FontAtlas& fonts, int panelId, const Theme& theme,
                 int clientWidth, int clientHeight, int clientX, int clientY,
                 GLFWwindow* mainWindow, bool showWindow = true,
-                bool enableValidation = false);
+                bool enableValidation = false, bool continueDrag = false,
+                float grabOffsetX = 0.0f, float grabOffsetY = 0.0f);
     void Destroy();
     void ApplyTheme(const Theme& theme);
     bool RenderFrame();
@@ -131,6 +132,12 @@ private:
     double flyPointerPrevX_ = 0.0;
     double flyPointerPrevY_ = 0.0;
 
+    // True while the window is still being dragged out of the main window:
+    // the main window owns the mouse capture, so this window follows the
+    // global cursor position and polls the left button to detect release.
+    bool externalDrag_ = false;
+    float externalGrabX_ = 0.0f;
+    float externalGrabY_ = 0.0f;
     bool dockRequested_ = false;
     float dockScreenX_ = 0.0f;
     float dockScreenY_ = 0.0f;

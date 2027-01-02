@@ -27,7 +27,8 @@ HBRUSH FloatingPanelWindow::MakeBackgroundBrush(bool dark) {
 bool FloatingPanelWindow::Create(EditorWorkspace& workspace, FontAtlas& fonts, int panelId,
                                  const Theme& theme, int clientWidth, int clientHeight,
                                  int clientX, int clientY, GLFWwindow* mainWindow,
-                                 bool showWindow, bool enableValidation) {
+                                 bool showWindow, bool enableValidation, bool continueDrag,
+                                 float grabOffsetX, float grabOffsetY) {
     if (window_) {
         return true;
     }
@@ -38,6 +39,9 @@ bool FloatingPanelWindow::Create(EditorWorkspace& workspace, FontAtlas& fonts, i
     theme_ = theme;
     dark_ = theme.dark;
     validationEnabled_ = enableValidation;
+    externalDrag_ = continueDrag;
+    externalGrabX_ = grabOffsetX;
+    externalGrabY_ = grabOffsetY;
     dockRequested_ = false;
 
     GLFWmonitor* monitor = glfwGetPrimaryMonitor();
@@ -158,7 +162,9 @@ bool FloatingPanelWindow::Create(EditorWorkspace& workspace, FontAtlas& fonts, i
 
     if (showWindow) {
         glfwShowWindow(window_);
-        glfwFocusWindow(window_);
+        if (!externalDrag_) {
+            glfwFocusWindow(window_);
+        }
     }
     return true;
 }
@@ -361,15 +367,22 @@ void FloatingPanelWindow::MoveWindowWithCursor() {
     if (!window_ || !workspace_ || !hwnd_) {
         return;
     }
-    if (!workspace_->IsDraggingPanel() || workspace_->DraggingPanelId() != panelId_) {
+    float grabX = 0.0f;
+    float grabY = 0.0f;
+    if (externalDrag_) {
+        grabX = externalGrabX_;
+        grabY = externalGrabY_;
+    } else if (workspace_->IsDraggingPanel() &&
+               workspace_->DraggingPanelId() == panelId_) {
+        grabX = workspace_->PanelDragGrabOffsetX() / std::max(0.5f, scale_);
+        grabY = workspace_->PanelDragGrabOffsetY() / std::max(0.5f, scale_);
+    } else {
         return;
     }
     POINT cursor{};
     if (!GetCursorPos(&cursor)) {
         return;
     }
-    const float grabX = workspace_->PanelDragGrabOffsetX() / std::max(0.5f, scale_);
-    const float grabY = workspace_->PanelDragGrabOffsetY() / std::max(0.5f, scale_);
     const int targetX = cursor.x - borderX_ - static_cast<int>(std::lround(grabX));
     const int targetY = cursor.y - borderY_ - static_cast<int>(std::lround(grabY));
     glfwSetWindowPos(window_, targetX, targetY);
@@ -443,6 +456,29 @@ bool FloatingPanelWindow::RenderFrame() {
     float scaleY = 1.0f;
     glfwGetWindowContentScale(window_, &scaleX, &scaleY);
     scale_ = std::max(1.0f, std::max(scaleX, scaleY));
+
+    // Finish a drag that started in the main window once the left button is
+    // released. Releasing over the main window docks the panel back.
+    if (externalDrag_ && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) {
+        externalDrag_ = false;
+        POINT cursorScreen{};
+        if (GetCursorPos(&cursorScreen) && mainWindow_) {
+            HWND mainHwnd = glfwGetWin32Window(mainWindow_);
+            RECT client{};
+            if (mainHwnd && GetClientRect(mainHwnd, &client)) {
+                POINT origin{0, 0};
+                ClientToScreen(mainHwnd, &origin);
+                const int width = client.right - client.left;
+                const int height = client.bottom - client.top;
+                if (cursorScreen.x >= origin.x && cursorScreen.x < origin.x + width &&
+                    cursorScreen.y >= origin.y && cursorScreen.y < origin.y + height) {
+                    dockRequested_ = true;
+                    dockScreenX_ = static_cast<float>(cursorScreen.x);
+                    dockScreenY_ = static_cast<float>(cursorScreen.y);
+                }
+            }
+        }
+    }
 
     // The panel's own title row doubles as this window's drag handle.
     MoveWindowWithCursor();

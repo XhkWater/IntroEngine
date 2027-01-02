@@ -938,10 +938,11 @@ void EditorWindow::ProcessFloatingRequests() {
         const int clientHeight = request.height > 0.0f
                                      ? static_cast<int>(std::lround(request.height / scale_))
                                      : 0;
+        const bool continueDrag = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
         auto floating = std::make_unique<FloatingPanelWindow>();
         if (floating->Create(workspace, fonts_, request.panelId, theme_, clientWidth,
                              clientHeight, clientX, clientY, window_, true,
-                             validationEnabled_)) {
+                             validationEnabled_, continueDrag, grabX, grabY)) {
             floatingWindows_.push_back(std::move(floating));
         } else {
             LogWarn("Could not create a floating window for panel %d", request.panelId);

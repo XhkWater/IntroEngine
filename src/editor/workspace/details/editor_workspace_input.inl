@@ -1311,6 +1311,27 @@ CursorType EditorWorkspace::Update(const UiInput& input) {
         }
     }
 
+    // Dragging a panel title row out of the main window tears the panel out
+    // immediately: the floating window takes over under the pointer and keeps
+    // following it until the button is released (docking back if released
+    // over the main window).
+    if (draggingPanelId_ >= 0 && input.mouseDown && floatingTarget_ < 0 &&
+        (mouseX_ < 0.0f || mouseY_ < 0.0f || mouseX_ > width_ || mouseY_ > height_)) {
+        const int draggedId = draggingPanelId_;
+        const float grabX = headerDragGrabX_;
+        const float grabY = headerDragGrabY_;
+        const Panel* dragged = FindPanel(draggedId);
+        const float panelWidth = dragged ? dragged->rect.w : 0.0f;
+        const float panelHeight = dragged ? dragged->rect.h : 0.0f;
+        draggingPanelId_ = -1;
+        dropTargetId_ = -1;
+        dropZone_ = DropZone::None;
+        press_ = PressState{};
+        if (FloatPanel(draggedId) && onFloatPanelRequested) {
+            onFloatPanelRequested(draggedId, grabX, grabY, panelWidth, panelHeight);
+        }
+    }
+
     if (press_.kind == PressKind::Row && input.mouseDown) {
         const float dx = mouseX_ - rowDragStartX_;
         const float dy = mouseY_ - rowDragStartY_;
